@@ -4068,8 +4068,10 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
   )).result;
   assert.equal(putRes.bytes, inputPayload.length);
 
-  const started = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.start", session: sess, key })).result;
+  const pushRef = "a".repeat(64);
+  const started = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.start", session: sess, key, push: pushRef })).result;
   assert.equal(started.key, key);
+  assert.equal(started.push, true, JSON.stringify(started));
   assert.ok(started.job && typeof started.job.id === "string", JSON.stringify(started));
 
   const doneGet = await until("w17f1 remote task exited", async () => {
@@ -4077,6 +4079,7 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
     return g?.job?.state === "exited" ? g : null;
   }, 10_000);
   assert.equal(doneGet.job.exitCode, 0, JSON.stringify(doneGet));
+  assert.equal(doneGet.push, true, JSON.stringify(doneGet));
 
   const logRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.log", session: sess, key, lines: 20 })).result;
   assert.ok(String(logRes.log ?? "").includes("w17f1-hello-log"), `unexpected log: ${JSON.stringify(logRes)}`);
@@ -4087,6 +4090,7 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
   const getsRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.gets", tasks: [{ session: sess, key }] })).result;
   assert.equal(getsRes.tasks?.length, 1, JSON.stringify(getsRes));
   assert.equal(getsRes.tasks[0]?.result?.key, key);
+  assert.equal(getsRes.tasks[0]?.result?.push, true, JSON.stringify(getsRes));
 
   const filesRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.files", session: sess, key, paths: ["out.txt"] })).result;
   assert.equal(filesRes.files?.length, 1, JSON.stringify(filesRes));

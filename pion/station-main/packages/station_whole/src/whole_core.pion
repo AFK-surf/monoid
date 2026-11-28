@@ -1015,6 +1015,10 @@ pub fn WholeCore::open_after_predecessor_gone(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  // Adopt persisted remote rooms, mirrors, and incoming tasks (Node/MB and Pion formats)
+  // so Node -> Pion hot cutover preserves pre-cutover remote tasks, logs, and mirrors.
+  let _ = self.remote.adopt_existing(eff_now)
+  let _ = self.remote.adopt_incoming_tasks(eff_now)
   // Load station-level `disabledRuntimes` from `<data_dir>/config.json`.
   let _ = self.reload_config()
   // Only after EVERY step succeeds do we lift the read-only handover, MCP readiness & Rig held barriers!

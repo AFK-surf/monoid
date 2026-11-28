@@ -706,6 +706,7 @@ pub struct WholeStreamPutState {
   pub peer : String
   pub req : base_codec::Json
   pub temp_rel : Option[String]
+  pub upload_epoch : Int64
 }
 
 /// Deterministic private sibling staging path for JSON chunked `file.put` `(task_key, rel)`:
@@ -888,6 +889,15 @@ pub fn begin_whole_streaming_file_put(
   let is_final = is_whole || (match explicit_final { Some(b) => b; None => false })
   let tr = make_stream_put_stage_rel(rel, sid)
   let temp_rel : Option[String] = Some(tr)
+  let upload_epoch = if offset == 0L {
+    if core.remote.current_json_upload_epoch(rec, rel) > 0L {
+      safe_unlink_under(core.remote.fs, hooks, work, make_put_stage_rel(rec.key, rel))
+    }
+    core.remote.bump_upload_epoch(rec, rel)
+  } else {
+    let cur = core.remote.current_upload_epoch(rec, rel)
+    if cur > 0L { cur } else { core.remote.bump_upload_epoch(rec, rel) }
+  }
   match copy_prefix_if_missing(core.remote.fs, hooks, work, rel, tr, offset) {
     Ok(_) => ()
     Err(e) => return Err(e)
@@ -911,6 +921,7 @@ pub fn begin_whole_streaming_file_put(
     peer: peer,
     req: req,
     temp_rel: temp_rel,
+    upload_epoch: upload_epoch,
   })
 }
 
@@ -978,6 +989,10 @@ pub fn commit_whole_streaming_put_core(
       cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
       return Err(e)
     }
+  }
+  if remote.current_upload_epoch(st.ctx.rec, target_rel) != st.upload_epoch {
+    cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
+    return Err("stale upload superseded by newer upload for " + target_rel)
   }
   if st.ctx.cur_offset > station_jobs::REMOTE_MAX_FILE {
     cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
@@ -1804,6 +1819,13 @@ pub fn dispatch_whole_peer_task_rpc(
                 match stream_copy_file(remote.fs, hooks, mirror_dir, src_rel, blobs_dir, part_rel, existing_sz, 384) {
                   Ok(_) => {
                     let part_abs = nodepath::join(remote.fs.sep, [blobs_dir, part_rel])
+                    match stream_file_blob_id(remote.fs, hooks, blobs_dir, part_rel, existing_sz) {
+                      Ok(copied_h) if copied_h == hash => ()
+                      _ => {
+                        let _ = (remote.fs.remove_file)(part_abs)
+                        return Err("copied reused blob hash mismatch for " + rel)
+                      }
+                    }
                     if !(remote.fs.rename)(part_abs, blob_path) {
                       let _ = (remote.fs.remove_file)(part_abs)
                       return Err("failed to preserve reused source blob for " + rel)
@@ -1825,6 +1847,13 @@ pub fn dispatch_whole_peer_task_rpc(
                 match stream_copy_file(remote.fs, hooks, mirror_dir, src_rel, stage_dir, stage_name, existing_sz, 384) {
                   Ok(_) => {
                     let stage_abs = nodepath::join(remote.fs.sep, [stage_dir, stage_name])
+                    match stream_file_blob_id(remote.fs, hooks, stage_dir, stage_name, existing_sz) {
+                      Ok(copied_h) if copied_h == hash => ()
+                      _ => {
+                        let _ = (remote.fs.remove_file)(stage_abs)
+                        return Err("copied reused blob hash mismatch for " + rel)
+                      }
+                    }
                     staged_items.push((rel, 3, stage_abs, existing_sz, fmode, hash, mode_s, None))
                   }
                   Err(e) => return Err(e)
@@ -2119,11 +2148,40 @@ pub fn dispatch_whole_peer_task_rpc(
     }
     let is_final = is_whole || (match explicit_final { Some(b) => b; None => false })
     let truncate_end = is_final || offset == 0L
+    let tmp_rel = make_put_stage_rel(rec.key, rel)
+    let explicit_epoch_opt : Option[Int64] = match base_codec::json_get(req, "epoch") {
+      Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+      _ => match base_codec::json_get(req, "generation") {
+        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+        _ => None
+      }
+    }
+    if offset == 0L {
+      let ep = remote.bump_upload_epoch(rec, rel)
+      remote.record_json_upload_epoch(rec, rel, ep)
+    } else {
+      let cur_ep = remote.current_upload_epoch(rec, rel)
+      let j_ep = remote.current_json_upload_epoch(rec, rel)
+      if cur_ep > 0L && j_ep != cur_ep {
+        safe_unlink_under(remote.fs, hooks, work, tmp_rel)
+        return Err("stale upload superseded by newer upload for " + rel)
+      }
+      match explicit_epoch_opt {
+        Some(exp_ep) => if cur_ep > 0L && exp_ep != cur_ep {
+          safe_unlink_under(remote.fs, hooks, work, tmp_rel)
+          return Err("stale upload epoch for " + rel)
+        }
+        None => ()
+      }
+      if cur_ep == 0L {
+        let ep = remote.bump_upload_epoch(rec, rel)
+        remote.record_json_upload_epoch(rec, rel, ep)
+      }
+    }
     match remote.record_task_upload(rec, rel, false) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    let tmp_rel = make_put_stage_rel(rec.key, rel)
     match copy_prefix_if_missing(remote.fs, hooks, work, rel, tmp_rel, offset) {
       Ok(_) => ()
       Err(e) => return Err(e)

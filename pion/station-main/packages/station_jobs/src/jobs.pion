@@ -1244,33 +1244,32 @@ fn count_newlines(b : Bytes) -> Int {
   n
 }
 
-/// Reads only from the tail of the job's log file via `fs.read_range`, avoiding full-file loads
-/// on multi-GB logs.
-pub fn JobManager::log(
+/// Reads only from the tail of a validated non-symlink log file via `fs.read_range`, avoiding
+/// full-file loads on multi-GB logs.
+pub fn JobManager::read_log_file(
   self : JobManager,
-  id : String,
+  log_path : String,
   lines : Int = JOB_LOG_LINES_DEFAULT,
 ) -> Result[String, String] {
-  let job = match self.jobs.get(id) {
-    Some(j) => j
-    None => return Err("unknown job: " + id)
-  }
   if lines <= 0 {
     return Ok("")
   }
-  let st = match (self.fs.stat)(job.log_path) {
+  let lst = match (self.fs.lstat)(log_path) {
     Some(s) => s
     None => return Ok("")
   }
-  if st.size <= 0.to_int64() {
+  if lst.is_symlink() || !lst.is_file() {
+    return Err("refusing non-regular log file")
+  }
+  if lst.size <= 0.to_int64() {
     return Ok("")
   }
   let mut window = TAIL_INIT_CHUNK
   let mut text = ""
   while true {
-    let clamped = if window > st.size { st.size } else { window }
-    let off = st.size - clamped
-    let chunk = match (self.fs.read_range)(job.log_path, off, clamped) {
+    let clamped = if window > lst.size { lst.size } else { window }
+    let off = lst.size - clamped
+    let chunk = match (self.fs.read_range)(log_path, off, clamped) {
       Some(b) => b
       None => return Ok("")
     }
@@ -1285,6 +1284,20 @@ pub fn JobManager::log(
     }
   }
   Ok(tail_text_lines(text, lines))
+}
+
+/// Reads only from the tail of the job's log file via `fs.read_range`, avoiding full-file loads
+/// on multi-GB logs.
+pub fn JobManager::log(
+  self : JobManager,
+  id : String,
+  lines : Int = JOB_LOG_LINES_DEFAULT,
+) -> Result[String, String] {
+  let job = match self.jobs.get(id) {
+    Some(j) => j
+    None => return Err("unknown job: " + id)
+  }
+  self.read_log_file(job.log_path, lines=lines)
 }
 
 /// Stops a job safely:

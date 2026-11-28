@@ -2536,3 +2536,294 @@ test "w17f1 R7: isolated stream vs JSON staging with unlink hook, manifest-write
     panic("R7-2b: b.txt reused content mismatch")
   }
 }
+
+test "w17f1 R8: sync.commit reuse post-copy hash verification and file.put upload generation/epoch" {
+  let now = [760000L]
+  let corrupt_stage_copy = [false]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    write_file_mode: fn(p : String, data : Bytes, mode : Int, append : Bool) -> Bool {
+      if corrupt_stage_copy[0] && (p.ends_with("/s_0") || p.ends_with(".part")) {
+        corrupt_stage_copy[0] = false
+        return (base_fs.write_file_mode)(p, "corrupted-concurrent-bytes".to_bytes(), mode, append)
+      }
+      (base_fs.write_file_mode)(p, data, mode, append)
+    },
+  }
+  let hooks = default_rig_dispatch_hooks()
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  // 1. Seed mirror with `src.txt`, then reuse `src.txt` into `dst.txt` while simulating concurrent
+  //    corruption during `stream_copy_file` -> post-copy hash check MUST reject and clean stage file!
+  let prep1 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r8")),
+    ("key", base_codec::json_str("k1")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("seed-r8")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r8")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep1, None, true, hooks, 760001L) {
+    Ok(r) => r
+    Err(e) => panic("R8 prep1 failed: " + e)
+  }
+  let sb1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    760002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 sync.begin 1 failed: " + e)
+  }
+  let sid1 = json_str_field(sb1.json, "id")
+  let src_bytes = "reuse-source-payload-012345".to_bytes()
+  let h_src = w17f1_git_blob_sha1(src_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k1")),
+      ("id", base_codec::json_str(sid1)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h_src),
+          base_codec::json_int(src_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(src_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(src_bytes),
+    true,
+    hooks,
+    760003L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 sync.put failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k1")),
+      ("id", base_codec::json_str(sid1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("src.txt"),
+          base_codec::json_str(h_src),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    760004L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 sync.commit 1 failed: " + e)
+  }
+  let prep2 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r8")),
+    ("key", base_codec::json_str("k2")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("reuse-r8")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r8")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep2, None, true, hooks, 760005L) {
+    Ok(r) => r
+    Err(e) => panic("R8 prep2 failed: " + e)
+  }
+  let sb2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+    ]),
+    None,
+    true,
+    hooks,
+    760006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 sync.begin 2 failed: " + e)
+  }
+  let sid2 = json_str_field(sb2.json, "id")
+  corrupt_stage_copy[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+      ("id", base_codec::json_str(sid2)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("dst.txt"),
+          base_codec::json_str(h_src),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    760007L,
+  ) {
+    Ok(_) => panic("R8 reuse copy post-copy hash mismatch must be rejected")
+    Err(e) => if !e.contains("copied reused blob hash mismatch") {
+      panic("R8 unexpected reuse copy error: " + e)
+    }
+  }
+  // 2. Upload generation/epoch:
+  //    a) Stream 1 starts at offset 0 -> newer JSON offset=0 upload supersedes it -> Stream 1 EOF rejected!
+  let work = core.remote.session_work_dir("ws-main", "peer-1", "s-r8", 760010L)
+  let s1_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r8")),
+    ("key", base_codec::json_str("k2")),
+    ("path", base_codec::json_str("gen.txt")),
+    ("offset", base_codec::json_int(0)),
+    ("size", base_codec::json_int(9)),
+  ])
+  let s1 = match begin_whole_streaming_file_put(core, "ws-main", "peer-1", s1_req, 8801L, 760011L, hooks=hooks) {
+    Ok(s) => s
+    Err(e) => panic("R8 stream 1 begin failed: " + e)
+  }
+  match feed_whole_streaming_put(fs, s1, "old-bytes".to_bytes(), hooks=hooks) {
+    Ok(_) => ()
+    Err(e) => panic("R8 stream 1 feed failed: " + e)
+  }
+  // Newer JSON upload starts at offset=0 and finishes with "new-winner"
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+      ("path", base_codec::json_str("gen.txt")),
+      ("offset", base_codec::json_int(0)),
+      ("data", base_codec::json_str(base64::encode("new-winner".to_bytes()))),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    false,
+    hooks,
+    760012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 newer JSON upload failed: " + e)
+  }
+  // Stale stream 1 EOF MUST be rejected and must NOT overwrite "new-winner"!
+  match commit_whole_streaming_put_core(core, s1, "gen.txt", hooks) {
+    Ok(_) => panic("R8 stale stream 1 commit must be rejected after newer upload")
+    Err(e) => if !e.contains("stale upload superseded") {
+      panic("R8 unexpected stale stream error: " + e)
+    }
+  }
+  if match (fs.read_file)(work + "/gen.txt") { Some(s) => s; None => "" } != "new-winner" {
+    panic("R8 stale stream overwrote newer upload target")
+  }
+  if (fs.lstat)(work + "/" + make_stream_put_stage_rel("gen.txt", 8801L)) is Some(_) {
+    panic("R8 stale stream staging file was not cleaned up")
+  }
+  //    b) JSON chunk 0 starts at offset=0 -> Stream 2 starts at offset=0 -> stale JSON chunk 1 rejected!
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+      ("path", base_codec::json_str("gen2.txt")),
+      ("offset", base_codec::json_int(0)),
+      ("data", base_codec::json_str(base64::encode("first".to_bytes()))),
+      ("final", base_codec::json_bool(false)),
+    ]),
+    None,
+    false,
+    hooks,
+    760015L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 JSON chunk 0 failed: " + e)
+  }
+  let s2_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r8")),
+    ("key", base_codec::json_str("k2")),
+    ("path", base_codec::json_str("gen2.txt")),
+    ("offset", base_codec::json_int(0)),
+    ("size", base_codec::json_int(11)),
+  ])
+  let s2 = match begin_whole_streaming_file_put(core, "ws-main", "peer-1", s2_req, 8802L, 760016L, hooks=hooks) {
+    Ok(s) => s
+    Err(e) => panic("R8 stream 2 begin failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+      ("path", base_codec::json_str("gen2.txt")),
+      ("offset", base_codec::json_int(5)),
+      ("data", base_codec::json_str(base64::encode("stale".to_bytes()))),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    false,
+    hooks,
+    760017L,
+  ) {
+    Ok(_) => panic("R8 stale JSON chunk 1 must be rejected after stream 2 superseded it")
+    Err(e) => if !e.contains("stale upload superseded") {
+      panic("R8 unexpected stale JSON chunk error: " + e)
+    }
+  }
+  match feed_whole_streaming_put(fs, s2, "stream2-win".to_bytes(), hooks=hooks) {
+    Ok(_) => ()
+    Err(e) => panic("R8 stream 2 feed failed: " + e)
+  }
+  let _ = match commit_whole_streaming_put_core(core, s2, "gen2.txt", hooks) {
+    Ok(r) => r
+    Err(e) => panic("R8 stream 2 commit failed: " + e)
+  }
+  if match (fs.read_file)(work + "/gen2.txt") { Some(s) => s; None => "" } != "stream2-win" {
+    panic("R8 stream 2 final content mismatch")
+  }
+}

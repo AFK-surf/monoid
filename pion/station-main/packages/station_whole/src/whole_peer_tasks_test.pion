@@ -481,3 +481,142 @@ test "w17f1: WholeCore handle_peer_rpc full-station task lifecycle, devices.list
     Err(_) => ()
   }
 }
+
+test "w17f1 R8: task.gets returns push=true and Node->Pion cutover adopts incoming + session meta tasks & logs" {
+  let now_ref = [310000L]
+  let job_fs = w17f1_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_fake_proc_backend()
+  let core = w17f1_make_core(now_ref, job_fs, fake_proc)
+  let data_dir = core.config.data_dir
+  let push_hex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  // 1. LIVE P0: task.start with push ref -> task.get AND task.gets MUST both include `"push": true`.
+  let prep = form::Json::Obj([
+    ("session", form::Json::Str("sess-p0")),
+    ("key", form::Json::Str("k-push")),
+    ("spec", form::Json::Obj([
+      ("name", form::Json::Str("push-check")),
+      ("command", form::Json::Str("echo hi")),
+    ])),
+  ])
+  let _ = match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", prep, 310000L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P0 prepare failed: " + e)
+  }
+  let start_p = form::Json::Obj([
+    ("session", form::Json::Str("sess-p0")),
+    ("key", form::Json::Str("k-push")),
+    ("push", form::Json::Str(push_hex)),
+  ])
+  let started = match core.handle_peer_rpc("peer-a", "ws-main", "task.start", start_p, 310001L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P0 start failed: " + e)
+  }
+  if !w17f1_bool_field(started, "push") {
+    panic("R8 P0: task.start must return push=true")
+  }
+  let gets_p = form::Json::Obj([
+    ("tasks", form::Json::Arr([
+      form::Json::Obj([("session", form::Json::Str("sess-p0")), ("key", form::Json::Str("k-push"))]),
+    ])),
+  ])
+  let gets_r = match core.handle_peer_rpc("peer-a", "ws-main", "task.gets", gets_p, 310002L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P0 task.gets failed: " + e)
+  }
+  match w17f1_obj_field(gets_r, "tasks") {
+    form::Json::Arr(arr) => {
+      if arr.length() != 1 { panic("R8 P0: expected 1 task") }
+      let res = w17f1_obj_field(arr[0], "result")
+      if !w17f1_bool_field(res, "push") {
+        panic("R8 P0: task.gets result MUST include push=true when push_ref is set")
+      }
+    }
+    _ => panic("R8 P0: expected tasks array")
+  }
+  // 2. LIVE P1: Place pre-cutover Node incoming task.json + finished job log + exit file,
+  //    AND a sessions/<room>/tasks/<key>/meta.json task, plus a symlink/escape attempt.
+  let tid1 = station_jobs::remote_task_id("ws-main", "peer-a", "sess-node", "k-node-inc")
+  let inc_dir = data_dir + "/remote/incoming/" + tid1
+  let _ = (job_fs.mkdir_p)(inc_dir)
+  let _ = (job_fs.mkdir_p)(data_dir + "/jobs/logs")
+  let _ = (job_fs.mkdir_p)(data_dir + "/jobs/exit")
+  let jid1 = "remote_" + tid1
+  let _ = (job_fs.write_file_mode)(data_dir + "/jobs/logs/" + jid1 + ".log", "node-pre-cutover-line-1\nnode-pre-cutover-line-2\n".to_bytes(), 384, false)
+  let _ = (job_fs.write_file_mode)(data_dir + "/jobs/exit/" + jid1, "0\n".to_bytes(), 384, false)
+  let node_task_json = "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-node\",\"key\":\"k-node-inc\",\"push\":\"" + push_hex + "\",\"spec\":{\"name\":\"pre-cutover\",\"command\":\"echo ok\"}}"
+  let _ = (job_fs.write_file_mode)(inc_dir + "/task.json", node_task_json.to_bytes(), 384, false)
+  // Also place sessions/<room>/tasks/<key>/meta.json
+  let room_dir = data_dir + "/remote/sessions/room-legacy"
+  let _ = (job_fs.mkdir_p)(room_dir + "/tasks/k-node-meta")
+  let sess_json = "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-node\"}"
+  let _ = (job_fs.write_file_mode)(room_dir + "/session.json", sess_json.to_bytes(), 384, false)
+  let meta_log = data_dir + "/jobs/logs/legacy-meta.log"
+  let _ = (job_fs.write_file_mode)(meta_log, "legacy-meta-log-ok\n".to_bytes(), 384, false)
+  let meta_json = "{\"key\":\"k-node-meta\",\"name\":\"meta-task\",\"command\":\"id\",\"job\":\"legacy-meta\",\"state\":\"exited\",\"exitCode\":0,\"log\":\"" + meta_log + "\"}"
+  let _ = (job_fs.write_file_mode)(room_dir + "/tasks/k-node-meta/meta.json", meta_json.to_bytes(), 384, false)
+  // Also place a traversal log escape attempt in another meta.json -> log must NOT be read outside allowed roots.
+  let _ = (job_fs.mkdir_p)(room_dir + "/tasks/k-escape")
+  let esc_json = "{\"key\":\"k-escape\",\"name\":\"esc\",\"command\":\"id\",\"state\":\"exited\",\"log\":\"" + data_dir + "/jobs/logs/../../etc/passwd\"}"
+  let _ = (job_fs.write_file_mode)(room_dir + "/tasks/k-escape/meta.json", esc_json.to_bytes(), 384, false)
+  let adopted = core.remote.adopt_incoming_tasks(310010L)
+  if adopted < 3 {
+    panic("R8 P1: expected >=3 adopted tasks, got " + adopted.to_string())
+  }
+  // Verify task.get, task.log, task.list on adopted Node incoming task
+  let g1 = match core.handle_peer_rpc("peer-a", "ws-main", "task.get", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+    ("key", form::Json::Str("k-node-inc")),
+  ]), 310011L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.get on adopted Node task failed: " + e)
+  }
+  if !w17f1_bool_field(g1, "push") {
+    panic("R8 P1: adopted Node task should preserve push=true")
+  }
+  if w17f1_str_field(w17f1_obj_field(g1, "job"), "state") != "exited" {
+    panic("R8 P1: adopted Node task with exit file should reconcile state=exited")
+  }
+  let l1 = match core.handle_peer_rpc("peer-a", "ws-main", "task.log", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+    ("key", form::Json::Str("k-node-inc")),
+    ("lines", form::Json::Num(10.0)),
+  ]), 310012L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.log on adopted Node task failed: " + e)
+  }
+  if !w17f1_str_field(l1, "log").contains("node-pre-cutover-line-2") {
+    panic("R8 P1: task.log missing persisted Node log content")
+  }
+  let l2 = match core.handle_peer_rpc("peer-a", "ws-main", "task.log", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+    ("key", form::Json::Str("k-node-meta")),
+    ("lines", form::Json::Num(10.0)),
+  ]), 310013L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.log on adopted meta.json task failed: " + e)
+  }
+  if !w17f1_str_field(l2, "log").contains("legacy-meta-log-ok") {
+    panic("R8 P1: task.log missing meta.json log content")
+  }
+  let l_esc = match core.handle_peer_rpc("peer-a", "ws-main", "task.log", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+    ("key", form::Json::Str("k-escape")),
+    ("lines", form::Json::Num(10.0)),
+  ]), 310014L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.log on k-escape failed: " + e)
+  }
+  if w17f1_str_field(l_esc, "log").length() != 0 {
+    panic("R8 P1: traversal log path must be rejected and return empty log")
+  }
+  let list_node = match core.handle_peer_rpc("peer-a", "ws-main", "task.list", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+  ]), 310015L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.list on sess-node failed: " + e)
+  }
+  match w17f1_obj_field(list_node, "tasks") {
+    form::Json::Arr(arr) => if arr.length() != 3 { panic("R8 P1: expected 3 tasks in sess-node task.list, got " + arr.length().to_string()) }
+    _ => panic("R8 P1: expected tasks array")
+  }
+}

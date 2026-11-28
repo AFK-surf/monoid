@@ -669,18 +669,19 @@ pub fn handle_whole_core_task_rpc(
                 Ok(txt) => form::Json::Str(txt)
                 Err(_) => form::Json::Null
               }
+              let result_fields : Array[(String, form::Json)] = [
+                ("key", form::Json::Str(rec.key)),
+                ("job", remote_task_job_form(core.remote, rec)),
+                ("log", log_v),
+                ("notices", task_notices_form(core.remote, rec)),
+              ]
+              if rec.push_ref is Some(_) {
+                result_fields.push(("push", form::Json::Bool(true)))
+              }
               items.push(form::Json::Obj([
                 ("session", form::Json::Str(sess)),
                 ("key", form::Json::Str(key)),
-                (
-                  "result",
-                  form::Json::Obj([
-                    ("key", form::Json::Str(rec.key)),
-                    ("job", remote_task_job_form(core.remote, rec)),
-                    ("log", log_v),
-                    ("notices", task_notices_form(core.remote, rec)),
-                  ]),
-                ),
+                ("result", form::Json::Obj(result_fields)),
               ]))
             }
             None => {
@@ -706,11 +707,15 @@ pub fn handle_whole_core_task_rpc(
         for i in 0..<keys.length() {
           match core.remote.get_scoped(workspace, peer_station, sess, keys[i]) {
             Some(rec) => {
-              items.push(form::Json::Obj([
+              let item_fields : Array[(String, form::Json)] = [
                 ("session", form::Json::Str(sess)),
                 ("key", form::Json::Str(rec.key)),
                 ("job", remote_task_job_form(core.remote, rec)),
-              ]))
+              ]
+              if rec.push_ref is Some(_) {
+                item_fields.push(("push", form::Json::Bool(true)))
+              }
+              items.push(form::Json::Obj(item_fields))
             }
             None => ()
           }
