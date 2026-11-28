@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [845143c1b](https://github.com/AFK-surf/monoid/commit/845143c1b693cfb91f62c6734bfeb17a90500bd4) feat(usage): add synchronized concurrency and mach | 2.76 | 3.74 | 15.52 | 38.64 | 59.89 | 33.82 | 69.24 | 104.78 | 106.7 |
 | [77b735672](https://github.com/AFK-surf/monoid/commit/77b73567245d4554b6100035fc9b31e0c2700cb3) [Wave 17H] Implement share.lend and eliminate defa | 2.75 | 3.73 | 15.48 | 38.59 | 59.74 | 33.82 | 69.24 | 104.78 | 131.49 |
 | [df641787c](https://github.com/AFK-surf/monoid/commit/df641787cef5213b627b09cce6a26535e7589ad4) feat(ui,mbui): add liquid glass chat bubble with c | 2.75 | 3.73 | 15.48 | 38.59 | 59.74 | 33.82 | 69.24 | 104.78 | 131.49 |
 | [ee517d01d](https://github.com/AFK-surf/monoid/commit/ee517d01d5c267046e898c2b7ef86f0a1be1491b) feat(pion/station-main): implement Accounts quota, | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.86 | 132.28 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c57d728ef](https://github.com/AFK-surf/monoid/commit/c57d728ef180815d364170eefb5ad888d92ee2d5) perf(core): restore O(1) zero-parse wire-identity  | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 127.75 |
 | [06b51f973](https://github.com/AFK-surf/monoid/commit/06b51f9732f0ca4a02f08024378c4d36c4104483) fix(ui): make DampedDrag::progress react to set_bo | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
 | [f63964755](https://github.com/AFK-surf/monoid/commit/f63964755b57017d891c9d6527821d2243a70c2f) fix(core): guard missing profile name and empty ru | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
-| [1716f7bf6](https://github.com/AFK-surf/monoid/commit/1716f7bf6814b902915335c2b50a7f2ef0d5f700) feat(station-main): wire updates.install/wait, cop | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [845143c1b](https://github.com/AFK-surf/monoid/commit/845143c1b693cfb91f62c6734bfeb17a90500bd4) feat(usage): add synchronized concurrency and mach | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.36 |
 | [77b735672](https://github.com/AFK-surf/monoid/commit/77b73567245d4554b6100035fc9b31e0c2700cb3) [Wave 17H] Implement share.lend and eliminate defa | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.66 |
 | [df641787c](https://github.com/AFK-surf/monoid/commit/df641787cef5213b627b09cce6a26535e7589ad4) feat(ui,mbui): add liquid glass chat bubble with c | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.84 |
 | [ee517d01d](https://github.com/AFK-surf/monoid/commit/ee517d01d5c267046e898c2b7ef86f0a1be1491b) feat(pion/station-main): implement Accounts quota, | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.61 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c57d728ef](https://github.com/AFK-surf/monoid/commit/c57d728ef180815d364170eefb5ad888d92ee2d5) perf(core): restore O(1) zero-parse wire-identity  | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.62 |
 | [06b51f973](https://github.com/AFK-surf/monoid/commit/06b51f9732f0ca4a02f08024378c4d36c4104483) fix(ui): make DampedDrag::progress react to set_bo | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.93 |
 | [f63964755](https://github.com/AFK-surf/monoid/commit/f63964755b57017d891c9d6527821d2243a70c2f) fix(core): guard missing profile name and empty ru | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.79 |
-| [1716f7bf6](https://github.com/AFK-surf/monoid/commit/1716f7bf6814b902915335c2b50a7f2ef0d5f700) feat(station-main): wire updates.install/wait, cop | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.59 |
