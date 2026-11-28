@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
 import { createSocket as createUdpSocket } from "node:dgram";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createConnection, createServer as createNetServer, type Server as NetServer } from "node:net";
@@ -4544,6 +4544,250 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
 
   const sizeAfter = (await peerRpc(epPeer, stationId, addr, ws, { method: "session.size", session: sess })).result;
   assert.equal(sizeAfter.present, false, JSON.stringify(sizeAfter));
+
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
+});
+
+test("W17F-2: real-binary inbound peer RPCs (session.*, search.query, skill.read, memory.*, vault.*, connect.*, comma.*, login.*)", { skip: process.platform === "win32" }, async () => {
+  const addon = resolveMeshAddon();
+  const data = freshDir("w17f2-data");
+  const drive = freshDir("w17f2-drive");
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const peerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    alpns: [PEER_BYTES_ALPN, PEER_HTTP_ALPN, ADMIN_ALPN],
+    relayUrls: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  endpoints.push(peerEp);
+  const ws = "ws-w17f2";
+  seedWholeDataDir(data, stSeed, stationId, peerEp.id(), drive, ws);
+
+  // Seed agent memory & skill files on disk before boot
+  const skillDir = join(data, "agent", "skills", "e2e-skill");
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(skillDir, "SKILL.md"), "# E2E Skill\nNeedle w17f2_e2e_needle\n", { mode: 0o644 });
+  writeFileSync(join(skillDir, "ref.md"), "# Reference\nExtra ref content\n", { mode: 0o644 });
+  writeFileSync(join(skillDir, "private.key"), "secret-do-not-sync\n", { mode: 0o600 });
+  const outsideSecret = join(data, "outside-secret.md");
+  writeFileSync(outsideSecret, "TOP_SECRET_OUTSIDE_SKILL\n", { mode: 0o644 });
+  symlinkSync(outsideSecret, join(skillDir, "escape.md"));
+  writeFileSync(join(data, "agent", "MEMORY.md"), "- E2E memory rule w17f2_e2e_needle\n", { mode: 0o644 });
+
+  const wd = startWholeDaemon(bin, data);
+  await until("w17f2 daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const meshAddr = await until("w17f2 daemon mesh bound", () => wd.meshAddr());
+
+  // 1. `session.create` (idempotent by key) + explicit rejection of unported `session.create.preset`
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "session.create.preset", session: "leader-sess-1", key: "w17f2-preset", preset: "coder" }),
+    /preset|not supported/i,
+  );
+  const created = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.create",
+    session: "leader-sess-1",
+    key: "w17f2-k1",
+    runtime: "claude",
+    model: "claude-opus-5-5",
+    title: "W17F2 Peer Chat",
+    prompt: "Initial prompt w17f2_e2e_needle",
+    led: true,
+  });
+  const childKey = String(created.result?.session ?? "");
+  const createdThread = String(created.result?.thread ?? "");
+  assert.match(childKey, /^chat:c-[0-9a-f]{10}$/, `expected chat:c-<10hex> session, got ${JSON.stringify(created.result)}`);
+  assert.match(createdThread, /^CHAT\/\d+\.\d{6}$/, `expected CHAT/<sec>.<usec> thread, got ${JSON.stringify(created.result)}`);
+  assert.equal(created.result?.said, true);
+
+  // 2. `session.list`
+  const listed = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.list",
+    args: { query: "W17F2" },
+  });
+  assert.equal(listed.result?.filtered, true);
+  assert.ok(String(listed.result?.text ?? "").includes("W17F2 Peer Chat"), JSON.stringify(listed.result));
+
+  // 3. `session.message`:
+  //    - spoofed `opened: true` from a non-parent session MUST be rejected
+  //    - non-opened letter writes atomically into `letters` + `letter_deliveries` (NOT `entries`)
+  //    - genuine `opened: true` from `leader-sess-1` (verified via `opened_chats`) writes into `entries`
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, {
+      method: "session.message",
+      to: childKey,
+      session: "impostor-sess",
+      text: "Spoofed opened message",
+      opened: true,
+    }),
+    /not opened|denied|opened/i,
+  );
+  const sentLetter = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.message",
+    to: childKey,
+    session: "peer-colleague-1",
+    text: "Peer letter via letters table",
+    from: { title: "Colleague Chat" },
+  });
+  assert.equal(sentLetter.result?.thread, createdThread);
+  const sentOpened = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.message",
+    to: childKey,
+    session: "leader-sess-1",
+    text: "Follow-up message from leader",
+    opened: true,
+    from: { title: "Leader Chat" },
+  });
+  assert.equal(sentOpened.result?.thread, createdThread);
+  // Verify `sessions.profile` is NOT hardcoded to "default", `opened_chats` records `(parent_station, parent, led=1)`,
+  // and `letters` + `letter_deliveries` received the non-opened letter
+  const dbCheck = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true });
+  const createdSessionRow = dbCheck.prepare("SELECT profile FROM sessions WHERE key = ?").get(childKey) as { profile?: string } | undefined;
+  assert.notEqual(createdSessionRow?.profile, "default", `session.create must never hardcode profile='default', got ${JSON.stringify(createdSessionRow)}`);
+  const openedRow = dbCheck.prepare("SELECT child_station, child, parent_station, parent, key, led FROM opened_chats WHERE child_station = '' AND child = ?").get(childKey) as
+    | { child_station?: string; child?: string; parent_station?: string; parent?: string; key?: string; led?: number | null }
+    | undefined;
+  assert.equal(openedRow?.child, childKey, `opened_chats row missing: ${JSON.stringify(openedRow)}`);
+  assert.equal(openedRow?.parent_station, peerEp.id());
+  assert.equal(openedRow?.parent, "leader-sess-1");
+  assert.equal(openedRow?.key, "w17f2-k1");
+  assert.equal(openedRow?.led, 1);
+  const letterRow = dbCheck.prepare("SELECT thread, n, ts, text FROM letters WHERE text LIKE ?").get("%Peer letter via letters table%") as { thread?: number; n?: number; ts?: string; text?: string } | undefined;
+  const deliveryRow = letterRow ? dbCheck.prepare("SELECT session FROM letter_deliveries WHERE thread = ? AND n = ?").get(letterRow.thread!, letterRow.n!) as { session?: string } | undefined : undefined;
+  const wrongEntryRow = dbCheck.prepare("SELECT text FROM entries WHERE text LIKE ?").get("%Peer letter via letters table%") as { text?: string } | undefined;
+  dbCheck.close();
+  assert.ok(letterRow?.text?.includes("Peer letter via letters table"), "non-opened session.message must insert into letters table");
+  assert.ok(/^\d+\.\d{6}$/.test(String(letterRow?.ts ?? "")), `letters.ts must be 6-digit zero-padded: ${letterRow?.ts}`);
+  assert.equal(deliveryRow?.session, childKey, "non-opened session.message must insert into letter_deliveries");
+  assert.equal(wrongEntryRow, undefined, "non-opened session.message must NOT insert into entries table");
+
+  // 4. `session.read` (`chat_read`)
+  const readRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.read",
+    tool: "chat_read",
+    args: { chat: childKey },
+  });
+  const readText = String(readRes.result?.text ?? "");
+  assert.ok(readText.includes("Initial prompt w17f2_e2e_needle"), readText);
+  assert.ok(readText.includes("Follow-up message from leader"), readText);
+
+  // 5. `session.configure`
+  const cfgRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.configure",
+    chat: childKey,
+    change: { model: "gemini-4-neon", effort: "high", speed: "fast" },
+    project: "Monoid",
+  });
+  assert.ok(String(cfgRes.result?.text ?? "").includes("gemini-4-neon"), JSON.stringify(cfgRes.result));
+
+  // 6. `search.query`
+  const searchRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "search.query",
+    query: "w17f2_e2e_needle",
+    limit: 5,
+  });
+  const searchJson = JSON.stringify(searchRes.result);
+  assert.ok(searchJson.includes('"kind":"message"'), searchJson);
+  assert.ok(searchJson.includes('"kind":"skill"'), searchJson);
+  assert.ok(searchJson.includes('"kind":"memory"'), searchJson);
+
+  // 7. `skill.read` + path traversal & symlink escape rejection
+  const skRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "skill.read",
+    name: "e2e-skill",
+    file: "ref.md",
+  });
+  assert.ok(String(skRes.result?.text ?? "").includes("Extra ref content"), JSON.stringify(skRes.result));
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "skill.read", name: "e2e-skill", file: "../MEMORY.md" }),
+    /Markdown|invalid/i,
+  );
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "skill.read", name: "e2e-skill", file: "escape.md" }),
+    /No skill|not found|no such|symlink|refused/i,
+  );
+
+  // 8. `memory.get` (excludes 0600 private.key, and stores blobs in Node-compatible `share/memory/blobs/<hash>`)
+  const memRes = await peerRpc(peerEp, stationId, meshAddr, ws, { method: "memory.get" });
+  const memJson = JSON.stringify(memRes.result);
+  assert.ok(memJson.includes("MEMORY.md"), memJson);
+  assert.ok(memJson.includes("skills/e2e-skill/SKILL.md"), memJson);
+  assert.equal(memJson.includes("private.key"), false, "0600 file must not sync");
+  const memHash = (memRes.result?.files as Record<string, { hash?: string }> | undefined)?.["MEMORY.md"]?.hash ?? "";
+  assert.ok(memHash.length === 64 && existsSync(join(data, "share", "memory", "blobs", memHash)), `expected Node-compatible share/memory/blobs/${memHash}`);
+
+  // 9. `vault.*`, `connect.*`, `outflow.read` (`readops_usage`), `login.call` (zero fake success checks)
+  const vCap = await peerRpc(peerEp, stationId, meshAddr, ws, { method: "vault.capabilities" });
+  assert.equal(vCap.result?.timeouts, true);
+  // Unsupported vault.run delivery mode (`file`) must error explicitly
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, {
+      method: "vault.run",
+      id: "x_01ABCDEFGHJKLMNPQRSTVWXYZ0",
+      session: "leader-sess-1",
+      command: "echo hi",
+      mode: "file",
+      grant: "g-1",
+      secret: { kind: "token", name: "s", fields: { value: "secret123" } },
+    }),
+    /not supported/i,
+  );
+  const cHolds = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "connect.holds",
+    connect: { id: "c-none", origin: stationId },
+  });
+  assert.equal(cHolds.result?.holds, false);
+  const cBots = await peerRpc(peerEp, stationId, meshAddr, ws, { method: "connect.bots", bots: ["U12345"] });
+  assert.equal(cBots.result?.ok, true);
+  // `connect.take` must explicitly error (never fake `{ok: true}`)
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, {
+      method: "connect.take",
+      connect: { id: "slack-1", origin: stationId },
+      entry: { kind: "slack", workspace: ws },
+    }),
+    /not supported/i,
+  );
+  // `outflow.read` delegates to real `readops_usage` (`outflowMessages` returns real messages; `outflowChats` returns real index-pending error)
+  const dbTid = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true });
+  const threadRow = dbTid.prepare("SELECT id FROM threads WHERE home = ?").get(childKey) as { id?: number } | undefined;
+  dbTid.close();
+  assert.ok(typeof threadRow?.id === "number" && threadRow.id > 0, "created chat thread id");
+  const outMsgs = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "outflow.read",
+    op: "outflowMessages",
+    args: { thread: threadRow!.id, after: 0, limit: 20 },
+  });
+  const outMsgsText = outMsgs.binary ? outMsgs.binary.toString("utf8") : JSON.stringify(outMsgs.result ?? {});
+  assert.ok(outMsgsText.includes("Follow-up message from leader"), `outflowMessages must return real thread messages: ${outMsgsText}`);
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "outflow.read", op: "outflowChats", args: { limit: 10 } }),
+    /outflow chat order is still being prepared/i,
+  );
+  // `login.call` without `command` or `id` must error (zero fake "Active logins: N")
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "login.call", session: "leader-sess-1", args: { action: "status" } }),
+    /command/i,
+  );
+  // `login.told` without a matching remote login for `(peer, ws, session)` MUST be rejected (no arbitrary session injection!)
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "login.told", session: childKey, login: "fake-login-id", text: "injected" }),
+    /no matching remote login/i,
+  );
+
+  // 10. `session.archive` + verify archived chat refuses new messages
+  const archRes = await peerRpc(peerEp, stationId, meshAddr, ws, { method: "session.archive", chat: childKey });
+  assert.ok(String(archRes.result?.text ?? "").includes("Archived"), JSON.stringify(archRes.result));
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "session.message", to: childKey, session: "leader-sess-1", text: "after archive" }),
+    /archived/i,
+  );
 
   wd.sendCtrl({ op: "stop" });
   assert.equal(await wd.waitExit(), 0, wd.stderr());

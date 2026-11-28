@@ -1168,6 +1168,7 @@ pub fn flush_deferred_mcp_starts(
   mcp_cb : station_http::ServerCallbacks,
   mcp_pending : station_whole::McpPendingTable,
   remote_outbox : station_whole::RemoteTaskOutbox,
+  peer_inbound : PeerInboundState,
 ) -> Unit {
   let intents = mcp_pending.drain_starts()
   if intents.length() == 0 {
@@ -1268,8 +1269,16 @@ pub fn flush_deferred_mcp_starts(
         rpc_req,
         fn(res : Result[base_codec::Json, String]) -> Unit {
           let reply = match res {
-            Ok(base_codec::Json::Str(s)) => station_tools::text_reply(s)
-            Ok(v) => station_tools::text_reply(base_codec::json_stringify(v))
+            Ok(v) => {
+              match pi_extract_login_id_from_rpc_reply(v) {
+                Some(lid) => pi_register_remote_login(peer_inbound, intent.peer_id, intent.caller_ws, intent.session, lid)
+                None => ()
+              }
+              match v {
+                base_codec::Json::Str(s) => station_tools::text_reply(s)
+                _ => station_tools::text_reply(base_codec::json_stringify(v))
+              }
+            }
             Err(e) => station_tools::error_reply(e)
           }
           complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)

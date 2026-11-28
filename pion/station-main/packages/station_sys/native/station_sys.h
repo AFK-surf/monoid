@@ -318,6 +318,16 @@ int32_t sts_publish_noreplace_under_nofollow(
     const char *root,
     const char *src_rel,
     const char *dst_rel);
+int32_t sts_publish_replace_under_nofollow(
+    const char *root,
+    const char *src_rel,
+    const char *dst_rel);
+int32_t sts_write_atomic_under_nofollow(
+    const char *root,
+    const char *rel,
+    const uint8_t *data,
+    int64_t len,
+    int32_t mode);
 int32_t sts_unlink_under_nofollow(const char *root, const char *rel);
 
 // Pure C11 V8 String.prototype.toLowerCase() (1:1 aligned with `jscase::lower`).

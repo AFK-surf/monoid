@@ -2688,6 +2688,39 @@ int main(void) {
         assert(sts_unlink_under_nofollow(rdir, "sub/final.txt") == 0);
         assert(sts_unlink_under_nofollow(rdir, "sub/existing.txt") == 0);
 
+        /* W17F-2 R5: dirfd-anchored atomic replace publish (`sts_publish_replace_under_nofollow`) */
+        assert(sts_create_excl_under_nofollow(rdir, "sub/rep.part", 0600) == 0);
+        const uint8_t rep_v1[] = "REPLACED_V1";
+        assert(sts_write_at_under_nofollow(rdir, "sub/rep.part", rep_v1, 11, 0, 1) == 0);
+        write_file_str(existing, "BEFORE");
+        assert(sts_publish_replace_under_nofollow(rdir, "sub/rep.part", "symdir/escape.txt") == -5);
+        assert(sts_publish_replace_under_nofollow(rdir, "sub/rep.part", "sub/existing.txt") == 0);
+        rlen = 0;
+        rerr = 0;
+        char *rep_read = (char *)sts_read_file_strict(existing, &rlen, &rerr);
+        assert(rep_read != NULL && rerr == 0 && rlen == 11 && memcmp(rep_read, "REPLACED_V1", 11) == 0);
+        sts_free(rep_read);
+        assert(sts_unlink_under_nofollow(rdir, "sub/rep.part") == -2);
+        assert(sts_unlink_under_nofollow(rdir, "sub/existing.txt") == 0);
+
+        /* W17F-2 R6: dirfd-anchored atomic write (`sts_write_atomic_under_nofollow`) creating nested parents via mkdirat */
+        const uint8_t aw_v1[] = "ATOMIC_NESTED_V1";
+        assert(sts_write_atomic_under_nofollow(rdir, "nested/deep/file.md", aw_v1, 16, 0644) == 0);
+        assert(sts_write_atomic_under_nofollow(rdir, "symdir/escape.md", aw_v1, 16, 0644) == -5);
+        char nested_p[512];
+        snprintf(nested_p, sizeof(nested_p), "%s/nested/deep/file.md", rdir);
+        rlen = 0;
+        rerr = 0;
+        char *aw_read = (char *)sts_read_file_strict(nested_p, &rlen, &rerr);
+        assert(aw_read != NULL && rerr == 0 && rlen == 16 && memcmp(aw_read, "ATOMIC_NESTED_V1", 16) == 0);
+        sts_free(aw_read);
+        assert(sts_unlink_under_nofollow(rdir, "nested/deep/file.md") == 0);
+        char nested_d1[512], nested_d2[512];
+        snprintf(nested_d2, sizeof(nested_d2), "%s/nested/deep", rdir);
+        snprintf(nested_d1, sizeof(nested_d1), "%s/nested", rdir);
+        assert(rmdir(nested_d2) == 0);
+        assert(rmdir(nested_d1) == 0);
+
         /* R4 P1-1: single-open streaming handles (open_ro_under_nofollow + create_excl_open + pwrite + async fsync_close) */
         int32_t rw_err = 0;
         int64_t rwh = sts_create_excl_open_under_nofollow(rdir, "sub/stream.part", 0600, &rw_err);

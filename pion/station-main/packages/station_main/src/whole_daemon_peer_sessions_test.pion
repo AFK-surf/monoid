@@ -1,0 +1,183 @@
+// Wave 17F-2 Pure Pion Unit Tests for `whole_daemon_peer_sessions.pion` (zero C FFI so `pionc test` links cleanly).
+// Full live SQLite + disk + mesh binary E2E is verified in `station/side/pion-station-whole-e2e.test.ts`.
+
+import "base_codec"
+
+fn wdps_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_peer_sessions_test failed: " + msg)
+  }
+}
+
+test "w17f2 daemon: vault.capabilities / vault.revoke / vault.used / vault.done (peer, ws, id) ownership & termination state machine" {
+  let state = PeerInboundState::new()
+
+  // `vault.capabilities`
+  match handle_vault_peer_rpc_pure(state, "peer-a", "ws-1", "vault.capabilities", base_codec::json_obj([])) {
+    Some(Ok(j)) => wdps_assert(pi_bool(j, "timeouts"), "vault.capabilities returns timeouts: true")
+    _ => panic("vault.capabilities failed")
+  }
+
+  // Register an incoming run under `(peer-a, ws-1, cmd_id)`:
+  // - peer-b cannot revoke it
+  // - peer-a in ws-2 (cross-workspace!) CANNOT revoke or finish it
+  // - peer-a in ws-1 CAN revoke it
+  let cmd_id = "x_01ABCDEFGHJKLMNPQRSTVWXYZ0"
+  match pi_vault_start_run(state, "peer-a", "ws-1", cmd_id, "sess-1", "g-1", 2000000000L) {
+    Ok(()) => ()
+    Err(e) => panic("pi_vault_start_run failed: " + e)
+  }
+  match handle_vault_peer_rpc_pure(state, "peer-b", "ws-1", "vault.revoke", base_codec::json_obj([("id", base_codec::json_str(cmd_id))])) {
+    Some(Err(_)) => ()
+    _ => panic("peer-b must not revoke peer-a's run")
+  }
+  match handle_vault_peer_rpc_pure(state, "peer-a", "ws-2", "vault.revoke", base_codec::json_obj([("id", base_codec::json_str(cmd_id))])) {
+    Some(Err(_)) => ()
+    _ => panic("cross-workspace revoke (ws-2) must not touch ws-1 run")
+  }
+  wdps_assert(pi_vault_finish_run(state, "peer-a", "ws-2", cmd_id).is_none(), "cross-workspace finish_run must not remove ws-1 run")
+  match handle_vault_peer_rpc_pure(state, "peer-a", "ws-1", "vault.revoke", base_codec::json_obj([("id", base_codec::json_str(cmd_id))])) {
+    Some(Ok(j)) => wdps_assert(pi_bool(j, "ok"), "peer-a ws-1 revoke ok")
+    _ => panic("peer-a ws-1 revoke failed")
+  }
+
+  // `vault.used` and `vault.done` enforce `(peer, ws, id)` ownership
+  state.vault_away.set(pi_vault_key("peer-a", "ws-1", "away-1"), AwayVaultEntry::{ peer: "peer-a", ws: "ws-1", until_sec: 1999999999L })
+  match handle_vault_peer_rpc_pure(state, "peer-b", "ws-1", "vault.used", base_codec::json_obj([("id", base_codec::json_str("away-1"))])) {
+    Some(Err(_)) => ()
+    _ => panic("peer-b must not query peer-a's away run")
+  }
+  match handle_vault_peer_rpc_pure(state, "peer-a", "ws-2", "vault.used", base_codec::json_obj([("id", base_codec::json_str("away-1"))])) {
+    Some(Err(_)) => ()
+    _ => panic("cross-workspace vault.used must be rejected")
+  }
+  match handle_vault_peer_rpc_pure(state, "peer-a", "ws-1", "vault.used", base_codec::json_obj([("id", base_codec::json_str("away-1"))])) {
+    Some(Ok(j)) => wdps_assert(pi_i64(j, "until", 0L) == 1999999999L, "vault.used returns until")
+    _ => panic("vault.used failed")
+  }
+  match handle_vault_peer_rpc_pure(state, "peer-a", "ws-1", "vault.done", base_codec::json_obj([("id", base_codec::json_str("away-1"))])) {
+    Some(Ok(j)) => wdps_assert(pi_bool(j, "ok"), "vault.done returns ok")
+    _ => panic("vault.done failed")
+  }
+  match handle_vault_peer_rpc_pure(state, "peer-a", "ws-1", "vault.done", base_codec::json_obj([("id", base_codec::json_str("away-1"))])) {
+    Some(Err(_)) => ()
+    _ => panic("duplicate vault.done must error")
+  }
+
+  // Termination state machine: SIGTERM followed by lead exit MUST still require pgroup SIGKILL before close
+  wdps_assert(!pi_vault_needs_pgid_sigkill(VaultTermState::Running, false), "Running needs no SIGKILL")
+  wdps_assert(pi_vault_needs_pgid_sigkill(VaultTermState::Terminating(5000L), false), "Terminating MUST SIGKILL pgroup before close")
+  wdps_assert(!pi_vault_needs_pgid_sigkill(VaultTermState::Terminating(5000L), true), "already sigkilled needs no duplicate")
+  wdps_assert(pi_vault_needs_pgid_sigkill(VaultTermState::ForceKilling(7000L), false), "ForceKilling MUST SIGKILL pgroup before close")
+}
+
+test "w17f2 daemon: connect known id parsing and event_id disjoint range" {
+  wdps_assert(PEER_VAULT_EV_BASE == (18L << 32), "disjoint event_id base 18 << 32")
+  wdps_assert(PEER_VAULT_EV_END == (19L << 32), "disjoint event_id end 19 << 32")
+
+  let req_local = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("slack-1")), ("origin", base_codec::json_str("st-here"))])),
+  ])
+  match pi_parse_known_connect(req_local, "st-here") {
+    Some((id, origin, local_id)) => {
+      wdps_assert(id == "slack-1" && origin == "st-here" && local_id == "slack-1", "local origin connect id")
+    }
+    None => panic("expected Some for local connect")
+  }
+
+  let req_remote = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("slack-1")), ("origin", base_codec::json_str("st-other"))])),
+  ])
+  match pi_parse_known_connect(req_remote, "st-here") {
+    Some((id, origin, local_id)) => {
+      wdps_assert(id == "slack-1" && origin == "st-other" && local_id == "slack-1@st-other", "remote origin connect id")
+    }
+    None => panic("expected Some for remote connect")
+  }
+
+  wdps_assert(pi_parse_known_connect(base_codec::json_obj([]), "st-here").is_none(), "missing connect returns None")
+
+  // `pi_config_holds_connect` checks config connects with workspace isolation
+  let cfg = base_codec::json_obj([
+    (
+      "connects",
+      base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("slack-1")), ("workspace", base_codec::json_str("ws-a"))]),
+        base_codec::json_obj([("id", base_codec::json_str("feishu-home"))]),
+      ]),
+    ),
+  ])
+  wdps_assert(pi_config_holds_connect(cfg, "ws-home", "ws-a", "slack-1"), "holds slack-1 in ws-a")
+  wdps_assert(!pi_config_holds_connect(cfg, "ws-home", "ws-b", "slack-1"), "does not hold slack-1 in ws-b")
+  wdps_assert(pi_config_holds_connect(cfg, "ws-home", "ws-home", "feishu-home"), "defaults connect workspace to home_ws")
+  wdps_assert(!pi_config_holds_connect(cfg, "ws-home", "ws-a", "feishu-home"), "home connect not in ws-a")
+
+  // `pi_is_routed_connect` enforces Slack/Feishu AND non-single-session
+  wdps_assert(pi_is_routed_connect("slack:T123", false), "slack multi-session is routed")
+  wdps_assert(pi_is_routed_connect("feishu:F123", false), "feishu multi-session is routed")
+  wdps_assert(!pi_is_routed_connect("slack:T123", true), "slack single-session is not routed")
+  wdps_assert(!pi_is_routed_connect("group:G123", false), "group is not routed")
+  wdps_assert(!pi_is_routed_connect("comma:C123", false), "comma is not routed")
+
+  // `VaultOutputCap` (backed by `station_vault::Scrubber`) scrubs raw, base64-encoded, and URL-encoded secrets
+  // split across arbitrary chunk boundaries BEFORE truncating, and truncates safely on UTF-8 codepoint boundaries.
+  let secret = "sk_live_a+b/c=123456"
+  let secrets = [secret]
+  // Raw cross-chunk
+  let vbuf = VaultOutputCap::new(secrets, 28)
+  pi_vault_buf_push(vbuf, "prefix-sk_live_a+b/".to_bytes())
+  pi_vault_buf_push(vbuf, "c=123456-tail-overflow-1234567890".to_bytes())
+  let (scrubbed, cut) = pi_vault_buf_finish(vbuf)
+  wdps_assert(!scrubbed.contains("sk_live"), "cross-chunk raw secret must be scrubbed before truncation: " + scrubbed)
+  wdps_assert(cut, "truncated flag set when scrubbed output exceeds max_len")
+
+  // Base64-encoded secret split across chunks ("c2tfbGl2ZV9hK2IvYz0xMjM0NTY=")
+  let vbuf_b64 = VaultOutputCap::new(secrets, 256)
+  pi_vault_buf_push(vbuf_b64, "hdr=c2tfbGl2ZV9hK2".to_bytes())
+  pi_vault_buf_push(vbuf_b64, "IvYz0xMjM0NTY=&ok=1".to_bytes())
+  let (sc_b64, _) = pi_vault_buf_finish(vbuf_b64)
+  wdps_assert(!sc_b64.contains("c2tfbGl2"), "cross-chunk base64 secret must be scrubbed: " + sc_b64)
+  wdps_assert(sc_b64.contains(station_vault::HIDDEN) && sc_b64.contains("&ok=1"), "base64 replaced with HIDDEN: " + sc_b64)
+
+  // URL-encoded secret split across chunks ("sk_live_a%2Bb%2Fc%3D123456")
+  let vbuf_url = VaultOutputCap::new(secrets, 256)
+  pi_vault_buf_push(vbuf_url, "q=sk_live_a%2Bb%2F".to_bytes())
+  pi_vault_buf_push(vbuf_url, "c%3D123456&z=1".to_bytes())
+  let (sc_url, _) = pi_vault_buf_finish(vbuf_url)
+  wdps_assert(!sc_url.contains("sk_live"), "cross-chunk URL-encoded secret must be scrubbed: " + sc_url)
+  wdps_assert(sc_url.contains(station_vault::HIDDEN) && sc_url.contains("&z=1"), "URL-encoded replaced with HIDDEN: " + sc_url)
+
+  // UTF-8 codepoint-safe truncation + contiguous prefix invariant (Codex R6-4):
+  // Once `max_len` (7 bytes) is reached while pushing "中"(3B) + "文"(3B) + "测"(3B) + "a"(1B),
+  // ALL subsequent bytes ("a") MUST be discarded — never filling the 1-byte gap to yield "中文a"!
+  let (utf8_cut, was_cut) = pi_utf8_truncate("中文测试", 7)
+  wdps_assert(was_cut && utf8_cut == "中文", "UTF-8 truncation must not split mid-codepoint: " + utf8_cut)
+  let vbuf_utf8 = VaultOutputCap::new([], 7)
+  pi_vault_buf_push(vbuf_utf8, "中".to_bytes())
+  pi_vault_buf_push(vbuf_utf8, "文".to_bytes())
+  pi_vault_buf_push(vbuf_utf8, "测".to_bytes())
+  pi_vault_buf_push(vbuf_utf8, "a".to_bytes())
+  let (u_out, u_cut) = pi_vault_buf_finish(vbuf_utf8)
+  wdps_assert(u_cut && u_out == "中文", "contiguous byte prefix must discard post-cap 'a' and trim split UTF-8: " + u_out)
+
+  // Remote `login.call` ID extraction: both Pion single-line and Node multi-line `JSON.stringify(..., null, 2)` replies
+  let login_reply_single = base_codec::json_obj([
+    ("text", base_codec::json_str("{\"id\":\"lg-99\",\"state\":\"running\"}\nWaiting for user")),
+  ])
+  wdps_assert(pi_extract_login_id_from_rpc_reply(login_reply_single) == Some("lg-99"), "extracts login id from Pion single-line reply")
+  let login_reply_node_multiline = base_codec::json_obj([
+    (
+      "text",
+      base_codec::json_str(
+        "{\n  \"id\": \"lg-node-42\",\n  \"note\": \"brace } and \\\"quote\\\" inside\",\n  \"state\": \"running\"\n}\nOpen https://example.com to continue",
+      ),
+    ),
+  ])
+  wdps_assert(
+    pi_extract_login_id_from_rpc_reply(login_reply_node_multiline) == Some("lg-node-42"),
+    "extracts login id from Node multi-line indented JSON reply",
+  )
+  let st_login = PeerInboundState::new()
+  pi_register_remote_login(st_login, "peer-x", "ws-1", "sess-1", "lg-node-42")
+  wdps_assert(st_login.remote_logins.contains(pi_remote_login_key("peer-x", "ws-1", "sess-1", "lg-node-42")), "registers remote_logins key")
+}
