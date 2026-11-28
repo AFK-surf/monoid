@@ -652,10 +652,22 @@ test "w17j: WholeCore startup reconciles zombie small tasks via SQLite jobs tabl
     false,
   )
   let tid_zq = station_jobs::remote_task_id("ws-main", "peer-a", "sess-z", "k-zq")
+  let jid_zq = "remote_" + tid_zq
   let _ = (job_fs.mkdir_p)(data_dir + "/remote/incoming/" + tid_zq)
   let _ = (job_fs.write_file_mode)(
     data_dir + "/remote/incoming/" + tid_zq + "/task.json",
-    "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-zq\",\"state\":\"queued\",\"spec\":{\"name\":\"zq\",\"command\":\"echo q\",\"small\":true}}".to_bytes(),
+    ("{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-zq\",\"job_id\":\"" + jid_zq + "\",\"state\":\"queued\",\"spec\":{\"name\":\"zq\",\"command\":\"echo q\",\"small\":true}}").to_bytes(),
+    384,
+    false,
+  )
+
+  // Also place a Node-format task.json (NO state, NO job_id) whose SQLite row is `stopped`
+  let tid_node_stop = station_jobs::remote_task_id("ws-main", "peer-a", "sess-z", "k-node-stop")
+  let jid_node_stop = "remote_" + tid_node_stop
+  let _ = (job_fs.mkdir_p)(data_dir + "/remote/incoming/" + tid_node_stop)
+  let _ = (job_fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid_node_stop + "/task.json",
+    "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-node-stop\",\"spec\":{\"name\":\"ns\",\"command\":\"echo ns\"}}".to_bytes(),
     384,
     false,
   )
@@ -664,11 +676,13 @@ test "w17j: WholeCore startup reconciles zombie small tasks via SQLite jobs tabl
   let _ = core.remote.adopt_existing(320010L)
   let _ = core.remote.adopt_incoming_tasks(
     320010L,
-    lookup_job=Some(fn(jid : String) -> Option[(String, Option[Int], Option[Int64])] {
+    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
       if jid == jid_sql {
-        Some(("exited", Some(0), Some(319500L)))
+        Ok(Some(("exited", Some(0), Some(319500L))))
+      } else if jid == jid_node_stop {
+        Ok(Some(("stopped", None, Some(319600L))))
       } else {
-        None
+        Ok(None)
       }
     }),
   )
@@ -688,10 +702,61 @@ test "w17j: WholeCore startup reconciles zombie small tasks via SQLite jobs tabl
     panic("expected k-sql job.exitCode == 0")
   }
 
-  // 2. Mirror `job-m` is listed and NOT busy (`refuse_mirror_busy` allows it)
+  // 1b. Node-format task.json (no state/job_id) + SQLite stopped -> task.get shows stopped + endedAt, task.start does NOT re-run!
+  let g_ns = match core.handle_peer_rpc("peer-a", "ws-main", "task.get", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-node-stop")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.get k-node-stop failed: " + e)
+  }
+  if w17f1_str_field(w17f1_obj_field(g_ns, "job"), "state") != "stopped" {
+    panic("expected k-node-stop job.state == stopped")
+  }
+  if w17f1_num_field(w17f1_obj_field(g_ns, "job"), "endedAt") != 319600.0 {
+    panic("expected k-node-stop job.endedAt == 319600")
+  }
+  let st_ns = match core.handle_peer_rpc("peer-a", "ws-main", "task.start", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-node-stop")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.start k-node-stop failed: " + e)
+  }
+  if w17f1_str_field(w17f1_obj_field(st_ns, "job"), "state") != "stopped" {
+    panic("task.start on stopped Node task must NOT re-run it")
+  }
+
+  // 2. Zombie `k-zrun` returns non-null `job` with state=failed & endedAt != null
+  let g_zr = match core.handle_peer_rpc("peer-a", "ws-main", "task.get", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-zrun")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.get k-zrun failed: " + e)
+  }
+  if w17f1_str_field(w17f1_obj_field(g_zr, "job"), "state") != "failed" {
+    panic("P1-3: zombie k-zrun must return non-null job with state=failed")
+  }
+  if w17f1_num_field(w17f1_obj_field(g_zr, "job"), "endedAt") <= 0.0 {
+    panic("P1-3: zombie k-zrun must have endedAt > 0")
+  }
+
+  // 2b. Mirror `job-m` is PendingRelease after zombie `k-zrun` reconcile -> refused until `task.collected`, then allowed!
+  match refuse_mirror_busy(core.remote, "ws-main", "peer-a", "sess-z", "k-fresh", "job-m") {
+    Ok(_) => panic("P1-5: job-m must be refused while k-zrun has uncollected results")
+    Err(_) => ()
+  }
+  let _ = match core.handle_peer_rpc("peer-a", "ws-main", "task.collected", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-zrun")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.collected k-zrun failed: " + e)
+  }
   match refuse_mirror_busy(core.remote, "ws-main", "peer-a", "sess-z", "k-fresh", "job-m") {
     Ok(_) => ()
-    Err(e) => panic("job-m should not be busy after zombie reconcile: " + e)
+    Err(e) => panic("job-m should be released after task.collected: " + e)
   }
 
   // 3. Submit a brand-new `small: true` task and start it -> MUST immediately run (job != null, state == running)

@@ -10,6 +10,7 @@ import "nodepath"
 import "station_jobs"
 import "station_ops"
 import "station_rules_bridge"
+import "station_screens"
 import "station_sessions"
 import "station_sys"
 
@@ -940,4 +941,242 @@ pub fn handle_whole_core_task_rpc(
     return Some(Ok(form::Json::Obj([("closed", form::Json::Bool(closed))])))
   }
   None
+}
+
+fn w17j_selftest_str_field(v : form::Json, key : String) -> String {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(form::Json::Str(s)) => s
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+fn w17j_selftest_num_field(v : form::Json, key : String) -> Double {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(form::Json::Num(n)) => n
+      _ => -1.0
+    }
+    _ => -1.0
+  }
+}
+
+fn w17j_selftest_obj_field(v : form::Json, key : String) -> form::Json {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(x) => x
+      None => form::Json::Null
+    }
+    _ => form::Json::Null
+  }
+}
+
+/// Real SQLite + Real FS E2E selftest for Wave 17J (`WholeCore::open_after_predecessor_gone`).
+pub fn run_w17j_sqlite_selftest(root_tmp : String) -> Result[Unit, String] {
+  let data_dir = root_tmp + "/w17j-sqlite-data"
+  let drive_dir = root_tmp + "/w17j-sqlite-drive"
+  let _ = station_sys::mkdir_p(data_dir)
+  let _ = station_sys::mkdir_p(drive_dir)
+  let _ = station_sys::write_file_atomic(data_dir + "/config.json", "{}\n".to_bytes(), 384)
+
+  let ws = "ws-w17j"
+  let peer = "peer-w17j"
+  let sess = "sess-w17j"
+  let rid = station_jobs::remote_room_id_v2(ws, peer, sess)
+  let room_dir = data_dir + "/remote/sessions/" + rid
+  let _ = station_sys::mkdir_p(room_dir + "/mirrors")
+  let _ = station_sys::mkdir_p(room_dir + "/work/job-m")
+  let _ = station_sys::write_file_atomic(room_dir + "/mirrors/job-m.json", "{\"version\":1,\"files\":{}}\n".to_bytes(), 384)
+
+  // 1. Node-format task.json (NO state, NO job_id) + SQLite `stopped` row
+  let tid_stop = station_jobs::remote_task_id(ws, peer, sess, "k-node-stop")
+  let jid_stop = "remote_" + tid_stop
+  let _ = station_sys::mkdir_p(data_dir + "/remote/incoming/" + tid_stop)
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/remote/incoming/" + tid_stop + "/task.json",
+    "{\"workspace\":\"ws-w17j\",\"station\":\"peer-w17j\",\"session\":\"sess-w17j\",\"key\":\"k-node-stop\",\"spec\":{\"name\":\"ns\",\"command\":\"echo ns\"}}\n".to_bytes(),
+    384,
+  )
+
+  // 2. Node-format task.json with `safe: true`, `mirror: "job-m"`, uncollected + SQLite `exited 0` row
+  let tid_safe = station_jobs::remote_task_id(ws, peer, sess, "k-safe-m")
+  let jid_safe = "remote_" + tid_safe
+  let _ = station_sys::mkdir_p(data_dir + "/remote/incoming/" + tid_safe)
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/remote/incoming/" + tid_safe + "/task.json",
+    "{\"workspace\":\"ws-w17j\",\"station\":\"peer-w17j\",\"session\":\"sess-w17j\",\"key\":\"k-safe-m\",\"mirror\":\"job-m\",\"safe\":true,\"spec\":{\"name\":\"sm\",\"command\":\"echo sm\",\"dir\":\"/src/job-m\"}}\n".to_bytes(),
+    384,
+  )
+
+  // 3. Zombie `running` + `pushed: "abc123"` + `small: true` (no SQLite row, no exit file)
+  let tid_z = station_jobs::remote_task_id(ws, peer, sess, "k-zrun-pushed")
+  let _ = station_sys::mkdir_p(data_dir + "/remote/incoming/" + tid_z)
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/remote/incoming/" + tid_z + "/task.json",
+    "{\"workspace\":\"ws-w17j\",\"station\":\"peer-w17j\",\"session\":\"sess-w17j\",\"key\":\"k-zrun-pushed\",\"state\":\"running\",\"pushed\":\"abc123\",\"spec\":{\"name\":\"zp\",\"command\":\"echo zp\",\"small\":true}}\n".to_bytes(),
+    384,
+  )
+
+  // Seed real SQLite `stillfail.db` with `jobs` rows before `WholeCore::open_after_predecessor_gone`
+  let seed_store = WholeStore::new_pre_handover_with_sep(data_dir, "/")
+  match seed_store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => return Err("w17j seed store open failed: " + e)
+  }
+  match seed_store.require_open() {
+    Ok(st_db) => {
+      match st_db.db.run(
+        "INSERT OR REPLACE INTO jobs (id, session_key, name, command, cwd, token, state, exit_code, started_at, ended_at, restarts, log, watch) VALUES (?1, 'remote:ws-w17j:peer-w17j:sess-w17j', 'ns', 'echo ns', '/tmp', 'tok-ns', 'stopped', NULL, 319000, 319600, 0, '', 0)",
+        [base_codec::json_str(jid_stop)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("w17j seed jid_stop failed: " + e.message)
+      }
+      match st_db.db.run(
+        "INSERT OR REPLACE INTO jobs (id, session_key, name, command, cwd, token, state, exit_code, started_at, ended_at, restarts, log, watch) VALUES (?1, 'remote:ws-w17j:peer-w17j:sess-w17j', 'sm', 'echo sm', '/tmp', 'tok-sm', 'exited', 0, 319000, 319700, 0, '', 0)",
+        [base_codec::json_str(jid_safe)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("w17j seed jid_safe failed: " + e.message)
+      }
+    }
+    Err(e) => return Err("w17j seed require_open failed: " + e)
+  }
+  seed_store.close()
+
+  // Boot real `WholeCore` and run `open_after_predecessor_gone` against real SQLite!
+  let next_pid = [7000]
+  let fake_proc = station_jobs::ProcBackend::{
+    spawn_proc: fn(_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      next_pid[0] = next_pid[0] + 1
+      let p = next_pid[0]
+      Ok(station_sys::ChildProcess::{ handle: p.to_int64(), pid: p })
+    },
+    kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int { 0 },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { 0 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(1000L) },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("w17j-sqlite-tok-0123456789abcdef0123456789") },
+  }
+  let cfg = WholeCoreConfig::{
+    station_id: "st-w17j-sqlite",
+    station_build: "0.1.12095",
+    data_dir: data_dir,
+    drive_roots: [drive_dir],
+    drive_protected: [data_dir],
+    assets_dir: data_dir + "/assets",
+    runner_bin: "/bin/true",
+    mcp_port: 0,
+    home_workspace: ws,
+    allowed_workspaces: [ws],
+    rig_workspaces: [],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  }
+  let core = WholeCore::init_pre_handover_with_deps(
+    cfg,
+    station_screens::MemDriveFs::new().fs(),
+    None,
+    station_jobs::sys_fs(),
+    fake_proc,
+    fn(n : Int) -> Result[Bytes, String] {
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = ((i + 13) & 0xFF) as Byte
+      }
+      Ok(b)
+    },
+    None,
+    fn() -> Int64 { 320000L },
+    held_rig=false,
+  )
+  match core.open_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, now_ms=320000L) {
+    Ok(_) => ()
+    Err(e) => return Err("w17j open_after_predecessor_gone failed: " + e)
+  }
+
+  // Assert 1: Node-format task.json (no state/job_id) + SQLite `stopped` -> `task.get` shows `stopped` + `endedAt=319600`, `task.start` does NOT re-run
+  let g_stop = match core.handle_peer_rpc(peer, ws, "task.get", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-node-stop")),
+  ]), 320001L) {
+    Ok(v) => v
+    Err(e) => return Err("w17j sqlite task.get k-node-stop failed: " + e)
+  }
+  if w17j_selftest_str_field(w17j_selftest_obj_field(g_stop, "job"), "state") != "stopped" {
+    return Err("w17j sqlite: k-node-stop expected state=stopped")
+  }
+  if w17j_selftest_num_field(w17j_selftest_obj_field(g_stop, "job"), "endedAt") != 319600.0 {
+    return Err("w17j sqlite: k-node-stop expected endedAt=319600")
+  }
+  let st_stop = match core.handle_peer_rpc(peer, ws, "task.start", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-node-stop")),
+  ]), 320002L) {
+    Ok(v) => v
+    Err(e) => return Err("w17j sqlite task.start k-node-stop failed: " + e)
+  }
+  if w17j_selftest_str_field(w17j_selftest_obj_field(st_stop, "job"), "state") != "stopped" {
+    return Err("w17j sqlite: task.start on stopped Node task must not re-run")
+  }
+
+  // Assert 2: `safe: true` + `exited 0` + `mirror: "job-m"` -> PendingRelease until `task.collected`
+  match refuse_mirror_busy(core.remote, ws, peer, sess, "k-other", "job-m") {
+    Ok(_) => return Err("w17j sqlite: job-m must be refused while k-safe-m is uncollected")
+    Err(_) => ()
+  }
+  match core.handle_peer_rpc(peer, ws, "task.collected", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-safe-m")),
+  ]), 320003L) {
+    Ok(_) => ()
+    Err(e) => return Err("w17j sqlite task.collected k-safe-m failed: " + e)
+  }
+  match refuse_mirror_busy(core.remote, ws, peer, sess, "k-other", "job-m") {
+    Ok(_) => ()
+    Err(e) => return Err("w17j sqlite: job-m should be free after task.collected: " + e)
+  }
+
+  // Assert 3: Zombie `running` + `pushed` -> `failed` (NOT `exited`), non-null `job`, new `small: true` starts immediately
+  let g_z = match core.handle_peer_rpc(peer, ws, "task.get", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-zrun-pushed")),
+  ]), 320004L) {
+    Ok(v) => v
+    Err(e) => return Err("w17j sqlite task.get k-zrun-pushed failed: " + e)
+  }
+  if w17j_selftest_str_field(w17j_selftest_obj_field(g_z, "job"), "state") != "failed" {
+    return Err("w17j sqlite: k-zrun-pushed must be failed (not exited, not null)")
+  }
+  if w17j_selftest_num_field(w17j_selftest_obj_field(g_z, "job"), "endedAt") <= 0.0 {
+    return Err("w17j sqlite: k-zrun-pushed must have endedAt > 0")
+  }
+  match core.handle_peer_rpc(peer, ws, "task.prepare", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-fresh-small")),
+    ("spec", form::Json::Obj([
+      ("name", form::Json::Str("fs")),
+      ("command", form::Json::Str("echo fs")),
+      ("small", form::Json::Bool(true)),
+    ])),
+  ]), 320005L) {
+    Ok(_) => ()
+    Err(e) => return Err("w17j sqlite prepare k-fresh-small failed: " + e)
+  }
+  let st_f = match core.handle_peer_rpc(peer, ws, "task.start", form::Json::Obj([
+    ("session", form::Json::Str(sess)),
+    ("key", form::Json::Str("k-fresh-small")),
+  ]), 320006L) {
+    Ok(v) => v
+    Err(e) => return Err("w17j sqlite start k-fresh-small failed: " + e)
+  }
+  if w17j_selftest_str_field(w17j_selftest_obj_field(st_f, "job"), "state") != "running" {
+    return Err("w17j sqlite: new small task must start immediately with state=running")
+  }
+  core.shutdown()
+  Ok(())
 }

@@ -2321,12 +2321,13 @@ test "w17j: adopt_incoming_tasks reconciles zombie running/queued small tasks vi
     "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"key\":\"k-sql\",\"state\":\"running\",\"spec\":{\"name\":\"sql\",\"command\":\"echo s\",\"small\":true}}",
     t0,
   )
-  // 3. Zombie queued small task with no live JobRecord
+  // 3. Zombie queued small task WITH a dead job_id (no live JobRecord, no SQLite row)
   let tid_zq = remote_task_id("ws1", "peer1", "sess1", "k-zq")
+  let jid_zq = "remote_" + tid_zq
   mfs.put_dir("/data/remote/incoming/" + tid_zq, 1L, t0)
   mfs.put_file(
     "/data/remote/incoming/" + tid_zq + "/task.json",
-    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"key\":\"k-zq\",\"state\":\"queued\",\"spec\":{\"name\":\"zq\",\"command\":\"echo q\",\"small\":true}}",
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"key\":\"k-zq\",\"job_id\":\"" + jid_zq + "\",\"state\":\"queued\",\"spec\":{\"name\":\"zq\",\"command\":\"echo q\",\"small\":true}}",
     t0,
   )
   // 4. Fresh prepared task must STAY Prepared
@@ -2344,11 +2345,11 @@ test "w17j: adopt_incoming_tasks reconciles zombie running/queued small tasks vi
   let _ = rm.adopt_existing(t0 + 10L)
   let adopted = rm.adopt_incoming_tasks(
     t0 + 10L,
-    lookup_job=Some(fn(jid : String) -> Option[(String, Option[Int], Option[Int64])] {
+    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
       if jid == jid_sql {
-        Some(("exited", Some(0), Some(t0 + 5L)))
+        Ok(Some(("exited", Some(0), Some(t0 + 5L))))
       } else {
-        None
+        Ok(None)
       }
     }),
   )
@@ -2363,24 +2364,36 @@ test "w17j: adopt_incoming_tasks reconciles zombie running/queued small tasks vi
     None => panic("missing k-sql")
   }
   match rm.get_scoped("ws1", "peer1", "sess1", "k-zrun") {
-    Some(t) => expect(remote_task_state_str(t.state) == "failed", "k-zrun reconciled to failed")
+    Some(t) => {
+      expect(remote_task_state_str(t.state) == "failed", "k-zrun reconciled to failed")
+      expect(t.job_id is Some(_), "k-zrun job_id populated so task.get never returns job: null")
+      expect(t.pending_results, "k-zrun with mirror preserves pending_results until collected")
+    }
     None => panic("missing k-zrun")
   }
   match rm.get_scoped("ws1", "peer1", "sess1", "k-zq") {
-    Some(t) => expect(remote_task_state_str(t.state) == "failed", "k-zq reconciled to failed")
+    Some(t) => expect(remote_task_state_str(t.state) == "failed", "zombie k-zq with dead job_id reconciled to failed")
     None => panic("missing k-zq")
   }
   match rm.get_scoped("ws1", "peer1", "sess1", "k-prep") {
     Some(t) => expect(remote_task_state_str(t.state) == "prepared", "k-prep must remain prepared")
     None => panic("missing k-prep")
   }
-  // Mirror `job-m` must be Idle (not InUse) since zombie `k-zrun` was reconciled to Failed
+  // R2 P1-5: Mirror `job-m` must be PendingRelease (protecting uncollected results), then Idle after release!
   match rm.mirrors_map.get(mirror_compound_key(rid, "job-m")) {
-    Some(m) => expect(mirror_state_str(m.state) == "idle", "job-m mirror must be idle after zombie reconcile")
+    Some(m) => expect(mirror_state_str(m.state) == "pending_release", "job-m mirror must be pending_release until collected")
+    None => panic("job-m mirror missing")
+  }
+  match rm.release_scoped("ws1", "peer1", "sess1", "k-zrun") {
+    Ok(_) => ()
+    Err(e) => panic("release k-zrun failed: " + e)
+  }
+  match rm.mirrors_map.get(mirror_compound_key(rid, "job-m")) {
+    Some(m) => expect(mirror_state_str(m.state) == "idle", "job-m mirror idle after release")
     None => panic("job-m mirror missing")
   }
 
-  // Starting `k-prep` (small: true) must immediately run (not queued / job: null)!
+  // Starting `k-prep` (small: true) must immediately run (not blocked by zombie k-zrun or queued k-zq)!
   match rm.start_scoped("ws1", "peer1", "sess1", "k-prep", t0 + 20L) {
     Ok(t) => {
       expect(remote_task_state_str(t.state) == "running", "k-prep small task starts immediately")
@@ -2429,4 +2442,273 @@ test "w17j: adopt_incoming_tasks reconciles zombie running/queued small tasks vi
     Some(t) => expect(remote_task_state_str(t.state) == "failed", "orphan k-prep reconciled to failed by drain_queue")
     None => panic("missing k-prep")
   }
+}
+
+test "w17j R2: unified reconciliation order, pushed/DB-error/live-Pass2/relaunch/unknown-fields/clean-fail/sweep" {
+  let t0 = 80000L
+  let mfs = MemFs::new(t0)
+  let fs = mfs.to_port()
+  let rid = remote_room_id_v2("ws1", "peer1", "sess-r2")
+  let room_dir = "/data/remote/sessions/" + rid
+  mfs.put_dir(room_dir + "/mirrors", 1L, t0)
+  mfs.put_file(room_dir + "/session.json", "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r2\"}", t0)
+
+  // 1. P1-4 + P1-3 + P2-7: `running` + `pushed: "abc"` + `safe: true` + `sandbox: "g4"` + no SQLite row ->
+  //    MUST reconcile to `failed` (NOT `exited`), populate `job_id`, preserve `safe`/`sandbox`/`pushed` on disk!
+  let tid_pushed = remote_task_id("ws1", "peer1", "sess-r2", "k-pushed")
+  let p_pushed = "/data/remote/incoming/" + tid_pushed + "/task.json"
+  mfs.put_dir("/data/remote/incoming/" + tid_pushed, 1L, t0)
+  mfs.put_file(
+    p_pushed,
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r2\",\"key\":\"k-pushed\",\"state\":\"running\",\"pushed\":\"abc123\",\"safe\":true,\"sandbox\":\"g4\",\"spec\":{\"name\":\"p\",\"command\":\"echo p\",\"small\":true}}",
+    t0,
+  )
+
+  // 2. P2-6: `running` + SQLite returns `Err("SQLITE_BUSY")` -> MUST NOT overwrite `task.json` on disk!
+  let tid_busy = remote_task_id("ws1", "peer1", "sess-r2", "k-busy")
+  let jid_busy = "remote_" + tid_busy
+  let p_busy = "/data/remote/incoming/" + tid_busy + "/task.json"
+  let raw_busy = "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r2\",\"key\":\"k-busy\",\"state\":\"running\",\"marker\":\"untouched\",\"spec\":{\"name\":\"b\",\"command\":\"echo b\"}}"
+  mfs.put_dir("/data/remote/incoming/" + tid_busy, 1L, t0)
+  mfs.put_file(p_busy, raw_busy, t0)
+
+  // 3. P2-3: Both exit file (`0`) AND SQLite `stopped` row (`ended_at = 77777L`) -> SQLite wins!
+  let tid_stop = remote_task_id("ws1", "peer1", "sess-r2", "k-stop")
+  let jid_stop = "remote_" + tid_stop
+  mfs.put_dir("/data/remote/incoming/" + tid_stop, 1L, t0)
+  mfs.put_file(
+    "/data/remote/incoming/" + tid_stop + "/task.json",
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r2\",\"key\":\"k-stop\",\"spec\":{\"name\":\"st\",\"command\":\"echo st\"}}",
+    t0,
+  )
+  mfs.put_dir("/data/jobs/exit", 1L, t0)
+  mfs.put_file("/data/jobs/exit/" + jid_stop, "0\n", t0)
+
+  // 4. P1-6: `rig_daemon` `relaunch()` marked `jm.jobs` as `Failed`, while SQLite has `exited 0` -> SQLite wins!
+  let tid_rel = remote_task_id("ws1", "peer1", "sess-r2", "k-relaunch")
+  let jid_rel = "remote_" + tid_rel
+  mfs.put_dir("/data/remote/incoming/" + tid_rel, 1L, t0)
+  mfs.put_file(
+    "/data/remote/incoming/" + tid_rel + "/task.json",
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r2\",\"key\":\"k-relaunch\",\"state\":\"running\",\"spec\":{\"name\":\"rel\",\"command\":\"echo r\"}}",
+    t0,
+  )
+
+  // 5. P2-2: Pass 2 `meta.json` with `job_id: null` and a LIVE job in `jm.jobs` -> stays `running` + mirror `InUse`!
+  let tid_live_meta = remote_task_id("ws1", "peer1", "sess-r2", "k-live-meta")
+  let jid_live_meta = "remote_" + tid_live_meta
+  mfs.put_dir(room_dir + "/tasks/k-live-meta", 1L, t0)
+  mfs.put_dir(room_dir + "/work/live-m", 1L, t0)
+  mfs.put_file(
+    room_dir + "/tasks/k-live-meta/meta.json",
+    "{\"key\":\"k-live-meta\",\"mirror\":\"live-m\",\"state\":\"running\",\"spec\":{\"name\":\"lm\",\"command\":\"sleep 10\",\"dir\":\"/src/live-m\"}}",
+    t0,
+  )
+
+  // 5b. P1-2: Valid `queued` task with `job_id: None` and no SQLite row -> MUST stay `queued` and start via `drain_queue`!
+  let tid_valid_q = remote_task_id("ws1", "peer1", "sess-r2", "k-valid-q")
+  mfs.put_dir("/data/remote/incoming/" + tid_valid_q, 1L, t0)
+  mfs.put_file(
+    "/data/remote/incoming/" + tid_valid_q + "/task.json",
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r2\",\"key\":\"k-valid-q\",\"state\":\"queued\",\"spec\":{\"name\":\"vq\",\"command\":\"echo vq\",\"small\":true}}",
+    t0,
+  )
+
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  // Seed relaunch-failed job in `jm.jobs` for `k-relaunch`
+  jm.jobs.set(
+    jid_rel,
+    JobRecord::{
+      id: jid_rel,
+      session: "remote:ws1:peer1:sess-r2",
+      name: "rel",
+      command: "echo r",
+      cwd: room_dir + "/work",
+      port: None,
+      token: "tok-rel",
+      state: JobState::Failed,
+      pgid: None,
+      start_time_ms: None,
+      exit_code: None,
+      started_at: t0 - 1000L,
+      ended_at: Some(t0),
+      restarts: 0,
+      log_path: "",
+      watch: false,
+      queued: false,
+      screen: false,
+      small: false,
+      ran_at: None,
+      next_restart_at: None,
+      stop_deadline_at: None,
+      notices: [],
+    },
+  )
+  // Seed LIVE running job in `jm.jobs` for Pass 2 `k-live-meta`
+  jm.jobs.set(
+    jid_live_meta,
+    JobRecord::{
+      id: jid_live_meta,
+      session: "remote:ws1:peer1:sess-r2",
+      name: "lm",
+      command: "sleep 10",
+      cwd: room_dir + "/work/live-m",
+      port: None,
+      token: "tok-lm",
+      state: JobState::Running,
+      pgid: Some(9999),
+      start_time_ms: Some(t0 - 500L),
+      exit_code: None,
+      started_at: t0 - 500L,
+      ended_at: None,
+      restarts: 0,
+      log_path: "",
+      watch: false,
+      queued: false,
+      screen: false,
+      small: false,
+      ran_at: Some(t0 - 500L),
+      next_restart_at: None,
+      stop_deadline_at: None,
+      notices: [],
+    },
+  )
+
+  let changed_keys : Array[String] = []
+  let cbs = RemoteCallbacks::{
+    on_task_changed: fn(t : RemoteTaskRecord) -> Unit { changed_keys.push(t.key) },
+  }
+  let rm = RemoteManager::new("/data", fs, jm, cbs)
+  let _ = rm.adopt_existing(t0 + 10L)
+  let _ = rm.adopt_incoming_tasks(
+    t0 + 10L,
+    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+      if jid == jid_busy {
+        Err("SQLITE_BUSY")
+      } else if jid == jid_stop {
+        Ok(Some(("stopped", None, Some(77777L))))
+      } else if jid == jid_rel {
+        Ok(Some(("exited", Some(0), Some(78888L))))
+      } else {
+        Ok(None)
+      }
+    }),
+  )
+
+  // Assert 1: pushed zombie -> Failed + job_id populated + on_task_changed fired + unknown fields preserved!
+  match rm.get_scoped("ws1", "peer1", "sess-r2", "k-pushed") {
+    Some(t) => {
+      expect(remote_task_state_str(t.state) == "failed", "P1-4: pushed zombie must be failed, not exited")
+      expect(match t.job_id { Some(j) => j == "remote_" + tid_pushed; None => false }, "P1-3: zombie job_id populated")
+      expect(match t.ended_at { Some(e) => e == t0 + 10L; None => false }, "ended_at populated")
+    }
+    None => panic("missing k-pushed")
+  }
+  let persisted_pushed = match (fs.read_file)(p_pushed) { Some(s) => s; None => "" }
+  expect(persisted_pushed.contains("\"safe\":true"), "P2-7: safe field preserved")
+  expect(persisted_pushed.contains("\"sandbox\":\"g4\""), "P2-7: sandbox field preserved")
+  expect(persisted_pushed.contains("\"pushed\":\"abc123\""), "P2-7: pushed field preserved")
+  let mut notified_pushed = false
+  for i in 0..<changed_keys.length() {
+    if changed_keys[i] == "k-pushed" {
+      notified_pushed = true
+    }
+  }
+  expect(notified_pushed, "P2-1: on_task_changed fired for reconciled k-pushed")
+
+  // Assert 2: SQLITE_BUSY did NOT overwrite disk task.json!
+  let disk_busy = match (fs.read_file)(p_busy) { Some(s) => s; None => "" }
+  expect(disk_busy == raw_busy, "P2-6: SQLITE_BUSY must not overwrite task.json")
+
+  // Assert 3: SQLite `stopped` + `ended_at` beats exit file!
+  match rm.get_scoped("ws1", "peer1", "sess-r2", "k-stop") {
+    Some(t) => {
+      expect(remote_task_state_str(t.state) == "stopped", "P2-3: SQLite stopped beats exit file")
+      expect(match t.ended_at { Some(e) => e == 77777L; None => false }, "P2-3: SQLite ended_at preserved")
+    }
+    None => panic("missing k-stop")
+  }
+
+  // Assert 4: SQLite `exited 0` beats relaunch()'s `Failed`!
+  match rm.get_scoped("ws1", "peer1", "sess-r2", "k-relaunch") {
+    Some(t) => {
+      expect(remote_task_state_str(t.state) == "exited", "P1-6: SQLite exited beats relaunch Failed")
+      expect(match t.exit_code { Some(0) => true; _ => false }, "P1-6: exit_code=0 preserved")
+    }
+    None => panic("missing k-relaunch")
+  }
+
+  // Assert 5: Pass 2 live job stays Running + mirror InUse + active_task == Some(tid_live_meta)
+  match rm.get_scoped("ws1", "peer1", "sess-r2", "k-live-meta") {
+    Some(t) => expect(remote_task_state_str(t.state) == "running", "P2-2: Pass 2 live job stays running")
+    None => panic("missing k-live-meta")
+  }
+  match rm.mirrors_map.get(mirror_compound_key(rid, "live-m")) {
+    Some(m) => {
+      expect(mirror_state_str(m.state) == "in_use", "P2-2: live-m is InUse")
+      expect(match m.active_task { Some(at) => at == tid_live_meta; None => false }, "P2-2: active_task matches")
+    }
+    None => panic("missing live-m")
+  }
+
+  // Assert 5b (P1-2): valid queued task (`job_id: None`) stays `queued` and is started by `drain_queue`!
+  match rm.get_scoped("ws1", "peer1", "sess-r2", "k-valid-q") {
+    Some(t) => expect(remote_task_state_str(t.state) == "queued", "P1-2: valid queued task with job_id=None stays queued")
+    None => panic("missing k-valid-q")
+  }
+  let drained = rm.drain_queue(t0 + 20L)
+  expect(drained.length() == 1 && drained[0] == tid_valid_q, "P1-2: drain_queue starts preserved queued task")
+  match rm.get_scoped("ws1", "peer1", "sess-r2", "k-valid-q") {
+    Some(t) => expect(remote_task_state_str(t.state) == "running", "P1-2: k-valid-q is now running")
+    None => panic("missing k-valid-q")
+  }
+
+  // Assert 6 (P2-4): clean_mirror fails if m.path still exists after remove_dir_all, preserving manifest!
+  let mfs_fail = MemFs::new(t0)
+  let base_fail_fs = mfs_fail.to_port()
+  let rid_f = remote_room_id_v2("ws1", "peer1", "sess-fail")
+  let rdir_f = "/data/remote/sessions/" + rid_f
+  mfs_fail.put_dir(rdir_f + "/mirrors", 1L, t0)
+  mfs_fail.put_file(rdir_f + "/mirrors/stuck-m.json", "{}", t0)
+  mfs_fail.put_dir(rdir_f + "/work/stuck-m", 1L, t0)
+  let stuck_fs = FsPort::{
+    ..base_fail_fs,
+    remove_dir_all: fn(p : String) -> Bool {
+      if p == rdir_f + "/work/stuck-m" {
+        false
+      } else {
+        (base_fail_fs.remove_dir_all)(p)
+      }
+    },
+  }
+  let jm_f = JobManager::new("/data", stuck_fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm_f = RemoteManager::new("/data", stuck_fs, jm_f, noop_remote_callbacks())
+  let _ = rm_f.adopt_existing(t0 + 10L)
+  match rm_f.clean_mirror_scoped("ws1", "peer1", "sess-fail", "stuck-m") {
+    Ok(_) => panic("P2-4: clean_mirror must fail when m.path still exists")
+    Err(_) => ()
+  }
+  expect((stuck_fs.exists)(rdir_f + "/mirrors/stuck-m.json"), "P2-4: manifest preserved when m.path removal fails")
+
+  // Assert 7 (P2-5): sweep removes expired mirror work dir AND mirrors/<m>.json -> no resurrection!
+  let mfs_sw = MemFs::new(t0)
+  let sw_fs = mfs_sw.to_port()
+  let rid_sw = remote_room_id_v2("ws1", "peer1", "sess-sw")
+  let rdir_sw = "/data/remote/sessions/" + rid_sw
+  mfs_sw.put_dir(rdir_sw + "/mirrors", 1L, t0)
+  mfs_sw.put_file(rdir_sw + "/mirrors/old-m.json", "{}", t0)
+  mfs_sw.put_dir(rdir_sw + "/work/old-m", 1L, t0)
+  mfs_sw.put_dir(rdir_sw + "/sync/old-m", 1L, t0)
+  let jm_sw = JobManager::new("/data", sw_fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm_sw = RemoteManager::new("/data", sw_fs, jm_sw, noop_remote_callbacks())
+  let _ = rm_sw.adopt_existing(t0 + 10L)
+  let rep = rm_sw.sweep(t0 + MIRROR_IDLE_MS + 1000L)
+  expect(rep.mirrors_removed.length() == 1, "P2-5: sweep removed old-m")
+  expect(!(sw_fs.exists)(rdir_sw + "/mirrors/old-m.json"), "P2-5: sweep removed mirrors/old-m.json")
+  expect(!(sw_fs.exists)(rdir_sw + "/sync/old-m"), "P2-5: sweep removed sync/old-m")
+  let jm_sw2 = JobManager::new("/data", sw_fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm_sw2 = RemoteManager::new("/data", sw_fs, jm_sw2, noop_remote_callbacks())
+  let _ = rm_sw2.adopt_existing(t0 + MIRROR_IDLE_MS + 2000L)
+  expect(rm_sw2.mirrors_scoped("ws1", "peer1", "sess-sw").length() == 0, "P2-5: swept mirror does not resurrect")
 }

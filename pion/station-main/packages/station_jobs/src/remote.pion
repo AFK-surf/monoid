@@ -1334,7 +1334,7 @@ pub fn RemoteManager::drain_queue(
                         Some(e) => Some(e)
                         None => Some(now_ms)
                       }
-                      self.release_task_mirror_idle(t)
+                      self.finalize_orphan_mirror(t)
                       let _ = self.persist_incoming_task(t)
                       (self.callbacks.on_task_changed)(t)
                     }
@@ -1344,7 +1344,7 @@ pub fn RemoteManager::drain_queue(
                     if t.ended_at is None {
                       t.ended_at = Some(now_ms)
                     }
-                    self.release_task_mirror_idle(t)
+                    self.finalize_orphan_mirror(t)
                     let _ = self.persist_incoming_task(t)
                     (self.callbacks.on_task_changed)(t)
                   }
@@ -1354,7 +1354,7 @@ pub fn RemoteManager::drain_queue(
                   if t.ended_at is None {
                     t.ended_at = Some(now_ms)
                   }
-                  self.release_task_mirror_idle(t)
+                  self.finalize_orphan_mirror(t)
                   let _ = self.persist_incoming_task(t)
                   (self.callbacks.on_task_changed)(t)
                 }
@@ -1655,6 +1655,45 @@ fn RemoteManager::mirrors(
   out
 }
 
+fn RemoteManager::remove_mirror_metadata(
+  self : RemoteManager,
+  room_id : String,
+  mirror_name : String,
+) -> Unit {
+  let manifest_path = nodepath::join(self.fs.sep, [self.root, "sessions", room_id, "mirrors", mirror_name + ".json"])
+  let _ = (self.fs.remove_file)(manifest_path)
+  let _ = (self.fs.remove_dir_all)(self.mirror_sync_dir(room_id, mirror_name))
+}
+
+fn RemoteManager::reset_mirror_tasks_synced(
+  self : RemoteManager,
+  room_id : String,
+  mirror_name : String,
+) -> Unit {
+  for i in 0..<self.task_keys.length() {
+    match self.tasks.get(self.task_keys[i]) {
+      Some(t) => {
+        if t.room_id == room_id && t.synced {
+          match t.mirror_name {
+            Some(tm) if tm == mirror_name => {
+              let is_running = match t.state {
+                RemoteTaskState::Running | RemoteTaskState::Stopping => true
+                _ => false
+              }
+              if !is_running {
+                t.synced = false
+                let _ = self.persist_incoming_task(t)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
 /// Removes an idle mirror directory and marks it cleaned. Refuses if busy or pending release.
 fn RemoteManager::clean_mirror(
   self : RemoteManager,
@@ -1678,11 +1717,13 @@ fn RemoteManager::clean_mirror(
     _ => return Err("cannot clean mirror while " + mirror_state_str(m.state))
   }
   let _ = (self.fs.remove_dir_all)(m.path)
-  let manifest_path = nodepath::join(self.fs.sep, [self.root, "sessions", room_id, "mirrors", mirror_name + ".json"])
-  let _ = (self.fs.remove_file)(manifest_path)
-  let _ = (self.fs.remove_dir_all)(self.mirror_sync_dir(room_id, mirror_name))
+  if (self.fs.exists)(m.path) {
+    return Err("mirror could not be removed completely")
+  }
+  self.remove_mirror_metadata(room_id, mirror_name)
   m.state = MirrorState::Cleaned
   m.bytes = 0.to_int64()
+  self.reset_mirror_tasks_synced(room_id, mirror_name)
   Ok(true)
 }
 
@@ -1909,14 +1950,18 @@ pub fn RemoteManager::step_sweep(
           if can_clean {
             match self.tombstone_dir(m.path, cur.now_ms) {
               TombstoneOutcome::Renamed(tomb) => {
+                self.remove_mirror_metadata(m.room_id, m.name)
                 m.state = MirrorState::Cleaned
                 m.bytes = 0.to_int64()
+                self.reset_mirror_tasks_synced(m.room_id, m.name)
                 cur.mirrors_removed.push(mk)
                 cur.rm_cursor = Some(RemoveTreeCursor::new(self.fs, tomb))
               }
               TombstoneOutcome::Missing => {
+                self.remove_mirror_metadata(m.room_id, m.name)
                 m.state = MirrorState::Cleaned
                 m.bytes = 0.to_int64()
+                self.reset_mirror_tasks_synced(m.room_id, m.name)
                 cur.mirrors_removed.push(mk)
               }
               TombstoneOutcome::Failed => ()
@@ -2301,6 +2346,34 @@ fn remote_task_state_from_str(s : String) -> RemoteTaskState {
   }
 }
 
+fn RemoteManager::finalize_orphan_mirror(self : RemoteManager, task : RemoteTaskRecord) -> Unit {
+  let keep_pending = match task.state {
+    RemoteTaskState::Exited | RemoteTaskState::Failed => {
+      !task.collected && (task.mirror_name is Some(_) || task.back_paths.length() > 0)
+    }
+    _ => false
+  }
+  if keep_pending {
+    task.pending_results = true
+    match task.mirror_name {
+      Some(mname) => {
+        let mk = mirror_compound_key(task.room_id, mname)
+        match self.mirrors_map.get(mk) {
+          Some(m) => {
+            self.invalidate_mirror_sync(task.room_id, mname)
+            m.state = MirrorState::PendingRelease
+            m.active_task = Some(task.task_id)
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  } else {
+    self.release_task_mirror_idle(task)
+  }
+}
+
 fn RemoteManager::release_task_mirror_idle(self : RemoteManager, task : RemoteTaskRecord) -> Unit {
   match task.mirror_name {
     Some(mname) => {
@@ -2441,6 +2514,34 @@ fn RemoteManager::persist_incoming_task(self : RemoteManager, task : RemoteTaskR
     None => ()
   }
   let path = nodepath::join(self.fs.sep, [dir, "task.json"])
+  // Preserve unknown top-level fields from an existing on-disk `task.json` (e.g. Node's `safe`,
+  // `sandbox`, `pushed`) so rollback/cutover never drops foreign metadata.
+  match (self.fs.read_file)(path) {
+    Some(existing_raw) => match base_codec::json_parse(existing_raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(old_fields)) => {
+        let managed : Map[String, Bool] = Map::new()
+        for fi in 0..<fields.length() {
+          let (fk, _) = fields[fi]
+          managed.set(fk, true)
+        }
+        managed.set("mirror", true)
+        managed.set("push", true)
+        managed.set("job_id", true)
+        managed.set("exit_code", true)
+        managed.set("queued_at", true)
+        managed.set("started_at", true)
+        managed.set("ended_at", true)
+        for oi in 0..<old_fields.length() {
+          let (ok, ov) = old_fields[oi]
+          if !managed.contains(ok) {
+            fields.push((ok, ov))
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
   let tmp = path + ".tmp"
   let data = (base_codec::json_stringify(base_codec::json_obj(fields)) + "\n").to_bytes()
   if !(self.fs.write_file_mode)(tmp, data, 384, false) {
@@ -2531,15 +2632,6 @@ fn parse_exit_code_file(fs : FsPort, path : String) -> Option[Int] {
   }
 }
 
-fn json_has_nonempty_pushed(j : base_codec::Json) -> Bool {
-  match base_codec::json_get(j, "pushed") {
-    Some(base_codec::Json::Str(s)) => s.length() > 0
-    Some(base_codec::Json::Num(d, _)) => d > 0.0
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-}
-
 fn RemoteManager::ensure_adopted_mirror(
   self : RemoteManager,
   room : RemoteRoomRecord,
@@ -2561,6 +2653,7 @@ fn RemoteManager::ensure_adopted_mirror(
     RemoteTaskState::Running | RemoteTaskState::Stopping => true
     _ => false
   }
+  let is_terminal = remote_task_is_done(task_state)
   let mk = mirror_compound_key(room.room_id, mname)
   match self.mirrors_map.get(mk) {
     Some(m) => {
@@ -2579,6 +2672,9 @@ fn RemoteManager::ensure_adopted_mirror(
       }
     }
     None => {
+      if is_terminal && !pending_results && !(self.fs.exists)(mpath) {
+        return
+      }
       let mstate = if is_live {
         MirrorState::InUse
       } else if pending_results {
@@ -2605,6 +2701,15 @@ fn RemoteManager::ensure_adopted_mirror(
   }
 }
 
+/// Unified handover reconciliation order (Pass 1 `task.json` & Pass 2 `meta.json`):
+/// 1. Live in-memory `self.jobs.get(lookup_jid)` (if up -> preserve; if terminal -> hold as fallback).
+/// 2. SQLite `jobs` via `lookup_job(lookup_jid)` for ALL states when not live (including `Prepared`/`Syncing`);
+///    SQLite terminal state takes precedence over `relaunch()`'s terminal `Failed` fallback and over exit files.
+/// 3. Exit file `<jobs_dir>/exit/<lookup_jid>` when still unresolved.
+/// 4. Zombie fallback (only when `!db_err`): `Running`/`Stopping` or (`Queued` with `job_id is Some(_)`) ->
+///    `Failed` with `job_id = Some(lookup_jid)` and `ended_at = Some(now_ms)`; `Queued` with `job_id is None`
+///    and `Prepared`/`Syncing` are preserved intact.
+/// Returns `(state, job_id, exit_code, ended_at, should_persist, became_terminal)`.
 fn RemoteManager::reconcile_adopted_task_state(
   self : RemoteManager,
   task_id : String,
@@ -2613,85 +2718,52 @@ fn RemoteManager::reconcile_adopted_task_state(
   job_id : Option[String],
   exit_code : Option[Int],
   ended_at : Option[Int64],
-  has_pushed : Bool,
   now_ms : Int64,
-  lookup_job : Option[(String) -> Option[(String, Option[Int], Option[Int64])]],
-) -> (RemoteTaskState, Option[String], Option[Int], Option[Int64], Bool) {
+  lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]],
+) -> (RemoteTaskState, Option[String], Option[Int], Option[Int64], Bool, Bool) {
   let was_non_terminal = match state {
-    RemoteTaskState::Running | RemoteTaskState::Stopping | RemoteTaskState::Queued => true
+    RemoteTaskState::Prepared | RemoteTaskState::Syncing | RemoteTaskState::Queued | RemoteTaskState::Running | RemoteTaskState::Stopping => true
     _ => false
   }
   let mut st = state
   let mut jid_opt = job_id
   let mut ec = exit_code
   let mut ended = ended_at
+  let lookup_jid = match jid_opt {
+    Some(j) => j
+    None => default_jid
+  }
   let mut has_live_job = false
-  match jid_opt {
-    Some(jid) => {
-      self.job_to_task.set(jid, task_id)
-      match self.jobs.get(jid) {
-        Some(j) => {
-          match j.state {
-            JobState::Running => {
-              st = RemoteTaskState::Running
-              has_live_job = true
-            }
-            JobState::Stopping => {
-              st = RemoteTaskState::Stopping
-              has_live_job = true
-            }
-            JobState::Exited => {
-              st = RemoteTaskState::Exited
-              ec = j.exit_code
-              ended = j.ended_at
-            }
-            JobState::Stopped => {
-              st = RemoteTaskState::Stopped
-              ec = j.exit_code
-              ended = j.ended_at
-            }
-            JobState::Failed => {
-              st = RemoteTaskState::Failed
-              ec = j.exit_code
-              ended = j.ended_at
-            }
-            _ => ()
-          }
+  let mut resolved_terminal = false
+  let mut db_err = false
+  let mut mem_terminal : Option[JobRecord] = None
+
+  // Step 1: Check live in-memory `self.jobs.get(lookup_jid)`.
+  match self.jobs.get(lookup_jid) {
+    Some(j) => {
+      if job_state_is_up(j.state) {
+        jid_opt = Some(lookup_jid)
+        self.job_to_task.set(lookup_jid, task_id)
+        st = match j.state {
+          JobState::Running => RemoteTaskState::Running
+          JobState::Stopping => RemoteTaskState::Stopping
+          _ => RemoteTaskState::Queued
         }
-        None => {
-          if is_safe_adopt_component(jid) {
-            let exit_file = nodepath::join(self.fs.sep, [self.jobs.jobs_dir, "exit", jid])
-            match parse_exit_code_file(self.fs, exit_file) {
-              Some(code) => {
-                ec = Some(code)
-                match st {
-                  RemoteTaskState::Prepared | RemoteTaskState::Queued | RemoteTaskState::Running | RemoteTaskState::Stopping => {
-                    st = RemoteTaskState::Exited
-                  }
-                  _ => ()
-                }
-              }
-              None => ()
-            }
-          }
-        }
+        has_live_job = true
+      } else {
+        mem_terminal = Some(j)
       }
     }
     None => ()
   }
-  let still_non_terminal = match st {
-    RemoteTaskState::Running | RemoteTaskState::Stopping | RemoteTaskState::Queued => true
-    _ => false
-  }
-  if !has_live_job && still_non_terminal {
-    let lookup_jid = match jid_opt {
-      Some(jid) => jid
-      None => default_jid
-    }
+
+  // Step 2: When not live, query SQLite `jobs` (even for `Prepared`/`Syncing` — Node `task.json`
+  // omits `state`/`job_id`, and SQLite terminal beats `relaunch()`'s fallback `Failed` & exit files).
+  if !has_live_job {
     match lookup_job {
       Some(f) => {
         match f(lookup_jid) {
-          Some((jst, jec, jended)) => {
+          Ok(Some((jst, jec, jended))) => {
             if jst == "exited" {
               st = RemoteTaskState::Exited
               if jec is Some(_) {
@@ -2702,6 +2774,7 @@ fn RemoteManager::reconcile_adopted_task_state(
               }
               jid_opt = Some(lookup_jid)
               self.job_to_task.set(lookup_jid, task_id)
+              resolved_terminal = true
             } else if jst == "stopped" {
               st = RemoteTaskState::Stopped
               if jec is Some(_) {
@@ -2712,6 +2785,7 @@ fn RemoteManager::reconcile_adopted_task_state(
               }
               jid_opt = Some(lookup_jid)
               self.job_to_task.set(lookup_jid, task_id)
+              resolved_terminal = true
             } else if jst == "failed" {
               st = RemoteTaskState::Failed
               if jec is Some(_) {
@@ -2722,42 +2796,88 @@ fn RemoteManager::reconcile_adopted_task_state(
               }
               jid_opt = Some(lookup_jid)
               self.job_to_task.set(lookup_jid, task_id)
+              resolved_terminal = true
             }
           }
-          None => ()
+          Ok(None) => ()
+          Err(_) => db_err = true
         }
       }
       None => ()
     }
-    match st {
-      RemoteTaskState::Running | RemoteTaskState::Stopping => {
-        st = if ec is Some(_) || has_pushed {
-          RemoteTaskState::Exited
-        } else {
-          RemoteTaskState::Failed
+    if !resolved_terminal {
+      match mem_terminal {
+        Some(j) => {
+          st = match j.state {
+            JobState::Exited => RemoteTaskState::Exited
+            JobState::Stopped => RemoteTaskState::Stopped
+            _ => RemoteTaskState::Failed
+          }
+          ec = j.exit_code
+          ended = j.ended_at
+          jid_opt = Some(lookup_jid)
+          self.job_to_task.set(lookup_jid, task_id)
+          resolved_terminal = true
         }
-        if ended is None {
-          ended = Some(now_ms)
-        }
+        None => ()
       }
-      RemoteTaskState::Queued => {
-        st = if has_pushed || ended is Some(_) || ec is Some(_) {
-          RemoteTaskState::Exited
-        } else {
-          RemoteTaskState::Failed
-        }
-        if ended is None {
-          ended = Some(now_ms)
-        }
-      }
-      _ => ()
     }
+  }
+
+  // Step 3: Check exit file `<jobs_dir>/exit/<lookup_jid>` when still unresolved.
+  if !has_live_job && !resolved_terminal {
+    if is_safe_adopt_component(lookup_jid) {
+      let exit_file = nodepath::join(self.fs.sep, [self.jobs.jobs_dir, "exit", lookup_jid])
+      match parse_exit_code_file(self.fs, exit_file) {
+        Some(code) => {
+          ec = Some(code)
+          jid_opt = Some(lookup_jid)
+          self.job_to_task.set(lookup_jid, task_id)
+          match st {
+            RemoteTaskState::Prepared | RemoteTaskState::Syncing | RemoteTaskState::Queued | RemoteTaskState::Running | RemoteTaskState::Stopping => {
+              st = RemoteTaskState::Exited
+            }
+            _ => ()
+          }
+          if ended is None {
+            ended = Some(now_ms)
+          }
+          resolved_terminal = true
+        }
+        None => ()
+      }
+    }
+  }
+
+  // Step 4: Dead-zombie fallback (only when `!db_err`).
+  // Never infer `Exited` from `pushed`; preserve `Queued` when `job_id is None` (valid queued task).
+  if !has_live_job && !resolved_terminal && !db_err {
+    let is_zombie = match st {
+      RemoteTaskState::Running | RemoteTaskState::Stopping => true
+      RemoteTaskState::Queued => jid_opt is Some(_)
+      _ => false
+    }
+    if is_zombie {
+      st = RemoteTaskState::Failed
+      jid_opt = Some(lookup_jid)
+      self.job_to_task.set(lookup_jid, task_id)
+      if ended is None {
+        ended = Some(now_ms)
+      }
+    }
+  }
+
+  match jid_opt {
+    Some(jid) => self.job_to_task.set(jid, task_id)
+    None => ()
   }
   let now_terminal = match st {
     RemoteTaskState::Exited | RemoteTaskState::Stopped | RemoteTaskState::Failed => true
     _ => false
   }
-  (st, jid_opt, ec, ended, was_non_terminal && now_terminal)
+  let became_terminal = was_non_terminal && now_terminal
+  let should_persist = became_terminal && !db_err
+  (st, jid_opt, ec, ended, should_persist, became_terminal)
 }
 
 /// Reloads persisted `<data>/remote/incoming/<task_id>/task.json` AND
@@ -2766,7 +2886,7 @@ fn RemoteManager::reconcile_adopted_task_state(
 pub fn RemoteManager::adopt_incoming_tasks(
   self : RemoteManager,
   now_ms : Int64,
-  lookup_job : Option[(String) -> Option[(String, Option[Int], Option[Int64])]] = None,
+  lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]] = None,
 ) -> Int {
   let mut count = 0
   let logs_root = nodepath::join(self.fs.sep, [self.jobs.jobs_dir, "logs"])
@@ -2969,20 +3089,22 @@ pub fn RemoteManager::adopt_incoming_tasks(
       Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
       _ => None
     }
-    let pending_results = match base_codec::json_get(parsed, "pending_results") {
+    let mut pending_results = match base_codec::json_get(parsed, "pending_results") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let has_safe = match base_codec::json_get(parsed, "safe") {
       Some(base_codec::Json::Bool(b)) => b
       _ => false
     }
     let room = self.ensure_room_v2(ws, src_st, src_sess, now_ms)
-    let has_pushed = json_has_nonempty_pushed(parsed)
-    let (r_state, r_job_id, r_exit_code, r_ended_at, reconciled_terminal) = self.reconcile_adopted_task_state(
+    let (r_state, r_job_id, r_exit_code, r_ended_at, should_persist, became_terminal) = self.reconcile_adopted_task_state(
       task_id,
       default_jid,
       state,
       job_id,
       exit_code,
       ended_at,
-      has_pushed,
       now_ms,
       lookup_job,
     )
@@ -2990,6 +3112,13 @@ pub fn RemoteManager::adopt_incoming_tasks(
     job_id = r_job_id
     exit_code = r_exit_code
     ended_at = r_ended_at
+    let is_exited_or_failed = match state {
+      RemoteTaskState::Exited | RemoteTaskState::Failed => true
+      _ => false
+    }
+    if is_exited_or_failed && !collected && (mirror_name is Some(_) || back_paths.length() > 0) && (became_terminal || has_safe || pending_results) {
+      pending_results = true
+    }
     match mirror_name {
       Some(mname) => self.ensure_adopted_mirror(room, mname, task_id, state, pending_results, now_ms)
       None => ()
@@ -3037,8 +3166,11 @@ pub fn RemoteManager::adopt_incoming_tasks(
     }
     self.tasks.set(task_id, rec)
     self.task_keys.push(task_id)
-    if reconciled_terminal {
+    if should_persist {
       let _ = self.persist_incoming_task(rec)
+    }
+    if became_terminal {
+      (self.callbacks.on_task_changed)(rec)
     }
     count = count + 1
   }
@@ -3262,7 +3394,11 @@ pub fn RemoteManager::adopt_incoming_tasks(
         Some(base_codec::Json::Bool(b)) => b
         _ => false
       }
-      let pending_results = match base_codec::json_get(mparsed, "pending_results") {
+      let mut pending_results = match base_codec::json_get(mparsed, "pending_results") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      let has_safe = match base_codec::json_get(mparsed, "safe") {
         Some(base_codec::Json::Bool(b)) => b
         _ => false
       }
@@ -3284,15 +3420,13 @@ pub fn RemoteManager::adopt_incoming_tasks(
       }
       let default_jid = "remote_" + task_id
       let room = self.ensure_room_v2(ws, src_st, src_sess, now_ms)
-      let has_pushed = json_has_nonempty_pushed(mparsed)
-      let (r_state, r_job_id, r_exit_code, r_ended_at, _reconciled) = self.reconcile_adopted_task_state(
+      let (r_state, r_job_id, r_exit_code, r_ended_at, _should_persist, became_terminal) = self.reconcile_adopted_task_state(
         task_id,
         default_jid,
         state,
         job_id,
         exit_code,
         ended_at,
-        has_pushed,
         now_ms,
         lookup_job,
       )
@@ -3300,6 +3434,13 @@ pub fn RemoteManager::adopt_incoming_tasks(
       job_id = r_job_id
       exit_code = r_exit_code
       ended_at = r_ended_at
+      let is_exited_or_failed = match state {
+        RemoteTaskState::Exited | RemoteTaskState::Failed => true
+        _ => false
+      }
+      if is_exited_or_failed && !collected && (mirror_name is Some(_) || back_paths.length() > 0) && (became_terminal || has_safe || pending_results) {
+        pending_results = true
+      }
       match mirror_name {
         Some(mname) => self.ensure_adopted_mirror(room, mname, task_id, state, pending_results, now_ms)
         None => ()
@@ -3334,6 +3475,9 @@ pub fn RemoteManager::adopt_incoming_tasks(
       }
       self.tasks.set(task_id, rec)
       self.task_keys.push(task_id)
+      if became_terminal {
+        (self.callbacks.on_task_changed)(rec)
+      }
       count = count + 1
     }
   }

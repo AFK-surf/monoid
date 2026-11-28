@@ -1191,7 +1191,12 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
                 Err(_) => ()
               }
               let _ = st.remote_mgr.adopt_existing(w_now)
-              let _ = st.remote_mgr.adopt_incoming_tasks(w_now)
+              let _ = st.remote_mgr.adopt_incoming_tasks(
+                w_now,
+                lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+                  station_store::lookup_job_status(st.store.db, jid)
+                }),
+              )
               st.rig.grants.reload()
             }
             ctx.mark_role_ready()

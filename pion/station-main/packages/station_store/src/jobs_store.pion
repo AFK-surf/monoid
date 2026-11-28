@@ -529,6 +529,25 @@ pub fn get_job(db : sql_db::Db, id : String) -> Result[Option[JobRecord], sql_db
   }
 }
 
+/// Look up a persisted job's `(state, exit_code, ended_at)` for remote task handover reconciliation.
+/// Distinguishes `Ok(Some(...))` (row found), `Ok(None)` (absent), and `Err(msg)` (DB error).
+pub fn lookup_job_status(
+  db : sql_db::Db,
+  id : String,
+) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+  match get_job(db, id) {
+    Ok(Some(j)) => {
+      let ec = match j.exit_code {
+        Some(x) => Some(x.to_int())
+        None => None
+      }
+      Ok(Some((j.state, ec, j.ended_at)))
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
 pub fn update_job_state(
   db : sql_db::Db,
   id : String,
