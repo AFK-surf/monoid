@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9c9da56e2](https://github.com/AFK-surf/monoid/commit/9c9da56e29dbdff213c7a3c8f038c166f5ee7bee) feat(station): add station_rescue MCP tool and res | 2.76 | 3.74 | 15.53 | 38.66 | 59.94 | 33.89 | 69.39 | 104.91 | 128.45 |
 | [be480edcf](https://github.com/AFK-surf/monoid/commit/be480edcf7c8415db7c5d992b27ab3ba4eba2ac8) fix(mbui): move live output rates card to the bott | 2.76 | 3.74 | 15.53 | 38.66 | 59.93 | 33.89 | 69.38 | 105.07 | 118.3 |
 | [96b514d7e](https://github.com/AFK-surf/monoid/commit/96b514d7ea0d8c05740f70cc2fcc0a94ea7cf3ac) perf(ui): cut view tree walk/build/origin_x and fl | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [2b44856f8](https://github.com/AFK-surf/monoid/commit/2b44856f8230555c9a3b7d7120020896a1e75f9a) feat(mbui): add libs/ui to AFK-surf/invar sync pip | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [287b99ed1](https://github.com/AFK-surf/monoid/commit/287b99ed1daf4fbbf0ec33358624d3c1947995bd) fix(station): scope non-safe-mode personalVaultLoc | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.73 | 136.04 |
 | [450401119](https://github.com/AFK-surf/monoid/commit/450401119148ae34a6dbb31db860ceda696607eb) refactor(mbui): use injective string key for share | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.73 | 136.04 |
 | [beae66c55](https://github.com/AFK-surf/monoid/commit/beae66c551a77b39687fa1f306293a794680a3e0) fix(ui,mbui): unify dark liquid glass across video | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.08 | 103.73 | 133.68 |
-| [952a38e20](https://github.com/AFK-surf/monoid/commit/952a38e20adf2bea350324f39ab69bc3f414483d) fix(station): record synced snapshot in follow_way | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9c9da56e2](https://github.com/AFK-surf/monoid/commit/9c9da56e29dbdff213c7a3c8f038c166f5ee7bee) feat(station): add station_rescue MCP tool and res | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.89 |
 | [be480edcf](https://github.com/AFK-surf/monoid/commit/be480edcf7c8415db7c5d992b27ab3ba4eba2ac8) fix(mbui): move live output rates card to the bott | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.11 |
 | [96b514d7e](https://github.com/AFK-surf/monoid/commit/96b514d7ea0d8c05740f70cc2fcc0a94ea7cf3ac) perf(ui): cut view tree walk/build/origin_x and fl | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.98 |
 | [2b44856f8](https://github.com/AFK-surf/monoid/commit/2b44856f8230555c9a3b7d7120020896a1e75f9a) feat(mbui): add libs/ui to AFK-surf/invar sync pip | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.64 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [287b99ed1](https://github.com/AFK-surf/monoid/commit/287b99ed1daf4fbbf0ec33358624d3c1947995bd) fix(station): scope non-safe-mode personalVaultLoc | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.89 |
 | [450401119](https://github.com/AFK-surf/monoid/commit/450401119148ae34a6dbb31db860ceda696607eb) refactor(mbui): use injective string key for share | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.61 |
 | [beae66c55](https://github.com/AFK-surf/monoid/commit/beae66c551a77b39687fa1f306293a794680a3e0) fix(ui,mbui): unify dark liquid glass across video | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.59 |
-| [952a38e20](https://github.com/AFK-surf/monoid/commit/952a38e20adf2bea350324f39ab69bc3f414483d) fix(station): record synced snapshot in follow_way | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.72 |
