@@ -969,7 +969,7 @@ test("a lock that does not check out on this device is never the plain library: 
   const page = await r.watch(3, { topic: "vaults", workspace: "ws" });
   assert.deepEqual([page().locked, page().plain ?? false, page().canSign, page().stateText ?? null], [true, false, false, null], JSON.stringify(page()).slice(0, 300));
   const chat = await r.watch(2, { topic: "chat", station: "ws/st", thread: 7 });
-  assert.deepEqual(chat().messages.filter((m: any) => m.card?.vaultAsk).map((m: any) => m.card.vaultAsk.answer), ["approve", "setUp"]);
+  assert.deepEqual(chat().messages.filter((m: any) => m.card?.vaultAsk).map((m: any) => m.card.vaultAsk.answer), ["noKey", "noKey"]);
   // Nothing read of the plain library, nothing written to it.
   const plainItems = await r.watch(4, { topic: "vaultItems", workspace: "ws", vault: "plain" });
   assert.deepEqual(plainItems().items, []);
@@ -5684,6 +5684,109 @@ test("vault.setup reads the station that accepted PUT /vault/boxes even while it
     assert.equal(setupFail.made, null, `${failPath}: failed readStation must NOT trigger duplicate personal vault creation`);
     assert.equal(d1.st.vaults.size, 1, `${failPath}: station must still hold only the single original personal vault`);
   }
+
+  d1.core.close();
+  d2.core.close();
+});
+
+test("outside personal-lock device gets noKey (not setUp/approve/elsewhere) in askAnswers, can deny save and use without safe mode, and still cannot approve", async () => {
+  const st = fakeStation();
+  const personalCloud: { entries: Entry[] } = { entries: [] };
+  const D1 = "31".repeat(32);
+  const D2 = "32".repeat(32);
+  const makeDevice = async (devId: string) => {
+    const s = await started(undefined, 0, undefined, (x) => {
+      x.host.appKeys = true;
+      stationReplies(x.host, (req) => {
+        if (req.url.includes("/v1/me/personal-lock")) {
+          if (req.method === "GET") return { entries: personalCloud.entries };
+          const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
+          const incoming = Array.isArray(body.entries) ? (body.entries as Entry[]) : [];
+          for (const e of incoming) if (e.seq === personalCloud.entries.length) personalCloud.entries = [...personalCloud.entries, e];
+          return { entries: personalCloud.entries };
+        }
+        return st.reply(req);
+      });
+    });
+    s.core.inner.mesh = () => withoutMesh(devId);
+    const ui = s.core.connect();
+    let reqId = 200;
+    const callRaw = async (callName: string, params: Record<string, unknown> = {}) => {
+      const id = ++reqId;
+      s.host.takeEmitted();
+      call(s.core, ui, id, callName, { workspace: "ws", ...params });
+      let found: any = undefined;
+      for (let i = 0; i < 60 && found === undefined; i++) {
+        await s.host.time.pass(50);
+        for (const [, m] of s.host.takeEmitted()) {
+          const rec = m as any;
+          if (rec.id === id && ("ok" in rec || "error" in rec)) found = rec;
+        }
+      }
+      assert.ok(found !== undefined, `${callName}: no answer`);
+      return found;
+    };
+    return { ...s, callRaw };
+  };
+
+  const d1 = await makeDevice(D1);
+  const setup1 = await d1.callRaw("vault.setup", {});
+  assert.equal(setup1.error, undefined);
+  const vaultId = setup1.ok.made as string;
+  assert.ok(vaultId);
+
+  // d2 starts fresh, learns d1's personal lock from cloud -> standing === "outside".
+  const d2 = await makeDevice(D2);
+  await runOn(d2.host, d2.core.inner, d2.core.inner.adb.personal().refresh("s1"));
+  assert.equal(d2.core.inner.adb.personal().standing("s1"), "outside");
+
+  const reqBox = boxPublic(fill(9));
+  const rSave: Request = { id: "r_out_save", ws: "ws", vault: vaultId, item: "i_out_1", session: "k1", chat: "7", mode: "env", hosts: [], reason: "save", box: reqBox, at: 10, status: "pending", owner: "a@x.com", save: { kind: "token", name: "Tok", modes: ["env"], hosts: [], typed: true } };
+  const rUse: Request = { id: "r_out_use", ws: "ws", vault: vaultId, item: "i_out_2", session: "k1", chat: "7", mode: "proxy", hosts: ["api.github.com"], reason: "use", box: reqBox, at: 11, status: "pending", owner: "a@x.com" };
+  const rDesc: Request = { id: "r_out_desc", ws: "ws", vault: vaultId, item: "i_out_2", session: "k1", chat: "7", mode: "proxy", hosts: [], reason: "rename", box: reqBox, at: 12, status: "pending", owner: "a@x.com", describe: { name: "Tok2", about: "", was: { name: "Tok", about: "" } } };
+  const rRem: Request = { id: "r_out_rem", ws: "ws", vault: vaultId, item: "i_out_2", session: "k1", chat: "7", mode: "proxy", hosts: [], reason: "delete", box: reqBox, at: 13, status: "pending", owner: "a@x.com", remove: { name: "Tok" } };
+  const rBrowse: Request = { id: "r_out_browse", ws: "ws", vault: "", item: "", session: "k1", chat: "7", mode: "browse", hosts: [], reason: "browse", box: "", at: 14, status: "pending", owner: "a@x.com", browse: {} };
+  const rCross: Request = { id: "r_out_cross", ws: "ws", vault: vaultId, item: "i_out_2", session: "k1", chat: "7", mode: "proxy", hosts: ["api.github.com"], reason: "cross", box: reqBox, at: 15, status: "pending", owner: "a@x.com", cross: { workspace: "wsOther", workspaceName: "Other", vaultName: "Personal" } };
+  for (const req of [rSave, rUse, rDesc, rRem, rBrowse, rCross]) {
+    st.requests.push(req);
+    d2.push("vault-request", req);
+  }
+  await d2.host.time.pass(500);
+  d2.host.takeEmitted();
+
+  // All 6 request types report noKey on an outside device (never setUp, approve, or elsewhere).
+  assert.deepEqual(
+    askAnswers(d2.core.inner, "ws", [
+      { request: "r_out_save", save: true },
+      { request: "r_out_use", save: false },
+      { request: "r_out_desc", save: true },
+      { request: "r_out_rem", save: true },
+      { request: "r_out_browse", save: false, browse: true },
+      { request: "r_out_cross", save: false, crossWs: "wsOther" },
+    ]),
+    [
+      { answer: "noKey" },
+      { answer: "noKey", lasts: "chat" },
+      { answer: "noKey" },
+      { answer: "noKey" },
+      { answer: "noKey", browseWorkspaces: 0, browseItems: 0 },
+      { answer: "noKey", lasts: "chat" },
+    ],
+  );
+
+  // Approving save on an outside device MUST still fail with vault_personal_outside.
+  const badApprove = await d2.callRaw("vault.approve", { request: "r_out_save", scope: "once", typed: { secret: "sk_secret" } });
+  assert.equal(badApprove.error?.code, "vault_personal_outside");
+
+  // Denying save AND use on an outside device MUST succeed in non-security mode.
+  const denySave = await d2.callRaw("vault.deny", { request: "r_out_save" });
+  assert.equal(denySave.error, undefined, `deny save failed: ${JSON.stringify(denySave.error)}`);
+  assert.equal(denySave.ok.request, "r_out_save");
+
+  const denyUse = await d2.callRaw("vault.deny", { request: "r_out_use" });
+  assert.equal(denyUse.error, undefined, `deny use failed: ${JSON.stringify(denyUse.error)}`);
+  assert.equal(denyUse.ok.request, "r_out_use");
+  assert.deepEqual(st.denials.map((d: any) => d.request), ["r_out_save", "r_out_use"]);
 
   d1.core.close();
   d2.core.close();

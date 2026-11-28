@@ -15,7 +15,7 @@ import { personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.
 import { Cloud, personChainsOf, seenDevicesOf, writeState } from "../src/cloud/state.ts";
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
-import { type BoxCert, type Grant, type Item, type Sig, type Vault, TAG, certOk, grantContext, keyContext, newBoxPair, openSeal, saveContext, seal, signedBytes } from "../src/vault/crypto.ts";
+import { type BoxCert, type Deny, type Grant, type Item, type Sig, type Vault, TAG, certOk, grantContext, keyContext, newBoxPair, openSeal, saveContext, seal, signedBytes } from "../src/vault/crypto.ts";
 import { PlainStore } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
@@ -695,4 +695,112 @@ test("personalVaultLock preserves sign_key across duplicate device ids of the sa
   const lockTwo = personalVaultLock({}, WS, sTwo);
   assert.equal(lockTwo.devices.get(base.hex)?.sub, "bob");
   assert.deepEqual(lockTwo.signKeys.get(base.hex), [signer2.id]);
+});
+
+test("non-security mode allows an owner/member's untrusted app device to deny pending save and use requests even after their personal lock exists elsewhere, while keeping security mode strict", async () => {
+  const aliceOffice = person("alice");
+  const bob = person("bob");
+  const s = sources([aliceOffice, bob], { alice: "alice@x.com", bob: "bob@x.com" });
+  const owner = {};
+  const lock = () => personalVaultLock(owner, WS, s, heldBy(h.vaults));
+  const h = harness(lock);
+  try {
+    // Alice already has her personal lock + personal vault on her office computer.
+    const vid = "v_01ARZ3NDEKTSV4RRFFQ69G5V99";
+    const key = fill(7);
+    const v: Vault = signed(
+      {
+        v: 1 as const, ws: WS, id: vid, seq: 0, owner: "alice", name: "Personal",
+        members: ["alice"], epoch: 0,
+        keys: [{ cert: aliceOffice.cert(), wrapped: seal(aliceOffice.box.pub, key, keyContext(WS, vid, 0)) }],
+        at: 1000,
+      },
+      TAG.vault, aliceOffice.signer,
+    );
+    h.vaults.putBox(aliceOffice.cert());
+    h.vaults.putVault(v);
+    const item = signed(
+      {
+        v: 1 as const, ws: WS, vault: vid, id: "i_01ARZ3NDEKTSV4RRFFQ69G5I99", version: 0, epoch: 0,
+        ct: "deadbeef", listing: { name: "API Token", kind: "token" as const, modes: ["env" as const], hosts: [] }, at: 1000,
+      },
+      TAG.item, aliceOffice.signer,
+    );
+    h.vaults.putItem(item);
+
+    // 1. Agent posts a secret_save request while Alice is on an unenrolled home device (`homeKey` not in lock).
+    void h.secrets.save("s1", { name: "Home Token", kind: "token", reason: "need", cwd: h.dir });
+    await tick();
+    const [saveReq] = h.secrets.pending(WS, lock(), { sub: "alice", email: "alice@x.com" });
+    assert.ok(saveReq);
+    const homeKey = ed();
+    const route = requestRoutes({ secrets: h.secrets, plain: h.plain, lock })
+      .find((x) => x.method === "POST" && x.pattern.test("/vault/denials"))!;
+    const sendDeny = (denyBody: Deny, sub: string, email: string) =>
+      route.handle({
+        method: "POST", path: "/vault/denials", query: [], headers: {},
+        body: Buffer.from(JSON.stringify(denyBody)),
+        viewer: { sub, email, workspace: WS, device: homeKey.hex }, lang: "en",
+      } as never, []);
+
+    const homeSaveDeny = signed({ v: 1 as const, ws: WS, request: saveReq.id, at: 1001 }, TAG.deny, homeKey);
+    const bobSignedSaveDeny = signed({ v: 1 as const, ws: WS, request: saveReq.id, at: 1001 }, TAG.deny, bob.signer);
+    // Another member cannot deny Alice's save request.
+    assert.equal((await sendDeny(homeSaveDeny, "bob", "bob@x.com")).status, 409);
+    // Alice cannot submit a denial signed by Bob's lock key.
+    assert.equal((await sendDeny(bobSignedSaveDeny, "alice", "alice@x.com")).status, 409);
+    // Alice's unenrolled home app device CAN deny her save request.
+    assert.equal((await sendDeny(homeSaveDeny, "alice", "alice@x.com")).status, 200);
+    assert.deepEqual(h.secrets.pending(WS, lock(), { sub: "alice", email: "alice@x.com" }), []);
+
+    // 2. Agent posts a secret_use request for Alice's personal vault; Alice's unenrolled home device can deny it too.
+    void h.secrets.ask("s1", { item: item.id, mode: "env", reason: "use" });
+    await tick();
+    const [useReq] = h.secrets.pending(WS, lock(), { sub: "alice", email: "alice@x.com" });
+    assert.ok(useReq);
+    const homeUseDeny = signed({ v: 1 as const, ws: WS, request: useReq.id, at: 1002 }, TAG.deny, homeKey);
+    const bobSignedUseDeny = signed({ v: 1 as const, ws: WS, request: useReq.id, at: 1002 }, TAG.deny, bob.signer);
+    // Non-member Bob cannot deny; Alice with Bob's non-member lock key cannot deny.
+    assert.equal((await sendDeny(homeUseDeny, "bob", "bob@x.com")).status, 409);
+    assert.equal((await sendDeny(bobSignedUseDeny, "alice", "alice@x.com")).status, 409);
+    // Alice's unenrolled home device succeeds.
+    assert.equal((await sendDeny(homeUseDeny, "alice", "alice@x.com")).status, 200);
+    assert.deepEqual(h.secrets.pending(WS, lock(), { sub: "alice", email: "alice@x.com" }), []);
+
+    // 2b. An ownerless ownerOnly request (e.g., browse with empty owner) cannot be denied even if viewer email is empty.
+    const ownerlessId = "r_01ARZ3NDEKTSV4RRFFQ69G5OL";
+    const ownerlessBody = JSON.stringify({
+      v: 1, ws: WS, id: ownerlessId, session: "s1", vault: "", item: "",
+      mode: "env", hosts: [], reason: "list", box: "", at: 1002, status: "pending",
+      owner: "", browse: {},
+    });
+    h.db.prepare("INSERT INTO vault_requests (ws, id, session, status, body, thread, card_ts) VALUES (?, ?, ?, ?, ?, NULL, NULL)")
+      .run(WS, ownerlessId, "s1", "pending", ownerlessBody);
+    const ownerlessDeny = signed({ v: 1 as const, ws: WS, request: ownerlessId, at: 1002 }, TAG.deny, homeKey);
+    assert.equal((await sendDeny(ownerlessDeny, "alice", "")).status, 409);
+    assert.equal((await sendDeny(ownerlessDeny, "alice", "alice@x.com")).status, 409);
+    assert.match(h.secrets.deny(lock(), "alice", ownerlessDeny, "")!, /only the person it is kept for decides it/);
+    h.db.prepare("DELETE FROM vault_requests WHERE ws = ? AND id = ?").run(WS, ownerlessId);
+
+    // 3. In security mode (genesis !== ""), an unenrolled device is STILL strictly rejected for both save and use.
+    const gEntry: Omit<Entry, "sig"> = {
+      v: 1, ws: WS, seq: 0, prev: null, at: 1000, kind: "genesis",
+      body: {
+        ws: WS, owner: "alice", origins: ["https://app.still.fail"], rp_id: "still.fail", cloud_keys: { keys: [] },
+        members: [{ sub: "alice", email: "alice@x.com", role: "owner" }],
+        devices: [{ id: aliceOffice.base.hex, sub: "alice", kind: "app", label: "office", sign_key: aliceOffice.signer.id }],
+        passkeys: [], stations: [], gateways: [],
+      },
+    };
+    const safeLock = makeGenesis({ ...gEntry, sig: { key: aliceOffice.signer.id, alg: "Ed25519", sig: aliceOffice.signer.sign(lockBytes(entryHash(gEntry as Entry))) } });
+    assert.notEqual(safeLock.genesis, "");
+    void h.secrets.save("s1", { name: "Safe Token", kind: "token", reason: "need", cwd: h.dir });
+    await tick();
+    const [safeSaveReq] = h.secrets.pending(WS, safeLock, { sub: "alice", email: "alice@x.com" });
+    assert.ok(safeSaveReq);
+    const safeHomeDeny = signed({ v: 1 as const, ws: WS, request: safeSaveReq.id, at: 1003 }, TAG.deny, homeKey);
+    assert.match(h.secrets.deny(safeLock, "alice", safeHomeDeny, "alice@x.com")!, /one of their devices in the lock/);
+  } finally {
+    rmSync(h.dir, { recursive: true, force: true });
+  }
 });

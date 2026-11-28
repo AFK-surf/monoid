@@ -1364,17 +1364,6 @@ fn vd_lock_member_email(l : lock::LockState, sub : String) -> Option[String] {
   }
 }
 
-fn vd_lock_devices_count_for_sub(l : lock::LockState, sub : String) -> Int {
-  let mut count = 0
-  let ds = l.devices.entries()
-  for i in 0..<ds.length() {
-    if ds[i].1.sub == sub {
-      count = count + 1
-    }
-  }
-  count
-}
-
 fn vd_sig_key_of(obj : form::Json) -> String {
   match form::json_field(form::json_field(Some(obj), "sig"), "key") {
     Some(form::Json::Str(k)) => k
@@ -2151,17 +2140,21 @@ pub fn dispatch_vault_decisions_op(
       json_is_non_null(row.body, "browse") ||
       json_is_non_null(row.body, "cross")
       if owner_only {
-        // Owner-only deny compatibility branch (1:1 Node `secrets.ts`): in personal-lock mode
-        // (`genesis == ""`) when the owner has not enrolled a device key yet, allow their
-        // authenticated session to refuse a save/browse/cross request while still requiring a
-        // valid cryptographic signature on the refusal payload.
+        // Owner-only deny branch (1:1 Node `secrets.ts`): in personal-lock mode (`genesis == ""`),
+        // allow the owner's authenticated session to refuse a save/browse/cross request from any
+        // of their signed-in app devices (even before this device joins their personal lock), while
+        // still verifying the refusal signature and rejecting another member's lock key.
         let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
-        if l.genesis == "" && vd_lock_devices_count_for_sub(l, req.viewer.sub) == 0 {
-          if owner != r_owner {
+        if l.genesis == "" {
+          if r_owner.length() == 0 || owner != r_owner {
             return Some(Err(vault_err_json(409, "vault_refused", "only the person it is kept for decides it")))
           }
+          match signer_opt {
+            Some((by_sub, _)) if by_sub != req.viewer.sub => return Some(Err(vault_err_json(409, "vault_refused", "a refusal is signed by one of their devices in the lock")))
+            _ => ()
+          }
         } else {
-          if vd_lock_member_email(l, req.viewer.sub) != Some(r_owner) {
+          if r_owner.length() == 0 || vd_lock_member_email(l, req.viewer.sub) != Some(r_owner) {
             return Some(Err(vault_err_json(409, "vault_refused", "only the person it is kept for decides it")))
           }
           match signer_opt {
@@ -2184,6 +2177,7 @@ pub fn dispatch_vault_decisions_op(
         }
         match signer_opt {
           Some((by_sub, _)) if vd_has_str(v_members, by_sub) => ()
+          None if l.genesis == "" => ()
           _ => return Some(Err(vault_err_json(409, "vault_refused", "a refusal is signed by a vault member's device in the lock")))
         }
       }

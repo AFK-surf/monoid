@@ -2244,10 +2244,12 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
   };
   let browseCache: BrowseCandidates | undefined;
   const candidatesOf = (): BrowseCandidates => (browseCache ??= browseCandidates(inner, ws));
+  const untrusted = lock instanceof CoreError || (self === null && !personalNone(inner, ws));
   return asks.map(({ request, save, browse, crossWs }): AskAnswer => {
     const r = h.requests[request];
     if (browse || r?.browse !== undefined) {
-      if (!able(inner) || (!unread && (lock instanceof CoreError || self === null))) return { answer: "elsewhere" };
+      if (!able(inner)) return { answer: "elsewhere" };
+      if (!unread && untrusted) return { answer: "noKey", browseWorkspaces: 0, browseItems: 0 };
       const cands = candidatesOf();
       const browseWorkspaces = cands.workspaces.length;
       const browseItems = cands.workspaces.reduce((n, w) => n + w.items.length, 0);
@@ -2262,9 +2264,10 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
     }
     const sourceWs = r?.cross?.workspace ?? crossWs;
     if (sourceWs !== undefined) {
-      if (!able(inner) || (!unread && (lock instanceof CoreError || self === null))) return { answer: "elsewhere" };
+      if (!able(inner)) return { answer: "elsewhere" };
       const lastsA = (): Scope => (r === undefined ? "chat" : (items(inner, sourceWs, r.vault)[r.item]?.listing?.lasts ?? held(inner, sourceWs).vaults[r.vault]?.lasts ?? "chat"));
       if (lockUnread(inner, sourceWs)) return { answer: "approve", lasts: lastsA() };
+      if (!unread && untrusted) return { answer: "noKey", lasts: lastsA() };
       const otherOwner = inner.workspaces.owner(sourceWs);
       const lockA = lockOf(inner, sourceWs);
       const selfA = lockA instanceof CoreError ? null : me(lockA, signerShown(inner));
@@ -2284,6 +2287,9 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
       return { answer: sourceNoKey ? "noKey" : "approve", lasts: lastsA() };
     }
     if (unread) return save ? { answer: "approve" } : { answer: "approve", lasts: lastsOf(r) };
+    if (!plain && r?.vault !== PLAIN && untrusted) {
+      return save ? { answer: "noKey" } : { answer: "noKey", lasts: lastsOf(r) };
+    }
     const noKey = (): boolean =>
       !plain && !(lock instanceof CoreError) && vaultNoKey(lock, h, self, mineOf(), boxShown(inner, mineOf()), r, save, isSetUp, activeMemberVaults);
     if (save) {
@@ -5871,10 +5877,13 @@ class Vaults {
         self.#settled(r.id, { status: "denied" });
         return { request: r.id };
       }
-      // (a secret to keep, no safe mode, their own lock begun nowhere yet: turned down with this app's signer, which the
-      // station takes from whoever it is kept for, station/src/vault/secrets.ts `deny`; no vault turned on for it)
+      // Without security mode, any signed-in app device of the owner/member may refuse a pending request using its
+      // app signer (even before this device joins their personal lock), so locked-out devices never hit a dead end
+      // when dismissing cards; security mode stays strictly gated on `#ready()`.
       yield* lockRead(self.#inner, self.ws);
-      const signer = (asked.r.save !== undefined || asked.r.browse !== undefined || asked.r.cross !== undefined) && able(self.#inner) && personalNone(self.#inner, self.ws) ? yield* Signer.make(self.#inner.host) : (yield* self.#ready()).signer;
+      const signer = !safeMode(self.#inner, self.ws) && able(self.#inner) && self.#inner.workspaces.owner(self.ws) !== null
+        ? yield* Signer.make(self.#inner.host)
+        : (yield* self.#ready()).signer;
       const { r, station } = yield* self.#request(id);
       const deny: Deny = sign({ v: 1 as const, ws: self.ws, request: r.id, at: nowS(self.#inner) }, TAG.deny, signer);
       yield* self.#postDecision(station, "/vault/denials", deny, r.id);

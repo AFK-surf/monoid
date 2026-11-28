@@ -2100,7 +2100,7 @@ let zh : Map[String, String] = {
   "web-pages.vault.agentMay": "允许 agent 申请",
   "web-pages.vault.all": "全部密钥",
   "web-pages.vault.approve.authorize": "前往授权",
-  "web-pages.vault.approve.noKey": "这台设备未获此库授权，请在其他设备批准或先授权本设备",
+  "web-pages.vault.approve.noKey": "这台设备未获授权，请在其他设备批准或先授权本机",
   "web-pages.vault.approve.notHere": "这张卡片发出时这台设备还没开启密钥库：请在已开启的设备上批准，或稍等它重新封给这台",
   "web-pages.vault.ask": "申请授权",
   "web-pages.vault.askWhat": "申请授权",
