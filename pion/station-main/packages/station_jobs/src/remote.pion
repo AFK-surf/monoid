@@ -1033,6 +1033,10 @@ pub fn RemoteManager::on_job_event(
       task.exit_code = job.exit_code
       task.ended_at = Some(now_ms)
     }
+    JobState::Running => {
+      (self.callbacks.on_task_changed)(task)
+      return true
+    }
     _ => return true
   }
   match task.mirror_name {
@@ -1045,12 +1049,15 @@ pub fn RemoteManager::on_job_event(
             JobState::Stopped => true
             _ => false
           }
-          if was_stopped || results_saved || task.back_paths.length() == 0 {
-            m.state = MirrorState::Idle
-            m.active_task = None
+          if was_stopped || results_saved {
+            if match m.active_task { Some(at) => at == task.task_id; None => true } {
+              m.state = MirrorState::Idle
+              m.active_task = None
+            }
             task.pending_results = false
           } else {
             m.state = MirrorState::PendingRelease
+            m.active_task = Some(task.task_id)
             task.pending_results = true
           }
         }
@@ -1157,8 +1164,10 @@ fn RemoteManager::release(self : RemoteManager, key : String) -> Result[RemoteTa
         Some(m) => {
           match m.state {
             MirrorState::PendingRelease => {
-              m.state = MirrorState::Idle
-              m.active_task = None
+              if match m.active_task { Some(at) => at == task.task_id; None => true } {
+                m.state = MirrorState::Idle
+                m.active_task = None
+              }
             }
             _ => ()
           }

@@ -2588,7 +2588,7 @@ pub fn dispatch_rig_peer_rpc_ext(
               station_jobs::RemoteTaskState::Stopping => {
                 return Err("wait for the task to finish before downloading artifacts")
               }
-              _ => remote.task_base_dir(rec)
+              _ => remote.session_work_dir(ws, peer, session, now_ms)
             }
           }
           None => return Err("unknown remote task: " + k)
@@ -2605,6 +2605,12 @@ pub fn dispatch_rig_peer_rpc_ext(
       let (_, total_size) = match safe_read_under(remote.fs, hooks, base_dir, rel, offset, 0) {
         Ok(r) => r
         Err(e) => return Err(e)
+      }
+      if total_size > station_jobs::REMOTE_MAX_FILE {
+        return Err("file limit exceeded")
+      }
+      if offset > total_size {
+        return Err("offset past end")
       }
       let rem = if offset >= total_size { 0L } else { total_size - offset }
       return Ok(PeerDispatchReply::{

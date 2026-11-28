@@ -89,8 +89,8 @@ pub fn CachedLoadSampler::new_live(
     None => fn() -> Option[station_jobs::RelayLoad] { None }
   }
   let probe = station_jobs::SysLoadProbe::{
-    os_name: fn() -> String { station_jobs::normalize_load_os(station_sys::os_name()) },
-    arch_name: fn() -> String { station_jobs::normalize_load_arch(station_sys::arch_name()) },
+    os_name: fn() -> String { station_sys::os_name() },
+    arch_name: fn() -> String { station_sys::arch_name() },
     machine_stats_json: fn() -> String { station_sys::machine_stats_json() },
     disk_of_json: fn(p : String) -> Option[String] { station_sys::disk_of_json(p) },
     psi_pressure_json: fn() -> Option[String] { station_sys::psi_pressure_json() },
@@ -131,17 +131,15 @@ pub fn CachedLoadSampler::sample(
     Some(r) => Some(r)
     None => raw_ld.relay
   }
-  let norm_ld = station_jobs::Load::{
+  let kept_ld = station_jobs::Load::{
     ..raw_ld,
-    os: station_jobs::normalize_load_os(raw_ld.os),
-    arch: station_jobs::normalize_load_arch(raw_ld.arch),
     running: running,
     relay: eff_relay,
     checked_at: Some(if now_ms > 0L { now_ms } else { match raw_ld.checked_at { Some(t) => t; None => 0L } }),
   }
-  self.cached_load = Some(norm_ld)
+  self.cached_load = Some(kept_ld)
   self.cached_at_ms = now_ms
-  norm_ld
+  kept_ld
 }
 
 /// Extract `acceptAutoChats` boolean from `WholeCore`'s loaded `ConfigFile` (default `false`).
@@ -155,24 +153,11 @@ pub fn config_accept_auto_chats(core : WholeCore) -> Bool {
   }
 }
 
-/// Extract configured `sandboxes` list from `WholeCore`'s `ConfigFile` (empty array when none).
-pub fn config_sandboxes_json(core : WholeCore) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  match core.config_file {
-    Some(cfg) => match base_codec::json_get(cfg.raw(), "sandboxes") {
-      Some(base_codec::Json::Arr(items)) => {
-        for i in 0..<items.length() {
-          match items[i] {
-            base_codec::Json::Obj(_) => out.push(items[i])
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-    None => ()
-  }
-  out
+/// Advertised sandboxes for `describe`: NEVER leak raw `config.json` `sandboxes` (which hold
+/// l4es `target` hosts and SSH private key `identity` paths). Pion whole does not execute
+/// sandboxes yet, so this always returns `[]`.
+pub fn config_sandboxes_json(_core : WholeCore) -> Array[base_codec::Json] {
+  []
 }
 
 /// Compute live `RunningCounts` from `WholeCore` (`jobs` + active turns in `agents`).
@@ -213,7 +198,7 @@ pub fn build_full_describe_base(
   let (os_s, arch_s, load_j) = match core.load_sampler {
     Some(sampler) => {
       let ld = sampler.sample(now_ms, running)
-      (ld.os, ld.arch, ld.to_json())
+      (station_jobs::normalize_load_os(ld.os), station_jobs::normalize_load_arch(ld.arch), ld.to_json())
     }
     None => {
       let fallback_ld = station_jobs::Load::{
@@ -380,6 +365,49 @@ fn require_peer_key_form(params : form::Json) -> Result[String, String] {
   }
 }
 
+/// Mirror exclusivity guard (`station/mb/src/reader/remote_target.mbt:206-218`):
+/// refuses concurrent `sync.begin`, `sync.commit`, `task.start`, or `task.clean` on `mirror_name`
+/// while another task of the same `(ws, peer, session)` is still running or has uncollected results.
+pub fn refuse_mirror_busy(
+  remote : station_jobs::RemoteManager,
+  ws : String,
+  peer : String,
+  session : String,
+  current_key : String,
+  mirror_name : String,
+) -> Result[Unit, String] {
+  let tasks = remote.list_scoped(ws, peer, session)
+  for i in 0..<tasks.length() {
+    let t = tasks[i]
+    if t.key == current_key {
+      continue
+    }
+    match t.mirror_name {
+      Some(tm) if tm == mirror_name => {
+        if !station_jobs::remote_task_is_done(t.state) && t.job_id is Some(_) {
+          return Err("task " + t.key + " is running in " + mirror_name + " on this station; wait for it or stop it")
+        }
+      }
+      _ => ()
+    }
+  }
+  for i in 0..<tasks.length() {
+    let t = tasks[i]
+    if t.key == current_key {
+      continue
+    }
+    match t.mirror_name {
+      Some(tm) if tm == mirror_name => {
+        if t.job_id is Some(_) && !t.collected && t.pending_results {
+          return Err("task " + t.key + " is still bringing back its results from " + mirror_name + "; wait for its completion notice")
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(())
+}
+
 /// Handle `task.*` and `session.{size,close}` RPCs in `WholeCore::handle_peer_rpc` for
 /// full-station `allowed_workspaces` (and shared by tests without needing `station_main`).
 pub fn handle_whole_core_task_rpc(
@@ -405,6 +433,13 @@ pub fn handle_whole_core_task_rpc(
         None => params
       }
       _ => params
+    }
+    let sandbox_req = match form_opt_str(params, "sandbox") {
+      Some(s) => Some(s)
+      None => form_opt_str(spec, "sandbox")
+    }
+    if sandbox_req is Some(_) {
+      return Some(Err("sandboxes are not supported on this station"))
     }
     let name = match form_opt_str(spec, "name") {
       Some(n) => n
@@ -466,6 +501,13 @@ pub fn handle_whole_core_task_rpc(
       Some(rec) => {
         if rec.mirror_name is Some(_) && !rec.synced && !needs_sync {
           return Some(Err("directory sync is not complete; finish sync.commit before starting"))
+        }
+        match (rec.mirror_name, rec.job_id) {
+          (Some(mname), None) => match refuse_mirror_busy(core.remote, workspace, peer_station, session, rec.key, mname) {
+            Ok(_) => ()
+            Err(e) => return Some(Err(e))
+          }
+          _ => ()
         }
         match form_opt_str(params, "push") {
           Some(push_raw) => {
@@ -564,8 +606,10 @@ pub fn handle_whole_core_task_rpc(
     }
     match tasks_arr_opt {
       Some(arr) => {
-        let lim = if arr.length() > WHOLE_TASK_GETS_MAX { WHOLE_TASK_GETS_MAX } else { arr.length() }
-        for i in 0..<lim {
+        if arr.length() > WHOLE_TASK_GETS_MAX {
+          return Some(Err("too many tasks (at most " + WHOLE_TASK_GETS_MAX.to_string() + ")"))
+        }
+        for i in 0..<arr.length() {
           let item = arr[i]
           let sess = match form_param_str(item, "session") { Some(s) => s; None => "" }
           let key = match form_param_str(item, "key") { Some(k) => k; None => "" }
@@ -614,8 +658,10 @@ pub fn handle_whole_core_task_rpc(
           Err(e) => return Some(Err(e))
         }
         let keys = form_param_str_array(params, "keys")
-        let lim = if keys.length() > WHOLE_TASK_GETS_MAX { WHOLE_TASK_GETS_MAX } else { keys.length() }
-        for i in 0..<lim {
+        if keys.length() > WHOLE_TASK_GETS_MAX {
+          return Some(Err("too many tasks (at most " + WHOLE_TASK_GETS_MAX.to_string() + ")"))
+        }
+        for i in 0..<keys.length() {
           match core.remote.get_scoped(workspace, peer_station, sess, keys[i]) {
             Some(rec) => {
               items.push(form::Json::Obj([
@@ -800,8 +846,15 @@ pub fn handle_whole_core_task_rpc(
       Some(m) => m
       None => return Some(Err("task.clean requires mirror"))
     }
+    match refuse_mirror_busy(core.remote, workspace, peer_station, session, "", mirror) {
+      Ok(_) => ()
+      Err(e) => return Some(Err(e))
+    }
     match core.remote.clean_mirror_scoped(workspace, peer_station, session, mirror) {
-      Ok(removed) => return Some(Ok(form::Json::Obj([("removed", form::Json::Bool(removed))])))
+      Ok(removed) => return Some(Ok(form::Json::Obj([
+        ("mirror", form::Json::Str(mirror)),
+        ("removed", form::Json::Bool(removed)),
+      ])))
       Err(e) => return Some(Err(e))
     }
   }

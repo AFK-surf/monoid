@@ -130,6 +130,26 @@ fn w17f1_d_mem_fs_with_dirs(now_fn : () -> Int64) -> station_jobs::FsPort {
       }
       (base.write_file_mode)(p, b, m, a)
     },
+    rename: fn(from : String, to : String) -> Bool {
+      match (base.read_bytes)(from) {
+        Some(b) => {
+          let dir = nodepath::dirname("/", to)
+          if dir.length() > 0 && dir != "." {
+            mark_parents(dir)
+          }
+          let ok = (base.write_file_mode)(to, b, 420, false)
+          let _ = (base.remove_file)(from)
+          ok
+        }
+        None => if dirs.contains(from) {
+          dirs.remove(from)
+          dirs.set(to, true)
+          true
+        } else {
+          (base.rename)(from, to)
+        }
+      }
+    },
   }
 }
 
@@ -368,7 +388,7 @@ test "w17f1 daemon: file.put + file.get whole/chunked + path traversal & rig gua
     ("offset", base_codec::json_int(0)),
     ("size", base_codec::json_int(4)),
   ])
-  match begin_whole_streaming_file_put(core, "ws-main", "peer-1", bad_stream_put, 500015L) {
+  match begin_whole_streaming_file_put(core, "ws-main", "peer-1", bad_stream_put, 101L, 500015L) {
     Ok(_) => panic("begin_whole_streaming_file_put must reject ../evil.bin")
     Err(_) => ()
   }
@@ -381,7 +401,7 @@ test "w17f1 daemon: file.put + file.get whole/chunked + path traversal & rig gua
     ("offset", base_codec::json_int(0)),
     ("size", base_codec::json_int(4)),
   ])
-  match begin_whole_streaming_file_put(core, "ws-rig", "peer-1", rig_stream_put, 500015L) {
+  match begin_whole_streaming_file_put(core, "ws-rig", "peer-1", rig_stream_put, 102L, 500015L) {
     Ok(_) => panic("rig workspace must reject file.put without grant")
     Err(_) => ()
   }
@@ -431,6 +451,225 @@ test "w17f1 daemon: file.put + file.get whole/chunked + path traversal & rig gua
   ])
   match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", bad_get, None, true, hooks, 500030L) {
     Ok(_) => panic("file.get must reject path traversal")
+    Err(_) => ()
+  }
+}
+
+test "w17f1 R2: B1 mirrored file.get, B2 refuse_mirror_busy, P1 link_inside + non-terminal task.changed + live role" {
+  let now_ref = [600000L]
+  let job_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, job_fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+
+  // `link_inside` checks
+  if !link_inside("sub/link", "../a.txt") {
+    panic("expected sub/link -> ../a.txt to be inside")
+  }
+  if link_inside("sub/link", "../../escape.txt") || link_inside("a", "/etc/passwd") {
+    panic("expected escaping symlink targets to be rejected")
+  }
+
+  // Non-terminal `task.changed` on Running job (`stillfail-job notify`)
+  let changed_count = [0]
+  core.remote.callbacks = station_jobs::RemoteCallbacks::{
+    on_task_changed: fn(_t : station_jobs::RemoteTaskRecord) -> Unit {
+      changed_count[0] = changed_count[0] + 1
+    },
+  }
+
+  // Prepare mirrored task `t1` on mirror `repo-b1`
+  let prep1 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-b1")),
+    ("key", base_codec::json_str("t1")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("m1")),
+      ("command", base_codec::json_str("true")),
+      ("dir", base_codec::json_str("repo-b1")),
+      ("back", base_codec::json_arr([base_codec::json_str("out/res.txt")])),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep1, None, true, hooks, 600000L) {
+    Ok(r) => r
+    Err(e) => panic("prep1 failed: " + e)
+  }
+  let rec1 = match core.remote.get_scoped("ws-main", "peer-1", "s-b1", "t1") {
+    Some(r) => r
+    None => panic("missing rec1")
+  }
+  let _ = core.remote.mark_task_synced(rec1)
+  let st1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.start")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t1")),
+    ]),
+    None,
+    true,
+    hooks,
+    600010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("start t1 failed: " + e)
+  }
+  let jid1 = match base_codec::json_get(st1.json, "job") {
+    Some(j) => json_str_field(j, "id")
+    None => ""
+  }
+  // Fire non-terminal `on_job_event` while job is Running -> MUST emit `on_task_changed`!
+  let before_n = changed_count[0]
+  match core.agents.jobs.get(jid1) {
+    Some(j) => { let _ = core.remote.on_job_event(j, 600015L, results_saved=false) }
+    None => panic("missing job1")
+  }
+  if changed_count[0] <= before_n {
+    panic("expected non-terminal on_job_event(Running) to trigger on_task_changed")
+  }
+
+  // Finish t1 with `results_saved=false` -> mirror stays PendingRelease until `task.collected`!
+  match core.agents.jobs.get(jid1) {
+    Some(j) => {
+      j.state = station_jobs::JobState::Exited
+      j.exit_code = Some(0)
+      j.ended_at = Some(600020L)
+      let _ = core.remote.on_job_event(j, 600020L, results_saved=false)
+    }
+    None => panic("missing job1")
+  }
+  let mdir1 = core.remote.task_base_dir(rec1)
+  let _ = (job_fs.write_file_mode)(mdir1 + "/out/res.txt", "mirror-artifact-ok".to_bytes(), 420, false)
+
+  // B1: `task.files` returns `base = mname`, then `file.get(key="t1", path="${base}/out/res.txt")` reads it WITHOUT double mirror prefix!
+  let tf = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.files")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t1")),
+      ("paths", base_codec::json_arr([base_codec::json_str("out/res.txt")])),
+    ]),
+    None,
+    true,
+    hooks,
+    600025L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("task.files failed: " + e)
+  }
+  let mbase = json_str_field(tf.json, "base")
+  let fg = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.get")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t1")),
+      ("path", base_codec::json_str(mbase + "/out/res.txt")),
+      ("offset", base_codec::json_int(0)),
+    ]),
+    None,
+    false,
+    hooks,
+    600030L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("B1 file.get with ${base}/out/res.txt failed: " + e)
+  }
+  if json_str_field(fg.json, "data") != base64::encode("mirror-artifact-ok".to_bytes()) {
+    panic("B1 file.get returned wrong bytes")
+  }
+
+  // B2: second task `t2` on SAME mirror MUST be refused by `sync.begin` while `t1` is uncollected!
+  let prep2 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-b1")),
+    ("key", base_codec::json_str("t2")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("m2")),
+      ("command", base_codec::json_str("true")),
+      ("dir", base_codec::json_str("repo-b1")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep2, None, true, hooks, 600035L) {
+    Ok(r) => r
+    Err(e) => panic("prep2 failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t2")),
+    ]),
+    None,
+    true,
+    hooks,
+    600040L,
+  ) {
+    Ok(_) => panic("B2: sync.begin must be refused while t1 has uncollected results")
+    Err(_) => ()
+  }
+  // After `task.collected` on `t1`, `t2` `sync.begin` MUST succeed!
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.collected")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t1")),
+    ]),
+    None,
+    true,
+    hooks,
+    600045L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("task.collected t1 failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t2")),
+    ]),
+    None,
+    true,
+    hooks,
+    600050L,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("B2: sync.begin t2 should succeed after t1 collected: " + e)
+  }
+
+  // P1-5: live role switching ws-main -> rig (2) immediately refuses without rig grant (fail-closed)
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.list")),
+      ("session", base_codec::json_str("s-b1")),
+    ]),
+    None,
+    true,
+    hooks,
+    600055L,
+    live_role_fn=Some(fn(_w : String) -> Int { 2 }),
+  ) {
+    Ok(_) => panic("P1-5: live rig role without grant must fail-closed")
     Err(_) => ()
   }
 }

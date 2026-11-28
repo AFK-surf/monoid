@@ -4099,6 +4099,72 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
   const collRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.collected", session: sess, key })).result;
   assert.equal(collRes.collected, true);
 
+  // R2 B3: `describe.sandboxes` is empty and `task.prepare` rejects `sandbox`
+  assert.deepEqual(desc.sandboxes, []);
+  await assert.rejects(
+    () => peerRpc(epPeer, stationId, addr, ws, {
+      method: "task.prepare",
+      session: sess,
+      key: "sb-reject",
+      sandbox: "l4es-1",
+      spec: { name: "sb", command: "id" },
+    }),
+    /sandboxes are not supported/i,
+  );
+
+  // R2 B1 + B2: Mirrored task `task.files` -> `file.get("${base}/${p}")` (no double mirror prefix!) + `refuse_mirror_busy` + `task.clean`
+  const mKey = "task-w17f1-mirror-1";
+  const mPrep = (await peerRpc(epPeer, stationId, addr, ws, {
+    method: "task.prepare",
+    session: sess,
+    key: mKey,
+    spec: {
+      name: "mirror-smoke",
+      command: "mkdir -p out && echo mirror-ok-r2 > out/res.txt",
+      dir: "repo-r2",
+      back: ["out/res.txt"],
+    },
+  })).result;
+  assert.equal(mPrep.prepared, true);
+  const mBegin = (await peerRpc(epPeer, stationId, addr, ws, { method: "sync.begin", session: sess, key: mKey })).result;
+  assert.ok(mBegin.id, JSON.stringify(mBegin));
+  const mCommit = (await peerRpc(epPeer, stationId, addr, ws, {
+    method: "sync.commit",
+    session: sess,
+    key: mKey,
+    id: mBegin.id,
+    set: [],
+    remove: [],
+    final: true,
+  })).result;
+  assert.equal(mCommit.synced, true);
+  await peerRpc(epPeer, stationId, addr, ws, { method: "task.start", session: sess, key: mKey });
+  await until("w17f1 mirror task exited", async () => {
+    const g = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.get", session: sess, key: mKey })).result;
+    return g?.job?.state === "exited" ? g : null;
+  }, 10_000);
+  const mFiles = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.files", session: sess, key: mKey, paths: ["out/res.txt"] })).result;
+  assert.ok(typeof mFiles.base === "string" && mFiles.base.length > 0, JSON.stringify(mFiles));
+  assert.equal(mFiles.files?.length, 1, JSON.stringify(mFiles));
+  const mGet = await peerRpc(epPeer, stationId, addr, ws, {
+    method: "file.get",
+    session: sess,
+    key: mKey,
+    path: `${mFiles.base}/out/res.txt`,
+    offset: 0,
+    whole: true,
+  });
+  assert.equal(mGet.binary?.toString("utf8").trim(), "mirror-ok-r2");
+  // B2: `task.clean` refused while uncollected, then succeeds after `task.collected`
+  await assert.rejects(
+    () => peerRpc(epPeer, stationId, addr, ws, { method: "task.clean", session: sess, mirror: mFiles.base }),
+    /still bringing back|PendingRelease|cannot clean/i,
+  );
+  await peerRpc(epPeer, stationId, addr, ws, { method: "task.collected", session: sess, key: mKey });
+  const mClean = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.clean", session: sess, mirror: mFiles.base })).result;
+  assert.equal(mClean.mirror, mFiles.base);
+  assert.equal(mClean.removed, true);
+
   const sizeBefore = (await peerRpc(epPeer, stationId, addr, ws, { method: "session.size", session: sess })).result;
   assert.equal(sizeBefore.present, true, JSON.stringify(sizeBefore));
   assert.equal(sizeBefore.pending, false);

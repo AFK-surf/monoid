@@ -1864,7 +1864,7 @@ struct WholeRuntimeState {
   proxy_streams : Map[Int64, ProxyStreamState]
   proxy_by_sock : Map[Int64, Int64]
   drive_rpc_puts : Map[Int64, WholeDriveRpcPutState]
-  rig_put_streams : Map[Int64, StreamPutCtx]
+  rig_put_streams : Map[Int64, (WholeStreamPutState, String)]
   adopted_runners : Map[Int, AdoptedRunnerConn]
   adopted_runner_by_sock : Map[Int64, Int]
   live_runners : LiveRunnerManager
@@ -7867,7 +7867,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             let tok = if auth.starts_with("Bearer ") { auth.slice(7, auth.length()) } else { "" }
             match (core.agents.jobs.token_to_job.get(tok), core.store.require_open()) {
               (Some(jid), Ok(st_db)) => {
-                let _ = station_store::add_job_notice(st_db.db, jid, now_w, req.body_text())
+                let _ = station_store::add_job_notice(st_db.db, jid, now_w, req.body_text().trim())
               }
               _ => ()
             }
@@ -8846,9 +8846,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           if method == "file.put" {
             let now_ms = host_shim::wall_ms()
-            match begin_whole_streaming_file_put(st.core, auth.env.workspace, auth.remote_id, req, now_ms) {
-              Ok(put_ctx) => {
-                st.rig_put_streams.set(sid, put_ctx)
+            let now_secs = (now_ms / 1000L).to_double()
+            let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
+            let target_rel = json_str_field(req, "path")
+            match begin_whole_streaming_file_put(st.core, auth.env.workspace, auth.remote_id, req, sid, now_ms, live_role_fn=live_role) {
+              Ok(put_st) => {
+                st.rig_put_streams.set(sid, (put_st, target_rel))
                 return StreamStartAction::Streaming
               }
               Err(e) => return StreamStartAction::Reject(e)
@@ -8888,7 +8891,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               }
             }
             None => match st.rig_put_streams.get(sid) {
-              Some(put_ctx) => feed_streaming_put(put_ctx, chunk)
+              Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk)
               None => Err("streaming upload state missing")
             }
           }
@@ -8922,9 +8925,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             None => ()
           }
           match st.rig_put_streams.get(sid) {
-            Some(put_ctx) => {
+            Some((put_st, target_rel)) => {
               st.rig_put_streams.remove(sid)
-              finalize_streaming_put_to_stream(ctx, st.core.remote, sid, put_ctx, v2_bytes, is_front)
+              finalize_whole_streaming_put(ctx, st.core.remote, sid, put_st, target_rel, v2_bytes, is_front)
             }
             None => ()
           }
@@ -8936,7 +8939,13 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       match state_opt {
         Some(st) => {
           st.drive_rpc_puts.remove(sid)
-          st.rig_put_streams.remove(sid)
+          match st.rig_put_streams.get(sid) {
+            Some((put_st, _)) => {
+              cleanup_whole_streaming_put(st.core.remote.fs, put_st)
+              st.rig_put_streams.remove(sid)
+            }
+            None => ()
+          }
         }
         None => ()
       }

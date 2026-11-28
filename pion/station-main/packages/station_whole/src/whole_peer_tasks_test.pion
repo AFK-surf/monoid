@@ -160,8 +160,8 @@ test "w17f1: CachedLoadSampler normalizes os/arch, caches within TTL, computes c
   let sampler = CachedLoadSampler::new_with_probe(probe, "/data-w17f1", cache_ttl_ms=10000L)
   let r1 = station_jobs::RunningCounts::{ remote_tasks: 1, jobs: 2, services: 0, turns: 3 }
   let ld1 = sampler.sample(100000L, r1)
-  if ld1.os != "macos" || ld1.arch != "aarch64" {
-    panic("expected macos/aarch64 normalization, got " + ld1.os + "/" + ld1.arch)
+  if ld1.os != "darwin" || ld1.arch != "arm64" {
+    panic("expected raw darwin/arm64 inside load, got " + ld1.os + "/" + ld1.arch)
   }
   if calls[0] != 1 {
     panic("expected 1 probe call")
@@ -247,6 +247,31 @@ test "w17f1: WholeCore handle_peer_rpc describe returns full Node-aligned versio
   let disk = w17f1_obj_field(ld, "disk")
   if w17f1_num_field(disk, "freeBytes") != 107374182400.0 {
     panic("expected disk.freeBytes")
+  }
+  // B3: `describe.sandboxes` MUST NOT leak raw config.json sandboxes!
+  match w17f1_obj_field(res, "sandboxes") {
+    form::Json::Arr(sbs) => if sbs.length() != 0 { panic("describe.sandboxes must not leak config.json sandboxes") }
+    _ => panic("expected sandboxes array")
+  }
+  // B3: `task.prepare` MUST reject non-empty `sandbox`!
+  let sb_prep = form::Json::Obj([
+    ("session", form::Json::Str("s-sb")),
+    ("key", form::Json::Str("k-sb")),
+    ("sandbox", form::Json::Str("sb1")),
+    ("spec", form::Json::Obj([("command", form::Json::Str("id"))])),
+  ])
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", sb_prep, 200010L) {
+    Ok(_) => panic("task.prepare must reject sandbox param")
+    Err(_) => ()
+  }
+  // P2: `task.gets` > 200 must be rejected (not silently truncated)
+  let many : Array[form::Json] = []
+  for _ in 0..<201 {
+    many.push(form::Json::Obj([("session", form::Json::Str("s")), ("key", form::Json::Str("k"))]))
+  }
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.gets", form::Json::Obj([("tasks", form::Json::Arr(many))]), 200020L) {
+    Ok(_) => panic("task.gets must reject > 200 items")
+    Err(_) => ()
   }
 }
 
