@@ -7938,23 +7938,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           ) {
             Ok(_) => {
               st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
-              // Reconcile persisted `closing/*.json` and archived `used/*.json` AFTER `WholeStore` opens primary DB.
-              let archived_keys : Array[String] = match st.core.store.require_open() {
-                Ok(sdb) => match sdb.db.all("SELECT key FROM sessions WHERE archived_at IS NOT NULL", []) {
-                  Ok(rows) => {
-                    let ks : Array[String] = []
-                    for ri in 0..<rows.length() {
-                      match rows[ri].get("key") {
-                        Some(base_codec::Json::Str(k)) => if k.length() > 0 { ks.push(k) }
-                        _ => ()
-                      }
-                    }
-                    ks
-                  }
-                  Err(_) => []
-                }
-                Err(_) => []
-              }
+              // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
               st.remote_outbox.load_pending_closes(
                 host_shim::now_ms(),
                 now_wall_ms=host_shim::wall_ms(),
@@ -7967,7 +7951,6 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                     Err(_) => false
                   }
                 }),
-                archived_session_keys=archived_keys,
               )
               // Load persisted cross-station `remote-connects.json` and start all enabled local external
               // connects (Slack / Feishu / Comma / Group) directly onto `WholeCore` `Hub`!

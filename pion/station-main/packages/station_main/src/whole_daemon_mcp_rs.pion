@@ -789,16 +789,18 @@ fn cleanup_aborted_mcp_req(
   ctx : DaemonCtx,
   fs : station_jobs::FsPort,
   req : station_whole::McpPendingReq,
+  worker_owns_part : Bool = false,
 ) -> Unit {
   if req.ask_id > 0L {
     let _ = ctx.cancel_peer_rpc(req.ask_id)
   }
+  let handed_to_worker = worker_owns_part || req.fsync_ev_id > 0L
   if req.fsync_ev_id > 0L {
     // Atomically cancel any in-flight async fsync+publish worker BEFORE it links the destination!
     let _ = station_sys::fsync_cancel(req.fsync_ev_id)
   }
   close_mcp_req_handles(req)
-  if req.fsync_ev_id == 0L {
+  if !handed_to_worker {
     cleanup_mcp_req_part(fs, req)
   }
 }
@@ -1138,17 +1140,23 @@ pub fn sweep_expired_mcp_pending(
 ) -> Unit {
   let expired = mcp_pending.sweep_expired_where(now_mono_ms, fn(r : station_whole::McpPendingReq) -> Bool {
     if r.fsync_ev_id > 0L {
-      // 3-state CAS: evict ONLY if cancel won PENDING -> CANCELLED; if worker already entered COMMITTING,
-      // keep active so `on_mcp_fsync_done` returns the real publish result without a contradictory timeout!
-      return station_sys::fsync_cancel(r.fsync_ev_id)
+      // 3-state CAS: evict if cancel won PENDING -> CANCELLED, OR if the worker slot is already gone
+      // (worker exited and its FsyncDone event may have been dropped by a bounded queue);
+      // if the worker is actively COMMITTING, keep active so `on_mcp_fsync_done` returns the real outcome.
+      if station_sys::fsync_cancel(r.fsync_ev_id) {
+        return true
+      }
+      return !station_sys::fsync_slot_active(r.fsync_ev_id)
     }
     true
   })
   for i in 0..<expired.length() {
     let p = expired[i]
-    // Already cancelled fsync_ev_id in `can_evict`; avoid duplicate cancel call.
+    let worker_owns_part = p.fsync_ev_id > 0L
+    // Already cancelled fsync_ev_id in `can_evict` (or worker already exited); avoid duplicate cancel call,
+    // and never unlink `.part` by path from main thread once handed to the async worker.
     p.fsync_ev_id = 0L
-    cleanup_aborted_mcp_req(ctx, fs, p)
+    cleanup_aborted_mcp_req(ctx, fs, p, worker_owns_part=worker_owns_part)
     let reply = station_tools::error_reply("MCP tool " + p.tool + " timed out waiting for remote response")
     let body_str = station_whole::encode_mcp_tool_jsonrpc(p.rpc_id, reply)
     let resp = station_http::HttpResponse::json(200, body_str)
@@ -1186,27 +1194,29 @@ pub fn flush_deferred_mcp_starts(
         remote_outbox.record_use(intent.caller_ws, intent.session, intent.peer_id)
       }
       let push_ref = if intent.action == "start" {
-        let pref = match station_sys::random_bytes(32) {
-          Ok(b) => dm_bytes_to_hex(b)
-          Err(_) => ""
+        // 1:1 Node `remote_source.mbt`: deterministic `rhash([workspace, session, station, key])`.
+        let pref = station_whole::remote_outgoing_ref(
+          intent.caller_ws,
+          intent.session,
+          intent.peer_id,
+          intent.task_key,
+        )
+        let tname = match intent.prepared_spec {
+          Some(sp) => sp.name
+          None => ""
         }
-        if pref.length() == 64 {
-          let tname = match intent.prepared_spec {
-            Some(sp) => sp.name
-            None => ""
-          }
-          remote_outbox.record_outgoing(
-            station_whole::RemoteOutgoingTask::{
-              push_ref: pref,
-              workspace: intent.caller_ws,
-              session: intent.session,
-              peer_id: intent.peer_id,
-              peer_name: intent.peer_name,
-              key: intent.task_key,
-              name: tname,
-            },
-          )
-        }
+        remote_outbox.record_outgoing(
+          station_whole::RemoteOutgoingTask::{
+            push_ref: pref,
+            workspace: intent.caller_ws,
+            session: intent.session,
+            peer_id: intent.peer_id,
+            peer_name: intent.peer_name,
+            key: intent.task_key,
+            name: tname,
+          },
+          since_wall_ms=host_shim::wall_ms(),
+        )
         pref
       } else {
         ""

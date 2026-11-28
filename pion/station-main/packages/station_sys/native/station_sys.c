@@ -11823,6 +11823,20 @@ int32_t sts_fsync_cancel(uint64_t event_id) {
     return won;
 }
 
+int32_t sts_fsync_slot_active(uint64_t event_id) {
+    if (event_id == 0) return 0;
+    int active = 0;
+    ht_lock();
+    for (int i = 0; i < STS_FSYNC_MAX_INFLIGHT; i++) {
+        if (g_sts_fsync_slots[i].active && g_sts_fsync_slots[i].event_id == event_id) {
+            active = 1;
+            break;
+        }
+    }
+    ht_unlock();
+    return active;
+}
+
 static int sts_fsync_try_enter_committing(int slot_idx) {
     if (slot_idx < 0 || slot_idx >= STS_FSYNC_MAX_INFLIGHT) return 1;
     int expected = STS_FSYNC_PENDING;
@@ -11986,7 +12000,9 @@ static void sts_fsync_run_task(sts_fsync_task_t *task) {
                             already_unlinked = 1;
                         } else {
                             int se = errno;
-                            if (se == EEXIST) rc = -7;
+                            if (se == ENOTSUP) {
+                                // SMB/exFAT/FUSE mounts without RENAME_EXCL: fall through to inode-verified linkat+unlinkat.
+                            } else if (se == EEXIST) rc = -7;
                             else if (se == ENOENT) rc = -2;
                             else if (se == ELOOP) rc = -5;
                             else rc = -1;
@@ -12210,7 +12226,7 @@ int32_t sts_selftest_fsync_cancel_gate(const char *root) {
         return -5;
     }
     // Cancel via the production `sts_fsync_cancel(ev_id)` BEFORE the worker executes publish!
-    if (sts_fsync_cancel(ev_id) != 1) {
+    if (sts_fsync_slot_active(ev_id) != 1 || sts_fsync_cancel(ev_id) != 1) {
         sts_fsync_slot_release(slot_idx);
         atomic_fetch_sub(&g_sts_fsync_inflight, 1);
 #ifdef _WIN32
@@ -12230,7 +12246,8 @@ int32_t sts_selftest_fsync_cancel_gate(const char *root) {
     task->part_rel = sts_strdup("sub/cancel_gate.part");
     task->dst_rel = sts_strdup("sub/cancel_gate_dst.txt");
     sts_fsync_run_task(task);
-    // Destination MUST NOT exist, and staging `.part` MUST be cleaned up!
+    // Slot MUST be released, destination MUST NOT exist, and staging `.part` MUST be cleaned up!
+    if (sts_fsync_slot_active(ev_id) != 0) return -9;
     if (sts_unlink_under_nofollow(root, "sub/cancel_gate_dst.txt") != -2) return -7;
     if (sts_unlink_under_nofollow(root, "sub/cancel_gate.part") != -2) return -8;
     return 0;

@@ -2712,17 +2712,47 @@ pub struct RemoteOutgoingTask {
 /// Maximum retry window for persistent `session.close` deliveries (30 days, aligned with `remote_source.mbt:753`).
 pub let SESSION_CLOSE_MAX_AGE_MS : Int64 = 30L * 24L * 3600L * 1000L
 
+/// Node-aligned `rhash(jstr(session))` (SHA-256 of JSON-quoted session string, hex) for `<data>/remote/used/<hash>.json`.
+pub fn remote_used_hash(session : String) -> String {
+  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_str(session)).to_bytes())
+}
+
+/// Node-aligned `rhash([workspace, session, station, key])` (SHA-256 of compact JSON array, hex) for `<data>/remote/outgoing/<ref>.json`.
+pub fn remote_outgoing_ref(workspace : String, session : String, station : String, key : String) -> String {
+  let body = base_codec::json_stringify(
+    base_codec::json_arr([
+      base_codec::json_str(workspace),
+      base_codec::json_str(session),
+      base_codec::json_str(station),
+      base_codec::json_str(key),
+    ]),
+  )
+  crypto::sha256_hex(body.to_bytes())
+}
+
+/// Persisted Node-aligned `<data>/remote/used/<rhash(jstr(session))>.json` record.
+struct UsedRecord {
+  session : String
+  workspace : String
+  stations : Array[String]
+  closing : Bool
+  closed : Array[String]
+  since : Int64
+}
+
 pub struct PendingSessionClose {
   pub session : String
-  pub peers : Array[(String, String)]
+  pub workspace : String
+  pub stations : Array[String]
+  pub closed : Array[String]
   pub created_at_wall_ms : Int64
   pub mut next_retry_mono_ms : Int64
   pub mut attempts : Int
 }
 
-/// Tracks outgoing remote tasks (by 64-hex `push_ref`), per-session remote peer usage
-/// (merged across restarts), and persistent `closing` retries (`session.close` on archive),
-/// persisted under `<data>/remote/{outgoing,used,closing}/` via `FsPort`.
+/// Tracks outgoing remote tasks (`<data>/remote/outgoing/<rhash([ws,session,station,key])>.json`)
+/// and per-session remote station usage & closing state (`<data>/remote/used/<rhash(jstr(session))>.json`),
+/// 1:1 format-compatible with Node `station/mb/src/reader/remote_source.mbt` for lossless Node ↔ Pion switchover.
 pub struct RemoteTaskOutbox {
   data_dir : String
   fs : station_jobs::FsPort
@@ -2733,7 +2763,7 @@ pub struct RemoteTaskOutbox {
   retry_gets : Map[String, Int64]
   /// Consecutive retry attempt counter preserved across dispatches until settled/unfollowed.
   retry_attempts : Map[String, Int]
-  used_peers : Map[String, Array[(String, String)]]
+  used_records : Map[String, UsedRecord]
   used_loaded : Map[String, Bool]
   closing : Map[String, PendingSessionClose]
   closing_inflight : Map[String, Bool]
@@ -2747,7 +2777,7 @@ pub fn RemoteTaskOutbox::new(data_dir : String, fs : station_jobs::FsPort) -> Re
     inflight_gets: Map::new(),
     retry_gets: Map::new(),
     retry_attempts: Map::new(),
-    used_peers: Map::new(),
+    used_records: Map::new(),
     used_loaded: Map::new(),
     closing: Map::new(),
     closing_inflight: Map::new(),
@@ -2759,74 +2789,109 @@ fn outbox_outgoing_path(self : RemoteTaskOutbox, push_ref : String) -> String {
 }
 
 fn outbox_used_path(self : RemoteTaskOutbox, session : String) -> String {
-  let h = crypto::sha256_hex(session.to_bytes())
+  let h = remote_used_hash(session)
   nodepath::join(self.fs.sep, [self.data_dir, "remote", "used", h + ".json"])
 }
 
-fn outbox_closing_path(self : RemoteTaskOutbox, session : String) -> String {
-  let h = crypto::sha256_hex(session.to_bytes())
-  nodepath::join(self.fs.sep, [self.data_dir, "remote", "closing", h + ".json"])
+fn str_arr_contains(xs : Array[String], target : String) -> Bool {
+  for i in 0..<xs.length() {
+    if xs[i] == target {
+      return true
+    }
+  }
+  false
 }
 
-fn read_used_entry_from_disk(fs : station_jobs::FsPort, path : String) -> (String, Array[(String, String)]) {
-  let out : Array[(String, String)] = []
-  let mut sess = ""
+fn str_arr_push_unique(xs : Array[String], v : String) -> Unit {
+  if v.length() > 0 && !str_arr_contains(xs, v) {
+    xs.push(v)
+  }
+}
+
+fn rs_parse_str_array_field(obj : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Str(s) => {
+            let t = s.trim()
+            str_arr_push_unique(out, t)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn read_used_record_from_disk(fs : station_jobs::FsPort, path : String) -> Option[UsedRecord] {
   match (fs.read_bytes)(path) {
     Some(raw) => {
       match base_codec::json_parse(raw.to_string()) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
-          for i in 0..<items.length() {
-            let w = rs_arg_trim(items[i], "workspace")
-            let p = rs_arg_trim(items[i], "peer")
-            if w.length() > 0 && p.length() > 0 {
-              out.push((w, p))
-            }
-          }
-        }
         base_codec::JsonParseResult::Ok(obj) => {
-          sess = rs_arg_trim(obj, "session")
-          match base_codec::json_get(obj, "peers") {
-            Some(base_codec::Json::Arr(items)) => {
-              for i in 0..<items.length() {
-                let w = rs_arg_trim(items[i], "workspace")
-                let p = rs_arg_trim(items[i], "peer")
-                if w.length() > 0 && p.length() > 0 {
-                  out.push((w, p))
-                }
-              }
-            }
-            _ => ()
+          let sess = rs_arg_trim(obj, "session")
+          let ws = rs_arg_trim(obj, "workspace")
+          let stations = rs_parse_str_array_field(obj, "stations")
+          let closed = rs_parse_str_array_field(obj, "closed")
+          let closing = match base_codec::json_get(obj, "closing") {
+            Some(base_codec::Json::Bool(b)) => b
+            _ => false
+          }
+          let since = match base_codec::json_get(obj, "since") {
+            Some(base_codec::Json::Num(d, _)) => d.to_int64()
+            _ => 0L
+          }
+          if sess.length() > 0 && ws.length() > 0 && stations.length() > 0 {
+            Some(UsedRecord::{
+              session: sess,
+              workspace: ws,
+              stations: stations,
+              closing: closing,
+              closed: closed,
+              since: since,
+            })
+          } else {
+            None
           }
         }
-        _ => ()
+        _ => None
       }
     }
-    None => ()
+    None => None
   }
-  (sess, out)
 }
 
-fn write_closing_entry_to_disk(self : RemoteTaskOutbox, entry : PendingSessionClose) -> Bool {
+fn write_used_record_to_disk(self : RemoteTaskOutbox, rec : UsedRecord) -> Bool {
   if self.data_dir.length() == 0 {
     return true
   }
-  let dir = nodepath::join(self.fs.sep, [self.data_dir, "remote", "closing"])
+  let dir = nodepath::join(self.fs.sep, [self.data_dir, "remote", "used"])
   if !(self.fs.mkdir_p)(dir) {
     return false
   }
-  let arr : Array[base_codec::Json] = []
-  for i in 0..<entry.peers.length() {
-    let (w, p) = entry.peers[i]
-    arr.push(base_codec::json_obj([("workspace", base_codec::json_str(w)), ("peer", base_codec::json_str(p))]))
+  let st_arr : Array[base_codec::Json] = []
+  for i in 0..<rec.stations.length() {
+    st_arr.push(base_codec::json_str(rec.stations[i]))
   }
-  let body = base_codec::json_stringify(
-    base_codec::json_obj([
-      ("session", base_codec::json_str(entry.session)),
-      ("created_at_ms", base_codec::json_int64(entry.created_at_wall_ms)),
-      ("peers", base_codec::json_arr(arr)),
-    ]),
-  )
-  let final_path = outbox_closing_path(self, entry.session)
+  let cl_arr : Array[base_codec::Json] = []
+  for i in 0..<rec.closed.length() {
+    cl_arr.push(base_codec::json_str(rec.closed[i]))
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("session", base_codec::json_str(rec.session)),
+    ("workspace", base_codec::json_str(rec.workspace)),
+    ("stations", base_codec::json_arr(st_arr)),
+    ("closing", base_codec::json_bool(rec.closing)),
+    ("closed", base_codec::json_arr(cl_arr)),
+  ]
+  if rec.closing || rec.since > 0L {
+    fields.push(("since", base_codec::json_int64(rec.since)))
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj(fields))
+  let final_path = outbox_used_path(self, rec.session)
   let tmp_path = final_path + ".tmp"
   if !(self.fs.write_bytes)(tmp_path, body.to_bytes()) {
     return false
@@ -2836,6 +2901,16 @@ fn write_closing_entry_to_disk(self : RemoteTaskOutbox, entry : PendingSessionCl
     return false
   }
   true
+}
+
+fn pending_stations_of(stations : Array[String], closed : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<stations.length() {
+    if !str_arr_contains(closed, stations[i]) {
+      out.push(stations[i])
+    }
+  }
+  out
 }
 
 /// Mark `push_ref` as having an in-flight `task.get`.
@@ -2922,7 +2997,11 @@ pub fn RemoteTaskOutbox::due_task_get_retries(
   out
 }
 
-pub fn RemoteTaskOutbox::record_outgoing(self : RemoteTaskOutbox, rec : RemoteOutgoingTask) -> Unit {
+pub fn RemoteTaskOutbox::record_outgoing(
+  self : RemoteTaskOutbox,
+  rec : RemoteOutgoingTask,
+  since_wall_ms : Int64 = 0L,
+) -> Unit {
   if rec.push_ref.length() == 0 {
     return
   }
@@ -2930,18 +3009,24 @@ pub fn RemoteTaskOutbox::record_outgoing(self : RemoteTaskOutbox, rec : RemoteOu
   if self.data_dir.length() > 0 {
     let dir = nodepath::join(self.fs.sep, [self.data_dir, "remote", "outgoing"])
     let _ = (self.fs.mkdir_p)(dir)
+    // 1:1 Node `remote_source.mbt` outgoing schema: { workspace, session, station, key, delivered, since }.
     let body = base_codec::json_stringify(
       base_codec::json_obj([
-        ("push_ref", base_codec::json_str(rec.push_ref)),
         ("workspace", base_codec::json_str(rec.workspace)),
         ("session", base_codec::json_str(rec.session)),
-        ("peer_id", base_codec::json_str(rec.peer_id)),
-        ("peer_name", base_codec::json_str(rec.peer_name)),
+        ("station", base_codec::json_str(rec.peer_id)),
         ("key", base_codec::json_str(rec.key)),
-        ("name", base_codec::json_str(rec.name)),
+        ("delivered", base_codec::json_bool(false)),
+        ("since", base_codec::json_int64(since_wall_ms)),
       ]),
     )
-    let _ = (self.fs.write_bytes)(outbox_outgoing_path(self, rec.push_ref), body.to_bytes())
+    let final_path = outbox_outgoing_path(self, rec.push_ref)
+    let tmp_path = final_path + ".tmp"
+    if (self.fs.write_bytes)(tmp_path, body.to_bytes()) {
+      if !(self.fs.rename)(tmp_path, final_path) {
+        let _ = (self.fs.remove_file)(tmp_path)
+      }
+    }
   }
 }
 
@@ -2957,21 +3042,23 @@ pub fn RemoteTaskOutbox::lookup_outgoing(self : RemoteTaskOutbox, push_ref : Str
     Some(raw) => {
       match base_codec::json_parse(raw.to_string()) {
         base_codec::JsonParseResult::Ok(j) => {
+          match base_codec::json_get(j, "delivered") {
+            Some(base_codec::Json::Bool(true)) => return None
+            _ => ()
+          }
           let ws = rs_arg_trim(j, "workspace")
           let sess = rs_arg_trim(j, "session")
-          let pid = rs_arg_trim(j, "peer_id")
-          let pname = rs_arg_trim(j, "peer_name")
+          let st = rs_arg_trim(j, "station")
           let key = rs_arg_trim(j, "key")
-          let name = rs_arg_trim(j, "name")
-          if ws.length() > 0 && sess.length() > 0 && pid.length() > 0 && key.length() > 0 {
+          if ws.length() > 0 && sess.length() > 0 && st.length() > 0 && key.length() > 0 {
             let rec = RemoteOutgoingTask::{
               push_ref: push_ref,
               workspace: ws,
               session: sess,
-              peer_id: pid,
-              peer_name: if pname.length() > 0 { pname } else { pid },
+              peer_id: st,
+              peer_name: st,
               key: key,
-              name: name,
+              name: "",
             }
             self.outgoing.set(push_ref, rec)
             Some(rec)
@@ -3032,71 +3119,49 @@ pub fn RemoteTaskOutbox::record_use(self : RemoteTaskOutbox, workspace : String,
   if workspace.length() == 0 || session.length() == 0 || peer_id.length() == 0 {
     return
   }
-  // Load and merge any historical peers persisted on disk before this process started (prevents restart overwrite).
+  // Load and merge any historical record persisted on disk before this process started.
   if !self.used_loaded.contains(session) {
     self.used_loaded.set(session, true)
     if self.data_dir.length() > 0 {
-      let (_, disk_pairs) = read_used_entry_from_disk(self.fs, outbox_used_path(self, session))
-      let cur0 = match self.used_peers.get(session) {
-        Some(xs) => xs
-        None => []
-      }
-      for i in 0..<disk_pairs.length() {
-        let (dw, dp) = disk_pairs[i]
-        let mut exists = false
-        for j in 0..<cur0.length() {
-          if cur0[j].0 == dw && cur0[j].1 == dp {
-            exists = true
-            break
-          }
-        }
-        if !exists {
-          cur0.push((dw, dp))
-        }
-      }
-      self.used_peers.set(session, cur0)
-    }
-  }
-  let cur = match self.used_peers.get(session) {
-    Some(xs) => xs
-    None => []
-  }
-  for i in 0..<cur.length() {
-    let (w, p) = cur[i]
-    if w == workspace && p == peer_id {
-      return
-    }
-  }
-  cur.push((workspace, peer_id))
-  self.used_peers.set(session, cur)
-  if self.data_dir.length() > 0 {
-    let dir = nodepath::join(self.fs.sep, [self.data_dir, "remote", "used"])
-    let _ = (self.fs.mkdir_p)(dir)
-    let arr : Array[base_codec::Json] = []
-    for i in 0..<cur.length() {
-      let (w, p) = cur[i]
-      arr.push(base_codec::json_obj([("workspace", base_codec::json_str(w)), ("peer", base_codec::json_str(p))]))
-    }
-    let body = base_codec::json_stringify(
-      base_codec::json_obj([
-        ("session", base_codec::json_str(session)),
-        ("peers", base_codec::json_arr(arr)),
-      ]),
-    )
-    let final_path = outbox_used_path(self, session)
-    let tmp_path = final_path + ".tmp"
-    if (self.fs.write_bytes)(tmp_path, body.to_bytes()) {
-      if !(self.fs.rename)(tmp_path, final_path) {
-        let _ = (self.fs.remove_file)(tmp_path)
+      match read_used_record_from_disk(self.fs, outbox_used_path(self, session)) {
+        Some(disk_rec) => self.used_records.set(session, disk_rec)
+        None => ()
       }
     }
   }
+  let stations : Array[String] = []
+  let mut was_closing = false
+  match self.used_records.get(session) {
+    Some(existing) => {
+      was_closing = existing.closing
+      for i in 0..<existing.stations.length() {
+        str_arr_push_unique(stations, existing.stations[i])
+      }
+    }
+    None => ()
+  }
+  if str_arr_contains(stations, peer_id) && !was_closing {
+    return
+  }
+  str_arr_push_unique(stations, peer_id)
+  // Used again after closing (or first use): reset closing/closed, matching Node `remote_source.mbt:853`.
+  let updated = UsedRecord::{
+    session: session,
+    workspace: workspace,
+    stations: stations,
+    closing: false,
+    closed: [],
+    since: 0L,
+  }
+  self.used_records.set(session, updated)
+  let _ = self.closing.remove(session)
+  let _ = write_used_record_to_disk(self, updated)
 }
 
-/// Begin persistent `session.close` for an archived session:
+/// Begin persistent `session.close` for an archived session (1:1 Node `remote_source.mbt::close_session`):
 /// 1) clears outgoing task tracking for `session`,
-/// 2) merges `used` (mem + disk) and any existing `closing` peers,
-/// 3) atomically persists `closing/<hash>.json` BEFORE deleting `used/<hash>.json` or sending RPCs.
+/// 2) marks `closing: true, since` inside `<data>/remote/used/<rhash(jstr(session))>.json` atomically,
+/// 3) schedules all unclosed stations for persistent retry.
 pub fn RemoteTaskOutbox::begin_session_close(
   self : RemoteTaskOutbox,
   session : String,
@@ -3104,119 +3169,111 @@ pub fn RemoteTaskOutbox::begin_session_close(
   now_wall_ms : Int64 = 0L,
 ) -> Array[(String, String)] {
   self.unfollow_session(session)
-  let merged : Array[(String, String)] = []
-  let seen : Map[String, Bool] = Map::new()
-  let add_pair = fn(w : String, p : String) -> Unit {
-    let k = w + "\n" + p
-    if w.length() > 0 && p.length() > 0 && !seen.contains(k) {
-      seen.set(k, true)
-      merged.push((w, p))
+  let rec_opt : Option[UsedRecord] = match self.used_records.get(session) {
+    Some(r) => Some(r)
+    None => if self.data_dir.length() > 0 {
+      read_used_record_from_disk(self.fs, outbox_used_path(self, session))
+    } else {
+      None
     }
   }
-  let mut created_at = now_wall_ms
-  match self.closing.get(session) {
-    Some(existing) => {
-      if existing.created_at_wall_ms > 0L {
-        created_at = existing.created_at_wall_ms
-      }
-      for i in 0..<existing.peers.length() {
-        add_pair(existing.peers[i].0, existing.peers[i].1)
-      }
-    }
-    None => ()
+  let rec = match rec_opt {
+    Some(r) => r
+    None => return []
   }
-  match self.used_peers.get(session) {
-    Some(xs) => {
-      let _ = self.used_peers.remove(session)
-      let _ = self.used_loaded.remove(session)
-      for i in 0..<xs.length() {
-        add_pair(xs[i].0, xs[i].1)
-      }
+  let since = if rec.closing && rec.since > 0L { rec.since } else { now_wall_ms }
+  let pending = pending_stations_of(rec.stations, rec.closed)
+  if pending.length() == 0 {
+    let _ = self.closing.remove(session)
+    let _ = self.used_records.remove(session)
+    let _ = self.used_loaded.remove(session)
+    if self.data_dir.length() > 0 {
+      let _ = (self.fs.remove_file)(outbox_used_path(self, session))
     }
-    None => ()
-  }
-  if self.data_dir.length() > 0 {
-    let (_, disk_used) = read_used_entry_from_disk(self.fs, outbox_used_path(self, session))
-    for i in 0..<disk_used.length() {
-      add_pair(disk_used[i].0, disk_used[i].1)
-    }
-  }
-  if merged.length() == 0 {
     return []
   }
+  let updated = UsedRecord::{
+    session: rec.session,
+    workspace: rec.workspace,
+    stations: rec.stations,
+    closing: true,
+    closed: rec.closed,
+    since: since,
+  }
+  self.used_records.set(session, updated)
+  self.used_loaded.set(session, true)
+  let _ = write_used_record_to_disk(self, updated)
   let entry = PendingSessionClose::{
-    session: session,
-    peers: merged,
-    created_at_wall_ms: created_at,
+    session: updated.session,
+    workspace: updated.workspace,
+    stations: updated.stations,
+    closed: updated.closed,
+    created_at_wall_ms: since,
     next_retry_mono_ms: now_mono_ms,
     attempts: 0,
   }
-  let persisted = write_closing_entry_to_disk(self, entry)
   self.closing.set(session, entry)
-  // Delete `used/<hash>.json` ONLY after `closing/<hash>.json` was atomically persisted!
-  if persisted && self.data_dir.length() > 0 {
-    let _ = (self.fs.remove_file)(outbox_used_path(self, session))
+  let out : Array[(String, String)] = []
+  for i in 0..<pending.length() {
+    out.push((updated.workspace, pending[i]))
   }
-  merged
+  out
 }
 
-/// Reload persisted `closing/*.json` records from disk AFTER `WholeStore` opens AND reconcile `used/*.json`
-/// (both `{ session, peers }` and legacy array `<sha256(session)>.json`) for sessions already archived in SQLite.
+/// Reload persisted `<data>/remote/used/*.json` AFTER `WholeStore` opens:
+/// restores every `closing: true` record and reconciles any `closing: false` record whose session is archived in SQLite.
 pub fn RemoteTaskOutbox::load_pending_closes(
   self : RemoteTaskOutbox,
   now_mono_ms : Int64,
   now_wall_ms : Int64 = 0L,
   is_session_archived : Option[(String) -> Bool] = None,
-  archived_session_keys : Array[String] = [],
 ) -> Unit {
   if self.data_dir.length() == 0 {
     return
   }
-  let dir = nodepath::join(self.fs.sep, [self.data_dir, "remote", "closing"])
-  match (self.fs.read_dir)(dir) {
+  let udir = nodepath::join(self.fs.sep, [self.data_dir, "remote", "used"])
+  match (self.fs.read_dir)(udir) {
     Some(names) => {
       for i in 0..<names.length() {
         let fname = names[i]
         if !fname.ends_with(".json") {
           continue
         }
-        let pth = nodepath::join(self.fs.sep, [dir, fname])
-        match (self.fs.read_bytes)(pth) {
-          Some(raw) => {
-            match base_codec::json_parse(raw.to_string()) {
-              base_codec::JsonParseResult::Ok(j) => {
-                let sess = rs_arg_trim(j, "session")
-                let created_ms = match base_codec::json_get(j, "created_at_ms") {
-                  Some(base_codec::Json::Num(d, _)) => d.to_int64()
-                  _ => now_wall_ms
-                }
-                let peers : Array[(String, String)] = []
-                match base_codec::json_get(j, "peers") {
-                  Some(base_codec::Json::Arr(xs)) => {
-                    for k in 0..<xs.length() {
-                      let w = rs_arg_trim(xs[k], "workspace")
-                      let p = rs_arg_trim(xs[k], "peer")
-                      if w.length() > 0 && p.length() > 0 {
-                        peers.push((w, p))
-                      }
-                    }
-                  }
-                  _ => ()
-                }
-                if sess.length() > 0 && peers.length() > 0 {
-                  self.closing.set(
-                    sess,
-                    PendingSessionClose::{
-                      session: sess,
-                      peers: peers,
-                      created_at_wall_ms: created_ms,
-                      next_retry_mono_ms: now_mono_ms,
-                      attempts: 0,
-                    },
-                  )
-                }
+        let pth = nodepath::join(self.fs.sep, [udir, fname])
+        match read_used_record_from_disk(self.fs, pth) {
+          Some(rec) => {
+            self.used_records.set(rec.session, rec)
+            self.used_loaded.set(rec.session, true)
+            if rec.closing {
+              let pending = pending_stations_of(rec.stations, rec.closed)
+              if pending.length() == 0 {
+                let _ = self.closing.remove(rec.session)
+                let _ = self.used_records.remove(rec.session)
+                let _ = (self.fs.remove_file)(pth)
+              } else {
+                let since = if rec.since > 0L { rec.since } else { now_wall_ms }
+                self.closing.set(
+                  rec.session,
+                  PendingSessionClose::{
+                    session: rec.session,
+                    workspace: rec.workspace,
+                    stations: rec.stations,
+                    closed: rec.closed,
+                    created_at_wall_ms: since,
+                    next_retry_mono_ms: now_mono_ms,
+                    attempts: 0,
+                  },
+                )
               }
-              _ => ()
+            } else {
+              match is_session_archived {
+                Some(check_archived) => {
+                  if check_archived(rec.session) {
+                    let _ = self.begin_session_close(rec.session, now_mono_ms, now_wall_ms=now_wall_ms)
+                  }
+                }
+                None => ()
+              }
             }
           }
           None => ()
@@ -3224,52 +3281,6 @@ pub fn RemoteTaskOutbox::load_pending_closes(
       }
     }
     None => ()
-  }
-  if is_session_archived is Some(_) || archived_session_keys.length() > 0 {
-    let archived_by_file : Map[String, String] = Map::new()
-    for i in 0..<archived_session_keys.length() {
-      let k = archived_session_keys[i]
-      if k.length() > 0 {
-        let fname_k = crypto::sha256_hex(k.to_bytes()) + ".json"
-        archived_by_file.set(fname_k, k)
-      }
-    }
-    let udir = nodepath::join(self.fs.sep, [self.data_dir, "remote", "used"])
-    match (self.fs.read_dir)(udir) {
-      Some(names) => {
-        for i in 0..<names.length() {
-          let fname = names[i]
-          if !fname.ends_with(".json") {
-            continue
-          }
-          let pth = nodepath::join(self.fs.sep, [udir, fname])
-          let (disk_sess, peers) = read_used_entry_from_disk(self.fs, pth)
-          let sess = if disk_sess.length() > 0 {
-            disk_sess
-          } else {
-            match archived_by_file.get(fname) {
-              Some(k) => k
-              None => ""
-            }
-          }
-          if sess.length() == 0 || peers.length() == 0 {
-            continue
-          }
-          let archived = if archived_by_file.contains(fname) {
-            true
-          } else {
-            match is_session_archived {
-              Some(check_archived) => check_archived(sess)
-              None => false
-            }
-          }
-          if archived {
-            let _ = self.begin_session_close(sess, now_mono_ms, now_wall_ms=now_wall_ms)
-          }
-        }
-      }
-      None => ()
-    }
   }
 }
 
@@ -3288,22 +3299,23 @@ pub fn RemoteTaskOutbox::due_session_closes(
   for i in 0..<ks.length() {
     match self.closing.get(ks[i]) {
       Some(entry) => {
+        let pending = pending_stations_of(entry.stations, entry.closed)
         let expired = now_wall_ms > 0L &&
         entry.created_at_wall_ms > 0L &&
         now_wall_ms - entry.created_at_wall_ms >= SESSION_CLOSE_MAX_AGE_MS
-        if expired {
-          for j in 0..<entry.peers.length() {
-            drop_pairs.push((entry.session, entry.peers[j].0, entry.peers[j].1))
+        if expired || pending.length() == 0 {
+          for j in 0..<pending.length() {
+            drop_pairs.push((entry.session, entry.workspace, pending[j]))
           }
           continue
         }
         if now_mono_ms >= entry.next_retry_mono_ms {
-          for j in 0..<entry.peers.length() {
-            let (w, p) = entry.peers[j]
-            let ik = close_inflight_key(entry.session, w, p)
+          for j in 0..<pending.length() {
+            let p = pending[j]
+            let ik = close_inflight_key(entry.session, entry.workspace, p)
             if !self.closing_inflight.contains(ik) {
               self.closing_inflight.set(ik, true)
-              out.push((entry.session, w, p))
+              out.push((entry.session, entry.workspace, p))
             }
           }
         }
@@ -3327,28 +3339,40 @@ pub fn RemoteTaskOutbox::mark_session_close_done(
   let _ = self.closing_inflight.remove(close_inflight_key(session, workspace, peer_id))
   match self.closing.get(session) {
     Some(entry) => {
-      let rem : Array[(String, String)] = []
-      for i in 0..<entry.peers.length() {
-        let (w, p) = entry.peers[i]
-        if !(w == workspace && p == peer_id) {
-          rem.push((w, p))
-        }
+      let next_closed : Array[String] = []
+      for i in 0..<entry.closed.length() {
+        str_arr_push_unique(next_closed, entry.closed[i])
       }
-      if rem.length() == 0 {
+      str_arr_push_unique(next_closed, peer_id)
+      let pending = pending_stations_of(entry.stations, next_closed)
+      if pending.length() == 0 {
         let _ = self.closing.remove(session)
+        let _ = self.used_records.remove(session)
+        let _ = self.used_loaded.remove(session)
         if self.data_dir.length() > 0 {
-          let _ = (self.fs.remove_file)(outbox_closing_path(self, session))
+          let _ = (self.fs.remove_file)(outbox_used_path(self, session))
         }
       } else {
-        let updated = PendingSessionClose::{
+        let updated_entry = PendingSessionClose::{
           session: entry.session,
-          peers: rem,
+          workspace: entry.workspace,
+          stations: entry.stations,
+          closed: next_closed,
           created_at_wall_ms: entry.created_at_wall_ms,
           next_retry_mono_ms: entry.next_retry_mono_ms,
           attempts: entry.attempts,
         }
-        self.closing.set(session, updated)
-        let _ = write_closing_entry_to_disk(self, updated)
+        self.closing.set(session, updated_entry)
+        let updated_rec = UsedRecord::{
+          session: entry.session,
+          workspace: entry.workspace,
+          stations: entry.stations,
+          closing: true,
+          closed: next_closed,
+          since: entry.created_at_wall_ms,
+        }
+        self.used_records.set(session, updated_rec)
+        let _ = write_used_record_to_disk(self, updated_rec)
       }
     }
     None => ()

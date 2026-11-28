@@ -376,8 +376,10 @@ int32_t sts_file_fsync_publish_noreplace_async(
     const char *part_rel,
     const char *dst_rel);
 // Atomically cancel an in-flight async fsync/publish task by `event_id` so the worker aborts
-// before publishing (`linkat` / `SetFileInformationByHandle`), cleans up `.part`, and closes its handle.
+// before publishing (`linkat` / `renameatx_np` / `SetFileInformationByHandle`), cleans up `.part`, and closes its handle.
 int32_t sts_fsync_cancel(uint64_t event_id);
+// Returns 1 if an async fsync/publish worker slot for `event_id` is still active, 0 once released.
+int32_t sts_fsync_slot_active(uint64_t event_id);
 // Deterministic self-test exercising `sts_fsync_cancel` atomic gate before publish. Returns 0 on pass.
 int32_t sts_selftest_fsync_cancel_gate(const char *root);
 

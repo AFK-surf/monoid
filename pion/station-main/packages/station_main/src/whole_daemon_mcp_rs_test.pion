@@ -336,7 +336,8 @@ test "w17e2a_r4 virtual-clock chunk idle renewal: >120s total succeeds; >120s mi
 test "w17e2a_r4 remote task push ref, task.changed notice, session.close on archive, and dual-path task.prepare" {
   let fs = station_whole::mem_job_fs_port(fn() -> Int64 { 1000L })
   let outbox = station_whole::RemoteTaskOutbox::new("/tmp/r4-outbox", fs)
-  let push_ref = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let push_ref = station_whole::remote_outgoing_ref("ws-1", "sess-r4", "rig-1", "build-job")
+  r2_assert(push_ref.length() == 64, "remote_outgoing_ref must be 64-hex sha256")
 
   // 1. task.start payload carries 64-hex `push` ref
   let base_intent = station_whole::DeferredMcpIntent::{
@@ -379,8 +380,48 @@ test "w17e2a_r4 remote task push ref, task.changed notice, session.close on arch
     key: "build-job",
     name: "compile",
   }
-  outbox.record_outgoing(rec)
+  outbox.record_outgoing(rec, since_wall_ms=100000L)
   outbox.record_use("ws-1", "sess-r4", "rig-1")
+  // Verify Pion -> Node disk contract: exact Node hashes, fields, and zero `closing/` dir!
+  let expected_out_path = "/tmp/r4-outbox/remote/outgoing/" + push_ref + ".json"
+  let expected_used_path = "/tmp/r4-outbox/remote/used/" + station_whole::remote_used_hash("sess-r4") + ".json"
+  match (fs.read_bytes)(expected_out_path) {
+    Some(raw) => {
+      let s = raw.to_string()
+      r2_assert(
+        s.contains("\"workspace\":\"ws-1\"") &&
+        s.contains("\"session\":\"sess-r4\"") &&
+        s.contains("\"station\":\"rig-1\"") &&
+        s.contains("\"key\":\"build-job\"") &&
+        s.contains("\"delivered\":false") &&
+        s.contains("\"since\":100000") &&
+        !s.contains("\"peer_id\"") &&
+        !s.contains("\"push_ref\""),
+        "outgoing file must match Node remote_source.mbt schema 1:1",
+      )
+    }
+    None => panic("expected outgoing file at Node-aligned hash path")
+  }
+  match (fs.read_bytes)(expected_used_path) {
+    Some(raw) => {
+      let s = raw.to_string()
+      r2_assert(
+        s.contains("\"session\":\"sess-r4\"") &&
+        s.contains("\"workspace\":\"ws-1\"") &&
+        s.contains("\"stations\":[\"rig-1\"]") &&
+        s.contains("\"closing\":false") &&
+        s.contains("\"closed\":[]") &&
+        !s.contains("\"peers\""),
+        "used file must match Node remote_source.mbt schema 1:1",
+      )
+    }
+    None => panic("expected used file at Node-aligned rhash(jstr(session)) path")
+  }
+  let closing_cnt0 = match (fs.read_dir)("/tmp/r4-outbox/remote/closing") {
+    Some(xs) => xs.length()
+    None => 0
+  }
+  r2_assert(closing_cnt0 == 0, "must NEVER create bespoke closing/ dir")
   let outbox_reload = station_whole::RemoteTaskOutbox::new("/tmp/r4-outbox", fs)
   // Restart merge: recording a second peer after restart MUST preserve `rig-1` from disk!
   outbox_reload.record_use("ws-1", "sess-r4", "rig-2")
@@ -466,8 +507,8 @@ test "w17e2a_r4 remote task push ref, task.changed notice, session.close on arch
       )
       r2_assert(ok_deliv is TaskChangedOutcome::Settled, "real rig wire reply must settle")
       r2_assert(
-        delivered_text.contains("compile (build-job)") &&
-        delivered_text.contains("gpu-rig") &&
+        delivered_text.contains("build-job") &&
+        delivered_text.contains("rig-1") &&
         delivered_text.contains("exit 0") &&
         delivered_text.contains("all tests passed"),
         "notice must include job state, exitCode, and notices",
@@ -511,10 +552,14 @@ test "w17e2a_r4 remote task push ref, task.changed notice, session.close on arch
     20000L,
     now_wall_ms=120000L,
     is_session_archived=Some(fn(s : String) -> Bool { s == "sess-crashed" }),
-    archived_session_keys=["sess-crashed"],
   )
   let due2 = outbox_restart.due_session_closes(20000L, now_wall_ms=120000L)
   r2_assert(due2.length() == 2, "after store open outbox reloads rig-1 and reconciles archived sess-crashed/rig-3")
+  let closing_cnt1 = match (fs.read_dir)("/tmp/r4-outbox/remote/closing") {
+    Some(xs) => xs.length()
+    None => 0
+  }
+  r2_assert(closing_cnt1 == 0, "closing state stays inside used/*.json, never closing/")
   r2_assert(
     settle_session_close_reply(
       outbox_restart,
@@ -557,4 +602,80 @@ test "w17e2a_r4 remote task push ref, task.changed notice, session.close on arch
     }
     Ok(_) => panic("expected Err from unsupported Pion whole target")
   }
+
+  // 5. Bidirectional Node <-> Pion `<data>/remote/{used,outgoing}/` interoperability test:
+  // (a) Node-written `outgoing/<rhash([ws,session,station,key])>.json` + `used/<rhash(jstr(session))>.json`
+  //     (both `closing:true` with partial `closed` and `delivered:true` skipped) are read by Pion cleanly.
+  let node_fs = fs
+  let node_outbox = station_whole::RemoteTaskOutbox::new("/tmp/node-compat", node_fs)
+  let _ = (node_fs.mkdir_p)("/tmp/node-compat/remote/outgoing")
+  let _ = (node_fs.mkdir_p)("/tmp/node-compat/remote/used")
+  let n_ref_active = station_whole::remote_outgoing_ref("ws-node", "sess-node-1", "st-node-a", "job-a")
+  let n_ref_done = station_whole::remote_outgoing_ref("ws-node", "sess-node-1", "st-node-a", "job-done")
+  // Verify `rhash(jstr(session))` hashes the JSON-quoted string (NOT bare unquoted session bytes).
+  let bare_hash = crypto::sha256_hex("sess-node-1".to_bytes())
+  let quoted_hash = station_whole::remote_used_hash("sess-node-1")
+  r2_assert(quoted_hash != bare_hash, "used hash must be rhash(jstr(session)) with JSON quotes")
+  r2_assert(
+    quoted_hash == crypto::sha256_hex("\"sess-node-1\"".to_bytes()),
+    "used hash must match sha256(JSON.stringify(session))",
+  )
+  let _ = (node_fs.write_bytes)(
+    "/tmp/node-compat/remote/outgoing/" + n_ref_active + ".json",
+    "{\"workspace\":\"ws-node\",\"session\":\"sess-node-1\",\"station\":\"st-node-a\",\"key\":\"job-a\",\"delivered\":false,\"since\":1700000000000}".to_bytes(),
+  )
+  let _ = (node_fs.write_bytes)(
+    "/tmp/node-compat/remote/outgoing/" + n_ref_done + ".json",
+    "{\"workspace\":\"ws-node\",\"session\":\"sess-node-1\",\"station\":\"st-node-a\",\"key\":\"job-done\",\"delivered\":true,\"since\":1700000000000}".to_bytes(),
+  )
+  // Node-written `used/` record already closing with `st-node-a` closed and `st-node-b` still pending:
+  let _ = (node_fs.write_bytes)(
+    "/tmp/node-compat/remote/used/" + quoted_hash + ".json",
+    "{\"session\":\"sess-node-1\",\"workspace\":\"ws-node\",\"stations\":[\"st-node-a\",\"st-node-b\"],\"closing\":true,\"closed\":[\"st-node-a\"],\"since\":1700000000000}".to_bytes(),
+  )
+  // Delivered outgoing task is skipped; active outgoing task is loaded and settled on `task.changed`:
+  r2_assert(node_outbox.lookup_outgoing(n_ref_done) is None, "delivered:true Node outgoing must be skipped")
+  match node_outbox.lookup_outgoing(n_ref_active) {
+    Some(nrec) => {
+      r2_assert(nrec.workspace == "ws-node" && nrec.session == "sess-node-1" && nrec.peer_id == "st-node-a" && nrec.key == "job-a", "Node outgoing fields parsed 1:1")
+      r2_assert(node_outbox.mark_task_get_inflight(n_ref_active), "mark Node outgoing inflight")
+      let done_json = match base_codec::json_parse("{\"key\":\"job-a\",\"job\":{\"state\":\"exited\",\"exitCode\":0},\"log\":\"\",\"notices\":[\"node-compat\"]}") {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => panic("bad done json")
+      }
+      let mut got_notice = ""
+      let out_n = process_task_changed_get_reply(
+        node_outbox,
+        n_ref_active,
+        nrec,
+        Ok(done_json),
+        5000L,
+        fn(_r : station_whole::RemoteOutgoingTask, text : String) -> Bool {
+          got_notice = text
+          true
+        },
+      )
+      r2_assert(out_n is TaskChangedOutcome::Settled && got_notice.contains("node-compat"), "Node outgoing settles and delivers notice")
+    }
+    None => panic("expected Node-written outgoing file to be parsed by Pion")
+  }
+  // Load Node-written `used/` closing record: only unclosed `st-node-b` is due; once settled, file is deleted!
+  node_outbox.load_pending_closes(5000L, now_wall_ms=1700000050000L, is_session_archived=Some(fn(_s : String) -> Bool { false }))
+  let node_due = node_outbox.due_session_closes(5000L, now_wall_ms=1700000050000L)
+  r2_assert(node_due.length() == 1 && node_due[0].0 == "sess-node-1" && node_due[0].1 == "ws-node" && node_due[0].2 == "st-node-b", "only unclosed st-node-b must be dispatched")
+  r2_assert(
+    settle_session_close_reply(
+      node_outbox,
+      "sess-node-1",
+      "ws-node",
+      "st-node-b",
+      Ok(base_codec::json_obj([("closed", base_codec::json_bool(true))])),
+      5000L,
+    ),
+    "settling last unclosed Node station clears record",
+  )
+  r2_assert(
+    (node_fs.read_bytes)("/tmp/node-compat/remote/used/" + quoted_hash + ".json") is None,
+    "completed Node-format used record must be removed from disk",
+  )
 }
