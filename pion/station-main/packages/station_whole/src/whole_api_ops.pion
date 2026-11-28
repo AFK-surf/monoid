@@ -755,106 +755,121 @@ pub fn WholeApiRuntimePort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
-      // 1:1 with Node `store.ts:4870`: already closed -> true (no-op).
-      match st.db.first(
-        "SELECT 1 AS ok FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1",
-        [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
-      ) {
-        Ok(Some(_)) => return Ok((true, None))
-        Ok(None) => ()
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
-      }
-      // 1:1 with Node `store.ts:4477 #cardEndedAfter` + `4873`: reject (false -> 409) if a later
-      // person message reached an agent or a newer conversational card superseded this card.
       let surf = station_store::STILLFAIL_SURFACE
-      match st.db.first(
-        "SELECT 1 AS x FROM entries p WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'person' AND p.n > ?2 AND ((SELECT surface FROM threads WHERE id = ?1) = ?3 OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = p.n)) LIMIT 1",
-        [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), base_codec::json_str(surf)],
-      ) {
-        Ok(Some(_)) => return Ok((false, None))
-        Ok(None) => ()
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
-      }
-      match st.db.first(
-        "SELECT 1 AS x FROM entries e WHERE e.thread = ?1 AND e.n > ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object', 0) END) LIMIT 1",
-        [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
-      ) {
-        Ok(Some(_)) => return Ok((false, None))
-        Ok(None) => ()
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
-      }
-      let (author, entry_ts_opt, entry_at) = match st.db.first(
-        "SELECT author, ts, at FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
-        [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
-      ) {
-        Ok(Some(row)) => {
-          let a = match row.get("author") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let ts_o = match row.get("ts") { Some(base_codec::Json::Str(s)) => Some(s), _ => None }
-          let at_v = match row.get("at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => now_ms }
-          (a, ts_o, at_v)
+      let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[(Bool, Option[String]), sql_db::SqlError] {
+        // 1:1 with Node `store.ts:4870`: already closed -> true (no-op).
+        match txdb.first(
+          "SELECT 1 AS ok FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1",
+          [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
+        ) {
+          Ok(Some(_)) => return Ok((true, None))
+          Ok(None) => ()
+          Err(e) => return Err(e)
         }
-        Ok(None) => return Ok((false, None))
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
+        // 1:1 with Node `store.ts:4477 #cardEndedAfter` + `4873`: reject (false -> 409) if a later
+        // person message reached an agent or a newer conversational card superseded this card.
+        match txdb.first(
+          "SELECT 1 AS x FROM entries p WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'person' AND p.n > ?2 AND ((SELECT surface FROM threads WHERE id = ?1) = ?3 OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = p.n)) LIMIT 1",
+          [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), base_codec::json_str(surf)],
+        ) {
+          Ok(Some(_)) => return Ok((false, None))
+          Ok(None) => ()
+          Err(e) => return Err(e)
+        }
+        match txdb.first(
+          "SELECT 1 AS x FROM entries e WHERE e.thread = ?1 AND e.n > ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object', 0) END) LIMIT 1",
+          [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
+        ) {
+          Ok(Some(_)) => return Ok((false, None))
+          Ok(None) => ()
+          Err(e) => return Err(e)
+        }
+        let (author, entry_ts_opt, entry_at) = match txdb.first(
+          "SELECT author, ts, at FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
+          [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
+        ) {
+          Ok(Some(row)) => {
+            let a = match row.get("author") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let ts_o = match row.get("ts") { Some(base_codec::Json::Str(s)) => Some(s), _ => None }
+            let at_v = match row.get("at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => now_ms }
+            (a, ts_o, at_v)
+          }
+          Ok(None) => return Ok((false, None))
+          Err(e) => return Err(e)
+        }
+        match txdb.run(
+          "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+          [
+            sql_db::int64_to_json(tid),
+            sql_db::int64_to_json(entry_n),
+            base_codec::json_str(viewer),
+            sql_db::int64_to_json(now_ms),
+          ],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        // Record `card_choices`, resolve latest `need_*` turn on `author`, and advance `reads` (`setRead`).
+        let ts_json = match entry_ts_opt { Some(ts) => base_codec::json_str(ts), None => base_codec::json_null() }
+        match txdb.run(
+          "INSERT OR REPLACE INTO card_choices (thread, n, session, ts, viewer, option, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          [
+            sql_db::int64_to_json(tid),
+            sql_db::int64_to_json(entry_n),
+            base_codec::json_str(author),
+            ts_json,
+            base_codec::json_str(viewer),
+            base_codec::json_str(option),
+            sql_db::int64_to_json(now_ms),
+          ],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        let chosen_text = "Chosen: " + option
+        let changed_ended = match txdb.run(
+          "UPDATE turns SET declared = 'final', need = ?5, wait_seconds = NULL WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1) AND declared IN ('block', 'need_help', 'need_human', 'need_decision') AND ended_at IS NOT NULL AND ((about_thread = ?2 AND about_n = ?3) OR (about_n IS NULL AND thread = ?2 AND started_at <= ?4))",
+          [
+            base_codec::json_str(author),
+            sql_db::int64_to_json(tid),
+            sql_db::int64_to_json(entry_n),
+            sql_db::int64_to_json(entry_at),
+            base_codec::json_str(chosen_text),
+          ],
+        ) {
+          Ok(cnt) => cnt > 0
+          Err(e) => return Err(e)
+        }
+        match txdb.run(
+          "UPDATE turns SET need = ?4 WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1) AND ended_at IS NULL AND about_thread = ?2 AND about_n = ?3",
+          [
+            base_codec::json_str(author),
+            sql_db::int64_to_json(tid),
+            sql_db::int64_to_json(entry_n),
+            base_codec::json_str(chosen_text),
+          ],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        match txdb.run(
+          "INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
+          [
+            base_codec::json_str(viewer),
+            sql_db::int64_to_json(tid),
+            sql_db::int64_to_json(entry_n),
+            sql_db::int64_to_json(now_ms),
+          ],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        Ok((true, if changed_ended && author.length() > 0 { Some(author) } else { None }))
+      })
+      match tx_res {
+        Ok(res) => Ok(res)
+        Err(e) => Err(station_api::ApiError::new(500, e.message))
       }
-      match st.db.run(
-        "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
-        [
-          sql_db::int64_to_json(tid),
-          sql_db::int64_to_json(entry_n),
-          base_codec::json_str(viewer),
-          sql_db::int64_to_json(now_ms),
-        ],
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
-      }
-      // Record `card_choices`, resolve latest `need_*` turn on `author`, and advance `reads` (`setRead`).
-      let ts_json = match entry_ts_opt { Some(ts) => base_codec::json_str(ts), None => base_codec::json_null() }
-      let _ = st.db.run(
-        "INSERT OR REPLACE INTO card_choices (thread, n, session, ts, viewer, option, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        [
-          sql_db::int64_to_json(tid),
-          sql_db::int64_to_json(entry_n),
-          base_codec::json_str(author),
-          ts_json,
-          base_codec::json_str(viewer),
-          base_codec::json_str(option),
-          sql_db::int64_to_json(now_ms),
-        ],
-      )
-      let chosen_text = "Chosen: " + option
-      let changed_ended = match st.db.run(
-        "UPDATE turns SET declared = 'final', need = ?5, wait_seconds = NULL WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1) AND declared IN ('block', 'need_help', 'need_human', 'need_decision') AND ended_at IS NOT NULL AND ((about_thread = ?2 AND about_n = ?3) OR (about_n IS NULL AND thread = ?2 AND started_at <= ?4))",
-        [
-          base_codec::json_str(author),
-          sql_db::int64_to_json(tid),
-          sql_db::int64_to_json(entry_n),
-          sql_db::int64_to_json(entry_at),
-          base_codec::json_str(chosen_text),
-        ],
-      ) {
-        Ok(cnt) => cnt > 0
-        Err(_) => false
-      }
-      let _ = st.db.run(
-        "UPDATE turns SET need = ?4 WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1) AND ended_at IS NULL AND about_thread = ?2 AND about_n = ?3",
-        [
-          base_codec::json_str(author),
-          sql_db::int64_to_json(tid),
-          sql_db::int64_to_json(entry_n),
-          base_codec::json_str(chosen_text),
-        ],
-      )
-      let _ = st.db.run(
-        "INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
-        [
-          base_codec::json_str(viewer),
-          sql_db::int64_to_json(tid),
-          sql_db::int64_to_json(entry_n),
-          sql_db::int64_to_json(now_ms),
-        ],
-      )
-      Ok((true, if changed_ended && author.length() > 0 { Some(author) } else { None }))
     },
     vault_plain: VaultPlainStorePort::production(whole_store),
     readops: ReadOpsPort::production(whole_store, agents, home_ws_str, shared_transfers),

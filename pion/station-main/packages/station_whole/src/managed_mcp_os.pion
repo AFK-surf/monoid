@@ -432,8 +432,16 @@ fn env_get_either_case(env : Array[(String, String)], upper_name : String) -> Op
   low_val
 }
 
-fn extract_url_host_lower(url : String) -> String {
+fn extract_url_host_port_lower(url : String) -> (String, String) {
   let t = url.trim()
+  let lower_t = admin_ascii_lower(t)
+  let default_port = if lower_t.starts_with("https://") {
+    "443"
+  } else if lower_t.starts_with("http://") {
+    "80"
+  } else {
+    ""
+  }
   let mut scheme_end = -1
   for i in 0..<t.length() {
     if i + 2 < t.length() && t.code_unit_at(i) == 58 && t.code_unit_at(i + 1) == 47 && t.code_unit_at(i + 2) == 47 {
@@ -442,7 +450,7 @@ fn extract_url_host_lower(url : String) -> String {
     }
   }
   if scheme_end < 0 {
-    return ""
+    return ("", default_port)
   }
   let mut auth_end = t.length()
   for i in scheme_end..<t.length() {
@@ -473,10 +481,17 @@ fn extract_url_host_lower(url : String) -> String {
       }
     }
     if rb > 0 {
-      return admin_ascii_lower(auth.slice(1, rb))
+      let host = admin_ascii_lower(auth.slice(1, rb))
+      let port = if rb + 2 <= auth.length() && auth.code_unit_at(rb + 1) == 58 {
+        let p = auth.slice(rb + 2, auth.length()).trim()
+        if p.length() > 0 { p } else { default_port }
+      } else {
+        default_port
+      }
+      return (host, port)
     }
   }
-  // Strip optional `:port`
+  // Split optional `:port`
   let mut colon = -1
   for i in 0..<auth.length() {
     if auth.code_unit_at(i) == 58 {
@@ -484,11 +499,23 @@ fn extract_url_host_lower(url : String) -> String {
       break
     }
   }
-  let host = if colon >= 0 { auth.slice(0, colon) } else { auth }
-  admin_ascii_lower(host)
+  if colon >= 0 {
+    let host = admin_ascii_lower(auth.slice(0, colon))
+    let p = auth.slice(colon + 1, auth.length()).trim()
+    let port = if p.length() > 0 { p } else { default_port }
+    (host, port)
+  } else {
+    (admin_ascii_lower(auth), default_port)
+  }
 }
 
-fn host_matches_no_proxy(host : String, no_proxy_raw : String) -> Bool {
+/// Match `host` and effective `port` against `NO_PROXY` aligned with Node 24 / undici:
+/// - Loopback hosts always bypass proxy (`keepLocal(agentEnv())`).
+/// - `*` matches all hosts.
+/// - Entries with `:port` require exact port match against the URL's effective port.
+/// - Plain domain entries match the exact host only (no implicit subdomain wildcard).
+/// - Leading `.` or `*` (e.g. `.example.com`, `*.example.com`) enables subdomain matching.
+fn host_matches_no_proxy(host : String, port : String, no_proxy_raw : String) -> Bool {
   if host.length() == 0 {
     return false
   }
@@ -501,15 +528,33 @@ fn host_matches_no_proxy(host : String, no_proxy_raw : String) -> Bool {
   }
   let parts = no_proxy_raw.split(",")
   for i in 0..<parts.length() {
-    let mut entry = admin_ascii_lower(parts[i].trim())
+    let entry = admin_ascii_lower(parts[i].trim())
     if entry.length() == 0 {
       continue
     }
     if entry == "*" {
       return true
     }
-    // Strip optional `:port` from non-IPv6 no_proxy entry
-    if !entry.starts_with("[") {
+    let mut entry_host = entry
+    let mut entry_port : Option[String] = None
+    if entry.starts_with("[") {
+      let mut rb = -1
+      for j in 1..<entry.length() {
+        if entry.code_unit_at(j) == 93 {
+          rb = j
+          break
+        }
+      }
+      if rb > 0 {
+        entry_host = entry.slice(1, rb)
+        if rb + 2 <= entry.length() && entry.code_unit_at(rb + 1) == 58 {
+          let p = entry.slice(rb + 2, entry.length()).trim()
+          if p.length() > 0 {
+            entry_port = Some(p)
+          }
+        }
+      }
+    } else {
       let mut cpos = -1
       for j in 0..<entry.length() {
         if entry.code_unit_at(j) == 58 {
@@ -518,16 +563,36 @@ fn host_matches_no_proxy(host : String, no_proxy_raw : String) -> Bool {
         }
       }
       if cpos > 0 {
-        entry = entry.slice(0, cpos)
+        entry_host = entry.slice(0, cpos)
+        let p = entry.slice(cpos + 1, entry.length()).trim()
+        if p.length() > 0 {
+          entry_port = Some(p)
+        }
       }
-    } else if entry.ends_with("]") && entry.length() > 2 {
-      entry = entry.slice(1, entry.length() - 1)
     }
-    let clean_entry = if entry.starts_with(".") { entry.slice(1, entry.length()) } else { entry }
-    if clean_entry.length() == 0 {
-      continue
+    match entry_port {
+      Some(ep) if ep != port => continue
+      _ => ()
     }
-    if host == clean_entry || host.ends_with("." + clean_entry) {
+    if entry_host == "*" {
+      return true
+    }
+    if entry_host.starts_with("*.") {
+      let base = entry_host.slice(2, entry_host.length())
+      if base.length() > 0 && (host == base || host.ends_with("." + base)) {
+        return true
+      }
+    } else if entry_host.starts_with(".") {
+      let base = entry_host.slice(1, entry_host.length())
+      if base.length() > 0 && (host == base || host.ends_with("." + base)) {
+        return true
+      }
+    } else if entry_host.starts_with("*") {
+      let suffix = entry_host.slice(1, entry_host.length())
+      if suffix.length() > 0 && host.ends_with(suffix) {
+        return true
+      }
+    } else if host == entry_host {
       return true
     }
   }
@@ -548,12 +613,12 @@ pub fn resolve_mcp_proxy(url : String, agent_env : Array[(String, String)]) -> O
     Some(p) => p
     None => return None
   }
-  let host = extract_url_host_lower(url)
+  let (host, port) = extract_url_host_port_lower(url)
   let no_proxy = match env_get_either_case(agent_env, "NO_PROXY") {
     Some(np) => np
     None => ""
   }
-  if host_matches_no_proxy(host, no_proxy) {
+  if host_matches_no_proxy(host, port, no_proxy) {
     return None
   }
   Some(proxy_url)
@@ -644,6 +709,7 @@ pub struct ManagedMcpIo {
   pub base_env : () -> Array[(String, String)]
   pub mut on_status_changed : () -> Unit
   pub mut on_deferred_mcp_reply : (Int, Int, String) -> Unit
+  pub mut on_deferred_mcp_cancel : (Int) -> Unit
 }
 
 pub fn ManagedMcpIo::production(
@@ -697,6 +763,7 @@ pub fn ManagedMcpIo::production(
     },
     on_status_changed: fn() -> Unit {},
     on_deferred_mcp_reply: fn(_conn_id : Int, _status : Int, _body : String) -> Unit {},
+    on_deferred_mcp_cancel: fn(_conn_id : Int) -> Unit {},
   }
 }
 
@@ -794,6 +861,7 @@ pub struct ManagedMcpRuntime {
   server_by_ev : Map[Int64, String]
   pending_calls : Map[Int64, PendingToolCall]
   pending_kills : Map[Int64, PendingStdioKill]
+  delete_mux_calls : Map[Int64, Bool]
   mut exposed : Array[ExposedManagedTool]
 }
 
@@ -811,6 +879,7 @@ pub fn ManagedMcpRuntime::new(io : ManagedMcpIo) -> ManagedMcpRuntime {
     server_by_ev: Map::new(),
     pending_calls: Map::new(),
     pending_kills: Map::new(),
+    delete_mux_calls: Map::new(),
     exposed: [],
   }
 }
@@ -921,9 +990,13 @@ fn ManagedMcpRuntime::settle_call(
     Some(cb) => cb(reply)
     None => ()
   }
-  if deliver_http && call.http_conn_id > 0 {
-    let body = encode_mcp_tool_rpc_reply(call.mcp_req_id, reply, call.ended_meta)
-    (self.io.on_deferred_mcp_reply)(call.http_conn_id, 200, body)
+  if call.http_conn_id > 0 {
+    if deliver_http {
+      let body = encode_mcp_tool_rpc_reply(call.mcp_req_id, reply, call.ended_meta)
+      (self.io.on_deferred_mcp_reply)(call.http_conn_id, 200, body)
+    } else {
+      (self.io.on_deferred_mcp_cancel)(call.http_conn_id)
+    }
   }
 }
 
@@ -1020,14 +1093,6 @@ fn ManagedMcpRuntime::teardown_server(
   s.sse_parser.reset()
   s.sse_endpoint = None
 
-  let dkeys = s.delete_mux_calls.keys()
-  for i in 0..<dkeys.length() {
-    if dkeys[i] > 0L {
-      (self.io.cancel_call)(dkeys[i])
-    }
-  }
-  s.delete_mux_calls.clear()
-
   if send_delete {
     match s.cfg.transport {
       station_tools::ManagedTransport::Http => match s.session_id {
@@ -1044,7 +1109,7 @@ fn ManagedMcpRuntime::teardown_server(
             None,
           )
           if del_cid > 0L {
-            s.delete_mux_calls.set(del_cid, true)
+            self.delete_mux_calls.set(del_cid, true)
           }
         }
         _ => ()
@@ -1975,7 +2040,8 @@ pub fn ManagedMcpRuntime::handle_sys_event(
       } else {
         why
       }
-      // Fail in-flight calls with the actual exit/stderr reason BEFORE teardown, and clean up process group.
+      // Fail in-flight calls with the actual exit/stderr reason BEFORE teardown, and clean up any
+      // surviving process-group descendants while `waitid(WNOWAIT)` keeps the PGID pinned until `close_proc`.
       self.fail_server_calls(s.name, full_err)
       self.server_by_ev.remove(ev_id)
       match s.child {
@@ -1983,7 +2049,15 @@ pub fn ManagedMcpRuntime::handle_sys_event(
           s.child = None
           s.event_id = 0L
           let _ = (self.io.kill_proc)(ch, station_sys::SIG_TERM, true)
-          let _ = (self.io.close_proc)(ch)
+          self.pending_kills.set(
+            ev_id,
+            PendingStdioKill::{
+              child: ch,
+              event_id: ev_id,
+              deadline_ms: now_ms + 300L,
+              killed_hard: false,
+            },
+          )
         }
         None => ()
       }
@@ -2173,13 +2247,10 @@ pub fn ManagedMcpRuntime::handle_role_done(
     return false
   }
 
-  // DELETE session cleanup: untrack mux call and always close opened stream immediately.
+  // DELETE session cleanup: untrack manager-level mux call and always close opened stream immediately.
   if kind == MANAGED_MCP_TOK_DELETE_OPEN {
     if done.id > 0L {
-      match self.servers_by_id.get(server_id) {
-        Some(s) => s.delete_mux_calls.remove(done.id)
-        None => ()
-      }
+      self.delete_mux_calls.remove(done.id)
     }
     close_orphaned_mcp_open(self.io, done)
     return true
@@ -2649,7 +2720,8 @@ pub fn ManagedMcpRuntime::shutdown(self : ManagedMcpRuntime, now_ms : Int64) -> 
   self.exposed = []
 }
 
-/// Drain pending stdio process kills up to `max_ms`, escalating any survivors to `SIGKILL` + `close`.
+/// Drain pending stdio process kills and in-flight HTTP `DELETE` cleanups up to `max_ms`,
+/// escalating any surviving stdio process groups to `SIGKILL` + `close` and cancelling timed-out DELETEs.
 pub fn ManagedMcpRuntime::drain_kills_with_hub(
   self : ManagedMcpRuntime,
   hub : EdgeMuxHub,
@@ -2658,7 +2730,7 @@ pub fn ManagedMcpRuntime::drain_kills_with_hub(
   let mut finalized = 0
   let start = host_shim::now_ms()
   let limit = start + (if max_ms > 0L { max_ms } else { 1L })
-  while self.pending_kills.length() > 0 && host_shim::now_ms() < limit {
+  while (self.pending_kills.length() > 0 || self.delete_mux_calls.length() > 0) && host_shim::now_ms() < limit {
     let _ = hub.pump_one(20L)
     let now = host_shim::now_ms()
     let _ = hub.drain_deferred_sys(fn(ev_id : Int64, payload : Bytes) -> Bool {
@@ -2670,6 +2742,9 @@ pub fn ManagedMcpRuntime::drain_kills_with_hub(
       } else {
         false
       }
+    })
+    let _ = hub.drain_deferred_done(fn(tok : builders_core::MuxToken, done : host_shim::ShellDone) -> Bool {
+      self.handle_role_done(tok, done, now)
     })
     finalized = finalized + self.tick(now)
   }
@@ -2688,9 +2763,16 @@ pub fn ManagedMcpRuntime::drain_kills_with_hub(
       None => ()
     }
   }
+  let rem_del = self.delete_mux_calls.keys()
+  for i in 0..<rem_del.length() {
+    if rem_del[i] > 0L {
+      (self.io.cancel_call)(rem_del[i])
+    }
+  }
+  self.delete_mux_calls.clear()
   finalized
 }
 
 pub fn ManagedMcpRuntime::active_count(self : ManagedMcpRuntime) -> Int {
-  self.servers.length() + self.pending_calls.length() + self.pending_kills.length()
+  self.servers.length() + self.pending_calls.length() + self.pending_kills.length() + self.delete_mux_calls.length()
 }

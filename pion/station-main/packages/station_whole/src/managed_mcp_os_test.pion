@@ -24,6 +24,7 @@ struct MockMcpHarness {
   cancelled_calls : Array[Int64]
   mut status_changes : Int
   deferred_replies : Array[(Int, Int, String)]
+  deferred_cancels : Array[Int]
   mut next_handle : Int64
 }
 
@@ -40,6 +41,7 @@ fn MockMcpHarness::new() -> (MockMcpHarness, ManagedMcpIo) {
     cancelled_calls: [],
     status_changes: 0,
     deferred_replies: [],
+    deferred_cancels: [],
     next_handle: 100L,
   }
   let io = ManagedMcpIo::{
@@ -91,6 +93,9 @@ fn MockMcpHarness::new() -> (MockMcpHarness, ManagedMcpIo) {
     },
     on_deferred_mcp_reply: fn(cid : Int, st : Int, body : String) -> Unit {
       h.deferred_replies.push((cid, st, body))
+    },
+    on_deferred_mcp_cancel: fn(cid : Int) -> Unit {
+      h.deferred_cancels.push(cid)
     },
   }
   (h, io)
@@ -803,5 +808,127 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
   ) {
     Err(e) if e.status == 404 => ()
     _ => panic("non-mcpServer card must fall through to 404 without half-closing")
+  }
+}
+
+test "w17e4a R4: peer_eof deferred cancel hook, unexpected stdio exit SIGTERM->SIGKILL grace, manager DELETE tracking, and Node 24 NO_PROXY rules" {
+  // 1. Node 24 NO_PROXY rules: exact host for plain domain, port matching, leading `.` / `*.` subdomain matching
+  let p_env = [("HTTPS_PROXY", "http://proxy.local:8080"), ("NO_PROXY", "example.com,api.internal:8443,.corp.local,*.svc.internal")]
+  if resolve_mcp_proxy("https://example.com/mcp", p_env) != None {
+    panic("plain NO_PROXY entry must match exact host")
+  }
+  if resolve_mcp_proxy("https://sub.example.com/mcp", p_env) != Some("http://proxy.local:8080") {
+    panic("plain NO_PROXY entry MUST NOT implicitly match subdomains (Node 24 semantics)")
+  }
+  if resolve_mcp_proxy("https://api.internal:8443/mcp", p_env) != None {
+    panic("NO_PROXY host:port entry must bypass matching port")
+  }
+  if resolve_mcp_proxy("https://api.internal:9443/mcp", p_env) != Some("http://proxy.local:8080") {
+    panic("NO_PROXY host:port entry MUST NOT bypass non-matching port")
+  }
+  if resolve_mcp_proxy("https://sub.corp.local/mcp", p_env) != None {
+    panic("leading dot NO_PROXY entry must match subdomains")
+  }
+  if resolve_mcp_proxy("https://a.svc.internal/mcp", p_env) != None {
+    panic("leading *. NO_PROXY entry must match subdomains")
+  }
+
+  // 2. peer_eof disconnect cancel invokes `on_deferred_mcp_cancel` so local HTTP Deferred conn is closed
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  let cfg = base_codec::json_obj([
+    (
+      "mcpServers",
+      base_codec::json_obj([
+        (
+          "stdio1",
+          base_codec::json_obj([
+            ("command", base_codec::json_str("mock-cmd")),
+          ]),
+        ),
+        (
+          "http1",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("http")),
+            ("url", base_codec::json_str("https://remote.example/mcp")),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  rt.start(cfg, 1000L)
+  let ev_id = h.spawns[0].0
+  let _ = rt.handle_sys_event(
+    ev_id,
+    station_sys::SysEvent::ProcStdout("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}\n".to_bytes()),
+    1010L,
+  )
+  let _ = rt.handle_sys_event(
+    ev_id,
+    station_sys::SysEvent::ProcStdout("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"slow\"}]}}\n".to_bytes()),
+    1020L,
+  )
+  match rt.start_tool_call("stdio1__slow", base_codec::json_obj([]), 77, base_codec::json_int(1), None, 1030L, None) {
+    Ok(_) => ()
+    Err(_) => panic("start_tool_call failed")
+  }
+  let cancelled = rt.cancel_disconnected_calls(fn(cid : Int) -> Bool { cid != 77 })
+  if cancelled != 1 || h.deferred_cancels.length() != 1 || h.deferred_cancels[0] != 77 {
+    panic("cancel_disconnected_calls must invoke on_deferred_mcp_cancel for disconnected conn 77")
+  }
+
+  // 3. Unexpected stdio ProcExit keeps handle open across short grace (`SIGTERM` group -> `SIGKILL` group -> `close_proc`)
+  let kills_before = h.kills.length()
+  let closes_before = h.proc_closed.length()
+  let _ = rt.handle_sys_event(
+    ev_id,
+    station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 1, signal: 0, signal_name: "" }),
+    2000L,
+  )
+  if h.kills.length() != kills_before + 1 || h.kills[kills_before].1 != station_sys::SIG_TERM || !h.kills[kills_before].2 {
+    panic("unexpected ProcExit must immediately SIGTERM process group")
+  }
+  if h.proc_closed.length() != closes_before {
+    panic("unexpected ProcExit must NOT close_proc before grace deadline (keeps waitid WNOWAIT PGID pinned)")
+  }
+  let _ = rt.tick(2299L)
+  if h.proc_closed.length() != closes_before {
+    panic("unexpected ProcExit grace must not expire early")
+  }
+  let _ = rt.tick(2300L)
+  if h.kills.length() != kills_before + 2 || h.kills[kills_before + 1].1 != station_sys::SIG_KILL || !h.kills[kills_before + 1].2 {
+    panic("unexpected ProcExit grace expiry must SIGKILL process group")
+  }
+  if h.proc_closed.length() != closes_before + 1 {
+    panic("unexpected ProcExit grace expiry must close_proc after SIGKILL")
+  }
+
+  // 4. Manager-level HTTP DELETE tracking survives `shutdown()` clearing `servers` and cleans up on completion
+  let http_tok = h.stream_opens[0].0
+  let _ = rt.handle_role_done(
+    http_tok,
+    mock_shell_done_ok("{\"id\":501,\"status\":200,\"headers\":[[\"mcp-session-id\",\"sid-r4\"],[\"content-type\",\"application/json\"]]}", None),
+    2400L,
+  )
+  let opens_before_sd = h.stream_opens.length()
+  rt.shutdown(2500L)
+  if h.stream_opens.length() != opens_before_sd + 1 {
+    panic("shutdown must send HTTP DELETE for active session")
+  }
+  if rt.delete_mux_calls.length() != 1 {
+    panic("manager-level delete_mux_calls must track in-flight DELETE across shutdown")
+  }
+  let del_tok = h.stream_opens[opens_before_sd].0
+  let del_cid = rt.delete_mux_calls.keys()[0]
+  let _ = rt.handle_role_done(
+    del_tok,
+    host_shim::ShellDone::{ id: del_cid, json: "{\"id\":502,\"status\":204}", bytes: None, error: "" },
+    2510L,
+  )
+  if rt.delete_mux_calls.length() != 0 {
+    panic("DELETE completion must remove call id from manager-level delete_mux_calls")
+  }
+  if h.stream_closes.length() == 0 || h.stream_closes[h.stream_closes.length() - 1] != 502 {
+    panic("DELETE completion must close opened stream handle 502")
   }
 }

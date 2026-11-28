@@ -7287,6 +7287,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           None => ()
         }
       }
+      managed_mcp.io.on_deferred_mcp_cancel = fn(conn_id : Int) -> Unit {
+        match state_opt {
+          Some(st) => st.mcp_srv.cancel_deferred(conn_id, st.mcp_cb)
+          None => ()
+        }
+      }
 
       // Bind inherited `mcp_fd` (or `127.0.0.1:0` when `< 0`) BEFORE handover completes so `/mcp`
       // immediately answers `503` (zero internal info leaked) until `open_after_predecessor_gone` succeeds.
