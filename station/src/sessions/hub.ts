@@ -134,6 +134,9 @@ export interface ColdStorage {
   /// Removes rebuildable build/install directories from an idle unarchived session without packing or marking cold.
   /// Returns removed bytes (>= 0) when measured, or null when skipped before measuring (not cleanable / shared / job).
   cleanIdleRebuildable?(key: string): Promise<number | null>;
+  /// Packs the transcripts of runtime session `id` that unarchived session `key` went on from, once untouched long
+  /// enough. Returns the bytes let go.
+  packLeft?(key: string, id: string, now: number): Promise<number>;
 }
 
 /// The most of a shared file the station fetches, as much as an agent may attach.
@@ -376,6 +379,8 @@ export class Hub {
   prepareLatestThreads: ((sessions: readonly string[], signal?: AbortSignal) => Promise<void>) | null = null;
   /// Cross-round cursor for `packUnfinishedArchived` (`lifecycle.ts`).
   packBackfillCursor: ArchivedWorkspace | null = null;
+  /// Where `packLeftSegments` goes on from in the next round (lifecycle.ts).
+  leftPackCursor: { key: string; id: string } | null = null;
   /// When this Hub instance started (by its clock), used for the short startup grace before periodic archive upkeep.
   readonly startedAt: number;
   /// Last time periodic archive backfill & idle rebuildable cleanup ran (`lifecycle.ts` `runArchiveUpkeepIfDue`),

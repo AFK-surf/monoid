@@ -232,6 +232,14 @@ export const TRANSCRIPT_REFERENCED = `SELECT 1 FROM runtime_sessions r INDEXED B
 export const SESSION_PATHS_BATCH = 200;
 /// Bounded primary-key page of session workspace/cwd paths for low-disk clone reclamation.
 export const SESSION_PATHS_PAGE = `SELECT key, workspace, cwd, archived_at FROM sessions WHERE key > ?1 ORDER BY key LIMIT ?2`;
+/// Bounded primary-key page of the runtime sessions every session ran in, each with its session's current one and whether
+/// it is archived (lifecycle.ts `packLeftSegments`: those left are packed while their session goes on).
+export const RUNTIME_SESSIONS_PAGE = `SELECT r.session_key AS key, r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile,
+    s.runtime_session_id AS current, s.archived_at AS archived_at
+  FROM runtime_sessions r CROSS JOIN sessions s ON s.key = r.session_key
+  WHERE (r.session_key, r.id) > (?1, ?2) ORDER BY r.session_key, r.id LIMIT ?3`;
+export const RUNTIME_SESSIONS_BATCH = 256;
+export type RuntimeSessionRow = { key: string; id: string; runtime: string; profile: string | null; current: string | null; archivedAt: number | null };
 export const IDLE_UNARCHIVED_BATCH = 64;
 export type IdleUnarchivedSession = { key: string; workspace: string; lastActiveAt: number };
 /// A session's messages not delivered yet and its latest turn (`statsOf`): what is not delivered by the index of those
@@ -2390,6 +2398,18 @@ export class Store {
     if (current === null) return sources;
     const entry = sources.find((s) => s.id === current) ?? { id: current, runtime: row.runtime, profile: row.profile };
     return [...sources.filter((s) => s.id !== current), entry];
+  }
+
+  /// A primary-key-bounded page of every session's runtime sessions, after `(key, id)`.
+  runtimeSessionsPage(after: { key: string; id: string } | null, limit = RUNTIME_SESSIONS_BATCH): RuntimeSessionRow[] {
+    return (this.#all(RUNTIME_SESSIONS_PAGE, after?.key ?? "", after?.id ?? "", limit) as Json[]).map((r) => ({
+      key: String(r.key),
+      id: String(r.id),
+      runtime: String(r.runtime),
+      profile: r.profile == null ? null : String(r.profile),
+      current: r.current == null ? null : String(r.current),
+      archivedAt: r.archived_at == null ? null : Number(r.archived_at),
+    }));
   }
 
   /// One transcript's source, with the same identity and fallback rules as the ordered list.

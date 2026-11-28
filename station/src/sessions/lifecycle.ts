@@ -23,7 +23,7 @@ import { homesFirst, sessionPlaces, sharedTranscripts } from "../read/transcript
 import { transcriptPathsSoon, transcriptSourcesSoon } from "../read/transcript-soon.ts";
 import { forgetMarksSoon, marksDir } from "../read/transcripts.ts";
 import { walkBounded, yieldLoop } from "../ops/walk.ts";
-import { ARCHIVED_WORKSPACE_BATCH, AUTO, type ArchivedWorkspace, type Attachment, IDLE_UNARCHIVED_BATCH, MANUAL, type Quote, STILLFAIL_SURFACE, type ThreadRow, type WorkOf, type ArchiveLook, type SessionRow, recentConversations } from "../store/store.ts";
+import { ARCHIVED_WORKSPACE_BATCH, AUTO, type ArchivedWorkspace, type Attachment, IDLE_UNARCHIVED_BATCH, MANUAL, RUNTIME_SESSIONS_BATCH, type Quote, STILLFAIL_SURFACE, type ThreadRow, type WorkOf, type ArchiveLook, type SessionRow, recentConversations } from "../store/store.ts";
 import { sessionBindingsReady } from "../store/session-bindings-index.ts";
 import { archiveMarksReady } from "../store/archive-mark-index.ts";
 import type { SessionChange } from "./accounts.ts";
@@ -768,6 +768,53 @@ export async function cleanIdleRebuildable(
   return measured;
 }
 
+/// Pages of runtime sessions looked through, and runtime sessions packed, per round of `packLeftSegments`.
+export const LEFT_PACK_PAGES_PER_ROUND = 8;
+export const LEFT_PACK_MAX_PER_ROUND = 16;
+
+/// Packs the transcripts of runtime sessions that unarchived sessions went on from (another account: afresh.ts), a few
+/// pages of every session's runtime sessions a round, going on from where the last round stopped (`leftPackCursor`).
+/// Each is packed once nothing of it was written for a while (cold.ts `packLeft`). Returns the bytes let go.
+export async function packLeftSegments(
+  hub: Hub,
+  now: number,
+  pages = LEFT_PACK_PAGES_PER_ROUND,
+  limit = LEFT_PACK_MAX_PER_ROUND,
+): Promise<number> {
+  const { cold } = hub;
+  if (!cold.packLeft || pages <= 0 || limit <= 0) return 0;
+  let freed = 0;
+  let packed = 0;
+  for (let page = 0; page < pages && packed < limit; page++) {
+    const rows = hub.store.runtimeSessionsPage(hub.leftPackCursor);
+    if (rows.length === 0) {
+      hub.leftPackCursor = null;
+      break;
+    }
+    for (const r of rows) {
+      hub.leftPackCursor = { key: r.key, id: r.id };
+      if (r.archivedAt !== null || r.current === null || r.current === r.id) continue;
+      try {
+        const bytes = await cold.packLeft(r.key, r.id, now);
+        if (bytes > 0) {
+          packed++;
+          freed += bytes;
+        }
+      } catch (error) {
+        log.warn("hub", "a runtime session a session went on from not packed", { session: r.key, id: r.id, error: (error as Error).message });
+      }
+      await yieldLoop();
+      if (packed >= limit) break;
+    }
+    if (rows.length < RUNTIME_SESSIONS_BATCH && packed < limit) {
+      hub.leftPackCursor = null;
+      break;
+    }
+  }
+  if (packed > 0) log.info("hub", "runtime sessions sessions went on from packed", { n: packed, freed });
+  return freed;
+}
+
 /// Runs `packUnfinishedArchived` and `cleanIdleRebuildable` on their own cadence (`ARCHIVE_UPKEEP_EVERY_MS`),
 /// independent of how frequently `expireArchived` wakes. Respects a short startup grace (`ARCHIVE_UPKEEP_STARTUP_GRACE_MS`)
 /// so startup never runs an immediate burst, then uses the persisted `lastArchiveUpkeepAt` so frequent restarts do not
@@ -785,6 +832,11 @@ export async function runArchiveUpkeepIfDue(
     await packUnfinishedArchived(hub, now);
   } catch (error) {
     log.warn("hub", "backfilling unfinished archived workspaces failed", { error: (error as Error).message });
+  }
+  try {
+    await packLeftSegments(hub, now);
+  } catch (error) {
+    log.warn("hub", "packing runtime sessions sessions went on from failed", { error: (error as Error).message });
   }
   try {
     await cleanIdleRebuildable(hub, now, { persist: false });
