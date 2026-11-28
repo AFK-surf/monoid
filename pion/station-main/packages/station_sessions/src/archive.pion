@@ -322,3 +322,34 @@ pub fn should_mark_cold_unpacked(
   }
   false
 }
+
+/// 1:1 with `station/src/sessions/cold.ts` `LEFT_PACK_AFTER_MS`: how long a runtime session a session went on from
+/// (another account) is left unwritten before its transcripts are packed while the session goes on (30 min).
+pub let LEFT_PACK_AFTER_MS : Int64 = 1800000L
+
+/// 1:1 with `cold.ts` `packLeft`: whether runtime session files of `runtime` may be packed now. Only Claude's and
+/// Codex's, of an unarchived session that no longer goes on with it and that no other session in use goes on with, once
+/// the newest of its files was written `LEFT_PACK_AFTER_MS` ago.
+pub fn left_segment_packable(
+  runtime : String,
+  archived : Bool,
+  is_current : Bool,
+  in_use_elsewhere : Bool,
+  newest_mtime_ms : Int64,
+  now_ms : Int64,
+) -> Bool {
+  if runtime != "claude" && runtime != "codex" {
+    return false
+  }
+  if archived || is_current || in_use_elsewhere {
+    return false
+  }
+  now_ms - newest_mtime_ms >= LEFT_PACK_AFTER_MS
+}
+
+/// 1:1 with `cold.ts` `ofRuntimeSession`: whether transcript file `path` is runtime session `id`'s (Claude's
+/// `<id>.jsonl` and `<id>/subagents/`, Codex's `rollout-…-<id>.jsonl`). Restoring and the cold check look at only the
+/// current one's.
+pub fn of_runtime_session(path : String, id : String) -> Bool {
+  path.contains(id)
+}

@@ -1052,3 +1052,18 @@ test "w17e3a: PendingCompaction state machine queues human input and releases on
   expect(actor.started_prompts[0] == "human follow-up", "pumped prompt text matches")
   expect(!actor.started_prompts_internal[0], "pumped prompt is human (not internal)")
 }
+
+test "left runtime sessions are packed only once untouched, not in use and not current" {
+  let now = 10000000L
+  let old = now - LEFT_PACK_AFTER_MS
+  expect(left_segment_packable("claude", false, false, false, old, now), "claude left 30 min packs")
+  expect(left_segment_packable("codex", false, false, false, old - 1L, now), "codex left packs")
+  expect(!left_segment_packable("claude", false, false, false, old + 1L, now), "written lately waits")
+  expect(!left_segment_packable("dsh", false, false, false, old, now), "other runtimes keep theirs")
+  expect(!left_segment_packable("claude", true, false, false, old, now), "archived: archiving packs it")
+  expect(!left_segment_packable("claude", false, true, false, old, now), "current never packed")
+  expect(!left_segment_packable("claude", false, false, true, old, now), "in use elsewhere kept")
+  expect(of_runtime_session("/d/p/abc-1.jsonl", "abc-1"), "own file")
+  expect(of_runtime_session("/d/p/abc-1/subagents/agent-x.jsonl", "abc-1"), "its subagents")
+  expect(!of_runtime_session("/d/p/def-2.jsonl", "abc-1"), "another's")
+}

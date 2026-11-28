@@ -4,16 +4,16 @@
 // its chat).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mock, test, type TestContext } from "node:test";
 import { DISK_LOW_BYTES } from "../src/ops/disk.ts";
 import { packWorkspaceIf, packed, workspaceArchive, workspaceFile } from "../src/sessions/archive.ts";
-import { BUSY_RETRY_EXPIRY_MARGIN_MS, ColdRooms, MAX_PACK_WORKSPACE_BYTES, WORKSPACE_BUSY_BACKOFF_MS } from "../src/sessions/cold.ts";
+import { BUSY_RETRY_EXPIRY_MARGIN_MS, ColdRooms, LEFT_PACK_AFTER_MS, MAX_PACK_WORKSPACE_BYTES, WORKSPACE_BUSY_BACKOFF_MS } from "../src/sessions/cold.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { hubConfig } from "../src/sessions/config.ts";
-import { archive, autoArchive, deleteSession, expireArchived, relieveArchived } from "../src/sessions/lifecycle.ts";
+import { archive, autoArchive, deleteSession, expireArchived, packLeftSegments, relieveArchived } from "../src/sessions/lifecycle.ts";
 import { TranscriptTail } from "./reference/tail.ts";
 import { writeCompressed } from "../src/store/archive.ts";
 import { MANUAL } from "../src/store/store.ts";
@@ -765,4 +765,74 @@ test("a workspace that waited on a lock and has grown too large to pack is marke
   assert.ok(existsSync(join(room, "cold")));
   unlinkSync(join(room, "cold"));
   assert.equal(await cold.needsPack(key), true, "its wait went with the cold mark");
+});
+
+/// Session `key` gone on from runtime session `left` to `current` (another account, sessions/afresh.ts), each with its
+/// transcript, the left one with a subagent's, written `ago` ms before `now`.
+function wentOn(r: Rig, key: string, ago: number, now: number) {
+  const profile = r.config.profiles[0]!;
+  const left = r.session(key).runtimeSessionId!;
+  r.store.ranIn(key, left, profile.id);
+  const main = transcriptOf(r, key, '{"type":"user","message":{"content":"before the switch"}}\n');
+  const sub = join(dirname(main), left, "subagents", "agent-a1.jsonl");
+  mkdirSync(dirname(sub), { recursive: true });
+  writeFileSync(sub, '{"type":"user","message":{"content":"a subagent"}}\n');
+  const then = (now - ago) / 1000;
+  for (const path of [main, sub]) utimesSync(path, then, then);
+  r.store.setRuntimeSessionId(key, "current-runtime-session");
+  r.store.ranIn(key, "current-runtime-session", profile.id);
+  const current = transcriptOf(r, key, '{"type":"user","message":{"content":"after the switch"}}\n');
+  return { left, main, sub, current };
+}
+
+test("the runtime sessions a session went on from are packed once untouched long enough, and stay packed when it goes on", async () => {
+  const [r, cold] = coldRig();
+  const { m, key } = await idleSession(r);
+  const now = wall.now();
+  const { left, main, sub, current } = wentOn(r, key, LEFT_PACK_AFTER_MS - 60_000, now);
+  assert.equal(await cold.packLeft(key, left, now), 0, "one written lately is left as it is");
+  assert.ok(existsSync(main) && existsSync(sub));
+  const then = (now - LEFT_PACK_AFTER_MS - 60_000) / 1000;
+  for (const path of [main, sub]) utimesSync(path, then, then);
+  assert.equal(await cold.packLeft(key, "current-runtime-session", now), 0, "the one it goes on with is never packed");
+  r.hub.leftPackCursor = null;
+  await packLeftSegments(r.hub, now);
+  assert.ok(!existsSync(main) && existsSync(packed(main)), "its own transcript packed in place");
+  assert.ok(!existsSync(sub) && existsSync(packed(sub)), "its subagents' packed with it");
+  assert.ok(existsSync(current), "the current transcript left as it is");
+  assert.equal(new TranscriptTail("claude", main).read()[1][0]!.text, "before the switch");
+  assert.ok(!(await r.hub.cold.isCold(key)), "a session with only left runtime sessions packed is not cold");
+  await r.accept(reply(m, "9999.9", "<@UBOT> continue", { addressed: true }));
+  await r.hub.actor(r.session(key)).warm();
+  assert.ok(!existsSync(main) && existsSync(packed(main)), "going on does not unpack what it went on from");
+  await r.close();
+});
+
+test("an archived session shown again unpacks only the runtime session it goes on with", async () => {
+  const [r] = coldRig();
+  const { m, key } = await idleSession(r);
+  const now = wall.now();
+  const { main, sub, current } = wentOn(r, key, LEFT_PACK_AFTER_MS + 60_000, now);
+  await archive(r.hub, key, true);
+  await finishArchive(r, key);
+  for (const path of [main, sub, current]) assert.ok(!existsSync(path) && existsSync(packed(path)));
+  assert.ok(await r.hub.cold.isCold(key));
+  await r.accept(reply(m, "9999.9", "<@UBOT> continue", { addressed: true }));
+  await r.hub.actor(r.session(key)).warm();
+  assert.ok(existsSync(current), "the runtime session it goes on with is unpacked before its agent opens");
+  assert.ok(!existsSync(main) && existsSync(packed(main)), "the one it went on from stays packed");
+  assert.ok(!existsSync(sub) && existsSync(packed(sub)));
+  await r.close();
+});
+
+test("a runtime session another session in use goes on with is not packed", async () => {
+  const [r, cold] = coldRig();
+  const { key } = await idleSession(r);
+  const now = wall.now();
+  const { left, main } = wentOn(r, key, LEFT_PACK_AFTER_MS + 60_000, now);
+  const other = await idleSession(r);
+  r.store.setRuntimeSessionId(other.key, left);
+  assert.equal(await cold.packLeft(key, left, now), 0);
+  assert.ok(existsSync(main));
+  await r.close();
 });
