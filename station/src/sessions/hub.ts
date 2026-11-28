@@ -137,6 +137,9 @@ export interface ColdStorage {
   /// Packs the transcripts of runtime session `id` that unarchived session `key` went on from, once untouched long
   /// enough. Returns the bytes let go.
   packLeft?(key: string, id: string, now: number): Promise<number>;
+  /// Lets go of the temporary files of Claude runtime session `id` that unarchived session `key` went on from, once
+  /// long enough ago. Returns the bytes let go.
+  dropLeftTmp?(key: string, id: string, now: number): Promise<number>;
 }
 
 /// The most of a shared file the station fetches, as much as an agent may attach.

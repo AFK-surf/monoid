@@ -8,14 +8,15 @@ import { basename, dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { log } from "../ops/log.ts";
+import { treeBytes } from "../ops/storage.ts";
 import { platform } from "../platform/index.ts";
 import { wall } from "../ops/fibers.ts";
 import { realOutside } from "../ops/places.ts";
-import { homesFirst, sessionPlaces } from "../read/transcript.ts";
+import { claudeProject, homesFirst, sessionPlaces } from "../read/transcript.ts";
 import { transcriptPathsSoon } from "../read/transcript-soon.ts";
 import * as archive from "./archive.ts";
 import { runtimeNamed } from "./config.ts";
-import { MEASURE_UP_TO, measureRoom, measuredUpTo, roomOfSoon, safeToRemove, within } from "./footprint.ts";
+import { MEASURE_UP_TO, measureRoom, measuredUpTo, roomOfSoon, safeToRemove, sessionTmpDir, within } from "./footprint.ts";
 import type { PackedProgram } from "./packed-mb.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import type { ColdStorage, Hub } from "./hub.ts";
@@ -102,6 +103,20 @@ export const BUSY_RETRY_EXPIRY_MARGIN_MS = 30 * 60_000;
 /// reads back the runtime sessions it left but the station's readers, which read them packed as well.
 export const LEFT_PACK_AFTER_MS = 30 * 60_000;
 const LEFT_PACKED = new Set(["claude", "codex"]);
+
+/// How long after a session went on from a Claude runtime session that runtime session's own temporary files (its
+/// scratchpad, its background commands' output: `CLAUDE_CODE_TMPDIR`) are let go: its process is long gone, and what the
+/// session goes on with that it still needs is read back well within it.
+export const LEFT_TMP_AFTER_MS = 2 * 3600_000;
+
+/// Where Claude Code kept a runtime session's temporary files: `<base>/claude-<uid>/<project>/<id>`, in the session's
+/// own `tmp/` (agents/runtime.ts `tmpDir`) and, from before that, in the machine's `/tmp`.
+function claudeTmpDirs(workspace: string, project: string, id?: string): string[] {
+  if (platform.os === "windows") return [];
+  const own = `claude-${process.getuid?.() ?? 0}`;
+  return [sessionTmpDir(workspace), "/tmp"].map((base) => (id === undefined ? join(base, own, project) : join(base, own, project, id)));
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /// Whether `path`, one of a session's transcript files, is of runtime session `id` (its own file, or a subagent's in
 /// its directory): Claude's `<id>.jsonl` and `<id>/subagents/`, Codex's `rollout-…-<id>.jsonl`.
@@ -411,6 +426,8 @@ export class ColdRooms implements ColdStorage {
         if (!ready()) return;
         await this.stopStrays(key, join(room, "workspace"));
         if (!ready()) return;
+        await this.dropTmp(key);
+        if (!ready()) return;
         const clean = await this.cleanRebuildableIn(key, true);
         if (clean === null || !ready()) return;
         let shouldPackWorkspace = false;
@@ -519,6 +536,42 @@ export class ColdRooms implements ColdStorage {
       } catch {}
     }
     if (stopped > 0) log.info("hub", "what was left running in an archived session's workspace stopped", { session: key, n: stopped });
+  }
+
+  /// Lets go of an archived session's runtime's temporary files (`tmp/` beside its workspace, and Claude's in the
+  /// machine's /tmp from before it was there): nothing runs in it now, and what they held is no one's to keep.
+  private async dropTmp(key: string): Promise<void> {
+    const row = this.hub().store.getSession(key);
+    if (!row || row.cwd) return;
+    const project = claudeProject(row.workspace);
+    const dirs = [sessionTmpDir(row.workspace), ...(project === null ? [] : claudeTmpDirs(row.workspace, project).slice(1))];
+    for (const dir of dirs) await archive.removeTree(dir, { force: true }).catch((error) => log.warn("hub", "an archived session's temporary files not let go", { session: key, error: (error as Error).message }));
+  }
+
+  /// Lets go of the temporary files of Claude runtime session `id` that unarchived session `key` went on from, once it
+  /// did `LEFT_TMP_AFTER_MS` ago and no other session in use goes on with it. Returns the bytes let go.
+  async dropLeftTmp(key: string, id: string, now: number): Promise<number> {
+    const hub = this.hub();
+    const row = hub.store.getSession(key);
+    if (!row || row.cwd || row.archivedAt !== null || row.runtimeSessionId === id || !UUID.test(id)) return 0;
+    const source = hub.store.runtimeSessionSource(key, id);
+    if (source?.runtime !== "claude" || hub.store.transcriptInUse("claude", id, key)) return 0;
+    const left = hub.store.leftAt(key, id);
+    if (left === null || now - left < LEFT_TMP_AFTER_MS) return 0;
+    const project = claudeProject(row.workspace);
+    if (project === null) return 0;
+    let freed = 0;
+    for (const dir of claudeTmpDirs(row.workspace, project, id)) {
+      if (!(await there(dir))) continue;
+      const { bytes } = await treeBytes(dir);
+      try {
+        await archive.removeTree(dir, { force: true });
+        freed += bytes;
+      } catch (error) {
+        log.warn("hub", "a left runtime session's temporary files not let go", { session: key, id, error: (error as Error).message });
+      }
+    }
+    return freed;
   }
 
   /// Packs the transcripts of runtime session `id`, one session `key` went on from (afresh.ts) and is not archived: its

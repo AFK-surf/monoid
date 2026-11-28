@@ -9,7 +9,8 @@ import { markNotice } from "./chat.ts";
 import { sessionSkills } from "./agent-home.ts";
 import { extractSlashInvocations, formatSkillInvocations, type ResolvedSkill } from "./skills.ts";
 import { writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { sessionTmpDir } from "./footprint.ts";
 import { Clock } from "effect";
 import type { MbActor } from "./mb-actor.ts";
 import type { AgentDriver, AgentSession, BackgroundTask, FailureReason, LiveEvent, OpenOptions, Profile, RuntimeEvent, TurnOutcome } from "../agents/runtime.ts";
@@ -798,6 +799,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     // A session continued from a terminal keeps the system prompt it began with (its cache holds).
     instructions: row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person) + (preset ? presetInstructions(preset) : ""),
     ...(skills !== undefined ? { skills } : {}),
+    ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,
     mcpUrl: deps.mcpUrl(),
     route: row.key,

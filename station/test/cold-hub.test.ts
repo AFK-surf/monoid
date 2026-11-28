@@ -4,12 +4,12 @@
 // its chat).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mock, test, type TestContext } from "node:test";
 import { DISK_LOW_BYTES } from "../src/ops/disk.ts";
 import { packWorkspaceIf, packed, workspaceArchive, workspaceFile } from "../src/sessions/archive.ts";
-import { BUSY_RETRY_EXPIRY_MARGIN_MS, ColdRooms, LEFT_PACK_AFTER_MS, MAX_PACK_WORKSPACE_BYTES, WORKSPACE_BUSY_BACKOFF_MS } from "../src/sessions/cold.ts";
+import { BUSY_RETRY_EXPIRY_MARGIN_MS, ColdRooms, LEFT_PACK_AFTER_MS, LEFT_TMP_AFTER_MS, MAX_PACK_WORKSPACE_BYTES, WORKSPACE_BUSY_BACKOFF_MS } from "../src/sessions/cold.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { hubConfig } from "../src/sessions/config.ts";
@@ -835,4 +835,55 @@ test("a runtime session another session in use goes on with is not packed", asyn
   assert.equal(await cold.packLeft(key, left, now), 0);
   assert.ok(existsSync(main));
   await r.close();
+});
+
+/// Where Claude Code keeps runtime session `id`'s temporary files under `base` for the session's workspace.
+const claudeTmp = (base: string, workspace: string, id: string) =>
+  join(base, `claude-${process.getuid?.() ?? 0}`, workspace.replace(/[^a-zA-Z0-9]/g, "-"), id);
+
+test("a session's runtime keeps its temporary files in the session's room, let go as it is archived", { skip: process.platform === "win32" && "Claude Code's temporary files are kept elsewhere there" }, async () => {
+  const [r] = coldRig();
+  const { key } = await idleSession(r);
+  const workspace = r.session(key).workspace;
+  assert.equal(r.claude.last().options.tmpDir, join(dirname(workspace), "tmp"), "the session's tmp/ beside its workspace");
+  const own = claudeTmp(join(dirname(workspace), "tmp"), workspace, r.session(key).runtimeSessionId!);
+  const legacy = claudeTmp("/tmp", workspace, r.session(key).runtimeSessionId!);
+  for (const dir of [own, legacy]) {
+    mkdirSync(join(dir, "scratchpad"), { recursive: true });
+    writeFileSync(join(dir, "scratchpad", "notes.txt"), "scratch");
+  }
+  await archive(r.hub, key, true);
+  await finishArchive(r, key);
+  assert.ok(!existsSync(join(dirname(workspace), "tmp")), "its tmp/ let go");
+  assert.ok(!existsSync(dirname(legacy)), "and what Claude kept of it in /tmp before");
+  await r.close();
+});
+
+test("a left Claude runtime session's temporary files are let go a while after it was left, the current one's kept", { skip: process.platform === "win32" && "Claude Code's temporary files are kept elsewhere there" }, async () => {
+  const [r, cold] = coldRig();
+  const { key } = await idleSession(r);
+  const workspace = r.session(key).workspace;
+  const left = "11111111-2222-4333-8444-555555555555";
+  const current = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+  const profile = r.config.profiles[0]!;
+  r.store.ranIn(key, left, profile.id);
+  r.store.db.prepare("UPDATE runtime_sessions SET at = 1000 WHERE session_key = ? AND id = ?").run(key, left);
+  r.store.setRuntimeSessionId(key, current);
+  r.store.ranIn(key, current, profile.id);
+  r.store.db.prepare("UPDATE runtime_sessions SET at = 2000 WHERE session_key = ? AND id = ?").run(key, current);
+  const dirs = [join(dirname(workspace), "tmp"), "/tmp"].flatMap((base) => [claudeTmp(base, workspace, left), claudeTmp(base, workspace, current)]);
+  for (const dir of dirs) {
+    mkdirSync(join(dir, "tasks"), { recursive: true });
+    writeFileSync(join(dir, "tasks", "a.output"), "x".repeat(4096));
+  }
+  try {
+    assert.equal(await cold.dropLeftTmp(key, left, 2000 + LEFT_TMP_AFTER_MS - 1), 0, "left lately: kept");
+    assert.equal(await cold.dropLeftTmp(key, current, 2000 + LEFT_TMP_AFTER_MS * 10), 0, "the current one's never");
+    assert.ok((await cold.dropLeftTmp(key, left, 2000 + LEFT_TMP_AFTER_MS)) > 0);
+    assert.ok(!existsSync(dirs[0]!) && !existsSync(dirs[2]!), "the left one's let go, in tmp/ and in /tmp");
+    assert.ok(existsSync(dirs[1]!) && existsSync(dirs[3]!), "the current one's kept");
+  } finally {
+    rmSync(dirname(dirs[2]!), { recursive: true, force: true });
+    await r.close();
+  }
 });

@@ -364,6 +364,12 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
 
     if (file !== undefined) env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS = "60000";
     env.CLAUDE_CONFIG_DIR = home;
+    // Its scratchpads and background commands' output, in the session's own room rather than the machine's /tmp, where
+    // nothing let them go: 34 GB of one chat's in a day on a Linux station.
+    if (options.tmpDir !== undefined) {
+      await mkdir(options.tmpDir, { recursive: true });
+      env.CLAUDE_CODE_TMPDIR = options.tmpDir;
+    }
     // Claude Code refuses --dangerously-skip-permissions to root (a station installed under sudo, a root container)
     // and exits before the turn begins; IS_SANDBOX=1 is its own way to say the machine is the agent's to run as root.
     if (!options.textOnly && process.getuid?.() === 0) env.IS_SANDBOX = "1";

@@ -100,6 +100,7 @@ fn make_opts(
     tui: tui,
     instructions: instructions,
     skills: None,
+    tmp_dir: None,
     mcp_token: mcp_token,
     mcp_url: mcp_url,
     route: "route-1",
@@ -1694,4 +1695,23 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
   let tr_handover = AgyStateTracker::new("conv_ho", None)
   tr_handover.on_handover_or_detach()
   expect(tr_handover.set_state_dir("/data/run/agy-state/agy-h/keep").is_none(), "handover/detach keeps stateDir alive")
+}
+
+test "claude keeps its temporary files in the session's own room when given one" {
+  let p_cl = make_profile("p-cl", Some(RuntimeKind::Claude), "/homes/cl", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let roomed = OpenOptions::{
+    ..test_opts("chat:t1", p_cl, "/data/sessions/chat/k/workspace", "http://127.0.0.1:9000/mcp", "tok-1"),
+    tmp_dir: Some("/data/sessions/chat/k/tmp"),
+  }
+  let s = match build_claude_launch(roomed) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(opt_str_eq(env_get(s.env, "CLAUDE_CODE_TMPDIR"), Some("/data/sessions/chat/k/tmp")), "CLAUDE_CODE_TMPDIR is the session's tmp/")
+  let terminal = test_opts("chat:t2", p_cl, "/home/me/project", "http://127.0.0.1:9000/mcp", "tok-1")
+  let s2 = match build_claude_launch(terminal) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(opt_str_eq(env_get(s2.env, "CLAUDE_CODE_TMPDIR"), None), "none for a session continued from a terminal")
 }

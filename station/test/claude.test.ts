@@ -186,6 +186,18 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await session.dispose();
   });
 
+  test("its temporary files are kept where it is told, a directory made for them", async () => {
+    const d = driver();
+    const tmpDir = join(mkdtempSync(join(tmpdir(), "claude-tmp-")), "room", "tmp");
+    const o = options({ textOnly: true, tmpDir });
+    const session = await d.open(o, listen().push);
+    await eventually(() => existsSync(o.dump) && readFileSync(o.dump, "utf8").endsWith("\n"));
+    const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
+    assert.equal(started.env.CLAUDE_CODE_TMPDIR, tmpDir);
+    assert.ok(existsSync(tmpDir));
+    await session.dispose();
+  });
+
   test("a turn completes, from a process started with the flags and environment of claude.rs", async () => {
     const d = driver();
     const o = options({ model: "m1", effort: "high" });
