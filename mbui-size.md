@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ccf241265](https://github.com/AFK-surf/monoid/commit/ccf2412654bb5419e3278000ff75894f5a7449f5) ci(mbui): speed up replay-build and app pkgs on re | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [30b830f89](https://github.com/AFK-surf/monoid/commit/30b830f89ea18f603d1536241d205dc38e760d3a) fix(cloud): ask a refresh and a session's logout o | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [3f397069d](https://github.com/AFK-surf/monoid/commit/3f397069d32495b4c88172103591344ecedffc61) fix(core): clean up unsettled #pictures entry when | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [fb10c35c5](https://github.com/AFK-surf/monoid/commit/fb10c35c5b4cff47e059b7ac160254c801d6b5e2) fix(web): prevent suspended CoreClient from reconn | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.7 | 136.01 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [546256e51](https://github.com/AFK-surf/monoid/commit/546256e51f492d8fd08fd4a8d3778407924acb7f) perf(cloud): batch feedbackOf queries and prefilte | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 | [f15c1b48b](https://github.com/AFK-surf/monoid/commit/f15c1b48b489d114894328d54adf3c6ca340e1a6) perf(cloud): reuse alike view across changed and v | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 | [b36540849](https://github.com/AFK-surf/monoid/commit/b36540849e22ddfc78085d85b6f90f63d3b22beb) perf(cloud): skip no-op storage writes and Directo | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
-| [61f498278](https://github.com/AFK-surf/monoid/commit/61f498278d600851896ab5354143636d4d1e7a7b) perf(cloud): add SQLite indexes for hot Directory  | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ccf241265](https://github.com/AFK-surf/monoid/commit/ccf2412654bb5419e3278000ff75894f5a7449f5) ci(mbui): speed up replay-build and app pkgs on re | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.59 |
 | [30b830f89](https://github.com/AFK-surf/monoid/commit/30b830f89ea18f603d1536241d205dc38e760d3a) fix(cloud): ask a refresh and a session's logout o | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.67 |
 | [3f397069d](https://github.com/AFK-surf/monoid/commit/3f397069d32495b4c88172103591344ecedffc61) fix(core): clean up unsettled #pictures entry when | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 58 |
 | [fb10c35c5](https://github.com/AFK-surf/monoid/commit/fb10c35c5b4cff47e059b7ac160254c801d6b5e2) fix(web): prevent suspended CoreClient from reconn | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.62 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [546256e51](https://github.com/AFK-surf/monoid/commit/546256e51f492d8fd08fd4a8d3778407924acb7f) perf(cloud): batch feedbackOf queries and prefilte | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.59 |
 | [f15c1b48b](https://github.com/AFK-surf/monoid/commit/f15c1b48b489d114894328d54adf3c6ca340e1a6) perf(cloud): reuse alike view across changed and v | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.8 |
 | [b36540849](https://github.com/AFK-surf/monoid/commit/b36540849e22ddfc78085d85b6f90f63d3b22beb) perf(cloud): skip no-op storage writes and Directo | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 65.03 |
-| [61f498278](https://github.com/AFK-surf/monoid/commit/61f498278d600851896ab5354143636d4d1e7a7b) perf(cloud): add SQLite indexes for hot Directory  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.87 |
