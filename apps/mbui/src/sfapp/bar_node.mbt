@@ -1204,18 +1204,66 @@ fn bar_lens_active_at(t : Double) -> Bool {
 }
 
 ///|
+/// Ink color for visual-only mirror glyphs (`lit = true` inside the lifted lens, `false` in the right outer half).
+fn bar_mirror_ink(lit : Bool) -> Int64 {
+  if lit {
+    if @sf.theme().dark { 0xFFFFFFFFL } else { 0x111827FFL }
+  } else if @sf.theme().dark {
+    0xD1D5DBFFL
+  } else {
+    0x6B7280FFL
+  }
+}
+
+///|
+/// Fixed place keys (excluding the trailing `more` slot when an overflow menu is present).
+fn bar_fixed_items() -> Array[String] {
+  let l = bar_laid_now()
+  if l.menu.is_empty() {
+    l.items
+  } else {
+    l.items[0:l.items.length() - 1].to_owned()
+  }
+}
+
+///|
+/// Key shown in the trailing `more` slot (empty when there is no overflow menu).
+fn bar_more_key() -> String {
+  let l = bar_laid_now()
+  if l.menu.is_empty() { "" } else { l.items[l.items.length() - 1] }
+}
+
+///|
+/// Laid-out left edge of slot `i` at resting notch position for capsule width `w`.
+fn bar_x_laid(w : Double, i : Int) -> Double {
+  bar_part_said(Notch) |> ignore
+  let n = bar_laid_now().items.length()
+  bar_centres(w, bar.k_end(), n)[i] - bar_slot(w, n) / 2.0
+}
+
+///|
+/// Per-frame opacity of slot `i` during scroll collapse.
+fn bar_slot_alpha_at(at : @view.View, i : Int) -> Double {
+  let c = bar.collapse_at(bar_moment(at, Collapse, bar.collapse.ends_at()))
+  if c <= 0.0001 || bar_active_slot_told.get() == i {
+    1.0
+  } else {
+    dclamp(1.0 - c / 0.30, 0.0, 1.0)
+  }
+}
+
+///|
+/// Horizontal translation of slot `i` at moment `t` relative to its laid-out left edge.
+fn bar_slot_dx_at(w : Double, i : Int, t : Double) -> Double {
+  let l = bar_laid_now()
+  bar_slot_cx_at(l, i, t) - bar_slot(w, l.items.length()) / 2.0 - bar_x_laid(w, i)
+}
+
+///|
 /// Visual-only mirror glyph for a fixed bar place used in the right outer half and inside-lens `SelectedContentView`
 /// layers (matches `@sf.bar_place_node` geometry & ink pixel-for-pixel without creating duplicate `Tab` semantic nodes).
 fn bar_face_mirror_node(at : @view.View, key : String, lit : Bool) -> Unit {
-  let color = fn() {
-    if lit {
-      if @sf.theme().dark { 0xFFFFFFFFL } else { 0x111827FFL }
-    } else if @sf.theme().dark {
-      0xD1D5DBFFL
-    } else {
-      0x6B7280FFL
-    }
-  }
+  let color = fn() { bar_mirror_ink(lit) }
   at.lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
   if key == "stations" {
     @sf.station_glyph_node(at, fn() { bar_place_marks.get().glance }, 28.0, color, fn() { @sf.theme().p.red })
@@ -1234,15 +1282,7 @@ fn bar_more_mirror_node(
   glance : () -> @sf.GlyphCounts?,
   lit : Bool,
 ) -> Unit {
-  let color = fn() {
-    if lit {
-      if @sf.theme().dark { 0xFFFFFFFFL } else { 0x111827FFL }
-    } else if @sf.theme().dark {
-      0xD1D5DBFFL
-    } else {
-      0x6B7280FFL
-    }
-  }
+  let color = fn() { bar_mirror_ink(lit) }
   at.box(fn(parent) {
     parent
     .over(Is(true))
@@ -1307,60 +1347,37 @@ fn bar_slot_scale_at(l : BarLaid, i : Int, shown : Bool, t : Double) -> Double {
 
 ///|
 /// The bar's primary places layer: draws the full capsule at rest (active lit, others muted), and while the liquid
-/// lens is lifted narrows its clip cleanly to the LEFT outer half `[bar_left, lens_left + 2.0]` at strictly 1.00×
-/// unselected ink (so `bar_lens_node` opaquely hides the 2pt corner overlap with sub-pixel precision).
+/// lens is lifted narrows its clip cleanly to the LEFT outer half `[bar_left, lx - lw / 2.0]` at strictly 1.00×
+/// unselected ink while `bar_lens_node` + `bar_places_lens_node` draw the magnified interior.
 fn bar_places_node(
   holder : @view.View,
   w : () -> Double,
   row_top : () -> Double,
 ) -> Unit {
   let menu = bar_menu
-  let items = fn() { bar_laid_now().items }
-  let fixed = fn() {
-    let l = bar_laid_now()
-    if l.menu.is_empty() {
-      l.items
-    } else {
-      l.items[0:l.items.length() - 1].to_owned()
-    }
-  }
-  let slot = fn(n : Int) -> Double { bar_slot(w(), n) }
-  let is_active = fn(i : Int) { bar_active_slot_told.get() == i }
-  let x_laid = fn(i : Int) {
-    bar_part_said(Notch) |> ignore
-    bar_centres(w(), bar.k_end(), items().length())[i] - slot(items().length()) / 2.0
-  }
   let slot_look = fn(at : @view.View, i : () -> Int) {
     at
-    .alpha(By(fn() {
-      let c = bar.collapse_at(bar_moment(at, Collapse, bar.collapse.ends_at()))
-      if c <= 0.0001 || is_active(i()) {
-        1.0
-      } else {
-        dclamp(1.0 - c / 0.30, 0.0, 1.0)
-      }
-    }))
+    .alpha(By(fn() { bar_slot_alpha_at(at, i()) }))
     .scale(By(fn() {
       let l = bar_laid_now()
       let t = bar_all_moment(at)
+      let active = bar_active_slot_told.get() == i()
       if bar_lens_split_at(t) {
         let (lx, _, lw, _) = bar_ball_shown_at(l, t)
         let cx = bar_slot_cx_at(l, i(), t)
         // Outer slots left of the lens stay strictly 1.00× un-distorted; slots strictly inside the lens (clipped
         // out of this outer layer visually, drawn by `bar_places_lens_node`) report the magnified 1.16× rect for a11y.
         if cx > lx - lw / 2.0 + 18.0 && cx < lx + lw / 2.0 - 18.0 {
-          bar_slot_scale_at(l, i(), is_active(i()), t)
+          bar_slot_scale_at(l, i(), active, t)
         } else {
-          bar_slot_outer_scale_at(is_active(i()), t)
+          bar_slot_outer_scale_at(active, t)
         }
       } else {
-        bar_slot_scale_at(l, i(), is_active(i()), t)
+        bar_slot_scale_at(l, i(), active, t)
       }
     }))
     |> ignore
-    bar_all_moved(at, fn(t) {
-      (bar_slot_cx_at(bar_laid_now(), i(), t) - slot(items().length()) / 2.0 - x_laid(i()), 0.0)
-    })
+    bar_all_moved(at, fn(t) { (bar_slot_dx_at(w(), i(), t), 0.0) })
   }
   holder.box(fn(row) {
     let shown = fn() { menu.tabs_shown_at(bar_moment(row, Menu, menu.morph_ends())) }
@@ -1394,10 +1411,10 @@ fn bar_places_node(
     .alpha(By(shown))
     .content_lens(By(fn() { @sf.bar_morph_lens(shown(), morph_blur) }))
     |> ignore
-    row.each(at_once=true, fixed, fn(k) { k }, fn(p, key) {
+    row.each(at_once=true, bar_fixed_items, fn(k) { k }, fn(p, key) {
       let key = key.untracked()
-      let i = fn() { items().search(key).unwrap_or(0) }
-      bar_at(p, fn() { x_laid(i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { slot(items().length()) }, fn() { 44.0 }, fn(at) {
+      let i = fn() { bar_laid_now().items.search(key).unwrap_or(0) }
+      bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
         slot_look(at, i)
         bar_face_node(
           at,
@@ -1418,27 +1435,23 @@ fn bar_places_node(
     row.show(at_once=true, fn() { !bar_laid_now().menu.is_empty() }, fn(p) {
       p.over(Is(true)) |> ignore
       let i = fn() { bar_laid_now().more_slot() }
-      let more = fn() {
-        let l = bar_laid_now()
-        if l.menu.is_empty() { "" } else { l.items[l.items.length() - 1] }
-      }
-      bar_at(p, fn() { x_laid(i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { slot(items().length()) }, fn() { 44.0 }, fn(at) {
+      bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
         slot_look(at, i)
         @sf.bar_more_node(
           at,
-          fn() { place_icon(more()) },
-          fn() { if more() == "stations" { Some(bar_place_marks.get().glance) } else { None } },
+          fn() { place_icon(bar_more_key()) },
+          fn() { if bar_more_key() == "stations" { Some(bar_place_marks.get().glance) } else { None } },
           fn(n) {
             bar_part_said(Tints)
             let t = bar_all_moment(n)
             if bar_lens_split_at(t) {
               0.0
             } else {
-              let id = "bar:" + more()
+              let id = "bar:" + bar_more_key()
               bar_tint_at(id, n.drawn_while(fn(now) { now < bar_tint_until(id) }))
             }
           },
-          fn() { tr("android-misc.bar.more", args=[("name", bar_said_of(more()))]) },
+          fn() { tr("android-misc.bar.more", args=[("name", bar_said_of(bar_more_key()))]) },
           fn() { menu.open.get() },
           fn(n) {
             let t = n.cause_at()
@@ -1475,44 +1488,21 @@ fn bar_places_mirror_layer(
   inside_lens : Bool,
 ) -> Unit {
   let menu = bar_menu
-  let items = fn() { bar_laid_now().items }
-  let fixed = fn() {
-    let l = bar_laid_now()
-    if l.menu.is_empty() {
-      l.items
-    } else {
-      l.items[0:l.items.length() - 1].to_owned()
-    }
-  }
-  let slot = fn(n : Int) -> Double { bar_slot(w(), n) }
-  let is_active = fn(i : Int) { bar_active_slot_told.get() == i }
-  let x_laid = fn(i : Int) {
-    bar_part_said(Notch) |> ignore
-    bar_centres(w(), bar.k_end(), items().length())[i] - slot(items().length()) / 2.0
-  }
   let slot_look = fn(at : @view.View, i : () -> Int) {
     at
     .takes(fn(_, _, _) { [] })
-    .alpha(By(fn() {
-      let c = bar.collapse_at(bar_moment(at, Collapse, bar.collapse.ends_at()))
-      if c <= 0.0001 || is_active(i()) {
-        1.0
-      } else {
-        dclamp(1.0 - c / 0.30, 0.0, 1.0)
-      }
-    }))
+    .alpha(By(fn() { bar_slot_alpha_at(at, i()) }))
     .scale(By(fn() {
       let t = bar_all_moment(at)
+      let active = bar_active_slot_told.get() == i()
       if inside_lens {
-        bar_slot_lens_scale_at(is_active(i()), t)
+        bar_slot_lens_scale_at(active, t)
       } else {
-        bar_slot_outer_scale_at(is_active(i()), t)
+        bar_slot_outer_scale_at(active, t)
       }
     }))
     |> ignore
-    bar_all_moved(at, fn(t) {
-      (bar_slot_cx_at(bar_laid_now(), i(), t) - slot(items().length()) / 2.0 - x_laid(i()), 0.0)
-    })
+    bar_all_moved(at, fn(t) { (bar_slot_dx_at(w(), i(), t), 0.0) })
   }
   holder.show(at_once=true, fn() { bar_mirror_armed.get() }, fn(mirror_host) {
     mirror_host.over(Is(true)).takes(fn(_, _, _) { [] }) |> ignore
@@ -1584,10 +1574,10 @@ fn bar_places_mirror_layer(
         )
         |> ignore
       }
-      row.each(at_once=true, fixed, fn(k) { k }, fn(p, key) {
+      row.each(at_once=true, bar_fixed_items, fn(k) { k }, fn(p, key) {
         let key = key.untracked()
-        let i = fn() { items().search(key).unwrap_or(0) }
-        bar_at(p, fn() { x_laid(i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { slot(items().length()) }, fn() { 44.0 }, fn(at) {
+        let i = fn() { bar_laid_now().items.search(key).unwrap_or(0) }
+        bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
           slot_look(at, i)
           bar_face_mirror_node(at, key, inside_lens)
         })
@@ -1596,16 +1586,12 @@ fn bar_places_mirror_layer(
       row.show(at_once=true, fn() { !bar_laid_now().menu.is_empty() }, fn(p) {
         p.over(Is(true)) |> ignore
         let i = fn() { bar_laid_now().more_slot() }
-        let more = fn() {
-          let l = bar_laid_now()
-          if l.menu.is_empty() { "" } else { l.items[l.items.length() - 1] }
-        }
-        bar_at(p, fn() { x_laid(i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { slot(items().length()) }, fn() { 44.0 }, fn(at) {
+        bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
           slot_look(at, i)
           bar_more_mirror_node(
             at,
-            fn() { place_icon(more()) },
-            fn() { if more() == "stations" { Some(bar_place_marks.get().glance) } else { None } },
+            fn() { place_icon(bar_more_key()) },
+            fn() { if bar_more_key() == "stations" { Some(bar_place_marks.get().glance) } else { None } },
             inside_lens,
           )
         })
@@ -1623,9 +1609,9 @@ fn bar_places_right_node(holder : @view.View, w : () -> Double, row_top : () -> 
 }
 
 ///|
-/// Inner selected 1.16× icons clipped strictly to the rounded lens capsule (`SelectedContentView`), placed directly
-/// below `bar_lens_node` so the lens center keeps them crisp 1.16× and the outer rim authentically refracts/disperses
-/// any icon edge crossing the lens boundary.
+/// Inner selected 1.16× icons clipped strictly to the rounded lens capsule (`SelectedContentView`), placed above
+/// `bar_lens_node` with `View::content_lens` (`kind == 8` quadratic contour magnification) so the lens center keeps
+/// them crisp 1.16× while any icon edge crossing the outer rim bends and disperses cleanly.
 fn bar_places_lens_node(holder : @view.View, w : () -> Double, row_top : () -> Double) -> Unit {
   bar_places_mirror_layer(holder, w, row_top, true)
 }
