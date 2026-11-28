@@ -421,18 +421,18 @@ test "wave17e4d: R4 history.json Node schema, rollback holdAuto guard, Windows a
     None => panic("matching rollback marker must restore autoUpdate")
   }
 
-  // 3. Windows drive path separator handling for `head.json` atomic temp path
+  // 3. Platform separator handling: Windows `\` vs POSIX `/` (never misclassifies POSIX filename with literal `\`)
   let win_head = "C:\\data\\restore\\.staging-ab12\\g1\\head.json"
-  let win_tmp = station_whole::rep_make_tmp_path(win_head, "deadbeef")
+  let win_tmp = station_whole::rep_make_tmp_path(win_head, "deadbeef", station_whole::rep_platform_sep("win32"))
   if win_tmp != "C:\\data\\restore\\.staging-ab12\\g1\\.head.json.sf-tmp-deadbeef" {
     panic("Windows atomic temp path broken: " + win_tmp)
   }
-  let posix_tmp = station_whole::rep_make_tmp_path("/data/restore/.staging-ab12/g1/head.json", "deadbeef")
-  if posix_tmp != "/data/restore/.staging-ab12/g1/.head.json.sf-tmp-deadbeef" {
-    panic("POSIX atomic temp path broken: " + posix_tmp)
+  let posix_tmp = station_whole::rep_make_tmp_path("/data/restore/a\\b.json", "deadbeef", station_whole::rep_platform_sep("linux"))
+  if posix_tmp != "/data/restore/.a\\b.json.sf-tmp-deadbeef" {
+    panic("POSIX atomic temp path with literal backslash broken: " + posix_tmp)
   }
 
-  // 4. Snapshot binding rejects mismatched `base_url` or mismatched `included` digest/file
+  // 4. Snapshot binding rejects mismatched `base_url`, `None` `base_url`, or mismatched `included` digest/file
   let rel = station_cli::SignedRelease::{
     version: "0.1.99999",
     build: 99999L,
@@ -445,6 +445,9 @@ test "wave17e4d: R4 history.json Node schema, rollback holdAuto guard, Windows a
   if w17e4d_match_bound_release(cached_rel, "beta", Some("https://feed-b.example")).is_some() {
     panic("bound release must miss when base_url changed")
   }
+  if w17e4d_match_bound_release(cached_rel, "beta", None).is_some() {
+    panic("bound release must miss when cur_base_url is None")
+  }
   if w17e4d_match_bound_release(cached_rel, "beta", Some("https://feed-a.example")).is_none() {
     panic("bound release must hit on exact (channel, base_url)")
   }
@@ -456,5 +459,18 @@ test "wave17e4d: R4 history.json Node schema, rollback holdAuto guard, Windows a
   let cached_inc_ok = Some(("beta", "https://feed-a.example", "0.1.99999", "inc-99999.json", "aaaa", inc))
   if w17e4d_match_bound_included(cached_inc_ok, "beta", "https://feed-a.example", rel).is_none() {
     panic("bound included must hit on exact (channel, base_url, version, file, sha256)")
+  }
+
+  // 5. XShare 6h idle expiry filter + `heard` sequence guard
+  let now_ms : Int64 = 100000000L
+  let fresh_used = now_ms - 1000L
+  let lapsed_used = now_ms - W17E4D_XSHARE_IDLE_MS
+  let shared_json = "[{\"workspace\":\"ws-live\",\"used\":" + fresh_used.to_string() + "},{\"workspace\":\"ws-lapsed\",\"used\":" + lapsed_used.to_string() + "},{\"workspace\":\"ws-fallback-at\",\"used\":0}]"
+  let live_ws = w17e4d_filter_live_shared_workspaces(shared_json, fresh_used, now_ms)
+  if live_ws.length() != 2 || live_ws[0] != "ws-live" || live_ws[1] != "ws-fallback-at" {
+    panic("6h xshare expiry filter mismatch")
+  }
+  if w17e4d_xshare_list_reply_stale(5L, 5L) || !w17e4d_xshare_list_reply_stale(5L, 6L) {
+    panic("xshare heard sequence guard mismatch")
   }
 }
