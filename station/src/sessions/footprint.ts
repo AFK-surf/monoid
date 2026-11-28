@@ -26,6 +26,10 @@ export async function roomOfSoon(dataDir: string, workspace: string): Promise<st
 /// A workspace not there (yet, or any more) as it would be in its directory `parent` (followed), if that is there.
 export const beside = (parent: string | null) => (parent === null ? null : join(parent, "workspace"));
 
+/// Where a session's runtime keeps its own temporary files (agents/runtime.ts `tmpDir`): `tmp/` in its room, beside its
+/// workspace, so they are counted as the session's and let go with it (cold.ts).
+export const sessionTmpDir = (workspace: string) => join(dirname(workspace), "tmp");
+
 /// The room of the workspace at `path` (followed) under the station's sessions directory (followed).
 export function roomIn(sessions: string, path: string | null): string | null {
   if (path === null || !within(path, sessions) || samePath(path, sessions)) return null;

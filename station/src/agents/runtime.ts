@@ -82,6 +82,10 @@ export type OpenOptions = {
   /// The skills of the session's workspace (its agent home's skills/, sessions/agent-home.ts), for a runtime that
   /// loads skills from a folder of the session's own (Cursor, Devin); not a session continued from a terminal's.
   skills?: string;
+  /// Where the runtime keeps its own temporary files (Claude Code's `CLAUDE_CODE_TMPDIR`: its scratchpads and its
+  /// background commands' output): the session's `tmp/` beside its workspace, so they are the session's storage, counted
+  /// and let go with it (sessions/cold.ts); none for a session continued from a terminal.
+  tmpDir?: string;
   /// Bearer token the session presents to the station's MCP endpoint.
   mcpToken: string;
   mcpUrl: string;

@@ -1067,3 +1067,16 @@ test "left runtime sessions are packed only once untouched, not in use and not c
   expect(of_runtime_session("/d/p/abc-1/subagents/agent-x.jsonl", "abc-1"), "its subagents")
   expect(!of_runtime_session("/d/p/def-2.jsonl", "abc-1"), "another's")
 }
+
+test "a left Claude runtime session's temporary files go only long after it was left" {
+  let now = 100000000L
+  let left = Some(now - LEFT_TMP_AFTER_MS)
+  expect(left_tmp_droppable("claude", false, false, false, false, left, now), "left 2 h ago goes")
+  expect(!left_tmp_droppable("claude", false, false, false, false, Some(now - LEFT_TMP_AFTER_MS + 1L), now), "left lately stays")
+  expect(!left_tmp_droppable("claude", false, false, false, false, None, now), "not left yet stays")
+  expect(!left_tmp_droppable("codex", false, false, false, false, left, now), "only Claude's")
+  expect(!left_tmp_droppable("claude", true, false, false, false, left, now), "archiving lets the whole tmp/ go")
+  expect(!left_tmp_droppable("claude", false, true, false, false, left, now), "a terminal's session keeps its own")
+  expect(!left_tmp_droppable("claude", false, false, true, false, left, now), "current kept")
+  expect(!left_tmp_droppable("claude", false, false, false, true, left, now), "in use elsewhere kept")
+}

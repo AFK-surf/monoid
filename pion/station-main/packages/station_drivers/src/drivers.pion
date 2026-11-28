@@ -258,6 +258,11 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     env = env_set(env, "CLAUDE_CODE_API_KEY_HELPER_TTL_MS", "60000")
   }
   env = env_set(env, "CLAUDE_CONFIG_DIR", opts.profile.home)
+  // 1:1 with `claude.ts`: its scratchpads and background commands' output in the session's own room.
+  match opts.tmp_dir {
+    Some(dir) => env = env_set(env, "CLAUDE_CODE_TMPDIR", dir)
+    None => ()
+  }
   if !opts.text_only && opts.is_root {
     env = env_set(env, "IS_SANDBOX", "1")
   }

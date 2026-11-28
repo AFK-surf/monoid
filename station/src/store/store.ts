@@ -2400,6 +2400,13 @@ export class Store {
     return [...sources.filter((s) => s.id !== current), entry];
   }
 
+  /// When session `key` went on from its runtime session `id`: when the next one it ran in began (null: none yet).
+  leftAt(key: string, id: string): number | null {
+    const r = this.#one(`SELECT MIN(n.at) AS at FROM runtime_sessions n
+      WHERE n.session_key = ?1 AND n.at > (SELECT at FROM runtime_sessions WHERE session_key = ?1 AND id = ?2)`, key, id);
+    return r?.at == null ? null : Number(r.at);
+  }
+
   /// A primary-key-bounded page of every session's runtime sessions, after `(key, id)`.
   runtimeSessionsPage(after: { key: string; id: string } | null, limit = RUNTIME_SESSIONS_BATCH): RuntimeSessionRow[] {
     return (this.#all(RUNTIME_SESSIONS_PAGE, after?.key ?? "", after?.id ?? "", limit) as Json[]).map((r) => ({

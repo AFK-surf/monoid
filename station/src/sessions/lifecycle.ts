@@ -28,6 +28,7 @@ import { sessionBindingsReady } from "../store/session-bindings-index.ts";
 import { archiveMarksReady } from "../store/archive-mark-index.ts";
 import type { SessionChange } from "./accounts.ts";
 import { runChanged, runShown } from "./run-change.ts";
+import { legacyClaudeTmp } from "./cold.ts";
 import { collectWorktreeRegistrations, jsonlFilesSoon, packed, removeWorktreeRegistrations, unlockWorktrees, withLock } from "./archive.ts";
 import { agentHomes } from "./agent-home.ts";
 import { safeUrl } from "./clones.ts";
@@ -774,7 +775,8 @@ export const LEFT_PACK_MAX_PER_ROUND = 16;
 
 /// Packs the transcripts of runtime sessions that unarchived sessions went on from (another account: afresh.ts), a few
 /// pages of every session's runtime sessions a round, going on from where the last round stopped (`leftPackCursor`).
-/// Each is packed once nothing of it was written for a while (cold.ts `packLeft`). Returns the bytes let go.
+/// Each is packed once nothing of it was written for a while (cold.ts `packLeft`), and its temporary files let go a while
+/// after it was left (`dropLeftTmp`). Returns the bytes let go.
 export async function packLeftSegments(
   hub: Hub,
   now: number,
@@ -795,7 +797,7 @@ export async function packLeftSegments(
       hub.leftPackCursor = { key: r.key, id: r.id };
       if (r.archivedAt !== null || r.current === null || r.current === r.id) continue;
       try {
-        const bytes = await cold.packLeft(r.key, r.id, now);
+        const bytes = (await cold.packLeft(r.key, r.id, now)) + ((await cold.dropLeftTmp?.(r.key, r.id, now)) ?? 0);
         if (bytes > 0) {
           packed++;
           freed += bytes;
@@ -1501,6 +1503,9 @@ export async function deleteSession(hub: Hub, key: string) {
       const worktrees = await collectWorktreeRegistrations(room);
       await unlockWorktrees(room);
       await rm(room, { recursive: true, force: true });
+      // (with its tmp/ went what Claude keeps of it now; what it kept in the machine's /tmp before, too)
+      const legacy = row.cwd ? null : legacyClaudeTmp(row.workspace);
+      if (legacy !== null) await rm(legacy, { recursive: true, force: true }).catch(() => undefined);
       const rawRoom = clean(dirname(row.workspace));
       await removeWorktreeRegistrations(worktrees, rawRoom === room ? [room] : [room, rawRoom]);
     });
