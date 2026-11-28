@@ -8909,7 +8909,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               }
             }
             None => match st.rig_put_streams.get(sid) {
-              Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk)
+              Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk, hooks=whole_peer_os_dispatch_hooks())
               None => Err("streaming upload state missing")
             }
           }

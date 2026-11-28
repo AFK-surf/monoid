@@ -1946,7 +1946,7 @@ test "w17f1 R5: unified sync state machine (stop->begin rejected & cleanable, li
   if match (fs.read_file)(work2 + "/target.bin") { Some(s) => s; None => "" } != "orig-data" {
     panic("R5-5: target.bin was modified before EOF admission check")
   }
-  let expected_stage_rel = make_put_stage_rel("k3", "target.bin")
+  let expected_stage_rel = make_stream_put_stage_rel("target.bin", 777L)
   if (fs.lstat)(work2 + "/" + expected_stage_rel) is Some(_) {
     panic("R5-5: temp file " + expected_stage_rel + " was not cleaned up")
   }
@@ -2274,5 +2274,265 @@ test "w17f1 R6: zero-copy single-use blob rename, reuse+remove partial failure r
   let keep_stage = make_put_stage_rel("k-reuse", "keep.bin")
   if (fs.lstat)(work + "/" + keep_stage) is Some(_) {
     panic("R6-3: staging file " + keep_stage + " was not cleaned on revocation")
+  }
+}
+
+test "w17f1 R7: isolated stream vs JSON staging with unlink hook, manifest-write-fail retry, and overwritten reuse-source preservation" {
+  let now = [750000L]
+  let fail_manifest_once = [false]
+  let fail_b_once = [false]
+  let unlink_hook_calls = [0]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    rename: fn(src : String, dst : String) -> Bool {
+      if fail_manifest_once[0] && dst.ends_with("repo-r7.json") {
+        fail_manifest_once[0] = false
+        return false
+      }
+      if fail_b_once[0] && dst.ends_with("b.txt") {
+        fail_b_once[0] = false
+        return false
+      }
+      (base_fs.rename)(src, dst)
+    },
+  }
+  let hooks = RigDispatchHooks::{
+    ..default_rig_dispatch_hooks(),
+    unlink_under_hook: Some(fn(root : String, rel : String) -> Bool {
+      unlink_hook_calls[0] = unlink_hook_calls[0] + 1
+      match station_jobs::safe_transfer_path(fs, root, rel, false) {
+        Ok(abs) => (fs.remove_file)(abs)
+        Err(_) => false
+      }
+    }),
+  }
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+
+  // --- R7-1: Concurrent streaming `file.put` streams have isolated `.sf-put-s<sid>.part` & cleanup uses `unlink_under_hook` ---
+  let prep = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k1")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("r7")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r7")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep, None, true, hooks, 750001L) {
+    Ok(r) => r
+    Err(e) => panic("R7-1 prep failed: " + e)
+  }
+  let sreq = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k1")),
+    ("path", base_codec::json_str("shared.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("final", base_codec::json_bool(true)),
+  ])
+  let st1 = match begin_whole_streaming_file_put(core, "ws-main", "peer-1", sreq, 801L, 750002L, hooks=hooks) {
+    Ok(s) => s
+    Err(e) => panic("R7-1 st1 failed: " + e)
+  }
+  let st2 = match begin_whole_streaming_file_put(core, "ws-main", "peer-1", sreq, 802L, 750003L, hooks=hooks) {
+    Ok(s) => s
+    Err(e) => panic("R7-1 st2 failed: " + e)
+  }
+  let json_stage = make_put_stage_rel("k1", "shared.bin")
+  if st1.ctx.rel == st2.ctx.rel || st1.ctx.rel == json_stage || st2.ctx.rel == json_stage {
+    panic("R7-1: stream staging paths must be isolated from each other and JSON chunk staging")
+  }
+  // Trigger overflow in `feed_whole_streaming_put` and verify `unlink_under_hook` was invoked!
+  st1.ctx.cur_offset = station_jobs::REMOTE_MAX_FILE
+  match feed_whole_streaming_put(fs, st1, "x".to_bytes(), hooks=hooks) {
+    Ok(_) => panic("R7-1 expected 1 GiB overflow error")
+    Err(_) => ()
+  }
+  if unlink_hook_calls[0] != 1 {
+    panic("R7-1: feed_whole_streaming_put cleanup must call hooks.unlink_under_hook")
+  }
+
+  // --- R7-2a: Manifest write failure after zero-copy blob rename -> retrying exact same `sync.commit` converges! ---
+  let sb1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r7")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    750010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R7-2a sync.begin failed: " + e)
+  }
+  let sid1 = json_str_field(sb1.json, "id")
+  let d_old = "old-source-content".to_bytes()
+  let h_old = w17f1_git_blob_sha1(d_old)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r7")),
+      ("key", base_codec::json_str("k1")),
+      ("id", base_codec::json_str(sid1)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h_old),
+          base_codec::json_int(d_old.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(d_old.length()),
+        ]),
+      ])),
+    ]),
+    Some(d_old),
+    true,
+    hooks,
+    750011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R7-2a sync.put failed: " + e)
+  }
+  let commit1 = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k1")),
+    ("id", base_codec::json_str(sid1)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("a.txt"),
+        base_codec::json_str(h_old),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  fail_manifest_once[0] = true
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit1, None, true, hooks, 750012L) {
+    Ok(_) => panic("R7-2a expected simulated manifest write failure")
+    Err(_) => ()
+  }
+  // Retry exact same `sync.commit` (zero-copy already moved `blobs/<h_old>` to `a.txt`!) -> MUST converge!
+  let c1_ok = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit1, None, true, hooks, 750013L) {
+    Ok(r) => r
+    Err(e) => panic("R7-2a: retry after manifest write failure must converge: " + e)
+  }
+  if !json_bool_field(c1_ok.json, "synced") {
+    panic("R7-2a: retry should report synced=true")
+  }
+
+  // --- R7-2b: `safe_set` overwrites `a.txt` with `h_new` AND reuses old `a.txt` (`h_old`) for `b.txt`;
+  //     fail `b.txt` once after `a.txt` was overwritten -> retry still has `h_old` in `blobs/` and converges! ---
+  let prep2 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k2")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("r7-2")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r7")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep2, None, true, hooks, 750020L) {
+    Ok(r) => r
+    Err(e) => panic("R7-2b prep2 failed: " + e)
+  }
+  let sb2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r7")),
+      ("key", base_codec::json_str("k2")),
+    ]),
+    None,
+    true,
+    hooks,
+    750021L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R7-2b sync.begin failed: " + e)
+  }
+  let sid2 = json_str_field(sb2.json, "id")
+  let d_new = "new-a-content".to_bytes()
+  let h_new = w17f1_git_blob_sha1(d_new)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r7")),
+      ("key", base_codec::json_str("k2")),
+      ("id", base_codec::json_str(sid2)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h_new),
+          base_codec::json_int(d_new.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(d_new.length()),
+        ]),
+      ])),
+    ]),
+    Some(d_new),
+    true,
+    hooks,
+    750022L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R7-2b sync.put failed: " + e)
+  }
+  let commit2 = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k2")),
+    ("id", base_codec::json_str(sid2)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("a.txt"),
+        base_codec::json_str(h_new),
+        base_codec::json_str("100644"),
+      ]),
+      base_codec::json_arr([
+        base_codec::json_str("b.txt"),
+        base_codec::json_str(h_old),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  fail_b_once[0] = true
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit2, None, true, hooks, 750023L) {
+    Ok(_) => panic("R7-2b expected simulated b.txt rename failure")
+    Err(_) => ()
+  }
+  let c2_ok = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit2, None, true, hooks, 750024L) {
+    Ok(r) => r
+    Err(e) => panic("R7-2b: retry after overwritten reuse-source must converge: " + e)
+  }
+  if !json_bool_field(c2_ok.json, "synced") {
+    panic("R7-2b: retry should report synced=true")
+  }
+  let rec2 = match core.remote.get_scoped("ws-main", "peer-1", "s-r7", "k2") {
+    Some(r) => r
+    None => panic("R7-2b rec2 missing")
+  }
+  let mdir = core.remote.task_base_dir(rec2)
+  if match (fs.read_file)(mdir + "/a.txt") { Some(s) => s; None => "" } != "new-a-content" {
+    panic("R7-2b: a.txt content mismatch")
+  }
+  if match (fs.read_file)(mdir + "/b.txt") { Some(s) => s; None => "" } != "old-source-content" {
+    panic("R7-2b: b.txt reused content mismatch")
   }
 }

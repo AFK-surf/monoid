@@ -708,9 +708,8 @@ pub struct WholeStreamPutState {
   pub temp_rel : Option[String]
 }
 
-/// Deterministic private sibling staging path for `(task_key, rel)`: `.sf-put-<16hex>.part`.
-/// Shared across JSON chunked `file.put` and streaming `file.put` so multi-chunk uploads append
-/// in O(n) without rewriting `[0..offset)` and never touch target `rel` until `final: true` / EOF.
+/// Deterministic private sibling staging path for JSON chunked `file.put` `(task_key, rel)`:
+/// `.sf-put-j<16hex>.part` (strictly O(n) multi-chunk writes, isolated from streaming `file.put`).
 pub fn make_put_stage_rel(task_key : String, rel : String) -> String {
   let full_hash = station_jobs::remote_task_id("put", task_key, rel, "stage")
   let hb = full_hash.to_bytes()
@@ -719,7 +718,19 @@ pub fn make_put_stage_rel(task_key : String, rel : String) -> String {
   for i in 0..<n {
     sb.write_byte(hb[i])
   }
-  let base = ".sf-put-" + sb.to_string() + ".part"
+  let base = ".sf-put-j" + sb.to_string() + ".part"
+  let dir = nodepath::dirname("/", rel)
+  if dir.length() == 0 || dir == "." || dir == "/" {
+    base
+  } else {
+    dir + "/" + base
+  }
+}
+
+/// Per-stream isolated staging path for streaming `file.put`: `.sf-put-s<sid>.part`.
+/// Each concurrent stream owns an exclusive staging file and never collides with other streams or JSON chunks.
+pub fn make_stream_put_stage_rel(rel : String, sid : Int64) -> String {
+  let base = ".sf-put-s" + sid.to_string() + ".part"
   let dir = nodepath::dirname("/", rel)
   if dir.length() == 0 || dir == "." || dir == "/" {
     base
@@ -813,7 +824,7 @@ pub fn begin_whole_streaming_file_put(
   ws : String,
   peer : String,
   req : base_codec::Json,
-  _sid : Int64,
+  sid : Int64,
   now_ms : Int64,
   live_role_fn : Option[(String) -> Int] = None,
   hooks : RigDispatchHooks = default_rig_dispatch_hooks(),
@@ -875,7 +886,7 @@ pub fn begin_whole_streaming_file_put(
     _ => false
   }
   let is_final = is_whole || (match explicit_final { Some(b) => b; None => false })
-  let tr = make_put_stage_rel(rec.key, rel)
+  let tr = make_stream_put_stage_rel(rel, sid)
   let temp_rel : Option[String] = Some(tr)
   match copy_prefix_if_missing(core.remote.fs, hooks, work, rel, tr, offset) {
     Ok(_) => ()
@@ -918,15 +929,24 @@ pub fn feed_whole_streaming_put(
   fs : station_jobs::FsPort,
   st : WholeStreamPutState,
   chunk : Bytes,
+  hooks : RigDispatchHooks = default_rig_dispatch_hooks(),
 ) -> Result[Unit, String] {
-  if chunk.length() > 0 && st.ctx.cur_offset > station_jobs::REMOTE_MAX_FILE - chunk.length().to_int64() {
-    cleanup_whole_streaming_put(fs, st)
+  if chunk.length() == 0 {
+    return Ok(())
+  }
+  if st.ctx.cur_offset > station_jobs::REMOTE_MAX_FILE - chunk.length().to_int64() {
+    cleanup_whole_streaming_put(fs, st, hooks=hooks)
     return Err("file upload exceeds 1 GiB limit")
   }
-  match feed_streaming_put(st.ctx, chunk) {
-    Ok(_) => Ok(())
+  let trunc = st.ctx.cur_offset == 0L
+  match safe_write_under(fs, hooks, st.ctx.work, st.ctx.rel, chunk, st.ctx.cur_offset, 384, trunc) {
+    Ok(_) => {
+      st.ctx.cur_offset = st.ctx.cur_offset + chunk.length().to_int64()
+      st.ctx.written = st.ctx.written + chunk.length().to_int64()
+      Ok(())
+    }
     Err(e) => {
-      cleanup_whole_streaming_put(fs, st)
+      cleanup_whole_streaming_put(fs, st, hooks=hooks)
       Err(e)
     }
   }
@@ -1589,6 +1609,8 @@ pub fn dispatch_whole_peer_task_rpc(
       let seen_removes : Map[String, Bool] = Map::new()
       let safe_sets : Array[(String, String, String)] = []
       let set_idx_by_path : Map[String, Int] = Map::new()
+      let already_satisfied_sets : Array[(String, Int64, String, String)] = []
+      let already_satisfied_paths : Map[String, Bool] = Map::new()
       for li in 0..<parsed_plan_objs.length() {
         let pj = parsed_plan_objs[li]
         match base_codec::json_get(pj, "remove") {
@@ -1665,8 +1687,18 @@ pub fn dispatch_whole_peer_task_rpc(
                     }
                   }
                   let wanted_hm = Some((hash, mode_s))
-                  // Skip already-identical on-disk files (e.g. already applied before a partial-commit retry).
-                  if same_hash_mode(before_hm, wanted_hm) && same_hash_mode(current_hm, wanted_hm) {
+                  // If disk already holds the exact verified content hash + mode (e.g. previous attempt's
+                  // zero-copy rename succeeded before manifest write failed), skip rewriting and record
+                  // into `already_satisfied_sets` so retry converges without needing consumed `blobs/<hash>`!
+                  if same_hash_mode(current_hm, wanted_hm) {
+                    if !same_hash_mode(before_hm, wanted_hm) && !already_satisfied_paths.contains(rel) {
+                      let cur_sz = match safe_mirror_leaf_path(remote.fs, mirror_dir, rel, false) {
+                        Ok(abs) => match (remote.fs.lstat)(abs) { Some(st) => st.size; None => 0L }
+                        Err(_) => 0L
+                      }
+                      already_satisfied_paths.set(rel, true)
+                      already_satisfied_sets.push((rel, cur_sz, hash, mode_s))
+                    }
                     continue
                   }
                   if same_hash_mode(before_hm, wanted_hm) && !same_hash_mode(before_hm, current_hm) {
@@ -1699,6 +1731,14 @@ pub fn dispatch_whole_peer_task_rpc(
       // `plan_kind`: 0 = symlink, 2 = verified `blobs/<hash>` (zero-copy rename on last ref, copy before), 3 = staged `by_hash` rename.
       let staged_items : Array[(String, Int, String, Int64, Int, String, String, Option[String])] = []
       let set_paths : Map[String, Bool] = Map::new()
+      for ai in 0..<already_satisfied_sets.length() {
+        let (arel, _, _, _) = already_satisfied_sets[ai]
+        set_paths.set(arel, true)
+      }
+      for si in 0..<safe_sets.length() {
+        let (srel, _, _) = safe_sets[si]
+        set_paths.set(srel, true)
+      }
       for si in 0..<safe_sets.length() {
         let (rel, hash, mode_s) = safe_sets[si]
         let blob_path = nodepath::join(remote.fs.sep, [blobs_dir, hash])
@@ -1756,19 +1796,39 @@ pub fn dispatch_whole_peer_task_rpc(
                 Ok(got_h) => if got_h != hash { return Err("reused blob hash mismatch for " + rel) }
                 Err(e) => return Err(e)
               }
-              if !stage_dir_ready {
-                if !(remote.fs.mkdir_p)(stage_dir) {
-                  return Err("failed to create sync stage directory")
+              if set_paths.contains(src_rel) {
+                // `src_rel` will be overwritten by another `safe_set` in this commit: preserve its
+                // content into private `blobs/<hash>` BEFORE any overwrite so retries never lose it!
+                let _ = (remote.fs.mkdir_p)(blobs_dir)
+                let part_rel = hash + ".part"
+                match stream_copy_file(remote.fs, hooks, mirror_dir, src_rel, blobs_dir, part_rel, existing_sz, 384) {
+                  Ok(_) => {
+                    let part_abs = nodepath::join(remote.fs.sep, [blobs_dir, part_rel])
+                    if !(remote.fs.rename)(part_abs, blob_path) {
+                      let _ = (remote.fs.remove_file)(part_abs)
+                      return Err("failed to preserve reused source blob for " + rel)
+                    }
+                    let prev_c = match blob_remaining.get(hash) { Some(c) => c; None => 0 }
+                    blob_remaining.set(hash, prev_c + 1)
+                    staged_items.push((rel, 2, hash, existing_sz, fmode, hash, mode_s, None))
+                  }
+                  Err(e) => return Err(e)
                 }
-                stage_dir_ready = true
-              }
-              let stage_name = "s_" + si.to_string()
-              match stream_copy_file(remote.fs, hooks, mirror_dir, src_rel, stage_dir, stage_name, existing_sz, 384) {
-                Ok(_) => {
-                  let stage_abs = nodepath::join(remote.fs.sep, [stage_dir, stage_name])
-                  staged_items.push((rel, 3, stage_abs, existing_sz, fmode, hash, mode_s, None))
+              } else {
+                if !stage_dir_ready {
+                  if !(remote.fs.mkdir_p)(stage_dir) {
+                    return Err("failed to create sync stage directory")
+                  }
+                  stage_dir_ready = true
                 }
-                Err(e) => return Err(e)
+                let stage_name = "s_" + si.to_string()
+                match stream_copy_file(remote.fs, hooks, mirror_dir, src_rel, stage_dir, stage_name, existing_sz, 384) {
+                  Ok(_) => {
+                    let stage_abs = nodepath::join(remote.fs.sep, [stage_dir, stage_name])
+                    staged_items.push((rel, 3, stage_abs, existing_sz, fmode, hash, mode_s, None))
+                  }
+                  Err(e) => return Err(e)
+                }
               }
             }
             _ => return Err("the content of " + rel + " was not sent")
@@ -1795,6 +1855,9 @@ pub fn dispatch_whole_peer_task_rpc(
       }
       let applied_removes : Array[String] = []
       let applied_sets : Array[(String, Int64, String, String)] = []
+      for ai in 0..<already_satisfied_sets.length() {
+        applied_sets.push(already_satisfied_sets[ai])
+      }
       let persist_manifest_subset = fn(ver : Int, update_base : Bool) -> Bool {
         let next_files : Map[String, base_codec::Json] = Map::new()
         let bks = base_map.keys()
