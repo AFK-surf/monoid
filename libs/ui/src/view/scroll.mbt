@@ -1291,7 +1291,7 @@ pub fn View::scrolls(
     if across {
       let along = pt(hs.margin_left_kind(), hs.margin_left_value()) +
         pt(hs.margin_right_kind(), hs.margin_right_value())
-      let size = @flex.measured_width(tree.nodes[held.at].flex, 0.0 / 0.0) + along
+      let size = tree.measured_width_of(tree.nodes[held.at].flex, 0.0 / 0.0) + along
       (size, size, if wm is Undefined { size } else if wm is AtMost { dmin(size, w) } else { w })
     } else {
       let side = pt(hs.margin_left_kind(), hs.margin_left_value()) +
@@ -1300,7 +1300,7 @@ pub fn View::scrolls(
         pt(hs.margin_bottom_kind(), hs.margin_bottom_value())
       let held_h = match s.whole {
         Some(f) => f()
-        None => @flex.measured_height(tree.nodes[held.at].flex, dmax(0.0, w - side))
+        None => tree.measured_height_of(tree.nodes[held.at].flex, dmax(0.0, w - side))
       }
       let tuck = @signals.untracked(tucked_h)
       // (`held.margin_bottom` subtracts `tuck` when `tuck_margin_sub` is set so flex sizes adaptive containers
@@ -1325,7 +1325,7 @@ pub fn View::scrolls(
     let mut h = 0.0
     for o in over {
       if o.alive() && tree.nodes[o.at].flex.style.display != @flex.Display::DisplayNone {
-        h = h + @flex.measured_height(tree.nodes[o.at].flex, tree.nodes[o.at].flex.width)
+        h = h + tree.measured_height_of(tree.nodes[o.at].flex, tree.nodes[o.at].flex.width)
       }
     }
     h
@@ -1520,6 +1520,7 @@ pub fn View::scrolls(
   self.box(fn(held) {
     inner.val = Some(held)
     self.tree.nodes[self.at].scroll_held = held.at
+    self.tree.kids_seek_invalidate()
     self.tree.nodes[self.at].scroll_across = across
     self.tree.soft_min_applied(self.at)
     self.tree.soft_min_applied(held.at)
