@@ -620,3 +620,102 @@ test "w17f1 R8: task.gets returns push=true and Node->Pion cutover adopts incomi
     _ => panic("R8 P1: expected tasks array")
   }
 }
+
+test "w17j: WholeCore startup reconciles zombie small tasks via SQLite jobs table and unblocks new small tasks" {
+  let now_ref = [320000L]
+  let job_fs = w17f1_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_fake_proc_backend()
+  let core = w17f1_make_core(now_ref, job_fs, fake_proc)
+  let data_dir = core.config.data_dir
+  let rid = station_jobs::remote_room_id_v2("ws-main", "peer-a", "sess-z")
+  let room_dir = data_dir + "/remote/sessions/" + rid
+  let _ = (job_fs.mkdir_p)(room_dir + "/mirrors")
+  let _ = (job_fs.mkdir_p)(room_dir + "/work/job-m")
+  let _ = (job_fs.write_file_mode)(room_dir + "/mirrors/job-m.json", "{\"version\":1,\"files\":{}}".to_bytes(), 384, false)
+
+  // Place zombie running small task (occupying job-m), SQLite-exited small task, and zombie queued small task
+  let tid_zrun = station_jobs::remote_task_id("ws-main", "peer-a", "sess-z", "k-zrun")
+  let _ = (job_fs.mkdir_p)(data_dir + "/remote/incoming/" + tid_zrun)
+  let _ = (job_fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid_zrun + "/task.json",
+    "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-zrun\",\"mirror\":\"job-m\",\"state\":\"running\",\"spec\":{\"name\":\"zrun\",\"command\":\"echo z\",\"dir\":\"/src/job-m\",\"small\":true}}".to_bytes(),
+    384,
+    false,
+  )
+  let tid_sql = station_jobs::remote_task_id("ws-main", "peer-a", "sess-z", "k-sql")
+  let jid_sql = "remote_" + tid_sql
+  let _ = (job_fs.mkdir_p)(data_dir + "/remote/incoming/" + tid_sql)
+  let _ = (job_fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid_sql + "/task.json",
+    "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-sql\",\"state\":\"running\",\"spec\":{\"name\":\"sql\",\"command\":\"echo s\",\"small\":true}}".to_bytes(),
+    384,
+    false,
+  )
+  let tid_zq = station_jobs::remote_task_id("ws-main", "peer-a", "sess-z", "k-zq")
+  let _ = (job_fs.mkdir_p)(data_dir + "/remote/incoming/" + tid_zq)
+  let _ = (job_fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid_zq + "/task.json",
+    "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-zq\",\"state\":\"queued\",\"spec\":{\"name\":\"zq\",\"command\":\"echo q\",\"small\":true}}".to_bytes(),
+    384,
+    false,
+  )
+
+  // Run adopt_existing + adopt_incoming_tasks with lookup_job (simulating SQLite jobs table lookup)
+  let _ = core.remote.adopt_existing(320010L)
+  let _ = core.remote.adopt_incoming_tasks(
+    320010L,
+    lookup_job=Some(fn(jid : String) -> Option[(String, Option[Int], Option[Int64])] {
+      if jid == jid_sql {
+        Some(("exited", Some(0), Some(319500L)))
+      } else {
+        None
+      }
+    }),
+  )
+
+  // 1. SQLite-reconciled task returns state=exited, exitCode=0 via task.get
+  let g_sql = match core.handle_peer_rpc("peer-a", "ws-main", "task.get", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-sql")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.get k-sql failed: " + e)
+  }
+  if w17f1_str_field(w17f1_obj_field(g_sql, "job"), "state") != "exited" {
+    panic("expected k-sql job.state == exited")
+  }
+  if w17f1_num_field(w17f1_obj_field(g_sql, "job"), "exitCode") != 0.0 {
+    panic("expected k-sql job.exitCode == 0")
+  }
+
+  // 2. Mirror `job-m` is listed and NOT busy (`refuse_mirror_busy` allows it)
+  match refuse_mirror_busy(core.remote, "ws-main", "peer-a", "sess-z", "k-fresh", "job-m") {
+    Ok(_) => ()
+    Err(e) => panic("job-m should not be busy after zombie reconcile: " + e)
+  }
+
+  // 3. Submit a brand-new `small: true` task and start it -> MUST immediately run (job != null, state == running)
+  let _ = match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-fresh-small")),
+    ("spec", form::Json::Obj([
+      ("name", form::Json::Str("fresh")),
+      ("command", form::Json::Str("echo fresh")),
+      ("small", form::Json::Bool(true)),
+    ])),
+  ]), 320012L) {
+    Ok(v) => v
+    Err(e) => panic("prepare k-fresh-small failed: " + e)
+  }
+  let st_fresh = match core.handle_peer_rpc("peer-a", "ws-main", "task.start", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-fresh-small")),
+  ]), 320013L) {
+    Ok(v) => v
+    Err(e) => panic("start k-fresh-small failed: " + e)
+  }
+  let job_fresh = w17f1_obj_field(st_fresh, "job")
+  if w17f1_str_field(job_fresh, "state") != "running" {
+    panic("new small:true task must start immediately with state=running, not blocked by zombies")
+  }
+}

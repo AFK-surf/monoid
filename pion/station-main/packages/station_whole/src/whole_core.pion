@@ -26,6 +26,7 @@ import "station_rig"
 import "station_rules_bridge"
 import "station_screens"
 import "station_sessions"
+import "station_store"
 import "station_sys"
 
 pub struct WholeCoreConfig {
@@ -234,6 +235,10 @@ fn remote_task_job_form(
           ]
           match t.exit_code {
             Some(c) => fields.push(("exitCode", form::Json::Num(c.to_double())))
+            None => ()
+          }
+          match t.ended_at {
+            Some(e) => fields.push(("endedAt", form::Json::Num(e.to_double())))
             None => ()
           }
           form::Json::Obj(fields)
@@ -1019,7 +1024,24 @@ pub fn WholeCore::open_after_predecessor_gone(
   // Adopt persisted remote rooms, mirrors, and incoming tasks (Node/MB and Pion formats)
   // so Node -> Pion hot cutover preserves pre-cutover remote tasks, logs, and mirrors.
   let _ = self.remote.adopt_existing(eff_now)
-  let _ = self.remote.adopt_incoming_tasks(eff_now)
+  let _ = self.remote.adopt_incoming_tasks(
+    eff_now,
+    lookup_job=Some(fn(jid : String) -> Option[(String, Option[Int], Option[Int64])] {
+      match self.store.require_open() {
+        Ok(st_db) => match station_store::get_job(st_db.db, jid) {
+          Ok(Some(j)) => {
+            let ec = match j.exit_code {
+              Some(x) => Some(x.to_int())
+              None => None
+            }
+            Some((j.state, ec, j.ended_at))
+          }
+          _ => None
+        }
+        Err(_) => None
+      }
+    }),
+  )
   // Load station-level `disabledRuntimes` from `<data_dir>/config.json`.
   let _ = self.reload_config()
   // Only after EVERY step succeeds do we lift the read-only handover, MCP readiness & Rig held barriers!
