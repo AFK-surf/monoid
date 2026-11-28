@@ -12,6 +12,7 @@ import "station_ops"
 import "station_rules_bridge"
 import "station_screens"
 import "station_sessions"
+import "station_store"
 import "station_sys"
 
 pub let DESCRIBE_LOAD_CACHE_MS : Int64 = 10000L
@@ -1177,6 +1178,83 @@ pub fn run_w17j_sqlite_selftest(root_tmp : String) -> Result[Unit, String] {
   if w17j_selftest_str_field(w17j_selftest_obj_field(st_f, "job"), "state") != "running" {
     return Err("w17j sqlite: new small task must start immediately with state=running")
   }
+
+  // Assert 4 (R2-P1-2): Real SQLite rig startup sequence (`relaunch` -> `adopt_from_store` -> `adopt_incoming_tasks`)
+  // with stale `jobs/state/remote_<tid>.json` (`running`, dead pgid) + SQLite `exited 0` row:
+  // wire `remote_task_job_form` MUST return `exited` + `exitCode=0` AND SQLite row MUST NOT be overwritten to `failed`!
+  let tid_rig = station_jobs::remote_task_id(ws, peer, sess, "k-rig-relaunch")
+  let jid_rig = "remote_" + tid_rig
+  let _ = station_sys::mkdir_p(data_dir + "/jobs/state")
+  let _ = station_sys::mkdir_p(data_dir + "/remote/incoming/" + tid_rig)
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/jobs/state/" + jid_rig + ".json",
+    ("{\"id\":\"" + jid_rig + "\",\"session\":\"remote:ws-w17j:peer-w17j:sess-w17j\",\"name\":\"rig\",\"command\":\"echo rig\",\"cwd\":\"" + room_dir + "/work\",\"token\":\"tok-rig\",\"state\":\"running\",\"pgid\":999999,\"started_at\":319000,\"restarts\":0,\"log_path\":\"\",\"watch\":false,\"queued\":false,\"screen\":false,\"small\":false}\n").to_bytes(),
+    384,
+  )
+  let _ = station_sys::write_file_atomic(
+    data_dir + "/remote/incoming/" + tid_rig + "/task.json",
+    "{\"workspace\":\"ws-w17j\",\"station\":\"peer-w17j\",\"session\":\"sess-w17j\",\"key\":\"k-rig-relaunch\",\"state\":\"running\",\"spec\":{\"name\":\"rig\",\"command\":\"echo rig\"}}\n".to_bytes(),
+    384,
+  )
+  match core.store.require_open() {
+    Ok(st_db) => {
+      match st_db.db.run(
+        "INSERT OR REPLACE INTO jobs (id, session_key, name, command, cwd, token, state, exit_code, started_at, ended_at, restarts, log, watch) VALUES (?1, 'remote:ws-w17j:peer-w17j:sess-w17j', 'rig', 'echo rig', '/tmp', 'tok-rig', 'exited', 0, 319000, 319800, 0, '', 0)",
+        [base_codec::json_str(jid_rig)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("w17j sqlite seed jid_rig failed: " + e.message)
+      }
+      let db_lookup = fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+        station_store::lookup_job_status(st_db.db, jid)
+      }
+      let dead_proc = station_jobs::ProcBackend::{
+        ..fake_proc,
+        kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { -1 },
+        proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { None },
+      }
+      let rig_jm = station_jobs::JobManager::new(
+        data_dir,
+        station_jobs::sys_fs(),
+        dead_proc,
+        "",
+        fn(_s : String, _t : String) -> Unit {},
+        fn(j : station_jobs::JobRecord) -> Unit {
+          let ec_i64 = match j.exit_code {
+            Some(c) => Some(c.to_int64())
+            None => None
+          }
+          let _ = station_store::update_job_state(st_db.db, j.id, station_jobs::job_state_to_str(j.state), None, ec_i64, j.ended_at)
+        },
+      )
+      let _ = rig_jm.relaunch(320010L, lookup_job=Some(db_lookup))
+      let rig_rm = station_jobs::RemoteManager::new(data_dir, station_jobs::sys_fs(), rig_jm, station_jobs::noop_remote_callbacks())
+      let _ = rig_rm.adopt_existing(320010L)
+      let _ = rig_rm.adopt_incoming_tasks(320010L, lookup_job=Some(db_lookup))
+      match rig_rm.get_scoped(ws, peer, sess, "k-rig-relaunch") {
+        Some(rec) => {
+          let wire_j = remote_task_job_form(rig_rm, rec)
+          if w17j_selftest_str_field(wire_j, "state") != "exited" {
+            return Err("R2-P1-2: rig wire job.state must be exited, got " + w17j_selftest_str_field(wire_j, "state"))
+          }
+          if w17j_selftest_num_field(wire_j, "exitCode") != 0.0 {
+            return Err("R2-P1-2: rig wire job.exitCode must be 0")
+          }
+        }
+        None => return Err("R2-P1-2: missing k-rig-relaunch")
+      }
+      match station_store::lookup_job_status(st_db.db, jid_rig) {
+        Ok(Some((st_s, ec_opt, _))) => {
+          if st_s != "exited" || !(match ec_opt { Some(0) => true; _ => false }) {
+            return Err("R2-P1-2: SQLite row was corrupted to state=" + st_s)
+          }
+        }
+        _ => return Err("R2-P1-2: SQLite row for jid_rig missing")
+      }
+    }
+    Err(e) => return Err("w17j sqlite require_open failed: " + e)
+  }
+
   core.shutdown()
   Ok(())
 }

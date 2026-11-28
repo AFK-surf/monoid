@@ -2712,3 +2712,149 @@ test "w17j R2: unified reconciliation order, pushed/DB-error/live-Pass2/relaunch
   let _ = rm_sw2.adopt_existing(t0 + MIRROR_IDLE_MS + 2000L)
   expect(rm_sw2.mirrors_scoped("ws1", "peer1", "sess-sw").length() == 0, "P2-5: swept mirror does not resurrect")
 }
+
+test "w17j R3: back-only sweepable, Released stays Released, legacy mirror without safe unlocked, db_err skipped in drain_queue, Queued locks mirror" {
+  let t0 = 90000L
+  let mfs = MemFs::new(t0)
+  let fs = mfs.to_port()
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+
+  // Room 1: back-only (mirror: None, back: ["out.txt"]) Node historical task -> pending_results MUST be false, sweepable!
+  let rid_back = remote_room_id_v2("ws1", "peer1", "sess-back-only")
+  let tid_back = remote_task_id("ws1", "peer1", "sess-back-only", "k-back")
+  let jid_back = "remote_" + tid_back
+  mfs.put_dir("/data/remote/incoming/" + tid_back, 1L, t0)
+  mfs.put_file(
+    "/data/remote/incoming/" + tid_back + "/task.json",
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-back-only\",\"key\":\"k-back\",\"state\":\"running\",\"spec\":{\"name\":\"b\",\"command\":\"echo b\",\"back\":[\"out.txt\"]}}",
+    t0,
+  )
+
+  // Room 2: Released + safe: true + collected: false -> MUST stay Released, pending_results == false, mirror Idle!
+  let rid_rel = remote_room_id_v2("ws1", "peer1", "sess-r3")
+  let rdir_rel = "/data/remote/sessions/" + rid_rel
+  mfs.put_dir(rdir_rel + "/mirrors", 1L, t0)
+  mfs.put_file(rdir_rel + "/mirrors/rel-m.json", "{}", t0)
+  mfs.put_dir(rdir_rel + "/work/rel-m", 1L, t0)
+  let tid_rel = remote_task_id("ws1", "peer1", "sess-r3", "k-released")
+  let jid_rel = "remote_" + tid_rel
+  mfs.put_dir("/data/remote/incoming/" + tid_rel, 1L, t0)
+  mfs.put_file(
+    "/data/remote/incoming/" + tid_rel + "/task.json",
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r3\",\"key\":\"k-released\",\"mirror\":\"rel-m\",\"safe\":true,\"collected\":false,\"state\":\"released\",\"spec\":{\"name\":\"r\",\"command\":\"echo r\",\"dir\":\"/src/rel-m\"}}",
+    t0,
+  )
+
+  // Legacy Node historical mirror task (no `state` -> Prepared, NO `safe`) + SQLite `exited 0` -> does NOT lock `leg-m`!
+  mfs.put_file(rdir_rel + "/mirrors/leg-m.json", "{}", t0)
+  mfs.put_dir(rdir_rel + "/work/leg-m", 1L, t0)
+  let tid_leg = remote_task_id("ws1", "peer1", "sess-r3", "k-legacy-m")
+  let jid_leg = "remote_" + tid_leg
+  mfs.put_dir("/data/remote/incoming/" + tid_leg, 1L, t0)
+  mfs.put_file(
+    "/data/remote/incoming/" + tid_leg + "/task.json",
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r3\",\"key\":\"k-legacy-m\",\"mirror\":\"leg-m\",\"spec\":{\"name\":\"l\",\"command\":\"echo l\",\"dir\":\"/src/leg-m\"}}",
+    t0,
+  )
+
+  // Preserved Queued task (`job_id: None`) with mirror `q-m` -> locks `q-m` InUse + active_task == Some(tid_qm)!
+  mfs.put_file(rdir_rel + "/mirrors/q-m.json", "{}", t0)
+  mfs.put_dir(rdir_rel + "/work/q-m", 1L, t0)
+  let tid_qm = remote_task_id("ws1", "peer1", "sess-r3", "k-qm")
+  mfs.put_dir("/data/remote/incoming/" + tid_qm, 1L, t0)
+  mfs.put_file(
+    "/data/remote/incoming/" + tid_qm + "/task.json",
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r3\",\"key\":\"k-qm\",\"mirror\":\"q-m\",\"state\":\"queued\",\"spec\":{\"name\":\"q\",\"command\":\"echo q\",\"dir\":\"/src/q-m\"}}",
+    t0,
+  )
+
+  // DB error task -> marked in pending_db_reconcile -> drain_queue MUST skip it without mutating or overwriting disk!
+  let tid_dberr = remote_task_id("ws1", "peer1", "sess-r3", "k-dberr")
+  let jid_dberr = "remote_" + tid_dberr
+  let p_dberr = "/data/remote/incoming/" + tid_dberr + "/task.json"
+  let raw_dberr = "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-r3\",\"key\":\"k-dberr\",\"state\":\"running\",\"keep\":\"yes\",\"spec\":{\"name\":\"d\",\"command\":\"echo d\"}}"
+  mfs.put_dir("/data/remote/incoming/" + tid_dberr, 1L, t0)
+  mfs.put_file(p_dberr, raw_dberr, t0)
+
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm = RemoteManager::new("/data", fs, jm, noop_remote_callbacks())
+  let _ = rm.adopt_existing(t0 + 10L)
+  let _ = rm.adopt_incoming_tasks(
+    t0 + 10L,
+    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+      if jid == jid_back {
+        Ok(Some(("exited", Some(0), Some(t0 + 5L))))
+      } else if jid == jid_rel {
+        Ok(Some(("exited", Some(0), Some(t0 + 5L))))
+      } else if jid == jid_leg {
+        Ok(Some(("exited", Some(0), Some(t0 + 5L))))
+      } else if jid == jid_dberr {
+        Err("SQLITE_BUSY")
+      } else {
+        Ok(None)
+      }
+    }),
+  )
+
+  // 1. Back-only task has pending_results == false
+  match rm.get_scoped("ws1", "peer1", "sess-back-only", "k-back") {
+    Some(t) => {
+      expect(remote_task_state_str(t.state) == "exited", "k-back reconciled to exited")
+      expect(!t.pending_results, "R2-P1-1: back-only task must NOT set pending_results=true")
+    }
+    None => panic("missing k-back")
+  }
+
+  // 2. Released + safe: true stays Released + pending_results == false + mirror Idle
+  match rm.get_scoped("ws1", "peer1", "sess-r3", "k-released") {
+    Some(t) => {
+      expect(remote_task_state_str(t.state) == "released", "R2-P2-2: Released must stay Released")
+      expect(!t.pending_results, "R2-P2-2: Released must keep pending_results=false")
+    }
+    None => panic("missing k-released")
+  }
+  match rm.mirrors_map.get(mirror_compound_key(rid_rel, "rel-m")) {
+    Some(m) => expect(mirror_state_str(m.state) == "idle", "R2-P2-2: rel-m stays idle")
+    None => panic("missing rel-m")
+  }
+
+  // 3. Legacy Node mirror task without `safe` stays unlocked (pending_results == false, mirror Idle)
+  match rm.get_scoped("ws1", "peer1", "sess-r3", "k-legacy-m") {
+    Some(t) => {
+      expect(remote_task_state_str(t.state) == "exited", "k-legacy-m reconciled to exited")
+      expect(!t.pending_results, "R2-P2-4: legacy Node mirror task without safe must not lock mirror")
+    }
+    None => panic("missing k-legacy-m")
+  }
+  match rm.mirrors_map.get(mirror_compound_key(rid_rel, "leg-m")) {
+    Some(m) => expect(mirror_state_str(m.state) == "idle", "R2-P2-4: leg-m stays idle")
+    None => panic("missing leg-m")
+  }
+
+  // 4. Preserved Queued task locks mirror `q-m` as InUse + active_task == Some(tid_qm)
+  match rm.mirrors_map.get(mirror_compound_key(rid_rel, "q-m")) {
+    Some(m) => {
+      expect(mirror_state_str(m.state) == "in_use", "R2-P2-3: Queued task holds mirror InUse")
+      expect(match m.active_task { Some(a) => a == tid_qm; None => false }, "R2-P2-3: active_task matches tid_qm")
+    }
+    None => panic("missing q-m")
+  }
+
+  // 5. Back-only room is swept cleanly once idle past REMOTE_IDLE_MS!
+  let sw_rep = rm.sweep(t0 + REMOTE_IDLE_MS + 1000L)
+  let mut swept_back_room = false
+  for i in 0..<sw_rep.rooms_removed.length() {
+    if sw_rep.rooms_removed[i] == rid_back {
+      swept_back_room = true
+    }
+  }
+  expect(swept_back_room, "R2-P1-1: back-only room must be sweepable after REMOTE_IDLE_MS")
+
+  // 6. R2-P2-1: drain_queue skips db_err task without killing it or overwriting disk
+  let _ = rm.drain_queue(t0 + 20L)
+  match rm.get_scoped("ws1", "peer1", "sess-r3", "k-dberr") {
+    Some(t) => expect(remote_task_state_str(t.state) == "running", "R2-P2-1: drain_queue must skip db_err task")
+    None => panic("missing k-dberr")
+  }
+  expect((fs.read_file)(p_dberr) == Some(raw_dberr), "R2-P2-1: drain_queue must not overwrite db_err task.json")
+}

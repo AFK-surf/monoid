@@ -251,6 +251,7 @@ pub struct RemoteManager {
   pub adopted_log_paths : Map[String, String]
   pub upload_epochs : Map[String, Int64]
   pub json_upload_epochs : Map[String, Int64]
+  pub pending_db_reconcile : Map[String, Bool]
   pub mut can_start : Option[(String, String, String) -> Bool]
   mut tombstone_seq : Int64
 }
@@ -283,6 +284,7 @@ pub fn RemoteManager::new(
     adopted_log_paths: Map::new(),
     upload_epochs: Map::new(),
     json_upload_epochs: Map::new(),
+    pending_db_reconcile: Map::new(),
     can_start: None,
     tombstone_seq: 0.to_int64(),
   }
@@ -1317,6 +1319,9 @@ pub fn RemoteManager::drain_queue(
               })
             }
             RemoteTaskState::Running | RemoteTaskState::Stopping => {
+              if self.pending_db_reconcile.contains(t.task_id) {
+                continue
+              }
               let mut live_job = false
               match t.job_id {
                 Some(jid) => match self.jobs.get(jid) {
@@ -1350,6 +1355,9 @@ pub fn RemoteManager::drain_queue(
                   }
                 }
                 None => {
+                  let default_jid = "remote_" + t.task_id
+                  t.job_id = Some(default_jid)
+                  self.job_to_task.set(default_jid, t.task_id)
                   t.state = RemoteTaskState::Failed
                   if t.ended_at is None {
                     t.ended_at = Some(now_ms)
@@ -2348,9 +2356,7 @@ fn remote_task_state_from_str(s : String) -> RemoteTaskState {
 
 fn RemoteManager::finalize_orphan_mirror(self : RemoteManager, task : RemoteTaskRecord) -> Unit {
   let keep_pending = match task.state {
-    RemoteTaskState::Exited | RemoteTaskState::Failed => {
-      !task.collected && (task.mirror_name is Some(_) || task.back_paths.length() > 0)
-    }
+    RemoteTaskState::Exited | RemoteTaskState::Failed => !task.collected && task.mirror_name is Some(_)
     _ => false
   }
   if keep_pending {
@@ -2650,7 +2656,7 @@ fn RemoteManager::ensure_adopted_mirror(
     _ => ()
   }
   let is_live = match task_state {
-    RemoteTaskState::Running | RemoteTaskState::Stopping => true
+    RemoteTaskState::Running | RemoteTaskState::Stopping | RemoteTaskState::Queued => true
     _ => false
   }
   let is_terminal = remote_task_is_done(task_state)
@@ -2709,7 +2715,7 @@ fn RemoteManager::ensure_adopted_mirror(
 /// 4. Zombie fallback (only when `!db_err`): `Running`/`Stopping` or (`Queued` with `job_id is Some(_)`) ->
 ///    `Failed` with `job_id = Some(lookup_jid)` and `ended_at = Some(now_ms)`; `Queued` with `job_id is None`
 ///    and `Prepared`/`Syncing` are preserved intact.
-/// Returns `(state, job_id, exit_code, ended_at, should_persist, became_terminal)`.
+/// Returns `(state, job_id, exit_code, ended_at, should_persist, became_terminal, db_err)`.
 fn RemoteManager::reconcile_adopted_task_state(
   self : RemoteManager,
   task_id : String,
@@ -2720,7 +2726,18 @@ fn RemoteManager::reconcile_adopted_task_state(
   ended_at : Option[Int64],
   now_ms : Int64,
   lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]],
-) -> (RemoteTaskState, Option[String], Option[Int], Option[Int64], Bool, Bool) {
+) -> (RemoteTaskState, Option[String], Option[Int], Option[Int64], Bool, Bool, Bool) {
+  // R2-P2-2: Already-released tasks stay `Released` untouched (never regress to `Exited` or re-lock).
+  match state {
+    RemoteTaskState::Released => {
+      match job_id {
+        Some(jid) => self.job_to_task.set(jid, task_id)
+        None => ()
+      }
+      return (RemoteTaskState::Released, job_id, exit_code, ended_at, false, false, false)
+    }
+    _ => ()
+  }
   let was_non_terminal = match state {
     RemoteTaskState::Prepared | RemoteTaskState::Syncing | RemoteTaskState::Queued | RemoteTaskState::Running | RemoteTaskState::Stopping => true
     _ => false
@@ -2764,8 +2781,14 @@ fn RemoteManager::reconcile_adopted_task_state(
       Some(f) => {
         match f(lookup_jid) {
           Ok(Some((jst, jec, jended))) => {
-            if jst == "exited" {
-              st = RemoteTaskState::Exited
+            if jst == "exited" || jst == "stopped" || jst == "failed" {
+              st = if jst == "exited" {
+                RemoteTaskState::Exited
+              } else if jst == "stopped" {
+                RemoteTaskState::Stopped
+              } else {
+                RemoteTaskState::Failed
+              }
               if jec is Some(_) {
                 ec = jec
               }
@@ -2774,28 +2797,23 @@ fn RemoteManager::reconcile_adopted_task_state(
               }
               jid_opt = Some(lookup_jid)
               self.job_to_task.set(lookup_jid, task_id)
-              resolved_terminal = true
-            } else if jst == "stopped" {
-              st = RemoteTaskState::Stopped
-              if jec is Some(_) {
-                ec = jec
+              // R2-P1-2: Keep any in-memory `JobRecord` in `self.jobs` 100% in sync with SQLite
+              // so wire (`task.get`/`task.list`) and `on_task_changed` never serve or write back stale `Failed`.
+              match self.jobs.get(lookup_jid) {
+                Some(j) => {
+                  j.state = if jst == "exited" {
+                    JobState::Exited
+                  } else if jst == "stopped" {
+                    JobState::Stopped
+                  } else {
+                    JobState::Failed
+                  }
+                  j.pgid = None
+                  j.exit_code = ec
+                  j.ended_at = ended
+                }
+                None => ()
               }
-              if jended is Some(_) {
-                ended = jended
-              }
-              jid_opt = Some(lookup_jid)
-              self.job_to_task.set(lookup_jid, task_id)
-              resolved_terminal = true
-            } else if jst == "failed" {
-              st = RemoteTaskState::Failed
-              if jec is Some(_) {
-                ec = jec
-              }
-              if jended is Some(_) {
-                ended = jended
-              }
-              jid_opt = Some(lookup_jid)
-              self.job_to_task.set(lookup_jid, task_id)
               resolved_terminal = true
             }
           }
@@ -2877,7 +2895,7 @@ fn RemoteManager::reconcile_adopted_task_state(
   }
   let became_terminal = was_non_terminal && now_terminal
   let should_persist = became_terminal && !db_err
-  (st, jid_opt, ec, ended, should_persist, became_terminal)
+  (st, jid_opt, ec, ended, should_persist, became_terminal, db_err)
 }
 
 /// Reloads persisted `<data>/remote/incoming/<task_id>/task.json` AND
@@ -3097,8 +3115,12 @@ pub fn RemoteManager::adopt_incoming_tasks(
       Some(base_codec::Json::Bool(b)) => b
       _ => false
     }
+    let orig_was_prepared = match state {
+      RemoteTaskState::Prepared => true
+      _ => false
+    }
     let room = self.ensure_room_v2(ws, src_st, src_sess, now_ms)
-    let (r_state, r_job_id, r_exit_code, r_ended_at, should_persist, became_terminal) = self.reconcile_adopted_task_state(
+    let (r_state, r_job_id, r_exit_code, r_ended_at, should_persist, became_terminal, db_err) = self.reconcile_adopted_task_state(
       task_id,
       default_jid,
       state,
@@ -3112,12 +3134,23 @@ pub fn RemoteManager::adopt_incoming_tasks(
     job_id = r_job_id
     exit_code = r_exit_code
     ended_at = r_ended_at
-    let is_exited_or_failed = match state {
-      RemoteTaskState::Exited | RemoteTaskState::Failed => true
-      _ => false
+    if db_err {
+      self.pending_db_reconcile.set(task_id, true)
     }
-    if is_exited_or_failed && !collected && (mirror_name is Some(_) || back_paths.length() > 0) && (became_terminal || has_safe || pending_results) {
-      pending_results = true
+    match state {
+      RemoteTaskState::Released => pending_results = false
+      RemoteTaskState::Exited | RemoteTaskState::Failed => {
+        if !collected && mirror_name is Some(_) {
+          if orig_was_prepared {
+            if has_safe || pending_results {
+              pending_results = true
+            }
+          } else if became_terminal || has_safe || pending_results {
+            pending_results = true
+          }
+        }
+      }
+      _ => ()
     }
     match mirror_name {
       Some(mname) => self.ensure_adopted_mirror(room, mname, task_id, state, pending_results, now_ms)
@@ -3418,9 +3451,13 @@ pub fn RemoteManager::adopt_incoming_tasks(
         Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
         _ => None
       }
+      let orig_was_prepared = match state {
+        RemoteTaskState::Prepared => true
+        _ => false
+      }
       let default_jid = "remote_" + task_id
       let room = self.ensure_room_v2(ws, src_st, src_sess, now_ms)
-      let (r_state, r_job_id, r_exit_code, r_ended_at, _should_persist, became_terminal) = self.reconcile_adopted_task_state(
+      let (r_state, r_job_id, r_exit_code, r_ended_at, _should_persist, became_terminal, db_err) = self.reconcile_adopted_task_state(
         task_id,
         default_jid,
         state,
@@ -3434,12 +3471,23 @@ pub fn RemoteManager::adopt_incoming_tasks(
       job_id = r_job_id
       exit_code = r_exit_code
       ended_at = r_ended_at
-      let is_exited_or_failed = match state {
-        RemoteTaskState::Exited | RemoteTaskState::Failed => true
-        _ => false
+      if db_err {
+        self.pending_db_reconcile.set(task_id, true)
       }
-      if is_exited_or_failed && !collected && (mirror_name is Some(_) || back_paths.length() > 0) && (became_terminal || has_safe || pending_results) {
-        pending_results = true
+      match state {
+        RemoteTaskState::Released => pending_results = false
+        RemoteTaskState::Exited | RemoteTaskState::Failed => {
+          if !collected && mirror_name is Some(_) {
+            if orig_was_prepared {
+              if has_safe || pending_results {
+                pending_results = true
+              }
+            } else if became_terminal || has_safe || pending_results {
+              pending_results = true
+            }
+          }
+        }
+        _ => ()
       }
       match mirror_name {
         Some(mname) => self.ensure_adopted_mirror(room, mname, task_id, state, pending_results, now_ms)
