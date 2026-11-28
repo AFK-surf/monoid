@@ -419,11 +419,8 @@ static BOOL mbo_rect_ok(CGRect r) {
     if (CGAffineTransformIsIdentity(v.transform)) continue;
     if (self.restRetryPending) return;
     self.restRetryPending = YES;
-    __weak MBTabs *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      weakSelf.restRetryPending = NO;
-      [weakSelf refreshOverflowLayout];
-    });
+    self.restRetryAt = CACurrentMediaTime() + 0.25;
+    [self ensureOverflowTick];
     return;
   }
   [self cacheRestingGeometry];
@@ -732,34 +729,21 @@ static BOOL mbo_rect_ok(CGRect r) {
 }
 
 - (void)cancelMenuDwell {
-  if (self.menuDwell) dispatch_block_cancel(self.menuDwell);
-  self.menuDwell = nil;
+  self.dwellArmed = NO;
 }
 // A dragging finger come to rest on the overflow slot: the menu opened under it after mbo_menu_dwell, the lens it
 // dragged there taken over as it is.
 - (void)armMenuDwellAt:(CGPoint)point API_AVAILABLE(ios(26.0)) {
-  if (self.menuDwell && hypot(point.x - self.dwellAnchor.x, point.y - self.dwellAnchor.y) <= mbo_dwell_slop) {
+  if (self.dwellArmed && hypot(point.x - self.dwellAnchor.x, point.y - self.dwellAnchor.y) <= mbo_dwell_slop) {
     self.dwellPoint = point;
     return;
   }
   [self cancelMenuDwell];
   self.dwellAnchor = point;
   self.dwellPoint = point;
-  __weak MBTabs *weakSelf = self;
-  dispatch_block_t work = dispatch_block_create(0, ^{
-    MBTabs *s = weakSelf;
-    if (!s || !s.startedOnRegularTab || s.menu.isOpen) return;
-    s.menuDwell = nil;
-    CGRect lens = CGRectZero;
-    CGFloat lift = 0;
-    BOOL hasLens = [s nativeLens:&lens lift:&lift];
-    CGRect livePlatter = [s livePlatterFrame];
-    [s captureLiveBar];
-    [s cancelTabBarTracking];
-    [s openOverflowMenuTracking:YES hasPoint:YES point:s.dwellPoint hasLens:hasLens lens:lens lift:lift livePlatter:livePlatter];
-  });
-  self.menuDwell = work;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(mbo_menu_dwell * NSEC_PER_SEC)), dispatch_get_main_queue(), work);
+  self.dwellArmed = YES;
+  self.dwellFireAt = CACurrentMediaTime() + mbo_menu_dwell;
+  [self ensureOverflowTick];
 }
 
 - (void)handleTouchDownAt:(CGPoint)point {
@@ -984,23 +968,48 @@ static const CGFloat mbo_dot_reach = 13;
 }
 // While a finger is on the bar, and as the bar settles after it, the system moves and enlarges its glyphs: the dots
 // follow them frame by frame.
-- (void)followDotsFor:(CFTimeInterval)seconds {
-  if (!self.dotTabIds.count) return;
-  self.dotLinkUntil = CACurrentMediaTime() + seconds;
+- (void)ensureOverflowTick {
   if (self.dotLink) return;
   self.followPlatter = [self primaryPlatterView];
   self.dotLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(dotLinkTick:)];
   [self.dotLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
+- (void)followDotsFor:(CFTimeInterval)seconds {
+  if (!self.dotTabIds.count) return;
+  self.dotLinkUntil = CACurrentMediaTime() + seconds;
+  [self ensureOverflowTick];
+}
 - (void)dotLinkTick:(CADisplayLink *)link {
-  if (CACurrentMediaTime() > self.dotLinkUntil || !self.dotTabIds.count) {
+  CFTimeInterval now = CACurrentMediaTime();
+  if (self.restRetryPending && now >= self.restRetryAt) {
+    self.restRetryPending = NO;
+    [self refreshOverflowLayout];
+  }
+  if (@available(iOS 26.0, *)) {
+    if (self.dwellArmed && now >= self.dwellFireAt) {
+      self.dwellArmed = NO;
+      if (self.startedOnRegularTab && !self.menu.isOpen) {
+        CGRect lens = CGRectZero;
+        CGFloat lift = 0;
+        BOOL hasLens = [self nativeLens:&lens lift:&lift];
+        CGRect livePlatter = [self livePlatterFrame];
+        [self captureLiveBar];
+        [self cancelTabBarTracking];
+        [self openOverflowMenuTracking:YES hasPoint:YES point:self.dwellPoint hasLens:hasLens lens:lens lift:lift livePlatter:livePlatter];
+      }
+    }
+  }
+  BOOL dotsActive = self.dotTabIds.count && now <= self.dotLinkUntil;
+  if (!dotsActive && !self.restRetryPending && !self.dwellArmed) {
     [self.dotLink invalidate];
     self.dotLink = nil;
     self.followPlatter = nil;
   }
-  BOOL active = NO;
-  if (@available(iOS 26.0, *)) active = self.menu.isActive;
-  if (!active) [self placeDots];
+  if (self.dotTabIds.count) {
+    BOOL active = NO;
+    if (@available(iOS 26.0, *)) active = self.menu.isActive;
+    if (!active) [self placeDots];
+  }
 }
 
 // The dots, each a view over the bar and over the menu: at rest where the system draws the tabs' glyphs now; while the

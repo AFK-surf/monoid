@@ -580,7 +580,7 @@ fn bar_disc_dx_at(t : Double) -> Double {
     0.0
   } else {
     let u = bar_smoothstep(bar_disc_k_start, bar_disc_k_full, k)
-    -(act_size + act_gap) * k * (1.0 - u)
+    -(act_size + act_gap) * 0.60 * k * (1.0 - u)
   }
 }
 

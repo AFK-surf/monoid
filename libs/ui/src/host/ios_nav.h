@@ -515,6 +515,7 @@ API_AVAILABLE(ios(18.0))
 @property(nonatomic, copy) NSArray<NSDictionary *> *liveArt;
 @property(nonatomic) CGRect liveLens;
 @property(nonatomic) BOOL restRetryPending;
+@property(nonatomic) CFTimeInterval restRetryAt;
 @property(nonatomic, weak) UIView *followPlatter;
 @property(nonatomic) CGSize restingPillSize;
 @property(nonatomic) CGFloat restingPillEdgeInset;
@@ -522,7 +523,8 @@ API_AVAILABLE(ios(18.0))
 @property(nonatomic, strong) UIGestureRecognizer *moreTakeOver;
 @property(nonatomic) BOOL startedOnRegularTab;
 @property(nonatomic) BOOL openedOnTouchDown;
-@property(nonatomic, copy) dispatch_block_t menuDwell;
+@property(nonatomic) BOOL dwellArmed;
+@property(nonatomic) CFTimeInterval dwellFireAt;
 @property(nonatomic) CGPoint dwellPoint;
 @property(nonatomic) CGPoint dwellAnchor;
 // The overflow place the overflow slot shows (its icon with a chevron, its title): the one chosen in the menu last,
