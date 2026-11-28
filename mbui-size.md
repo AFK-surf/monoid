@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2a13fbef6](https://github.com/AFK-surf/monoid/commit/2a13fbef6cab0e1c600ed93db705f4471be60c45) fix(pion-station): fail closed on sync.begin write | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [d5b0045db](https://github.com/AFK-surf/monoid/commit/d5b0045dbad7841e43dedbe32e8d70032a663047) feat(station): sync rescue trust.json, signed desc | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [e9cce4b29](https://github.com/AFK-surf/monoid/commit/e9cce4b295dd7a29e79496d2e52f80bc534c8830) fix(pion-station): guard post-set symlink removes  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [56b2b329d](https://github.com/AFK-surf/monoid/commit/56b2b329dd3f057959a858178d9e32cb7b6cc66f) feat(station): add minimal failure-domain-isolated | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e9a361166](https://github.com/AFK-surf/monoid/commit/e9a361166cd20df039ba0b9c80bfa7f4ca2ba38a) feat(station): keep Claude Code's temporary files  | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [a07360687](https://github.com/AFK-surf/monoid/commit/a073606872b037161a4a79377854f02d5127cfc6) docs(releases): 0.1.11925 stable notes (#9248) | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [ccf241265](https://github.com/AFK-surf/monoid/commit/ccf2412654bb5419e3278000ff75894f5a7449f5) ci(mbui): speed up replay-build and app pkgs on re | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
-| [30b830f89](https://github.com/AFK-surf/monoid/commit/30b830f89ea18f603d1536241d205dc38e760d3a) fix(cloud): ask a refresh and a session's logout o | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2a13fbef6](https://github.com/AFK-surf/monoid/commit/2a13fbef6cab0e1c600ed93db705f4471be60c45) fix(pion-station): fail closed on sync.begin write | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.67 |
 | [d5b0045db](https://github.com/AFK-surf/monoid/commit/d5b0045dbad7841e43dedbe32e8d70032a663047) feat(station): sync rescue trust.json, signed desc | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.97 |
 | [e9cce4b29](https://github.com/AFK-surf/monoid/commit/e9cce4b295dd7a29e79496d2e52f80bc534c8830) fix(pion-station): guard post-set symlink removes  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.08 |
 | [56b2b329d](https://github.com/AFK-surf/monoid/commit/56b2b329dd3f057959a858178d9e32cb7b6cc66f) feat(station): add minimal failure-domain-isolated | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.74 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e9a361166](https://github.com/AFK-surf/monoid/commit/e9a361166cd20df039ba0b9c80bfa7f4ca2ba38a) feat(station): keep Claude Code's temporary files  | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 58.49 |
 | [a07360687](https://github.com/AFK-surf/monoid/commit/a073606872b037161a4a79377854f02d5127cfc6) docs(releases): 0.1.11925 stable notes (#9248) | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.62 |
 | [ccf241265](https://github.com/AFK-surf/monoid/commit/ccf2412654bb5419e3278000ff75894f5a7449f5) ci(mbui): speed up replay-build and app pkgs on re | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.59 |
-| [30b830f89](https://github.com/AFK-surf/monoid/commit/30b830f89ea18f603d1536241d205dc38e760d3a) fix(cloud): ask a refresh and a session's logout o | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.67 |
