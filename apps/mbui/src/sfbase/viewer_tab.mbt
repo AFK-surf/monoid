@@ -716,6 +716,7 @@ pub fn viewer_tab_node(
     },
     fn(_) {
       vw.fetch(src)
+      vw.check_saved(src)
       media_made.set(vw.media is Some(_))
     },
   )
@@ -878,8 +879,8 @@ fn tab_tools_node(row : @view.View, src : Source, vw : Viewer, full : (() -> Uni
 
 ///|
 /// A file tab's keys in row `r` (tab_tools_node's, and the bar's over the whole window: viewer_tab_bar_tools): 预览 /
-/// 源码, the reader's 目录, 搜索, 排版 panels (scroll-to-bottom floats at the stage's bottom-right), 下载 and 全屏
-/// (`full`, where it is given), in `ink`, each `corner` round, their tips in `tips`.
+/// 源码, the reader's 目录, 搜索, 排版 panels (scroll-to-bottom floats at the stage's bottom-right), 在访达中显示 (when
+/// saved on this device), 下载 and 全屏 (`full`, where it is given), in `ink`, each `corner` round, their tips in `tips`.
 fn tab_keys_node(
   r : @view.View,
   src : Source,
@@ -1008,6 +1009,23 @@ fn tab_keys_node(
     fn() { Some(@sf.menu_item_of(@sf.t("common.copy"), fn() { copy_image() |> ignore }, icon="copy")) },
     fn(x) { @sf.copy_tool_node(x, ink, corner, copy_image, tip=tips) |> ignore },
   )
+  // 在访达中显示: where this file is on this device (local station or downloaded here)
+  slot(
+    tab_keys_drop_reveal,
+    fn() { @hostapi.reveals_files() && (gives || !vw.upgrading()) && !vw.coming() && vw.saved_path() != "" },
+    fn() { Some(@sf.menu_item_of(reveal_words(), fn() { vw.reveal_saved() }, icon="folder")) },
+    fn(x) {
+      @sf.tool_node(
+        x,
+        fn() { { icon: "folder", label: reveal_words(), on: false, disabled: false } },
+        ink,
+        corner,
+        fn() { vw.reveal_saved() },
+        tip=tips,
+      )
+      |> ignore
+    },
+  )
   // 下载: what is here saved at once; one told of, read whole first; a ring while the core downloads it
   let dl = fn() { vw.download(src) }
   let saving = fn() {
@@ -1095,7 +1113,7 @@ fn tab_keys_node(
 
 ///|
 /// Which of a file's keys in the bar of a window of its own leaves it first where it has not the room (View::drops: 1
-/// first): 预览 / 源码 (the widest), then the reader's 排版, 搜索, 目录, then 标注图片, 复制, then 下载.
+/// first): 预览 / 源码 (the widest), then the reader's 排版, 搜索, 目录, then 标注图片, 复制, 在访达中显示, then 下载.
 let tab_keys_drop_source : Int = 1
 
 ///|
@@ -1114,7 +1132,10 @@ let tab_keys_drop_mark : Int = 5
 let tab_keys_drop_copy : Int = 6
 
 ///|
-let tab_keys_drop_download : Int = 7
+let tab_keys_drop_reveal : Int = 7
+
+///|
+let tab_keys_drop_download : Int = 8
 
 ///|
 /// How far a tab's picture is fitted clear of its stage's edges (the whole window's on a stage under 640, @motion.Zoom's),
