@@ -1,0 +1,843 @@
+// Wave 17F-1: Full-station inbound Peer RPC support (`describe` with real version & cached
+// non-blocking machine load, `devices.list`, and full-station `task.*` / `session.{size,close}`).
+//
+// Isolated from `whole_core.pion` so Wave 17F-2 has zero merge conflicts.
+
+import "base_codec"
+import "form"
+import "host_shim"
+import "nodepath"
+import "station_jobs"
+import "station_ops"
+import "station_rules_bridge"
+import "station_sessions"
+import "station_sys"
+
+pub let DESCRIBE_LOAD_CACHE_MS : Int64 = 10000L
+pub let WHOLE_TASK_GETS_MAX : Int = 200
+
+/// Resolve station version from `<app>/BUILD` (`0.1.<n>`), falling back to `<app>/package.json`
+/// `"version"`, else `"0.1.0"`. Matches `station/src/ops/version.ts`.
+pub fn resolve_station_version(
+  fs : station_ops::OpsFs,
+  app : Option[String],
+  sep : String = "/",
+) -> String {
+  match app {
+    Some(app_dir) => {
+      if app_dir.length() > 0 {
+        match station_ops::station_version(fs, app_dir, sep=sep) {
+          Some(v) => return v
+          None => ()
+        }
+        let pkg_path = nodepath::join(sep, [app_dir, "package.json"])
+        match fs.read_text(pkg_path) {
+          Ok(raw) => match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "version") {
+              Some(base_codec::Json::Str(v)) => {
+                let tv = v.trim()
+                if tv.length() > 0 {
+                  return tv
+                }
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+          Err(_) => ()
+        }
+      }
+    }
+    None => ()
+  }
+  "0.1.0"
+}
+
+/// Non-blocking 10-second cached machine load sampler (`station/src/jobs/load.ts` + `api/host.ts`).
+/// Never spawns child processes on the event loop; reads fast OS counters via `station_sys` and
+/// computes `cpuBusy` delta across consecutive samples while always refreshing live `running` counts.
+pub struct CachedLoadSampler {
+  pub probe : station_jobs::SysLoadProbe
+  pub data_dir : String
+  pub cache_ttl_ms : Int64
+  pub mut prev_cpu : Option[station_jobs::CpuSample]
+  pub mut cached_load : Option[station_jobs::Load]
+  pub mut cached_at_ms : Int64
+}
+
+pub fn CachedLoadSampler::new_with_probe(
+  probe : station_jobs::SysLoadProbe,
+  data_dir : String,
+  cache_ttl_ms : Int64 = DESCRIBE_LOAD_CACHE_MS,
+) -> CachedLoadSampler {
+  CachedLoadSampler::{
+    probe: probe,
+    data_dir: data_dir,
+    cache_ttl_ms: cache_ttl_ms,
+    prev_cpu: None,
+    cached_load: None,
+    cached_at_ms: 0L,
+  }
+}
+
+pub fn CachedLoadSampler::new_live(
+  data_dir : String,
+  relay_fn : Option[() -> Option[station_jobs::RelayLoad]] = None,
+) -> CachedLoadSampler {
+  let eff_relay = match relay_fn {
+    Some(f) => f
+    None => fn() -> Option[station_jobs::RelayLoad] { None }
+  }
+  let probe = station_jobs::SysLoadProbe::{
+    os_name: fn() -> String { station_jobs::normalize_load_os(station_sys::os_name()) },
+    arch_name: fn() -> String { station_jobs::normalize_load_arch(station_sys::arch_name()) },
+    machine_stats_json: fn() -> String { station_sys::machine_stats_json() },
+    disk_of_json: fn(p : String) -> Option[String] { station_sys::disk_of_json(p) },
+    psi_pressure_json: fn() -> Option[String] { station_sys::psi_pressure_json() },
+    wall_ms: fn() -> Int64 { host_shim::wall_ms() },
+    gpus: fn() -> Option[Array[station_jobs::GpuLoad]] { None },
+    running: fn() -> station_jobs::RunningCounts {
+      station_jobs::RunningCounts::{ remote_tasks: 0, jobs: 0, services: 0, turns: 0 }
+    },
+    relay: eff_relay,
+  }
+  CachedLoadSampler::new_with_probe(probe, data_dir)
+}
+
+pub fn CachedLoadSampler::sample(
+  self : CachedLoadSampler,
+  now_ms : Int64,
+  running : station_jobs::RunningCounts,
+  relay : Option[station_jobs::RelayLoad] = None,
+) -> station_jobs::Load {
+  match self.cached_load {
+    Some(cached) => {
+      if self.cached_at_ms > 0L && now_ms >= self.cached_at_ms && (now_ms - self.cached_at_ms) < self.cache_ttl_ms {
+        let eff_relay = match relay {
+          Some(r) => Some(r)
+          None => cached.relay
+        }
+        return station_jobs::Load::{ ..cached, running: running, relay: eff_relay }
+      }
+    }
+    None => ()
+  }
+  let (raw_ld, next_cpu) = station_jobs::measure(self.probe, self.data_dir, prev_cpu=self.prev_cpu)
+  match next_cpu {
+    Some(c) => self.prev_cpu = Some(c)
+    None => ()
+  }
+  let eff_relay = match relay {
+    Some(r) => Some(r)
+    None => raw_ld.relay
+  }
+  let norm_ld = station_jobs::Load::{
+    ..raw_ld,
+    os: station_jobs::normalize_load_os(raw_ld.os),
+    arch: station_jobs::normalize_load_arch(raw_ld.arch),
+    running: running,
+    relay: eff_relay,
+    checked_at: Some(if now_ms > 0L { now_ms } else { match raw_ld.checked_at { Some(t) => t; None => 0L } }),
+  }
+  self.cached_load = Some(norm_ld)
+  self.cached_at_ms = now_ms
+  norm_ld
+}
+
+/// Extract `acceptAutoChats` boolean from `WholeCore`'s loaded `ConfigFile` (default `false`).
+pub fn config_accept_auto_chats(core : WholeCore) -> Bool {
+  match core.config_file {
+    Some(cfg) => match base_codec::json_get(cfg.raw(), "acceptAutoChats") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    None => false
+  }
+}
+
+/// Extract configured `sandboxes` list from `WholeCore`'s `ConfigFile` (empty array when none).
+pub fn config_sandboxes_json(core : WholeCore) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match core.config_file {
+    Some(cfg) => match base_codec::json_get(cfg.raw(), "sandboxes") {
+      Some(base_codec::Json::Arr(items)) => {
+        for i in 0..<items.length() {
+          match items[i] {
+            base_codec::Json::Obj(_) => out.push(items[i])
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  out
+}
+
+/// Compute live `RunningCounts` from `WholeCore` (`jobs` + active turns in `agents`).
+pub fn whole_core_running_counts(core : WholeCore) -> station_jobs::RunningCounts {
+  let base = core.agents.jobs.running_counts()
+  let mut active_turns = base.turns
+  let actors = core.agents.hub.actors
+  let akeys = actors.keys()
+  for i in 0..<akeys.length() {
+    match actors.get(akeys[i]) {
+      Some(act) => {
+        match act.phase {
+          station_sessions::ActorPhase::Running | station_sessions::ActorPhase::Starting => {
+            active_turns = active_turns + 1
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  station_jobs::RunningCounts::{
+    remote_tasks: base.remote_tasks,
+    jobs: base.jobs,
+    services: base.services,
+    turns: active_turns,
+  }
+}
+
+/// Build the full 1:1 Node-aligned `describe` reply for a full-station workspace (`station/src/jobs/remote.ts:990`).
+pub fn build_full_describe_base(
+  core : WholeCore,
+  _workspace : String,
+  now_ms : Int64,
+) -> base_codec::Json {
+  let version = if core.config.station_build.length() > 0 { core.config.station_build } else { "0.1.0" }
+  let running = whole_core_running_counts(core)
+  let (os_s, arch_s, load_j) = match core.load_sampler {
+    Some(sampler) => {
+      let ld = sampler.sample(now_ms, running)
+      (ld.os, ld.arch, ld.to_json())
+    }
+    None => {
+      let fallback_ld = station_jobs::Load::{
+        os: "",
+        arch: "",
+        cpus: None,
+        cpu_model: "",
+        cpu_busy: None,
+        load_avg: None,
+        memory: station_jobs::MemoryLoad::{ total_bytes: None, available_bytes: None },
+        disk: station_jobs::DiskLoad::{ path: core.config.data_dir, total_bytes: None, free_bytes: None },
+        gpus: None,
+        psi: None,
+        running: running,
+        relay: None,
+        checked_at: Some(now_ms),
+      }
+      ("", "", fallback_ld.to_json())
+    }
+  }
+  let accept_auto = config_accept_auto_chats(core)
+  let sandboxes = config_sandboxes_json(core)
+  let caps = base_codec::json_obj([
+    ("tasks", base_codec::json_bool(true)),
+    ("sessions", base_codec::json_bool(true)),
+    ("messages", base_codec::json_bool(true)),
+    ("reads", base_codec::json_bool(true)),
+    ("files", base_codec::json_bool(true)),
+    ("chats", base_codec::json_bool(true)),
+    ("sync", base_codec::json_int(1)),
+    ("smallTasks", base_codec::json_int(1)),
+  ])
+  base_codec::json_obj([
+    ("protocol", base_codec::json_int(1)),
+    ("version", base_codec::json_str(version)),
+    ("os", base_codec::json_str(os_s)),
+    ("arch", base_codec::json_str(arch_s)),
+    ("tasks", base_codec::json_bool(true)),
+    ("sessions", base_codec::json_bool(true)),
+    ("messages", base_codec::json_bool(true)),
+    ("reads", base_codec::json_bool(true)),
+    ("files", base_codec::json_bool(true)),
+    ("chats", base_codec::json_bool(true)),
+    ("acceptAutoChats", base_codec::json_bool(accept_auto)),
+    ("sync", base_codec::json_int(1)),
+    ("smallTasks", base_codec::json_int(1)),
+    ("fileChunkBytes", base_codec::json_int(station_jobs::REMOTE_CHUNK)),
+    ("maxFileBytes", base_codec::json_int64(station_jobs::REMOTE_MAX_FILE)),
+    ("load", load_j),
+    ("sandboxes", base_codec::json_arr(sandboxes)),
+    ("capabilities", caps),
+    ("station", base_codec::json_str(core.config.station_id)),
+    ("build", base_codec::json_str(version)),
+    ("mode", base_codec::json_str("full")),
+    ("primaryOpen", base_codec::json_bool(core.store.is_primary_open())),
+    ("activeObjects", base_codec::json_int(core.active_object_count())),
+  ])
+}
+
+pub fn build_full_describe_form(
+  core : WholeCore,
+  workspace : String,
+  now_ms : Int64,
+) -> form::Json {
+  station_rules_bridge::base_to_form(build_full_describe_base(core, workspace, now_ms))
+}
+
+/// Query registered workspace devices from SQLite (`station/src/devices/module.ts:200` `devices.list`).
+pub fn query_workspace_devices_base(store : WholeStore, ws : String) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  match store.require_open() {
+    Err(_) => return base_codec::json_obj([("devices", base_codec::json_arr(out))])
+    Ok(st) => {
+      let has_tbl = match st.db.first(
+        "SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='devices' LIMIT 1",
+        [],
+      ) {
+        Ok(Some(_)) => true
+        _ => false
+      }
+      if !has_tbl {
+        return base_codec::json_obj([("devices", base_codec::json_arr(out))])
+      }
+      match st.db.all(
+        "SELECT body FROM devices WHERE ws = ?1 ORDER BY rowid LIMIT 200",
+        [base_codec::json_str(ws)],
+      ) {
+        Ok(rows) => {
+          for i in 0..<rows.length() {
+            match rows[i].get("body") {
+              Some(base_codec::Json::Str(body_str)) => {
+                match base_codec::json_parse(body_str) {
+                  base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+                    out.push(base_codec::Json::Obj(fs))
+                  }
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  base_codec::json_obj([("devices", base_codec::json_arr(out))])
+}
+
+pub fn handle_devices_list_rpc(core : WholeCore, workspace : String) -> form::Json {
+  match core.devices_list_override {
+    Some(f) => f(workspace)
+    None => form::Json::Obj([("devices", form::Json::Arr([]))])
+  }
+}
+
+fn form_opt_str(params : form::Json, key : String) -> Option[String] {
+  match form_param_str(params, key) {
+    Some(s) => if s.length() > 0 { Some(s) } else { None }
+    None => None
+  }
+}
+
+fn form_param_bool(params : form::Json, key : String, fallback : Bool = false) -> Bool {
+  match params {
+    form::Json::Obj(entries) => match form::json_obj_get(entries, key) {
+      Some(form::Json::Bool(b)) => b
+      _ => fallback
+    }
+    _ => fallback
+  }
+}
+
+fn form_param_str_array(params : form::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  match params {
+    form::Json::Obj(entries) => match form::json_obj_get(entries, key) {
+      Some(form::Json::Arr(arr)) => {
+        for i in 0..<arr.length() {
+          match arr[i] {
+            form::Json::Str(s) => out.push(s)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  out
+}
+
+fn require_peer_session_form(params : form::Json) -> Result[String, String] {
+  match form_param_str(params, "session") {
+    Some(s) => if s.length() > 0 && s.length() <= 256 { Ok(s) } else { Err("session is required (1..256 chars)") }
+    None => Err("session is required (1..256 chars)")
+  }
+}
+
+fn require_peer_key_form(params : form::Json) -> Result[String, String] {
+  match form_param_str(params, "key") {
+    Some(k) => if k.length() > 0 && k.length() <= 128 { Ok(k) } else { Err("key is required (1..128 chars)") }
+    None => Err("key is required (1..128 chars)")
+  }
+}
+
+/// Handle `task.*` and `session.{size,close}` RPCs in `WholeCore::handle_peer_rpc` for
+/// full-station `allowed_workspaces` (and shared by tests without needing `station_main`).
+pub fn handle_whole_core_task_rpc(
+  core : WholeCore,
+  peer_station : String,
+  workspace : String,
+  method : String,
+  params : form::Json,
+  eff_now : Int64,
+) -> Option[Result[form::Json, String]] {
+  if method == "task.prepare" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let key = match require_peer_key_form(params) {
+      Ok(k) => k
+      Err(e) => return Some(Err(e))
+    }
+    let spec = match params {
+      form::Json::Obj(entries) => match form::json_obj_get(entries, "spec") {
+        Some(s) => s
+        None => params
+      }
+      _ => params
+    }
+    let name = match form_opt_str(spec, "name") {
+      Some(n) => n
+      None => key
+    }
+    let command = match form_param_str(spec, "command") {
+      Some(c) => c
+      None => ""
+    }
+    let mirror = match form_opt_str(spec, "dir") {
+      Some(d) => Some(d)
+      None => form_opt_str(spec, "mirror")
+    }
+    let back_paths = form_param_str_array(spec, "back")
+    let screen = form_param_bool(spec, "screen")
+    let small = form_param_bool(spec, "small")
+    if small && screen {
+      return Some(Err("a small task cannot use the screen"))
+    }
+    let req = station_jobs::RemotePrepareRequest::{
+      key: key,
+      workspace: workspace,
+      source_station: peer_station,
+      source_session: session,
+      name: name,
+      command: command,
+      mirror_name: mirror,
+      back_paths: back_paths,
+      screen: screen,
+      small: small,
+    }
+    let spec_json = base_codec::json_stringify(station_rules_bridge::form_to_base(spec))
+    match core.remote.prepare_scoped(req, eff_now, spec_json=spec_json) {
+      Ok(rec) => {
+        let fields : Array[(String, form::Json)] = [
+          ("key", form::Json::Str(rec.key)),
+          ("prepared", form::Json::Bool(true)),
+        ]
+        match rec.mirror_name {
+          Some(m) => fields.push(("dir", form::Json::Str(m)))
+          None => ()
+        }
+        return Some(Ok(form::Json::Obj(fields)))
+      }
+      Err(e) => return Some(Err(e))
+    }
+  }
+  if method == "task.start" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let key = match require_peer_key_form(params) {
+      Ok(k) => k
+      Err(e) => return Some(Err(e))
+    }
+    let needs_sync = form_param_bool(params, "syncing", fallback=false)
+    match core.remote.get_scoped(workspace, peer_station, session, key) {
+      Some(rec) => {
+        if rec.mirror_name is Some(_) && !rec.synced && !needs_sync {
+          return Some(Err("directory sync is not complete; finish sync.commit before starting"))
+        }
+        match form_opt_str(params, "push") {
+          Some(push_raw) => {
+            if station_jobs::is_hex64(push_raw) {
+              match core.remote.set_task_push_ref(rec, push_raw) {
+                Ok(_) => ()
+                Err(e) => return Some(Err(e))
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      None => return Some(Err("unknown remote task: " + key))
+    }
+    match core.remote.start_scoped(workspace, peer_station, session, key, eff_now, needs_sync=needs_sync) {
+      Ok(rec) => {
+        let fields : Array[(String, form::Json)] = [
+          ("key", form::Json::Str(rec.key)),
+          ("job", remote_task_job_form(core.remote, rec)),
+        ]
+        if rec.push_ref is Some(_) {
+          fields.push(("push", form::Json::Bool(true)))
+        }
+        match rec.state {
+          station_jobs::RemoteTaskState::Syncing => fields.push(("syncing", form::Json::Bool(true)))
+          _ => ()
+        }
+        return Some(Ok(form::Json::Obj(fields)))
+      }
+      Err(e) => return Some(Err(e))
+    }
+  }
+  if method == "task.list" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let tasks = core.remote.list_scoped(workspace, peer_station, session)
+    let arr : Array[form::Json] = []
+    for i in 0..<tasks.length() {
+      let r = tasks[i]
+      arr.push(
+        form::Json::Obj([
+          ("key", form::Json::Str(r.key)),
+          ("spec", remote_task_spec_form(r)),
+          ("job", remote_task_job_form(core.remote, r)),
+        ]),
+      )
+    }
+    return Some(Ok(form::Json::Obj([("tasks", form::Json::Arr(arr))])))
+  }
+  if method == "task.get" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let key = match require_peer_key_form(params) {
+      Ok(k) => k
+      Err(e) => return Some(Err(e))
+    }
+    match core.remote.get_scoped(workspace, peer_station, session, key) {
+      Some(rec) => {
+        let log_v = match core.remote.log_scoped(
+          workspace,
+          peer_station,
+          session,
+          key,
+          lines=station_jobs::JOB_LOG_LINES_DEFAULT,
+        ) {
+          Ok(txt) => form::Json::Str(txt)
+          Err(_) => form::Json::Null
+        }
+        let fields : Array[(String, form::Json)] = [
+          ("key", form::Json::Str(rec.key)),
+          ("job", remote_task_job_form(core.remote, rec)),
+          ("log", log_v),
+          ("notices", task_notices_form(core.remote, rec)),
+        ]
+        if rec.push_ref is Some(_) {
+          fields.push(("push", form::Json::Bool(true)))
+        }
+        return Some(Ok(form::Json::Obj(fields)))
+      }
+      None => return Some(Err("unknown remote task: " + key))
+    }
+  }
+  if method == "task.gets" || method == "task.batch" {
+    let items : Array[form::Json] = []
+    let tasks_arr_opt = match params {
+      form::Json::Obj(entries) => match form::json_obj_get(entries, "tasks") {
+        Some(form::Json::Arr(arr)) => Some(arr)
+        _ => None
+      }
+      _ => None
+    }
+    match tasks_arr_opt {
+      Some(arr) => {
+        let lim = if arr.length() > WHOLE_TASK_GETS_MAX { WHOLE_TASK_GETS_MAX } else { arr.length() }
+        for i in 0..<lim {
+          let item = arr[i]
+          let sess = match form_param_str(item, "session") { Some(s) => s; None => "" }
+          let key = match form_param_str(item, "key") { Some(k) => k; None => "" }
+          if sess.length() == 0 || key.length() == 0 {
+            items.push(form::Json::Obj([
+              ("session", form::Json::Str(sess)),
+              ("key", form::Json::Str(key)),
+              ("error", form::Json::Str("session and key are required")),
+            ]))
+            continue
+          }
+          match core.remote.get_scoped(workspace, peer_station, sess, key) {
+            Some(rec) => {
+              let log_v = match core.remote.log_scoped(workspace, peer_station, sess, key, lines=station_jobs::JOB_LOG_LINES_DEFAULT) {
+                Ok(txt) => form::Json::Str(txt)
+                Err(_) => form::Json::Null
+              }
+              items.push(form::Json::Obj([
+                ("session", form::Json::Str(sess)),
+                ("key", form::Json::Str(key)),
+                (
+                  "result",
+                  form::Json::Obj([
+                    ("key", form::Json::Str(rec.key)),
+                    ("job", remote_task_job_form(core.remote, rec)),
+                    ("log", log_v),
+                    ("notices", task_notices_form(core.remote, rec)),
+                  ]),
+                ),
+              ]))
+            }
+            None => {
+              items.push(form::Json::Obj([
+                ("session", form::Json::Str(sess)),
+                ("key", form::Json::Str(key)),
+                ("error", form::Json::Str("unknown remote task: " + key)),
+              ]))
+            }
+          }
+        }
+        return Some(Ok(form::Json::Obj([("tasks", form::Json::Arr(items))])))
+      }
+      None => {
+        let sess = match require_peer_session_form(params) {
+          Ok(s) => s
+          Err(e) => return Some(Err(e))
+        }
+        let keys = form_param_str_array(params, "keys")
+        let lim = if keys.length() > WHOLE_TASK_GETS_MAX { WHOLE_TASK_GETS_MAX } else { keys.length() }
+        for i in 0..<lim {
+          match core.remote.get_scoped(workspace, peer_station, sess, keys[i]) {
+            Some(rec) => {
+              items.push(form::Json::Obj([
+                ("session", form::Json::Str(sess)),
+                ("key", form::Json::Str(rec.key)),
+                ("job", remote_task_job_form(core.remote, rec)),
+              ]))
+            }
+            None => ()
+          }
+        }
+        return Some(Ok(form::Json::Obj([("tasks", form::Json::Arr(items))])))
+      }
+    }
+  }
+  if method == "task.log" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let key = match require_peer_key_form(params) {
+      Ok(k) => k
+      Err(e) => return Some(Err(e))
+    }
+    let lines = form_param_int(params, "lines", station_jobs::JOB_LOG_LINES_DEFAULT)
+    match core.remote.get_scoped(workspace, peer_station, session, key) {
+      Some(rec) => {
+        match core.remote.log_scoped(workspace, peer_station, session, key, lines=lines) {
+          Ok(text) => return Some(Ok(
+            form::Json::Obj([
+              ("key", form::Json::Str(rec.key)),
+              ("job", remote_task_job_form(core.remote, rec)),
+              ("log", form::Json::Str(text)),
+              ("notices", task_notices_form(core.remote, rec)),
+            ]),
+          ))
+          Err(e) => return Some(Err(e))
+        }
+      }
+      None => return Some(Err("unknown remote task: " + key))
+    }
+  }
+  if method == "task.stop" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let key = match require_peer_key_form(params) {
+      Ok(k) => k
+      Err(e) => return Some(Err(e))
+    }
+    match core.remote.stop_scoped(workspace, peer_station, session, key, eff_now) {
+      Ok(rec) => return Some(Ok(
+        form::Json::Obj([
+          ("key", form::Json::Str(rec.key)),
+          ("job", remote_task_job_form(core.remote, rec)),
+        ]),
+      ))
+      Err(e) => return Some(Err(e))
+    }
+  }
+  if method == "task.release" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let key = match require_peer_key_form(params) {
+      Ok(k) => k
+      Err(e) => return Some(Err(e))
+    }
+    match core.remote.release_scoped(workspace, peer_station, session, key) {
+      Ok(rec) => return Some(Ok(
+        form::Json::Obj([
+          ("key", form::Json::Str(rec.key)),
+          ("released", form::Json::Bool(true)),
+          ("job", remote_task_job_form(core.remote, rec)),
+        ]),
+      ))
+      Err(e) => return Some(Err(e))
+    }
+  }
+  if method == "task.files" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let key = match require_peer_key_form(params) {
+      Ok(k) => k
+      Err(e) => return Some(Err(e))
+    }
+    let rec = match core.remote.get_scoped(workspace, peer_station, session, key) {
+      Some(t) => t
+      None => return Some(Err("unknown remote task: " + key))
+    }
+    match rec.state {
+      station_jobs::RemoteTaskState::Running => {
+        return Some(Err("wait for the task to finish before downloading artifacts"))
+      }
+      station_jobs::RemoteTaskState::Stopping => {
+        return Some(Err("wait for the task to finish before downloading artifacts"))
+      }
+      _ => ()
+    }
+    let req_paths = form_param_str_array(params, "paths")
+    let paths = if req_paths.length() > 0 { req_paths } else { rec.back_paths }
+    if paths.length() > 100 {
+      return Some(Err("paths are required (at most 100)"))
+    }
+    let base_dir = core.remote.task_base_dir(rec)
+    let visited : Array[(String, Option[Int64])] = []
+    for i in 0..<paths.length() {
+      match station_jobs::visit_files_recursive(core.remote.fs, base_dir, paths[i], visited) {
+        Ok(_) => ()
+        Err(e) => return Some(Err(e))
+      }
+    }
+    let files_arr : Array[form::Json] = []
+    for i in 0..<visited.length() {
+      let (rel, sz_opt) = visited[i]
+      let sz = match sz_opt {
+        Some(n) => form::Json::Num(n.to_double())
+        None => form::Json::Null
+      }
+      files_arr.push(form::Json::Arr([form::Json::Str(rel), sz]))
+    }
+    let base_j = match rec.mirror_name {
+      Some(m) => form::Json::Str(m)
+      None => form::Json::Str("")
+    }
+    return Some(Ok(form::Json::Obj([
+      ("key", form::Json::Str(rec.key)),
+      ("base", base_j),
+      ("files", form::Json::Arr(files_arr)),
+    ])))
+  }
+  if method == "task.collected" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let key = match require_peer_key_form(params) {
+      Ok(k) => k
+      Err(e) => return Some(Err(e))
+    }
+    let rec = match core.remote.get_scoped(workspace, peer_station, session, key) {
+      Some(t) => t
+      None => return Some(Err("unknown remote task: " + key))
+    }
+    match rec.state {
+      station_jobs::RemoteTaskState::Running => return Some(Err("the task has not finished"))
+      station_jobs::RemoteTaskState::Stopping => return Some(Err("the task has not finished"))
+      _ => ()
+    }
+    match core.remote.mark_task_collected(rec) {
+      Ok(_) => ()
+      Err(e) => return Some(Err(e))
+    }
+    let _ = core.remote.release_scoped(workspace, peer_station, session, key)
+    return Some(Ok(form::Json::Obj([
+      ("key", form::Json::Str(rec.key)),
+      ("collected", form::Json::Bool(true)),
+    ])))
+  }
+  if method == "task.mirrors" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let ms = core.remote.mirrors_scoped(workspace, peer_station, session)
+    let arr : Array[form::Json] = []
+    for i in 0..<ms.length() {
+      arr.push(mirror_to_form(ms[i]))
+    }
+    return Some(Ok(form::Json::Obj([("mirrors", form::Json::Arr(arr))])))
+  }
+  if method == "task.clean" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let mirror = match form_opt_str(params, "mirror") {
+      Some(m) => m
+      None => return Some(Err("task.clean requires mirror"))
+    }
+    match core.remote.clean_mirror_scoped(workspace, peer_station, session, mirror) {
+      Ok(removed) => return Some(Ok(form::Json::Obj([("removed", form::Json::Bool(removed))])))
+      Err(e) => return Some(Err(e))
+    }
+  }
+  if method == "session.size" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let (exists, _) = core.remote.session_work_size(workspace, peer_station, session)
+    let work_dir = if exists {
+      core.remote.session_work_dir(workspace, peer_station, session, eff_now)
+    } else {
+      ""
+    }
+    let (work_bytes, complete) = if exists && work_dir.length() > 0 {
+      measure_dir_bytes(core.remote.fs, work_dir)
+    } else {
+      (0L, true)
+    }
+    return Some(Ok(
+      form::Json::Obj([
+        ("present", form::Json::Bool(exists)),
+        ("pending", form::Json::Bool(false)),
+        ("path", form::Json::Str(work_dir)),
+        ("bytes", form::Json::Num(work_bytes.to_double())),
+        ("complete", form::Json::Bool(complete)),
+      ]),
+    ))
+  }
+  if method == "session.close" {
+    let session = match require_peer_session_form(params) {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let closed = core.remote.close_session_room(workspace, peer_station, session, eff_now)
+    return Some(Ok(form::Json::Obj([("closed", form::Json::Bool(closed))])))
+  }
+  None
+}

@@ -8,6 +8,30 @@ import "station_sys"
 pub let LOAD_OLDER : String = "unknown (older station)"
 let GIB_F : Double = 1073741824.0
 
+/// Normalize `station_sys::os_name()` (`"darwin"`/`"linux"`/`"win32"`) to Rust/Node `describe` OS names.
+pub fn normalize_load_os(os : String) -> String {
+  if os == "darwin" {
+    "macos"
+  } else if os == "win32" {
+    "windows"
+  } else {
+    os
+  }
+}
+
+/// Normalize `station_sys::arch_name()` (`"arm64"`/`"x64"`) to Rust/Node `describe` arch names.
+pub fn normalize_load_arch(arch : String) -> String {
+  if arch == "arm64" {
+    "aarch64"
+  } else if arch == "x64" {
+    "x86_64"
+  } else if arch == "ia32" {
+    "x86"
+  } else {
+    arch
+  }
+}
+
 pub struct CpuBusy {
   pub share : Double
   pub seconds : Option[Int]
@@ -579,6 +603,34 @@ pub fn Load::to_json(self : Load) -> base_codec::Json {
     }
     None => base_codec::json_null()
   }
+  let gpus_j = match self.gpus {
+    Some(gs) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<gs.length() {
+        let g = gs[i]
+        let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(g.name))]
+        match g.cores {
+          Some(c) => fields.push(("cores", base_codec::json_int(c)))
+          None => ()
+        }
+        match g.memory_total_bytes {
+          Some(m) => fields.push(("memoryTotalBytes", base_codec::json_int64(m)))
+          None => ()
+        }
+        match g.memory_used_bytes {
+          Some(m) => fields.push(("memoryUsedBytes", base_codec::json_int64(m)))
+          None => ()
+        }
+        match g.busy {
+          Some(b) => fields.push(("busy", base_codec::json_num(b)))
+          None => ()
+        }
+        arr.push(base_codec::json_obj(fields))
+      }
+      base_codec::json_arr(arr)
+    }
+    None => base_codec::json_null()
+  }
   base_codec::json_obj([
     ("os", base_codec::json_str(self.os)),
     ("arch", base_codec::json_str(self.arch)),
@@ -607,6 +659,7 @@ pub fn Load::to_json(self : Load) -> base_codec::Json {
         ("freeBytes", opt_i64_json(self.disk.free_bytes)),
       ]),
     ),
+    ("gpus", gpus_j),
     ("psi", psi_j),
     (
       "running",

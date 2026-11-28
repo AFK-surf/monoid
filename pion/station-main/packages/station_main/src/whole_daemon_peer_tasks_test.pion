@@ -1,0 +1,436 @@
+// Wave 17F-1 unit tests for `whole_daemon_peer_tasks.pion`:
+// - Full `sync.begin` -> `sync.manifest` -> `sync.base` -> `sync.put` -> `sync.commit` -> `sync.changes`
+// - Path traversal & bad hash rejection on `sync.put` / `sync.commit` / `file.put` / `file.get`
+// - `file.put` (streaming & inline) + `file.get` (`whole: true` `StreamFilePlan` & chunked base64)
+// - `rig_workspaces` grant guard preservation vs `allowed_workspaces` direct execution.
+
+import "base64"
+import "base_codec"
+import "nodepath"
+import "station_jobs"
+import "station_screens"
+import "station_sys"
+import "station_whole"
+
+fn w17f1_d_fake_proc_backend() -> station_jobs::ProcBackend {
+  let next_pid = [5000]
+  station_jobs::ProcBackend::{
+    spawn_proc: fn(_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      next_pid[0] = next_pid[0] + 1
+      let p = next_pid[0]
+      Ok(station_sys::ChildProcess::{ handle: p.to_int64(), pid: p })
+    },
+    kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int { 0 },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { 0 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(1000L) },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("w17f1-d-job-token-0123456789abcdef01234567") },
+  }
+}
+
+fn w17f1_git_blob_sha1(data : Bytes) -> String {
+  let hasher = Sha1Hasher::new()
+  hasher.update(("blob " + data.length().to_string()).to_bytes())
+  let nul = Bytes::new(1)
+  nul[0] = 0 as Byte
+  hasher.update(nul)
+  hasher.update(data)
+  hasher.finish_hex()
+}
+
+fn w17f1_daemon_test_core(
+  now_ref : Array[Int64],
+  job_fs : station_jobs::FsPort,
+  proc_backend : station_jobs::ProcBackend,
+) -> station_whole::WholeCore {
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: "st-w17f1-d",
+    station_build: "0.1.12040",
+    data_dir: "/data-w17f1-d",
+    drive_roots: ["/data-w17f1-d/drive"],
+    drive_protected: ["/data-w17f1-d"],
+    assets_dir: "/data-w17f1-d/assets",
+    runner_bin: "/bin/true",
+    mcp_port: 0,
+    home_workspace: "ws-main",
+    allowed_workspaces: ["ws-main"],
+    rig_workspaces: ["ws-rig"],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  }
+  let drive_fs = station_screens::MemDriveFs::new().fs()
+  station_whole::WholeCore::init_pre_handover_with_deps(
+    cfg,
+    drive_fs,
+    None,
+    job_fs,
+    proc_backend,
+    fn(n : Int) -> Result[Bytes, String] {
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = ((i + 11) & 0xFF) as Byte
+      }
+      Ok(b)
+    },
+    None,
+    fn() -> Int64 { now_ref[0] },
+    held_rig=false,
+  )
+}
+
+fn w17f1_d_mem_fs_with_dirs(now_fn : () -> Int64) -> station_jobs::FsPort {
+  let base = station_whole::mem_job_fs_port(now_fn)
+  let dirs : Map[String, Bool] = Map::new()
+  let dir_stat = fn() -> station_jobs::FsStat {
+    station_jobs::FsStat::{
+      kind: "dir",
+      size: 0L,
+      mtime_ms: now_fn(),
+      mode: 493,
+      executable: true,
+      dev: 0L,
+      ino: 0L,
+    }
+  }
+  let mark_parents = fn(p : String) -> Unit {
+    let parts = p.split("/")
+    let mut cur = ""
+    for i in 0..<parts.length() {
+      if parts[i].length() == 0 {
+        continue
+      }
+      cur = cur + "/" + parts[i]
+      dirs.set(cur, true)
+    }
+  }
+  station_jobs::FsPort::{
+    ..base,
+    mkdir_p: fn(p : String) -> Bool {
+      mark_parents(p)
+      (base.mkdir_p)(p)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match (base.lstat)(p) {
+        Some(st) => Some(st)
+        None => if dirs.contains(p) { Some(dir_stat()) } else { None }
+      }
+    },
+    stat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match (base.stat)(p) {
+        Some(st) => Some(st)
+        None => if dirs.contains(p) { Some(dir_stat()) } else { None }
+      }
+    },
+    write_file_mode: fn(p : String, b : Bytes, m : Int, a : Bool) -> Bool {
+      let dir = nodepath::dirname("/", p)
+      if dir.length() > 0 && dir != "." {
+        mark_parents(dir)
+      }
+      (base.write_file_mode)(p, b, m, a)
+    },
+  }
+}
+
+test "w17f1 daemon: sync.begin/put/commit/changes + path traversal guard" {
+  let now_ref = [400000L]
+  let job_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, job_fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+
+  // 1. Prepare a mirrored task in full-station workspace `ws-main`
+  let prep_req = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("build")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-a")),
+    ])),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep_req, None, true, hooks, 400000L) {
+    Ok(_) => ()
+    Err(e) => panic("task.prepare failed: " + e)
+  }
+
+  // 2. `sync.begin`
+  let begin_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.begin")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+  ])
+  let begin_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", begin_req, None, true, hooks, 400010L) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin failed: " + e)
+  }
+  let sid = json_str_field(begin_rep.json, "id")
+  if sid.length() == 0 {
+    panic("expected sync session id")
+  }
+
+  // 3. `sync.put` with binary tail
+  let content = "hello-sync-v1\n".to_bytes()
+  let blob_hash = w17f1_git_blob_sha1(content)
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.put")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("id", base_codec::json_str(sid)),
+    ("pieces", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str(blob_hash),
+        base_codec::json_int(content.length()),
+        base_codec::json_int(0),
+        base_codec::json_int(content.length()),
+      ]),
+    ])),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", put_req, Some(content), true, hooks, 400020L) {
+    Ok(r) => if json_int_field(r.json, "pieces") != 1 { panic("expected pieces=1") }
+    Err(e) => panic("sync.put failed: " + e)
+  }
+
+  // 4. `sync.commit` MUST reject path traversal `../escape.txt`
+  let bad_commit = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("id", base_codec::json_str(sid)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("../escape.txt"),
+        base_codec::json_str(blob_hash),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", bad_commit, None, true, hooks, 400025L) {
+    Ok(_) => panic("sync.commit must reject ../escape.txt")
+    Err(_) => ()
+  }
+
+  // Re-begin clean sync session and commit valid path `src/a.txt`
+  let begin_rep2 = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", begin_req, None, true, hooks, 400030L) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin 2 failed: " + e)
+  }
+  let sid2 = json_str_field(begin_rep2.json, "id")
+  let put_req2 = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.put")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("id", base_codec::json_str(sid2)),
+    ("pieces", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str(blob_hash),
+        base_codec::json_int(content.length()),
+        base_codec::json_int(0),
+        base_codec::json_int(content.length()),
+      ]),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", put_req2, Some(content), true, hooks, 400035L) {
+    Ok(r) => r
+    Err(e) => panic("sync.put 2 failed: " + e)
+  }
+  let ok_commit = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("id", base_codec::json_str(sid2)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("src/a.txt"),
+        base_codec::json_str(blob_hash),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", ok_commit, None, true, hooks, 400040L) {
+    Ok(r) => if !json_bool_field(r.json, "synced") { panic("expected synced=true") }
+    Err(e) => panic("sync.commit failed: " + e)
+  }
+
+  // 5. Start task, finish it, mutate `src/a.txt` in mirror, and verify `sync.changes` reports the diff!
+  let start_req = base_codec::json_obj([
+    ("method", base_codec::json_str("task.start")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+  ])
+  let st_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", start_req, None, true, hooks, 400050L) {
+    Ok(r) => r
+    Err(e) => panic("task.start failed: " + e)
+  }
+  let job_id = match base_codec::json_get(st_rep.json, "job") {
+    Some(j) => json_str_field(j, "id")
+    None => ""
+  }
+  // `sync.changes` before task finishes must fail
+  let chg_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.changes")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", chg_req, None, true, hooks, 400055L) {
+    Ok(_) => panic("sync.changes must fail while running")
+    Err(_) => ()
+  }
+  // Finish job and mutate `src/a.txt`
+  match core.agents.jobs.get(job_id) {
+    Some(j) => {
+      j.state = station_jobs::JobState::Exited
+      j.exit_code = Some(0)
+      j.ended_at = Some(400060L)
+      let _ = core.remote.on_job_event(j, 400060L)
+    }
+    None => panic("missing job")
+  }
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-sync", "k-sync") {
+    Some(r) => r
+    None => panic("missing rec")
+  }
+  let mdir = core.remote.task_base_dir(rec)
+  let mutated = "hello-sync-v2-modified\n".to_bytes()
+  let _ = (job_fs.write_file_mode)(mdir + "/src/a.txt", mutated, 420, false)
+  let chg_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", chg_req, None, true, hooks, 400070L) {
+    Ok(r) => r
+    Err(e) => panic("sync.changes failed: " + e)
+  }
+  if json_str_field(chg_rep.json, "base") != "repo-a" {
+    panic("expected base=repo-a")
+  }
+  match base_codec::json_get(chg_rep.json, "changes") {
+    Some(base_codec::Json::Arr(arr)) => {
+      if arr.length() != 1 || json_str_field(arr[0], "path") != "src/a.txt" {
+        panic("expected 1 change for src/a.txt")
+      }
+      if json_str_field(arr[0], "old") != blob_hash {
+        panic("expected old hash to match committed blob")
+      }
+      if json_str_field(arr[0], "hash") != w17f1_git_blob_sha1(mutated) {
+        panic("expected new hash to match mutated file")
+      }
+    }
+    _ => panic("expected changes array")
+  }
+}
+
+test "w17f1 daemon: file.put + file.get whole/chunked + path traversal & rig guard" {
+  let now_ref = [500000L]
+  let job_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, job_fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+
+  let prep_req = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("files")),
+      ("command", base_codec::json_str("true")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep_req, None, true, hooks, 500000L) {
+    Ok(r) => r
+    Err(e) => panic("task.prepare failed: " + e)
+  }
+
+  // `file.put` inline base64
+  let payload = "payload-12345".to_bytes()
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("in/data.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("data", base_codec::json_str(base64::encode(payload))),
+    ("final", base_codec::json_bool(true)),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", put_req, None, false, hooks, 500010L) {
+    Ok(r) => if json_int_field(r.json, "bytes") != payload.length() { panic("expected bytes match") }
+    Err(e) => panic("file.put failed: " + e)
+  }
+
+  // `begin_whole_streaming_file_put` rejects traversal & allows valid path in full workspace
+  let bad_stream_put = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("../evil.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("size", base_codec::json_int(4)),
+  ])
+  match begin_whole_streaming_file_put(core, "ws-main", "peer-1", bad_stream_put, 500015L) {
+    Ok(_) => panic("begin_whole_streaming_file_put must reject ../evil.bin")
+    Err(_) => ()
+  }
+  // Rig workspace MUST still be rejected by `begin_whole_streaming_file_put` without grant!
+  let rig_stream_put = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("ok.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("size", base_codec::json_int(4)),
+  ])
+  match begin_whole_streaming_file_put(core, "ws-rig", "peer-1", rig_stream_put, 500015L) {
+    Ok(_) => panic("rig workspace must reject file.put without grant")
+    Err(_) => ()
+  }
+
+  // `file.get` `whole: true` on v2_bytes returns `StreamFilePlan`
+  let get_whole_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.get")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("in/data.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("whole", base_codec::json_bool(true)),
+  ])
+  let whole_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", get_whole_req, None, true, hooks, 500020L) {
+    Ok(r) => r
+    Err(e) => panic("file.get whole failed: " + e)
+  }
+  match whole_rep.stream_file {
+    Some(plan) => if plan.rel != "in/data.bin" || plan.size != payload.length().to_int64() {
+      panic("unexpected StreamFilePlan")
+    }
+    None => panic("expected StreamFilePlan for whole=true v2_bytes")
+  }
+
+  // `file.get` chunked base64 (v1)
+  let get_b64_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.get")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("in/data.bin")),
+    ("offset", base_codec::json_int(0)),
+  ])
+  let b64_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", get_b64_req, None, false, hooks, 500025L) {
+    Ok(r) => r
+    Err(e) => panic("file.get base64 failed: " + e)
+  }
+  if json_str_field(b64_rep.json, "data") != base64::encode(payload) || !json_bool_field(b64_rep.json, "eof") {
+    panic("expected matching base64 payload and eof=true")
+  }
+
+  // `file.get` rejects path traversal
+  let bad_get = base_codec::json_obj([
+    ("method", base_codec::json_str("file.get")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("../../etc/passwd")),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", bad_get, None, true, hooks, 500030L) {
+    Ok(_) => panic("file.get must reject path traversal")
+    Err(_) => ()
+  }
+}

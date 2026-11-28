@@ -2594,7 +2594,7 @@ fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole:
   }
   station_whole::WholeCoreConfig::{
     station_id: ctx.station_key.id,
-    station_build: "0.1.0",
+    station_build: station_whole::resolve_station_version(ctx.ops_fs, ctx.args.app, sep=ctx.sep),
     data_dir: ctx.data,
     drive_roots: home_drive_roots,
     drive_protected: [ctx.data],
@@ -7036,6 +7036,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         verify_fn=verify_fn,
         config_file_override=Some(ctx.config_file),
       )
+      core.load_sampler = Some(station_whole::CachedLoadSampler::new_live(ctx.data))
+      wire_whole_remote_callbacks(ctx, core)
       // Watch `config.json` directory so external edits hot-reload `disabledRuntimes` via `ConfigFile::listen`.
       match core.config_file {
         Some(cfg_file) => {
@@ -7778,7 +7780,17 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             Some(a) => a
             None => ""
           }
-          let rep = core.agents.jobs.handle_notify(auth, req.body, host_shim::wall_ms())
+          let now_w = host_shim::wall_ms()
+          let rep = core.agents.jobs.handle_notify(auth, req.body, now_w)
+          if rep.status == 200 {
+            let tok = if auth.starts_with("Bearer ") { auth.slice(7, auth.length()) } else { "" }
+            match (core.agents.jobs.token_to_job.get(tok), core.store.require_open()) {
+              (Some(jid), Ok(st_db)) => {
+                let _ = station_store::add_job_notice(st_db.db, jid, now_w, req.body_text())
+              }
+              _ => ()
+            }
+          }
           return station_http::HandlerAction::Respond(
             station_http::HttpResponse::json(rep.status, base_codec::json_stringify(rep.body)),
           )
@@ -8185,7 +8197,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
     on_peer_rpc: fn(
       ctx : DaemonCtx,
       sid : Int64,
-      _line : String,
+      line : String,
       bin_opt : Option[Bytes],
       auth : PeerAuthInfo,
       v2_bytes : Bool,
@@ -8564,7 +8576,13 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             return
           }
 
-          // Standard `WholeCore::handle_peer_rpc` (full-station `describe` + isolated `MixedRig` RPCs).
+          // Wave 17F-1: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
+          if is_whole_peer_task_method(method) {
+            handle_whole_peer_task_rpc_request(ctx, st.core, sid, line, bin_opt, auth, v2_bytes, is_front)
+            return
+          }
+
+          // Standard `WholeCore::handle_peer_rpc` (full-station `describe`, `devices.list` + isolated `MixedRig` RPCs).
           let params_form = station_rules_bridge::base_to_form(req)
           match st.core.handle_peer_rpc(auth.remote_id, ws, method, params_form, now_w) {
             Ok(res_form) => {
@@ -8642,10 +8660,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             )
             return StreamStartAction::Streaming
           }
+          if method == "sync.put" {
+            return StreamStartAction::BufferBinary(station_jobs::DIRSYNC_PACKED_MAX + 65536)
+          }
           if method == "file.put" {
             let now_ms = host_shim::wall_ms()
-            let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current)
-            match begin_streaming_file_put(roster, auth.remote_id, auth.env, st.core.rig, st.core.remote, now_ms) {
+            match begin_whole_streaming_file_put(st.core, auth.env.workspace, auth.remote_id, req, now_ms) {
               Ok(put_ctx) => {
                 st.rig_put_streams.set(sid, put_ctx)
                 return StreamStartAction::Streaming

@@ -420,7 +420,7 @@ pub struct JobManager {
   pub backend : ProcBackend
   pub mut notify_url : String
   pub on_notify : (String, String) -> Unit
-  pub on_remote_changed : (JobRecord) -> Unit
+  pub mut on_remote_changed : (JobRecord) -> Unit
   pub jobs : Map[String, JobRecord]
   pub job_ids : Array[String]
   pub token_to_job : Map[String, String]

@@ -330,10 +330,11 @@ function startWholeDaemon(
   bin: string,
   data: string,
   extraEnv: Record<string, string> = {},
+  extraArgs: string[] = [],
 ): WholeHandle {
   const child = spawn(
     bin,
-    ["run", "--whole-daemon", "--data", data, "--port", "0", "--control-fd", "5"],
+    ["run", "--whole-daemon", ...extraArgs, "--data", data, "--port", "0", "--control-fd", "5"],
     {
       stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "pipe"],
       env: {
@@ -3986,4 +3987,132 @@ done
   await conn3.close(0, "done");
   wd3.sendCtrl({ op: "stop" });
   assert.equal(await wd3.waitExit(), 0, wd3.stderr());
+});
+
+test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+load), task lifecycle, file.put/get, session.size/close & devices.list", async () => {
+  const bin = resolvePionBinary();
+  const mesh = resolveMeshAddon();
+  const base = freshDir("w17f1");
+  const data = join(base, "data");
+  const drive = join(base, "drive");
+  const appDir = join(base, "app");
+  mkdirSync(appDir, { recursive: true });
+  writeFileSync(join(appDir, "BUILD"), "12040\n");
+
+  const stationSeed = randomBytes(32);
+  const peerSeed = randomBytes(32);
+  const epPeer = await mesh.bind({ secretKey: peerSeed, alpns: [PEER_BYTES_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epPeer);
+  const epTmp = await mesh.bind({ secretKey: stationSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = epTmp.id();
+  await epTmp.close();
+
+  const ws = "ws-w17f1-e2e";
+  seedWholeDataDir(data, stationSeed, stationId, epPeer.id(), drive, ws);
+
+  const wd = startWholeDaemon(bin, data, {}, ["--app", appDir]);
+  await until("w17f1 daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const addr = await until("w17f1 mesh bound", () => wd.meshAddr());
+
+  // 1. `describe`: must return real version `"0.1.12040"` from `<app>/BUILD` and real non-empty `load`!
+  const desc = (await peerRpc(epPeer, stationId, addr, ws, { method: "describe" })).result;
+  assert.equal(desc.protocol, 1, JSON.stringify(desc));
+  assert.equal(desc.version, "0.1.12040", `expected real version 0.1.12040, got ${JSON.stringify(desc)}`);
+  assert.equal(desc.os, process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux");
+  assert.ok(desc.arch === "x86_64" || desc.arch === "aarch64", `unexpected arch: ${desc.arch}`);
+  assert.equal(desc.tasks, true);
+  assert.ok(desc.load && typeof desc.load === "object", "describe must include load object");
+  assert.ok(typeof desc.load.cpus === "number" && desc.load.cpus > 0, `expected load.cpus > 0: ${JSON.stringify(desc.load)}`);
+  assert.ok(desc.load.memory?.totalBytes > 0, `expected load.memory.totalBytes > 0: ${JSON.stringify(desc.load)}`);
+  assert.ok(desc.load.disk?.totalBytes > 0, `expected load.disk.totalBytes > 0: ${JSON.stringify(desc.load)}`);
+  assert.ok(desc.load.running && typeof desc.load.running.remoteTasks === "number", JSON.stringify(desc.load));
+
+  // 2. `devices.list`: seed SQLite `devices` table and verify workspace-scoped listing
+  const db = new DatabaseSync(join(data, "stillfail.db"));
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec(`CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, ws TEXT NOT NULL, body TEXT NOT NULL)`);
+  db.prepare(`INSERT OR REPLACE INTO devices (id, ws, body) VALUES (?, ?, ?)`)
+    .run("dev-w17f1-1", ws, JSON.stringify({ id: "dev-w17f1-1", name: "Office Board", kind: "tcp", target: "10.0.0.5:8080", ws, owner: "u1", owner_email: "u1@example.com", owner_name: "U1", at: 1 }));
+  db.prepare(`INSERT OR REPLACE INTO devices (id, ws, body) VALUES (?, ?, ?)`)
+    .run("dev-other-ws", "ws-other", JSON.stringify({ id: "dev-other-ws", name: "Other Board", kind: "tcp", target: "10.0.0.6:8080", ws: "ws-other", owner: "u2", owner_email: "u2@example.com", owner_name: "U2", at: 1 }));
+  db.close();
+
+  const devList = (await peerRpc(epPeer, stationId, addr, ws, { method: "devices.list" })).result;
+  assert.ok(Array.isArray(devList.devices), JSON.stringify(devList));
+  assert.equal(devList.devices.length, 1, JSON.stringify(devList));
+  assert.equal(devList.devices[0].id, "dev-w17f1-1");
+  assert.equal(devList.devices[0].name, "Office Board");
+
+  // 3. Full remote task lifecycle: `task.prepare` -> `file.put` -> `task.start` -> `task.get` -> `task.log` -> `task.list` -> `task.gets` -> `task.files` -> `file.get` -> `task.collected` -> `session.size` -> `session.close`
+  const sess = "sess-w17f1-e2e";
+  const key = "task-w17f1-1";
+  const prep = (await peerRpc(epPeer, stationId, addr, ws, {
+    method: "task.prepare",
+    session: sess,
+    key,
+    spec: {
+      name: "w17f1-smoke",
+      command: "cat input.txt > out.txt && echo w17f1-hello-log",
+      back: ["out.txt"],
+    },
+  })).result;
+  assert.equal(prep.prepared, true);
+  assert.equal(prep.key, key);
+
+  const inputPayload = Buffer.from("w17f1-artifact-body-42\n", "utf8");
+  const putRes = (await peerRpc(
+    epPeer,
+    stationId,
+    addr,
+    ws,
+    { method: "file.put", session: sess, key, path: "input.txt", offset: 0, size: inputPayload.length },
+    inputPayload,
+  )).result;
+  assert.equal(putRes.bytes, inputPayload.length);
+
+  const started = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.start", session: sess, key })).result;
+  assert.equal(started.key, key);
+  assert.ok(started.job && typeof started.job.id === "string", JSON.stringify(started));
+
+  const doneGet = await until("w17f1 remote task exited", async () => {
+    const g = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.get", session: sess, key })).result;
+    return g?.job?.state === "exited" ? g : null;
+  }, 10_000);
+  assert.equal(doneGet.job.exitCode, 0, JSON.stringify(doneGet));
+
+  const logRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.log", session: sess, key, lines: 20 })).result;
+  assert.ok(String(logRes.log ?? "").includes("w17f1-hello-log"), `unexpected log: ${JSON.stringify(logRes)}`);
+
+  const listRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.list", session: sess })).result;
+  assert.ok(Array.isArray(listRes.tasks) && listRes.tasks.some((t: any) => t.key === key), JSON.stringify(listRes));
+
+  const getsRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.gets", tasks: [{ session: sess, key }] })).result;
+  assert.equal(getsRes.tasks?.length, 1, JSON.stringify(getsRes));
+  assert.equal(getsRes.tasks[0]?.result?.key, key);
+
+  const filesRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.files", session: sess, key, paths: ["out.txt"] })).result;
+  assert.equal(filesRes.files?.length, 1, JSON.stringify(filesRes));
+  assert.equal(filesRes.files[0][0], "out.txt");
+
+  const getFile = await peerRpc(epPeer, stationId, addr, ws, { method: "file.get", session: sess, key, path: "out.txt", offset: 0, whole: true });
+  assert.equal(getFile.result.size, inputPayload.length, JSON.stringify(getFile.result));
+  assert.equal(getFile.binary?.toString("utf8"), inputPayload.toString("utf8"));
+
+  const collRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.collected", session: sess, key })).result;
+  assert.equal(collRes.collected, true);
+
+  const sizeBefore = (await peerRpc(epPeer, stationId, addr, ws, { method: "session.size", session: sess })).result;
+  assert.equal(sizeBefore.present, true, JSON.stringify(sizeBefore));
+  assert.equal(sizeBefore.pending, false);
+  assert.ok(sizeBefore.bytes >= inputPayload.length, JSON.stringify(sizeBefore));
+  assert.equal(sizeBefore.complete, true);
+
+  const closeRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "session.close", session: sess })).result;
+  assert.equal(closeRes.closed, true, JSON.stringify(closeRes));
+
+  const sizeAfter = (await peerRpc(epPeer, stationId, addr, ws, { method: "session.size", session: sess })).result;
+  assert.equal(sizeAfter.present, false, JSON.stringify(sizeAfter));
+
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
 });

@@ -240,7 +240,7 @@ pub struct RemoteManager {
   pub root : String
   pub fs : FsPort
   pub jobs : JobManager
-  pub callbacks : RemoteCallbacks
+  pub mut callbacks : RemoteCallbacks
   pub rooms : Map[String, RemoteRoomRecord]
   pub room_ids : Array[String]
   pub tasks : Map[String, RemoteTaskRecord]
