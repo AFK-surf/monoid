@@ -522,14 +522,15 @@ fn bar_disc_look_at(t : Double) -> (Double, Double) {
 
 ///|
 /// Horizontal draw offset of the `＋` circle at moment `t` (ms): tucked concentric with the capsule's right semicircle
-/// as it begins to bud out and gliding smoothly to `0.0` (its resting layout slot) by `bar_disc_k_full`.
+/// as it begins to bud out at `bar_disc_k_start` and gliding monotonically to `0.0` (its resting layout slot) by
+/// `bar_disc_k_full` without pulling leftward and reversing mid-emergence.
 fn bar_disc_dx_at(t : Double) -> Double {
   let k = bar.k_at(t)
   if k >= bar_disc_k_full || k <= 0.0 {
     0.0
   } else {
     let u = bar_smoothstep(bar_disc_k_start, bar_disc_k_full, k)
-    -(act_size + act_gap) * k * (1.0 - u)
+    -(act_size + act_gap) * bar_disc_k_start * (1.0 - u)
   }
 }
 
