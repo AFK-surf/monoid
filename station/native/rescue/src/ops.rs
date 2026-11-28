@@ -1,0 +1,948 @@
+//! Fixed bounded RPC primitives for `stillfail/rescue/1`:
+//! 1. `ping` / `diag` (zero shell spawn)
+//! 2. `exec` (bounded concurrency, timeout, output cap, whole process-group kill)
+//! 3. `file.stat` / `file.read` / `file.write` (bounded, atomic writes)
+//! 4. `control.config_patch` / `control.kill_front` / `control.rollback` / `control.service`
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+use tokio::sync::Semaphore;
+
+use crate::identity::write_atomic_private;
+use crate::proto::{MAX_REQ_BODY_BYTES, MAX_RESP_BODY_BYTES, RequestHead, ResponseHead};
+
+pub const MAX_CONCURRENT_EXEC: usize = 4;
+const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 60;
+const MAX_EXEC_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_EXEC_OUTPUT_BYTES: usize = 256 * 1024;
+const MAX_EXEC_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DIAG_LOG_TAIL_BYTES: usize = 64 * 1024;
+
+pub struct OpsContext {
+    pub data_dir: PathBuf,
+    pub rescue_id: String,
+    pub version: &'static str,
+    pub started_at: Instant,
+    exec_slots: Arc<Semaphore>,
+}
+
+impl OpsContext {
+    pub fn new(data_dir: PathBuf, rescue_id: String, version: &'static str) -> Self {
+        Self {
+            data_dir,
+            rescue_id,
+            version,
+            started_at: Instant::now(),
+            exec_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_EXEC)),
+        }
+    }
+}
+
+pub struct OpOutcome {
+    pub head: ResponseHead,
+    pub body: Vec<u8>,
+    pub summary: Option<String>,
+    pub exit_code: Option<i32>,
+}
+
+impl OpOutcome {
+    fn ok(result: Value, summary: Option<String>, exit_code: Option<i32>) -> Self {
+        Self {
+            head: ResponseHead::ok_json(result),
+            body: Vec::new(),
+            summary,
+            exit_code,
+        }
+    }
+
+    fn err(msg: impl Into<String>, summary: Option<String>) -> Self {
+        Self {
+            head: ResponseHead::err(msg),
+            body: Vec::new(),
+            summary,
+            exit_code: None,
+        }
+    }
+}
+
+pub async fn dispatch(ctx: &OpsContext, req: RequestHead, body: Vec<u8>) -> OpOutcome {
+    match req.op.as_str() {
+        "ping" => OpOutcome::ok(
+            json!({
+                "version": ctx.version,
+                "rescueId": ctx.rescue_id,
+                "uptimeSec": ctx.started_at.elapsed().as_secs(),
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+            }),
+            None,
+            None,
+        ),
+        "diag" => handle_diag(ctx, &req.args),
+        "exec" => handle_exec(ctx, &req.args).await,
+        "file.stat" => handle_file_stat(&req.args),
+        "file.read" => handle_file_read(&req.args),
+        "file.write" => handle_file_write(&req.args, &body),
+        "control.config_patch" => handle_config_patch(ctx, &req.args),
+        "control.kill_front" => handle_kill_front(ctx).await,
+        "control.rollback" => handle_rollback(ctx, &req.args).await,
+        "control.service" => handle_service(ctx, &req.args).await,
+        other => OpOutcome::err(format!("unknown op: {other}"), None),
+    }
+}
+
+fn read_trimmed(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn read_json_bounded(path: &Path, max_bytes: u64) -> Option<Value> {
+    let meta = fs::metadata(path).ok()?;
+    if meta.len() > max_bytes {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn tail_file(path: &Path, max_bytes: usize) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let take = (len as usize).min(max_bytes);
+    if len > take as u64 {
+        let _ = f.seek(SeekFrom::Start(len - take as u64));
+    }
+    let mut buf = vec![0u8; take];
+    let n = f.read(&mut buf).ok()?;
+    buf.truncate(n);
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn pid_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only checks process existence.
+        let rc = unsafe { libc::kill(pid, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn disk_free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0 {
+            Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+        } else {
+            None
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+fn handle_diag(ctx: &OpsContext, args: &Value) -> OpOutcome {
+    let tail_bytes = args
+        .get("tailBytes")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).min(MAX_DIAG_LOG_TAIL_BYTES))
+        .unwrap_or(16 * 1024);
+
+    let data = &ctx.data_dir;
+    let station_json = read_json_bounded(&data.join("run/station.json"), 64 * 1024);
+    let station_pid = station_json
+        .as_ref()
+        .and_then(|v| v.get("pid"))
+        .and_then(Value::as_i64)
+        .map(|p| p as i32);
+    let front_pid = read_trimmed(&data.join("run/front.pid")).and_then(|s| s.parse::<i32>().ok());
+    let install_lock_pid =
+        read_trimmed(&data.join("run/install.lock/pid")).and_then(|s| s.parse::<i32>().ok());
+
+    let mut logs = Map::new();
+    for (name, rel) in [
+        ("stillfail", "stillfail.log"),
+        ("launcher", "launcher.log"),
+        ("front", "front.log"),
+        ("audit", "rescue/audit.log"),
+    ] {
+        if let Some(text) = tail_file(&data.join(rel), tail_bytes) {
+            logs.insert(name.to_string(), Value::String(text));
+        }
+    }
+
+    let loadavg = fs::read_to_string("/proc/loadavg")
+        .ok()
+        .map(|s| s.trim().to_string());
+    let meminfo = fs::read_to_string("/proc/meminfo").ok().map(|s| {
+        s.lines()
+            .filter(|l| {
+                l.starts_with("MemTotal:")
+                    || l.starts_with("MemAvailable:")
+                    || l.starts_with("SwapTotal:")
+                    || l.starts_with("SwapFree:")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+
+    OpOutcome::ok(
+        json!({
+            "version": ctx.version,
+            "rescueId": ctx.rescue_id,
+            "rescuePid": std::process::id(),
+            "uptimeSec": ctx.started_at.elapsed().as_secs(),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "dataDir": data.display().to_string(),
+            "diskFreeBytes": disk_free_bytes(data),
+            "appVersion": read_trimmed(&data.join("app/VERSION")),
+            "appChannel": read_trimmed(&data.join("app/CHANNEL")),
+            "appOldVersion": read_trimmed(&data.join("app.old/VERSION")),
+            "stationPid": station_pid,
+            "stationAlive": station_pid.map(pid_alive),
+            "frontPid": front_pid,
+            "frontAlive": front_pid.map(pid_alive),
+            "installLockPid": install_lock_pid,
+            "installLockAlive": install_lock_pid.map(pid_alive),
+            "stationJson": station_json,
+            "healthJson": read_json_bounded(&data.join("run/health.json"), 256 * 1024),
+            "loadavg": loadavg,
+            "meminfo": meminfo,
+            "logs": logs,
+        }),
+        Some("diag".to_string()),
+        None,
+    )
+}
+
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut r: R, cap: usize) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 8192];
+    loop {
+        match r.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len() < cap {
+                    let take = n.min(cap - out.len());
+                    out.extend_from_slice(&buf[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (out, truncated)
+}
+
+async fn kill_process_group(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Some(pid) = child.id() {
+            let pgid = -(pid as libc::pid_t);
+            // SAFETY: child was spawned into its own process group (`setpgid(0, 0)`).
+            unsafe {
+                libc::kill(pgid, libc::SIGTERM);
+            }
+            if tokio::time::timeout(Duration::from_secs(3), child.wait())
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            unsafe {
+                libc::kill(pgid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+async fn handle_exec(ctx: &OpsContext, args: &Value) -> OpOutcome {
+    let Some(cmd_str) = args.get("cmd").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return OpOutcome::err("exec requires non-empty string 'cmd'", None);
+    };
+    let summary = Some(cmd_str.chars().take(160).collect::<String>());
+
+    let Ok(_permit) = ctx.exec_slots.clone().try_acquire_owned() else {
+        return OpOutcome::err(
+            format!("too many concurrent exec requests (limit {MAX_CONCURRENT_EXEC})"),
+            summary,
+        );
+    };
+
+    let timeout_sec = args
+        .get("timeoutSec")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)
+        .clamp(1, MAX_EXEC_TIMEOUT_SECS);
+    let max_output = args
+        .get("maxOutputBytes")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1024, MAX_EXEC_OUTPUT_BYTES))
+        .unwrap_or(DEFAULT_EXEC_OUTPUT_BYTES);
+
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(cmd_str);
+        // SAFETY: async-signal-safe setpgid(0, 0) puts the command in its own process group,
+        // and clears PR_SET_THP_DISABLE so rescued commands/services do not inherit rescue's THP setting.
+        unsafe {
+            c.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    const PR_SET_THP_DISABLE: libc::c_int = 41;
+                    let _ = libc::prctl(PR_SET_THP_DISABLE, 0, 0, 0, 0);
+                }
+                Ok(())
+            });
+        }
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd.exe");
+        c.args(["/C", cmd_str]);
+        c
+    };
+
+    if let Some(cwd) = args.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        cmd.current_dir(cwd);
+    } else {
+        cmd.current_dir(&ctx.data_dir);
+    }
+    if let Some(env_map) = args.get("env").and_then(Value::as_object) {
+        for (k, v) in env_map {
+            if let Some(vs) = v.as_str() {
+                cmd.env(k, vs);
+            }
+        }
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return OpOutcome::err(format!("spawn failed: {e}"), summary),
+    };
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_task = tokio::spawn(async move {
+        match stdout_pipe {
+            Some(p) => read_capped(p, max_output).await,
+            None => (Vec::new(), false),
+        }
+    });
+    let err_task = tokio::spawn(async move {
+        match stderr_pipe {
+            Some(p) => read_capped(p, max_output).await,
+            None => (Vec::new(), false),
+        }
+    });
+
+    let mut timed_out = false;
+    let status = match tokio::time::timeout(Duration::from_secs(timeout_sec), child.wait()).await {
+        Ok(Ok(s)) => Some(s),
+        Ok(Err(e)) => return OpOutcome::err(format!("wait failed: {e}"), summary),
+        Err(_) => {
+            timed_out = true;
+            kill_process_group(&mut child).await;
+            None
+        }
+    };
+
+    let (stdout_bytes, stdout_trunc) = out_task.await.unwrap_or((Vec::new(), false));
+    let (stderr_bytes, stderr_trunc) = err_task.await.unwrap_or((Vec::new(), false));
+    let exit_code = status.and_then(|s| s.code());
+
+    OpOutcome::ok(
+        json!({
+            "exitCode": exit_code,
+            "timedOut": timed_out,
+            "stdout": String::from_utf8_lossy(&stdout_bytes),
+            "stderr": String::from_utf8_lossy(&stderr_bytes),
+            "stdoutTruncated": stdout_trunc,
+            "stderrTruncated": stderr_trunc,
+        }),
+        summary,
+        exit_code,
+    )
+}
+
+fn handle_file_stat(args: &Value) -> OpOutcome {
+    let Some(path_str) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return OpOutcome::err("file.stat requires 'path'", None);
+    };
+    let summary = Some(path_str.to_string());
+    match fs::symlink_metadata(path_str) {
+        Ok(m) => {
+            let mtime_ms = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64);
+            OpOutcome::ok(
+                json!({
+                    "exists": true,
+                    "isFile": m.is_file(),
+                    "isDir": m.is_dir(),
+                    "isSymlink": m.file_type().is_symlink(),
+                    "size": m.len(),
+                    "mtimeMs": mtime_ms,
+                }),
+                summary,
+                None,
+            )
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OpOutcome::ok(
+            json!({ "exists": false }),
+            summary,
+            None,
+        ),
+        Err(e) => OpOutcome::err(format!("stat failed: {e}"), summary),
+    }
+}
+
+fn handle_file_read(args: &Value) -> OpOutcome {
+    let Some(path_str) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return OpOutcome::err("file.read requires 'path'", None);
+    };
+    let summary = Some(path_str.to_string());
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let max_bytes = args
+        .get("maxBytes")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).min(MAX_RESP_BODY_BYTES))
+        .unwrap_or(MAX_RESP_BODY_BYTES);
+
+    let mut file = match File::open(path_str) {
+        Ok(f) => f,
+        Err(e) => return OpOutcome::err(format!("open failed: {e}"), summary),
+    };
+    let total_size = match file.metadata() {
+        Ok(m) => m.len(),
+        Err(e) => return OpOutcome::err(format!("metadata failed: {e}"), summary),
+    };
+    if offset >= total_size {
+        return OpOutcome {
+            head: ResponseHead::ok_with_body(
+                json!({ "size": total_size, "offset": offset, "bytes": 0, "eof": true }),
+                0,
+            ),
+            body: Vec::new(),
+            summary,
+            exit_code: None,
+        };
+    }
+    if let Err(e) = file.seek(SeekFrom::Start(offset)) {
+        return OpOutcome::err(format!("seek failed: {e}"), summary);
+    }
+    let to_read = ((total_size - offset) as usize).min(max_bytes);
+    let mut buf = vec![0u8; to_read];
+    let mut read_total = 0;
+    while read_total < to_read {
+        match file.read(&mut buf[read_total..]) {
+            Ok(0) => break,
+            Ok(n) => read_total += n,
+            Err(e) => return OpOutcome::err(format!("read failed: {e}"), summary),
+        }
+    }
+    buf.truncate(read_total);
+    let eof = offset + read_total as u64 >= total_size;
+    OpOutcome {
+        head: ResponseHead::ok_with_body(
+            json!({ "size": total_size, "offset": offset, "bytes": read_total, "eof": eof }),
+            read_total,
+        ),
+        body: buf,
+        summary,
+        exit_code: None,
+    }
+}
+
+fn handle_file_write(args: &Value, body: &[u8]) -> OpOutcome {
+    let Some(path_str) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return OpOutcome::err("file.write requires 'path'", None);
+    };
+    if body.len() > MAX_REQ_BODY_BYTES {
+        return OpOutcome::err("body exceeds 64 MiB limit", Some(path_str.to_string()));
+    }
+    let summary = Some(format!("{path_str} ({} B)", body.len()));
+    let path = Path::new(path_str);
+    let Some(parent) = path.parent() else {
+        return OpOutcome::err("path has no parent directory", summary);
+    };
+    if let Err(e) = fs::create_dir_all(parent) {
+        return OpOutcome::err(format!("mkdir failed: {e}"), summary);
+    }
+    let mut rand = [0u8; 8];
+    let _ = getrandom::fill(&mut rand);
+    let tmp = parent.join(format!(
+        ".{}.rescue-{}.tmp",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+        hex::encode(rand)
+    ));
+    let mode = args.get("mode").and_then(Value::as_u64).map(|m| (m & 0o777) as u32);
+
+    let res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(m);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(body)?;
+        f.sync_all()?;
+        drop(f);
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(m));
+        }
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => OpOutcome::ok(json!({ "written": body.len() }), summary, None),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            OpOutcome::err(format!("write failed: {e}"), summary)
+        }
+    }
+}
+
+fn handle_config_patch(ctx: &OpsContext, args: &Value) -> OpOutcome {
+    let Some(patch) = args.get("patch").and_then(Value::as_object) else {
+        return OpOutcome::err("control.config_patch requires object 'patch'", None);
+    };
+    let config_path = ctx.data_dir.join("config.json");
+    let bak_path = ctx.data_dir.join("config.json.bak");
+    let mut obj = if config_path.exists() {
+        let raw = match fs::read_to_string(&config_path) {
+            Ok(s) => s,
+            Err(e) => return OpOutcome::err(format!("read config.json failed: {e}"), None),
+        };
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(Value::Object(map)) => {
+                // Only back up a valid config.json before mutating it.
+                let _ = write_atomic_private(&bak_path, raw.as_bytes());
+                map
+            }
+            _ => return OpOutcome::err("existing config.json is not a valid JSON object", None),
+        }
+    } else {
+        Map::new()
+    };
+
+    for (k, v) in patch {
+        if v.is_null() {
+            obj.remove(k);
+        } else {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+
+    let serialized = match serde_json::to_string_pretty(&Value::Object(obj.clone())) {
+        Ok(s) => format!("{s}\n"),
+        Err(e) => return OpOutcome::err(format!("serialize config.json failed: {e}"), None),
+    };
+    if let Err(e) = write_atomic_private(&config_path, serialized.as_bytes()) {
+        return OpOutcome::err(format!("write config.json failed: {e}"), None);
+    }
+    let keys: Vec<String> = patch.keys().cloned().collect();
+    OpOutcome::ok(
+        json!({ "patchedKeys": keys, "config": Value::Object(obj) }),
+        Some(format!("config_patch: {}", keys.join(","))),
+        None,
+    )
+}
+
+async fn handle_kill_front(ctx: &OpsContext) -> OpOutcome {
+    let pid_path = ctx.data_dir.join("run/front.pid");
+    let Some(pid) = read_trimmed(&pid_path).and_then(|s| s.parse::<i32>().ok()) else {
+        return OpOutcome::ok(json!({ "killed": false, "reason": "no front.pid" }), None, None);
+    };
+    if pid <= 0 || pid as u32 == std::process::id() {
+        return OpOutcome::err("refusing to signal invalid or self pid", None);
+    }
+    if !pid_alive(pid) {
+        return OpOutcome::ok(
+            json!({ "killed": false, "pid": pid, "reason": "not running" }),
+            Some(format!("front pid {pid} already dead")),
+            None,
+        );
+    }
+    #[cfg(unix)]
+    {
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && pid_alive(pid) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut forced = false;
+        if pid_alive(pid) {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+            forced = true;
+        }
+        OpOutcome::ok(
+            json!({ "killed": true, "pid": pid, "forced": forced }),
+            Some(format!("killed front pid {pid} (forced={forced})")),
+            None,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        OpOutcome::err("kill_front not supported on this platform", None)
+    }
+}
+
+async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, String> {
+    if !matches!(action, "status" | "restart" | "stop" | "start") {
+        return Err(format!("unsupported service action: {action}"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Prefer systemd user service if available; fall back to signaling station PID in containers.
+        let check = Command::new("systemctl")
+            .args(["--user", "show-environment"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        if check.map(|s| s.success()).unwrap_or(false) {
+            let out = Command::new("systemctl")
+                .args(["--user", action, "stillfail.service"])
+                .output()
+                .await
+                .map_err(|e| format!("systemctl failed: {e}"))?;
+            return Ok(json!({
+                "backend": "systemd-user",
+                "action": action,
+                "exitCode": out.status.code(),
+                "stdout": String::from_utf8_lossy(&out.stdout),
+                "stderr": String::from_utf8_lossy(&out.stderr),
+            }));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let uid = unsafe { libc::geteuid() };
+        let label = format!("gui/{uid}/fail.still.station");
+        let cmd_args: Vec<String> = match action {
+            "restart" => vec!["kickstart".into(), "-k".into(), label],
+            "status" => vec!["print".into(), label],
+            "stop" => vec!["kill".into(), "SIGTERM".into(), label],
+            "start" => vec!["kickstart".into(), label],
+            _ => unreachable!(),
+        };
+        let out = Command::new("launchctl")
+            .args(&cmd_args)
+            .output()
+            .await
+            .map_err(|e| format!("launchctl failed: {e}"))?;
+        return Ok(json!({
+            "backend": "launchd",
+            "action": action,
+            "exitCode": out.status.code(),
+            "stdout": String::from_utf8_lossy(&out.stdout),
+            "stderr": String::from_utf8_lossy(&out.stderr),
+        }));
+    }
+
+    // Fallback (container/headless): inspect or SIGTERM station PID from run/station.json.
+    let pid = read_json_bounded(&ctx.data_dir.join("run/station.json"), 64 * 1024)
+        .and_then(|v| v.get("pid").and_then(Value::as_i64))
+        .map(|p| p as i32);
+    if action == "status" {
+        return Ok(json!({
+            "backend": "pid",
+            "action": action,
+            "pid": pid,
+            "alive": pid.map(pid_alive),
+        }));
+    }
+    if matches!(action, "stop" | "restart") {
+        #[cfg(unix)]
+        if let Some(p) = pid {
+            if p > 0 && p as u32 != std::process::id() && pid_alive(p) {
+                unsafe {
+                    libc::kill(p, libc::SIGTERM);
+                }
+                return Ok(json!({
+                    "backend": "pid",
+                    "action": action,
+                    "signaledPid": p,
+                }));
+            }
+        }
+    }
+    Err("no OS service manager available for this action".to_string())
+}
+
+async fn handle_service(ctx: &OpsContext, args: &Value) -> OpOutcome {
+    let Some(action) = args.get("action").and_then(Value::as_str) else {
+        return OpOutcome::err("control.service requires 'action'", None);
+    };
+    let summary = Some(format!("service {action}"));
+    match run_service_action(ctx, action).await {
+        Ok(v) => OpOutcome::ok(v, summary, None),
+        Err(e) => OpOutcome::err(e, summary),
+    }
+}
+
+async fn handle_rollback(ctx: &OpsContext, args: &Value) -> OpOutcome {
+    let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+    let restart = args.get("restart").and_then(Value::as_bool).unwrap_or(true);
+    let hold_auto_update = args
+        .get("holdAutoUpdate")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let data = &ctx.data_dir;
+    let lock_dir = data.join("run/install.lock");
+    if lock_dir.exists() && !force {
+        let holder = read_trimmed(&lock_dir.join("pid")).and_then(|s| s.parse::<i32>().ok());
+        if holder.map(pid_alive).unwrap_or(true) {
+            return OpOutcome::err(
+                format!(
+                    "install.lock is held (pid={holder:?}); pass force=true only after confirming no installer runs"
+                ),
+                Some("rollback blocked by install.lock".to_string()),
+            );
+        }
+    }
+
+    let app = data.join("app");
+    let app_old = data.join("app.old");
+    let swap = data.join("app.rescue-swap");
+    if !app_old.is_dir() {
+        return OpOutcome::err("no app.old directory available to roll back to", None);
+    }
+
+    let from_ver = read_trimmed(&app.join("VERSION"));
+    let to_ver = read_trimmed(&app_old.join("VERSION"));
+
+    let stop_result = if restart {
+        Some(run_service_action(ctx, "stop").await.ok())
+    } else {
+        None
+    };
+
+    if swap.exists() {
+        let _ = fs::remove_dir_all(&swap);
+    }
+    if app.exists() {
+        if let Err(e) = fs::rename(&app, &swap) {
+            return OpOutcome::err(format!("rename app -> app.rescue-swap failed: {e}"), None);
+        }
+    }
+    if let Err(e) = fs::rename(&app_old, &app) {
+        if swap.exists() {
+            let _ = fs::rename(&swap, &app);
+        }
+        return OpOutcome::err(format!("rename app.old -> app failed: {e}"), None);
+    }
+    if swap.exists() {
+        if let Err(e) = fs::rename(&swap, &app_old) {
+            return OpOutcome::err(
+                format!("rollback swapped app.old -> app, but restoring old app failed: {e}"),
+                None,
+            );
+        }
+    }
+
+    if hold_auto_update {
+        let _ = handle_config_patch(ctx, &json!({ "patch": { "autoUpdate": false } }));
+    }
+
+    let start_result = if restart {
+        Some(run_service_action(ctx, "start").await.ok())
+    } else {
+        None
+    };
+
+    OpOutcome::ok(
+        json!({
+            "rolledBack": true,
+            "fromVersion": from_ver,
+            "toVersion": to_ver,
+            "holdAutoUpdate": hold_auto_update,
+            "stopResult": stop_result,
+            "startResult": start_result,
+        }),
+        Some(format!("rollback {from_ver:?} -> {to_ver:?}")),
+        None,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_ctx(tag: &str) -> (PathBuf, OpsContext) {
+        let mut r = [0u8; 6];
+        let _ = getrandom::fill(&mut r);
+        let dir = std::env::temp_dir().join(format!("sf-rescue-ops-{tag}-{}", hex::encode(r)));
+        fs::create_dir_all(dir.join("run")).unwrap();
+        let ctx = OpsContext::new(dir.clone(), hex::encode([0x44u8; 32]), "0.1.0-test");
+        (dir, ctx)
+    }
+
+    #[tokio::test]
+    async fn diag_and_file_ops_and_config_patch_and_rollback() {
+        let (dir, ctx) = temp_ctx("all");
+        fs::create_dir_all(dir.join("app")).unwrap();
+        fs::create_dir_all(dir.join("app.old")).unwrap();
+        fs::write(dir.join("app/VERSION"), "0.1.99999\n").unwrap();
+        fs::write(dir.join("app.old/VERSION"), "0.1.99998\n").unwrap();
+        fs::write(dir.join("stillfail.log"), "line1\nline2\n").unwrap();
+        fs::write(dir.join("config.json"), "{\"engine\":\"pion\"}\n").unwrap();
+
+        let diag = dispatch(&ctx, RequestHead { op: "diag".into(), args: json!({}), body_len: 0 }, vec![]).await;
+        assert!(diag.head.ok);
+        let res = diag.head.result.unwrap();
+        assert_eq!(res["appVersion"], "0.1.99999");
+        assert_eq!(res["appOldVersion"], "0.1.99998");
+        assert_eq!(res["logs"]["stillfail"], "line1\nline2\n");
+
+        // file.write + file.read
+        let target = dir.join("note.txt");
+        let w = dispatch(
+            &ctx,
+            RequestHead {
+                op: "file.write".into(),
+                args: json!({ "path": target.to_string_lossy(), "mode": 0o600 }),
+                body_len: 5,
+            },
+            b"hello".to_vec(),
+        )
+        .await;
+        assert!(w.head.ok);
+        let r = dispatch(
+            &ctx,
+            RequestHead {
+                op: "file.read".into(),
+                args: json!({ "path": target.to_string_lossy(), "offset": 1, "maxBytes": 3 }),
+                body_len: 0,
+            },
+            vec![],
+        )
+        .await;
+        assert!(r.head.ok);
+        assert_eq!(r.body, b"ell");
+
+        // config_patch creates .bak and atomically updates
+        let cp = dispatch(
+            &ctx,
+            RequestHead {
+                op: "control.config_patch".into(),
+                args: json!({ "patch": { "engine": "node", "autoUpdate": false } }),
+                body_len: 0,
+            },
+            vec![],
+        )
+        .await;
+        assert!(cp.head.ok);
+        assert!(dir.join("config.json.bak").exists());
+        let cfg: Value = serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(cfg["engine"], "node");
+        assert_eq!(cfg["autoUpdate"], false);
+
+        // rollback blocked when install.lock is held by live pid (our own pid)
+        fs::create_dir_all(dir.join("run/install.lock")).unwrap();
+        fs::write(dir.join("run/install.lock/pid"), format!("{}\n", std::process::id())).unwrap();
+        let blocked = dispatch(
+            &ctx,
+            RequestHead { op: "control.rollback".into(), args: json!({ "restart": false }), body_len: 0 },
+            vec![],
+        )
+        .await;
+        assert!(!blocked.head.ok);
+
+        // removing install.lock allows clean rollback swap
+        fs::remove_dir_all(dir.join("run/install.lock")).unwrap();
+        let rb = dispatch(
+            &ctx,
+            RequestHead { op: "control.rollback".into(), args: json!({ "restart": false }), body_len: 0 },
+            vec![],
+        )
+        .await;
+        assert!(rb.head.ok);
+        assert_eq!(fs::read_to_string(dir.join("app/VERSION")).unwrap().trim(), "0.1.99998");
+        assert_eq!(fs::read_to_string(dir.join("app.old/VERSION")).unwrap().trim(), "0.1.99999");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exec_runs_and_enforces_timeout_and_output_cap() {
+        let (dir, ctx) = temp_ctx("exec");
+        let ok = dispatch(
+            &ctx,
+            RequestHead {
+                op: "exec".into(),
+                args: json!({ "cmd": "printf 'hi-rescue'", "timeoutSec": 5 }),
+                body_len: 0,
+            },
+            vec![],
+        )
+        .await;
+        assert!(ok.head.ok);
+        assert_eq!(ok.head.result.unwrap()["stdout"], "hi-rescue");
+
+        let to = dispatch(
+            &ctx,
+            RequestHead {
+                op: "exec".into(),
+                args: json!({ "cmd": "sleep 30", "timeoutSec": 1 }),
+                body_len: 0,
+            },
+            vec![],
+        )
+        .await;
+        assert!(to.head.ok);
+        assert_eq!(to.head.result.unwrap()["timedOut"], true);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -124,7 +124,7 @@ decide() {
   if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|apps/mbui/(src/host/apple_reports\.m|scripts/ios[_-]reports)|\.github/(mac-release-prebuild|test_mac_release_prebuild)\.sh$|(apps/mbui|libs/ui)/scripts/mac\.sh$)' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then check_mac=true; fi
   # Queue the Rust test shards when their sources, vendored crates or build setup changed.
   check_rust=false
-  if has '^(station/native/(launcher|runner|mesh|screen|screen-linux)/|libs/mesh-transport/|client/(shell|iroh-wasm)/|client/Cargo\.(toml|lock)$|vendor/|\.github/actions/setup-(native-linux|linux|mac)/)'; then check_rust=true; fi
+  if has '^(station/native/(launcher|runner|mesh|rescue|screen|screen-linux)/|libs/mesh-transport/|client/(shell|iroh-wasm)/|client/Cargo\.(toml|lock)$|vendor/|\.github/actions/setup-(native-linux|linux|mac)/)'; then check_rust=true; fi
   # Branch PR gate: real Node Core (empty data dir) + real apps/mbui cold-start smoke (Starting -> Sign in).
   cold_start_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/|shared/|rules/js/|apps/mbui/(src/|moon\.)|libs/ui/(src/|moon\.)|apps/mbui/scripts/cold-start-smoke\.mjs$|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|mbui-moonbit)/)'; then cold_start_smoke=true; fi
