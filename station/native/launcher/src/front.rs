@@ -45,11 +45,11 @@ const ENGINE_MB: &str = "mb";
 const ENGINE_PION: &str = "pion";
 /// Unified default Pion rollout table by installed `<app>/CHANNEL` and canonical target.
 /// Must stay 1:1 with `PION_DEFAULT_TARGETS_BY_CHANNEL` in `station/src/read/reader-select.ts`.
-/// Stage 9B-unix-beta enables `darwin-arm64` and `linux-x64` on `beta`, while keeping `stable`,
-/// `linux-arm64`, `win32-x64`, and missing/unknown `CHANNEL` on `"mb"`.
+/// Every target defaults to Pion on both `beta` and `stable`; missing/unknown `CHANNEL` (dev checkouts)
+/// and unknown targets stay on `"mb"`.
 const PION_DEFAULT_TARGETS_BY_CHANNEL: &[(&str, &[&str])] = &[
-    ("beta", &["darwin-arm64", "linux-x64"]),
-    ("stable", &[]),
+    ("beta", &["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"]),
+    ("stable", &["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"]),
 ];
 /// Persisted default-only Pion crash circuit breaker file under `<data>/run/`.
 const DEMOTED_FILE: &str = "front-pion-demoted.json";
@@ -61,6 +61,11 @@ const DEFAULT_BREAKER_WINDOW_MS: u64 = 5 * 60 * 1000;
 /// Monotonic sequence number for unique atomic temp filenames.
 static DEMOTED_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// How long `--version` capability probing of `stillfail-pion` may take.
+/// macOS verifies a freshly replaced binary on its first run, which right after an update on a loaded
+/// machine can take longer than 3 s. Tests keep 3 s so their `sleep 5` stand-ins still time out.
+#[cfg(not(test))]
+const PROBE_VERSION_WITHIN: Duration = Duration::from_secs(10);
+#[cfg(test)]
 const PROBE_VERSION_WITHIN: Duration = Duration::from_secs(3);
 /// Cooldown after a `--version` probe timeout for the same binary stamp (matches TS 30s cooldown).
 const PROBE_TIMEOUT_COOLDOWN: Duration = Duration::from_secs(30);
@@ -2849,11 +2854,12 @@ mod engine_tests {
 
     #[test]
     fn default_policy_table_and_wildcard_precedence_matrix() {
-        // Stage 9B-unix-beta: beta enables darwin-arm64 and linux-x64; stable, linux-arm64, win32-x64, and missing/unknown stay mb.
+        // Every target defaults to Pion on beta and stable; missing/unknown CHANNEL and unknown targets stay mb.
         let targets = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
+        assert_eq!(default_engine_for(Some("stable"), Some("freebsd-x64"), PION_DEFAULT_TARGETS_BY_CHANNEL), ENGINE_MB);
         for target in targets {
             for ch in [Some("beta"), Some("stable"), Some("nightly"), None] {
-                let expected = if ch == Some("beta") && (target == "darwin-arm64" || target == "linux-x64") {
+                let expected = if ch == Some("beta") || ch == Some("stable") {
                     ENGINE_PION
                 } else {
                     ENGINE_MB

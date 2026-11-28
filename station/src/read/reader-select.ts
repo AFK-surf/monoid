@@ -21,12 +21,12 @@ export type DefaultPolicyTable = Readonly<Record<InstalledChannel, readonly stri
 /**
  * Unified default Pion rollout table by installed `<app>/CHANNEL` and canonical target.
  * Must stay 1:1 with `PION_DEFAULT_TARGETS_BY_CHANNEL` in `station/native/launcher/src/front.rs`.
- * Stage 9B-unix-beta enables `darwin-arm64` and `linux-x64` on `beta`, while keeping `stable`,
- * `linux-arm64`, Windows x64, and missing/unknown `CHANNEL` on `"mb"`.
+ * Every target defaults to Pion on both `beta` and `stable`; missing/unknown `CHANNEL` (dev checkouts)
+ * and unknown targets stay on `"mb"`.
  */
 export const PION_DEFAULT_TARGETS_BY_CHANNEL: DefaultPolicyTable = {
-  beta: ["darwin-arm64", "linux-x64"],
-  stable: [],
+  beta: ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"],
+  stable: ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"],
 };
 
 /**
