@@ -47,10 +47,12 @@ pub fn profiles_list_node(
     }
   }, same=json_opt_same)
   let one = fn() { one_now.get() }
+  let sorting_keys : @signals.Signal[Bool] = @signals.signal(false)
+  let key_order : @signals.Signal[Array[String]?] = @signals.signal(None)
   // (its rows by section, each worked out once for each change of what it reads: the workspace's entries, or the
   // station's own profiles)
   let rows_now : @signals.Computed[Array[Json]] = @signals.computed(fn(_) {
-    if only == "" {
+    let raw = if only == "" {
       items(profiles().value, "items")
     } else {
       match @settings.station_part(core, here(), only, "profiles") {
@@ -58,12 +60,30 @@ pub fn profiles_list_node(
         _ => []
       }
     }
+    pl_apply_key_order(raw, only, key_order.get())
   }, same=jsons_same)
+  let key_keys = fn() -> Array[String] {
+    let out : Array[String] = []
+    for e in rows_now.get() {
+      if text(Some(e), "group") == "key" {
+        out.push(pl_key(only, e))
+      }
+    }
+    out
+  }
+  let manages = fn() {
+    if only == "" {
+      flag(profiles().value, "manages")
+    } else {
+      @settings.manager_of(core, here()) == Some(true)
+    }
+  }
   // (its sections' headings and accounts' rows, each a block by its key, kept by key as its rows change: a block reads
   // its own, told only as that one changes, comes or goes, and none of them works its sections out again: View::keyed_by)
   let parts : @signals.KeyedList[String, (String, PlPart)] = v.keyed_by(
     fn() {
       let out : Array[(String, PlPart)] = []
+      let can_manage = manages()
       for g in pl_groups(rows_now.get()) {
         let grp = @sfbase.quota_compact_group(
           v,
@@ -79,10 +99,12 @@ pub fn profiles_list_node(
             }
           }),
         )
-        out.push(("g/" + g.0, PlGroup(g.1)))
+        let key_sortable = g.0 == "key" && g.2.length() >= 2 && can_manage
+        out.push((if key_sortable { "g/key/sort" } else { "g/" + g.0 }, PlGroup(g.1)))
+        let pfx = if key_sortable { "pk/" } else { "p/" }
         for i, e in g.2 {
-          let k = "p/" + g.0 + "/" + pl_key(only, e)
-          let prev = if i > 0 { Some("p/" + g.0 + "/" + pl_key(only, g.2[i - 1])) } else { None }
+          let k = pfx + g.0 + "/" + pl_key(only, e)
+          let prev = if i > 0 { Some(pfx + g.0 + "/" + pl_key(only, g.2[i - 1])) } else { None }
           out.push((k, PlRow(e, @sf.card_piece_of(i, g.2.length()), prev, grp)))
         }
       }
@@ -108,12 +130,30 @@ pub fn profiles_list_node(
       []
     }
   }
-  let manages = fn() {
-    if only == "" {
-      flag(profiles().value, "manages")
-    } else {
-      @settings.manager_of(core, here()) == Some(true)
+  let can_sort_keys = fn() { manages() && key_keys().length() >= 2 }
+  let move_key = fn(from : Int, to : Int) {
+    let ks = @signals.untracked(key_keys)
+    if from < 0 || to < 0 || from >= ks.length() || to >= ks.length() || from == to {
+      return
     }
+    let next = ks.copy()
+    let item = next.remove(from)
+    next.insert(to, item)
+    key_order.set(Some(next))
+    let params = if only == "" {
+      obj([("scope", str(@signals.untracked(here).workspace)), ("keys", Json::array(next.map(Json::string)))])
+    } else {
+      obj([("station", str(only)), ("keys", Json::array(next.map(Json::string)))])
+    }
+    (core.call)("profiles.reorder", params, fn(res) {
+      match res {
+        Ok(_) => ()
+        Err(e) => {
+          key_order.set(None)
+          (core.say)(@settings.error_text(e))
+        }
+      }
+    })
   }
   let add = fn() {
     if only == "" {
@@ -340,9 +380,64 @@ pub fn profiles_list_node(
           }
           // (its name alone, each account's mark its row's, as the sidebar's rows have it, a station's as the
           // workspace's: a group of keys holds several vendors'; the user, 2026-11-14 and 2026-11-26)
-          @sf.section_heading_node(b, title)
+          if k == "g/key/sort" {
+            @sf.section_heading_with_ends_node(
+              b,
+              title,
+              note=fn() {
+                if sorting_keys.get() {
+                  @sf.t("web-pages.profiles.priority.hint")
+                } else {
+                  ""
+                }
+              },
+              fn(e) {
+                @sf.words_button_node(
+                  e,
+                  fn() {
+                    if sorting_keys.get() {
+                      @sf.t("web-pages.profiles.priority.done")
+                    } else {
+                      @sf.t("web-pages.profiles.priority.sort")
+                    }
+                  },
+                  fn() {
+                    if sorting_keys.get() {
+                      @ui.text_style(size=Meta, weight=Medium, color=AccentText, wrap=false)
+                    } else {
+                      @ui.text_style(size=Meta, weight=Medium, color=Muted, wrap=false)
+                    }
+                  },
+                  fn() {
+                    let next = !@signals.untracked(fn() { sorting_keys.get() })
+                    sorting_keys.set(next)
+                    if !next {
+                      key_order.set(None)
+                    }
+                  },
+                )
+                |> ignore
+              },
+            )
+          } else {
+            @sf.section_heading_node(b, title)
+          }
         }
-        k if k.has_prefix("p/") => pl_row_block(b, core, only, parts, tips, fn() { k }, row_lit)
+        k if k.has_prefix("p/") || k.has_prefix("pk/") =>
+          pl_row_block(
+            b,
+            core,
+            only,
+            parts,
+            tips,
+            fn() { k },
+            row_lit,
+            sortable_key=k.has_prefix("pk/"),
+            sorting_keys=fn() { sorting_keys.get() },
+            can_sort_keys~,
+            key_keys~,
+            move_key~,
+          )
         k if k.has_prefix("o/") => {
           let station = k.exact_view(start=2).to_owned()
           let sv = @signals.computed(fn(_) {
@@ -374,7 +469,21 @@ pub fn profiles_list_node(
     back_as=fn() { if only == "" { "" } else { text(one(), "name") } },
     // (an account's row put by as it leaves what shows and taken by the next, reading the key it shows now)
     reused=fn(k) { if k.has_prefix("p/") { Some(0) } else { None } },
-    make_reused=fn(b, _, key) { pl_row_block(b, core, only, parts, tips, key, row_lit) },
+    make_reused=fn(b, _, key) {
+      pl_row_block(
+        b,
+        core,
+        only,
+        parts,
+        tips,
+        key,
+        row_lit,
+        sorting_keys=fn() { sorting_keys.get() },
+        can_sort_keys~,
+        key_keys~,
+        move_key~,
+      )
+    },
   )
 }
 
@@ -432,6 +541,52 @@ fn pl_groups(list : Array[Json]) -> Array[(String, String, Array[Json])] {
 }
 
 ///|
+/// Reorders `key` group rows according to an optimistic `order` list of keys.
+fn pl_apply_key_order(rows : Array[Json], only : String, order : Array[String]?) -> Array[Json] {
+  match order {
+    None => rows
+    Some(wanted) => {
+      let by : Map[String, Json] = Map([])
+      for r in rows {
+        if text(Some(r), "group") == "key" {
+          by[pl_key(only, r)] = r
+        }
+      }
+      if by.length() == 0 {
+        return rows
+      }
+      let ordered : Array[Json] = []
+      let seen : Map[String, Bool] = Map([])
+      for k in wanted {
+        match by.get(k) {
+          Some(r) => {
+            ordered.push(r)
+            seen[k] = true
+          }
+          None => ()
+        }
+      }
+      for r in rows {
+        if text(Some(r), "group") == "key" && !seen.contains(pl_key(only, r)) {
+          ordered.push(r)
+        }
+      }
+      let out : Array[Json] = []
+      let mut ki = 0
+      for r in rows {
+        if text(Some(r), "group") == "key" {
+          out.push(ordered[ki])
+          ki += 1
+        } else {
+          out.push(r)
+        }
+      }
+      out
+    }
+  }
+}
+
+///|
 /// Block `key()` of the profiles' list ("p/<group>/<key>"), the key it shows now: an account's row, a piece of its
 /// section's card, as it is now (as it was last, while it goes).
 fn pl_row_block(
@@ -442,6 +597,11 @@ fn pl_row_block(
   tips : @sf.TipLayer,
   key : () -> String,
   row_lit : @sf.CardRowLit,
+  sortable_key? : Bool = false,
+  sorting_keys~ : () -> Bool,
+  can_sort_keys~ : () -> Bool,
+  key_keys~ : () -> Array[String],
+  move_key~ : (Int, Int) -> Unit,
 ) -> Unit {
   let last : Ref[(Json, @sf.CardPiece, String?, @sfbase.QuotaCompactGroup)?] = Ref(None)
   let now = @signals.computed(fn(_) {
@@ -470,9 +630,36 @@ fn pl_row_block(
   @sf.card_piece_node(b, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
     @sf.card_sep_node(card, piece, lit=row_lit, key_now=key, prev_key~)
     if only == "" {
-      pl_account_row_node(card, core, fn() { row_now.get() }, tips, group~, lit=row_lit, key_now=key)
+      pl_account_row_node(
+        card,
+        core,
+        fn() { row_now.get() },
+        tips,
+        group~,
+        lit=row_lit,
+        key_now=key,
+        sortable_key~,
+        sorting_keys~,
+        can_sort_keys~,
+        key_keys~,
+        move_key~,
+      )
     } else {
-      pl_station_row_node(card, core, only, fn() { row_now.get() }, tips, group~, lit=row_lit, key_now=key)
+      pl_station_row_node(
+        card,
+        core,
+        only,
+        fn() { row_now.get() },
+        tips,
+        group~,
+        lit=row_lit,
+        key_now=key,
+        sortable_key~,
+        sorting_keys~,
+        can_sort_keys~,
+        key_keys~,
+        move_key~,
+      )
     }
   })
 }
@@ -502,9 +689,29 @@ fn pl_account_row_node(
   group? : () -> @sfbase.QuotaCompactGroup,
   lit? : @sf.CardRowLit,
   key_now? : () -> String,
+  sortable_key? : Bool = false,
+  sorting_keys? : () -> Bool = fn() { false },
+  can_sort_keys? : () -> Bool = fn() { false },
+  key_keys? : () -> Array[String] = fn() { [] },
+  move_key? : (Int, Int) -> Unit = fn(_, _) {  },
 ) -> Unit {
   let p = fn() { field(ev(), "profile") }
   let usable = fn() { flag(ev(), "usable") }
+  let is_key = fn() { text(ev(), "group") == "key" }
+  let rank = fn() -> (Int, Int) {
+    if !is_key() {
+      return (-1, 0)
+    }
+    let ks = key_keys()
+    let k = text(ev(), "key")
+    for i, x in ks {
+      if x == k {
+        return (i, ks.length())
+      }
+    }
+    (-1, ks.length())
+  }
+  let sorting_this = fn() { !sample && is_key() && sorting_keys() && rank().0 >= 0 }
   let state = fn() { field(ev(), "state") }
   let quota = fn() { field(p(), "quota") }
   let windows = fn() { usable() && @sfbase.has_quota(quota()) }
@@ -555,6 +762,9 @@ fn pl_account_row_node(
     }
   }
   let press = fn() {
+    if @signals.untracked(sorting_this) {
+      return
+    }
     let e = @signals.untracked(ev)
     (core.push)(Profile(text(e, "station"), text(field(e, "profile"), "id")))
   }
@@ -576,11 +786,17 @@ fn pl_account_row_node(
           "" => text(e, "title")
           n => n
         }
-        pl_menu(fn() { (core.push)(Profile(text(e, "station"), text(field(e, "profile"), "id"))) }, named, m)
+        let rk = if @signals.untracked(is_key) && @signals.untracked(can_sort_keys) {
+          Some(@signals.untracked(rank))
+        } else {
+          None
+        }
+        pl_menu(fn() { (core.push)(Profile(text(e, "station"), text(field(e, "profile"), "id"))) }, named, m, rank=rk, move_key~)
       })
       |> ignore
     }
-    // Line 1: 20x20 mark box, name + droppable plan tag, and silent right status dot only when abnormal/unusable
+    // Line 1: 20x20 mark box, name + droppable plan tag, and silent right status dot or sort controls
+    let is_key_row = sortable_key
     row.box(fn(head) {
       @sf.style_node(head, fn() { pl_head })
       head.box(fn(m) {
@@ -588,6 +804,15 @@ fn pl_account_row_node(
         @sfbase.provider_mark_node(m, fn() { (text(p(), "runtime"), text(field(p(), "access"), "kind"), text(p(), "providerMark")) }, pl_logo)
       })
       |> ignore
+      if is_key_row {
+        head.show(at_once=true, sorting_this, fn(rk) {
+          rk.shrink(Is(0.0)).min_width(Is(Some(14.0))) |> ignore
+          @sf.words_node(rk, fn() { (rank().0 + 1).to_string() }, fn() {
+            @ui.text_style(size=Caption, weight=Medium, color=Muted, tabular=true, wrap=false)
+          })
+          |> ignore
+        })
+      }
       head.box(fn(n) {
         @sf.style_node(n, fn() { pl_name_row })
         n.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).fits(Is(true)) |> ignore
@@ -595,14 +820,56 @@ fn pl_account_row_node(
         .shrink(Is(1.0))
         .min_width(Is(Some(0.0)))
         |> ignore
-        n.show(at_once=true, fn() { plan_tag() != "" }, fn(a) {
+        n.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && plan_tag() != "" }, fn(a) {
           a.drops(Is(pl_drop_plan)) |> ignore
           @sf.row_tag_node(a, plan_tag)
         })
       })
       |> ignore
       if !sample {
-        head.show(at_once=true, fn() { state_tone() >= 1 || !usable() }, fn(dot) {
+        if is_key_row {
+          head.show(at_once=true, sorting_this, fn(btns) {
+            btns.row(Is(true)).gap(Is(4.0)).lines_up(Is(Some(Middle))) |> ignore
+            @sf.icon_button_node(
+              btns,
+              "arrow-up",
+              fn() { @sf.t("web-pages.profiles.priority.moveUp") },
+              fn() {
+                let (idx, _) = @signals.untracked(rank)
+                if idx > 0 {
+                  move_key(idx, idx - 1)
+                }
+              },
+              tips~,
+              size=36.0,
+              icon_size=16.0,
+              grounded=false,
+              disabled=fn() { rank().0 <= 0 },
+            )
+            |> ignore
+            @sf.icon_button_node(
+              btns,
+              "arrow-down",
+              fn() { @sf.t("web-pages.profiles.priority.moveDown") },
+              fn() {
+                let (idx, total) = @signals.untracked(rank)
+                if idx >= 0 && idx + 1 < total {
+                  move_key(idx, idx + 1)
+                }
+              },
+              tips~,
+              size=36.0,
+              icon_size=16.0,
+              grounded=false,
+              disabled=fn() {
+                let (idx, total) = rank()
+                idx < 0 || idx + 1 >= total
+              },
+            )
+            |> ignore
+          })
+        }
+        head.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && (state_tone() >= 1 || !usable()) }, fn(dot) {
           @sf.state_dot_node(
             dot,
             fn() {
@@ -679,9 +946,29 @@ fn pl_station_row_node(
   group? : () -> @sfbase.QuotaCompactGroup,
   lit? : @sf.CardRowLit,
   key_now? : () -> String,
+  sortable_key? : Bool = false,
+  sorting_keys? : () -> Bool = fn() { false },
+  can_sort_keys? : () -> Bool = fn() { false },
+  key_keys? : () -> Array[String] = fn() { [] },
+  move_key? : (Int, Int) -> Unit = fn(_, _) {  },
 ) -> Unit {
   let id = fn() { text(pv(), "id") }
   let name = fn() { text(pv(), "name") }
+  let is_key = fn() { text(pv(), "group") == "key" }
+  let rank = fn() -> (Int, Int) {
+    if !is_key() {
+      return (-1, 0)
+    }
+    let ks = key_keys()
+    let k = id()
+    for i, x in ks {
+      if x == k {
+        return (i, ks.length())
+      }
+    }
+    (-1, ks.length())
+  }
+  let sorting_this = fn() { is_key() && sorting_keys() && rank().0 >= 0 }
   let plan_tag = fn() { pl_plan_tag(pv()) }
   let on = fn() { [("station", station), ("id", id())] }
   let calls = ["profile.check", "profile.quota"]
@@ -713,7 +1000,12 @@ fn pl_station_row_node(
       }
     }
   }
-  let press = fn() { (core.push)(Profile(station, @signals.untracked(id))) }
+  let press = fn() {
+    if @signals.untracked(sorting_this) {
+      return
+    }
+    (core.push)(Profile(station, @signals.untracked(id)))
+  }
   r.box(fn(row) {
     row.transitions_only() |> ignore
     @sf.style_node(row, fn() { pl_row_multi })
@@ -724,8 +1016,17 @@ fn pl_station_row_node(
     }
     @sf.hover_ground_node(row)
     @sf.rippled_node(row, press, @sf.row_corner, name)
-    row.on_menu(fn(m) { pl_menu(press, text(@signals.untracked(pv), "name"), m) }) |> ignore
-    // Line 1: mark, name + droppable plan tag, right-aligned doing mark
+    row.on_menu(fn(m) {
+      let rk = if @signals.untracked(is_key) && @signals.untracked(can_sort_keys) {
+        Some(@signals.untracked(rank))
+      } else {
+        None
+      }
+      pl_menu(press, text(@signals.untracked(pv), "name"), m, rank=rk, move_key~)
+    })
+    |> ignore
+    // Line 1: mark, name + droppable plan tag, right-aligned sort controls or doing mark
+    let is_key_row = sortable_key
     row.box(fn(head) {
       @sf.style_node(head, fn() { pl_head })
       head.box(fn(m) {
@@ -733,17 +1034,68 @@ fn pl_station_row_node(
         @sfbase.provider_mark_node(m, fn() { (text(pv(), "runtime"), text(field(pv(), "access"), "kind"), text(pv(), "providerMark")) }, pl_logo)
       })
       |> ignore
+      if is_key_row {
+        head.show(at_once=true, sorting_this, fn(rk) {
+          rk.shrink(Is(0.0)).min_width(Is(Some(14.0))) |> ignore
+          @sf.words_node(rk, fn() { (rank().0 + 1).to_string() }, fn() {
+            @ui.text_style(size=Caption, weight=Medium, color=Muted, tabular=true, wrap=false)
+          })
+          |> ignore
+        })
+      }
       head.box(fn(n) {
         @sf.style_node(n, fn() { pl_name_row })
         n.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).fits(Is(true)) |> ignore
         @sf.words_node(n, name, fn() { pl_name }).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-        n.show(at_once=true, fn() { plan_tag() != "" }, fn(a) {
+        n.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && plan_tag() != "" }, fn(a) {
           a.drops(Is(pl_drop_plan)) |> ignore
           @sf.row_tag_node(a, plan_tag)
         })
       })
       |> ignore
-      head.show(at_once=true, fn() { is_doing(core, calls, on()) || failed_of(core, calls, on()) is Some(_) }, fn(t) {
+      if is_key_row {
+        head.show(at_once=true, sorting_this, fn(btns) {
+          btns.row(Is(true)).gap(Is(4.0)).lines_up(Is(Some(Middle))) |> ignore
+          @sf.icon_button_node(
+            btns,
+            "arrow-up",
+            fn() { @sf.t("web-pages.profiles.priority.moveUp") },
+            fn() {
+              let (idx, _) = @signals.untracked(rank)
+              if idx > 0 {
+                move_key(idx, idx - 1)
+              }
+            },
+            tips~,
+            size=36.0,
+            icon_size=16.0,
+            grounded=false,
+            disabled=fn() { rank().0 <= 0 },
+          )
+          |> ignore
+          @sf.icon_button_node(
+            btns,
+            "arrow-down",
+            fn() { @sf.t("web-pages.profiles.priority.moveDown") },
+            fn() {
+              let (idx, total) = @signals.untracked(rank)
+              if idx >= 0 && idx + 1 < total {
+                move_key(idx, idx + 1)
+              }
+            },
+            tips~,
+            size=36.0,
+            icon_size=16.0,
+            grounded=false,
+            disabled=fn() {
+              let (idx, total) = rank()
+              idx < 0 || idx + 1 >= total
+            },
+          )
+          |> ignore
+        })
+      }
+      head.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && (is_doing(core, calls, on()) || failed_of(core, calls, on()) is Some(_)) }, fn(t) {
         @sf.style_node(t, fn() { pl_tail }, in_row=true)
         doing_mark_node(t, fn() { is_doing(core, calls, on()) }, fn() { failed_of(core, calls, on()) }, tips~)
       })
@@ -787,14 +1139,31 @@ fn pl_station_row_node(
 
 ///|
 /// An account's row menu at the pointer's other button's press `m`: its page opened (`open`), its `name` copied.
-fn pl_menu(open : () -> Unit, name : String, m : @view.Menu) -> Unit {
-  @sf.menu(
-    [
-      Some(@sf.menu_item_of(@sf.t("web-pages.rowMenu.open"), open, icon="arrow-up-right")),
-      copy_item("web-pages.rowMenu.copyName", name),
-    ].filter(fn(i) { i is Some(_) }),
-    from=@sf.at_point(m.wx, m.wy),
-  )
+fn pl_menu(
+  open : () -> Unit,
+  name : String,
+  m : @view.Menu,
+  rank? : (Int, Int)? = None,
+  move_key? : (Int, Int) -> Unit = fn(_, _) {  },
+) -> Unit {
+  let items : Array[@sf.MenuItem?] = [
+    Some(@sf.menu_item_of(@sf.t("web-pages.rowMenu.open"), open, icon="arrow-up-right")),
+    copy_item("web-pages.rowMenu.copyName", name),
+  ]
+  match rank {
+    Some((idx, total)) if idx >= 0 && total >= 2 => {
+      items.push(None)
+      if idx > 0 {
+        items.push(Some(@sf.menu_item_of(@sf.t("web-pages.profiles.priority.moveTop"), fn() { move_key(idx, 0) }, icon="arrow-up")))
+        items.push(Some(@sf.menu_item_of(@sf.t("web-pages.profiles.priority.moveUp"), fn() { move_key(idx, idx - 1) }, icon="arrow-up")))
+      }
+      if idx + 1 < total {
+        items.push(Some(@sf.menu_item_of(@sf.t("web-pages.profiles.priority.moveDown"), fn() { move_key(idx, idx + 1) }, icon="arrow-down")))
+      }
+    }
+    _ => ()
+  }
+  @sf.menu(items, from=@sf.at_point(m.wx, m.wy))
 }
 
 ///|

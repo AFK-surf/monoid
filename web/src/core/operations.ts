@@ -100,6 +100,7 @@ export interface OperationParams {
   "profile.add": { runtime?: string | null | undefined; access?: unknown };
   "profile.useMachineLogin": { runtime?: string | null | undefined };
   "profile.put": { id: string; input?: unknown };
+  "profile.setPriorities": { priorities: unknown };
   "profile.addModel": { id: string; model: string };
   "profile.delete": { id: string };
   "profile.share": { id: string; on?: boolean | null | undefined; allow?: string[] | null | undefined; allowAuto?: boolean | null | undefined; among?: string[] | null | undefined };
@@ -323,6 +324,7 @@ export function bindStationOperations(call: Call) {
     profileAdd: <T = unknown>(params: OperationParams["profile.add"] = {}) => call("profile.add", params) as Promise<T>,
     profileUseMachineLogin: <T = unknown>(params: OperationParams["profile.useMachineLogin"] = {}) => call("profile.useMachineLogin", params) as Promise<T>,
     profilePut: <T = unknown>(params: OperationParams["profile.put"]) => call("profile.put", params) as Promise<T>,
+    profileSetPriorities: <T = unknown>(params: OperationParams["profile.setPriorities"]) => call("profile.setPriorities", params) as Promise<T>,
     profileAddModel: <T = unknown>(params: OperationParams["profile.addModel"]) => call("profile.addModel", params) as Promise<T>,
     profileDelete: <T = unknown>(params: OperationParams["profile.delete"]) => call("profile.delete", params) as Promise<T>,
     profileShare: <T = unknown>(params: OperationParams["profile.share"]) => call("profile.share", params) as Promise<T>,

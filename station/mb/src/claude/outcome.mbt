@@ -144,6 +144,17 @@ fn account_restricted(lower : String) -> Bool {
 }
 
 ///|
+/// Phrases indicating an API key / pay-as-you-go provider ran out of credits or balance (HTTP 402 or text).
+/// Checked before `auth` so messages like "API key has insufficient credits" classify as `rate_limit`.
+fn credit_limit_phrases() -> Array[String] {
+  [
+    "credit balance", "insufficient credits", "insufficient balance", "insufficient quota", "insufficient_quota",
+    "insufficient funds", "out of credits", "no credits", "not enough credits", "payment required",
+    "billing hard limit", "exceeded your current quota", "more credits", "fewer max_tokens", "add credits",
+  ]
+}
+
+///|
 /// claude.ts `classifyResult`: what failed a turn whose result was an error, by what it said.
 pub fn classify_result(text : String) -> String {
   let lower = @jscase.lower(text)
@@ -152,11 +163,14 @@ pub fn classify_result(text : String) -> String {
   if refused(text) {
     return "refused"
   }
+  if word("402") || credit_limit_phrases().iter().any(says) {
+    return "rate_limit"
+  }
   if word("401") || word("403") || says("authenticat") || says("api key") || account_restricted(lower) {
     return "auth"
   }
   if word("429") ||
-    ["rate limit", "rate-limit", "rate_limit", "ratelimit", "usage limit", "credit balance"].iter().any(says) ||
+    ["rate limit", "rate-limit", "rate_limit", "ratelimit", "usage limit"].iter().any(says) ||
     ["session", "weekly", "daily"].iter().any(window => says("hit your \{window} limit")) ||
     hourly_limit(lower) ||
     named_limit(lower) ||
@@ -206,7 +220,7 @@ pub fn failure_of(
     "not authorized in this region",
   ]
   let block_page = ["<html", "<!doctype html", "attention required", "just a moment", "cloudflare"]
-  let limit = ["rate limit", "rate_limit", "quota", "usage limit", "limit reached", "resource_exhausted", "too many requests", "credit balance"]
+  let limit = ["rate limit", "rate_limit", "quota", "usage limit", "limit reached", "resource_exhausted", "too many requests"] + credit_limit_phrases()
   let auth = auth + extra_auth
   let limit = limit + extra_limit
   if word("401") || auth_codes.iter().any(word) {
@@ -223,7 +237,7 @@ pub fn failure_of(
       "denied"
     }
   }
-  if word("429") || limit_codes.iter().any(word) {
+  if word("402") || word("429") || limit_codes.iter().any(word) {
     return "rate_limit"
   }
   if word("529") {
@@ -234,6 +248,9 @@ pub fn failure_of(
   }
   if says("forbidden") {
     return "denied"
+  }
+  if credit_limit_phrases().iter().any(says) {
+    return "rate_limit"
   }
   if auth.iter().any(says) {
     return "auth"

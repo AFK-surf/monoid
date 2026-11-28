@@ -654,6 +654,74 @@ export class ViewCalls {
         return yield* settle(result);
       });
     };
+    handlers.profilesReorder = (_inner, call, progress, at, ctx) => {
+      const c = call as Of<"profilesReorder">;
+      const self = this;
+      return Effect.gen(function* () {
+        // Group `{ profileId: priorityRank }` by target station.
+        const byStation = new Map<string, Record<string, number>>();
+        const push = (station: string, id: string, rank: number) => {
+          if (station === "" || id === "") return;
+          let map = byStation.get(station);
+          if (!map) {
+            map = {};
+            byStation.set(station, map);
+          }
+          map[id] = rank;
+        };
+        if (c.station !== null) {
+          for (let i = 0; i < c.keys.length; i++) push(c.station, c.keys[i]!, i);
+        } else {
+          const whole = self.#views.ok({ topic: "profilesWhole", scope: c.scope });
+          const items = arr(get(whole, "items"));
+          const byKey = new Map<string, J>();
+          for (const item of items) {
+            const k = get(item, "key");
+            if (typeof k === "string") byKey.set(k, item);
+          }
+          for (let i = 0; i < c.keys.length; i++) {
+            const item = byKey.get(c.keys[i]!);
+            if (!item) continue;
+            const members = arr(get(item, "members"));
+            let added = false;
+            for (const m of members) {
+              if (get(m, "role") === "user") continue;
+              const st = get(m, "station");
+              const pid = get(m, "profileId");
+              if (typeof st === "string" && typeof pid === "string" && pid !== "" && get(m, "online") === true) {
+                push(st, pid, i);
+                added = true;
+              }
+            }
+            if (!added && get(item, "editable") === true) {
+              const st = get(item, "station");
+              const pid = get(get(item, "profile"), "id");
+              if (typeof st === "string" && typeof pid === "string" && pid !== "") push(st, pid, i);
+            }
+          }
+        }
+        let updated = 0;
+        for (const [station, priorities] of byStation) {
+          const batchOp = yield* request("profile.setPriorities", { station, priorities });
+          const batchRes = yield* Effect.result(handlers.op!(inner, { kind: "op", op: batchOp }, progress, at, ctx));
+          if (batchRes._tag === "Success") {
+            updated += Object.keys(priorities).length;
+            continue;
+          }
+          // Older stations that don't expose PUT /profiles/priorities return 404: fall back to PUT /profiles/:id.
+          if (batchRes.failure.code === "http" && batchRes.failure.status === 404) {
+            for (const [id, priority] of Object.entries(priorities)) {
+              const singleOp = yield* request("profile.put", { station, id, input: { priority } });
+              yield* handlers.op!(inner, { kind: "op", op: singleOp }, progress, at, ctx);
+              updated += 1;
+            }
+            continue;
+          }
+          return yield* Effect.fail(batchRes.failure);
+        }
+        return { updated };
+      });
+    };
     handlers.chatTabs = (_inner, call) => {
       const c = call as Of<"chatTabs">;
       return Effect.try({

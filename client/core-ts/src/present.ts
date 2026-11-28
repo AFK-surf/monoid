@@ -1593,9 +1593,30 @@ function overview(value: J, c: Clock, station: string | null): J {
   const updates = arr(v.updates);
   if (updates) v.updates = updates.map((u) => software(get(u, "id") === "station" ? { ...u, name: "Station" } : u));
   const listed = arr(v.profiles);
-  // A stable sort: by kind of account (a station's list is a section each), those in trouble first in each.
+  // A stable sort: by kind of account (a station's list is a section each). API keys follow explicit priority (unset last, then name);
+  // other account kinds put those in trouble first.
   const kindOf = (p: J) => PROFILE_GROUPS.indexOf(get(p, "group"));
-  const profiles = listed?.map(profile).sort((a, b) => kindOf(a) - kindOf(b) || Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null));
+  const keyPrio = (p: J) => {
+    const n = get(p, "priority");
+    return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
+  };
+  const profiles = listed?.map(profile).sort((a, b) => {
+    const byKind = kindOf(a) - kindOf(b);
+    if (byKind !== 0) return byKind;
+    if (get(a, "group") === "key") {
+      const pa = keyPrio(a);
+      const pb = keyPrio(b);
+      if (pa !== pb) return pa < pb ? -1 : 1;
+      if (pa === Number.POSITIVE_INFINITY) {
+        const byTrouble = Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
+        if (byTrouble !== 0) return byTrouble;
+      }
+      const na = String(get(a, "name") ?? "");
+      const nb = String(get(b, "name") ?? "");
+      return na < nb ? -1 : na > nb ? 1 : 0;
+    }
+    return Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
+  });
   if (profiles) v.profiles = profiles;
   const logins = arr(v.machineLogins);
   if (logins) v.machineLogins = loginsOffered(logins, profiles ?? []);

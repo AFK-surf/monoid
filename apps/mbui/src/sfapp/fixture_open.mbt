@@ -847,6 +847,9 @@ pub fn open_mode(mode : String) -> Unit {
     // the profiles' place with Willow's own Codex login offered with its allowance (settings-profiles-offer's)
     @settings.fixture_page("settings-profiles-offer") |> ignore
     app.nav.replace(Place("profiles"))
+  } else if mode == "place-profiles-keys" {
+    @settings.fixture_page("settings-profiles-keys") |> ignore
+    app.nav.replace(Place("profiles"))
   } else if mode == "place-profiles-sum-a" {
     @settings.fixture_page("settings-profiles-sum-a") |> ignore
     app.nav.replace(Place("profiles"))

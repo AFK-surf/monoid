@@ -309,17 +309,58 @@ export function models(overview: J, now: number): J[] {
     const i = RUNTIMES.indexOf(r);
     return i < 0 ? Number.MAX_SAFE_INTEGER : i;
   };
+  // Subscriptions / included plans always rank ahead of pay-as-you-go API keys; among API keys, smaller explicit
+  // priority wins so selecting a model served by multiple providers across runtimes defaults to the top-priority key.
+  const isSubscription = (p: J) => {
+    const a = get(p, "access");
+    const kind = str(get(a, "kind"));
+    return kind === "subscription" || get(a, "login") === true;
+  };
+  const keyPrio = (p: J) => {
+    const n = get(p, "priority");
+    return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
+  };
+  const compareProfiles = (a: J, b: J) => {
+    const sa = isSubscription(a);
+    const sb = isSubscription(b);
+    if (sa !== sb) return sa ? -1 : 1;
+    if (!sa && !sb) {
+      const pa = keyPrio(a);
+      const pb = keyPrio(b);
+      if (pa !== pb) return pa < pb ? -1 : 1;
+    }
+    return 0;
+  };
+  const bestRank = (list: J[]): [number, number] => {
+    let tier = 2;
+    let prio = Number.POSITIVE_INFINITY;
+    for (const p of list) {
+      const t = isSubscription(p) ? 0 : 1;
+      const pr = t === 0 ? 0 : keyPrio(p);
+      if (t < tier || (t === tier && pr < prio)) {
+        tier = t;
+        prio = pr;
+      }
+    }
+    return [tier, prio];
+  };
   const keys = sortedSet(new Set(on.keys())).sort(model.compareOrder);
   return keys.map((key) => {
     const { runtimes: rs, backs, ids, profiles } = on.get(key)!;
     const [m, spelled] = spellings(key, ids);
-    const rts = sortedSet(rs).sort((a, b) => order(a) - order(b));
+    const rts = sortedSet(rs).sort((a, b) => {
+      const [ta, pa] = bestRank(profiles.get(a) ?? []);
+      const [tb, pb] = bestRank(profiles.get(b) ?? []);
+      if (ta !== tb) return ta - tb;
+      if (pa !== pb) return pa < pb ? -1 : 1;
+      return order(a) - order(b);
+    });
     const spent = backs.every((b) => b !== null) ? backs.reduce<number>((min, b) => Math.min(min, b as number), Infinity) : null;
     const efforts: Record<string, J> = {};
     const contexts: Record<string, number[]> = {};
     const accounts: Record<string, J> = {};
     for (const r of rts) {
-      const offered = profiles.get(r) ?? [];
+      const offered = [...(profiles.get(r) ?? [])].sort(compareProfiles);
       efforts[r] = commonEfforts(offered, r, m);
       contexts[r] = contextSteps(overview, r, spelled);
       accounts[r] = profileLines(offered, r, m, null, now);

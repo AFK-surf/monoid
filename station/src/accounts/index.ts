@@ -134,7 +134,7 @@ export type AccountsDeps = {
   /// Starts reviewing the done chats no decision has answered (review.ts): how many, or null without a usable model.
   reviewUndecided?: () => number | null | Promise<number | null>;
   hub?: {
-    accounts: { setHealth(health: (id: string) => ProfileHealth): void; healthOf(id: string): ProfileHealth; setRecheck?(recheck: (id: string, force?: boolean, reason?: string) => Promise<unknown>): void; setQuotaAgain?(read: (id: string) => Promise<unknown>): void };
+    accounts: { setHealth(health: (id: string) => ProfileHealth): void; healthOf(id: string): ProfileHealth; setRecheck?(recheck: (id: string, force?: boolean, reason?: string) => Promise<unknown>): void; setQuotaAgain?(read: (id: string) => Promise<unknown>): void; clearCreditCooldown?(id: string): void };
     /// A profile was deleted: its sessions are taken on by another, or stopped.
     profileGone?(id: string): Promise<void>;
     /// A manual reset lets sessions waiting on this account continue.
@@ -737,6 +737,17 @@ export class Accounts {
       } else {
         newAccountProtection = maxConcurrentSessions !== undefined && existing?.newAccountProtection === true ? true : undefined;
       }
+      const givenPriority = get("priority");
+      let priority: number | undefined;
+      if (givenPriority === undefined) {
+        priority = typeof existing?.priority === "number" && Number.isInteger(existing.priority) && existing.priority >= 0 ? existing.priority : undefined;
+      } else if (givenPriority === null) {
+        priority = undefined;
+      } else if (typeof givenPriority === "number" && Number.isInteger(givenPriority) && givenPriority >= 0) {
+        priority = givenPriority;
+      } else {
+        throw new Refusal(400, "priority must be a non-negative integer or null");
+      }
       const joined = this.joined();
       const withheld: string[] = Array.isArray(givenWorkspaces) ? joined.filter((w) => !givenWorkspaces.includes(w)) : givenWorkspaces === null ? joined : Array.isArray(existing?.withheld) ? existing.withheld : [];
       const givenHome = get("home");
@@ -769,6 +780,7 @@ export class Accounts {
       if (directQuota === true) next.directQuota = true;
       if (maxConcurrentSessions !== undefined) next.maxConcurrentSessions = maxConcurrentSessions;
       if (newAccountProtection === true && maxConcurrentSessions !== undefined) next.newAccountProtection = true;
+      if (priority !== undefined) next.priority = priority;
       if (fast === true) next.fast = true;
       if ((given.enabled ?? existing?.enabled) === false) next.enabled = false;
       if (withheld.length > 0) next.withheld = withheld;
@@ -781,9 +793,37 @@ export class Accounts {
       if (at >= 0) list[at] = next;
       else list.push(next);
     });
+    if (isObject(given.access) && typeof given.access.key === "string" && given.access.key.trim() !== "") {
+      this.deps.hub?.accounts.clearCreditCooldown?.(id);
+    }
     if (before?.enabled !== false && given.enabled === false) {
       this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a disabled profile failed", { profile: id, error: (error as Error).message }));
     }
+  }
+
+  /// PUT /profiles/priorities: atomically updates `priority` on owned profiles on this station without re-checking providers.
+  async putPriorities(given: unknown, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    if (!isObject(given)) throw new Refusal(400, "priorities must be an object");
+    const entries = Object.entries(given);
+    if (entries.length === 0) return;
+    const updates = new Map<string, number | null>();
+    for (const [id, val] of entries) {
+      if (val !== null && (typeof val !== "number" || !Number.isInteger(val) || val < 0)) {
+        throw new Refusal(400, `priority for ${id} must be a non-negative integer or null`);
+      }
+      this.own(id, lang);
+      updates.set(id, val);
+    }
+    await this.save(viewer, "profile priorities", (raw) => {
+      const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+      for (const p of list) {
+        if (!isObject(p) || typeof p.id !== "string" || !updates.has(p.id)) continue;
+        const val = updates.get(p.id)!;
+        if (val === null) delete p.priority;
+        else p.priority = val;
+      }
+      raw.profiles = list;
+    });
   }
 
   /// An allowance read kept, and as its hour's (store.ts setProfileQuota).
@@ -1578,6 +1618,7 @@ export class Accounts {
     this.checksAsked.set(key, now);
     try {
       const done = await now;
+      if (done.state === "ok") this.deps.hub?.accounts.clearCreditCooldown?.(id);
       if (wasRestricted && !borrowed(profile)) {
         await this.readQuota(id, true).catch(() => undefined);
         this.deps.shared?.statusUpdated?.(id);
@@ -1825,7 +1866,9 @@ export class Accounts {
     if (wasRestricted && profile && !borrowed(profile)) this.deps.shared?.statusUpdated?.(id);
     const unanswered = this.quotaUnanswered.get(id);
     if (unanswered !== undefined) throw new Refusal(502, unanswered.detail);
-    return this.quotas.get(id) ?? null;
+    const latest = this.quotas.get(id) ?? null;
+    if (latest?.state === "ok") this.deps.hub?.accounts.clearCreditCooldown?.(id);
+    return latest;
   }
 
   private readQuota(id: string, afterReset: boolean): Promise<ProfileQuota | null> {
@@ -2318,6 +2361,7 @@ export class Accounts {
         ...(kind === "subscription" && p.runtime === "agy" ? { directQuota: p.directQuota === true } : {}),
         ...(p.maxConcurrentSessions !== undefined ? { maxConcurrentSessions: p.maxConcurrentSessions } : {}),
         ...(p.newAccountProtection === true && p.maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
+        ...(p.priority !== undefined ? { priority: p.priority } : {}),
         fast: takesFast(p) && (!fastNeedsCredits(p) || this.quotas.get(p.id)?.extraUsage === true) ? p.fast === true : null,
         check: checkView,
         login: this.logins.get(p.id),

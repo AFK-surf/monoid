@@ -151,7 +151,45 @@ priv struct PlaceLine {
 fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () -> SideAt) -> Unit {
   place_side_node(s, src, tips, at, "profiles", band_add=false, fn(q, core, w, here, list_at, action) {
     let topic = fn() { src.topic("profiles", { "scope": Json::string(w.id) }).get().value }
-    let list = fn() { items(topic(), "items") }
+    let sorting_keys : @signals.Signal[Bool] = @signals.signal(false)
+    let key_order : @signals.Signal[Array[String]?] = @signals.signal(None)
+    let raw_list = fn() { items(topic(), "items") }
+    let list = fn() { apply_key_order(raw_list(), fn(e) { text(Some(e), "key") }, key_order.get()) }
+    let key_keys = fn() -> Array[String] {
+      let out : Array[String] = []
+      for e in list() {
+        if text(Some(e), "group") == "key" {
+          out.push(text(Some(e), "key"))
+        }
+      }
+      out
+    }
+    let manages = fn() { flag(topic(), "manages") }
+    let can_sort_keys = fn() { manages() && key_keys().length() >= 2 }
+    let move_key = fn(from : Int, to : Int) {
+      let ks = @signals.untracked(key_keys)
+      if from < 0 || to < 0 || from >= ks.length() || to >= ks.length() || from == to {
+        return
+      }
+      let next = reordered_strings(ks, from, to)
+      key_order.set(Some(next))
+      (src.call)(
+        "profiles.reorder",
+        Json::object({
+          "scope": Json::string(w.id),
+          "keys": Json::array(next.map(Json::string)),
+        }),
+        fn(res) {
+          match res {
+            Ok(_) => ()
+            Err(e) => {
+              key_order.set(None)
+              @sfbase.toast_later(@settings.error_text(e))
+            }
+          }
+        },
+      )
+    }
     // each station's own logins, not profiles yet (under the profiles: each station up that offers one)
     let offered = fn() {
       @settings.profiles_offers(topic()).map(fn(o) {
@@ -236,7 +274,8 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
           out.push({ key: "h/" + g, data: Some(Json::string(text(Some(e), "groupTitle"))), more: false })
         }
         let more = i + 1 < all.length() && text(Some(all[i + 1]), "group") == g
-        out.push({ key: "p/" + text(Some(e), "key"), data: Some(e), more })
+        let prefix = if g == "key" { "pk/" } else { "p/" }
+        out.push({ key: prefix + text(Some(e), "key"), data: Some(e), more })
       }
       for o in offered() {
         let station = text(Some(o.0), "station")
@@ -334,6 +373,41 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
           fn(m) { @sf.icon_node(m, "plus", @sf.nav_mark_side, By(fn() { @sf.theme().p.muted })) |> ignore },
           fn(t) { @sf.nav_title_node(t, fn() { @sf.t("web-pages.settings.profiles.add") }) },
         )
+      } else if made_as == 7 {
+        @sf.list_heading_with_ends_node(
+          line,
+          fn() { heading_words(data()) },
+          list_at,
+          fn(e) {
+            e.show(at_once=true, can_sort_keys, fn(b) {
+              @sf.words_button_node(
+                b,
+                fn() {
+                  if sorting_keys.get() {
+                    @sf.t("web-pages.profiles.priority.done")
+                  } else {
+                    @sf.t("web-pages.profiles.priority.sort")
+                  }
+                },
+                fn() {
+                  if sorting_keys.get() {
+                    @ui.text_style(size=Caption, weight=Medium, color=AccentText, wrap=false)
+                  } else {
+                    @sf.theme().chat_list.heading_words
+                  }
+                },
+                fn() {
+                  let next = !@signals.untracked(fn() { sorting_keys.get() })
+                  sorting_keys.set(next)
+                  if !next {
+                    key_order.set(None)
+                  }
+                },
+              )
+              |> ignore
+            })
+          },
+        )
       } else if made_as == 1 {
         // (its words alone: a change of the account under it tells it nothing)
         @sf.list_heading_node(line, fn() { heading_words(data()) }, list_at)
@@ -345,8 +419,24 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
           },
           list_at,
         )
-      } else if made_as == 3 {
-        profile_side_row_node(line, src, w, tips, list_at, data, more, lit, widest, quota_room_w)
+      } else if made_as == 3 || made_as == 8 {
+        profile_side_row_node(
+          line,
+          src,
+          w,
+          tips,
+          list_at,
+          data,
+          more,
+          lit,
+          widest,
+          quota_room_w,
+          is_key_shape=made_as == 8,
+          sorting_keys=fn() { sorting_keys.get() },
+          can_sort_keys~,
+          key_keys~,
+          move_key~,
+        )
       } else {
         machine_side_row_node(line, src, core, here, tips, list_at, data, more, widest, quota_room_w)
       }
@@ -381,15 +471,74 @@ fn profiles_line_shape(key : String) -> Int {
     5
   } else if key == "add" {
     6
+  } else if key == "h/key" {
+    7
   } else if key.has_prefix("h/") {
     1
   } else if key.has_prefix("mh/") {
     2
+  } else if key.has_prefix("pk/") {
+    8
   } else if key.has_prefix("p/") {
     3
   } else {
     4
   }
+}
+
+///|
+/// Reorders `key` group rows according to an optimistic `order` list of keys, keeping all other groups intact.
+fn apply_key_order(rows : Array[Json], key_of : (Json) -> String, order : Array[String]?) -> Array[Json] {
+  match order {
+    None => rows
+    Some(wanted) => {
+      let by : Map[String, Json] = Map([])
+      for r in rows {
+        if text(Some(r), "group") == "key" {
+          by[key_of(r)] = r
+        }
+      }
+      if by.length() == 0 {
+        return rows
+      }
+      let ordered_keys : Array[Json] = []
+      let seen : Map[String, Bool] = Map([])
+      for k in wanted {
+        match by.get(k) {
+          Some(r) => {
+            ordered_keys.push(r)
+            seen[k] = true
+          }
+          None => ()
+        }
+      }
+      for r in rows {
+        if text(Some(r), "group") == "key" && !seen.contains(key_of(r)) {
+          ordered_keys.push(r)
+        }
+      }
+      let out : Array[Json] = []
+      let mut ki = 0
+      for r in rows {
+        if text(Some(r), "group") == "key" {
+          out.push(ordered_keys[ki])
+          ki += 1
+        } else {
+          out.push(r)
+        }
+      }
+      out
+    }
+  }
+}
+
+///|
+/// Moves item at `from` to `to` in a copy of `xs`.
+fn reordered_strings(xs : Array[String], from : Int, to : Int) -> Array[String] {
+  let out = xs.copy()
+  let item = out.remove(from)
+  out.insert(to, item)
+  out
 }
 
 ///|
@@ -543,6 +692,11 @@ fn profile_side_row_node(
   lit : (String) -> Bool,
   widest : (String) -> () -> (Double, Array[Double]),
   room_w : () -> Double,
+  is_key_shape? : Bool = false,
+  sorting_keys~ : () -> Bool,
+  can_sort_keys~ : () -> Bool,
+  key_keys~ : () -> Array[String],
+  move_key~ : (Int, Int) -> Unit,
 ) -> Unit {
   // (each part of it it shows worked out once as the row's account changes, told on only as it comes out otherwise:
   // an account's state changed runs only what shows it)
@@ -603,7 +757,7 @@ fn profile_side_row_node(
   let logo_c = @signals.computed(fn(_) {
     (text(p(), "runtime"), text(field(p(), "access"), "kind"), text(p(), "providerMark"))
   })
-  let press = fn(_ : @view.View) {
+  let press_open = fn() {
     let route = @signals.untracked(route)
     // (the one shown already: nothing to ask, nothing made anew to take it)
     if @signals.untracked(fn() { place_route(src, w, "profiles") }) == Some(route) {
@@ -620,32 +774,146 @@ fn profile_side_row_node(
       @sfbase.show_chosen()
     })
   }
-  // (its allowance's chips across its foot while it has windows)
-  @sf.nav_item_node(
+  let row_lines = fn(ls : @view.View) {
+    ls.show(fn() { trouble() != "" }, fn(k) {
+      @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, trouble, look=fn() { trouble_ink(tone()) }) })
+    })
+    ls.show(fn() { sub_line() != "" }, fn(k) {
+      @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, sub_line) })
+    })
+  }
+  if !is_key_shape {
+    // Non-key rows (subscriptions / services): zero sort wrappers or signals so initial-open budgets stay untouched.
+    @sf.nav_item_node(
       line,
       list_at,
       fn() { lit(picked_as()) },
       name,
-      press,
+      fn(_) { press_open() },
       fn(m) { @sfbase.provider_mark_node(m, fn() { logo_c.get() }, @sf.nav_mark_side) },
       fn(t) {
         @sf.nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { @sf.row_tag_node(a, plan) }, after_shown=fn() {
           plan() != ""
         })
       },
-      lines=fn(ls) {
-        ls.show(fn() { trouble() != "" }, fn(k) {
-          @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, trouble, look=fn() { trouble_ink(tone()) }) })
-        })
-        ls.show(fn() { sub_line() != "" }, fn(k) {
-          @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, sub_line) })
-        })
-      },
+      lines=row_lines,
       more~,
       foot=fn(f) { @sfbase.nav_quota_chips_node(f, quota, list_at, fn() { widest_c.get() }, tips~, room_w~) },
       foot_on=windows,
       foot_capsule=@sf.fill_chip_small_h,
     )
+    return
+  }
+  let entry_key = held(fn() { text(e(), "key") })
+  let rank_c = @signals.computed(fn(_) {
+    let ks = key_keys()
+    let k = entry_key()
+    let mut idx = -1
+    for i, x in ks {
+      if x == k {
+        idx = i
+        break
+      }
+    }
+    (idx, ks.length())
+  })
+  let rank = fn() { rank_c.get() }
+  let sorting_this = fn() { sorting_keys() && rank().0 >= 0 }
+  let press = fn(_ : @view.View) {
+    if @signals.untracked(sorting_this) {
+      return
+    }
+    press_open()
+  }
+  // (its allowance's chips across its foot while it has windows)
+  @sf.nav_item_roomy_node(
+    line,
+    list_at,
+    fn() { !sorting_this() && lit(picked_as()) },
+    name,
+    press,
+    fn(m) { @sfbase.provider_mark_node(m, fn() { logo_c.get() }, @sf.nav_mark_side) },
+    fn(t) {
+      t.show(at_once=true, sorting_this, fn(rk) {
+        rk.shrink(Is(0.0)).margin(Is((0.0, 0.0, 4.0, 0.0))).min_width(Is(Some(12.0))) |> ignore
+        @sf.words_node(rk, fn() { (rank().0 + 1).to_string() }, fn() {
+          @ui.text_style(size=Caption, weight=Medium, color=Muted, tabular=true, wrap=false)
+        })
+        |> ignore
+      })
+      @sf.nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { @sf.row_tag_node(a, plan) }, after_shown=fn() {
+        !sorting_this() && plan() != ""
+      })
+    },
+    end=fn(end_v) {
+      end_v.show(at_once=true, sorting_this, fn(btns) {
+        btns.row(Is(true)).gap(Is(2.0)).lines_up(Is(Some(Middle))) |> ignore
+        @sf.icon_button_node(
+          btns,
+          "arrow-up",
+          fn() { @sf.t("web-pages.profiles.priority.moveUp") },
+          fn() {
+            let (idx, _) = @signals.untracked(rank)
+            if idx > 0 {
+              move_key(idx, idx - 1)
+            }
+          },
+          tips~,
+          size=26.0,
+          icon_size=14.0,
+          grounded=false,
+          disabled=fn() { rank().0 <= 0 },
+        )
+        |> ignore
+        @sf.icon_button_node(
+          btns,
+          "arrow-down",
+          fn() { @sf.t("web-pages.profiles.priority.moveDown") },
+          fn() {
+            let (idx, total) = @signals.untracked(rank)
+            if idx >= 0 && idx + 1 < total {
+              move_key(idx, idx + 1)
+            }
+          },
+          tips~,
+          size=26.0,
+          icon_size=14.0,
+          grounded=false,
+          disabled=fn() {
+            let (idx, total) = rank()
+            idx < 0 || idx + 1 >= total
+          },
+        )
+        |> ignore
+      })
+    },
+    roomy=sorting_this,
+    lines=row_lines,
+    more~,
+    foot=fn(f) { @sfbase.nav_quota_chips_node(f, quota, list_at, fn() { widest_c.get() }, tips~, room_w~) },
+    foot_on=windows,
+    foot_capsule=@sf.fill_chip_small_h,
+    on_menu=fn(m) {
+      if !@signals.untracked(can_sort_keys) {
+        return
+      }
+      let (idx, total) = @signals.untracked(rank)
+      if idx < 0 || total < 2 {
+        return
+      }
+      let entries : Array[@sf.MenuItem?] = []
+      if idx > 0 {
+        entries.push(Some(@sf.menu_item_of(@sf.t("web-pages.profiles.priority.moveTop"), fn() { move_key(idx, 0) }, icon="arrow-up")))
+        entries.push(Some(@sf.menu_item_of(@sf.t("web-pages.profiles.priority.moveUp"), fn() { move_key(idx, idx - 1) }, icon="arrow-up")))
+      }
+      if idx + 1 < total {
+        entries.push(Some(@sf.menu_item_of(@sf.t("web-pages.profiles.priority.moveDown"), fn() { move_key(idx, idx + 1) }, icon="arrow-down")))
+      }
+      if entries.length() > 0 {
+        @sf.menu(entries, from=@sf.at_point(m.wx, m.wy))
+      }
+    },
+  )
 }
 
 ///|

@@ -911,6 +911,8 @@ export interface Profile {
 	maxConcurrentSessions?: number;
 	/** True while the default new-account protection cap is active; absent otherwise. */
 	newAccountProtection?: boolean;
+	/** Explicit priority for pay-as-you-go API key profiles (smaller integer = higher priority); absent when unset or from an older station. */
+	priority?: number;
 	/**
 	 * An Antigravity CLI subscription's: whether what its CLI leaves out of its quota is asked of Google's API with
 	 * its sign-in, as the CLI would; absent on other profiles and from a station of before the setting.

@@ -719,3 +719,64 @@ test "profiles overview: wide defaults to 概览 with pool switching; narrow def
     }
   }
 }
+
+///|
+test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, persists reorder, and passes audit" {
+  // 1. Desktop sidebar: sort DeepSeek / Google Vertex AI / OpenRouter
+  let t = wide_tester([], mode="settings", w=1440.0, before=fn(_) {
+    @settings.fixture_page("settings-profiles-keys") |> ignore
+  })
+  app.nav.replace(Place("profiles"))
+  t.draw()
+  let y_of = fn(label : String) -> Double {
+    let runs = t.text_runs().filter(fn(r) { r.x0 < 300.0 && r.text == label })
+    if runs.length() != 1 {
+      -1.0
+    } else {
+      runs[0].top
+    }
+  }
+  assert_true(y_of("DeepSeek") > 0.0 && y_of("DeepSeek") < y_of("Google Vertex AI"), msg="initial order DeepSeek before Vertex")
+  assert_true(y_of("Google Vertex AI") < y_of("OpenRouter"), msg="initial order Vertex before OpenRouter")
+
+  t.click(Button, label="排序")
+  t.run_for(@ui.move_most_ms)
+  // Click 下移 on the first key (DeepSeek) to swap it below Google Vertex AI
+  let downs = t.all(Button, label="下移")
+  assert_true(downs.length() >= 2, msg="expected moveDown buttons in sort mode")
+  let (dx, dy, dw, dh) = downs[0].rect
+  t.tap(dx + dw / 2.0, dy + dh / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(y_of("Google Vertex AI") < y_of("DeepSeek"), msg="Vertex moved ahead of DeepSeek")
+  assert_eq(t.corner_faults(), [], msg="wide sort mode corners")
+  assert_eq(t.room_faults(), [], msg="wide sort mode room")
+  assert_eq(t.tree_room_faults().filter(fn(f) { f.has_prefix("room:") && f.contains("places_side_node.mbt") }), [], msg="wide sort mode tree room")
+  assert_eq(t.contrast_faults(), [], msg="wide sort mode contrast")
+  assert_eq(t.squeeze_faults(), [], msg="wide sort mode squeeze")
+  assert_eq(t.fixed_outgrown(), [], msg="wide sort mode outgrown")
+  assert_eq(t.gap_faults(), [], msg="wide sort mode gaps")
+
+  t.click(Button, label="完成")
+  t.run_for(@ui.move_most_ms)
+  assert_true(y_of("Google Vertex AI") < y_of("DeepSeek"), msg="order persists after exiting sort mode")
+
+  // 2. Phone narrow list: enters sort mode, shows priority hint, moves key up, passes all audit checks
+  let p_src = fixture_app("settings-profiles-keys")
+  let p = @ui.Tester::new(fn(c) { view(c, p_src) }, tree=app_tree(p_src), w=390.0, h=844.0, platform=2)
+  p.draw()
+  p.click(Button, label="排序")
+  p.run_for(@ui.move_most_ms)
+  assert_true(p.text_runs().iter().any(fn(r) { r.text.contains("402") }), msg="sort mode shows 402 fallback hint")
+  let ups = p.all(Button, label="上移")
+  assert_true(ups.length() >= 2, msg="expected moveUp buttons in phone sort mode")
+  let (ux, uy, uw, uh) = ups[1].rect
+  p.tap(ux + uw / 2.0, uy + uh / 2.0)
+  p.run_for(@ui.move_most_ms)
+  assert_eq(p.corner_faults(), [], msg="phone sort mode corners")
+  assert_eq(p.room_faults(), [], msg="phone sort mode room")
+  assert_eq(p.contrast_faults(), [], msg="phone sort mode contrast")
+  assert_eq(p.squeeze_faults(), [], msg="phone sort mode squeeze")
+  assert_eq(p.fixed_outgrown(), [], msg="phone sort mode outgrown")
+  p.click(Button, label="完成")
+  p.run_for(@ui.move_most_ms)
+}
