@@ -47,6 +47,12 @@ static void sth_cond_wait(sth_cond_t *c, sth_lock_t *l) { SleepConditionVariable
 #include <crt_externs.h>
 #include <mach/mach.h>
 #endif
+#if defined(__linux__)
+#include <sys/prctl.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+#endif
 typedef pthread_mutex_t sth_lock_t;
 typedef pthread_cond_t sth_cond_t;
 #define STH_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
@@ -1338,6 +1344,20 @@ void *sth_build_info(int64_t *out_len) {
         *out_len = (int64_t)len;
     }
     return out;
+}
+
+// Opt-in for leaf processes that never spawn user child processes (e.g. mesh front):
+// PR_SET_THP_DISABLE is inherited across fork/exec, so it must NOT be enabled globally in sth_start.
+void sth_disable_thp(void) {
+#if defined(__linux__) && defined(PR_SET_THP_DISABLE)
+    (void)prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+#endif
+}
+
+void sth_malloc_trim(void) {
+#if defined(__linux__) && defined(__GLIBC__)
+    (void)malloc_trim(0);
+#endif
 }
 
 void sth_free(void *ptr) {

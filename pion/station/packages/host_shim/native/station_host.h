@@ -91,6 +91,8 @@ int64_t sth_rss_bytes(void);
 int32_t sth_open_fd_count(void);
 int32_t sth_open_thread_count(void);
 void *sth_build_info(int64_t *out_len);
+void sth_disable_thp(void);
+void sth_malloc_trim(void);
 void sth_free(void *ptr);
 
 #ifdef __cplusplus
