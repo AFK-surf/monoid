@@ -563,3 +563,125 @@ test "wave17e4b R4: promoted-home lock cleanup propagates unlink errors and stag
     panic("staged old home lock must remain intact")
   }
 }
+
+test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout, and CloudFs remove_file ENOENT vs error" {
+  // 1. has_pending_redeemed_join_journal_with_fs fail-closed semantics
+  let jpath = "/tmp/w17e4b-r5-join-pending.json"
+  let make_fs = fn(res : Result[Option[String], String]) -> station_cloud::CloudFs {
+    station_cloud::CloudFs::{
+      read_text: fn(_p : String) -> Result[Option[String], String] { res },
+      write_private_text: fn(_p : String, _t : String) -> Result[Unit, String] { Ok(()) },
+      mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+      remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+      rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+      exists: fn(_p : String) -> Bool { true },
+    }
+  }
+  if has_pending_redeemed_join_journal_with_fs(jpath, make_fs(Ok(None))) {
+    panic("missing join journal must return false")
+  }
+  if has_pending_redeemed_join_journal_with_fs(jpath, make_fs(Ok(Some("{\"phase\":\"intent\"}")))) {
+    panic("explicit intent join journal must return false")
+  }
+  if !has_pending_redeemed_join_journal_with_fs(jpath, make_fs(Ok(Some("{\"phase\":\"redeemed\"}")))) {
+    panic("redeemed join journal must return true")
+  }
+  if !has_pending_redeemed_join_journal_with_fs(jpath, make_fs(Ok(Some("{\"status\":200,\"body\":\"{}\"}")))) {
+    panic("legacy join journal missing phase must fail-closed (true)")
+  }
+  if !has_pending_redeemed_join_journal_with_fs(jpath, make_fs(Ok(Some("{corrupt")))) {
+    panic("corrupt join journal must fail-closed (true)")
+  }
+  if !has_pending_redeemed_join_journal_with_fs(jpath, make_fs(Err("EACCES"))) {
+    panic("unreadable join journal must fail-closed (true)")
+  }
+
+  // 2. expire_queued_outbound_tells expires finite 15s continuation RPC even when mesh is offline
+  let q : Array[OutboundTell] = [
+    OutboundTell::{
+      ask_id: 1L,
+      peer: "peer-offline",
+      method: "thread.classify",
+      ref_id: "",
+      payload: Bytes::new(0),
+      attempts: 0,
+      next_at_ms: 1000L,
+      created_at_ms: 1000L,
+      max_retry_ms: 15000L,
+      on_ask_done: None,
+    },
+    OutboundTell::{
+      ask_id: 2L,
+      peer: "peer-default",
+      method: "thread.classify",
+      ref_id: "",
+      payload: Bytes::new(0),
+      attempts: 0,
+      next_at_ms: 1000L,
+      created_at_ms: 1000L,
+      max_retry_ms: TELL_RETRY_MAX_MS,
+      on_ask_done: None,
+    },
+  ]
+  let expired = expire_queued_outbound_tells(q, 16000L)
+  if expired.length() != 1 || expired[0].ask_id != 1L {
+    panic("expected ask_id=1 to expire at 16000ms")
+  }
+  if q.length() != 1 || q[0].ask_id != 2L {
+    panic("expected ask_id=2 to remain queued at 16000ms")
+  }
+
+  // 3. classify_unlink_result: unlinked / ENOENT -> Ok(()), real unlink failure -> Err(...)
+  match classify_unlink_result(true, Ok("{}"), "/tmp/a") {
+    Ok(_) => ()
+    Err(e) => panic("unlinked=true must be Ok(()), got: " + e)
+  }
+  match classify_unlink_result(false, Err(-2), "/tmp/missing") {
+    Ok(_) => ()
+    Err(e) => panic("ENOENT (-2) must be Ok(()), got: " + e)
+  }
+  match classify_unlink_result(false, Err(-3), "/tmp/eacces") {
+    Ok(_) => panic("EACCES (-3) must return Err")
+    Err(e) => if !e.contains("err=-3") { panic("unexpected err: " + e) }
+  }
+  match classify_unlink_result(false, Ok("{\"type\":\"dir\"}"), "/tmp/dir") {
+    Ok(_) => panic("existing entry after failed unlink must return Err")
+    Err(e) => if !e.contains("unlink failed") { panic("unexpected err: " + e) }
+  }
+
+  // 4. First-time home promotion in station_cloud::apply_join_workspace_response propagates remove_file Err
+  let p_files : Map[String, String] = Map::new()
+  let p_data = "/tmp/w17e4b-r5-promote-unlink"
+  p_files.set(station_cloud::state_path(p_data), "{\"origin\":\"https://api.still.fail\",\"workspace\":\"ws-old\",\"workspaceName\":\"Old\",\"name\":\"Box\",\"peers\":[],\"joined\":[]}")
+  p_files.set(station_cloud::lock_path(p_data), "{\"head\":\"old\"}")
+  let fail_rm_fs = station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(p_files.get(p)) },
+    write_private_text: fn(p : String, t : String) -> Result[Unit, String] { p_files.set(p, t); Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { Err("EPERM: " + p) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { p_files.get(p).is_some() },
+  }
+  let p_seed = Bytes::new(32)
+  for i in 0..<32 {
+    p_seed[i] = (i + 31).to_byte()
+  }
+  let p_key = match station_cloud::StationKey::from_seed(p_seed) { Ok(k) => k, Err(e) => panic(e) }
+  let p_pin = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+  let p_prep = match station_cloud::prepare_join_workspace(p_data, fail_rm_fs, p_key, "tok_r5_1", "0.1.9999", 1700000000L, lock_hash=p_pin) {
+    Ok(p) => p
+    Err(e) => panic("prepare_join_workspace failed: " + e)
+  }
+  match station_cloud::apply_join_workspace_response(
+    p_data,
+    fail_rm_fs,
+    p_prep,
+    200,
+    "{\"workspace\":\"ws-new\",\"workspace_name\":\"New\",\"name\":\"Box\",\"home\":\"ws-new\"}",
+    1700000001L,
+    lock_hash=p_pin,
+  ) {
+    Ok(_) => panic("first-time home promotion must propagate remove_file Err")
+    Err(e) => if !e.contains("EPERM") { panic("expected EPERM from remove_file, got: " + e) }
+  }
+}

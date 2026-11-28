@@ -2878,9 +2878,15 @@ pub fn apply_join_workspace_response(
       }
       // `cloud.json` is now atomically promoted: remove old home lock files and write new home pending lock if needed.
       for ri in 0..<remove_after_commit.length() {
-        let _ = (fs.remove_file)(remove_after_commit[ri])
+        match (fs.remove_file)(remove_after_commit[ri]) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
       }
-      let _ = (fs.remove_file)(pending_lock_path(data, sep=sep))
+      match (fs.remove_file)(pending_lock_path(data, sep=sep)) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       match lock_hash {
         Some(h) => {
           match (fs.write_private_text)(

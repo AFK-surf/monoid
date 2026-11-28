@@ -263,15 +263,32 @@ fn persist_pending_join_journal(
   (ctx.cloud.fs.write_private_text)(path, base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
-fn has_pending_redeemed_join_journal(ctx : DaemonCtx) -> Bool {
-  let raw = match (ctx.cloud.fs.read_text)(join_pending_journal_path(ctx)) {
-    Ok(Some(t)) if t.trim().length() > 0 => t
-    _ => return false
+/// Fail-closed check for an unfinished redeemed (or corrupt/unreadable/legacy-format) join journal.
+/// Only returns `false` when the journal does not exist OR explicitly parses as `phase == "intent"`.
+pub fn has_pending_redeemed_join_journal_with_fs(path : String, fs : station_cloud::CloudFs) -> Bool {
+  let raw = match (fs.read_text)(path) {
+    Ok(None) => return false
+    Ok(Some(t)) => {
+      if t.trim().length() == 0 {
+        return true
+      }
+      t
+    }
+    Err(_) => return true
   }
   match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(j) => pw_json_str(j, "phase") == Some("redeemed")
-    _ => false
+    base_codec::JsonParseResult::Ok(j) => {
+      match pw_json_str(j, "phase") {
+        Some("intent") => false
+        _ => true
+      }
+    }
+    _ => true
   }
+}
+
+fn has_pending_redeemed_join_journal(ctx : DaemonCtx) -> Bool {
+  has_pending_redeemed_join_journal_with_fs(join_pending_journal_path(ctx), ctx.cloud.fs)
 }
 
 fn clear_pending_join_journal(ctx : DaemonCtx) -> Unit {
@@ -2507,7 +2524,7 @@ pub fn run_pending_project_rename_continuations(ctx : DaemonCtx, st : WholeRunti
                 }
               }
             }
-          })
+          }, timeout_ms=15000L)
           if rpc_id > 0L {
             st.inflight_project_rpcs.set(sf_key, (rpc_id, false))
           }
