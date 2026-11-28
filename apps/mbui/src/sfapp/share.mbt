@@ -536,10 +536,9 @@ priv enum ShareRow {
 }
 
 ///|
-#derive(Eq, Hash)
-priv struct ShareChatKey {
-  station : String
-  id : String
+/// Injective string key for `by_chat` (`keyed_by`), compatible with native `Map[String, _]` keys.
+fn share_chat_key(station : String, id : String) -> String {
+  "\{station.length()}:\{station}:\{id}"
 }
 
 ///|
@@ -658,14 +657,14 @@ fn share_parts_node(v : @view.View, src : Source, scope : String, look : ShareLo
     @sf.style_node(list, fn() { share_whole })
     // (its chats by station and id once: each row reads its own, told only as that one changes)
     let by_chat = list.keyed_by(rows, fn(i) {
-      ShareChatKey::{ station: text(Some(i), "station"), id: text(Some(i), "id") }
+      share_chat_key(text(Some(i), "station"), text(Some(i), "id"))
     })
     list.each(fn() { keys.get() }, fn(k) { k }, fn(b, k) {
       let row = @signals.untracked(fn() { k.get() })
       match row {
         ShareNote(words) => share_note_node(b, fn() { words }, look)
         ShareChat(station, id) => {
-          let it = fn() { by_chat.get(ShareChatKey::{ station, id }) }
+          let it = fn() { by_chat.get(share_chat_key(station, id)) }
           // (its session as it is now, kept for its press by what reads it: never read outside a reader)
           let session = Ref("")
           b.reacts(fn() { text(it(), "session") }, fn(x) { session.val = x })
