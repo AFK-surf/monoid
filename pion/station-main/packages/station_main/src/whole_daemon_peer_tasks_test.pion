@@ -3438,3 +3438,1074 @@ test "w17l: sync.manifest/base LRU cache (zero redundant reads), handover miss r
     panic("expected newest entry retained in LRU cache")
   }
 }
+
+test "w17l hardening: transient read miss not cached, total-entries budget, negative lstat memo, and post-set symlink remove guard" {
+  // 1. `json_to_sorted_entries`: duplicate keys (last wins) + non-array values skipped.
+  let h1 = "1111111111111111111111111111111111111111"
+  let h2 = "2222222222222222222222222222222222222222"
+  let dup_obj = base_codec::json_obj([
+    ("a.txt", base_codec::json_arr([base_codec::json_str(h1), base_codec::json_str("100644")])),
+    ("a.txt", base_codec::json_arr([base_codec::json_str(h2), base_codec::json_str("100755")])),
+    ("bad", base_codec::json_str("not-an-array")),
+    ("b.txt", base_codec::json_arr([base_codec::json_str(h1), base_codec::json_str("100644")])),
+  ])
+  let dup_out = json_to_sorted_entries(dup_obj)
+  if dup_out.length() != 2 {
+    panic("expected 2 valid entries from duplicate+non-array fallback, got " + dup_out.length().to_string())
+  }
+  if !base_codec::json_stringify(dup_out[0]).contains(h2) {
+    panic("expected duplicate key last-wins h2")
+  }
+
+  // 2. Negative `safe_mirror_leaf_path_cached` memoization (`-1` symlink, `-2` non-dir, `0` absent)
+  //    reuses cached negative results on second path with zero extra `lstat` calls.
+  let now_ref = [910000L]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let symlinks : Map[String, String] = Map::new()
+  let lstat_count = [0]
+  let sym_fs = station_jobs::FsPort::{
+    ..base_fs,
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      lstat_count[0] = lstat_count[0] + 1
+      match symlinks.get(p) {
+        Some(t) => Some(station_jobs::FsStat::{
+          kind: "link",
+          size: t.length().to_int64(),
+          mtime_ms: now_ref[0],
+          mode: 41471,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => (base_fs.lstat)(p)
+      }
+    },
+    readlink: fn(p : String) -> Option[String] {
+      symlinks.get(p)
+    },
+  }
+  let _ = (base_fs.mkdir_p)("/mroot")
+  let _ = (base_fs.write_file_mode)("/mroot/fparent", "x".to_bytes(), 420, false)
+  symlinks.set("/mroot/sparent", "other")
+  let vd : Map[String, Int] = Map::new()
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "sparent/a.txt", vd) {
+    Err(e) if e.contains("symbolic link") => ()
+    _ => panic("expected symlink parent rejection 1")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "fparent/a.txt", vd) {
+    Err(e) if e.contains("not a directory") => ()
+    _ => panic("expected non-dir parent rejection 1")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "absent_dir/a.txt", vd) {
+    Ok(p) if p == "/mroot/absent_dir/a.txt" => ()
+    _ => panic("expected absent parent ok 1")
+  }
+  let before_second = lstat_count[0]
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "sparent/b.txt", vd) {
+    Err(e) if e.contains("symbolic link") => ()
+    _ => panic("expected symlink parent rejection 2")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "fparent/b.txt", vd) {
+    Err(e) if e.contains("not a directory") => ()
+    _ => panic("expected non-dir parent rejection 2")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "absent_dir/b.txt", vd) {
+    Ok(p) if p == "/mroot/absent_dir/b.txt" => ()
+    _ => panic("expected absent parent ok 2")
+  }
+  if lstat_count[0] != before_second {
+    panic("expected 0 extra lstat calls on cached -1/-2/0 parent hits, got " + (lstat_count[0] - before_second).to_string())
+  }
+
+  // 3. Transient `actual.json` read failure MUST NOT poison cache, AND post-`set` symlink
+  //    replacement (`set d -> symlink("e")` + `remove d/x`) MUST NOT follow symlink to delete `e/x`!
+  let fail_actual_once = [false]
+  let hooks = default_rig_dispatch_hooks()
+  let mut_symlinks : Map[String, String] = Map::new()
+  let base_fs2 = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let guard_fs = station_jobs::FsPort::{
+    ..base_fs2,
+    read_file: fn(p : String) -> Option[String] {
+      if fail_actual_once[0] && p.ends_with("/actual.json") {
+        fail_actual_once[0] = false
+        return None
+      }
+      (base_fs2.read_file)(p)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match mut_symlinks.get(p) {
+        Some(t) => Some(station_jobs::FsStat::{
+          kind: "link",
+          size: t.length().to_int64(),
+          mtime_ms: now_ref[0],
+          mode: 41471,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => {
+          // Simulate OS symlink resolution if `.../d/x` is accessed after `.../d` became symlink -> `e`!
+          if p.ends_with("/d/x") {
+            let parent = nodepath::dirname("/", p)
+            if mut_symlinks.contains(parent) {
+              let resolved = nodepath::join("/", [nodepath::dirname("/", parent), "e", "x"])
+              return (base_fs2.lstat)(resolved)
+            }
+          }
+          (base_fs2.lstat)(p)
+        }
+      }
+    },
+    remove_file: fn(p : String) -> Bool {
+      if p.ends_with("/d/x") {
+        let parent = nodepath::dirname("/", p)
+        if mut_symlinks.contains(parent) {
+          // If code blindly followed symlink `d -> e`, this would delete `e/x`!
+          let resolved = nodepath::join("/", [nodepath::dirname("/", parent), "e", "x"])
+          return (base_fs2.remove_file)(resolved)
+        }
+      }
+      if mut_symlinks.contains(p) {
+        mut_symlinks.remove(p)
+        return true
+      }
+      (base_fs2.remove_file)(p)
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      match mut_symlinks.get(from) {
+        Some(t) => {
+          mut_symlinks.remove(from)
+          mut_symlinks.set(to, t)
+          true
+        }
+        None => (base_fs2.rename)(from, to)
+      }
+    },
+    readlink: fn(p : String) -> Option[String] {
+      mut_symlinks.get(p)
+    },
+  }
+  let symlink_fn = Some(fn(target : String, link_path : String) -> Bool {
+    mut_symlinks.set(link_path, target)
+    true
+  })
+  let core = w17f1_daemon_test_core(now_ref, guard_fs, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("guard")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-guard")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    910000L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare failed: " + e)
+  }
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-guard", "k-guard") {
+    Some(r) => r
+    None => panic("missing rec")
+  }
+  let mirror_dir = core.remote.task_base_dir(rec)
+  let room_dir = nodepath::join("/", [core.remote.root, "sessions", rec.room_id])
+  let manifest_path = nodepath::join("/", [room_dir, "mirrors", "repo-guard.json"])
+  let sync_dir = core.remote.mirror_sync_dir(rec.room_id, "repo-guard")
+  let ex_bytes = "precious-e-x\n".to_bytes()
+  let ex_hash = w17f1_git_blob_sha1(ex_bytes)
+  let ex_abs = nodepath::join("/", [mirror_dir, "e/x"])
+  let _ = (base_fs2.write_file_mode)(ex_abs, ex_bytes, 420, false)
+  let ex_st = match (base_fs2.lstat)(ex_abs) { Some(s) => s; None => panic("missing e/x") }
+  // Manifest tracks BOTH `d/x` (already gone on disk) and `e/x` (present on disk).
+  let init_files : Map[String, base_codec::Json] = Map::new()
+  init_files.set("d/x", base_codec::json_arr([base_codec::json_str(ex_hash), base_codec::json_str("100644"), base_codec::json_int64(13L), base_codec::json_int64(1L), base_codec::json_int64(0L), base_codec::json_int64(1L)]))
+  init_files.set("e/x", base_codec::json_arr([base_codec::json_str(ex_hash), base_codec::json_str("100644"), base_codec::json_int64(ex_st.size), base_codec::json_int64(ex_st.mtime_ms), base_codec::json_int64(ex_st.ino), base_codec::json_int64(ex_st.mtime_ms)]))
+  let _ = (base_fs2.write_file_mode)(
+    manifest_path,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-guard")),
+      ("name", base_codec::json_str("repo-guard")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(init_files)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+    ]),
+    None,
+    true,
+    hooks,
+    910010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin failed: " + e)
+  }
+  let sid = json_str_field(b_rep.json, "id")
+  // Evict cache and inject a 1-shot read failure on `actual.json`: MUST return Err (never fake empty list)
+  // AND MUST NOT poison cache so immediate retry returns the real 1 entry (`e/x`)!
+  core.remote.evict_sync_entries_cache(sync_dir)
+  fail_actual_once[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.manifest")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+    ]),
+    None,
+    true,
+    hooks,
+    910011L,
+  ) {
+    Ok(_) => panic("expected Err on transient actual.json read failure, not silent empty list")
+    Err(e) if e.contains("failed to read sync actual manifest") => ()
+    Err(e) => panic("unexpected error on transient actual.json read failure: " + e)
+  }
+  // Immediate retry MUST recover and read the real 1 entry (`e/x`) because failure was NOT cached!
+  let m_ok = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.manifest")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+    ]),
+    None,
+    true,
+    hooks,
+    910012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.manifest recovery failed: " + e)
+  }
+  match base_codec::json_get(m_ok.json, "entries") {
+    Some(base_codec::Json::Arr(a)) if a.length() == 1 => ()
+    _ => panic("expected transient failure NOT to poison cache; retry must return 1 entry")
+  }
+
+  // Send symlink blob `e` for `d`, then commit `set d -> symlink("e")` + `remove d/x`.
+  let sym_bytes = "e".to_bytes()
+  let sym_hash = w17f1_git_blob_sha1(sym_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(sym_hash),
+          base_codec::json_int(sym_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(sym_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(sym_bytes),
+    true,
+    hooks,
+    910015L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.put symlink failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("d"),
+          base_codec::json_str(sym_hash),
+          base_codec::json_str("120000"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([base_codec::json_str("d/x")])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    910020L,
+    symlink_fn=symlink_fn,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.commit symlink+remove failed: " + e)
+  }
+  // `e/x` MUST still exist on disk untouched!
+  match (base_fs2.read_file)(ex_abs) {
+    Some(s) if s == "precious-e-x\n" => ()
+    _ => panic("P2-5 regression: remove d/x followed newly-created symlink d -> e and deleted e/x!")
+  }
+  // Manifest MUST drop `d/x` and retain `d` and `e/x`!
+  let final_m = match (base_fs2.read_file)(manifest_path) { Some(s) => s; None => "" }
+  if final_m.contains("\"d/x\"") || !final_m.contains("\"e/x\"") {
+    panic("expected manifest to drop d/x and keep e/x, got: " + final_m)
+  }
+
+  // 4. Total-entries budget (`SYNC_ENTRIES_CACHE_MAX_TOTAL = 200_000`) & prefix eviction:
+  let big_a : Array[base_codec::Json] = []
+  let big_b : Array[base_codec::Json] = []
+  for i in 0..<120000 {
+    big_a.push(base_codec::json_int(i))
+    big_b.push(base_codec::json_int(i))
+  }
+  core.remote.put_sync_entries_cache("/room1/sync/m1", "sid-a", "actual", big_a)
+  if core.remote.get_sync_entries_cache("/room1/sync/m1", "sid-a", "actual") is None {
+    panic("expected 120k entry table to fit within 200k budget")
+  }
+  core.remote.put_sync_entries_cache("/room1/sync/m2", "sid-b", "actual", big_b)
+  if core.remote.get_sync_entries_cache("/room1/sync/m1", "sid-a", "actual") is Some(_) {
+    panic("expected oldest 120k entry table evicted when total exceeds 200k budget")
+  }
+  if core.remote.get_sync_entries_cache("/room1/sync/m2", "sid-b", "actual") is None {
+    panic("expected newer 120k entry table retained within 200k budget")
+  }
+  core.remote.evict_sync_entries_cache_prefix("/room1")
+  if core.remote.get_sync_entries_cache("/room1/sync/m2", "sid-b", "actual") is Some(_) {
+    panic("expected prefix eviction to remove /room1/sync/m2")
+  }
+}
+
+test "w17l R2: EACCES/uncommitted-symlink fail closed on remove, dir->file replacement converges, and case-only rename preserves file on retry and re-begin" {
+  let now_ref = [920000L]
+  let hooks = default_rig_dispatch_hooks()
+
+  // --- Case A: P1-1 EACCES (`lstat_err` returns Err(-3)) MUST fail closed and keep path in manifest ---
+  let base_a = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let eacces_target = [""]
+  let fs_a = station_jobs::FsPort::{
+    ..base_a,
+    lstat_err: Some(fn(p : String) -> Result[station_jobs::FsStat, Int] {
+      if eacces_target[0].length() > 0 && p == eacces_target[0] {
+        return Err(-3)
+      }
+      match (base_a.lstat)(p) {
+        Some(st) => Ok(st)
+        None => Err(-2)
+      }
+    }),
+  }
+  let core_a = w17f1_daemon_test_core(now_ref, fs_a, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_a,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-eacces")),
+      ("key", base_codec::json_str("k-eacces")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("eacces")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-eacces")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    920000L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare eacces failed: " + e)
+  }
+  let rec_a = match core_a.remote.get_scoped("ws-main", "peer-1", "s-eacces", "k-eacces") {
+    Some(r) => r
+    None => panic("missing rec_a")
+  }
+  let mdir_a = core_a.remote.task_base_dir(rec_a)
+  let rdir_a = nodepath::join("/", [core_a.remote.root, "sessions", rec_a.room_id])
+  let mpath_a = nodepath::join("/", [rdir_a, "mirrors", "repo-eacces.json"])
+  let locked_bytes = "secret-locked\n".to_bytes()
+  let locked_h = w17f1_git_blob_sha1(locked_bytes)
+  let locked_abs = nodepath::join("/", [mdir_a, "d/x"])
+  let _ = (base_a.write_file_mode)(locked_abs, locked_bytes, 420, false)
+  let fa_map : Map[String, base_codec::Json] = Map::new()
+  fa_map.set("d/x", base_codec::json_arr([base_codec::json_str(locked_h), base_codec::json_str("100644"), base_codec::json_int64(14L), base_codec::json_int64(1L), base_codec::json_int64(0L), base_codec::json_int64(1L)]))
+  let _ = (base_a.write_file_mode)(
+    mpath_a,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-eacces")),
+      ("name", base_codec::json_str("repo-eacces")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fa_map)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_a = match dispatch_whole_peer_task_rpc(
+    core_a,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-eacces")),
+      ("key", base_codec::json_str("k-eacces")),
+    ]),
+    None,
+    true,
+    hooks,
+    920010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin eacces failed: " + e)
+  }
+  let sid_a = json_str_field(b_a.json, "id")
+  // Make `d/x` return EACCES (-3) on `lstat_err` during remove phase: commit MUST fail and manifest MUST keep `d/x`!
+  eacces_target[0] = locked_abs
+  match dispatch_whole_peer_task_rpc(
+    core_a,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-eacces")),
+      ("key", base_codec::json_str("k-eacces")),
+      ("id", base_codec::json_str(sid_a)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([base_codec::json_str("d/x")])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920020L,
+  ) {
+    Ok(_) => panic("P1-1: EACCES on remove must fail closed, not return synced:true")
+    Err(e) if e.contains("failed to stat d/x") => ()
+    Err(e) => panic("unexpected error on EACCES remove: " + e)
+  }
+  let m_after_a = match (base_a.read_file)(mpath_a) { Some(s) => s; None => "" }
+  if !m_after_a.contains("\"d/x\"") {
+    panic("P1-1: manifest must retain d/x after EACCES failure")
+  }
+
+  // --- Case B: P1-1 external uncommitted ancestor symlink injected during set phase MUST fail closed ---
+  let base_b = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let inject_ext_sym = [false]
+  let ext_sym_path = [""]
+  let fs_b = station_jobs::FsPort::{
+    ..base_b,
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      if inject_ext_sym[0] && p == ext_sym_path[0] {
+        return Some(station_jobs::FsStat::{
+          kind: "link",
+          size: 3L,
+          mtime_ms: now_ref[0],
+          mode: 41471,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+      }
+      (base_b.lstat)(p)
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      // Simulate an external process swapping `extdir` into a symlink right as the `set` write lands!
+      if to.ends_with("/trigger.txt") {
+        inject_ext_sym[0] = true
+      }
+      (base_b.rename)(from, to)
+    },
+  }
+  let core_b = w17f1_daemon_test_core(now_ref, fs_b, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_b,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-ext")),
+      ("key", base_codec::json_str("k-ext")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("ext")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-ext")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    920100L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare ext failed: " + e)
+  }
+  let rec_b = match core_b.remote.get_scoped("ws-main", "peer-1", "s-ext", "k-ext") {
+    Some(r) => r
+    None => panic("missing rec_b")
+  }
+  let mdir_b = core_b.remote.task_base_dir(rec_b)
+  let rdir_b = nodepath::join("/", [core_b.remote.root, "sessions", rec_b.room_id])
+  let mpath_b = nodepath::join("/", [rdir_b, "mirrors", "repo-ext.json"])
+  ext_sym_path[0] = nodepath::join("/", [mdir_b, "extdir"])
+  let fb_map : Map[String, base_codec::Json] = Map::new()
+  fb_map.set("extdir/old.txt", base_codec::json_arr([base_codec::json_str(locked_h), base_codec::json_str("100644"), base_codec::json_int64(14L), base_codec::json_int64(1L), base_codec::json_int64(0L), base_codec::json_int64(1L)]))
+  let _ = (base_b.write_file_mode)(
+    mpath_b,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-ext")),
+      ("name", base_codec::json_str("repo-ext")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fb_map)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_b = match dispatch_whole_peer_task_rpc(
+    core_b,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-ext")),
+      ("key", base_codec::json_str("k-ext")),
+    ]),
+    None,
+    true,
+    hooks,
+    920110L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin ext failed: " + e)
+  }
+  let sid_b = json_str_field(b_b.json, "id")
+  let trig_bytes = "trig\n".to_bytes()
+  let trig_h = w17f1_git_blob_sha1(trig_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_b,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-ext")),
+      ("key", base_codec::json_str("k-ext")),
+      ("id", base_codec::json_str(sid_b)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(trig_h),
+          base_codec::json_int(trig_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(trig_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(trig_bytes),
+    true,
+    hooks,
+    920115L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("put trig failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core_b,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ext")),
+      ("key", base_codec::json_str("k-ext")),
+      ("id", base_codec::json_str(sid_b)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("trigger.txt"),
+          base_codec::json_str(trig_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([base_codec::json_str("extdir/old.txt")])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920120L,
+  ) {
+    Ok(_) => panic("P1-1: external uncommitted ancestor symlink must fail closed")
+    Err(e) if e.contains("failed to remove extdir/old.txt") => ()
+    Err(e) => panic("unexpected error on external ancestor symlink: " + e)
+  }
+  let m_after_b = match (base_b.read_file)(mpath_b) { Some(s) => s; None => "" }
+  if !m_after_b.contains("\"extdir/old.txt\"") {
+    panic("P1-1: manifest must retain extdir/old.txt after uncommitted symlink error")
+  }
+
+  // --- Case C: P1-2 case-only rename (`git mv Foo foo`) on case-insensitive FS (APFS/Windows) ---
+  // Both `Foo` and `foo` resolve to the same physical inode `(dev=7, ino=42)`.
+  // `sync.commit` MUST keep the file intact on disk, return `removed == 0`, and manifest ONLY `foo`!
+  let base_c = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let ci_files : Map[String, Bytes] = Map::new()
+  let ci_inos : Map[String, Int64] = Map::new()
+  let next_ino = [40L]
+  let ci_root = [""]
+  let ci_norm = fn(p : String) -> String {
+    if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+      ci_root[0] + "/" + jscase::lower(p.slice(ci_root[0].length() + 1, p.length()))
+    } else {
+      p
+    }
+  }
+  let fs_c = station_jobs::FsPort::{
+    ..base_c,
+    write_file_mode: fn(p : String, b : Bytes, m : Int, a : Bool) -> Bool {
+      if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+        let k = ci_norm(p)
+        ci_files.set(k, b)
+        if !ci_inos.contains(k) {
+          next_ino[0] = next_ino[0] + 1L
+          ci_inos.set(k, next_ino[0])
+        }
+        return true
+      }
+      (base_c.write_file_mode)(p, b, m, a)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+        let k = ci_norm(p)
+        match ci_files.get(k) {
+          Some(b) => {
+            let ino = match ci_inos.get(k) { Some(v) => v; None => 0L }
+            return Some(station_jobs::FsStat::{
+              kind: "file",
+              size: b.length().to_int64(),
+              mtime_ms: now_ref[0],
+              mode: 420,
+              executable: false,
+              dev: 7L,
+              ino: ino,
+            })
+          }
+          None => ()
+        }
+      }
+      (base_c.lstat)(p)
+    },
+    read_range: fn(p : String, off : Int64, len : Int64) -> Option[Bytes] {
+      if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+        match ci_files.get(ci_norm(p)) {
+          Some(b) => {
+            let start = off.to_int()
+            let end = if start + len.to_int() < b.length() { start + len.to_int() } else { b.length() }
+            return Some(slice_bytes_helper(b, start, end))
+          }
+          None => return None
+        }
+      }
+      (base_c.read_range)(p, off, len)
+    },
+    remove_file: fn(p : String) -> Bool {
+      if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+        let k = ci_norm(p)
+        if ci_files.contains(k) {
+          ci_files.remove(k)
+          ci_inos.remove(k)
+          return true
+        }
+        return false
+      }
+      (base_c.remove_file)(p)
+    },
+  }
+  let core_c = w17f1_daemon_test_core(now_ref, fs_c, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_c,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-ci")),
+      ("key", base_codec::json_str("k-ci")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("ci")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-ci")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    920200L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare ci failed: " + e)
+  }
+  let rec_c = match core_c.remote.get_scoped("ws-main", "peer-1", "s-ci", "k-ci") {
+    Some(r) => r
+    None => panic("missing rec_c")
+  }
+  let mdir_c = core_c.remote.task_base_dir(rec_c)
+  ci_root[0] = mdir_c
+  let rdir_c = nodepath::join("/", [core_c.remote.root, "sessions", rec_c.room_id])
+  let mpath_c = nodepath::join("/", [rdir_c, "mirrors", "repo-ci.json"])
+  let foo_bytes = "same-content-rename\n".to_bytes()
+  let foo_h = w17f1_git_blob_sha1(foo_bytes)
+  let _ = (base_c.mkdir_p)(mdir_c)
+  let _ = (fs_c.write_file_mode)(nodepath::join("/", [mdir_c, "Foo"]), foo_bytes, 420, false)
+  let foo_st = match (fs_c.lstat)(nodepath::join("/", [mdir_c, "Foo"])) { Some(s) => s; None => panic("missing Foo") }
+  let fc_map : Map[String, base_codec::Json] = Map::new()
+  fc_map.set("Foo", base_codec::json_arr([base_codec::json_str(foo_h), base_codec::json_str("100644"), base_codec::json_int64(foo_st.size), base_codec::json_int64(foo_st.mtime_ms), base_codec::json_int64(foo_st.ino), base_codec::json_int64(foo_st.mtime_ms)]))
+  let _ = (base_c.write_file_mode)(
+    mpath_c,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-ci")),
+      ("name", base_codec::json_str("repo-ci")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fc_map)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_c = match dispatch_whole_peer_task_rpc(
+    core_c,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-ci")),
+      ("key", base_codec::json_str("k-ci")),
+    ]),
+    None,
+    true,
+    hooks,
+    920210L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin ci failed: " + e)
+  }
+  let sid_c = json_str_field(b_c.json, "id")
+  let c_rep = match dispatch_whole_peer_task_rpc(
+    core_c,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ci")),
+      ("key", base_codec::json_str("k-ci")),
+      ("id", base_codec::json_str(sid_c)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("foo"),
+          base_codec::json_str(foo_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([base_codec::json_str("Foo")])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920220L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("commit case-only rename failed: " + e)
+  }
+  if json_int_field(c_rep.json, "removed") != 0 {
+    panic("P1-2: case-only rename must report removed=0, got " + json_int_field(c_rep.json, "removed").to_string())
+  }
+  if !ci_files.contains(ci_norm(nodepath::join("/", [mdir_c, "foo"]))) {
+    panic("P1-2 regression: case-only rename git mv Foo foo deleted the only copy of the file!")
+  }
+  let m_after_c = match (base_c.read_file)(mpath_c) { Some(s) => s; None => "" }
+  if m_after_c.contains("\"Foo\"") || !m_after_c.contains("\"foo\"") {
+    panic("P1-2: manifest must contain foo and drop Foo, got: " + m_after_c)
+  }
+
+  // --- Case D: R2 P1 retry & fresh-begin after partial failure on case-only rename (`git mv Bar bar`) ---
+  // First commit has `set bar` + `remove [blocked/x, Bar]`; `blocked/x` returns EACCES -> partial checkpoint
+  // writes BOTH `bar` and `Bar` into manifest & base. After unblocking `blocked/x`:
+  // - D1: same-sid retry MUST keep `bar` intact on disk (`removed == 1` for `blocked/x` only, manifest drops `Bar`).
+  // - D2: fresh `sync.begin` + `remove: ["Baz"]` only (when `baz` is already in base) MUST also keep `baz` intact!
+  let block_x = [true]
+  let blocked_abs = [""]
+  let fs_d = station_jobs::FsPort::{
+    ..fs_c,
+    lstat_err: Some(fn(p : String) -> Result[station_jobs::FsStat, Int] {
+      if block_x[0] && blocked_abs[0].length() > 0 && p == blocked_abs[0] {
+        return Err(-3)
+      }
+      match (fs_c.lstat)(p) {
+        Some(st) => Ok(st)
+        None => Err(-2)
+      }
+    }),
+  }
+  let core_d = w17f1_daemon_test_core(now_ref, fs_d, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("ci-retry")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-ci-retry")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    920300L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare ci-retry failed: " + e)
+  }
+  let rec_d = match core_d.remote.get_scoped("ws-main", "peer-1", "s-ci-retry", "k-ci-retry") {
+    Some(r) => r
+    None => panic("missing rec_d")
+  }
+  let mdir_d = core_d.remote.task_base_dir(rec_d)
+  ci_root[0] = mdir_d
+  let rdir_d = nodepath::join("/", [core_d.remote.root, "sessions", rec_d.room_id])
+  let mpath_d = nodepath::join("/", [rdir_d, "mirrors", "repo-ci-retry.json"])
+  let _ = (base_c.mkdir_p)(nodepath::join("/", [mdir_d, "blocked"]))
+  let bx_abs = nodepath::join("/", [mdir_d, "blocked/x"])
+  blocked_abs[0] = bx_abs
+  let bx_bytes = "blk\n".to_bytes()
+  let bx_h = w17f1_git_blob_sha1(bx_bytes)
+  let _ = (fs_d.write_file_mode)(bx_abs, bx_bytes, 420, false)
+  let bx_st = match (fs_d.lstat)(bx_abs) { Some(s) => s; None => panic("missing blocked/x") }
+  let bar_bytes = "bar-precious\n".to_bytes()
+  let bar_h = w17f1_git_blob_sha1(bar_bytes)
+  let _ = (fs_d.write_file_mode)(nodepath::join("/", [mdir_d, "Bar"]), bar_bytes, 420, false)
+  let bar_st = match (fs_d.lstat)(nodepath::join("/", [mdir_d, "Bar"])) { Some(s) => s; None => panic("missing Bar") }
+  let baz_bytes = "baz-precious\n".to_bytes()
+  let baz_h = w17f1_git_blob_sha1(baz_bytes)
+  let _ = (fs_d.write_file_mode)(nodepath::join("/", [mdir_d, "Baz"]), baz_bytes, 420, false)
+  let baz_st = match (fs_d.lstat)(nodepath::join("/", [mdir_d, "Baz"])) { Some(s) => s; None => panic("missing Baz") }
+  let fd_map : Map[String, base_codec::Json] = Map::new()
+  fd_map.set("blocked/x", base_codec::json_arr([base_codec::json_str(bx_h), base_codec::json_str("100644"), base_codec::json_int64(bx_st.size), base_codec::json_int64(bx_st.mtime_ms), base_codec::json_int64(bx_st.ino), base_codec::json_int64(bx_st.mtime_ms)]))
+  fd_map.set("Bar", base_codec::json_arr([base_codec::json_str(bar_h), base_codec::json_str("100644"), base_codec::json_int64(bar_st.size), base_codec::json_int64(bar_st.mtime_ms), base_codec::json_int64(bar_st.ino), base_codec::json_int64(bar_st.mtime_ms)]))
+  fd_map.set("Baz", base_codec::json_arr([base_codec::json_str(baz_h), base_codec::json_str("100644"), base_codec::json_int64(baz_st.size), base_codec::json_int64(baz_st.mtime_ms), base_codec::json_int64(baz_st.ino), base_codec::json_int64(baz_st.mtime_ms)]))
+  fd_map.set("baz", base_codec::json_arr([base_codec::json_str(baz_h), base_codec::json_str("100644"), base_codec::json_int64(baz_st.size), base_codec::json_int64(baz_st.mtime_ms), base_codec::json_int64(baz_st.ino), base_codec::json_int64(baz_st.mtime_ms)]))
+  // Also seed `rdir/old.txt` (absent on disk) to test Case E: `set rdir (100644)` + `remove rdir/old.txt`!
+  fd_map.set("rdir/old.txt", base_codec::json_arr([base_codec::json_str(bx_h), base_codec::json_str("100644"), base_codec::json_int64(4L), base_codec::json_int64(1L), base_codec::json_int64(0L), base_codec::json_int64(1L)]))
+  let _ = (base_c.write_file_mode)(
+    mpath_d,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-ci-retry")),
+      ("name", base_codec::json_str("repo-ci-retry")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fd_map)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_d1 = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+    ]),
+    None,
+    true,
+    hooks,
+    920310L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin d1 failed: " + e)
+  }
+  let sid_d1 = json_str_field(b_d1.json, "id")
+  // Step 1: commit fails on `blocked/x` EACCES AFTER `bar` entered `applied_sets` -> partial checkpoint writes BOTH `bar` & `Bar`.
+  match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("id", base_codec::json_str(sid_d1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("bar"),
+          base_codec::json_str(bar_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([
+        base_codec::json_str("blocked/x"),
+        base_codec::json_str("Bar"),
+      ])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920320L,
+  ) {
+    Ok(_) => panic("expected partial failure on blocked/x EACCES")
+    Err(_) => ()
+  }
+  let m_mid = match (base_c.read_file)(mpath_d) { Some(s) => s; None => "" }
+  if !m_mid.contains("\"bar\"") || !m_mid.contains("\"Bar\"") {
+    panic("expected partial checkpoint to contain both bar and Bar, got: " + m_mid)
+  }
+  // Step 2 (D1): unblock `blocked/x` and retry SAME sid -> `bar` MUST NOT be deleted!
+  block_x[0] = false
+  let d1_rep = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("id", base_codec::json_str(sid_d1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("bar"),
+          base_codec::json_str(bar_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([
+        base_codec::json_str("blocked/x"),
+        base_codec::json_str("Bar"),
+      ])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920330L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("D1 same-sid retry failed: " + e)
+  }
+  if json_int_field(d1_rep.json, "removed") != 1 {
+    panic("D1: expected removed=1 (blocked/x only, not Bar), got " + json_int_field(d1_rep.json, "removed").to_string())
+  }
+  if !ci_files.contains(ci_norm(nodepath::join("/", [mdir_d, "bar"]))) {
+    panic("D1 regression: same-sid retry deleted the only copy of bar!")
+  }
+  let m_d1 = match (base_c.read_file)(mpath_d) { Some(s) => s; None => "" }
+  if m_d1.contains("\"Bar\"") || !m_d1.contains("\"bar\"") {
+    panic("D1: manifest must drop Bar and retain bar")
+  }
+  // Step 3 (D2 + Case E): fresh `sync.begin`, remove `Baz` (while `baz` is already in base, no `set baz`),
+  // AND replace absent dir `rdir` with regular file `rdir` (100644) + `remove rdir/old.txt`!
+  let b_d2 = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+    ]),
+    None,
+    true,
+    hooks,
+    920340L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin d2 failed: " + e)
+  }
+  let sid_d2 = json_str_field(b_d2.json, "id")
+  let rdir_bytes = "now-a-regular-file\n".to_bytes()
+  let rdir_h = w17f1_git_blob_sha1(rdir_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("id", base_codec::json_str(sid_d2)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(rdir_h),
+          base_codec::json_int(rdir_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(rdir_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(rdir_bytes),
+    true,
+    hooks,
+    920345L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("put rdir file failed: " + e)
+  }
+  let d2_rep = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("id", base_codec::json_str(sid_d2)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("rdir"),
+          base_codec::json_str(rdir_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([
+        base_codec::json_str("Baz"),
+        base_codec::json_str("rdir/old.txt"),
+      ])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920350L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("D2 fresh-begin + dir->file replacement failed: " + e)
+  }
+  if json_int_field(d2_rep.json, "removed") != 0 {
+    panic("D2: expected removed=0, got " + json_int_field(d2_rep.json, "removed").to_string())
+  }
+  if !ci_files.contains(ci_norm(nodepath::join("/", [mdir_d, "baz"]))) {
+    panic("D2 regression: fresh sync.begin remove-only deleted the only copy of baz!")
+  }
+  let m_d2 = match (base_c.read_file)(mpath_d) { Some(s) => s; None => "" }
+  if m_d2.contains("\"Baz\"") || !m_d2.contains("\"baz\"") || m_d2.contains("\"rdir/old.txt\"") || !m_d2.contains("\"rdir\"") {
+    panic("D2/E: unexpected final manifest: " + m_d2)
+  }
+}
