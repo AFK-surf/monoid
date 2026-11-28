@@ -2139,29 +2139,64 @@ pub fn dispatch_whole_peer_task_rpc(
         }
       }
       let mut removed = 0
-      // Track `120000` symlinks committed in this `sync.commit` (both newly written and already-satisfied)
-      // plus case-folded aliases of all committed `set` paths so the remove phase:
-      // 1. skips `remove d/x` ONLY when a strict ancestor `d` was committed as a symlink here (never
-      //    swallowing mirror-root loss or external symlink attacks), and
-      // 2. skips unlinking `Foo` on case-insensitive FS (APFS/Windows) when `foo` was committed to the
-      //    same physical `(dev, ino)` inode (`ino != 0`), preventing permanent data loss on `git mv Foo foo`.
-      let committed_link_paths : Map[String, Bool] = Map::new()
-      let set_by_folded : Map[String, Array[String]] = Map::new()
+      // Track ALL paths committed in `applied_sets` (both `120000` symlinks and regular files)
+      // plus case-folded aliases of ALL surviving manifest paths (`(base_map \ removing) ∪ applied_sets`)
+      // for keys touched by `safe_removes`, so the remove phase:
+      // 1. skips `remove d/x` ONLY when a strict ancestor `d` was committed as a non-dir entry
+      //    (symlink or regular file) in this commit (never swallowing mirror-root loss or external attacks),
+      // 2. skips unlinking `Foo` on case-insensitive FS (APFS/Windows) when ANY surviving path (`foo` —
+      //    whether newly set OR already checkpointed in `base_map` on retry / fresh `sync.begin`)
+      //    resolves to the same physical `(dev, ino)` inode (`ino != 0`).
+      // Note: Unicode NFC/NFD-only APFS renames are not folded by `jscase::lower` and remain separate.
+      let committed_set_paths : Map[String, Bool] = Map::new()
       for ai in 0..<applied_sets.length() {
-        let (srel, _, _, smode) = applied_sets[ai]
-        if smode == DIRSYNC_LINK_MODE {
-          committed_link_paths.set(srel, true)
-        }
-        let fk = jscase::lower(srel)
-        match set_by_folded.get(fk) {
-          Some(arr) => arr.push(srel)
-          None => set_by_folded.set(fk, [srel])
+        let (srel, _, _, _) = applied_sets[ai]
+        committed_set_paths.set(srel, true)
+      }
+      let removing_raw : Map[String, Bool] = Map::new()
+      let removing_folded : Map[String, Bool] = Map::new()
+      for ri in 0..<safe_removes.length() {
+        let rel = safe_removes[ri]
+        if !set_paths.contains(rel) {
+          removing_raw.set(rel, true)
+          removing_folded.set(jscase::lower(rel), true)
         }
       }
-      let has_committed_link_ancestor = fn(rel : String) -> Bool {
+      let retained_by_folded : Map[String, Array[String]] = Map::new()
+      if removing_folded.length() > 0 {
+        let seen_retained : Map[String, Bool] = Map::new()
+        let bks_ret = base_map.keys()
+        for bi in 0..<bks_ret.length() {
+          let k = bks_ret[bi]
+          if !removing_raw.contains(k) {
+            let fk = jscase::lower(k)
+            if removing_folded.contains(fk) {
+              seen_retained.set(k, true)
+              match retained_by_folded.get(fk) {
+                Some(arr) => arr.push(k)
+                None => retained_by_folded.set(fk, [k])
+              }
+            }
+          }
+        }
+        for ai in 0..<applied_sets.length() {
+          let (srel, _, _, _) = applied_sets[ai]
+          if !seen_retained.contains(srel) {
+            let fk = jscase::lower(srel)
+            if removing_folded.contains(fk) {
+              seen_retained.set(srel, true)
+              match retained_by_folded.get(fk) {
+                Some(arr) => arr.push(srel)
+                None => retained_by_folded.set(fk, [srel])
+              }
+            }
+          }
+        }
+      }
+      let has_committed_set_ancestor = fn(rel : String) -> Bool {
         let mut cur = nodepath::dirname("/", rel)
         while cur.length() > 0 && cur != "." && cur != "/" {
-          if committed_link_paths.contains(cur) {
+          if committed_set_paths.contains(cur) {
             return true
           }
           let next = nodepath::dirname("/", cur)
@@ -2178,11 +2213,13 @@ pub fn dispatch_whole_peer_task_rpc(
           continue
         }
         // Re-validate ancestor directories uncached AFTER the `set` phase so a newly-created
-        // symlink (e.g. `set d -> symlink e` + `remove d/x`) can never be followed into `e/x`.
+        // symlink or regular file replacing `d` (e.g. `set d -> symlink e` or `set d (100644)` +
+        // `remove d/x`) never follows symlinks or deadlocks.
         let abs = match safe_mirror_leaf_path(remote.fs, mirror_dir, rel, false) {
           Ok(p) => p
           Err(e) => {
-            if e == "file path contains a symbolic link" && has_committed_link_ancestor(rel) {
+            let replaced_ancestor_err = e == "file path contains a symbolic link" || e == "parent path is not a directory: " + rel
+            if replaced_ancestor_err && has_committed_set_ancestor(rel) {
               applied_removes.push(rel)
               continue
             }
@@ -2206,17 +2243,29 @@ pub fn dispatch_whole_peer_task_rpc(
           Some(rem_st) => {
             let mut same_inode_set_alias = false
             if rem_st.ino != 0L {
-              match set_by_folded.get(jscase::lower(rel)) {
+              match retained_by_folded.get(jscase::lower(rel)) {
                 Some(cands) => {
                   for ci in 0..<cands.length() {
                     let srel = cands[ci]
                     match safe_mirror_leaf_path(remote.fs, mirror_dir, srel, false) {
-                      Ok(sabs) => match (remote.fs.lstat)(sabs) {
-                        Some(sst) if sst.dev == rem_st.dev && sst.ino == rem_st.ino => {
-                          same_inode_set_alias = true
-                          break
+                      Ok(sabs) => {
+                        let cand_st_opt : Option[station_jobs::FsStat] = match remote.fs.lstat_err {
+                          Some(f) => match f(sabs) {
+                            Ok(sst) => Some(sst)
+                            Err(-2) => None
+                            Err(code) => {
+                              return fail_after_partial("failed to stat alias candidate " + srel + " before removing " + rel + " (err " + code.to_string() + ")")
+                            }
+                          }
+                          None => (remote.fs.lstat)(sabs)
                         }
-                        _ => ()
+                        match cand_st_opt {
+                          Some(sst) if sst.dev == rem_st.dev && sst.ino == rem_st.ino => {
+                            same_inode_set_alias = true
+                            break
+                          }
+                          _ => ()
+                        }
                       }
                       Err(_) => ()
                     }
