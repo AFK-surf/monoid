@@ -814,6 +814,8 @@ impl Front {
             log::warn(&format!("the front (pid {}) was started by another launcher identity: ending it so macOS can match its local network permission", self.pid));
         } else if self.streams < STREAMS {
             log::warn(&format!("the front (pid {}) hands streams as {} and this release as {STREAMS}: ending it for the release's", self.pid, self.streams));
+        } else if front_runs_without_arena_cap(self.pid) {
+            log::warn(&format!("the front (pid {}) was started without MALLOC_ARENA_MAX: ending it once so the next keeps its memory down", self.pid));
         } else {
             return match self.decide_transition_with(
                 app,
@@ -885,6 +887,32 @@ const PID_FILE: &str = "front.pid";
 const ENDS_WITHIN: Duration = Duration::from_secs(1);
 /// How long a front left from before is waited for to be gone once killed.
 const ORPHAN_GONE_WITHIN: Duration = Duration::from_secs(2);
+
+/// Whether a running front on Linux was started before fronts got `MALLOC_ARENA_MAX`: its glibc arenas (one per tokio
+/// thread) hold 200-350 MiB on 8-16 core machines, so it is replaced once (its devices reconnect) rather than kept until
+/// the machine restarts. Only a process running a front's program (`stillfail-pion` or `stillfail-reader`, by
+/// `/proc/<pid>/exe`) counts, and its environment is read from `/proc/<pid>/environ`; one that cannot be read is kept.
+fn front_runs_without_arena_cap(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let runs_front = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .is_some_and(|name| name == "stillfail-pion" || name == "stillfail-reader");
+        if !runs_front {
+            return false;
+        }
+        match std::fs::read(format!("/proc/{pid}/environ")) {
+            Ok(env) => !env.split(|b| *b == 0).any(|kv| kv.starts_with(b"MALLOC_ARENA_MAX=")),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
+}
 
 /// Default glibc arena cap for the Linux mesh front when `MALLOC_ARENA_MAX` is unset or empty.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -3710,6 +3738,36 @@ mod engine_tests {
         assert_eq!(slow_probe_count(), 1, "cooldown under !mb_in_release must not re-invoke timed-out Pion binary");
         clear_probe_timeout_backoff(Some(&data), &slow_pion_9c2);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_front_started_without_the_arena_cap_is_replaced_once() {
+        let dir = temp_dir("arena-cap");
+        // A stand-in for the front's program: `sleep` under the front's name, so `/proc/<pid>/exe` names it.
+        let front_bin = dir.join("stillfail-pion");
+        std::fs::copy("/bin/sleep", &front_bin).expect("copy sleep");
+        let running = |child: &std::process::Child| {
+            // The child has exec'd once its exe is the stand-in (before that, it is still this test's fork).
+            let exe = format!("/proc/{}/exe", child.id());
+            while std::fs::read_link(&exe).map(|p| p != front_bin).unwrap_or(true) {
+                std::thread::yield_now();
+            }
+        };
+        let mut capped = Command::new(&front_bin).arg("30").env("MALLOC_ARENA_MAX", "2").spawn().expect("spawn capped");
+        let mut uncapped = Command::new(&front_bin).arg("30").env_remove("MALLOC_ARENA_MAX").spawn().expect("spawn uncapped");
+        let mut other = Command::new("/bin/sleep").arg("30").env_remove("MALLOC_ARENA_MAX").spawn().expect("spawn other");
+        running(&capped);
+        running(&uncapped);
+        assert!(!super::front_runs_without_arena_cap(capped.id() as i32), "a capped front is kept");
+        assert!(super::front_runs_without_arena_cap(uncapped.id() as i32), "an uncapped front is replaced");
+        assert!(!super::front_runs_without_arena_cap(other.id() as i32), "a process that is not a front is never touched");
+        assert!(!super::front_runs_without_arena_cap(i32::MAX), "a pid that cannot be read is kept");
+        for c in [&mut capped, &mut uncapped, &mut other] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
