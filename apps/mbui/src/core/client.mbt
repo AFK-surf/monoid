@@ -2009,24 +2009,155 @@ pub fn Client::later(self : Client, text : String) -> Bool {
 }
 
 ///|
+fn string_matches_at(text : String, start : Int, pat : String) -> Bool {
+  let plen = pat.length()
+  if start < 0 || start + plen > text.length() {
+    return false
+  }
+  for j = 0; j < plen; j = j + 1 {
+    if text.unsafe_get(start + j) != pat.unsafe_get(j) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Reads trailing canonical top-level wire-identity integer fields (`conn`, `authGen`, `vaultGen`) from the end of a
+/// compact JSON object emitted by `core-ts` (`{ id, value|delta, ...gen }`), without parsing the payload body.
+///
+/// Soundness: because the matched suffix contains only `,"<key>":<digits>` pairs immediately before the final `}`
+/// (with no `"`, `}`, `]`, or whitespace), in any valid JSON object starting with `{"id":` those pairs are
+/// grammatically guaranteed to be rightmost top-level members of the root object. Any non-canonical form (whitespace,
+/// duplicate tail keys, extra trailing fields, non-integer or oversized numbers, or invalid preceding value token)
+/// returns `None` so the caller falls back to full `@json.parse`.
+fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
+  let n = text.length()
+  if n < 4 || text.unsafe_get(n - 1).to_int() != 125 {
+    return None
+  }
+  let mut pos = n - 1
+  let mut conn : Int64? = None
+  let mut auth_gen : Int? = None
+  let mut vault_gen : Int? = None
+  let mut count = 0
+  for _step = 0; _step < 3; _step = _step + 1 {
+    let end_digits = pos
+    let mut i = pos - 1
+    while i >= 0 {
+      let ch = text.unsafe_get(i).to_int()
+      if ch >= 48 && ch <= 57 {
+        i -= 1
+      } else {
+        break
+      }
+    }
+    let start_digits = i + 1
+    let dlen = end_digits - start_digits
+    if dlen == 0 {
+      break
+    }
+    if i < 0 || text.unsafe_get(i).to_int() != 58 {
+      break
+    }
+    if string_matches_at(text, i - 7, ",\"conn\"") {
+      if conn is Some(_) || dlen > 15 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == 48) {
+        return None
+      }
+      let mut v = 0L
+      for j = start_digits; j < end_digits; j = j + 1 {
+        v = v * 10L + (text.unsafe_get(j).to_int() - 48).to_int64()
+      }
+      conn = Some(v)
+      pos = i - 7
+      count += 1
+    } else if string_matches_at(text, i - 10, ",\"authGen\"") {
+      if auth_gen is Some(_) || dlen > 9 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == 48) {
+        return None
+      }
+      let mut v = 0
+      for j = start_digits; j < end_digits; j = j + 1 {
+        v = v * 10 + (text.unsafe_get(j).to_int() - 48)
+      }
+      auth_gen = Some(v)
+      pos = i - 10
+      count += 1
+    } else if string_matches_at(text, i - 11, ",\"vaultGen\"") {
+      if vault_gen is Some(_) || dlen > 9 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == 48) {
+        return None
+      }
+      let mut v = 0
+      for j = start_digits; j < end_digits; j = j + 1 {
+        v = v * 10 + (text.unsafe_get(j).to_int() - 48)
+      }
+      vault_gen = Some(v)
+      pos = i - 11
+      count += 1
+    } else {
+      break
+    }
+  }
+  if count == 0 || pos < 1 {
+    return None
+  }
+  // In valid compact JSON, the token immediately preceding the peeled `,` must end a JSON value.
+  let prev = text.unsafe_get(pos - 1).to_int()
+  let ok_prev = prev == 125 || // '}'
+    prev == 93 || // ']'
+    prev == 34 || // '"'
+    prev == 101 || // 'e' (true / false)
+    prev == 108 || // 'l' (null)
+    (prev >= 48 && prev <= 57) // digit
+  if !ok_prev {
+    return None
+  }
+  Some((conn, auth_gen, vault_gen))
+}
+
+///|
+/// Checks whether raw wire text `text` is stale for `s` on a handshaked connection (`self.conn_id > 0L`), using the
+/// O(1) tail wire-identity scanner when all required identity fields for `s` appear at the canonical root tail and
+/// falling back to `@json.parse` otherwise.
+fn Client::text_stale_for(self : Client, text : String, s : Sub) -> Bool {
+  if s.gen_expired || self.awaiting_auth_sync {
+    return true
+  }
+  let name = topic_name(s.topic)
+  let is_device = (self.device_global_policy)(name)
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  match tail_wire_gen(text) {
+    Some((conn_opt, ag_opt, vg_opt)) => {
+      let has_all_required = conn_opt is Some(_) &&
+        (is_device || ag_opt is Some(_)) &&
+        (!is_vault || vg_opt is Some(_))
+      if has_all_required {
+        return self.msg_stale_fields(s, conn_opt, ag_opt, vg_opt)
+      }
+    }
+    None => ()
+  }
+  let parsed = @json.parse(text) catch { _ => return true }
+  match parsed {
+    Object(m) => self.msg_stale_for(m, s)
+    _ => true
+  }
+}
+
+///|
 /// Client::later's, of a message whose head said its id and whether it is a whole value.
 fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Bool {
   guard self.subs.get(id) is Some(s) && s.ending else { return false }
   if s.gen_expired || self.awaiting_auth_sync {
     return true
   }
-  if self.conn_id > 0L {
-    let parsed = @json.parse(text) catch { _ => Json::null() }
-    match parsed {
-      Object(m) => if self.msg_stale_for(m, s) { return true }
-      _ => ()
-    }
-  }
   if !s.keeping && !self.subs.values().any(fn(o) { o.from == Some(id) }) {
     return true
   }
   // (what changed of no value: let be, as Client::take lets it be)
   if !whole && !s.holds() {
+    return true
+  }
+  if self.conn_id > 0L && self.text_stale_for(text, s) {
     return true
   }
   let l = match s.later {
@@ -2466,7 +2597,13 @@ fn Client::reask_after_restart(self : Client) -> Unit {
 }
 
 ///|
-fn Client::msg_stale_for(self : Client, m : Map[String, Json], s : Sub) -> Bool {
+fn Client::msg_stale_fields(
+  self : Client,
+  s : Sub,
+  conn_opt : Int64?,
+  auth_gen_opt : Int?,
+  vault_gen_opt : Int?,
+) -> Bool {
   if s.gen_expired || self.awaiting_auth_sync {
     return true
   }
@@ -2474,16 +2611,16 @@ fn Client::msg_stale_for(self : Client, m : Map[String, Json], s : Sub) -> Bool 
   let is_device = (self.device_global_policy)(name)
   let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
   if self.conn_id > 0L {
-    match m.get("conn") {
-      Some(Number(d, ..)) if d.to_int64() == self.conn_id => ()
+    match conn_opt {
+      Some(c) if c == self.conn_id => ()
       _ => return true
     }
     let mut ag = 0
     if !is_device {
       let cur = self.current_auth_gen(s.topic)
-      match m.get("authGen") {
-        Some(Number(d, ..)) => {
-          ag = d.to_int()
+      match auth_gen_opt {
+        Some(a) => {
+          ag = a
           if cur > 0 && ag < cur {
             return true
           }
@@ -2491,15 +2628,15 @@ fn Client::msg_stale_for(self : Client, m : Map[String, Json], s : Sub) -> Bool 
             return true
           }
         }
-        _ => return true
+        None => return true
       }
     }
     let mut vg = 0
     if is_vault {
       let cur = self.current_vault_gen(s.topic)
-      match m.get("vaultGen") {
-        Some(Number(d, ..)) => {
-          vg = d.to_int()
+      match vault_gen_opt {
+        Some(v) => {
+          vg = v
           if cur > 0 && vg < cur {
             return true
           }
@@ -2507,7 +2644,7 @@ fn Client::msg_stale_for(self : Client, m : Map[String, Json], s : Sub) -> Bool 
             return true
           }
         }
-        _ => return true
+        None => return true
       }
     }
     if !is_device && self.is_topic_masked(s.topic, ag, vg) {
@@ -2517,26 +2654,43 @@ fn Client::msg_stale_for(self : Client, m : Map[String, Json], s : Sub) -> Bool 
     if !is_device && self.is_topic_masked(s.topic, self.current_auth_gen(s.topic), self.current_vault_gen(s.topic)) {
       return true
     }
-    match m.get("authGen") {
-      Some(Number(d, ..)) => {
+    match auth_gen_opt {
+      Some(a) => {
         let cur = self.current_auth_gen(s.topic)
-        if cur > 0 && d.to_int() < cur {
+        if cur > 0 && a < cur {
           return true
         }
       }
-      _ => ()
+      None => ()
     }
-    match m.get("vaultGen") {
-      Some(Number(d, ..)) => {
+    match vault_gen_opt {
+      Some(v) => {
         let cur = self.current_vault_gen(s.topic)
-        if cur > 0 && d.to_int() < cur {
+        if cur > 0 && v < cur {
           return true
         }
       }
-      _ => ()
+      None => ()
     }
   }
   false
+}
+
+///|
+fn Client::msg_stale_for(self : Client, m : Map[String, Json], s : Sub) -> Bool {
+  let conn_opt = match m.get("conn") {
+    Some(Number(d, ..)) => Some(d.to_int64())
+    _ => None
+  }
+  let auth_gen_opt = match m.get("authGen") {
+    Some(Number(d, ..)) => Some(d.to_int())
+    _ => None
+  }
+  let vault_gen_opt = match m.get("vaultGen") {
+    Some(Number(d, ..)) => Some(d.to_int())
+    _ => None
+  }
+  self.msg_stale_fields(s, conn_opt, auth_gen_opt, vault_gen_opt)
 }
 
 ///|
