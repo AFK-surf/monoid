@@ -1187,6 +1187,7 @@ pub fn WholeAgents::create_session(
   now_ms : Int64,
   initial_msg : Option[(String, String)] = None,
   thread_ts : Option[String] = None,
+  skip_profile_resolve : Bool = false,
 ) -> Result[(String, Int64), String] {
   let st = match whole_store.require_open() {
     Ok(s) => s
@@ -1200,10 +1201,14 @@ pub fn WholeAgents::create_session(
     Some(w) => if w.length() > 0 { Some(w) } else { Some(self.config.home_ws) }
     None => Some(self.config.home_ws)
   }
-  let discovered_models = read_profile_status_models_from_db(st.db)
-  let resolved_profile = match self.resolve_profile_for_create(profile, runtime, effective_ws, model, now_ms, discovered_models=discovered_models) {
-    Ok(p) => p
-    Err(e) => return Err(e)
+  let resolved_profile = if skip_profile_resolve {
+    profile
+  } else {
+    let discovered_models = read_profile_status_models_from_db(st.db)
+    match self.resolve_profile_for_create(profile, runtime, effective_ws, model, now_ms, discovered_models=discovered_models) {
+      Ok(p) => p
+      Err(e) => return Err(e)
+    }
   }
   let token = match self.generate_token_hex() {
     Ok(t) => t

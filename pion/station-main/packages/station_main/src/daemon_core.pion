@@ -86,7 +86,9 @@ pub let MAX_EARLY_PEER_HTTP_BYTES : Int = 1048576
 pub let PEER_HTTP_WRITE_HIGH_WATER : Int = 1048576
 pub let PEER_HTTP_WRITE_LOW_WATER : Int = 262144
 pub let PEER_HTTP_WRITE_HARD_CAP : Int = 2097152
-pub let MAX_OUTBOUND_TELLS : Int = 128
+pub let MAX_OUTBOUND_TELLS : Int = 512
+pub let MAX_ACTIVE_OUTBOUNDS : Int = 32
+pub let MAX_QUEUED_TELLS_PER_PEER : Int = 32
 pub let TELL_RETRY_MAX_MS : Int64 = 3600000L
 pub let TELL_BACKOFF_CAP_MS : Int64 = 60000L
 pub let TELL_SLOT_TIMEOUT_MS : Int64 = 30000L
@@ -371,6 +373,183 @@ pub fn expire_queued_outbound_tells(queue : Array[OutboundTell], now_ms : Int64)
     }
   }
   expired
+}
+
+/// Remove one entry at `idx` from `queue` while preserving order.
+fn remove_outbound_at(queue : Array[OutboundTell], idx : Int) -> Unit {
+  if idx < 0 || idx >= queue.length() {
+    return
+  }
+  let keep : Array[OutboundTell] = []
+  for i in 0..<queue.length() {
+    if i != idx {
+      keep.push(queue[i])
+    }
+  }
+  queue.clear()
+  for i in 0..<keep.length() {
+    queue.push(keep[i])
+  }
+}
+
+/// Find the index of the oldest background (`on_ask_done is None`) tell in `queue`.
+/// When `peer_filter` is `Some(p)`, only considers background tells targeting peer `p`.
+fn find_oldest_bg_tell_index(queue : Array[OutboundTell], peer_filter : Option[String]) -> Option[Int] {
+  let mut best_idx : Int = -1
+  let mut best_created : Int64 = 0L
+  for i in 0..<queue.length() {
+    let q = queue[i]
+    if q.on_ask_done is None {
+      let peer_ok = match peer_filter {
+        Some(p) => q.peer == p
+        None => true
+      }
+      if peer_ok {
+        if best_idx < 0 || q.created_at_ms < best_created {
+          best_idx = i
+          best_created = q.created_at_ms
+        }
+      }
+    }
+  }
+  if best_idx >= 0 { Some(best_idx) } else { None }
+}
+
+/// Enqueue an outbound peer tell/RPC into `queue` with anti-starvation guarantees:
+/// 1. Background tells (`on_ask_done is None`) with non-empty `ref_id` coalesce in place
+///    by `(peer, method, ref_id)`, updating `payload` and `next_at_ms` without stacking duplicates.
+/// 2. Background tells are capped at `max_per_peer` (default `MAX_QUEUED_TELLS_PER_PEER = 32`)
+///    per peer; exceeding the cap evicts the oldest background tell for that peer.
+/// 3. Interactive RPCs (`on_ask_done is Some(_)`) evict the oldest background tell when
+///    `queue.length() >= max_total` (default `MAX_OUTBOUND_TELLS = 512`), returning `false`
+///    only when all `max_total` slots are occupied by interactive RPCs.
+pub fn enqueue_outbound_tell(
+  queue : Array[OutboundTell],
+  entry : OutboundTell,
+  max_total~ : Int = MAX_OUTBOUND_TELLS,
+  max_per_peer~ : Int = MAX_QUEUED_TELLS_PER_PEER,
+) -> Bool {
+  if max_total <= 0 {
+    return false
+  }
+  match entry.on_ask_done {
+    None => {
+      if entry.ref_id.length() > 0 {
+        for i in 0..<queue.length() {
+          let existing = queue[i]
+          if existing.on_ask_done is None
+          && existing.peer == entry.peer
+          && existing.method == entry.method
+          && existing.ref_id == entry.ref_id
+          {
+            queue[i] = OutboundTell::{
+              ask_id: existing.ask_id,
+              peer: existing.peer,
+              ws: entry.ws,
+              method: existing.method,
+              ref_id: existing.ref_id,
+              payload: entry.payload,
+              attempts: entry.attempts,
+              next_at_ms: entry.next_at_ms,
+              created_at_ms: existing.created_at_ms,
+              max_retry_ms: existing.max_retry_ms,
+              on_ask_done: None,
+            }
+            return true
+          }
+        }
+      }
+      if max_per_peer <= 0 {
+        return false
+      }
+      let mut peer_bg_count = 0
+      for i in 0..<queue.length() {
+        let q = queue[i]
+        if q.on_ask_done is None && q.peer == entry.peer {
+          peer_bg_count = peer_bg_count + 1
+        }
+      }
+      while peer_bg_count >= max_per_peer {
+        match find_oldest_bg_tell_index(queue, Some(entry.peer)) {
+          Some(evict_idx) => {
+            remove_outbound_at(queue, evict_idx)
+            peer_bg_count = peer_bg_count - 1
+          }
+          None => break
+        }
+      }
+      if queue.length() >= max_total {
+        return false
+      }
+      queue.push(entry)
+      true
+    }
+    Some(_) => {
+      if queue.length() >= max_total {
+        match find_oldest_bg_tell_index(queue, None) {
+          Some(evict_idx) => remove_outbound_at(queue, evict_idx)
+          None => return false
+        }
+      }
+      queue.push(entry)
+      true
+    }
+  }
+}
+
+/// Pop up to `max_pop` due outbound entries (`now_ms >= next_at_ms`) from `queue`,
+/// strictly prioritizing interactive RPCs (`on_ask_done is Some(_)`) ahead of
+/// background tells (`on_ask_done is None`) to prevent head-of-line blocking by offline peers.
+pub fn pop_due_outbound_tells(
+  queue : Array[OutboundTell],
+  now_ms : Int64,
+  max_pop : Int,
+) -> Array[OutboundTell] {
+  let picked : Array[OutboundTell] = []
+  if max_pop <= 0 || queue.length() == 0 {
+    return picked
+  }
+  let taken : Array[Bool] = []
+  for _ in 0..<queue.length() {
+    taken.push(false)
+  }
+  // Pass 1: interactive asks (`on_ask_done is Some(_)`) first.
+  for i in 0..<queue.length() {
+    if picked.length() >= max_pop {
+      break
+    }
+    let tell = queue[i]
+    if tell.on_ask_done is Some(_) && now_ms >= tell.next_at_ms {
+      taken[i] = true
+      picked.push(tell)
+    }
+  }
+  // Pass 2: background tells (`on_ask_done is None`) with remaining slots.
+  for i in 0..<queue.length() {
+    if picked.length() >= max_pop {
+      break
+    }
+    if !taken[i] {
+      let tell = queue[i]
+      if tell.on_ask_done is None && now_ms >= tell.next_at_ms {
+        taken[i] = true
+        picked.push(tell)
+      }
+    }
+  }
+  if picked.length() > 0 {
+    let rem : Array[OutboundTell] = []
+    for i in 0..<queue.length() {
+      if !taken[i] {
+        rem.push(queue[i])
+      }
+    }
+    queue.clear()
+    for i in 0..<rem.length() {
+      queue.push(rem[i])
+    }
+  }
+  picked
 }
 
 struct PendingZstdTask {
@@ -1736,20 +1915,6 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       }
       return 0L
     }
-    if outbound_queue.length() >= MAX_OUTBOUND_TELLS {
-      match on_ask_done {
-        Some(cb) => cb(Err("outbound peer queue full"))
-        None => ()
-      }
-      return 0L
-    }
-    let ask_id = if on_ask_done is Some(_) {
-      let aid = next_ask_id
-      next_ask_id = aid + 1L
-      aid
-    } else {
-      0L
-    }
     let method = match base_codec::json_get(request, "method") {
       Some(base_codec::Json::Str(m)) => m
       _ => ""
@@ -1766,19 +1931,36 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     let now_t = host_shim::now_ms()
     let eff_max = if max_retry_ms > 0L { max_retry_ms } else { TELL_RETRY_MAX_MS }
     let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
-    outbound_queue.push(OutboundTell::{
-      ask_id: ask_id,
-      peer: peer,
-      ws: ws_opt,
-      method: method,
-      ref_id: ref_id,
-      payload: payload,
-      attempts: 0,
-      next_at_ms: now_t,
-      created_at_ms: now_t,
-      max_retry_ms: eff_max,
-      on_ask_done: on_ask_done,
-    })
+    let ask_id = if on_ask_done is Some(_) {
+      let aid = next_ask_id
+      next_ask_id = aid + 1L
+      aid
+    } else {
+      0L
+    }
+    let enqueued = enqueue_outbound_tell(
+      outbound_queue,
+      OutboundTell::{
+        ask_id: ask_id,
+        peer: peer,
+        ws: ws_opt,
+        method: method,
+        ref_id: ref_id,
+        payload: payload,
+        attempts: 0,
+        next_at_ms: now_t,
+        created_at_ms: now_t,
+        max_retry_ms: eff_max,
+        on_ask_done: on_ask_done,
+      },
+    )
+    if !enqueued {
+      match on_ask_done {
+        Some(cb) => cb(Err("outbound peer queue full"))
+        None => ()
+      }
+      return 0L
+    }
     ask_id
   }
 
@@ -1861,7 +2043,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     }
     let now_t = host_shim::now_ms()
     let eff_max = if ob.max_retry_ms > 0L { ob.max_retry_ms } else { TELL_RETRY_MAX_MS }
-    if now_t - ob.created_at_ms >= eff_max || outbound_queue.length() >= MAX_OUTBOUND_TELLS {
+    if now_t - ob.created_at_ms >= eff_max {
       match ob.on_ask_done {
         Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after retries"))
         None => ()
@@ -1869,19 +2051,28 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       return
     }
     let delay = tell_backoff_ms(ob.attempts)
-    outbound_queue.push(OutboundTell::{
-      ask_id: ob.ask_id,
-      peer: ob.peer,
-      ws: ob.ws,
-      method: ob.method,
-      ref_id: ob.ref_id,
-      payload: ob.payload,
-      attempts: ob.attempts + 1,
-      next_at_ms: now_t + delay,
-      created_at_ms: ob.created_at_ms,
-      max_retry_ms: eff_max,
-      on_ask_done: ob.on_ask_done,
-    })
+    let enqueued = enqueue_outbound_tell(
+      outbound_queue,
+      OutboundTell::{
+        ask_id: ob.ask_id,
+        peer: ob.peer,
+        ws: ob.ws,
+        method: ob.method,
+        ref_id: ob.ref_id,
+        payload: ob.payload,
+        attempts: ob.attempts + 1,
+        next_at_ms: now_t + delay,
+        created_at_ms: ob.created_at_ms,
+        max_retry_ms: eff_max,
+        on_ask_done: ob.on_ask_done,
+      },
+    )
+    if !enqueued {
+      match ob.on_ask_done {
+        Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after retries"))
+        None => ()
+      }
+    }
   }
 
   let write_peer_reply_to_stream = fn(
@@ -3120,108 +3311,102 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     (hooks.on_loop_step)(ctx, now, wall)
 
     // Dispatch due outbound peer tells through the single-flight outbound connection pool.
+    // Interactive RPCs (`on_ask_done is Some(_)`) are popped ahead of background `tell_peer` entries.
     if (mesh_ep_id is Some(_) || (front_ctrl_id is Some(_) && mesh_bound))
     && outbound_queue.length() > 0
-    && active_outbounds.length() < 8
+    && active_outbounds.length() < MAX_ACTIVE_OUTBOUNDS
     {
-      let rem_q : Array[OutboundTell] = []
+      let slots = MAX_ACTIVE_OUTBOUNDS - active_outbounds.length()
+      let due = pop_due_outbound_tells(outbound_queue, now, slots)
       let is_front_out = mesh_ep_id is None
-      for qi in 0..<outbound_queue.length() {
-        let tell = outbound_queue[qi]
-        if active_outbounds.length() < 8 && now >= tell.next_at_ms {
-          next_outbound_id = next_outbound_id + 1L
-          let oid = next_outbound_id
-          let ob = ActiveOutbound::{
-            id: oid,
-            ask_id: tell.ask_id,
-            peer: tell.peer,
-            ws: tell.ws,
-            method: tell.method,
-            ref_id: tell.ref_id,
-            payload: tell.payload,
-            attempts: tell.attempts,
-            created_at_ms: tell.created_at_ms,
-            started_at_ms: now,
-            max_retry_ms: tell.max_retry_ms,
-            alpn: station_mesh::PEER_ALPN,
-            conn_id: None,
-            stream_id: None,
-            sock_id: None,
-            reply_buf: Bytes::new(0),
-            sent: false,
-            cancelled: false,
-            on_ask_done: tell.on_ask_done,
-          }
-          active_outbounds.set(oid, ob)
-          match peer_out_pool.dispatch_outbound(tell.peer, oid, is_front_out, now) {
-            OutboundDispatchAction::ReuseConn(pooled) => {
-              ob.conn_id = Some(pooled.conn_id)
-              ob.alpn = pooled.alpn
-              if is_front_out {
-                let _ = front_send_ask("openBi", [("conn", base_codec::json_int64(pooled.conn_id))], "out_open", oid)
-              } else {
-                call_envelope(mux_mesh, 0, MESH_TOK_OUT_OPEN_BI, oid, mesh_door::direct_conn_open_bi(pooled.conn_id))
-              }
+      for qi in 0..<due.length() {
+        let tell = due[qi]
+        next_outbound_id = next_outbound_id + 1L
+        let oid = next_outbound_id
+        let ob = ActiveOutbound::{
+          id: oid,
+          ask_id: tell.ask_id,
+          peer: tell.peer,
+          ws: tell.ws,
+          method: tell.method,
+          ref_id: tell.ref_id,
+          payload: tell.payload,
+          attempts: tell.attempts,
+          created_at_ms: tell.created_at_ms,
+          started_at_ms: now,
+          max_retry_ms: tell.max_retry_ms,
+          alpn: station_mesh::PEER_ALPN,
+          conn_id: None,
+          stream_id: None,
+          sock_id: None,
+          reply_buf: Bytes::new(0),
+          sent: false,
+          cancelled: false,
+          on_ask_done: tell.on_ask_done,
+        }
+        active_outbounds.set(oid, ob)
+        match peer_out_pool.dispatch_outbound(tell.peer, oid, is_front_out, now) {
+          OutboundDispatchAction::ReuseConn(pooled) => {
+            ob.conn_id = Some(pooled.conn_id)
+            ob.alpn = pooled.alpn
+            if is_front_out {
+              let _ = front_send_ask("openBi", [("conn", base_codec::json_int64(pooled.conn_id))], "out_open", oid)
+            } else {
+              call_envelope(mux_mesh, 0, MESH_TOK_OUT_OPEN_BI, oid, mesh_door::direct_conn_open_bi(pooled.conn_id))
             }
-            OutboundDispatchAction::JoinedDial(_) => ()
-            OutboundDispatchAction::StartDial(dial_id) => {
-              let ips = match peer_ips.get(tell.peer) {
-                Some(list) => list
-                None => []
+          }
+          OutboundDispatchAction::JoinedDial(_) => ()
+          OutboundDispatchAction::StartDial(dial_id) => {
+            let ips = match peer_ips.get(tell.peer) {
+              Some(list) => list
+              None => []
+            }
+            let dial_addr = current_peer_dial_addr(tell.peer, tell.ws)
+            match mesh_ep_id {
+              Some(ep) => {
+                let call_id = call_envelope_id(
+                  mux_mesh,
+                  0,
+                  MESH_TOK_OUT_CONNECT,
+                  dial_id,
+                  mesh_door::direct_iroh_connect(
+                    ep,
+                    tell.peer,
+                    station_mesh::PEER_ALPN,
+                    [],
+                    dial_addr.relays,
+                    ips=ips,
+                    disabled_relays=dial_addr.disabled_relays,
+                  ),
+                )
+                peer_out_pool.set_dial_direct_call_id(dial_id, call_id)
               }
-              let dial_addr = current_peer_dial_addr(tell.peer, tell.ws)
-              match mesh_ep_id {
-                Some(ep) => {
-                  let call_id = call_envelope_id(
-                    mux_mesh,
-                    0,
-                    MESH_TOK_OUT_CONNECT,
-                    dial_id,
-                    mesh_door::direct_iroh_connect(
-                      ep,
-                      tell.peer,
-                      station_mesh::PEER_ALPN,
-                      [],
-                      dial_addr.relays,
-                      ips=ips,
-                      disabled_relays=dial_addr.disabled_relays,
-                    ),
-                  )
-                  peer_out_pool.set_dial_direct_call_id(dial_id, call_id)
-                }
-                None => {
-                  let req_id = front_send_ask(
-                    "connect",
-                    build_front_connect_args(tell.peer, dial_addr.relays, dial_addr.disabled_relays, ips),
-                    "out_connect",
-                    dial_id,
-                  )
-                  if req_id > 0L {
-                    peer_out_pool.set_dial_front_req_id(dial_id, req_id)
-                  } else {
-                    let failed_oids = peer_out_pool.on_dial_failed(dial_id)
-                    for fi in 0..<failed_oids.length() {
-                      let foid = failed_oids[fi]
-                      match active_outbounds.get(foid) {
-                        Some(fob) => {
-                          active_outbounds.remove(foid)
-                          requeue_outbound(fob)
-                        }
-                        None => ()
+              None => {
+                let req_id = front_send_ask(
+                  "connect",
+                  build_front_connect_args(tell.peer, dial_addr.relays, dial_addr.disabled_relays, ips),
+                  "out_connect",
+                  dial_id,
+                )
+                if req_id > 0L {
+                  peer_out_pool.set_dial_front_req_id(dial_id, req_id)
+                } else {
+                  let failed_oids = peer_out_pool.on_dial_failed(dial_id)
+                  for fi in 0..<failed_oids.length() {
+                    let foid = failed_oids[fi]
+                    match active_outbounds.get(foid) {
+                      Some(fob) => {
+                        active_outbounds.remove(foid)
+                        requeue_outbound(fob)
                       }
+                      None => ()
                     }
                   }
                 }
               }
             }
           }
-        } else {
-          rem_q.push(tell)
         }
-      }
-      outbound_queue.clear()
-      for qi in 0..<rem_q.length() {
-        outbound_queue.push(rem_q[qi])
       }
     }
 
