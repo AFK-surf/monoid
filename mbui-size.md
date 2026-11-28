@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [96b514d7e](https://github.com/AFK-surf/monoid/commit/96b514d7ea0d8c05740f70cc2fcc0a94ea7cf3ac) perf(ui): cut view tree walk/build/origin_x and fl | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [2b44856f8](https://github.com/AFK-surf/monoid/commit/2b44856f8230555c9a3b7d7120020896a1e75f9a) feat(mbui): add libs/ui to AFK-surf/invar sync pip | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [99345a14d](https://github.com/AFK-surf/monoid/commit/99345a14d9d9089c27318433e370833eba7bab32) test(launcher): eliminate Linux ETXTBSY race by cr | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [edbba054d](https://github.com/AFK-surf/monoid/commit/edbba054d0ab9ef8f24bd0cc2a5e37f295bedfd3) fix(station): replace a Linux front started withou | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [beae66c55](https://github.com/AFK-surf/monoid/commit/beae66c551a77b39687fa1f306293a794680a3e0) fix(ui,mbui): unify dark liquid glass across video | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.08 | 103.73 | 133.68 |
 | [952a38e20](https://github.com/AFK-surf/monoid/commit/952a38e20adf2bea350324f39ab69bc3f414483d) fix(station): record synced snapshot in follow_way | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [1509d11ba](https://github.com/AFK-surf/monoid/commit/1509d11ba29961d1232a0f25e9747560481c6e14) fix(station): keep the readings of transcripts put | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
-| [3f702b0f0](https://github.com/AFK-surf/monoid/commit/3f702b0f0cfe225781860d0eb7949ed810afb9c6) feat(station): host machine role cache upkeep, nes | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [96b514d7e](https://github.com/AFK-surf/monoid/commit/96b514d7ea0d8c05740f70cc2fcc0a94ea7cf3ac) perf(ui): cut view tree walk/build/origin_x and fl | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.98 |
 | [2b44856f8](https://github.com/AFK-surf/monoid/commit/2b44856f8230555c9a3b7d7120020896a1e75f9a) feat(mbui): add libs/ui to AFK-surf/invar sync pip | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.64 |
 | [99345a14d](https://github.com/AFK-surf/monoid/commit/99345a14d9d9089c27318433e370833eba7bab32) test(launcher): eliminate Linux ETXTBSY race by cr | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.9 |
 | [edbba054d](https://github.com/AFK-surf/monoid/commit/edbba054d0ab9ef8f24bd0cc2a5e37f295bedfd3) fix(station): replace a Linux front started withou | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.74 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [beae66c55](https://github.com/AFK-surf/monoid/commit/beae66c551a77b39687fa1f306293a794680a3e0) fix(ui,mbui): unify dark liquid glass across video | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.59 |
 | [952a38e20](https://github.com/AFK-surf/monoid/commit/952a38e20adf2bea350324f39ab69bc3f414483d) fix(station): record synced snapshot in follow_way | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.72 |
 | [1509d11ba](https://github.com/AFK-surf/monoid/commit/1509d11ba29961d1232a0f25e9747560481c6e14) fix(station): keep the readings of transcripts put | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.77 |
-| [3f702b0f0](https://github.com/AFK-surf/monoid/commit/3f702b0f0cfe225781860d0eb7949ed810afb9c6) feat(station): host machine role cache upkeep, nes | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 58.08 |
