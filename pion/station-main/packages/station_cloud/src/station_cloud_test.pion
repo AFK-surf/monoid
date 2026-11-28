@@ -1957,3 +1957,136 @@ test "#9067: waiting moved station grant_keys uses pinned chain cloud_keys and b
     _ => assert_true(false)
   }
 }
+
+test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate device id and never bleeds sign_keys across subs" {
+  let vf = Some(fn(_alg : String, _key : Bytes, _sig : Bytes, _msg : Bytes) -> Bool { true })
+  let shared_dev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let key_a1 = "ed25519:1111111111111111111111111111111111111111111111111111111111111111"
+  let key_a2 = "ed25519:2222222222222222222222222222222222222222222222222222222222222222"
+  let sign_a = "ed25519:3333333333333333333333333333333333333333333333333333333333333333"
+  let key_b = "ed25519:4444444444444444444444444444444444444444444444444444444444444444"
+  let sign_b = "ed25519:5555555555555555555555555555555555555555555555555555555555555555"
+  let fake_sig = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+  let a0 = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000000.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str("alice")),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str(key_a1)),
+        ("id", form::Json::Str(shared_dev)),
+        ("label", form::Json::Str("Mac")),
+        ("sign_key", form::Json::Str(sign_a)),
+      ])),
+    ])),
+    ("sig", form::Json::Obj([
+      ("key", form::Json::Str(key_a1)),
+      ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str(fake_sig)),
+    ])),
+  ])
+  let a0_h = hash_of_entry(a0)
+  let a1 = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(a0_h)),
+    ("at", form::Json::Num(1700000001.0)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str(key_a2)),
+      ("id", form::Json::Str(shared_dev)),
+      ("label", form::Json::Str("Mac")),
+    ])),
+    ("sig", form::Json::Obj([
+      ("key", form::Json::Str(key_a1)),
+      ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str(fake_sig)),
+    ])),
+  ])
+
+  let emails1 : Map[String, String] = Map::new()
+  emails1.set("alice", "alice@x.test")
+  let lock1 = personal_vault_lock(
+    "ws-1",
+    PersonalLockSources::{
+      chains: [(a0_h, [a0, a1])],
+      member_emails: emails1,
+      member_roles: Map::new(),
+      vaults: [],
+      boxes: [],
+      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    },
+    verify_fn=vf,
+  )
+  match lock1.devices.get(shared_dev) {
+    Some(d) => match d.sign_key {
+      Some(k) => assert_true(k == sign_a)
+      None => assert_true(false)
+    }
+    None => assert_true(false)
+  }
+  match lock1.sign_keys.get(shared_dev) {
+    Some(ks) => assert_true(ks.length() == 1 && ks[0] == sign_a)
+    None => assert_true(false)
+  }
+
+  // Distinct subs sharing a device id must not mix historical sign_keys across accounts.
+  let b0 = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:bob")),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000002.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str("bob")),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str(key_b)),
+        ("id", form::Json::Str(shared_dev)),
+        ("label", form::Json::Str("Mac")),
+        ("sign_key", form::Json::Str(sign_b)),
+      ])),
+    ])),
+    ("sig", form::Json::Obj([
+      ("key", form::Json::Str(key_b)),
+      ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str(fake_sig)),
+    ])),
+  ])
+  let b0_h = hash_of_entry(b0)
+  let emails2 : Map[String, String] = Map::new()
+  emails2.set("alice", "alice@x.test")
+  emails2.set("bob", "bob@x.test")
+  let lock2 = personal_vault_lock(
+    "ws-1",
+    PersonalLockSources::{
+      chains: [(a0_h, [a0, a1]), (b0_h, [b0])],
+      member_emails: emails2,
+      member_roles: Map::new(),
+      vaults: [],
+      boxes: [],
+      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    },
+    verify_fn=vf,
+  )
+  match lock2.devices.get(shared_dev) {
+    Some(d) => {
+      assert_true(d.sub == "bob")
+      match d.sign_key {
+        Some(k) => assert_true(k == sign_b)
+        None => assert_true(false)
+      }
+    }
+    None => assert_true(false)
+  }
+  match lock2.sign_keys.get(shared_dev) {
+    Some(ks) => assert_true(ks.length() == 1 && ks[0] == sign_b)
+    None => assert_true(false)
+  }
+}

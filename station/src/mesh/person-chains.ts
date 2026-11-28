@@ -172,7 +172,7 @@ export class PersonChains {
     return [...this.#kept].filter(([genesis]) => this.#heard.get(genesis)?.has(ws) === true || needed.has(genesis));
   }
 
-  /// Moves on as any chain kept changes: what is made of them is made again only then (cloud/vault-lock.ts).
+  /// Moves on as any chain kept or the workspaces it was heard in changes: what is made of them is made again only then (cloud/vault-lock.ts).
   version(): number {
     return this.#version;
   }
@@ -215,8 +215,8 @@ export class PersonChains {
     const heard = this.#heard.get(genesis) ?? new Set<string>();
     const newly = ws !== null && !heard.has(ws);
     if (!changed && !newly) return;
+    this.#version++;
     if (changed) {
-      this.#version++;
       this.#kept.delete(genesis);
       this.#kept.set(genesis, kept.entries);
       if (kept.aside.length > 0) this.#aside.set(genesis, kept.aside);
