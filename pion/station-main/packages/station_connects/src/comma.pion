@@ -1504,8 +1504,26 @@ pub fn CommaUnreadRetry::on_build_result_for(
     None
   } else {
     // A chats-only fast build succeeded, but an earlier full build left usage unread:
-    // keep `has_unread` and any armed usage retry timer intact.
-    self.next_retry_ms
+    // keep `has_unread` and any armed usage retry timer intact (return `None` so callers
+    // do not re-arm an already-scheduled timer); if no timer is armed, arm a new one
+    // returning its relative delay.
+    match self.next_retry_ms {
+      Some(_) => None
+      None => {
+        if self.attempts >= self.max_attempts {
+          return None
+        }
+        let mut factor = 1.to_int64()
+        for _ in 0..<self.attempts {
+          factor = factor * 2.to_int64()
+        }
+        let raw_delay = self.base_ms * factor
+        let delay = if raw_delay > self.max_ms { self.max_ms } else { raw_delay }
+        self.attempts = self.attempts + 1
+        self.next_retry_ms = Some(now_ms + delay)
+        Some(delay)
+      }
+    }
   }
 }
 

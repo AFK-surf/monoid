@@ -1193,14 +1193,18 @@ test "CommaUnreadRetry preserves pending usage retry across 1s chats-only fast b
     None => debug_assert(false, "expected 5s retry")
   }
   debug_assert(ur.has_unread && ur.unread_needs_usage, "unread usage flag set")
-  // Subsequent 1s chats-only build succeeds with 0 unread -> must keep usage retry intact.
-  let kept = ur.on_build_result_for(0, false, false, i64(2000))
+  // Subsequent 1s chats-only build succeeds with 0 unread -> must keep usage retry intact
+  // without asking caller to arm a second timer (`None`), preserving the original deadline.
+  debug_assert(ur.on_build_result_for(0, false, false, i64(2000)) is None, "already-armed retry returns None")
   debug_assert(ur.has_unread && ur.unread_needs_usage, "chats-only build must not clear unread usage")
-  match kept {
-    Some(due) => debug_assert(due == i64(6000), "existing usage retry deadline preserved")
-    None => debug_assert(false, "expected preserved usage retry deadline")
+  debug_assert(!ur.is_due(i64(5999)), "original usage retry deadline preserved before 6000")
+  debug_assert(ur.is_due(i64(6000)), "original usage retry fires at 6000")
+  // If no timer is currently armed when a chats-only build finishes, re-arm with relative delay.
+  match ur.on_build_result_for(0, false, false, i64(6000)) {
+    Some(delay) => debug_assert(delay == i64(10000), "unarmed usage retry returns relative 10s delay")
+    None => debug_assert(false, "expected relative 10s retry delay")
   }
   // Full build succeeds -> clears both flags and timer.
-  debug_assert(ur.on_build_result_for(0, false, true, i64(6000)) is None, "clean full build clears retry")
+  debug_assert(ur.on_build_result_for(0, false, true, i64(16000)) is None, "clean full build clears retry")
   debug_assert(!ur.has_unread && !ur.unread_needs_usage, "both unread flags cleared")
 }
