@@ -1741,6 +1741,7 @@ pub fn DaemonStorageUpkeep::tick(
   log_fn : (String) -> Unit,
   on_checkpoint : Option[() -> Unit],
   on_disk_pressure : (Int64, Bool, Int64) -> Unit,
+  on_runners~ : Option[(Int64) -> Unit] = None,
 ) -> Unit {
   let cfg_machine_key = match base_codec::json_get(raw_cfg, "machine") {
     Some(v) => base_codec::json_stringify(v)
@@ -1778,6 +1779,7 @@ pub fn DaemonStorageUpkeep::tick(
         self.next_round_ms = now_ms + station_jobs::UPKEEP_EVERY_MS
         let hooks = station_jobs::UpkeepHooks::{
           ..station_jobs::empty_upkeep_hooks(),
+          on_runners: on_runners,
           on_checkpoint: on_checkpoint,
           is_dedicated: Some(fn() -> Bool {
             match self.current_role {
