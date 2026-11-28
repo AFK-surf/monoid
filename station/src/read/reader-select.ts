@@ -9,7 +9,7 @@
 //   `"shadow"` and fall back safely to `"mb"` so two engines never mutate the same store or state concurrently.
 // - Requesting `"pion"` (or an allowed `"shadow"`) when no Pion binary is available falls back safely
 //   to `"mb"` with a structured reason for logging.
-import { platform } from "../platform/index.ts";
+import { platform, RELEASE_TARGETS } from "../platform/index.ts";
 import type { PionCircuitBreaker } from "./pion-breaker.ts";
 
 export type ReaderEngine = "mb" | "pion" | "shadow";
@@ -21,12 +21,12 @@ export type DefaultPolicyTable = Readonly<Record<InstalledChannel, readonly stri
 /**
  * Unified default Pion rollout table by installed `<app>/CHANNEL` and canonical target.
  * Must stay 1:1 with `PION_DEFAULT_TARGETS_BY_CHANNEL` in `station/native/launcher/src/front.rs`.
- * Stage 9B-unix-beta enables `darwin-arm64` and `linux-x64` on `beta`, while keeping `stable`,
- * `linux-arm64`, Windows x64, and missing/unknown `CHANNEL` on `"mb"`.
+ * Every target defaults to Pion on both `beta` and `stable`; missing/unknown `CHANNEL` (dev checkouts)
+ * and unknown targets stay on `"mb"`.
  */
 export const PION_DEFAULT_TARGETS_BY_CHANNEL: DefaultPolicyTable = {
-  beta: ["darwin-arm64", "linux-x64"],
-  stable: [],
+  beta: RELEASE_TARGETS,
+  stable: RELEASE_TARGETS,
 };
 
 /**

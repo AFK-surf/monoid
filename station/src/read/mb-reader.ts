@@ -168,6 +168,9 @@ export const PION_BASELINE_MODES: ReadonlySet<ReaderMode> = new Set<ReaderMode>(
 
 /// Cooldown before retrying a failed or timed-out `--version` probe (transient load should not lock out Pion forever).
 const PION_PROBE_RETRY_COOLDOWN_MS = 30_000;
+/// How long the `--version` capability probe may take: macOS verifies a freshly replaced binary's
+/// signature on its first run, which on a loaded machine can exceed 3 s right after an update.
+const PION_PROBE_WITHIN_MS = 10_000;
 /// Maximum stdout bytes accepted from `stillfail-pion --version` (matches `front.rs` `PROBE_STDOUT_LIMIT`).
 const PION_PROBE_STDOUT_LIMIT = 64 * 1024;
 
@@ -304,7 +307,7 @@ export function pionSupportedModesStatus(binaryPath: string, precomputedStamp?: 
           stdout += chunk;
         });
         // timer: a timeout or deadline for the --version capability probe
-        stopTimer = wall.after(3_000, () => {
+        stopTimer = wall.after(PION_PROBE_WITHIN_MS, () => {
           // Defer past one libuv poll turn (`setImmediate` runs in the check phase after I/O + SIGCHLD)
           // so a child that already exited during a synchronous main-thread stall gets reaped first.
           // If it has exited but `close` has not fired yet (stdout EOF pending or grandchild holding stdout),
@@ -341,7 +344,7 @@ export function pionSupportedModesStatus(binaryPath: string, precomputedStamp?: 
   return { state: "pending", promise: pending };
 }
 
-/// Non-blocking asynchronous capability probe for `binaryPath` (`execFile(binaryPath, ["--version"], { timeout: 3000, killSignal: "SIGKILL" })`).
+/// Non-blocking asynchronous capability probe for `binaryPath` (`execFile(binaryPath, ["--version"], { timeout: PION_PROBE_WITHIN_MS, killSignal: "SIGKILL" })`).
 /// Returns the cached set of supported mode names once a clean exit-0 probe succeeds, or `null` while probing or during
 /// a transient-failure retry cooldown. Never called on default `mb` or for the 3 baseline modes (`footprint`, `packed`, `memory`).
 export function pionSupportedModes(binaryPath: string, precomputedStamp?: PionBinaryStamp | null): ReadonlySet<string> | null {

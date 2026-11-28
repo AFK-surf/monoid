@@ -300,3 +300,5 @@ export type Platform = {
 export const platform: Platform = process.platform === "win32" ? windows : unix;
 /// For tests and the few places that must say which: whether this is Windows.
 export const WINDOWS = process.platform === "win32";
+/// Every build a release ships, by the runtimes' name for its OS and its architecture.
+export const RELEASE_TARGETS = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"] as const;
