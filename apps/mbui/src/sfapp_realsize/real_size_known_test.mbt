@@ -479,7 +479,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone settings-vault-waits": (586, 396, 62),
   "phone settings-vault-syncing": (586, 396, 62),
   "phone settings-vault-confirm": (586, 396, 62),
-  "phone settings-vault-words": (477, 357, 82),
+  // Raised for newly displayed Copy words and Save as file buttons on the recovery words card (sfpages/vault.mbt vault_words_node).
+  "phone settings-vault-words": (537, 404, 85),
   // Raised 2026-11-22: top-bar 添加 menu opens as an intrinsic-width anchored popover (menu_node) on Small (made -44, laid -32, measured +11).
   "phone settings-vault-add": (709, 492, 62),
   "phone settings-vault-editor": (670, 463, 69),
