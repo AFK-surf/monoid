@@ -98,19 +98,19 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   assert_true(c.receive("{\"id\":1,\"value\":{\"n\":1},\"conn\":" + prod_conn + ",\"authGen\":4}"))
   c.unsubscribe(s)
   let v_before = s.version
-  // Stale authGen=3 with unparseable body -> rejected in O(1) without touching s.version or s.later
-  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":" + prod_conn + ",\"authGen\":3}"))
+  // Valid stale authGen=3 -> proven stale via full parse, rejected without touching s.version or s.later
+  assert_true(c.later("{\"id\":1,\"value\":{\"n\":99},\"conn\":" + prod_conn + ",\"authGen\":3}"))
   assert_eq(s.version, v_before)
   assert_true(s.later is None)
-  // Stale 16-digit conn with unparseable body -> rejected in O(1)
-  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":" + stale_conn + ",\"authGen\":4}"))
+  // Valid stale 16-digit conn -> proven stale via full parse, rejected without touching s.version or s.later
+  assert_true(c.later("{\"id\":1,\"value\":{\"n\":99},\"conn\":" + stale_conn + ",\"authGen\":4}"))
   assert_eq(s.version, v_before)
   assert_true(s.later is None)
-  // Mismatched trailing conn WITHOUT authGen -> early-rejected in O(1) without parsing body
-  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":" + stale_conn + "}"))
+  // Valid stale conn WITHOUT authGen -> proven stale via full parse, rejected without touching s.version or s.later
+  assert_true(c.later("{\"id\":1,\"value\":{\"n\":99},\"conn\":" + stale_conn + "}"))
   assert_eq(s.version, v_before)
   assert_true(s.later is None)
-  // Fresh 16-digit conn + authGen with unparseable body -> accepted in O(1) without parsing body
+  // Fresh 16-digit conn + authGen with unparseable body -> fast-accepted in O(1) without parsing body
   assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":" + prod_conn + ",\"authGen\":4}"))
   assert_eq(s.version, v_before + 1)
   // Replaced by real valid whole value + delta on fast path
@@ -172,7 +172,20 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   assert_true(c.receive("{\"id\":" + ch3.id.to_string() + ",\"same\":true,\"conn\":" + prod_conn + ",\"authGen\":4}"))
   assert_eq(ch3.value.unwrap().stringify(), "{\"n\":42}")
   c.unsubscribe(ch3)
+
+  // 2c. Truncated frame with surface-stale inner object tail (Codex R3 P1): `tail_wire_gen` sees a stale-looking
+  //     `conn`/`authGen` at the inner `}`, but `text_wire_check` MUST NOT classify it as `Stale` without parsing the
+  //     full root object; `@json.parse` fails -> `Corrupt` -> base is invalidated so `v` cannot bind stale data.
+  assert_true(c.receive("{\"id\":" + s4.id.to_string() + ",\"value\":{\"n\":50},\"conn\":" + prod_conn + ",\"authGen\":4}"))
   c.unsubscribe(s4)
+  let trunc_stale = "{\"id\":" + s4.id.to_string() + ",\"value\":{\"inner\":1,\"conn\":" + stale_conn + ",\"authGen\":3}"
+  assert_eq(tail_wire_gen(trunc_stale), Some((Some(1795869167405122L), Some(3), None)))
+  assert_true(c.later(trunc_stale))
+  assert_true(c.receive("{\"id\":" + s4.id.to_string() + ",\"v\":\"k:st-trunc-stale\",\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  let s5 = c.subscribe("station", params={ "scope": "wsA", "station": "wsA/st1" })
+  assert_true(s5.value is None, msg="truncated frame with surface-stale inner tail must invalidate base")
+  assert_false(sent[sent.length() - 1].stringify().contains("have"), msg="must not bind stale base after truncated surface-stale frame")
+  c.unsubscribe(s5)
 
   // 3. Discarded ending sub (!s.keeping && !has_from): drops immediately before any tail/JSON inspection
   let r1 = c.subscribe("chatRows", params={ "station": "wsA/st1", "limit": 2 })
@@ -196,7 +209,7 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   assert_true(c.receive("{\"id\":" + p.id.to_string() + ",\"value\":{\"dark\":false},\"conn\":" + prod_conn + "}"))
   c.unsubscribe(p)
   let pv0 = p.version
-  assert_true(c.later("{\"id\":" + p.id.to_string() + ",\"value\":{never read},\"conn\":" + stale_conn + "}"))
+  assert_true(c.later("{\"id\":" + p.id.to_string() + ",\"value\":{\"dark\":true},\"conn\":" + stale_conn + "}"))
   assert_eq(p.version, pv0)
   assert_true(c.later("{\"id\":" + p.id.to_string() + ",\"value\":{never read},\"conn\":" + prod_conn + "}"))
   assert_eq(p.version, pv0 + 1)
@@ -217,7 +230,7 @@ fn xorshift32(state : Ref[Int]) -> Int {
 }
 
 ///|
-test "seeded differential test: text_stale_for == msg_stale_for across valid, spoofed, masked, and 16-digit conn cases" {
+test "seeded differential test: text_wire_check == msg_stale_for across valid, spoofed, masked, and 16-digit conn cases" {
   let (c, _) = wire_test_client()
   let conn_ok = "1795869167405123"
   let conn_bad = "1795869167405122"

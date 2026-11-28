@@ -2160,10 +2160,15 @@ priv enum WireCheck {
 
 ///|
 /// Checks whether raw wire text `text` is fresh, definitely stale, or unparseable/corrupt for `s` on a handshaked
-/// connection (`self.conn_id > 0L`), using the O(1) tail wire-identity scanner when all required identity fields for
-/// `s` appear at the canonical root tail (or when a mismatched trailing `conn` already proves staleness), and falling
-/// back to `@json.parse` otherwise. Distinguishes `Stale` from `Corrupt` so `Client::later_at` can fail closed and
-/// invalidate cached bases when a fallback frame cannot be parsed.
+/// connection (`self.conn_id > 0L`).
+///
+/// One-sided fast-accept invariant:
+/// - `tail_wire_gen(text)` is ONLY used to fast-accept `Fresh` frames in O(1) without parsing the body (if a fast-
+///   accepted frame later turns out to be corrupt/truncated when materialized, `Later::now()` fails closed with `None`).
+/// - A frame is NEVER classified as `Stale` (which preserves the existing `base` for a subsequent keep receipt `v`)
+///   from the tail scan alone unless `s.gen_expired || self.awaiting_auth_sync` is already true: any surface-stale or
+///   non-canonical tail falls back to `@json.parse(text)` so a truncated frame whose inner object happened to end in
+///   stale-looking fields returns `Corrupt` and invalidates the cached base instead of preserving stale data.
 fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
   if s.gen_expired || self.awaiting_auth_sync {
     return Stale
@@ -2173,18 +2178,11 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
   let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
   match tail_wire_gen(text) {
     Some((conn_opt, ag_opt, vg_opt)) => {
-      if conn_opt is Some(c) && c != self.conn_id {
-        return Stale
-      }
       let has_all_required = conn_opt is Some(_) &&
         (is_device || ag_opt is Some(_)) &&
         (!is_vault || vg_opt is Some(_))
-      if has_all_required {
-        return if self.msg_stale_fields_resolved(s, is_device, is_vault, conn_opt, ag_opt, vg_opt) {
-          Stale
-        } else {
-          Fresh
-        }
+      if has_all_required && !self.msg_stale_fields_resolved(s, is_device, is_vault, conn_opt, ag_opt, vg_opt) {
+        return Fresh
       }
     }
     None => ()
