@@ -1712,11 +1712,8 @@ pub fn dispatch_extra_read_op(
     Some(r) => return Some(r)
     None => ()
   }
-  if op == "changed.chats" || op == "changed.sharedChats" || op == "changed.threads" {
-    return Some((port.changed_threads)(req.viewer.workspace))
-  }
-  if op == "changed.sessions" {
-    return Some((port.changed_sessions)(req.viewer.workspace))
+  if op == "changed.chats" || op == "changed.sharedChats" || op == "changed.threads" || op == "changed.sessions" {
+    return Some((port.readops.read_changed)(op, req, args))
   }
   if op == "job.log" {
     let id = match json_field_str(args, "id") {
@@ -1749,7 +1746,7 @@ pub fn dispatch_extra_read_op(
     if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + id_s)))
     }
-    return Some((port.thread_letters)(tid))
+    return Some((port.readops.read_thread_letters)(req, id_s))
   }
   if op == "session.transcript" || op == "session.widget-state" {
     let key = match json_field_str(args, "key") {

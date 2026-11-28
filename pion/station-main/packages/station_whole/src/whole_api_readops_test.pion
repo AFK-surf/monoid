@@ -529,3 +529,175 @@ test "w17c3a R4 N2: plan_daemon_session_file plans 200 OK streaming for >8MiB fi
     _ => panic("expected ExtractArchive for archived workspace.tar.zst")
   }
 }
+
+test "w17g2: normalize_api_path strips /admin/api and /api cleanly without false prefix matches" {
+  let cases : Array[(String, String)] = [
+    ("/admin/api", "/"),
+    ("/admin/api/", "/"),
+    ("/admin/api?x=1", "/?x=1"),
+    ("/admin/api/status", "/status"),
+    ("/admin/api/chats?shared=1", "/chats?shared=1"),
+    ("/admin/api/threads/42/entries?limit=50&before=100", "/threads/42/entries?limit=50&before=100"),
+    ("/admin/api/changed/shared", "/changed/shared"),
+    ("/admin/api/drive/read?path=foo", "/drive/read?path=foo"),
+    ("/admin/api-other", "/admin/api-other"),
+    ("/api", "/"),
+    ("/api/", "/"),
+    ("/api?y=2", "/?y=2"),
+    ("/api/status", "/status"),
+    ("/api/threads/7/letters?limit=20", "/threads/7/letters?limit=20"),
+    ("/api2/status", "/api2/status"),
+    ("/threads/1/entries", "/threads/1/entries"),
+  ]
+  for i in 0..<cases.length() {
+    let (raw, want) = cases[i]
+    let got = normalize_api_path(raw)
+    if got != want {
+      panic("normalize_api_path(" + raw + ") = " + got + ", want " + want)
+    }
+  }
+}
+
+test "w17g2: /admin/api routes through WholeApi with read-only changed/* and cross-workspace isolation" {
+  let seen = station_api::SeenStore::{
+    session_exists: fn(k : String) -> Bool { k == "s-main" || k == "s-other" },
+    session_ws: fn(k : String) -> Option[Option[String]] {
+      if k == "s-main" { Some(Some("ws-main")) } else if k == "s-other" { Some(Some("ws-other")) } else { None }
+    },
+    thread_exists: fn(t : Int) -> Bool { t == 10 || t == 99 },
+    thread_sessions: fn(t : Int) -> Array[String] {
+      if t == 10 { ["s-main"] } else if t == 99 { ["s-other"] } else { [] }
+    },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
+  }
+  let ro = ReadOpsPort::{
+    ..ReadOpsPort::in_memory(),
+    read_thread_entries: fn(_req : station_api::ApiRequest, _id : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([
+        ("last", base_codec::json_int(2)),
+        (
+          "entries",
+          base_codec::json_arr([
+            base_codec::json_obj([
+              ("n", base_codec::json_int(1)),
+              ("kind", base_codec::json_str("message")),
+              ("authorKind", base_codec::json_str("person")),
+              ("author", base_codec::json_str("a@x.com")),
+              ("text", base_codec::json_str("hello")),
+              ("at", base_codec::json_int(1000)),
+            ]),
+          ]),
+        ),
+      ]))
+    },
+    read_chats: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      if req.param("shared") == Some("1") {
+        Ok(base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c-1")), ("thread", base_codec::json_int(10))])]))
+      } else if req.param("marks") == Some("1") {
+        Ok(base_codec::json_obj([("reads", base_codec::json_obj([("10", base_codec::json_int(1))]))]))
+      } else {
+        Ok(base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c-1")), ("title", base_codec::json_str("Demo"))])]))
+      }
+    },
+    read_changed: fn(_op : String, _req : station_api::ApiRequest, body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      let held = match base_codec::json_get(body, "held") {
+        Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+        _ => return Err(station_api::ApiError::new(400, "held: each held row's digest by its id"))
+      }
+      let cur_dig = "dig-c1-v1"
+      let rows = match json_field_str(held, "c-1") {
+        Some(d) if d == cur_dig => base_codec::json_arr([])
+        _ => base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str("c-1")), ("title", base_codec::json_str("Demo"))]),
+        ])
+      }
+      Ok(base_codec::json_obj([
+        ("order", base_codec::json_arr([base_codec::json_str("c-1")])),
+        ("rows", rows),
+      ]))
+    },
+  }
+  let host = station_api::ApiHost::{
+    ..station_api::ApiHost::stub(),
+    read_op: fn(op : String, req : station_api::ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      if op == "chats" { return (ro.read_chats)(req) }
+      if op == "thread.entries" {
+        let id = match json_field_str(args, "id") { Some(s) => s, None => "" }
+        return (ro.read_thread_entries)(req, id)
+      }
+      if op.starts_with("changed.") { return (ro.read_changed)(op, req, args) }
+      Err(station_api::ApiError::new(404, "unsupported: " + op))
+    },
+  }
+  let auth_policy = PeerAuthPolicy::{
+    station_id: "st-w17g2",
+    station_build: "9000",
+    home_workspace: "ws-main",
+    allowed_workspaces: ["ws-main", "ws-other"],
+    verify_fn: None,
+  }
+  let drive = station_screens::Drive::new(station_screens::MemDriveFs::new().fs(), [], [], false, "/tmp/trash", station_screens::TrashKind::Freedesktop)
+  let api = WholeApi::new_with_ports(
+    auth_policy,
+    drive,
+    [],
+    None,
+    station_screens::ScreenHub::new(),
+    station_api::EventsHub::new("st-w17g2", station_api::EventKeeps::default()),
+    seen,
+    host,
+  )
+  api.read_only_handover = false
+  let viewer_ro = make_test_viewer("v@x.com", "u-v", "ws-main", true, "viewer")
+  let peer_ro = PeerIdentity::AuthenticatedMember(viewer_ro, "ed25519:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  let status_snap = fn(_v : station_api::Viewer) -> (Array[station_api::RunningSessionInfo], Array[(String, String)]) { ([], []) }
+
+  // 1. GET /admin/api/status routes cleanly
+  match api.handle_authenticated_api_with_status(peer_ro, "GET", "/admin/api/status", [], Bytes::new(0), 1000L, status_snap) {
+    station_http::HandlerAction::Respond(resp) => {
+      if resp.status != 200 { panic("GET /admin/api/status failed: " + resp.status.to_string()) }
+    }
+    _ => panic("expected Respond for /admin/api/status")
+  }
+  // 2. GET /admin/api/threads/10/entries returns kind: "message"
+  match api.handle_authenticated_api_with_status(peer_ro, "GET", "/admin/api/threads/10/entries?limit=50", [], Bytes::new(0), 1000L, status_snap) {
+    station_http::HandlerAction::Respond(resp) => {
+      if resp.status != 200 { panic("GET /admin/api/threads/10/entries failed: " + resp.status.to_string()) }
+      if !resp.body.to_string().contains("\"kind\":\"message\"") {
+        panic("entries response missing kind=message: " + resp.body.to_string())
+      }
+    }
+    _ => panic("expected Respond for /admin/api/threads/10/entries")
+  }
+  // 3. Cross-workspace GET /admin/api/threads/99/entries returns 404
+  match api.handle_authenticated_api_with_status(peer_ro, "GET", "/admin/api/threads/99/entries", [], Bytes::new(0), 1000L, status_snap) {
+    station_http::HandlerAction::Respond(resp) => {
+      if resp.status != 404 { panic("cross-ws /admin/api/threads/99/entries must be 404, got " + resp.status.to_string()) }
+    }
+    _ => panic("expected Respond 404 for cross-ws thread")
+  }
+  // 4. Read-only member POST /admin/api/changed/shared succeeds and respects digest baseline!
+  let body_match = "{\"held\":{\"c-1\":\"dig-c1-v1\"}}".to_bytes()
+  match api.handle_authenticated_api_with_status(peer_ro, "POST", "/admin/api/changed/shared", [], body_match, 1000L, status_snap) {
+    station_http::HandlerAction::Respond(resp) => {
+      if resp.status != 200 { panic("POST /admin/api/changed/shared failed: " + resp.status.to_string()) }
+      let txt = resp.body.to_string()
+      if !txt.contains("\"order\":[\"c-1\"]") || !txt.contains("\"rows\":[]") {
+        panic("matching digest baseline must yield empty rows, got: " + txt)
+      }
+    }
+    _ => panic("expected Respond for POST /admin/api/changed/shared")
+  }
+  let body_stale = "{\"held\":{\"c-1\":\"stale\",\"c-gone\":\"old\"}}".to_bytes()
+  match api.handle_authenticated_api_with_status(peer_ro, "POST", "/admin/api/changed/shared", [], body_stale, 1000L, status_snap) {
+    station_http::HandlerAction::Respond(resp) => {
+      if resp.status != 200 { panic("POST /admin/api/changed/shared stale failed: " + resp.status.to_string()) }
+      let txt = resp.body.to_string()
+      if !txt.contains("\"order\":[\"c-1\"]") || !txt.contains("\"title\":\"Demo\"") {
+        panic("stale digest baseline must return mutated row and omit deleted id from order, got: " + txt)
+      }
+    }
+    _ => panic("expected Respond for POST /admin/api/changed/shared stale")
+  }
+}
