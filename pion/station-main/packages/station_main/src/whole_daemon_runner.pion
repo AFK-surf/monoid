@@ -29,11 +29,11 @@ pub let LIVE_RUNNER_TOK_UNIX_READ : Int = 9002
 pub let LIVE_RUNNER_TOK_UNIX_WRITE : Int = 9003
 pub let LIVE_RUNNER_TOK_UNIX_CLOSE : Int = 9004
 
-/// Maximum time to wait for the final `{"op":"done"}` control frame to flush before force-closing (2 s).
+/// Maximum time to wait for the final `{"op":"done"}` control frame to flush and runner EOF before force-closing (2 s).
 pub let LIVE_RUNNER_DONE_FLUSH_MS : Int64 = 2000L
 
-/// Grace window before sweeping unowned orphan runners or stray runner files without `.json` (5 min, 1:1 with `runner.ts`).
-pub let RUNNER_LEFT_MS : Int64 = 300000L
+/// Maximum live orphan runners handled per periodic upkeep round (bounds main-loop time per pass).
+pub let SWEEP_MAX_ORPHANS_PER_ROUND : Int = 8
 
 /// Maximum time `stillfail-runner` has to print its `{"ready":true,...}` JSON line (30 s, 1:1 with `runner.ts`).
 pub let LIVE_RUNNER_READY_MS : Int64 = 30000L
@@ -1865,8 +1865,9 @@ enum LiveRunnerPhase {
   Ready(station_drivers::RunnerInfo, Int64)
   Stopping(station_drivers::RunnerInfo, Int64, Int64, Bool)
   /// Child already exited and `{"op":"done"}` has been queued/sent; waiting for `LIVE_RUNNER_TOK_UNIX_WRITE`
-  /// to flush before calling `tcp.close` so `client/shell` does not cancel the in-flight write.
-  ClosingDone(Option[station_drivers::RunnerInfo], Int64, Int64)
+  /// to flush (`write_flushed=false -> true`) and then runner socket EOF / OS exit (or 2 s safety deadline)
+  /// before releasing `draining`, so deterministic `runner_id` reuse never races with `stillfail-runner` cleanup.
+  ClosingDone(Option[station_drivers::RunnerInfo], Int64, Int64, Bool)
   Exited
 }
 
@@ -2043,6 +2044,7 @@ pub struct LiveRunnerManager {
   handover_carried_actors : Array[String]
   draining_stopping_ids : Map[String, Bool]
   draining_stop_sessions : Map[String, String]
+  orphan_term_seen : Map[String, Int64]
   lent_claude : Map[String, LentClaudeToken]
   pending_lends : Map[String, PendingShareLend]
   mut handover_state_path : Option[String]
@@ -2069,6 +2071,7 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     handover_carried_actors: [],
     draining_stopping_ids: Map::new(),
     draining_stop_sessions: Map::new(),
+    orphan_term_seen: Map::new(),
     lent_claude: Map::new(),
     pending_lends: Map::new(),
     handover_state_path: None,
@@ -2873,7 +2876,7 @@ pub fn LiveRunnerManager::has_non_spawning_runner_id_tracked(self : LiveRunnerMa
   }
   let is_active_owner = fn(p : LiveRunnerPhase) -> Bool {
     match p {
-      LiveRunnerPhase::Spawning(_, _, _, _, _) | LiveRunnerPhase::ClosingDone(_, _, _) | LiveRunnerPhase::Exited => false
+      LiveRunnerPhase::Spawning(_, _, _, _, _) | LiveRunnerPhase::ClosingDone(_, _, _, _) | LiveRunnerPhase::Exited => false
       _ => true
     }
   }
@@ -2926,18 +2929,15 @@ pub fn LiveRunnerManager::sweep_draining_stop_markers(
   removed
 }
 
-/// Returns true if any old runner instance for `session_key` is still draining/stopping.
-/// `ClosingDone` is excluded: its child already exited and only the ~1ms `done` flush remains,
-/// so a subsequent turn for `session_key` (which gets a fresh random runner id) must never block on it.
+/// Returns true if any old runner instance for `session_key` is still draining/stopping,
+/// including `ClosingDone` while `stillfail-runner` finishes unlinking its deterministic `.json`
+/// and exiting (prevents `already kept by runner` on immediate next-turn spawn).
 pub fn LiveRunnerManager::has_draining_session(self : LiveRunnerManager, session_key : String) -> Bool {
   let cids = self.draining.keys()
   for i in 0..<cids.length() {
     match self.draining.get(cids[i]) {
-      Some(s) => match s.phase {
-        LiveRunnerPhase::ClosingDone(_, _, _) => ()
-        _ => if s.session_key == session_key {
-          return true
-        }
+      Some(s) => if s.session_key == session_key {
+        return true
       }
       None => ()
     }
@@ -2945,37 +2945,40 @@ pub fn LiveRunnerManager::has_draining_session(self : LiveRunnerManager, session
   false
 }
 
-/// Returns true if `runner_id` is owned or tracked by this manager (`sessions`, `draining`,
-/// persisted `draining_stopping_ids`, or `adopted_session_by_runner_id`), so periodic orphan sweep
-/// never interferes with an active, stopping, flushing, or adopting runner.
+/// Returns true if `runner_id` is actively owned by a non-`Exited` entry in `sessions` or
+/// `draining` (including `Spawning`, `Stopping`, `ClosingDone`), or has a live stop marker in
+/// `draining_stopping_ids`. Excludes `Exited` entries and historical `adopted_session_by_runner_id`
+/// entries so failed/disconnected runners are never permanently exempted from orphan sweep.
 pub fn LiveRunnerManager::owns_runner_id(
   self : LiveRunnerManager,
-  adopted_by_runner_id : Map[String, String],
   runner_id : String,
 ) -> Bool {
   if runner_id.length() == 0 {
     return false
   }
-  if self.has_runner_id_tracked(runner_id) || adopted_by_runner_id.contains(runner_id) {
-    return true
+  let matches_live_sess = fn(s : LiveRunnerSession) -> Bool {
+    if s.phase is LiveRunnerPhase::Exited {
+      return false
+    }
+    if s.runner_id == runner_id {
+      return true
+    }
+    match live_runner_info_of(s.phase) {
+      Some(info) => info.id == runner_id
+      None => false
+    }
   }
   let skeys = self.sessions.keys()
   for i in 0..<skeys.length() {
     match self.sessions.get(skeys[i]) {
-      Some(s) => match live_runner_info_of(s.phase) {
-        Some(info) => if info.id == runner_id { return true }
-        None => ()
-      }
+      Some(s) => if matches_live_sess(s) { return true }
       None => ()
     }
   }
   let dcids = self.draining.keys()
   for i in 0..<dcids.length() {
     match self.draining.get(dcids[i]) {
-      Some(ds) => match live_runner_info_of(ds.phase) {
-        Some(info) => if info.id == runner_id { return true }
-        None => ()
-      }
+      Some(ds) => if matches_live_sess(ds) { return true }
       None => ()
     }
   }
@@ -3187,7 +3190,7 @@ fn live_runner_sock_of(phase : LiveRunnerPhase) -> Int64 {
     | LiveRunnerPhase::CodexOpening(_, s)
     | LiveRunnerPhase::Ready(_, s)
     | LiveRunnerPhase::Stopping(_, s, _, _)
-    | LiveRunnerPhase::ClosingDone(_, s, _) => s
+    | LiveRunnerPhase::ClosingDone(_, s, _, _) => s
     _ => -1L
   }
 }
@@ -3201,7 +3204,7 @@ fn live_runner_info_of(phase : LiveRunnerPhase) -> Option[station_drivers::Runne
     | LiveRunnerPhase::CodexOpening(info, _)
     | LiveRunnerPhase::Ready(info, _)
     | LiveRunnerPhase::Stopping(info, _, _, _) => Some(info)
-    LiveRunnerPhase::ClosingDone(info_opt, _, _) => info_opt
+    LiveRunnerPhase::ClosingDone(info_opt, _, _, _) => info_opt
     _ => None
   }
 }
@@ -3465,15 +3468,22 @@ fn live_runner_on_write_done_with(
     sess.write_queue_bytes = 0
     sess.prompt_write_pending = false
     if sess.close_after_write && sock_id >= 0L {
-      live_runner_close_sock_mux(mux, sess.conn_id, sock_id)
       match sess.phase {
-        LiveRunnerPhase::ClosingDone(_, _, _) => {
-          on_finish_draining(sess.conn_id)
-          sess.phase = LiveRunnerPhase::Exited
+        LiveRunnerPhase::ClosingDone(info_opt, cur_sock, deadline, write_flushed) => {
+          if !write_flushed {
+            sess.phase = LiveRunnerPhase::ClosingDone(info_opt, cur_sock, deadline, true)
+            let _ = mux.call_async_raw(
+              builders_core::MuxToken::Tagged(sess.conn_id, LIVE_RUNNER_TOK_UNIX_READ, cur_sock),
+              "tcp.read",
+              base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(cur_sock))])),
+              None,
+            )
+          }
         }
-        _ => ()
+        _ => live_runner_close_sock_mux(mux, sess.conn_id, sock_id)
       }
     }
+    let _ = on_finish_draining
     return
   }
   let sb = StringBuilder::new()
@@ -3562,6 +3572,12 @@ fn LiveRunnerManager::finish_exited_runner_with_done_with(
   on_finish_draining : (Int, Bool) -> Unit,
   on_confirmed_dead : (Int, Int64) -> Bool,
 ) -> Unit {
+  // P1-1: Idempotent guard — if `commit_end_turn` already transitioned `sess` to `ClosingDone` or
+  // `Exited` synchronously during `RunnerFrame::Exit`, the outer caller MUST NOT re-enter and close the socket!
+  match sess.phase {
+    LiveRunnerPhase::ClosingDone(_, _, _, _) | LiveRunnerPhase::Exited => return
+    _ => ()
+  }
   let info_opt = live_runner_info_of(sess.phase)
   match info_opt {
     Some(info) => {
@@ -3583,8 +3599,8 @@ fn LiveRunnerManager::finish_exited_runner_with_done_with(
   if sock_id >= 0L && !sess.detached_for_handover && !sess.close_after_write {
     if live_runner_send_sess_mux(mux, log_fn, sess, sock_id, station_drivers::encode_runner_done()) {
       sess.close_after_write = true
-      // timer: 2s safety deadline for `done` control frame flush before force-closing socket
-      sess.phase = LiveRunnerPhase::ClosingDone(info_opt, sock_id, now_ms + LIVE_RUNNER_DONE_FLUSH_MS)
+      // timer: 2s safety deadline for `done` control frame flush + runner EOF before force-closing socket
+      sess.phase = LiveRunnerPhase::ClosingDone(info_opt, sock_id, now_ms + LIVE_RUNNER_DONE_FLUSH_MS, false)
       self.move_to_draining(sess.session_key, sess)
       return
     }
@@ -3607,6 +3623,91 @@ fn LiveRunnerManager::finish_exited_runner_with_done_with(
     self.by_conn_id.remove(sess.conn_id)
   }
   sess.phase = LiveRunnerPhase::Exited
+}
+
+/// Pure, testable handler for `LIVE_RUNNER_TOK_UNIX_READ` while in `ClosingDone`:
+/// - On trailing non-empty bytes: re-arms `tcp.read` without mutating session/actor state.
+/// - On clean EOF or read error: closes our socket, checks OS exit, finishes draining, and transitions to `Exited`.
+fn LiveRunnerManager::handle_closing_done_read_with(
+  self : LiveRunnerManager,
+  mux : builders_core::ShellMux,
+  sess : LiveRunnerSession,
+  is_eof_or_err : Bool,
+  on_confirmed_dead : (Int, Int64) -> Bool,
+  on_finish_draining : (Int, Bool) -> Unit,
+) -> Bool {
+  match sess.phase {
+    LiveRunnerPhase::ClosingDone(info_opt, cur_sock, _, _) => {
+      if !is_eof_or_err {
+        let _ = mux.call_async_raw(
+          builders_core::MuxToken::Tagged(sess.conn_id, LIVE_RUNNER_TOK_UNIX_READ, cur_sock),
+          "tcp.read",
+          base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(cur_sock))])),
+          None,
+        )
+        return true
+      }
+      live_runner_close_sock_mux(mux, sess.conn_id, cur_sock)
+      let confirmed = match info_opt {
+        Some(info) => on_confirmed_dead(info.runner_pid, info.started_at)
+        None => true
+      }
+      on_finish_draining(sess.conn_id, confirmed)
+      sess.phase = LiveRunnerPhase::Exited
+      let _ = self
+      true
+    }
+    _ => false
+  }
+}
+
+/// Pure, testable `tick()` step for a `draining` session in `ClosingDone`:
+/// - Once `write_flushed == true` and OS confirms runner PID dead: closes socket and releases draining immediately.
+/// - At `now_ms >= deadline` (2 s safety fallback): closes socket, invokes `on_safe_kill`, and releases draining.
+fn LiveRunnerManager::tick_closing_done_with(
+  self : LiveRunnerManager,
+  mux : builders_core::ShellMux,
+  log_fn : (String) -> Unit,
+  cid : Int,
+  dsess : LiveRunnerSession,
+  now_ms : Int64,
+  on_safe_kill : (station_drivers::RunnerInfo) -> Unit,
+  on_confirmed_dead : (Int, Int64) -> Bool,
+  on_finish_draining : (Int, Bool) -> Unit,
+) -> Bool {
+  match dsess.phase {
+    LiveRunnerPhase::ClosingDone(info_opt, sock_id, deadline, write_flushed) => {
+      if write_flushed {
+        let already_dead = match info_opt {
+          Some(info) => on_confirmed_dead(info.runner_pid, info.started_at)
+          None => true
+        }
+        if already_dead {
+          live_runner_close_sock_mux(mux, cid, sock_id)
+          on_finish_draining(cid, true)
+          dsess.phase = LiveRunnerPhase::Exited
+          return true
+        }
+      }
+      if now_ms >= deadline {
+        log_fn("[live-runner] done flush 2s timeout expired for " + dsess.session_key + "; closing socket")
+        live_runner_close_sock_mux(mux, cid, sock_id)
+        let confirmed = match info_opt {
+          Some(info) => {
+            on_safe_kill(info)
+            on_confirmed_dead(info.runner_pid, info.started_at)
+          }
+          None => true
+        }
+        on_finish_draining(cid, confirmed)
+        dsess.phase = LiveRunnerPhase::Exited
+        return true
+      }
+      let _ = self
+      false
+    }
+    _ => false
+  }
 }
 
 /// Sends `{"op":"done"}` to an exited `stillfail-runner` and keeps the socket open in
@@ -6250,7 +6351,7 @@ pub fn LiveRunnerManager::pump(
                     sess.pending_steer_metas.push(steer_commit)
                   }
                   LiveRunnerPhase::Stopping(_, _, _, _)
-                  | LiveRunnerPhase::ClosingDone(_, _, _)
+                  | LiveRunnerPhase::ClosingDone(_, _, _, _)
                   | LiveRunnerPhase::Exited => {
                     // P1-2: Never drop a steer when runner already exited/stopping; re-queue as Prompt with exact meta!
                     actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(steer_text), steer_meta)
@@ -6627,7 +6728,7 @@ fn LiveRunnerManager::dispatch_prompt(
               return
             }
             LiveRunnerPhase::Stopping(_, _, _, _)
-            | LiveRunnerPhase::ClosingDone(_, _, _)
+            | LiveRunnerPhase::ClosingDone(_, _, _, _)
             | LiveRunnerPhase::Exited => ()
           }
         }
@@ -6648,7 +6749,7 @@ fn LiveRunnerManager::dispatch_prompt(
           None => {
             deliver_to_existing()
             if !(existing.phase is LiveRunnerPhase::Stopping(_, _, _, _))
-            && !(existing.phase is LiveRunnerPhase::ClosingDone(_, _, _))
+            && !(existing.phase is LiveRunnerPhase::ClosingDone(_, _, _, _))
             && !(existing.phase is LiveRunnerPhase::Exited) {
               return
             }
@@ -7376,7 +7477,7 @@ pub fn LiveRunnerManager::handle_role_done(
             }
             sess.write_queue_bytes = 0
             match sess.phase {
-              LiveRunnerPhase::ClosingDone(info_opt, _, _) => {
+              LiveRunnerPhase::ClosingDone(info_opt, _, _, _) => {
                 live_runner_close_sock(ctx, conn_id, cur_sock)
                 let confirmed = match info_opt {
                   Some(info) => {
@@ -7562,6 +7663,22 @@ pub fn LiveRunnerManager::handle_role_done(
         return true
       }
       let cur_info_opt = live_runner_info_of(sess.phase)
+      if sess.phase is LiveRunnerPhase::ClosingDone(_, _, _, _) {
+        let is_eof_or_err = match builders_core::decode_shell_done(d) {
+          Ok((_, Some(chunk))) => chunk.length() == 0
+          _ => true
+        }
+        let _ = self.handle_closing_done_read_with(
+          ctx.mux_role,
+          sess,
+          is_eof_or_err,
+          live_runner_pid_confirmed_dead,
+          fn(cid : Int, confirmed : Bool) -> Unit {
+            self.finish_draining(cid, ctx_opt=Some(ctx), confirmed_exited=confirmed)
+          },
+        )
+        return true
+      }
       match builders_core::decode_shell_done(d) {
         Ok((_, Some(chunk))) => {
           if chunk.length() == 0 {
@@ -7958,7 +8075,9 @@ pub fn LiveRunnerManager::handle_role_done(
                     wall_ms,
                   )
                 }
-                if sess.pending_end_turn is None {
+                if sess.pending_end_turn is None
+                && !(sess.phase is LiveRunnerPhase::ClosingDone(_, _, _, _))
+                && !(sess.phase is LiveRunnerPhase::Exited) {
                   self.finish_exited_runner_with_done(ctx, core, sess, cur_sock, now_ms)
                 }
                 exited_now = true
@@ -8031,15 +8150,6 @@ pub fn LiveRunnerManager::handle_role_done(
           }
         }
         _ => {
-          match sess.phase {
-            LiveRunnerPhase::ClosingDone(_, _, _) => {
-              live_runner_close_sock(ctx, conn_id, cur_sock)
-              self.finish_draining(conn_id, ctx_opt=Some(ctx), confirmed_exited=true)
-              sess.phase = LiveRunnerPhase::Exited
-              return true
-            }
-            _ => ()
-          }
           live_runner_close_sock(ctx, conn_id, cur_sock)
           sess.phase = LiveRunnerPhase::Exited
           match sess.adopted_instance_id {
@@ -8757,7 +8867,7 @@ fn LiveRunnerManager::reclaim_session(
       self.move_to_draining(skey, sess)
       return
     }
-    LiveRunnerPhase::Stopping(_, _, _, _) | LiveRunnerPhase::ClosingDone(_, _, _) => {
+    LiveRunnerPhase::Stopping(_, _, _, _) | LiveRunnerPhase::ClosingDone(_, _, _, _) => {
       self.move_to_draining(skey, sess)
       return
     }
@@ -9025,20 +9135,19 @@ pub fn LiveRunnerManager::tick(
           DrainingSpawningTickAction::Wait => ()
         }
       }
-      LiveRunnerPhase::ClosingDone(info_opt, sock_id, deadline) => {
-        if now_ms >= deadline {
-          ctx.log("[live-runner] done flush 2s timeout expired for " + dsess.session_key + "; closing socket")
-          live_runner_close_sock(ctx, cid, sock_id)
-          let confirmed = match info_opt {
-            Some(info) => {
-              safe_kill_runner_info(info)
-              live_runner_pid_confirmed_dead(info.runner_pid, info.started_at)
-            }
-            None => true
-          }
-          self.finish_draining(cid, ctx_opt=Some(ctx), confirmed_exited=confirmed)
-          dsess.phase = LiveRunnerPhase::Exited
-        }
+      LiveRunnerPhase::ClosingDone(_, _, _, _) => {
+        let _ = self.tick_closing_done_with(
+          ctx.mux_role,
+          fn(m) { ctx.log(m) },
+          cid,
+          dsess,
+          now_ms,
+          safe_kill_runner_info,
+          live_runner_pid_confirmed_dead,
+          fn(c : Int, confirmed : Bool) -> Unit {
+            self.finish_draining(c, ctx_opt=Some(ctx), confirmed_exited=confirmed)
+          },
+        )
       }
       LiveRunnerPhase::Exited => self.finish_draining(cid, ctx_opt=Some(ctx), confirmed_exited=dsess.runner_exited)
       _ => ()
@@ -9920,7 +10029,7 @@ pub fn LiveRunnerManager::prepare_handover(
           }
         }
         match sess.phase {
-          LiveRunnerPhase::Exited | LiveRunnerPhase::Stopping(_, _, _, _) | LiveRunnerPhase::ClosingDone(_, _, _) => ()
+          LiveRunnerPhase::Exited | LiveRunnerPhase::Stopping(_, _, _, _) | LiveRunnerPhase::ClosingDone(_, _, _, _) => ()
           _ => {
             let pre_delivery = match sess.phase {
               LiveRunnerPhase::Spawning(_, _, _, _, _)
@@ -10304,7 +10413,7 @@ pub fn LiveRunnerManager::stop_all_on_shutdown_with(
           confirmed_dead: false,
         })
       }
-      LiveRunnerPhase::ClosingDone(info_opt, _, _) => match info_opt {
+      LiveRunnerPhase::ClosingDone(info_opt, _, _, _) => match info_opt {
         Some(info) => {
           let iid = station_whole::WholeAgents::runner_instance_id(info.id, info.runner_pid, info.started_at)
           self.record_draining_stop_marker(iid, sess.session_key)
@@ -10926,16 +11035,74 @@ pub fn LiveRunnerManager::stop_all_on_shutdown(
   )
 }
 
+/// Gate equivalent to Node `Hub.holdsRunners` (`station/src/sessions/hub.ts:1080`):
+/// destructive runner sweeping MUST NOT run until primary store is open, handover/adoption
+/// completed (`role_ready`), `core.ready == true`, and station is not shutting down.
+pub fn can_sweep_runners(
+  core_ready : Bool,
+  core_shut_down : Bool,
+  primary_open : Bool,
+  role_ready : Bool,
+) -> Bool {
+  core_ready && !core_shut_down && primary_open && role_ready
+}
+
+/// Pure, testable two-phase orphan termination step (1:1 with Node `endOrphan` + `endRunner`):
+/// - 1st pass for exact `(id, runner_pid, started_at)`: records `iid` in `orphan_term_seen` and
+///   attempts verified socket `TERM + done` (when `sock_path` non-empty). On `NOT_SUBMITTED` /
+///   `PEER_MISMATCH` (runner may already be in `finish()` with `.sock` unlinked), grants one
+///   grace round instead of immediate SIGKILL.
+/// - 2nd pass (still alive in a later sweep round): escalates via `safe_kill_fn(info)` so
+///   TERM-ignoring agents converge instead of hanging for 24 h.
+/// Returns true ONLY when `confirmed_dead_fn` confirms the runner PID is dead (so files are
+/// never unlinked under a live process).
+pub fn end_orphan_runner_step_with(
+  orphan_term_seen : Map[String, Int64],
+  info : station_drivers::RunnerInfo,
+  wall_ms : Int64,
+  sock_path : String,
+  is_live_strict_fn : (station_drivers::RunnerInfo) -> Bool,
+  send_verified_fn : (String, Int, Bytes, Int) -> Int,
+  safe_kill_fn : (station_drivers::RunnerInfo) -> Unit,
+  confirmed_dead_fn : (Int, Int64) -> Bool,
+) -> Bool {
+  if !is_live_strict_fn(info) {
+    return false
+  }
+  let iid = station_whole::WholeAgents::runner_instance_id(info.id, info.runner_pid, info.started_at)
+  match orphan_term_seen.get(iid) {
+    Some(_) => {
+      // Survived a full grace round after TERM/done attempt -> escalate via strict identity-checked SIGKILL.
+      safe_kill_fn(info)
+    }
+    None => {
+      orphan_term_seen.set(iid, wall_ms)
+      if sock_path.length() > 0 {
+        let payload = (station_drivers::encode_runner_signal("TERM", true) + station_drivers::encode_runner_done()).to_bytes()
+        let _ = send_verified_fn(sock_path, info.runner_pid, payload, 200)
+      }
+    }
+  }
+  let dead = confirmed_dead_fn(info.runner_pid, info.started_at)
+  if dead {
+    orphan_term_seen.remove(iid)
+  }
+  dead
+}
+
 /// Pure, testable runner-directory sweep matching Node `station/src/agents/runner.ts::sweepRunners`
 /// and `station/src/sessions/hub.ts::endOrphan`:
+/// - Never unlinks files for any `id` where `owns_runner_fn(id)` is true (prevents millisecond
+///   spawn/cleanup races under deterministic runner IDs).
 /// - For each `<id>.json` in `<data>/run/runners`:
 ///   - `ConfirmedDead`: removes `.out`, `.err`, `.sock` strictly before `.json` (`RunnerPaths::remove_with`).
-///   - `Uncertain(_, None)` (corrupt/unreadable `.json`): removes once unchanged for `>= RUNNER_LEFT_MS` (5 min).
+///   - `Uncertain(_, None)` (corrupt/unreadable `.json`): removes once unchanged for `>= station_drivers::RUNNER_LEFT_MS` (5 min).
 ///   - `Uncertain(_, Some(_))` (`EPERM` / unknown liveness): left untouched (fail-safe).
-///   - `Live(info)`: when non-terminal (`!term-*`), age `>= RUNNER_LEFT_MS`, and unowned (`!owns_runner_fn(id)`),
-///     invokes `end_orphan_fn(info)` and removes its files ONLY if `end_orphan_fn` confirms the runner is dead
-///     (otherwise files remain until the runner removes them itself or the next sweep observes `ConfirmedDead`).
-/// - For stray `.out`/`.err`/`.sock`/`.tmp` with no `<id>.json` unchanged for `>= RUNNER_LEFT_MS`: removes the file.
+///   - `Live(info)`: when non-terminal (`!term-*`), age `>= station_drivers::RUNNER_LEFT_MS`, unowned, and
+///     under `max_orphans` per-round cap, invokes `end_orphan_fn(info)` and removes its files ONLY if
+///     `end_orphan_fn` confirms the runner is dead.
+/// - For stray `.out`/`.err`/`.sock`/`.tmp` with no `<id>.json` (and unowned) unchanged for
+///   `>= station_drivers::RUNNER_LEFT_MS`: removes the file.
 pub fn sweep_runners_dir_with(
   ops_fs : station_ops::OpsFs,
   data : String,
@@ -10944,6 +11111,7 @@ pub fn sweep_runners_dir_with(
   probe_fn : (String, Option[String]) -> RunnerFileProbe,
   owns_runner_fn : (String) -> Bool,
   end_orphan_fn : (station_drivers::RunnerInfo) -> Bool,
+  max_orphans~ : Int = SWEEP_MAX_ORPHANS_PER_ROUND,
 ) -> Array[String] {
   let rdir = station_drivers::runners_dir(data, sep)
   let names = match (ops_fs.readdir)(rdir) {
@@ -10973,15 +11141,19 @@ pub fn sweep_runners_dir_with(
     paths.remove_with(fn(p : String, _is_sentinel : Bool) -> Unit { let _ = (ops_fs.remove)(p) })
     mark_gone(id)
   }
+  let mut orphans_handled = 0
   let info_ids = infos.keys()
   for i in 0..<info_ids.length() {
     let id = info_ids[i]
+    if owns_runner_fn(id) {
+      continue
+    }
     let fpath = nodepath::join(sep, [rdir, id + ".json"])
     match probe_fn(fpath, Some(id)) {
       RunnerFileProbe::ConfirmedAbsent => ()
       RunnerFileProbe::ConfirmedDead => remove_all_for(id)
       RunnerFileProbe::Uncertain(_, None) => match (ops_fs.lstat)(fpath) {
-        Ok(st) => if wall_ms - st.mtime_ms >= RUNNER_LEFT_MS {
+        Ok(st) => if wall_ms - st.mtime_ms >= station_drivers::RUNNER_LEFT_MS {
           remove_all_for(id)
         }
         Err(_) => ()
@@ -10989,8 +11161,9 @@ pub fn sweep_runners_dir_with(
       RunnerFileProbe::Uncertain(_, Some(_)) => ()
       RunnerFileProbe::Live(info) => {
         if !station_drivers::is_terminal_runner(id)
-        && wall_ms - info.started_at >= RUNNER_LEFT_MS
-        && !owns_runner_fn(id) {
+        && wall_ms - info.started_at >= station_drivers::RUNNER_LEFT_MS
+        && orphans_handled < max_orphans {
+          orphans_handled = orphans_handled + 1
           if end_orphan_fn(info) {
             remove_all_for(id)
           }
@@ -11015,12 +11188,12 @@ pub fn sweep_runners_dir_with(
       continue
     }
     let id = name.slice(0, name.length() - ext_len)
-    if !is_safe_runner_id(id) || infos.contains(id) || gone.contains(id) {
+    if !is_safe_runner_id(id) || infos.contains(id) || gone.contains(id) || owns_runner_fn(id) {
       continue
     }
     let fpath = nodepath::join(sep, [rdir, name])
     match (ops_fs.lstat)(fpath) {
-      Ok(st) => if wall_ms - st.mtime_ms >= RUNNER_LEFT_MS {
+      Ok(st) => if wall_ms - st.mtime_ms >= station_drivers::RUNNER_LEFT_MS {
         let _ = (ops_fs.remove)(fpath)
         mark_gone(id)
       }
@@ -11030,38 +11203,74 @@ pub fn sweep_runners_dir_with(
   gone_list
 }
 
-/// Periodic upkeep pass wired into `DaemonStorageUpkeep` (`on_runners`): sweeps dead runners'
-/// leftover files and gracefully ends live orphan agent runners older than `RUNNER_LEFT_MS` (5 min)
-/// that no active, draining, or adopted session owns.
-pub fn LiveRunnerManager::sweep_runners(
-  self : LiveRunnerManager,
-  ctx : DaemonCtx,
-  core : station_whole::WholeCore,
-  wall_ms : Int64,
-) -> Unit {
+fn probe_runner_file_os(
+  ops_fs : station_ops::OpsFs,
+  fpath : String,
+  expected_id : Option[String],
+) -> RunnerFileProbe {
+  probe_runner_metadata_file_with(
+    ops_fs,
+    fpath,
+    expected_id,
+    ops_fs.realpath,
+    fn(p : String) -> Option[String] {
+      match (ops_fs.readlink)(p) {
+        Ok(s) => Some(s)
+        Err(_) => None
+      }
+    },
+    fn(pid : Int) -> Int { station_sys::proc_kill(pid, 0, false) },
+    station_sys::proc_start_time_ms,
+  )
+}
+
+/// Rig-mode upkeep pass (1:1 with Node `rig/main.ts:153`): sweeps dead runners' leftover files
+/// and stale stray files without terminating live runners.
+pub fn sweep_dead_runner_files_only(ctx : DaemonCtx, wall_ms : Int64) -> Array[String] {
   let gone = sweep_runners_dir_with(
     ctx.ops_fs,
     ctx.data,
     ctx.sep,
     wall_ms,
     fn(fpath : String, expected_id : Option[String]) -> RunnerFileProbe {
-      probe_runner_metadata_file_with(
-        ctx.ops_fs,
-        fpath,
-        expected_id,
-        ctx.ops_fs.realpath,
-        fn(p : String) -> Option[String] {
-          match (ctx.ops_fs.readlink)(p) {
-            Ok(s) => Some(s)
-            Err(_) => None
-          }
-        },
-        fn(pid : Int) -> Int { station_sys::proc_kill(pid, 0, false) },
-        station_sys::proc_start_time_ms,
-      )
+      probe_runner_file_os(ctx.ops_fs, fpath, expected_id)
     },
-    fn(id : String) -> Bool { self.owns_runner_id(core.agents.adopted_session_by_runner_id, id) },
+    fn(_id : String) -> Bool { false },
+    fn(_info : station_drivers::RunnerInfo) -> Bool { false },
+  )
+  if gone.length() > 0 {
+    ctx.log("[rig] swept " + gone.length().to_string() + " stale runner file set(s)")
+  }
+  gone
+}
+
+/// Periodic upkeep pass wired into `DaemonStorageUpkeep` (`on_runners`): sweeps dead runners'
+/// leftover files and gracefully ends live orphan agent runners older than `station_drivers::RUNNER_LEFT_MS`
+/// (5 min) that no active, draining, or stop-marked session owns, escalating to `safe_kill_runner_info`
+/// on the next round if an orphan ignores TERM.
+pub fn LiveRunnerManager::sweep_runners(
+  self : LiveRunnerManager,
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  wall_ms : Int64,
+) -> Unit {
+  // P1-3 (`holdsRunners` gate): never sweep before takeover/adoption completed or during shutdown.
+  if !can_sweep_runners(core.ready, core.shut_down, core.store.is_primary_open(), ctx.is_role_ready()) {
+    return
+  }
+  let seen_this_round : Map[String, Bool] = Map::new()
+  let gone = sweep_runners_dir_with(
+    ctx.ops_fs,
+    ctx.data,
+    ctx.sep,
+    wall_ms,
+    fn(fpath : String, expected_id : Option[String]) -> RunnerFileProbe {
+      probe_runner_file_os(ctx.ops_fs, fpath, expected_id)
+    },
+    fn(id : String) -> Bool { self.owns_runner_id(id) },
     fn(info : station_drivers::RunnerInfo) -> Bool {
+      let iid = station_whole::WholeAgents::runner_instance_id(info.id, info.runner_pid, info.started_at)
+      seen_this_round.set(iid, true)
       ctx.log(
         "[live-runner] reclaiming orphan runner nobody holds: "
         + info.id
@@ -11069,11 +11278,6 @@ pub fn LiveRunnerManager::sweep_runners(
         + info.runner_pid.to_string()
         + ")",
       )
-      let os_start = station_sys::proc_start_time_ms(info.runner_pid)
-      if !station_drivers::is_runner_live_strict(info, true, os_start) {
-        return false
-      }
-      let payload = (station_drivers::encode_runner_signal("TERM", true) + station_drivers::encode_runner_done()).to_bytes()
       let sock_path = if info.socket.length() > 0 {
         info.socket
       } else {
@@ -11082,17 +11286,28 @@ pub fn LiveRunnerManager::sweep_runners(
           None => ""
         }
       }
-      let send_rc = if sock_path.length() > 0 {
-        station_sys::runner_sock_send_verified(sock_path, info.runner_pid, payload, 200)
-      } else {
-        station_sys::RUNNER_SEND_NOT_SUBMITTED
-      }
-      if send_rc != station_sys::RUNNER_SEND_OK && send_rc != station_sys::RUNNER_SEND_OUTCOME_UNKNOWN {
-        safe_kill_runner_info(info)
-      }
-      live_runner_pid_confirmed_dead(info.runner_pid, info.started_at)
+      end_orphan_runner_step_with(
+        self.orphan_term_seen,
+        info,
+        wall_ms,
+        sock_path,
+        fn(ri : station_drivers::RunnerInfo) -> Bool {
+          station_drivers::is_runner_live_strict(ri, true, station_sys::proc_start_time_ms(ri.runner_pid))
+        },
+        station_sys::runner_sock_send_verified,
+        safe_kill_runner_info,
+        live_runner_pid_confirmed_dead,
+      )
     },
   )
+  // Prune `orphan_term_seen` entries that are no longer live orphans so the map stays bounded.
+  let prev_keys = self.orphan_term_seen.keys()
+  for i in 0..<prev_keys.length() {
+    let k = prev_keys[i]
+    if !seen_this_round.contains(k) {
+      self.orphan_term_seen.remove(k)
+    }
+  }
   if gone.length() > 0 {
     ctx.log("[live-runner] swept " + gone.length().to_string() + " stale/orphan runner(s)")
   }
