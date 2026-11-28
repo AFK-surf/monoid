@@ -4899,21 +4899,21 @@ test("a_chat_still_opens_when_its_agents_overview_profile_omits_name_or_sends_em
     assert.equal(u.value.agents[0].account.name, "p-agy");
     assert.equal(u.value.agents[0].profile.name, "p-agy");
 
-    // runnableOn matches the same name and empty-runtime guards.
+    // runnableOn and attention match the same name and empty-runtime guards.
     const ov = {
       profiles: [
-        { id: "p-label", label: "Named via label", runtime: "", runtimes: ["agy"], models: ["gemini-4-neon"] },
+        { id: "p-label", label: "Named via label", runtime: "", runtimes: ["agy"], models: ["gemini-4-neon"], access: { kind: 42 }, check: { state: "login", detail: "d" } },
         { id: "p-null", name: null, runtime: "", runtimes: ["agy"], models: ["gemini-4-neon"] },
       ],
     };
     const list = runnableOn(ov, { runtime: "agy", profile: "p-label", model: "gemini-4-neon" }, 0);
-    assert.deepEqual(list.map((p: J) => [p.id, p.name, p.runtime]), [
-      ["p-label", "Named via label", null],
-      ["p-null", "p-null", null],
+    assert.deepEqual(list.map((p: J) => [p.id, p.name, p.runtime, p.kind]), [
+      ["p-label", "Named via label", null, null],
+      ["p-null", "p-null", null, null],
     ]);
+    assert.deepEqual(attention(ov, { profile: "p-label" }, 0), [{ kind: "account", text: "「Named via label」需要重新登录" }]);
   } finally {
     forgetUnknownWords();
     t.store.runner.shutdown();
   }
 });
-
