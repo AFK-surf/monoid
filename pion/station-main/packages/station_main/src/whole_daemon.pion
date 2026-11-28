@@ -10702,6 +10702,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               let _ = st.core.agents.jobs.upkeep(w_ms)
               let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
             },
+            on_runners=Some(fn(w_ms : Int64) -> Unit {
+              st.live_runners.sweep_runners(ctx, st.core, w_ms)
+            }),
           )
           // Enforce hard monotonic deadlines on all in-flight `WaitingAsyncOp` and `WaitingLinkPreview` streams.
           let async_sids = st.admin_streams.keys()

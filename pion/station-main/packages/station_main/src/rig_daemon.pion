@@ -1239,6 +1239,11 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
               let _ = st.job_mgr.upkeep(w_ms)
               let _ = st.remote_mgr.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
             },
+            on_runners=Some(fn(w_ms : Int64) -> Unit {
+              if ctx.is_role_ready() {
+                let _ = sweep_dead_runner_files_only(ctx, w_ms)
+              }
+            }),
           )
 
           // Periodic upkeep (10m).

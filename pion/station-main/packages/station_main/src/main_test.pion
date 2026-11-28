@@ -3387,3 +3387,491 @@ test "W17C-1 R25/R26: real EdgeMuxHub stop_all_on_shutdown_with (Spawning+Connec
   assert_true(res2 is AdoptRunnerResult::Rejected, "R26 2: duplicate adopt on same runner_id returns Rejected")
   assert_true(mgr_c.draining.length() == 1 && adopt_opens == 1, "R26 2: still exactly 1 draining owner and 1 unix.open")
 }
+
+test "w17k: runner done flushes before tcp.close and orphan sweep cleans dead/unowned runners" {
+  let mk_info = fn(id : String, rpid : Int, started : Int64) -> station_drivers::RunnerInfo {
+    station_drivers::RunnerInfo::{
+      id: id,
+      runner_pid: rpid,
+      pid: rpid + 1,
+      pgid: rpid + 1,
+      started_at: started,
+      program: "agy",
+      args: ["acp"],
+      socket: "/data/run/runners/" + id + ".sock",
+      keeps: true,
+      pty: false,
+      cwd: Some("/tmp"),
+    }
+  }
+  let mk_sess = fn(conn_id : Int, skey : String, rid : String, phase : LiveRunnerPhase, write_inflight : Bool) -> LiveRunnerSession {
+    LiveRunnerSession::{
+      conn_id: conn_id,
+      session_key: skey,
+      ws: "ws-1",
+      profile_id: "p1",
+      model_opt: None,
+      person_opt: None,
+      thread_id_opt: None,
+      runtime_kind: station_drivers::RuntimeKind::Agy,
+      runtime_str: "agy",
+      runner_id: rid,
+      spawn_pid: 4100,
+      spawn_os_start_ms: 1700000000000L,
+      spawn_boot_id: None,
+      spawn_start_ticks: None,
+      is_acp: true,
+      is_codex: false,
+      is_adopted: false,
+      adopted_instance_id: None,
+      adopted_db_initialized: false,
+      phase: phase,
+      pending_prompt: None,
+      pending_prompt_meta: None,
+      pending_steers: [],
+      pending_steer_metas: [],
+      runtime_session_id: None,
+      current_turn_id: None,
+      turn_started_at: 0L,
+      turn_start_out_offset: 0L,
+      pending_ack_out: 0L,
+      last_turn_ended_at: 0L,
+      stop_guard: station_drivers::OwnProcessStopGuard::new(station_drivers::RuntimeKind::Agy),
+      acp_guard: station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Agy),
+      agy_tracker: station_drivers::AgyStateTracker::new("", None),
+      claude_turn: parse_claude::Turn::new(),
+      codex_live: parse_codex::Live::new(),
+      mcp_config_json: None,
+      codex_thread_params_json: None,
+      cwd: "/tmp",
+      rx_chunks: [],
+      rx_total_bytes: 0,
+      out_line_buf: Bytes::new(0),
+      err_line_buf: Bytes::new(0),
+      acked_out: 0L,
+      acked_err: 0L,
+      out_at: 0L,
+      err_at: 0L,
+      prompt_seq: 0,
+      kill_escalate_at: None,
+      detached_for_handover: false,
+      close_after_write: false,
+      attached: true,
+      write_inflight: write_inflight,
+      write_inflight_bytes: if write_inflight { 16 } else { 0 },
+      write_inflight_commit: WriteCommitMeta::empty(),
+      write_queue: [],
+      write_queue_commits: [],
+      write_queue_bytes: 0,
+      codex_active_turn_id: None,
+      dropping_oversized_out_line: false,
+      stopping: false,
+      spawn_proc_exited: false,
+      runner_exited: true,
+      identity_verified: true,
+      adopted_passive_only: false,
+      prompt_write_pending: false,
+      pending_end_turn: None,
+      adopted_db_out: 0L,
+      last_oauth_token: None,
+    }
+  }
+
+  // ---- Part 1: `finish_exited_runner_with_done` waits for `tcp.write` completion before `tcp.close` ----
+  let ops_log : Array[String] = []
+  let payloads_log : Array[String] = []
+  let tr = builders_core::MuxTransport::{
+    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+    call_async: fn(_id : Int64, op : String, _json_str : String, payload : Option[Bytes]) -> Unit {
+      ops_log.push(op)
+      match payload {
+        Some(b) => payloads_log.push(b.to_string())
+        None => payloads_log.push("")
+      }
+    },
+    call_sync: fn(_op : String, _json : String) -> String { "{\"ok\":true}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_h : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1700000010000L },
+  }
+  let hub = station_whole::EdgeMuxHub::from_transport(tr)
+  let mux = builders_core::ShellMux::new(hub.as_mux_transport(), start_stdin=false)
+  let mgr = LiveRunnerManager::new()
+  let deleted_launches : Array[String] = []
+  let cleared_actors : Array[String] = []
+
+  // Case 1A: Deterministic runner_id + P1-1 idempotent double-call + P1-2 flush -> arm tcp.read -> EOF -> close!
+  let rid_a = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "chat:s1")
+  let info_a = mk_info(rid_a, 4100, 1700000000000L)
+  let sess_a = mk_sess(101, "chat:s1", info_a.id, LiveRunnerPhase::Ready(info_a, 77L), false)
+  mgr.sessions.set("chat:s1", sess_a)
+  mgr.by_conn_id.set(101, "chat:s1")
+
+  mgr.finish_exited_runner_with_done_with(
+    mux,
+    fn(_m) {},
+    sess_a,
+    77L,
+    1000L,
+    fn(inst) { deleted_launches.push(inst) },
+    fn(skey, _rt) { cleared_actors.push(skey) },
+    fn(_info) {},
+    fn(cid, confirmed) { mgr.finish_draining(cid, confirmed_exited=confirmed) },
+    fn(_pid, _st) { true },
+  )
+  // P1-1 regression: second synchronous call (outer RunnerFrame::Exit after commit_end_turn) MUST be a no-op!
+  mgr.finish_exited_runner_with_done_with(
+    mux,
+    fn(_m) {},
+    sess_a,
+    77L,
+    1000L,
+    fn(inst) { deleted_launches.push(inst) },
+    fn(skey, _rt) { cleared_actors.push(skey) },
+    fn(_info) {},
+    fn(cid, confirmed) { mgr.finish_draining(cid, confirmed_exited=confirmed) },
+    fn(_pid, _st) { true },
+  )
+  assert_true(ops_log.length() == 1 && ops_log[0] == "tcp.write", "1A/P1-1: strictly 1 tcp.write and 0 premature tcp.close even on double call")
+  assert_true(payloads_log[0].contains("\"done\""), "1A: tcp.write payload carries op:done")
+  assert_true(sess_a.close_after_write, "1A: sets close_after_write=true")
+  assert_true(sess_a.phase is LiveRunnerPhase::ClosingDone(_, _, _, false), "1A: enters ClosingDone(write_flushed=false)")
+  assert_true(!mgr.sessions.contains("chat:s1"), "1A: removed from sessions")
+  assert_true(cleared_actors.length() == 1 && cleared_actors[0] == "chat:s1", "1A: actor.has_process cleared once")
+  assert_true(deleted_launches.length() == 1, "1A: runner launch deleted once")
+  assert_true(mgr.has_draining_session("chat:s1"), "1A/P1-2: ClosingDone stays in has_draining_session to prevent deterministic runner_id collision")
+  assert_true(mgr.draining.contains(101), "1A: tracked in draining until runner EOF")
+  assert_true(mgr.owns_runner_id(info_a.id), "1A: owns_runner_id true while ClosingDone")
+
+  // Simulate `LIVE_RUNNER_TOK_UNIX_WRITE` completion -> arms `tcp.read` (NOT `tcp.close` yet!).
+  live_runner_on_write_done_with(
+    mgr,
+    mux,
+    sess_a,
+    77L,
+    fn(_c) {},
+    fn(cid) { mgr.finish_draining(cid, confirmed_exited=true) },
+  )
+  assert_true(ops_log.length() == 2 && ops_log[1] == "tcp.read", "1A/P1-2: write-done arms tcp.read awaiting runner EOF instead of premature tcp.close")
+  assert_true(sess_a.phase is LiveRunnerPhase::ClosingDone(_, _, _, true), "1A/P1-2: write_flushed flipped to true")
+  assert_true(mgr.has_draining_session("chat:s1"), "1A/P1-2: still draining while runner unlinks .json")
+
+  // Trailing non-empty read re-arms tcp.read; EOF closes socket and releases draining.
+  let handled_data = mgr.handle_closing_done_read_with(mux, sess_a, false, fn(_p, _s) { false }, fn(cid, conf) { mgr.finish_draining(cid, confirmed_exited=conf) })
+  assert_true(handled_data && ops_log.length() == 3 && ops_log[2] == "tcp.read", "1A/P1-2: trailing read re-arms tcp.read")
+  let handled_eof = mgr.handle_closing_done_read_with(mux, sess_a, true, fn(_p, _s) { true }, fn(cid, conf) { mgr.finish_draining(cid, confirmed_exited=conf) })
+  assert_true(handled_eof && ops_log.length() == 4 && ops_log[3] == "tcp.close", "1A/P1-2: EOF closes socket")
+  assert_true(!mgr.draining.contains(101) && !mgr.has_draining_session("chat:s1") && sess_a.phase is LiveRunnerPhase::Exited, "1A/P1-2: draining cleared after EOF")
+
+  // Case 1B: Write already in flight -> `done` queues behind in-flight write, 1st write-done flushes `done`, 2nd arms `tcp.read`, tick early-dead releases!
+  let rid_b = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "chat:s2")
+  let info_b = mk_info(rid_b, 4200, 1700000000000L)
+  let sess_b = mk_sess(102, "chat:s2", info_b.id, LiveRunnerPhase::Stopping(info_b, 88L, 6000L, false), true)
+  mgr.draining.set(102, sess_b)
+  ops_log.clear()
+  payloads_log.clear()
+
+  mgr.finish_exited_runner_with_done_with(
+    mux,
+    fn(_m) {},
+    sess_b,
+    88L,
+    2000L,
+    fn(_inst) {},
+    fn(_skey, _rt) {},
+    fn(_info) {},
+    fn(cid, confirmed) { mgr.finish_draining(cid, confirmed_exited=confirmed) },
+    fn(_pid, _st) { true },
+  )
+  assert_true(ops_log.length() == 0, "1B: neither tcp.write nor tcp.close sent while prior write in flight")
+  assert_true(sess_b.write_queue.length() == 1 && sess_b.close_after_write, "1B: done queued behind in-flight write")
+  live_runner_on_write_done_with(
+    mgr,
+    mux,
+    sess_b,
+    88L,
+    fn(_c) {},
+    fn(cid) { mgr.finish_draining(cid, confirmed_exited=true) },
+  )
+  assert_true(ops_log.length() == 1 && ops_log[0] == "tcp.write" && payloads_log[0].contains("\"done\""), "1B: 1st write-done flushes queued done")
+  assert_true(mgr.draining.contains(102), "1B: still in draining awaiting done flush")
+  live_runner_on_write_done_with(
+    mgr,
+    mux,
+    sess_b,
+    88L,
+    fn(_c) {},
+    fn(cid) { mgr.finish_draining(cid, confirmed_exited=true) },
+  )
+  assert_true(ops_log.length() == 2 && ops_log[1] == "tcp.read", "1B: 2nd write-done arms tcp.read")
+  let mut kill_b = 0
+  let ticked_early = mgr.tick_closing_done_with(
+    mux,
+    fn(_m) {},
+    102,
+    sess_b,
+    2500L,
+    fn(_i) { kill_b = kill_b + 1 },
+    fn(_p, _s) { true },
+    fn(cid, conf) { mgr.finish_draining(cid, confirmed_exited=conf) },
+  )
+  assert_true(ticked_early && kill_b == 0 && ops_log.length() == 3 && ops_log[2] == "tcp.close", "1B: tick releases early without SIGKILL once OS confirms dead")
+  assert_true(!mgr.draining.contains(102) && sess_b.phase is LiveRunnerPhase::Exited, "1B: draining cleared on early OS exit")
+
+  // Case 1C: 2s safety timeout fallback invokes `safe_kill` and cleans up.
+  let rid_c = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "chat:s3")
+  let info_c = mk_info(rid_c, 4300, 1700000000000L)
+  let sess_c = mk_sess(103, "chat:s3", info_c.id, LiveRunnerPhase::ClosingDone(Some(info_c), 99L, 5000L, true), false)
+  mgr.draining.set(103, sess_c)
+  ops_log.clear()
+  let mut kill_c = 0
+  let before_dl = mgr.tick_closing_done_with(
+    mux,
+    fn(_m) {},
+    103,
+    sess_c,
+    4999L,
+    fn(_i) { kill_c = kill_c + 1 },
+    fn(_p, _s) { false },
+    fn(cid, conf) { mgr.finish_draining(cid, confirmed_exited=conf) },
+  )
+  assert_true(!before_dl && kill_c == 0 && mgr.draining.contains(103), "1C: before 2s deadline keeps waiting")
+  let at_dl = mgr.tick_closing_done_with(
+    mux,
+    fn(_m) {},
+    103,
+    sess_c,
+    5000L,
+    fn(_i) { kill_c = kill_c + 1 },
+    fn(_p, _s) { false },
+    fn(cid, conf) { mgr.finish_draining(cid, confirmed_exited=conf) },
+  )
+  assert_true(at_dl && kill_c == 1 && ops_log.length() == 1 && ops_log[0] == "tcp.close", "1C: at 2s deadline closes socket and invokes safe_kill")
+  assert_true(!mgr.draining.contains(103) && sess_c.phase is LiveRunnerPhase::Exited, "1C: draining cleared after timeout")
+
+  // ---- Part 1D: P1-3 `can_sweep_runners` gate & P1-4 `owns_runner_id` excludes `Exited` ----
+  assert_true(!can_sweep_runners(false, false, true, true), "P1-3: blocks when !core.ready")
+  assert_true(!can_sweep_runners(true, true, true, true), "P1-3: blocks when core.shut_down")
+  assert_true(!can_sweep_runners(true, false, false, true), "P1-3: blocks when !primary_open")
+  assert_true(!can_sweep_runners(true, false, true, false), "P1-3: blocks when !role_ready (pre-handover)")
+  assert_true(can_sweep_runners(true, false, true, true), "P1-3: allows once ready + primary_open + role_ready")
+
+  let rid_exited = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "chat:exited-sess")
+  let sess_exited = mk_sess(104, "chat:exited-sess", rid_exited, LiveRunnerPhase::Exited, false)
+  mgr.sessions.set("chat:exited-sess", sess_exited)
+  assert_true(!mgr.owns_runner_id(rid_exited), "P1-4: Exited entry in sessions MUST NOT exempt live runner from orphan sweep")
+
+  // ---- Part 1E: P1-4 + P2-2 two-phase `end_orphan_runner_step_with` (grace on all 4 SEND codes -> KILL on 2nd pass) ----
+  let seen_map : Map[String, Int64] = Map::new()
+  let send_codes = [
+    station_sys::RUNNER_SEND_OK,
+    station_sys::RUNNER_SEND_OUTCOME_UNKNOWN,
+    station_sys::RUNNER_SEND_NOT_SUBMITTED,
+    station_sys::RUNNER_SEND_PEER_MISMATCH,
+  ]
+  for ci in 0..<send_codes.length() {
+    let sc = send_codes[ci]
+    let oinfo = mk_info("agy-orphan-rc-" + ci.to_string(), 6000 + ci, 1700000000000L)
+    let mut sends = 0
+    let mut kills = 0
+    let d1 = end_orphan_runner_step_with(
+      seen_map,
+      oinfo,
+      1700001000000L,
+      oinfo.socket,
+      fn(_i) { true },
+      fn(_s, _p, _b, _t) {
+        sends = sends + 1
+        sc
+      },
+      fn(_i) { kills = kills + 1 },
+      fn(_p, _s) { false },
+    )
+    assert_true(!d1 && sends == 1 && kills == 0, "P1-4/P2-2: 1st pass sends TERM+done with grace (0 SIGKILL) for code " + sc.to_string())
+    let d2 = end_orphan_runner_step_with(
+      seen_map,
+      oinfo,
+      1700001600000L,
+      oinfo.socket,
+      fn(_i) { true },
+      fn(_s, _p, _b, _t) {
+        sends = sends + 1
+        sc
+      },
+      fn(_i) { kills = kills + 1 },
+      fn(_p, _s) { true },
+    )
+    assert_true(d2 && sends == 1 && kills == 1, "P1-4: 2nd pass escalates to safe_kill and converges for code " + sc.to_string())
+  }
+  assert_true(seen_map.length() == 0, "P1-4: confirmed-dead orphans removed from orphan_term_seen")
+
+  // ---- Part 2: `sweep_runners_dir_with` parity with Node `sweepRunners` + `endOrphan` ----
+  let fs_map : Map[String, (String, Int64)] = Map::new()
+  let unlinked_order : Array[String] = []
+  let rdir = "/data/run/runners"
+  let now_wall = 1700001000000L
+  let old_ts = now_wall - station_drivers::RUNNER_LEFT_MS - 1000L
+  let fresh_ts = now_wall - 10000L
+  let future_ts = now_wall + 60000L
+
+  // 1) Dead runner -> must unlink .out/.err/.sock BEFORE .json
+  fs_map.set(rdir + "/claude-dead-1.json", ("{}", old_ts))
+  fs_map.set(rdir + "/claude-dead-1.out", ("out", old_ts))
+  fs_map.set(rdir + "/claude-dead-1.err", ("err", old_ts))
+  fs_map.set(rdir + "/claude-dead-1.sock", ("", old_ts))
+  // 2) Live orphan (>5m, unowned) -> end_orphan returns true -> files removed
+  fs_map.set(rdir + "/agy-orphan-2.json", ("{}", old_ts))
+  fs_map.set(rdir + "/agy-orphan-2.out", ("out", old_ts))
+  // 3) Live orphan (>5m, unowned) -> end_orphan returns false (not yet dead) -> files KEPT for next sweep!
+  fs_map.set(rdir + "/agy-slowkill-3.json", ("{}", old_ts))
+  fs_map.set(rdir + "/agy-slowkill-3.out", ("out", old_ts))
+  // 4) Live owned runner (>5m, owned) -> untouched!
+  fs_map.set(rdir + "/agy-owned-4.json", ("{}", old_ts))
+  // 4b) P2-1: Owned ConfirmedDead & Owned stray -> MUST NOT be unlinked (prevents spawn race under deterministic id)!
+  fs_map.set(rdir + "/agy-owned-dead-4b.json", ("{}", old_ts))
+  fs_map.set(rdir + "/agy-owned-dead-4b.out", ("out", old_ts))
+  fs_map.set(rdir + "/agy-owned-stray-4c.out", ("out", old_ts))
+  // 5) Live terminal runner (>5m, term-*) -> untouched!
+  fs_map.set(rdir + "/term-shell-5.json", ("{}", old_ts))
+  // 6) Live fresh unowned runner (<5m) -> untouched!
+  fs_map.set(rdir + "/agy-fresh-6.json", ("{}", fresh_ts))
+  // 7) Uncertain with Some(info) (EPERM) -> untouched!
+  fs_map.set(rdir + "/agy-eperm-7.json", ("{}", old_ts))
+  // 8) Corrupt .json (>5m) -> removed; corrupt .json (<5m or future mtime rollback) -> kept!
+  fs_map.set(rdir + "/corrupt-old-8.json", ("{bad", old_ts))
+  fs_map.set(rdir + "/corrupt-new-9.json", ("{bad", fresh_ts))
+  fs_map.set(rdir + "/corrupt-future-9b.json", ("{bad", future_ts))
+  // 9) Stray .out without .json: old (>5m) removed, fresh (<5m) & future kept!
+  fs_map.set(rdir + "/stray-old-10.out", ("old", old_ts))
+  fs_map.set(rdir + "/stray-new-11.out", ("new", fresh_ts))
+  fs_map.set(rdir + "/stray-future-12.out", ("fut", future_ts))
+
+  let sweep_ops = station_ops::OpsFs::{
+    read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
+      match fs_map.get(p) {
+        Some((s, _)) => Ok(s.to_bytes())
+        None => Err(station_ops::FsErr::NotFound)
+      }
+    },
+    write_bytes: fn(_p : String, _b : Bytes, _m : Int) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    stat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      match fs_map.get(p) {
+        Some((s, mt)) => Ok(station_ops::FileMeta::{
+          size: s.length().to_int64(),
+          mtime_ms: mt,
+          mtime_exact: mt.to_string(),
+          ino: 1L,
+          mode: 384,
+          is_dir: false,
+          is_file: true,
+          is_link: false,
+        })
+        None => Err(station_ops::FsErr::NotFound)
+      }
+    },
+    lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      match fs_map.get(p) {
+        Some((s, mt)) => Ok(station_ops::FileMeta::{
+          size: s.length().to_int64(),
+          mtime_ms: mt,
+          mtime_exact: mt.to_string(),
+          ino: 1L,
+          mode: 384,
+          is_dir: false,
+          is_file: true,
+          is_link: false,
+        })
+        None => Err(station_ops::FsErr::NotFound)
+      }
+    },
+    readlink: fn(_p : String) -> Result[String, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] {
+      if fs_map.contains(p) { Ok(p) } else { Err(station_ops::FsErr::NotFound) }
+    },
+    mkdir_p: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    rename: fn(_a : String, _b : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    remove: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      if fs_map.contains(p) {
+        fs_map.remove(p)
+        unlinked_order.push(p)
+      }
+      Ok(())
+    },
+    truncate: fn(_p : String, _n : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] {
+      let out : Array[String] = []
+      let ks = fs_map.keys()
+      let prefix = rdir + "/"
+      for i in 0..<ks.length() {
+        let k = ks[i]
+        if k.starts_with(prefix) {
+          out.push(k.slice(prefix.length(), k.length()))
+        }
+      }
+      Ok(out)
+    },
+    rotate_in_place_native: None,
+  }
+
+  let ended_orphans : Array[String] = []
+  let gone = sweep_runners_dir_with(
+    sweep_ops,
+    "/data",
+    "/",
+    now_wall,
+    fn(_fpath : String, expected_id : Option[String]) -> RunnerFileProbe {
+      match expected_id {
+        Some("claude-dead-1") => RunnerFileProbe::ConfirmedDead
+        Some("agy-orphan-2") => RunnerFileProbe::Live(mk_info("agy-orphan-2", 5002, old_ts))
+        Some("agy-slowkill-3") => RunnerFileProbe::Live(mk_info("agy-slowkill-3", 5003, old_ts))
+        Some("agy-owned-4") => RunnerFileProbe::Live(mk_info("agy-owned-4", 5004, old_ts))
+        Some("agy-owned-dead-4b") => RunnerFileProbe::ConfirmedDead
+        Some("term-shell-5") => RunnerFileProbe::Live(mk_info("term-shell-5", 5005, old_ts))
+        Some("agy-fresh-6") => RunnerFileProbe::Live(mk_info("agy-fresh-6", 5006, fresh_ts))
+        Some("agy-eperm-7") => RunnerFileProbe::Uncertain("eperm", Some(mk_info("agy-eperm-7", 5007, old_ts)))
+        Some("corrupt-old-8") => RunnerFileProbe::Uncertain("corrupt", None)
+        Some("corrupt-new-9") => RunnerFileProbe::Uncertain("corrupt", None)
+        Some("corrupt-future-9b") => RunnerFileProbe::Uncertain("corrupt", None)
+        _ => RunnerFileProbe::ConfirmedAbsent
+      }
+    },
+    fn(id : String) -> Bool { id == "agy-owned-4" || id == "agy-owned-dead-4b" || id == "agy-owned-stray-4c" },
+    fn(info : station_drivers::RunnerInfo) -> Bool {
+      ended_orphans.push(info.id)
+      info.id == "agy-orphan-2"
+    },
+  )
+
+  assert_true(ended_orphans.length() == 2, "sweep: only the 2 old unowned non-terminal orphans passed to end_orphan")
+  assert_true(!fs_map.contains(rdir + "/claude-dead-1.json") && !fs_map.contains(rdir + "/claude-dead-1.out"), "sweep: dead runner removed")
+  assert_true(!fs_map.contains(rdir + "/agy-orphan-2.json") && !fs_map.contains(rdir + "/agy-orphan-2.out"), "sweep: confirmed-dead orphan removed")
+  assert_true(fs_map.contains(rdir + "/agy-slowkill-3.json") && fs_map.contains(rdir + "/agy-slowkill-3.out"), "sweep: unconfirmed-dead orphan files kept for next round")
+  assert_true(fs_map.contains(rdir + "/agy-owned-4.json"), "sweep: owned runner untouched")
+  assert_true(fs_map.contains(rdir + "/agy-owned-dead-4b.json") && fs_map.contains(rdir + "/agy-owned-dead-4b.out"), "sweep/P2-1: owned dead runner files untouched")
+  assert_true(fs_map.contains(rdir + "/agy-owned-stray-4c.out"), "sweep/P2-1: owned stray file untouched")
+  assert_true(fs_map.contains(rdir + "/term-shell-5.json"), "sweep: terminal runner untouched")
+  assert_true(fs_map.contains(rdir + "/agy-fresh-6.json"), "sweep: fresh runner (<5m) untouched")
+  assert_true(fs_map.contains(rdir + "/agy-eperm-7.json"), "sweep: EPERM uncertain runner untouched")
+  assert_true(!fs_map.contains(rdir + "/corrupt-old-8.json"), "sweep: old corrupt .json removed")
+  assert_true(fs_map.contains(rdir + "/corrupt-new-9.json"), "sweep: fresh corrupt .json kept")
+  assert_true(fs_map.contains(rdir + "/corrupt-future-9b.json"), "sweep: future-mtime corrupt .json kept on clock rollback")
+  assert_true(!fs_map.contains(rdir + "/stray-old-10.out"), "sweep: old stray .out removed")
+  assert_true(fs_map.contains(rdir + "/stray-new-11.out"), "sweep: fresh stray .out kept")
+  assert_true(fs_map.contains(rdir + "/stray-future-12.out"), "sweep: future-mtime stray .out kept on clock rollback")
+  assert_true(gone.length() == 4, "sweep: exactly 4 ids swept (dead-1, orphan-2, corrupt-old-8, stray-old-10)")
+
+  // Verify sentinel removal order for claude-dead-1: `.json` MUST be unlinked AFTER `.out`, `.err`, `.sock`.
+  let mut idx_out = -1
+  let mut idx_err = -1
+  let mut idx_sock = -1
+  let mut idx_json = -1
+  for ui in 0..<unlinked_order.length() {
+    let p = unlinked_order[ui]
+    if p == rdir + "/claude-dead-1.out" { idx_out = ui }
+    if p == rdir + "/claude-dead-1.err" { idx_err = ui }
+    if p == rdir + "/claude-dead-1.sock" { idx_sock = ui }
+    if p == rdir + "/claude-dead-1.json" { idx_json = ui }
+  }
+  assert_true(idx_out >= 0 && idx_err >= 0 && idx_sock >= 0 && idx_json > idx_out && idx_json > idx_err && idx_json > idx_sock, "sweep: .json sentinel removed strictly last")
+}
