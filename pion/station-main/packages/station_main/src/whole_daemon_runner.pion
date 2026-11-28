@@ -1941,6 +1941,7 @@ pub struct LiveRunnerManager {
   pending_db_acks : Array[PendingDbAck]
   carried_prompt_ids : Map[String, Bool]
   restored_prompt_ids : Map[String, Bool]
+  handover_carried_actors : Array[String]
   draining_stopping_ids : Map[String, Bool]
   draining_stop_sessions : Map[String, String]
   mut handover_state_path : Option[String]
@@ -1964,6 +1965,7 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     pending_db_acks: [],
     carried_prompt_ids: Map::new(),
     restored_prompt_ids: Map::new(),
+    handover_carried_actors: [],
     draining_stopping_ids: Map::new(),
     draining_stop_sessions: Map::new(),
     handover_state_path: None,
@@ -3132,6 +3134,25 @@ fn live_runner_mark_handed_in_store(
       Err(e) => Err(e.message)
     }
     Err(e) => Err(e)
+  }
+}
+
+fn live_runner_all_handed_delivered_in_store(
+  core : station_whole::WholeCore,
+  session_key : String,
+  handed : Array[(Int64, Int64, Bool)],
+) -> Bool {
+  if handed.length() == 0 {
+    return false
+  }
+  let tokens : Array[station_store::HandedToken] = []
+  for i in 0..<handed.length() {
+    let (th, n, apart) = handed[i]
+    tokens.push(station_store::HandedToken::{ thread: th, n: n, apart: apart })
+  }
+  match core.store.require_open() {
+    Ok(st_db) => st_db.all_handed_delivered(session_key, tokens)
+    Err(_) => false
   }
 }
 
@@ -8628,6 +8649,7 @@ pub fn LiveRunnerManager::carry_compacting_actors_two_phase(
   persist_snapshot_fn~ : () -> Result[Unit, String] = fn() { Ok(()) },
   wall_ms~ : Int64 = 0L,
   nonce~ : String = "00000000",
+  clear_actors~ : Bool = true,
 ) -> Result[Unit, String] {
   // Phase 0: Non-destructively snapshot all queued/started prompts BEFORE any fallible SQLite write!
   for ci in 0..<compacting.length() {
@@ -8708,22 +8730,51 @@ pub fn LiveRunnerManager::carry_compacting_actors_two_phase(
       Err(e) => return Err(e)
     }
   }
-  // Phase 2: All SQLite commits succeeded; now safely clear the retiring daemon's actor queues.
+  // Phase 2: All SQLite commits succeeded. Record carried actor keys; clear queues immediately
+  // only when `clear_actors == true` (in `whole_daemon.pion` `on_handover_start`, `clear_actors=false`
+  // defers clearing to `finalize_handover_actor_queues` AFTER whole-handover snapshot write succeeds!).
   for ci in 0..<compacting.length() {
-    let (_akey, actor) = compacting[ci]
-    actor.clear_started_prompts()
-    actor.queue.clear()
-    actor.phase = station_sessions::ActorPhase::Idle
+    let (akey, actor) = compacting[ci]
+    self.handover_carried_actors.push(akey)
+    if clear_actors {
+      actor.clear_started_prompts()
+      actor.queue.clear()
+      actor.phase = station_sessions::ActorPhase::Idle
+    }
   }
   Ok(())
 }
 
-/// R6/R7: Re-submits queued inputs carried across `SIGUSR2` handover into their session actors
+/// R9: Clears carried compacting actor queues ONLY after both whole-handover and live-runner
+/// snapshots have been atomically persisted to disk, avoiding any window where actor queues are
+/// cleared before `WHOLE_HANDOVER_FILE` write succeeds.
+pub fn LiveRunnerManager::finalize_handover_actor_queues(
+  self : LiveRunnerManager,
+  hub : station_sessions::SessionHub,
+) -> Unit {
+  for i in 0..<self.handover_carried_actors.length() {
+    let akey = self.handover_carried_actors[i]
+    match hub.actors.get(akey) {
+      Some(actor) => {
+        actor.clear_started_prompts()
+        actor.queue.clear()
+        actor.phase = station_sessions::ActorPhase::Idle
+      }
+      None => ()
+    }
+  }
+  self.handover_carried_actors.clear()
+}
+
+/// R6/R7/R9: Re-submits queued inputs carried across `SIGUSR2` handover into their session actors
 /// with their stable `carried_id` AND exact `handed` tokens preserved, WITHOUT clearing
 /// `self.pending_prompts` or overwriting the durable disk file!
+/// Skips any prompt already confirmed `delivered_at IS NOT NULL` in SQLite (`is_already_delivered_fn`)
+/// or present in `pending_db_acks` (defense-in-depth when stale snapshot deletion failed).
 pub fn LiveRunnerManager::restore_carried_pending_prompts_into_hub(
   self : LiveRunnerManager,
   hub : station_sessions::SessionHub,
+  is_already_delivered_fn~ : (String, Array[(Int64, Int64, Bool)]) -> Bool = fn(_sk, _h) { false },
 ) -> Int {
   // R8 P1-2 defense-in-depth: skip any carried prompt ID already present in `pending_db_acks`
   // (its bytes were already written to the runner; only its SQLite `delivered_at` is pending).
@@ -8734,10 +8785,16 @@ pub fn LiveRunnerManager::restore_carried_pending_prompts_into_hub(
       ack_cids.set(cids[ci], true)
     }
   }
+  let already_delivered_ids : Array[String] = []
   let mut restored = 0
   for i in 0..<self.pending_prompts.length() {
     let cp = self.pending_prompts[i]
     if self.restored_prompt_ids.get(cp.id) is Some(true) || ack_cids.get(cp.id) is Some(true) {
+      continue
+    }
+    if cp.handed.length() > 0 && is_already_delivered_fn(cp.session_key, cp.handed) {
+      self.restored_prompt_ids.set(cp.id, true)
+      already_delivered_ids.push(cp.id)
       continue
     }
     self.restored_prompt_ids.set(cp.id, true)
@@ -8755,6 +8812,9 @@ pub fn LiveRunnerManager::restore_carried_pending_prompts_into_hub(
     }
     restored = restored + 1
   }
+  if already_delivered_ids.length() > 0 {
+    let _ = self.confirm_carried_prompt_ids(already_delivered_ids)
+  }
   restored
 }
 
@@ -8769,7 +8829,14 @@ pub fn LiveRunnerManager::restore_carried_pending_prompts(
   if self.pending_prompts.length() == 0 {
     return
   }
-  let restored = self.restore_carried_pending_prompts_into_hub(core.agents.hub)
+  let before_len = self.pending_prompts.length()
+  let restored = self.restore_carried_pending_prompts_into_hub(
+    core.agents.hub,
+    is_already_delivered_fn=fn(sk, h) { live_runner_all_handed_delivered_in_store(core, sk, h) },
+  )
+  if self.pending_prompts.length() < before_len {
+    let _ = self.sync_handover_state_with_ctx(ctx)
+  }
   if restored > 0 {
     self.pump(ctx, core, cfg_raw, now_ms, wall_ms)
   }
@@ -8858,6 +8925,7 @@ pub fn LiveRunnerManager::prepare_handover(
     },
     wall_ms=wall_ms,
     nonce=ho_nonce,
+    clear_actors=false,
   ) {
     Ok(_) => ()
     Err(e) => return Err(e)

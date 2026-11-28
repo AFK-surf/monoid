@@ -727,6 +727,47 @@ test "w17e3a-r3: Codex turn/started compaction correlation, PendingCompaction li
     panic("successful handover start must set should_stop=true and handover_stopping=true")
   }
 
+  // R9 Hardening 1: SQLite already confirmed `delivered_at IS NOT NULL` while stale snapshot was NOT
+  // deleted -> restart recovery skips replaying and drops stale entries from `pending_prompts`!
+  let mgr_db_done = LiveRunnerManager::new()
+  let hub_db_done = station_sessions::SessionHub::new()
+  mgr_db_done.import_handover_state_json(exported)
+  if mgr_db_done.pending_prompts.length() != 2 {
+    panic("expected 2 stale carried prompts before SQLite delivered_at check")
+  }
+  let r_db_done = mgr_db_done.restore_carried_pending_prompts_into_hub(
+    hub_db_done,
+    is_already_delivered_fn=fn(_sk, h) { h.length() > 0 },
+  )
+  if r_db_done != 0 || hub_db_done.actors.keys().length() != 0 || mgr_db_done.pending_prompts.length() != 0 {
+    panic("SQLite delivered_at IS NOT NULL must skip replay and drain stale pending_prompts")
+  }
+
+  // R9 Hardening 2: `carry_compacting_actors_two_phase(..., clear_actors=false)` keeps actor queues
+  // intact until `WHOLE_HANDOVER_FILE` succeeds; only `finalize_handover_actor_queues` clears them!
+  let mgr_defer = LiveRunnerManager::new()
+  let hub_defer = station_sessions::SessionHub::new()
+  let a_defer = hub_defer.ensure_actor("chat:defer-clear", "claude")
+  a_defer.compacting = true
+  let _ = a_defer.submit_input("must-stay-until-whole-snap-ok", handed=[(910L, 1L, false)])
+  match mgr_defer.carry_compacting_actors_two_phase(
+    [("chat:defer-clear", a_defer)],
+    fn(_k, _a) { Ok(()) },
+    wall_ms=9500L,
+    nonce="ffff1234",
+    clear_actors=false,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("expected clear_actors=false carry to succeed: " + e)
+  }
+  if a_defer.queue.length() != 1 {
+    panic("clear_actors=false MUST preserve actor queue until whole-handover snapshot succeeds")
+  }
+  mgr_defer.finalize_handover_actor_queues(hub_defer)
+  if a_defer.queue.length() != 0 || a_defer.started_entries.length() != 0 {
+    panic("finalize_handover_actor_queues must clear carried actor queues once whole snapshot succeeds")
+  }
+
   // R5 P1-3(b): Codex `turn/started` MUST reject missing `threadId` (`None`) and mismatched `threadId`!
   if codex_turn_started_matches_session(None, Some("th-A")) {
     panic("Codex turn/started with missing threadId must be rejected")
