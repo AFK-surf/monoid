@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c964ce38f](https://github.com/AFK-surf/monoid/commit/c964ce38ff7aef898130cd59d647572e2646c717) fix(station): cap Linux front glibc arenas, disabl | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [07f9aad5e](https://github.com/AFK-surf/monoid/commit/07f9aad5e0d91532ef24d0c19aa45b7a74d5b10c) perf(mbc): accelerate csplit hot paths in C (1.7-2 | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [7e278e37d](https://github.com/AFK-surf/monoid/commit/7e278e37d1bcb8ce5bb932a1dff5a23457a71c26) feat(pion-station): add a worker pool for blocking | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [85079502c](https://github.com/AFK-surf/monoid/commit/85079502c52d67543affa50ab1593cbaab799a89) feat(station): default every target to Pion on bet | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [44872b80a](https://github.com/AFK-surf/monoid/commit/44872b80a4b3551a19b005d76a5f9734e95ea3b8) fix(cloud): return 4xx instead of 500 on malformed | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [54ca3bb00](https://github.com/AFK-surf/monoid/commit/54ca3bb007aced6a604839ee3af815284115891f) fix(station): keep mesh control reads from waiting | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [4aea5e67e](https://github.com/AFK-surf/monoid/commit/4aea5e67e3a9184e63cd82c656bae08e284f700b) fix(cloud): bound outbox SQL parameters in Directo | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
-| [c97d49e05](https://github.com/AFK-surf/monoid/commit/c97d49e05cf021d3516201d72e72e8eafffd1da7) fix(core): handle Windows drives, case-insensitive | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c964ce38f](https://github.com/AFK-surf/monoid/commit/c964ce38ff7aef898130cd59d647572e2646c717) fix(station): cap Linux front glibc arenas, disabl | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.97 |
 | [07f9aad5e](https://github.com/AFK-surf/monoid/commit/07f9aad5e0d91532ef24d0c19aa45b7a74d5b10c) perf(mbc): accelerate csplit hot paths in C (1.7-2 | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.84 |
 | [7e278e37d](https://github.com/AFK-surf/monoid/commit/7e278e37d1bcb8ce5bb932a1dff5a23457a71c26) feat(pion-station): add a worker pool for blocking | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.89 |
 | [85079502c](https://github.com/AFK-surf/monoid/commit/85079502c52d67543affa50ab1593cbaab799a89) feat(station): default every target to Pion on bet | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.7 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [44872b80a](https://github.com/AFK-surf/monoid/commit/44872b80a4b3551a19b005d76a5f9734e95ea3b8) fix(cloud): return 4xx instead of 500 on malformed | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.57 |
 | [54ca3bb00](https://github.com/AFK-surf/monoid/commit/54ca3bb007aced6a604839ee3af815284115891f) fix(station): keep mesh control reads from waiting | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.66 |
 | [4aea5e67e](https://github.com/AFK-surf/monoid/commit/4aea5e67e3a9184e63cd82c656bae08e284f700b) fix(cloud): bound outbox SQL parameters in Directo | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.71 |
-| [c97d49e05](https://github.com/AFK-surf/monoid/commit/c97d49e05cf021d3516201d72e72e8eafffd1da7) fix(core): handle Windows drives, case-insensitive | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.8 |
