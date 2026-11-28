@@ -2123,6 +2123,21 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     } else {
       None
     }
+    if tree.is_section_slot_id(c.id) {
+      match tree.section_clip_of(c.id) {
+        Some((sx0, sy0, sx1, sy1)) => {
+          let ck = clip_top()
+          push_clip(
+            dmax(sx0, clip_stack[ck]),
+            dmax(sy0, clip_stack[ck + 1]),
+            dmin(sx1, clip_stack[ck + 2]),
+            dmin(sy1, clip_stack[ck + 3]),
+          )
+          clipping.push(c.id)
+        }
+        None => ()
+      }
+    }
     if fading.length() == 0 &&
       stretching.length() == 0 &&
       unveiling.length() == 0 &&
@@ -2303,19 +2318,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let (cut_l, cut_r) = if from_right { (-1.0e9, cx1) } else { (cx0, 1.0e9) }
         nav_clips_now.push((c.id, cut_l, cut_r))
         nav_clipping.push((c.id, cut_l, cut_r, text_runs.runs.length()))
-        push_clip(cx0, y, cx1, y + c.h * s)
+        let ck = clip_top()
+        push_clip(
+          dmax(cx0, clip_stack[ck]),
+          dmax(y, clip_stack[ck + 1]),
+          dmin(cx1, clip_stack[ck + 2]),
+          dmin(y + c.h * s, clip_stack[ck + 3]),
+        )
         clipping.push(c.id)
       }
       None => ()
-    }
-    if tree.is_section_slot_id(c.id) {
-      match tree.section_clip_of(c.id) {
-        Some((sx0, sy0, sx1, sy1)) => {
-          push_clip(sx0, sy0, sx1, sy1)
-          clipping.push(c.id)
-        }
-        None => ()
-      }
     }
     if nav_clip is Some(_) || nav_veil is Some(_) {
       nav_scope_gen += 1
@@ -2583,7 +2595,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         Some((from, to)) => {
           let from = dclamp(from, 0.0, c.w)
           let to = dclamp(to, 0.0, c.w)
-          push_clip(x + from * s, y, x + dmax(from, to) * s, y + ch)
+          let ck = clip_top()
+          push_clip(
+            dmax(x + from * s, clip_stack[ck]),
+            dmax(y, clip_stack[ck + 1]),
+            dmin(x + dmax(from, to) * s, clip_stack[ck + 2]),
+            dmin(y + ch, clip_stack[ck + 3]),
+          )
           clipping.push(c.id)
         }
         None => ()

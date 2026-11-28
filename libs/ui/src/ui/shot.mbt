@@ -614,6 +614,21 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : @view.Tree) -> Unit {
     if c.id.at == 0 {
       return
     }
+    if tree.is_section_slot_id(c.id) {
+      match tree.section_clip_of(c.id) {
+        Some((sx0, sy0, sx1, sy1)) => {
+          let ck = clip_top()
+          push_clip(
+            dmax(sx0, clip_stack[ck]),
+            dmax(sy0, clip_stack[ck + 1]),
+            dmin(sx1, clip_stack[ck + 2]),
+            dmin(sy1, clip_stack[ck + 3]),
+          )
+          clipping.push(c.id)
+        }
+        None => ()
+      }
+    }
     // (on its way: cut to itself before it draws its own, as the window's tree is painted, Content::clips_self)
     if c.clips_self {
       let r = c.radius * s
@@ -647,7 +662,13 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : @view.Tree) -> Unit {
         Some((from, to)) => {
           let from = dclamp(from, 0.0, c.w)
           let to = dclamp(to, 0.0, c.w)
-          push_clip(x + from * s, y, x + dmax(from, to) * s, y + ch)
+          let ck = clip_top()
+          push_clip(
+            dmax(x + from * s, clip_stack[ck]),
+            dmax(y, clip_stack[ck + 1]),
+            dmin(x + dmax(from, to) * s, clip_stack[ck + 2]),
+            dmin(y + ch, clip_stack[ck + 3]),
+          )
           clipping.push(c.id)
         }
         None => ()
