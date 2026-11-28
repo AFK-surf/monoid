@@ -334,7 +334,7 @@ test "bar: switching system theme light <-> dark or accent while mounted updates
 }
 
 ///|
-test "bar: pressed bottom tab lens (slot 7 == -64.0) emits soft raised shadow in light and zero outer shadow in dark" {
+test "bar: pressed bottom tab lens (slot 7 == -64.0) emits calibrated soft raised shadow in both light and dark" {
   for dark in [false, true] {
     new_run()
     let src = fixture(if dark { "home-dark" } else { "home" })
@@ -380,21 +380,12 @@ test "bar: pressed bottom tab lens (slot 7 == -64.0) emits soft raised shadow in
       (s.5 - expected_lens_shadow.sigma).abs() < 0.01 &&
       s.6 == expected_lens_shadow.color
     })
-    if dark {
-      assert_eq(
-        pressed_shadows.length(),
-        rest_shadows.length(),
-        msg="dark=true: pressing bottom tab lens must not add any outer shadow (rest=\{rest_shadows.length()}, pressed=\{pressed_shadows.length()})",
-      )
-      assert_true(!lens_has_shadow, msg="dark=true: pressed bottom tab lens must have no outer shadow")
-    } else {
-      assert_eq(
-        pressed_shadows.length(),
-        rest_shadows.length() + 1,
-        msg="dark=false: pressing bottom tab lens must emit 1 soft raised shadow (rest=\{rest_shadows.length()}, pressed=\{pressed_shadows.length()})",
-      )
-      assert_true(lens_has_shadow, msg="dark=false: pressed bottom tab lens must match tab_lens_raised_for(false)")
-    }
+    assert_eq(
+      pressed_shadows.length(),
+      rest_shadows.length() + 1,
+      msg="dark=\{dark}: pressing bottom tab lens must emit 1 soft raised shadow (rest=\{rest_shadows.length()}, pressed=\{pressed_shadows.length()})",
+    )
+    assert_true(lens_has_shadow, msg="dark=\{dark}: pressed bottom tab lens must match tab_lens_raised_for(\{dark})")
     t.release(xs[0], y)
     t.run_for(@ui.move_most_ms)
   }

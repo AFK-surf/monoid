@@ -99,7 +99,7 @@ test "bar menu: a press on the last slot opens the menu at once and lifting ther
     msg="the last slot stands for the page picked",
   )
   let (_, low) = menu_glass(t)
-  assert_true((low - 50.0).abs() < 0.01, msg="the glass is the bar's again: \{low}")
+  assert_true((low - bar_track).abs() < 0.01, msg="the glass is the bar's again: \{low}")
 }
 
 ///|
@@ -368,7 +368,7 @@ test "bar menu: a glyph the lifted lens is over grows in place; one it is not ov
   let near0 = rect(1)
   let own0 = rect(0)
   // (the lens over the first tab: its glyph larger than the next one's by the lens's zoom)
-  assert_true((own0.2 / near0.2 - 1.15).abs() < 0.01, msg="under the lens \{own0.2}, beside it \{near0.2}")
+  assert_true((own0.2 / near0.2 - lens_zoom).abs() < 0.01, msg="under the lens \{own0.2}, beside it \{near0.2}")
   // dragged slowly to the second tab: the third, which the lens never comes over, is drawn as it was all the way
   for i in 1..=60 {
     t.move_to(xs[0] + (xs[1] - xs[0]) * i.to_double() / 60.0, y)
@@ -383,7 +383,7 @@ test "bar menu: a glyph the lifted lens is over grows in place; one it is not ov
   let own1 = rect(1)
   let left1 = rect(0)
   // (the second tab's glyph larger now, about its own middle: in place)
-  assert_true((own1.2 / left1.2 - 1.15).abs() < 0.01, msg="under the lens \{own1.2}, the one it left \{left1.2}")
+  assert_true((own1.2 / left1.2 - lens_zoom).abs() < 0.01, msg="under the lens \{own1.2}, the one it left \{left1.2}")
   assert_true(
     (own1.0 + own1.2 / 2.0 - (near0.0 + near0.2 / 2.0)).abs() < 0.01 && (own1.1 + own1.3 / 2.0 - (near0.1 + near0.3 / 2.0)).abs() < 0.01,
     msg="the glyph under the lens grew off its own middle: \{Repr(own1)} from \{Repr(near0)}",
@@ -416,7 +416,7 @@ fn menu_frames(
   if rest > t.time() {
     t.run_shown(rest - t.time())
   }
-  let (xs, y) = (bar_centres(390.0 - 44.0, bar.k.to, 4).map(fn(x) { x + 22.0 }), 844.0 - 22.0 - 25.0)
+  let (xs, y) = (bar_centres(390.0 - 2.0 * bar_inset_edge, bar.k.to, 4).map(fn(x) { x + bar_inset_edge }), 844.0 - bar_inset_edge - bar_track / 2.0)
   let frames = []
   let take = fn() {
     let (top, high) = menu_glass(t)
@@ -481,8 +481,8 @@ test "bar menu: opening and folding back, frame by frame: the glass grows a litt
       let most = highs.fold(init=0.0, fn(a, b) { dmax(a, b) })
       let least = highs.fold(init=1000.0, fn(a, b) { dmin(a, b) })
       assert_true(most > 256.0 + 2.0 && most < 256.0 + 12.0, msg="\{name}: it springs a little past the menu: \{most} in \{frames.length()} frames, \{Repr(highs[0:imin(40, highs.length())].to_owned())}")
-      assert_true(least > 50.0 - 1.0, msg="\{name}: it does not dip under the bar: \{least}")
-      assert_true((frames[frames.length() - 1].2 - 50.0).abs() < 0.01, msg="\{name}: folded back to the bar")
+      assert_true(least > bar_track - 1.0, msg="\{name}: it does not dip under the bar: \{least}")
+      assert_true((frames[frames.length() - 1].2 - bar_track).abs() < 0.01, msg="\{name}: folded back to the bar")
       menu_steady(name, frames, 40.0)
       // (the bar at rest before and after: one selection, whole, in the same place)
       let first = frames[0].3
@@ -519,7 +519,7 @@ test "bar menu: a row picked, the indicator lands on the last slot as the bar's 
       if high > 200.0 {
         picked = true
       }
-      if picked && high < 50.5 && sel.length() == 1 && sel[0].4 >= 10 {
+      if picked && high < bar_track + 0.5 && sel.length() == 1 && sel[0].4 >= 10 {
         landed += 1
         let cx = sel[0].0 + sel[0].2 / 2.0
         // (within what the glass, still drawn in a little along the bar, draws the slot in by)
@@ -578,7 +578,7 @@ test "bar menu: a close during the opening turns the glass round from where it i
   // (still on its way up for a moment after the close was said)
   let after = frames.iter().find_first(fn(f) { f.2 > turned.val + 0.5 })
   assert_true(after is Some(_), msg="the glass stopped dead as it was turned round at \{turned.val}")
-  assert_true((frames[frames.length() - 1].2 - 50.0).abs() < 0.01)
+  assert_true((frames[frames.length() - 1].2 - bar_track).abs() < 0.01)
 }
 
 ///|

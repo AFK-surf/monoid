@@ -568,7 +568,7 @@ pub fn liquid_tab_bar_surface_decorate(
   .glass(
     By(fn() {
       let (spot, merge) = glass_spec()
-      let g = liquid_tab_bar_glass(spot~, merge~, adaptive=true)
+      let g = liquid_tab_bar_glass(spot~, merge~, adaptive=false)
       Some(if share_when_unmerged && !(merge > 0.0) { g.sharing() } else { g })
     }),
   )

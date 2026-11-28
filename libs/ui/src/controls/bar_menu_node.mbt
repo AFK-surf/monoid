@@ -198,3 +198,17 @@ pub fn bar_morph_lens(shown : Double, blur : Double) -> @paint.ContentLens {
     { blur: blur * (1.0 - shown), refraction: 0.0, bezel: 0.0, alpha: 1.0 }
   }
 }
+
+///|
+/// Foreground pure contour magnification (`View::content_lens`, `kind == 8`) for the active `1.16×` icons inside the
+/// lifted liquid lens (`_UIPortalView` equivalent): sharp (`blur = 0.0`), zero horizontal shrinking or twisting,
+/// smoothly magnifying icons outward along the rounded lens contour (`disp = -surfaceNormal * mag`) scaled by `press`.
+pub fn bar_lens_content_lens(press : Double) -> @paint.ContentLens {
+  let p = if press < 0.0 { 0.0 } else if press > 1.0 { 1.0 } else { press }
+  if p <= 0.001 {
+    @paint.ContentLens::none()
+  } else {
+    // Strictly monotonic quadratic edge magnification (2 * 7.2 / 17.5 = 0.823 < 1.0): zero stroke folding/blobs.
+    { blur: 0.0, refraction: 7.2 * p, bezel: 17.5 * p, alpha: 1.0 }
+  }
+}

@@ -36,12 +36,12 @@ let row_slack : Double = 24.0
 let morph_blur : Double = 12.0 * 0.57735 + 0.5 / 3.0
 
 ///|
-/// How much larger the whole bar goes under a press (PRESS_GROWTH), and glyphs under the lifted lens on top of that
-/// (LENS_ZOOM), the zoom coming in over half a glyph either side of the lens's edge (GLYPH_HALF).
-let press_growth : Double = 0.0486
+/// How much larger the whole bar goes under a press (real iOS 27.0 telemetry: 360.0 -> 374.2 pt = 1.0394× steady),
+/// and glyphs inside the lifted lens on top of that (`SelectedContentView` `_UITabButton` transform `a = 1.1600`).
+let press_growth : Double = 0.0394
 
 ///|
-let lens_zoom : Double = 1.15
+let lens_zoom : Double = 1.16
 
 ///|
 let glyph_half : Double = 14.0

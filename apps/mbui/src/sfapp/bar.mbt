@@ -20,35 +20,37 @@
 // ── geometry (dp) ──────────────────────────────────────────────
 
 ///|
-let bar_track : Double = 50.0
+/// Tab bar height measured directly from real iOS 27.0 `UITabBarController` (`_UITabBarItemPlatterView` = 62.0 pt).
+let bar_track : Double = 62.0
 
 ///|
-/// How far the pill under the place shown is in from the capsule's edge (ShellTabBar.kt PILL_INSET_DP): its corner the
-/// capsule's less that, concentric.
+/// How far the pill under the place shown is in from the capsule's edge (real iOS 27.0 `_UITabSelectionView`: 4.0 pt
+/// inset, 54.0 pt tall, 27.0 pt radius).
 let pill_inset : Double = 4.0
 
 ///|
-/// The pill's height (ShellTabBar.kt PILL_DP, as the capsule's 60 is our 56).
+/// The pill's height (54.0 pt inside the 62.0 pt capsule, matching real iOS 27.0).
 let pill_h : Double = bar_track - pill_inset * 2.0
 
 ///|
-/// How far in from the capsule's ends its places start (ShellTabBar.kt TAB_EDGE_DP).
+/// How far in from the capsule's ends its places start.
 let tab_edge : Double = 8.0
 
 ///|
-/// The action's circle: as high as the capsule, `act_gap` to its right (ShellTabBar.kt HEIGHT_DP, GAP_DP).
+/// The action's circle: as high as the capsule, `act_gap` to its right.
 let act_size : Double = bar_track
 
 ///|
 let act_gap : Double = 10.0
 
 ///|
-/// How much taller than the capsule its lens is lifted (TabBarLens.kt LIFTED_HEIGHT_RATIO), and how wide for that
-/// height, no wider than a share of a place (LIFTED_ASPECT, LIFTED_TAB_SHARE).
-let lens_lift_h : Double = 1.24
+/// Lifted lens height & aspect calibrated to real iOS 27.0 `_UILiquidLensView` slow-drag telemetry (`99.4 × 69.4 pt`,
+/// `w/h = 1.433`, overhang `~3.4 pt` over the `64.4 pt` grown bar): `62.0 × 1.105 × 1.0394 = 71.21 pt` tall and
+/// `102.5 pt` wide (`w/h = 1.44`), preserving sleek horizontal proportions across the `1.407 -> 1.440` lift transition.
+let lens_lift_h : Double = 1.105
 
 ///|
-let lens_lift_aspect : Double = 1.50
+let lens_lift_aspect : Double = 1.44
 
 ///|
 let rad : Double = bar_track / 2.0
@@ -417,7 +419,7 @@ priv struct BarModel {
 let ball_zeta : Double = 0.85
 
 ///|
-let ball_tap_k : Double = 280.0
+let ball_tap_k : Double = 340.0
 
 ///|
 let ball_drag_k : Double = 631.654682
@@ -1726,7 +1728,7 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
       if from_tap && m.placed && !menu.busy_at(at) {
         let trip = (goal_x - prev_x).abs()
         if trip > 4.0 {
-          let hang_ms = dclamp(160.0 + trip * 0.25, 190.0, 240.0)
+          let hang_ms = dclamp(205.0 + trip * 0.35, 225.0, 270.0)
           let cur_tap = m.tap_lens_at(at)
           let cur_pill = dclamp(m.tap_lens_up.value_at(at) - m.tap_pill_dn.value_at(at), 0.0, 1.0)
           m.tap_lens_up.put(cur_tap)
@@ -1735,20 +1737,20 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
           m.tap_lens_dn.go(1.0, @motion.liquid_lens_lift_spring.delayed(hang_ms), at~)
           m.tap_pill_dn.put(dclamp(cur_tap - cur_pill, 0.0, 1.0))
           m.tap_pill_dn.go(1.0, @motion.tab_pill_in_spring.delayed(hang_ms), at~)
-          let scale = dclamp(trip / 200.0, 0.45, 1.0)
+          let scale = dclamp(trip / 140.0, 0.68, 1.0)
           m.flex_launch_fire_at = m.schedule_delayed_flex(
             m.flex_launch,
             m.flex_launch_fire_at,
             40.0,
-            0.16 * scale,
+            0.17 * scale,
             at,
           )
-          let brake_delay = dclamp(190.0 + trip * 0.20, 210.0, 260.0)
+          let brake_delay = dclamp(210.0 + trip * 0.25, 225.0, 280.0)
           m.flex_brake_fire_at = m.schedule_delayed_flex(
             m.flex_brake,
             m.flex_brake_fire_at,
             brake_delay,
-            -0.16 * scale,
+            -0.07 * scale,
             at,
           )
         }
@@ -1781,7 +1783,7 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
         m.lift_started_at = -1.0
         let last_vx = m.drag_last_vx
         if dist > 8.0 || last_vx.abs() > 180.0 {
-          let peak = -dclamp((last_vx.abs() / 900.0 + dist / 240.0) * 0.14, 0.05, 0.16)
+          let peak = -dclamp((last_vx.abs() / 1100.0 + dist / 320.0) * 0.075, 0.025, 0.085)
           let brake_delay = dclamp(dist / 2.8, 30.0, 170.0)
           m.flex_brake_fire_at = m.schedule_delayed_flex(
             m.flex_brake,
@@ -1791,7 +1793,7 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
             at,
           )
         } else {
-          m.pulse_flex_drag(-0.025, at)
+          m.pulse_flex_drag(-0.015, at)
         }
         m.flex_wall.go(0.0, @motion.liquid_wall_flex_out_spring, at~)
       }

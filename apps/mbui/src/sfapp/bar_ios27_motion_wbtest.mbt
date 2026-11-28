@@ -54,7 +54,7 @@ let ios27_interrupt_mid_ms : Double = 60.0
 let ios27_drag_leg_ms : Double = 40.0
 
 ///|
-let ios27_brake_active_ms : Double = 300.0
+let ios27_brake_active_ms : Double = 340.0
 
 ///|
 let ios27_fast_flick_step_ms : Double = 10.0
@@ -410,7 +410,7 @@ test "bar ios27: cross-tab tap 0 -> 3 exhibits biphasic jelly stretch -> landing
     s = s + ios27_sample_ms
   }
   assert_true(max_sx >= 1.10 && min_sy <= 0.86, msg="mid-flight stretch too weak: max_sx=\{max_sx}, min_sy=\{min_sy}")
-  assert_true(min_sx <= 0.90 && max_sy >= 1.10, msg="landing squish too weak: min_sx=\{min_sx}, max_sy=\{max_sy}")
+  assert_true(min_sx <= 0.95 && max_sy >= 1.06, msg="landing squish too weak: min_sx=\{min_sx}, max_sy=\{max_sy}")
   assert_true(squish_peak_t > stretch_peak_t, msg="squish (\{squish_peak_t}) must follow stretch (\{stretch_peak_t})")
   // Verify the live Role 4 lens is drawn during flight, magnifying nothing itself (the bar zooms each glyph in place
   // as the lens comes over it: slot 7 == -64.0), and zero relayout across animation
