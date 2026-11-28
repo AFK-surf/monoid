@@ -1877,6 +1877,13 @@ struct WholeRuntimeState {
   mut handover_exported : Bool
   mut becoming_rig : Bool
   mut next_upkeep_ms : Int64
+  durable_joins : Map[Int64, DurableJoinTx]
+  durable_project_ops : Map[Int64, DurableProjectOp]
+  inflight_project_rpcs : Map[String, (Int64, Bool)]
+  ws_rename_owner : Map[String, Int64]
+  mut continuation_cursor_seq : Int64
+  mut continuation_next_tick_ms : Int64
+  mut next_durable_op_id : Int64
 }
 
 fn devices_table_exists_sql(db : sql_db::Db) -> Bool {
@@ -4515,11 +4522,29 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             }
           }
         }
-        let is_live_async_route = head.method == "POST"
-        && (norm_path == "/updates/check"
-          || norm_path == "/updates"
-          || norm_path == "/copies/s3/test"
-          || norm_path == "/profiles")
+        if head.method == "GET" && norm_path == "/workspaces" {
+          match check_oldest_core_fast(st, head.method, head.path, head.headers) {
+            Some(old_resp) => {
+              astream.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+              return
+            }
+            None => ()
+          }
+          let view_j = workspaces_view_json(ctx, v, (now_w / 1000L).to_double())
+          astream.mode = AdminStreamMode::Done
+          send_admin_resp_and_finish(ctx, astream.sid, station_api::json_ok(view_j))
+          return
+        }
+        let is_project_write_route = head.method == "POST"
+        && (norm_path == "/projects/rename" || norm_path == "/projects/merge")
+        let is_live_async_route = is_project_write_route
+        || (head.method == "POST"
+          && (norm_path == "/updates/check"
+            || norm_path == "/updates"
+            || norm_path == "/copies/s3/test"
+            || norm_path == "/profiles"
+            || norm_path == "/workspaces/join"))
         if is_live_async_route {
           match check_oldest_core_fast(st, head.method, head.path, head.headers) {
             Some(old_resp) => {
@@ -4536,7 +4561,13 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           // Authorization MUST run BEFORE idempotency claim/replay so a downgraded member
           // can never replay a cached 200 admin response with a prior Idempotency-Key!
-          if !v.manages_station() {
+          if is_project_write_route {
+            if v.role == "read-only" || v.role == "readonly" || v.role == "viewer" {
+              astream.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only members cannot rename or merge projects"))
+              return
+            }
+          } else if !v.manages_station() {
             astream.mode = AdminStreamMode::Done
             send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "only workspace owners and admins can perform this action"))
             return
@@ -4560,6 +4591,43 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               astream.mode = AdminStreamMode::Done
               send_admin_resp_and_finish(ctx, astream.sid, conf_resp)
               return
+            }
+          }
+          if norm_path == "/workspaces/join" {
+            match start_durable_workspace_join(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim) {
+              Ok(async_st) => {
+                astream.mode = AdminStreamMode::WaitingAsyncOp(async_st)
+                return
+              }
+              Err(resp) => {
+                match idem_claim {
+                  Some((sk, _)) => st.core.api.admin.abort_async_idempotency(sk)
+                  None => ()
+                }
+                astream.mode = AdminStreamMode::Done
+                send_admin_resp_and_finish(ctx, astream.sid, resp)
+                return
+              }
+            }
+          }
+          if norm_path == "/projects/rename" || norm_path == "/projects/merge" {
+            let mut raw_ik : Option[String] = None
+            for hi in 0..<head.headers.length() {
+              if station_http::ascii_eq_ci(head.headers[hi].name, "idempotency-key") {
+                raw_ik = Some(head.headers[hi].value)
+                break
+              }
+            }
+            match start_durable_project_rename_or_merge(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim, raw_ik, send_admin_resp_and_finish) {
+              Ok(async_st) => {
+                astream.mode = AdminStreamMode::WaitingAsyncOp(async_st)
+                return
+              }
+              Err(resp) => {
+                astream.mode = AdminStreamMode::Done
+                send_admin_resp_and_finish(ctx, astream.sid, resp)
+                return
+              }
             }
           }
           match try_intercept_async_admin_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim) {
@@ -5936,6 +6004,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
     }
     match tok {
       builders_core::MuxToken::Tagged(owner_id, kind, sid) => {
+        // Wave 17E-4B: durable async `workspaces.join` HTTP completion (`5310..5311`).
+        if kind == JOIN_TOK_HTTP_OPEN || kind == JOIN_TOK_HTTP_READ {
+          step_durable_join_http_done(ctx, st, kind, sid, d, send_admin_resp_and_finish)
+          return
+        }
         // Wave 17D-2 R6: non-blocking async HTTP live admin op completion (`stream.open` / `stream.read`).
         // - Sets `Done` BEFORE `send_admin_resp_and_finish` so >64 KiB backpressured `SendingBody` is preserved!
         // - If `stream.open` arrives with no active op, decodes and immediately `stream.close`s.
@@ -7999,6 +8072,13 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         becoming_rig: false,
         // timer: periodic jobs and remote upkeep (10m)
         next_upkeep_ms: now0 + WHOLE_UPKEEP_EVERY_MS,
+        durable_joins: Map::new(),
+        durable_project_ops: Map::new(),
+        inflight_project_rpcs: Map::new(),
+        ws_rename_owner: Map::new(),
+        continuation_cursor_seq: 0L,
+        continuation_next_tick_ms: 0L,
+        next_durable_op_id: 1L,
       }
       core.api.hooks.resolved_update_channel = Some(fn() -> String {
         resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
@@ -8220,6 +8300,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           ) {
             Ok(_) => {
               st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
+              recover_pending_workspace_join(ctx, st)
+              run_pending_project_rename_continuations(ctx, st)
               w17e4d_on_predecessor_gone(ctx, st)
               // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
               st.remote_outbox.load_pending_closes(
@@ -8473,6 +8555,34 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               }
               _ => {
                 let err_b = station_mesh::encode_peer_answer_err("streaming route requires stillfail/admin/1", v2_bytes)
+                ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+              }
+            }
+            return
+          }
+
+          // Wave 17E-4B: peer RPCs `projects.names` & `thread.classify` (rename/merge).
+          if method == "projects.names" {
+            match handle_peer_projects_names(ctx, st, ws, req) {
+              Ok(res_j) => {
+                let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+                ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+              }
+              Err(msg) => {
+                let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+                ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+              }
+            }
+            return
+          }
+          if method == "thread.classify" && base_codec::json_get(req, "rename").is_some() {
+            match handle_peer_thread_classify_rename(ctx, st, ws, req) {
+              Ok(res_j) => {
+                let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+                ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+              }
+              Err(msg) => {
+                let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
                 ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
               }
             }
@@ -9576,6 +9686,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               None => ()
             }
           }
+          tick_durable_joins(ctx, st, now, send_admin_resp_and_finish)
+          tick_durable_project_ops(ctx, st, now, send_admin_resp_and_finish)
           st.live_runners.tick(ctx, st.core, now, wall)
           st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), now, wall)
           let _ = st.managed_mcp.tick(now)
@@ -9800,6 +9912,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           if !connected {
             return
           }
+          run_pending_project_rename_continuations(ctx, st)
           if ctx.cloud.is_rig_only(now_s) && !st.becoming_rig {
             st.becoming_rig = true
             ctx.log("station became rig-only: triggering handover to rig process")
@@ -9939,6 +10052,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             ctx.close_peer_http(sid)
             st.admin_streams.remove(sid)
           }
+          shutdown_durable_joins(ctx, st)
           let ps_keys = st.proxy_streams.keys()
           for pi in 0..<ps_keys.length() {
             let sid = ps_keys[pi]
