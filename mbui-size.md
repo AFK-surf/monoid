@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a7544e848](https://github.com/AFK-surf/monoid/commit/a7544e848190386ca9c82a52097ae699ed76ca02) feat(pion-station): answer device reads on the rea | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [31c1967d6](https://github.com/AFK-surf/monoid/commit/31c1967d6f363067fbf6187e47725724d481b597) perf(pion-station): eliminate O(N^2) sync sorting, | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [8e282e802](https://github.com/AFK-surf/monoid/commit/8e282e8021f16428b8dab940eb298553a2c5e7c2) fix(pion-station): flush runner done frame before  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [c964ce38f](https://github.com/AFK-surf/monoid/commit/c964ce38ff7aef898130cd59d647572e2646c717) fix(station): cap Linux front glibc arenas, disabl | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3f397069d](https://github.com/AFK-surf/monoid/commit/3f397069d32495b4c88172103591344ecedffc61) fix(core): clean up unsettled #pictures entry when | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [fb10c35c5](https://github.com/AFK-surf/monoid/commit/fb10c35c5b4cff47e059b7ac160254c801d6b5e2) fix(web): prevent suspended CoreClient from reconn | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.7 | 136.01 |
 | [197dd581f](https://github.com/AFK-surf/monoid/commit/197dd581f1899ffb3558674602084753d91e01bd) feat(station): pack the runtime sessions a live ch | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.68 | 132.25 |
-| [44872b80a](https://github.com/AFK-surf/monoid/commit/44872b80a4b3551a19b005d76a5f9734e95ea3b8) fix(cloud): return 4xx instead of 500 on malformed | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a7544e848](https://github.com/AFK-surf/monoid/commit/a7544e848190386ca9c82a52097ae699ed76ca02) feat(pion-station): answer device reads on the rea | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.67 |
 | [31c1967d6](https://github.com/AFK-surf/monoid/commit/31c1967d6f363067fbf6187e47725724d481b597) perf(pion-station): eliminate O(N^2) sync sorting, | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.89 |
 | [8e282e802](https://github.com/AFK-surf/monoid/commit/8e282e8021f16428b8dab940eb298553a2c5e7c2) fix(pion-station): flush runner done frame before  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.82 |
 | [c964ce38f](https://github.com/AFK-surf/monoid/commit/c964ce38ff7aef898130cd59d647572e2646c717) fix(station): cap Linux front glibc arenas, disabl | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3f397069d](https://github.com/AFK-surf/monoid/commit/3f397069d32495b4c88172103591344ecedffc61) fix(core): clean up unsettled #pictures entry when | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 58 |
 | [fb10c35c5](https://github.com/AFK-surf/monoid/commit/fb10c35c5b4cff47e059b7ac160254c801d6b5e2) fix(web): prevent suspended CoreClient from reconn | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.62 |
 | [197dd581f](https://github.com/AFK-surf/monoid/commit/197dd581f1899ffb3558674602084753d91e01bd) feat(station): pack the runtime sessions a live ch | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.82 |
-| [44872b80a](https://github.com/AFK-surf/monoid/commit/44872b80a4b3551a19b005d76a5f9734e95ea3b8) fix(cloud): return 4xx instead of 500 on malformed | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.57 |
