@@ -1,0 +1,122 @@
+name: mbui-sync-invar
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - "libs/ui/**"
+      - "scripts/invar-sync-manifest.json"
+      - "scripts/sync-invar.py"
+      - "scripts/sync_invar_test.py"
+      - ".github/workflows/mbui-sync-invar.yml"
+  schedule:
+    - cron: "15 2 * * *"
+  workflow_dispatch:
+    inputs:
+      invar_ref:
+        description: "AFK-surf/invar git ref (branch, tag, or 40-char commit SHA; default: main)"
+        required: false
+        default: "main"
+        type: string
+
+concurrency:
+  group: mbui-sync-invar-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  invar-sync-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout monoid
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && '1' || '0' }}
+          filter: blob:none
+
+      - name: Validate manifest coverage and sync script tests
+        run: |
+          python3 scripts/sync-invar.py --check
+          python3 -m unittest -v scripts/sync_invar_test.py
+
+      - name: Checkout AFK-surf/invar
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REF: ${{ inputs.invar_ref }}
+        run: |
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          INVAR_DIR="$RUNNER_TEMP/invar"
+          if [ "$EVENT_NAME" = "push" ]; then
+            TARGET_REF="$(python3 -c 'import json; print(json.load(open("scripts/invar-sync-manifest.json"))["pinned"]["invar_commit"])')"
+          else
+            TARGET_REF="${INPUT_REF:-main}"
+          fi
+          git init -q "$INVAR_DIR"
+          git -C "$INVAR_DIR" remote add origin https://github.com/AFK-surf/invar.git
+          if ! GIT_TERMINAL_PROMPT=0 git -C "$INVAR_DIR" fetch --depth=1 origin "$TARGET_REF"; then
+            echo "::error::Failed to fetch AFK-surf/invar ref '$TARGET_REF' (check PION_TOKEN secret or ref name)."
+            exit 1
+          fi
+          git -C "$INVAR_DIR" checkout -q --detach FETCH_HEAD
+          echo "INVAR_DIR=$INVAR_DIR" >> "$GITHUB_ENV"
+          echo "Checked out AFK-surf/invar @ $(git -C "$INVAR_DIR" rev-parse --short=12 HEAD)"
+
+      - name: Run invar check-generated and host_native drift gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          EXTRA_ARGS=""
+          if [ "$EVENT_NAME" != "push" ]; then
+            EXTRA_ARGS="--check-git-drift"
+          fi
+          set +e
+          python3 scripts/sync-invar.py --check --invar "$INVAR_DIR" $EXTRA_ARGS --json > "$RUNNER_TEMP/invar-sync-report.json"
+          RC=$?
+          set -e
+          python3 - "$RUNNER_TEMP/invar-sync-report.json" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              rep = json.load(fh)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          hn = rep.get("host_native", {})
+          cg = rep.get("check_generated", {})
+          lines = [
+              "### Invar Sync Gate Summary",
+              f"- **Status**: {'PASS' if rep.get('ok') else 'FAIL'}",
+              f"- **Pinned invar**: `{rep.get('pinned', {}).get('invar_commit', '')[:12]}`",
+              f"- **Generated packages**: {cg.get('generated_packages', '?')} ({cg.get('generated_files', '?')} files)",
+              f"- **Host native**: identical={len(hn.get('identical', []))}, invar_ext={len(hn.get('expected_invar_ext_diverged', []))}, unexpected_diverged={len(hn.get('unexpected_diverged', []))}, missing={len(hn.get('missing_in_invar', []))}",
+          ]
+          if "drifted_packages" in rep:
+              dp = rep["drifted_packages"]
+              lines.append(f"- **Git drift ahead of invar**: {len(dp)} package(s)" + (f" (`{', '.join(dp)}`)" if dp else ""))
+          if rep.get("errors"):
+              lines.append("- **Errors**:")
+              for e in rep["errors"][:20]:
+                  lines.append(f"  - {e}")
+          text = "\n".join(lines) + "\n"
+          print(text)
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(text)
+          PY
+          exit "$RC"
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning::invar-sync-gate took ${ELAPSED}s (> 60s budget)"
+          fi
