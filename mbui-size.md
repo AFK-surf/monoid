@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [acada4f9e](https://github.com/AFK-surf/monoid/commit/acada4f9ede633c81d437acf733dc7ba12e43f1c) fix(pion-station): normalize failed turn details a | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.74 | 130.96 |
 | [beb4014d4](https://github.com/AFK-surf/monoid/commit/beb4014d4fc4f11b437c6bae74842cc5a52f1250) fix(mesh): skip old-lane peers in browser leaf con | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.74 | 130.96 |
 | [287b99ed1](https://github.com/AFK-surf/monoid/commit/287b99ed1daf4fbbf0ec33358624d3c1947995bd) fix(station): scope non-safe-mode personalVaultLoc | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.73 | 136.04 |
 | [450401119](https://github.com/AFK-surf/monoid/commit/450401119148ae34a6dbb31db860ceda696607eb) refactor(mbui): use injective string key for share | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.73 | 136.04 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [efa29e31b](https://github.com/AFK-surf/monoid/commit/efa29e31b07456323e8e4e8a9f1771499b2e2f6e) fix(station): ask a rig's reads again once when it | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.56 | 131.04 |
 | [0d504789e](https://github.com/AFK-surf/monoid/commit/0d504789e311bab731bfe956136296bd7980d2dd) refactor(mbui): annotate board_rail_default closur | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.56 | 131.04 |
 | [1a791d516](https://github.com/AFK-surf/monoid/commit/1a791d51619dbc30ebff68c78cd08978abf94ae2) refactor(mbui): simplify iterators and hoist invar | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.56 | 131.04 |
-| [9368eec17](https://github.com/AFK-surf/monoid/commit/9368eec174e3e7a53231e0aba467e354630ad070) chore(scripts): give scripts/side.sh move suite de | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.61 | 112.34 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [acada4f9e](https://github.com/AFK-surf/monoid/commit/acada4f9ede633c81d437acf733dc7ba12e43f1c) fix(pion-station): normalize failed turn details a | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.69 |
 | [beb4014d4](https://github.com/AFK-surf/monoid/commit/beb4014d4fc4f11b437c6bae74842cc5a52f1250) fix(mesh): skip old-lane peers in browser leaf con | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.75 |
 | [287b99ed1](https://github.com/AFK-surf/monoid/commit/287b99ed1daf4fbbf0ec33358624d3c1947995bd) fix(station): scope non-safe-mode personalVaultLoc | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.89 |
 | [450401119](https://github.com/AFK-surf/monoid/commit/450401119148ae34a6dbb31db860ceda696607eb) refactor(mbui): use injective string key for share | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.61 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [efa29e31b](https://github.com/AFK-surf/monoid/commit/efa29e31b07456323e8e4e8a9f1771499b2e2f6e) fix(station): ask a rig's reads again once when it | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.72 |
 | [0d504789e](https://github.com/AFK-surf/monoid/commit/0d504789e311bab731bfe956136296bd7980d2dd) refactor(mbui): annotate board_rail_default closur | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.51 |
 | [1a791d516](https://github.com/AFK-surf/monoid/commit/1a791d51619dbc30ebff68c78cd08978abf94ae2) refactor(mbui): simplify iterators and hoist invar | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.46 |
-| [9368eec17](https://github.com/AFK-surf/monoid/commit/9368eec174e3e7a53231e0aba467e354630ad070) chore(scripts): give scripts/side.sh move suite de | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.75 |
