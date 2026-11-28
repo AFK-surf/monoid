@@ -1873,7 +1873,9 @@ struct WholeRuntimeState {
   mut next_upkeep_ms : Int64
   durable_joins : Map[Int64, DurableJoinTx]
   durable_project_ops : Map[Int64, DurableProjectOp]
-  inflight_project_rpcs : Map[String, Int64]
+  inflight_project_rpcs : Map[String, (Int64, Bool)]
+  ws_rename_owner : Map[String, Int64]
+  mut continuation_cursor_seq : Int64
   mut next_durable_op_id : Int64
 }
 
@@ -7910,6 +7912,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         durable_joins: Map::new(),
         durable_project_ops: Map::new(),
         inflight_project_rpcs: Map::new(),
+        ws_rename_owner: Map::new(),
+        continuation_cursor_seq: 0L,
         next_durable_op_id: 1L,
       })
       Ok(())

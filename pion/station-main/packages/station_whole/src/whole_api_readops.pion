@@ -383,7 +383,8 @@ fn ro_agent_home_for_viewer(
   data_dir : String,
   viewer : station_api::Viewer,
 ) -> Result[String, station_api::ApiError] {
-  let agent_root = nodepath::join(fs.sep, [data_dir, "agent"])
+  let cfg_text = (fs.read_file)(nodepath::join(fs.sep, [data_dir, "config.json"]))
+  let agent_root = resolve_agent_home_from_config_text(data_dir, fs.sep, cfg_text)
   if viewer.home {
     return Ok(agent_root)
   }

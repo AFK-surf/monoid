@@ -57,26 +57,9 @@ fn pw_json_i64(obj : base_codec::Json, key : String) -> Option[Int64] {
   }
 }
 
-/// Resolve configured `agentHome` from `<data>/config.json` (1:1 with `whole_api_admin_ops.pion:869-878`).
+/// Resolve configured `agentHome` from `<data>/config.json` via the shared `station_whole` resolver.
 fn pw_agent_home(ctx : DaemonCtx, _st : WholeRuntimeState) -> String {
-  let cfg_path = nodepath::join(ctx.sep, [ctx.data, "config.json"])
-  match ctx.ops_fs.read_text(cfg_path) {
-    Ok(text) => match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(raw_cfg) => match pw_json_str(raw_cfg, "agentHome") {
-        Some(ah) if ah.trim().length() > 0 => {
-          let t = ah.trim()
-          if t.starts_with("/") || t.starts_with("\\") || (t.length() >= 2 && t.code_unit_at(1) == 58) {
-            return t
-          }
-          return nodepath::join(ctx.sep, [ctx.data, t])
-        }
-        _ => ()
-      }
-      _ => ()
-    }
-    Err(_) => ()
-  }
-  nodepath::join(ctx.sep, [ctx.data, "agent"])
+  station_whole::resolve_agent_home_ops(ctx.ops_fs, ctx.data, ctx.sep)
 }
 
 fn pw_home_ws(ctx : DaemonCtx, st : WholeRuntimeState) -> String {
@@ -160,7 +143,7 @@ fn pw_emit_preset_projects_sse(st : WholeRuntimeState, ws : String, sub : String
   }
   let _ = st.core.api.events.emit(
     "presetProjects",
-    base_codec::json_obj([]),
+    base_codec::json_obj([("workspace", base_codec::json_str(ws))]),
     target,
     now_ms,
     Some("presetProjects:" + ws + ":" + sub),
@@ -208,14 +191,13 @@ fn join_pending_journal_path(ctx : DaemonCtx) -> String {
   nodepath::join(ctx.sep, [ctx.data, "mesh", "join-pending.json"])
 }
 
-fn persist_pending_join_journal(
+fn persist_pending_join_intent(
   ctx : DaemonCtx,
-  status : Int,
-  body_text : String,
   lock_hash : Option[String],
   rig_person_hash : Option[String],
   now_secs : Int64,
   provider : String,
+  old_home_ws : String,
 ) -> Result[Unit, String] {
   let path = join_pending_journal_path(ctx)
   let parent = nodepath::dirname(ctx.sep, path)
@@ -224,10 +206,45 @@ fn persist_pending_join_journal(
     Err(e) => return Err(e)
   }
   let fields : Array[(String, base_codec::Json)] = [
+    ("phase", base_codec::json_str("intent")),
+    ("nowSecs", base_codec::json_int64(now_secs)),
+    ("provider", base_codec::json_str(provider)),
+    ("oldHome", base_codec::json_str(old_home_ws)),
+  ]
+  match lock_hash {
+    Some(h) => fields.push(("lockHash", base_codec::json_str(h)))
+    None => ()
+  }
+  match rig_person_hash {
+    Some(h) => fields.push(("rigPersonHash", base_codec::json_str(h)))
+    None => ()
+  }
+  (ctx.cloud.fs.write_private_text)(path, base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+fn persist_pending_join_journal(
+  ctx : DaemonCtx,
+  status : Int,
+  body_text : String,
+  lock_hash : Option[String],
+  rig_person_hash : Option[String],
+  now_secs : Int64,
+  provider : String,
+  promoted_home : Bool,
+) -> Result[Unit, String] {
+  let path = join_pending_journal_path(ctx)
+  let parent = nodepath::dirname(ctx.sep, path)
+  match (ctx.cloud.fs.mkdir_p)(parent) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("phase", base_codec::json_str("redeemed")),
     ("status", base_codec::json_int(status)),
     ("body", base_codec::json_str(body_text)),
     ("nowSecs", base_codec::json_int64(now_secs)),
     ("provider", base_codec::json_str(provider)),
+    ("promotedHome", base_codec::json_bool(promoted_home)),
   ]
   match lock_hash {
     Some(h) => fields.push(("lockHash", base_codec::json_str(h)))
@@ -244,7 +261,39 @@ fn clear_pending_join_journal(ctx : DaemonCtx) -> Unit {
   let _ = (ctx.cloud.fs.remove_file)(join_pending_journal_path(ctx))
 }
 
+/// Deterministic check: returns true ONLY when a 2xx join response payload is invalid/unusable
+/// (NOT on local filesystem/I/O errors, which MUST preserve `join-pending.json` for restart recovery).
+pub fn is_deterministic_invalid_join_payload_err(msg : String) -> Bool {
+  msg.contains("invalid join response JSON")
+  || msg.contains("did not say which workspace")
+  || msg.contains("did not say whose rig")
+  || msg.contains("enrollment token is for workspace")
+}
+
+/// Idempotently finalize promoted-home lock cleanup + new home pending pin when recovering
+/// a crash that occurred after `cloud.json` was promoted to the new home workspace.
+pub fn finalize_promoted_home_locks_with_fs(
+  data : String,
+  fs : station_cloud::CloudFs,
+  lock_hash : Option[String],
+  sep : String,
+) -> Result[Unit, String] {
+  let _ = (fs.remove_file)(station_cloud::lock_path(data, sep=sep))
+  let _ = (fs.remove_file)(station_cloud::turned_off_path(station_cloud::lock_path(data, sep=sep)))
+  let _ = (fs.remove_file)(station_cloud::pending_lock_path(data, sep=sep))
+  match lock_hash {
+    Some(h) => {
+      (fs.write_private_text)(
+        station_cloud::pending_lock_path(data, sep=sep),
+        base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(h))])),
+      )
+    }
+    None => Ok(())
+  }
+}
+
 /// Recover any redeemed-but-uncommitted `workspaces.join` journal (`mesh/join-pending.json`) on startup.
+/// Re-entrant even when `cloud.json` was already promoted to the new home before a crash!
 pub fn recover_pending_workspace_join(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   if st.core.api.read_only_handover {
     return
@@ -258,11 +307,17 @@ pub fn recover_pending_workspace_join(ctx : DaemonCtx, st : WholeRuntimeState) -
     base_codec::JsonParseResult::Ok(j) => j
     _ => return
   }
+  let phase = match pw_json_str(doc, "phase") { Some(p) => p, None => "redeemed" }
+  if phase != "redeemed" {
+    // Unredeemed intent left over from a crash/timeout before cloud returned 2xx: leave intact or wait for retry.
+    return
+  }
   let status = match pw_json_i64(doc, "status") { Some(v) => v.to_int(), None => 200 }
   let body_text = match pw_json_str(doc, "body") { Some(s) => s, None => return }
   let now_secs = match pw_json_i64(doc, "nowSecs") { Some(v) if v > 0L => v, _ => host_shim::wall_ms() / 1000L }
   let lock_hash = pw_json_str(doc, "lockHash")
   let rig_person_hash = pw_json_str(doc, "rigPersonHash")
+  let promoted_home = pw_json_bool(doc, "promotedHome") == Some(true)
   let state = match station_cloud::read_state(ctx.data, ctx.cloud.fs, sep=ctx.sep) {
     Ok(Some(s)) => s
     _ => return
@@ -296,7 +351,14 @@ pub fn recover_pending_workspace_join(ctx : DaemonCtx, st : WholeRuntimeState) -
     sep=ctx.sep,
   ) {
     Ok(jr) => {
-      match apply_durable_join_reload(ctx, st, jr.workspace, jr.became_home) {
+      let eff_promoted = jr.became_home || promoted_home
+      if eff_promoted {
+        match finalize_promoted_home_locks_with_fs(ctx.data, ctx.cloud.fs, lock_hash, ctx.sep) {
+          Ok(_) => ()
+          Err(_) => return
+        }
+      }
+      match apply_durable_join_reload(ctx, st, jr.workspace, eff_promoted) {
         Ok(_) => clear_pending_join_journal(ctx)
         Err(_) => ()
       }
@@ -419,7 +481,7 @@ fn apply_durable_join_reload(
     return Err("failed to reload cloud state")
   }
   if became_home && joined_ws.length() > 0 {
-    st.core.api.auth_policy.set_home_workspace(joined_ws)
+    st.core.set_home_workspace(joined_ws)
   } else if joined_ws.length() > 0 {
     st.core.api.auth_policy.add_workspace(joined_ws)
   }
@@ -520,6 +582,18 @@ pub fn start_durable_workspace_join(
     max_bytes: 262144,
     deadline_ms: now_mono + 20000L,
     idem_claim: idem_claim,
+  }
+  // Persist durable join intent BEFORE outbound cloud redemption so a crash/timeout window never loses intent.
+  match persist_pending_join_intent(
+    ctx,
+    lock_hash,
+    rig_person_hash,
+    now_s,
+    station_cloud::provider_to_string(prep.provider),
+    prep.state.workspace,
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(station_api::json_error(500, "failed to persist join intent: " + e))
   }
   st.durable_joins.set(join_id, tx)
   start_join_http_attempt(ctx, tx)
@@ -625,16 +699,39 @@ pub fn step_durable_join_http_done(
               }
             }
             let now_s = host_shim::wall_ms() / 1000L
-            // Persist redeemed 2xx cloud response BEFORE local disk mutations so a crash/restart
-            // after one-time token redemption can still replay and finish `cloud.json` + locks!
+            // Persist redeemed 2xx cloud response (including `promotedHome` flag) BEFORE local disk mutations
+            // so a crash/restart or local I/O failure after one-time token redemption can still converge!
             if tx.status >= 200 && tx.status < 300 {
-              match persist_pending_join_journal(ctx, tx.status, body_text, tx.lock_hash, tx.rig_person_hash, now_s, station_cloud::provider_to_string(tx.prep.provider)) {
+              let mut promoted_home = false
+              match base_codec::json_parse(body_text) {
+                base_codec::JsonParseResult::Ok(j) => {
+                  let jws = match pw_json_str(j, "workspace") { Some(s) => s, None => "" }
+                  let nh = match pw_json_str(j, "home") { Some(s) => s, None => "" }
+                  if nh.length() > 0 && nh == jws && jws != tx.prep.state.workspace {
+                    promoted_home = true
+                  }
+                }
+                _ => ()
+              }
+              match persist_pending_join_journal(
+                ctx,
+                tx.status,
+                body_text,
+                tx.lock_hash,
+                tx.rig_person_hash,
+                now_s,
+                station_cloud::provider_to_string(tx.prep.provider),
+                promoted_home,
+              ) {
                 Ok(_) => ()
                 Err(e) => {
                   finish_durable_join_tx(ctx, st, tx, station_api::json_error(500, "failed to persist join journal: " + e), false, send_resp)
                   return
                 }
               }
+            } else {
+              // Explicit non-2xx cloud error response (token was not redeemed): safe to clear unredeemed intent journal.
+              clear_pending_join_journal(ctx)
             }
             match station_cloud::apply_join_workspace_response(
               ctx.data,
@@ -688,8 +785,9 @@ pub fn step_durable_join_http_done(
                     }
                   }
                 } else {
-                  if tx.status >= 200 && tx.status < 300 {
-                    // Invalid response payload that cannot be applied: clear journal.
+                  // NEVER delete a valid 2xx redeemed journal on local disk/I/O error!
+                  // Only clear on deterministic invalid payload errors.
+                  if tx.status >= 200 && tx.status < 300 && is_deterministic_invalid_join_payload_err(msg) {
                     clear_pending_join_journal(ctx)
                   }
                   let err_msg = if tx.status >= 400 && tx.status < 600 && !msg.contains("cannot add a station") {
@@ -697,7 +795,12 @@ pub fn step_durable_join_http_done(
                   } else {
                     msg
                   }
-                  finish_durable_join_tx(ctx, st, tx, station_api::json_error(409, err_msg), false, send_resp)
+                  let err_status = if tx.status >= 200 && tx.status < 300 && !is_deterministic_invalid_join_payload_err(msg) {
+                    500
+                  } else {
+                    409
+                  }
+                  finish_durable_join_tx(ctx, st, tx, station_api::json_error(err_status, err_msg), false, send_resp)
                 }
               }
             }
@@ -894,6 +997,12 @@ pub fn detach_durable_project_op_waiter(st : WholeRuntimeState, op_num : Int64) 
   }
 }
 
+fn release_ws_rename_owner(st : WholeRuntimeState, ws : String, op_num : Int64) -> Unit {
+  if st.ws_rename_owner.get(ws) == Some(op_num) {
+    st.ws_rename_owner.remove(ws)
+  }
+}
+
 fn finish_project_op_error(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -902,6 +1011,7 @@ fn finish_project_op_error(
   no_cache : Bool,
   send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
 ) -> Unit {
+  release_ws_rename_owner(st, op.ws, op.op_num)
   for i in 0..<op.preflight_rpc_ids.length() {
     ctx.cancel_peer_rpc(op.preflight_rpc_ids[i])
   }
@@ -972,8 +1082,9 @@ pub fn tick_durable_project_ops(
               Some((pname, rpc_id)) => {
                 ctx.cancel_peer_rpc(rpc_id)
                 let key = inflight_rpc_key(op.event_seq, pid)
-                if st.inflight_project_rpcs.get(key) == Some(rpc_id) {
-                  st.inflight_project_rpcs.remove(key)
+                match st.inflight_project_rpcs.get(key) {
+                  Some((cur_id, _)) if cur_id == rpc_id => st.inflight_project_rpcs.remove(key)
+                  _ => ()
                 }
                 let pfs : Array[(String, base_codec::Json)] = [
                   ("station", base_codec::json_str(pid)),
@@ -1091,7 +1202,12 @@ fn converge_rename_info_state(
   let mut info_error = initial_info_error
 
   match station_whole::get_project_rename_event_sql(store, event_seq) {
-    Some(latest) => {
+    Err(e) => {
+      if info_error.is_none() {
+        info_error = Some(e)
+      }
+    }
+    Ok(Some(latest)) => {
       if latest.pending_info_state == 1 && allow_state_1 {
         let events = station_whole::list_project_rename_events_sql(store, ws)
         let eff_to = station_api::forward_resolve_target(
@@ -1195,7 +1311,7 @@ fn converge_rename_info_state(
         }
       }
     }
-    None => ()
+    Ok(None) => ()
   }
   info_error
 }
@@ -1209,6 +1325,7 @@ fn finalize_project_rename_op(
   let store = st.core.store
   let now_ms = host_shim::wall_ms()
   let mut info_error = op.phase1_info_error
+  let mut roster_error = op.roster_error
 
   match station_whole::mark_rename_peers_resolved_sql(store, op.event_seq, op.resolved_peer_ids, op.any_remote_updated) {
     Ok(_) => ()
@@ -1231,6 +1348,29 @@ fn finalize_project_rename_op(
     info_error,
   )
 
+  // Verify durable SQLite state before allowing 200 to enter `AdminApi` permanent success idempotency cache!
+  let mut durable_incomplete = false
+  match station_whole::get_project_rename_event_sql(store, op.event_seq) {
+    Ok(Some(latest)) => {
+      if latest.pending_roster {
+        durable_incomplete = true
+        if roster_error.is_none() {
+          roster_error = Some("pending_roster not yet claimed")
+        }
+      }
+      if latest.pending_info_state != 0 || latest.pending_peers.length() > 0 {
+        durable_incomplete = true
+      }
+    }
+    Ok(None) => ()
+    Err(e) => {
+      durable_incomplete = true
+      if info_error.is_none() {
+        info_error = Some(e)
+      }
+    }
+  }
+
   pw_emit_projects_sse(st, op.ws, now_ms)
   let res_json = build_rename_result_json(
     op.action,
@@ -1239,12 +1379,12 @@ fn finalize_project_rename_op(
     op.local_updated,
     op.local_skipped_locked,
     info_error,
-    op.roster_error,
+    roster_error,
     op.peer_results,
   )
   let resp = station_api::json_ok(res_json)
-  // Partial failure MUST NEVER be cached in `AdminApi` permanent success idempotency cache!
-  let is_partial = station_whole::is_partial_rename_result(info_error, op.roster_error, op.peer_statuses)
+  // Partial failure or unconfirmed durable state MUST NEVER be cached in `AdminApi` permanent success idempotency cache!
+  let is_partial = durable_incomplete || station_whole::is_partial_rename_result(info_error, roster_error, op.peer_statuses)
   match op.idem_claim {
     Some((slot_key, idem_key)) => {
       if is_partial {
@@ -1351,11 +1491,26 @@ fn start_project_op_fanout(
   for oi in 0..<online_targets.length() {
     let target = online_targets[oi]
     let sf_key = inflight_rpc_key(ev_seq, target.id)
-    // Single-flight `(event_seq, peer_id)`: if a background continuation RPC is in flight, cancel it so foreground owns it.
+    // Ownership-isolated single-flight `(event_seq, peer_id)`:
+    // NEVER cancel another foreground request's in-flight RPC! Only take over a background continuation RPC.
     match st.inflight_project_rpcs.get(sf_key) {
-      Some(prev_rpc_id) => {
-        ctx.cancel_peer_rpc(prev_rpc_id)
+      Some((_, true)) => {
+        let pfs : Array[(String, base_codec::Json)] = [
+          ("station", base_codec::json_str(target.id)),
+          ("status", base_codec::json_str("error")),
+          ("error", base_codec::json_str("peer rename RPC already in flight")),
+        ]
+        if target.name.length() > 0 {
+          pfs.push(("name", base_codec::json_str(target.name)))
+        }
+        op.peer_results.push(base_codec::json_obj(pfs))
+        op.peer_statuses.push("error")
+        op.remaining_rpcs = op.remaining_rpcs - 1
+        continue
+      }
+      Some((prev_rpc_id, false)) => {
         st.inflight_project_rpcs.remove(sf_key)
+        ctx.cancel_peer_rpc(prev_rpc_id)
       }
       None => ()
     }
@@ -1366,8 +1521,9 @@ fn start_project_op_fanout(
           match cur.fanout_pending.get(target.id) {
             Some((_, expected_id)) => {
               cur.fanout_pending.remove(target.id)
-              if st.inflight_project_rpcs.get(sf_key) == Some(expected_id) {
-                st.inflight_project_rpcs.remove(sf_key)
+              match st.inflight_project_rpcs.get(sf_key) {
+                Some((cur_id, _)) if cur_id == expected_id => st.inflight_project_rpcs.remove(sf_key)
+                _ => ()
               }
             }
             None => return
@@ -1431,8 +1587,11 @@ fn start_project_op_fanout(
     })
     if rpc_id > 0L {
       op.fanout_pending.set(target.id, (target.name, rpc_id))
-      st.inflight_project_rpcs.set(sf_key, rpc_id)
+      st.inflight_project_rpcs.set(sf_key, (rpc_id, true))
     }
+  }
+  if op.remaining_rpcs <= 0 {
+    return Some(finalize_project_rename_op(ctx, st, op, send_resp))
   }
   None
 }
@@ -1455,13 +1614,22 @@ fn complete_project_preflight_and_commit(
     finish_project_op_error(ctx, st, op, r, false, send_resp)
     return Some(r)
   }
+  // Re-verify workspace invariants right before atomic SQLite commit (under `ws_rename_owner`).
+  if station_whole::has_unfinished_rename_from_sql(st.core.store, op.ws, op.from_name, op.to_name) {
+    let r = station_api::json_error(
+      409,
+      "previous rename/merge from \"" + op.from_name + "\" still has pending work; retry it to completion before renaming \"" + op.from_name + "\" again",
+    )
+    finish_project_op_error(ctx, st, op, r, true, send_resp)
+    return Some(r)
+  }
   if op.action == "rename" {
     if station_whole::has_pending_project_target_sql(st.core.store, op.ws, op.to_name) {
       let r = station_api::json_error(409, "project \"" + op.to_name + "\" is already targeted by an unfinished rename/merge")
       finish_project_op_error(ctx, st, op, r, true, send_resp)
       return Some(r)
     }
-    if op.preflight_to_known {
+    if op.preflight_to_known || is_known_project_locally(ctx, st, op.ws, op.to_name) {
       let r = station_api::json_error(409, "project \"" + op.to_name + "\" already exists; use merge instead")
       finish_project_op_error(ctx, st, op, r, false, send_resp)
       return Some(r)
@@ -1580,6 +1748,8 @@ fn complete_project_preflight_and_commit(
     Err(e) => op.phase1_info_error = Some(e)
   }
 
+  // Release per-workspace Phase 1 mutex BEFORE Phase 2 peer RPC fan-out (prevents AB-BA deadlock).
+  release_ws_rename_owner(st, op.ws, op.op_num)
   start_project_op_fanout(ctx, st, op, pending_peer_ids, send_resp)
 }
 
@@ -1698,6 +1868,15 @@ pub fn start_durable_project_rename_or_merge(
     _ => None
   }
 
+  // Per-workspace Phase 1 mutex: serialize preflight + local SQLite commit so concurrent renames
+  // (e.g. `X -> Z` and `Y -> Z`) can NEVER both pass preflight and silently merge!
+  if st.ws_rename_owner.get(ws).is_some() {
+    return finish_sync(
+      station_api::json_error(409, "another project rename/merge is already in progress in this workspace; retry shortly"),
+      true,
+    )
+  }
+
   let existing_by_op : Option[station_whole::DurableProjectRenameRow] = match op_key {
     Some(ok_s) => station_whole::find_project_rename_by_op_key_sql(store, ws, ok_s)
     None => None
@@ -1802,13 +1981,21 @@ pub fn start_durable_project_rename_or_merge(
       op.renamed_at = un.renamed_at
       op.wall_at = un.wall_at
       // Align 1:1 with `station/src/sessions/projects.ts:1549-1557`: claim `pending_roster=1` atomically!
+      // Propagate SQLite errors explicitly (never fold SQL errors into `false`/`[]` and cache 200).
       let pending_peer_ids = if un.pending_roster {
-        if station_whole::claim_rename_roster_result_sql(store, un.seq, all_peer_ids) {
-          all_peer_ids
-        } else {
-          match station_whole::get_project_rename_event_sql(store, un.seq) {
-            Some(latest) => latest.pending_peers
-            None => []
+        match station_whole::claim_rename_roster_result_sql(store, un.seq, all_peer_ids) {
+          Ok(true) => all_peer_ids
+          Ok(false) => match station_whole::get_project_rename_event_sql(store, un.seq) {
+            Ok(Some(latest)) => latest.pending_peers
+            Ok(None) => []
+            Err(e) => {
+              op.roster_error = Some(e)
+              []
+            }
+          }
+          Err(e) => {
+            op.roster_error = Some(e)
+            []
           }
         }
       } else {
@@ -1842,17 +2029,22 @@ pub fn start_durable_project_rename_or_merge(
     None => ()
   }
 
+  // Acquire per-workspace Phase 1 mutex across preflight -> local SQLite commit.
+  st.ws_rename_owner.set(ws, op_num)
+
   // Fresh rename/merge: local preflight + optional async cross-station `projects.names` preflight.
   let local_from = is_known_project_locally(ctx, st, ws, from_name)
   let local_to = if to_name.length() == 0 { true } else { is_known_project_locally(ctx, st, ws, to_name) }
   if action == "rename" {
     if station_whole::has_pending_project_target_sql(store, ws, to_name) {
+      release_ws_rename_owner(st, ws, op_num)
       return finish_sync(
         station_api::json_error(409, "project \"" + to_name + "\" is already targeted by an unfinished rename/merge"),
         true,
       )
     }
     if local_to {
+      release_ws_rename_owner(st, ws, op_num)
       return finish_sync(
         station_api::json_error(409, "project \"" + to_name + "\" already exists; use merge instead"),
         false,
@@ -1869,12 +2061,14 @@ pub fn start_durable_project_rename_or_merge(
   if !need_from_peer && !need_to_peer_merge && !need_to_peer_rename {
     // Pure local preflight succeeded or failed immediately without peer RPCs.
     if !local_from {
+      release_ws_rename_owner(st, ws, op_num)
       return finish_sync(
         station_api::json_error(404, "unknown project \"" + from_name + "\": pick an existing project"),
         false,
       )
     }
     if action == "merge" && to_name.length() > 0 && !local_to {
+      release_ws_rename_owner(st, ws, op_num)
       return finish_sync(
         station_api::json_error(404, "unknown project \"" + to_name + "\": pick an existing project"),
         false,
@@ -1920,6 +2114,7 @@ pub fn start_durable_project_rename_or_merge(
   }
   if total_checks == 0 {
     // Only offline peers for `rename` -> immediate 503 uncertain!
+    release_ws_rename_owner(st, ws, op_num)
     let reason = match op.preflight_to_uncertain { Some(r) => r, None => "peer offline" }
     return finish_sync(
       station_api::json_error(
@@ -2014,9 +2209,28 @@ pub fn run_pending_project_rename_continuations(ctx : DaemonCtx, st : WholeRunti
     return
   }
   let store = st.core.store
-  let unfinished = station_whole::list_unfinished_project_renames_sql(store, limit=200)
+  let batch_limit = 200
+  let unfinished = match station_whole::list_unfinished_project_renames_sql(
+    store,
+    after_seq=st.continuation_cursor_seq,
+    limit=batch_limit,
+  ) {
+    Ok(rows) => rows
+    Err(_) => return
+  }
   if unfinished.length() == 0 {
+    if st.continuation_cursor_seq > 0L {
+      // Wrap cursor back to beginning for next pass so earlier rows are retried too.
+      st.continuation_cursor_seq = 0L
+    }
     return
+  }
+  // Advance cursor past the last seq in this batch (or wrap to 0 when fewer than `batch_limit` rows remain)
+  // so >200 offline-blocked rows at the head NEVER starve later recoverable rows!
+  if unfinished.length() >= batch_limit {
+    st.continuation_cursor_seq = unfinished[unfinished.length() - 1].seq
+  } else {
+    st.continuation_cursor_seq = 0L
   }
 
   for i in 0..<unfinished.length() {
@@ -2030,13 +2244,13 @@ pub fn run_pending_project_rename_continuations(ctx : DaemonCtx, st : WholeRunti
 
     // Claim `pending_roster=1` atomically if needed (1:1 with `projects.ts:1549-1557`).
     let pending_peers = if ev.pending_roster {
-      if station_whole::claim_rename_roster_result_sql(store, ev.seq, all_peer_ids) {
-        all_peer_ids
-      } else {
-        match station_whole::get_project_rename_event_sql(store, ev.seq) {
-          Some(latest) => latest.pending_peers
-          None => []
+      match station_whole::claim_rename_roster_result_sql(store, ev.seq, all_peer_ids) {
+        Ok(true) => all_peer_ids
+        Ok(false) => match station_whole::get_project_rename_event_sql(store, ev.seq) {
+          Ok(Some(latest)) => latest.pending_peers
+          _ => []
         }
+        Err(_) => continue
       }
     } else {
       ev.pending_peers
@@ -2099,7 +2313,10 @@ pub fn run_pending_project_rename_continuations(ctx : DaemonCtx, st : WholeRunti
           let orig_cap = ev.origin_seq
           let op_id_cap = ev.op_id
           let rpc_id = ctx.ask_peer_rpc_cancellable(pid, ws, rpc_req, 30000L, fn(res : Result[base_codec::Json, String]) -> Unit {
-            st.inflight_project_rpcs.remove(sf_key)
+            match st.inflight_project_rpcs.get(sf_key) {
+              Some((_, false)) => st.inflight_project_rpcs.remove(sf_key)
+              _ => ()
+            }
             match res {
               Ok(ans) => {
                 let upd = match pw_json_i64(ans, "updated") { Some(v) => v.to_int(), None => 0 }
@@ -2134,7 +2351,7 @@ pub fn run_pending_project_rename_continuations(ctx : DaemonCtx, st : WholeRunti
             }
           })
           if rpc_id > 0L {
-            st.inflight_project_rpcs.set(sf_key, rpc_id)
+            st.inflight_project_rpcs.set(sf_key, (rpc_id, false))
           }
         }
       }

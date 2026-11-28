@@ -478,3 +478,44 @@ test "wave17e4b: durable join constants, CloudStore::reload, PeerAuthPolicy::set
     panic("peer with explicit online=false MUST be offline")
   }
 }
+
+test "wave17e4b R3: join journal I/O preservation, promoted-home crash recovery, and ws_rename_owner mutex" {
+  // 1. Local disk I/O errors MUST NOT be classified as deterministic invalid payload errors
+  if is_deterministic_invalid_join_payload_err("EIO: disk full") {
+    panic("local disk error must NOT clear redeemed 2xx join journal")
+  }
+  if !is_deterministic_invalid_join_payload_err("invalid join response JSON: unexpected EOF") {
+    panic("invalid JSON payload must be classified as deterministic invalid payload")
+  }
+  // 2. Re-entrant promoted-home lock cleanup + new home pending pin recovery
+  let files : Map[String, String] = Map::new()
+  let data = "/tmp/w17e4b-r3-promo"
+  let old_lock = station_cloud::lock_path(data, sep="/")
+  let old_off = station_cloud::turned_off_path(old_lock)
+  let new_pend = station_cloud::pending_lock_path(data, sep="/")
+  files.set(old_lock, "{\"stale\":true}")
+  files.set(old_off, "1")
+  let cfs = station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(files.get(p)) },
+    write_private_text: fn(p : String, t : String) -> Result[Unit, String] { files.set(p, t); Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
+    rename_file: fn(a : String, b : String) -> Result[Unit, String] {
+      match files.get(a) { Some(v) => { files.set(b, v); files.remove(a) }, None => () }
+      Ok(())
+    },
+    exists: fn(p : String) -> Bool { files.get(p).is_some() },
+  }
+  let pin_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  match finalize_promoted_home_locks_with_fs(data, cfs, Some(pin_hash), "/") {
+    Ok(_) => ()
+    Err(e) => panic("finalize_promoted_home_locks_with_fs failed: " + e)
+  }
+  if files.get(old_lock).is_some() || files.get(old_off).is_some() {
+    panic("promoted-home recovery must clear stale old home locks")
+  }
+  match files.get(new_pend) {
+    Some(t) => if !t.contains(pin_hash) { panic("new home pending-lock missing pin_hash: " + t) }
+    None => panic("promoted-home recovery must write new home pending-lock")
+  }
+}

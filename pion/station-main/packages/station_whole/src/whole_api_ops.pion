@@ -711,10 +711,10 @@ pub fn build_empty_waiting_store_port() -> station_api::WaitingStorePort {
 /// Build a workspace-isolated SQLite-backed `station_api::WaitingStorePort` for `WaitingTracker` (`#9038`).
 /// Matches `station_store/src/store.pion:1034-1047` (joining `sessions` with the latest row in `turns`)
 /// scoped strictly to `COALESCE(s.ws, home_ws) = ws`.
-pub fn build_waiting_store_port(
+pub fn build_waiting_store_port_live(
   whole_store : WholeStore,
-  ws : String,
-  home_ws : String,
+  get_ws : () -> String,
+  get_home_ws : () -> String,
 ) -> station_api::WaitingStorePort {
   let parse_row = fn(r : Map[String, base_codec::Json]) -> Option[station_api::WaitingSessionInfo] {
     let key = match r.get("key") {
@@ -747,6 +747,8 @@ pub fn build_waiting_store_port(
         Err(_) => return []
       }
       let lim = if limit <= 0 { 50 } else { limit }
+      let ws = get_ws()
+      let home_ws = get_home_ws()
       match st.db.all(
         "SELECT s.key, s.title, t.need, t.ended_at" +
         " FROM sessions s" +
@@ -777,6 +779,8 @@ pub fn build_waiting_store_port(
         Ok(s) => s
         Err(_) => return None
       }
+      let ws = get_ws()
+      let home_ws = get_home_ws()
       match st.db.first(
         "SELECT s.key, s.title, t.need, t.ended_at" +
         " FROM sessions s" +
@@ -794,6 +798,14 @@ pub fn build_waiting_store_port(
       }
     }),
   }
+}
+
+pub fn build_waiting_store_port(
+  whole_store : WholeStore,
+  ws : String,
+  home_ws : String,
+) -> station_api::WaitingStorePort {
+  build_waiting_store_port_live(whole_store, fn() -> String { ws }, fn() -> String { home_ws })
 }
 
 // ---------------------------------------------------------------------------

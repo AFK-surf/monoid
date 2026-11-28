@@ -1393,6 +1393,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
   }
 
   let mut next_peer_rpc_id = 1L
+  let mut front_send_ask_cell : Option[(String, Array[(String, base_codec::Json)], String, Int64) -> Unit] = None
 
   let enqueue_outbound_inner = fn(
     peer : String,
@@ -1479,10 +1480,16 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     if rpc_id <= 0L {
       return
     }
+    let cancelled_cbs : Array[(Result[base_codec::Json, String]) -> Unit] = []
     let keep_q : Array[OutboundTell] = []
     for qi in 0..<outbound_queue.length() {
       if outbound_queue[qi].rpc_id != rpc_id {
         keep_q.push(outbound_queue[qi])
+      } else {
+        match outbound_queue[qi].on_ask_done {
+          Some(cb) => cancelled_cbs.push(cb)
+          None => ()
+        }
       }
     }
     outbound_queue.clear()
@@ -1495,24 +1502,22 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       match active_outbounds.get(oid) {
         Some(ob) if ob.rpc_id == rpc_id => {
           active_outbounds.remove(oid)
+          match ob.on_ask_done {
+            Some(cb) => cancelled_cbs.push(cb)
+            None => ()
+          }
           match ob.conn_id {
             Some(cid) => {
               if mesh_ep_id is Some(_) {
                 call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, oid, mesh_door::direct_conn_close(cid, 0, ""))
               } else {
-                match front_ctrl_id {
-                  Some(fcid) => {
-                    let close_req = base_codec::json_stringify(base_codec::json_obj([
-                      ("op", base_codec::json_str("conn.close")),
-                      ("conn", base_codec::json_int64(cid)),
-                      ("code", base_codec::json_int(0)),
-                      ("reason", base_codec::json_str("cancelled")),
-                    ]))
-                    let _ = mux_mesh.call_async_raw(
-                      builders_core::MuxToken::Tagged(0, FRONT_TOK_CTRL_WRITE, 0L),
-                      "tcp.write",
-                      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(fcid))])),
-                      Some(front_encode_frames((close_req + "\n").to_bytes())),
+                match front_send_ask_cell {
+                  Some(send_ask) => {
+                    send_ask(
+                      "conn.close",
+                      [("conn", base_codec::json_int64(cid)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("cancelled"))],
+                      "out_close",
+                      0L,
                     )
                   }
                   None => ()
@@ -1544,6 +1549,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
         }
         _ => ()
       }
+    }
+    for ci in 0..<cancelled_cbs.length() {
+      (cancelled_cbs[ci])(Err("peer RPC cancelled"))
     }
   }
 
@@ -2521,6 +2529,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       None => ()
     }
   }
+  front_send_ask_cell = Some(front_send_ask)
 
   let dispatch_peer_rpc_stream = fn(
     sid : Int64,
@@ -2857,6 +2866,33 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     // Periodic 100ms tick: role tick, outbound tell timeout, handover RPC cap, stream timeouts, presence ping.
     if now >= next_tick_ms {
       (hooks.on_tick)(ctx, now, wall)
+
+      // Expire queued cancellable peer RPCs past their deadline even when mesh/front is unavailable.
+      if outbound_queue.length() > 0 {
+        let keep_q : Array[OutboundTell] = []
+        let expired_cbs : Array[(String, String, (Result[base_codec::Json, String]) -> Unit)] = []
+        for qi in 0..<outbound_queue.length() {
+          let t = outbound_queue[qi]
+          if t.max_retry_ms > 0L && now - t.created_at_ms >= t.max_retry_ms {
+            match t.on_ask_done {
+              Some(cb) => expired_cbs.push((t.method, t.peer, cb))
+              None => ()
+            }
+          } else {
+            keep_q.push(t)
+          }
+        }
+        if expired_cbs.length() > 0 {
+          outbound_queue.clear()
+          for qi in 0..<keep_q.length() {
+            outbound_queue.push(keep_q[qi])
+          }
+          for ei in 0..<expired_cbs.length() {
+            let (m, p, cb) = expired_cbs[ei]
+            cb(Err("peer RPC " + m + " to " + p + " timed out"))
+          }
+        }
+      }
 
       // Enforce 15s timeout on in-flight outbound tell slots so silent peers cannot permanently occupy slots.
       let ob_keys = active_outbounds.keys()
@@ -4123,7 +4159,21 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                         requeue_outbound(ob)
                                       }
                                     }
-                                    None => ()
+                                    None => {
+                                      // Front `out_connect` completed after timeout/cancel: close the late connection immediately so it never leaks!
+                                      let fconn = match base_codec::json_get(ok_val, "conn") {
+                                        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                                        _ => -1L
+                                      }
+                                      if fconn >= 0L {
+                                        front_send_ask(
+                                          "conn.close",
+                                          [("conn", base_codec::json_int64(fconn)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("late_connect"))],
+                                          "out_close",
+                                          0L,
+                                        )
+                                      }
+                                    }
                                   }
                                 } else if k == "out_open" && oid > 0L {
                                   match active_outbounds.get(oid) {

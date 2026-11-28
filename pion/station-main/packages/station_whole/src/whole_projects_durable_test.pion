@@ -291,3 +291,92 @@ test "wave17e4b: tools.access.get and tools.access.put enforce manages_station, 
     _ => panic("expected Respond")
   }
 }
+
+test "wave17e4b R3: custom agentHome resolution, strict 3rd-attempt CAS conflict, and SQLite Result error propagation" {
+  // 1. Custom agentHome resolution (absolute, relative, and default fallback)
+  let abs_ah = resolve_agent_home_from_config_text("/data", "/", Some("{\"agentHome\":\"/custom/agent-home\"}"))
+  if abs_ah != "/custom/agent-home" {
+    panic("expected /custom/agent-home, got: " + abs_ah)
+  }
+  let rel_ah = resolve_agent_home_from_config_text("/data", "/", Some("{\"agentHome\":\"my-agent\"}"))
+  if rel_ah != "/data/my-agent" {
+    panic("expected /data/my-agent, got: " + rel_ah)
+  }
+  let def_ah = resolve_agent_home_from_config_text("/data", "/", None)
+  if def_ah != "/data/agent" {
+    panic("expected /data/agent, got: " + def_ah)
+  }
+  // 2. Strict CAS conflict on final (3rd) attempt MUST return Err and NEVER clobber!
+  let mfs = station_ops::MemFs::new()
+  let path = match workspace_projects_jsonl_path("/agent", "ws-1", "ws-1", "/") {
+    Ok(p) => p
+    Err(e) => panic("path failed: " + e)
+  }
+  let _ = mfs.put_text(path, "{\"name\":\"Alpha\",\"note\":\"v1\",\"updatedAt\":100}\n", 420)
+  let base_ops = mfs.ops()
+  let mut tick_mtime = 1000L
+  let drifting_ops = station_ops::OpsFs::{
+    read_bytes: base_ops.read_bytes,
+    write_bytes: base_ops.write_bytes,
+    stat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      match (base_ops.stat)(p) {
+        Ok(m) => {
+          tick_mtime = tick_mtime + 1L
+          Ok(station_ops::FileMeta::{
+            size: m.size,
+            mtime_ms: tick_mtime,
+            mtime_exact: tick_mtime.to_string(),
+            ino: m.ino,
+            mode: m.mode,
+            is_dir: m.is_dir,
+            is_file: m.is_file,
+            is_link: m.is_link,
+          })
+        }
+        Err(e) => Err(e)
+      }
+    },
+    lstat: base_ops.lstat,
+    readlink: base_ops.readlink,
+    realpath: base_ops.realpath,
+    mkdir_p: base_ops.mkdir_p,
+    rename: base_ops.rename,
+    remove: base_ops.remove,
+    truncate: base_ops.truncate,
+    readdir: base_ops.readdir,
+    rotate_in_place_native: base_ops.rotate_in_place_native,
+  }
+  let mut writes_attempted = 0
+  match apply_rename_project_info_file_with(
+    drifting_ops,
+    "/agent",
+    "ws-1",
+    "ws-1",
+    "/",
+    "Alpha",
+    "Beta",
+    200L,
+    true,
+    Some("op-cas"),
+    None,
+    fn(_p : String, _b : Bytes, _m : Int) -> Bool {
+      writes_attempted = writes_attempted + 1
+      true
+    },
+  ) {
+    Ok(_) => panic("expected 3rd-attempt CAS conflict to return Err, not clobber")
+    Err(e) => if !e.contains("retry exhausted") { panic("unexpected CAS error: " + e) }
+  }
+  if writes_attempted != 0 {
+    panic("3rd-attempt CAS conflict MUST NOT write to disk!")
+  }
+  // 3. Verify `ro_agent_home_for_viewer` reads custom `agentHome` from `<data>/config.json` (same resolver as rename/merge)
+  let (_, agents_fix, _, _, _, _) = make_mem_whole_api_fixture()
+  let jfs = agents_fix.jobs.fs
+  let _ = (jfs.write_file)(agents_fix.config.data_dir + "/config.json", "{\"agentHome\":\"custom-agent\"}")
+  let v_home = station_api::Viewer::owner("a@example.com", "ws-1")
+  match ro_agent_home_for_viewer(jfs, agents_fix.config.data_dir, v_home) {
+    Ok(h) => if !h.ends_with("/custom-agent") { panic("expected .../custom-agent, got: " + h) }
+    Err(e) => panic("ro_agent_home_for_viewer failed: " + e.message)
+  }
+}

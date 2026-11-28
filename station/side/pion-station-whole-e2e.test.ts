@@ -3979,13 +3979,28 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
   const meshAddr3 = await until("w17e4b peer-check mesh bound", () => wd3.meshAddr());
   const { conn: conn3, helloReply: hello3 } = await openAdminConn(epOwner, stationId, meshAddr3, jwtOwner);
   assert.equal(hello3?.ok, true, JSON.stringify(hello3));
-  const peerPreflightRen = await adminCall(
+  const peerPreflightPromise = adminCall(
     conn3,
     "POST",
     "/projects/rename",
     { "content-type": "application/json" },
     Buffer.from(JSON.stringify({ from: "ProjRecovered", to: "ProjPeerCheck" })),
   );
+  // P1-3: Concurrent second rename on the SAME workspace while first is in async preflight MUST be rejected with 409!
+  await new Promise((r) => setTimeout(r, 150));
+  const concurrentRen = await adminCall(
+    conn3,
+    "POST",
+    "/projects/rename",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ from: "ProjRecovered", to: "ProjPeerCheck2" })),
+  );
+  assert.equal(
+    concurrentRen.status,
+    409,
+    `concurrent rename in same workspace during preflight must return 409, got ${concurrentRen.status}: ${concurrentRen.body.toString()}`,
+  );
+  const peerPreflightRen = await peerPreflightPromise;
   assert.equal(
     peerPreflightRen.status,
     503,
