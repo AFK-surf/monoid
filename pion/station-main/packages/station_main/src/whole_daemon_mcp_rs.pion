@@ -1428,37 +1428,78 @@ pub fn flush_deferred_mcp_starts(
           continue
         }
       }
-      let did = ctx.dial_rescue_once(
-        target.rescue_id,
-        target.relays,
-        target.disabled_relays,
-        wire_req,
-        parsed.timeout_ms,
-        fn(res : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit {
-          if !mcp_pending.is_active(intent.conn_id, req_gen) {
-            return
-          }
-          let reply = match res {
-            Err(e) => station_tools::error_reply(e)
-            Ok((head, body)) => {
-              match station_cloud::format_rescue_tool_reply(
-                intent.peer_name,
-                intent.peer_id,
-                target.rescue_id,
-                parsed.action,
-                head,
-                body,
-              ) {
-                Ok(v) => station_tools::text_reply(base_codec::json_stringify(v))
-                Err(e) => station_tools::error_reply(e)
+      let start_rescue_dial = fn() -> Unit {
+        let did = ctx.dial_rescue_once(
+          target.rescue_id,
+          target.relays,
+          target.disabled_relays,
+          wire_req,
+          parsed.timeout_ms,
+          fn(res : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit {
+            if !mcp_pending.is_active(intent.conn_id, req_gen) {
+              return
+            }
+            let reply = match res {
+              Err(e) => station_tools::error_reply(e)
+              Ok((head, body)) => {
+                match station_cloud::format_rescue_tool_reply(
+                  intent.peer_name,
+                  intent.peer_id,
+                  target.rescue_id,
+                  parsed.action,
+                  head,
+                  body,
+                ) {
+                  Ok(v) => station_tools::text_reply(base_codec::json_stringify(v))
+                  Err(e) => station_tools::error_reply(e)
+                }
               }
             }
-          }
-          complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
-        },
-      )
-      if did > 0L {
-        mcp_pending.set_rescue_dial_id(intent.conn_id, req_gen, did)
+            complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+          },
+        )
+        if did > 0L {
+          mcp_pending.set_rescue_dial_id(intent.conn_id, req_gen, did)
+        }
+      }
+      if station_cloud::is_rescue_mutating_action(parsed.action) && !parsed.force {
+        let probe_req = base_codec::json_obj([
+          ("method", base_codec::json_str("describe")),
+          ("workspace", base_codec::json_str(intent.caller_ws)),
+        ])
+        let aid = ctx.ask_peer_rpc_cancellable(
+          intent.peer_id,
+          intent.caller_ws,
+          probe_req,
+          fn(res : Result[base_codec::Json, String]) -> Unit {
+            if !mcp_pending.is_active(intent.conn_id, req_gen) {
+              return
+            }
+            mcp_pending.set_ask_id(intent.conn_id, req_gen, 0L)
+            match res {
+              Ok(_) => {
+                complete_deferred_mcp(
+                  mcp_srv,
+                  mcp_cb,
+                  mcp_pending,
+                  fs,
+                  intent.conn_id,
+                  req_gen,
+                  station_tools::error_reply(
+                    "primary station " +
+                    intent.peer_name +
+                    " is reachable (answered describe); use station_task for normal operations (pass force: true only if primary tasks/DB are wedged despite answering describe)",
+                  ),
+                )
+              }
+              Err(_) => start_rescue_dial()
+            }
+          },
+          timeout_ms=station_cloud::RESCUE_PRIMARY_CHECK_MS,
+        )
+        mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+      } else {
+        start_rescue_dial()
       }
     } else if intent.tool == "station_list_one" {
       let req_gen = mcp_pending.register(

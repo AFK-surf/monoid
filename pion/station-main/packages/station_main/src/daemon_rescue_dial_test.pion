@@ -170,3 +170,35 @@ test "station_list_one describe merge and rescue fallback status formatting" {
   let err_rescue = base_codec::json_stringify(format_station_list_rescue_status(rid, Err("dial failed")))
   rd_assert(err_rescue.contains("\"reachable\":false") && err_rescue.contains("dial failed"), "expected unreachable rescue error")
 }
+
+test "ActiveRescueDial chunked reply flatten and O(N) front_encode_frames multi-chunk" {
+  let mgr = RescueDialManager::new()
+  let rid = rd_hex64("f")
+  let noop = fn(_r : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit { () }
+  let d = match mgr.start(rid, Bytes::new(0), false, 1000L, 5000L, noop) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  d.append_reply_chunk("abc".to_bytes())
+  d.append_reply_chunk("defg".to_bytes())
+  d.append_reply_chunk("hij".to_bytes())
+  rd_assert(d.reply_len == 10, "expected reply_len 10")
+  rd_assert(d.flatten_reply().to_string() == "abcdefghij", "flatten_reply mismatch")
+
+  // Multi-chunk front_encode_frames (> 65536 bytes -> 3 frames) matches exact expected size & frame headers.
+  let payload_len = FRONT_FRAME_MOST * 2 + 123
+  let big = Bytes::new(payload_len)
+  big[0] = (0x41).to_byte()
+  big[FRONT_FRAME_MOST] = (0x42).to_byte()
+  big[payload_len - 1] = (0x43).to_byte()
+  let encoded = front_encode_frames(big)
+  rd_assert(encoded.length() == payload_len + 3 * 4, "expected 3 chunk headers")
+  rd_assert(read_u32_be(encoded, 0) == FRONT_FRAME_MOST.to_int64(), "chunk 0 len")
+  rd_assert(encoded[4] == (0x41).to_byte(), "chunk 0 first byte")
+  let off1 = 4 + FRONT_FRAME_MOST
+  rd_assert(read_u32_be(encoded, off1) == FRONT_FRAME_MOST.to_int64(), "chunk 1 len")
+  rd_assert(encoded[off1 + 4] == (0x42).to_byte(), "chunk 1 first byte")
+  let off2 = off1 + 4 + FRONT_FRAME_MOST
+  rd_assert(read_u32_be(encoded, off2) == 123L, "chunk 2 len")
+  rd_assert(encoded[encoded.length() - 1] == (0x43).to_byte(), "chunk 2 last byte")
+}

@@ -999,4 +999,58 @@ test "rescue_r2b station_rescue gating and deferred intent capture" {
     }
     None => panic("expected pending station_list_one intent")
   }
+
+  // Ambiguous duplicate station name and ambiguous ID prefix must be refused by station_rescue.
+  let dup_port = McpRemoteSystemPort::{
+    ..port,
+    list_stations: fn(_ws : String) -> Array[McpStationPeer] {
+      [
+        rs_test_peer("st-self", "self-box", "ws-1", true, "whole"),
+        rs_test_peer("deadbeef0001", "dup-box", "ws-1", false, "whole"),
+        rs_test_peer("deadbeef0002", "dup-box", "ws-1", false, "whole"),
+      ]
+    },
+  }
+  cap.reset_for_request(17, Some(base_codec::json_int(8)))
+  let r_dup = handle_remote_domain_tool(
+    dup_port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_rescue",
+    base_codec::json_obj([("station", base_codec::json_str("dup-box")), ("action", base_codec::json_str("diag"))]),
+    60000L,
+  )
+  rs_assert(r_dup.is_error && rs_reply_text(r_dup).contains("more than one station is named"), "duplicate station name must fail")
+
+  cap.reset_for_request(18, Some(base_codec::json_int(9)))
+  let r_pref = handle_remote_domain_tool(
+    dup_port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_rescue",
+    base_codec::json_obj([("station", base_codec::json_str("deadbeef")), ("action", base_codec::json_str("diag"))]),
+    60000L,
+  )
+  rs_assert(r_pref.is_error && rs_reply_text(r_pref).contains("more than one station matches prefix"), "ambiguous prefix must fail")
+
+  cap.reset_for_request(19, Some(base_codec::json_int(10)))
+  let r_exact = handle_remote_domain_tool(
+    dup_port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_rescue",
+    base_codec::json_obj([("station", base_codec::json_str("deadbeef0002")), ("action", base_codec::json_str("diag"))]),
+    60000L,
+  )
+  rs_assert(!r_exact.is_error && rs_reply_text(r_exact) == "deferred", "exact station id disambiguates duplicate names")
+  match cap.take_pending() {
+    Some(intent) => rs_assert(intent.peer_id == "deadbeef0002", "expected exact station id deadbeef0002")
+    None => panic("expected pending intent for exact station id")
+  }
 }

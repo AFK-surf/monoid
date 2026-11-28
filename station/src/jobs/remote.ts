@@ -41,9 +41,11 @@ import { removeTree } from "../sessions/archive.ts";
 import type { RescueBinding, RescuePeerCache } from "../rescue/trust.ts";
 import {
   RESCUE_PING_TIMEOUT_MS,
+  RESCUE_PRIMARY_CHECK_MS,
   type RescueDialFn,
   type ResolvedRescueTarget,
   formatRescueToolResult,
+  isRescueMutatingAction,
   parseRescueToolArgs,
 } from "../rescue/client.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
@@ -1605,6 +1607,14 @@ export class Remote {
     const stationArg = typeof args.station === "string" ? args.station : "";
     const parsed = parseRescueToolArgs(args);
     const target = await this.rescueTargetFor(ws, stationArg);
+    if (isRescueMutatingAction(parsed.action) && !parsed.force) {
+      const probe = await this.bounded(this.ask(target.stationId, { method: "describe", workspace: ws }), RESCUE_PRIMARY_CHECK_MS);
+      if (probe !== null && !("error" in probe)) {
+        throw new Error(
+          `primary station ${target.name} is reachable (answered describe); use station_task for normal operations (pass force: true only if primary tasks/DB are wedged despite answering describe)`,
+        );
+      }
+    }
     const res = await dial(target.addr, { op: parsed.op, args: parsed.args, body: parsed.body }, parsed.timeoutMs);
     return formatRescueToolResult(parsed.action, target, res);
   }

@@ -22,7 +22,21 @@ export const MAX_RESP_BODY_BYTES = 4 * 1024 * 1024;
 
 export const RESCUE_DEFAULT_TIMEOUT_MS = 30_000;
 export const RESCUE_PING_TIMEOUT_MS = 2_000;
+export const RESCUE_PRIMARY_CHECK_MS = 2_000;
 export const RESCUE_MAX_TIMEOUT_MS = 120_000;
+
+/// True for rescue actions that mutate host state or run arbitrary commands.
+/// Read-only diagnostics (`ping`, `diag`, `file_stat`, `file_read`) return false.
+export function isRescueMutatingAction(action: string): boolean {
+  return (
+    action === "exec" ||
+    action === "file_write" ||
+    action === "rollback_app" ||
+    action === "service" ||
+    action === "config_patch" ||
+    action === "kill_front"
+  );
+}
 
 export type RescueWireRequest = {
   op: string;
@@ -61,6 +75,7 @@ export type ParsedRescueCall = {
   args: Record<string, unknown>;
   body: Buffer;
   timeoutMs: number;
+  force: boolean;
 };
 
 /// Encodes a `stillfail/rescue/1` request frame: `[u32 BE headLen][JSON head][body]`.
@@ -346,23 +361,24 @@ export function parseRescueToolArgs(args: Record<string, unknown>): ParsedRescue
   const action = typeof args.action === "string" ? args.action.trim() : "";
   const rawTimeout = typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms) ? Math.floor(args.timeout_ms) : RESCUE_DEFAULT_TIMEOUT_MS;
   const timeoutMs = Math.max(500, Math.min(rawTimeout, RESCUE_MAX_TIMEOUT_MS));
+  const force = args.force === true;
 
   switch (action) {
     case "ping":
-      return { action, op: "ping", args: {}, body: Buffer.alloc(0), timeoutMs: Math.min(timeoutMs, 10_000) };
+      return { action, op: "ping", args: {}, body: Buffer.alloc(0), timeoutMs: Math.min(timeoutMs, 10_000), force };
     case "diag":
-      return { action, op: "diag", args: {}, body: Buffer.alloc(0), timeoutMs };
+      return { action, op: "diag", args: {}, body: Buffer.alloc(0), timeoutMs, force };
     case "exec": {
       const command = typeof args.command === "string" ? args.command : "";
       if (command.trim().length === 0) throw new Error("command is required for station_rescue exec");
       const rpcArgs: Record<string, unknown> = { command, timeoutMs };
       if (typeof args.cwd === "string" && args.cwd.trim().length > 0) rpcArgs.cwd = args.cwd.trim();
-      return { action, op: "exec", args: rpcArgs, body: Buffer.alloc(0), timeoutMs: Math.min(RESCUE_MAX_TIMEOUT_MS, timeoutMs + 5_000) };
+      return { action, op: "exec", args: rpcArgs, body: Buffer.alloc(0), timeoutMs: Math.min(RESCUE_MAX_TIMEOUT_MS, timeoutMs + 5_000), force };
     }
     case "file_stat": {
       const path = typeof args.path === "string" ? args.path.trim() : "";
       if (path.length === 0) throw new Error("path is required for station_rescue file_stat");
-      return { action, op: "file.stat", args: { path }, body: Buffer.alloc(0), timeoutMs };
+      return { action, op: "file.stat", args: { path }, body: Buffer.alloc(0), timeoutMs, force };
     }
     case "file_read": {
       const path = typeof args.path === "string" ? args.path.trim() : "";
@@ -370,7 +386,7 @@ export function parseRescueToolArgs(args: Record<string, unknown>): ParsedRescue
       const rpcArgs: Record<string, unknown> = { path };
       if (typeof args.offset === "number" && Number.isInteger(args.offset) && args.offset >= 0) rpcArgs.offset = args.offset;
       if (typeof args.max_bytes === "number" && Number.isInteger(args.max_bytes) && args.max_bytes > 0) rpcArgs.maxBytes = args.max_bytes;
-      return { action, op: "file.read", args: rpcArgs, body: Buffer.alloc(0), timeoutMs };
+      return { action, op: "file.read", args: rpcArgs, body: Buffer.alloc(0), timeoutMs, force };
     }
     case "file_write": {
       const path = typeof args.path === "string" ? args.path.trim() : "";
@@ -385,25 +401,25 @@ export function parseRescueToolArgs(args: Record<string, unknown>): ParsedRescue
       }
       const rpcArgs: Record<string, unknown> = { path };
       if (typeof args.mode === "number" && Number.isInteger(args.mode) && args.mode > 0) rpcArgs.mode = args.mode;
-      return { action, op: "file.write", args: rpcArgs, body, timeoutMs };
+      return { action, op: "file.write", args: rpcArgs, body, timeoutMs, force };
     }
     case "rollback_app":
-      return { action, op: "control.rollback", args: {}, body: Buffer.alloc(0), timeoutMs };
+      return { action, op: "control.rollback", args: {}, body: Buffer.alloc(0), timeoutMs, force };
     case "service": {
       const serviceAction = typeof args.service_action === "string" ? args.service_action.trim() : "";
       if (serviceAction !== "restart" && serviceAction !== "status") {
         throw new Error("service_action must be 'restart' or 'status' for station_rescue service");
       }
-      return { action, op: "control.service", args: { action: serviceAction }, body: Buffer.alloc(0), timeoutMs };
+      return { action, op: "control.service", args: { action: serviceAction }, body: Buffer.alloc(0), timeoutMs, force };
     }
     case "config_patch": {
       if (args.patch === null || typeof args.patch !== "object" || Array.isArray(args.patch)) {
         throw new Error("patch object is required for station_rescue config_patch");
       }
-      return { action, op: "control.config_patch", args: { patch: args.patch }, body: Buffer.alloc(0), timeoutMs };
+      return { action, op: "control.config_patch", args: { patch: args.patch }, body: Buffer.alloc(0), timeoutMs, force };
     }
     case "kill_front":
-      return { action, op: "control.kill_front", args: {}, body: Buffer.alloc(0), timeoutMs };
+      return { action, op: "control.kill_front", args: {}, body: Buffer.alloc(0), timeoutMs, force };
     default:
       throw new Error("action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front");
   }

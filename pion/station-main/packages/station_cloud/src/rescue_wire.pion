@@ -12,7 +12,19 @@ pub let RESCUE_MAX_REQ_BODY_BYTES : Int = 67108864
 pub let RESCUE_MAX_RESP_BODY_BYTES : Int = 4194304
 pub let RESCUE_DEFAULT_TIMEOUT_MS : Int64 = 30000L
 pub let RESCUE_PING_TIMEOUT_MS : Int64 = 2000L
+pub let RESCUE_PRIMARY_CHECK_MS : Int64 = 2000L
 pub let RESCUE_MAX_TIMEOUT_MS : Int64 = 120000L
+
+/// True for rescue actions that mutate host state or run arbitrary commands.
+/// Read-only diagnostics (`ping`, `diag`, `file_stat`, `file_read`) return false.
+pub fn is_rescue_mutating_action(action : String) -> Bool {
+  action == "exec" ||
+  action == "file_write" ||
+  action == "rollback_app" ||
+  action == "service" ||
+  action == "config_patch" ||
+  action == "kill_front"
+}
 
 pub struct RescueResponseHead {
   pub ok : Bool
@@ -27,6 +39,7 @@ pub struct ParsedRescueToolCall {
   pub args : base_codec::Json
   pub body : Bytes
   pub timeout_ms : Int64
+  pub force : Bool
 }
 
 /// Encode a `stillfail/rescue/1` request frame: `[u32 BE head_len][JSON head][raw body]`.
@@ -66,6 +79,26 @@ fn read_u32_be(buf : Bytes, off : Int) -> Int64 {
   (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
 }
 
+fn parse_rescue_body_len(parsed : base_codec::Json) -> Result[Int, String] {
+  match base_codec::json_get(parsed, "bodyLen") {
+    Some(base_codec::Json::Num(n, raw)) => {
+      if raw.contains(".") || raw.contains("e") || raw.contains("E") || raw.starts_with("-") {
+        return Err("invalid rescue response bodyLen")
+      }
+      if n < 0.0 || n > RESCUE_MAX_RESP_BODY_BYTES.to_double() {
+        return Err("rescue response body too large")
+      }
+      let bl = n.to_int()
+      if bl < 0 || bl > RESCUE_MAX_RESP_BODY_BYTES || bl.to_double() != n {
+        return Err("invalid rescue response bodyLen")
+      }
+      Ok(bl)
+    }
+    None | Some(base_codec::Json::Null) => Ok(0)
+    _ => Err("invalid rescue response bodyLen")
+  }
+}
+
 /// Inspect a partially-buffered response frame:
 /// - `Ok(None)` -> need more bytes
 /// - `Ok(Some(total_bytes))` -> exact full frame length known (call `decode_rescue_response` once `buf.length() >= total_bytes`)
@@ -87,16 +120,9 @@ pub fn probe_rescue_response_len(buf : Bytes) -> Result[Option[Int], String] {
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(e) => return Err("invalid rescue response JSON: " + e)
   }
-  let body_len = match base_codec::json_get(parsed, "bodyLen") {
-    Some(base_codec::Json::Num(n, _)) => {
-      let bl = n.to_int()
-      if bl < 0 || bl > RESCUE_MAX_RESP_BODY_BYTES {
-        return Err("rescue response body too large: " + bl.to_string())
-      }
-      bl
-    }
-    None | Some(base_codec::Json::Null) => 0
-    _ => return Err("invalid rescue response bodyLen")
+  let body_len = match parse_rescue_body_len(parsed) {
+    Ok(bl) => bl
+    Err(e) => return Err(e)
   }
   Ok(Some(4 + hlen + body_len))
 }
@@ -123,16 +149,9 @@ pub fn decode_rescue_response(raw : Bytes) -> Result[(RescueResponseHead, Bytes)
     Some(base_codec::Json::Bool(b)) => b
     _ => return Err("rescue response header missing boolean ok")
   }
-  let body_len = match base_codec::json_get(parsed, "bodyLen") {
-    Some(base_codec::Json::Num(n, _)) => {
-      let bl = n.to_int()
-      if bl < 0 || bl > RESCUE_MAX_RESP_BODY_BYTES {
-        return Err("rescue response body too large: " + bl.to_string())
-      }
-      bl
-    }
-    None | Some(base_codec::Json::Null) => 0
-    _ => return Err("invalid rescue response bodyLen")
+  let body_len = match parse_rescue_body_len(parsed) {
+    Ok(bl) => bl
+    Err(e) => return Err(e)
   }
   if raw.length() < 4 + hlen + body_len {
     return Err("truncated rescue response body")
@@ -228,12 +247,16 @@ pub fn parse_rescue_tool_args(args : base_codec::Json) -> Result[ParsedRescueToo
   } else {
     raw_timeout
   }
+  let force = match base_codec::json_get(args, "force") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
   if action == "ping" {
     let t = if timeout_ms > 10000L { 10000L } else { timeout_ms }
-    return Ok(ParsedRescueToolCall::{ action: action, op: "ping", args: base_codec::json_obj([]), body: Bytes::new(0), timeout_ms: t })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "ping", args: base_codec::json_obj([]), body: Bytes::new(0), timeout_ms: t, force: force })
   }
   if action == "diag" {
-    return Ok(ParsedRescueToolCall::{ action: action, op: "diag", args: base_codec::json_obj([]), body: Bytes::new(0), timeout_ms: timeout_ms })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "diag", args: base_codec::json_obj([]), body: Bytes::new(0), timeout_ms: timeout_ms, force: force })
   }
   if action == "exec" {
     let cmd = match base_codec::json_get(args, "command") {
@@ -252,14 +275,14 @@ pub fn parse_rescue_tool_args(args : base_codec::Json) -> Result[ParsedRescueToo
       fields.push(("cwd", base_codec::json_str(cwd)))
     }
     let outer = if timeout_ms + 5000L > RESCUE_MAX_TIMEOUT_MS { RESCUE_MAX_TIMEOUT_MS } else { timeout_ms + 5000L }
-    return Ok(ParsedRescueToolCall::{ action: action, op: "exec", args: base_codec::json_obj(fields), body: Bytes::new(0), timeout_ms: outer })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "exec", args: base_codec::json_obj(fields), body: Bytes::new(0), timeout_ms: outer, force: force })
   }
   if action == "file_stat" {
     let path = rw_str_trim(args, "path")
     if path.length() == 0 {
       return Err("path is required for station_rescue file_stat")
     }
-    return Ok(ParsedRescueToolCall::{ action: action, op: "file.stat", args: base_codec::json_obj([("path", base_codec::json_str(path))]), body: Bytes::new(0), timeout_ms: timeout_ms })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "file.stat", args: base_codec::json_obj([("path", base_codec::json_str(path))]), body: Bytes::new(0), timeout_ms: timeout_ms, force: force })
   }
   if action == "file_read" {
     let path = rw_str_trim(args, "path")
@@ -275,7 +298,7 @@ pub fn parse_rescue_tool_args(args : base_codec::Json) -> Result[ParsedRescueToo
       Some(mb) => if mb > 0L { fields.push(("maxBytes", base_codec::json_int64(mb))) }
       None => ()
     }
-    return Ok(ParsedRescueToolCall::{ action: action, op: "file.read", args: base_codec::json_obj(fields), body: Bytes::new(0), timeout_ms: timeout_ms })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "file.read", args: base_codec::json_obj(fields), body: Bytes::new(0), timeout_ms: timeout_ms, force: force })
   }
   if action == "file_write" {
     let path = rw_str_trim(args, "path")
@@ -299,27 +322,27 @@ pub fn parse_rescue_tool_args(args : base_codec::Json) -> Result[ParsedRescueToo
       Some(m) => if m > 0L { fields.push(("mode", base_codec::json_int64(m))) }
       None => ()
     }
-    return Ok(ParsedRescueToolCall::{ action: action, op: "file.write", args: base_codec::json_obj(fields), body: body, timeout_ms: timeout_ms })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "file.write", args: base_codec::json_obj(fields), body: body, timeout_ms: timeout_ms, force: force })
   }
   if action == "rollback_app" {
-    return Ok(ParsedRescueToolCall::{ action: action, op: "control.rollback", args: base_codec::json_obj([]), body: Bytes::new(0), timeout_ms: timeout_ms })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "control.rollback", args: base_codec::json_obj([]), body: Bytes::new(0), timeout_ms: timeout_ms, force: force })
   }
   if action == "service" {
     let sa = rw_str_trim(args, "service_action")
     if sa != "restart" && sa != "status" {
       return Err("service_action must be 'restart' or 'status' for station_rescue service")
     }
-    return Ok(ParsedRescueToolCall::{ action: action, op: "control.service", args: base_codec::json_obj([("action", base_codec::json_str(sa))]), body: Bytes::new(0), timeout_ms: timeout_ms })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "control.service", args: base_codec::json_obj([("action", base_codec::json_str(sa))]), body: Bytes::new(0), timeout_ms: timeout_ms, force: force })
   }
   if action == "config_patch" {
     let patch = match base_codec::json_get(args, "patch") {
       Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
       _ => return Err("patch object is required for station_rescue config_patch")
     }
-    return Ok(ParsedRescueToolCall::{ action: action, op: "control.config_patch", args: base_codec::json_obj([("patch", patch)]), body: Bytes::new(0), timeout_ms: timeout_ms })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "control.config_patch", args: base_codec::json_obj([("patch", patch)]), body: Bytes::new(0), timeout_ms: timeout_ms, force: force })
   }
   if action == "kill_front" {
-    return Ok(ParsedRescueToolCall::{ action: action, op: "control.kill_front", args: base_codec::json_obj([]), body: Bytes::new(0), timeout_ms: timeout_ms })
+    return Ok(ParsedRescueToolCall::{ action: action, op: "control.kill_front", args: base_codec::json_obj([]), body: Bytes::new(0), timeout_ms: timeout_ms, force: force })
   }
   Err("action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front")
 }

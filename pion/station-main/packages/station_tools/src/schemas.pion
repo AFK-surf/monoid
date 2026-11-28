@@ -519,7 +519,7 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "station_rescue",
-      "Call another station's independent stillfail-rescue daemon (stillfail/rescue/1) when its main station/front is down or wedged. Refused for self, rigs, and unprotected peers.",
+      "Call another station's independent stillfail-rescue daemon (stillfail/rescue/1) when its main station/front is down or wedged. Refused for self, rigs, and unprotected peers; mutating ops refused while primary answers describe. See skill stillfail-jobs.",
       s_obj(
         [
           ("station", s_str("")),
@@ -535,6 +535,7 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
           ("service_action", s_str_enum(["restart", "status"], "")),
           ("patch", s_obj([], [])),
           ("timeout_ms", s_int("")),
+          ("force", s_bool("")),
         ],
         ["station", "action"],
       ),

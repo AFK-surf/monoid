@@ -55,7 +55,7 @@ export const STATION_TOOLS: { name: string; description: string; inputSchema: un
   {
     name: "station_rescue",
     description:
-      "Call another station's independent stillfail-rescue daemon (stillfail/rescue/1) when its main station/front is down or wedged. Refused for self, rigs, and unprotected peers.",
+      "Call another station's independent stillfail-rescue daemon (stillfail/rescue/1) when its main station/front is down or wedged. Refused for self, rigs, and unprotected peers; mutating ops refused while primary answers describe. See skill stillfail-jobs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -75,6 +75,7 @@ export const STATION_TOOLS: { name: string; description: string; inputSchema: un
         service_action: { type: "string", enum: ["restart", "status"] },
         patch: { type: "object" },
         timeout_ms: { type: "integer" },
+        force: { type: "boolean" },
       },
       required: ["station", "action"],
       additionalProperties: false,

@@ -720,19 +720,22 @@ pub fn write_u32_be(buf : Bytes, off : Int, v : Int64) -> Unit {
 }
 
 pub fn front_encode_frames(data : Bytes) -> Bytes {
-  if data.length() == 0 {
+  let n = data.length()
+  if n == 0 {
     return Bytes::new(0)
   }
+  let num_chunks = (n + FRONT_FRAME_MOST - 1) / FRONT_FRAME_MOST
+  let out = Bytes::new(n + num_chunks * 4)
   let mut at = 0
-  let mut out = Bytes::new(0)
-  while at < data.length() {
-    let take = if data.length() - at > FRONT_FRAME_MOST { FRONT_FRAME_MOST } else { data.length() - at }
-    let frame = Bytes::new(4 + take)
-    write_u32_be(frame, 0, take.to_int64())
+  let mut dst = 0
+  while at < n {
+    let take = if n - at > FRONT_FRAME_MOST { FRONT_FRAME_MOST } else { n - at }
+    write_u32_be(out, dst, take.to_int64())
+    dst = dst + 4
     for i in 0..<take {
-      frame[4 + i] = data[at + i]
+      out[dst + i] = data[at + i]
     }
-    out = concat_bytes_local(out, frame)
+    dst = dst + take
     at = at + take
   }
   out
@@ -6194,33 +6197,40 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                           match builders_core::decode_shell_done(d) {
                             Ok((_, Some(chunk))) => {
                               if chunk.length() > 0 {
-                                if rd.reply_buf.length() + chunk.length() > RESCUE_MAX_RESPONSE_BYTES {
+                                if rd.reply_len + chunk.length() > RESCUE_MAX_RESPONSE_BYTES {
                                   finish_rescue_dial_err(did, "rescue response exceeded max size")
                                   return
                                 }
-                                rd.reply_buf = concat_bytes_local(rd.reply_buf, chunk)
-                                match station_cloud::probe_rescue_response_len(rd.reply_buf) {
-                                  Err(e) => {
-                                    finish_rescue_dial_err(did, e)
-                                    return
+                                rd.append_reply_chunk(chunk)
+                                if rd.expected_total is None {
+                                  match station_cloud::probe_rescue_response_len(rd.flatten_reply()) {
+                                    Err(e) => {
+                                      finish_rescue_dial_err(did, e)
+                                      return
+                                    }
+                                    Ok(Some(total)) => rd.expected_total = Some(total)
+                                    Ok(None) => ()
                                   }
-                                  Ok(Some(total)) => {
-                                    if rd.reply_buf.length() >= total {
-                                      finish_rescue_dial_raw(did, slice_bytes_local(rd.reply_buf, 0, total))
+                                }
+                                match rd.expected_total {
+                                  Some(total) => {
+                                    if rd.reply_len >= total {
+                                      let flat = rd.flatten_reply()
+                                      finish_rescue_dial_raw(did, slice_bytes_local(flat, 0, total))
                                       return
                                     }
                                   }
-                                  Ok(None) => ()
+                                  None => ()
                                 }
                                 match rd.stream_id {
                                   Some(sid) => call_envelope(mux_mesh, 0, RESCUE_TOK_READ, did, mesh_door::direct_istream_read(sid))
-                                  None => finish_rescue_dial_raw(did, rd.reply_buf)
+                                  None => finish_rescue_dial_raw(did, rd.flatten_reply())
                                 }
                               } else {
-                                finish_rescue_dial_raw(did, rd.reply_buf)
+                                finish_rescue_dial_raw(did, rd.flatten_reply())
                               }
                             }
-                            Ok((_, None)) => finish_rescue_dial_raw(did, rd.reply_buf)
+                            Ok((_, None)) => finish_rescue_dial_raw(did, rd.flatten_reply())
                             Err(e) => finish_rescue_dial_err(did, "rescue read failed: " + e.message)
                           }
                         }

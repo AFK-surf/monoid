@@ -12,6 +12,7 @@ import {
   dialRescueOnce,
   encodeRescueRequest,
   formatRescueToolResult,
+  isRescueMutatingAction,
   mergeRescueRelays,
   parseRescueToolArgs,
   resolveRescueTarget,
@@ -57,6 +58,15 @@ test("parseRescueToolArgs validates all 10 actions and rejects bad inputs", () =
   assert.equal(parseRescueToolArgs({ action: "file_read", path: "stillfail.log", offset: 10, max_bytes: 64 }).op, "file.read");
   assert.equal(parseRescueToolArgs({ action: "file_write", path: "config.json", content: "{}" }).body.toString(), "{}");
   assert.equal(parseRescueToolArgs({ action: "config_patch", patch: { engine: "node" } }).op, "control.config_patch");
+  assert.equal(parseRescueToolArgs({ action: "exec", command: "uptime" }).force, false);
+  assert.equal(parseRescueToolArgs({ action: "exec", command: "uptime", force: true }).force, true);
+
+  for (const ro of ["ping", "diag", "file_stat", "file_read"]) {
+    assert.equal(isRescueMutatingAction(ro), false, `${ro} should be read-only`);
+  }
+  for (const mut of ["exec", "file_write", "rollback_app", "service", "config_patch", "kill_front"]) {
+    assert.equal(isRescueMutatingAction(mut), true, `${mut} should be mutating`);
+  }
 
   assert.throws(() => parseRescueToolArgs({ action: "exec" }), /command is required/);
   assert.throws(() => parseRescueToolArgs({ action: "service", service_action: "bogus" }), /service_action/);

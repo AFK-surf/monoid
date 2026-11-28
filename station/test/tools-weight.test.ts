@@ -37,7 +37,9 @@ const PARTS_GIVE = 15;
 // group in a message's thread rather than the whole group (no tool did it before); chat_post's other descriptions were
 // cut to keep its schema under SCHEMA.
 // TOTAL raised to 63,000 (2026-11-29) for station_rescue, the out-of-band rescue channel when a peer's main
-// station/front is down or wedged (no existing tool can reach an unreachable station).
+// station/front is down or wedged (no existing tool can reach an unreachable station). Kept as its own non-CORE,
+// non-PRIORITY tool rather than folded into station_task so Claude Code defers it, agy routes it through
+// station_tool (zero per-turn cost), and CORE_TOTAL (14,184 / 14,200) is not blown up by rescue parameters.
 // TOOLS_WEIGHT_TABLE=1 prints every tool's.
 const TOTAL = 63_000;
 const CORE_TOTAL = 14_200;

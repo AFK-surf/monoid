@@ -32,8 +32,36 @@ pub struct ActiveRescueDial {
   pub mut conn_id : Option[Int64]
   pub mut stream_id : Option[Int64]
   pub mut sock_id : Option[Int64]
-  pub mut reply_buf : Bytes
+  pub reply_chunks : Array[Bytes]
+  pub mut reply_len : Int
+  pub mut expected_total : Option[Int]
   pub on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit
+}
+
+pub fn ActiveRescueDial::append_reply_chunk(self : ActiveRescueDial, chunk : Bytes) -> Unit {
+  if chunk.length() > 0 {
+    self.reply_chunks.push(chunk)
+    self.reply_len = self.reply_len + chunk.length()
+  }
+}
+
+pub fn ActiveRescueDial::flatten_reply(self : ActiveRescueDial) -> Bytes {
+  if self.reply_chunks.length() == 0 {
+    return Bytes::new(0)
+  }
+  if self.reply_chunks.length() == 1 {
+    return self.reply_chunks[0]
+  }
+  let out = Bytes::new(self.reply_len)
+  let mut off = 0
+  for i in 0..<self.reply_chunks.length() {
+    let c = self.reply_chunks[i]
+    for j in 0..<c.length() {
+      out[off + j] = c[j]
+    }
+    off = off + c.length()
+  }
+  out
 }
 
 pub struct RescueDialCleanup {
@@ -102,7 +130,9 @@ pub fn RescueDialManager::start(
     conn_id: None,
     stream_id: None,
     sock_id: None,
-    reply_buf: Bytes::new(0),
+    reply_chunks: [],
+    reply_len: 0,
+    expected_total: None,
     on_done: on_done,
   }
   self.active.set(id, dial)

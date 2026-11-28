@@ -45,6 +45,32 @@ test "rescue wire encodes requests and decodes responses with length bounds" {
     Err(_) => ()
     Ok(_) => panic("zero header length must be rejected")
   }
+  // Overflowing, fractional, or negative bodyLen must fail before int32 conversion.
+  let bad_heads = [
+    "{\"ok\":true,\"bodyLen\":1e20}",
+    "{\"ok\":true,\"bodyLen\":1.5}",
+    "{\"ok\":true,\"bodyLen\":-1}",
+  ]
+  for bi in 0..<bad_heads.length() {
+    let bh = bad_heads[bi].to_bytes()
+    let buf = Bytes::new(4 + bh.length())
+    let bhl = bh.length()
+    buf[0] = ((bhl >> 24) & 0xFF).to_byte()
+    buf[1] = ((bhl >> 16) & 0xFF).to_byte()
+    buf[2] = ((bhl >> 8) & 0xFF).to_byte()
+    buf[3] = (bhl & 0xFF).to_byte()
+    for j in 0..<bhl {
+      buf[4 + j] = bh[j]
+    }
+    match probe_rescue_response_len(buf) {
+      Err(_) => ()
+      _ => panic("bad bodyLen should fail probe: " + bad_heads[bi])
+    }
+    match decode_rescue_response(buf) {
+      Err(_) => ()
+      _ => panic("bad bodyLen should fail decode: " + bad_heads[bi])
+    }
+  }
 }
 
 test "rescue tool args validate all 10 actions and merge relays excludes disabled" {
@@ -62,9 +88,19 @@ test "rescue tool args validate all 10 actions and merge relays excludes disable
   ]
   for i in 0..<ok_actions.length() {
     match parse_rescue_tool_args(ok_actions[i]) {
-      Ok(_) => ()
+      Ok(p) => if p.force { panic("force should default to false") }
       Err(e) => panic("expected valid action at " + i.to_string() + ": " + e)
     }
+  }
+  match parse_rescue_tool_args(base_codec::json_obj([("action", base_codec::json_str("exec")), ("command", base_codec::json_str("uptime")), ("force", base_codec::json_bool(true))])) {
+    Ok(p) => if !p.force { panic("expected force=true") }
+    Err(e) => panic("expected valid forced exec: " + e)
+  }
+  if is_rescue_mutating_action("ping") || is_rescue_mutating_action("diag") || is_rescue_mutating_action("file_stat") || is_rescue_mutating_action("file_read") {
+    panic("read-only rescue actions must not be mutating")
+  }
+  if !is_rescue_mutating_action("exec") || !is_rescue_mutating_action("file_write") || !is_rescue_mutating_action("rollback_app") || !is_rescue_mutating_action("service") || !is_rescue_mutating_action("config_patch") || !is_rescue_mutating_action("kill_front") {
+    panic("mutating rescue actions must be flagged")
   }
   match parse_rescue_tool_args(base_codec::json_obj([("action", base_codec::json_str("exec"))])) {
     Err(_) => ()
