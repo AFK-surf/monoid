@@ -161,7 +161,7 @@ fn sse_process_line(self : SseFrameParser, line : String, out : Array[(String, S
   Ok(())
 }
 
-/// Feed raw bytes into the streaming SSE parser; returns complete `(event, data)` pairs or Err on >4 MiB event.
+/// Feed raw bytes into the streaming SSE parser; returns complete `(event, data)` pairs or Err on >4 MiB single event.
 pub fn SseFrameParser::feed(self : SseFrameParser, chunk : Bytes) -> Result[Array[(String, String)], String] {
   let combined = if chunk.length() == 0 {
     self.line_buf
@@ -169,9 +169,6 @@ pub fn SseFrameParser::feed(self : SseFrameParser, chunk : Bytes) -> Result[Arra
     chunk
   } else {
     concat_byte_chunks([self.line_buf, chunk], self.line_buf.length() + chunk.length())
-  }
-  if self.event_bytes + combined.length() > MANAGED_MCP_MAX_FRAME_BYTES {
-    return Err("SSE frame exceeded 4 MiB limit")
   }
   let out : Array[(String, String)] = []
   let mut start = 0
@@ -184,6 +181,9 @@ pub fn SseFrameParser::feed(self : SseFrameParser, chunk : Bytes) -> Result[Arra
         end = end - 1
       }
       let line_len = end - start
+      if self.event_bytes + line_len > MANAGED_MCP_MAX_FRAME_BYTES {
+        return Err("SSE frame exceeded 4 MiB limit")
+      }
       let line_bytes = Bytes::new(line_len)
       for k in 0..<line_len {
         line_bytes[k] = combined[start + k]
@@ -414,11 +414,157 @@ fn build_jsonrpc_notify(method_name : String, params : base_codec::Json) -> Stri
   ]))
 }
 
+fn env_get_either_case(env : Array[(String, String)], upper_name : String) -> Option[String] {
+  let lower_name = admin_ascii_lower(upper_name)
+  let mut low_val : Option[String] = None
+  for i in 0..<env.length() {
+    let (k, v) = env[i]
+    if v.length() == 0 {
+      continue
+    }
+    if k == upper_name {
+      return Some(v)
+    }
+    if k == lower_name && low_val.is_none() {
+      low_val = Some(v)
+    }
+  }
+  low_val
+}
+
+fn extract_url_host_lower(url : String) -> String {
+  let t = url.trim()
+  let mut scheme_end = -1
+  for i in 0..<t.length() {
+    if i + 2 < t.length() && t.code_unit_at(i) == 58 && t.code_unit_at(i + 1) == 47 && t.code_unit_at(i + 2) == 47 {
+      scheme_end = i + 3
+      break
+    }
+  }
+  if scheme_end < 0 {
+    return ""
+  }
+  let mut auth_end = t.length()
+  for i in scheme_end..<t.length() {
+    let c = t.code_unit_at(i)
+    if c == 47 || c == 63 || c == 35 {
+      auth_end = i
+      break
+    }
+  }
+  let mut auth = t.slice(scheme_end, auth_end)
+  // Strip optional userinfo (`user:pass@`)
+  let mut last_at = -1
+  for i in 0..<auth.length() {
+    if auth.code_unit_at(i) == 64 {
+      last_at = i
+    }
+  }
+  if last_at >= 0 {
+    auth = auth.slice(last_at + 1, auth.length())
+  }
+  // Handle IPv6 literal `[::1]:8080`
+  if auth.starts_with("[") {
+    let mut rb = -1
+    for i in 1..<auth.length() {
+      if auth.code_unit_at(i) == 93 {
+        rb = i
+        break
+      }
+    }
+    if rb > 0 {
+      return admin_ascii_lower(auth.slice(1, rb))
+    }
+  }
+  // Strip optional `:port`
+  let mut colon = -1
+  for i in 0..<auth.length() {
+    if auth.code_unit_at(i) == 58 {
+      colon = i
+      break
+    }
+  }
+  let host = if colon >= 0 { auth.slice(0, colon) } else { auth }
+  admin_ascii_lower(host)
+}
+
+fn host_matches_no_proxy(host : String, no_proxy_raw : String) -> Bool {
+  if host.length() == 0 {
+    return false
+  }
+  // Always bypass loopback hosts (1:1 with Node `keepLocal(agentEnv())`).
+  if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".localhost") {
+    return true
+  }
+  if no_proxy_raw.length() == 0 {
+    return false
+  }
+  let parts = no_proxy_raw.split(",")
+  for i in 0..<parts.length() {
+    let mut entry = admin_ascii_lower(parts[i].trim())
+    if entry.length() == 0 {
+      continue
+    }
+    if entry == "*" {
+      return true
+    }
+    // Strip optional `:port` from non-IPv6 no_proxy entry
+    if !entry.starts_with("[") {
+      let mut cpos = -1
+      for j in 0..<entry.length() {
+        if entry.code_unit_at(j) == 58 {
+          cpos = j
+          break
+        }
+      }
+      if cpos > 0 {
+        entry = entry.slice(0, cpos)
+      }
+    } else if entry.ends_with("]") && entry.length() > 2 {
+      entry = entry.slice(1, entry.length() - 1)
+    }
+    let clean_entry = if entry.starts_with(".") { entry.slice(1, entry.length()) } else { entry }
+    if clean_entry.length() == 0 {
+      continue
+    }
+    if host == clean_entry || host.ends_with("." + clean_entry) {
+      return true
+    }
+  }
+  false
+}
+
+/// Resolve outbound proxy for a remote MCP `https://` URL from `agentEnv` (`HTTPS_PROXY` -> `ALL_PROXY`,
+/// honoring `NO_PROXY` + loopback exclusion; 1:1 with Node `profileFetch` / `proxyAgent(keepLocal(agentEnv()))`).
+pub fn resolve_mcp_proxy(url : String, agent_env : Array[(String, String)]) -> Option[String] {
+  if !admin_ascii_lower(url.trim()).starts_with("https://") {
+    return None
+  }
+  let proxy_opt = match env_get_either_case(agent_env, "HTTPS_PROXY") {
+    Some(p) => Some(p)
+    None => env_get_either_case(agent_env, "ALL_PROXY")
+  }
+  let proxy_url = match proxy_opt {
+    Some(p) => p
+    None => return None
+  }
+  let host = extract_url_host_lower(url)
+  let no_proxy = match env_get_either_case(agent_env, "NO_PROXY") {
+    Some(np) => np
+    None => ""
+  }
+  if host_matches_no_proxy(host, no_proxy) {
+    return None
+  }
+  Some(proxy_url)
+}
+
 fn build_mcp_stream_open_args(
   method_name : String,
   url : String,
   headers : Array[(String, String)],
   timeout_ms : Int64,
+  proxy_opt : Option[String],
 ) -> String {
   let hdr_arr : Array[base_codec::Json] = []
   for i in 0..<headers.length() {
@@ -427,12 +573,17 @@ fn build_mcp_stream_open_args(
       base_codec::json_str(headers[i].1),
     ]))
   }
-  base_codec::json_stringify(base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str(method_name)),
     ("url", base_codec::json_str(url)),
     ("headers", base_codec::json_arr(hdr_arr)),
     ("timeoutMs", base_codec::json_int64(timeout_ms)),
-  ]))
+  ]
+  match proxy_opt {
+    Some(p) if p.length() > 0 => fields.push(("proxy", base_codec::json_str(p)))
+    _ => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
 fn extract_agent_env_pairs(raw_cfg : base_codec::Json) -> Array[(String, String)] {
@@ -599,7 +750,8 @@ struct ManagedServerState {
   mut sse_mux_call_id : Int64
   sse_parser : SseFrameParser
   mut handshake_stream_id : Option[Int]
-  mut handshake_mux_call_id : Int64
+  handshake_mux_calls : Map[Int64, Bool]
+  delete_mux_calls : Map[Int64, Bool]
   mut notify_mux_call_id : Int64
   mut handshake_status : Int
   mut handshake_ct : String
@@ -716,7 +868,8 @@ fn ManagedMcpRuntime::make_server_state(
     sse_mux_call_id: 0L,
     sse_parser: SseFrameParser::new(),
     handshake_stream_id: None,
-    handshake_mux_call_id: 0L,
+    handshake_mux_calls: Map::new(),
+    delete_mux_calls: Map::new(),
     notify_mux_call_id: 0L,
     handshake_status: 0,
     handshake_ct: "",
@@ -804,10 +957,13 @@ pub fn ManagedMcpRuntime::cancel_disconnected_calls(self : ManagedMcpRuntime, is
 }
 
 fn ManagedMcpRuntime::close_handshake_io(self : ManagedMcpRuntime, s : ManagedServerState) -> Unit {
-  if s.handshake_mux_call_id > 0L {
-    (self.io.cancel_call)(s.handshake_mux_call_id)
-    s.handshake_mux_call_id = 0L
+  let hkeys = s.handshake_mux_calls.keys()
+  for i in 0..<hkeys.length() {
+    if hkeys[i] > 0L {
+      (self.io.cancel_call)(hkeys[i])
+    }
   }
+  s.handshake_mux_calls.clear()
   match s.handshake_stream_id {
     Some(sid) => {
       (self.io.stream_close)(sid)
@@ -864,6 +1020,14 @@ fn ManagedMcpRuntime::teardown_server(
   s.sse_parser.reset()
   s.sse_endpoint = None
 
+  let dkeys = s.delete_mux_calls.keys()
+  for i in 0..<dkeys.length() {
+    if dkeys[i] > 0L {
+      (self.io.cancel_call)(dkeys[i])
+    }
+  }
+  s.delete_mux_calls.clear()
+
   if send_delete {
     match s.cfg.transport {
       station_tools::ManagedTransport::Http => match s.session_id {
@@ -873,12 +1037,15 @@ fn ManagedMcpRuntime::teardown_server(
             hdrs.push(s.cfg.headers[i])
           }
           hdrs.push(("mcp-session-id", sid))
-          let args = build_mcp_stream_open_args("DELETE", s.cfg.url, hdrs, 5000L)
-          let _ = (self.io.stream_open)(
+          let args = build_mcp_stream_open_args("DELETE", s.cfg.url, hdrs, 5000L, resolve_mcp_proxy(s.cfg.url, self.latest_agent_env))
+          let del_cid = (self.io.stream_open)(
             builders_core::MuxToken::Tagged(s.id, MANAGED_MCP_TOK_DELETE_OPEN, s.generation.to_int64()),
             args,
             None,
           )
+          if del_cid > 0L {
+            s.delete_mux_calls.set(del_cid, true)
+          }
         }
         _ => ()
       }
@@ -1021,7 +1188,13 @@ fn ManagedMcpRuntime::send_remote_post(
     }
     _ => s.cfg.url
   }
-  let args = build_mcp_stream_open_args("POST", url, server_remote_headers(s, false), timeout_ms)
+  let args = build_mcp_stream_open_args(
+    "POST",
+    url,
+    server_remote_headers(s, false),
+    timeout_ms,
+    resolve_mcp_proxy(url, self.latest_agent_env),
+  )
   (self.io.stream_open)(
     builders_core::MuxToken::Tagged(s.id, tok_kind, tag),
     args,
@@ -1052,11 +1225,17 @@ fn ManagedMcpRuntime::start_initialize(self : ManagedMcpRuntime, s : ManagedServ
     }
     station_tools::ManagedTransport::Http => {
       self.close_handshake_io(s)
-      s.handshake_mux_call_id = self.send_remote_post(s, MANAGED_MCP_TOK_HTTP_OPEN, tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_HTTP_OPEN, tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      if cid > 0L {
+        s.handshake_mux_calls.set(cid, true)
+      }
     }
     station_tools::ManagedTransport::Sse => {
       // Negative tag identifies handshake POST (distinct from positive call_id for tools/call).
-      s.handshake_mux_call_id = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, -tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, -tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      if cid > 0L {
+        s.handshake_mux_calls.set(cid, true)
+      }
     }
   }
 }
@@ -1118,10 +1297,16 @@ fn ManagedMcpRuntime::start_list_tools(
     }
     station_tools::ManagedTransport::Http => {
       self.close_handshake_io(s)
-      s.handshake_mux_call_id = self.send_remote_post(s, MANAGED_MCP_TOK_HTTP_OPEN, tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_HTTP_OPEN, tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      if cid > 0L {
+        s.handshake_mux_calls.set(cid, true)
+      }
     }
     station_tools::ManagedTransport::Sse => {
-      s.handshake_mux_call_id = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, -tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, -tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      if cid > 0L {
+        s.handshake_mux_calls.set(cid, true)
+      }
     }
   }
 }
@@ -1199,7 +1384,13 @@ fn ManagedMcpRuntime::connect_server(self : ManagedMcpRuntime, s : ManagedServer
       s.phase = ServerPhase::SseOpening(now_ms + MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
       s.sse_parser.reset()
       s.sse_endpoint = None
-      let args = build_mcp_stream_open_args("GET", s.cfg.url, server_remote_headers(s, true), MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      let args = build_mcp_stream_open_args(
+        "GET",
+        s.cfg.url,
+        server_remote_headers(s, true),
+        MANAGED_MCP_HANDSHAKE_TIMEOUT_MS,
+        resolve_mcp_proxy(s.cfg.url, self.latest_agent_env),
+      )
       s.sse_mux_call_id = (self.io.stream_open)(
         builders_core::MuxToken::Tagged(s.id, MANAGED_MCP_TOK_SSE_OPEN, gen.to_int64()),
         args,
@@ -1370,22 +1561,8 @@ pub fn ManagedMcpRuntime::start(self : ManagedMcpRuntime, raw_cfg : base_codec::
   self.sync_config(raw_cfg, now_ms)
 }
 
-/// Stop all managed servers without permanently closing the manager (1:1 with Node `managedMcp.stop()`).
-pub fn ManagedMcpRuntime::stop(self : ManagedMcpRuntime, now_ms : Int64) -> Unit {
-  self.running = false
-  let snames = self.servers.keys()
-  for i in 0..<snames.length() {
-    match self.servers.get(snames[i]) {
-      Some(s) => {
-        self.teardown_server(s, now_ms, true)
-        s.status = if s.cfg.enabled { "stopped" } else { "disabled" }
-      }
-      None => ()
-    }
-  }
-  self.rebuild_exposed()
-  (self.io.on_status_changed)()
-}
+// Note: Workspace leave/detach `stop()` hook (Node `left: managedMcp.stop()`) is deferred until
+// Pion whole-station wires workspace `joined`/`left` lifecycle transitions; full station exit uses `shutdown()`.
 
 pub fn ManagedMcpRuntime::sync_config(self : ManagedMcpRuntime, raw_cfg : base_codec::Json, now_ms : Int64) -> Unit {
   if self.closed {
@@ -1668,7 +1845,13 @@ pub fn ManagedMcpRuntime::start_tool_call(
     }
     station_tools::ManagedTransport::Http => {
       self.pending_calls.set(call_id, call)
-      let open_args = build_mcp_stream_open_args("POST", s.cfg.url, server_remote_headers(s, false), MANAGED_MCP_CALL_TIMEOUT_MS)
+      let open_args = build_mcp_stream_open_args(
+        "POST",
+        s.cfg.url,
+        server_remote_headers(s, false),
+        MANAGED_MCP_CALL_TIMEOUT_MS,
+        resolve_mcp_proxy(s.cfg.url, self.latest_agent_env),
+      )
       call.mux_call_id = (self.io.stream_open)(
         builders_core::MuxToken::Tagged(s.id, MANAGED_MCP_TOK_CALL_OPEN, call_id),
         open_args,
@@ -1990,8 +2173,14 @@ pub fn ManagedMcpRuntime::handle_role_done(
     return false
   }
 
-  // DELETE session cleanup: always close opened stream immediately.
+  // DELETE session cleanup: untrack mux call and always close opened stream immediately.
   if kind == MANAGED_MCP_TOK_DELETE_OPEN {
+    if done.id > 0L {
+      match self.servers_by_id.get(server_id) {
+        Some(s) => s.delete_mux_calls.remove(done.id)
+        None => ()
+      }
+    }
     close_orphaned_mcp_open(self.io, done)
     return true
   }
@@ -2107,6 +2296,9 @@ pub fn ManagedMcpRuntime::handle_role_done(
 
   // Streamable HTTP handshake / tools/list / tools refresh
   if kind == MANAGED_MCP_TOK_HTTP_OPEN || kind == MANAGED_MCP_TOK_HTTP_READ {
+    if done.id > 0L {
+      s.handshake_mux_calls.remove(done.id)
+    }
     let want_tag = pack_gen_seq(s.generation, s.handshake_seq)
     if tag != want_tag || self.closed {
       if kind == MANAGED_MCP_TOK_HTTP_OPEN {
@@ -2119,7 +2311,6 @@ pub fn ManagedMcpRuntime::handle_role_done(
       ServerPhase::RefreshingTools(_, _, _, _) => true
       _ => false
     }
-    s.handshake_mux_call_id = 0L
     if kind == MANAGED_MCP_TOK_HTTP_OPEN {
       match station_http::decode_stream_open_done(done) {
         Err(e) => {
@@ -2137,11 +2328,14 @@ pub fn ManagedMcpRuntime::handle_role_done(
           s.handshake_stream_id = Some(head.id)
           s.handshake_status = head.status
           s.handshake_ct = match header_get_ci(head.headers, "content-type") { Some(ct) => ct, None => "" }
-          s.handshake_mux_call_id = (self.io.stream_read)(
+          let rcid = (self.io.stream_read)(
             builders_core::MuxToken::Tagged(s.id, MANAGED_MCP_TOK_HTTP_READ, tag),
             head.id,
             Some(MANAGED_MCP_HANDSHAKE_TIMEOUT_MS.to_int()),
           )
+          if rcid > 0L {
+            s.handshake_mux_calls.set(rcid, true)
+          }
         }
       }
       return true
@@ -2187,11 +2381,14 @@ pub fn ManagedMcpRuntime::handle_role_done(
         }
         match s.handshake_stream_id {
           Some(sid) => {
-            s.handshake_mux_call_id = (self.io.stream_read)(
+            let rcid = (self.io.stream_read)(
               builders_core::MuxToken::Tagged(s.id, MANAGED_MCP_TOK_HTTP_READ, tag),
               sid,
               Some(MANAGED_MCP_HANDSHAKE_TIMEOUT_MS.to_int()),
             )
+            if rcid > 0L {
+              s.handshake_mux_calls.set(rcid, true)
+            }
           }
           None => ()
         }
@@ -2285,11 +2482,13 @@ pub fn ManagedMcpRuntime::handle_role_done(
   // Legacy SSE POST response: check status for BOTH handshake (`tag < 0`) and `tools/call` (`tag > 0`), then close!
   if kind == MANAGED_MCP_TOK_SSE_POST_OPEN {
     if tag < 0L {
+      if done.id > 0L {
+        s.handshake_mux_calls.remove(done.id)
+      }
       let want_neg = -pack_gen_seq(s.generation, s.handshake_seq)
       match station_http::decode_stream_open_done(done) {
         Err(e) => {
           if tag == want_neg && !self.closed {
-            s.handshake_mux_call_id = 0L
             match s.phase {
               ServerPhase::RefreshingTools(_, _, _, _) => self.abort_tools_refresh(s, now_ms)
               _ => self.on_unexpected_failure(s, s.generation, e.message, now_ms)
@@ -2299,7 +2498,6 @@ pub fn ManagedMcpRuntime::handle_role_done(
         Ok(head) => {
           (self.io.stream_close)(head.id)
           if tag == want_neg && !self.closed {
-            s.handshake_mux_call_id = 0L
             if head.status < 200 || head.status >= 300 {
               match s.phase {
                 ServerPhase::RefreshingTools(_, _, _, _) => self.abort_tools_refresh(s, now_ms)
