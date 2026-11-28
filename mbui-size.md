@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [1509d11ba](https://github.com/AFK-surf/monoid/commit/1509d11ba29961d1232a0f25e9747560481c6e14) fix(station): keep the readings of transcripts put | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [3f702b0f0](https://github.com/AFK-surf/monoid/commit/3f702b0f0cfe225781860d0eb7949ed810afb9c6) feat(station): host machine role cache upkeep, nes | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [e9a361166](https://github.com/AFK-surf/monoid/commit/e9a361166cd20df039ba0b9c80bfa7f4ca2ba38a) feat(station): keep Claude Code's temporary files  | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [a07360687](https://github.com/AFK-surf/monoid/commit/a073606872b037161a4a79377854f02d5127cfc6) docs(releases): 0.1.11925 stable notes (#9248) | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [92be89c03](https://github.com/AFK-surf/monoid/commit/92be89c034ea1bc12b4464c3a5fd084c2aab43d0) feat(station-main): wire device/screen/browser MCP | 2.74 | 3.72 | 15.43 | 38.52 | 59.57 | 33.77 | 69.06 | 103.6 | 135.11 |
 | [cd9bea710](https://github.com/AFK-surf/monoid/commit/cd9bea710ec3962cc8e130f086d62c290593dad6) fix(cli): guard trailing argument slices in bin/st | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 | [a394ec41d](https://github.com/AFK-surf/monoid/commit/a394ec41db47ed51d1a5269f6d977c6d6e44728b) perf(core): combine said passes and index mine seq | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
-| [e6de3d544](https://github.com/AFK-surf/monoid/commit/e6de3d544978c607e183a6447b40f60adad578b1) ci(scripts): include bin TypeScript files in ts_ro | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [1509d11ba](https://github.com/AFK-surf/monoid/commit/1509d11ba29961d1232a0f25e9747560481c6e14) fix(station): keep the readings of transcripts put | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.77 |
 | [3f702b0f0](https://github.com/AFK-surf/monoid/commit/3f702b0f0cfe225781860d0eb7949ed810afb9c6) feat(station): host machine role cache upkeep, nes | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 58.08 |
 | [e9a361166](https://github.com/AFK-surf/monoid/commit/e9a361166cd20df039ba0b9c80bfa7f4ca2ba38a) feat(station): keep Claude Code's temporary files  | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 58.49 |
 | [a07360687](https://github.com/AFK-surf/monoid/commit/a073606872b037161a4a79377854f02d5127cfc6) docs(releases): 0.1.11925 stable notes (#9248) | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.62 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [92be89c03](https://github.com/AFK-surf/monoid/commit/92be89c034ea1bc12b4464c3a5fd084c2aab43d0) feat(station-main): wire device/screen/browser MCP | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.72 |
 | [cd9bea710](https://github.com/AFK-surf/monoid/commit/cd9bea710ec3962cc8e130f086d62c290593dad6) fix(cli): guard trailing argument slices in bin/st | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.87 |
 | [a394ec41d](https://github.com/AFK-surf/monoid/commit/a394ec41db47ed51d1a5269f6d977c6d6e44728b) perf(core): combine said passes and index mine seq | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.72 |
-| [e6de3d544](https://github.com/AFK-surf/monoid/commit/e6de3d544978c607e183a6447b40f60adad578b1) ci(scripts): include bin TypeScript files in ts_ro | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.66 |
