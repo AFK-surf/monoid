@@ -1412,7 +1412,8 @@ pub fn PeerChangeNotifier::pending_retry_count(self : PeerChangeNotifier) -> Int
 }
 
 /// Bounded exponential backoff retry for unread workspace peers in `CommaStats`
-/// (`5s` up to `60s`, max 6 attempts) + immediate `rebuild_if_unread` on reconnect
+/// (`5s` up to `60s`, max 6 attempts) + immediate `rebuild_if_unread` on reconnect,
+/// preserving pending usage refresh across 1-second chats-only fast builds
 /// (1:1 with `station/src/comma/stats.ts` & `workspace-index.ts`, `#8886`).
 pub struct CommaUnreadRetry {
   pub base_ms : Int64
@@ -1420,6 +1421,7 @@ pub struct CommaUnreadRetry {
   pub max_attempts : Int
   pub mut attempts : Int
   pub mut has_unread : Bool
+  pub mut unread_needs_usage : Bool
   pub mut next_retry_ms : Option[Int64]
   pub mut closed : Bool
 }
@@ -1435,9 +1437,16 @@ pub fn CommaUnreadRetry::new(
     max_attempts: if max_attempts > 0 { max_attempts } else { COMMA_UNREAD_RETRY_MAX_ATTEMPTS },
     attempts: 0,
     has_unread: false,
+    unread_needs_usage: false,
     next_retry_ms: None,
     closed: false,
   }
+}
+
+/// Whether a Comma index build triggered by `fast` (chat/read/nudge, 1s) vs full
+/// (startup/usage/hourly, 60s/1h) should query 31-day `outflowUsage`.
+pub fn comma_build_includes_usage(fast : Bool) -> Bool {
+  !fast
 }
 
 pub fn CommaUnreadRetry::on_fresh_event(self : CommaUnreadRetry) -> Unit {
@@ -1450,12 +1459,26 @@ pub fn CommaUnreadRetry::on_build_result(
   read_failed : Bool,
   now_ms : Int64,
 ) -> Option[Int64] {
-  self.next_retry_ms = None
+  self.on_build_result_for(unread_count, read_failed, true, now_ms)
+}
+
+pub fn CommaUnreadRetry::on_build_result_for(
+  self : CommaUnreadRetry,
+  unread_count : Int,
+  read_failed : Bool,
+  include_usage : Bool,
+  now_ms : Int64,
+) -> Option[Int64] {
   if self.closed {
+    self.next_retry_ms = None
     return None
   }
   if unread_count > 0 || read_failed {
+    self.next_retry_ms = None
     self.has_unread = true
+    if include_usage {
+      self.unread_needs_usage = true
+    }
     if self.attempts >= self.max_attempts {
       return None
     }
@@ -1468,10 +1491,39 @@ pub fn CommaUnreadRetry::on_build_result(
     self.attempts = self.attempts + 1
     self.next_retry_ms = Some(now_ms + delay)
     Some(delay)
-  } else {
+  } else if include_usage {
+    self.next_retry_ms = None
+    self.has_unread = false
+    self.unread_needs_usage = false
+    self.attempts = 0
+    None
+  } else if !self.unread_needs_usage {
+    self.next_retry_ms = None
     self.has_unread = false
     self.attempts = 0
     None
+  } else {
+    // A chats-only fast build succeeded, but an earlier full build left usage unread:
+    // keep `has_unread` and any armed usage retry timer intact (return `None` so callers
+    // do not re-arm an already-scheduled timer); if no timer is armed, arm a new one
+    // returning its relative delay.
+    match self.next_retry_ms {
+      Some(_) => None
+      None => {
+        if self.attempts >= self.max_attempts {
+          return None
+        }
+        let mut factor = 1.to_int64()
+        for _ in 0..<self.attempts {
+          factor = factor * 2.to_int64()
+        }
+        let raw_delay = self.base_ms * factor
+        let delay = if raw_delay > self.max_ms { self.max_ms } else { raw_delay }
+        self.attempts = self.attempts + 1
+        self.next_retry_ms = Some(now_ms + delay)
+        Some(delay)
+      }
+    }
   }
 }
 

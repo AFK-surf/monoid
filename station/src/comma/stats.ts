@@ -45,13 +45,17 @@ const SEP = "\u0000";
 const MAX_TITLE = 120;
 const MAX_TEXT = 200;
 
-/// What one station of the workspace gave: its usage rows (`outflowUsage`'s) and chats (`outflowChats`'), and the
-/// people its rows name. `station`: another station's id; none for this one.
-export type StationRows = { station?: string; usage: Json; chats: Json[] };
+/// What one station of the workspace gave: its usage rows (`outflowUsage`'s, omitted on a fast chats-only build) and
+/// chats (`outflowChats`'), and the people its rows name. `station`: another station's id; none for this one.
+export type StationRows = { station?: string; usage?: Json; chats: Json[] };
+
+/// Whether a build reads 31-day usage (`outflowUsage`) in addition to chats (`outflowChats`). Fast chat/read nudges
+/// only refresh chats so active workspaces do not trigger full 31-day usage scans every second across all peers.
+export type ReadOptions = { usage?: boolean };
 
 /// What a build reads: this station's rows, and those of each other station of the workspace that answered
 /// (`unread`, the ids of those that did not: their rows stay as they were).
-export type Read = (from: number, to: number) => Promise<{ stations: StationRows[]; unread: string[]; valid?: () => boolean }>;
+export type Read = (from: number, to: number, options?: ReadOptions) => Promise<{ stations: StationRows[]; unread: string[]; valid?: () => boolean }>;
 
 /// A row as an index keeps it.
 export type IndexRow = { key: string; source: string; kind: string; rev: number; removed: boolean; json: string };
@@ -380,6 +384,7 @@ export class CommaStats {
   readonly tasks: RevIndex;
   #building: Promise<void> | null = null;
   #again = false;
+  #againUsage = false;
   #stops: (() => void)[] | null = null;
   #nudge: (() => void) | null = null;
   #closed = false;
@@ -387,6 +392,7 @@ export class CommaStats {
   #stopUnreadRetry: (() => void) | null = null;
   #unreadRetryAttempts = 0;
   #hasUnread = false;
+  #unreadNeedsUsage = false;
   readonly #retryMs: number;
   readonly #retryMaxMs: number;
   readonly #retryMaxAttempts: number;
@@ -450,40 +456,48 @@ export class CommaStats {
     return new CommaStats(join(dir, `${name}.db`), read, changes, undefined, undefined, retry);
   }
 
-  /// Once Comma is connected first: builds now, a second after a chat moves (a minute after spending alone), and every
-  /// hour, until close.
+  /// Once Comma is connected first: builds now, a second after a chat moves (chats only, skipping 31-day usage),
+  /// a minute after spending changes (with usage), and every hour (with usage), until close.
   start(): void {
     if (this.#closed || this.#stops !== null) return;
-    let settle: (() => void) | null = null;
-    let settleFast = false;
+    let chatsSettle: (() => void) | null = null;
+    let usageSettle: (() => void) | null = null;
     const schedule = (fast = false) => {
-      const wantFast = fast === true;
-      if (settle !== null && (settleFast || !wantFast)) return;
-      if (settle !== null) {
-        settle();
-        settle = null;
+      if (fast === true) {
+        if (chatsSettle !== null) return;
+        chatsSettle = this.#after(FAST_SETTLE_MS, () => { // timer: burst debouncing
+          chatsSettle = null;
+          if (!this.#unreadNeedsUsage) this.#unreadRetryAttempts = 0;
+          this.build(false);
+        });
+        return;
       }
-      settleFast = wantFast;
-      settle = this.#after(wantFast ? FAST_SETTLE_MS : SETTLE_MS, () => { // timer: burst debouncing
-        settle = null;
-        settleFast = false;
+      if (usageSettle !== null) return;
+      usageSettle = this.#after(SETTLE_MS, () => { // timer: burst debouncing
+        usageSettle = null;
+        chatsSettle?.();
+        chatsSettle = null;
         this.#unreadRetryAttempts = 0;
-        this.build();
+        this.build(true);
       });
     };
     const stopChanges = this.#changes(schedule);
     this.#nudge = () => schedule(true);
     const tick = () => {
+      chatsSettle?.();
+      chatsSettle = null;
+      usageSettle?.();
+      usageSettle = null;
       this.#unreadRetryAttempts = 0;
-      this.build();
+      this.build(true);
       hourly = this.#after(EVERY_MS, tick); // timer: fallback periodic sync
     };
     let hourly = this.#after(EVERY_MS, tick); // timer: fallback periodic sync
-    this.#stops = [stopChanges, () => settle?.(), () => hourly()];
-    this.build();
+    this.#stops = [stopChanges, () => chatsSettle?.(), () => usageSettle?.(), () => hourly()];
+    this.build(true);
   }
 
-  /// Schedules a fast build once started (for peer chat-change pushes).
+  /// Schedules a fast chats-only build once started (for peer chat-change pushes).
   nudge(): void {
     this.#nudge?.();
   }
@@ -494,7 +508,7 @@ export class CommaStats {
     this.#unreadRetryAttempts = 0;
     this.#stopUnreadRetry?.();
     this.#stopUnreadRetry = null;
-    this.build();
+    this.build(this.#unreadNeedsUsage);
   }
 
   close(): void {
@@ -509,40 +523,54 @@ export class CommaStats {
     this.#db.close();
   }
 
-  /// A build, after the one under way when there is one.
-  build(): void {
+  /// A build, after the one under way when there is one. `includeUsage`: false for 1-second chat/read refreshes so
+  /// they skip 31-day `outflowUsage` scans while keeping existing usage rows untouched.
+  build(includeUsage = true): void {
     if (this.#closed) return;
     if (this.#building !== null) {
       this.#again = true;
+      if (includeUsage) this.#againUsage = true;
       return;
     }
-    this.#stopUnreadRetry?.();
-    this.#stopUnreadRetry = null;
+    if (includeUsage || !this.#unreadNeedsUsage) {
+      this.#stopUnreadRetry?.();
+      this.#stopUnreadRetry = null;
+    }
     const now = wall.now();
-    this.#building = this.#read(now - BUILD_DAYS * DAY_MS, now)
+    this.#building = this.#read(now - BUILD_DAYS * DAY_MS, now, { usage: includeUsage })
       .then(async ({ stations, unread, valid }) => {
-        await this.#applyBuild(stations, unread, now - BUILD_DAYS * DAY_MS, valid);
+        await this.#applyBuild(stations, unread, now - BUILD_DAYS * DAY_MS, valid, includeUsage);
         if (this.#closed || (valid !== undefined && !valid())) return;
         if (unread.length > 0) {
           this.#hasUnread = true;
+          if (includeUsage) this.#unreadNeedsUsage = true;
           this.#scheduleUnreadRetry(unread.length);
-        } else {
+        } else if (includeUsage) {
+          this.#hasUnread = false;
+          this.#unreadNeedsUsage = false;
+          this.#unreadRetryAttempts = 0;
+        } else if (!this.#unreadNeedsUsage) {
           this.#hasUnread = false;
           this.#unreadRetryAttempts = 0;
+        } else if (this.#stopUnreadRetry === null) {
+          this.#scheduleUnreadRetry();
         }
       })
       .catch((e) => {
         log.info("comma", "the statistics were not read this time", { error: (e as Error).message });
         if (!this.#closed) {
           this.#hasUnread = true;
+          if (includeUsage) this.#unreadNeedsUsage = true;
           this.#scheduleUnreadRetry();
         }
       })
       .finally(() => {
         this.#building = null;
         if (this.#again && !this.#closed) {
+          const nextUsage = this.#againUsage;
           this.#again = false;
-          this.build();
+          this.#againUsage = false;
+          this.build(nextUsage);
         }
       });
   }
@@ -558,7 +586,7 @@ export class CommaStats {
     this.#stopUnreadRetry?.();
     this.#stopUnreadRetry = this.#after(delay, () => { // timer: retry unread peer read with backoff
       this.#stopUnreadRetry = null;
-      this.build();
+      this.build(this.#unreadNeedsUsage);
     });
   }
 
@@ -569,28 +597,33 @@ export class CommaStats {
 
   // Prepare only as a build needs it. Each batch commits and yields so a first build on an old database does not
   // parse its whole history in one turn; another station's older writer is followed by the index's triggers.
-  async #applyBuild(stations: StationRows[], unread: string[], from: number, valid: () => boolean = () => true): Promise<void> {
+  async #applyBuild(stations: StationRows[], unread: string[], from: number, valid: () => boolean = () => true, includeUsage = true): Promise<void> {
     let installed = false;
     let retryMs = 25;
     let version: number | null = null;
     let activeTurns = 0;
     while (!this.#closed && valid()) {
       try {
-        if (!installed) { installStatsAge(this.#db); installed = true; }
-        const ready = statsAgeReady(this.#db, 0) || statsAgeStep(this.#db).done;
-        // Apply as soon as a batch has caught up. Yielding here would let a steady older writer dirty one row on
-        // every turn and keep the build waiting even though each batch had finished all of its work.
-        let dirtyLimit: number | null = 0;
-        if (!ready && statsAgeReady(this.#db, null)) {
-          const current = (this.#db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
-          activeTurns = version !== null && current !== version ? activeTurns + 1 : 0;
-          version = current;
-          // Unchanged old rows still use the index; a sustained writer's remaining dirty rows are read as before.
-          if (activeTurns >= ACTIVE_REPAIR_TURNS) dirtyLimit = null;
-        } else if (!ready) { version = null; activeTurns = 0; }
-        // A read can become obsolete while the age index is prepared over several turns.
-        if (!valid()) return;
-        if ((ready || dirtyLimit === null) && this.#apply(stations, unread, from, true, dirtyLimit) !== null) return;
+        if (!includeUsage) {
+          if (!valid()) return;
+          if (this.#apply(stations, unread, from, false, 0, false) !== null) return;
+        } else {
+          if (!installed) { installStatsAge(this.#db); installed = true; }
+          const ready = statsAgeReady(this.#db, 0) || statsAgeStep(this.#db).done;
+          // Apply as soon as a batch has caught up. Yielding here would let a steady older writer dirty one row on
+          // every turn and keep the build waiting even though each batch had finished all of its work.
+          let dirtyLimit: number | null = 0;
+          if (!ready && statsAgeReady(this.#db, null)) {
+            const current = (this.#db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+            activeTurns = version !== null && current !== version ? activeTurns + 1 : 0;
+            version = current;
+            // Unchanged old rows still use the index; a sustained writer's remaining dirty rows are read as before.
+            if (activeTurns >= ACTIVE_REPAIR_TURNS) dirtyLimit = null;
+          } else if (!ready) { version = null; activeTurns = 0; }
+          // A read can become obsolete while the age index is prepared over several turns.
+          if (!valid()) return;
+          if ((ready || dirtyLimit === null) && this.#apply(stations, unread, from, true, dirtyLimit, true) !== null) return;
+        }
         retryMs = 25;
         await new Promise<void>((resolve) => setImmediate(resolve));
       } catch (error) {
@@ -609,13 +642,13 @@ export class CommaStats {
   }
 
   /// The stations' rows from the day of `from` on, written where they changed. A usage row of those days no longer
-  /// given is tombstoned, and so is a chat no longer among them, but not one of a station not read this time. How many
-  /// rows of each index changed.
-  apply(stations: StationRows[], unread: string[], from: number): { stats: number; tasks: number } {
-    return this.#apply(stations, unread, from, false)!;
+  /// given is tombstoned (unless `includeUsage` is false), and so is a chat no longer among them, but not one of a
+  /// station not read this time. How many rows of each index changed.
+  apply(stations: StationRows[], unread: string[], from: number, includeUsage = true): { stats: number; tasks: number } {
+    return this.#apply(stations, unread, from, false, 0, includeUsage)!;
   }
 
-  #apply(stations: StationRows[], unread: string[], from: number, indexed: boolean, dirtyLimit: number | null = 0): { stats: number; tasks: number } | null {
+  #apply(stations: StationRows[], unread: string[], from: number, indexed: boolean, dirtyLimit: number | null = 0, includeUsage = true): { stats: number; tasks: number } | null {
     const fromDay = new Date(Math.floor(from / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
     const stats = new Map<string, { kind: string; json: string }>();
     const tasks = new Map<string, { kind: string; json: string }>();
@@ -631,13 +664,15 @@ export class CommaStats {
     try {
       // Recheck in this transaction's snapshot. If preparation is no longer usable, classify again without writing a
       // partial build; any dirty rows allowed here are included and checked by the original predicate.
-      if (indexed && !statsAgeReady(this.#db, dirtyLimit)) {
+      if (includeUsage && indexed && !statsAgeReady(this.#db, dirtyLimit)) {
         this.#db.exec("ROLLBACK");
         return null;
       }
       changed = {
-        stats: this.stats.write(stats, (row) => row.day !== undefined && row.day >= fromDay && read(row),
-          indexed ? () => statsAgeCandidates(this.#db, fromDay) : undefined),
+        stats: includeUsage
+          ? this.stats.write(stats, (row) => row.day !== undefined && row.day >= fromDay && read(row),
+              indexed ? () => statsAgeCandidates(this.#db, fromDay) : undefined)
+          : this.stats.write(stats, () => false, () => []),
         tasks: this.tasks.write(tasks, read),
       };
       this.#db.exec("COMMIT");
