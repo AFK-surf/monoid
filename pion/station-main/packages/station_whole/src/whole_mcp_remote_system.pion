@@ -3007,6 +3007,26 @@ pub fn RemoteTaskOutbox::record_outgoing(
   }
   self.outgoing.set(rec.push_ref, rec)
   if self.data_dir.length() > 0 {
+    let final_path = outbox_outgoing_path(self, rec.push_ref)
+    // Match Node `remote_source.mbt:708-709`: preserve an existing non-refused outgoing record
+    // (including `dir`/`back`/`small`/`screen`/`prefix` fields) when retrying `task.start` for the same key.
+    match (self.fs.read_bytes)(final_path) {
+      Some(existing_raw) => {
+        match base_codec::json_parse(existing_raw.to_string()) {
+          base_codec::JsonParseResult::Ok(existing_j) => {
+            let was_refused = match base_codec::json_get(existing_j, "refused") {
+              Some(base_codec::Json::Bool(true)) => true
+              _ => false
+            }
+            if !was_refused {
+              return
+            }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
     let dir = nodepath::join(self.fs.sep, [self.data_dir, "remote", "outgoing"])
     let _ = (self.fs.mkdir_p)(dir)
     // 1:1 Node `remote_source.mbt` outgoing schema: { workspace, session, station, key, delivered, since }.
@@ -3020,7 +3040,6 @@ pub fn RemoteTaskOutbox::record_outgoing(
         ("since", base_codec::json_int64(since_wall_ms)),
       ]),
     )
-    let final_path = outbox_outgoing_path(self, rec.push_ref)
     let tmp_path = final_path + ".tmp"
     if (self.fs.write_bytes)(tmp_path, body.to_bytes()) {
       if !(self.fs.rename)(tmp_path, final_path) {
@@ -3070,6 +3089,38 @@ pub fn RemoteTaskOutbox::lookup_outgoing(self : RemoteTaskOutbox, push_ref : Str
       }
     }
     None => None
+  }
+}
+
+pub fn RemoteTaskOutbox::outgoing_has_back(self : RemoteTaskOutbox, push_ref : String) -> Bool {
+  if self.data_dir.length() == 0 || !station_jobs::is_hex64(push_ref) {
+    return false
+  }
+  match (self.fs.read_bytes)(outbox_outgoing_path(self, push_ref)) {
+    Some(raw) => {
+      match base_codec::json_parse(raw.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => {
+          match base_codec::json_get(j, "back") {
+            Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+            _ => false
+          }
+        }
+        _ => false
+      }
+    }
+    None => false
+  }
+}
+
+/// Settle a delivered terminal notification: clears in-memory tracking, and removes `outgoing/<ref>.json`
+/// ONLY when it does not carry pending `back` artifacts (preserving Node `back` records for `task.collected`).
+pub fn RemoteTaskOutbox::settle_delivered(self : RemoteTaskOutbox, push_ref : String) -> Unit {
+  let _ = self.outgoing.remove(push_ref)
+  let _ = self.inflight_gets.remove(push_ref)
+  let _ = self.retry_gets.remove(push_ref)
+  let _ = self.retry_attempts.remove(push_ref)
+  if self.data_dir.length() > 0 && station_jobs::is_hex64(push_ref) && !self.outgoing_has_back(push_ref) {
+    let _ = (self.fs.remove_file)(outbox_outgoing_path(self, push_ref))
   }
 }
 

@@ -838,11 +838,14 @@ fn complete_deferred_mcp(
   conn_id : Int,
   req_gen : Int64,
   reply : station_tools::ToolReply,
+  worker_owns_part : Bool = false,
 ) -> Unit {
   match mcp_pending.take_if_active(conn_id, req_gen) {
     Some(p) => {
       close_mcp_req_handles(p)
-      cleanup_mcp_req_part(fs, p)
+      if !worker_owns_part {
+        cleanup_mcp_req_part(fs, p)
+      }
       let body_str = station_whole::encode_mcp_tool_jsonrpc(p.rpc_id, reply)
       let resp = station_http::HttpResponse::json(200, body_str)
       let _ = mcp_srv.respond_with_callbacks(conn_id, station_http::HandlerAction::Respond(resp), mcp_cb)
@@ -852,7 +855,7 @@ fn complete_deferred_mcp(
 }
 
 /// Handle async `SysEvent::FsyncDone(rc)` completion for `file_fsync_publish_noreplace_async`:
-/// the worker already ran fsync + identity-verified atomic no-replace publish + close.
+/// the worker already ran fsync + identity-verified atomic no-replace publish + close + `.part` cleanup on all paths.
 pub fn on_mcp_fsync_done(
   mcp_srv : station_http::HttpServer,
   mcp_cb : station_http::ServerCallbacks,
@@ -866,10 +869,7 @@ pub fn on_mcp_fsync_done(
     None => return false
   }
   if !mcp_pending.is_active(entry.conn_id, entry.req_gen) {
-    // Do NOT unlink on rc == 0 (published), rc == -5 (replaced staging), or rc == -9 (worker already cleaned up).
-    if rc != 0 && rc != -5 && rc != -9 {
-      let _ = station_sys::unlink_under_nofollow(entry.ws_root, entry.part_rel)
-    }
+    // Worker exclusively owns `.part` cleanup by handle/inode on all paths; never unlink by path here.
     return true
   }
   if rc == 0 {
@@ -888,12 +888,9 @@ pub fn on_mcp_fsync_done(
       entry.conn_id,
       entry.req_gen,
       station_tools::text_reply(ok_json),
+      worker_owns_part=true,
     )
     return true
-  }
-  if rc == -5 {
-    // Staging file was replaced by a different inode: do NOT unlink the imposter path.
-    mcp_pending.set_part_location(entry.conn_id, entry.req_gen, None, None)
   }
   let msg = if rc == -7 {
     "local file already exists: downloads never overwrite an existing local file"
@@ -910,6 +907,7 @@ pub fn on_mcp_fsync_done(
     entry.conn_id,
     entry.req_gen,
     station_tools::error_reply(msg),
+    worker_owns_part=true,
   )
   true
 }
@@ -1029,7 +1027,7 @@ pub fn process_task_changed_get_reply(
       if is_done {
         let notice = station_whole::format_remote_task_changed_notice(rec, state, exit_code, notices=notices)
         if deliver(rec, notice) {
-          remote_outbox.unfollow(ref_id)
+          remote_outbox.settle_delivered(ref_id)
           return TaskChangedOutcome::Settled
         }
         let _ = remote_outbox.schedule_task_get_retry(ref_id, now_mono_ms)
@@ -1140,13 +1138,10 @@ pub fn sweep_expired_mcp_pending(
 ) -> Unit {
   let expired = mcp_pending.sweep_expired_where(now_mono_ms, fn(r : station_whole::McpPendingReq) -> Bool {
     if r.fsync_ev_id > 0L {
-      // 3-state CAS: evict if cancel won PENDING -> CANCELLED, OR if the worker slot is already gone
-      // (worker exited and its FsyncDone event may have been dropped by a bounded queue);
-      // if the worker is actively COMMITTING, keep active so `on_mcp_fsync_done` returns the real outcome.
-      if station_sys::fsync_cancel(r.fsync_ev_id) {
-        return true
-      }
-      return !station_sys::fsync_slot_active(r.fsync_ev_id)
+      // 3-state CAS: evict ONLY if cancel won PENDING -> CANCELLED.
+      // `sts_fsync_run_task` pushes via unbounded `sth_push_sys`, so if cancel returns false
+      // (worker entered COMMITTING), FsyncDone is guaranteed to arrive with the real publish outcome.
+      return station_sys::fsync_cancel(r.fsync_ev_id)
     }
     true
   })

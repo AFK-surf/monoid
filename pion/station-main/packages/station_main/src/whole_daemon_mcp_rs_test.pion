@@ -678,4 +678,74 @@ test "w17e2a_r4 remote task push ref, task.changed notice, session.close on arch
     (node_fs.read_bytes)("/tmp/node-compat/remote/used/" + quoted_hash + ".json") is None,
     "completed Node-format used record must be removed from disk",
   )
+
+  // (b) Node outgoing record with `back` & `dir`: retrying `record_outgoing` preserves extra fields,
+  //     and terminal notification delivery leaves `outgoing/<ref>.json` intact for `task.collected`.
+  let n_ref_back = station_whole::remote_outgoing_ref("ws-node", "sess-node-2", "st-node-a", "job-back")
+  let back_path = "/tmp/node-compat/remote/outgoing/" + n_ref_back + ".json"
+  let _ = (node_fs.write_bytes)(
+    back_path,
+    "{\"workspace\":\"ws-node\",\"session\":\"sess-node-2\",\"station\":\"st-node-a\",\"key\":\"job-back\",\"delivered\":false,\"since\":1700000000000,\"dir\":\"/ws/repo\",\"back\":[\"out/a.bin\"]}".to_bytes(),
+  )
+  node_outbox.record_outgoing(
+    station_whole::RemoteOutgoingTask::{
+      push_ref: n_ref_back,
+      workspace: "ws-node",
+      session: "sess-node-2",
+      peer_id: "st-node-a",
+      peer_name: "st-node-a",
+      key: "job-back",
+      name: "",
+    },
+    since_wall_ms=1700000099999L,
+  )
+  match (node_fs.read_bytes)(back_path) {
+    Some(raw) => {
+      let s = raw.to_string()
+      r2_assert(s.contains("\"back\":[\"out/a.bin\"]") && s.contains("\"dir\":\"/ws/repo\""), "retry record_outgoing must preserve Node back/dir fields")
+    }
+    None => panic("expected back outgoing file preserved")
+  }
+  match node_outbox.lookup_outgoing(n_ref_back) {
+    Some(brec) => {
+      r2_assert(node_outbox.mark_task_get_inflight(n_ref_back), "mark back outgoing inflight")
+      let done_back = match base_codec::json_parse("{\"key\":\"job-back\",\"job\":{\"state\":\"exited\",\"exitCode\":0},\"log\":\"\",\"notices\":[\"artifact ready\"]}") {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => panic("bad done back json")
+      }
+      let mut back_notice = ""
+      let out_b = process_task_changed_get_reply(
+        node_outbox,
+        n_ref_back,
+        brec,
+        Ok(done_back),
+        6000L,
+        fn(_r : station_whole::RemoteOutgoingTask, text : String) -> Bool {
+          back_notice = text
+          true
+        },
+      )
+      r2_assert(out_b is TaskChangedOutcome::Settled && back_notice.contains("artifact ready"), "back task delivers completion notice")
+      match (node_fs.read_bytes)(back_path) {
+        Some(raw) => r2_assert(raw.to_string().contains("\"back\":[\"out/a.bin\"]"), "outgoing file with non-empty back MUST remain on disk for task.collected")
+        None => panic("outgoing file with back must NOT be deleted on notification delivery")
+      }
+    }
+    None => panic("expected back outgoing record")
+  }
+
+  // 6. COMMITTING deadline guard: when worker is in COMMITTING (`fsync_cancel` returns false),
+  //    `sweep_expired_where` keeps the request active past deadline so `on_mcp_fsync_done` delivers the real outcome.
+  let tbl_commit = station_whole::McpPendingTable::new()
+  let cgen = tbl_commit.register(91, base_codec::json_int(91), "sess-commit", "ws-1", "station_file", 1000L, timeout_ms=5000L)
+  tbl_commit.set_fsync_ev_id(91, cgen, 7777L)
+  let evicted_commit = tbl_commit.sweep_expired_where(99999L, fn(r : station_whole::McpPendingReq) -> Bool {
+    // Simulate `fsync_cancel(7777L) == false` (worker already entered COMMITTING).
+    r.fsync_ev_id == 0L
+  })
+  r2_assert(evicted_commit.length() == 0 && tbl_commit.is_active(91, cgen), "COMMITTING request must NOT be evicted past deadline")
+  match tbl_commit.take_if_active(91, cgen) {
+    Some(taken) => r2_assert(taken.fsync_ev_id == 7777L, "subsequent FsyncDone finds active request and returns real publish outcome")
+    None => panic("expected active request for FsyncDone")
+  }
 }

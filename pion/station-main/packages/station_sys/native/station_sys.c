@@ -11917,6 +11917,12 @@ static void sts_fsync_run_task(sts_fsync_task_t *task) {
             sts_win_close_handles(dst_parents, n_dst);
         }
     }
+    if (task->do_publish && rc != 0 && rc != -9) {
+        // Worker exclusively owns staging `.part` cleanup on all publish errors (e.g. -7 EEXIST, -1, -2).
+        FILE_DISPOSITION_INFO fdi;
+        fdi.DeleteFile = TRUE;
+        (void)SetFileInformationByHandle(task->f->h, FileDispositionInfo, &fdi, sizeof(fdi));
+    }
     if (!CloseHandle(task->f->h) && rc == 0) rc = -1;
     free(task->f);
 #else
@@ -12040,10 +12046,35 @@ static void sts_fsync_run_task(sts_fsync_task_t *task) {
                             (void)unlinkat(src_dirfd, src_leaf, 0);
                         }
                     }
+                    if (!linked && rc != 0 && rc != -9 && src_dirfd >= 0) {
+                        // Worker exclusively owns staging `.part` cleanup on all publish errors (inode-verified).
+                        struct stat err_st;
+                        if (fstatat(src_dirfd, src_leaf, &err_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                            err_st.st_dev == fd_st.st_dev &&
+                            err_st.st_ino == fd_st.st_ino) {
+                            (void)unlinkat(src_dirfd, src_leaf, 0);
+                        }
+                    }
                 }
                 if (src_dirfd >= 0) close(src_dirfd);
                 close(dst_dirfd);
             }
+        }
+    }
+    if (task->do_publish && rc != 0 && rc != -9) {
+        // Fallback inode-verified `.part` cleanup if fsync or dst_dirfd failed before the inner block.
+        struct stat fd_st;
+        char src_leaf[512];
+        int src_dirfd = sts_open_dir_nofollow_walk(task->root, task->part_rel, 0, src_leaf, sizeof(src_leaf));
+        if (src_dirfd >= 0) {
+            struct stat path_st;
+            if (fstat(task->f->fd, &fd_st) == 0 &&
+                fstatat(src_dirfd, src_leaf, &path_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                path_st.st_dev == fd_st.st_dev &&
+                path_st.st_ino == fd_st.st_ino) {
+                (void)unlinkat(src_dirfd, src_leaf, 0);
+            }
+            close(src_dirfd);
         }
     }
     if (close(task->f->fd) != 0 && rc == 0) rc = -1;
