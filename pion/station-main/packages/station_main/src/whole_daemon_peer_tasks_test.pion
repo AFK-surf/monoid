@@ -4509,3 +4509,179 @@ test "w17l R2: EACCES/uncommitted-symlink fail closed on remove, dir->file repla
     panic("D2/E: unexpected final manifest: " + m_d2)
   }
 }
+
+test "w17m: sync.begin write failures and sync.commit corrupt/missing base.json fail closed without wiping manifest" {
+  let now_ref = [930000L]
+  let hooks = default_rig_dispatch_hooks()
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fail_write_base = [false]
+  let fail_read_base = [false]
+  let corrupt_read_base = [false]
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    write_file_mode: fn(p : String, b : Bytes, m : Int, a : Bool) -> Bool {
+      if fail_write_base[0] && p.ends_with("/base.json") {
+        return false
+      }
+      (base_fs.write_file_mode)(p, b, m, a)
+    },
+    read_file: fn(p : String) -> Option[String] {
+      if p.ends_with("/base.json") {
+        if fail_read_base[0] {
+          return None
+        }
+        if corrupt_read_base[0] {
+          return Some("{not-valid-json")
+        }
+      }
+      (base_fs.read_file)(p)
+    },
+  }
+  let core = w17f1_daemon_test_core(now_ref, fs, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("bf")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-bf")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    930000L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare bf failed: " + e)
+  }
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-bf", "k-bf") {
+    Some(r) => r
+    None => panic("missing rec")
+  }
+  let mdir = core.remote.task_base_dir(rec)
+  let rdir = nodepath::join("/", [core.remote.root, "sessions", rec.room_id])
+  let mpath = nodepath::join("/", [rdir, "mirrors", "repo-bf.json"])
+  let sdir = core.remote.mirror_sync_dir(rec.room_id, "repo-bf")
+  let keep_b = "keep-me\n".to_bytes()
+  let keep_h = w17f1_git_blob_sha1(keep_b)
+  let keep_abs = nodepath::join("/", [mdir, "keep.txt"])
+  let _ = (base_fs.write_file_mode)(keep_abs, keep_b, 420, false)
+  let keep_st = match (base_fs.lstat)(keep_abs) { Some(s) => s; None => panic("missing keep.txt") }
+  let fm : Map[String, base_codec::Json] = Map::new()
+  fm.set("keep.txt", base_codec::json_arr([base_codec::json_str(keep_h), base_codec::json_str("100644"), base_codec::json_int64(keep_st.size), base_codec::json_int64(keep_st.mtime_ms), base_codec::json_int64(keep_st.ino), base_codec::json_int64(keep_st.mtime_ms)]))
+  let _ = (base_fs.write_file_mode)(
+    mpath,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-bf")),
+      ("name", base_codec::json_str("repo-bf")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fm)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+
+  // 1. `sync.begin` write failure on `base.json` MUST return Err and leave no state.json or cache.
+  fail_write_base[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+    ]),
+    None,
+    true,
+    hooks,
+    930010L,
+  ) {
+    Ok(_) => panic("expected sync.begin to fail when base.json write fails")
+    Err(e) if e.contains("failed to write sync base.json") => ()
+    Err(e) => panic("unexpected error on base.json write fail: " + e)
+  }
+  if (base_fs.read_file)(nodepath::join("/", [sdir, "state.json"])) is Some(_) {
+    panic("expected no state.json left behind when sync.begin fails writing base.json")
+  }
+  fail_write_base[0] = false
+
+  // 2. Clean `sync.begin`, then fail/corrupt `base.json` during `sync.commit`:
+  //    MUST fail closed and NEVER wipe `keep.txt` from `manifest_path`!
+  let b_ok = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+    ]),
+    None,
+    true,
+    hooks,
+    930020L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("clean sync.begin failed: " + e)
+  }
+  let sid = json_str_field(b_ok.json, "id")
+  fail_read_base[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    930030L,
+  ) {
+    Ok(_) => panic("expected sync.commit to fail closed when base.json is unreadable")
+    Err(e) if e.contains("failed to read sync base manifest") => ()
+    Err(e) => panic("unexpected error on unreadable base.json: " + e)
+  }
+  fail_read_base[0] = false
+  corrupt_read_base[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    930035L,
+  ) {
+    Ok(_) => panic("expected sync.commit to fail closed when base.json is corrupt")
+    Err(e) if e.contains("corrupt sync base manifest") => ()
+    Err(e) => panic("unexpected error on corrupt base.json: " + e)
+  }
+  corrupt_read_base[0] = false
+  let m_final = match (base_fs.read_file)(mpath) { Some(s) => s; None => "" }
+  if !m_final.contains("\"keep.txt\"") {
+    panic("expected manifest to retain keep.txt untouched after base.json errors, got: " + m_final)
+  }
+}
