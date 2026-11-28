@@ -68,6 +68,7 @@ fn icon_button_by(
   grounded? : Bool = true,
   on? : () -> Bool = fn() { false },
   lit? : () -> Bool = fn() { false },
+  dark_surface? : () -> Bool,
   loc~ : SourceLoc,
 ) -> @view.View {
   let in_back_bar = parent.lent(back_bar_lent).unwrap_or(false)
@@ -93,6 +94,7 @@ fn icon_button_by(
           grounded~,
           on~,
           lit~,
+          dark_surface?,
         ),
       )
     })
@@ -179,11 +181,17 @@ fn icon_button_by(
       // (the page's hover, as a tint of the ink it sits with: icon_button's; none where it is `grounded=false`, the
       // hand shown by its icon's ink alone: one at a row's end in a card's corner, where no circle is concentric with it)
       |> ignore
+      let surface_dark = fn() {
+        match dark_surface {
+          Some(f) => f()
+          None => theme().dark
+        }
+      }
       // (its icon the ink once the hand's ground is half way there: `ink`, where said (a star lit while starred, quiet
       // while not: icon_button's `ink`), else the words'; the muted ink before; the ink at rest while it is `on`)
       let lit_ink = match ink {
         Some(f) => f
-        None => fn() { theme().p.text }
+        None => fn() { if !theme().dark && surface_dark() { media_dark_text } else { theme().p.text } }
       }
       // (while it is `on`, the ink's lit tint at rest, as icon_button's: else none where it is `grounded=false`)
       v.ground(By(fn() {
@@ -199,7 +207,7 @@ fn icon_button_by(
               }
             None =>
               if in_pill {
-                let dark = theme().dark
+                let dark = surface_dark()
                 match ink {
                   Some(_) => {
                     let base = lit_ink()
@@ -227,7 +235,11 @@ fn icon_button_by(
         }
       }))
       |> ignore
-      let rest_ink = if in_back_bar { lit_ink } else { fn() { theme().p.muted } }
+      let rest_ink = if in_back_bar {
+        lit_ink
+      } else {
+        fn() { if !theme().dark && surface_dark() { media_dark_muted } else { theme().p.muted } }
+      }
       icon_node(v, icon, icon_size, By(fn() { if on() || hand.shown(v) > 0.5 { lit_ink() } else { rest_ink() } }), name_now?=icon_now, weighed=true)
       |> ignore
       tip.val = match tips {

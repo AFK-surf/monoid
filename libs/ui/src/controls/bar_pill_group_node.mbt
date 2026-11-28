@@ -123,6 +123,8 @@ fn bar_pill_group_with(
   pad? : Double = 3.0,
   gap? : Double = 2.0,
   tint? : (() -> Int64)? = None,
+  solid? : () -> Int64 = panel_ground,
+  solid_edge? : () -> (Double, Int64) = fn() { (control_edge_w, panel_edge()) },
   adaptive? : Bool = false,
   loc~ : SourceLoc,
 ) -> @view.View {
@@ -138,10 +140,10 @@ fn bar_pill_group_with(
     pad~,
     gap~,
     direction=Horizontal,
-    solid=panel_ground,
+    solid~,
     tint?,
     shadow=glass_control_shadow,
-    solid_edge=fn() { (control_edge_w, panel_edge()) },
+    solid_edge~,
     adaptive~,
   )
 }

@@ -919,13 +919,13 @@ fn player_is_picture_ink(k : MediaInk) -> Bool {
 
 ///|
 /// Single-layer iOS 27 Liquid Glass recipe for floating player controls and status overlays:
-/// uses `@glass.liquid_viewer_dark_glass` over dark-mode video pictures (`player_is_picture_ink(k)`) and
-/// `@glass.liquid_floating_glass` (adaptive light glass) over light-mode video pictures and audio stages,
-/// keeping `ink().ground` as the `MBUI_GLASS=solid` fallback.
+/// uses adaptive `@glass.liquid_viewer_dark_glass` over video pictures (`player_is_picture_ink(k)`)
+/// and `@glass.liquid_floating_glass` over audio stages, keeping `ink().ground` as the
+/// `MBUI_GLASS=solid` fallback.
 fn player_surface_glass(ink : () -> MediaInk, spot : (Double, Double)?) -> @ui.Glass {
   let k = ink()
   if player_is_picture_ink(k) {
-    @glass.liquid_viewer_dark_glass(spot~, solid=k.ground, sharing=true)
+    { ..@glass.liquid_viewer_dark_glass(spot~, solid=k.ground, sharing=true), adaptive: true }
   } else {
     // Opt into clear polarity-inverting adaptive liquid glass via `rim_back: 1.0` (unused on liquid).
     { ..@glass.liquid_floating_glass(spot~, solid=k.ground, sharing=true), adaptive: true, rim_back: 1.0 }
@@ -936,7 +936,7 @@ fn player_surface_glass(ink : () -> MediaInk, spot : (Double, Double)?) -> @ui.G
 /// 0.5pt hairline border used when `MBUI_GLASS=solid` degrades floating player surfaces to solid.
 fn player_solid_edge(ink : () -> MediaInk) -> (Double, Int64) {
   if player_is_picture_ink(ink()) {
-    (control_edge_w, 0xFFFFFF26L)
+    (control_edge_w, media_dark_edge)
   } else {
     (control_edge_w, theme().p.line)
   }
@@ -2016,10 +2016,10 @@ fn desk_player_node(
     n.show(at_once=true, fn() { !native_on() && !embedded }, fn(b) {
       b.over(Is(true)) |> ignore
       let bar_ink = fn() -> ViewerInk {
-        if picture() && theme().dark {
+        if picture() {
           let k = ink()
           {
-            ground: k.stage,
+            ground: k.ground,
             ink: k.text,
             muted: k.muted,
             line: alpha(k.text, player_dark_line),

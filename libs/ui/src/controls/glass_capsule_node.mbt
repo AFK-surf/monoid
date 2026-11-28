@@ -36,7 +36,7 @@ pub fn glass_capsule_node(
       None => fn() { None }
     },
     shadow=glass_control_shadow,
-    solid_edge=fn() { (control_edge_w, if dark { 0xFFFFFF26L } else { theme().p.line }) },
+    solid_edge=fn() { (control_edge_w, if dark { media_dark_edge } else { theme().p.line }) },
     trigger~,
   )
 }

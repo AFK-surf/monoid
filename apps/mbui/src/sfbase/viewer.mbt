@@ -1481,6 +1481,19 @@ pub fn preview_open() -> Bool {
 }
 
 ///|
+/// Whether a full-window video viewer (black cinema stage) is currently open or fading out.
+pub fn preview_video_open() -> Bool {
+  match viewer.get() {
+    Some(v) => v.shown_kind() == Some(KVideo)
+    None =>
+      match pv_leaving.get() {
+        Some(v) => v.shown_kind() == Some(KVideo)
+        None => false
+      }
+  }
+}
+
+///|
 /// The kind it shows as, once known.
 pub fn Viewer::shown_kind(self : Viewer) -> PKind? {
   match self.kind {

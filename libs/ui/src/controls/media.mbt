@@ -80,21 +80,27 @@ pub(all) struct MediaInk {
 }
 
 ///|
-/// Dark media ink for controls floating over a pure-black stage (dark-mode video or failed video card).
+/// 0.5pt light hairline border for dark media controls under `MBUI_GLASS=solid`.
+let media_dark_edge : Int64 = 0xFFFFFF26L
+
+///|
+/// Neutral dark cinema liquid glass tint (`@glass.liquid_viewer_dark_glass().tint`), shared by
+/// dark media bars and `window_keys_node` while floating over a dark full-window video stage.
+let media_dark_glass_tint : Int64 = 0x20202067L
+
+///|
+/// Dark media ink for controls floating over a pure-black stage (video controls or failed video card).
 pub fn media_dark_ink() -> MediaInk {
   { text: media_dark_text, muted: media_dark_muted, ground: media_dark_ground, stage: media_dark_stage }
 }
 
 ///|
-/// Over a picture: black cinema stage under the frame; dark mode uses `media_dark_ink()` while light mode uses
-/// theme-light foregrounds and ground so floating adaptive liquid glass stays bright over light frames and flips
-/// smoothly to dark glass + white ink over dark frames. A song (`picture` false) uses the page's own colours.
+/// Over a picture: black cinema stage and dark floating glass controls (`media_dark_ink()`) in both
+/// light and dark themes, because native video views (`kind == 9` holes) cannot be sampled by the
+/// GPU backdrop shader. A song (`picture` false) uses the page's own colours.
 pub fn media_ink(picture : Bool) -> MediaInk {
-  if picture && theme().dark {
+  if picture {
     media_dark_ink()
-  } else if picture {
-    let p = theme().p
-    { text: p.text, muted: p.muted, ground: media_ground(), stage: media_dark_stage }
   } else {
     let p = theme().p
     { text: p.text, muted: p.muted, ground: media_ground(), stage: p.canvas }
