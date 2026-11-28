@@ -2298,6 +2298,19 @@ pub fn route_whole_config_fs_event(
   }
 }
 
+pub struct BgSidAllocator {
+  mut seq : Int64
+}
+
+pub fn BgSidAllocator::new() -> BgSidAllocator {
+  BgSidAllocator::{ seq: 0L }
+}
+
+pub fn BgSidAllocator::next(self : BgSidAllocator) -> Int64 {
+  self.seq = self.seq - 1L
+  self.seq
+}
+
 struct WholeRuntimeState {
   copilot : CopilotDoorState
   core : station_whole::WholeCore
@@ -2305,6 +2318,11 @@ struct WholeRuntimeState {
   devices : station_whole::DevicesOsRuntime
   terminals : station_whole::TerminalsOsRuntime
   logins : station_whole::LoginsOsRuntime
+  accounts_logins : station_whole::AccountsLoginManager
+  quota_generations : Map[String, Int64]
+  quota_req_seq : Map[String, Int64]
+  quota_applied_seq : Map[String, Int64]
+  claude_refresh_inflight : Map[String, Array[Int64]]
   browser : station_whole::BrowserOsManager
   dsb : station_whole::DeviceScreenBrowserRuntime
   connects : station_whole::ConnectsOsRuntime
@@ -2348,6 +2366,11 @@ struct WholeRuntimeState {
   mut continuation_cursor_seq : Int64
   mut continuation_next_tick_ms : Int64
   mut next_durable_op_id : Int64
+  bg_sids : BgSidAllocator
+}
+
+fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
+  self.bg_sids.next()
 }
 
 fn devices_table_exists_sql(db : sql_db::Db) -> Bool {
@@ -4467,7 +4490,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               base_role
             }
             match state_opt {
-              Some(st) => record_seen_member(st.seen_members, sess.workspace, sess.user_sub, seen_member_session_key(aconn.sid_claim, aconn.conn_id), sess.email, aconn.effective_role, aconn.iat, aconn.sid_claim, sess.expires_unix)
+              Some(st) => {
+                record_seen_member(st.seen_members, sess.workspace, sess.user_sub, seen_member_session_key(aconn.sid_claim, aconn.conn_id), sess.email, aconn.effective_role, aconn.iat, aconn.sid_claim, sess.expires_unix)
+                sync_conn_sse_role(st, aconn, sess)
+              }
               None => ()
             }
             true
@@ -4478,7 +4504,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             }
             let r = if aconn.effective_role.length() > 0 { aconn.effective_role } else { sess.role }
             match state_opt {
-              Some(st) => record_seen_member(st.seen_members, sess.workspace, sess.user_sub, seen_member_session_key(aconn.sid_claim, aconn.conn_id), sess.email, r, aconn.iat, aconn.sid_claim, sess.expires_unix)
+              Some(st) => {
+                record_seen_member(st.seen_members, sess.workspace, sess.user_sub, seen_member_session_key(aconn.sid_claim, aconn.conn_id), sess.email, r, aconn.iat, aconn.sid_claim, sess.expires_unix)
+                sync_conn_sse_role(st, aconn, sess)
+              }
               None => ()
             }
             true
@@ -5039,7 +5068,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             || norm_path == "/copies/s3/test"
             || norm_path == "/profiles"
             || norm_path == "/workspaces/join"))
-        if is_live_async_route {
+        let accounts_async_route = if head.method == "POST" {
+          parse_async_accounts_profile_route(norm_path)
+        } else {
+          None
+        }
+        if is_live_async_route || accounts_async_route.is_some() {
           match check_oldest_core_fast(st, head.method, head.path, head.headers) {
             Some(old_resp) => {
               send_admin_resp_and_finish(ctx, astream.sid, old_resp)
@@ -5055,7 +5089,17 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           // Authorization MUST run BEFORE idempotency claim/replay so a downgraded member
           // can never replay a cached 200 admin response with a prior Idempotency-Key!
-          if is_project_write_route {
+          let is_quota_only = match accounts_async_route {
+            Some((_, sub)) => sub == "quota"
+            None => false
+          }
+          if is_quota_only {
+            if v.is_read_only() {
+              astream.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only member cannot refresh profile quota"))
+              return
+            }
+          } else if is_project_write_route {
             if v.role == "read-only" || v.role == "readonly" || v.role == "viewer" {
               astream.mode = AdminStreamMode::Done
               send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only members cannot rename or merge projects"))
@@ -5124,7 +5168,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               }
             }
           }
-          match try_intercept_async_admin_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim) {
+          let intercepted = if accounts_async_route.is_some() {
+            try_intercept_async_accounts_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, head.headers, body, v, req_lang, idem_claim)
+          } else {
+            try_intercept_async_admin_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim)
+          }
+          match intercepted {
             Some(Ok(async_st)) => {
               astream.mode = AdminStreamMode::WaitingAsyncOp(async_st)
               return
@@ -6028,6 +6077,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               aconn.lock_base = vm.lock_base
               aconn.lock_proof = vm.lock_proof
               record_seen_member(st.seen_members, vm.session.workspace, vm.session.user_sub, seen_member_session_key(vm.sid_claim, aconn.conn_id), vm.session.email, vm.session.role, vm.iat, vm.sid_claim, vm.session.expires_unix)
+              sync_conn_sse_role(st, aconn, vm.session)
               let reply = build_member_renew_reply(
                 ctx.cloud,
                 st.core.config.station_id,
@@ -6756,6 +6806,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         // - If `stream.open` arrives with no active op, decodes and immediately `stream.close`s.
         if kind == LIVE_OP_TOK_HTTP_OPEN
         || kind == LIVE_OP_TOK_HTTP_READ
+        || kind == ACCOUNTS_TOK_HTTP_OPEN
+        || kind == ACCOUNTS_TOK_HTTP_READ
         || kind == W17E4D_TOK_UPDATE_FEED_OPEN
         || kind == W17E4D_TOK_UPDATE_FEED_READ {
           let mut handled = false
@@ -6767,7 +6819,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 match step_async_admin_http_done(ctx, st, kind, async_st, d) {
                   Some(resp) => {
                     astream.mode = AdminStreamMode::Done
-                    send_admin_resp_and_finish(ctx, sid, resp)
+                    if sid < 0L {
+                      st.admin_streams.remove(sid)
+                    } else {
+                      send_admin_resp_and_finish(ctx, sid, resp)
+                    }
                   }
                   None => ()
                 }
@@ -6775,7 +6831,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               _ => ()
             }
           }
-          if !handled && (kind == LIVE_OP_TOK_HTTP_OPEN || kind == W17E4D_TOK_UPDATE_FEED_OPEN) {
+          if !handled && (kind == LIVE_OP_TOK_HTTP_OPEN || kind == ACCOUNTS_TOK_HTTP_OPEN || kind == W17E4D_TOK_UPDATE_FEED_OPEN) {
             close_orphaned_async_stream_open(ctx, d)
           }
           return
@@ -8778,7 +8834,18 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       mcp_cb_cell[0] = Some(mcp_cb)
       let now0 = host_shim::now_ms()
       let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
-      let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, browser, seen_members, managed_mcp=Some(managed_mcp), live_runners=Some(live_runners))
+      let no_browser_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-browser"])
+      let accounts_logins = station_whole::AccountsLoginManager::production(no_browser_dir=Some(no_browser_dir))
+      if station_sys::os_name() == "darwin" {
+        let nk_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-keychain"])
+        if station_sys::mkdir_p(nk_dir) {
+          let sec_path = nodepath::join(ctx.sep, [nk_dir, "security"])
+          if station_sys::write_file_mode(sec_path, station_drivers::NO_KEYCHAIN_STUB.to_bytes(), mode=493) {
+            accounts_logins.file_creds_stub_dir = Some(nk_dir)
+          }
+        }
+      }
+      let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp), live_runners=Some(live_runners))
       let ways_store = build_daemon_ways_store(ctx)
       let move_sched = build_daemon_move_scheduler(core)
       wire_daemon_mcp_remote_system(ctx, core, logins, ways_store, move_sched, mcp_defer_capture, remote_outbox)
@@ -8797,6 +8864,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         devices: devices,
         terminals: terminals,
         logins: logins,
+        accounts_logins: accounts_logins,
+        quota_generations: Map::new(),
+        quota_req_seq: Map::new(),
+        quota_applied_seq: Map::new(),
+        claude_refresh_inflight: Map::new(),
         browser: browser,
         dsb: dsb,
         connects: connects,
@@ -8841,6 +8913,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         continuation_cursor_seq: 0L,
         continuation_next_tick_ms: 0L,
         next_durable_op_id: 1L,
+        bg_sids: BgSidAllocator::new(),
       }
       core.api.hooks.resolved_update_channel = Some(fn() -> String {
         resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
@@ -10505,6 +10578,35 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           if st.terminals.handle_sys_event(ev_id, sev, now_sys) {
             return
           }
+          if station_whole::is_accounts_live_event_id(ev_id) {
+            let (handled, changed) = st.accounts_logins.handle_sys_event(ev_id, sev)
+            let done_pids = st.accounts_logins.take_completed_profiles()
+            for dpi in 0..<done_pids.length() {
+              let pid = done_pids[dpi]
+              // Post-login `afterSignIn`: advance per-profile quota generation so stale pre-login reads
+              // cannot overwrite the fresh sign-in, clear stale blocked/unavailable status, and mark pace dirty.
+              let prev_g = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
+              st.quota_generations.set(pid, prev_g + 1L)
+              match st.core.store.require_open() {
+                Ok(sst) => {
+                  let _ = sst.db.run(
+                    "UPDATE profile_status SET quota_json = NULL, quota_at = NULL WHERE profile = ?1",
+                    [base_codec::json_str(pid)],
+                  )
+                }
+                Err(_) => ()
+              }
+              st.core.api.hooks.pace_cache.mark_quotas_dirty()
+              st.core.api.events.overview_changed("profiles")
+              trigger_post_login_profile_quota(ctx, st, pid)
+            }
+            if changed {
+              st.core.api.events.overview_changed("profiles")
+            }
+            if handled {
+              return
+            }
+          }
           if st.logins.handle_sys_event(ev_id, sev, now_sys) {
             return
           }
@@ -10594,7 +10696,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                   if now >= async_st.deadline_ms {
                     cancel_async_admin_op(ctx, st, async_st)
                     astream.mode = AdminStreamMode::Done
-                    send_admin_resp_and_finish(ctx, asid, station_api::json_error(504, "request timed out"))
+                    if asid < 0L {
+                      st.admin_streams.remove(asid)
+                    } else {
+                      send_admin_resp_and_finish(ctx, asid, station_api::json_error(504, "request timed out"))
+                    }
                   }
                 }
                 AdminStreamMode::WaitingLinkPreview(lp) if now >= lp.deadline_ms => {
@@ -10631,6 +10737,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           let _ = st.devices.adb_runner.tick(now)
           let _ = st.terminals.tick(now)
           let _ = st.logins.tick(now)
+          if st.accounts_logins.tick(now) {
+            st.core.api.events.overview_changed("profiles")
+          }
           flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox)
           sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
           dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
@@ -11030,6 +11139,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           st.adopted_runners.clear()
           st.adopted_runner_by_sock.clear()
+          st.accounts_logins.stop_all()
           st.admin_conns.clear()
           st.drive_rpc_puts.clear()
           st.rig_put_streams.clear()

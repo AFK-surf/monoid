@@ -264,10 +264,90 @@ pub struct ProfileOverviewInput {
   pub models : Array[String]
   pub api_key : Option[String]
   pub refresh_token : Option[String]
+  pub quota : Option[base_codec::Json]
+  pub login : Option[base_codec::Json]
+  pub runtimes : Array[String]
+  pub access_kind : String
+  pub access_provider : Option[String]
+  pub access_endpoint : Option[String]
+  pub access_protocol : Option[String]
+  pub access_login : Bool
+  pub enabled : Bool
+  pub machine : Bool
+  pub model : Option[String]
+  pub home : String
+  pub serves : Bool
 }
 
-/// Sanitize account profiles: expose only `hasKey` / masked hint, NEVER raw `apiKey` or `refreshToken`.
-pub fn sanitize_profiles(profiles : Array[ProfileOverviewInput]) -> base_codec::Json {
+pub fn ProfileOverviewInput::minimal(
+  id : String,
+  runtime : String,
+  label : String,
+  status : String,
+  models : Array[String],
+) -> ProfileOverviewInput {
+  ProfileOverviewInput::{
+    id: id,
+    runtime: runtime,
+    label: label,
+    status: status,
+    models: models,
+    api_key: None,
+    refresh_token: None,
+    quota: None,
+    login: None,
+    runtimes: if runtime.length() > 0 { [runtime] } else { [] },
+    access_kind: "subscription",
+    access_provider: None,
+    access_endpoint: None,
+    access_protocol: None,
+    access_login: false,
+    enabled: true,
+    machine: false,
+    model: None,
+    home: "homes/" + id,
+    serves: true,
+  }
+}
+
+/// Redact a `LoginJob` JSON object for non-manager / read-only viewers:
+/// managers see full interactive sign-in fields (`url`, `userCode`, `error`); non-managers NEVER see
+/// authorize URLs, one-time device codes, OAuth tokens, or raw CLI stdout/stderr error tails.
+pub fn redact_login_job_json(job : base_codec::Json, manages : Bool, lang : Lang = Lang::En) -> base_codec::Json {
+  if manages {
+    return job
+  }
+  let redacted_err = match lang {
+    Lang::Zh => "登录失败"
+    Lang::En => "sign-in failed"
+  }
+  match job {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut i = 0
+      while i < fs.length() {
+        let (k, v) = fs[i]
+        if k == "url" || k == "userCode" {
+          out.push((k, base_codec::json_null()))
+        } else if k == "error" {
+          match v {
+            base_codec::Json::Null => out.push((k, base_codec::json_null()))
+            _ => out.push((k, base_codec::json_str(redacted_err)))
+          }
+        } else {
+          out.push((k, v))
+        }
+        i = i + 1
+      }
+      base_codec::json_obj(out)
+    }
+    _ => base_codec::json_null()
+  }
+}
+
+/// Sanitize account profiles for a specific viewer role: expose only `hasKey` / masked hint,
+/// NEVER raw `apiKey` or `refreshToken`, and redact `login.url`/`login.userCode` for non-managers.
+pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], manages : Bool, lang : Lang = Lang::En) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   let mut i = 0
   while i < profiles.length() {
@@ -278,30 +358,78 @@ pub fn sanitize_profiles(profiles : Array[ProfileOverviewInput]) -> base_codec::
       models_json.push(base_codec::json_str(p.models[mi]))
       mi = mi + 1
     }
+    let runtimes_json : Array[base_codec::Json] = []
+    let mut ri = 0
+    while ri < p.runtimes.length() {
+      runtimes_json.push(base_codec::json_str(p.runtimes[ri]))
+      ri = ri + 1
+    }
     let has_key = match p.api_key {
       Some(k) => k.length() > 0
       None => false
     }
+    let masked_key = match p.api_key {
+      Some(k) if k.length() > 0 => mask_secret(k)
+      _ => ""
+    }
+    let display_name = if p.label.length() > 0 { p.label } else { p.id }
+    let wire_access_kind = if p.access_kind == "api-provider" {
+      "env"
+    } else if p.access_kind.length() > 0 {
+      p.access_kind
+    } else {
+      "subscription"
+    }
+    let access_obj = base_codec::json_obj([
+      ("kind", base_codec::json_str(wire_access_kind)),
+      ("key", base_codec::json_str(masked_key)),
+      ("provider", match p.access_provider { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }),
+      ("endpoint", match p.access_endpoint { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }),
+      ("protocol", match p.access_protocol { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }),
+      ("service", base_codec::json_null()),
+      ("login", base_codec::json_bool(p.access_login)),
+    ])
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(p.id)),
-      ("runtime", base_codec::json_str(p.runtime)),
-      ("label", base_codec::json_str(p.label)),
+      ("name", base_codec::json_str(display_name)),
+      ("label", base_codec::json_str(display_name)),
+      ("runtime", if p.runtime.length() > 0 { base_codec::json_str(p.runtime) } else { base_codec::json_null() }),
+      ("service", base_codec::json_null()),
+      ("runtimes", base_codec::json_arr(runtimes_json)),
+      ("access", access_obj),
+      ("home", base_codec::json_str(p.home)),
+      ("homeExists", base_codec::json_bool(true)),
+      ("model", match p.model { Some(m) if m.length() > 0 => base_codec::json_str(m), _ => base_codec::json_null() }),
       ("status", base_codec::json_str(p.status)),
       ("models", base_codec::json_arr(models_json)),
+      ("named", base_codec::json_arr([])),
+      ("env", base_codec::json_arr([])),
+      ("usedBy", base_codec::json_arr([])),
+      ("machine", base_codec::json_bool(p.machine)),
+      ("enabled", base_codec::json_bool(p.enabled)),
+      ("serves", base_codec::json_bool(p.serves)),
       ("hasKey", base_codec::json_bool(has_key)),
     ]
-    match p.api_key {
-      Some(k) => {
-        if k.length() > 0 {
-          fields.push(("keyHint", base_codec::json_str(mask_secret(k))))
-        }
-      }
+    if has_key {
+      fields.push(("keyHint", base_codec::json_str(masked_key)))
+    }
+    match p.quota {
+      Some(q) => fields.push(("quota", q))
+      None => fields.push(("quota", base_codec::json_null()))
+    }
+    match p.login {
+      Some(l) => fields.push(("login", redact_login_job_json(l, manages, lang=lang)))
       None => ()
     }
     out.push(base_codec::json_obj(fields))
     i = i + 1
   }
   base_codec::json_arr(out)
+}
+
+/// Sanitize account profiles (defaults to non-manager redaction for safety).
+pub fn sanitize_profiles(profiles : Array[ProfileOverviewInput]) -> base_codec::Json {
+  sanitize_profiles_for_viewer(profiles, false)
 }
 
 pub struct ConnectOverviewInput {
@@ -566,8 +694,8 @@ pub fn build_overview_in_round(
     base_codec::json_obj(drive_fields)
   })
 
-  let profiles_json = round_cached(round, "ws:profiles:" + ws_scope, fn() -> base_codec::Json {
-    sanitize_profiles(input.profiles)
+  let profiles_json = round_cached(round, "ws:profiles:" + ws_scope + "\u{0}" + mgr_scope, fn() -> base_codec::Json {
+    sanitize_profiles_for_viewer(input.profiles, viewer.manages_station())
   })
   let archiving_json = round_cached(round, "mgr:archiving:" + mgr_scope, fn() -> base_codec::Json {
     base_codec::json_obj([

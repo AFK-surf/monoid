@@ -44,10 +44,18 @@ pub fn viewer_device_str(viewer : Viewer) -> String {
   }
 }
 
-/// Per-device overview identity (`#9013`): per-device fields (`device`, `lockDevice`, `lockId`) belong
-/// to each device alone.
+/// Per-device, per-privilege overview identity (`#9013` + Wave 17E-4C R2):
+/// per-device fields (`device`, `lockDevice`, `lockId`) belong to each device alone, and privilege
+/// tier (`mgr`/`mem`/`ro`) is included so a downgraded member NEVER receives manager login data.
 pub fn overview_key(viewer : Viewer, lang : Lang) -> String {
-  viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang.code() + "\u{0}" + viewer_device_str(viewer)
+  let priv_tag = if viewer.manages_station() {
+    "mgr"
+  } else if viewer.is_read_only() {
+    "ro"
+  } else {
+    "mem"
+  }
+  viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang.code() + "\u{0}" + viewer_device_str(viewer) + "\u{0}" + priv_tag
 }
 
 /// Whether `to` matches a stream belonging to `(viewer, lang)`.
@@ -964,7 +972,7 @@ pub fn serialize_overview_patch(
 /// Active SSE client subscription with `heldWaits` backpressure queue and `overviewPatch` opt-in.
 pub struct SseClient {
   pub id : Int
-  pub viewer : Viewer
+  pub mut viewer : Viewer
   pub lang : Lang
   pub host : Bool
   pub running : Bool
@@ -1154,6 +1162,53 @@ pub fn EventsHub::get_client(self : EventsHub, id : Int) -> Option[SseClient] {
     i = i + 1
   }
   None
+}
+
+/// Immediately re-project an active SSE client's viewer on live role/lock change (Wave 17E-4C R3 P1-1):
+/// clears any pending outbox frames from the prior privilege tier and forces a fresh overview push
+/// under the new `overview_key`, so a downgraded manager NEVER receives privileged login URLs or codes.
+pub fn EventsHub::update_client_viewer(self : EventsHub, id : Int, next_viewer : Viewer) -> Bool {
+  match self.get_client(id) {
+    Some(c) if !c.closed => {
+      let old_key = overview_key(c.viewer, c.lang)
+      let new_key = overview_key(next_viewer, c.lang)
+      if old_key != new_key || c.viewer.manages_station() != next_viewer.manages_station() || c.viewer.is_read_only() != next_viewer.is_read_only() {
+        c.viewer = next_viewer
+        c.outbox.clear()
+        self.overview_told_seq.remove(old_key)
+        self.overview_told_seq.remove(new_key)
+        match self.overview_missed.get(old_key) {
+          Some(old_xs) => {
+            let kept : Array[Int] = []
+            for oi in 0..<old_xs.length() {
+              if old_xs[oi] != c.id {
+                kept.push(old_xs[oi])
+              }
+            }
+            if kept.length() == 0 {
+              let _ = self.overview_missed.remove(old_key)
+            } else {
+              self.overview_missed.set(old_key, kept)
+            }
+          }
+          None => ()
+        }
+        let missed = match self.overview_missed.get(new_key) {
+          Some(xs) => xs
+          None => {
+            let xs : Array[Int] = []
+            self.overview_missed.set(new_key, xs)
+            xs
+          }
+        }
+        missed.push(c.id)
+        self.overview_changed("role")
+        return true
+      }
+      false
+    }
+    _ => false
+  }
 }
 
 fn EventsHub::delete_overview_told(self : EventsHub, ok : String) -> Unit {
@@ -1419,7 +1474,7 @@ fn EventsHub::emit_overview(
   let mut i = 0
   while i < self.clients.length() {
     let c = self.clients[i]
-    if !c.closed && is_event_for(to, c.viewer, c.lang, self.seen_store, self.in_vault) {
+    if !c.closed && overview_key(c.viewer, c.lang) == ok && is_event_for(to, c.viewer, c.lang, self.seen_store, self.in_vault) {
       let mut is_missed = false
       let mut mi = 0
       while mi < missed_ids.length() {
@@ -1611,12 +1666,12 @@ pub fn EventsHub::flush_overviews(
           self.delete_overview_told(ok)
           self.clear_overview_counts_later(Some(ok))
           suppressed = suppressed + 1
-          if missed_ids.length() > 0 && self.overview_told_seq.contains(ok) {
+          if missed_ids.length() > 0 {
             let active : Array[SseClient] = []
             let mut mi = 0
             while mi < missed_ids.length() {
               match self.get_client(missed_ids[mi]) {
-                Some(mc) => if !mc.closed { active.push(mc) }
+                Some(mc) => if !mc.closed && overview_key(mc.viewer, mc.lang) == ok { active.push(mc) }
                 None => ()
               }
               mi = mi + 1
@@ -1665,7 +1720,7 @@ pub fn EventsHub::flush_overviews(
               let mut k = 0
               while k < self.clients.length() {
                 let c = self.clients[k]
-                if !c.closed && is_event_for(to, c.viewer, c.lang, self.seen_store, self.in_vault) {
+                if !c.closed && overview_key(c.viewer, c.lang) == ok && is_event_for(to, c.viewer, c.lang, self.seen_store, self.in_vault) {
                   match_count = match_count + 1
                   if c.overview_patch {
                     has_patch = true

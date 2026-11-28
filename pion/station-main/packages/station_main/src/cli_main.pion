@@ -436,6 +436,9 @@ fn build_cli_ops_fs(_os : station_ops::PlatformOs, sep : String) -> station_ops:
         Err(station_sys::StrictReadErr::PermissionDenied) => {
           Err(station_ops::FsErr::PermissionDenied("EACCES: " + path))
         }
+        Err(station_sys::StrictReadErr::TooLarge) => {
+          Err(station_ops::FsErr::Other("file too large: " + path))
+        }
         Err(station_sys::StrictReadErr::Other) => {
           Err(station_ops::FsErr::Other("read failed: " + path))
         }
