@@ -35,8 +35,8 @@ pub let MOVE_PAGE_MAX : Int = 200
 pub let MCP_DEFERRED_DEFAULT_TIMEOUT_MS : Int64 = 30000L
 /// Per-chunk idle deadline for `station_file` streaming transfers (supports slow 1 GiB transfers without total-time timeout).
 pub let MCP_FILE_CHUNK_IDLE_MS : Int64 = 120000L
-/// Disjoint event_id base for async file fsync+close workers (`9L << 32`).
-pub let MCP_FSYNC_EVENT_BASE : Int64 = 9L << 32
+/// Disjoint event_id base for async file fsync+close workers (`12L << 32`, clear of `1..11 << 32`).
+pub let MCP_FSYNC_EVENT_BASE : Int64 = 12L << 32
 /// Cap JSON-RPC tool reply text at 3 MiB so HTTP responses stay well under the 4 MiB frame limit.
 pub let MCP_MAX_REPLY_BYTES : Int = 3145728
 
