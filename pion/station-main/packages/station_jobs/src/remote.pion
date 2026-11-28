@@ -236,6 +236,61 @@ pub struct RemoteSweepReport {
   pub budget_evicted_rooms : Array[String]
 }
 
+let SYNC_ENTRIES_CACHE_MAX : Int = 8
+
+struct SyncEntriesCacheItem {
+  sync_dir : String
+  sid : String
+  kind : String
+  entries : Array[base_codec::Json]
+}
+
+fn sift_down_strings(arr : Array[String], start : Int, end : Int) -> Unit {
+  let mut root = start
+  while true {
+    let left = root * 2 + 1
+    if left >= end {
+      break
+    }
+    let mut swap = root
+    if arr[swap] < arr[left] {
+      swap = left
+    }
+    let right = left + 1
+    if right < end && arr[swap] < arr[right] {
+      swap = right
+    }
+    if swap == root {
+      break
+    }
+    let tmp = arr[root]
+    arr[root] = arr[swap]
+    arr[swap] = tmp
+    root = swap
+  }
+}
+
+/// Sorts `arr` lexicographically ascending in place in O(N log N) worst-case time and O(1) extra space.
+pub fn sort_strings_asc(arr : Array[String]) -> Unit {
+  let n = arr.length()
+  if n <= 1 {
+    return
+  }
+  let mut start = n / 2 - 1
+  while start >= 0 {
+    sift_down_strings(arr, start, n)
+    start = start - 1
+  }
+  let mut end = n - 1
+  while end > 0 {
+    let tmp = arr[end]
+    arr[end] = arr[0]
+    arr[0] = tmp
+    sift_down_strings(arr, 0, end)
+    end = end - 1
+  }
+}
+
 pub struct RemoteManager {
   pub root : String
   pub fs : FsPort
@@ -254,6 +309,7 @@ pub struct RemoteManager {
   pub pending_db_reconcile : Map[String, Bool]
   pub mut can_start : Option[(String, String, String) -> Bool]
   mut tombstone_seq : Int64
+  mut sync_entries_cache : Array[SyncEntriesCacheItem]
 }
 
 pub fn RemoteManager::new(
@@ -287,7 +343,107 @@ pub fn RemoteManager::new(
     pending_db_reconcile: Map::new(),
     can_start: None,
     tombstone_seq: 0.to_int64(),
+    sync_entries_cache: [],
   }
+}
+
+/// Caches sorted `[[path, hash, mode], ...]` sync entries for `(sync_dir, sid, kind)` with a bounded LRU cap.
+pub fn RemoteManager::put_sync_entries_cache(
+  self : RemoteManager,
+  sync_dir : String,
+  sid : String,
+  kind : String,
+  entries : Array[base_codec::Json],
+) -> Unit {
+  let kept : Array[SyncEntriesCacheItem] = []
+  for i in 0..<self.sync_entries_cache.length() {
+    let it = self.sync_entries_cache[i]
+    if !(it.sync_dir == sync_dir && it.kind == kind) {
+      kept.push(it)
+    }
+  }
+  while kept.length() >= SYNC_ENTRIES_CACHE_MAX {
+    let trimmed : Array[SyncEntriesCacheItem] = []
+    for i in 1..<kept.length() {
+      trimmed.push(kept[i])
+    }
+    kept.clear()
+    for i in 0..<trimmed.length() {
+      kept.push(trimmed[i])
+    }
+  }
+  kept.push(SyncEntriesCacheItem::{ sync_dir: sync_dir, sid: sid, kind: kind, entries: entries })
+  self.sync_entries_cache = kept
+}
+
+/// Looks up cached sorted sync entries for `(sync_dir, sid, kind)` and refreshes LRU position on hit.
+pub fn RemoteManager::get_sync_entries_cache(
+  self : RemoteManager,
+  sync_dir : String,
+  sid : String,
+  kind : String,
+) -> Option[Array[base_codec::Json]] {
+  let n = self.sync_entries_cache.length()
+  let mut found = -1
+  for i in 0..<n {
+    let it = self.sync_entries_cache[i]
+    if it.sync_dir == sync_dir && it.sid == sid && it.kind == kind {
+      found = i
+      break
+    }
+  }
+  if found < 0 {
+    return None
+  }
+  let hit = self.sync_entries_cache[found]
+  if found != n - 1 {
+    let reordered : Array[SyncEntriesCacheItem] = []
+    for i in 0..<n {
+      if i != found {
+        reordered.push(self.sync_entries_cache[i])
+      }
+    }
+    reordered.push(hit)
+    self.sync_entries_cache = reordered
+  }
+  Some(hit.entries)
+}
+
+/// Evicts all cached sync entries belonging to `sync_dir`.
+pub fn RemoteManager::evict_sync_entries_cache(
+  self : RemoteManager,
+  sync_dir : String,
+) -> Unit {
+  if self.sync_entries_cache.length() == 0 {
+    return
+  }
+  let kept : Array[SyncEntriesCacheItem] = []
+  for i in 0..<self.sync_entries_cache.length() {
+    let it = self.sync_entries_cache[i]
+    if it.sync_dir != sync_dir {
+      kept.push(it)
+    }
+  }
+  self.sync_entries_cache = kept
+}
+
+/// Evicts all cached sync entries under `dir_prefix` (e.g. a closed session room directory).
+pub fn RemoteManager::evict_sync_entries_cache_prefix(
+  self : RemoteManager,
+  dir_prefix : String,
+) -> Unit {
+  if self.sync_entries_cache.length() == 0 {
+    return
+  }
+  let with_sep = dir_prefix + self.fs.sep
+  let kept : Array[SyncEntriesCacheItem] = []
+  for i in 0..<self.sync_entries_cache.length() {
+    let it = self.sync_entries_cache[i]
+    if it.sync_dir != dir_prefix && !it.sync_dir.starts_with(with_sep) {
+      kept.push(it)
+    }
+  }
+  self.sync_entries_cache = kept
 }
 
 enum TombstoneOutcome {
@@ -1027,7 +1183,9 @@ pub fn RemoteManager::invalidate_mirror_sync(
     }
     None => ()
   }
-  let _ = (self.fs.remove_dir_all)(self.mirror_sync_dir(room_id, mname))
+  let sdir = self.mirror_sync_dir(room_id, mname)
+  self.evict_sync_entries_cache(sdir)
+  let _ = (self.fs.remove_dir_all)(sdir)
 }
 
 /// Returns `true` iff `mname` currently has an active, consistent sync generation:
@@ -1220,6 +1378,7 @@ pub fn RemoteManager::end_mirror_sync(
 ) -> Unit {
   match task.mirror_name {
     Some(mname) => {
+      self.evict_sync_entries_cache(self.mirror_sync_dir(task.room_id, mname))
       let mk = mirror_compound_key(task.room_id, mname)
       match self.mirrors_map.get(mk) {
         Some(m) => {
@@ -1267,6 +1426,7 @@ fn RemoteManager::sync_complete(
   }
   match task.mirror_name {
     Some(mname) => {
+      self.evict_sync_entries_cache(self.mirror_sync_dir(task.room_id, mname))
       let mk = mirror_compound_key(task.room_id, mname)
       match self.mirrors_map.get(mk) {
         Some(m) => {
@@ -3975,16 +4135,8 @@ pub fn visit_files_recursive(
           Some(ns) => ns
           None => return Ok(())
         }
-        // Sort names lexicographically (insertion sort).
-        for i in 1..<names.length() {
-          let cur = names[i]
-          let mut j = i - 1
-          while j >= 0 && names[j] > cur {
-            names[j + 1] = names[j]
-            j = j - 1
-          }
-          names[j + 1] = cur
-        }
+        // Sort names lexicographically in O(N log N).
+        sort_strings_asc(names)
         let mut base = rel
         while base.ends_with("/") && base.length() > 0 {
           base = sj_slice_str(base, 0, base.length() - 1)
@@ -4109,6 +4261,7 @@ pub fn RemoteManager::close_session_room(
   let _ = self.cancel_session_tasks(workspace, source_station, source_session, now_ms)
   let rid = remote_room_id_v2(workspace, source_station, source_session)
   let room_dir = nodepath::join(self.fs.sep, [self.root, "sessions", rid])
+  self.evict_sync_entries_cache_prefix(room_dir)
   match self.tombstone_dir(room_dir, now_ms) {
     TombstoneOutcome::Renamed(tomb) => {
       match self.rooms.get(rid) {

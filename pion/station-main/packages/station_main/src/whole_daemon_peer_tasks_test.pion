@@ -3110,3 +3110,331 @@ test "w17j daemon: Node handover mirror.json + work/<m> adoption runs sync.begin
     Err(e) => panic("w17j R2 sync.begin after clean failed: " + e)
   }
 }
+
+test "w17l: sort_strings_asc heapsort + 12000-entry json_to_sorted_entries fast-path and fallback" {
+  let empty : Array[String] = []
+  station_jobs::sort_strings_asc(empty)
+  if empty.length() != 0 {
+    panic("expected empty array")
+  }
+  let one = ["solo"]
+  station_jobs::sort_strings_asc(one)
+  if one[0] != "solo" {
+    panic("expected solo")
+  }
+  let dups = ["b", "a", "c", "a", "b", ""]
+  station_jobs::sort_strings_asc(dups)
+  if dups[0] != "" || dups[1] != "a" || dups[2] != "a" || dups[3] != "b" || dups[4] != "b" || dups[5] != "c" {
+    panic("unexpected duplicate sort order")
+  }
+  // 12,000 pseudo-shuffled repository paths (reproduces live monoid worktree mirror scale).
+  let n = 12000
+  let m : Map[String, base_codec::Json] = Map::new()
+  let h = "0123456789abcdef0123456789abcdef01234567"
+  for i in 0..<n {
+    let idx = (i * 7919 + 104729) % n
+    let p_dir = (idx / 200).to_string()
+    let s_dir = ((idx / 20) % 10).to_string()
+    let fname = idx.to_string()
+    let rel = "pkg_" + p_dir + "/sub_" + s_dir + "/file_" + fname + ".pion"
+    m.set(rel, base_codec::json_arr([base_codec::json_str(h), base_codec::json_str("100644")]))
+  }
+  let (obj_j, entries_a) = files_map_to_json_and_entries(m)
+  if entries_a.length() != n {
+    panic("expected 12000 sorted entries, got " + entries_a.length().to_string())
+  }
+  // Verify strictly ascending order across all 12,000 entries.
+  let mut prev = ""
+  for i in 0..<entries_a.length() {
+    let cur = match entries_a[i] {
+      base_codec::Json::Arr(t) => match t[0] { base_codec::Json::Str(s) => s; _ => "" }
+      _ => ""
+    }
+    if i > 0 && !(prev < cur) {
+      panic("entries not strictly sorted at " + i.to_string() + ": " + prev + " >= " + cur)
+    }
+    prev = cur
+  }
+  // Fast-path (`json_to_sorted_entries` on already-sorted `Json::Obj`) must match 1:1.
+  let entries_fast = json_to_sorted_entries(obj_j)
+  if entries_fast.length() != n {
+    panic("fast-path entry count mismatch")
+  }
+  if base_codec::json_stringify(entries_fast[0]) != base_codec::json_stringify(entries_a[0])
+  || base_codec::json_stringify(entries_fast[n - 1]) != base_codec::json_stringify(entries_a[n - 1]) {
+    panic("fast-path endpoints mismatch")
+  }
+  // Unsorted object + legacy array fallback must produce identical sorted output.
+  let unsorted = base_codec::json_obj([
+    ("z/b.txt", base_codec::json_arr([base_codec::json_str(h), base_codec::json_str("100644")])),
+    ("a/a.txt", base_codec::json_arr([base_codec::json_str(h), base_codec::json_str("100755")])),
+    ("m/c.txt", base_codec::json_arr([base_codec::json_str(h), base_codec::json_str("100644")])),
+  ])
+  let sorted_fb = json_to_sorted_entries(unsorted)
+  if sorted_fb.length() != 3 {
+    panic("expected 3 entries from unsorted fallback")
+  }
+  let legacy_arr = base_codec::json_arr([
+    base_codec::json_arr([base_codec::json_str("z/b.txt"), base_codec::json_str(h), base_codec::json_str("100644")]),
+    base_codec::json_arr([base_codec::json_str("a/a.txt"), base_codec::json_str(h), base_codec::json_str("100755")]),
+    base_codec::json_arr([base_codec::json_str("m/c.txt"), base_codec::json_str(h), base_codec::json_str("100644")]),
+  ])
+  let sorted_leg = json_to_sorted_entries(legacy_arr)
+  if base_codec::json_stringify(base_codec::json_arr(sorted_fb)) != base_codec::json_stringify(base_codec::json_arr(sorted_leg)) {
+    panic("unsorted obj vs legacy arr fallback mismatch")
+  }
+}
+
+test "w17l: sync.manifest/base LRU cache (zero redundant reads), handover miss reload, lstat dedup, and commit invalidation" {
+  let now_ref = [880000L]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let sync_json_reads = [0]
+  let lstat_calls = [0]
+  let tracked_fs = station_jobs::FsPort::{
+    ..base_fs,
+    read_file: fn(p : String) -> Option[String] {
+      if p.ends_with("/actual.json") || p.ends_with("/base.json") {
+        sync_json_reads[0] = sync_json_reads[0] + 1
+      }
+      (base_fs.read_file)(p)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      lstat_calls[0] = lstat_calls[0] + 1
+      (base_fs.lstat)(p)
+    },
+  }
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, tracked_fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+
+  // Prepare mirrored task `repo-perf`
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-perf")),
+      ("key", base_codec::json_str("k-perf")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("perf")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-perf")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    880000L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17l prepare failed: " + e)
+  }
+
+  // Seed 1,200 tracked files across 20 4-level directories (`a/b/c/d_00/f_00.txt` .. `d_19/f_59.txt`)
+  // directly into mirror & manifest so `sync.begin` scans all 1,200 files.
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-perf", "k-perf") {
+    Some(r) => r
+    None => panic("missing prepared record")
+  }
+  let mirror_dir = core.remote.task_base_dir(rec)
+  let room_dir = nodepath::join("/", [core.remote.root, "sessions", rec.room_id])
+  let manifest_path = nodepath::join("/", [room_dir, "mirrors", "repo-perf.json"])
+  let sync_dir = core.remote.mirror_sync_dir(rec.room_id, "repo-perf")
+  let content = "x\n".to_bytes()
+  let blob_h = w17f1_git_blob_sha1(content)
+  let manifest_files : Map[String, base_codec::Json] = Map::new()
+  for d in 0..<20 {
+    let dname = if d < 10 { "d_0" + d.to_string() } else { "d_" + d.to_string() }
+    for f in 0..<60 {
+      let fname = if f < 10 { "f_0" + f.to_string() } else { "f_" + f.to_string() }
+      let rel = "a/b/c/" + dname + "/" + fname + ".txt"
+      let abs = nodepath::join("/", [mirror_dir, rel])
+      let _ = (base_fs.write_file_mode)(abs, content, 420, false)
+      let st = match (base_fs.lstat)(abs) {
+        Some(s) => s
+        None => panic("missing seeded file")
+      }
+      manifest_files.set(
+        rel,
+        base_codec::json_arr([
+          base_codec::json_str(blob_h),
+          base_codec::json_str("100644"),
+          base_codec::json_int64(st.size),
+          base_codec::json_int64(st.mtime_ms),
+          base_codec::json_int64(st.ino),
+          base_codec::json_int64(st.mtime_ms),
+        ]),
+      )
+    }
+  }
+  let m_json = base_codec::json_stringify(base_codec::json_obj([
+    ("dir", base_codec::json_str("repo-perf")),
+    ("name", base_codec::json_str("repo-perf")),
+    ("version", base_codec::json_int(1)),
+    ("files", files_map_to_json_obj(manifest_files)),
+  ]))
+  let _ = (base_fs.write_file_mode)(manifest_path, m_json.to_bytes(), 384, false)
+
+  // Run `sync.begin` and assert parent directory `lstat` deduplication (1,200 files * 5 ancestors would be >7,200 without memoization; with memoization it is ~1,224).
+  lstat_calls[0] = 0
+  let begin_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-perf")),
+      ("key", base_codec::json_str("k-perf")),
+    ]),
+    None,
+    true,
+    hooks,
+    880010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17l sync.begin failed: " + e)
+  }
+  if lstat_calls[0] > 1400 {
+    panic("expected parent-dir memoized lstat_calls <= 1400 for 1200 files across 20 dirs, got " + lstat_calls[0].to_string())
+  }
+  let sid = json_str_field(begin_rep.json, "id")
+
+  // Page ALL 1,200 entries from `sync.manifest` AND `sync.base` (3 pages each = 6 RPCs):
+  // MUST perform ZERO disk reads of `actual.json`/`base.json`!
+  sync_json_reads[0] = 0
+  let methods = ["sync.manifest", "sync.base"]
+  for mi in 0..<methods.length() {
+    let meth = methods[mi]
+    let mut cursor = 0
+    let mut total = 0
+    let mut prev_p = ""
+    while true {
+      let rep = match dispatch_whole_peer_task_rpc(
+        core,
+        "ws-main",
+        "peer-1",
+        base_codec::json_obj([
+          ("method", base_codec::json_str(meth)),
+          ("session", base_codec::json_str("s-perf")),
+          ("key", base_codec::json_str("k-perf")),
+          ("id", base_codec::json_str(sid)),
+          ("after", base_codec::json_int(cursor)),
+        ]),
+        None,
+        true,
+        hooks,
+        880020L,
+      ) {
+        Ok(r) => r
+        Err(e) => panic("w17l " + meth + " failed: " + e)
+      }
+      let page = match base_codec::json_get(rep.json, "entries") {
+        Some(base_codec::Json::Arr(a)) => a
+        _ => panic("missing entries array")
+      }
+      for pi in 0..<page.length() {
+        let p = match page[pi] {
+          base_codec::Json::Arr(t) => match t[0] { base_codec::Json::Str(s) => s; _ => "" }
+          _ => ""
+        }
+        if total > 0 && !(prev_p < p) {
+          panic("out-of-order page entry: " + prev_p + " >= " + p)
+        }
+        prev_p = p
+        total = total + 1
+      }
+      match base_codec::json_get(rep.json, "next") {
+        Some(base_codec::Json::Num(d, _)) => cursor = d.to_int()
+        _ => break
+      }
+    }
+    if total != 1200 {
+      panic("expected 1200 entries for " + meth + ", got " + total.to_string())
+    }
+  }
+  if sync_json_reads[0] != 0 {
+    panic("expected 0 disk reads during cached sync.manifest/base paging, got " + sync_json_reads[0].to_string())
+  }
+
+  // Simulate mid-sync handover cache miss: evict cache, then page all 3 pages of `sync.manifest`.
+  // `actual.json` MUST be read from disk EXACTLY ONCE (page 1 populates cache, pages 2-3 hit cache).
+  core.remote.evict_sync_entries_cache(sync_dir)
+  sync_json_reads[0] = 0
+  let mut cursor2 = 0
+  let mut total2 = 0
+  while true {
+    let rep = match dispatch_whole_peer_task_rpc(
+      core,
+      "ws-main",
+      "peer-1",
+      base_codec::json_obj([
+        ("method", base_codec::json_str("sync.manifest")),
+        ("session", base_codec::json_str("s-perf")),
+        ("key", base_codec::json_str("k-perf")),
+        ("id", base_codec::json_str(sid)),
+        ("after", base_codec::json_int(cursor2)),
+      ]),
+      None,
+      true,
+      hooks,
+      880030L,
+    ) {
+      Ok(r) => r
+      Err(e) => panic("w17l handover fallback sync.manifest failed: " + e)
+    }
+    let page = match base_codec::json_get(rep.json, "entries") {
+      Some(base_codec::Json::Arr(a)) => a
+      _ => panic("missing entries")
+    }
+    total2 = total2 + page.length()
+    match base_codec::json_get(rep.json, "next") {
+      Some(base_codec::Json::Num(d, _)) => cursor2 = d.to_int()
+      _ => break
+    }
+  }
+  if total2 != 1200 || sync_json_reads[0] != 1 {
+    panic("expected 1200 entries with exactly 1 disk read after cache eviction, got total=" + total2.to_string() + " reads=" + sync_json_reads[0].to_string())
+  }
+
+  // Complete `sync.commit` (no-op) and verify cache is evicted immediately.
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-perf")),
+      ("key", base_codec::json_str("k-perf")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    880040L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17l sync.commit failed: " + e)
+  }
+  if core.remote.get_sync_entries_cache(sync_dir, sid, "actual") is Some(_) {
+    panic("expected actual cache entry to be evicted after sync.commit")
+  }
+  if core.remote.get_sync_entries_cache(sync_dir, sid, "base") is Some(_) {
+    panic("expected base cache entry to be evicted after sync.commit")
+  }
+
+  // Verify bounded LRU eviction on `RemoteManager` (capacity = 8).
+  for i in 0..<10 {
+    core.remote.put_sync_entries_cache("/sync/d_" + i.to_string(), "sid-1", "actual", [])
+  }
+  if core.remote.get_sync_entries_cache("/sync/d_0", "sid-1", "actual") is Some(_)
+  || core.remote.get_sync_entries_cache("/sync/d_1", "sid-1", "actual") is Some(_) {
+    panic("expected oldest 2 entries evicted past LRU cap 8")
+  }
+  if core.remote.get_sync_entries_cache("/sync/d_9", "sid-1", "actual") is None {
+    panic("expected newest entry retained in LRU cache")
+  }
+}
