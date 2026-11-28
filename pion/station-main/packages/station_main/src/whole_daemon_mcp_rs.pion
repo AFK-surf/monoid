@@ -1449,6 +1449,8 @@ pub fn flush_deferred_mcp_starts(
                   parsed.action,
                   head,
                   body,
+                  force=parsed.force,
+                  reason=parsed.reason,
                 ) {
                   Ok(v) => station_tools::text_reply(base_codec::json_stringify(v))
                   Err(e) => station_tools::error_reply(e)
@@ -1488,7 +1490,7 @@ pub fn flush_deferred_mcp_starts(
                   station_tools::error_reply(
                     "primary station " +
                     intent.peer_name +
-                    " is reachable (answered describe); use station_task for normal operations (pass force: true only if primary tasks/DB are wedged despite answering describe)",
+                    " is reachable (answered describe); use station_task for normal operations (pass force: true with a non-empty reason only if primary tasks/DB are wedged despite answering describe)",
                   ),
                 )
               }

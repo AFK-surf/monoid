@@ -21,6 +21,8 @@ pub struct AuditEntry<'a> {
     pub op: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'a str>,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
@@ -112,6 +114,7 @@ mod tests {
                 admitted: true,
                 op: "diag",
                 summary: Some("ok"),
+                reason: Some("primary wedged"),
                 ok: true,
                 exit_code: None,
                 ms: 3,

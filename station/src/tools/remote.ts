@@ -76,6 +76,7 @@ export const STATION_TOOLS: { name: string; description: string; inputSchema: un
         patch: { type: "object" },
         timeout_ms: { type: "integer" },
         force: { type: "boolean" },
+        reason: { type: "string" },
       },
       required: ["station", "action"],
       additionalProperties: false,

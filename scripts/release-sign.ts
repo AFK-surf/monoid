@@ -28,7 +28,7 @@ import { createReadStream, readFileSync, statSync, writeFileSync } from "node:fs
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGunzip } from "node:zlib";
-import { type Build, type ReleaseIncludedRef, RELEASE_KEYS, keyId, verifySigned } from "../shared/release-signed.ts";
+import { type Build, type ReleaseIncludedRef, type RescueBuild, RELEASE_KEYS, keyId, verifyRescueFeed, verifySigned } from "../shared/release-signed.ts";
 import { storedZip } from "./delta.ts";
 import { writeReleaseIncluded } from "./release-included.ts";
 
@@ -43,7 +43,7 @@ const fail = (why: string): never => {
   process.exit(1);
 };
 const usage = (): never => {
-  console.error("usage: release-sign.ts station OUT --build N --commit SHA [--node VERSION] PLATFORM=ARCHIVE[,NODE_DIST]… | file FILE --kind KIND --build N [--raw RAW] | keygen PRIVATE_FILE");
+  console.error("usage: release-sign.ts station OUT --build N --commit SHA [--node VERSION] PLATFORM=ARCHIVE[,NODE_DIST]… | rescue OUT --build N --commit SHA PLATFORM=FILE[,BUCKET_PATH]… | file FILE --kind KIND --build N [--raw RAW] | keygen PRIVATE_FILE");
   process.exit(2);
 };
 
@@ -157,6 +157,30 @@ switch (positional[0]) {
     const feed = { version, build: n, commit, ...(k ? signed(words, k) : {}) };
     writeFileSync(out, `${JSON.stringify(feed)}\n`);
     console.error(`release-sign: ${out}: ${version}${k ? `, signed by ${keyId(k.raw)}` : ", NOT signed"} (${Object.keys(builds).join(", ")})${included ? ` + ${included.file}` : ""}`);
+    break;
+  }
+  case "rescue": {
+    const out = positional[1] ?? usage();
+    const n = build();
+    const commit = flag("--commit") ?? usage();
+    const given = positional.slice(2).map((g) => /^([a-z0-9-]+)=([^,]+)(?:,(.+))?$/.exec(g) ?? usage());
+    if (given.length === 0) usage();
+    const version = `0.1.${n}`;
+    const builds: Record<string, RescueBuild> = {};
+    const hashed = await Promise.all(given.map(([, , file]) => hashFile(file!)));
+    given.forEach(([, platform, file, bucketPath], i) => {
+      const h = hashed[i]!;
+      if (h.size !== statSync(file!).size) fail(`${file} changed while it was read`);
+      const ext = platform === "win32-x64" ? ".exe" : "";
+      const bucket = bucketPath ?? `rescue/stillfail-rescue-${version}-${platform}${ext}`;
+      builds[platform!] = { file: bucket, sha256: h.sha256, size: h.size };
+    });
+    const k = keyOrNone();
+    const words = { kind: "stillfail-rescue-release" as const, version, build: n, commit, builds };
+    const feed = { version, build: n, commit, ...(k ? signed(words, k) : {}) };
+    if (k) verifyRescueFeed(feed, new Map([[keyId(k.raw), k.raw]]));
+    writeFileSync(out, `${JSON.stringify(feed)}\n`);
+    console.error(`release-sign: ${out}: rescue ${version}${k ? `, signed by ${keyId(k.raw)}` : ", NOT signed"} (${Object.keys(builds).join(", ")})`);
     break;
   }
   case "file": {

@@ -11,12 +11,16 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
+use crate::audit::now_ms;
 use crate::identity::write_atomic_private;
+use crate::lifecycle;
 use crate::proto::{MAX_REQ_BODY_BYTES, MAX_RESP_BODY_BYTES, RequestHead, ResponseHead};
 
 pub const MAX_CONCURRENT_EXEC: usize = 4;
@@ -32,17 +36,32 @@ pub struct OpsContext {
     pub version: &'static str,
     pub started_at: Instant,
     exec_slots: Arc<Semaphore>,
+    shutdown_tx: Option<watch::Sender<bool>>,
 }
 
 impl OpsContext {
     pub fn new(data_dir: PathBuf, rescue_id: String, version: &'static str) -> Self {
+        Self::with_shutdown(data_dir, rescue_id, version, None)
+    }
+
+    pub fn with_shutdown(
+        data_dir: PathBuf,
+        rescue_id: String,
+        version: &'static str,
+        shutdown_tx: Option<watch::Sender<bool>>,
+    ) -> Self {
         Self {
             data_dir,
             rescue_id,
             version,
             started_at: Instant::now(),
             exec_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_EXEC)),
+            shutdown_tx,
         }
+    }
+
+    pub fn installed_version(&self) -> String {
+        lifecycle::read_installed_version(&self.data_dir, self.version)
     }
 }
 
@@ -95,6 +114,7 @@ pub async fn dispatch(ctx: &OpsContext, req: RequestHead, body: Vec<u8>) -> OpOu
         "control.kill_front" => handle_kill_front(ctx).await,
         "control.rollback" => handle_rollback(ctx, &req.args).await,
         "control.service" => handle_service(ctx, &req.args).await,
+        "control.upgrade_rescue" => handle_upgrade_rescue(ctx, &req.args, &body),
         other => OpOutcome::err(format!("unknown op: {other}"), None),
     }
 }
@@ -210,6 +230,8 @@ fn handle_diag(ctx: &OpsContext, args: &Value) -> OpOutcome {
     OpOutcome::ok(
         json!({
             "version": ctx.version,
+            "rescueVersionFile": read_trimmed(&data.join("rescue/VERSION")),
+            "rescueState": lifecycle::load_state(data),
             "rescueId": ctx.rescue_id,
             "rescuePid": std::process::id(),
             "uptimeSec": ctx.started_at.elapsed().as_secs(),
@@ -286,8 +308,13 @@ async fn kill_process_group(child: &mut tokio::process::Child) {
 }
 
 async fn handle_exec(ctx: &OpsContext, args: &Value) -> OpOutcome {
-    let Some(cmd_str) = args.get("cmd").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-        return OpOutcome::err("exec requires non-empty string 'cmd'", None);
+    let Some(cmd_str) = args
+        .get("cmd")
+        .or_else(|| args.get("command"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return OpOutcome::err("exec requires non-empty string 'cmd' or 'command'", None);
     };
     let summary = Some(cmd_str.chars().take(160).collect::<String>());
 
@@ -301,6 +328,11 @@ async fn handle_exec(ctx: &OpsContext, args: &Value) -> OpOutcome {
     let timeout_sec = args
         .get("timeoutSec")
         .and_then(Value::as_u64)
+        .or_else(|| {
+            args.get("timeoutMs")
+                .and_then(Value::as_u64)
+                .map(|ms| ms.div_ceil(1000))
+        })
         .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)
         .clamp(1, MAX_EXEC_TIMEOUT_SECS);
     let max_output = args
@@ -824,6 +856,63 @@ async fn handle_kill_front(ctx: &OpsContext) -> OpOutcome {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn resolve_linux_station_unit(data_dir: &Path) -> String {
+    let unit_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|base| base.join("systemd").join("user"));
+    let want_line = format!("Environment=STILLFAIL_DATA={}", data_dir.display());
+    if let Some(dir) = unit_dir {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with("-station.service") {
+                    if let Ok(body) = fs::read_to_string(entry.path()) {
+                        if body.lines().any(|l| l.trim() == want_line) {
+                            return name;
+                        }
+                    }
+                }
+            }
+        }
+        if dir.join("stillfail-station.service").exists() {
+            return "stillfail-station.service".to_string();
+        }
+        if dir.join("monoid-station.service").exists() {
+            return "monoid-station.service".to_string();
+        }
+    }
+    "stillfail-station.service".to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_station_label(data_dir: &Path) -> String {
+    let want = format!(
+        "<key>STILLFAIL_DATA</key><string>{}</string>",
+        data_dir.display()
+    );
+    if let Some(home) = std::env::var_os("HOME") {
+        let dir = PathBuf::from(home).join("Library/LaunchAgents");
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some(label) = name.strip_suffix(".plist") {
+                    if label.ends_with(".station") {
+                        if let Ok(body) = fs::read_to_string(entry.path()) {
+                            if body.contains(&want) {
+                                return label.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    "fail.still.station".to_string()
+}
+
 async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, String> {
     if !matches!(action, "status" | "restart" | "stop" | "start") {
         return Err(format!("unsupported service action: {action}"));
@@ -838,13 +927,15 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
             .status()
             .await;
         if check.map(|s| s.success()).unwrap_or(false) {
+            let unit = resolve_linux_station_unit(&ctx.data_dir);
             let out = Command::new("systemctl")
-                .args(["--user", action, "stillfail.service"])
+                .args(["--user", action, &unit])
                 .output()
                 .await
                 .map_err(|e| format!("systemctl failed: {e}"))?;
             return Ok(json!({
                 "backend": "systemd-user",
+                "unit": unit,
                 "action": action,
                 "exitCode": out.status.code(),
                 "stdout": String::from_utf8_lossy(&out.stdout),
@@ -855,12 +946,13 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
     #[cfg(target_os = "macos")]
     {
         let uid = unsafe { libc::geteuid() };
-        let label = format!("gui/{uid}/fail.still.station");
+        let svc_label = resolve_macos_station_label(&ctx.data_dir);
+        let label = format!("gui/{uid}/{svc_label}");
         let cmd_args: Vec<String> = match action {
-            "restart" => vec!["kickstart".into(), "-k".into(), label],
-            "status" => vec!["print".into(), label],
-            "stop" => vec!["kill".into(), "SIGTERM".into(), label],
-            "start" => vec!["kickstart".into(), label],
+            "restart" => vec!["kickstart".into(), "-k".into(), label.clone()],
+            "status" => vec!["print".into(), label.clone()],
+            "stop" => vec!["kill".into(), "SIGTERM".into(), label.clone()],
+            "start" => vec!["kickstart".into(), label.clone()],
             _ => unreachable!(),
         };
         let out = Command::new("launchctl")
@@ -870,6 +962,7 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
             .map_err(|e| format!("launchctl failed: {e}"))?;
         return Ok(json!({
             "backend": "launchd",
+            "label": svc_label,
             "action": action,
             "exitCode": out.status.code(),
             "stdout": String::from_utf8_lossy(&out.stdout),
@@ -1004,6 +1097,60 @@ async fn handle_rollback(ctx: &OpsContext, args: &Value) -> OpOutcome {
         Some(format!("rollback {from_ver:?} -> {to_ver:?}")),
         None,
     )
+}
+
+fn handle_upgrade_rescue(ctx: &OpsContext, args: &Value, body: &[u8]) -> OpOutcome {
+    let Some(manifest) = args.get("manifest") else {
+        return OpOutcome::err("control.upgrade_rescue requires signed 'manifest' object", None);
+    };
+    let Some(platform) = lifecycle::current_platform_key() else {
+        return OpOutcome::err("unsupported platform for rescue upgrade", None);
+    };
+    let decoded_buf: Vec<u8>;
+    let binary_bytes: &[u8] = if !body.is_empty() {
+        body
+    } else if let Some(b64) = args.get("binaryBase64").and_then(Value::as_str) {
+        match B64.decode(b64) {
+            Ok(b) => {
+                decoded_buf = b;
+                &decoded_buf
+            }
+            Err(_) => return OpOutcome::err("invalid binaryBase64 for control.upgrade_rescue", None),
+        }
+    } else {
+        return OpOutcome::err("control.upgrade_rescue requires raw body or binaryBase64", None);
+    };
+    let allow_downgrade = args
+        .get("allowDowngrade")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let current_ver = ctx.installed_version();
+    let trusted = lifecycle::trusted_keys_from_env();
+    match lifecycle::apply_verified_upgrade(
+        &ctx.data_dir,
+        &current_ver,
+        platform,
+        manifest,
+        binary_bytes,
+        allow_downgrade,
+        &trusted,
+        now_ms(),
+    ) {
+        Ok(outcome) => {
+            if let Some(tx) = ctx.shutdown_tx.clone() {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let _ = tx.send(true);
+                });
+            }
+            let summary = Some(format!(
+                "upgrade_rescue {} -> {}",
+                outcome.from_version, outcome.to_version
+            ));
+            OpOutcome::ok(json!(outcome), summary, None)
+        }
+        Err(e) => OpOutcome::err(e, Some("upgrade_rescue failed".to_string())),
+    }
 }
 
 #[cfg(test)]

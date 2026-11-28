@@ -1,16 +1,17 @@
 //! Outbound-only iroh mesh server for `stillfail/rescue/1`.
 //! Zero listening TCP ports; authenticates every incoming connection offline via `TrustStore`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::presets::Minimal;
-use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl, SecretKey};
+use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
-use crate::audit::{AuditEntry, AuditLog};
+use crate::audit::{AuditEntry, AuditLog, now_ms};
+use crate::lifecycle::{STABILITY_WINDOW_SECS, mark_stable};
 use crate::ops::{OpsContext, dispatch};
 use crate::proto::{RESCUE_ALPN, read_request, write_response};
 use crate::trust::{Admission, TrustStore};
@@ -21,6 +22,7 @@ const MAX_CONCURRENT_STREAMS_PER_CONN: usize = 8;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const STREAM_IO_TIMEOUT: Duration = Duration::from_secs(620);
 const TRIM_INTERVAL: Duration = Duration::from_secs(60);
+const RELAY_SYNC_INTERVAL: Duration = Duration::from_secs(15);
 const REJECT_AUDIT_WINDOW: Duration = Duration::from_secs(60);
 const REJECT_AUDIT_MAX_PEERS: usize = 256;
 
@@ -93,28 +95,97 @@ pub fn linux_disable_thp() {
     }
 }
 
-fn build_relay_mode(trust: &TrustStore, disable_relays: bool) -> RelayMode {
-    if disable_relays {
-        return RelayMode::Disabled;
-    }
+/// Tracks custom relays currently registered on the live iroh endpoint so `trust.json`
+/// relay updates hot-reload via `insert_relay` / `remove_relay` without rebinding.
+#[derive(Default)]
+pub struct RelayState {
+    pub disabled: bool,
+    pub active: HashSet<RelayUrl>,
+}
+
+fn desired_relays(trust: &TrustStore) -> (HashSet<RelayUrl>, bool) {
     if let Some(snap) = trust.snapshot() {
-        let urls: Vec<RelayUrl> = snap
+        let urls: HashSet<RelayUrl> = snap
             .effective_relays()
             .into_iter()
             .filter_map(|u| u.parse::<RelayUrl>().ok())
             .collect();
-        if !urls.is_empty() {
-            return RelayMode::Custom(RelayMap::from_iter(urls));
-        }
-        if snap.ours_off {
-            return RelayMode::Disabled;
-        }
+        (urls, snap.ours_off)
+    } else {
+        (HashSet::new(), false)
     }
-    RelayMode::Default
 }
 
-pub async fn bind_endpoint(cfg: MeshConfig, trust: &TrustStore) -> Result<Endpoint, String> {
-    let relay_mode = build_relay_mode(trust, cfg.disable_relays);
+fn build_relay_mode(trust: &TrustStore, disable_relays: bool) -> (RelayMode, RelayState) {
+    if disable_relays {
+        return (
+            RelayMode::Disabled,
+            RelayState {
+                disabled: true,
+                active: HashSet::new(),
+            },
+        );
+    }
+    let (urls, ours_off) = desired_relays(trust);
+    if !urls.is_empty() {
+        let mode = RelayMode::Custom(RelayMap::from_iter(urls.iter().cloned()));
+        return (
+            mode,
+            RelayState {
+                disabled: false,
+                active: urls,
+            },
+        );
+    }
+    let mode = if ours_off {
+        RelayMode::Disabled
+    } else {
+        RelayMode::Default
+    };
+    (
+        mode,
+        RelayState {
+            disabled: false,
+            active: HashSet::new(),
+        },
+    )
+}
+
+/// Applies `trust.json` relay additions/removals to the live `Endpoint` without restarting.
+/// Returns `(inserted_count, removed_count)`.
+pub async fn sync_endpoint_relays(
+    endpoint: &Endpoint,
+    trust: &TrustStore,
+    state: &mut RelayState,
+) -> (usize, usize) {
+    if state.disabled {
+        return (0, 0);
+    }
+    let (desired, _ours_off) = desired_relays(trust);
+    let to_add: Vec<RelayUrl> = desired.difference(&state.active).cloned().collect();
+    let to_remove: Vec<RelayUrl> = state.active.difference(&desired).cloned().collect();
+    let mut inserted = 0usize;
+    let mut removed = 0usize;
+    for url in to_add {
+        let _ = endpoint
+            .insert_relay(url.clone(), Arc::new(RelayConfig::from(url.clone())))
+            .await;
+        state.active.insert(url);
+        inserted += 1;
+    }
+    for url in to_remove {
+        let _ = endpoint.remove_relay(&url).await;
+        state.active.remove(&url);
+        removed += 1;
+    }
+    (inserted, removed)
+}
+
+pub async fn bind_endpoint(
+    cfg: MeshConfig,
+    trust: &TrustStore,
+) -> Result<(Endpoint, RelayState), String> {
+    let (relay_mode, relay_state) = build_relay_mode(trust, cfg.disable_relays);
     let mut builder = Endpoint::builder(Minimal)
         .secret_key(cfg.secret_key)
         .alpns(vec![RESCUE_ALPN.to_vec()])
@@ -122,11 +193,13 @@ pub async fn bind_endpoint(cfg: MeshConfig, trust: &TrustStore) -> Result<Endpoi
     if let Some(addr) = cfg.bind_addr {
         builder = builder.bind_addr(addr).map_err(|e| e.to_string())?;
     }
-    builder.bind().await.map_err(|e| e.to_string())
+    let ep = builder.bind().await.map_err(|e| e.to_string())?;
+    Ok((ep, relay_state))
 }
 
 pub async fn serve(
     endpoint: Endpoint,
+    mut relay_state: RelayState,
     trust: Arc<TrustStore>,
     audit: Arc<AuditLog>,
     ops: Arc<OpsContext>,
@@ -134,8 +207,15 @@ pub async fn serve(
 ) {
     let mut trim_tick = tokio::time::interval(TRIM_INTERVAL);
     trim_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Skip immediate first tick.
     trim_tick.tick().await;
+
+    let mut relay_tick = tokio::time::interval(RELAY_SYNC_INTERVAL);
+    relay_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    relay_tick.tick().await;
+
+    let stability_sleep = tokio::time::sleep(Duration::from_secs(STABILITY_WINDOW_SECS));
+    tokio::pin!(stability_sleep);
+    let mut marked_stable = false;
 
     let handshake_slots = Arc::new(Semaphore::new(MAX_INCOMING_HANDSHAKES));
     let active_conn_slots = Arc::new(Semaphore::new(MAX_ACTIVE_CONNS));
@@ -148,8 +228,18 @@ pub async fn serve(
                     break;
                 }
             }
+            _ = &mut stability_sleep, if !marked_stable => {
+                marked_stable = true;
+                mark_stable(&ops.data_dir, &ops.installed_version(), now_ms());
+            }
             _ = trim_tick.tick() => {
                 linux_malloc_trim();
+            }
+            _ = relay_tick.tick() => {
+                let (ins, rem) = sync_endpoint_relays(&endpoint, &trust, &mut relay_state).await;
+                if ins > 0 || rem > 0 {
+                    eprintln!("stillfail-rescue: hot-reloaded relays (+{ins}/-{rem}, active={})", relay_state.active.len());
+                }
             }
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else {
@@ -194,6 +284,7 @@ fn record_rejected_audit(
             admitted: false,
             op,
             summary: summary.as_deref(),
+            reason: None,
             ok: false,
             exit_code: None,
             ms: 0,
@@ -242,6 +333,7 @@ async fn handle_incoming(
         admitted: true,
         op: "connect",
         summary: None,
+        reason: None,
         ok: true,
         exit_code: None,
         ms: 0,
@@ -278,6 +370,13 @@ async fn handle_incoming(
             match req_res {
                 Ok(Ok((head, body))) => {
                     let op_name = head.op.clone();
+                    let req_reason: Option<String> = head
+                        .args
+                        .get("reason")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.chars().take(512).collect());
                     let outcome = dispatch(&ops, head, body).await;
                     let ms = t0.elapsed().as_millis() as u64;
                     audit.record(AuditEntry {
@@ -287,6 +386,7 @@ async fn handle_incoming(
                         admitted: true,
                         op: &op_name,
                         summary: outcome.summary.as_deref(),
+                        reason: req_reason.as_deref(),
                         ok: outcome.head.ok,
                         exit_code: outcome.exit_code,
                         ms,
@@ -304,6 +404,7 @@ async fn handle_incoming(
                         admitted: true,
                         op: "decode",
                         summary: None,
+                        reason: None,
                         ok: false,
                         exit_code: None,
                         ms: t0.elapsed().as_millis() as u64,
@@ -393,7 +494,7 @@ mod tests {
         let trust = Arc::new(TrustStore::new(&data));
         let audit = Arc::new(AuditLog::new(&data));
         let ops = Arc::new(OpsContext::new(data.clone(), srv_rescue_id.clone(), "0.1.0-test"));
-        let srv_ep = bind_endpoint(
+        let (srv_ep, srv_relays) = bind_endpoint(
             MeshConfig {
                 secret_key: srv_key,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
@@ -405,7 +506,7 @@ mod tests {
         .unwrap();
         let srv_addr = srv_ep.addr();
         let (tx, rx) = watch::channel(false);
-        let srv_task = tokio::spawn(serve(srv_ep, trust.clone(), audit.clone(), ops.clone(), rx));
+        let srv_task = tokio::spawn(serve(srv_ep, srv_relays, trust.clone(), audit.clone(), ops.clone(), rx));
 
         // 1. Authorized peer dials and executes ping + diag + exec.
         let cli_ok = Endpoint::builder(Minimal)
@@ -424,7 +525,7 @@ mod tests {
             &cli_ok,
             srv_addr.clone(),
             "exec",
-            json!({ "cmd": "printf 'rescued-ok'" }),
+            json!({ "command": "printf 'rescued-ok'", "timeoutMs": 5000, "reason": "primary db wedged" }),
             &[],
         )
         .await
@@ -485,9 +586,77 @@ mod tests {
 
         let audit_text = fs::read_to_string(data.join("rescue/audit.log")).unwrap();
         assert!(audit_text.contains("\"op\":\"exec\""));
+        assert!(audit_text.contains("\"reason\":\"primary db wedged\""));
         assert!(audit_text.contains("\"admitted\":false"));
         assert!(audit_text.contains("rig workspace refused"));
 
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[tokio::test]
+    async fn hot_reloads_endpoint_relays_when_trust_json_changes() {
+        let data = temp_data("relay-reload");
+        let (srv_key, _) = load_or_create_identity(&data).unwrap();
+        let peer_id = hex::encode([0x22u8; 32]);
+        let self_id = hex::encode([0x11u8; 32]);
+
+        let snap1 = TrustSnapshot {
+            v: TRUST_VERSION,
+            updated_at: 1,
+            station_id: self_id.clone(),
+            workspaces: vec![WorkspaceTrust {
+                id: "ws-r".into(),
+                rig: false,
+                safe_mode: false,
+                allowed_peers: vec![peer_id.clone()],
+                relays: vec!["https://relay-one.example.invalid/".into()],
+                disabled_relays: vec![],
+            }],
+            ours_off: true,
+        };
+        fs::write(data.join("rescue/trust.json"), serde_json::to_string(&snap1).unwrap()).unwrap();
+        let trust = Arc::new(TrustStore::new(&data));
+        let (ep, mut relay_state) = bind_endpoint(
+            MeshConfig {
+                secret_key: srv_key,
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                disable_relays: false,
+            },
+            &trust,
+        )
+        .await
+        .unwrap();
+        assert_eq!(relay_state.active.len(), 1);
+
+        // Update trust.json: swap relay-one -> relay-two + relay-three.
+        let snap2 = TrustSnapshot {
+            v: TRUST_VERSION,
+            updated_at: 2,
+            station_id: self_id,
+            workspaces: vec![WorkspaceTrust {
+                id: "ws-r".into(),
+                rig: false,
+                safe_mode: false,
+                allowed_peers: vec![peer_id],
+                relays: vec![
+                    "https://relay-two.example.invalid/".into(),
+                    "https://relay-three.example.invalid/".into(),
+                ],
+                disabled_relays: vec![],
+            }],
+            ours_off: true,
+        };
+        fs::write(data.join("rescue/trust.json"), serde_json::to_string(&snap2).unwrap()).unwrap();
+        let (ins, rem) = sync_endpoint_relays(&ep, &trust, &mut relay_state).await;
+        assert_eq!(ins, 2);
+        assert_eq!(rem, 1);
+        assert_eq!(relay_state.active.len(), 2);
+
+        // Second sync with unchanged trust.json is a no-op.
+        let (ins2, rem2) = sync_endpoint_relays(&ep, &trust, &mut relay_state).await;
+        assert_eq!((ins2, rem2), (0, 0));
+
+        ep.close().await;
         let _ = fs::remove_dir_all(&data);
     }
 

@@ -171,8 +171,8 @@ released() {
 # cache: one after another, a stable release's (a day old, its parts gone from the CI Mac's cache) took 8 minutes of its
 # job's 10 (43460534865, 2026-11-13). One not got here is got (or built) there as before.
 for platform in $platforms; do
-  case $platform in desktop | desktop-win | android) continue ;; esac
-  parts="launcher mesh runner reader pion-reader station-pion"
+  case $platform in desktop | desktop-win | android | rescue) continue ;; esac
+  parts="launcher mesh runner rescue reader pion-reader station-pion"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
   [ "$platform" = win32-x64 ] && parts="$parts screen agent-desktop"
   case $platform in linux-*) parts="$parts screen-linux" ;; esac
@@ -182,7 +182,7 @@ wait
 # The station's own build, the same for every platform, once here (station-bundle.sh does it when not told
 # STILLFAIL_STATION_BUILT), so that the platforms below are bundled side by side, each its own directory.
 for platform in $platforms; do
-  case $platform in desktop | desktop-win | android) continue ;; esac
+  case $platform in desktop | desktop-win | android | rescue) continue ;; esac
   node "$root/scripts/posthog-key.ts" >&2
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
   export STILLFAIL_STATION_BUILT=1
@@ -348,6 +348,28 @@ for platform in $platforms; do
           echo "release.sh: warning: the symbols of $name were not put" >&2
         fi
       fi
+      ;;
+    rescue)
+      # Independent slow release channel for `stillfail-rescue` (rescue.json): explicitly cut when `rescue` is named,
+      # never coupled to daily station beta/stable releases.
+      mkdir -p "$out/rescue"
+      rescue_signing=""
+      for rp in darwin-arm64 linux-x64 linux-arm64 win32-x64; do
+        rsrc=$(node "$root/scripts/native.ts" file rescue "$rp")
+        rext=; [ "$rp" = win32-x64 ] && rext=.exe
+        rlocal="$out/rescue/stillfail-rescue-0.1.$build-$rp$rext"
+        cp "$rsrc" "$rlocal"
+        if [ "$rp" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
+          sh "$root/.github/sign-station.sh" "$rlocal" fail.still.rescue >&2 || cp "$rsrc" "$rlocal"
+        fi
+        rkey="rescue/stillfail-rescue-0.1.$build-$rp$rext"
+        rtype=application/octet-stream; [ "$rp" = win32-x64 ] && rtype=application/vnd.microsoft.portable-executable
+        put "$rlocal" "$rkey" "$rtype"
+        rescue_signing="$rescue_signing $rp=$rlocal,$rkey"
+      done
+      # shellcheck disable=SC2086
+      node "$root/scripts/release-sign.ts" rescue "$out/rescue.json" --build "$build" --commit "$(git -C "$root" rev-parse HEAD)" ${RELEASE_DIR:+--unsigned-ok} $rescue_signing
+      put "$out/rescue.json" rescue.json application/json
       ;;
     *)
       # Each platform side by side (bundled, packed, its Node got), each in directories of its own ($out/$platform,

@@ -93,8 +93,20 @@ test "rescue tool args validate all 10 actions and merge relays excludes disable
     }
   }
   match parse_rescue_tool_args(base_codec::json_obj([("action", base_codec::json_str("exec")), ("command", base_codec::json_str("uptime")), ("force", base_codec::json_bool(true))])) {
-    Ok(p) => if !p.force { panic("expected force=true") }
-    Err(e) => panic("expected valid forced exec: " + e)
+    Err(_) => ()
+    Ok(_) => panic("force=true without reason must fail")
+  }
+  match parse_rescue_tool_args(base_codec::json_obj([("action", base_codec::json_str("exec")), ("command", base_codec::json_str("uptime")), ("force", base_codec::json_bool(true)), ("reason", base_codec::json_str("primary db locked"))])) {
+    Ok(p) => {
+      if !p.force || p.reason != "primary db locked" {
+        panic("expected force=true with reason")
+      }
+      match base_codec::json_get(p.args, "reason") {
+        Some(base_codec::Json::Str(r)) => if r != "primary db locked" { panic("wire reason mismatch") }
+        _ => panic("missing wire reason")
+      }
+    }
+    Err(e) => panic("expected valid forced exec with reason: " + e)
   }
   if is_rescue_mutating_action("ping") || is_rescue_mutating_action("diag") || is_rescue_mutating_action("file_stat") || is_rescue_mutating_action("file_read") {
     panic("read-only rescue actions must not be mutating")

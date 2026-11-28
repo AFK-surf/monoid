@@ -1611,12 +1611,12 @@ export class Remote {
       const probe = await this.bounded(this.ask(target.stationId, { method: "describe", workspace: ws }), RESCUE_PRIMARY_CHECK_MS);
       if (probe !== null && !("error" in probe)) {
         throw new Error(
-          `primary station ${target.name} is reachable (answered describe); use station_task for normal operations (pass force: true only if primary tasks/DB are wedged despite answering describe)`,
+          `primary station ${target.name} is reachable (answered describe); use station_task for normal operations (pass force: true with a non-empty reason only if primary tasks/DB are wedged despite answering describe)`,
         );
       }
     }
     const res = await dial(target.addr, { op: parsed.op, args: parsed.args, body: parsed.body }, parsed.timeoutMs);
-    return formatRescueToolResult(parsed.action, target, res);
+    return formatRescueToolResult(parsed.action, target, res, { force: parsed.force, reason: parsed.reason });
   }
 
   /// station_file (the program's tool asks it here): an input uploaded, an output downloaded into `root`, the session's
