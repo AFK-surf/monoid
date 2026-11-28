@@ -512,3 +512,116 @@ test("CommaSurface.ask cancels its timeout timer immediately when answered or cl
     globalThis.clearTimeout = realClearTimeout;
   }
 });
+
+test("Comma memory takeover: validTaskMemory, persistence in CommaTasks, capabilities, and local memory/skill isolation", async () => {
+  const { COMMA_MEMORY_MAX, TASK_CHANNEL, validTaskMemory } = await import("../src/comma/tasks.ts");
+  const { sessionInstructions } = await import("../src/agents/instructions.ts");
+  const { linkSkills, openOptions } = await import("../src/sessions/actor.ts");
+  const { searchTools } = await import("../src/search/tool.ts");
+  const { mkdirSync, writeFileSync, existsSync } = await import("node:fs");
+
+  assert.equal(validTaskMemory(null), null);
+  assert.equal(validTaskMemory({ mode: "other", content: "x" }), null);
+  assert.deepEqual(validTaskMemory({ mode: "comma" }), { mode: "comma", content: "" });
+  assert.deepEqual(validTaskMemory({ mode: "comma", content: "  # User\n- Prefers concise answers  " }), {
+    mode: "comma",
+    content: "# User\n- Prefers concise answers",
+  });
+  const huge = "中".repeat(COMMA_MEMORY_MAX);
+  const capped = validTaskMemory({ mode: "comma", content: huge })!;
+  assert.equal(capped.mode, "comma");
+  assert.ok(Buffer.byteLength(capped.content, "utf8") <= COMMA_MEMORY_MAX);
+
+  const dir = mkdtempSync(join(tmpdir(), "comma-mem-"));
+  try {
+    const tasksPath = join(dir, "comma-tasks.json");
+    const tasks = new CommaTasks(tasksPath);
+    const t = tasks.invited("cm-1", "cnv_1", { requester: "u1", title: "T", runtime: null, model: null, memory: { mode: "comma", content: "Comma fact A" } }, 0);
+    await tasks.written();
+
+    // Reloaded CommaTasks preserves Comma memory across restarts & reconnects.
+    const reloaded = new CommaTasks(tasksPath);
+    const key = `cm-1:${TASK_CHANNEL}:${t.threadTs}`;
+    assert.deepEqual(reloaded.memoryBySession(key), { mode: "comma", content: "Comma fact A" });
+    assert.equal(reloaded.memoryBySession("ember:CHAT:1.0"), null);
+
+    // Local Monoid memory & team skills must NOT be injected or linked when Comma manages memory.
+    const agentHome = join(dir, "agent");
+    const memoryPath = join(agentHome, "MEMORY.md");
+    mkdirSync(join(agentHome, "skills", "stillfail-chats"), { recursive: true });
+    mkdirSync(join(agentHome, "skills", "team-secret"), { recursive: true });
+    mkdirSync(join(agentHome, "skills", "machines"), { recursive: true });
+    mkdirSync(join(agentHome, "skills", "people"), { recursive: true });
+    writeFileSync(memoryPath, "# local monoid memory\n- SECRET_LOCAL_RULE\n");
+    writeFileSync(join(agentHome, "skills", "stillfail-chats", "SKILL.md"), "---\nname: stillfail-chats\n---\nbuiltin\n");
+    writeFileSync(join(agentHome, "skills", "team-secret", "SKILL.md"), "---\nname: team-secret\n---\nSECRET_TEAM_SKILL\n");
+    writeFileSync(join(agentHome, "skills", "machines", "gt1.md"), "SECRET_MACHINE_MEM\n");
+    writeFileSync(join(agentHome, "skills", "people", "alice@example.com.md"), "SECRET_PERSON_MEM\n");
+
+    const sessionWs = join(dir, "session-ws");
+    mkdirSync(sessionWs, { recursive: true });
+    const row = { key, workspace: sessionWs, token: "tok", cwd: null };
+    const deps = {
+      mcpUrl: () => "http://127.0.0.1:1/mcp",
+      reposDir: () => "/repos",
+      memoryPath: () => memoryPath,
+      ownName: () => "gt1",
+      projectsOn: () => true,
+      commaMemory: (k: string) => reloaded.memoryBySession(k),
+    };
+    const linkedMem = await linkSkills(row, deps, "alice@example.com");
+    assert.equal(linkedMem, "", "linkSkills must skip local readMemory for Comma-managed sessions");
+    assert.ok(existsSync(join(sessionWs, ".agents", "skills", "stillfail-chats")), "built-in tool skill stays linked");
+    assert.ok(!existsSync(join(sessionWs, ".agents", "skills", "team-secret")), "team skill must not be linked");
+    assert.ok(!existsSync(join(sessionWs, ".claude", "skills", "team-secret")), "team skill must not be linked in .claude/skills");
+
+    const profile = { id: "p", runtime: "claude", runtimes: ["claude"], home: "/h", models: [], named: [], name: "p", backgroundOnMessage: true, enabled: true } as never;
+    const opts = await openOptions(row, profile, deps, linkedMem, "alice@example.com");
+    assert.equal(opts.skills, join(sessionWs, ".agents", "skills"), "openOptions.skills must point at builtin-only dir");
+    assert.ok(opts.instructions.includes("<comma-memory>\nComma fact A\n</comma-memory>"));
+    assert.ok(opts.instructions.includes("managed by Comma, not this station"));
+    assert.ok(!opts.instructions.includes("SECRET_LOCAL_RULE"));
+    assert.ok(!opts.instructions.includes("SECRET_MACHINE_MEM"));
+    assert.ok(!opts.instructions.includes("SECRET_PERSON_MEM"));
+    assert.ok(!opts.instructions.includes("<memory path="));
+    assert.ok(!opts.instructions.includes("Route memory into four layers"));
+    assert.ok(!opts.instructions.includes("project_manage"));
+
+    // Empty Comma memory still suppresses Monoid memory without emitting an empty <comma-memory> block.
+    const emptyInstr = sessionInstructions(sessionWs, null, "/repos", memoryPath, "SHOULD_NOT_APPEAR", "", "gt1", true, true, "alice@example.com", { mode: "comma", content: "" });
+    assert.ok(!emptyInstr.includes("SHOULD_NOT_APPEAR"));
+    assert.ok(!emptyInstr.includes("<comma-memory>"));
+    assert.ok(!emptyInstr.includes("Route memory into four layers"));
+    assert.ok(emptyInstr.includes("managed by Comma, not this station"));
+
+    // skill_read & search refuse/exclude Monoid local memory & team skills while allowing built-in tool skills.
+    const seenKinds: string[][] = [];
+    const tools = searchTools({
+      search: {
+        query: async (_q: string, _a: any, o: any) => {
+          seenKinds.push(o.kinds);
+          return { groups: [], building: false };
+        },
+      } as any,
+      readSkill: async (_ws, name) => `content:${name}`,
+      workspaceOf: () => ({ workspace: "ws1", home: true }),
+      commaMemoryManaged: (s) => s === key,
+      link: () => undefined,
+      stations: async () => [{ id: "st1", name: "gt1", here: true }],
+      ask: async () => ({}),
+    });
+    const skillRead = tools.find((x) => x.name === "skill_read")!;
+    const searchTool = tools.find((x) => x.name === "search")!;
+    assert.equal(await skillRead.run(key, { name: "stillfail-chats" }), "content:stillfail-chats");
+    await assert.rejects(() => skillRead.run(key, { name: "team-secret" }), /Comma manages memory/);
+    assert.equal(await skillRead.run("normal:CHAT:1.0", { name: "team-secret" }), "content:team-secret");
+    const memOnlyRes = await searchTool.run(key, { query: "secret", kinds: ["memory", "skill"] });
+    assert.ok(String(memOnlyRes).includes("Comma memory"));
+    assert.equal(seenKinds.length, 0);
+    await searchTool.run(key, { query: "hello" });
+    assert.equal(seenKinds.length, 1);
+    assert.ok(!seenKinds[0]!.includes("memory") && !seenKinds[0]!.includes("skill"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -5,14 +5,30 @@
 // already (`answered`: Comma says so with an invite made again; those Messages are not handed to the session again).
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { type CommaMemory, MEMORY_INJECT_HARD_MAX, truncateUtf8 } from "../agents/instructions.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 
 /// Where Comma Tasks are, as threads here.
 export const TASK_CHANNEL = "TASK";
 
-/// How a Task was started, as task.invite said: who asked (a Comma user's id), and what it asked to run.
-export type Start = { requester: string; title: string | null; runtime: string | null; model: string | null };
+/// Comma-managed memory carried by `task.invite` `start.memory`.
+export type TaskMemory = CommaMemory;
+
+/// Maximum UTF-8 bytes accepted for Comma-managed memory on a Task (matches MEMORY_INJECT_HARD_MAX).
+export const COMMA_MEMORY_MAX = MEMORY_INJECT_HARD_MAX;
+
+/// How a Task was started, as task.invite said: who asked (a Comma user's id), what it asked to run, and optional Comma memory.
+export type Start = { requester: string; title: string | null; runtime: string | null; model: string | null; memory?: TaskMemory | null };
+
+/// Validates `start.memory` given by Comma on `task.invite`: `{ mode: "comma", content?: string }`.
+export function validTaskMemory(raw: unknown): TaskMemory | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (r.mode !== "comma") return null;
+  const text = typeof r.content === "string" ? r.content.trim() : "";
+  return { mode: "comma", content: truncateUtf8(text, COMMA_MEMORY_MAX) };
+}
 
 /// Validated links to open a Task in Comma (`web`: https page, `app`: `comma*://task?...`).
 export type TaskLinks = { web?: string; app?: string };
@@ -100,6 +116,17 @@ export class CommaTasks {
     return Object.values(this.kept[connect] ?? {}).find((t) => t.threadTs === threadTs) ?? null;
   }
 
+  /// Comma-managed memory for a session key (`<connect>:TASK:<threadTs>`), or null when not managed by Comma.
+  memoryBySession(key: string): TaskMemory | null {
+    const marker = `:${TASK_CHANNEL}:`;
+    const idx = key.indexOf(marker);
+    if (idx <= 0) return null;
+    const connect = key.slice(0, idx);
+    const threadTs = key.slice(idx + marker.length);
+    if (threadTs === "") return null;
+    return validTaskMemory(this.byThread(connect, threadTs)?.start.memory);
+  }
+
   /// The connect's Tasks it still takes part in (not left).
   taking(connect: string): Task[] {
     return Object.values(this.kept[connect] ?? {}).filter((t) => t.left !== true);
@@ -111,13 +138,24 @@ export class CommaTasks {
     const at = (this.kept[connect] ??= {});
     const had = at[task];
     const keptLinks = links ?? had?.links;
+    const keptMemory = start.memory !== undefined ? start.memory : had?.start.memory;
+    const nextStart: Start = keptMemory !== undefined ? { ...start, memory: keptMemory } : start;
     const t: Task = {
-      task, threadTs: had?.threadTs ?? threadTsOf(task), start, fetched: had?.fetched ?? 0,
+      task, threadTs: had?.threadTs ?? threadTsOf(task), start: nextStart, fetched: had?.fetched ?? 0,
       answered: Math.max(had?.answered ?? 0, answered), ...(keptLinks ? { links: keptLinks } : {}),
     };
     at[task] = t;
     this.save();
     return t;
+  }
+
+  /// Updates persisted Comma memory for an existing Task; no-op when unchanged.
+  setMemory(connect: string, task: string, memory: TaskMemory): void {
+    const t = this.kept[connect]?.[task];
+    if (!t) return;
+    if (t.start.memory?.mode === memory.mode && t.start.memory?.content === memory.content) return;
+    t.start = { ...t.start, memory };
+    this.save();
   }
 
   /// Records validated links for a Task; no-op when unchanged.

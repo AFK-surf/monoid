@@ -34,7 +34,7 @@ import { type Handler, type InboundFile, type ModelChoice, type Person, type Thr
 import { sessionKey } from "../sessions/hub.ts";
 import type { Attachment, Store } from "../store/store.ts";
 import { type CommaStats, type IndexRow, type RevIndex, IndexSync, heldFrom, probePage, statsWire, taskWireFor, validRequesterEmail } from "./stats.ts";
-import { type CommaTasks, type Start, type Task, type TaskLinks, TASK_CHANNEL, validTaskLinks } from "./tasks.ts";
+import { type CommaTasks, type Start, type Task, type TaskLinks, type TaskMemory, TASK_CHANNEL, validTaskLinks, validTaskMemory } from "./tasks.ts";
 
 type Json = any;
 
@@ -629,6 +629,7 @@ export class CommaSurface extends ConnectedSurface {
       execution_boundary: "stillfail-connect",
       runtime_probe: false,
       tasks: TASKS_VERSION,
+      comma_memory: 1,
       task_models: models,
       ...(this.stats === null ? {} : { stats_index: 1, task_index: 1 }),
       ...(this.chats === null ? {} : { task_say_cas: 1, ...(this.chats.readFile ? { task_read_file: 1 } : {}) }),
@@ -819,10 +820,12 @@ export class CommaSurface extends ConnectedSurface {
     if (s === null || typeof s !== "object" || Array.isArray(s)) throw new Error("start is required");
     const had = this.tasks.get(this.id, task);
     if (params?.replace === true) throw new Error(tr(this.lang, "station.comma.oneModel"));
-    const start: Start = { requester: text(s, "requester"), title: text(s, "title") || null, runtime: text(s, "runtime") || null, model: text(s, "model") || null };
+    const memory = validTaskMemory(s.memory);
+    const start: Start = { requester: text(s, "requester"), title: text(s, "title") || null, runtime: text(s, "runtime") || null, model: text(s, "model") || null, ...(memory !== null ? { memory } : {}) };
     this.choice(start);
     const links = validTaskLinks(params?.links);
     const t = had !== null && had.left !== true ? had : this.tasks.invited(this.id, task, start, count(params?.answered) ?? 0, links);
+    if (had !== null && had.left !== true && memory !== null) this.tasks.setMemory(this.id, task, memory);
     if (links !== null) {
       this.tasks.setLinks(this.id, task, links);
       this.syncThreadLinks(t.threadTs, links);
@@ -997,6 +1000,11 @@ export class CommaSurface extends ConnectedSurface {
   /// A Task has no link of its own here: the session's page is not said in it.
   sessionLink(): string | null {
     return null;
+  }
+
+  /// Comma-managed memory for a Task thread on this connect, or null when not managed by Comma.
+  taskMemory(threadTs: string): TaskMemory | null {
+    return validTaskMemory(this.tasks.byThread(this.id, threadTs)?.start.memory);
   }
 
   mention(user: string): string {

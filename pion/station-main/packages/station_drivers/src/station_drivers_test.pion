@@ -974,6 +974,41 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
+  // Comma memory takeover suppresses Monoid MEMORY.md, four-layer rules, and PROJECTS_BLOCK
+  let out_cm = session_instructions(
+    "/ws/3",
+    None,
+    "/repos",
+    "/mem/MEMORY.md",
+    "LOCAL_SECRET_MEMORY",
+    "",
+    "gt1",
+    true,
+    true,
+    "alice@example.com",
+    comma_memory=Some("Comma Router fact"),
+  )
+  expect(str_contains(out_cm, "<comma-memory>\nComma Router fact\n</comma-memory>"), "comma memory injected")
+  expect(str_contains(out_cm, "managed by Comma, not this station"), "comma memory guidance present")
+  expect(!str_contains(out_cm, "LOCAL_SECRET_MEMORY"), "local memory suppressed")
+  expect(!str_contains(out_cm, "Route memory into four layers"), "four-layer rules omitted")
+  expect(!str_contains(out_cm, "project_manage"), "projects block omitted")
+  let out_cm_empty = session_instructions(
+    "/ws/3",
+    None,
+    "/repos",
+    "/mem/MEMORY.md",
+    "LOCAL_SECRET_MEMORY",
+    "",
+    "gt1",
+    true,
+    true,
+    "alice@example.com",
+    comma_memory=Some(""),
+  )
+  expect(!str_contains(out_cm_empty, "<comma-memory>"), "empty comma memory omits tag")
+  expect(!str_contains(out_cm_empty, "LOCAL_SECRET_MEMORY"), "empty comma memory still suppresses local memory")
+
   // P2-2: build_hermes_launch wires session_hermes_home on resume
   let p_hm = make_profile(
     "p-hm",
