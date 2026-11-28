@@ -1277,6 +1277,7 @@ export const AgentsLive = (control: Control) =>
           await door?.close(30_000);
           await managedMcp.close();
           await forwards.close();
+          await host.flushWorkload();
           try {
             await hub.handOver();
           } catch (error) {

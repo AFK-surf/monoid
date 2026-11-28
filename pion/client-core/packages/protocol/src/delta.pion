@@ -136,6 +136,12 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "profilesOverview" {
     return Some(spec_fields([("pools", spec_items("title"))]))
   }
+  if topic_name == "usageWorkload" {
+    return Some(spec_fields([
+      ("buckets", spec_items("at")),
+      ("stations", spec_items("id")),
+    ]))
+  }
   if topic_name == "workspaceMarks" {
     let ws_item = spec_fields([
       ("items", KeyedSpec::{ key: ["station", "thread", "session"], item: None, fields: [] }),

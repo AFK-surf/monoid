@@ -63,6 +63,8 @@ const SPECS: Record<string, Spec> = {
   profilesOverview: { fields: { pools: items("title") } },
   // (each workspace's 待处理 by its chats: one coming, going or changing is that item alone, not the list again)
   workspaceMarks: { fields: { workspaces: { item: { fields: { items: { key: ["station", "thread", "session"] } } } } } },
+  // (each bucket by its start timestamp and each station row by its address: tail-bucket updates send < 1 KB)
+  usageWorkload: { fields: { buckets: items("at"), stations: items("id") } },
 };
 
 export function specOf(topic: Topic): Spec | null {

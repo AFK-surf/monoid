@@ -5,6 +5,7 @@ import { machineSession, machineSessions } from "./machine.ts";
 import { memory } from "./memory.ts";
 import { HttpError } from "./views.ts";
 import { resourceChats, usage } from "./usage.ts";
+import { usageWorkload } from "./usage-workload.ts";
 import { usageCallsPage } from "./store.ts";
 import { usageTurns } from "../../src/store/usage.ts";
 import { HOME, type Of, outflowChats, outflowMessages, outflowUsage } from "./outflow.ts";
@@ -36,6 +37,7 @@ export const usageOps: Record<string, ReadOp> = {
       ...(a.remoteFrom !== undefined && a.remoteFrom !== null ? { remoteFrom: BigInt(a.remoteFrom) } : {}) }),
   usageCalls: (store, a) => usageCallsPage(store, String(a.session), BigInt(a.from), BigInt(a.to), [BigInt(a.beforeAt), BigInt(a.beforeSeq)],
     Math.min(Math.max(num(a.limit), 1), 200), a.viewer ?? null),
+  usageWorkload: (store, a) => usageWorkload(store, a),
   resourceChats: (store, a) => resourceChats(store, a.sessions ?? [], a.viewer ?? null),
   // The workspace's statistics a Comma connect sends (comma/stats.ts), of this station: named as stations of every
   // version answer them (`outflow.read`, comma/peer.ts). `ws`: the workspace another station asks for; absent, the home one.

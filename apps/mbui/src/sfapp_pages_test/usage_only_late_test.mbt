@@ -24,14 +24,21 @@ test "用量: a person picked in the breakdown, their view answered late, the ca
     only_late_tap(t, "人")
     t.run_for(kept_switch_over_ms)
     for _ in 0..<3 {
-      t.drag(180.0, 650.0, 180.0, 250.0, steps=20)
+      if t.words().iter().any(fn(w) { w.0 == "陈" && w.2 > 60.0 && w.2 < 740.0 }) {
+        break
+      }
+      t.drag(180.0, 650.0, 180.0, 350.0, steps=20)
       t.run_for(kept_glide_over_ms)
     }
     only_late_tap(t, "陈")
     t.run_for(kept_glide_over_ms)
-    // (scrolled on to the page's end: the card's last row and the note under it both there to see)
+    // (scrolled on till the card's last row and the note under it are both there to see)
     for _ in 0..<3 {
-      t.drag(180.0, 650.0, 180.0, 150.0, steps=20)
+      if t.rect_of("2 个对话 · 52 次调用 · 最多 Haiku 5") is Some(_) &&
+        t.rect_of("按各服务商公开的 API 价格折算，不是实际账单。") is Some(_) {
+        break
+      }
+      t.drag(180.0, 650.0, 180.0, 350.0, steps=20)
       t.run_for(kept_glide_over_ms)
     }
     let at = "platform \{platform}, answered after \{ms} ms"

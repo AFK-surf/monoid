@@ -549,3 +549,82 @@ test "用量: narrowed filter chip stays full-capsule and concentric with 26pt o
     assert_eq(t.corner_faults(), [], msg="scale \{scale}: zero corner faults")
   }
 }
+
+///|
+test "用量 · 并行与整机资源: synchronized 3-row scrub without layout shift, station filter chip, 15m day drilldown, 320px@1.3x, and hidden on 累计" {
+  for case in [(320.0, 2), (390.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    usage_reset()
+    let t = setting_tester(Usage, w, platform~, h=2800.0)
+    if w == 320.0 {
+      t.set_font_scale(1.3)
+    }
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    assert_true(t.find("并行与整机资源") is Some(_), msg=at)
+    assert_true(t.find("并行任务") is Some(_) && t.find("整机 CPU") is Some(_) && t.find("整机内存") is Some(_), msg=at)
+    assert_true(t.find("Willow") is Some(_) && t.find("Maple") is Some(_) && t.find("Birch") is Some(_), msg=at)
+    // Audit visual & geometric invariants
+    let faults = t.audit().filter(fn(f) { !(f.has_prefix("rule 3:") && f.contains(" meet, in a box in ")) })
+    assert_eq(faults, [], msg="\{at} 7d audit")
+    // At 320px@1.3x, adaptive tick thinning keeps X-axis labels visible and `.shorter` keeps 均值 visible.
+    let (_, mem_ry, _, mem_rh) = t.rect_of("整机内存").unwrap()
+    let axis_words = t.words().filter(fn(wd) { wd.2 > mem_ry + mem_rh && wd.0 != "" })
+    assert_true(axis_words.iter().any(fn(wd) { wd.0 == "今天" || wd.0 == "10/1" }), msg="\{at}: X-axis ticks visible")
+    assert_true(
+      t.drawn_words_found().iter().any(fn(d) { d.3.contains(@sf.t("core-views.usage.workload.avg")) }),
+      msg="\{at}: avg shown in drawn row header",
+    )
+    // Record row header Y coordinates before scrubbing: scrubbing must never shift vertical layout.
+    let (_, conc_y0, _, _) = t.rect_of("并行任务").unwrap()
+    let (_, cpu_y0, _, _) = t.rect_of("整机 CPU").unwrap()
+    let (_, mem_y0, _, _) = t.rect_of("整机内存").unwrap()
+    let chart_reg = t.get(Region, label="并行与整机资源")
+    let (rx, ry, rw, rh) = chart_reg.rect
+    // Drag horizontally across the 3-row chart: scrub cursor updates time span (`at` timestamp) & all 3 rows with zero layout shift.
+    t.drag(rx + rw * 0.35, ry + rh * 0.4, rx + rw * 0.72, ry + rh * 0.4)
+    t.draw()
+    assert_true(usage_pick.scrub.get() >= 0.0, msg="\{at}: scrub pinned by bucket timestamp")
+    let (_, conc_y1, _, _) = t.rect_of("并行任务").unwrap()
+    let (_, cpu_y1, _, _) = t.rect_of("整机 CPU").unwrap()
+    let (_, mem_y1, _, _) = t.rect_of("整机内存").unwrap()
+    assert_true((conc_y1 - conc_y0).abs() < 0.01 && (cpu_y1 - cpu_y0).abs() < 0.01 && (mem_y1 - mem_y0).abs() < 0.01, msg="\{at}: zero vertical shift on scrub")
+    // Click station row to filter to single station (matching Willow's exact computed peak), verify header == row peak, then clear via chip.
+    let willow_btn = t
+      .semantics()
+      .iter()
+      .find_first(fn(s) { s.role == Button && s.label.has_prefix(@sf.t("web-main.usage.only", args=[("name", "Willow")]) + " ") })
+      .unwrap()
+    let willow_pk_suffix = willow_btn.label.replace(old=@sf.t("web-main.usage.only", args=[("name", "Willow")]) + " ", new="")
+    let off_willow = @sf.t("web-main.usage.onlyOff", args=[("name", "Willow")])
+    t.click(Button, label=willow_btn.label)
+    t.run_for(@ui.move_most_ms)
+    assert_eq(usage_pick.station.get(), "ws/willow", msg=at)
+    assert_true(t.query(Button, label=off_willow) is Some(_), msg=at)
+    assert_true(t.words().iter().any(fn(wd) { wd.0.has_prefix(willow_pk_suffix) }), msg="\{at}: single-station chart peak matches station row \{willow_pk_suffix}")
+    t.click(Button, label=off_willow)
+    t.run_for(@ui.move_most_ms)
+    assert_eq(usage_pick.station.get(), "", msg=at)
+    // Single-day drilldown switches workload to 15-minute buckets ("06:00", "12:00", "18:00").
+    t.tap_text("10/3")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("12:00") is Some(_), msg="\{at}: 15m clock ticks")
+    t.click(Button, label=@sf.t("web-main.usage.onlyOff", args=[("name", "10/3")]))
+    t.run_for(@ui.move_most_ms)
+    // Hidden on 累计 (all-time).
+    t.tap_text("累计")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("并行与整机资源") is None, msg="\{at}: hidden on all-time")
+  }
+  // On a 360x740 phone viewport, workload stays off-screen at scroll=0 and materializes cleanly via View::scrolls_window on scroll.
+  usage_reset()
+  let tp = setting_tester(Usage, 360.0, platform=2, h=740.0)
+  assert_true(tp.find("并行与整机资源") is None, msg="phone cold-open keeps workload block virtualized below fold")
+  tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
+  tp.run_for(@ui.move_most_ms + 400.0)
+  tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
+  tp.run_for(@ui.move_most_ms + 400.0)
+  assert_true(tp.find("并行与整机资源") is Some(_), msg="phone scroll materializes workload block")
+  let pfaults = tp.audit().filter(fn(f) { !(f.has_prefix("rule 3:") && f.contains(" meet, in a box in ")) })
+  assert_eq(pfaults, [], msg="phone scrolled workload audit")
+}

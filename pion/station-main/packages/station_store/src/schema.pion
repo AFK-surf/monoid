@@ -196,11 +196,19 @@ pub fn core_schema_ddl() -> String {
   "  id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL," +
   "  cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER," +
   "  exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0," +
-  "  log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER" +
+  "  log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER," +
+  "  ran_at INTEGER" +
   ");" +
   "CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs (session_key);" +
   "CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);" +
   "CREATE INDEX IF NOT EXISTS jobs_up ON jobs (state, port);" +
+  "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);" +
+  "CREATE TABLE IF NOT EXISTS host_15m (" +
+  "  quarter INTEGER PRIMARY KEY, cpu_last_at INTEGER NOT NULL, cpu_up_ms INTEGER NOT NULL," +
+  "  cpu_core_ms INTEGER NOT NULL, cpu_peak_milli INTEGER NOT NULL, mem_last_at INTEGER NOT NULL," +
+  "  mem_up_ms INTEGER NOT NULL, mem_kib_ms INTEGER NOT NULL, mem_peak_kib INTEGER NOT NULL," +
+  "  cpus INTEGER NOT NULL, mem_total_kib INTEGER NOT NULL" +
+  ") WITHOUT ROWID;" +
   "CREATE TABLE IF NOT EXISTS job_notices (" +
   "  job_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL" +
   ");" +
@@ -753,6 +761,7 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("screen", "INTEGER"),
     ("size", "TEXT"),
     ("small", "INTEGER"),
+    ("ran_at", "INTEGER"),
   ]
   for i in 0..<job_cols.length() {
     let (col, kind) = job_cols[i]
@@ -850,7 +859,8 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS turns_waiting ON turns (ended_at) WHERE declared IN ('block', 'need_help', 'need_human', 'need_decision');" +
     "CREATE INDEX IF NOT EXISTS sessions_put_away ON sessions (archived_at, key) WHERE archived_at IS NOT NULL;" +
     "CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL;" +
-    "CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);",
+    "CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);" +
+    "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);",
   )
 }
 
@@ -1354,6 +1364,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match install_other_active_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_remote_queue_index(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_remote_runs(db) { Ok(_) => (), Err(e) => return Err(e) }
+  match install_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
   match rename_own_chats(db) { Ok(_) => (), Err(e) => return Err(e) }
   match repair_conversations(db) { Ok(_) => (), Err(e) => return Err(e) }
   Ok(())

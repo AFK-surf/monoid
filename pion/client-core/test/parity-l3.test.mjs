@@ -730,7 +730,7 @@ test("Sub-suite 3: All 26 topics strict TOPIC_SHAPES wire contract validation (0
     "accounts", "workspaces", "workspace", "stations", "chats", "chat", "lock",
     "vaults", "presets", "otherPresets", "boardDrafts", "downloads", "archive",
     "search", "chatSearch", "profiles", "profilesOverview", "models", "fleet",
-    "usage", "agentRates", "settings", "stationUpdates", "railCard", "chatJobs", "longJobs",
+    "usage", "usageWorkload", "agentRates", "settings", "stationUpdates", "railCard", "chatJobs", "longJobs",
   ];
   for (const t of expected26) {
     assert.ok(t in all, `missing topic projection ${t}`);

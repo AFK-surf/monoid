@@ -1355,6 +1355,11 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   self.rig.grants.tick()
   let _ = self.store.vault_grants.purge_expired(eff_now / 1000L)
   let _ = self.store.backfill_vault_members_step(self.config.allowed_workspaces, limit=64, now_ms=eff_now)
+  let _ = self.store.backfill_job_ended_time_step(limit=64)
+  if self.store.beat_host_workload(eff_now) {
+    self.api.events.workload_changed(eff_now)
+  }
+  let _ = self.api.events.flush_workload(eff_now)
   let _ = self.api.screens.prune_held(eff_now)
   let _ = self.agents.jobs.tick_stops(eff_now)
   let _ = self.agents.jobs.tick_restarts(eff_now)
@@ -1382,6 +1387,8 @@ pub fn WholeCore::export_handover(
     Ok(s) => s
     Err(e) => return Err(e)
   }
+  let _ = self.store.flush_host_workload(eff_now)
+  let _ = self.api.events.flush_workload(eff_now, force=true)
   let handed_stations = match self.store.handed_stations() {
     Ok(hs) => hs
     Err(e) => return Err(e)
@@ -1425,6 +1432,7 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()
   self.agents.close_adopted_db()
+  let _ = self.store.flush_host_workload((self.clock_ms)())
   self.store.close()
 }
 

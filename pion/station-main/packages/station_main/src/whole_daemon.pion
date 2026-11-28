@@ -10873,6 +10873,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               None => None
             }
             let _ = st.core.remote.sweep(wall, low_disk=false, disk_total=dt_opt)
+            match st.core.store.require_open() {
+              Ok(open_st) => {
+                let _ = station_store::prune_host_15m(open_st.db, wall)
+              }
+              Err(_) => ()
+            }
             // timer: periodic jobs and remote upkeep (10m)
             st.next_upkeep_ms = now + WHOLE_UPKEEP_EVERY_MS
           }
