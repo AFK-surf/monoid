@@ -3704,7 +3704,18 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   const ws = "ws-w17e3a";
   seedWholeDataDir(data, stSeed, stationId, epOwner.id(), drive, ws, grantKeys, undefined);
 
-  const wd = startWholeDaemon(bin, data);
+  const runnerBin = resolveRunnerBinary();
+  // Isolate Steps 1-7 from any host `claude` binary on PATH so macOS/developer hosts
+  // never spawn a real Claude process or leak orphans during failure-path retry tests.
+  const emptyBinDir = join(base, "empty-bin");
+  mkdirSync(emptyBinDir, { recursive: true });
+
+  // Step 4 exercises the real `stillfail-runner` spawn-failure path (`claude` missing from PATH ->
+  // `ProcStdoutEof` -> `live_runner_finish_turn` -> `insert_retry_about_notice_in_tx`).
+  const wd = startWholeDaemon(bin, data, {
+    STILLFAIL_RUNNER: runnerBin,
+    PATH: emptyBinDir,
+  });
   await until("w17e3a daemon ready", () => wd.messages.find((m) => m.ready === true));
   const meshAddr = await until("w17e3a mesh bound", () => wd.meshAddr());
 
@@ -3753,16 +3764,23 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   assert.equal(authRetry.status, 409, `auth: failure must be 409, got ${authRetry.status}`);
 
   // 4. Exact bound `cutOffByRestart` (`outcome='aborted', detail='other: cut off by restart'`) MUST succeed (200)
-  //    AND when the resulting resume turn fails before spawn (no claude binary), production `insert_retry_about_notice_in_tx`
-  //    writes a real `author_kind='station', author='station'` entry + `turns.(about_thread, about_n, about_ts)`!
+  //    AND when the resulting resume turn fails on runner spawn (no claude binary in emptyBinDir),
+  //    production `insert_retry_about_notice_in_tx` writes a real `author_kind='station', author='station'`
+  //    entry + `turns.(about_thread, about_n, about_ts)`!
   db.prepare(`UPDATE turns SET outcome = 'aborted', detail = 'other: cut off by restart' WHERE id = 't-fail-2'`).run();
   const cutRetry = await adminCall(conn, "POST", `/sessions/${encodeURIComponent(sessKey)}/retry`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ thread: threadId, seq: 2 })));
   assert.equal(cutRetry.status, 200, `cutOffByRestart seq=2 must be 200, got ${cutRetry.status}: ${cutRetry.body.toString()}`);
   const newTurn = await until("production insert_retry_about_notice_in_tx wrote new resume turn", () => {
-    const r = db.prepare(`SELECT id, kind, outcome, about_thread, about_n, about_ts FROM turns WHERE session_key = ? AND id != 't-fail-1' AND id != 't-fail-2' ORDER BY started_at DESC LIMIT 1`).get(sessKey) as any;
+    const r = db.prepare(`SELECT id, kind, outcome, detail, about_thread, about_n, about_ts FROM turns WHERE session_key = ? AND id != 't-fail-1' AND id != 't-fail-2' ORDER BY started_at DESC LIMIT 1`).get(sessKey) as any;
     return r && r.about_n != null ? r : null;
   }, 5_000);
   assert.equal(newTurn.kind, "resume", `retry must record kind='resume', got ${JSON.stringify(newTurn)}`);
+  assert.equal(newTurn.outcome, "failed", `expected failed resume turn, got ${JSON.stringify(newTurn)}`);
+  assert.match(
+    String(newTurn.detail ?? ""),
+    /^other: runner (?:did not start|stdout closed without ready):/,
+    `expected normalized runner spawn failure detail, got ${JSON.stringify(newTurn)}`,
+  );
   assert.equal(newTurn.about_thread, threadId);
   assert.ok(typeof newTurn.about_ts === "string" && newTurn.about_ts.includes("."), `about_ts must be real station ts, got ${newTurn.about_ts}`);
   const noticeEntry = db.prepare(`SELECT kind, author, author_kind, ts FROM entries WHERE thread = ? AND n = ?`).get(threadId, newTurn.about_n) as any;
@@ -3861,7 +3879,12 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
     JSON.stringify({ id: mockRid, runner: orphanRunnerProc.pid, pid: orphanRunnerProc.pid, pgid: orphanRunnerProc.pid, startedAt: Date.now(), socket: mockSock, cwd: drive }) + "\n",
   );
 
-  const wd2 = startWholeDaemon(bin, data);
+  // Step 7 exercises `fail_before_spawn` (nonexistent STILLFAIL_RUNNER + empty PATH) so retrying
+  // `orphanKey` settles deterministically without spawning any runner or host `claude`.
+  const wd2 = startWholeDaemon(bin, data, {
+    STILLFAIL_RUNNER: join(base, "nonexistent-stillfail-runner"),
+    PATH: emptyBinDir,
+  });
   await until("w17e3a daemon 2 ready after restart", () => wd2.messages.find((m) => m.ready === true));
   const meshAddr2 = await until("w17e3a daemon 2 mesh bound", () => wd2.meshAddr());
   const { conn: conn2, helloReply: hello2 } = await openAdminConn(epOwner, stationId, meshAddr2, jwtOwner);
@@ -3877,9 +3900,16 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   assert.ok(recoveredTurn.about_n != null && typeof recoveredTurn.about_ts === "string" && recoveredTurn.about_ts.includes("."), `expected bound about notice: ${JSON.stringify(recoveredTurn)}`);
   const orphanSess = db.prepare(`SELECT running FROM sessions WHERE key = ?`).get(orphanKey) as any;
   assert.equal(orphanSess.running, 0, "recovered orphan session must reset running=0");
-  // Verify retrying the real startup-recovered turn succeeds with 200!
+  // Verify retrying the real startup-recovered turn succeeds with 200 and settles via `fail_before_spawn`!
   const retryRecovered = await adminCall(conn2, "POST", `/sessions/${encodeURIComponent(orphanKey)}/retry`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ thread: orphanThread, seq: recoveredTurn.about_n })));
   assert.equal(retryRecovered.status, 200, `retry on startup-recovered cutOffByRestart must be 200, got ${retryRecovered.status}: ${retryRecovered.body.toString()}`);
+  const orphanResumeTurn = await until("fail_before_spawn wrote resume turn about notice for orphanKey", () => {
+    const r = db.prepare(`SELECT id, kind, outcome, detail, about_thread, about_n, about_ts FROM turns WHERE session_key = ? AND id != 't-orphan-1' ORDER BY started_at DESC LIMIT 1`).get(orphanKey) as any;
+    return r && r.about_n != null ? r : null;
+  }, 5_000);
+  assert.equal(orphanResumeTurn.kind, "resume");
+  assert.equal(orphanResumeTurn.outcome, "failed");
+  assert.ok(String(orphanResumeTurn.detail ?? "").startsWith("other: stillfail-runner binary not found"), `expected fail_before_spawn detail, got ${JSON.stringify(orphanResumeTurn)}`);
 
   // Verify surviving orphan-compaction runner was isolated/stopped AND SQLite reset `running=0, context_before=NULL`!
   await until("daemon 2 signaled/isolated surviving orphan compaction runner", () => mockGotSignal, 5_000);
@@ -3898,7 +3928,6 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   try { rmSync(mockSock, { force: true }); } catch {}
 
   // 8. R5 P1-2: FULL real human-message -> deliveries settled -> runner fails -> POST /sessions/:key/retry returns 200!
-  const runnerBin = resolveRunnerBinary();
   const mockBinDir = join(base, "mock-bin");
   mkdirSync(mockBinDir, { recursive: true });
   const mockClaudeLog = join(base, "mock-claude.log");
