@@ -756,6 +756,10 @@ test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
+      // Keep standard POSIX utilities (`sh`, `sleep` for Part G `job_start`) while preventing
+      // `POST /threads/:id/messages` from spawning a real `stillfail-runner` or host `claude`.
+      PATH: "/usr/bin:/bin",
+      STILLFAIL_RUNNER: join(app, "no-such-stillfail-runner"),
       STILLFAIL_NODE: process.execPath,
       STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
       STILLFAIL_STATION_PION: installedPion,

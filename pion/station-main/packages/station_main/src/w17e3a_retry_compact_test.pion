@@ -844,4 +844,12 @@ test "w17e3a-failed-detail-normalization: runner start/socket failures become re
   if already_prefixed != "model: 502" {
     panic("must not double-prefix already classified message, got: " + already_prefixed)
   }
+  // A different prefix inside msg must NOT override a stricter FailureReason (e.g. Auth).
+  let auth_override_guard = format_turn_outcome_failed(station_drivers::FailureReason::Auth, "model: 500")
+  if auth_override_guard != "auth: model: 500" {
+    panic("expected auth: prefix to dominate mismatched inner prefix, got: " + auth_override_guard)
+  }
+  if station_sessions::is_retryable_turn(Some("failed"), None, Some(auth_override_guard)) {
+    panic("FailureReason::Auth with inner model: text must stay non-retryable")
+  }
 }

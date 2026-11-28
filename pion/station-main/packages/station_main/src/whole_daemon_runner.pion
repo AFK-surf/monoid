@@ -3386,10 +3386,12 @@ pub fn insert_unique_station_notice_in_tx(
   Err(sql_db::SqlError::{ code: -1, message: "failed to allocate unique station notice ts" })
 }
 
-/// Ensures every `"failed"` turn `detail` carries a canonical `<reason>: ...` prefix
-/// (matching `station/src/sessions/actor.ts` and `station_drivers::failure_reason_to_str`),
-/// so runner startup/socket failures remain retryable (`other: ...`) and emit bound station
-/// notices while non-retryable categories (`auth:`, `quota:`, `refused:`, etc.) stay intact.
+/// Ensures every `"failed"` turn ended through `live_runner_finish_turn` or `fail_before_spawn`
+/// carries a canonical `<reason>: ...` prefix (matching `station/src/sessions/actor.ts` and
+/// `station_drivers::failure_reason_to_str`), so runner startup/socket failures remain retryable
+/// (`other: ...`) and emit bound station notices while non-retryable categories (`auth:`, `quota:`,
+/// `refused:`, etc.) stay intact. Internal handover-deferred markers (`handover before prompt
+/// delivery`) bypass this path intentionally so they neither emit a notice nor trigger retry.
 pub fn normalize_failed_detail(raw : String) -> String {
   if raw.starts_with("network:")
   || raw.starts_with("model:")
@@ -3410,22 +3412,15 @@ pub fn normalize_failed_detail(raw : String) -> String {
 }
 
 /// Formats `station_drivers::TurnOutcome::Failed(reason, msg)` without discarding `reason`.
+/// Only skips prefixing when `msg` already carries the matching `<reason>:` prefix, so an
+/// inner string starting with another category (e.g. `model:` inside `FailureReason::Auth`)
+/// cannot override a non-retryable `reason`.
 pub fn format_turn_outcome_failed(reason : station_drivers::FailureReason, msg : String) -> String {
-  if msg.starts_with("network:")
-  || msg.starts_with("model:")
-  || msg.starts_with("other:")
-  || msg.starts_with("exited:")
-  || msg.starts_with("auth:")
-  || msg.starts_with("quota:")
-  || msg.starts_with("refused:")
-  || msg.starts_with("blocked:")
-  || msg.starts_with("denied:")
-  || msg.starts_with("rate_limit:")
-  || msg.starts_with("overloaded:")
-  || msg.starts_with("context:") {
+  let prefix = station_drivers::failure_reason_to_str(reason) + ":"
+  if msg.starts_with(prefix) {
     msg
   } else {
-    station_drivers::failure_reason_to_str(reason) + ": " + msg
+    prefix + " " + msg
   }
 }
 
