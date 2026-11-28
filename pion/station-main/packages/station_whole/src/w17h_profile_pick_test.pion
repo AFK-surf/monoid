@@ -153,3 +153,25 @@ test "W17H: WholeAgents::create_session & handle_hub_session_create_with auto-pi
     panic("CLAUDE_CODE_OAUTH_TOKEN was not injected from external_token")
   }
 }
+
+test "W17H R3: pick_profile_id_from_config merges discovered profile_status.check_json.models for strict model selection" {
+  // Agy profile has models: [] in config.json; "gemini-4-neon" exists ONLY in profile_status.check_json.
+  let cfg = match base_codec::json_parse(
+    "{\"profiles\":[{\"id\":\"sh-agy-1\",\"runtime\":\"agy\",\"models\":[],\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-agy-1\",\"borrowed\":true,\"host\":\"host-mac\",\"workspaces\":[\"ws-prod\"]}}]}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("json parse failed")
+  }
+  // Without discovered_models, strict=true cannot match "gemini-4-neon"
+  match pick_profile_id_from_config(cfg, "", "agy", [], Some("ws-prod"), Some("ws-prod"), Some("gemini-4-neon"), "/data", "/", 1000L, strict=true) {
+    Err(_) => ()
+    Ok(id) => panic("expected Err without discovered models under strict=true, got: " + id)
+  }
+  // With discovered_models (from profile_status.check_json), strict=true picks sh-agy-1!
+  let disc : Map[String, Array[String]] = Map::new()
+  disc.set("sh-agy-1", ["gemini-4-neon", "gemini-4-pro"])
+  match pick_profile_id_from_config(cfg, "", "agy", [], Some("ws-prod"), Some("ws-prod"), Some("gemini-4-neon"), "/data", "/", 1000L, discovered_models=disc, strict=true) {
+    Ok(id) => if id != "sh-agy-1" { panic("expected sh-agy-1, got: " + id) }
+    Err(e) => panic("expected sh-agy-1 with discovered models, got Err: " + e)
+  }
+}

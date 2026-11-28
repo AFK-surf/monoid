@@ -381,7 +381,7 @@ test "W17H R2: oauth_token_refresh framing, host-bound cache eviction, moving gu
   assert_true(failed_reasons.length() == 1, "handover MUST NOT fail the carried turn")
   assert_true(cancelled_ids.length() == 2 && cancelled_ids[1] == 202L, "handover cancelled ask_id 202")
 
-  // 5. P2-6 & P2-8: moving guard + share_lend_host_authorize_with_roster
+  // 5. P2-8: share_lend_host_authorize_with_roster (stale roster vs authorized vs absent peer; state.moved does NOT falsely block)
   let files : Map[String, String] = Map::new()
   files.set(
     "/d/config.json",
@@ -390,11 +390,11 @@ test "W17H R2: oauth_token_refresh framing, host-bound cache eviction, moving gu
   files.set("/d/share/state.json", "{\"moved\":{\"sh-cl\":{\"to\":\"peer-b\",\"tell\":[]}}}")
   let fs = make_mem_fs_for_lend(files)
   let auto_peers : Map[String, Bool] = Map::new()
-  match share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-cl") {
-    Err(e) => assert_str_eq(e, SHARE_MOVING)
-    Ok(_) => panic("moving profile must be refused")
-  }
-  // Remove moved marker -> test roster peers_current false vs true
+  // R3: stale `state.moved[id]` entry must NOT falsely refuse a locally hosted profile.
+  assert_true(
+    share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-cl").is_ok(),
+    "state.moved[id] must not falsely block lending",
+  )
   files.set("/d/share/state.json", "{}")
   let stale_roster = station_mesh::CloudRoster::empty()
   match share_lend_host_authorize_with_roster(stale_roster, fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-cl") {
@@ -425,6 +425,95 @@ test "W17H R2: oauth_token_refresh framing, host-bound cache eviction, moving gu
     Err(e) => assert_str_eq(e, SHARE_NOT_THERE)
     Ok(_) => panic("peer absent from roster must be refused with NOT_THERE")
   }
+}
+
+test "W17H R3: outbound session.notice on terminal turns (all_done, need_human, failed, stopped) and skip waiting / led=false" {
+  let remote_calls : Array[(String, String, base_codec::Json)] = []
+  let local_calls : Array[(String, String, String)] = []
+  let on_local = fn(parent : String, state : String, text : String) -> Unit {
+    local_calls.push((parent, state, text))
+  }
+  let on_remote = fn(station : String, ws : String, req : base_codec::Json) -> Unit {
+    remote_calls.push((station, ws, req))
+  }
+
+  let cross_led = Some(SessionOpenerRow::{
+    parent: "leader-sess",
+    parent_station: "office-host-2",
+    title: Some("Child Task"),
+    link: Some("https://app.still.fail/c/1"),
+    led: Some(true),
+  })
+  // 1. Cross-station all_done
+  assert_true(
+    dispatch_settled_opener_notice_with(cross_led, "child-1", "Wave 17H", "ws-1", "completed", Some("all_done"), None, Some("PR merged"), on_local, on_remote),
+    "cross-station all_done dispatches session.notice",
+  )
+  assert_true(remote_calls.length() == 1, "1 remote call")
+  let (st1, ws1, req1) = remote_calls[0]
+  assert_str_eq(st1, "office-host-2")
+  assert_str_eq(ws1, "ws-1")
+  assert_str_eq(json_str_field(req1, "method"), "session.notice")
+  assert_str_eq(json_str_field(req1, "session"), "child-1")
+  assert_str_eq(json_str_field(req1, "to"), "leader-sess")
+  assert_str_eq(json_str_field(req1, "state"), "all_done")
+  assert_str_eq(json_str_field(req1, "words"), "PR merged")
+  assert_str_eq(json_str_field(req1, "title"), "Wave 17H")
+
+  // 2. Cross-station need_human & failed
+  assert_true(
+    dispatch_settled_opener_notice_with(cross_led, "child-1", "", "ws-1", "completed", Some("need_human"), Some("Pick option A or B"), None, on_local, on_remote),
+    "cross-station need_human dispatches",
+  )
+  assert_str_eq(json_str_field(remote_calls[1].2, "state"), "need_human")
+  assert_str_eq(json_str_field(remote_calls[1].2, "words"), "Pick option A or B")
+  assert_str_eq(json_str_field(remote_calls[1].2, "title"), "Child Task")
+
+  assert_true(
+    dispatch_settled_opener_notice_with(cross_led, "child-1", "Wave 17H", "ws-1", "failed", None, None, Some("boom"), on_local, on_remote),
+    "cross-station failed dispatches",
+  )
+  assert_str_eq(json_str_field(remote_calls[2].2, "state"), "failed")
+  assert_str_eq(json_str_field(remote_calls[2].2, "words"), "boom")
+
+  // 3. waiting MUST NOT dispatch
+  assert_true(
+    !dispatch_settled_opener_notice_with(cross_led, "child-1", "Wave 17H", "ws-1", "completed", Some("waiting"), None, None, on_local, on_remote),
+    "waiting must not dispatch session.notice",
+  )
+  assert_true(remote_calls.length() == 3, "waiting added 0 calls")
+
+  // 4. led == false (for: "person") MUST NOT dispatch
+  let for_person = Some(SessionOpenerRow::{
+    parent: "leader-sess",
+    parent_station: "office-host-2",
+    title: Some("Person Chat"),
+    link: None,
+    led: Some(false),
+  })
+  assert_true(
+    !dispatch_settled_opener_notice_with(for_person, "child-2", "Person Chat", "ws-1", "completed", Some("all_done"), None, Some("done"), on_local, on_remote),
+    "led=false must not dispatch session.notice",
+  )
+  assert_true(remote_calls.length() == 3, "led=false added 0 calls")
+
+  // 5. Same-station (parent_station == "") dispatches local wake notice
+  let same_station = Some(SessionOpenerRow::{
+    parent: "local-leader",
+    parent_station: "",
+    title: Some("Local Child"),
+    link: Some("https://app.still.fail/c/local"),
+    led: Some(true),
+  })
+  assert_true(
+    dispatch_settled_opener_notice_with(same_station, "child-3", "Local Child", "ws-1", "completed", Some("all_done"), None, Some("verified"), on_local, on_remote),
+    "same-station all_done dispatches local notice",
+  )
+  assert_true(local_calls.length() == 1, "1 local call")
+  let (lp, lstate, ltxt) = local_calls[0]
+  assert_str_eq(lp, "local-leader")
+  assert_str_eq(lstate, "all_done")
+  assert_true(ltxt.contains("The chat you lead") && ltxt.contains("ended its turn all_done: verified"), "local notice wording matches Node")
 }
 
 test "W17H: eliminate default profile hardcoding — auto-picks borrowed & local profiles via pick_profile_for_workspace_checked" {

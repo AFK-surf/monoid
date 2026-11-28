@@ -755,11 +755,90 @@ pub fn server_session_workspace_dir(
   nodepath::join(sep, [data_dir, "sessions", sb.to_string(), "workspace"])
 }
 
-/// Parse all configured `profiles` entries from raw `config.json` into `station_drivers::Profile`.
+fn model_dedup_key(m : String) -> String {
+  let trimmed = m.trim()
+  let mut slash = -1
+  let bs = trimmed.to_bytes()
+  for i in 0..<bs.length() {
+    if (bs[i].to_int() & 0xFF) == 47 {
+      slash = i
+    }
+  }
+  let base = if slash >= 0 && slash + 1 < trimmed.length() {
+    trimmed.slice(slash + 1, trimmed.length())
+  } else {
+    trimmed
+  }
+  let out = StringBuilder::new()
+  let b2 = base.to_bytes()
+  for i in 0..<b2.length() {
+    let c = b2[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      out.write_byte((c + 32).to_byte())
+    } else {
+      out.write_byte(b2[i])
+    }
+  }
+  out.to_string()
+}
+
+/// Read discovered model lists per profile from SQLite `profile_status.check_json.models`
+/// (1:1 with Node `station/src/sessions/config.ts:135-139`). Safely returns an empty map when
+/// `profile_status` does not exist or cannot be queried.
+pub fn read_profile_status_models_from_db(db : sql_db::Db) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
+    Ok(r) => r
+    Err(_) => return out
+  }
+  for i in 0..<rows.length() {
+    let row = rows[i]
+    let pid = match row.get("profile") {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+    let cj = match row.get("check_json") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if pid.length() == 0 || cj.length() == 0 {
+      continue
+    }
+    let parsed = match base_codec::json_parse(cj) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => continue
+    }
+    match base_codec::json_get(parsed, "models") {
+      Some(base_codec::Json::Arr(arr)) => {
+        let ms : Array[String] = []
+        for mi in 0..<arr.length() {
+          match arr[mi] {
+            base_codec::Json::Str(m) => {
+              let t = m.trim()
+              if t.length() > 0 {
+                ms.push(t)
+              }
+            }
+            _ => ()
+          }
+        }
+        if ms.length() > 0 {
+          out.set(pid, ms)
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// Parse all configured `profiles` entries from raw `config.json` into `station_drivers::Profile`,
+/// merging discovered `profile_status.check_json.models` (deduplicated by model key).
 pub fn parse_profiles_from_config(
   cfg_raw : base_codec::Json,
   data_dir : String,
   sep : String,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Array[station_drivers::Profile] {
   let out : Array[station_drivers::Profile] = []
   let arr = match base_codec::json_get(cfg_raw, "profiles") {
@@ -859,16 +938,38 @@ pub fn parse_profiles_from_config(
       _ => None
     }
     let models : Array[String] = []
+    let seen_models : Map[String, Bool] = Map::new()
     match base_codec::json_get(p, "models") {
       Some(base_codec::Json::Arr(marr)) => {
         for mi in 0..<marr.length() {
           match marr[mi] {
-            base_codec::Json::Str(ms) => if ms.length() > 0 { models.push(ms) }
+            base_codec::Json::Str(ms) => if ms.length() > 0 {
+              let mk = model_dedup_key(ms)
+              if seen_models.get(mk) is None {
+                seen_models.set(mk, true)
+                models.push(ms)
+              }
+            }
             _ => ()
           }
         }
       }
       _ => ()
+    }
+    match discovered_models.get(pid) {
+      Some(found) => {
+        for fi in 0..<found.length() {
+          let fm = found[fi]
+          if fm.length() > 0 {
+            let mk = model_dedup_key(fm)
+            if seen_models.get(mk) is None {
+              seen_models.set(mk, true)
+              models.push(fm)
+            }
+          }
+        }
+      }
+      None => ()
     }
     let fast = match base_codec::json_get(p, "fast") {
       Some(base_codec::Json::Bool(b)) => b
@@ -978,9 +1079,11 @@ pub fn pick_profile_id_from_config(
   data_dir : String,
   sep : String,
   now_ms : Int64,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
+  strict~ : Bool = false,
 ) -> Result[String, String] {
   let req = requested_profile.trim()
-  let profiles = parse_profiles_from_config(cfg_raw, data_dir, sep)
+  let profiles = parse_profiles_from_config(cfg_raw, data_dir, sep, discovered_models=discovered_models)
   if profiles.length() == 0 {
     return Ok(if req.length() > 0 { req } else { "default" })
   }
@@ -1012,7 +1115,7 @@ pub fn pick_profile_id_from_config(
     last_picked_fn: fn(_id : String) -> Int64 { 0L },
     max_sessions_fn: fn(_id : String) -> Option[Int] { None },
   }
-  match station_drivers::pick_profile_for_workspace_checked(profiles, rt_kind, eff_disabled, ws, home_ws, model, signals, false) {
+  match station_drivers::pick_profile_for_workspace_checked(profiles, rt_kind, eff_disabled, ws, home_ws, model, signals, strict) {
     Ok(picked) => Ok(picked.id)
     Err(e) => Err(e)
   }
@@ -1042,6 +1145,7 @@ pub fn WholeAgents::resolve_profile_for_create(
   ws : Option[String],
   model : Option[String],
   now_ms : Int64,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[String, String] {
   let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
   let home_opt = if self.config.home_ws.length() > 0 { Some(self.config.home_ws) } else { None }
@@ -1061,6 +1165,7 @@ pub fn WholeAgents::resolve_profile_for_create(
     self.config.data_dir,
     sep,
     now_ms,
+    discovered_models=discovered_models,
   )
 }
 
@@ -1095,7 +1200,8 @@ pub fn WholeAgents::create_session(
     Some(w) => if w.length() > 0 { Some(w) } else { Some(self.config.home_ws) }
     None => Some(self.config.home_ws)
   }
-  let resolved_profile = match self.resolve_profile_for_create(profile, runtime, effective_ws, model, now_ms) {
+  let discovered_models = read_profile_status_models_from_db(st.db)
+  let resolved_profile = match self.resolve_profile_for_create(profile, runtime, effective_ws, model, now_ms, discovered_models=discovered_models) {
     Ok(p) => p
     Err(e) => return Err(e)
   }
@@ -1189,10 +1295,12 @@ pub fn WholeAgents::create_session(
     match initial_msg {
       Some((author, text)) => {
         if text.length() > 0 {
+          let init_ts = station_store::format_message_ts(now_ms, 1L)
           match t.run(
-            "INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (?1, 1, 'message', 'agent', ?2, ?3, ?4)",
+            "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (?1, 1, 'message', ?2, 'agent', ?3, ?4, ?5)",
             [
               sql_db::int64_to_json(thread_id),
+              base_codec::json_str(init_ts),
               base_codec::json_str(author),
               base_codec::json_str(text),
               sql_db::int64_to_json(now_ms),
@@ -2707,10 +2815,12 @@ fn WholeAgents::build_domain_handlers(
               }
               None => false
             }
+            let posted_ts = station_store::format_message_ts(now_ms, n)
             let payload = base_codec::json_stringify(
               base_codec::json_obj([
                 ("thread", base_codec::json_int64(tid)),
                 ("n", base_codec::json_int64(n)),
+                ("ts", base_codec::json_str(posted_ts)),
                 ("session", base_codec::json_str(session)),
               ]),
             )

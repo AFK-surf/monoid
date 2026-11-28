@@ -328,14 +328,6 @@ pub fn share_lend_authorize_host(
     if json_bool_field(share, "borrowed") || !json_bool_field(p, "enabled", true) {
       return Err(SHARE_NOT_SHARED)
     }
-    // P2-6: Refuse lending while the profile is being moved to another station (`share/state.json` `moved[id]`).
-    let share_state = copilot_json_file(fs.read_file, nodepath::join(fs.sep, [dir, "share", "state.json"]))
-    match base_codec::json_get(share_state, "moved") {
-      Some(moved_obj) => if base_codec::json_get(moved_obj, id).is_some() {
-        return Err(SHARE_MOVING)
-      }
-      None => ()
-    }
     // Check `allow` / `allowAuto` (1:1 with Node `mayUse` / `autoAllow`).
     let allow = base_codec::json_get(share, "allow")
     let explicit = copilot_list_has(allow, peer)
@@ -886,8 +878,10 @@ pub fn smoke_w17h_share_lend() -> Result[String, String] {
     },
   )
   // Create sessions passing "default" -> MUST auto-pick sh-cl, sh-cx, sh-agy in SQLite!
-  match agents.create_session(store, "c-e2e-cl", "chat", Some("cl"), Some("u@e.com"), "claude", "default", None, borrower_dir, Some("ws-prod"), now_ms) {
-    Ok(_) => ()
+  // Also pass `initial_msg` on `c-e2e-cl` and call `insert_message(ts=None / Some(""))` to verify
+  // `SELECT COUNT(*) FROM entries WHERE kind = 'message' AND (ts IS NULL OR ts = '')` == 0!
+  let (_, cl_tid) = match agents.create_session(store, "c-e2e-cl", "chat", Some("cl"), Some("u@e.com"), "claude", "default", None, borrower_dir, Some("ws-prod"), now_ms, initial_msg=Some(("leader", "kick off"))) {
+    Ok(v) => v
     Err(e) => { let _ = store.close(); cleanup(); return Err("create_session claude failed: " + e) }
   }
   match agents.create_session(store, "c-e2e-cx", "chat", Some("cx"), Some("u@e.com"), "codex", "", None, borrower_dir, Some("ws-prod"), now_ms) {
@@ -901,6 +895,51 @@ pub fn smoke_w17h_share_lend() -> Result[String, String] {
   let st_db = match store.require_open() {
     Ok(s) => s
     Err(e) => { let _ = store.close(); cleanup(); return Err(e) }
+  }
+  // Verify insert_message with ts: None and ts: Some("") both synthesize non-empty <sec>.<usec> ts
+  let _ = st_db.insert_message(station_store::NewMessage::{
+    thread: cl_tid,
+    ts: None,
+    author_kind: "agent",
+    author: "c-e2e-cl",
+    agent_identity: None,
+    text: Some("reply 1"),
+    attachments: None,
+    quotes: None,
+    declared: Some("all_done"),
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now_ms,
+  })
+  let _ = st_db.insert_message(station_store::NewMessage::{
+    thread: cl_tid,
+    ts: Some("  "),
+    author_kind: "agent",
+    author: "c-e2e-cl",
+    agent_identity: None,
+    text: Some("reply 2"),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now_ms,
+  })
+  let null_ts_cnt = match st_db.db.first("SELECT COUNT(*) AS c FROM entries WHERE kind = 'message' AND (ts IS NULL OR ts = '')", []) {
+    Ok(Some(r)) => match r.get("c") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => -1
+    }
+    _ => -1
+  }
+  if null_ts_cnt != 0 {
+    let _ = store.close()
+    cleanup()
+    return Err("entries contains message rows with NULL/empty ts: count=" + null_ts_cnt.to_string())
   }
   let check_row = fn(skey : String, expected : String) -> Bool {
     match st_db.get_session(skey) {
@@ -983,4 +1022,149 @@ pub fn smoke_w17h_share_lend() -> Result[String, String] {
   }
   cleanup()
   Ok("{\"ok\":true,\"claude_oauth_env\":true,\"codex_0600\":true,\"agy_0600\":true,\"profile_pick_sqlite\":true}")
+}
+
+// ---------------------------------------------------------------------------
+// Outbound `session.notice` on terminal turn settle (1:1 with Node `opened.ts:542-590`)
+// ---------------------------------------------------------------------------
+
+pub struct SessionOpenerRow {
+  pub parent : String
+  pub parent_station : String
+  pub title : Option[String]
+  pub link : Option[String]
+  pub led : Option[Bool]
+}
+
+/// Map a settled turn's `(outcome, declared_str, need_opt, detail)` to a terminal opener notice
+/// `(state, words)`. Returns `None` for non-terminal states such as `waiting`.
+pub fn settled_state_for_notice(
+  outcome : String,
+  declared_str : Option[String],
+  need_opt : Option[String],
+  detail : Option[String],
+) -> Option[(String, Option[String])] {
+  match declared_str {
+    Some("waiting") => return None
+    Some("need_human") => return Some(("need_human", need_opt))
+    Some("all_done") => return Some(("all_done", detail))
+    _ => ()
+  }
+  if outcome == "aborted" || outcome == "stopped" {
+    Some(("stopped", None))
+  } else if outcome == "failed" {
+    Some(("failed", detail))
+  } else if outcome == "completed" {
+    Some(("all_done", detail))
+  } else {
+    None
+  }
+}
+
+/// Format a local opener wake notice (1:1 with Node `station/src/sessions/opened.ts:550-567`).
+pub fn format_local_opener_notice(
+  title : String,
+  link : Option[String],
+  state : String,
+  words : Option[String],
+  led : Bool,
+) -> String {
+  let chat = match link {
+    Some(l) if l.length() > 0 => "\"" + title + "\" (" + l + ")"
+    _ => "\"" + title + "\""
+  }
+  let said = match words {
+    Some(w) if w.length() > 0 => ": " + w
+    _ => ""
+  }
+  if led {
+    let ended = if state == "need_human" {
+      "asks you" + said + ". It is yours to decide (session_send it your answer), or to take to your person in your own chat, with what you checked; no person was asked"
+    } else if state == "failed" {
+      "stopped with an error" + said
+    } else if state == "stopped" {
+      "was stopped by a person"
+    } else {
+      "ended its turn all_done" + said
+    }
+    "The chat you lead, " + chat + ", " + ended + ". Its words are its claims: check against your goal ledger before you tell anyone, yourself in the code or data any it gives up, finds no gain in or says needs your person, and anything against your person's rules (skill stillfail-leading). Read it with chat_read; write to its agent with session_send to its link."
+  } else {
+    let ended = if state == "need_human" {
+      "needs a person" + said + ". They are asked there; help if you can, or wait"
+    } else if state == "failed" {
+      "stopped with an error" + said
+    } else if state == "stopped" {
+      "was stopped by a person"
+    } else {
+      "ended its turn all_done" + said
+    }
+    "The chat you opened, " + chat + ", " + ended + ". Read it with chat_read; write to its agent with session_send to its link."
+  }
+}
+
+/// Build the cross-station `session.notice` peer RPC payload (1:1 with Node `opened.ts:560`).
+pub fn build_cross_station_session_notice_rpc(
+  session_key : String,
+  parent : String,
+  state : String,
+  words : Option[String],
+  title : String,
+) -> base_codec::Json {
+  let words_j = match words {
+    Some(w) => base_codec::json_str(w)
+    None => base_codec::json_null()
+  }
+  base_codec::json_obj([
+    ("method", base_codec::json_str("session.notice")),
+    ("session", base_codec::json_str(session_key)),
+    ("to", base_codec::json_str(parent)),
+    ("state", base_codec::json_str(state)),
+    ("words", words_j),
+    ("title", base_codec::json_str(title)),
+  ])
+}
+
+/// Pure dispatcher for settled opener notices (1:1 with Node `opened.ts::settled`).
+/// Skips when `opener_opt` is `None`, `opener.led == Some(false)` (`for: "person"`), or turn state is `waiting`.
+pub fn dispatch_settled_opener_notice_with(
+  opener_opt : Option[SessionOpenerRow],
+  session_key : String,
+  session_title : String,
+  sess_ws : String,
+  outcome : String,
+  declared_str : Option[String],
+  need_opt : Option[String],
+  detail : Option[String],
+  on_local : (String, String, String) -> Unit,
+  on_remote : (String, String, base_codec::Json) -> Unit,
+) -> Bool {
+  let opener = match opener_opt {
+    Some(o) => o
+    None => return false
+  }
+  // Opened for a person (`for: "person"`, `led == 0`): opener is told nothing of it.
+  if opener.led == Some(false) {
+    return false
+  }
+  let (state, words) = match settled_state_for_notice(outcome, declared_str, need_opt, detail) {
+    Some(p) => p
+    None => return false
+  }
+  let eff_title = if session_title.length() > 0 {
+    session_title
+  } else {
+    match opener.title {
+      Some(t) if t.length() > 0 => t
+      _ => session_key
+    }
+  }
+  if opener.parent_station.length() == 0 {
+    let text = format_local_opener_notice(eff_title, opener.link, state, words, opener.led == Some(true))
+    on_local(opener.parent, state, text)
+    true
+  } else {
+    let req = build_cross_station_session_notice_rpc(session_key, opener.parent, state, words, eff_title)
+    on_remote(opener.parent_station, sess_ws, req)
+    true
+  }
 }

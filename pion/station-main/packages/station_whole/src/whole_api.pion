@@ -145,6 +145,7 @@ pub fn handle_hub_session_create_with(
   req : station_api::ApiRequest,
   now_ms : Int64,
   create_fn : (String, String, Option[String], String, String, Option[String], String) -> Result[(String, Int64), String],
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let key = match json_field_str(body, "key") {
     Some(k) => if k.length() > 0 { k } else { "c-" + now_ms.to_string() }
@@ -172,7 +173,7 @@ pub fn handle_hub_session_create_with(
     Ok(_) => ()
     Err(msg) => return Err(station_api::ApiError::new(400, msg))
   }
-  let profile = match agents.resolve_profile_for_create(requested_profile, runtime, Some(req.viewer.workspace), model, now_ms) {
+  let profile = match agents.resolve_profile_for_create(requested_profile, runtime, Some(req.viewer.workspace), model, now_ms, discovered_models=discovered_models) {
     Ok(p) => p
     Err(msg) => return Err(station_api::ApiError::new(400, msg))
   }
@@ -1837,6 +1838,10 @@ pub fn WholeApi::new(
       }
     }
     if op == "hub.session.create" {
+      let disc_models : Map[String, Array[String]] = match whole_store.require_open() {
+        Ok(st_db) => read_profile_status_models_from_db(st_db.db)
+        Err(_) => Map::new()
+      }
       let created = handle_hub_session_create_with(
         agents,
         body,
@@ -1865,6 +1870,7 @@ pub fn WholeApi::new(
             now_ms,
           )
         },
+        discovered_models=disc_models,
       )
       match created {
         Ok(j) => {

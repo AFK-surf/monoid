@@ -1418,6 +1418,7 @@ pub fn resolve_authorized_profile(
   sep : String,
   model~ : Option[String] = None,
   now_ms~ : Int64 = 0L,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[station_drivers::Profile, String] {
   let rt_str = station_drivers::runtime_kind_to_str(runtime_kind)
   let disabled_rts = station_whole::disabled_runtimes_from_json(cfg_raw)
@@ -1712,9 +1713,10 @@ pub fn resolve_authorized_profile(
       data_dir,
       sep,
       now_ms,
+      discovered_models=discovered_models,
     ) {
       Ok(picked_id) => if picked_id.length() > 0 && picked_id != "default" {
-        return resolve_authorized_profile(cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep, model=model, now_ms=now_ms)
+        return resolve_authorized_profile(cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep, model=model, now_ms=now_ms, discovered_models=discovered_models)
       }
       Err(e) => return Err("no available profile for runtime " + rt_str + " in workspace " + session_ws + ": " + e)
     }
@@ -1789,12 +1791,13 @@ pub fn resolve_session_launch_policy(
   sep : String,
   env_drive_roots~ : Option[String] = None,
   verified_legacy_ws~ : Option[String] = None,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[SessionLaunchPolicy, String] {
   let sess_ws = match row.ws {
     Some(w) => if w.length() > 0 { w } else { home_ws }
     None => home_ws
   }
-  let profile = match resolve_authorized_profile(cfg_raw, row.profile, runtime_kind, sess_ws, home_ws, data_dir, sep, model=row.model) {
+  let profile = match resolve_authorized_profile(cfg_raw, row.profile, runtime_kind, sess_ws, home_ws, data_dir, sep, model=row.model, discovered_models=discovered_models) {
     Ok(p) => p
     Err(e) => return Err(e)
   }
@@ -4108,6 +4111,102 @@ fn live_runner_finish_turn(
   live_runner_commit_end_turn(mgr, ctx, core, sess, pend)
 }
 
+/// Wave 17H R3: Notify a led child session's opener (same-station or cross-station `session.notice`)
+/// once a terminal turn settles (`all_done`, `need_human`, `failed`, `stopped`; never `waiting`).
+fn live_runner_notify_opener_settled(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  st : station_store::Store,
+  session_key : String,
+  sess_ws : String,
+  outcome : String,
+  declared_str : Option[String],
+  need_opt : Option[String],
+  detail : Option[String],
+) -> Unit {
+  let opener_opt : Option[SessionOpenerRow] = match st.db.first(
+    "SELECT parent, parent_station, title, link, led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => {
+      let parent = match r.get("parent") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if parent.length() == 0 {
+        None
+      } else {
+        let pstat = match r.get("parent_station") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let otitle = match r.get("title") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+          _ => None
+        }
+        let olink = match r.get("link") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+          _ => None
+        }
+        let oled : Option[Bool] = match r.get("led") {
+          Some(base_codec::Json::Num(n, _)) => Some(n.to_int() != 0)
+          Some(base_codec::Json::Bool(b)) => Some(b)
+          _ => None
+        }
+        Some(SessionOpenerRow::{
+          parent: parent,
+          parent_station: pstat,
+          title: otitle,
+          link: olink,
+          led: oled,
+        })
+      }
+    }
+    _ => None
+  }
+  if opener_opt is None {
+    return
+  }
+  let sess_title = match st.get_session(session_key) {
+    Ok(Some(srow)) => match srow.title {
+      Some(t) => t
+      None => ""
+    }
+    _ => ""
+  }
+  let _ = dispatch_settled_opener_notice_with(
+    opener_opt,
+    session_key,
+    sess_title,
+    sess_ws,
+    outcome,
+    declared_str,
+    need_opt,
+    detail,
+    fn(parent : String, state : String, notice_text : String) -> Unit {
+      let _ = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        match t.run(
+          "UPDATE opened_chats SET state = ?1 WHERE child_station = '' AND child = ?2",
+          [base_codec::json_str(state), base_codec::json_str(session_key)],
+        ) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
+      })
+      let parent_rt = match st.get_session(parent) {
+        Ok(Some(pr)) => pr.runtime
+        _ => "claude"
+      }
+      let p_actor = core.agents.hub.ensure_actor(parent, parent_rt)
+      p_actor.push_queue_with_meta(station_sessions::ActorWork::InternalPrompt(notice_text), station_sessions::WorkDeliveryMeta::empty())
+      p_actor.pump_next_prompt()
+    },
+    fn(parent_station : String, ws : String, req : base_codec::Json) -> Unit {
+      ctx.enqueue_tell(parent_station, ws, req)
+    },
+  )
+}
+
 /// R5 Invariant 2: Strictly serializes SQLite `endTurn` commit BEFORE advancing actor state,
 /// pumping the next prompt, or releasing runner `keep` ACK past `turn_start_out_offset`!
 /// On SQLite error, keeps `current_turn_id` + `pending_end_turn` intact for retry in `tick()`.
@@ -4197,6 +4296,9 @@ fn live_runner_commit_end_turn(
           match about_notice_opt {
             Some((ntid, nn, nts, ntxt)) => emit_thread_sse_event(core, sess.ws, ntid, nn, "message", "station", "station", ntxt, pend.wall_ms, ts=Some(nts))
             None => ()
+          }
+          if pend.reprompt_reminder is None {
+            live_runner_notify_opener_settled(ctx, core, st, sess.session_key, sess.ws, pend.outcome, pend.declared_str, pend.need_opt, pend.detail)
           }
           // 1. SQLite committed durably! Now clear pending turn markers & Codex turn cache.
           sess.current_turn_id = None
@@ -4433,6 +4535,9 @@ fn live_runner_commit_manager_pending_end_turn(
           // R14/R15/R16 Invariant 1: ZERO side effects on newer turns or live/draining runners when
           // replaying an already-ended turn or when a newer turn is already active in memory!
           if !already_ended && !has_active_turn_in_mem {
+            if pend.reprompt_reminder is None {
+              live_runner_notify_opener_settled(ctx, core, st, mpend.session_key, mpend.ws, pend.outcome, pend.declared_str, pend.need_opt, pend.detail)
+            }
             match mpend.launch_instance_id {
               Some(inst_id) => {
                 let pid_dead = match parse_runner_instance_id_pid_start(inst_id) {
@@ -6164,9 +6269,12 @@ fn LiveRunnerManager::dispatch_prompt(
       }
       Ok(about_notice)
     }) {
-      Ok(about_notice_opt) => match about_notice_opt {
-        Some((ntid, nn, nts, ntxt)) => emit_thread_sse_event(core, sess_ws, ntid, nn, "message", "station", "station", ntxt, wall_ms, ts=Some(nts))
-        None => ()
+      Ok(about_notice_opt) => {
+        match about_notice_opt {
+          Some((ntid, nn, nts, ntxt)) => emit_thread_sse_event(core, sess_ws, ntid, nn, "message", "station", "station", ntxt, wall_ms, ts=Some(nts))
+          None => ()
+        }
+        live_runner_notify_opener_settled(ctx, core, st, session_key, sess_ws, "failed", None, None, Some(eff_detail))
       }
       Err(e) => {
         ctx.log("[live-runner] fail_before_spawn SQLite rollback failed for " + session_key + ": " + e.message + "; deferring in pending_end_turns")
@@ -6219,6 +6327,7 @@ fn LiveRunnerManager::dispatch_prompt(
     core.config.home_workspace,
     ctx.sep,
   )
+  let discovered_models = station_whole::read_profile_status_models_from_db(st.db)
   let policy = match resolve_session_launch_policy(
     live_cfg,
     sys_realpath_checked,
@@ -6229,6 +6338,7 @@ fn LiveRunnerManager::dispatch_prompt(
     ctx.sep,
     env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
     verified_legacy_ws=legacy_ws,
+    discovered_models=discovered_models,
   ) {
     Ok(p) => p
     Err(e) => {
@@ -8162,6 +8272,7 @@ pub fn LiveRunnerManager::compact_session(
     core.config.home_workspace,
     ctx.sep,
   )
+  let discovered_models = station_whole::read_profile_status_models_from_db(st.db)
   let policy = match resolve_session_launch_policy(
     live_cfg,
     sys_realpath_checked,
@@ -8172,6 +8283,7 @@ pub fn LiveRunnerManager::compact_session(
     ctx.sep,
     env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
     verified_legacy_ws=legacy_ws,
+    discovered_models=discovered_models,
   ) {
     Ok(p) => p
     Err(e) => return Err(station_api::ApiError::new(409, e))
