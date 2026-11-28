@@ -403,8 +403,17 @@ pub fn whole_peer_os_dispatch_hooks() -> RigDispatchHooks {
         Err(_) => Err("failed to open file safely: " + rel)
       }
     }),
+    pread_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile, off : Int64, len : Int64) -> Result[Bytes, Int] {
+      rf.pread(off, len)
+    }),
     close_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile) -> Unit {
       let _ = rf.close()
+    }),
+    unlink_under_hook: Some(fn(root : String, rel : String) -> Bool {
+      match station_sys::unlink_under_nofollow(root, rel) {
+        Ok(_) => true
+        Err(_) => false
+      }
     }),
   }
 }
@@ -699,9 +708,19 @@ pub struct WholeStreamPutState {
   pub temp_rel : Option[String]
 }
 
-fn make_put_temp_rel(rel : String, sid : Int64) -> String {
+/// Deterministic private sibling staging path for `(task_key, rel)`: `.sf-put-<16hex>.part`.
+/// Shared across JSON chunked `file.put` and streaming `file.put` so multi-chunk uploads append
+/// in O(n) without rewriting `[0..offset)` and never touch target `rel` until `final: true` / EOF.
+pub fn make_put_stage_rel(task_key : String, rel : String) -> String {
+  let full_hash = station_jobs::remote_task_id("put", task_key, rel, "stage")
+  let hb = full_hash.to_bytes()
+  let sb = StringBuilder::new()
+  let n = if hb.length() < 16 { hb.length() } else { 16 }
+  for i in 0..<n {
+    sb.write_byte(hb[i])
+  }
+  let base = ".sf-put-" + sb.to_string() + ".part"
   let dir = nodepath::dirname("/", rel)
-  let base = ".sf-put-" + sid.to_string() + ".part"
   if dir.length() == 0 || dir == "." || dir == "/" {
     base
   } else {
@@ -709,16 +728,95 @@ fn make_put_temp_rel(rel : String, sid : Int64) -> String {
   }
 }
 
+fn safe_unlink_under(fs : station_jobs::FsPort, hooks : RigDispatchHooks, root : String, rel : String) -> Unit {
+  match hooks.unlink_under_hook {
+    Some(f) => {
+      let _ = f(root, rel)
+    }
+    None => match station_jobs::safe_transfer_path(fs, root, rel, false) {
+      Ok(abs) => { let _ = (fs.remove_file)(abs) }
+      Err(_) => ()
+    }
+  }
+}
+
+/// One-time FD-anchored prefix copy `[0..offset)` from `src_rel` into `dst_rel` ONLY when
+/// `offset > 0` and `dst_rel` does not exist yet (rare resume over an existing target file).
+fn copy_prefix_if_missing(
+  fs : station_jobs::FsPort,
+  hooks : RigDispatchHooks,
+  root : String,
+  src_rel : String,
+  dst_rel : String,
+  offset : Int64,
+) -> Result[Unit, String] {
+  if offset <= 0L {
+    return Ok(())
+  }
+  match station_jobs::safe_transfer_path(fs, root, dst_rel, false) {
+    Ok(dst_abs) => if (fs.lstat)(dst_abs) is Some(_) { return Ok(()) }
+    Err(_) => ()
+  }
+  match (hooks.open_ro_under_hook, hooks.pread_ro_hook) {
+    (Some(open_fn), Some(pread_fn)) => match open_fn(root, src_rel) {
+      Ok(rf) => {
+        let prefix_len = if rf.size < offset { rf.size } else { offset }
+        let mut off = 0L
+        while off < prefix_len {
+          let rem = prefix_len - off
+          let take = if rem > station_jobs::REMOTE_CHUNK.to_int64() { station_jobs::REMOTE_CHUNK.to_int64() } else { rem }
+          match pread_fn(rf, off, take) {
+            Ok(chunk) => {
+              if chunk.length() == 0 {
+                break
+              }
+              match safe_write_under(fs, hooks, root, dst_rel, chunk, off, 384, off == 0L) {
+                Ok(_) => off = off + chunk.length().to_int64()
+                Err(e) => {
+                  match hooks.close_ro_hook { Some(cf) => cf(rf); None => () }
+                  return Err(e)
+                }
+              }
+            }
+            Err(_) => {
+              match hooks.close_ro_hook { Some(cf) => cf(rf); None => () }
+              return Err("failed to read existing prefix safely: " + src_rel)
+            }
+          }
+        }
+        match hooks.close_ro_hook { Some(cf) => cf(rf); None => () }
+        Ok(())
+      }
+      Err(_) => Ok(())
+    }
+    _ => match station_jobs::safe_transfer_path(fs, root, src_rel, false) {
+      Ok(existing_abs) => match (fs.lstat)(existing_abs) {
+        Some(est) if est.is_file() => {
+          let prefix_len = if est.size < offset { est.size } else { offset }
+          if prefix_len > 0L {
+            stream_copy_file(fs, hooks, root, src_rel, root, dst_rel, prefix_len, 384)
+          } else {
+            Ok(())
+          }
+        }
+        _ => Ok(())
+      }
+      Err(_) => Ok(())
+    }
+  }
+}
+
 /// Begin streaming `file.put` for BOTH full-station & mixed-rig workspaces (live role check).
-/// When `offset == 0 && is_final`, stages into a sibling `.sf-put-<sid>.part` temp file for atomic commit.
+/// Always stages into the deterministic private sibling `.sf-put-<hash(key,rel)>.part` via FD-anchored `hooks`.
 pub fn begin_whole_streaming_file_put(
   core : station_whole::WholeCore,
   ws : String,
   peer : String,
   req : base_codec::Json,
-  sid : Int64,
+  _sid : Int64,
   now_ms : Int64,
   live_role_fn : Option[(String) -> Int] = None,
+  hooks : RigDispatchHooks = default_rig_dispatch_hooks(),
 ) -> Result[WholeStreamPutState, String] {
   match authorize_whole_peer_task(core, ws, peer, "file.put", req, live_role_fn=live_role_fn) {
     Ok(_) => ()
@@ -777,26 +875,11 @@ pub fn begin_whole_streaming_file_put(
     _ => false
   }
   let is_final = is_whole || (match explicit_final { Some(b) => b; None => false })
-  // ALWAYS stage streaming/segmented `file.put` into a private sibling `.sf-put-<sid>.part` file
-  // so final target `rel` is NEVER modified before EOF passes `live_cloud_peer_admitted` + auth!
-  let tr = make_put_temp_rel(rel, sid)
+  let tr = make_put_stage_rel(rec.key, rel)
   let temp_rel : Option[String] = Some(tr)
-  if offset > 0L {
-    match station_jobs::safe_transfer_path(core.remote.fs, work, rel, false) {
-      Ok(existing_abs) => match (core.remote.fs.lstat)(existing_abs) {
-        Some(est) if est.is_file() => {
-          let prefix_len = if est.size < offset { est.size } else { offset }
-          if prefix_len > 0L {
-            match stream_copy_file(core.remote.fs, default_rig_dispatch_hooks(), work, rel, work, tr, prefix_len, 384) {
-              Ok(_) => ()
-              Err(e) => return Err(e)
-            }
-          }
-        }
-        _ => ()
-      }
-      Err(_) => ()
-    }
+  match copy_prefix_if_missing(core.remote.fs, hooks, work, rel, tr, offset) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
   match core.remote.record_task_upload(rec, rel, false) {
     Ok(_) => ()
@@ -820,14 +903,13 @@ pub fn begin_whole_streaming_file_put(
   })
 }
 
-pub fn cleanup_whole_streaming_put(fs : station_jobs::FsPort, st : WholeStreamPutState) -> Unit {
+pub fn cleanup_whole_streaming_put(
+  fs : station_jobs::FsPort,
+  st : WholeStreamPutState,
+  hooks : RigDispatchHooks = default_rig_dispatch_hooks(),
+) -> Unit {
   match st.temp_rel {
-    Some(tr) => {
-      match station_jobs::safe_transfer_path(fs, st.ctx.work, tr, false) {
-        Ok(abs) => { let _ = (fs.remove_file)(abs) }
-        Err(_) => ()
-      }
-    }
+    Some(tr) => safe_unlink_under(fs, hooks, st.ctx.work, tr)
     None => ()
   }
 }
@@ -852,7 +934,8 @@ pub fn feed_whole_streaming_put(
 
 /// Pure testable EOF commit logic for streaming `file.put`:
 /// re-checks calling peer membership, live workspace authorization & grant, validates expected size,
-/// truncates at the final end offset (`cur_offset`), atomically renames temp file if staged, and marks upload complete.
+/// truncates at the final end offset (`cur_offset`), atomically renames temp file ONLY when `is_final`,
+/// and marks upload complete.
 pub fn commit_whole_streaming_put_core(
   core : station_whole::WholeCore,
   st : WholeStreamPutState,
@@ -864,7 +947,7 @@ pub fn commit_whole_streaming_put_core(
   let remote = core.remote
   match peer_admitted_fn {
     Some(f) => if !f(st.ctx.ws, st.peer) {
-      cleanup_whole_streaming_put(remote.fs, st)
+      cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
       return Err("peer station is no longer admitted in workspace: " + st.ctx.ws)
     }
     None => ()
@@ -872,18 +955,18 @@ pub fn commit_whole_streaming_put_core(
   match authorize_whole_peer_task(core, st.ctx.ws, st.peer, "file.put", st.req, live_role_fn=live_role_fn) {
     Ok(_) => ()
     Err(e) => {
-      cleanup_whole_streaming_put(remote.fs, st)
+      cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
       return Err(e)
     }
   }
   if st.ctx.cur_offset > station_jobs::REMOTE_MAX_FILE {
-    cleanup_whole_streaming_put(remote.fs, st)
+    cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
     return Err("file upload exceeds 1 GiB limit")
   }
   match st.ctx.expected_size {
     Some(expected_sz) => {
       if st.ctx.written != expected_sz {
-        cleanup_whole_streaming_put(remote.fs, st)
+        cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
         return Err("file size mismatch: expected " + expected_sz.to_string())
       }
     }
@@ -902,7 +985,7 @@ pub fn commit_whole_streaming_put_core(
     ) {
       Ok(_) => ()
       Err(e) => {
-        cleanup_whole_streaming_put(remote.fs, st)
+        cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
         return Err(e)
       }
     }
@@ -920,35 +1003,35 @@ pub fn commit_whole_streaming_put_core(
     ) {
       Ok(_) => ()
       Err(e) => {
-        cleanup_whole_streaming_put(remote.fs, st)
+        cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
         return Err(e)
       }
     }
   }
-  match st.temp_rel {
-    Some(tr) => {
-      let src = match station_jobs::safe_transfer_path(remote.fs, st.ctx.work, tr, false) {
-        Ok(p) => p
-        Err(e) => {
-          cleanup_whole_streaming_put(remote.fs, st)
-          return Err(e)
-        }
-      }
-      let dst = match station_jobs::safe_transfer_path(remote.fs, st.ctx.work, target_rel, true) {
-        Ok(p) => p
-        Err(e) => {
-          cleanup_whole_streaming_put(remote.fs, st)
-          return Err(e)
-        }
-      }
-      if !(remote.fs.rename)(src, dst) {
-        cleanup_whole_streaming_put(remote.fs, st)
-        return Err("failed to atomically commit uploaded file")
-      }
-    }
-    None => ()
-  }
   if st.ctx.is_final {
+    match st.temp_rel {
+      Some(tr) => {
+        let src = match station_jobs::safe_transfer_path(remote.fs, st.ctx.work, tr, false) {
+          Ok(p) => p
+          Err(e) => {
+            cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
+            return Err(e)
+          }
+        }
+        let dst = match station_jobs::safe_transfer_path(remote.fs, st.ctx.work, target_rel, true) {
+          Ok(p) => p
+          Err(e) => {
+            cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
+            return Err(e)
+          }
+        }
+        if !(remote.fs.rename)(src, dst) {
+          cleanup_whole_streaming_put(remote.fs, st, hooks=hooks)
+          return Err("failed to atomically commit uploaded file")
+        }
+      }
+      None => ()
+    }
     match remote.record_task_upload(st.ctx.rec, target_rel, true) {
       Ok(_) => ()
       Err(e) => return Err(e)
@@ -1009,15 +1092,33 @@ pub fn dispatch_whole_peer_task_rpc(
   peer_admitted_fn : Option[(String, String) -> Bool] = None,
 ) -> Result[PeerDispatchReply, String] {
   let method = json_str_field(req, "method")
+  let cleanup_rejected_file_put = fn() -> Unit {
+    if method == "file.put" {
+      match (require_session(req), require_key(req)) {
+        (Ok(s), Ok(k)) => {
+          let r = json_str_field(req, "path")
+          if r.length() > 0 {
+            let work_dir = core.remote.session_work_dir(ws, peer, s, now_ms)
+            safe_unlink_under(core.remote.fs, hooks, work_dir, make_put_stage_rel(k, r))
+          }
+        }
+        _ => ()
+      }
+    }
+  }
   match peer_admitted_fn {
     Some(f) => if !f(ws, peer) {
+      cleanup_rejected_file_put()
       return Err("peer station is no longer admitted in workspace: " + ws)
     }
     None => ()
   }
   match authorize_whole_peer_task(core, ws, peer, method, req, live_role_fn=live_role_fn) {
     Ok(_) => ()
-    Err(e) => return Err(e)
+    Err(e) => {
+      cleanup_rejected_file_put()
+      return Err(e)
+    }
   }
   let remote = core.remote
   if method == "task.prepare" {
@@ -1564,6 +1665,10 @@ pub fn dispatch_whole_peer_task_rpc(
                     }
                   }
                   let wanted_hm = Some((hash, mode_s))
+                  // Skip already-identical on-disk files (e.g. already applied before a partial-commit retry).
+                  if same_hash_mode(before_hm, wanted_hm) && same_hash_mode(current_hm, wanted_hm) {
+                    continue
+                  }
                   if same_hash_mode(before_hm, wanted_hm) && !same_hash_mode(before_hm, current_hm) {
                     continue
                   }
@@ -1587,8 +1692,11 @@ pub fn dispatch_whole_peer_task_rpc(
       }
       let stage_dir = nodepath::join(remote.fs.sep, [sync_dir, "stage"])
       let mut stage_dir_ready = false
+      // Count remaining `blobs/<hash>` references so the final (or sole) consumer moves in O(1) via zero-copy `rename`,
+      // while earlier consumers of a multi-target blob copy into private `stage/c_<i>.tmp`!
+      let blob_remaining : Map[String, Int] = Map::new()
       // Each item: `(rel, plan_kind, src_ref, src_sz, fmode, hash, mode_s, symlink_target_opt)`.
-      // `plan_kind`: 0 = symlink, 2 = blob copy from `blobs/<hash>` (preserves `blobs/` for retry!), 3 = staged `by_hash` rename.
+      // `plan_kind`: 0 = symlink, 2 = verified `blobs/<hash>` (zero-copy rename on last ref, copy before), 3 = staged `by_hash` rename.
       let staged_items : Array[(String, Int, String, Int64, Int, String, String, Option[String])] = []
       let set_paths : Map[String, Bool] = Map::new()
       for si in 0..<safe_sets.length() {
@@ -1638,8 +1746,8 @@ pub fn dispatch_whole_peer_task_rpc(
             if !bst.is_file() || bst.is_symlink() || bst.size > station_jobs::REMOTE_MAX_FILE {
               return Err("invalid staged blob for " + rel)
             }
-            // Private `blobs/<hash>` was already SHA-1 verified by `sync.put`; keep `blobs/<hash>` intact
-            // by copying into private `stage/c_<i>.tmp` before atomic `rename` so partial commit retries succeed!
+            let prev_c = match blob_remaining.get(hash) { Some(c) => c; None => 0 }
+            blob_remaining.set(hash, prev_c + 1)
             staged_items.push((rel, 2, hash, bst.size, fmode, hash, mode_s, None))
           }
           None => match by_hash.get(hash) {
@@ -1738,35 +1846,27 @@ pub fn dispatch_whole_peer_task_rpc(
           return false
         }
         if update_base {
-          let _ = (remote.fs.write_file_mode)(base_path, base_codec::json_stringify(files_map_to_json_obj(next_files)).to_bytes(), 384, false)
+          let b_tmp = base_path + ".tmp"
+          let bok = (remote.fs.write_file_mode)(b_tmp, base_codec::json_stringify(files_map_to_json_obj(next_files)).to_bytes(), 384, false)
+          && (remote.fs.rename)(b_tmp, base_path)
+          if !bok {
+            let _ = (remote.fs.remove_file)(b_tmp)
+            return false
+          }
         }
         true
       }
       let fail_after_partial = fn(msg : String) -> Result[PeerDispatchReply, String] {
         if applied_removes.length() > 0 || applied_sets.length() > 0 {
-          let _ = persist_manifest_subset(prev_ver, true)
+          if !persist_manifest_subset(prev_ver, true) {
+            return Err(msg + "; also failed to persist partial manifest checkpoint")
+          }
         }
         Err(msg)
       }
       let is_posix = remote.fs.sep != "\\"
-      let mut removed = 0
-      for ri in 0..<safe_removes.length() {
-        let rel = safe_removes[ri]
-        if set_paths.contains(rel) {
-          continue
-        }
-        let abs = nodepath::join(remote.fs.sep, [mirror_dir, rel])
-        if (remote.fs.lstat)(abs) is Some(_) {
-          if (remote.fs.remove_file)(abs) {
-            removed = removed + 1
-            applied_removes.push(rel)
-          } else {
-            return fail_after_partial("failed to remove " + rel)
-          }
-        }
-      }
-      // Keep ALL staging temp files inside private `sync/<m>/stage/` (same filesystem as `mirror_dir`),
-      // preserving `blobs/<hash>` intact until the full commit succeeds so retries converge cleanly!
+      // Execute ALL `safe_set` writes BEFORE `safe_remove` deletions so if a `by_hash` reuse fails
+      // mid-apply, the source file in `mirror_dir` has not been removed yet and retries converge 100%!
       let mut written = 0
       for si in 0..<staged_items.length() {
         let (rel, plan_kind, src_ref, src_sz, fmode, hash, mode_s, link_opt) = staged_items[si]
@@ -1814,28 +1914,59 @@ pub fn dispatch_whole_peer_task_rpc(
           written = written + 1
           applied_sets.push((rel, src_sz, hash, mode_s))
         } else {
-          // Copy verified blob into private `stage/c_<i>.tmp`, chmod, then atomic rename (keeps `blobs/<hash>` intact!).
-          if !stage_dir_ready {
-            if !(remote.fs.mkdir_p)(stage_dir) {
-              return fail_after_partial("failed to create sync stage directory")
+          let rem = match blob_remaining.get(hash) { Some(c) => c; None => 1 }
+          blob_remaining.set(hash, if rem > 0 { rem - 1 } else { 0 })
+          if rem <= 1 {
+            // Zero-copy O(1) atomic rename for single-use (or final remaining) verified blob!
+            let blob_abs = nodepath::join(remote.fs.sep, [blobs_dir, src_ref])
+            if is_posix {
+              let _ = (remote.fs.chmod)(blob_abs, fmode)
             }
-            stage_dir_ready = true
+            if !(remote.fs.rename)(blob_abs, dst_abs) {
+              return fail_after_partial("failed to atomically replace " + rel)
+            }
+            written = written + 1
+            applied_sets.push((rel, src_sz, hash, mode_s))
+          } else {
+            // Earlier uses of a multi-target blob copy into private `stage/c_<i>.tmp`, chmod, then atomic rename.
+            if !stage_dir_ready {
+              if !(remote.fs.mkdir_p)(stage_dir) {
+                return fail_after_partial("failed to create sync stage directory")
+              }
+              stage_dir_ready = true
+            }
+            let tmp_name = "c_" + si.to_string() + ".tmp"
+            let tmp_abs = nodepath::join(remote.fs.sep, [stage_dir, tmp_name])
+            match stream_copy_file(remote.fs, hooks, blobs_dir, src_ref, stage_dir, tmp_name, src_sz, fmode) {
+              Ok(_) => {
+                if is_posix {
+                  let _ = (remote.fs.chmod)(tmp_abs, fmode)
+                }
+                if !(remote.fs.rename)(tmp_abs, dst_abs) {
+                  let _ = (remote.fs.remove_file)(tmp_abs)
+                  return fail_after_partial("failed to atomically replace " + rel)
+                }
+                written = written + 1
+                applied_sets.push((rel, src_sz, hash, mode_s))
+              }
+              Err(e) => return fail_after_partial(e)
+            }
           }
-          let tmp_name = "c_" + si.to_string() + ".tmp"
-          let tmp_abs = nodepath::join(remote.fs.sep, [stage_dir, tmp_name])
-          match stream_copy_file(remote.fs, hooks, blobs_dir, src_ref, stage_dir, tmp_name, src_sz, fmode) {
-            Ok(_) => {
-              if is_posix {
-                let _ = (remote.fs.chmod)(tmp_abs, fmode)
-              }
-              if !(remote.fs.rename)(tmp_abs, dst_abs) {
-                let _ = (remote.fs.remove_file)(tmp_abs)
-                return fail_after_partial("failed to atomically replace " + rel)
-              }
-              written = written + 1
-              applied_sets.push((rel, src_sz, hash, mode_s))
-            }
-            Err(e) => return fail_after_partial(e)
+        }
+      }
+      let mut removed = 0
+      for ri in 0..<safe_removes.length() {
+        let rel = safe_removes[ri]
+        if set_paths.contains(rel) {
+          continue
+        }
+        let abs = nodepath::join(remote.fs.sep, [mirror_dir, rel])
+        if (remote.fs.lstat)(abs) is Some(_) {
+          if (remote.fs.remove_file)(abs) {
+            removed = removed + 1
+            applied_removes.push(rel)
+          } else {
+            return fail_after_partial("failed to remove " + rel)
           }
         }
       }
@@ -1929,45 +2060,37 @@ pub fn dispatch_whole_peer_task_rpc(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    let tmp_rel = make_put_temp_rel(rel, now_ms)
-    if offset > 0L {
-      match station_jobs::safe_transfer_path(remote.fs, work, rel, false) {
-        Ok(existing_abs) => match (remote.fs.lstat)(existing_abs) {
-          Some(est) if est.is_file() => {
-            let prefix_len = if est.size < offset { est.size } else { offset }
-            if prefix_len > 0L {
-              match stream_copy_file(remote.fs, hooks, work, rel, work, tmp_rel, prefix_len, 384) {
-                Ok(_) => ()
-                Err(e) => return Err(e)
-              }
-            }
-          }
-          _ => ()
-        }
-        Err(_) => ()
-      }
-    }
-    match safe_write_under(remote.fs, hooks, work, tmp_rel, data_bytes, offset, 384, truncate_end) {
-      Ok(_) => {
-        let src = match station_jobs::safe_transfer_path(remote.fs, work, tmp_rel, false) {
-          Ok(p) => p
-          Err(e) => return Err(e)
-        }
-        let dst = match station_jobs::safe_transfer_path(remote.fs, work, rel, true) {
-          Ok(p) => p
-          Err(e) => {
-            let _ = (remote.fs.remove_file)(src)
-            return Err(e)
-          }
-        }
-        if !(remote.fs.rename)(src, dst) {
-          let _ = (remote.fs.remove_file)(src)
-          return Err("failed to atomically commit uploaded file")
-        }
-      }
+    let tmp_rel = make_put_stage_rel(rec.key, rel)
+    match copy_prefix_if_missing(remote.fs, hooks, work, rel, tmp_rel, offset) {
+      Ok(_) => ()
       Err(e) => return Err(e)
     }
+    match safe_write_under(remote.fs, hooks, work, tmp_rel, data_bytes, offset, 384, truncate_end) {
+      Ok(_) => ()
+      Err(e) => {
+        safe_unlink_under(remote.fs, hooks, work, tmp_rel)
+        return Err(e)
+      }
+    }
     if is_final {
+      let src = match station_jobs::safe_transfer_path(remote.fs, work, tmp_rel, false) {
+        Ok(p) => p
+        Err(e) => {
+          safe_unlink_under(remote.fs, hooks, work, tmp_rel)
+          return Err(e)
+        }
+      }
+      let dst = match station_jobs::safe_transfer_path(remote.fs, work, rel, true) {
+        Ok(p) => p
+        Err(e) => {
+          safe_unlink_under(remote.fs, hooks, work, tmp_rel)
+          return Err(e)
+        }
+      }
+      if !(remote.fs.rename)(src, dst) {
+        safe_unlink_under(remote.fs, hooks, work, tmp_rel)
+        return Err("failed to atomically commit uploaded file")
+      }
       match remote.record_task_upload(rec, rel, true) {
         Ok(_) => ()
         Err(e) => return Err(e)

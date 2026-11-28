@@ -1946,8 +1946,9 @@ test "w17f1 R5: unified sync state machine (stop->begin rejected & cleanable, li
   if match (fs.read_file)(work2 + "/target.bin") { Some(s) => s; None => "" } != "orig-data" {
     panic("R5-5: target.bin was modified before EOF admission check")
   }
-  if (fs.lstat)(work2 + "/.sf-put-777.part") is Some(_) {
-    panic("R5-5: temp file .sf-put-777.part was not cleaned up")
+  let expected_stage_rel = make_put_stage_rel("k3", "target.bin")
+  if (fs.lstat)(work2 + "/" + expected_stage_rel) is Some(_) {
+    panic("R5-5: temp file " + expected_stage_rel + " was not cleaned up")
   }
   // Async `sync.put` callback with unadmitted peer must refuse to write
   let b4 = "dddd".to_bytes()
@@ -1979,5 +1980,299 @@ test "w17f1 R5: unified sync state machine (stop->begin rejected & cleanable, li
   ) {
     Ok(_) => panic("R5-5: sync.put must reject unadmitted peer")
     Err(_) => ()
+  }
+}
+
+test "w17f1 R6: zero-copy single-use blob rename, reuse+remove partial failure retry, and O(n) staged 10-chunk JSON file.put" {
+  let now = [740000L]
+  let fail_new2 = [false]
+  let write_bytes_counter = [0L]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    rename: fn(src : String, dst : String) -> Bool {
+      if fail_new2[0] && dst.ends_with("new2.txt") {
+        fail_new2[0] = false
+        return false
+      }
+      (base_fs.rename)(src, dst)
+    },
+  }
+  let counting_hooks = RigDispatchHooks::{
+    ..default_rig_dispatch_hooks(),
+    write_under_hook: Some(fn(root : String, rel : String, data : Bytes, offset : Int64, mode : Int, truncate : Bool) -> Result[Unit, String] {
+      write_bytes_counter[0] = write_bytes_counter[0] + data.length().to_int64()
+      safe_write_under(fs, default_rig_dispatch_hooks(), root, rel, data, offset, mode, truncate)
+    }),
+  }
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+
+  // --- R6-1: Single-use blob in `sync.commit` uses pure zero-copy `rename` (0 bytes copied!) ---
+  let prep1 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r6")),
+    ("key", base_codec::json_str("k-zc")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("zc")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r6")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep1, None, true, counting_hooks, 740001L) {
+    Ok(r) => r
+    Err(e) => panic("R6-1 prep1 failed: " + e)
+  }
+  let sb1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-zc")),
+    ]),
+    None,
+    true,
+    counting_hooks,
+    740002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-1 sync.begin failed: " + e)
+  }
+  let sid1 = json_str_field(sb1.json, "id")
+  let blob_data = "zero-copy-single-use-blob-payload".to_bytes()
+  let blob_h = w17f1_git_blob_sha1(blob_data)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-zc")),
+      ("id", base_codec::json_str(sid1)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(blob_h),
+          base_codec::json_int(blob_data.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(blob_data.length()),
+        ]),
+      ])),
+    ]),
+    Some(blob_data),
+    true,
+    counting_hooks,
+    740003L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-1 sync.put failed: " + e)
+  }
+  // Reset write byte counter right before `sync.commit`!
+  write_bytes_counter[0] = 0L
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-zc")),
+      ("id", base_codec::json_str(sid1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("old.txt"),
+          base_codec::json_str(blob_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    counting_hooks,
+    740004L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-1 sync.commit failed: " + e)
+  }
+  if write_bytes_counter[0] != 0L {
+    panic("R6-1: single-use blob sync.commit copied " + write_bytes_counter[0].to_string() + " bytes; expected 0 (pure rename)")
+  }
+
+  // --- R6-2: Reuse `old.txt` (`by_hash`) into `new1.txt` + `new2.txt` AND remove `old.txt`;
+  //     fail `new2.txt` rename once -> retry converges cleanly without `the content ... was not sent`! ---
+  let prep2 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r6")),
+    ("key", base_codec::json_str("k-reuse")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("reuse")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r6")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep2, None, true, counting_hooks, 740010L) {
+    Ok(r) => r
+    Err(e) => panic("R6-2 prep2 failed: " + e)
+  }
+  let sb2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-reuse")),
+    ]),
+    None,
+    true,
+    counting_hooks,
+    740011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-2 sync.begin failed: " + e)
+  }
+  let sid2 = json_str_field(sb2.json, "id")
+  // Notice: NO `sync.put`! Both `new1.txt` and `new2.txt` reuse `old.txt` by hash while removing `old.txt`!
+  let reuse_commit = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-r6")),
+    ("key", base_codec::json_str("k-reuse")),
+    ("id", base_codec::json_str(sid2)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("new1.txt"),
+        base_codec::json_str(blob_h),
+        base_codec::json_str("100644"),
+      ]),
+      base_codec::json_arr([
+        base_codec::json_str("new2.txt"),
+        base_codec::json_str(blob_h),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([base_codec::json_str("old.txt")])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  fail_new2[0] = true
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", reuse_commit, None, true, counting_hooks, 740012L) {
+    Ok(_) => panic("R6-2: expected simulated new2.txt failure")
+    Err(_) => ()
+  }
+  // Retry MUST converge because `old.txt` was NOT removed before all `safe_set` items succeeded!
+  let reuse_ok = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", reuse_commit, None, true, counting_hooks, 740013L) {
+    Ok(r) => r
+    Err(e) => panic("R6-2: retry after reuse+remove partial failure must converge: " + e)
+  }
+  if !json_bool_field(reuse_ok.json, "synced") {
+    panic("R6-2: retry should report synced=true")
+  }
+  let rec2 = match core.remote.get_scoped("ws-main", "peer-1", "s-r6", "k-reuse") {
+    Some(r) => r
+    None => panic("R6-2 rec2 missing")
+  }
+  let mdir = core.remote.task_base_dir(rec2)
+  if (fs.lstat)(mdir + "/old.txt") is Some(_) {
+    panic("R6-2: old.txt should be removed after retry converged")
+  }
+  if match (fs.read_file)(mdir + "/new2.txt") { Some(s) => s; None => "" } != "zero-copy-single-use-blob-payload" {
+    panic("R6-2: new2.txt content mismatch after retry")
+  }
+
+  // --- R6-3: 10-chunk JSON `file.put` -> intermediate chunks never touch target `rel`,
+  //     total bytes written is strictly O(n) (== 1000), final chunk atomically publishes,
+  //     and mid-upload revocation cleans `.part` without touching target! ---
+  let work = core.remote.session_work_dir("ws-main", "peer-1", "s-r6", 740020L)
+  write_bytes_counter[0] = 0L
+  let chunk_str = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+  let chunk_b64 = base64::encode(chunk_str.to_bytes()) // 100 bytes per chunk
+  for ci in 0..<10 {
+    let is_last = ci == 9
+    let put_req = base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-reuse")),
+      ("path", base_codec::json_str("chunked.bin")),
+      ("offset", base_codec::json_int(ci * 100)),
+      ("data", base_codec::json_str(chunk_b64)),
+      ("final", base_codec::json_bool(is_last)),
+    ])
+    let _ = match dispatch_whole_peer_task_rpc(
+      core,
+      "ws-main",
+      "peer-1",
+      put_req,
+      None,
+      false,
+      counting_hooks,
+      740021L + ci.to_int64(),
+    ) {
+      Ok(r) => r
+      Err(e) => panic("R6-3 chunk " + ci.to_string() + " failed: " + e)
+    }
+    if !is_last && (fs.lstat)(work + "/chunked.bin") is Some(_) {
+      panic("R6-3: intermediate chunk " + ci.to_string() + " must NOT create final target chunked.bin")
+    }
+  }
+  if write_bytes_counter[0] != 1000L {
+    panic("R6-3: expected O(n)=1000 bytes written across 10 chunks, got " + write_bytes_counter[0].to_string())
+  }
+  match (fs.lstat)(work + "/chunked.bin") {
+    Some(st) => if st.size != 1000L { panic("R6-3: final chunked.bin size mismatch: " + st.size.to_string()) }
+    None => panic("R6-3: final chunked.bin missing after final=true")
+  }
+  // Mid-upload peer revocation cleans `.part` and leaves existing target untouched!
+  let _ = (fs.write_file_mode)(work + "/keep.bin", "keep-me".to_bytes(), 384, false)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-reuse")),
+      ("path", base_codec::json_str("keep.bin")),
+      ("offset", base_codec::json_int(0)),
+      ("data", base_codec::json_str(base64::encode("part1".to_bytes()))),
+      ("final", base_codec::json_bool(false)),
+    ]),
+    None,
+    false,
+    counting_hooks,
+    740040L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-3 revoke chunk 0 failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-reuse")),
+      ("path", base_codec::json_str("keep.bin")),
+      ("offset", base_codec::json_int(5)),
+      ("data", base_codec::json_str(base64::encode("part2".to_bytes()))),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    false,
+    counting_hooks,
+    740041L,
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  ) {
+    Ok(_) => panic("R6-3: revoked peer final chunk must be rejected")
+    Err(_) => ()
+  }
+  if match (fs.read_file)(work + "/keep.bin") { Some(s) => s; None => "" } != "keep-me" {
+    panic("R6-3: keep.bin was modified despite mid-upload revocation")
+  }
+  let keep_stage = make_put_stage_rel("k-reuse", "keep.bin")
+  if (fs.lstat)(work + "/" + keep_stage) is Some(_) {
+    panic("R6-3: staging file " + keep_stage + " was not cleaned on revocation")
   }
 }

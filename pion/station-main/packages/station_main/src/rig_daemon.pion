@@ -793,8 +793,17 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
             Err(_) => Err("failed to open file safely: " + rel)
           }
         }),
+        pread_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile, off : Int64, len : Int64) -> Result[Bytes, Int] {
+          rf.pread(off, len)
+        }),
         close_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile) -> Unit {
           let _ = rf.close()
+        }),
+        unlink_under_hook: Some(fn(root : String, rel : String) -> Bool {
+          match station_sys::unlink_under_nofollow(root, rel) {
+            Ok(_) => true
+            Err(_) => false
+          }
         }),
       }
 

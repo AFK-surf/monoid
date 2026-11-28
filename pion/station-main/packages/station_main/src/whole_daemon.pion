@@ -8866,7 +8866,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             let now_secs = (now_ms / 1000L).to_double()
             let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
             let target_rel = json_str_field(req, "path")
-            match begin_whole_streaming_file_put(st.core, auth.env.workspace, auth.remote_id, req, sid, now_ms, live_role_fn=live_role) {
+            let os_hooks = whole_peer_os_dispatch_hooks()
+            match begin_whole_streaming_file_put(st.core, auth.env.workspace, auth.remote_id, req, sid, now_ms, live_role_fn=live_role, hooks=os_hooks) {
               Ok(put_st) => {
                 st.rig_put_streams.set(sid, (put_st, target_rel))
                 return StreamStartAction::Streaming
@@ -8958,7 +8959,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           st.drive_rpc_puts.remove(sid)
           match st.rig_put_streams.get(sid) {
             Some((put_st, _)) => {
-              cleanup_whole_streaming_put(st.core.remote.fs, put_st)
+              cleanup_whole_streaming_put(st.core.remote.fs, put_st, hooks=whole_peer_os_dispatch_hooks())
               st.rig_put_streams.remove(sid)
             }
             None => ()
