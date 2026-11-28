@@ -2191,3 +2191,17 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
   expect(r_clamped.mbc_units_removed == 0, "clamped to ok window during 6h no-gain backoff")
   expect((base_fs.exists)("/home/u/stillfail-ci/mbui/mbc/cc/" + u_2h), "2h unit preserved during backoff")
 }
+
+test "readings of transcripts gone go; those there or put away stay" {
+  let mfs = MemFs::new(5000.to_int64())
+  mfs.put_dir("/d/transcript-marks", 1.to_int64())
+  mfs.put_file("/d/t.jsonl", "{}")
+  mfs.put_file("/d/p.jsonl.zst", "")
+  mfs.put_file("/d/transcript-marks/a.json", "{\"reading\":1,\"state\":{\"path\":\"/d/t.jsonl\"},\"marks\":[]}")
+  mfs.put_file("/d/transcript-marks/b.json", "{\"reading\":1,\"state\":{\"path\":\"/d/gone.jsonl\"},\"marks\":[]}")
+  mfs.put_file("/d/transcript-marks/d.json", "{\"reading\":1,\"state\":{\"path\":\"/d/p.jsonl\"},\"marks\":[]}")
+  let gone = orphan_marks(mfs.to_port(), "/d/transcript-marks")
+  if !(gone.length() == 1 && gone[0] == "b.json") {
+    panic("only the reading of a transcript gone goes")
+  }
+}
