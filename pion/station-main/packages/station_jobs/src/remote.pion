@@ -799,6 +799,21 @@ fn RemoteManager::spawn_task_job(
     Err(e) => {
       task.state = RemoteTaskState::Failed
       task.ended_at = Some(now_ms)
+      match task.mirror_name {
+        Some(mname) => {
+          let mk = mirror_compound_key(task.room_id, mname)
+          match self.mirrors_map.get(mk) {
+            Some(m) => {
+              if match m.active_task { Some(at) => at == task.task_id; None => false } {
+                m.state = MirrorState::Idle
+                m.active_task = None
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
       let _ = self.persist_incoming_task(task)
       (self.callbacks.on_task_changed)(task)
       Err(e)
@@ -850,6 +865,11 @@ fn RemoteManager::start(
               let _ = (self.fs.mkdir_p)(m.path)
               m.state = MirrorState::Idle
             }
+            MirrorState::Syncing => {
+              if !(match m.active_task { Some(at) => at == task.task_id; None => false }) {
+                return Err("mirror busy (" + mirror_state_str(m.state) + "): " + mname)
+              }
+            }
             _ => return Err("mirror busy (" + mirror_state_str(m.state) + "): " + mname)
           }
           if needs_sync {
@@ -861,6 +881,9 @@ fn RemoteManager::start(
             (self.callbacks.on_task_changed)(task)
             return Ok(task)
           }
+          m.state = MirrorState::InUse
+          m.active_task = Some(task.task_id)
+          m.last_used_at = now_ms
         }
         None => return Err("mirror missing: " + mname)
       }
@@ -871,6 +894,85 @@ fn RemoteManager::start(
   task.queued_at = Some(now_ms)
   let _ = self.drain_queue(now_ms, pressure, person_present)
   Ok(task)
+}
+
+/// Claims exclusive `Syncing` ownership of `task`'s mirror for `sync.begin`.
+/// Idempotent when `task` already owns the mirror in `Syncing` state.
+pub fn RemoteManager::begin_mirror_sync(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  let mname = match task.mirror_name {
+    Some(m) => m
+    None => return Err("this task has no directory to sync")
+  }
+  let mk = mirror_compound_key(task.room_id, mname)
+  let m = match self.mirrors_map.get(mk) {
+    Some(rec) => rec
+    None => return Err("mirror missing: " + mname)
+  }
+  match m.state {
+    MirrorState::Idle => ()
+    MirrorState::Cleaned => {
+      let _ = (self.fs.mkdir_p)(m.path)
+      m.state = MirrorState::Idle
+    }
+    MirrorState::Syncing => {
+      if !(match m.active_task { Some(at) => at == task.task_id; None => false }) {
+        return Err("mirror " + mname + " is busy syncing another task")
+      }
+    }
+    _ => return Err("mirror busy (" + mirror_state_str(m.state) + "): " + mname)
+  }
+  m.state = MirrorState::Syncing
+  m.active_task = Some(task.task_id)
+  m.last_used_at = now_ms
+  match task.state {
+    RemoteTaskState::Prepared => {
+      task.state = RemoteTaskState::Syncing
+      let _ = self.persist_incoming_task(task)
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+/// Releases `Syncing` ownership of `task`'s mirror after `sync.commit` finishes or sync fails.
+/// Only releases the mirror if `m.active_task == Some(task.task_id)`.
+pub fn RemoteManager::end_mirror_sync(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  now_ms : Int64,
+) -> Unit {
+  match task.mirror_name {
+    Some(mname) => {
+      let mk = mirror_compound_key(task.room_id, mname)
+      match self.mirrors_map.get(mk) {
+        Some(m) => {
+          if match m.active_task { Some(at) => at == task.task_id; None => false } {
+            match m.state {
+              MirrorState::Syncing => {
+                m.state = MirrorState::Idle
+                m.active_task = None
+                m.last_used_at = now_ms
+              }
+              _ => ()
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  match task.state {
+    RemoteTaskState::Syncing => {
+      task.state = RemoteTaskState::Prepared
+      let _ = self.persist_incoming_task(task)
+    }
+    _ => ()
+  }
 }
 
 /// Marks a mirror dirsync as complete and advances the task into the admission queue.

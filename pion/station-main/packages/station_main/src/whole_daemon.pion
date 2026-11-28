@@ -8757,6 +8757,23 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             return
           }
 
+          // Wave 17F-1: Full-station & mixed-rig read-only `describe` / `devices.list` with live role check.
+          if method == "describe" || method == "devices.list" {
+            let now_secs = (now_w / 1000L).to_double()
+            let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
+            match dispatch_whole_peer_readonly_rpc(st.core, ws, auth.remote_id, method, now_w, live_role_fn=live_role) {
+              Ok(res_base) => {
+                let reply_b = station_mesh::encode_peer_answer_ok(res_base, false, v2_bytes)
+                ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+              }
+              Err(msg) => {
+                let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+                ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+              }
+            }
+            return
+          }
+
           // Wave 17F-1: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
           if is_whole_peer_task_method(method) {
             handle_whole_peer_task_rpc_request(ctx, st.core, sid, line, bin_opt, auth, v2_bytes, is_front)
@@ -8927,7 +8944,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           match st.rig_put_streams.get(sid) {
             Some((put_st, target_rel)) => {
               st.rig_put_streams.remove(sid)
-              finalize_whole_streaming_put(ctx, st.core.remote, sid, put_st, target_rel, v2_bytes, is_front)
+              finalize_whole_streaming_put(ctx, st.core, sid, put_st, target_rel, v2_bytes, is_front)
             }
             None => ()
           }

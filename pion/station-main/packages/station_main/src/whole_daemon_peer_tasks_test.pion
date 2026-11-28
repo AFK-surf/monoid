@@ -673,3 +673,569 @@ test "w17f1 R2: B1 mirrored file.get, B2 refuse_mirror_busy, P1 link_inside + no
     Err(_) => ()
   }
 }
+
+test "w17f1 R3: strict merged role blocks rig-to-full promotion and covers describe, devices.list, can_start, file.put EOF" {
+  let now = [700000L]
+  let fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+
+  // 1) Adversarial: config says `ws-rig` is rig, live says full (1) -> MUST stay rig & reject ungranted `task.prepare`!
+  let prep_rig = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r3")),
+    ("key", base_codec::json_str("k-rig")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n")),
+      ("command", base_codec::json_str("echo hi")),
+    ])),
+  ])
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-rig",
+    "peer-1",
+    prep_rig,
+    None,
+    true,
+    hooks,
+    700001L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+  ) {
+    Ok(_) => panic("R3-1: config=rig + live=full must NEVER promote rig to full")
+    Err(_) => ()
+  }
+  // `devices.list` on config=rig + live=full must also be rejected
+  match dispatch_whole_peer_readonly_rpc(
+    core,
+    "ws-rig",
+    "peer-1",
+    "devices.list",
+    700002L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+  ) {
+    Ok(_) => panic("R3-1: devices.list on config=rig + live=full must be rejected")
+    Err(_) => ()
+  }
+  // `describe` on config=full + live=rig (2) must fail-closed
+  match dispatch_whole_peer_readonly_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    "describe",
+    700003L,
+    live_role_fn=Some(fn(_w : String) -> Int { 2 }),
+  ) {
+    Ok(_) => panic("R3-1: describe on config=full + live=rig must fail-closed")
+    Err(_) => ()
+  }
+  // `describe` & `devices.list` on config=full + live=0 (removed) must fail-closed
+  match dispatch_whole_peer_readonly_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    "describe",
+    700004L,
+    live_role_fn=Some(fn(_w : String) -> Int { 0 }),
+  ) {
+    Ok(_) => panic("R3-1: describe on live=0 must be rejected")
+    Err(_) => ()
+  }
+  match dispatch_whole_peer_readonly_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    "devices.list",
+    700005L,
+    live_role_fn=Some(fn(_w : String) -> Int { 0 }),
+  ) {
+    Ok(_) => panic("R3-1: devices.list on live=0 must be rejected")
+    Err(_) => ()
+  }
+  // `can_start_whole_remote_task` enforces strictest merge
+  if !can_start_whole_remote_task(core, "ws-main", "peer-1", "s-r3", live_role_fn=Some(fn(_w : String) -> Int { 1 })) {
+    panic("R3-1: can_start should allow config=full + live=full")
+  }
+  if can_start_whole_remote_task(core, "ws-main", "peer-1", "s-r3", live_role_fn=Some(fn(_w : String) -> Int { 2 })) {
+    panic("R3-1: can_start must refuse config=full + live=rig")
+  }
+  if can_start_whole_remote_task(core, "ws-rig", "peer-1", "s-r3", live_role_fn=Some(fn(_w : String) -> Int { 1 })) {
+    panic("R3-1: can_start must refuse config=rig + live=full without grant")
+  }
+
+  // `file.put` EOF commit re-verifies live role & cleans up temp file on downgrade
+  let prep_full = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r3")),
+    ("key", base_codec::json_str("k-put")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n")),
+      ("command", base_codec::json_str("true")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep_full, None, true, hooks, 700010L) {
+    Ok(r) => r
+    Err(e) => panic("prep_full failed: " + e)
+  }
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r3")),
+    ("key", base_codec::json_str("k-put")),
+    ("path", base_codec::json_str("input.bin")),
+    ("size", base_codec::json_int(5)),
+    ("final", base_codec::json_bool(true)),
+  ])
+  let put_st = match begin_whole_streaming_file_put(
+    core,
+    "ws-main",
+    "peer-1",
+    put_req,
+    99L,
+    700011L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("begin_whole_streaming_file_put failed: " + e)
+  }
+  put_st.ctx.written = 5L
+  put_st.ctx.cur_offset = 5L
+  match commit_whole_streaming_put_core(
+    core,
+    put_st,
+    "input.bin",
+    hooks,
+    live_role_fn=Some(fn(_w : String) -> Int { 0 }),
+  ) {
+    Ok(_) => panic("R3-1: file.put EOF commit must reject when live role downgraded to 0")
+    Err(_) => ()
+  }
+}
+
+test "w17f1 R3: mirror Syncing/Queued exclusivity, untracked conflict protection, symlink leaf replace, single-fd file.get & file.put offset cap" {
+  let now = [710000L]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let links : Map[String, String] = Map::new()
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match links.get(p) {
+        Some(t) => Some(station_jobs::FsStat::{
+          kind: "link",
+          size: t.to_bytes().length().to_int64(),
+          mtime_ms: now[0],
+          ino: 9001L,
+          dev: 1L,
+          mode: 41471,
+          executable: false,
+        })
+        None => (base_fs.lstat)(p)
+      }
+    },
+    readlink: fn(p : String) -> Option[String] { links.get(p) },
+    remove_file: fn(p : String) -> Bool {
+      if links.contains(p) {
+        links.remove(p)
+        return true
+      }
+      (base_fs.remove_file)(p)
+    },
+    rename: fn(src : String, dst : String) -> Bool {
+      match links.get(src) {
+        Some(t) => {
+          links.remove(src)
+          let _ = (base_fs.remove_file)(dst)
+          links.set(dst, t)
+          true
+        }
+        None => {
+          links.remove(dst)
+          (base_fs.rename)(src, dst)
+        }
+      }
+    },
+  }
+  let symlink_fn = Some(fn(target : String, dst : String) -> Bool {
+    links.set(dst, target)
+    true
+  })
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+
+  // Prepare two tasks sharing mirror `repo-r3`
+  for k in ["a", "b"] {
+    let prep = base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str(k)),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("n-" + k)),
+        ("command", base_codec::json_str("true")),
+        ("dir", base_codec::json_str("repo-r3")),
+      ])),
+    ])
+    let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep, None, true, hooks, 710001L) {
+      Ok(r) => r
+      Err(e) => panic("prep " + k + " failed: " + e)
+    }
+  }
+
+  // R3-2: `sync.begin` on task `a` locks mirror in `Syncing` -> task `b` `sync.begin` and `task.clean` MUST be refused!
+  let sb_a = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("a")),
+    ]),
+    None,
+    true,
+    hooks,
+    710005L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin a failed: " + e)
+  }
+  let sid_a = json_str_field(sb_a.json, "id")
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+    ]),
+    None,
+    true,
+    hooks,
+    710006L,
+  ) {
+    Ok(_) => panic("R3-2: concurrent sync.begin on Syncing mirror must be refused")
+    Err(_) => ()
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("mirror", base_codec::json_str("repo-r3")),
+    ]),
+    None,
+    true,
+    hooks,
+    710007L,
+  ) {
+    Ok(_) => panic("R3-2: task.clean on Syncing mirror must be refused")
+    Err(_) => ()
+  }
+
+  // R3-3: Untracked remote file on disk MUST block `sync.commit` `set` with conflict (and release Syncing lock on error!)
+  let rec_a = match core.remote.get_scoped("ws-main", "peer-1", "s-r3m", "a") {
+    Some(r) => r
+    None => panic("rec_a missing")
+  }
+  let mdir = core.remote.task_base_dir(rec_a)
+  let _ = (fs.write_file_mode)(mdir + "/untracked.txt", "remote-artifact".to_bytes(), 420, false)
+  let new_bytes = "overwrite-attempt".to_bytes()
+  let new_hash = w17f1_git_blob_sha1(new_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("a")),
+      ("id", base_codec::json_str(sid_a)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(new_hash),
+          base_codec::json_int(new_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(new_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(new_bytes),
+    true,
+    hooks,
+    710008L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.put failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("a")),
+      ("id", base_codec::json_str(sid_a)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("untracked.txt"),
+          base_codec::json_str(new_hash),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    710009L,
+    symlink_fn=symlink_fn,
+  ) {
+    Ok(_) => panic("R3-3: sync.commit must NOT silently overwrite untracked remote file")
+    Err(_) => ()
+  }
+  // Confirm untracked file was preserved untouched
+  if match (fs.read_file)(mdir + "/untracked.txt") { Some(s) => s; None => "" } != "remote-artifact" {
+    panic("R3-3: untracked file content was corrupted")
+  }
+
+  // After failed commit, Syncing lock was released, so task `b` can now sync a symlink leaf and then replace it with a regular file!
+  let sb_b1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+    ]),
+    None,
+    true,
+    hooks,
+    710010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R3-2: sync.begin b should succeed after a commit failed: " + e)
+  }
+  let sid_b1 = json_str_field(sb_b1.json, "id")
+  let lnk_tgt = "target-v1.txt".to_bytes()
+  let lnk_hash = w17f1_git_blob_sha1(lnk_tgt)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+      ("id", base_codec::json_str(sid_b1)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(lnk_hash),
+          base_codec::json_int(lnk_tgt.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(lnk_tgt.length()),
+        ]),
+      ])),
+    ]),
+    Some(lnk_tgt),
+    true,
+    hooks,
+    710011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.put symlink failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+      ("id", base_codec::json_str(sid_b1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("link.txt"),
+          base_codec::json_str(lnk_hash),
+          base_codec::json_str("120000"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    710012L,
+    symlink_fn=symlink_fn,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R3-3: symlink creation failed: " + e)
+  }
+  if match links.get(mdir + "/link.txt") { Some(t) => t; None => "" } != "target-v1.txt" {
+    panic("R3-3: symlink leaf not created")
+  }
+  // Now replace the existing symlink leaf `link.txt` with a regular file via `sync.commit`!
+  let sb_b2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+    ]),
+    None,
+    true,
+    hooks,
+    710013L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin b2 failed: " + e)
+  }
+  let sid_b2 = json_str_field(sb_b2.json, "id")
+  let reg_bytes = "now-regular-file".to_bytes()
+  let reg_hash = w17f1_git_blob_sha1(reg_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+      ("id", base_codec::json_str(sid_b2)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(reg_hash),
+          base_codec::json_int(reg_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(reg_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(reg_bytes),
+    true,
+    hooks,
+    710014L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.put regular replacement failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+      ("id", base_codec::json_str(sid_b2)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("link.txt"),
+          base_codec::json_str(reg_hash),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    710015L,
+    symlink_fn=symlink_fn,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R3-3: replacing symlink leaf with regular file failed: " + e)
+  }
+  if links.contains(mdir + "/link.txt") {
+    panic("R3-3: symlink leaf was not replaced")
+  }
+  if match (fs.read_file)(mdir + "/link.txt") { Some(s) => s; None => "" } != "now-regular-file" {
+    panic("R3-3: regular file content missing after replacing symlink leaf")
+  }
+
+  // R3-4: Single-fd `file.get` passes the opened `ReadOnlyFile` handle directly and closes it on >1GiB error!
+  let closed_handles : Array[Int64] = []
+  let ro_hooks = RigDispatchHooks::{
+    ..hooks,
+    open_ro_under_hook: Some(fn(_root : String, rel : String) -> Result[station_sys::ReadOnlyFile, String] {
+      if rel == "huge.bin" {
+        Ok(station_sys::ReadOnlyFile::{ handle: 777L, size: station_jobs::REMOTE_MAX_FILE + 1L })
+      } else {
+        Ok(station_sys::ReadOnlyFile::{ handle: 555L, size: 16L })
+      }
+    }),
+    close_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile) -> Unit { closed_handles.push(rf.handle) }),
+  }
+  let fg_ok = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.get")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("path", base_codec::json_str("small.bin")),
+      ("whole", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    ro_hooks,
+    710020L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R3-4 single-fd file.get failed: " + e)
+  }
+  match fg_ok.stream_file {
+    Some(plan) => match plan.ro_file {
+      Some(rf) => if rf.handle != 555L || rf.size != 16L { panic("R3-4 wrong ro_file handle/size") }
+      None => panic("R3-4 expected pre-opened ro_file in StreamFilePlan")
+    }
+    None => panic("R3-4 expected StreamFilePlan")
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.get")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("path", base_codec::json_str("huge.bin")),
+      ("whole", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    ro_hooks,
+    710021L,
+  ) {
+    Ok(_) => panic("R3-4 >1GiB file.get must be rejected")
+    Err(_) => ()
+  }
+  if closed_handles.length() != 1 || closed_handles[0] != 777L {
+    panic("R3-4 failed to close rejected ReadOnlyFile handle")
+  }
+
+  // R3-4: `begin_whole_streaming_file_put` rejects offset > 1 GiB
+  match begin_whole_streaming_file_put(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("a")),
+      ("path", base_codec::json_str("big.bin")),
+      ("offset", base_codec::json_int64(station_jobs::REMOTE_MAX_FILE + 1L)),
+    ]),
+    101L,
+    710022L,
+  ) {
+    Ok(_) => panic("R3-4 offset > 1GiB must be rejected")
+    Err(_) => ()
+  }
+}

@@ -380,6 +380,7 @@ pub struct DaemonFileStreamPlan {
   pub rel : String
   pub offset : Int64
   pub size : Int64
+  pub ro_file : Option[station_sys::ReadOnlyFile]
 }
 
 struct PendingFileStream {
@@ -1624,9 +1625,12 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
   ) -> Unit {
     match stream_plan {
       Some(plan) => {
-        let ro_opt = match station_sys::file_open_ro_under_nofollow(plan.root, plan.rel) {
-          Ok(rf) => Some(rf)
-          Err(_) => None
+        let ro_opt = match plan.ro_file {
+          Some(rf) => Some(rf)
+          None => match station_sys::file_open_ro_under_nofollow(plan.root, plan.rel) {
+            Ok(rf) => Some(rf)
+            Err(_) => None
+          }
         }
         pending_file_streams.set(
           sid,
