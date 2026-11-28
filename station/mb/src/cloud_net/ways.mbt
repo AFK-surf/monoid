@@ -610,13 +610,15 @@ pub fn After::effect(rt : @effect.Runtime) -> After {
 
 ///|
 /// Brings one peer and this station level in `ws`: the newer record of the two kept by both.
+/// Reports the word of the record both stations converged on so a newer local mutation arriving
+/// while `ways.put` is in flight is not mistaken for already synced.
 fn level_ways(
   ways : Ways,
   call : PeerCall,
   peer : String,
   ws : String,
   home : Bool,
-  done : (Result[Unit, String]) -> Unit,
+  done : (Result[String, String]) -> Unit,
 ) -> Unit {
   let asked = if home { None } else { Some(ws) }
   (call.call)(peer, asked, { "method": "ways.get" }, got => match got {
@@ -627,11 +629,11 @@ fn level_ways(
       match (theirs, mine) {
         (Some(t), None) => {
           ignore(ways.take(ws, t))
-          done(Ok(()))
+          done(Ok(t.word()))
         }
         (Some(t), Some(m)) if newer(t, m) => {
           ignore(ways.take(ws, t))
-          done(Ok(()))
+          done(Ok(t.word()))
         }
         (_, Some(m)) if theirs is None || newer(m, theirs.unwrap()) =>
           (call.call)(
@@ -640,10 +642,11 @@ fn level_ways(
             { "method": "ways.put", "record": m.to_json() },
             put => match put {
               Err(e) => done(Err(e))
-              Ok(_) => done(Ok(()))
+              Ok(_) => done(Ok(m.word()))
             },
           )
-        _ => done(Ok(()))
+        (_, Some(m)) => done(Ok(m.word()))
+        (None, None) => done(Ok(""))
       }
     }
   })
@@ -675,7 +678,7 @@ fn follow_peers(
   skip_rig : Bool,
   include_rigs : Bool,
   word : (String) -> String,
-  level : (String, String, Bool, (Result[Unit, String]) -> Unit) -> Unit,
+  level : (String, String, Bool, (Result[String, String]) -> Unit) -> Unit,
   listen : (() -> Unit) -> () -> Unit,
   log : (String) -> Unit,
 ) -> () -> Unit {
@@ -695,8 +698,8 @@ fn follow_peers(
     going[key] = true
     level(peer, ws, home, r => {
       match r {
-        Ok(_) => {
-          level_at[key] = word(ws)
+        Ok(synced) => {
+          level_at[key] = synced
           retries.remove(key)
         }
         Err(e) =>
