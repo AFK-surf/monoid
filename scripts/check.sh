@@ -857,7 +857,7 @@ if [ $full = 1 ]; then
   fi
   # The native parts' own tests, where their Rust changed (the mesh addon's: the vendored crates it patches in, too;
   # STILLFAIL_SKIP_RUST_TESTS leaves these and the core's Rust below out).
-  for crate in launcher runner mesh screen screen-linux; do
+  for crate in launcher runner mesh rescue screen screen-linux; do
     also='^$'; [ $crate = mesh ] && also='^vendor/|^client/shell/src/(mesh|screen_dgram)\.rs$|^libs/mesh-transport/'
     if rust_part station && rust_tests && rust_crate "$crate" && { touches "^station/native/$crate/" || touches "$also"; }; then
       inputs="station/native/$crate"; [ $crate = mesh ] && inputs="$inputs vendor client/shell/src/mesh.rs client/shell/src/screen_dgram.rs libs/mesh-transport"; [ $crate = launcher ] && inputs="$inputs .node-version"
