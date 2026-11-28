@@ -73,9 +73,10 @@ jobs:
         # (sfapp's program itself built once, app-build below, and its groups' runs on it in the app job since: each
         # of five runners compiled the same program again, 60-150 s each, more than half of a push's runner time, and
         # four branches pushed at once waited up to 4 minutes for runners, 2026-10-31, as asked)
-        # (the small packages' programs built once here, at the default rate, and put in an artifact (test.sh
-        # PKGS_BUILD_OUT): their runs at 120, 60, 24 and 7 frames a second are app-rates' 1/4's, on them. Each rate
-        # had a runner of its own here that built the same programs again, 72-90 s, to run them 21-51 s, 2026-11-11)
+        # (the small packages' programs built once here (test.sh PKGS_BUILD_OUT, PKGS_BUILD_ONLY=1) and put in an
+        # artifact: their default-rate runs ride on realsize beside real_size_test.mbt's 3 idle cores (0 extra jobs),
+        # keeping cold release/* builds well under 5 minutes after 46160393323 (199 s build + >47 s run hit 246 s cut);
+        # their runs at 120, 60, 24 and 7 frames a second stay on app-rates' 1/4)
         include:
           - { part: app, group: pkgs, store: app-pkgs }
           # (the flows at every rate, the default's too: replay-fps below, on the program replay-build makes once)
@@ -85,9 +86,8 @@ jobs:
       FPS: ${{ matrix.fps }}
       # (at 60 and 120 how what moves goes is counted on every frame too, none failing: mbui's tester_fps.mbt)
       MBUI_TEST_MOTION: ${{ (matrix.fps == '120' || matrix.fps == '60') && 'count' || '' }}
-      # (and at the default rate each file's bars and what was found under them said too, where motion-bars sets them
-      # beside the rates': a bar holds what the default run's frames find as well)
-      MBUI_TEST_BARS: ${{ matrix.fps == '' && inputs.rates != 'no' && github.event_name != 'workflow_run' && '1' || '' }}
+      # (build-only here: default-rate @pkgs motion bars are collected in realsize alongside sfapp_realsize)
+      MBUI_TEST_BARS: ""
       MOTION_OUT: ${{ github.workspace }}/motion.txt
       MBC_STORE: ${{ github.workspace }}/apps/mbui/_build/native/release/mbc-store
       CACHE_PREFIX: mbui-linux-store-${{ matrix.store }}-
@@ -147,7 +147,7 @@ jobs:
       # only saves its caches and its test program, 135321359511, 2026-11-19)
       - name: Start the build
         id: app-start
-        if: env.GROUP == 'build'
+        if: env.GROUP == 'build' || env.GROUP == 'pkgs'
         run: |
           mkdir -p "$RUNNER_TEMP/app-live"
           : > "$RUNNER_TEMP/app-store-pending"
@@ -157,10 +157,12 @@ jobs:
           export MBUI_TESTS_TREE=$(cat "$RUNNER_TEMP/tests-tree")
           export MBUI_BUILT_MARK="$RUNNER_TEMP/built" MBC_LOG="$RUNNER_TEMP/mbc.log"
           export MBC_STORE="$RUNNER_TEMP/app-live/mbc-store" MBC_STORE_WAIT="$RUNNER_TEMP/app-store-pending"
-          export TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=1/4
-          export APP_BUILD_OUT=${{ env.PART == 'app' && format('{0}/app-test', runner.temp) || '' }}
+          export TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=${{ env.GROUP == 'build' && '1/4' || env.GROUP }}
+          export APP_BUILD_OUT=${{ env.PART == 'app' && env.GROUP == 'build' && format('{0}/app-test', runner.temp) || '' }}
           export REALSIZE_BUILD_OUT=${{ env.PART == 'realsize' && format('{0}/realsize-test', runner.temp) || '' }}
           export PAGES_TEST_BUILD_OUT=${{ env.PART == 'pages_test' && format('{0}/pages-test', runner.temp) || '' }}
+          export PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }}
+          export PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }}
           export REPLAY_BUILD_OUT=${{ env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }}
           export SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40
           nohup bash -c 'set +e; bash scripts/with-timeout.sh @$((JOB_END - ${{ env.OWN == 'm-' && env.PART != 'replay' && 25 || 35 }})) bash apps/mbui/scripts/test.sh > "$RUNNER_TEMP/mbui-test.log" 2>&1; code=$?; printf "%s\n" "$code" > "$RUNNER_TEMP/app-status.tmp"; mv "$RUNNER_TEMP/app-status.tmp" "$RUNNER_TEMP/app-status"; exit "$code"' > "$RUNNER_TEMP/app-worker.log" 2>&1 < /dev/null &
@@ -331,7 +333,7 @@ jobs:
           code=0
           for r in ${FPS:-default}; do
             if [ $r = default ]; then unset MBUI_TEST_FPS; else export MBUI_TEST_FPS=$r; echo "=== at $r frames a second"; fi
-            TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=${{ env.GROUP == 'build' && '1/4' || env.GROUP }} APP_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'app' && format('{0}/app-test', runner.temp) || '' }} REALSIZE_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'realsize' && format('{0}/realsize-test', runner.temp) || '' }} PAGES_TEST_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'pages_test' && format('{0}/pages-test', runner.temp) || '' }} PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }} REPLAY_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40 bash scripts/with-timeout.sh @$((JOB_END - ${{ env.GROUP == 'build' && env.OWN != 'm-' && 35 || 25 }})) bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || { s=$?; [ $s != 124 ] || exit 124; code=1; }
+            TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=${{ env.GROUP == 'build' && '1/4' || env.GROUP }} APP_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'app' && format('{0}/app-test', runner.temp) || '' }} REALSIZE_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'realsize' && format('{0}/realsize-test', runner.temp) || '' }} PAGES_TEST_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'pages_test' && format('{0}/pages-test', runner.temp) || '' }} PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }} PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }} REPLAY_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40 bash scripts/with-timeout.sh @$((JOB_END - ${{ (env.GROUP == 'build' || env.GROUP == 'pkgs') && env.OWN != 'm-' && 35 || 25 }})) bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || { s=$?; [ $s != 124 ] || exit 124; code=1; }
           done
           exit $code
       - if: env.GROUP == 'build' && env.PART == 'app'
@@ -673,7 +675,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/replay-test/flows.blackbox_test.exe" "$RUNNER_TEMP/replay-test/testexe"
           TESTEXE="$RUNNER_TEMP/replay-test/testexe" \
           REPLAY_EXE="$RUNNER_TEMP/replay-test/flows.blackbox_test.exe" REPLAY_INFO="$RUNNER_TEMP/replay-test/__blackbox_test_info.json" \
-            TIMES=1 TARGETS=native PARTS=replay LINES_OUT=40 bash apps/mbui/scripts/test.sh 2>&1 | tee "$RUNNER_TEMP/mbui-test.log"
+            TIMES=1 TARGETS=native PARTS=replay REPLAY_SHARDS=4 LINES_OUT=40 bash apps/mbui/scripts/test.sh 2>&1 | tee "$RUNNER_TEMP/mbui-test.log"
       # (what the run counted of how what moves goes, MBUI_TEST_MOTION=count: in the summary; and that and what it said of
       # the bars, MBUI_TEST_BARS too, whole as an artifact, for motion-bars)
       - name: How what moves goes
@@ -854,10 +856,11 @@ jobs:
     env: *app-env
     steps: *app-steps
 
-  # Real-size sweep and budget tests (src/sfapp_realsize), run on realsize-build's program at the default rate.
+  # Real-size sweep and budget tests (src/sfapp_realsize) plus default-rate small-package tests (PKGS_EXE from native),
+  # run on realsize-build's and app pkgs's programs at the default rate.
   realsize:
     name: native (realsize${{ matrix.fps && format(' at {0} fps', matrix.fps) || '' }})
-    needs: realsize-build
+    needs: [realsize-build, native]
     if: github.event_name != 'workflow_run' && inputs.rates != 'only'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -867,6 +870,7 @@ jobs:
         fps: [""]
     env: &realsize-env
       FPS: ${{ matrix.fps }}
+      PKGS: ${{ matrix.fps == '' && 'yes' || '' }}
       MBUI_TEST_MOTION: ${{ (matrix.fps == '120' || matrix.fps == '60') && 'count' || '' }}
       MBUI_TEST_BARS: ${{ matrix.fps == '' && inputs.rates != 'no' && github.event_name != 'workflow_run' && '1' || '' }}
       MOTION_OUT: ${{ github.workspace }}/motion.txt
@@ -877,17 +881,23 @@ jobs:
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
       - uses: actions/download-artifact@v4
         with: { name: "mbui-realsize-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/realsize-test" }
+      - if: env.PKGS == 'yes'
+        uses: actions/download-artifact@v4
+        with: { name: "mbui-pkgs-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/pkgs-test" }
       - name: The real-size tests (native${{ matrix.fps && format(', at {0} fps', matrix.fps) || '' }}, on realsize-build's program)
         run: |
           set -o pipefail
           bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/realsize-test" "$GITHUB_SHA"
+          [ "$PKGS" != yes ] || bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/pkgs-test" "$GITHUB_SHA"
           chmod +x "$RUNNER_TEMP/realsize-test/sfapp_realsize.blackbox_test.exe" "$RUNNER_TEMP/realsize-test/testexe"
+          [ "$PKGS" != yes ] || find "$RUNNER_TEMP/pkgs-test" -type f \( -name '*.exe' -o -name testexe \) -exec chmod +x {} +
           code=0
           for r in ${FPS:-default}; do
             if [ $r = default ]; then unset MBUI_TEST_FPS; else export MBUI_TEST_FPS=$r; echo "=== at $r frames a second"; fi
             TESTEXE="$RUNNER_TEMP/realsize-test/testexe" \
             REALSIZE_EXE="$RUNNER_TEMP/realsize-test/sfapp_realsize.blackbox_test.exe" \
             REALSIZE_INFO="$RUNNER_TEMP/realsize-test/__blackbox_test_info.json" \
+            PKGS_EXE=${{ env.PKGS == 'yes' && format('{0}/pkgs-test', runner.temp) || '' }} \
               TIMES=1 TARGETS=native PARTS=realsize LINES_OUT=40 \
               bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || code=1
           done
