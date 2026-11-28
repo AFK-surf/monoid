@@ -1424,4 +1424,11 @@ pub fn WholeCore::set_home_workspace(self : WholeCore, new_home : String) -> Uni
   self.config.home_workspace = new_home
   self.agents.config.home_ws = new_home
   self.api.auth_policy.set_home_workspace(new_home)
+  // Invalidate cached waiting trackers so workspace-scoped `COALESCE(s.ws, home)` queries
+  // immediately reflect the new home workspace ownership without stale cached entries.
+  self.waiting_tracker.reset()
+  let ks = self.api.waiting_trackers.keys()
+  for i in 0..<ks.length() {
+    self.api.waiting_trackers.remove(ks[i])
+  }
 }

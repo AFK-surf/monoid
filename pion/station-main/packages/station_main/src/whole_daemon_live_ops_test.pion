@@ -519,3 +519,47 @@ test "wave17e4b R3: join journal I/O preservation, promoted-home crash recovery,
     None => panic("promoted-home recovery must write new home pending-lock")
   }
 }
+
+test "wave17e4b R4: promoted-home lock cleanup propagates unlink errors and stages old_home_ws lock before removal" {
+  let files : Map[String, String] = Map::new()
+  let data = "/tmp/w17e4b-r4-promo"
+  let old_lock = station_cloud::lock_path(data, sep="/")
+  let staged_lock = station_cloud::joined_lock_path(data, "ws-old-home", sep="/")
+  files.set(old_lock, "{\"head\":\"old-head\"}")
+  // 1. Failing remove_file MUST propagate Err (never silently clear join journal!)
+  let fail_cfs = station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(files.get(p)) },
+    write_private_text: fn(p : String, t : String) -> Result[Unit, String] { files.set(p, t); Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { Err("EPERM: cannot unlink " + p) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { files.get(p).is_some() },
+  }
+  match finalize_promoted_home_locks_with_fs(data, fail_cfs, None, "/", old_home_ws="ws-old-home") {
+    Ok(_) => panic("expected EPERM unlink failure to return Err, not Ok")
+    Err(e) => if !e.contains("EPERM") { panic("unexpected error: " + e) }
+  }
+  // Old lock was safely staged under joined/ws-old-home/ before attempted removal!
+  if files.get(staged_lock) != Some("{\"head\":\"old-head\"}") {
+    panic("old home lock must be staged under joined/<old_home>/ before removal")
+  }
+  // 2. When remove_file succeeds, old lock is removed and staged copy remains intact
+  let ok_cfs = station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(files.get(p)) },
+    write_private_text: fn(p : String, t : String) -> Result[Unit, String] { files.set(p, t); Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { files.get(p).is_some() },
+  }
+  match finalize_promoted_home_locks_with_fs(data, ok_cfs, None, "/", old_home_ws="ws-old-home") {
+    Ok(_) => ()
+    Err(e) => panic("finalize_promoted_home_locks_with_fs ok_cfs failed: " + e)
+  }
+  if files.get(old_lock).is_some() {
+    panic("old home lock must be removed on success")
+  }
+  if files.get(staged_lock) != Some("{\"head\":\"old-head\"}") {
+    panic("staged old home lock must remain intact")
+  }
+}

@@ -191,11 +191,11 @@ fn dur_ws_cond_and_args(ws : String, home : String) -> (String, Array[base_codec
 pub fn list_project_rename_events_sql(
   store : WholeStore,
   ws : String,
-) -> Array[station_api::ProjectRenameEventMeta] {
+) -> Result[Array[station_api::ProjectRenameEventMeta], String] {
   let out : Array[station_api::ProjectRenameEventMeta] = []
   let st = match store.require_open() {
     Ok(s) => s
-    Err(_) => return out
+    Err(e) => return Err(e)
   }
   match st.db.all(
     "SELECT seq, from_name, to_name, renamed_at, wall_at, origin_seq, op_id FROM project_rename_events WHERE workspace = ?1 ORDER BY renamed_at ASC, origin_seq ASC, seq ASC",
@@ -218,10 +218,10 @@ pub fn list_project_rename_events_sql(
           op_id: dur_row_opt_str(r, "op_id"),
         })
       }
+      Ok(out)
     }
-    Err(_) => ()
+    Err(e) => Err(e.message)
   }
-  out
 }
 
 pub fn find_project_rename_by_op_key_sql(
@@ -577,42 +577,108 @@ pub fn workspace_project_names_and_tags_sql(
   }
   let cap = if limit < 1 { 1 } else if limit > 500 { 500 } else { limit }
   let (ws_cond, ws_args) = dur_ws_cond_and_args(ws, home)
-  let p_args : Array[base_codec::Json] = []
-  for i in 0..<ws_args.length() {
-    p_args.push(ws_args[i])
-  }
-  p_args.push(base_codec::json_int(cap))
-  let p_sql =
-  "SELECT t.project AS name, COUNT(*) AS cnt FROM threads t WHERE t.project IS NOT NULL AND t.project != ''" +
-  " AND t.archived_at IS NULL AND t.hidden_at IS NULL" +
-  " AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND m.left_at IS NULL AND s.archived_at IS NULL AND " +
-  ws_cond +
-  ") GROUP BY t.project ORDER BY cnt DESC, name ASC LIMIT ?"
-  match st.db.all(p_sql, p_args) {
-    Ok(rows) => {
-      for i in 0..<rows.length() {
-        let name = dur_row_str(rows[i], "name")
-        let raw_cnt = dur_row_i64(rows[i], "cnt").to_int()
-        if name.length() > 0 && raw_cnt > 0 {
-          if raw_cnt > 10000 {
-            projects.push((name, 10000, true))
-          } else {
-            projects.push((name, raw_cnt, false))
-          }
-        }
-      }
-    }
-    Err(_) => ()
-  }
-
-  // Tags: bounded key-cursor aggregation over `active_thread_tags` (1:1 with Node `store.ts:6480-6507`),
-  // with fallback to active unhidden/unarchived `threads.tags` only when derived table is empty.
+  // Projects: bounded key-cursor aggregation over `active_thread_index` (at most `cap` keys,
+  // per-key count capped at 10,001 -> `countCapped: true`, matching Node `store.ts:6451-6478`),
+  // falling back to active unhidden/unarchived `threads` only when derived table is empty.
   let is_home = ws.length() == 0 || home.length() == 0 || ws == home
   let ws_vals : Array[String] = if is_home {
     if home.length() > 0 { ["", home] } else { [""] }
   } else {
     [ws]
   }
+  let ws_ph = if ws_vals.length() == 2 { "?, ?" } else { "?" }
+  let proj_set : Map[String, Bool] = Map::new()
+  for wi in 0..<ws_vals.length() {
+    let w = ws_vals[wi]
+    let mut cursor = ""
+    for _step in 0..<cap {
+      match st.db.first(
+        "SELECT project FROM active_thread_index WHERE ws = ?1 AND project IS NOT NULL AND project > ?2 ORDER BY project LIMIT 1",
+        [base_codec::json_str(w), base_codec::json_str(cursor)],
+      ) {
+        Ok(Some(r)) => {
+          let p = dur_row_str(r, "project")
+          if p.length() == 0 {
+            break
+          }
+          cursor = p
+          proj_set.set(p, true)
+        }
+        _ => break
+      }
+    }
+  }
+  let pks = proj_set.keys()
+  if pks.length() > 0 {
+    for pi in 0..<pks.length() {
+      let pname = pks[pi]
+      let c_args : Array[base_codec::Json] = []
+      for wi in 0..<ws_vals.length() {
+        c_args.push(base_codec::json_str(ws_vals[wi]))
+      }
+      c_args.push(base_codec::json_str(pname))
+      match st.db.first(
+        "SELECT COUNT(*) AS c FROM (SELECT DISTINCT thread FROM active_thread_index WHERE ws IN (" + ws_ph + ") AND project = ? LIMIT 10001)",
+        c_args,
+      ) {
+        Ok(Some(r)) => {
+          let raw_cnt = dur_row_i64(r, "c").to_int()
+          if raw_cnt > 10000 {
+            projects.push((pname, 10000, true))
+          } else if raw_cnt > 0 {
+            projects.push((pname, raw_cnt, false))
+          }
+        }
+        _ => ()
+      }
+    }
+  } else {
+    let p_args : Array[base_codec::Json] = []
+    for i in 0..<ws_args.length() {
+      p_args.push(ws_args[i])
+    }
+    p_args.push(base_codec::json_int(cap))
+    let p_sql =
+    "SELECT t.project AS name FROM threads t WHERE t.project IS NOT NULL AND t.project != ''" +
+    " AND t.archived_at IS NULL AND t.hidden_at IS NULL" +
+    " AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND m.left_at IS NULL AND s.archived_at IS NULL AND " +
+    ws_cond +
+    ") GROUP BY t.project ORDER BY name ASC LIMIT ?"
+    match st.db.all(p_sql, p_args) {
+      Ok(rows) => {
+        for i in 0..<rows.length() {
+          let pname = dur_row_str(rows[i], "name")
+          if pname.length() == 0 {
+            continue
+          }
+          let c_args : Array[base_codec::Json] = [base_codec::json_str(pname)]
+          for wi in 0..<ws_args.length() {
+            c_args.push(ws_args[wi])
+          }
+          let c_sql =
+          "SELECT COUNT(*) AS c FROM (SELECT t.id FROM threads t WHERE t.project = ? AND t.archived_at IS NULL AND t.hidden_at IS NULL" +
+          " AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND m.left_at IS NULL AND s.archived_at IS NULL AND " +
+          ws_cond +
+          ") LIMIT 10001)"
+          match st.db.first(c_sql, c_args) {
+            Ok(Some(cr)) => {
+              let raw_cnt = dur_row_i64(cr, "c").to_int()
+              if raw_cnt > 10000 {
+                projects.push((pname, 10000, true))
+              } else if raw_cnt > 0 {
+                projects.push((pname, raw_cnt, false))
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+
+  // Tags: bounded key-cursor aggregation over `active_thread_tags` (1:1 with Node `store.ts:6480-6507`),
+  // with fallback to active unhidden/unarchived `threads.tags` only when derived table is empty.
   let tag_set : Map[String, Bool] = Map::new()
   for wi in 0..<ws_vals.length() {
     let w = ws_vals[wi]
@@ -1110,12 +1176,24 @@ pub fn resolve_agent_home_from_config_text(
   nodepath::join(sep, [data_dir, "agent"])
 }
 
+pub fn effective_config_path_for_agent_home(
+  data_dir : String,
+  sep : String,
+  config_path_override : Option[String] = None,
+) -> String {
+  match config_path_override {
+    Some(p) if p.trim().length() > 0 => p.trim()
+    _ => nodepath::join(sep, [data_dir, "config.json"])
+  }
+}
+
 pub fn resolve_agent_home_ops(
   ops_fs : station_ops::OpsFs,
   data_dir : String,
   sep : String,
+  config_path_override : Option[String] = None,
 ) -> String {
-  let cfg_path = nodepath::join(sep, [data_dir, "config.json"])
+  let cfg_path = effective_config_path_for_agent_home(data_dir, sep, config_path_override=config_path_override)
   let cfg_text = match ops_fs.read_text(cfg_path) {
     Ok(t) => Some(t)
     Err(_) => None

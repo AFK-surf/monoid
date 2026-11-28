@@ -1587,7 +1587,11 @@ pub fn WholeApi::new(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
-      let jsonl_entries : Array[station_api::ProjectInfoEntry] = match read_workspace_projects_jsonl(agents.jobs.fs, agents.config.data_dir, req.viewer) {
+      let cfg_override = match config_file {
+        Some(cf) => Some(cf.path)
+        None => None
+      }
+      let jsonl_entries : Array[station_api::ProjectInfoEntry] = match read_workspace_projects_jsonl(agents.jobs.fs, agents.config.data_dir, req.viewer, config_path_override=cfg_override) {
         Ok((_, parsed)) => parsed.entries
         Err(_) => []
       }

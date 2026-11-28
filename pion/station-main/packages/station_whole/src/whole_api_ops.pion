@@ -1638,7 +1638,11 @@ pub fn dispatch_extra_call_op(
     None => ()
   }
   // 2b. Wave 17C-3A routes (CRDT records, Projects, Hub retry/compact, Drive mkdir/transfers, Links, Feedback, Resources)
-  match dispatch_wave17c3a_call_op(op, req, params, body, agents, seen_store, drive, events, hooks, port, now_ms) {
+  let cfg_path_opt = match cfg_opt {
+    Some(cf) => Some(cf.path)
+    None => None
+  }
+  match dispatch_wave17c3a_call_op(op, req, params, body, agents, seen_store, drive, events, hooks, port, now_ms, config_path_override=cfg_path_opt) {
     Some(r) => return Some(r)
     None => ()
   }
