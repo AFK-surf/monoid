@@ -1394,12 +1394,11 @@ fn layout_flex(
     for j, c in flow {
       let cs = c.style
       if cs.position == Absolute {
+        absolute_seen.val = true
         continue
       }
       // (on a line: the measure that put it there writes none, and one left out as it was laid before is not now)
-      if c.line < 0 {
-        c.line = 0
-      }
+      c.line = 0
       // (pool.add written out: called from here too, it is not inlined
       // where every container's items are set up)
       let k = pool.count
@@ -1435,10 +1434,9 @@ fn layout_flex(
     // what some item has, for the passes below that only it needs
     let mut any_auto = false
     let mut any_stretch = false
-    // (and whether an item's cross size is not its style's, or its box takes
-    // anything from this one's height: then it may come out otherwise once
-    // that height is known)
+    // (and whether an item's cross size or column main size depends on this container's height once known)
     let mut cross_by_height = false
+    let mut col_by_height = false
     let mut any_baseline = false
     let mut any_fits = false
     // (an item on its way along this row: Style's come_across, its gap below)
@@ -1521,8 +1519,12 @@ fn layout_flex(
       if al == Baseline || al == FirstLineCenter {
         any_baseline = true
       }
-      if !known(cross_style) || cb.of_cb_h {
+      if cb.of_cb_h || known(cs.come_now) {
         cross_by_height = true
+        col_by_height = true
+      }
+      if !row && (cs.basis_k >= LEN_PCT || cs.grow > 0.0) {
+        col_by_height = true
       }
       // (along a row, with what it holds where it is never narrower than that: row_item_min)
       let min_main = if row { row_item_min(c, cb, cb_w, cb_h) } else { cb.min_h }
@@ -1593,6 +1595,9 @@ fn layout_flex(
         basis = undef
       }
       let said_main = known(basis)
+      if row && stretch && !known(cross_style) && !said_main {
+        cross_by_height = true
+      }
       if !known(basis) {
         // size from content: cross known if fixed or stretched in a known line
         let mut kc = cross_style
@@ -1746,6 +1751,7 @@ fn layout_flex(
     }
     // resolve flexible lengths, line by line
     let mut max_line_main = 0.0
+    let mut single_line_hyp = 0.0
     for ln in lines {
       let n = ln.end - ln.start
       let gaps = if comes {
@@ -1791,6 +1797,7 @@ fn layout_flex(
         sum_hyp = sum_hyp + hyp + margin
         items_hyp = items_hyp + hyp + margin
       }
+      single_line_hyp = sum_hyp
       // the main size to fill: the container's, or the space available when
       // the content would overflow it
       let mut space = inner_main
@@ -2118,20 +2125,36 @@ fn layout_flex(
         s.come_k = 1.0 - gone_cut
       }
     }
-    if !perform &&
-      row &&
+    let can_pre = !perform &&
       s.wrap == NoWrap &&
       known(w0) &&
       !known(h0) &&
-      !cross_by_height &&
-      !any_baseline &&
       !b.of_cb_w &&
       !b.of_cb_h &&
-      fmax(fh - pbh, 0.0) == cross_size {
+      !s.gone_empty &&
+      !gone_kids &&
+      !comes &&
+      (if row {
+        !cross_by_height &&
+        !any_baseline &&
+        !s.fits &&
+        !s.one_of &&
+        !comes_across &&
+        cross_size >= lines_cross &&
+        (!known(avail_inner_h) || avail_inner_h >= cross_size) &&
+        fmax(fh - pbh, 0.0) == cross_size
+      } else {
+        !col_by_height &&
+        s.gap_row_k < LEN_PCT &&
+        single_line_hyp == main_size &&
+        (s.overflow == Scroll || !known(avail_inner_h) || avail_inner_h >= main_size) &&
+        fmax(fh - pbh, 0.0) == main_size
+      })
+    if can_pre {
       // measured before its height was known, and nothing in it depends on
       // that height: laid out at the height it came to, its items come out
       // where they are now (lines, sizes and positions alike: its one line's
-      // cross size is that height's content box, as here), so they are kept
+      // size is that height's content box, as here), so they are kept
       // for that layout (the fast path above)
       // (its unsafe_get / unsafe_set within the 3 + 4 × count it has)
       let pre = if pre.length() >= 3 + count * 4 {
