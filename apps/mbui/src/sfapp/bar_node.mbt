@@ -453,7 +453,7 @@ fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> 
       fn() {
         bar_part_said(Menu)
         let t = bar_moment(d, Notch, dmax(bar_k_until(), bar_menu.morph_ends()))
-        let spot = if d.pressed() { Some((act_size / 2.0, act_size / 2.0)) } else { None }
+        let spot = if d.press_shown() { Some((act_size / 2.0, act_size / 2.0)) } else { None }
         let merge = bar_merge_at(t)
         // (one glass with the capsule while they flow into one: as much the menu's as it is)
         (spot, merge, if merge > 0.0 { 1.0 - bar_menu.tabs_shown_at(t) } else { 0.0 })
@@ -1343,7 +1343,7 @@ fn bar_places_node(
     .scale(By(fn() {
       let l = bar_laid_now()
       let t = bar_all_moment(at)
-      if bar_lens_active_at(t) {
+      if bar_lens_split_at(t) {
         let (lx, _, lw, _) = bar_ball_shown_at(l, t)
         let cx = bar_slot_cx_at(l, i(), t)
         // Outer slots left of the lens stay strictly 1.00× un-distorted; slots strictly inside the lens (clipped
@@ -1376,7 +1376,7 @@ fn bar_places_node(
         let l = bar_laid_now()
         let t = bar_all_moment(row)
         let g = bar_glass_shape(l, t)
-        if bar_lens_active_at(t) {
+        if bar_lens_split_at(t) {
           let (lx, _, lw, _) = bar_ball_shown_at(l, t)
           let bar_l = g.dx
           let bar_r = g.dx + l.w + g.dw
@@ -1405,7 +1405,7 @@ fn bar_places_node(
           Ball,
           fn(t) {
             bar_part_said(Tints)
-            if bar_lens_active_at(t) { 0.0 } else { bar_tint_at("bar:" + key, t) }
+            if bar_lens_split_at(t) { 0.0 } else { bar_tint_at("bar:" + key, t) }
           },
           fn() {
             bar_part_said(Tints)
@@ -1431,7 +1431,7 @@ fn bar_places_node(
           fn(n) {
             bar_part_said(Tints)
             let t = bar_all_moment(n)
-            if bar_lens_active_at(t) {
+            if bar_lens_split_at(t) {
               0.0
             } else {
               let id = "bar:" + more()
@@ -1456,6 +1456,13 @@ fn bar_places_node(
     })
   })
   |> ignore
+}
+
+///|
+/// Whether the 2-pass lifted-lens icon mirror split is active at moment `t` (only once finger hold/drag has armed
+/// `bar_mirror_armed`, keeping resting screens and quick cross-tab taps at zero extra icon nodes).
+fn bar_lens_split_at(t : Double) -> Bool {
+  bar_mirror_armed.untracked() && bar_lens_active_at(t)
 }
 
 ///|
@@ -1507,103 +1514,106 @@ fn bar_places_mirror_layer(
       (bar_slot_cx_at(bar_laid_now(), i(), t) - slot(items().length()) / 2.0 - x_laid(i()), 0.0)
     })
   }
-  holder.box(fn(row) {
-    row
-    .over(Is(true))
-    .takes(fn(_, _, _) { [] })
-    .width(By(fn() { Some(w()) }))
-    .height(Is(Some(bar_track)))
-    .offset(By(fn() { (0.0, row_top()) }))
-    .radius(Is(rad))
-    .clips(Is(true))
-    .alpha(
-      By(fn() {
-        let t = bar_all_moment(row)
-        if bar_lens_active_at(t) {
-          menu.tabs_shown_at(t)
-        } else {
-          0.0
-        }
-      }),
-    )
-    .ground_drawn(
-      By(fn() {
-        let l = bar_laid_now()
-        let t = bar_all_moment(row)
-        if !bar_lens_active_at(t) {
-          return { dx: 0.0, dy: 0.0, dw: -l.w, dh: -bar_track, corners: None }
-        }
-        let (lx, ly, lw, lh) = bar_ball_shown_at(l, t)
-        if inside_lens {
-          // Inset 0.65pt inside bar_lens_node's outer silhouette so the crystal pearl rim & outer bevel contour frame
-          // the contour-magnified active icons cleanly on the outside.
-          let inset = 0.65
-          let lw2 = dmax(0.0, lw - 2.0 * inset)
-          let lh2 = dmax(0.0, lh - 2.0 * inset)
-          let lr2 = dmin(lw2, lh2) / 2.0
-          {
-            dx: lx - lw2 / 2.0,
-            dy: ly - lh2 / 2.0 - l.row_top,
-            dw: lw2 - l.w,
-            dh: lh2 - bar_track,
-            corners: Some((lr2, lr2, lr2, lr2)),
-          }
-        } else {
-          let g = bar_glass_shape(l, t)
-          let bar_l = g.dx
-          let bar_r = g.dx + l.w + g.dw
-          let cut_l = dclamp(lx + lw / 2.0, bar_l, bar_r)
-          let r = match g.corners {
-            Some((_, c, _, _)) => c
-            None => rad
-          }
-          { ..g, dx: cut_l, dw: (bar_r - cut_l) - l.w, corners: Some((0.0, r, r, 0.0)) }
-        }
-      }),
-    )
-    |> ignore
-    if inside_lens {
-      row.content_lens(
+  holder.show(at_once=true, fn() { bar_mirror_armed.get() }, fn(mirror_host) {
+    mirror_host.over(Is(true)).takes(fn(_, _, _) { [] }) |> ignore
+    mirror_host.box(fn(row) {
+      row
+      .over(Is(true))
+      .takes(fn(_, _, _) { [] })
+      .width(By(fn() { Some(w()) }))
+      .height(Is(Some(bar_track)))
+      .offset(By(fn() { (0.0, row_top()) }))
+      .radius(Is(rad))
+      .clips(Is(true))
+      .alpha(
         By(fn() {
           let t = bar_all_moment(row)
           if bar_lens_active_at(t) {
-            @sf.bar_lens_content_lens(bar.lift_at(t))
+            menu.tabs_shown_at(t)
           } else {
-            @sf.bar_lens_content_lens(0.0)
+            0.0
+          }
+        }),
+      )
+      .ground_drawn(
+        By(fn() {
+          let l = bar_laid_now()
+          let t = bar_all_moment(row)
+          if !bar_lens_active_at(t) {
+            return { dx: 0.0, dy: 0.0, dw: -l.w, dh: -bar_track, corners: None }
+          }
+          let (lx, ly, lw, lh) = bar_ball_shown_at(l, t)
+          if inside_lens {
+            // Inset 0.65pt inside bar_lens_node's outer silhouette so the crystal pearl rim & outer bevel contour frame
+            // the contour-magnified active icons cleanly on the outside.
+            let inset = 0.65
+            let lw2 = dmax(0.0, lw - 2.0 * inset)
+            let lh2 = dmax(0.0, lh - 2.0 * inset)
+            let lr2 = dmin(lw2, lh2) / 2.0
+            {
+              dx: lx - lw2 / 2.0,
+              dy: ly - lh2 / 2.0 - l.row_top,
+              dw: lw2 - l.w,
+              dh: lh2 - bar_track,
+              corners: Some((lr2, lr2, lr2, lr2)),
+            }
+          } else {
+            let g = bar_glass_shape(l, t)
+            let bar_l = g.dx
+            let bar_r = g.dx + l.w + g.dw
+            let cut_l = dclamp(lx + lw / 2.0, bar_l, bar_r)
+            let r = match g.corners {
+              Some((_, c, _, _)) => c
+              None => rad
+            }
+            { ..g, dx: cut_l, dw: (bar_r - cut_l) - l.w, corners: Some((0.0, r, r, 0.0)) }
           }
         }),
       )
       |> ignore
-    }
-    row.each(at_once=true, fixed, fn(k) { k }, fn(p, key) {
-      let key = key.untracked()
-      let i = fn() { items().search(key).unwrap_or(0) }
-      bar_at(p, fn() { x_laid(i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { slot(items().length()) }, fn() { 44.0 }, fn(at) {
-        slot_look(at, i)
-        bar_face_mirror_node(at, key, inside_lens)
-      })
-      |> ignore
-    })
-    row.show(at_once=true, fn() { !bar_laid_now().menu.is_empty() }, fn(p) {
-      p.over(Is(true)) |> ignore
-      let i = fn() { bar_laid_now().more_slot() }
-      let more = fn() {
-        let l = bar_laid_now()
-        if l.menu.is_empty() { "" } else { l.items[l.items.length() - 1] }
-      }
-      bar_at(p, fn() { x_laid(i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { slot(items().length()) }, fn() { 44.0 }, fn(at) {
-        slot_look(at, i)
-        bar_more_mirror_node(
-          at,
-          fn() { place_icon(more()) },
-          fn() { if more() == "stations" { Some(bar_place_marks.get().glance) } else { None } },
-          inside_lens,
+      if inside_lens {
+        row.content_lens(
+          By(fn() {
+            let t = bar_all_moment(row)
+            if bar_lens_active_at(t) {
+              @sf.bar_lens_content_lens(bar.lift_at(t))
+            } else {
+              @sf.bar_lens_content_lens(0.0)
+            }
+          }),
         )
+        |> ignore
+      }
+      row.each(at_once=true, fixed, fn(k) { k }, fn(p, key) {
+        let key = key.untracked()
+        let i = fn() { items().search(key).unwrap_or(0) }
+        bar_at(p, fn() { x_laid(i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { slot(items().length()) }, fn() { 44.0 }, fn(at) {
+          slot_look(at, i)
+          bar_face_mirror_node(at, key, inside_lens)
+        })
+        |> ignore
       })
-      |> ignore
+      row.show(at_once=true, fn() { !bar_laid_now().menu.is_empty() }, fn(p) {
+        p.over(Is(true)) |> ignore
+        let i = fn() { bar_laid_now().more_slot() }
+        let more = fn() {
+          let l = bar_laid_now()
+          if l.menu.is_empty() { "" } else { l.items[l.items.length() - 1] }
+        }
+        bar_at(p, fn() { x_laid(i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { slot(items().length()) }, fn() { 44.0 }, fn(at) {
+          slot_look(at, i)
+          bar_more_mirror_node(
+            at,
+            fn() { place_icon(more()) },
+            fn() { if more() == "stations" { Some(bar_place_marks.get().glance) } else { None } },
+            inside_lens,
+          )
+        })
+        |> ignore
+      })
     })
+    |> ignore
   })
-  |> ignore
 }
 
 ///|

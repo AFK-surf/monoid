@@ -171,8 +171,10 @@ const cancelled = () => new HttpError(503, "read cancelled");
 /// including new kinds not yet classified, leave room for these, and these go before them: a slow transcript or resource
 /// snapshot can block just as a slow aggregate can. A machine sample (api/host.ts), one job, the jobs up without
 /// their chats, and a session's messages waiting for it (`pendingDeliveries`, on the way of a message to its agent) are
-/// interactive too; jobs with their chats (an older device's, the sidebar made for it) are a bulk read.
-const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "job"]);
+/// interactive too; jobs with their chats (an older device's, the sidebar made for it) are a bulk read. So is the mesh's
+/// scope directory (`internalMeshControl`, small and on the way of every other station's exchange): behind a 24 s
+/// statistics read it held ten stations' `meshScopes.exchange` 22–24 s (2026-11-28).
+const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "job", "internalMeshControl"]);
 
 /// One thread's current or older page is interactive. An `after` or explicit range can ask for an unbounded amount on
 /// older clients, so it remains in the background until that request is paged end to end.
@@ -584,8 +586,8 @@ export class Readers {
 
   private answer(op: string, args: unknown, lang: Ask["lang"], { told = false, background = false, signal }: { told?: boolean; background?: boolean; signal?: AbortSignal } = {}): Promise<Text> {
     if (op === "usage") return this.usageRead(args, lang, told, signal);
-    if (op === "outflowUsage") return this.outflowUsageRead(args, lang, told, signal);
-    if (op === "outflowChats") return this.outflowChatsRead(args, lang, told, signal);
+    if (op === "outflowUsage") return this.outflowUsageRead(args, lang, told, background, signal);
+    if (op === "outflowChats") return this.outflowChatsRead(args, lang, told, background, signal);
     if (op === "recentChatList") return this.recentChatRead(args, lang, told, signal);
     if (op === "sessions") return this.sessionListRead(args, lang, told, background, signal);
     return this.saidRead(op, args, lang, told, background || filling(op, args), signal);
@@ -859,16 +861,16 @@ export class Readers {
   }
 
   /// What the program reads of usage is kept as it is written (store/usage-15m.ts): nothing to wait for.
-  private async outflowUsageRead(args: unknown, lang: Ask["lang"], told: boolean, signal?: AbortSignal): Promise<Text> {
-    return await this.enqueue("outflowUsage", args, lang, told, false, false, signal);
+  private async outflowUsageRead(args: unknown, lang: Ask["lang"], told: boolean, background: boolean, signal?: AbortSignal): Promise<Text> {
+    return await this.enqueue("outflowUsage", args, lang, told, false, background, signal);
   }
 
-  private async outflowChatsRead(args: unknown, lang: Ask["lang"], told: boolean, signal?: AbortSignal): Promise<Text> {
+  private async outflowChatsRead(args: unknown, lang: Ask["lang"], told: boolean, background: boolean, signal?: AbortSignal): Promise<Text> {
     const ws = (args as { ws?: InWorkspace } | null)?.ws;
     const viewer: InWorkspace = ws !== null && typeof ws === "object" && typeof ws.workspace === "string"
       ? { workspace: ws.workspace, home: ws.home === true } : { workspace: "\u0000home", home: true };
     while (!this.closed) {
-      try { return await this.enqueue("outflowChats", args, lang, told, false, false, signal); }
+      try { return await this.enqueue("outflowChats", args, lang, told, false, background, signal); }
       catch (error) {
         if (!(error instanceof HttpError) || error.message !== OUTFLOW_CHATS_PENDING) throw error;
         this.outflowChats ??= new OutflowChatIndex(join(this.data, "stillfail.db"), this.backfill);

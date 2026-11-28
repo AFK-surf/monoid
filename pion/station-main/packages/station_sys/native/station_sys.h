@@ -78,6 +78,10 @@ extern "C" {
 //   STS_EV_DNS_RESOLVED: [60][rc:i32 le][ip_utf8...]                             (control)
 #define STS_EV_DNS_RESOLVED 60u
 
+// Async file fsync+close events (pushed via sth_push_sys):
+//   STS_EV_FSYNC_DONE:   [61][rc:i32 le]                                        (control)
+#define STS_EV_FSYNC_DONE   61u
+
 // Spawn flags for `sts_proc_spawn` and `sts_pty_spawn`.
 #define STS_PROC_NEW_PGID        (1u << 0)
 #define STS_PROC_STRIP_MALLOC_SE (1u << 1)
@@ -211,6 +215,10 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
 // On POSIX: `mode < 0` opens with 0666 and respects process umask (no fchmod); `mode >= 0` enforces `mode & 0777`.
 int32_t sts_write_file_atomic(const char *path, const uint8_t *data, int64_t len, int32_t mode);
 int32_t sts_rename(const char *old_path, const char *new_path);
+// Update a file or directory's access & modification timestamps to current wall time (1 on success, 0 on error).
+int32_t sts_utimes_now(const char *path);
+int32_t sts_utimes_dir_children_now(const char *dir_path);
+int32_t sts_cleanup_stale_tar_extracts_dir(const char *tmp_dir, int64_t now_ms, int64_t min_age_ms);
 int32_t sts_random_bytes(uint8_t *buf, int64_t len);
 
 // 6. Unix domain socket peer identity (JSON `{"pid":N,"auditToken":...|null}` or NULL).
@@ -288,6 +296,24 @@ int32_t sts_write_under_nofollow(
     int32_t mode,
     int32_t truncate_end);
 
+// Dirfd-anchored exclusive create, positioned write+fsync, atomic no-replace publish, and unlink
+// under `root` (`openat(O_DIRECTORY|O_NOFOLLOW)` + `O_CREAT|O_EXCL` + `linkat`/`unlinkat` on POSIX;
+// `CREATE_NEW` + `MoveFileExW(..., 0)` without `MOVEFILE_REPLACE_EXISTING` on Windows).
+// Returns: 0 on success, -7 on EEXIST, -5 on symlink/non-regular, -2 on ENOENT, -1 on IO error.
+int32_t sts_create_excl_under_nofollow(const char *root, const char *rel, int32_t mode);
+int32_t sts_write_at_under_nofollow(
+    const char *root,
+    const char *rel,
+    const uint8_t *data,
+    int64_t len,
+    int64_t offset,
+    int32_t sync);
+int32_t sts_publish_noreplace_under_nofollow(
+    const char *root,
+    const char *src_rel,
+    const char *dst_rel);
+int32_t sts_unlink_under_nofollow(const char *root, const char *rel);
+
 // Pure C11 V8 String.prototype.toLowerCase() (1:1 aligned with `jscase::lower`).
 // Returns 1 on success (exact byte length written to `*out_len`), 0 on invalid args / small cap / OOM.
 int32_t sts_js_lower_utf8(
@@ -322,6 +348,40 @@ int32_t sts_resolve_host_for_tunnel_async(
     uint64_t event_id,
     const char *host,
     int32_t reject_loopback_or_unspec);
+
+// Non-blocking async DNS resolution returning ALL A/AAAA addresses separated by '\n'
+// via `STS_EV_DNS_RESOLVED` (`[60][rc:i32 le][ip1\nip2...]`, rc=1 ok, -1 error).
+int32_t sts_resolve_host_all_async(
+    uint64_t event_id,
+    const char *host);
+
+// Dirfd-anchored single-open streaming file handles (eliminates check->open parent TOCTOU):
+// - `sts_open_ro_under_nofollow`: opens an existing regular file under `root` for `sts_file_pread`/`sts_file_close`.
+// - `sts_create_excl_open_under_nofollow`: exclusively creates a new file under `root` (`O_CREAT|O_EXCL|O_NOFOLLOW` / `CREATE_NEW`)
+//   returning a writable handle for `sts_file_pwrite` / `sts_file_rw_close` / `sts_file_fsync_close_async`.
+// - `sts_file_fsync_close_async`: takes ownership of the writable handle, runs `fsync`/`FlushFileBuffers` + close on a
+//   bounded detached worker thread, and emits `STS_EV_FSYNC_DONE` (`[61][rc:i32 le]`, rc=0 ok, -1 error).
+// - `sts_file_fsync_publish_noreplace_async`: takes ownership of the writable handle, runs `fsync` + identity-verified
+//   no-replace atomic publish (`part_rel` -> `dst_rel` under `root`) + close on a bounded detached worker thread,
+//   and emits `STS_EV_FSYNC_DONE` (`[61][rc:i32 le]`, rc=0 ok, -7 EEXIST, -5 symlink/replaced-staging, -1 error).
+int64_t sts_open_ro_under_nofollow(const char *root, const char *rel, int64_t *out_size, int32_t *out_err);
+int64_t sts_create_excl_open_under_nofollow(const char *root, const char *rel, int32_t mode, int32_t *out_err);
+int32_t sts_file_pwrite(int64_t handle, const uint8_t *data, int64_t len, int64_t offset);
+int32_t sts_file_rw_close(int64_t handle);
+int32_t sts_file_fsync_close_async(uint64_t event_id, int64_t handle);
+int32_t sts_file_fsync_publish_noreplace_async(
+    uint64_t event_id,
+    int64_t handle,
+    const char *root,
+    const char *part_rel,
+    const char *dst_rel);
+// Atomically cancel an in-flight async fsync/publish task by `event_id` so the worker aborts
+// before publishing (`linkat` / `renameatx_np` / `SetFileInformationByHandle`), cleans up `.part`, and closes its handle.
+int32_t sts_fsync_cancel(uint64_t event_id);
+// Returns 1 if an async fsync/publish worker slot for `event_id` is still active, 0 once released.
+int32_t sts_fsync_slot_active(uint64_t event_id);
+// Deterministic self-test exercising `sts_fsync_cancel` atomic gate before publish. Returns 0 on pass.
+int32_t sts_selftest_fsync_cancel_gate(const char *root);
 
 // Replace the current process in-place:
 // - POSIX: `execv(program, argv)` preserving PID, PGID, signal mask, and inherited FDs (e.g. launcher 3/4/5).

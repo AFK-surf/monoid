@@ -321,6 +321,20 @@ test "SlackConnector: at-least-once ACK, interactive payload ACK, table text, sh
     Ok(ts) => debug_assert(ts == "1700.999", "pure-file post uses real sharedTs")
     Err(e) => debug_assert(false, e)
   }
+
+  // Ordered list with nested bullets emits native rich_text with offset + inline bold/code,
+  // and markdown blocks guard CJK + code-span star boundaries with ZWSP.
+  let nested = "结论：\n\n1. **第一项（`a.ex`，`#1`）**：\n   - 细则\n\n2. **第二项**：\n   - 语音**没给 `voice_item.text`**（测试）\n\n3. **第三项**：\n   - 收尾\n\n<@U1> 确认吗？"
+  let nested_blocks = slack_markdown_blocks(nested)
+  debug_assert(nested_blocks.length() == 3, "intro markdown + rich_text + trailing markdown")
+  let nested_json = base_codec::json_stringify(base_codec::json_arr(nested_blocks))
+  debug_assert(str_contains(nested_json, "\"type\":\"rich_text\""), "emits rich_text block")
+  debug_assert(str_contains(nested_json, "\"offset\":1"), "second ordered item gets offset 1")
+  debug_assert(str_contains(nested_json, "\"offset\":2"), "third ordered item gets offset 2")
+  debug_assert(str_contains(nested_json, "\"text\":\"voice_item.text\",\"style\":{\"bold\":true,\"code\":true}"), "bold+code inline parsed")
+  let cjk_fixed = slack_fix_markdown_emphasis("文件头是 *`#!OPUS_RAW_V1`*：既不是 MP3")
+  debug_assert(str_contains(cjk_fixed, "`\u{200B}*："), "ZWSP inserted before closing star beside CJK")
+  debug_assert(slack_fix_markdown_emphasis("**hello** [x](https://x)") == "**hello** [x](https://x)", "plain ASCII unchanged")
 }
 
 // ---------------------------------------------------------------------------
@@ -1167,4 +1181,30 @@ test "W17C-1 feishu: non-message event resets last_event_create_time_ms to 0" {
   )
   let _ = f.handle_frame(tr, WsFrame::Binary(f2))
   debug_assert(f.last_event_create_time_ms == i64(0), "non-message event must clear last_event_create_time_ms")
+}
+
+test "CommaUnreadRetry preserves pending usage retry across 1s chats-only fast builds" {
+  debug_assert(!comma_build_includes_usage(true), "fast chat/read/nudge builds skip 31-day usage")
+  debug_assert(comma_build_includes_usage(false), "full usage/hourly builds include usage")
+  let ur = CommaUnreadRetry::new()
+  // Full build leaves 1 peer unread -> arms 5s retry and marks unread_needs_usage.
+  match ur.on_build_result_for(1, false, true, i64(1000)) {
+    Some(ms) => debug_assert(ms == i64(5000), "full build unread retry at +5s")
+    None => debug_assert(false, "expected 5s retry")
+  }
+  debug_assert(ur.has_unread && ur.unread_needs_usage, "unread usage flag set")
+  // Subsequent 1s chats-only build succeeds with 0 unread -> must keep usage retry intact
+  // without asking caller to arm a second timer (`None`), preserving the original deadline.
+  debug_assert(ur.on_build_result_for(0, false, false, i64(2000)) is None, "already-armed retry returns None")
+  debug_assert(ur.has_unread && ur.unread_needs_usage, "chats-only build must not clear unread usage")
+  debug_assert(!ur.is_due(i64(5999)), "original usage retry deadline preserved before 6000")
+  debug_assert(ur.is_due(i64(6000)), "original usage retry fires at 6000")
+  // If no timer is currently armed when a chats-only build finishes, re-arm with relative delay.
+  match ur.on_build_result_for(0, false, false, i64(6000)) {
+    Some(delay) => debug_assert(delay == i64(10000), "unarmed usage retry returns relative 10s delay")
+    None => debug_assert(false, "expected relative 10s retry delay")
+  }
+  // Full build succeeds -> clears both flags and timer.
+  debug_assert(ur.on_build_result_for(0, false, true, i64(16000)) is None, "clean full build clears retry")
+  debug_assert(!ur.has_unread && !ur.unread_needs_usage, "both unread flags cleared")
 }

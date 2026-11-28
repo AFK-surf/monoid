@@ -37,7 +37,7 @@ pub struct WholeCoreConfig {
   pub assets_dir : String
   pub runner_bin : String
   pub mcp_port : Int
-  pub home_workspace : String
+  pub mut home_workspace : String
   pub allowed_workspaces : Array[String]
   /// Workspaces in which this full station operates strictly as an isolated `MixedRig`.
   pub rig_workspaces : Array[String]
@@ -702,10 +702,10 @@ pub fn WholeCore::init_pre_handover(
     }
   }
   let updates = station_drivers::RuntimeUpdatesManager::new()
-  let home_ws_for_wt = config.home_workspace
-  let waiting_tracker = station_api::WaitingTracker::new(build_waiting_store_port(store, home_ws_for_wt, home_ws_for_wt))
+  let get_live_home_ws = fn() -> String { auth_policy.home_workspace }
+  let waiting_tracker = station_api::WaitingTracker::new(build_waiting_store_port_live(store, get_live_home_ws, get_live_home_ws))
   let wt_factory = fn(ws : String) -> station_api::WaitingTracker {
-    station_api::WaitingTracker::new(build_waiting_store_port(store, ws, home_ws_for_wt))
+    station_api::WaitingTracker::new(build_waiting_store_port_live(store, fn() -> String { ws }, get_live_home_ws))
   }
   let api = WholeApi::new(
     store,
@@ -1247,6 +1247,54 @@ pub fn WholeCore::handle_mcp_http_with_handlers(
   )
 }
 
+/// Dispatch a local `/mcp` HTTP request via `WholeAgents`, optionally deferring
+/// specific tool names AFTER all `/mcp` auth/origin/notification/guard checks pass.
+pub fn WholeCore::handle_mcp_http_or_defer(
+  self : WholeCore,
+  method : String,
+  path : String,
+  host_header : Option[String],
+  origin_header : Option[String],
+  authorization : Option[String],
+  body : String,
+  now_ms : Int64,
+  defer_tools : Array[String],
+  station_name : String = "",
+) -> McpHttpOrDefer {
+  if self.shut_down || !self.ready {
+    return McpHttpOrDefer::Immediate(
+      McpHttpResponse::{
+        status: 503,
+        content_type: "application/json",
+        body: base_codec::json_stringify(
+          base_codec::json_obj([("error", base_codec::json_str("station is not ready for MCP requests"))]),
+        ),
+      },
+    )
+  }
+  let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
+  let vdeps = VaultMcpDeps::{
+    lock_of: self.api.hooks.lock_of,
+    events: Some(self.api.events),
+    verify_fn: self.api.auth_policy.verify_fn,
+    station_id: self.config.station_id,
+    station_name: station_name,
+    secret_run_exec: None,
+  }
+  self.agents.handle_mcp_http_or_defer(
+    self.store,
+    method,
+    path,
+    host_header,
+    origin_header,
+    authorization,
+    body,
+    eff_now,
+    defer_tools,
+    vault_deps=Some(vdeps),
+  )
+}
+
 /// Dispatch a local `/mcp` HTTP request via `WholeAgents`.
 /// Refuses requests with HTTP 503 until `open_after_predecessor_gone` completes cleanly (`self.ready`).
 pub fn WholeCore::handle_mcp_http(
@@ -1259,26 +1307,23 @@ pub fn WholeCore::handle_mcp_http(
   body : String,
   now_ms : Int64,
 ) -> McpHttpResponse {
-  if self.shut_down || !self.ready {
-    return McpHttpResponse::{
-      status: 503,
-      content_type: "application/json",
-      body: base_codec::json_stringify(
-        base_codec::json_obj([("error", base_codec::json_str("station is not ready for MCP requests"))]),
-      ),
-    }
-  }
-  let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
-  self.agents.handle_mcp_http(
-    self.store,
+  match self.handle_mcp_http_or_defer(
     method,
     path,
     host_header,
     origin_header,
     authorization,
     body,
-    eff_now,
-  )
+    now_ms,
+    [],
+  ) {
+    McpHttpOrDefer::Immediate(r) => r
+    McpHttpOrDefer::DeferredCall(_, _, _, _, _) => McpHttpResponse::{
+      status: 500,
+      content_type: "application/json",
+      body: "{\"error\":\"unexpected deferred call\"}",
+    }
+  }
 }
 
 /// Periodic maintenance tick driven by `daemon_core`'s event loop (never spawns background timers).
@@ -1368,4 +1413,22 @@ pub fn WholeCore::active_object_count(self : WholeCore) -> Int {
   self.agents.active_token_count() +
   self.agents.jobs.list().length() +
   self.rig.wired_count()
+}
+
+/// Hot-switch the station's home workspace across config, agents, and peer auth policy
+/// (called when a rig-only machine promotes a newly joined full workspace to home).
+pub fn WholeCore::set_home_workspace(self : WholeCore, new_home : String) -> Unit {
+  if new_home.length() == 0 {
+    return
+  }
+  self.config.home_workspace = new_home
+  self.agents.config.home_ws = new_home
+  self.api.auth_policy.set_home_workspace(new_home)
+  // Invalidate cached waiting trackers so workspace-scoped `COALESCE(s.ws, home)` queries
+  // immediately reflect the new home workspace ownership without stale cached entries.
+  self.waiting_tracker.reset()
+  let ks = self.api.waiting_trackers.keys()
+  for i in 0..<ks.length() {
+    self.api.waiting_trackers.remove(ks[i])
+  }
 }

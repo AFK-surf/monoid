@@ -547,6 +547,19 @@ export function rowStateLine(row: J, cards = true, alreadySaid: (agent: J) => bo
   return [text, about, text, doneLead];
 }
 
+/// Where a chat a chat's agent opened stands (views.ts #openedState): its mark and its row's second line and what leads
+/// it, made of its record alone. Its agents as the line reads them (agentStated, not all session() says of them), and its
+/// card, if any, as a list shows it (decisions.presentRow, which copies it); with neither card nor decision, presentRow
+/// would change nothing the line reads (only `state`, `tone`), so the row is read as it is. `unread` cleared: a led chat
+/// read by its leader still says it is done.
+export function openedState(row: J): { mark: string | null; text: string | null; lead: string | null } {
+  const agents: J[] = arr(get(row, "agents")) ?? [];
+  const stated = { ...row, unread: false, agents: agents.map((a: J) => agentStated(a)) };
+  const shown = get(row, "card") !== undefined || get(row, "decision") !== undefined ? decisions.presentRow(stated) : stated;
+  const line = rowStateLine(shown);
+  return { mark: rowState(agents), text: line === null ? null : line[0], lead: line === null || line[3] === null ? null : line[3].kind };
+}
+
 /// What a chat's agent needs a person for, let go by the viewer (忽略): its words, kept at the end of its messages,
 /// said as let go. Null where nothing it needs is let go.
 export function rowLetGoNeed(row: J): string | null {
@@ -1003,10 +1016,23 @@ export function profilePlanText(p: J, quota = legacyCodexQuota(p)): string {
   return plan === undefined ? "" : planName(plan, str(get(p, "runtime")));
 }
 
+/// A profile's display name: `name` if it is a string, else non-empty `label`, else `id` (or `""`).
+export function profileName(p: J): string {
+  const name = str(get(p, "name"));
+  if (name !== undefined) return name;
+  const label = str(get(p, "label"));
+  if (label !== undefined && label !== "") return label;
+  return str(get(p, "id")) ?? "";
+}
+
 /// A profile with its last check in words, its models' makers and series, what it can do, and its trouble.
 export function profile(p: J): J {
   if (!isObject(p)) return p;
   const o: J = { ...p };
+  const id = str(o.id) ?? "";
+  if (typeof o.id !== "string") o.id = id;
+  if (typeof o.name !== "string") o.name = profileName(o);
+  if (o.runtime === "") o.runtime = null;
   if (isObject(o.quota)) o.quota = legacyCodexQuota(o);
   if (get(o.access, "kind") === "env" && typeof get(o.access, "provider") === "string") o.access = { ...o.access, kind: "api-provider" };
   const blocked = get(o.quota, "state") === "blocked";

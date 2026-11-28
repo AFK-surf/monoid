@@ -468,6 +468,7 @@ pub struct LoginsOsRuntime {
 pub fn LoginsOsRuntime::new(
   pages : Option[station_devices::LoginPages],
   now_fn : () -> Int64 = host_shim::now_ms,
+  start_event_id : Int64 = 17179869184L,
 ) -> LoginsOsRuntime {
   LoginsOsRuntime::{
     manager: station_devices::LoginsManager::new(pages),
@@ -475,7 +476,7 @@ pub fn LoginsOsRuntime::new(
     by_id: Map::new(),
     by_event: Map::new(),
     pending_kills: Map::new(),
-    next_event_id: 17179869184L,
+    next_event_id: start_event_id,
   }
 }
 
@@ -497,9 +498,72 @@ pub fn LoginsOsRuntime::start_login(
   by_code_line : Option[String] = None,
   paste_on_open : Bool = false,
 ) -> Result[station_devices::LoginView, String] {
-  let view = match self.manager.start(command_line, starter, by_code_line, paste_on_open, now_ms) {
+  self.start_login_inner(command_line, starter, cwd, env_pairs, now_ms, by_code_line, paste_on_open, false)
+}
+
+pub fn LoginsOsRuntime::start_login_isolated(
+  self : LoginsOsRuntime,
+  command_line : String,
+  starter : station_devices::LoginStarter,
+  cwd : String,
+  env_pairs : Array[(String, String)],
+  now_ms : Int64,
+  by_code_line : Option[String] = None,
+  paste_on_open : Bool = false,
+) -> Result[station_devices::LoginView, String] {
+  self.start_login_inner(command_line, starter, cwd, env_pairs, now_ms, by_code_line, paste_on_open, true)
+}
+
+pub fn LoginsOsRuntime::start_login_words(
+  self : LoginsOsRuntime,
+  command_words : Array[String],
+  starter : station_devices::LoginStarter,
+  cwd : String,
+  env_pairs : Array[(String, String)],
+  now_ms : Int64,
+  by_code_words : Option[Array[String]] = None,
+  paste_on_open : Bool = false,
+) -> Result[station_devices::LoginView, String] {
+  let view = match self.manager.start_words(command_words, starter, by_code_words, paste_on_open, now_ms) {
     Ok(v) => v
     Err(r) => return Err("login start refused (" + r.status.to_string() + "): " + r.message)
+  }
+  self.spawn_for_login_view(view, cwd, env_pairs, now_ms)
+}
+
+fn LoginsOsRuntime::start_login_inner(
+  self : LoginsOsRuntime,
+  command_line : String,
+  starter : station_devices::LoginStarter,
+  cwd : String,
+  env_pairs : Array[(String, String)],
+  now_ms : Int64,
+  by_code_line : Option[String],
+  paste_on_open : Bool,
+  isolated : Bool,
+) -> Result[station_devices::LoginView, String] {
+  let start_res = if isolated {
+    self.manager.start_isolated(command_line, starter, by_code_line, paste_on_open, now_ms)
+  } else {
+    self.manager.start(command_line, starter, by_code_line, paste_on_open, now_ms)
+  }
+  let view = match start_res {
+    Ok(v) => v
+    Err(r) => return Err("login start refused (" + r.status.to_string() + "): " + r.message)
+  }
+  self.spawn_for_login_view(view, cwd, env_pairs, now_ms)
+}
+
+fn LoginsOsRuntime::spawn_for_login_view(
+  self : LoginsOsRuntime,
+  view : station_devices::LoginView,
+  cwd : String,
+  env_pairs : Array[(String, String)],
+  now_ms : Int64,
+) -> Result[station_devices::LoginView, String] {
+  // Never spawn a second process or overwrite `by_id` when `LoginsManager` deduplicated an existing live login!
+  if self.by_id.contains(view.id) {
+    return Ok(view)
   }
   if view.command.length() == 0 {
     return Err("empty login command")
@@ -1251,8 +1315,8 @@ pub let MDNS_SCAN_MIN_TIMEOUT_MS : Int64 = 300L
 pub let MDNS_SCAN_MAX_TIMEOUT_MS : Int64 = 10000L
 /// Retention TTL for unclaimed completed mDNS scan results before `tick_expiry_with` evicts them.
 pub let MDNS_RESULT_TTL_MS : Int64 = 60000L
-/// Disjoint event_id base (`8 << 32`, clear of `whole_daemon`'s `1<<32..7<<32`).
-pub let MDNS_EVENT_ID_BASE : Int64 = 34359738368L
+/// Disjoint event_id base (`10 << 32`, clear of `whole_daemon`'s `1<<32..9<<32` & `secret_run`'s `11<<32`).
+pub let MDNS_EVENT_ID_BASE : Int64 = 42949672960L
 pub let MDNS_BIND_ADDR : String = "0.0.0.0"
 
 struct ActiveMdnsScan {

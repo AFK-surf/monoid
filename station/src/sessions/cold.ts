@@ -96,6 +96,17 @@ export const WORKSPACE_BUSY_BACKOFF_MS = [10 * 60_000, 30 * 60_000, 2 * 3600_000
 /// (`ARCHIVE_UPKEEP_EVERY_MS`, 10 min, and its cursor's backlog). One that would end later is marked `cold` at once.
 export const BUSY_RETRY_EXPIRY_MARGIN_MS = 30 * 60_000;
 
+/// How long a runtime session a session went on from (another account: sessions/afresh.ts) is left as it is, nothing of
+/// it written, before its transcripts are packed while the session goes on: past the carrying of its subagents to the new
+/// one (afresh.ts `carrySubagents`) and any turn of it still ending. Only Claude's and Codex's: nothing of a session
+/// reads back the runtime sessions it left but the station's readers, which read them packed as well.
+export const LEFT_PACK_AFTER_MS = 30 * 60_000;
+const LEFT_PACKED = new Set(["claude", "codex"]);
+
+/// Whether `path`, one of a session's transcript files, is of runtime session `id` (its own file, or a subagent's in
+/// its directory): Claude's `<id>.jsonl` and `<id>/subagents/`, Codex's `rollout-…-<id>.jsonl`.
+const ofRuntimeSession = (path: string, id: string): boolean => path.includes(id);
+
 export class ColdRooms implements ColdStorage {
   /// The hub it works for (made after it).
   private readonly hub: () => Hub;
@@ -329,7 +340,12 @@ export class ColdRooms implements ColdStorage {
     } catch {
       return false;
     }
-    for (const path of paths) if (!(await there(path)) && (await there(archive.packed(path)))) return true;
+    // (only its runtime session now: those it went on from stay packed, read as they are, `packLeft`)
+    const current = row?.runtimeSessionId ?? null;
+    for (const path of paths) {
+      if (current !== null && !ofRuntimeSession(path, current)) continue;
+      if (!(await there(path)) && (await there(archive.packed(path)))) return true;
+    }
     return false;
   }
 
@@ -342,8 +358,12 @@ export class ColdRooms implements ColdStorage {
     await archive.withLock(room, async () => {
       if (opts?.onlyIfUnarchived === true && this.hub().store.getSession(key)?.archivedAt !== null) return;
       await archive.restoreWorkspace(room, { program: this.packed });
-      // Restoration must work even after the store has already brought this chat back.
-      for (const path of await this.historyFilesSoon(key, false)) await archive.restoreFile(path, { program: this.packed });
+      // Restoration must work even after the store has already brought this chat back. Only what its runtime goes on
+      // from: the runtime sessions it went on from before stay packed (`packLeft`), read as they are.
+      const current = this.hub().store.getSession(key)?.runtimeSessionId ?? null;
+      for (const path of await this.historyFilesSoon(key, false)) {
+        if (current === null || ofRuntimeSession(path, current)) await archive.restoreFile(path, { program: this.packed });
+      }
       await unlink(join(room, "cold")).catch(() => undefined);
     });
   }
@@ -499,6 +519,49 @@ export class ColdRooms implements ColdStorage {
       } catch {}
     }
     if (stopped > 0) log.info("hub", "what was left running in an archived session's workspace stopped", { session: key, n: stopped });
+  }
+
+  /// Packs the transcripts of runtime session `id`, one session `key` went on from (afresh.ts) and is not archived: its
+  /// own file and its subagents', each in segments as archiving packs them, once none of them was written for
+  /// `LEFT_PACK_AFTER_MS` and no other session in use goes on with it. A session going on on one account after another
+  /// left one such for each, hundreds of MB apiece, none of them written again. Returns the bytes let go.
+  async packLeft(key: string, id: string, now: number): Promise<number> {
+    const hub = this.hub();
+    const row = hub.store.getSession(key);
+    const source = row ? hub.store.runtimeSessionSource(key, id) : null;
+    const left = () => {
+      const at = hub.store.getSession(key);
+      return at !== null && at.archivedAt === null && at.runtimeSessionId !== id && !hub.store.transcriptInUse(source!.runtime, id, key);
+    };
+    if (!row || !source || !LEFT_PACKED.has(source.runtime) || !left()) return 0;
+    const runtime = runtimeNamed(source.runtime);
+    if (!runtime) return 0;
+    const { dataDir, profiles } = hub.config();
+    const path = (await transcriptPathsSoon(runtime, dataDir, homesFirst(profiles, source.profile), [id], sessionPlaces(row))).paths[0];
+    if (path === undefined) return 0;
+    const root = await realpath(dataDir);
+    const parent = await realpath(dirname(path)).catch(() => null);
+    if (parent === null || !within(parent, root)) return 0;
+    const found = [join(parent, basename(path))];
+    if (runtime === "claude") await archive.jsonlFilesSoon(join(parent, basename(path, ".jsonl")), found);
+    // (those packed already left out: a round cut short goes on with the rest)
+    const files: string[] = [];
+    const sizes: number[] = [];
+    for (const file of found) {
+      const st = await stat(file).catch(() => null);
+      if (st === null) continue;
+      // (one written since: the whole of it waits for a later round)
+      if (now - st.mtimeMs < LEFT_PACK_AFTER_MS) return 0;
+      files.push(file);
+      sizes.push(st.size);
+    }
+    let freed = 0;
+    for (const [i, file] of files.entries()) {
+      await archive.packFileIf(file, left, { program: this.packed });
+      if (await there(file)) continue;
+      freed += sizes[i]! - (await stat(archive.packed(file)).then((s) => s.size, () => sizes[i]!));
+    }
+    return Math.max(0, freed);
   }
 
   /// Packs an archived session's transcripts in place (its room locked, `ready` while it may), then lets go of the

@@ -383,8 +383,8 @@ priv struct BarModel {
   /// target tab key armed by a finger tap on a non-active tab, cleared on consumption or any new gesture
   mut tap_pending_key : String
   mut active_was : String
-  /// a finger: where it has the ball (-1 none)
-  mut drag : Double
+  /// a finger: where it has the ball (None none)
+  mut drag : Double?
   /// first drawn: everything where it goes at once
   mut placed : Bool
   mut width : Double
@@ -650,7 +650,7 @@ let bar : BarModel = {
   drag_last_vx: 0.0,
   tap_pending_key: "",
   active_was: "",
-  drag: -1.0,
+  drag: None,
   placed: false,
   width: 0.0,
   press_slot: -1,
@@ -677,8 +677,15 @@ fn bar_obstructs_above() -> Bool {
 }
 
 ///|
+/// Whether the lifted-lens icon mirror layers (`bar_places_lens_node` + `bar_places_right_node`) are mounted.
+/// Kept false at rest and during quick cross-tab taps so screen opens and tab switches build/lay out/bind zero extra
+/// icon nodes; armed lazily on the first finger hold/drag (`sliding`) and kept mounted for zero relayout during drags.
+let bar_mirror_armed : @signals.Signal[Bool] = @signals.signal(false)
+
+///|
 /// As at the start (tests).
 fn bar_reset() -> Unit {
+  bar_mirror_armed.set(false)
   let back_glide = fn(g : Glide, to : Double) {
     g.snap(to)
     g.start = 0.0
@@ -713,7 +720,7 @@ fn bar_reset() -> Unit {
   bar.drag_last_vx = 0.0
   bar.tap_pending_key = ""
   bar.active_was = ""
-  bar.drag = -1.0
+  bar.drag = None
   bar.placed = false
   bar.width = 0.0
   bar.press_slot = -1
@@ -757,6 +764,7 @@ fn BarModel::rest(self : BarModel) -> Double {
     e = dmax(e, g.end())
   }
   e = dmax(e, dmax(self.ball_held_ends_at(), self.tap_lens_ends_at()))
+  e = dmax(e, dmax(self.ball_pill_dn.ends_at(), self.tap_pill_dn.ends_at()))
   e = dmax(e, self.flex_ends_at())
   e = dmax(e, dmax(self.bond_merge.ends_at(), self.bond_recoil.ends_at()))
   e = dmax(e, self.collapse.ends_at())
@@ -967,7 +975,7 @@ fn bar_set_collapsed(collapsed : Bool, at : Double) -> Unit {
     return
   }
   if collapsed {
-    if m.drag >= 0.0 || bar_menu.busy_at(at) {
+    if m.drag is Some(_) || bar_menu.busy_at(at) {
       return
     }
     match m.told {
@@ -1335,7 +1343,7 @@ fn BarModel::drop_lens(self : BarModel, at : Double) -> Unit {
   self.flex_drag.put(0.0)
   self.flex_wall.put(0.0)
   self.tap_pending_key = ""
-  self.drag = -1.0
+  self.drag = None
   self.drag_last_x = -1.0
   self.drag_last_t = -1.0
   self.drag_speed_ref = 0.0
@@ -1633,7 +1641,7 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
   // going: the menu folded back, a finger's slide let go
   if !shown {
     m.close_menu(at)
-    m.drag = -1.0
+    m.drag = None
     m.press_slot = -1
     m.drag_last_x = -1.0
     m.drag_last_t = -1.0
@@ -1672,23 +1680,24 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
   let ai = laid.slot_of(told.active)
   let active_key = told.active.unwrap_or("")
   let w = told.width
-  let sliding = m.drag >= 0.0
+  let sliding = m.drag is Some(_)
   let prev_x = m.ball_x.value_at(at)
   let mut goal_x = m.ball_x.to
   if w > 0.0 {
     let final_cs = bar_centres(w, m.k_end(), items.length())
-    goal_x = if sliding && items.length() > 0 {
-      let lo = final_cs[0]
-      let hi = final_cs[imin(items.length() - 1, final_cs.length() - 1)]
-      if m.drag < lo {
-        lo + bar_rubber(m.drag - lo, 12.0)
-      } else if m.drag > hi {
-        hi + bar_rubber(m.drag - hi, 12.0)
-      } else {
-        m.drag
+    goal_x = match m.drag {
+      Some(drag_x) if items.length() > 0 => {
+        let lo = final_cs[0]
+        let hi = final_cs[imin(items.length() - 1, final_cs.length() - 1)]
+        if drag_x < lo {
+          lo + bar_rubber(drag_x - lo, 12.0)
+        } else if drag_x > hi {
+          hi + bar_rubber(drag_x - hi, 12.0)
+        } else {
+          drag_x
+        }
       }
-    } else {
-      final_cs[if ai < 0 { 0 } else { ai }]
+      _ => final_cs[if ai < 0 { 0 } else { ai }]
     }
     if (m.placed && m.width != w) || menu.busy_at(at) {
       m.ball_x.put(goal_x)
@@ -1700,6 +1709,9 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
     m.width = w
   }
   if sliding {
+    if !bar_mirror_armed.untracked() {
+      bar_mirror_armed.set(true)
+    }
     m.tap_pending_key = ""
     if !m.ball_held_active {
       // C0-continuous takeover if a cross-tab tap droplet is still active
@@ -1763,7 +1775,6 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
         m.ball_held_dn.put(0.0)
         m.ball_pill_dn.put(0.0)
         m.lift_started_at = -1.0
-        m.flex_wall.put(0.0)
       } else {
         let elapsed = if m.lift_started_at >= 0.0 {
           dmax(0.0, at - m.lift_started_at)
@@ -1795,16 +1806,20 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
         } else {
           m.pulse_flex_drag(-0.015, at)
         }
-        m.flex_wall.go(0.0, @motion.liquid_wall_flex_out_spring, at~)
       }
+    }
+    if w <= 0.0 {
+      m.flex_wall.put(0.0)
+    } else if m.flex_wall.target() != 0.0 {
+      m.flex_wall.go(0.0, @motion.liquid_wall_flex_out_spring, at~)
     }
   }
   // each slot's place lit as it is the one under the finger, else the one shown (300 ms, CSS's ease); one come anew as
   // it is
-  let under = if w > 0.0 && sliding && items.length() > 0 {
-    imin(items.length() - 1, nearest(bar_centres(w, m.k_at(at), items.length()), 4, m.drag))
-  } else {
-    -1
+  let under = match m.drag {
+    Some(drag_x) if w > 0.0 && items.length() > 0 =>
+      imin(items.length() - 1, nearest(bar_centres(w, m.k_at(at), items.length()), 4, drag_x))
+    _ => -1
   }
   for i, key in items {
     let id = "bar:" + key
@@ -1816,7 +1831,7 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
     }
   }
   // the ball shown where a slot of the bar is its place's
-  let ball_shown = ai >= 0 || m.drag >= 0.0
+  let ball_shown = ai >= 0 || m.drag is Some(_)
   m.ball_alpha.go(if ball_shown { 1.0 } else { 0.0 }, ball_fade_ms, Out, at~)
   m.ball_scale.go(if ball_shown { 1.0 } else { 0.6 }, ball_grow_ms, Out, at~)
   // first laid out (its width known), or under reduced motion: everything where it goes, at once
@@ -1932,7 +1947,7 @@ fn bar_finger_did(
   }
   // (the menu this press opened has closed under it: the press chooses nothing more)
   if m.press_slot < 0 && !(how is Pressed) {
-    m.drag = -1.0
+    m.drag = None
     bar_retell(t)
     return
   }
@@ -2052,7 +2067,7 @@ fn bar_finger_did(
       }
       m.drag_last_x = px
       m.drag_last_t = t
-      m.drag = px
+      m.drag = Some(px)
       // resting on the last slot a moment opens the menu, and the same finger goes on to pick a row; until then the
       // lens can be dragged back
       if on_menu_slot(m.press_slot, px, py) {
@@ -2070,7 +2085,7 @@ fn bar_finger_did(
       m.drag_speed_ref = 0.0
       m.drag_last_vx = 0.0
       if on_bar && n > 0 {
-        m.drag = px
+        m.drag = Some(px)
       }
     }
     Ended => {
@@ -2088,7 +2103,7 @@ fn bar_finger_did(
       // finger, goes on there at the speed it had, never turned back short of it)
       let to_px = bar_flung(px, vx, l.w)
       let start = m.press_slot
-      m.drag = -1.0
+      m.drag = None
       m.press_slot = -1
       if off || n == 0 {
         // called off: nothing chosen, the lens back on the place shown
@@ -2112,7 +2127,7 @@ fn bar_finger_did(
     Tapped => {
       menu.cancel_dwell()
       let start = m.press_slot
-      m.drag = -1.0
+      m.drag = None
       m.press_slot = -1
       // a tap: the place of the slot under it, where the slots are at `t` (the notch open as far as it is then)
       if start >= 0 && n > 0 && on_bar {
@@ -2302,7 +2317,7 @@ fn bar_glass_node(v : @view.View, src : Source, ws : () -> Workspace?) -> Unit {
 ///|
 /// Whether the action's circle takes a press at `at`: drawn whole then, no finger on the bar, its menu shut.
 fn bar_disc_takes(at : Double) -> Bool {
-  bar.drag < 0.0 && bar.k_at(at) > 0.9 && !bar_menu.open.untracked()
+  bar.drag is None && bar.k_at(at) > 0.9 && !bar_menu.open.untracked()
 }
 
 ///|

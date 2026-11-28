@@ -19,7 +19,7 @@ import { isMoveCall, moveApi, moving } from "./move";
 import { asProductOf } from "./here";
 import type { Env } from "./env";
 import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
-import { cloudLogToTelemetry, errorMessage, noted, parseTraceparent, recordCall, recordRootSpan, relayToTelemetry, route, takeNotes, unverifiedNotes, type SpanNotes, type TraceParent } from "./tracing";
+import { cloudLogToTelemetry, errorMessage, noted, onceMore, parseTraceparent, recordCall, recordRootSpan, relayToTelemetry, route, takeNotes, unverifiedNotes, type SpanNotes, type TraceParent } from "./tracing";
 export { TelemetryLimiter } from "./tracing";
 export { Account } from "./account";
 export { Directory } from "./directory";
@@ -46,6 +46,8 @@ const SLOW_CRON_MS = 10_000;
 
 /** The sockets the cloud keeps (a device's events, a station's presence): their openings are watched (`observe`). */
 const SOCKETS = new Set(["/v1/events", "/v1/stations/connect"]);
+/** A socket's refusal's WARN line's fields, by the note of its span each is (api.ts). */
+const WHY_REFUSED = { reason: "stillfail.ws.reason", skewSec: "stillfail.ws.skew_sec", station: "stillfail.station", version: "stillfail.version" } as const;
 
 // The admin's console has a host of its own, ADMIN_ORIGIN: its /v1/ calls come here too — the calls its client core
 // makes to sign in and stay signed in (the core talks to the page's origin), and the console's API; nothing else. A
@@ -146,9 +148,13 @@ function observe(env: Env, ctx: ExecutionContext, request: Request, path: string
     const ok = status === 101;
     if (parent?.sampled) ctx.waitUntil(recordCall(env, parent, request, response, started, ended, notes));
     else if (!ok || ms >= SLOW_WS_MS) {
-      ctx.waitUntil(recordRootSpan(env, "cloud.ws.upgrade", started, ended, { "http.route": path, "http.response.status_code": status, "stillfail.ws.ok": ok, "stillfail.sampled_reason": ok ? "slow" : status >= 500 ? "5xx" : "rejected" }, status >= 500, 2));
+      ctx.waitUntil(recordRootSpan(env, "cloud.ws.upgrade", started, ended, { ...notes, "http.route": path, "http.response.status_code": status, "stillfail.ws.ok": ok, "stillfail.sampled_reason": ok ? "slow" : status >= 500 ? "5xx" : "rejected" }, status >= 500, 2));
     }
-    if (status >= 400 && status < 500) ctx.waitUntil(cloudLogToTelemetry(env, "WARN", "ws", "websocket upgrade rejected", { path, status, ms }));
+    if (status >= 400 && status < 500) {
+      // Why (api.ts): which check refused it, by how far a station's clock was off, which station and version it was.
+      const why = Object.fromEntries(Object.entries(WHY_REFUSED).flatMap(([field, note]) => (notes[note] === undefined ? [] : [[field, notes[note]!]])));
+      ctx.waitUntil(cloudLogToTelemetry(env, "WARN", "ws", "websocket upgrade rejected", { path, status, ms, ...why }));
+    }
     return;
   }
   if (parent?.sampled) {
@@ -239,6 +245,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       const own = await serveRelease(request, env.RELEASES, release, type);
       // (a cloud whose bucket holds its own apps' alone: the station's from still.fail's, install.ts sharedRelease)
       if (own.status !== 404 || !env.RELEASES_UPSTREAM || !sharedRelease(release)) return own;
+      await own.body?.cancel().catch(() => {});
       return upstreamRelease(request, env.RELEASES_UPSTREAM, release);
     }
     // The apps' latest builds at links that stay (the site's download buttons; under /releases/, which cloud's routes send here).
@@ -344,21 +351,27 @@ async function handle(request: Request, env: Env): Promise<Response> {
   }
   if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request);
   if ((path === "/v1/auth/refresh" || path === "/v1/auth/logout") && request.method === "POST") {
+    const token = bearerToken(request);
+    const claims = token ? await verifyToken(env, token, "refresh") : null;
+    if (!claims || !token) return path.endsWith("/refresh") ? noted(denied(), { "stillfail.auth.outcome": "invalid_token", ...unverifiedNotes(token) }) : denied();
+    // Only a body that is not JSON is the caller's fault: the account's object failing is not answered as it.
+    let body: Record<string, unknown>;
     try {
-      const token = bearerToken(request);
-      const claims = token ? await verifyToken(env, token, "refresh") : null;
-      if (!claims || !token) return path.endsWith("/refresh") ? noted(denied(), { "stillfail.auth.outcome": "invalid_token", ...unverifiedNotes(token) }) : denied();
-      const body = await readJson(request);
-      const account = env.ACCOUNTS.getByName(claims.sub);
-      if (path.endsWith("/refresh")) {
-        if (!validId(body.request_id)) return reply({ error: "invalid_request" }, 400);
-        return account.refresh(token, body.request_id);
-      }
-      if (typeof body.all !== "boolean") return reply({ error: "invalid_request" }, 400);
-      return account.logout(token, body.all);
+      body = await readJson(request);
     } catch {
       return reply({ error: "invalid_request" }, 400);
     }
+    // A refresh, and ending one session, are asked once more when the object moved or restarted: a refresh that rotated
+    // before its answer was lost answers its retry with the same credentials (`session.retry`), and ending a session
+    // ends it again. Ending all of them is not: a second ask finds its credential revoked and is refused.
+    if (path.endsWith("/refresh")) {
+      const requestId = body.request_id;
+      if (!validId(requestId)) return reply({ error: "invalid_request" }, 400);
+      return onceMore(() => env.ACCOUNTS.getByName(claims.sub).refresh(token, requestId));
+    }
+    if (typeof body.all !== "boolean") return reply({ error: "invalid_request" }, 400);
+    if (!body.all) return onceMore(() => env.ACCOUNTS.getByName(claims.sub).logout(token, false));
+    return env.ACCOUNTS.getByName(claims.sub).logout(token, true);
   }
   if (onPublic && path.startsWith("/v1/admin/")) {
     const supplied = bearerToken(request);

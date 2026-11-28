@@ -4,6 +4,7 @@ import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-se
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
 import { sockets, type Delivery } from "../src/directory";
 import { forgetEdgeChangelog } from "../src/changelog";
+import { NOTES_HEADER, noted } from "../src/tracing";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
 export { LoginLimiter };
@@ -491,6 +492,28 @@ export class Account extends ProductionAccount {
     this.#losing.call();
     return super.signedIn(claims);
   }
+  #authLosing = new Losing();
+  #authLate = false;
+  /** The next calls of `refresh` and `logout` fail: before they do anything, or (`late`) once they did it, as an answer lost. */
+  loseAuth(times: number, overloaded?: boolean, late = false) {
+    this.#authLosing.lose(times, overloaded);
+    this.#authLate = late;
+  }
+  authAskedSince() {
+    return this.#authLosing.askedSince();
+  }
+  override async refresh(token: string, requestId: string): Promise<Response> {
+    if (!this.#authLate) this.#authLosing.call();
+    const answer = await super.refresh(token, requestId);
+    if (this.#authLate) this.#authLosing.call();
+    return answer;
+  }
+  override async logout(token: string, all: boolean): Promise<Response> {
+    if (!this.#authLate) this.#authLosing.call();
+    const answer = await super.logout(token, all);
+    if (this.#authLate) this.#authLosing.call();
+    return answer;
+  }
   /** What the constructor does as a deploy that rolls the sockets back starts it. */
   handBackNow() {
     this.handBack();
@@ -689,6 +712,14 @@ export default {
       const { where } = (await readJson(request)) as { where: "objects" | "primary" };
       socketsAt(where);
       return reply({ where });
+    }
+    if (path === "/__test/noted") {
+      // `noted` on answers whose headers may not change: a Durable Object's, and one whose headers refuse as Cloudflare's do.
+      const read = async (answer: Response) => ({ status: answer.status, notes: answer.headers.get(NOTES_HEADER), kept: answer.headers.get("x-kept"), body: await answer.text() });
+      const refusing = new Response("held", { status: 404, headers: { "x-kept": "yes" } });
+      Object.defineProperty(refusing.headers, "set", { value: () => { throw new TypeError("Can't modify immutable headers."); } });
+      const station = await env.STATIONS.getByName("0".repeat(64)).fetch(new Request("https://station/connect", { headers: { upgrade: "websocket", "x-stillfail-station": "0".repeat(64) } }));
+      return reply({ refusing: await read(noted(refusing, { why: "test" })), station: await read(noted(station, { why: "test" })) });
     }
     if (path === "/__test/later") {
       // This Worker's clock (and its objects'), put forward by `seconds`; the relay's Worker keeps its own.
