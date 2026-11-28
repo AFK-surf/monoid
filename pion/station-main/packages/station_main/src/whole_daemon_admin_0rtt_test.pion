@@ -1,10 +1,10 @@
-// Wave 17G-1 unit tests:
-// 1. `stillfail/admin/1` 0-RTT early request stream buffering & FIFO replay after hello admission.
-// 2. 0-RTT auth failure, control EOF, and connection close cleanup (zero leaked buffers/streams).
-// 3. Early stream count cap & per-stream byte cap DoS protection.
-// 4. Out-of-order stream arrival classification (request stream arriving before control stream).
+// Wave 17G-1 + R2 unit tests:
+// 1. `stillfail/admin/1` 0-RTT early request stream buffering & order-preserving replay after hello admission.
+// 2. Astra P1-1: idempotent `cleanup_admin_conn_state` leaves `admin_conns`, `doors`, and `admin_streams` at 0.
+// 3. Astra P1-2: `DetectingControl` malformed/oversized/over-cap rejects single stream only + dedicated control slot.
+// 4. Astra P2: replay preserves `stream_index` order (indexed) and original arrival order (indexless).
 // 5. Hello / renew reply fields (`expires_at`, workspace `station` name fallback, `lan`, `tailnet`).
-// 6. Real station version resolution (`<app>/BUILD` > `<app>/package.json` > `"0.1.0"`).
+// 6. Opus P2: `station_ops::resolve_version` (`--app` `BUILD` -> `"0.1.<n>"`, fallback `"0.1.0"`).
 
 import "base_codec"
 import "mesh_accept"
@@ -103,9 +103,9 @@ test "w17g1: 0-RTT early request streams buffer while AwaitingHello and replay F
 
   let q = AdminEarlyQueue::new()
   // Stream 101 (/events, half-open) and Stream 102 (POST /status + body + EOF) arrive before hello completes.
-  assert_0rtt(q.enqueue_early_request(101L), "enqueue 101")
+  assert_0rtt(q.enqueue_early_request(101L, stream_index=Some(1L)), "enqueue 101")
   assert_0rtt(q.append_bytes(101L, "{\"method\":\"GET\",\"path\":\"/admin/api/events\"}\n".to_bytes()), "append 101")
-  assert_0rtt(q.enqueue_early_request(102L), "enqueue 102")
+  assert_0rtt(q.enqueue_early_request(102L, stream_index=Some(2L)), "enqueue 102")
   assert_0rtt(q.append_bytes(102L, "{\"method\":\"POST\",\"path\":\"/admin/api/status\"}\n".to_bytes()), "append 102 head")
   assert_0rtt(q.append_bytes(102L, "{\"ping\":1}".to_bytes()), "append 102 body")
   q.mark_eof(102L)
@@ -156,23 +156,68 @@ test "w17g1: 0-RTT early request streams buffer while AwaitingHello and replay F
   assert_0rtt(a102.length() == 0, "102 accepted cleanly")
 }
 
-test "w17g1: 0-RTT auth refusal and control EOF drain and reset all early streams without leaks" {
+test "w17g1 R2 P1-1: refusal and local close idempotently drain admin_conns, doors, and admin_streams to 0" {
   let srv = station_mesh::ServeEndpoint::new()
+  let admin_conns : Map[Int64, AdminConnState] = Map::new()
+  let admin_streams : Map[Int64, AdminStreamState] = Map::new()
+  let closed_sids : Array[Int64] = []
+
+  let cid = 20L
   let _ = srv.on_connection(mesh_accept::ConnMeta::{
-    conn_id: 20L,
+    conn_id: cid,
     remote_id: "dev-bad",
     alpn: station_mesh::ALPN,
     via: "direct",
     accepted_ms: 1000L,
   })
-  let q = AdminEarlyQueue::new()
-  assert_0rtt(q.enqueue_early_request(201L), "enqueue 201")
-  assert_0rtt(q.append_bytes(201L, "{\"method\":\"GET\",\"path\":\"/status\"}\n".to_bytes()), "append 201")
-  assert_0rtt(q.enqueue_detecting(202L), "enqueue detecting 202")
-  assert_0rtt(q.total_pending() == 2, "2 pending before refusal")
+  let aconn = AdminConnState::{
+    conn_id: cid,
+    remote_id: "dev-bad",
+    is_front: false,
+    control_sid: Some(200L),
+    early: AdminEarlyQueue::new(),
+    iat: 0L,
+    sid_claim: "",
+    cred_role: "",
+    effective_role: "",
+    lock_base: None,
+    lock_proof: None,
+  }
+  admin_conns.set(cid, aconn)
+  admin_streams.set(200L, AdminStreamState::{
+    sid: 200L,
+    conn_id: cid,
+    remote_id: "dev-bad",
+    is_front: false,
+    mode: AdminStreamMode::ControlStream,
+    rx_buf: Bytes::new(0),
+    last_sse_ping_ms: 0L,
+  })
+  assert_0rtt(aconn.early.enqueue_early_request(201L), "enqueue 201")
+  assert_0rtt(aconn.early.append_bytes(201L, "{\"method\":\"GET\",\"path\":\"/status\"}\n".to_bytes()), "append 201")
+  admin_streams.set(201L, AdminStreamState::{
+    sid: 201L,
+    conn_id: cid,
+    remote_id: "dev-bad",
+    is_front: false,
+    mode: AdminStreamMode::AwaitingAuth,
+    rx_buf: Bytes::new(0),
+    last_sse_ping_ms: 0L,
+  })
+  assert_0rtt(aconn.early.enqueue_detecting(202L), "enqueue detecting 202")
+  admin_streams.set(202L, AdminStreamState::{
+    sid: 202L,
+    conn_id: cid,
+    remote_id: "dev-bad",
+    is_front: false,
+    mode: AdminStreamMode::DetectingControl,
+    rx_buf: Bytes::new(0),
+    last_sse_ping_ms: 0L,
+  })
 
+  // Refusal on control stream
   let _ = srv.feed_member_control(
-    20L,
+    cid,
     "dev-bad",
     "{\"credential\":\"bad\"}\n".to_bytes(),
     1000L,
@@ -188,78 +233,121 @@ test "w17g1: 0-RTT auth refusal and control EOF drain and reset all early stream
       station_mesh::MemberRenewResult::SoftError("n/a")
     },
   )
-  assert_0rtt(!srv.is_member_open(20L), "refused conn not open")
-  assert_0rtt(!srv.is_member_awaiting_hello(20L), "refused conn no longer awaiting hello")
-  let reset_ids = q.drain_all_for_reset()
-  assert_0rtt(reset_ids.length() == 2, "must reset both early and detecting streams")
-  assert_0rtt(reset_ids[0] == 201L && reset_ids[1] == 202L, "reset sids match")
-  assert_0rtt(q.total_pending() == 0, "zero leaked streams after reset")
-  assert_0rtt(q.buffers.length() == 0, "zero leaked buffers after reset")
+  assert_0rtt(!srv.is_member_open(cid), "refused conn not open")
+  assert_0rtt(!srv.is_member_awaiting_hello(cid), "refused conn no longer awaiting hello")
 
-  // Control EOF before hello closes door immediately.
-  let _ = srv.on_connection(mesh_accept::ConnMeta::{
-    conn_id: 21L,
-    remote_id: "dev-eof",
-    alpn: station_mesh::ALPN,
-    via: "direct",
-    accepted_ms: 1000L,
-  })
-  let eof_acts = srv.eof_member_control(21L)
-  assert_0rtt(eof_acts.length() == 2, "eof_member_control must emit ResetControl + CloseConn")
-  assert_0rtt(!srv.is_member_awaiting_hello(21L), "closed after control eof")
+  // Local close cleans up all tables to 0
+  cleanup_admin_conn_state(
+    srv,
+    admin_conns,
+    admin_streams,
+    cid,
+    fn(sid : Int64) -> Unit { closed_sids.push(sid) },
+    fn(_s : AdminStreamState) -> Unit { () },
+  )
+  assert_0rtt(admin_conns.length() == 0, "admin_conns must be 0 after cleanup")
+  assert_0rtt(srv.door_of(cid) is None, "serve door must be removed after cleanup")
+  assert_0rtt(admin_streams.length() == 0, "admin_streams (control + early) must be 0 after cleanup")
+  assert_0rtt(closed_sids.length() == 3, "expected 3 streams closed (201, 202, 200)")
+  assert_0rtt(aconn.early.total_pending() == 0 && aconn.early.buffers.length() == 0, "zero leaked early buffers")
+
+  // Second idempotent call is a no-op
+  cleanup_admin_conn_state(
+    srv,
+    admin_conns,
+    admin_streams,
+    cid,
+    fn(sid : Int64) -> Unit { closed_sids.push(sid) },
+    fn(_s : AdminStreamState) -> Unit { () },
+  )
+  assert_0rtt(closed_sids.length() == 3, "second cleanup call must be idempotent no-op")
 }
 
-test "w17g1: early stream count cap and per-stream byte cap enforce DoS backpressure" {
-  let q = AdminEarlyQueue::new(max_streams=3, max_bytes_per_stream=32, max_head_bytes=24)
-  assert_0rtt(q.enqueue_early_request(1L), "1 allowed")
-  assert_0rtt(q.enqueue_early_request(2L), "2 allowed")
-  assert_0rtt(q.enqueue_detecting(3L), "3 allowed")
-  assert_0rtt(!q.enqueue_early_request(4L), "4th stream exceeds max_streams=3")
-  assert_0rtt(!q.enqueue_detecting(5L), "5th detecting stream exceeds max_streams=3")
+test "w17g1 R2 P1-2: dedicated control slot survives 100% saturated early request queue and malformed/oversized streams only reject themselves" {
+  assert_0rtt(is_admin_control_hello_line("{\"credential\":\"eyJ...\"}"), "valid credential line is control hello")
+  assert_0rtt(!is_admin_control_hello_line("{\"method\":\"GET\",\"path\":\"/status\"}"), "request line is not control hello")
+  assert_0rtt(!is_admin_control_hello_line("{\"foo\":\"bar\"}"), "unknown json is not control hello")
+  assert_0rtt(!is_admin_control_hello_line("not-json"), "malformed line is not control hello")
 
-  assert_0rtt(q.append_bytes(1L, Bytes::new(20)), "20 bytes <= 32 allowed")
-  assert_0rtt(!q.append_bytes(1L, Bytes::new(13)), "33 bytes > 32 rejected")
-  assert_0rtt(q.total_pending() == 2, "evicted oversized stream 1 frees slot")
-  assert_0rtt(!q.buffers.contains(1L), "evicted stream 1 buffer freed")
-  assert_0rtt(q.enqueue_early_request(6L), "new stream allowed after eviction")
-}
+  let q = AdminEarlyQueue::new(max_streams=3, max_bytes_per_stream=64, max_head_bytes=48)
+  // Fill all 3 early request slots
+  assert_0rtt(q.enqueue_early_request(1L), "early req 1 allowed")
+  assert_0rtt(q.enqueue_early_request(2L), "early req 2 allowed")
+  assert_0rtt(q.enqueue_early_request(3L), "early req 3 allowed")
+  assert_0rtt(!q.enqueue_early_request(4L), "4th indexed early req rejected")
 
-test "w17g1: out-of-order request stream arriving before control stream is never misidentified" {
-  assert_0rtt(is_early_admin_request_line("{\"method\":\"GET\",\"path\":\"/admin/api/events\"}"), "GET /events is early request")
-  assert_0rtt(!is_early_admin_request_line("{\"credential\":\"eyJ...\"}"), "credential line is control")
-  assert_0rtt(!is_early_admin_request_line("{\"foo\":\"bar\"}"), "unknown json treated as control so hello rejects")
-  assert_0rtt(!is_early_admin_request_line("not-json"), "malformed line treated as control so bad hello rejects")
-
-  let q = AdminEarlyQueue::new(max_streams=8, max_bytes_per_stream=1024, max_head_bytes=256)
-  // Stream 301 (request) opens and delivers head+EOF BEFORE stream 300 (control).
-  assert_0rtt(q.enqueue_detecting(301L), "enqueue detecting 301")
-  assert_0rtt(q.append_bytes(301L, "{\"method\":\"GET\",\"path\":\"/admin/api/status\"".to_bytes()), "partial head")
-  match q.try_classify_detecting(301L) {
-    EarlyClassifyResult::NeedMore => ()
-    _ => panic("expected NeedMore before newline")
+  // Dedicated +1 control slot still accepts a detecting stream!
+  // If an attacker sends an extra request stream into that slot, it is rejected singly without exceeding cap.
+  assert_0rtt(q.enqueue_detecting(10L), "reserved +1 slot accepts detecting stream")
+  assert_0rtt(q.append_bytes(10L, "{\"method\":\"GET\",\"path\":\"/overflow\"}\n".to_bytes()), "append overflow req")
+  match q.try_classify_detecting(10L) {
+    EarlyClassifyResult::RejectSingleStream(sid) => assert_0rtt(sid == 10L, "overflow req rejected singly")
+    _ => panic("expected RejectSingleStream for over-cap request")
   }
-  assert_0rtt(q.append_bytes(301L, "}\n".to_bytes()), "complete head")
-  q.mark_eof(301L)
-  match q.try_classify_detecting(301L) {
-    EarlyClassifyResult::EarlyRequest(sid) => assert_0rtt(sid == 301L, "301 classified as early request")
-    _ => panic("expected EarlyRequest for out-of-order /status stream")
+  assert_0rtt(q.early_req_sids.length() == 3, "early_req_sids stays capped at 3")
+
+  // Malformed JSON and oversized line on detecting slot only reject that single stream (never promoted to ControlStream)
+  assert_0rtt(q.enqueue_detecting(11L), "reserved +1 slot freed for stream 11")
+  assert_0rtt(q.append_bytes(11L, "not-valid-json\n".to_bytes()), "append garbage")
+  match q.try_classify_detecting(11L) {
+    EarlyClassifyResult::RejectSingleStream(sid) => assert_0rtt(sid == 11L, "garbage rejected singly")
+    _ => panic("expected RejectSingleStream for malformed line")
   }
 
-  // Now real control stream 300 arrives with credential.
-  assert_0rtt(q.enqueue_detecting(300L), "enqueue detecting 300")
-  assert_0rtt(q.append_bytes(300L, "{\"credential\":\"jwt.body.sig\"}\n".to_bytes()), "append hello")
-  match q.try_classify_detecting(300L) {
+  assert_0rtt(q.enqueue_detecting(12L), "reserved +1 slot freed for stream 12")
+  assert_0rtt(q.append_bytes(12L, Bytes::new(50)), "append 50B > max_head_bytes=48 without newline")
+  match q.try_classify_detecting(12L) {
+    EarlyClassifyResult::RejectSingleStream(sid) => assert_0rtt(sid == 12L, "oversized rejected singly")
+    _ => panic("expected RejectSingleStream for oversized line")
+  }
+
+  // Now the legitimate control stream arrives in the reserved +1 slot and succeeds!
+  assert_0rtt(q.enqueue_detecting(99L), "legitimate control stream enters reserved +1 slot")
+  assert_0rtt(q.append_bytes(99L, "{\"credential\":\"valid.jwt.sig\"}\n".to_bytes()), "append hello")
+  match q.try_classify_detecting(99L) {
     EarlyClassifyResult::ControlStream(sid, buf, eof) => {
-      assert_0rtt(sid == 300L, "300 classified as control")
+      assert_0rtt(sid == 99L, "99 classified as ControlStream")
       assert_0rtt(!eof, "control stream not eof")
-      assert_0rtt(bytes_to_str_local(buf, buf.length()) == "{\"credential\":\"jwt.body.sig\"}\n", "hello bytes preserved")
+      assert_0rtt(bytes_to_str_local(buf, buf.length()) == "{\"credential\":\"valid.jwt.sig\"}\n", "hello bytes intact")
     }
-    _ => panic("expected ControlStream for credential line")
+    _ => panic("expected ControlStream for legitimate hello")
   }
 
-  // Drain replay: 301 is still queued with intact head + eof=true!
-  let replayed = q.drain_all_for_replay()
-  assert_0rtt(replayed.length() == 1 && replayed[0].sid == 301L && replayed[0].eof, "301 preserved for replay")
+  // Per-stream byte cap evicts oversized stream cleanly
+  assert_0rtt(!q.append_bytes(1L, Bytes::new(65)), "65 bytes > 64 rejected")
+  assert_0rtt(!q.buffers.contains(1L), "evicted stream 1 buffer freed")
+}
+
+test "w17g1 R2 P2: replay preserves stream_index order (indexed) and arrival order (indexless)" {
+  // 1. Indexed streams arriving out of order (index 3, 1, 2) must replay as [1, 2, 3].
+  let q_idx = AdminEarlyQueue::new()
+  assert_0rtt(q_idx.enqueue_early_request(300L, stream_index=Some(3L)), "enqueue idx 3")
+  assert_0rtt(q_idx.enqueue_early_request(100L, stream_index=Some(1L)), "enqueue idx 1")
+  assert_0rtt(q_idx.enqueue_early_request(200L, stream_index=Some(2L)), "enqueue idx 2")
+  let r_idx = q_idx.drain_all_for_replay()
+  assert_0rtt(r_idx.length() == 3, "3 indexed streams")
+  assert_0rtt(r_idx[0].sid == 100L && r_idx[1].sid == 200L && r_idx[2].sid == 300L, "replayed in stream_index order 1,2,3")
+
+  // 2. Indexless streams: 501 arrives BEFORE 502, but 502 finishes its first line BEFORE 501!
+  // Replay MUST still preserve original arrival order [501, 502].
+  let q_arr = AdminEarlyQueue::new()
+  assert_0rtt(q_arr.enqueue_detecting(501L), "501 arrives first")
+  assert_0rtt(q_arr.enqueue_detecting(502L), "502 arrives second")
+  // 502 completes first line first
+  assert_0rtt(q_arr.append_bytes(502L, "{\"method\":\"GET\",\"path\":\"/second\"}\n".to_bytes()), "502 complete")
+  match q_arr.try_classify_detecting(502L) {
+    EarlyClassifyResult::EarlyRequest(sid) => assert_0rtt(sid == 502L, "502 -> EarlyRequest")
+    _ => panic("expected EarlyRequest for 502")
+  }
+  // 501 completes first line later
+  assert_0rtt(q_arr.append_bytes(501L, "{\"method\":\"GET\",\"path\":\"/first\"}\n".to_bytes()), "501 complete")
+  match q_arr.try_classify_detecting(501L) {
+    EarlyClassifyResult::EarlyRequest(sid) => assert_0rtt(sid == 501L, "501 -> EarlyRequest")
+    _ => panic("expected EarlyRequest for 501")
+  }
+  let r_arr = q_arr.drain_all_for_replay()
+  assert_0rtt(r_arr.length() == 2, "2 indexless streams")
+  assert_0rtt(r_arr[0].sid == 501L && r_arr[1].sid == 502L, "replayed in original arrival order 501,502")
 }
 
 test "w17g1: hello and renew replies include expires_at, workspace station name fallback, lan, and tailnet" {
@@ -304,15 +392,15 @@ test "w17g1: hello and renew replies include expires_at, workspace station name 
     _ => panic("expected tailnet array")
   }
 
-  // Renew reply also includes expires_at and resolved station name.
+  // Renew reply includes ok and expires_at.
   let renew = build_member_renew_reply(cs, "st-id-001", joined_sess, 100.0)
+  match base_codec::json_get(renew, "ok") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("expected renew ok: true")
+  }
   match base_codec::json_get(renew, "expires_at") {
     Some(base_codec::Json::Num(n, _)) => assert_0rtt(n.to_int64() == 1900001234L, "renew expires_at")
     _ => panic("expected renew expires_at")
-  }
-  match base_codec::json_get(renew, "station") {
-    Some(base_codec::Json::Str(s)) => assert_0rtt(s == "JoinedBox", "renew station name")
-    _ => panic("expected renew station name")
   }
 
   // Fallback to station_id when both membership name and state.name are empty.
@@ -334,25 +422,12 @@ test "w17g1: hello and renew replies include expires_at, workspace station name 
   assert_0rtt(base_codec::json_get(hello_fb, "tailnet") is None, "empty tailnet omitted")
 }
 
-test "w17g1: resolve_station_version prefers BUILD, falls back to package.json, then 0.1.0" {
+test "w17g1 R2: station_ops::resolve_version resolves --app BUILD and falls back to 0.1.0" {
   let mem = station_ops::MemFs::new()
   let fs = mem.ops()
-
-  // 1. Both BUILD and package.json present -> BUILD wins ("0.1.<n>")
   let _ = mem.put_text("/app1/BUILD", "13842\n", 420)
-  let _ = mem.put_text("/app1/package.json", "{\"name\":\"station\",\"version\":\"0.9.9\"}", 420)
-  assert_0rtt(resolve_station_version(fs, Some("/app1")) == "0.1.13842", "BUILD priority")
-
-  // 2. No BUILD, valid package.json -> package.json version
-  let _ = mem.put_text("/app2/package.json", "{\"version\":\"0.2.7\"}", 420)
-  assert_0rtt(resolve_station_version(fs, Some("/app2")) == "0.2.7", "package.json fallback")
-
-  // 3. Invalid BUILD, valid package.json -> package.json version
-  let _ = mem.put_text("/app3/BUILD", "not-digits\n", 420)
-  let _ = mem.put_text("/app3/package.json", "{\"version\":\"0.3.4\"}", 420)
-  assert_0rtt(resolve_station_version(fs, Some("/app3")) == "0.3.4", "invalid BUILD falls back to package.json")
-
-  // 4. Missing directory / None -> "0.1.0"
-  assert_0rtt(resolve_station_version(fs, Some("/missing")) == "0.1.0", "missing dir fallback 0.1.0")
-  assert_0rtt(resolve_station_version(fs, None) == "0.1.0", "None app fallback 0.1.0")
+  let _ = mem.put_text("/app2/BUILD", "not-digits\n", 420)
+  assert_0rtt(station_ops::resolve_version(fs, ["--app", "/app1"], "") == "0.1.13842", "BUILD priority")
+  assert_0rtt(station_ops::resolve_version(fs, ["--app", "/app2"], "") == "0.1.0", "invalid BUILD fallback")
+  assert_0rtt(station_ops::resolve_version(fs, [], "") == "0.1.0", "missing --app fallback")
 }

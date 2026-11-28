@@ -207,6 +207,8 @@ enum AdminStreamMode {
 
 pub struct AdminEarlyBuf {
   pub sid : Int64
+  pub has_stream_index : Bool
+  pub order_key : Int64
   pub mut buf : Bytes
   pub mut eof : Bool
 }
@@ -215,13 +217,14 @@ pub enum EarlyClassifyResult {
   NeedMore
   EarlyRequest(Int64)
   ControlStream(Int64, Bytes, Bool)
-  OversizedControl(Int64)
+  RejectSingleStream(Int64)
 }
 
 pub struct AdminEarlyQueue {
   pub max_streams : Int
   pub max_bytes_per_stream : Int
   pub max_head_bytes : Int
+  pub mut next_arrival_seq : Int64
   pub mut early_req_sids : Array[Int64]
   pub mut detecting_sids : Array[Int64]
   pub mut buffers : Map[Int64, AdminEarlyBuf]
@@ -242,6 +245,20 @@ fn remove_sid_from_array(arr : Array[Int64], sid : Int64) -> Unit {
     for i in 0..<kept.length() {
       arr.push(kept[i])
     }
+  }
+}
+
+/// Strictly recognize a `stillfail/admin/1` control-stream hello line (`{"credential":"..."}\n`)
+/// on indexless transports so malformed/cancelled request streams are never promoted to `ControlStream`.
+pub fn is_admin_control_hello_line(line : String) -> Bool {
+  match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "credential") {
+        Some(base_codec::Json::Str(_)) => true
+        _ => false
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => false
   }
 }
 
@@ -271,6 +288,7 @@ pub fn AdminEarlyQueue::new(
     max_streams: max_streams,
     max_bytes_per_stream: max_bytes_per_stream,
     max_head_bytes: max_head_bytes,
+    next_arrival_seq: 1L,
     early_req_sids: [],
     detecting_sids: [],
     buffers: Map::new(),
@@ -281,21 +299,55 @@ pub fn AdminEarlyQueue::total_pending(self : AdminEarlyQueue) -> Int {
   self.early_req_sids.length() + self.detecting_sids.length()
 }
 
-pub fn AdminEarlyQueue::enqueue_early_request(self : AdminEarlyQueue, sid : Int64) -> Bool {
-  if self.total_pending() >= self.max_streams {
+pub fn AdminEarlyQueue::enqueue_early_request(
+  self : AdminEarlyQueue,
+  sid : Int64,
+  stream_index : Option[Int64] = None,
+) -> Bool {
+  if self.early_req_sids.length() >= self.max_streams {
     return false
   }
+  let (has_idx, order_key) = match stream_index {
+    Some(idx) => (true, idx)
+    None => {
+      let seq = self.next_arrival_seq
+      self.next_arrival_seq = seq + 1L
+      (false, seq)
+    }
+  }
   self.early_req_sids.push(sid)
-  self.buffers.set(sid, AdminEarlyBuf::{ sid: sid, buf: Bytes::new(0), eof: false })
+  self.buffers.set(
+    sid,
+    AdminEarlyBuf::{
+      sid: sid,
+      has_stream_index: has_idx,
+      order_key: order_key,
+      buf: Bytes::new(0),
+      eof: false,
+    },
+  )
   true
 }
 
+/// Reserve 1 dedicated control-stream handshake slot beyond `max_streams` so saturating
+/// the early request queue never blocks a legitimate hello stream on indexless transports.
 pub fn AdminEarlyQueue::enqueue_detecting(self : AdminEarlyQueue, sid : Int64) -> Bool {
-  if self.total_pending() >= self.max_streams {
+  if self.early_req_sids.length() + self.detecting_sids.length() >= self.max_streams + 1 {
     return false
   }
+  let seq = self.next_arrival_seq
+  self.next_arrival_seq = seq + 1L
   self.detecting_sids.push(sid)
-  self.buffers.set(sid, AdminEarlyBuf::{ sid: sid, buf: Bytes::new(0), eof: false })
+  self.buffers.set(
+    sid,
+    AdminEarlyBuf::{
+      sid: sid,
+      has_stream_index: false,
+      order_key: seq,
+      buf: Bytes::new(0),
+      eof: false,
+    },
+  )
   true
 }
 
@@ -330,35 +382,31 @@ pub fn AdminEarlyQueue::try_classify_detecting(self : AdminEarlyQueue, sid : Int
       if nl < 0 {
         if entry.buf.length() > self.max_head_bytes {
           self.remove(sid)
-          return EarlyClassifyResult::OversizedControl(sid)
+          return EarlyClassifyResult::RejectSingleStream(sid)
         }
         return EarlyClassifyResult::NeedMore
       }
       if nl > self.max_head_bytes {
         self.remove(sid)
-        return EarlyClassifyResult::OversizedControl(sid)
+        return EarlyClassifyResult::RejectSingleStream(sid)
       }
       let line = bytes_to_str_local(entry.buf, nl)
       remove_sid_from_array(self.detecting_sids, sid)
-      if is_early_admin_request_line(line) {
+      if is_admin_control_hello_line(line) {
+        self.buffers.remove(sid)
+        EarlyClassifyResult::ControlStream(sid, entry.buf, entry.eof)
+      } else if is_early_admin_request_line(line) {
+        if self.early_req_sids.length() >= self.max_streams {
+          self.buffers.remove(sid)
+          return EarlyClassifyResult::RejectSingleStream(sid)
+        }
         self.early_req_sids.push(sid)
         EarlyClassifyResult::EarlyRequest(sid)
       } else {
         self.buffers.remove(sid)
-        EarlyClassifyResult::ControlStream(sid, entry.buf, entry.eof)
+        EarlyClassifyResult::RejectSingleStream(sid)
       }
     }
-  }
-}
-
-pub fn AdminEarlyQueue::promote_detecting_eof_to_control(self : AdminEarlyQueue, sid : Int64) -> Option[(Bytes, Bool)] {
-  match self.buffers.get(sid) {
-    Some(entry) => {
-      remove_sid_from_array(self.detecting_sids, sid)
-      self.buffers.remove(sid)
-      Some((entry.buf, true))
-    }
-    None => None
   }
 }
 
@@ -366,6 +414,13 @@ pub fn AdminEarlyQueue::remove(self : AdminEarlyQueue, sid : Int64) -> Unit {
   remove_sid_from_array(self.early_req_sids, sid)
   remove_sid_from_array(self.detecting_sids, sid)
   self.buffers.remove(sid)
+}
+
+fn early_buf_before(a : AdminEarlyBuf, b : AdminEarlyBuf) -> Bool {
+  if a.has_stream_index != b.has_stream_index {
+    return a.has_stream_index
+  }
+  a.order_key < b.order_key
 }
 
 pub fn AdminEarlyQueue::drain_all_for_replay(self : AdminEarlyQueue) -> Array[AdminEarlyBuf] {
@@ -383,6 +438,16 @@ pub fn AdminEarlyQueue::drain_all_for_replay(self : AdminEarlyQueue) -> Array[Ad
       Some(entry) => out.push(entry)
       None => ()
     }
+  }
+  // Stable insertion sort by `(stream_index asc)` or `(original arrival_seq asc)`.
+  for i in 1..<out.length() {
+    let key = out[i]
+    let mut j = i - 1
+    while j >= 0 && early_buf_before(key, out[j]) {
+      out[j + 1] = out[j]
+      j = j - 1
+    }
+    out[j + 1] = key
   }
   self.early_req_sids.clear()
   self.detecting_sids.clear()
@@ -402,6 +467,54 @@ pub fn AdminEarlyQueue::drain_all_for_reset(self : AdminEarlyQueue) -> Array[Int
   self.detecting_sids.clear()
   self.buffers = Map::new()
   out
+}
+
+/// Idempotently clean up all state for a closed `stillfail/admin/1` connection (`admin_conns`,
+/// `ServeEndpoint` door/member, queued early streams, and any remaining streams bound to `conn_id`).
+pub fn cleanup_admin_conn_state(
+  serve : station_mesh::ServeEndpoint,
+  admin_conns : Map[Int64, AdminConnState],
+  admin_streams : Map[Int64, AdminStreamState],
+  conn_id : Int64,
+  close_stream_fn : (Int64) -> Unit,
+  on_stream_cleanup : (AdminStreamState) -> Unit,
+) -> Unit {
+  match admin_conns.get(conn_id) {
+    Some(aconn) => {
+      let early_sids = aconn.early.drain_all_for_reset()
+      for i in 0..<early_sids.length() {
+        let esid = early_sids[i]
+        match admin_streams.get(esid) {
+          Some(es) => {
+            es.rx_buf = Bytes::new(0)
+            es.mode = AdminStreamMode::Done
+            admin_streams.remove(esid)
+          }
+          None => ()
+        }
+        close_stream_fn(esid)
+      }
+      let all_sids = admin_streams.keys()
+      for i in 0..<all_sids.length() {
+        let sid = all_sids[i]
+        match admin_streams.get(sid) {
+          Some(as_st) => {
+            if as_st.conn_id == conn_id {
+              on_stream_cleanup(as_st)
+              as_st.rx_buf = Bytes::new(0)
+              as_st.mode = AdminStreamMode::Done
+              admin_streams.remove(sid)
+              close_stream_fn(sid)
+            }
+          }
+          None => ()
+        }
+      }
+      let _ = serve.close_connection(conn_id, aconn.remote_id)
+      admin_conns.remove(conn_id)
+    }
+    None => ()
+  }
 }
 
 /// Parse `station_sys::network_interfaces_json()` into `station_mesh::NetIfaceAddr` entries.
@@ -4397,11 +4510,41 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         }
         mesh_door::DoorAction::ResetControl(_) => {
           match conn.control_sid {
-            Some(csid) => ctx.close_peer_http(csid)
+            Some(csid) => {
+              match state_opt {
+                Some(st) => {
+                  match st.admin_streams.get(csid) {
+                    Some(cs) => {
+                      cs.rx_buf = Bytes::new(0)
+                      cs.mode = AdminStreamMode::Done
+                    }
+                    None => ()
+                  }
+                  st.admin_streams.remove(csid)
+                }
+                None => ()
+              }
+              ctx.close_peer_http(csid)
+            }
             None => ()
           }
         }
-        mesh_door::DoorAction::ResetStream(rsid, _) => ctx.close_peer_http(rsid)
+        mesh_door::DoorAction::ResetStream(rsid, _) => {
+          match state_opt {
+            Some(st) => {
+              match st.admin_streams.get(rsid) {
+                Some(rs) => {
+                  rs.rx_buf = Bytes::new(0)
+                  rs.mode = AdminStreamMode::Done
+                }
+                None => ()
+              }
+              st.admin_streams.remove(rsid)
+            }
+            None => ()
+          }
+          ctx.close_peer_http(rsid)
+        }
         mesh_door::DoorAction::FinishStream(fsid) => ctx.finish_peer_http(fsid)
         mesh_door::DoorAction::CloseConn(code, reason) => {
           ctx.close_mesh_conn(conn.conn_id, conn.is_front, code, reason)
@@ -5999,17 +6142,13 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 st.admin_streams.remove(astream.sid)
                 return Err("member stream refused")
               }
-              EarlyClassifyResult::OversizedControl(_) => {
-                if aconn.control_sid is None {
-                  aconn.control_sid = Some(astream.sid)
-                  astream.mode = AdminStreamMode::ControlStream
-                  let oversized = Bytes::new(WHOLE_MAX_ADMIN_HEAD + 1)
-                  process_admin_control_bytes(ctx, st, aconn, astream, oversized, false)
-                  return Ok(())
-                }
+              EarlyClassifyResult::RejectSingleStream(_) => {
+                // Only reset this single invalid/oversized/over-cap stream; never kill the connection
+                // or block a legitimate hello stream arriving on the same connection.
+                astream.rx_buf = Bytes::new(0)
                 astream.mode = AdminStreamMode::Done
                 st.admin_streams.remove(astream.sid)
-                return Err("request header too large")
+                return Err("invalid or over-cap early stream")
               }
             }
           }
@@ -9737,14 +9876,52 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
     on_admin_conn_close: fn(ctx : DaemonCtx, conn_id : Int64) -> Unit {
       match state_opt {
         Some(st) => {
-          match st.admin_conns.get(conn_id) {
-            Some(aconn) => {
-              reset_and_clear_early_streams(ctx, st, aconn)
-              let _ = st.serve.close_connection(conn_id, aconn.remote_id)
-              st.admin_conns.remove(conn_id)
-            }
-            None => ()
-          }
+          cleanup_admin_conn_state(
+            st.serve,
+            st.admin_conns,
+            st.admin_streams,
+            conn_id,
+            fn(sid : Int64) -> Unit { ctx.close_peer_http(sid) },
+            fn(astream : AdminStreamState) -> Unit {
+              match astream.mode {
+                AdminStreamMode::SseStreaming(cid) => {
+                  let _ = st.core.api.events.disconnect(cid)
+                }
+                AdminStreamMode::SessionFileDownloading(dl) => {
+                  if dl.unlink_on_done {
+                    let _ = (st.core.agents.jobs.fs.remove_file)(dl.path)
+                  }
+                }
+                AdminStreamMode::WaitingArchiveExtract(spec) => {
+                  let _ = (st.core.agents.jobs.fs.remove_file)(spec.out_path)
+                }
+                AdminStreamMode::WaitingAsyncOp(async_st) => {
+                  cancel_async_admin_op(ctx, st, async_st)
+                }
+                AdminStreamMode::WaitingLinkPreview(lp) => {
+                  if lp.dns_ev_id > 0L {
+                    st.dns_streams.remove(lp.dns_ev_id)
+                  }
+                  if lp.call_id > 0L {
+                    let _ = ctx.mux_role.cancel(lp.call_id)
+                  }
+                  if lp.stream_id > 0 {
+                    let _ = ctx.edge_hub.call_async_discard(
+                      "stream.close",
+                      "{\"id\":" + lp.stream_id.to_string() + "}",
+                      None,
+                    )
+                  }
+                }
+                AdminStreamMode::WaitingFeedbackReport(fb_cid) => {
+                  if fb_cid > 0L {
+                    let _ = ctx.mux_role.cancel(fb_cid)
+                  }
+                }
+                _ => ()
+              }
+            },
+          )
         }
         None => ()
       }
@@ -9810,10 +9987,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 )
                 return Ok(())
               }
-              Some(_) => {
+              Some(idx) => {
                 // Guaranteed request stream (QUIC open index > 0): queue while `AwaitingHello`, else accept now.
                 if door_awaiting {
-                  if !aconn.early.enqueue_early_request(sid) {
+                  if !aconn.early.enqueue_early_request(sid, stream_index=Some(idx)) {
                     return Err("too many early streams before hello")
                   }
                   st.admin_streams.set(
@@ -9994,14 +10171,13 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                   match st.admin_conns.get(astream.conn_id) {
                     Some(aconn) => {
                       if aconn.control_sid is None {
-                        match aconn.early.promote_detecting_eof_to_control(sid) {
-                          Some((buf, _)) => {
-                            aconn.control_sid = Some(sid)
-                            astream.mode = AdminStreamMode::ControlStream
-                            process_admin_control_bytes(ctx, st, aconn, astream, buf, true)
-                          }
-                          None => ()
-                        }
+                        // Early EOF before a complete first line on an indexless transport:
+                        // reset ONLY this single stream so a cancelled request cannot abort a legitimate hello!
+                        aconn.early.remove(sid)
+                        astream.rx_buf = Bytes::new(0)
+                        astream.mode = AdminStreamMode::Done
+                        st.admin_streams.remove(sid)
+                        ctx.close_peer_http(sid)
                       } else {
                         aconn.early.mark_eof(sid)
                       }

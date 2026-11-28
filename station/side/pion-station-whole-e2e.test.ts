@@ -5246,12 +5246,11 @@ test("Wave 17G-1: stillfail/admin/1 0-RTT early stream replay, out-of-order cont
   const eventsHead = await eventsReader.line();
   assert.equal(eventsHead?.status, 200, `0-RTT /events SSE must succeed with 200 (not reset), got: ${JSON.stringify(eventsHead)}`);
 
-  // Renew on control stream must also include expires_at and station name
+  // Renew on control stream must include { ok: true, expires_at } (matching station/src/mesh/serve.ts:909)
   await writeLine(ctrl1, { credential: jwt });
   const renew1 = await ctrl1Reader.line();
   assert.equal(renew1?.ok, true, `renew failed: ${JSON.stringify(renew1)}`);
   assert.equal(renew1?.expires_at, expSec, `renew missing expires_at: ${JSON.stringify(renew1)}`);
-  assert.equal(renew1?.station, "W17G1-Station", `renew missing station name: ${JSON.stringify(renew1)}`);
 
   await conn1.close(0, "done");
 

@@ -251,49 +251,6 @@ pub fn parse_daemon_run_args(
   Ok(DaemonRunArgs::{ app: app, data: data, port: port, launcher: launcher })
 }
 
-/// Resolve this station's version string (aligned with `station/src/ops/version.ts`):
-/// 1. `<app>/BUILD` (ASCII digits) -> `"0.1.<n>"`
-/// 2. `<app>/package.json` `"version"` (non-empty string)
-/// 3. Fallback `"0.1.0"`.
-pub fn resolve_station_version(
-  fs : station_ops::OpsFs,
-  app_opt : Option[String],
-  sep : String = "/",
-) -> String {
-  match app_opt {
-    Some(raw_app) => {
-      let app = raw_app.trim()
-      if app.length() > 0 {
-        match station_ops::station_version(fs, app, sep=sep) {
-          Some(v) => return v
-          None => ()
-        }
-        match fs.read_text(nodepath::join(sep, [app, "package.json"])) {
-          Ok(raw) => {
-            match base_codec::json_parse(raw) {
-              base_codec::JsonParseResult::Ok(j) => {
-                match base_codec::json_get(j, "version") {
-                  Some(base_codec::Json::Str(v)) => {
-                    let vt = v.trim()
-                    if vt.length() > 0 {
-                      return vt
-                    }
-                  }
-                  _ => ()
-                }
-              }
-              _ => ()
-            }
-          }
-          Err(_) => ()
-        }
-      }
-    }
-    None => ()
-  }
-  "0.1.0"
-}
-
 fn parse_sockets_json(v : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
   match v {
@@ -1547,7 +1504,11 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
   cloud.peers_current = !has_origin_init || (!cloud.removed() && cloud.state is Some(_))
 
   // Mesh / front / outbound state.
-  let station_version = resolve_station_version(ops_fs, parsed.app, sep=sep)
+  let version_args : Array[String] = match parsed.app {
+    Some(a) => ["--app", a]
+    None => []
+  }
+  let station_version = station_ops::resolve_version(ops_fs, version_args, "", sep=sep)
   let mut mesh_ep_id : Option[Int64] = None
   let mut mesh_sockets : Array[String] = []
   let active_conns : Map[Int64, ActivePeerConn] = Map::new()
@@ -2522,7 +2483,16 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       }
     },
     close_mesh_conn_fn: fn(conn_id : Int64, is_front : Bool, code : Int, reason : String) -> Unit {
+      let mut was_admin = false
       if is_front {
+        match front_conns.get(conn_id) {
+          Some(fc) => {
+            if fc.alpn == station_mesh::ALPN {
+              was_admin = true
+            }
+          }
+          None => ()
+        }
         front_conns.remove(conn_id)
         match front_ctrl_id {
           Some(cid) => {
@@ -2549,8 +2519,22 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
           None => ()
         }
       } else {
+        match active_conns.get(conn_id) {
+          Some(ac) => {
+            if ac.alpn == station_mesh::ALPN {
+              was_admin = true
+            }
+          }
+          None => ()
+        }
         active_conns.remove(conn_id)
         call_envelope(mux_mesh, 0, MESH_TOK_CONN_CLOSE, conn_id, mesh_door::direct_conn_close(conn_id, code, reason))
+      }
+      if was_admin {
+        match ctx_opt {
+          Some(c) => (hooks.on_admin_conn_close)(c, conn_id)
+          None => ()
+        }
       }
     },
   }
