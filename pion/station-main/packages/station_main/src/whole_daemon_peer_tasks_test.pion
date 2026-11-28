@@ -2827,3 +2827,286 @@ test "w17f1 R8: sync.commit reuse post-copy hash verification and file.put uploa
     panic("R8 stream 2 final content mismatch")
   }
 }
+
+test "w17j daemon: Node handover mirror.json + work/<m> adoption runs sync.begin/commit/task.start and clean_mirror prevents resurrection" {
+  let now_ref = [770000L]
+  let fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+  let data_dir = core.config.data_dir
+
+  // Seed Node/MB standard layout on disk:
+  // `<data>/remote/sessions/<room>/mirrors/job-m.json` + `<data>/remote/sessions/<room>/work/job-m/`
+  // + `<data>/remote/incoming/<tid>/task.json` (`prepared`, `mirror: "job-m"`, `spec.dir: ".../stack4/job-m"`).
+  let rid = station_jobs::remote_room_id_v2("ws-main", "peer-1", "s-handover")
+  let room_dir = data_dir + "/remote/sessions/" + rid
+  let _ = (fs.mkdir_p)(room_dir + "/mirrors")
+  let _ = (fs.mkdir_p)(room_dir + "/work/job-m")
+  let _ = (fs.write_file_mode)(room_dir + "/mirrors/job-m.json", "{\"version\":1,\"files\":{}}".to_bytes(), 384, false)
+
+  let tid = station_jobs::remote_task_id("ws-main", "peer-1", "s-handover", "k-handover")
+  let _ = (fs.mkdir_p)(data_dir + "/remote/incoming/" + tid)
+  let _ = (fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid + "/task.json",
+    "{\"workspace\":\"ws-main\",\"station\":\"peer-1\",\"session\":\"s-handover\",\"key\":\"k-handover\",\"mirror\":\"job-m\",\"state\":\"prepared\",\"spec\":{\"name\":\"build-m\",\"command\":\"echo ok\",\"dir\":\"/stack4/job-m\"}}".to_bytes(),
+    384,
+    false,
+  )
+
+  let _ = core.remote.adopt_existing(770001L)
+  let adopted = core.remote.adopt_incoming_tasks(770001L)
+  if adopted < 1 {
+    panic("w17j: expected adopted >= 1")
+  }
+
+  // 1. `task.mirrors` must return `job-m` with path `<room>/work/job-m`
+  let m_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.mirrors")),
+      ("session", base_codec::json_str("s-handover")),
+    ]),
+    None,
+    true,
+    hooks,
+    770002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j task.mirrors failed: " + e)
+  }
+  let mut saw_job_m = false
+  match base_codec::json_get(m_rep.json, "mirrors") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        if json_str_field(arr[i], "name") == "job-m" {
+          saw_job_m = true
+        }
+      }
+    }
+    _ => panic("w17j: task.mirrors missing mirrors array")
+  }
+  if !saw_job_m {
+    panic("w17j: task.mirrors missing job-m")
+  }
+  match core.remote.mirrors_map.get(rid + "/job-m") {
+    Some(m) => {
+      if m.path != room_dir + "/work/job-m" {
+        panic("w17j: expected job-m path=" + room_dir + "/work/job-m, got " + m.path)
+      }
+    }
+    None => panic("w17j: mirrors_map missing job-m")
+  }
+
+  // 2. `sync.begin` -> `sync.put` -> `sync.commit` -> `task.start` must all succeed (never `mirror missing: job-m`)!
+  let begin_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover")),
+    ]),
+    None,
+    true,
+    hooks,
+    770005L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j sync.begin failed: " + e)
+  }
+  let sid = json_str_field(begin_rep.json, "id")
+  let content = "handover-file\n".to_bytes()
+  let blob_hash = w17f1_git_blob_sha1(content)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover")),
+      ("id", base_codec::json_str(sid)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(blob_hash),
+          base_codec::json_int(content.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(content.length()),
+        ]),
+      ])),
+    ]),
+    Some(content),
+    true,
+    hooks,
+    770006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j sync.put failed: " + e)
+  }
+  let commit_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("hello.txt"),
+          base_codec::json_str(blob_hash),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    770007L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j sync.commit failed: " + e)
+  }
+  if !json_bool_field(commit_rep.json, "synced") {
+    panic("w17j sync.commit expected synced=true")
+  }
+  let start_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.start")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover")),
+    ]),
+    None,
+    true,
+    hooks,
+    770008L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j task.start failed: " + e)
+  }
+  let jid = match base_codec::json_get(start_rep.json, "job") {
+    Some(j) => json_str_field(j, "id")
+    None => ""
+  }
+  if jid.length() == 0 {
+    panic("w17j task.start expected live job id")
+  }
+  // Finish job + mark collected so `task.clean` can remove `job-m`, then verify no resurrection
+  match core.agents.jobs.get(jid) {
+    Some(j) => {
+      j.state = station_jobs::JobState::Exited
+      j.exit_code = Some(0)
+      j.ended_at = Some(770010L)
+      let _ = core.remote.on_job_event(j, 770010L, results_saved=true)
+    }
+    None => panic("w17j job missing")
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-handover")),
+      ("mirror", base_codec::json_str("job-m")),
+    ]),
+    None,
+    true,
+    hooks,
+    770012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j task.clean failed: " + e)
+  }
+  if (fs.exists)(room_dir + "/mirrors/job-m.json") {
+    panic("w17j task.clean must remove mirrors/job-m.json")
+  }
+  if (fs.exists)(room_dir + "/sync/job-m") {
+    panic("w17j task.clean must remove sync/job-m")
+  }
+  // R2 P2-4: clean_mirror resets synced=false on non-running tasks in this mirror
+  match core.remote.get_scoped("ws-main", "peer-1", "s-handover", "k-handover") {
+    Some(t) => if t.synced { panic("w17j R2: clean_mirror must reset t.synced = false") }
+    None => panic("w17j: k-handover missing")
+  }
+  // Re-running adopt_existing + adopt_incoming_tasks on a fresh core must NOT resurrect job-m,
+  // and preparing a new task with the same dir + sync.begin must succeed cleanly!
+  let core2 = w17f1_daemon_test_core(now_ref, fs, fake_proc)
+  let _ = core2.remote.adopt_existing(770020L)
+  let _ = core2.remote.adopt_incoming_tasks(770020L)
+  let m_rep2 = match dispatch_whole_peer_task_rpc(
+    core2,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.mirrors")),
+      ("session", base_codec::json_str("s-handover")),
+    ]),
+    None,
+    true,
+    hooks,
+    770021L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j R2 task.mirrors after clean failed: " + e)
+  }
+  match base_codec::json_get(m_rep2.json, "mirrors") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        if json_str_field(arr[i], "name") == "job-m" {
+          panic("w17j R2: cleaned job-m must not resurrect after adopt_existing + adopt_incoming_tasks")
+        }
+      }
+    }
+    _ => panic("w17j R2: task.mirrors missing mirrors array")
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core2,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover-2")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("build-m-2")),
+        ("command", base_codec::json_str("echo ok2")),
+        ("dir", base_codec::json_str("/stack4/job-m")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    770022L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j R2 prepare after clean failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core2,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover-2")),
+    ]),
+    None,
+    true,
+    hooks,
+    770023L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j R2 sync.begin after clean failed: " + e)
+  }
+}

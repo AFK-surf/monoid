@@ -1180,7 +1180,10 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
             if !st.jobs_adopted {
               st.jobs_adopted = true
               let w_now = host_shim::wall_ms()
-              let _ = st.job_mgr.relaunch(w_now)
+              let db_lookup = fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+                station_store::lookup_job_status(st.store.db, jid)
+              }
+              let _ = st.job_mgr.relaunch(w_now, lookup_job=Some(db_lookup))
               match station_store::list_running_jobs(st.store.db) {
                 Ok(rows) => {
                   for i in 0..<rows.length() {
@@ -1191,7 +1194,7 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
                 Err(_) => ()
               }
               let _ = st.remote_mgr.adopt_existing(w_now)
-              let _ = st.remote_mgr.adopt_incoming_tasks(w_now)
+              let _ = st.remote_mgr.adopt_incoming_tasks(w_now, lookup_job=Some(db_lookup))
               st.rig.grants.reload()
             }
             ctx.mark_role_ready()

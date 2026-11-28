@@ -928,7 +928,11 @@ fn JobManager::still_ours(self : JobManager, job : JobRecord, pgid : Int) -> Boo
 /// adopts still-running jobs into `followed_jobs`, finalizes jobs that ended while the station
 /// was down, marks lost `remote_*` jobs as `Failed` (never re-spawning remote tasks), and
 /// relaunches non-remote jobs whose process died without an exit file (e.g. machine reboot).
-pub fn JobManager::relaunch(self : JobManager, now_ms : Int64) -> JobRelaunchReport {
+pub fn JobManager::relaunch(
+  self : JobManager,
+  now_ms : Int64,
+  lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]] = None,
+) -> JobRelaunchReport {
   let adopted : Array[String] = []
   let finished : Array[String] = []
   let relaunched : Array[String] = []
@@ -968,6 +972,43 @@ pub fn JobManager::relaunch(self : JobManager, now_ms : Int64) -> JobRelaunchRep
     let ours = match job.pgid {
       Some(pgid) => self.still_ours(job, pgid)
       None => false
+    }
+    // When the process is no longer ours, check authoritative SQLite terminal state BEFORE
+    // exit files or `remote_` Failed fallback so we never overwrite a persisted `exited`/`stopped`
+    // row in SQLite with `failed` or leave stale `Failed` in memory.
+    if !ours {
+      let mut adopted_from_db = false
+      match lookup_job {
+        Some(f) => match f(job.id) {
+          Ok(Some((jst, jec, jended))) => {
+            if jst == "exited" || jst == "stopped" || jst == "failed" {
+              job.pgid = None
+              job.state = if jst == "exited" {
+                JobState::Exited
+              } else if jst == "stopped" {
+                JobState::Stopped
+              } else {
+                JobState::Failed
+              }
+              job.exit_code = jec
+              job.ended_at = match jended {
+                Some(e) => Some(e)
+                None => Some(now_ms)
+              }
+              job.next_restart_at = None
+              job.stop_deadline_at = None
+              self.persist_job(job)
+              finished.push(job.id)
+              adopted_from_db = true
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+      if adopted_from_db {
+        continue
+      }
     }
     match self.read_exit_file(job.id) {
       Some(code) => {

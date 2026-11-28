@@ -4293,6 +4293,12 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     Err(e) => return Err(e)
   }
 
+  // 12. Wave 17J real SQLite + real FS handover reconciliation selftest (`WholeCore::open_after_predecessor_gone`)
+  match run_w17j_sqlite_selftest(root_tmp) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+
   let _ = (agents.jobs.fs.remove_dir_all)(root_tmp)
   host_shim::stop()
   Ok(())
