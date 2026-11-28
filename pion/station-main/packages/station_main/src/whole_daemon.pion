@@ -1846,6 +1846,7 @@ struct WholeRuntimeState {
   dsb : station_whole::DeviceScreenBrowserRuntime
   connects : station_whole::ConnectsOsRuntime
   upkeep : AsyncUpkeepRunner
+  storage_upkeep : DaemonStorageUpkeep
   connect_meta : Map[String, ConnectMeta]
   remote_connects : Map[String, RemoteConnectRecord]
   remote_connects_path : String
@@ -7905,7 +7906,14 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       let ways_store = build_daemon_ways_store(ctx)
       let move_sched = build_daemon_move_scheduler(core)
       wire_daemon_mcp_remote_system(ctx, core, logins, ways_store, move_sched, mcp_defer_capture, remote_outbox)
-      let upkeep = AsyncUpkeepRunner::new(ctx.data, ctx.sep, core.agents.jobs.fs, host_shim::now_ms())
+      let upkeep = AsyncUpkeepRunner::new(ctx.data, ctx.sep, core.agents.jobs.fs, now0)
+      let storage_upkeep = DaemonStorageUpkeep::new(
+        ctx.data,
+        host_shim::pid(),
+        core.agents.jobs.fs,
+        station_jobs::sys_dedicated_cache_ports(),
+        now0,
+      )
       let st_made = WholeRuntimeState::{
         copilot: copilot_door,
         core: core,
@@ -7917,6 +7925,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         dsb: dsb,
         connects: connects,
         upkeep: upkeep,
+        storage_upkeep: storage_upkeep,
         connect_meta: connect_meta,
         remote_connects: remote_connects,
         remote_connects_path: remote_connects_path,
@@ -9512,15 +9521,23 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           if st.core.store.is_primary_open() {
             let _ = station_whole::drain_card_outbox_once(st.core.store, Some(st.core.api.events), wall)
           }
-          let mut clones_active = false
-          let active_jobs = st.core.agents.jobs.list()
-          for ji in 0..<active_jobs.length() {
-            if active_jobs[ji].state == station_jobs::JobState::Running {
-              clones_active = true
-              break
-            }
+          let clones_active = if st.upkeep.wants_repo_scan(now) {
+            has_active_cloning_dir(st.core.agents.jobs.fs, ctx.data, wall)
+          } else {
+            false
           }
           st.upkeep.tick(now, clones_active)
+          st.storage_upkeep.tick(
+            now,
+            wall,
+            live_config_raw(st.core, ctx.cfg_raw),
+            fn(msg : String) -> Unit { ctx.log(msg) },
+            None,
+            fn(w_ms : Int64, low_disk : Bool, disk_total : Int64) -> Unit {
+              let _ = st.core.agents.jobs.upkeep(w_ms)
+              let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
+            },
+          )
           // Enforce hard monotonic deadlines on all in-flight `WaitingAsyncOp` and `WaitingLinkPreview` streams.
           let async_sids = st.admin_streams.keys()
           for asi in 0..<async_sids.length() {
@@ -9692,7 +9709,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
 
           if now >= st.next_upkeep_ms {
             let _ = st.core.agents.jobs.upkeep(wall)
-            let _ = st.core.remote.sweep(wall, low_disk=false, disk_total=None)
+            let dt_opt = match station_ops::disk_space(ctx.data) {
+              Some(ds) => Some(ds.total)
+              None => None
+            }
+            let _ = st.core.remote.sweep(wall, low_disk=false, disk_total=dt_opt)
             // timer: periodic jobs and remote upkeep (10m)
             st.next_upkeep_ms = now + WHOLE_UPKEEP_EVERY_MS
           }

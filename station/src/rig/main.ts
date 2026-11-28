@@ -150,7 +150,7 @@ export const RigLive = (control: Control) =>
 
       // Its own files held to their bounds, and room made as its disk fills (ops/storage.ts, ops/disk.ts): a machine
       // that only runs tasks keeps the mirrors and rooms of every chat that sends it one.
-      const upkeep = new Upkeep({ data, clock: time.clock, runners: (now) => sweepRunners(data, now), jobs: (now) => jobs.upkeep(now), remote: (now, disk) => remote.upkeep(now, disk) });
+      const upkeep = new Upkeep({ data, clock: time.clock, runners: (now) => sweepRunners(data, now), jobs: (now) => jobs.upkeep(now), remote: (now, disk) => remote.upkeep(now, disk), rawConfig: () => config.raw() });
       upkeep.start();
       // Room made as its disk fills: what is made again when asked for, then other stations' mirrors unused the longest
       // (jobs/remote.ts).
@@ -160,7 +160,7 @@ export const RigLive = (control: Control) =>
           const disk = await diskOf(data);
           tier = diskTier(disk.free, disk.total);
           if (tier !== "ok") {
-            await upkeep.renewables(time.now());
+            await upkeep.renewables(time.now(), tier);
             await remote.relieve(time.now(), diskSoft(disk.total));
           }
         } catch (error) {

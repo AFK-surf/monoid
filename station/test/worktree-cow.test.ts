@@ -402,8 +402,16 @@ describe("worktree-cow", () => {
       const branchWt = join(base, "branch-wt");
       const rBranch = await runWorktreeCow(["-C", repo, "worktree", "add", "-b", "feat/x", branchWt, "HEAD"], base);
       assert.equal(rBranch.code, 0);
-      assert.equal(rBranch.usedCow, false, "-b must pass through to native git");
+      assert.equal(rBranch.usedCow, true, "-b must use CoW fast path");
       assert.equal(git(branchWt, ["rev-parse", "--abbrev-ref", "HEAD"]), "feat/x");
+
+      const orphanWt = join(base, "orphan-wt");
+      const rOrphan = await runWorktreeCow(
+        ["-C", repo, "worktree", "add", "--orphan", "-b", "feat/orphan", orphanWt],
+        base,
+      );
+      assert.equal(rOrphan.code, 0);
+      assert.equal(rOrphan.usedCow, false, "--orphan must pass through to native git");
 
       const prevEnv = process.env.STILLFAIL_WORKTREE_COW;
       process.env.STILLFAIL_WORKTREE_COW = "0";
@@ -581,5 +589,145 @@ describe("worktree-cow", () => {
     } finally {
       await rig.close();
     }
+  });
+
+  test("P1: -b / -B CoW fast path preserves upstream tracking, normalizes missing -B, and handles TOCTOU / conflicts cleanly", async (t) => {
+    const base = scratch("branch-cow");
+    if (!(await clonesAt(base))) {
+      t.skip("filesystem does not support CoW cloning");
+      return;
+    }
+    const bare = join(base, "origin.git");
+    mkdirSync(bare, { recursive: true });
+    git(bare, ["init", "--bare"]);
+
+    const repo = join(base, "repo");
+    const { c1, c3 } = initSampleRepo(repo);
+    git(repo, ["remote", "add", "origin", bare]);
+    git(repo, ["push", "-u", "origin", "main"]);
+
+    // Seed CoW generation on `c3` (`origin/main`).
+    const seedWt = join(base, "wt-seed");
+    const rSeed = await runWorktreeCow(["-C", repo, "worktree", "add", "--detach", seedWt, "origin/main"], base);
+    assert.equal(rSeed.code, 0);
+    assert.equal(rSeed.promoted, true);
+
+    // 1. `-b feat/track wt origin/main` hits CoW gen, keeps symbolic HEAD, and preserves native `branch.autoSetupMerge` upstream!
+    const wtTrack = join(base, "wt-track");
+    const rTrack = await runWorktreeCow(["-C", repo, "worktree", "add", "-b", "feat/track", wtTrack, "origin/main"], base);
+    assert.equal(rTrack.code, 0);
+    assert.equal(rTrack.usedCow, true);
+    assert.equal(rTrack.hitGen, c3);
+    assert.equal(git(wtTrack, ["symbolic-ref", "HEAD"]), "refs/heads/feat/track");
+    assert.equal(git(wtTrack, ["config", "--get", "branch.feat/track.remote"]), "origin");
+    assert.equal(git(wtTrack, ["config", "--get", "branch.feat/track.merge"]), "refs/heads/main");
+    assert.equal(git(wtTrack, ["status", "--porcelain"]), "");
+
+    // Attached `-b<name>` with implicit HEAD creates branch via CoW without setting spurious upstream.
+    const wtImplicit = join(base, "wt-implicit");
+    const rImplicit = await runWorktreeCow(["-C", repo, "worktree", "add", "-bfeat/implicit", wtImplicit], base);
+    assert.equal(rImplicit.code, 0);
+    assert.equal(rImplicit.usedCow, true);
+    assert.equal(rImplicit.hitGen, c3);
+    assert.equal(git(wtImplicit, ["symbolic-ref", "HEAD"]), "refs/heads/feat/implicit");
+    assert.throws(() => git(wtImplicit, ["config", "--get", "branch.feat/implicit.remote"]));
+
+    // 2. Duplicate `-b feat/track` fails in Step A before copying any tree!
+    const wtDup = join(base, "wt-dup");
+    const rDup = await runWorktreeCow(["-C", repo, "worktree", "add", "-b", "feat/track", wtDup, "origin/main"], base);
+    assert.notEqual(rDup.code, 0);
+    assert.equal(existsSync(wtDup), false);
+
+    // `-B feat/track` while `feat/track` is checked out in `wtTrack` also fails cleanly in Step A!
+    const wtCheckedOut = join(base, "wt-checked-out");
+    const rCheckedOut = await runWorktreeCow(["-C", repo, "worktree", "add", "-B", "feat/track", wtCheckedOut, c1], base);
+    assert.notEqual(rCheckedOut.code, 0);
+    assert.equal(existsSync(wtCheckedOut), false);
+
+    // Remove `wtTrack` (keeping `refs/heads/feat/track` at `c3`), then `-B feat/track` resets it to `c1` via CoW!
+    git(repo, ["worktree", "remove", "--force", wtTrack]);
+    const wtResetB = join(base, "wt-reset-b");
+    const rResetB = await runWorktreeCow(["-C", repo, "worktree", "add", "-B", "feat/track", wtResetB, c1], base);
+    assert.equal(rResetB.code, 0);
+    assert.equal(rResetB.usedCow, true);
+    assert.equal(git(wtResetB, ["symbolic-ref", "HEAD"]), "refs/heads/feat/track");
+    assert.equal(git(wtResetB, ["rev-parse", "HEAD"]), c1);
+    assert.equal(git(wtResetB, ["rev-parse", "feat/track@{1}"]), c3, "reflog preserves prior tip of -B branch");
+    assert.equal(readFileSync(join(wtResetB, "in", "a.txt"), "utf8"), "in-a-v1\n");
+
+    // 3. `-B feat/brand-new` when concurrent creator creates `feat/brand-new` right before Step A falls back cleanly to native `-B`.
+    const wtRaceCreate = join(base, "wt-race-create");
+    const rRaceCreate = await runWorktreeCow(
+      ["-C", repo, "worktree", "add", "-B", "feat/brand-new", wtRaceCreate, c1],
+      base,
+      {
+        beforeStepA: () => {
+          git(repo, ["branch", "feat/brand-new", c3]);
+        },
+      },
+    );
+    assert.equal(rRaceCreate.code, 0);
+    assert.equal(rRaceCreate.usedCow, false, "normalized -B -> -b conflict delegates cleanly to native git -B");
+    assert.equal(git(wtRaceCreate, ["rev-parse", "HEAD"]), c1);
+
+    // 4. Post-Step A TOCTOU race: `origin/main` advances to a new commit `c4` between preflight and Step A!
+    writeFileSync(join(repo, "toctou.txt"), "c4-content\n");
+    git(repo, ["add", "toctou.txt"]);
+    git(repo, ["commit", "-m", "c4"]);
+    const c4 = git(repo, ["rev-parse", "HEAD"]);
+    // Keep `origin/main` at `c3` during preflight, then move `refs/remotes/origin/main` to `c4` in `beforeStepA`!
+    const wtToctouNew = join(base, "wt-toctou-new");
+    const rToctouNew = await runWorktreeCow(
+      ["-C", repo, "worktree", "add", "-b", "feat/toctou-new", wtToctouNew, "origin/main"],
+      base,
+      {
+        beforeStepA: () => {
+          git(repo, ["update-ref", "refs/remotes/origin/main", c4]);
+        },
+      },
+    );
+    assert.equal(rToctouNew.code, 0);
+    assert.equal(rToctouNew.usedCow, false, "new -b branch TOCTOU mismatch materialized in-place without re-adding");
+    assert.equal(git(wtToctouNew, ["symbolic-ref", "HEAD"]), "refs/heads/feat/toctou-new");
+    assert.equal(git(wtToctouNew, ["rev-parse", "HEAD"]), c4);
+    assert.equal(readFileSync(join(wtToctouNew, "toctou.txt"), "utf8"), "c4-content\n");
+
+    // Reset `origin/main` back to `c3`, create an existing branch `feat/toctou-ex` at `c1`, and test `-B` TOCTOU in-place checkout!
+    git(repo, ["update-ref", "refs/remotes/origin/main", c3]);
+    git(repo, ["branch", "feat/toctou-ex", c1]);
+    const wtToctouEx = join(base, "wt-toctou-ex");
+    const rToctouEx = await runWorktreeCow(
+      ["-C", repo, "worktree", "add", "-B", "feat/toctou-ex", wtToctouEx, "origin/main"],
+      base,
+      {
+        beforeStepA: () => {
+          git(repo, ["update-ref", "refs/remotes/origin/main", c4]);
+        },
+      },
+    );
+    assert.equal(rToctouEx.code, 0);
+    assert.equal(rToctouEx.usedCow, false, "existing -B branch TOCTOU mismatch materialized in-place via checkout -f -q HEAD");
+    assert.equal(git(wtToctouEx, ["symbolic-ref", "HEAD"]), "refs/heads/feat/toctou-ex");
+    assert.equal(git(wtToctouEx, ["rev-parse", "HEAD"]), c4);
+    assert.equal(readFileSync(join(wtToctouEx, "toctou.txt"), "utf8"), "c4-content\n");
+
+    // Post-Step A concurrent ref advance + checkout failure MUST preserve the concurrent writer's new branch tip!
+    const wtDriftFail = join(base, "wt-drift-fail");
+    const rDriftFail = await runWorktreeCow(
+      ["-C", repo, "worktree", "add", "-b", "feat/drift-fail", wtDriftFail, c3],
+      base,
+      {
+        afterStepA: () => {
+          // Concurrent writer advances `refs/heads/feat/drift-fail` from `c3` to `c4`, and an index.lock blocks `checkout -f -q HEAD`!
+          git(repo, ["update-ref", "refs/heads/feat/drift-fail", c4]);
+          const wtAdminDir = git(wtDriftFail, ["rev-parse", "--absolute-git-dir"]);
+          writeFileSync(join(wtAdminDir, "index.lock"), "busy");
+        },
+      },
+    );
+    assert.notEqual(rDriftFail.code, 0, "checkout failure under index.lock reported cleanly");
+    assert.equal(rDriftFail.usedCow, false, "entered post-Step A drift checkout path");
+    assert.equal(existsSync(wtDriftFail), false, "failed worktree directory cleaned up");
+    assert.equal(git(repo, ["rev-parse", "refs/heads/feat/drift-fail"]), c4, "concurrent writer's advanced branch tip MUST stay intact");
   });
 });

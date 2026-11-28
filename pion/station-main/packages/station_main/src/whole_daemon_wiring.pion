@@ -1181,13 +1181,23 @@ pub fn DaemonRelayRanker::tick(
 
 // ---------------------------------------------------------------------------
 // 5. Non-blocking `AsyncUpkeepRunner` (`git gc --auto` via `station_sys::proc_spawn`)
+//    & cooperative `DaemonStorageUpkeep` (`station_jobs::Upkeep` + `DiskTier` pressure)
 // ---------------------------------------------------------------------------
+
+struct PendingUpkeepCmd {
+  repo_path : String
+  args : Array[String]
+  timeout_ms : Int64
+  is_gc : Bool
+}
 
 struct ActiveUpkeepProc {
   repo_path : String
   child : station_sys::ChildProcess
   event_id : Int64
   deadline_ms : Int64
+  mut kill_at_ms : Option[Int64]
+  is_gc : Bool
 }
 
 pub struct AsyncUpkeepRunner {
@@ -1195,10 +1205,11 @@ pub struct AsyncUpkeepRunner {
   pub sep : String
   pub fs : station_jobs::FsPort
   pub failed_repos : Map[String, Bool]
-  pending_repos : Array[String]
+  pending_cmds : Array[PendingUpkeepCmd]
   mut active : Option[ActiveUpkeepProc]
   mut next_event_id : Int64
   pub mut next_pass_ms : Int64
+  mut last_daily_ms : Option[Int64]
   pub mut completed_count : Int
   pub mut timed_out_count : Int
 }
@@ -1214,57 +1225,177 @@ pub fn AsyncUpkeepRunner::new(
     sep: sep,
     fs: fs,
     failed_repos: Map::new(),
-    pending_repos: [],
+    pending_cmds: [],
     active: None,
     next_event_id: UPKEEP_EVENT_ID_BASE,
     // timer: periodic async shared-clone pack upkeep interval (1h)
     next_pass_ms: now_ms + ASYNC_UPKEEP_INTERVAL_MS,
+    last_daily_ms: None,
     completed_count: 0,
     timed_out_count: 0,
   }
 }
 
-/// Discover shared clone repos under `<data>/repos` and enqueue them for non-blocking `git gc --auto`.
-pub fn AsyncUpkeepRunner::discover_repos(self : AsyncUpkeepRunner, daily : Bool) -> Int {
-  let repos_dir = nodepath::join(self.sep, [self.data_dir, "repos"])
-  let names = match (self.fs.read_dir)(repos_dir) {
-    Some(ns) => ns
-    None => return 0
+/// Checks whether a fresh `<data>/repos/.cloning-*` directory (modified within 35 minutes;
+/// clone deadline is 30m) exists on disk, so stale crashed `.cloning-*` directories never starve GC.
+pub fn has_active_cloning_dir(fs : station_jobs::FsPort, data_dir : String, wall_ms : Int64) -> Bool {
+  let repos_dir = nodepath::join(fs.sep, [data_dir, "repos"])
+  match (fs.read_dir)(repos_dir) {
+    Some(names) => {
+      for i in 0..<names.length() {
+        let n = names[i]
+        if n.starts_with(".cloning-") {
+          match (fs.lstat)(nodepath::join(fs.sep, [repos_dir, n])) {
+            Some(st) => {
+              if wall_ms - st.mtime_ms < 2100000L {
+                return true
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      false
+    }
+    None => false
   }
+}
+
+fn wiring_ascii_lower(s : String) -> String {
+  let raw = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    let c = raw[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32) as Byte)
+    } else {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+fn repo_config_has_shared_maintenance_off(fs : station_jobs::FsPort, repo_path : String) -> Bool {
+  let cfg_path = nodepath::join(fs.sep, [repo_path, ".git", "config"])
+  let text = match (fs.read_file)(cfg_path) {
+    Some(t) => t
+    None => return false
+  }
+  let mut section = ""
+  let mut maint_auto : Option[String] = None
+  let mut maint_count = 0
+  let mut gc_auto : Option[String] = None
+  let mut gc_auto_count = 0
+  let mut gc_detach : Option[String] = None
+  let mut gc_detach_count = 0
+  let lines = text.split("\n")
+  for i in 0..<lines.length() {
+    let raw = lines[i].trim()
+    if raw.length() == 0 || raw.starts_with("#") || raw.starts_with(";") {
+      continue
+    }
+    if raw.starts_with("[") && raw.ends_with("]") {
+      section = wiring_ascii_lower(raw.slice(1, raw.length() - 1).trim())
+      continue
+    }
+    let eq = raw.index_of("=")
+    if eq > 0 {
+      let key = wiring_ascii_lower(raw.slice(0, eq).trim())
+      let v = wiring_ascii_lower(raw.slice(eq + 1, raw.length()).trim())
+      if section == "maintenance" && key == "auto" {
+        maint_auto = Some(v)
+        maint_count = maint_count + 1
+      } else if section == "gc" && key == "auto" {
+        gc_auto = Some(v)
+        gc_auto_count = gc_auto_count + 1
+      } else if section == "gc" && key == "autodetach" {
+        gc_detach = Some(v)
+        gc_detach_count = gc_detach_count + 1
+      }
+    }
+  }
+  maint_count == 1 &&
+  gc_auto_count == 1 &&
+  gc_detach_count == 1 &&
+  maint_auto == Some("false") &&
+  gc_auto == Some("0") &&
+  gc_detach == Some("false")
+}
+
+/// Discover shared clone repos under `<data>/repos` (up to depth 4), enforce `SHARED_REPO_CONFIG`,
+/// prune stale temporary packs on daily rounds, and enqueue eligible clones for non-blocking `git gc --auto`.
+pub fn AsyncUpkeepRunner::discover_repos(self : AsyncUpkeepRunner, daily : Bool) -> Int {
+  let clones = station_jobs::discover_shared_clones(self.fs, self.data_dir)
+  let wall_now = (self.fs.now_ms)()
   let mut added = 0
-  for i in 0..<names.length() {
-    let name = names[i]
-    if name.starts_with(".") {
-      continue
-    }
-    let repo_path = nodepath::join(self.sep, [repos_dir, name])
-    if (self.fs.stat)(nodepath::join(self.sep, [repo_path, ".git"])) is None {
-      continue
-    }
-    if !daily && self.failed_repos.contains(repo_path) {
-      continue
-    }
+  for i in 0..<clones.length() {
+    let repo_path = clones[i].path
     let mut dup = false
-    for j in 0..<self.pending_repos.length() {
-      if self.pending_repos[j] == repo_path {
+    for j in 0..<self.pending_cmds.length() {
+      if self.pending_cmds[j].repo_path == repo_path {
         dup = true
         break
       }
     }
-    if !dup {
-      self.pending_repos.push(repo_path)
-      added = added + 1
+    if dup {
+      continue
     }
+    if daily {
+      let _ = station_jobs::prune_stale_temp_packs_in(self.fs, repo_path, wall_now, station_jobs::DAY_MS)
+    }
+    if !repo_config_has_shared_maintenance_off(self.fs, repo_path) {
+      let pairs = station_jobs::shared_repo_config_pairs()
+      for pi in 0..<pairs.length() {
+        let (k, v) = pairs[pi]
+        self.pending_cmds.push(PendingUpkeepCmd::{
+          repo_path: repo_path,
+          args: ["-C", repo_path, "config", "--local", "--replace-all", k, v],
+          timeout_ms: 15000L,
+          is_gc: false,
+        })
+      }
+    }
+    if !daily && self.failed_repos.contains(repo_path) {
+      continue
+    }
+    if !daily && station_jobs::packs_counted(self.fs, repo_path) <= station_jobs::GC_PACKS_MOST {
+      continue
+    }
+    self.pending_cmds.push(PendingUpkeepCmd::{
+      repo_path: repo_path,
+      args: [
+        "-c",
+        "gc.auto=" + station_jobs::GC_LOOSE_MOST.to_string(),
+        "-c",
+        "gc.autoPackLimit=" + station_jobs::GC_PACKS_MOST.to_string(),
+        "-c",
+        "gc.autoDetach=false",
+        "-c",
+        "maintenance.auto=false",
+        "-C",
+        repo_path,
+        "gc",
+        "--auto",
+        "--quiet",
+      ],
+      timeout_ms: ASYNC_UPKEEP_GC_TIMEOUT_MS,
+      is_gc: true,
+    })
+    added = added + 1
   }
   added
 }
 
 pub fn AsyncUpkeepRunner::pending_count(self : AsyncUpkeepRunner) -> Int {
-  self.pending_repos.length()
+  self.pending_cmds.length()
 }
 
 pub fn AsyncUpkeepRunner::is_busy(self : AsyncUpkeepRunner) -> Bool {
   self.active.is_some()
+}
+
+pub fn AsyncUpkeepRunner::wants_repo_scan(self : AsyncUpkeepRunner, now_ms : Int64) -> Bool {
+  !self.active.is_some() && (self.pending_cmds.length() > 0 || now_ms >= self.next_pass_ms)
 }
 
 /// Handle `SysEvent::ProcExit` for async upkeep child processes (`9 << 32` range).
@@ -1282,11 +1413,13 @@ pub fn AsyncUpkeepRunner::handle_sys_event(
         station_sys::SysEvent::ProcExit(st) => {
           let _ = proc.child.close()
           self.active = None
-          if st.code == 0 && st.signal == 0 {
-            let _ = self.failed_repos.remove(proc.repo_path)
-            self.completed_count = self.completed_count + 1
-          } else {
-            self.failed_repos.set(proc.repo_path, true)
+          if proc.is_gc {
+            if st.code == 0 && st.signal == 0 && proc.kill_at_ms is None {
+              let _ = self.failed_repos.remove(proc.repo_path)
+              self.completed_count = self.completed_count + 1
+            } else {
+              self.failed_repos.set(proc.repo_path, true)
+            }
           }
           return true
         }
@@ -1298,23 +1431,35 @@ pub fn AsyncUpkeepRunner::handle_sys_event(
 }
 
 /// Advance async upkeep non-blockingly on each daemon tick:
-/// - Kills any child exceeding `ASYNC_UPKEEP_GC_TIMEOUT_MS` (never blocks main loop!)
-/// - Enqueues a new pass when `now_ms >= next_pass_ms`
-/// - Spawns at most one non-blocking `git gc --auto --quiet` child via `station_sys::proc_spawn`.
+/// - Sends SIGTERM then SIGKILL after 10s grace when a child exceeds `deadline_ms` (never blocks main loop!)
+/// - Enqueues a new pass when `now_ms >= next_pass_ms` (daily every 24h, pack-threshold every 1h)
+/// - Spawns at most one non-blocking `git` child via `station_sys::proc_spawn`.
 pub fn AsyncUpkeepRunner::tick(
   self : AsyncUpkeepRunner,
   now_ms : Int64,
   clones_active : Bool,
 ) -> Unit {
-  // 1. Check active child deadline non-blockingly
+  // 1. Check active child deadline non-blockingly (SIGTERM first so git cleans temp packs, SIGKILL after 10s grace)
   match self.active {
     Some(proc) => {
-      if now_ms >= proc.deadline_ms {
-        let _ = proc.child.kill(station_sys::SIG_KILL, true)
-        let _ = proc.child.close()
-        self.failed_repos.set(proc.repo_path, true)
-        self.active = None
-        self.timed_out_count = self.timed_out_count + 1
+      match proc.kill_at_ms {
+        Some(kill_at) => {
+          if now_ms >= kill_at {
+            let _ = proc.child.kill(station_sys::SIG_KILL, true)
+            let _ = proc.child.close()
+            if proc.is_gc {
+              self.failed_repos.set(proc.repo_path, true)
+              self.timed_out_count = self.timed_out_count + 1
+            }
+            self.active = None
+          }
+        }
+        None => {
+          if now_ms >= proc.deadline_ms {
+            let _ = proc.child.kill(station_sys::SIG_TERM, true)
+            proc.kill_at_ms = Some(now_ms + station_jobs::REPO_GIT_TERM_GRACE_MS)
+          }
+        }
       }
       return
     }
@@ -1324,7 +1469,7 @@ pub fn AsyncUpkeepRunner::tick(
     return
   }
   // 2. Schedule periodic discovery pass & dirfd-safe stale tar-extract cleanup
-  if self.pending_repos.length() == 0 && now_ms >= self.next_pass_ms {
+  if self.pending_cmds.length() == 0 && now_ms >= self.next_pass_ms {
     // timer: periodic async shared-clone pack upkeep interval (1h)
     self.next_pass_ms = now_ms + ASYNC_UPKEEP_INTERVAL_MS
     let _ = station_sys::cleanup_stale_tar_extracts_dir(
@@ -1332,27 +1477,34 @@ pub fn AsyncUpkeepRunner::tick(
       host_shim::wall_ms(),
       3600000L,
     )
-    let _ = self.discover_repos(false)
+    let daily = match self.last_daily_ms {
+      None => true
+      Some(prev) => now_ms - prev >= station_jobs::DAY_MS
+    }
+    if daily {
+      self.last_daily_ms = Some(now_ms)
+    }
+    let _ = self.discover_repos(daily)
   }
-  // 3. Pop next repo and spawn async `git gc --auto --quiet`
-  if self.pending_repos.length() == 0 {
+  // 3. Pop next command and spawn async `git`
+  if self.pending_cmds.length() == 0 {
     return
   }
-  let repo_path = self.pending_repos[0]
-  let rest : Array[String] = []
-  for i in 1..<self.pending_repos.length() {
-    rest.push(self.pending_repos[i])
+  let cmd = self.pending_cmds[0]
+  let rest : Array[PendingUpkeepCmd] = []
+  for i in 1..<self.pending_cmds.length() {
+    rest.push(self.pending_cmds[i])
   }
-  self.pending_repos.clear()
+  self.pending_cmds.clear()
   for i in 0..<rest.length() {
-    self.pending_repos.push(rest[i])
+    self.pending_cmds.push(rest[i])
   }
   let ev_id = self.next_event_id
   self.next_event_id = ev_id + 1L
   let opts = station_sys::SpawnOptions::{
     program: "git",
-    args: ["-c", "gc.autoDetach=false", "-C", repo_path, "gc", "--auto", "--quiet"],
-    cwd: repo_path,
+    args: cmd.args,
+    cwd: cmd.repo_path,
     env: None,
     new_pgid: true,
     strip_malloc_space_efficient: true,
@@ -1363,21 +1515,25 @@ pub fn AsyncUpkeepRunner::tick(
   match station_sys::proc_spawn(ev_id, opts) {
     Ok(child) => {
       self.active = Some(ActiveUpkeepProc::{
-        repo_path: repo_path,
+        repo_path: cmd.repo_path,
         child: child,
         event_id: ev_id,
-        deadline_ms: now_ms + ASYNC_UPKEEP_GC_TIMEOUT_MS,
+        deadline_ms: now_ms + cmd.timeout_ms,
+        kill_at_ms: None,
+        is_gc: cmd.is_gc,
       })
     }
     Err(_) => {
-      self.failed_repos.set(repo_path, true)
+      if cmd.is_gc {
+        self.failed_repos.set(cmd.repo_path, true)
+      }
     }
   }
 }
 
 /// Clear queued repos without touching OS child handles (safe in pure unit tests).
 pub fn AsyncUpkeepRunner::clear_pending(self : AsyncUpkeepRunner) -> Unit {
-  self.pending_repos.clear()
+  self.pending_cmds.clear()
 }
 
 /// Clean shutdown: kill & close any active async upkeep child process immediately.
@@ -1391,4 +1547,155 @@ pub fn AsyncUpkeepRunner::shutdown(self : AsyncUpkeepRunner) -> Unit {
     None => ()
   }
   self.clear_pending()
+}
+
+/// Cooperative storage & disk-pressure upkeep coordinator for `whole_daemon` and `rig_daemon` (`station_jobs::Upkeep` + `DiskTier`).
+pub struct DaemonStorageUpkeep {
+  pub upkeep : station_jobs::Upkeep
+  dedicated_ports : station_jobs::DedicatedCachePorts
+  mut cursor : Option[station_jobs::UpkeepCursor]
+  mut next_round_ms : Int64
+  mut next_disk_ms : Int64
+  mut last_role_key : String
+  mut current_role : station_ops::MachineRole
+}
+
+pub fn DaemonStorageUpkeep::new(
+  data_dir : String,
+  pid : Int,
+  fs : station_jobs::FsPort,
+  dedicated_ports : station_jobs::DedicatedCachePorts,
+  now_ms : Int64,
+) -> DaemonStorageUpkeep {
+  DaemonStorageUpkeep::{
+    upkeep: station_jobs::Upkeep::new(data_dir, pid, fs),
+    dedicated_ports: dedicated_ports,
+    cursor: None,
+    // timer: periodic storage upkeep (first after 2m, then 10m)
+    next_round_ms: now_ms + station_jobs::UPKEEP_FIRST_MS,
+    // timer: local machine disk pressure sampling (5m / 30s)
+    next_disk_ms: now_ms + station_ops::DISK_EVERY_MS,
+    last_role_key: "",
+    current_role: station_ops::MachineRole::Personal,
+  }
+}
+
+pub fn DaemonStorageUpkeep::tick(
+  self : DaemonStorageUpkeep,
+  now_ms : Int64,
+  wall_ms : Int64,
+  raw_cfg : base_codec::Json,
+  log_fn : (String) -> Unit,
+  on_checkpoint : Option[() -> Unit],
+  on_disk_pressure : (Int64, Bool, Int64) -> Unit,
+) -> Unit {
+  let cfg_machine_key = match base_codec::json_get(raw_cfg, "machine") {
+    Some(v) => base_codec::json_stringify(v)
+    None => "<unset>"
+  }
+  if cfg_machine_key != self.last_role_key {
+    self.last_role_key = cfg_machine_key
+    let res = station_ops::resolve_machine_role(raw_cfg, self.upkeep.data_dir)
+    self.current_role = res.role
+    log_fn(
+      "upkeep resolved host machine role: " +
+      station_ops::machine_role_name(res.role) +
+      " (" +
+      res.source +
+      ")",
+    )
+  }
+
+  let is_dedicated = match self.current_role {
+    station_ops::MachineRole::Dedicated => true
+    station_ops::MachineRole::Personal => false
+  }
+
+  // 1. Step cooperative `Upkeep::step_upkeep` (128 entries/tick) or start next 10m round
+  match self.cursor {
+    Some(cur) => {
+      match self.upkeep.step_upkeep(cur, 128) {
+        station_jobs::UpkeepStep::Yielded(_) => ()
+        station_jobs::UpkeepStep::Done(_) => self.cursor = None
+      }
+    }
+    None => {
+      if now_ms >= self.next_round_ms {
+        // timer: periodic storage upkeep (10m)
+        self.next_round_ms = now_ms + station_jobs::UPKEEP_EVERY_MS
+        let hooks = station_jobs::UpkeepHooks::{
+          ..station_jobs::empty_upkeep_hooks(),
+          on_checkpoint: on_checkpoint,
+          is_dedicated: Some(fn() -> Bool {
+            match self.current_role {
+              station_ops::MachineRole::Dedicated => true
+              station_ops::MachineRole::Personal => false
+            }
+          }),
+          dedicated_ports: Some(self.dedicated_ports),
+        }
+        self.cursor = Some(self.upkeep.begin_round(wall_ms, hooks))
+      }
+    }
+  }
+
+  // 2. Cooperative slice of `DedicatedMbcCursor` (at most 4 hex buckets / 32 units per tick; canceled immediately if role became Personal)
+  if self.upkeep.has_dedicated_cursor() {
+    match self.upkeep.step_dedicated_caches(is_dedicated, max_buckets=4, max_units=32) {
+      Some(res) => {
+        if res.no_gain_backoff_triggered {
+          log_fn(
+            "upkeep warning: dedicated host cache pressure reclaim freed no physical disk space (logicalBytesRemoved=" +
+            res.logical_bytes_removed.to_string() +
+            "); backing off pressure window for 6h",
+          )
+        }
+        if res.mbc_units_removed > 0 {
+          log_fn(
+            "upkeep cleaned idle dedicated host build caches: tier=" +
+            res.tier +
+            " mbcUnitsRemoved=" +
+            res.mbc_units_removed.to_string() +
+            " logicalBytesRemoved=" +
+            res.logical_bytes_removed.to_string(),
+          )
+        }
+      }
+      None => ()
+    }
+  }
+
+  // 3. Periodic `disk_space` sampling (`5m` normal, `30s` under `soft`/`low`)
+  if now_ms >= self.next_disk_ms {
+    let mut tier = station_ops::DiskTier::Ok
+    match station_ops::disk_space(self.upkeep.data_dir) {
+      Some(ds) => {
+        tier = station_ops::disk_tier(ds.free, ds.total)
+        match tier {
+          station_ops::DiskTier::Ok => ()
+          station_ops::DiskTier::Soft => {
+            let _ = self.upkeep.renewables(
+              wall_ms,
+              tier="soft",
+              is_dedicated=is_dedicated,
+              dedicated_ports=Some(self.dedicated_ports),
+            )
+            on_disk_pressure(wall_ms, false, ds.total)
+          }
+          station_ops::DiskTier::Low => {
+            let _ = self.upkeep.renewables(
+              wall_ms,
+              tier="low",
+              is_dedicated=is_dedicated,
+              dedicated_ports=Some(self.dedicated_ports),
+            )
+            on_disk_pressure(wall_ms, true, ds.total)
+          }
+        }
+      }
+      None => ()
+    }
+    // timer: local machine disk pressure sampling
+    self.next_disk_ms = now_ms + station_ops::disk_every(tier)
+  }
 }

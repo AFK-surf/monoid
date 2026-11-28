@@ -2177,6 +2177,44 @@ int64_t sts_flock_try(const char *path) {
     return id;
 }
 
+int64_t sts_flock_try_nofollow(const char *path, int32_t create) {
+    if (path == NULL || path[0] == '\0') return -1;
+    wchar_t *w = utf8_to_wide(path);
+    if (w == NULL) return -1;
+    HANDLE h = CreateFileW(
+        w,
+        GENERIC_READ | FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        create ? OPEN_ALWAYS : OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
+    DWORD open_err = GetLastError();
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        return (!create && (open_err == ERROR_FILE_NOT_FOUND || open_err == ERROR_PATH_NOT_FOUND)) ? -2 : -1;
+    }
+    BY_HANDLE_FILE_INFORMATION bi;
+    if (!GetFileInformationByHandle(h, &bi) ||
+        (bi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        CloseHandle(h);
+        return -1;
+    }
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof(ov));
+    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD, &ov)) {
+        DWORD err = GetLastError();
+        CloseHandle(h);
+        return (err == ERROR_LOCK_VIOLATION) ? 0 : -1;
+    }
+    int64_t id = ht_insert(STS_HK_FLOCK, (void *)h);
+    if (id < 0) {
+        UnlockFileEx(h, 0, MAXDWORD, MAXDWORD, &ov);
+        CloseHandle(h);
+    }
+    return id;
+}
+
 int32_t sts_flock_unlock(int64_t handle) {
     HANDLE h = (HANDLE)ht_take(STS_HK_FLOCK, handle);
     if (h == NULL) return 0;
@@ -7141,6 +7179,46 @@ int64_t sts_flock_try(const char *path) {
     return id;
 }
 
+int64_t sts_flock_try_nofollow(const char *path, int32_t create) {
+    if (path == NULL || path[0] == '\0') return -1;
+    int flags = (create ? (O_CREAT | O_RDWR) : O_RDWR) | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+    int fd;
+    do {
+        fd = open(path, flags, 0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        return (!create && (errno == ENOENT || errno == ENOTDIR)) ? -2 : -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    int rc;
+    do {
+        rc = flock(fd, LOCK_EX | LOCK_NB);
+    } while (rc != 0 && errno == EINTR);
+    if (rc != 0) {
+        int e = errno;
+        close(fd);
+        return (e == EWOULDBLOCK || e == EAGAIN) ? 0 : -1;
+    }
+    int *pfd = (int *)malloc(sizeof(*pfd));
+    if (pfd == NULL) {
+        flock(fd, LOCK_UN);
+        close(fd);
+        return -1;
+    }
+    *pfd = fd;
+    int64_t id = ht_insert(STS_HK_FLOCK, pfd);
+    if (id < 0) {
+        flock(fd, LOCK_UN);
+        close(fd);
+        free(pfd);
+    }
+    return id;
+}
+
 int32_t sts_flock_unlock(int64_t handle) {
     int *pfd = (int *)ht_take(STS_HK_FLOCK, handle);
     if (pfd == NULL) return 0;
@@ -7243,16 +7321,17 @@ void *sts_lstat_err(const char *path, int64_t *out_len, int32_t *out_err) {
 #else
     int64_t mtime_ms = (int64_t)st.st_mtim.tv_sec * 1000LL + (int64_t)(st.st_mtim.tv_nsec / 1000000L);
 #endif
-    char buf[192];
+    char buf[224];
     int n = snprintf(
-        buf, sizeof(buf), "%s|%lld|%d|%lld|%llu|%llu|%u",
+        buf, sizeof(buf), "%s|%lld|%d|%lld|%llu|%llu|%u|%d",
         kind,
         (long long)st.st_size,
         (st.st_mode & 0111) != 0 ? 1 : 0,
         (long long)mtime_ms,
         (unsigned long long)st.st_dev,
         (unsigned long long)st.st_ino,
-        (unsigned int)(st.st_mode & 07777));
+        (unsigned int)(st.st_mode & 07777),
+        (int)st.st_uid);
     void *res = n > 0 ? dup_bytes(buf, (size_t)n, out_len) : NULL;
     if (res != NULL && out_err != NULL) *out_err = 0;
     return res;
@@ -7280,16 +7359,17 @@ void *sts_stat_err(const char *path, int64_t *out_len, int32_t *out_err) {
 #else
     int64_t mtime_ms = (int64_t)st.st_mtim.tv_sec * 1000LL + (int64_t)(st.st_mtim.tv_nsec / 1000000L);
 #endif
-    char buf[192];
+    char buf[224];
     int n = snprintf(
-        buf, sizeof(buf), "%s|%lld|%d|%lld|%llu|%llu|%u",
+        buf, sizeof(buf), "%s|%lld|%d|%lld|%llu|%llu|%u|%d",
         kind,
         (long long)st.st_size,
         (st.st_mode & 0111) != 0 ? 1 : 0,
         (long long)mtime_ms,
         (unsigned long long)st.st_dev,
         (unsigned long long)st.st_ino,
-        (unsigned int)(st.st_mode & 07777));
+        (unsigned int)(st.st_mode & 07777),
+        (int)st.st_uid);
     void *res = n > 0 ? dup_bytes(buf, (size_t)n, out_len) : NULL;
     if (res != NULL && out_err != NULL) *out_err = 0;
     return res;
@@ -8316,6 +8396,55 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
         close(fd);
         if (out_err != NULL) *out_err = 3;
         return NULL;
+    }
+    if (st.st_size == 0) {
+        // Zero-size regular files include Linux procfs/sysfs (`/proc/cmdline`), which report
+        // `st_size == 0` until read to EOF. Stream in chunks up to a 1 MiB safety cap.
+        const size_t max_virtual = 1ULL << 20;
+        size_t cap = 4096;
+        uint8_t *buf = (uint8_t *)malloc(cap + 1);
+        if (buf == NULL) {
+            close(fd);
+            if (out_err != NULL) *out_err = 3;
+            return NULL;
+        }
+        size_t off = 0;
+        for (;;) {
+            if (off == cap) {
+                if (cap >= max_virtual) {
+                    free(buf);
+                    close(fd);
+                    if (out_err != NULL) *out_err = 3;
+                    return NULL;
+                }
+                size_t next_cap = cap * 2;
+                if (next_cap > max_virtual) next_cap = max_virtual;
+                uint8_t *grown = (uint8_t *)realloc(buf, next_cap + 1);
+                if (grown == NULL) {
+                    free(buf);
+                    close(fd);
+                    if (out_err != NULL) *out_err = 3;
+                    return NULL;
+                }
+                buf = grown;
+                cap = next_cap;
+            }
+            ssize_t n = read(fd, buf + off, cap - off);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                free(buf);
+                close(fd);
+                if (out_err != NULL) *out_err = 3;
+                return NULL;
+            }
+            if (n == 0) break;
+            off += (size_t)n;
+        }
+        close(fd);
+        buf[off] = 0;
+        if (out_len != NULL) *out_len = (int64_t)off;
+        if (out_err != NULL) *out_err = 0;
+        return buf;
     }
     size_t cap = (size_t)st.st_size;
     uint8_t *buf = (uint8_t *)malloc(cap + 1);

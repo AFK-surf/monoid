@@ -32,6 +32,9 @@
 #                                                       a link to it; <folder> the home brings it back. Its station
 #                                                       stopped meanwhile (what its agents ran too) and started again,
 #                                                       the old place given back only once it runs from the new one
+#   stillfail [-C <repo>] worktree add [-d|--detach|-b <branch>|-B <branch>] <path> [<commit-ish>]
+#                                                       creates a git worktree using a lockless 2-generation copy-on-write
+#                                                       cache under <common-git-dir>/cow/, falling back to git worktree
 # The data is in $STILLFAIL_DATA, default ~/.stillfail (another product's own: below).
 set -eu
 # Called through a link (~/.local/bin/stillfail): the app is where the link points.
@@ -648,19 +651,19 @@ PLAN
   "heap "*) exec "$station" heap --data "$data" ;;
   "worktree "*|"worktree"|"-C "*|"-C"*)
     if [ "${1:-}" = "-C" ]; then
-      [ $# -ge 3 ] && [ "${3:-}" = "worktree" ] || { echo "usage: stillfail [-C <repo>] worktree add [--detach|-d] <path> [<commit-ish>]" >&2; exit 2; }
+      [ $# -ge 3 ] && [ "${3:-}" = "worktree" ] || { echo "usage: stillfail [-C <repo>] worktree add [--detach|-d|-b <branch>|-B <branch>] <path> [<commit-ish>]" >&2; exit 2; }
       repo_dir=$2
       shift 3
       set -- -C "$repo_dir" "$@"
     elif [ "${1:-}" != "worktree" ]; then
       case "${1:-}" in
         -C?*)
-          [ $# -ge 2 ] && [ "${2:-}" = "worktree" ] || { echo "usage: stillfail [-C <repo>] worktree add [--detach|-d] <path> [<commit-ish>]" >&2; exit 2; }
+          [ $# -ge 2 ] && [ "${2:-}" = "worktree" ] || { echo "usage: stillfail [-C <repo>] worktree add [--detach|-d|-b <branch>|-B <branch>] <path> [<commit-ish>]" >&2; exit 2; }
           repo_dir=${1#-C}
           shift 2
           set -- -C "$repo_dir" "$@" ;;
         *)
-          echo "usage: stillfail [-C <repo>] worktree add [--detach|-d] <path> [<commit-ish>]" >&2; exit 2 ;;
+          echo "usage: stillfail [-C <repo>] worktree add [--detach|-d|-b <branch>|-B <branch>] <path> [<commit-ish>]" >&2; exit 2 ;;
       esac
     else
       shift

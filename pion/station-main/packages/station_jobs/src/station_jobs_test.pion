@@ -2013,3 +2013,181 @@ test "close_session_room marks room closed on rename even if remove_dir_all fail
     None => panic("missing tombstones dir")
   }
 }
+
+test "discover_shared_clones multi-level BFS, repo_bundle_key encoding, and nested prune_repo_worktrees" {
+  let t0 = 1800000000000L
+  let mfs = MemFs::new(t0)
+  // Depth 1: `/data/repos/monoid/.git`
+  mfs.put_dir("/data/repos/monoid/.git/worktrees/wt_gone", 1L, t0)
+  mfs.put_file("/data/repos/monoid/.git/worktrees/wt_gone/gitdir", "/data/sessions/chat/s1/wt/.git\n", t0)
+  // Depth 2: `/data/repos/AFK-surf/cue/.git` (with nested fake subrepo that must NOT be descended into)
+  mfs.put_dir("/data/repos/AFK-surf/cue/.git/worktrees/wt_nested_gone", 1L, t0)
+  mfs.put_file("/data/repos/AFK-surf/cue/.git/worktrees/wt_nested_gone/gitdir", "/data/sessions/chat/s2/wt/.git\n", t0)
+  mfs.put_dir("/data/repos/AFK-surf/cue/sub/inner/.git", 1L, t0)
+  // Depth 4: `/data/repos/gh/org/team/deep4/.git`
+  mfs.put_dir("/data/repos/gh/org/team/deep4/.git", 1L, t0)
+  // Depth 5 (beyond MAX_REPO_DISCOVERY_DEPTH=4): must NOT be discovered
+  mfs.put_dir("/data/repos/gh/org/team/ns4/deep5/.git", 1L, t0)
+  // Dot-entry `.cloning-123`, worktree `.git` file, and bare repo (`HEAD` + `objects/`): all skipped!
+  mfs.put_dir("/data/repos/.cloning-123/.git", 1L, t0)
+  mfs.put_dir("/data/repos/AFK-surf/wt-file-repo/child/.git", 1L, t0)
+  mfs.put_file("/data/repos/AFK-surf/wt-file-repo/.git", "gitdir: /elsewhere\n", t0)
+  mfs.put_dir("/data/repos/AFK-surf/bare.git/objects", 1L, t0)
+  mfs.put_dir("/data/repos/AFK-surf/bare.git/nested/.git", 1L, t0)
+  mfs.put_file("/data/repos/AFK-surf/bare.git/HEAD", "ref: refs/heads/main\n", t0)
+  mfs.put_dir("/data/sessions", 1L, t0)
+
+  let fs = mfs.to_port()
+  let found = discover_shared_clones(fs, "/data")
+  expect(found.length() == 3, "expected exactly 3 discovered shared clones, got " + found.length().to_string())
+  expect(found[0].name == "monoid", "depth-1 monoid first")
+  expect(found[1].name == "AFK-surf/cue", "depth-2 AFK-surf/cue second")
+  expect(found[2].name == "gh/org/team/deep4", "depth-4 gh/org/team/deep4 third")
+
+  let pruned = prune_repo_worktrees(fs, "/data")
+  expect(pruned.length() == 2, "pruned stale worktrees in both flat and nested clones")
+  expect(pruned[0] == "monoid/wt_gone", "flat clone worktree pruned")
+  expect(pruned[1] == "AFK-surf/cue/wt_nested_gone", "nested clone worktree pruned")
+
+  // `repo_bundle_key` collision-free single-segment encoding
+  expect(repo_bundle_key("monoid") == "monoid", "single-segment unchanged")
+  expect(repo_bundle_key("a%2Fb") == "a%2Fb", "legacy literal %2F single-segment unchanged")
+  let nested_key = repo_bundle_key("AFK-surf/monoid")
+  expect(sj_starts_with(nested_key, ".r-AFK-surf_monoid~"), "nested key uses reserved .r- namespace")
+  expect(repo_bundle_key("a/b") != repo_bundle_key("a%2Fb"), "multi-segment never collides with literal %2F")
+  expect(repo_bundle_key(".r-a_b~0000000000000000") != repo_bundle_key("a/b"), "dot-prefixed literal also hashed")
+  let mut long_name = "org/"
+  for _ in 0..<30 {
+    long_name = long_name + "very-long-segment/"
+  }
+  let bkey = repo_bundle_key(long_name)
+  expect(sj_index_of(bkey, "/", 0) < 0, "no raw slash in overlong bundle key")
+  expect(bkey.to_bytes().length() <= 200 && sj_starts_with(bkey, ".r-"), "overlong key bounded in .r- namespace")
+}
+
+test "clean_dedicated_caches and cooperative step_dedicated_caches enforce personal 0-touch, preserve .lock inode, and back off on 0 physical gain" {
+  let now = 1800000000000L
+  let mfs = MemFs::new(now)
+  mfs.put_dir("/data", 1L, now)
+  mfs.put_dir("/home/u", 1L, now)
+
+  let old_mbc = now - 13L * HOUR_MS
+  let soft_mbc = now - 4L * HOUR_MS
+  let u_idle = "aa0123456789abcdef0123456789abcdef012345"
+  let u_locked = "aa11111111111111111111111111111111111111"
+  let u_soft = "aa22222222222222222222222222222222222222"
+  mfs.put_dir("/home/u/stillfail-ci/mbui/mbc/aa/" + u_idle, 1L, old_mbc)
+  mfs.put_file("/home/u/stillfail-ci/mbui/mbc/aa/" + u_idle + "/obj", "12345678", old_mbc)
+  mfs.put_file("/home/u/stillfail-ci/mbui/mbc/aa/" + u_idle + ".lock", "", old_mbc)
+
+  mfs.put_dir("/home/u/stillfail-ci/mbui/mbc/aa/" + u_locked, 1L, old_mbc)
+  mfs.put_file("/home/u/stillfail-ci/mbui/mbc/aa/" + u_locked + "/obj", "locked-obj", old_mbc)
+  mfs.put_file("/home/u/stillfail-ci/mbui/mbc/aa/" + u_locked + ".lock", "", now - 10L * DAY_MS)
+
+  mfs.put_dir("/home/u/stillfail-ci/mbui/mbc/aa/" + u_soft, 1L, soft_mbc)
+  mfs.put_file("/home/u/stillfail-ci/mbui/mbc/aa/" + u_soft + "/obj", "soft-obj", soft_mbc)
+
+  // Uncontracted `~/.cache/*-target` and `~/.cache/pion/cas` -> MUST NOT be touched!
+  let old_cargo = now - 4L * DAY_MS
+  mfs.put_dir("/home/u/.cache/app-target/debug", 1L, old_cargo)
+  mfs.put_file("/home/u/.cache/app-target/CACHEDIR.TAG", CACHEDIR_TAG_SIGNATURE + "\n", old_cargo)
+  mfs.put_file("/home/u/.cache/app-target/.rustc_info.json", "{}", old_cargo)
+  mfs.put_dir("/home/u/.cache/pion/cas", 1L, old_cargo)
+  mfs.put_file("/home/u/.cache/pion/cas/index.tsv", "pin\n", old_cargo)
+
+  let base_fs = mfs.to_port()
+  let home_touches : Array[String] = []
+  let spy_fs = FsPort::{
+    ..base_fs,
+    lstat: fn(p : String) -> Option[FsStat] {
+      if sj_starts_with(p, "/home/u") {
+        home_touches.push(p)
+      }
+      (base_fs.lstat)(p)
+    },
+    read_dir: fn(p : String) -> Option[Array[String]] {
+      if sj_starts_with(p, "/home/u") {
+        home_touches.push(p)
+      }
+      (base_fs.read_dir)(p)
+    },
+  }
+
+  let free_disk : Array[Int64] = [1000L * MIB]
+  let ports = DedicatedCachePorts::{
+    homedir: fn() -> Option[String] { Some("/home/u") },
+    current_uid: fn() -> Int { 1000 },
+    lstat_uid: fn(_p : String) -> Option[Int] { Some(1000) },
+    try_flock: fn(p : String, _create : Bool) -> FlockProbeOutcome {
+      if sj_index_of(p, u_locked, 0) >= 0 {
+        FlockProbeOutcome::Busy
+      } else {
+        FlockProbeOutcome::Acquired(fn() -> Unit {})
+      }
+    },
+    disk_free: fn(_p : String) -> Option[Int64] { Some(free_disk[0]) },
+  }
+
+  // 1) `personal` (`is_dedicated = false`): strictly ZERO touches to `/home/u`!
+  let no_gain : Array[Int64] = [0L]
+  let r_personal = clean_dedicated_caches(spy_fs, "/data", false, "low", now, no_gain, ports)
+  expect(r_personal.mbc_units_removed == 0, "personal removes nothing")
+  expect(home_touches.length() == 0, "personal must perform 0 syscalls under $HOME")
+
+  // 2) Cooperative `Upkeep::arm_dedicated_caches` + `step_dedicated_caches` (`max_units=1` yields across multiple steps!)
+  let upkeep = Upkeep::new("/data", 42, base_fs)
+  expect(upkeep.arm_dedicated_caches("ok", now, ports), "armed dedicated mbc cursor")
+  // Step 1 checks 1 unit (`u_idle`), yields (`None`) because `u_locked` and `u_soft` remain
+  expect(upkeep.step_dedicated_caches(true, max_buckets=1, max_units=1) is None, "cursor yields after max_units=1")
+  let mut final_res : Option[DedicatedCacheCleanResult] = None
+  for _ in 0..<10 {
+    match upkeep.step_dedicated_caches(true, max_buckets=1, max_units=1) {
+      Some(r) => {
+        final_res = Some(r)
+        break
+      }
+      None => ()
+    }
+  }
+  match final_res {
+    Some(r_ded) => expect(r_ded.mbc_units_removed == 1, "evicted 1 idle mbc unit cooperatively")
+    None => panic("expected cooperative cursor to finish")
+  }
+  expect(!(base_fs.exists)("/home/u/stillfail-ci/mbui/mbc/aa/" + u_idle), "idle mbc dir removed")
+  expect((base_fs.exists)("/home/u/stillfail-ci/mbui/mbc/aa/" + u_idle + ".lock"), ".lock inode preserved for mbc_lock waiters")
+  expect((base_fs.exists)("/home/u/stillfail-ci/mbui/mbc/aa/" + u_locked), "flock-busy mbc dir preserved")
+  expect((base_fs.exists)("/home/u/stillfail-ci/mbui/mbc/aa/" + u_soft), "4h mbc dir preserved on ok tier")
+  expect((base_fs.exists)("/home/u/.cache/app-target"), "uncontracted ~/.cache/*-target preserved")
+  expect((base_fs.exists)("/home/u/.cache/pion/cas/index.tsv"), "pion/cas preserved")
+
+  // 3) No-gain pressure backoff: simulate 70 MiB removed on `"low"` tier with 0 physical disk gain -> triggers 6h backoff!
+  let u_big = "bb33333333333333333333333333333333333333"
+  mfs.put_dir("/home/u/stillfail-ci/mbui/mbc/bb/" + u_big, 1L, now - 2L * HOUR_MS)
+  let big_fs = FsPort::{
+    ..base_fs,
+    lstat: fn(p : String) -> Option[FsStat] {
+      match (base_fs.lstat)(p) {
+        Some(st) => if sj_ends_with(p, "/" + u_big + "/obj") {
+          Some(FsStat::{ ..st, size: 70L * MIB })
+        } else {
+          Some(st)
+        }
+        None => None
+      }
+    },
+  }
+  mfs.put_file("/home/u/stillfail-ci/mbui/mbc/bb/" + u_big + "/obj", "x", now - 2L * HOUR_MS)
+  let r_low = clean_dedicated_caches(big_fs, "/data", true, "low", now, no_gain, ports)
+  expect(r_low.mbc_units_removed == 2, "low tier evicted 4h u_soft and 2h u_big")
+  expect(r_low.no_gain_backoff_triggered, "70 MiB logical delete with 0 physical gain triggered backoff")
+  expect(no_gain[0] == now + EXTERNAL_NO_GAIN_BACKOFF_MS, "backoff set to +6h")
+
+  // While backoff is active (`now + 30m`), a `"low"` call clamps to `"ok"` (12h) and preserves a 2h-old unit!
+  let u_2h = "cc44444444444444444444444444444444444444"
+  let t2 = now + 1800000L
+  mfs.put_dir("/home/u/stillfail-ci/mbui/mbc/cc/" + u_2h, 1L, t2 - 2L * HOUR_MS)
+  mfs.put_file("/home/u/stillfail-ci/mbui/mbc/cc/" + u_2h + "/obj", "keep", t2 - 2L * HOUR_MS)
+  let r_clamped = clean_dedicated_caches(big_fs, "/data", true, "low", t2, no_gain, ports)
+  expect(r_clamped.mbc_units_removed == 0, "clamped to ok window during 6h no-gain backoff")
+  expect((base_fs.exists)("/home/u/stillfail-ci/mbui/mbc/cc/" + u_2h), "2h unit preserved during backoff")
+}

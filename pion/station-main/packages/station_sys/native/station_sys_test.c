@@ -1561,8 +1561,21 @@ static void test_flock(void) {
 
     assert(sts_unlink(lock_path) == 1);
     assert(sts_unlink(lock_path) == 0);
+    // sts_flock_try_nofollow: create=0 returns -2 on missing, rejects symlinks (-1), acquires & contends cleanly
+    assert(sts_flock_try_nofollow(lock_path, 0) == -2);
+    int64_t hn1 = sts_flock_try_nofollow(lock_path, 1);
+    assert(hn1 > 0);
+    assert(sts_flock_try_nofollow(lock_path, 0) == 0);
+    char sym_lock[256];
+    snprintf(sym_lock, sizeof(sym_lock), "%s/sym.lock", dir);
+    assert(sts_symlink(lock_path, sym_lock, 0) == 1);
+    assert(sts_flock_try_nofollow(sym_lock, 0) == -1);
+    assert(sts_flock_try_nofollow(sym_lock, 1) == -1);
+    assert(sts_unlink(sym_lock) == 1);
+    assert(sts_flock_unlock(hn1) == 1);
+    assert(sts_unlink(lock_path) == 1);
     assert(rmdir(dir) == 0);
-    printf("  [PASS] flock (try/contention/unlock/reacquire/unlink)\n");
+    printf("  [PASS] flock (try/nofollow/contention/unlock/reacquire/unlink)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -2788,6 +2801,17 @@ int main(void) {
         assert(rmdir(rdir) == 0);
         printf("  [PASS] dirfd no-replace atomic publish (O_CREAT|O_EXCL, linkat+unlinkat, symlink/EEXIST guards)\n");
     }
+
+#ifdef __linux__
+    {
+        int64_t cmd_len = 0;
+        int32_t cmd_err = -1;
+        char *cmdline = (char *)sts_read_file_strict("/proc/cmdline", &cmd_len, &cmd_err);
+        assert(cmdline != NULL && cmd_err == 0 && cmd_len > 0);
+        sts_free(cmdline);
+        printf("  [PASS] Linux /proc/cmdline streaming read via sts_read_file_strict (len=%lld)\n", (long long)cmd_len);
+    }
+#endif
 
     assert(sts_wait_detached_for_test(5000) == 1);
     drain_queue();

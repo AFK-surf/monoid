@@ -10,8 +10,10 @@
 // - `prune_expired_repo_bundles` refuses symlinks and only deletes expired `.bundle`/`.txt` files.
 
 import "base_codec"
+import "crypto"
 import "nodepath"
 import "station_sessions"
+import "station_sys"
 
 pub let MIB : Int64 = (1024 * 1024).to_int64()
 pub let ROTATE_COPY_CHUNK : Int64 = MIB
@@ -32,6 +34,21 @@ pub let REPO_BRANCHES_EVERY_MS : Int64 = DAY_MS
 pub let REPO_BUNDLE_MS : Int64 = 30.to_int64() * DAY_MS
 pub let UPKEEP_EVERY_MS : Int64 = (10 * 60000).to_int64()
 pub let UPKEEP_FIRST_MS : Int64 = (2 * 60000).to_int64()
+
+pub let MAX_REPO_DISCOVERY_DEPTH : Int = 4
+pub let MAX_REPO_DISCOVERY_ENTRIES : Int = 4096
+
+pub let EXTERNAL_CACHES_EVERY_MS : Int64 = HOUR_MS
+pub let EXTERNAL_CACHES_PRESSURE_MS : Int64 = (30 * 60000).to_int64()
+pub let EXTERNAL_NO_GAIN_BYTES : Int64 = 64.to_int64() * MIB
+pub let EXTERNAL_NO_GAIN_BACKOFF_MS : Int64 = 6.to_int64() * HOUR_MS
+pub let MBC_IDLE_OK_MS : Int64 = 12.to_int64() * HOUR_MS
+pub let MBC_IDLE_SOFT_MS : Int64 = 3.to_int64() * HOUR_MS
+pub let MBC_IDLE_LOW_MS : Int64 = HOUR_MS
+pub let CARGO_TARGET_IDLE_OK_MS : Int64 = 3.to_int64() * DAY_MS
+pub let CARGO_TARGET_IDLE_SOFT_MS : Int64 = DAY_MS
+pub let CARGO_TARGET_IDLE_LOW_MS : Int64 = 6.to_int64() * HOUR_MS
+pub let CACHEDIR_TAG_SIGNATURE : String = "Signature: 8a477f597d28d172789f06886806bc55"
 
 pub let UPKEEP_STATE_FILE : String = "upkeep-state.json"
 pub let IDLE_MEASURED_MAX : Int = 4096
@@ -593,7 +610,7 @@ pub fn prune_expired_repo_bundles(
   let gone : Array[String] = []
   for ci in 0..<clones.length() {
     let clone_name = clones[ci]
-    if sj_starts_with(clone_name, ".") {
+    if sj_starts_with(clone_name, ".") && !sj_starts_with(clone_name, ".r-") {
       continue
     }
     let clone_dir = nodepath::join(fs.sep, [bundles_dir, clone_name])
@@ -643,6 +660,193 @@ pub fn prune_expired_repo_bundles(
     }
   }
   gone
+}
+
+// ---------------------------------------------------------------------------
+// Multi-level `<data>/repos` discovery & `repo-bundles` key encoding
+// ---------------------------------------------------------------------------
+
+pub struct DiscoveredRepo {
+  /// POSIX-slash relative name under `<data>/repos` (e.g. `"monoid"` or `"AFK-surf/monoid"`).
+  pub name : String
+  /// Resolved `realpath` of the clone directory (strictly inside `realpath(<data>)`).
+  pub path : String
+  /// Raw path under `<data>/repos`.
+  pub raw_path : String
+}
+
+fn sort_strings_asc(arr : Array[String]) -> Unit {
+  let mut i = 1
+  while i < arr.length() {
+    let cur = arr[i]
+    let mut j = i
+    while j > 0 && arr[j - 1] > cur {
+      arr[j] = arr[j - 1]
+      j = j - 1
+    }
+    arr[j] = cur
+    i = i + 1
+  }
+}
+
+struct RepoBfsItem {
+  rel : String
+  real_dir : String
+  raw_dir : String
+  depth : Int
+}
+
+/// Deterministic sorted BFS discovery of shared git clones under `<data>/repos` up to depth
+/// `MAX_REPO_DISCOVERY_DEPTH` (4) and `MAX_REPO_DISCOVERY_ENTRIES` (4096):
+/// - rejects a symlinked `<data>/repos` root and constrains all children strictly inside `realpath(<data>/repos)`;
+/// - skips dot-prefixed entries, symlinks, non-directories, and cross-filesystem mounts;
+/// - emits directories whose `.git` child is a real directory (`!is_symlink`) and stops descending;
+/// - skips worktree/submodule directories (`.git` is a file/symlink) and bare repos (`HEAD` file + `objects` dir)
+///   and stops descending.
+pub fn discover_shared_clones(fs : FsPort, data_dir : String) -> Array[DiscoveredRepo] {
+  let out : Array[DiscoveredRepo] = []
+  let raw_repos = nodepath::join(fs.sep, [data_dir, "repos"])
+  match (fs.lstat)(raw_repos) {
+    Some(raw_st) => {
+      if !raw_st.is_dir() || raw_st.is_symlink() {
+        return out
+      }
+    }
+    None => return out
+  }
+  let real_data = match (fs.realpath)(data_dir) {
+    Some(r) => r
+    None => return out
+  }
+  let real_repos = match (fs.realpath)(raw_repos) {
+    Some(r) => r
+    None => return out
+  }
+  if !path_is_inside(fs.sep, real_repos, real_data) {
+    return out
+  }
+  let root_st = match (fs.lstat)(real_repos) {
+    Some(s) => {
+      if !s.is_dir() || s.is_symlink() {
+        return out
+      }
+      s
+    }
+    None => return out
+  }
+  let root_dev = root_st.dev
+  let queue : Array[RepoBfsItem] = [
+    RepoBfsItem::{ rel: "", real_dir: real_repos, raw_dir: raw_repos, depth: 0 },
+  ]
+  let mut qi = 0
+  let mut visited = 0
+  while qi < queue.length() && visited < MAX_REPO_DISCOVERY_ENTRIES {
+    let cur = queue[qi]
+    qi = qi + 1
+    let names = match (fs.read_dir)(cur.real_dir) {
+      Some(ns) => {
+        let copied : Array[String] = []
+        for i in 0..<ns.length() {
+          copied.push(ns[i])
+        }
+        sort_strings_asc(copied)
+        copied
+      }
+      None => continue
+    }
+    for i in 0..<names.length() {
+      if visited >= MAX_REPO_DISCOVERY_ENTRIES {
+        break
+      }
+      let entry = names[i]
+      visited = visited + 1
+      if entry.length() == 0 || sj_starts_with(entry, ".") {
+        continue
+      }
+      let child_real_cand = nodepath::join(fs.sep, [cur.real_dir, entry])
+      let child_raw = nodepath::join(fs.sep, [cur.raw_dir, entry])
+      let st = match (fs.lstat)(child_real_cand) {
+        Some(s) => s
+        None => continue
+      }
+      if !st.is_dir() || st.is_symlink() || st.dev != root_dev {
+        continue
+      }
+      let real_child = match (fs.realpath)(child_real_cand) {
+        Some(r) => r
+        None => continue
+      }
+      if !path_is_inside(fs.sep, real_child, real_repos) {
+        continue
+      }
+      let child_rel = if cur.rel.length() == 0 { entry } else { cur.rel + "/" + entry }
+      let git_entry = nodepath::join(fs.sep, [real_child, ".git"])
+      match (fs.lstat)(git_entry) {
+        Some(gst) => {
+          if gst.is_dir() && !gst.is_symlink() {
+            out.push(DiscoveredRepo::{ name: child_rel, path: real_child, raw_path: child_raw })
+          }
+          // Either valid `.git` dir or worktree/submodule `.git` file/symlink: never descend into repo trees.
+          continue
+        }
+        None => ()
+      }
+      // Bare repo stop check (`HEAD` regular file + `objects` directory).
+      let is_bare = match (
+        (fs.lstat)(nodepath::join(fs.sep, [real_child, "HEAD"])),
+        (fs.lstat)(nodepath::join(fs.sep, [real_child, "objects"])),
+      ) {
+        (Some(hst), Some(ost)) => hst.is_file() && !hst.is_symlink() && ost.is_dir() && !ost.is_symlink()
+        _ => false
+      }
+      if is_bare {
+        continue
+      }
+      let next_depth = cur.depth + 1
+      if next_depth < MAX_REPO_DISCOVERY_DEPTH {
+        queue.push(RepoBfsItem::{
+          rel: child_rel,
+          real_dir: real_child,
+          raw_dir: child_raw,
+          depth: next_depth,
+        })
+      }
+    }
+  }
+  out
+}
+
+/// Encodes a POSIX relative clone name into a collision-free single-segment directory key under `<data>/repo-bundles/`:
+/// - Legacy single-segment names (`!startsWith(".")`, `!includes("/")`, `!includes("\\")`, `<= 200B`)
+///   are preserved verbatim (e.g. `"monoid"` -> `"monoid"`, literal `"a%2Fb"` -> `"a%2Fb"`).
+/// - Multi-segment, dot-prefixed, or overlong names encode into reserved `".r-" + <ascii_slug_max_120B> + "~" + <sha256_16>`,
+///   which legacy `repos/*` discovery never accepted (since dot-prefixed entries are always skipped).
+pub fn repo_bundle_key(repo_name : String) -> String {
+  let raw = repo_name.to_bytes()
+  if raw.length() > 0 &&
+  raw.length() <= 200 &&
+  !sj_starts_with(repo_name, ".") &&
+  sj_index_of(repo_name, "/", 0) < 0 &&
+  sj_index_of(repo_name, "\\", 0) < 0 {
+    return repo_name
+  }
+  let sb = StringBuilder::new()
+  sb.write_string(".r-")
+  let limit = if raw.length() < 120 { raw.length() } else { 120 }
+  for i in 0..<limit {
+    let b = raw[i].to_int() & 0xFF
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 46 || b == 95 || b == 45 {
+      sb.write_byte(b as Byte)
+    } else if b == 47 || b == 92 {
+      sb.write_byte(95 as Byte)
+    } else {
+      sb.write_byte(45 as Byte)
+    }
+  }
+  sb.write_string("~")
+  let digest = crypto::sha256_hex(raw)
+  sb.write_string(sj_slice_str(digest, 0, 16))
+  sb.to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -699,17 +903,12 @@ fn normalize_realpath_prefix(fs : FsPort, raw_path : String) -> Option[String] {
   None
 }
 
-/// Removes stale `<data>/repos/*/.git/worktrees/*` registrations pointing to gone paths:
+/// Removes stale `<data>/repos/**/.git/worktrees/*` registrations pointing to gone paths:
 /// - unlocked registrations whose `gitdir` target lies strictly inside local `<data>/sessions`;
 /// - locked registrations whose `locked` file starts with `ARCHIVE_WORKTREE_LOCK_PREFIX`
 ///   (`"still.fail archived workspace: "`), where BOTH the archived room path and `gitdir` target
 ///   lie outside `realpath`-normalized local `<data>/sessions`.
 pub fn prune_repo_worktrees(fs : FsPort, data_dir : String) -> Array[String] {
-  let repos_raw = nodepath::join(fs.sep, [data_dir, "repos"])
-  let real_repos = match (fs.realpath)(repos_raw) {
-    Some(r) => r
-    None => repos_raw
-  }
   let raw_sessions = nodepath::join(fs.sep, [data_dir, "sessions"])
   let real_sessions = normalize_realpath_prefix(fs, raw_sessions)
 
@@ -767,24 +966,11 @@ pub fn prune_repo_worktrees(fs : FsPort, data_dir : String) -> Array[String] {
     }
   }
 
-  let repos = match (fs.read_dir)(real_repos) {
-    Some(rs) => rs
-    None => return []
-  }
+  let clones = discover_shared_clones(fs, data_dir)
   let gone : Array[String] = []
-  for ri in 0..<repos.length() {
-    let repo_name = repos[ri]
-    if sj_starts_with(repo_name, ".") {
-      continue
-    }
-    let repo_path = nodepath::join(fs.sep, [real_repos, repo_name])
-    let repo_st = match (fs.lstat)(repo_path) {
-      Some(s) => s
-      None => continue
-    }
-    if !repo_st.is_dir() || repo_st.is_symlink() {
-      continue
-    }
+  for ri in 0..<clones.length() {
+    let repo_name = clones[ri].name
+    let repo_path = clones[ri].path
     let wt_root = nodepath::join(fs.sep, [repo_path, ".git", "worktrees"])
     let wt_root_st = match (fs.lstat)(wt_root) {
       Some(s) => s
@@ -816,7 +1002,21 @@ pub fn prune_repo_worktrees(fs : FsPort, data_dir : String) -> Array[String] {
       }
       let target = nodepath::join(fs.sep, [raw_target])
       let locked_path = nodepath::join(fs.sep, [admin_dir, "locked"])
-      match (fs.lstat)(locked_path) {
+      let locked_probe : (Int, Option[FsStat]) = match fs.lstat_err {
+        Some(le) => match le(locked_path) {
+          Ok(st) => (1, Some(st))
+          Err(-2) => (0, None)
+          Err(_) => (-1, None)
+        }
+        None => match (fs.lstat)(locked_path) {
+          Some(st) => (1, Some(st))
+          None => (0, None)
+        }
+      }
+      if locked_probe.0 < 0 {
+        continue
+      }
+      match locked_probe.1 {
         None => {
           if !inside_local_sessions(target) {
             continue
@@ -847,9 +1047,16 @@ pub fn prune_repo_worktrees(fs : FsPort, data_dir : String) -> Array[String] {
           }
         }
       }
-      match (fs.lstat)(target) {
-        Some(_) => continue
-        None => ()
+      let target_confirmed_missing = match fs.lstat_err {
+        Some(le) => match le(target) {
+          Ok(_) => false
+          Err(-2) => true
+          Err(_) => false
+        }
+        None => (fs.lstat)(target) is None
+      }
+      if !target_confirmed_missing {
+        continue
       }
       if (fs.remove_dir_all)(admin_dir) {
         gone.push(repo_name + "/" + wt_name)
@@ -871,6 +1078,7 @@ pub struct UpkeepState {
   pub last_orphan_rooms_at : Option[Int64]
   pub last_full_relieve_at : Option[Int64]
   pub last_archive_upkeep_at : Option[Int64]
+  pub last_external_caches_at : Option[Int64]
 }
 
 pub struct UpkeepStatePatch {
@@ -879,6 +1087,7 @@ pub struct UpkeepStatePatch {
   pub last_orphan_rooms_at : Option[Option[Int64]]
   pub last_full_relieve_at : Option[Option[Int64]]
   pub last_archive_upkeep_at : Option[Option[Int64]]
+  pub last_external_caches_at : Option[Option[Int64]]
 }
 
 pub fn empty_upkeep_state() -> UpkeepState {
@@ -890,6 +1099,7 @@ pub fn empty_upkeep_state() -> UpkeepState {
     last_orphan_rooms_at: None,
     last_full_relieve_at: None,
     last_archive_upkeep_at: None,
+    last_external_caches_at: None,
   }
 }
 
@@ -900,6 +1110,7 @@ pub fn empty_upkeep_patch() -> UpkeepStatePatch {
     last_orphan_rooms_at: None,
     last_full_relieve_at: None,
     last_archive_upkeep_at: None,
+    last_external_caches_at: None,
   }
 }
 
@@ -980,6 +1191,7 @@ pub fn parse_upkeep_state(text : String) -> UpkeepState {
             last_orphan_rooms_at: json_opt_i64(j, "lastOrphanRoomsAt"),
             last_full_relieve_at: json_opt_i64(j, "lastFullRelieveAt"),
             last_archive_upkeep_at: json_opt_i64(j, "lastArchiveUpkeepAt"),
+            last_external_caches_at: json_opt_i64(j, "lastExternalCachesAt"),
           }
         }
         _ => empty_upkeep_state()
@@ -1013,6 +1225,7 @@ pub fn serialize_upkeep_state(s : UpkeepState) -> String {
     ("lastOrphanRoomsAt", opt_i64_json(s.last_orphan_rooms_at)),
     ("lastFullRelieveAt", opt_i64_json(s.last_full_relieve_at)),
     ("lastArchiveUpkeepAt", opt_i64_json(s.last_archive_upkeep_at)),
+    ("lastExternalCachesAt", opt_i64_json(s.last_external_caches_at)),
   ])
   base_codec::json_stringify(obj)
 }
@@ -1039,6 +1252,9 @@ pub fn same_upkeep_state(a : UpkeepState, b : UpkeepState) -> Bool {
     return false
   }
   if !opt_i64_eq(a.last_archive_upkeep_at, b.last_archive_upkeep_at) {
+    return false
+  }
+  if !opt_i64_eq(a.last_external_caches_at, b.last_external_caches_at) {
     return false
   }
   if a.idle_measured_keys.length() != b.idle_measured_keys.length() {
@@ -1095,6 +1311,10 @@ pub fn patch_upkeep_state(
       Some(v) => v
       None => current.last_archive_upkeep_at
     },
+    last_external_caches_at: match patch.last_external_caches_at {
+      Some(v) => v
+      None => current.last_external_caches_at
+    },
   }
   if same_upkeep_state(current, next) {
     return false
@@ -1115,6 +1335,418 @@ pub fn patch_upkeep_state(
 // `Upkeep` coordinator
 // ---------------------------------------------------------------------------
 
+pub enum FlockProbeOutcome {
+  Acquired(() -> Unit)
+  Missing
+  Busy
+  Error
+}
+
+pub struct DedicatedCachePorts {
+  pub homedir : () -> Option[String]
+  pub current_uid : () -> Int
+  pub lstat_uid : (String) -> Option[Int]
+  pub try_flock : (String, Bool) -> FlockProbeOutcome
+  pub disk_free : (String) -> Option[Int64]
+}
+
+pub fn sys_dedicated_cache_ports() -> DedicatedCachePorts {
+  DedicatedCachePorts::{
+    homedir: fn() -> Option[String] {
+      let h = station_sys::homedir()
+      if h.length() > 0 { Some(h) } else { None }
+    },
+    current_uid: fn() -> Int { station_sys::getuid() },
+    lstat_uid: fn(p : String) -> Option[Int] { station_sys::lstat_uid(p) },
+    try_flock: fn(p : String, create : Bool) -> FlockProbeOutcome {
+      match station_sys::flock_try_nofollow(p, create) {
+        station_sys::FlockTryResult::Acquired(h) => FlockProbeOutcome::Acquired(fn() -> Unit {
+          let _ = h.unlock()
+        })
+        station_sys::FlockTryResult::Missing => FlockProbeOutcome::Missing
+        station_sys::FlockTryResult::Busy => FlockProbeOutcome::Busy
+        station_sys::FlockTryResult::Error => FlockProbeOutcome::Error
+      }
+    },
+    disk_free: fn(p : String) -> Option[Int64] {
+      match station_sys::disk_of_json(p) {
+        Some(raw) => match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "free") {
+            Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+            _ => None
+          }
+          _ => None
+        }
+        None => None
+      }
+    },
+  }
+}
+
+pub struct DedicatedCacheCleanResult {
+  pub tier : String
+  pub mbc_units_removed : Int
+  pub logical_bytes_removed : Int64
+  pub no_gain_backoff_triggered : Bool
+}
+
+pub struct DedicatedMbcCursor {
+  tier : String
+  eff_tier : String
+  now_ms : Int64
+  is_pressure : Bool
+  no_gain_active : Bool
+  free_before_opt : Option[Int64]
+  mbc_dir : String
+  mbc_dev : Int64
+  uid : Int
+  idle_ms : Int64
+  buckets : Array[String]
+  mut bucket_idx : Int
+  mut cur_bucket : String
+  mut cur_bucket_path : String
+  mut units : Array[String]
+  mut unit_idx : Int
+  mut mbc_removed : Int
+  mut bytes_removed : Int64
+  ports : DedicatedCachePorts
+}
+
+fn is_lower_hex_exact(s : String, expected_len : Int) -> Bool {
+  let raw = s.to_bytes()
+  if raw.length() != expected_len {
+    return false
+  }
+  for i in 0..<raw.length() {
+    let c = raw[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn uid_matches_port(ports : DedicatedCachePorts, path : String, expected_uid : Int) -> Bool {
+  if expected_uid < 0 {
+    return true
+  }
+  match (ports.lstat_uid)(path) {
+    Some(u) => u == expected_uid
+    None => false
+  }
+}
+
+fn verify_owned_real_dir(
+  fs : FsPort,
+  ports : DedicatedCachePorts,
+  path : String,
+  expected_uid : Int,
+  expected_dev_opt : Option[Int64],
+) -> Option[FsStat] {
+  let st = match (fs.lstat)(path) {
+    Some(s) => s
+    None => return None
+  }
+  if !st.is_dir() || st.is_symlink() {
+    return None
+  }
+  match expected_dev_opt {
+    Some(dev) => if st.dev != dev { return None }
+    None => ()
+  }
+  if !uid_matches_port(ports, path, expected_uid) {
+    return None
+  }
+  Some(st)
+}
+
+/// Initializes a cooperative bounded cursor for `<home>/stillfail-ci/mbui/mbc/<2hex>/<40hex>` eviction.
+/// Returns `None` immediately (zero `$HOME` syscalls) when `!is_dedicated` or on Windows (`fs.sep == "\\"`, where `mbc_lock` is a no-op).
+pub fn begin_dedicated_mbc_cursor(
+  fs : FsPort,
+  data_dir : String,
+  is_dedicated : Bool,
+  tier : String,
+  now_ms : Int64,
+  no_gain_until_cell : Array[Int64],
+  ports : DedicatedCachePorts,
+) -> Option[DedicatedMbcCursor] {
+  if !is_dedicated || fs.sep == "\\" {
+    return None
+  }
+  let home = match (ports.homedir)() {
+    Some(h) => if h.length() > 0 { h } else { return None }
+    None => return None
+  }
+  let uid = (ports.current_uid)()
+  let home_st = match verify_owned_real_dir(fs, ports, home, uid, None) {
+    Some(s) => s
+    None => return None
+  }
+  let ci_dir = nodepath::join(fs.sep, [home, "stillfail-ci"])
+  let mbui_dir = nodepath::join(fs.sep, [ci_dir, "mbui"])
+  let mbc_dir = nodepath::join(fs.sep, [mbui_dir, "mbc"])
+  let mbc_st = match (
+    verify_owned_real_dir(fs, ports, ci_dir, uid, Some(home_st.dev)),
+    verify_owned_real_dir(fs, ports, mbui_dir, uid, Some(home_st.dev)),
+    verify_owned_real_dir(fs, ports, mbc_dir, uid, Some(home_st.dev)),
+  ) {
+    (Some(_), Some(_), Some(s)) => s
+    _ => return None
+  }
+
+  let real_data = match (fs.realpath)(data_dir) {
+    Some(r) => r
+    None => data_dir
+  }
+  let same_vol_as_data = match (fs.lstat)(real_data) {
+    Some(dst) => mbc_st.dev == dst.dev
+    None => false
+  }
+  let is_pressure = (tier == "soft" || tier == "low") && same_vol_as_data
+  let no_gain_active = no_gain_until_cell.length() > 0 && now_ms < no_gain_until_cell[0]
+  let eff_tier = if is_pressure && !no_gain_active { tier } else { "ok" }
+  let free_before_opt = if is_pressure && !no_gain_active {
+    (ports.disk_free)(data_dir)
+  } else {
+    None
+  }
+  let idle_ms = if eff_tier == "low" {
+    MBC_IDLE_LOW_MS
+  } else if eff_tier == "soft" {
+    MBC_IDLE_SOFT_MS
+  } else {
+    MBC_IDLE_OK_MS
+  }
+  let raw_buckets = match (fs.read_dir)(mbc_dir) {
+    Some(bs) => {
+      let filtered : Array[String] = []
+      for i in 0..<bs.length() {
+        if is_lower_hex_exact(bs[i], 2) {
+          filtered.push(bs[i])
+        }
+      }
+      sort_strings_asc(filtered)
+      filtered
+    }
+    None => return None
+  }
+
+  Some(DedicatedMbcCursor::{
+    tier: tier,
+    eff_tier: eff_tier,
+    now_ms: now_ms,
+    is_pressure: is_pressure,
+    no_gain_active: no_gain_active,
+    free_before_opt: free_before_opt,
+    mbc_dir: mbc_dir,
+    mbc_dev: mbc_st.dev,
+    uid: uid,
+    idle_ms: idle_ms,
+    buckets: raw_buckets,
+    bucket_idx: 0,
+    cur_bucket: "",
+    cur_bucket_path: "",
+    units: [],
+    unit_idx: 0,
+    mbc_removed: 0,
+    bytes_removed: 0L,
+    ports: ports,
+  })
+}
+
+/// Steps `DedicatedMbcCursor` by at most `max_buckets` `<2hex>` buckets and `max_units` `<40hex>` units
+/// per event-loop tick so `whole_daemon` / `rig_daemon` heartbeats never stall.
+/// Returns `Some(result)` when the pass completes, or `None` while more buckets/units remain.
+pub fn step_dedicated_mbc_cursor(
+  fs : FsPort,
+  data_dir : String,
+  cur : DedicatedMbcCursor,
+  no_gain_until_cell : Array[Int64],
+  max_buckets : Int = 4,
+  max_units : Int = 64,
+) -> Option[DedicatedCacheCleanResult] {
+  let b_limit = if max_buckets > 0 { max_buckets } else { 4 }
+  let u_limit = if max_units > 0 { max_units } else { 64 }
+  let mut buckets_opened = 0
+  let mut units_checked = 0
+
+  while true {
+    if cur.unit_idx < cur.units.length() {
+      if units_checked >= u_limit {
+        return None
+      }
+      let uname = cur.units[cur.unit_idx]
+      cur.unit_idx = cur.unit_idx + 1
+      units_checked = units_checked + 1
+
+      let upath = nodepath::join(fs.sep, [cur.cur_bucket_path, uname])
+      let ust = match verify_owned_real_dir(fs, cur.ports, upath, cur.uid, Some(cur.mbc_dev)) {
+        Some(s) => s
+        None => continue
+      }
+      if cur.now_ms - ust.mtime_ms < cur.idle_ms {
+        continue
+      }
+      let lock_path = nodepath::join(fs.sep, [cur.cur_bucket_path, uname + ".lock"])
+      match (fs.lstat)(lock_path) {
+        Some(lst) => {
+          if !lst.is_file() || lst.is_symlink() || !uid_matches_port(cur.ports, lock_path, cur.uid) {
+            continue
+          }
+        }
+        None => ()
+      }
+      match (cur.ports.try_flock)(lock_path, true) {
+        FlockProbeOutcome::Acquired(unlock_fn) => {
+          // Re-verify unit directory under the exclusive lock and NEVER unlink `.lock`
+          // (preserving POSIX inode identity for concurrent `mbc_lock` waiters).
+          match verify_owned_real_dir(fs, cur.ports, upath, cur.uid, Some(cur.mbc_dev)) {
+            Some(re_st) => {
+              if cur.now_ms - re_st.mtime_ms >= cur.idle_ms {
+                match (fs.read_dir)(upath) {
+                  Some(children) => {
+                    let mut unit_bytes : Int64 = 0L
+                    let mut valid_unit = true
+                    let verified_files : Array[String] = []
+                    for ci in 0..<children.length() {
+                      let cname = children[ci]
+                      if cname != "obj" && cname != "deps" {
+                        valid_unit = false
+                        break
+                      }
+                      let cpath = nodepath::join(fs.sep, [upath, cname])
+                      match (fs.lstat)(cpath) {
+                        Some(cst) => {
+                          if !cst.is_file() || cst.is_symlink() || cst.dev != cur.mbc_dev || !uid_matches_port(cur.ports, cpath, cur.uid) {
+                            valid_unit = false
+                            break
+                          }
+                          unit_bytes = unit_bytes + cst.size
+                          verified_files.push(cpath)
+                        }
+                        None => {
+                          valid_unit = false
+                          break
+                        }
+                      }
+                    }
+                    if valid_unit {
+                      let mut all_unlinked = true
+                      for fi in 0..<verified_files.length() {
+                        if !(fs.remove_file)(verified_files[fi]) {
+                          all_unlinked = false
+                          break
+                        }
+                      }
+                      if all_unlinked && (fs.rmdir)(upath) {
+                        cur.mbc_removed = cur.mbc_removed + 1
+                        cur.bytes_removed = cur.bytes_removed + unit_bytes
+                      }
+                    }
+                  }
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
+          unlock_fn()
+        }
+        _ => ()
+      }
+      continue
+    }
+
+    if cur.bucket_idx >= cur.buckets.length() {
+      break
+    }
+    if buckets_opened >= b_limit {
+      return None
+    }
+    let bname = cur.buckets[cur.bucket_idx]
+    cur.bucket_idx = cur.bucket_idx + 1
+    buckets_opened = buckets_opened + 1
+    let bpath = nodepath::join(fs.sep, [cur.mbc_dir, bname])
+    if verify_owned_real_dir(fs, cur.ports, bpath, cur.uid, Some(cur.mbc_dev)) is None {
+      continue
+    }
+    match (fs.read_dir)(bpath) {
+      Some(us) => {
+        let filtered : Array[String] = []
+        for ui in 0..<us.length() {
+          let u = us[ui]
+          if is_lower_hex_exact(u, 40) && sj_starts_with(u, bname) {
+            filtered.push(u)
+          }
+        }
+        cur.cur_bucket = bname
+        cur.cur_bucket_path = bpath
+        cur.units = filtered
+        cur.unit_idx = 0
+      }
+      None => ()
+    }
+  }
+
+  let mut triggered_backoff = false
+  if cur.is_pressure && !cur.no_gain_active && cur.bytes_removed >= EXTERNAL_NO_GAIN_BYTES {
+    match (cur.free_before_opt, (cur.ports.disk_free)(data_dir)) {
+      (Some(before_b), Some(after_b)) => {
+        if after_b - before_b < EXTERNAL_NO_GAIN_BYTES {
+          if no_gain_until_cell.length() > 0 {
+            no_gain_until_cell[0] = cur.now_ms + EXTERNAL_NO_GAIN_BACKOFF_MS
+          }
+          triggered_backoff = true
+        }
+      }
+      _ => ()
+    }
+  }
+
+  Some(DedicatedCacheCleanResult::{
+    tier: cur.eff_tier,
+    mbc_units_removed: cur.mbc_removed,
+    logical_bytes_removed: cur.bytes_removed,
+    no_gain_backoff_triggered: triggered_backoff,
+  })
+}
+
+/// Evicts idle rebuildable `<home>/stillfail-ci/mbui/mbc/<2hex>/<40hex>` units ONLY when `is_dedicated` is true.
+/// Strictly zero syscalls outside `<data>` when `is_dedicated == false` (`personal` role).
+pub fn clean_dedicated_caches(
+  fs : FsPort,
+  data_dir : String,
+  is_dedicated : Bool,
+  tier : String, // "ok" | "soft" | "low"
+  now_ms : Int64,
+  no_gain_until_cell : Array[Int64],
+  ports : DedicatedCachePorts,
+) -> DedicatedCacheCleanResult {
+  let cur = match begin_dedicated_mbc_cursor(fs, data_dir, is_dedicated, tier, now_ms, no_gain_until_cell, ports) {
+    Some(c) => c
+    None => return DedicatedCacheCleanResult::{
+      tier: tier,
+      mbc_units_removed: 0,
+      logical_bytes_removed: 0L,
+      no_gain_backoff_triggered: false,
+    }
+  }
+  while true {
+    match step_dedicated_mbc_cursor(fs, data_dir, cur, no_gain_until_cell, max_buckets=32, max_units=512) {
+      Some(res) => return res
+      None => ()
+    }
+  }
+  DedicatedCacheCleanResult::{
+    tier: tier,
+    mbc_units_removed: 0,
+    logical_bytes_removed: 0L,
+    no_gain_backoff_triggered: false,
+  }
+}
+
 pub struct UpkeepHooks {
   pub on_runners : Option[(Int64) -> Unit]
   pub on_jobs : Option[(Int64) -> Unit]
@@ -1128,6 +1760,9 @@ pub struct UpkeepHooks {
   pub repo_git : Option[(String, Array[String], Int64, Bool) -> (Bool, String)]
   /// Optional probe returning true when clones/worktrees are actively running (`#8900`).
   pub clones_active : Option[() -> Bool]
+  /// Optional probe returning true when host machine role is `"dedicated"`.
+  pub is_dedicated : Option[() -> Bool]
+  pub dedicated_ports : Option[DedicatedCachePorts]
 }
 
 pub fn empty_upkeep_hooks() -> UpkeepHooks {
@@ -1141,6 +1776,8 @@ pub fn empty_upkeep_hooks() -> UpkeepHooks {
     disk_probe: None,
     repo_git: None,
     clones_active: None,
+    is_dedicated: None,
+    dedicated_ports: None,
   }
 }
 
@@ -1265,6 +1902,9 @@ pub struct Upkeep {
   pub mut state_loaded : Bool
   pub mut last_repo_branches_at : Option[Int64]
   pub mut last_orphan_rooms_at : Option[Int64]
+  pub mut last_external_caches_at : Option[Int64]
+  pub external_no_gain_until : Array[Int64]
+  pub mut dedicated_cursor : Option[DedicatedMbcCursor]
   pub gc_failed : Map[String, Bool]
 }
 
@@ -1276,12 +1916,106 @@ pub fn Upkeep::new(data_dir : String, pid : Int, fs : FsPort) -> Upkeep {
     state_loaded: false,
     last_repo_branches_at: None,
     last_orphan_rooms_at: None,
+    last_external_caches_at: None,
+    external_no_gain_until: [0L],
+    dedicated_cursor: None,
     gc_failed: Map::new(),
   }
 }
 
+pub fn Upkeep::has_dedicated_cursor(self : Upkeep) -> Bool {
+  self.dedicated_cursor.is_some()
+}
+
+/// Arms an incremental `DedicatedMbcCursor` if none is running (or replaces a gentler cursor with a stricter tier).
+pub fn Upkeep::arm_dedicated_caches(
+  self : Upkeep,
+  tier : String,
+  now_ms : Int64,
+  ports : DedicatedCachePorts,
+) -> Bool {
+  let rank = fn(t : String) -> Int {
+    if t == "low" { 2 } else if t == "soft" { 1 } else { 0 }
+  }
+  match self.dedicated_cursor {
+    Some(existing) => {
+      if rank(tier) <= rank(existing.tier) {
+        return false
+      }
+    }
+    None => ()
+  }
+  self.dedicated_cursor = begin_dedicated_mbc_cursor(
+    self.fs,
+    self.data_dir,
+    true,
+    tier,
+    now_ms,
+    self.external_no_gain_until,
+    ports,
+  )
+  self.dedicated_cursor.is_some()
+}
+
+/// Steps any in-flight `DedicatedMbcCursor` cooperatively (at most `max_buckets` / `max_units` per tick).
+/// Immediately cancels `$HOME` scanning if `is_dedicated` switched to `false`.
+pub fn Upkeep::step_dedicated_caches(
+  self : Upkeep,
+  is_dedicated : Bool,
+  max_buckets : Int = 4,
+  max_units : Int = 32,
+) -> Option[DedicatedCacheCleanResult] {
+  if !is_dedicated {
+    self.dedicated_cursor = None
+    return None
+  }
+  let cur = match self.dedicated_cursor {
+    Some(c) => c
+    None => return None
+  }
+  match step_dedicated_mbc_cursor(
+    self.fs,
+    self.data_dir,
+    cur,
+    self.external_no_gain_until,
+    max_buckets=max_buckets,
+    max_units=max_units,
+  ) {
+    Some(res) => {
+      self.dedicated_cursor = None
+      Some(res)
+    }
+    None => None
+  }
+}
+
+fn Upkeep::ensure_loaded(self : Upkeep) -> Unit {
+  if !self.state_loaded {
+    let saved = read_upkeep_state(self.fs, self.data_dir)
+    match self.last_repo_branches_at {
+      None => self.last_repo_branches_at = saved.last_repo_branches_at
+      Some(_) => ()
+    }
+    match self.last_orphan_rooms_at {
+      None => self.last_orphan_rooms_at = saved.last_orphan_rooms_at
+      Some(_) => ()
+    }
+    match self.last_external_caches_at {
+      None => self.last_external_caches_at = saved.last_external_caches_at
+      Some(_) => ()
+    }
+    self.state_loaded = true
+  }
+}
+
 /// Reclaims rebuildable caches more aggressively when disk is getting full.
-pub fn Upkeep::renewables(self : Upkeep, now_ms : Int64) -> UpkeepReport {
+pub fn Upkeep::renewables(
+  self : Upkeep,
+  now_ms : Int64,
+  tier : String = "soft",
+  is_dedicated : Bool = false,
+  dedicated_ports : Option[DedicatedCachePorts] = None,
+) -> UpkeepReport {
   let thumbs_freed = cap_by_age(
     self.fs,
     nodepath::join(self.fs.sep, [self.data_dir, "thumbs"]),
@@ -1299,6 +2033,32 @@ pub fn Upkeep::renewables(self : Upkeep, now_ms : Int64) -> UpkeepReport {
     self.fs,
     nodepath::join(self.fs.sep, [self.data_dir, "transcript-marks"]),
   )
+  let mut persisted = false
+  if is_dedicated && (tier == "soft" || tier == "low") {
+    self.ensure_loaded()
+    let due = match self.last_external_caches_at {
+      None => true
+      Some(last) => now_ms - last >= EXTERNAL_CACHES_PRESSURE_MS
+    }
+    if due {
+      match dedicated_ports {
+        Some(ports) => {
+          self.last_external_caches_at = Some(now_ms)
+          let _ = self.arm_dedicated_caches(tier, now_ms, ports)
+          persisted = patch_upkeep_state(
+            self.fs,
+            self.data_dir,
+            UpkeepStatePatch::{
+              ..empty_upkeep_patch(),
+              last_external_caches_at: Some(Some(now_ms)),
+            },
+            self.pid,
+          )
+        }
+        None => ()
+      }
+    }
+  }
   UpkeepReport::{
     station_log_rotated: false,
     update_log_rotated: false,
@@ -1311,24 +2071,13 @@ pub fn Upkeep::renewables(self : Upkeep, now_ms : Int64) -> UpkeepReport {
     repo_worktrees_pruned: 0,
     repo_bundles_pruned: 0,
     job_states_pruned: 0,
-    state_persisted: false,
+    state_persisted: persisted,
   }
 }
 
 /// Starts a cooperative upkeep round. Drive with `Upkeep::step_upkeep(cur, budget)` on each tick.
 pub fn Upkeep::begin_round(self : Upkeep, now_ms : Int64, hooks : UpkeepHooks) -> UpkeepCursor {
-  if !self.state_loaded {
-    let saved = read_upkeep_state(self.fs, self.data_dir)
-    match self.last_repo_branches_at {
-      None => self.last_repo_branches_at = saved.last_repo_branches_at
-      Some(_) => ()
-    }
-    match self.last_orphan_rooms_at {
-      None => self.last_orphan_rooms_at = saved.last_orphan_rooms_at
-      Some(_) => ()
-    }
-    self.state_loaded = true
-  }
+  self.ensure_loaded()
   UpkeepCursor::{
     now_ms: now_ms,
     hooks: hooks,
@@ -1545,7 +2294,7 @@ pub fn Upkeep::step_upkeep(
         None => true
         Some(last) => cur.now_ms - last >= REPO_BRANCHES_EVERY_MS
       }
-      if due_branches {
+      if due_branches && (cur.hooks.on_repo_branches.is_some() || cur.hooks.repo_git.is_some()) {
         self.last_repo_branches_at = Some(cur.now_ms)
         patch_branches = Some(Some(cur.now_ms))
         state_changed = true
@@ -1590,6 +2339,29 @@ pub fn Upkeep::step_upkeep(
         }
       }
 
+      let mut patch_external : Option[Option[Int64]] = None
+      let dedicated = match cur.hooks.is_dedicated {
+        Some(f) => f()
+        None => false
+      }
+      if dedicated {
+        let due_ext = match self.last_external_caches_at {
+          None => true
+          Some(last) => cur.now_ms - last >= EXTERNAL_CACHES_EVERY_MS
+        }
+        if due_ext {
+          match cur.hooks.dedicated_ports {
+            Some(ports) => {
+              self.last_external_caches_at = Some(cur.now_ms)
+              patch_external = Some(Some(cur.now_ms))
+              state_changed = true
+              let _ = self.arm_dedicated_caches("ok", cur.now_ms, ports)
+            }
+            None => ()
+          }
+        }
+      }
+
       let persisted = if state_changed {
         patch_upkeep_state(
           self.fs,
@@ -1600,6 +2372,7 @@ pub fn Upkeep::step_upkeep(
             last_orphan_rooms_at: patch_orphans,
             last_full_relieve_at: None,
             last_archive_upkeep_at: None,
+            last_external_caches_at: patch_external,
           },
           self.pid,
         )
@@ -1860,8 +2633,8 @@ pub fn keep_shared_clone_packs(
   gc_ok
 }
 
-/// Runs `keep_shared_clone_packs` for every shared clone under `<data>/repos`, skipping clones in
-/// `failed` on non-daily rounds so a slow machine never repacks endlessly (`#8900`, `#8901`).
+/// Runs `keep_shared_clone_packs` for every shared clone under `<data>/repos` (up to depth 4),
+/// skipping clones in `failed` on non-daily rounds so a slow machine never repacks endlessly (`#8900`, `#8901`).
 pub fn keep_all_shared_clone_packs(
   fs : FsPort,
   data_dir : String,
@@ -1874,45 +2647,13 @@ pub fn keep_all_shared_clone_packs(
   if clones_active() {
     return ()
   }
-  let real_data = match (fs.realpath)(data_dir) {
-    Some(r) => r
-    None => return ()
-  }
-  let repos_path = nodepath::join(fs.sep, [real_data, "repos"])
-  let real_repos = match (fs.realpath)(repos_path) {
-    Some(r) => r
-    None => return ()
-  }
-  if !path_within_root(real_repos, real_data, fs.sep) {
-    return ()
-  }
-  let names = match (fs.read_dir)(real_repos) {
-    Some(ns) => ns
-    None => return ()
-  }
-  for i in 0..<names.length() {
+  let clones = discover_shared_clones(fs, data_dir)
+  for i in 0..<clones.length() {
     if clones_active() {
       return ()
     }
-    let name = names[i]
-    if name.starts_with(".") {
-      continue
-    }
-    let repo_path = nodepath::join(fs.sep, [real_repos, name])
-    match (fs.lstat)(repo_path) {
-      Some(st) => if !st.is_dir() || st.is_symlink() { continue }
-      None => continue
-    }
-    let real_repo = match (fs.realpath)(repo_path) {
-      Some(r) => r
-      None => continue
-    }
-    if !path_within_root(real_repo, real_data, fs.sep) {
-      continue
-    }
-    if (fs.stat)(nodepath::join(fs.sep, [real_repo, ".git"])) is None {
-      continue
-    }
+    let name = clones[i].name
+    let real_repo = clones[i].path
     if !daily && failed.contains(real_repo) {
       continue
     }
