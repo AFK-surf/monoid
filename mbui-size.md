@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [76a2d2766](https://github.com/AFK-surf/monoid/commit/76a2d27662fc179e5453cfea5da4ebfbd5294013) fix(ui): tighten swipe axis lock and delay touch p | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
 | [991b129c3](https://github.com/AFK-surf/monoid/commit/991b129c3bffe8991470b2dfe4d2efd50fc393e8) refactor(mbui): use named ShareChatKey, explicit l | 2.74 | 3.72 | 15.43 | 38.52 | 59.57 | 33.77 | 69.06 | 103.91 | 126.11 |
 | [c25fb8f62](https://github.com/AFK-surf/monoid/commit/c25fb8f625665f185a53c4f6544e50f1e417f462) fix(cloud): say why a socket's opening was refused | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 | [b8704c062](https://github.com/AFK-surf/monoid/commit/b8704c062d4a5600dcc1ad774d397c5769f304e3) feat(pion-station): add W17E-3A retry & compact st | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [06568399d](https://github.com/AFK-surf/monoid/commit/06568399dea9bf9ddb45fc4ea64f1b7520be2459) fix(ci): keep staged handovers for put reruns and  | 2.74 | 3.71 | 15.39 | 38.51 | 59.55 | 33.75 | 69.05 | 103.81 | 116.86 |
 | [b87c497ea](https://github.com/AFK-surf/monoid/commit/b87c497ea9240be77e404ac03ec66fe6457d8365) refactor(mbui): use named key structs for the last | 2.74 | 3.71 | 15.39 | 38.51 | 59.55 | 33.75 | 69.05 | 103.68 | 128.17 |
 | [b87c497ea](https://github.com/AFK-surf/monoid/commit/b87c497ea9240be77e404ac03ec66fe6457d8365) refactor(mbui): use named key structs for the last | 2.74 | 3.71 | 15.39 | 38.51 | 59.55 | 33.75 | 69.03 | 103.65 | 122.94 |
-| [2ad497b3a](https://github.com/AFK-surf/monoid/commit/2ad497b3a3ed3000712abba3bb4293702f546b8b) feat(pion-core): add account DB lifecycle, non-ree | 2.74 | 3.71 | 15.39 | 38.51 | 59.53 | 33.75 | 69.03 | 103.65 | 122.94 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [76a2d2766](https://github.com/AFK-surf/monoid/commit/76a2d27662fc179e5453cfea5da4ebfbd5294013) fix(ui): tighten swipe axis lock and delay touch p | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.74 |
 | [991b129c3](https://github.com/AFK-surf/monoid/commit/991b129c3bffe8991470b2dfe4d2efd50fc393e8) refactor(mbui): use named ShareChatKey, explicit l | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.74 |
 | [c25fb8f62](https://github.com/AFK-surf/monoid/commit/c25fb8f625665f185a53c4f6544e50f1e417f462) fix(cloud): say why a socket's opening was refused | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.64 |
 | [b8704c062](https://github.com/AFK-surf/monoid/commit/b8704c062d4a5600dcc1ad774d397c5769f304e3) feat(pion-station): add W17E-3A retry & compact st | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.85 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [06568399d](https://github.com/AFK-surf/monoid/commit/06568399dea9bf9ddb45fc4ea64f1b7520be2459) fix(ci): keep staged handovers for put reruns and  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.87 |
 | [b87c497ea](https://github.com/AFK-surf/monoid/commit/b87c497ea9240be77e404ac03ec66fe6457d8365) refactor(mbui): use named key structs for the last | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.72 |
 | [b87c497ea](https://github.com/AFK-surf/monoid/commit/b87c497ea9240be77e404ac03ec66fe6457d8365) refactor(mbui): use named key structs for the last | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.82 |
-| [2ad497b3a](https://github.com/AFK-surf/monoid/commit/2ad497b3a3ed3000712abba3bb4293702f546b8b) feat(pion-core): add account DB lifecycle, non-ree | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.82 |
