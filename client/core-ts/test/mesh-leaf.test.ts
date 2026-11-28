@@ -228,3 +228,65 @@ test("prepare trace records substages, cached hits, and exact stuck stage on loc
     assert.equal(formatPrepareTrace(tPost),`stuck:post-head(10004ms:lock=0)@${ingress.slice(0,8)}`);
   } finally {await run(Fiber.interrupt(following));}
 });
+
+test("coexisting old-lane peers skip inner attachment without blocking active-lane targets or policy rollouts",async()=>{
+  const events=await run(Queue.unbounded<Uint8Array|null>()),reading=await run(Queue.unbounded<void>());
+  const staleTarget="1a".repeat(32);
+  const oldPolicy=bytes(1),newPolicy=bytes(2);
+  const withPolicy=(d:IrohMeshDescriptor,policy:number[]):IrohMeshDescriptor=>({...d,binding:{...d.binding,policy}});
+  const stalePeer={binding:{...binding(26,true),policy:oldPolicy},address:{id:staleTarget,addrs:[]}};
+  let activePolicy=newPolicy;
+  let configured=0,signed=0,detached=0;
+  const makeTrace=():PrepareTrace=>({now:()=>0,stage:"enter",doneMs:-1});
+  const endpoint={
+    meshConfigure:()=>Effect.sync(()=>{configured++;return withPolicy(leaf,activePolicy);}),
+    meshRemove:()=>Effect.void,
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.sync(()=>{detached++;}),
+  } as unknown as IrohEndpoint;
+  const link={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(head:{method:string})=>Effect.gen(function*(){
+    if(head.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading,undefined);return Queue.take(events);})},cancel:()=>{}} as unknown as Reply;
+    signed++;
+    const attachment={scope:bytes(19),policy:activePolicy,issuer:{...issuer.binding,policy:activePolicy},leaf:{...leaf.binding,policy:activePolicy},target:bytes(21),id:bytes(signed),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+  const manager=new LeafLinks();
+  const following=Effect.runFork(manager.linked(`workspace/${ingress}`,link,endpoint));
+  const push=async(config:IrohMeshScope)=>{
+    Queue.offerUnsafe(events,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await run(Queue.take(reading));
+  };
+  try {
+    await run(Queue.take(reading));
+    await push({scope,transit:false,relayUrls:["https://new.invalid/"],peers:[withPolicy(issuer,newPolicy),withPolicy(destination,newPolicy),stalePeer]});
+
+    // Stale-lane peer skips before configuring an inner endpoint or asking ingress for an attachment
+    const tStale=makeTrace();
+    assert.equal(await run(manager.prepare(`workspace/${staleTarget}`,endpoint,tStale)),undefined);
+    assert.equal(formatPrepareTrace(tStale),`skip:policy-lane@${ingress.slice(0,8)}`);
+    assert.deepEqual([configured,signed,detached],[0,0,0]);
+
+    // Active-lane target configures once and attaches despite stalePeer in config.peers
+    assert.equal(await run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.deepEqual([configured,signed,detached],[1,1,0]);
+
+    // Policy rolls to lane 3 before issuer and destination publish lane-3 bindings:
+    // detach the lane-2 attachment without posting a doomed lane-3 attach to a lane-2 issuer
+    const nextPolicy=bytes(3);
+    activePolicy=nextPolicy;
+    await push({scope,transit:false,relayUrls:["https://next.invalid/"],peers:[withPolicy(issuer,newPolicy),withPolicy(destination,newPolicy),stalePeer]});
+    assert.deepEqual([configured,signed,detached],[2,1,1]);
+
+    const tMidRollout=makeTrace();
+    assert.equal(await run(manager.prepare(`workspace/${target}`,endpoint,tMidRollout)),undefined);
+    assert.equal(formatPrepareTrace(tMidRollout),`skip:policy-lane@${ingress.slice(0,8)}`);
+    assert.deepEqual([configured,signed,detached],[2,1,1]);
+
+    // Once issuer and destination publish lane-3 bindings, prepare attaches cleanly on lane 3
+    await push({scope,transit:false,relayUrls:["https://next.invalid/"],peers:[withPolicy(issuer,nextPolicy),withPolicy(destination,nextPolicy),stalePeer]});
+    assert.equal(await run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.deepEqual([configured,signed,detached],[3,2,1]);
+  } finally {await run(Fiber.interrupt(following));}
+});
