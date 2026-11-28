@@ -1430,6 +1430,14 @@ test "C accelerators: rename, decl_own_scan, extern_scan, ranks, defined_needed"
   assert_eq(e2[er2[1]:er2[2]].to_owned(), b"_M0P2")
   assert_eq(e2[er2[3]:er2[4]].to_owned(), b"_M0S2")
   assert_eq(er2[5], 1)
+  // Edge case: `$` inside an enum tag followed by `struct` must still be scanned by decl_vars
+  let e3 = b"enum a$struct bb cc;\n"
+  let er3 = c_extern_scan(e3)
+  assert_eq(er3[0], 1)
+  let dv3 = 1 + er3[0] * 2
+  assert_eq(e3[er3[dv3]:er3[dv3 + 1]].to_owned(), b"cc")
+  assert_eq(e3[er3[dv3 + 2]:er3[dv3 + 3]].to_owned(), b"bb")
+  assert_eq(er3[dv3 + 4], 0)
 
   // rank_pairs & rank_single: ordering + tie-breaking stability
   let k_text = b"bbba"
@@ -1473,4 +1481,6 @@ test "C accelerators: rename, decl_own_scan, extern_scan, ranks, defined_needed"
   assert_true(
     defined_needed_packed([b"void f(void) { int z = arr[0].inner; }"[:]], fdn) is None,
   )
+  // Edge case: `sizeof(` or `(` right at EOF must not read past buffer end
+  assert_true(defined_needed_packed([b"sizeof("[:], b"void f(void) { ("[:]], fdn) is Some(_))
 }

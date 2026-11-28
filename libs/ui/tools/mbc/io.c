@@ -1413,11 +1413,11 @@ int32_t *mbc_sort_key_indices(uint8_t *bytes, int32_t *key_at, int32_t n) {
   int32_t *tmp = (int32_t *)malloc((size_t)n * sizeof(int32_t));
   for (int32_t i = 0; i < n; i++) out[i] = i;
   int32_t *src = out, *dst = tmp;
-  for (int32_t width = 1; width < n; width *= 2) {
-    for (int32_t lo = 0; lo < n; lo += 2 * width) {
-      int32_t mid = lo + width < n ? lo + width : n;
-      int32_t hi = lo + 2 * width < n ? lo + 2 * width : n;
-      int32_t i = lo, j = mid, k = lo;
+  for (size_t width = 1; width < (size_t)n; width *= 2) {
+    for (size_t lo = 0; lo < (size_t)n; lo += 2 * width) {
+      int32_t mid = (int32_t)(lo + width < (size_t)n ? lo + width : (size_t)n);
+      int32_t hi = (int32_t)(lo + 2 * width < (size_t)n ? lo + 2 * width : (size_t)n);
+      int32_t i = (int32_t)lo, j = mid, k = (int32_t)lo;
       while (k < hi) {
         int take_left;
         if (i >= mid) {
@@ -2114,6 +2114,7 @@ int32_t *mbc_layout_matches(moonbit_bytes_t tv, int32_t start, int32_t n) {
 }
 
 static inline int32_t tag_kw_sue(const uint8_t *t, int32_t i, int32_t n) {
+  if (i < 0 || i >= n) return -1;
   int32_t k = -1;
   if (t[i] == 's' && mbc_starts_at_raw(t, i, n, "struct", 6)) k = i + 6;
   else if (t[i] == 'u' && mbc_starts_at_raw(t, i, n, "union", 5)) k = i + 5;
@@ -2124,6 +2125,7 @@ static inline int32_t tag_kw_sue(const uint8_t *t, int32_t i, int32_t n) {
 }
 
 static inline int32_t tag_kw_su(const uint8_t *t, int32_t i, int32_t n) {
+  if (i < 0 || i >= n) return -1;
   int32_t k = -1;
   if (t[i] == 's' && mbc_starts_at_raw(t, i, n, "struct", 6)) k = i + 6;
   else if (t[i] == 'u' && mbc_starts_at_raw(t, i, n, "union", 5)) k = i + 5;
@@ -3204,11 +3206,11 @@ int32_t *mbc_rank_pairs(moonbit_bytes_t k_text, int32_t *k_at, moonbit_bytes_t d
   int32_t *tmp = (int32_t *)malloc((size_t)n * sizeof(int32_t));
   for (int32_t i = 0; i < n; i++) order[i] = i;
   int32_t *src = order, *dst = tmp;
-  for (int32_t width = 1; width < n; width *= 2) {
-    for (int32_t lo = 0; lo < n; lo += 2 * width) {
-      int32_t mid = lo + width < n ? lo + width : n;
-      int32_t hi = lo + 2 * width < n ? lo + 2 * width : n;
-      int32_t i = lo, j = mid, k = lo;
+  for (size_t width = 1; width < (size_t)n; width *= 2) {
+    for (size_t lo = 0; lo < (size_t)n; lo += 2 * width) {
+      int32_t mid = (int32_t)(lo + width < (size_t)n ? lo + width : (size_t)n);
+      int32_t hi = (int32_t)(lo + 2 * width < (size_t)n ? lo + 2 * width : (size_t)n);
+      int32_t i = (int32_t)lo, j = mid, k = (int32_t)lo;
       while (k < hi) {
         int take_left;
         if (i >= mid) {
@@ -3250,11 +3252,11 @@ int32_t *mbc_rank_single(moonbit_bytes_t e_text, int32_t *e_at, int32_t n) {
   int32_t *tmp = (int32_t *)malloc((size_t)n * sizeof(int32_t));
   for (int32_t i = 0; i < n; i++) order[i] = i;
   int32_t *src = order, *dst = tmp;
-  for (int32_t width = 1; width < n; width *= 2) {
-    for (int32_t lo = 0; lo < n; lo += 2 * width) {
-      int32_t mid = lo + width < n ? lo + width : n;
-      int32_t hi = lo + 2 * width < n ? lo + 2 * width : n;
-      int32_t i = lo, j = mid, k = lo;
+  for (size_t width = 1; width < (size_t)n; width *= 2) {
+    for (size_t lo = 0; lo < (size_t)n; lo += 2 * width) {
+      int32_t mid = (int32_t)(lo + width < (size_t)n ? lo + width : (size_t)n);
+      int32_t hi = (int32_t)(lo + 2 * width < (size_t)n ? lo + 2 * width : (size_t)n);
+      int32_t i = (int32_t)lo, j = mid, k = (int32_t)lo;
       while (k < hi) {
         int take_left;
         if (i >= mid) {
@@ -3408,7 +3410,6 @@ int32_t *mbc_extern_scan(moonbit_bytes_t e) {
   int32_t *buf = stack_buf;
   size_t cap = 64, cnt = 1;
   buf[0] = 0; // nbv count (pairs)
-  int has_su = 0;
   // by_value_all (4-byte unrolled sue_trig skip)
   {
     int32_t p = 0;
@@ -3421,7 +3422,6 @@ int32_t *mbc_extern_scan(moonbit_bytes_t e) {
       if (sue_trig[c] && mbc_boundary_raw(b, p, n)) {
         int32_t j = tag_kw_sue(b, p, n);
         if (j >= 0 && j < n && start_tab[b[j]]) {
-          if (c != 'e') has_su = 1;
           int32_t en = j;
           while (en < n && ident_tab[b[en]]) en++;
           int32_t l = en;
@@ -3451,8 +3451,8 @@ int32_t *mbc_extern_scan(moonbit_bytes_t e) {
       p++;
     }
   }
-  // decl_vars (skip entirely if no struct/union keyword appeared in by_value_all pass!)
-  if (has_su) {
+  // decl_vars (unconditional 4-byte sue_trig scan for exact parity even with `$` in identifiers)
+  {
     int32_t p = 0;
     while (p < n) {
       while (p + 4 <= n && (sue_trig[b[p]] | sue_trig[b[p + 1]] | sue_trig[b[p + 2]] | sue_trig[b[p + 3]]) == 0) {
