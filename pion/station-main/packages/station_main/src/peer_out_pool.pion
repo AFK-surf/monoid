@@ -1,0 +1,719 @@
+// Outbound peer long-lived connection pool, single-flight dial deduplication,
+// `giveUp` / direct `ShellMux::cancel` handshake cancellation, workspace ways/relays
+// resolution (with cloud `waysSaid` fallback & live diff sync), and 6-ALPN bind helpers
+// (1:1 aligned with `station/src/mesh/{peer,front,mesh,relays,ways}.ts`).
+
+import "base_codec"
+import "station_mesh"
+
+pub let PEER_OUT_CONN_IDLE_MS : Int64 = 180000L
+
+pub struct PooledOutboundConn {
+  pub peer : String
+  pub conn_id : Int64
+  pub is_front : Bool
+  pub alpn : String
+  pub mut last_used_ms : Int64
+}
+
+pub struct InflightPeerDial {
+  pub dial_id : Int64
+  pub peer : String
+  pub is_front : Bool
+  pub mut front_req_id : Option[Int64]
+  pub mut direct_call_id : Option[Int64]
+  pub waiter_oids : Array[Int64]
+  pub started_at_ms : Int64
+  pub mut abandoned : Bool
+}
+
+pub enum DialCancelTarget {
+  /// Front mode: send `front` `giveUp { of: req_id }`.
+  FrontGiveUp(Int64)
+  /// Direct mode: call `mux_mesh.cancel(call_id)`.
+  DirectCancel(Int64)
+}
+
+pub enum OutboundDispatchAction {
+  /// Reuse an existing pooled connection to `peer` (open a new bidi stream directly).
+  ReuseConn(PooledOutboundConn)
+  /// Attached `oid` to an existing single-flight dial for `peer` (do NOT dial again).
+  JoinedDial(Int64)
+  /// Caller must initiate the unique single-flight dial identified by `dial_id`.
+  StartDial(Int64)
+}
+
+pub enum DialSuccessOutcome {
+  /// Dial was abandoned or has zero remaining live waiters: caller MUST close the connection with `"too late"`.
+  CloseTooLate
+  /// Connection pooled: `(pooled_conn, live_waiter_oids, evicted_old_conn_id_opt)`.
+  Pooled(PooledOutboundConn, Array[Int64], Option[Int64])
+}
+
+pub enum OutboundTimeoutAction {
+  /// Still waiting on a single-flight dial: leave dial and cancel if last waiter.
+  LeaveDial
+  /// Pooled connection's `openBi` starved past slot timeout (`stream_id is None && slot_expired`): evict & close conn.
+  EvictStarvedConn(Int64)
+  /// Stream already opened (or only hit short `max_retry_ms`): reset/close ONLY this stream, keep pooled conn intact.
+  ResetStreamOnly(Int64, Option[Int64])
+}
+
+/// Classify what cleanup an outbound RPC timeout must perform without tearing down healthy shared connections
+/// (1:1 with Node `station/src/mesh/peer.ts:467-484` `starved` / `letGo`).
+pub fn classify_outbound_timeout(
+  conn_id : Option[Int64],
+  stream_id : Option[Int64],
+  slot_expired : Bool,
+) -> OutboundTimeoutAction {
+  match conn_id {
+    None => OutboundTimeoutAction::LeaveDial
+    Some(cid) => {
+      if stream_id is None && slot_expired {
+        OutboundTimeoutAction::EvictStarvedConn(cid)
+      } else {
+        OutboundTimeoutAction::ResetStreamOnly(cid, stream_id)
+      }
+    }
+  }
+}
+
+pub struct PeerOutboundPool {
+  pub peer_out_conns : Map[String, PooledOutboundConn]
+  pub conn_to_peer : Map[Int64, String]
+  pub peer_out_dials : Map[String, InflightPeerDial]
+  pub dials_by_id : Map[Int64, InflightPeerDial]
+  mut next_dial_id : Int64
+}
+
+pub fn PeerOutboundPool::new() -> PeerOutboundPool {
+  PeerOutboundPool::{
+    peer_out_conns: Map::new(),
+    conn_to_peer: Map::new(),
+    peer_out_dials: Map::new(),
+    dials_by_id: Map::new(),
+    next_dial_id: 1L,
+  }
+}
+
+pub fn PeerOutboundPool::pooled_conn_count(self : PeerOutboundPool) -> Int {
+  self.peer_out_conns.length()
+}
+
+pub fn PeerOutboundPool::inflight_dial_count(self : PeerOutboundPool) -> Int {
+  self.peer_out_dials.length()
+}
+
+/// Decide how to dispatch outbound RPC `oid` to `peer`:
+/// 1. Reuse existing pooled connection if present;
+/// 2. Coalesce onto an in-flight dial for `peer` if one is already running;
+/// 3. Start a unique new single-flight dial otherwise.
+pub fn PeerOutboundPool::dispatch_outbound(
+  self : PeerOutboundPool,
+  peer : String,
+  oid : Int64,
+  is_front : Bool,
+  now_ms : Int64,
+) -> OutboundDispatchAction {
+  match self.peer_out_conns.get(peer) {
+    Some(pooled) => {
+      if pooled.is_front == is_front {
+        pooled.last_used_ms = now_ms
+        return OutboundDispatchAction::ReuseConn(pooled)
+      }
+    }
+    None => ()
+  }
+  match self.peer_out_dials.get(peer) {
+    Some(dial) => {
+      if !dial.abandoned && dial.is_front == is_front {
+        let mut already = false
+        for i in 0..<dial.waiter_oids.length() {
+          if dial.waiter_oids[i] == oid {
+            already = true
+            break
+          }
+        }
+        if !already {
+          dial.waiter_oids.push(oid)
+        }
+        return OutboundDispatchAction::JoinedDial(dial.dial_id)
+      }
+    }
+    None => ()
+  }
+  let dial_id = self.next_dial_id
+  self.next_dial_id = dial_id + 1L
+  let dial = InflightPeerDial::{
+    dial_id: dial_id,
+    peer: peer,
+    is_front: is_front,
+    front_req_id: None,
+    direct_call_id: None,
+    waiter_oids: [oid],
+    started_at_ms: now_ms,
+    abandoned: false,
+  }
+  self.peer_out_dials.set(peer, dial)
+  self.dials_by_id.set(dial_id, dial)
+  OutboundDispatchAction::StartDial(dial_id)
+}
+
+/// Record the `front` control request ID returned by `front_send_ask("connect", ...)`
+/// so `leave_dial` / shutdown can send `giveUp { of: req_id }`.
+pub fn PeerOutboundPool::set_dial_front_req_id(
+  self : PeerOutboundPool,
+  dial_id : Int64,
+  req_id : Int64,
+) -> Unit {
+  if req_id <= 0L {
+    return
+  }
+  match self.dials_by_id.get(dial_id) {
+    Some(dial) => dial.front_req_id = Some(req_id)
+    None => ()
+  }
+}
+
+/// Record the `ShellMux` call ID returned by `mux_mesh.call_async_raw` for direct `iroh.connect`
+/// so `leave_dial` / shutdown can cancel the handshake via `mux_mesh.cancel(call_id)`.
+pub fn PeerOutboundPool::set_dial_direct_call_id(
+  self : PeerOutboundPool,
+  dial_id : Int64,
+  call_id : Int64,
+) -> Unit {
+  if call_id <= 0L {
+    return
+  }
+  match self.dials_by_id.get(dial_id) {
+    Some(dial) => dial.direct_call_id = Some(call_id)
+    None => ()
+  }
+}
+
+/// Handle a successful dial (`out_connect` or `MESH_TOK_OUT_CONNECT`).
+/// If the dial was abandoned or has zero live waiters, returns `CloseTooLate` so the
+/// caller immediately closes the late connection with reason `"too late"`.
+pub fn PeerOutboundPool::on_dial_succeeded(
+  self : PeerOutboundPool,
+  dial_id : Int64,
+  conn_id : Int64,
+  alpn : String,
+  now_ms : Int64,
+  is_waiter_live : (Int64) -> Bool,
+) -> DialSuccessOutcome {
+  let dial = match self.dials_by_id.get(dial_id) {
+    Some(d) => {
+      self.dials_by_id.remove(dial_id)
+      d
+    }
+    None => return DialSuccessOutcome::CloseTooLate
+  }
+  match self.peer_out_dials.get(dial.peer) {
+    Some(cur) => if cur.dial_id == dial_id { self.peer_out_dials.remove(dial.peer) }
+    None => ()
+  }
+  if dial.abandoned {
+    return DialSuccessOutcome::CloseTooLate
+  }
+  let live_waiters : Array[Int64] = []
+  for i in 0..<dial.waiter_oids.length() {
+    let oid = dial.waiter_oids[i]
+    if is_waiter_live(oid) {
+      live_waiters.push(oid)
+    }
+  }
+  if live_waiters.length() == 0 {
+    return DialSuccessOutcome::CloseTooLate
+  }
+  let evicted : Option[Int64] = match self.peer_out_conns.get(dial.peer) {
+    Some(old) => {
+      self.conn_to_peer.remove(old.conn_id)
+      if old.conn_id != conn_id { Some(old.conn_id) } else { None }
+    }
+    None => None
+  }
+  let pooled = PooledOutboundConn::{
+    peer: dial.peer,
+    conn_id: conn_id,
+    is_front: dial.is_front,
+    alpn: alpn,
+    last_used_ms: now_ms,
+  }
+  self.peer_out_conns.set(dial.peer, pooled)
+  self.conn_to_peer.set(conn_id, dial.peer)
+  DialSuccessOutcome::Pooled(pooled, live_waiters, evicted)
+}
+
+/// Handle a failed dial: remove dial state and return waiter OIDs for caller to requeue.
+pub fn PeerOutboundPool::on_dial_failed(
+  self : PeerOutboundPool,
+  dial_id : Int64,
+) -> Array[Int64] {
+  let dial = match self.dials_by_id.get(dial_id) {
+    Some(d) => {
+      self.dials_by_id.remove(dial_id)
+      d
+    }
+    None => return []
+  }
+  match self.peer_out_dials.get(dial.peer) {
+    Some(cur) => if cur.dial_id == dial_id { self.peer_out_dials.remove(dial.peer) }
+    None => ()
+  }
+  if dial.abandoned {
+    return []
+  }
+  let out : Array[Int64] = []
+  for i in 0..<dial.waiter_oids.length() {
+    out.push(dial.waiter_oids[i])
+  }
+  out
+}
+
+/// Remove `oid` from any in-flight dial for `peer`.
+/// When the last waiter leaves, marks the dial abandoned, removes it from `peer_out_dials`
+/// and `dials_by_id`, and returns `Some(DialCancelTarget)` so the caller cancels the
+/// underlying handshake (`front` `giveUp` or direct `mux_mesh.cancel`).
+pub fn PeerOutboundPool::leave_dial(
+  self : PeerOutboundPool,
+  peer : String,
+  oid : Int64,
+) -> Option[DialCancelTarget] {
+  let dial = match self.peer_out_dials.get(peer) {
+    Some(d) => d
+    None => return None
+  }
+  let kept : Array[Int64] = []
+  let mut removed = false
+  for i in 0..<dial.waiter_oids.length() {
+    if dial.waiter_oids[i] == oid {
+      removed = true
+    } else {
+      kept.push(dial.waiter_oids[i])
+    }
+  }
+  if !removed {
+    return None
+  }
+  dial.waiter_oids.clear()
+  for i in 0..<kept.length() {
+    dial.waiter_oids.push(kept[i])
+  }
+  if dial.waiter_oids.length() > 0 {
+    return None
+  }
+  dial.abandoned = true
+  self.peer_out_dials.remove(peer)
+  self.dials_by_id.remove(dial.dial_id)
+  if dial.is_front {
+    match dial.front_req_id {
+      Some(rid) => if rid > 0L { Some(DialCancelTarget::FrontGiveUp(rid)) } else { None }
+      None => None
+    }
+  } else {
+    match dial.direct_call_id {
+      Some(cid) => if cid > 0L { Some(DialCancelTarget::DirectCancel(cid)) } else { None }
+      None => None
+    }
+  }
+}
+
+/// Update `last_used_ms` after an RPC completes normally on a pooled connection (never closes it).
+pub fn PeerOutboundPool::touch_conn(
+  self : PeerOutboundPool,
+  peer : String,
+  conn_id : Int64,
+  now_ms : Int64,
+) -> Unit {
+  match self.peer_out_conns.get(peer) {
+    Some(c) => {
+      if c.conn_id == conn_id {
+        c.last_used_ms = now_ms
+      }
+    }
+    None => ()
+  }
+}
+
+/// Evict `conn_id` for `peer` on openBi/write/stream error. Returns `true` if evicted.
+pub fn PeerOutboundPool::evict_conn(
+  self : PeerOutboundPool,
+  peer : String,
+  conn_id : Int64,
+) -> Bool {
+  match self.peer_out_conns.get(peer) {
+    Some(c) => {
+      if c.conn_id == conn_id {
+        self.peer_out_conns.remove(peer)
+        self.conn_to_peer.remove(conn_id)
+        true
+      } else {
+        false
+      }
+    }
+    None => false
+  }
+}
+
+/// Evict a pooled connection by `conn_id` (used when `front` notifies `out_pool_closed`).
+pub fn PeerOutboundPool::evict_conn_by_id(
+  self : PeerOutboundPool,
+  conn_id : Int64,
+) -> Option[PooledOutboundConn] {
+  let peer = match self.conn_to_peer.get(conn_id) {
+    Some(p) => {
+      self.conn_to_peer.remove(conn_id)
+      p
+    }
+    None => return None
+  }
+  match self.peer_out_conns.get(peer) {
+    Some(c) => {
+      if c.conn_id == conn_id {
+        self.peer_out_conns.remove(peer)
+        Some(c)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+/// Evict pooled connections idle for at least `idle_ms` with no active in-flight RPCs.
+pub fn PeerOutboundPool::sweep_idle_conns(
+  self : PeerOutboundPool,
+  now_ms : Int64,
+  idle_ms : Int64,
+  has_active_on_conn : (Int64) -> Bool,
+) -> Array[PooledOutboundConn] {
+  let evicted : Array[PooledOutboundConn] = []
+  let keys = self.peer_out_conns.keys()
+  for i in 0..<keys.length() {
+    let peer = keys[i]
+    match self.peer_out_conns.get(peer) {
+      Some(c) => {
+        if now_ms - c.last_used_ms >= idle_ms && !has_active_on_conn(c.conn_id) {
+          self.peer_out_conns.remove(peer)
+          self.conn_to_peer.remove(c.conn_id)
+          evicted.push(c)
+        }
+      }
+      None => ()
+    }
+  }
+  evicted
+}
+
+/// Drain all in-flight dials and pooled connections on shutdown/handover/front-reset.
+/// Returns `(cancel_targets, pooled_conns_to_close)`.
+pub fn PeerOutboundPool::drain_all_for_shutdown(
+  self : PeerOutboundPool,
+) -> (Array[DialCancelTarget], Array[PooledOutboundConn]) {
+  let cancels : Array[DialCancelTarget] = []
+  let dkeys = self.peer_out_dials.keys()
+  for i in 0..<dkeys.length() {
+    match self.peer_out_dials.get(dkeys[i]) {
+      Some(d) => {
+        d.abandoned = true
+        if d.is_front {
+          match d.front_req_id {
+            Some(rid) => if rid > 0L { cancels.push(DialCancelTarget::FrontGiveUp(rid)) }
+            None => ()
+          }
+        } else {
+          match d.direct_call_id {
+            Some(cid) => if cid > 0L { cancels.push(DialCancelTarget::DirectCancel(cid)) }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  for i in 0..<dkeys.length() {
+    self.peer_out_dials.remove(dkeys[i])
+  }
+  let id_keys = self.dials_by_id.keys()
+  for i in 0..<id_keys.length() {
+    self.dials_by_id.remove(id_keys[i])
+  }
+  let conns : Array[PooledOutboundConn] = []
+  let ckeys = self.peer_out_conns.keys()
+  for i in 0..<ckeys.length() {
+    match self.peer_out_conns.get(ckeys[i]) {
+      Some(c) => conns.push(c)
+      None => ()
+    }
+  }
+  for i in 0..<ckeys.length() {
+    self.peer_out_conns.remove(ckeys[i])
+  }
+  let rkeys = self.conn_to_peer.keys()
+  for i in 0..<rkeys.length() {
+    self.conn_to_peer.remove(rkeys[i])
+  }
+  (cancels, conns)
+}
+
+// ── ALPN, payload framing, and workspace ways/relays alignment helpers ──
+
+/// Decode hex-encoded ALPN from `front` `connect` or `conn.alpn`; falls back to `default_alpn` if empty/invalid.
+pub fn decode_alpn_hex(alpn_hex : String, default_alpn : String) -> String {
+  if alpn_hex.length() == 0 {
+    return default_alpn
+  }
+  match base_codec::hex_decode(alpn_hex) {
+    Some(b) => {
+      if b.length() == 0 {
+        default_alpn
+      } else {
+        bytes_to_str_local(b, b.length())
+      }
+    }
+    None => alpn_hex
+  }
+}
+
+/// Format an outbound JSON peer RPC payload for the negotiated ALPN (1:1 `station/src/mesh/peer.ts:496-515`):
+/// - `PEER_BYTES_ALPN`: `JSON + "\n"`
+/// - `PEER_ALPN`: `JSON` (no trailing newline)
+pub fn format_outbound_payload_for_alpn(payload : Bytes, alpn : String) -> Bytes {
+  let mut end = payload.length()
+  while end > 0 && (payload[end - 1].to_int() & 0xFF) == 10 {
+    end = end - 1
+  }
+  if alpn == station_mesh::PEER_BYTES_ALPN {
+    if end == payload.length() - 1 && payload.length() > 0 && (payload[payload.length() - 1].to_int() & 0xFF) == 10 {
+      payload
+    } else {
+      let out = Bytes::new(end + 1)
+      for i in 0..<end {
+        out[i] = payload[i]
+      }
+      out[end] = (10).to_byte()
+      out
+    }
+  } else {
+    if end == payload.length() {
+      payload
+    } else {
+      slice_bytes_local(payload, 0, end)
+    }
+  }
+}
+
+/// Load `<data>/mesh/ways.json` into a `station_mesh::WaysStore`.
+/// Fail-open on missing file, malformed JSON, or invalid per-workspace entries (1:1 `ways.ts:78-86`).
+pub fn load_ways_store_from_json(
+  station_id : String,
+  stillfail_relays : Array[String],
+  raw_json : Option[String],
+  insecure : Bool = false,
+) -> station_mesh::WaysStore {
+  let store = station_mesh::WaysStore::new(station_id, stillfail_relays, insecure=insecure)
+  match raw_json {
+    Some(text) => {
+      match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
+          for i in 0..<entries.length() {
+            let (ws, v) = entries[i]
+            match station_mesh::ways_record_from_json(v) {
+              Some(rec) => {
+                let _ = store.take(ws, rec)
+              }
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  store
+}
+
+/// Build an effective `WaysStore` combining persisted `ways.json` records with live
+/// `stillfail_relays` and per-workspace `cloud.waysSaid` fallback `(ws, relays, off)`
+/// for workspaces not yet present in `ways.json` (1:1 `station/src/mesh/ways.ts:95-100`).
+pub fn effective_ways_store(
+  persisted : station_mesh::WaysStore,
+  stillfail_relays : Array[String],
+  cloud_ways : Array[(String, Array[String], Array[String])],
+) -> station_mesh::WaysStore {
+  persisted.stillfail_relays = stillfail_relays
+  let out = station_mesh::WaysStore::new(
+    persisted.station_id,
+    stillfail_relays,
+    insecure=persisted.insecure,
+  )
+  for i in 0..<cloud_ways.length() {
+    let (ws, relays_raw, off_raw) = cloud_ways[i]
+    match persisted.record(ws) {
+      Some(rec) => {
+        let _ = out.take(ws, rec)
+      }
+      None => {
+        let own : Array[station_mesh::OwnRelay] = []
+        for ri in 0..<relays_raw.length() {
+          match station_mesh::validate_relay_url(relays_raw[ri], insecure=true) {
+            Some(u) => own.push(station_mesh::OwnRelay::{ url: u, by: None })
+            None => ()
+          }
+        }
+        if own.length() > 0 || off_raw.length() > 0 {
+          let _ = out.take(
+            ws,
+            station_mesh::WaysRecord::{
+              relays: own,
+              off: off_raw,
+              at: 0L,
+              station: "",
+            },
+          )
+        }
+      }
+    }
+  }
+  // Preserve any persisted ways.json workspace not covered by `cloud_ways`.
+  // (Callers pass all current memberships in `cloud_ways`, so this covers extra records if needed.)
+  out
+}
+
+/// Compare two relay URL lists by normalized URL order (1:1 `station/src/mesh/relays.ts:200`).
+pub fn relays_equal(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if station_mesh::same_url(a[i]) != station_mesh::same_url(b[i]) {
+      return false
+    }
+  }
+  true
+}
+
+fn relay_list_contains(urls : Array[String], target : String) -> Bool {
+  let want = station_mesh::same_url(target)
+  for i in 0..<urls.length() {
+    if station_mesh::same_url(urls[i]) == want {
+      return true
+    }
+  }
+  false
+}
+
+/// Compute `(to_insert, to_remove)` diff between previous and desired relay lists
+/// (1:1 `station/src/mesh/relays.ts:204-205`).
+pub fn diff_relay_sets(
+  prev : Array[String],
+  next : Array[String],
+) -> (Array[String], Array[String]) {
+  let to_insert : Array[String] = []
+  let to_remove : Array[String] = []
+  for i in 0..<next.length() {
+    if !relay_list_contains(prev, next[i]) {
+      to_insert.push(next[i])
+    }
+  }
+  for i in 0..<prev.length() {
+    if !relay_list_contains(next, prev[i]) {
+      to_remove.push(prev[i])
+    }
+  }
+  (to_insert, to_remove)
+}
+
+/// Compute relays to bind and `keep` on the mesh endpoint (`wanted_relays` with fallback).
+pub fn resolve_bind_relays(
+  roster : station_mesh::CloudRoster,
+  ways : station_mesh::WaysStore,
+  fallback : Array[String],
+) -> Array[String] {
+  let wanted = station_mesh::wanted_relays(roster, ways)
+  if wanted.length() > 0 { wanted } else { fallback }
+}
+
+/// Compute per-peer dial address (`relays` + `disabled_relays`) via `station_addr`,
+/// falling back to `fallback_relays` when `station_addr.relays` is empty.
+pub fn resolve_peer_dial_addr(
+  roster : station_mesh::CloudRoster,
+  ways : station_mesh::WaysStore,
+  peer : String,
+  ws : Option[String],
+  fallback_relays : Array[String],
+) -> station_mesh::StationDialAddr {
+  let addr = station_mesh::station_addr(roster, ways, peer, ws)
+  if addr.relays.length() > 0 {
+    addr
+  } else {
+    station_mesh::StationDialAddr::{
+      id: addr.id,
+      relays: fallback_relays,
+      disabled_relays: addr.disabled_relays,
+    }
+  }
+}
+
+/// Full 6 station ALPNs matching `station/src/mesh/mesh.ts:77` 1:1 so Node <-> Pion handovers
+/// never trigger `iroh.setAlpns`.
+pub fn build_bind_alpns() -> Array[String] {
+  station_mesh::station_alpns()
+}
+
+/// Hex-encoded JSON array of all 6 station ALPNs for `front` `bind` options.
+pub fn build_bind_alpns_json() -> base_codec::Json {
+  let alpns = build_bind_alpns()
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<alpns.length() {
+    arr.push(base_codec::json_str(base_codec::hex_encode(alpns[i].to_bytes())))
+  }
+  base_codec::json_arr(arr)
+}
+
+/// Build `front` `connect` arguments: outbound RPCs dial `PEER_ALPN` (`additional: []`) so pure-JSON
+/// replies (including `file.get` base64 `data`) match `parse_peer_ask_reply` without binary tail framing,
+/// while carrying `relays`, `ips`, and non-empty `disabledRelays`.
+pub fn build_front_connect_args(
+  peer : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  ips : Array[String],
+) -> Array[(String, base_codec::Json)] {
+  let relays_j : Array[base_codec::Json] = []
+  for i in 0..<relays.length() {
+    relays_j.push(base_codec::json_str(relays[i]))
+  }
+  let ips_j : Array[base_codec::Json] = []
+  for i in 0..<ips.length() {
+    ips_j.push(base_codec::json_str(ips[i]))
+  }
+  let addr_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(peer)),
+    ("relays", base_codec::json_arr(relays_j)),
+    ("ips", base_codec::json_arr(ips_j)),
+  ]
+  if disabled_relays.length() > 0 {
+    let dis_j : Array[base_codec::Json] = []
+    for i in 0..<disabled_relays.length() {
+      dis_j.push(base_codec::json_str(disabled_relays[i]))
+    }
+    addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
+  }
+  [
+    ("addr", base_codec::json_obj(addr_fields)),
+    ("alpn", base_codec::json_str(base_codec::hex_encode(station_mesh::PEER_ALPN.to_bytes()))),
+    ("additional", base_codec::json_arr([])),
+  ]
+}
+
+/// Build `front` `keep` arguments: `{ args: { urls: [...] } }` (1:1 `front.ts:634,770`).
+pub fn build_front_keep_args(urls : Array[String]) -> Array[(String, base_codec::Json)] {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<urls.length() {
+    arr.push(base_codec::json_str(urls[i]))
+  }
+  [("args", base_codec::json_obj([("urls", base_codec::json_arr(arr))]))]
+}

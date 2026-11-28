@@ -601,6 +601,7 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
     OutboundTell::{
       ask_id: 1L,
       peer: "peer-offline",
+      ws: None,
       method: "thread.classify",
       ref_id: "",
       payload: Bytes::new(0),
@@ -613,6 +614,7 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
     OutboundTell::{
       ask_id: 2L,
       peer: "peer-default",
+      ws: None,
       method: "thread.classify",
       ref_id: "",
       payload: Bytes::new(0),

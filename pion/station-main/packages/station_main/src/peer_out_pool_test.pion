@@ -1,0 +1,329 @@
+// Deterministic unit tests for Wave 17I (`peer_out_pool.pion` & `daemon_core.pion`):
+// - Outbound peer connection pooling & reuse without re-dialing
+// - Single-flight dial deduplication across concurrent RPCs to the same peer
+// - `giveUp` (front) & `mux_mesh.cancel` (direct) triggered strictly when the last waiter leaves
+// - Late `connect` completion after abandon / zero live waiters -> `CloseTooLate`
+// - Single RPC timeout resets only its stream (preserving shared pooled conn); only `openBi` starvation evicts conn
+// - Normal RPC completion keeps pooled connection alive (`touch_conn`), error / remote close / 180s idle evicts
+// - Shutdown / handover drains all in-flight dials (front & direct) and pooled connections
+// - Outbound `PEER_ALPN` (`additional: []`) + full 6 inbound bind ALPNs + `<data>/mesh/ways.json` + cloud `waysSaid` fallback + live relay diff sync
+
+import "base_codec"
+import "station_mesh"
+
+test "peer_out_pool: single-flight dial coalesces concurrent RPCs and reuses pooled conn without closing" {
+  let pool = PeerOutboundPool::new()
+
+  // Three concurrent RPCs to peer-A: only the first starts a dial; the next two coalesce.
+  let d1 = match pool.dispatch_outbound("peer-A", 101L, true, 1000L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("first dispatch must start a dial")
+  }
+  match pool.dispatch_outbound("peer-A", 102L, true, 1005L) {
+    OutboundDispatchAction::JoinedDial(id) => assert_true(id == d1, "second RPC joins dial d1")
+    _ => panic("second dispatch must join in-flight dial")
+  }
+  match pool.dispatch_outbound("peer-A", 103L, true, 1010L) {
+    OutboundDispatchAction::JoinedDial(id) => assert_true(id == d1, "third RPC joins dial d1")
+    _ => panic("third dispatch must join in-flight dial")
+  }
+  assert_true(pool.inflight_dial_count() == 1, "exactly one in-flight dial for peer-A")
+  assert_true(pool.pooled_conn_count() == 0, "no pooled conn before dial completes")
+
+  // Dial succeeds while oid=102 was cancelled; live waiters 101 and 103 both get openBi on conn 500.
+  match pool.on_dial_succeeded(d1, 500L, station_mesh::PEER_ALPN, 1200L, fn(oid) { oid != 102L }) {
+    DialSuccessOutcome::Pooled(pooled, waiters, evicted) => {
+      assert_true(pooled.conn_id == 500L, "pooled conn_id == 500")
+      assert_str_eq(pooled.alpn, station_mesh::PEER_ALPN)
+      assert_true(evicted is None, "no prior conn evicted")
+      assert_true(waiters.length() == 2 && waiters[0] == 101L && waiters[1] == 103L, "live waiters [101, 103]")
+    }
+    _ => panic("expected Pooled outcome")
+  }
+  assert_true(pool.inflight_dial_count() == 0, "dial cleared after completion")
+  assert_true(pool.pooled_conn_count() == 1, "conn pooled")
+
+  // Normal RPC completion updates last_used_ms and keeps conn in pool (never closes).
+  pool.touch_conn("peer-A", 500L, 2500L)
+  assert_true(pool.pooled_conn_count() == 1, "conn stays pooled after normal RPC completion")
+
+  // Next RPC to peer-A reuses conn 500 directly with zero new dial.
+  match pool.dispatch_outbound("peer-A", 104L, true, 3000L) {
+    OutboundDispatchAction::ReuseConn(c) => {
+      assert_true(c.conn_id == 500L, "reuses pooled conn 500")
+      assert_true(c.last_used_ms == 3000L, "last_used_ms updated on reuse")
+    }
+    _ => panic("expected ReuseConn on subsequent RPC")
+  }
+  assert_true(pool.inflight_dial_count() == 0, "no dial started when reusing pooled conn")
+}
+
+test "peer_out_pool: last waiter leaving triggers front giveUp or direct cancel and late connect closes too late" {
+  let pool = PeerOutboundPool::new()
+
+  // Front mode dial with 2 waiters.
+  let d1 = match pool.dispatch_outbound("peer-B", 201L, true, 1000L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("expected StartDial")
+  }
+  pool.set_dial_front_req_id(d1, 77L)
+  match pool.dispatch_outbound("peer-B", 202L, true, 1010L) {
+    OutboundDispatchAction::JoinedDial(id) => assert_true(id == d1, "joined dial d1")
+    _ => panic("expected JoinedDial")
+  }
+
+  // First waiter leaves -> dial still has waiter 202, must NOT cancel yet.
+  assert_true(pool.leave_dial("peer-B", 201L) is None, "non-last waiter leaving must not trigger giveUp")
+  assert_true(pool.inflight_dial_count() == 1, "dial stays active while waiter 202 remains")
+
+  // Last waiter leaves -> must mark abandoned, remove dial, and return FrontGiveUp(77).
+  match pool.leave_dial("peer-B", 202L) {
+    Some(DialCancelTarget::FrontGiveUp(req_id)) => assert_true(req_id == 77L, "last waiter leaving returns FrontGiveUp(77)")
+    _ => panic("expected Some(FrontGiveUp(77))")
+  }
+  assert_true(pool.inflight_dial_count() == 0, "abandoned dial removed from peer_out_dials")
+
+  // Late connect reply for abandoned dial d1 must return CloseTooLate and not populate pool.
+  match pool.on_dial_succeeded(d1, 900L, station_mesh::PEER_ALPN, 5000L, fn(_oid) { true }) {
+    DialSuccessOutcome::CloseTooLate => ()
+    _ => panic("late connect after giveUp must return CloseTooLate")
+  }
+  assert_true(pool.pooled_conn_count() == 0, "late connect must not be pooled")
+
+  // Direct mode dial with 1 waiter -> leaving returns DirectCancel(call_id).
+  let d_dir = match pool.dispatch_outbound("peer-Direct", 250L, false, 5500L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("expected StartDial for direct mode")
+  }
+  pool.set_dial_direct_call_id(d_dir, 4040L)
+  match pool.leave_dial("peer-Direct", 250L) {
+    Some(DialCancelTarget::DirectCancel(cid)) => assert_true(cid == 4040L, "direct last waiter returns DirectCancel(4040)")
+    _ => panic("expected Some(DirectCancel(4040))")
+  }
+  match pool.on_dial_succeeded(d_dir, 902L, station_mesh::PEER_ALPN, 5600L, fn(_oid) { true }) {
+    DialSuccessOutcome::CloseTooLate => ()
+    _ => panic("late direct connect after cancel must return CloseTooLate")
+  }
+
+  // Zero live waiters before dial returns (without leave_dial) -> CloseTooLate.
+  let d2 = match pool.dispatch_outbound("peer-B", 203L, true, 6000L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("expected fresh dial d2 after previous abandoned")
+  }
+  match pool.on_dial_succeeded(d2, 901L, station_mesh::PEER_ALPN, 6500L, fn(_oid) { false }) {
+    DialSuccessOutcome::CloseTooLate => ()
+    _ => panic("zero live waiters must return CloseTooLate")
+  }
+  assert_true(pool.pooled_conn_count() == 0, "zero-waiter conn must not be pooled")
+}
+
+test "peer_out_pool: single RPC timeout resets stream only, openBi starvation evicts conn, and shutdown drains both modes" {
+  // P1-2 / P2-9: classify_outbound_timeout never evicts a shared pooled conn on single-stream timeout.
+  match classify_outbound_timeout(None, None, true) {
+    OutboundTimeoutAction::LeaveDial => ()
+    _ => panic("conn_id=None must LeaveDial")
+  }
+  match classify_outbound_timeout(Some(500L), Some(42L), true) {
+    OutboundTimeoutAction::ResetStreamOnly(cid, Some(sid)) => {
+      assert_true(cid == 500L && sid == 42L, "30s timeout with active stream resets stream 42 only, keeps conn 500")
+    }
+    _ => panic("expected ResetStreamOnly for active stream timeout")
+  }
+  match classify_outbound_timeout(Some(500L), None, false) {
+    OutboundTimeoutAction::ResetStreamOnly(cid, None) => {
+      assert_true(cid == 500L, "short max_retry_ms timeout before 30s does not evict conn")
+    }
+    _ => panic("expected ResetStreamOnly for non-slot timeout")
+  }
+  match classify_outbound_timeout(Some(500L), None, true) {
+    OutboundTimeoutAction::EvictStarvedConn(cid) => {
+      assert_true(cid == 500L, "openBi starvation (stream_id=None && slot_expired) evicts conn 500")
+    }
+    _ => panic("expected EvictStarvedConn on openBi starvation")
+  }
+
+  let pool = PeerOutboundPool::new()
+
+  // Pool conn 601 for peer-C and 602 for peer-D.
+  let dc = match pool.dispatch_outbound("peer-C", 301L, true, 1000L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("expected StartDial for peer-C")
+  }
+  match pool.on_dial_succeeded(dc, 601L, station_mesh::PEER_ALPN, 1100L, fn(_) { true }) {
+    DialSuccessOutcome::Pooled(_, _, _) => ()
+    _ => panic("expected Pooled for peer-C")
+  }
+  let dd = match pool.dispatch_outbound("peer-D", 302L, true, 1000L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("expected StartDial for peer-D")
+  }
+  match pool.on_dial_succeeded(dd, 602L, station_mesh::PEER_ALPN, 1100L, fn(_) { true }) {
+    DialSuccessOutcome::Pooled(_, _, _) => ()
+    _ => panic("expected Pooled for peer-D")
+  }
+
+  // Error eviction on peer-C removes only 601.
+  assert_true(pool.evict_conn("peer-C", 601L), "evict_conn returns true")
+  assert_true(!pool.evict_conn("peer-C", 601L), "second evict_conn is idempotent false")
+  assert_true(pool.pooled_conn_count() == 1, "peer-D remains pooled")
+
+  // Remote out_pool_closed evicts peer-D by conn_id.
+  match pool.evict_conn_by_id(602L) {
+    Some(c) => assert_str_eq(c.peer, "peer-D")
+    None => panic("expected evict_conn_by_id(602) to find peer-D")
+  }
+  assert_true(pool.pooled_conn_count() == 0, "pool empty after remote close")
+
+  // Idle sweep: conn 701 idle >= 180s without active RPCs is evicted; conn 702 with active RPC is kept.
+  let d1 = match pool.dispatch_outbound("peer-E", 401L, true, 1000L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("expected StartDial")
+  }
+  let _ = pool.on_dial_succeeded(d1, 701L, station_mesh::PEER_ALPN, 1000L, fn(_) { true })
+  let d2 = match pool.dispatch_outbound("peer-F", 402L, false, 1000L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("expected StartDial")
+  }
+  let _ = pool.on_dial_succeeded(d2, 702L, station_mesh::PEER_ALPN, 1000L, fn(_) { true })
+
+  let evicted_idle = pool.sweep_idle_conns(1000L + PEER_OUT_CONN_IDLE_MS, PEER_OUT_CONN_IDLE_MS, fn(cid) { cid == 702L })
+  assert_true(evicted_idle.length() == 1 && evicted_idle[0].conn_id == 701L, "only idle inactive conn 701 evicted")
+  assert_true(pool.pooled_conn_count() == 1, "active conn 702 preserved")
+
+  // Shutdown drain collects front giveUp, direct cancel, and remaining pooled conns.
+  let d3 = match pool.dispatch_outbound("peer-G", 403L, true, 200000L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("expected StartDial for peer-G")
+  }
+  pool.set_dial_front_req_id(d3, 888L)
+  let d4 = match pool.dispatch_outbound("peer-H", 404L, false, 200000L) {
+    OutboundDispatchAction::StartDial(id) => id
+    _ => panic("expected StartDial for peer-H")
+  }
+  pool.set_dial_direct_call_id(d4, 999L)
+  let (cancels, conns) = pool.drain_all_for_shutdown()
+  assert_true(cancels.length() == 2, "shutdown drains both front giveUp and direct cancel")
+  let mut saw_front = false
+  let mut saw_direct = false
+  for ci in 0..<cancels.length() {
+    match cancels[ci] {
+      DialCancelTarget::FrontGiveUp(r) => if r == 888L { saw_front = true } else { panic("unexpected front req_id") }
+      DialCancelTarget::DirectCancel(c) => if c == 999L { saw_direct = true } else { panic("unexpected direct call_id") }
+    }
+  }
+  assert_true(saw_front && saw_direct, "both FrontGiveUp(888) and DirectCancel(999) drained")
+  assert_true(conns.length() == 1 && conns[0].conn_id == 702L, "shutdown drains pooled conn 702")
+  assert_true(pool.pooled_conn_count() == 0 && pool.inflight_dial_count() == 0, "pool and dials completely empty")
+}
+
+test "peer_out_pool: outbound PEER_ALPN, 6 bind ALPNs, ways.json + cloud waysSaid fallback, and relay diff" {
+  // Constants aligned to Wave 17I requirements.
+  assert_true(MAX_ACTIVE_CONNS == 512, "MAX_ACTIVE_CONNS == 512")
+  assert_true(MAX_ACTIVE_STREAMS == 512, "MAX_ACTIVE_STREAMS == 512")
+  assert_true(TELL_SLOT_TIMEOUT_MS == 30000L, "TELL_SLOT_TIMEOUT_MS == 30000L")
+  assert_true(PEER_OUT_CONN_IDLE_MS == 180000L, "PEER_OUT_CONN_IDLE_MS == 180000L")
+
+  // Full 6 ALPNs in exact Node order.
+  let alpns = build_bind_alpns()
+  assert_true(alpns.length() == 6, "6 station ALPNs")
+  assert_str_eq(alpns[0], station_mesh::ALPN)
+  assert_str_eq(alpns[1], station_mesh::PEER_HTTP_ALPN)
+  assert_str_eq(alpns[2], station_mesh::PEER_BYTES_ALPN)
+  assert_str_eq(alpns[3], station_mesh::PEER_ALPN)
+  assert_str_eq(alpns[4], station_mesh::TOOLS_ALPN)
+  assert_str_eq(alpns[5], station_mesh::ENROLLMENT_ALPN)
+  match build_bind_alpns_json() {
+    base_codec::Json::Arr(items) => {
+      assert_true(items.length() == 6, "6 hex ALPNs in JSON")
+      match items[4] {
+        base_codec::Json::Str(h) => assert_str_eq(decode_alpn_hex(h, ""), station_mesh::TOOLS_ALPN)
+        _ => panic("expected string hex for TOOLS_ALPN")
+      }
+      match items[5] {
+        base_codec::Json::Str(h) => assert_str_eq(decode_alpn_hex(h, ""), station_mesh::ENROLLMENT_ALPN)
+        _ => panic("expected string hex for ENROLLMENT_ALPN")
+      }
+    }
+    _ => panic("expected JSON array for bind ALPNs")
+  }
+
+  // Payload framing by negotiated ALPN: PEER_BYTES_ALPN -> JSON + "\n", PEER_ALPN -> JSON.
+  let raw_nl = "{\"workspace\":\"ws-1\",\"request\":{\"method\":\"ping\"}}\n".to_bytes()
+  let v2 = format_outbound_payload_for_alpn(raw_nl, station_mesh::PEER_BYTES_ALPN)
+  assert_str_eq(bytes_to_str_local(v2, v2.length()), "{\"workspace\":\"ws-1\",\"request\":{\"method\":\"ping\"}}\n")
+  let v1 = format_outbound_payload_for_alpn(raw_nl, station_mesh::PEER_ALPN)
+  assert_str_eq(bytes_to_str_local(v1, v1.length()), "{\"workspace\":\"ws-1\",\"request\":{\"method\":\"ping\"}}")
+
+  // ways.json fail-open loading + cloud.waysSaid fallback + live stillfail_relays refresh.
+  let ways_json = "{\"ws-1\":{\"relays\":[{\"url\":\"https://custom.relay.example\"}],\"off\":[\"https://r1.still.fail\"],\"at\":10,\"station\":\"st-a\"}}"
+  let cloud_relays = ["https://r1.still.fail", "https://r2.still.fail"]
+  let persisted = load_ways_store_from_json("st-self", cloud_relays, Some(ways_json))
+  let bad_ways = load_ways_store_from_json("st-self", cloud_relays, Some("{corrupt json"))
+  assert_true(bad_ways.record("ws-1") is None, "corrupt ways.json fails open")
+
+  // ws-2 has no ways.json record -> falls back to cloud.waysSaid; ws-1 keeps ways.json precedence.
+  let updated_cloud_relays = ["https://r1.still.fail", "https://r2.still.fail", "https://r3.still.fail"]
+  let eff = effective_ways_store(persisted, updated_cloud_relays, [
+    ("ws-1", ["https://ignored.cloud.example"], []),
+    ("ws-2", ["https://ws2.cloud.example"], ["https://r2.still.fail"]),
+  ])
+  let roster = station_mesh::CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: "st-self",
+    peers_current: true,
+    stillfail_relays: updated_cloud_relays,
+    memberships: [
+      station_mesh::WorkspaceMembership::{
+        workspace: "ws-1",
+        name: "WS1",
+        home: true,
+        is_rig_here: false,
+        waiting: false,
+        peers: [station_mesh::PeerInfo::{ id: "peer-1", name: "P1" }],
+        unprotected: [],
+        rigs: [],
+        rigs_named: [],
+      },
+      station_mesh::WorkspaceMembership::{
+        workspace: "ws-2",
+        name: "WS2",
+        home: false,
+        is_rig_here: false,
+        waiting: false,
+        peers: [station_mesh::PeerInfo::{ id: "peer-2", name: "P2" }],
+        unprotected: [],
+        rigs: [],
+        rigs_named: [],
+      },
+    ],
+    moved_offered: Map::new(),
+  }
+  let bound = resolve_bind_relays(roster, eff, updated_cloud_relays)
+  assert_true(bound.length() == 5, "wanted_relays merges ws-1 (ways.json) + ws-2 (cloud waysSaid) + live r3")
+  assert_str_eq(bound[0], "https://r2.still.fail")
+  assert_str_eq(bound[1], "https://r3.still.fail")
+  assert_str_eq(bound[2], "https://custom.relay.example")
+  assert_str_eq(bound[3], "https://r1.still.fail")
+  assert_str_eq(bound[4], "https://ws2.cloud.example")
+
+  // Relay diff computes exact insert/remove delta.
+  let (ins, rem) = diff_relay_sets(["https://r1.still.fail/", "https://r2.still.fail"], ["https://r2.still.fail/", "https://r3.still.fail"])
+  assert_true(ins.length() == 1 && ins[0] == "https://r3.still.fail", "diff_relay_sets inserts r3")
+  assert_true(rem.length() == 1 && rem[0] == "https://r1.still.fail/", "diff_relay_sets removes r1")
+  assert_true(relays_equal(["https://r1.still.fail/"], ["https://r1.still.fail"]), "relays_equal normalizes trailing slash")
+
+  let dial_addr = resolve_peer_dial_addr(roster, eff, "peer-1", Some("ws-1"), bound)
+  assert_true(dial_addr.disabled_relays.length() == 1, "station_addr has 1 disabled relay for ws-1")
+  assert_str_eq(dial_addr.disabled_relays[0], "https://r1.still.fail")
+
+  // P0-1: Front connect args dial PEER_ALPN with empty additional (avoiding PEER_BYTES_ALPN binary file.get regression).
+  let cargs = base_codec::json_obj(build_front_connect_args("peer-1", dial_addr.relays, dial_addr.disabled_relays, ["10.0.0.2:4433"]))
+  let cargs_s = base_codec::json_stringify(cargs)
+  assert_true(cargs_s.contains("\"disabledRelays\":[\"https://r1.still.fail\"]"), "connect addr includes disabledRelays")
+  assert_true(cargs_s.contains("\"alpn\":\"" + base_codec::hex_encode(station_mesh::PEER_ALPN.to_bytes()) + "\""), "connect primary alpn is PEER_ALPN")
+  assert_true(cargs_s.contains("\"additional\":[]"), "connect additional is empty []")
+
+  // Front keep args match `{ args: { urls: [...] } }`.
+  let kargs_s = base_codec::json_stringify(base_codec::json_obj(build_front_keep_args(["https://r2.still.fail", "https://custom.relay.example"])))
+  assert_str_eq(kargs_s, "{\"args\":{\"urls\":[\"https://r2.still.fail\",\"https://custom.relay.example\"]}}")
+}
