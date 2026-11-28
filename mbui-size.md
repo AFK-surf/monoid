@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [44e7dbe88](https://github.com/AFK-surf/monoid/commit/44e7dbe88c780011d420c672861f59bbb6708871) feat(mbui): add vault setup confirmations and reco | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.77 | 69.08 | 103.74 | 133.7 |
 | [363fc8432](https://github.com/AFK-surf/monoid/commit/363fc84324e0f25d0bc1af2da1aed149db96563f) feat(profiles): add API key priority ordering and  | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.77 | 69.08 | 103.74 | 133.7 |
 | [a1f7b1835](https://github.com/AFK-surf/monoid/commit/a1f7b1835186e5e990e93f783afa8935bd3aad53) feat(station): wire Managed MCP runtime and reload | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.74 | 130.96 |
 | [acada4f9e](https://github.com/AFK-surf/monoid/commit/acada4f9ede633c81d437acf733dc7ba12e43f1c) fix(pion-station): normalize failed turn details a | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.74 | 130.96 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0dc67fc40](https://github.com/AFK-surf/monoid/commit/0dc67fc4064bf45c6ce1aa60be98184c4f8e80ef) fix(station): post vault approval cards to home ch | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.84 | 137.56 |
 | [179d55ea3](https://github.com/AFK-surf/monoid/commit/179d55ea3f7356611c486ed2dab7c9c57823cd91) fix(ci): cap macOS TCP connect timeout (keepinit=1 | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.84 | 137.56 |
 | [5794ed056](https://github.com/AFK-surf/monoid/commit/5794ed0569afa34e98e04e57ef42f7670ebd8f60) fix(mbui): prevent negative left-drag coordinates  | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.56 | 131.04 |
-| [efa29e31b](https://github.com/AFK-surf/monoid/commit/efa29e31b07456323e8e4e8a9f1771499b2e2f6e) fix(station): ask a rig's reads again once when it | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.56 | 131.04 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [44e7dbe88](https://github.com/AFK-surf/monoid/commit/44e7dbe88c780011d420c672861f59bbb6708871) feat(mbui): add vault setup confirmations and reco | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.54 |
 | [363fc8432](https://github.com/AFK-surf/monoid/commit/363fc84324e0f25d0bc1af2da1aed149db96563f) feat(profiles): add API key priority ordering and  | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.67 |
 | [a1f7b1835](https://github.com/AFK-surf/monoid/commit/a1f7b1835186e5e990e93f783afa8935bd3aad53) feat(station): wire Managed MCP runtime and reload | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.72 |
 | [acada4f9e](https://github.com/AFK-surf/monoid/commit/acada4f9ede633c81d437acf733dc7ba12e43f1c) fix(pion-station): normalize failed turn details a | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.69 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0dc67fc40](https://github.com/AFK-surf/monoid/commit/0dc67fc4064bf45c6ce1aa60be98184c4f8e80ef) fix(station): post vault approval cards to home ch | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.56 |
 | [179d55ea3](https://github.com/AFK-surf/monoid/commit/179d55ea3f7356611c486ed2dab7c9c57823cd91) fix(ci): cap macOS TCP connect timeout (keepinit=1 | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.56 |
 | [5794ed056](https://github.com/AFK-surf/monoid/commit/5794ed0569afa34e98e04e57ef42f7670ebd8f60) fix(mbui): prevent negative left-drag coordinates  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.77 |
-| [efa29e31b](https://github.com/AFK-surf/monoid/commit/efa29e31b07456323e8e4e8a9f1771499b2e2f6e) fix(station): ask a rig's reads again once when it | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.72 |
