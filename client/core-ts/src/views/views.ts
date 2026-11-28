@@ -57,6 +57,7 @@ import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
 import { usageView } from "./usage.ts";
 import { usageSummary } from "./usage-summary.ts";
+import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
 import { fleetView } from "./fleet.ts";
 import { stationUpdates } from "./station-updates.ts";
@@ -114,7 +115,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "agentRates", "fleet", "railCard", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "workspaceWays", "projects", "project", "tags"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "railCard", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "workspaceWays", "projects", "project", "tags"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -2496,6 +2497,21 @@ export class Views implements Owner {
         const offset = this.#core.host.utcOffsetMin(now);
         const summary = usageSummary(sources, now, offset, String(get(this.ok({ topic: "workspace", workspace: scope }), "name") ?? ""));
         return { ok: { ...usageView(sources, typeof view.days === "number" ? view.days : 7, now, offset, this.me(scope), members_, { split: view.split, only: view.only, day: view.day }, accounts), ...(summary !== null ? { summary } : {}) } };
+      }
+      case "usageWorkload": {
+        const scope = view.scope as string;
+        const stations = this.#stationsOr(scope);
+        if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
+        const now = this.#core.host.nowMs();
+        const offsetAt = (ms: number) => this.#core.host.utcOffsetMin(ms);
+        const win = workloadWindow(view.days, view.day, now, offsetAt);
+        const sources = stations.map((s) => ({
+          address: s.address,
+          name: s.name,
+          online: s.online,
+          value: this.value({ topic: "stationWorkload", station: s.address, from: win.from, to: win.to, stepMs: win.stepMs }),
+        }));
+        return { ok: usageWorkloadView(sources, win, view.station, now, offsetAt) };
       }
       case "agentRates": {
         const stations = this.#stationsOr(view.scope as string);

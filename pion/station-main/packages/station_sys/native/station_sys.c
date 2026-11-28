@@ -10680,14 +10680,18 @@ static void posix_mem_part(sbuf_t *b) {
     sysctlbyname("hw.memsize", &total, &sz, NULL, 0);
     vm_statistics64_data_t vm;
     mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
-    double free_b = 0;
-    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &n) == KERN_SUCCESS) {
-        free_b = (double)(vm.free_count + vm.inactive_count) * (double)vm_page_size;
-    }
     sb_str(b, ",\"totalmem\":");
     sb_fmt_u64(b, (unsigned long long)total);
-    sb_str(b, ",\"freemem\":");
-    sb_fmt_f64(b, "%.0f", free_b);
+    if (total > 0 && host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &n) == KERN_SUCCESS) {
+        /* Match station/src/platform/unix.ts macMemoryOf: max(anonymous - purgeable + wired + compressed, 0) * page_size */
+        int64_t used_pages = (int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count + (int64_t)vm.wire_count + (int64_t)vm.compressor_page_count;
+        if (used_pages < 0) used_pages = 0;
+        uint64_t used_b = (uint64_t)used_pages * (uint64_t)vm_page_size;
+        if (used_b > total) used_b = total;
+        double free_b = (double)(total - used_b);
+        sb_str(b, ",\"freemem\":");
+        sb_fmt_f64(b, "%.0f", free_b);
+    }
     struct timeval boot;
     sz = sizeof(boot);
     int mib[2] = { CTL_KERN, KERN_BOOTTIME };

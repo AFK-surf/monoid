@@ -122,6 +122,7 @@ pub fn moved(op : String) -> Bool {
     "openJobs" => true
     "resourceChats" => true
     "usage" => true
+    "usageWorkload" => true
     "outflowUsage" => true
     "timeline" => true
     "transcriptState" => true
@@ -282,6 +283,7 @@ fn Reader::answer_in(
     "recentConnectPeople" => readops_core::recent_connect_people(db, args)
     "usageTurns" => readops_local::usage_turns(db, args)
     "usageCalls" => readops_local::usage_calls(db, args)
+    "usageWorkload" => readops_local::usage_workload(db, args)
     "outflowMessages" => readops_usage::outflow_messages(db, self.client, self.data, self.sep, args)
     "archiveLook" => readops_chats::archive_look(db, args)
     "recentChatList" => readops_core::recent_chat_list(db, args)

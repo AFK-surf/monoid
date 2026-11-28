@@ -581,6 +581,30 @@ pub fn job_ends_step(db : @sql.Db) -> Bool raise {
 }
 
 ///|
+fn has_job_ended_time(db : @sql.Db) -> Bool raise {
+  if !db.has_schema("table", "job_ended_time_meta") || !db.has_schema("table", "job_ended_by_time") || !db.has_schema("table", "job_ended_time_by_id") {
+    return false
+  }
+  ignore(checked_state(db, "job_ended_time_meta", "the jobs' ended-time lookup has an unsupported version"))
+  true
+}
+
+///|
+/// One batch of ended jobs by time (`jobEndedTimeStep`, station/src/store/job-ended-time.ts).
+pub fn job_ended_time_step(db : @sql.Db) -> Bool raise {
+  copy_ids(
+    db,
+    "job_ended_time_meta",
+    "jobs",
+    "INSERT INTO job_ended_time_by_id(id,ended_at) SELECT j.id,j.ended_at FROM jobs j WHERE j.rowid=CAST(?1 AS INTEGER) AND j.id IS NOT NULL AND j.ended_at IS NOT NULL ON CONFLICT(id) DO UPDATE SET ended_at=excluded.ended_at",
+    "unsupported preparation of the jobs' ended times",
+    batch,
+    () => has_job_ended_time(db),
+    key="rowid",
+  )
+}
+
+///|
 /// One batch of the decisions-by-time lookup (`decisionTimeIndexStep`).
 pub fn decision_time_step(db : @sql.Db) -> Bool raise {
   copy_ids(

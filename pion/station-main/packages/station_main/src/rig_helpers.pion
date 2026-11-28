@@ -534,6 +534,7 @@ pub fn sync_job_to_store(store : station_store::Store, job : station_jobs::JobRe
         pgid_opt,
         exit_opt,
         job.ended_at,
+        ran_at=job.ran_at,
       )
     }
     Ok(None) => {
@@ -557,6 +558,7 @@ pub fn sync_job_to_store(store : station_store::Store, job : station_jobs::JobRe
         screen: if job.screen { Some(1L) } else { None },
         size: None,
         small: if job.small { Some(1L) } else { None },
+        ran_at: job.ran_at,
       }
       let _ = station_store::insert_job(store.db, rec)
     }
@@ -598,6 +600,7 @@ pub fn store_job_to_job_record(rec : station_store::JobRecord) -> station_jobs::
     queued: match rec.queued { Some(v) => v != 0L; None => false },
     screen: match rec.screen { Some(v) => v != 0L; None => false },
     small: match rec.small { Some(v) => v != 0L; None => false },
+    ran_at: rec.ran_at,
     notices: [],
     next_restart_at: None,
     stop_deadline_at: None,

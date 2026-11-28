@@ -310,7 +310,12 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
       });
       // Handed over as the station stops, after the parts made on it (the agents' side has handed over its sessions,
       // the mesh let go of every stream): the last it tells is told by then.
-      yield* Effect.addFinalizer(() => Effect.promise(() => events.handOver()));
+      admin.attachWorkloadStore(store.db, () => events.workloadChanged());
+      yield* Effect.addFinalizer(() => Effect.promise(async () => {
+        await admin.flushWorkload();
+        admin.attachWorkloadStore(null);
+        await events.handOver();
+      }));
       // The screens as they change, and who is on them (`screens`).
       yield* Effect.acquireRelease(
         Effect.sync(() => screens.onChange(() => emitScreens())),

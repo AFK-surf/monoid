@@ -797,6 +797,7 @@ fn test_e2e_domains(db_path : String, target_path : String) -> Result[Unit, Stri
     screen: None,
     size: None,
     small: None,
+    ran_at: Some(3000.to_int64()),
   }
   let j_remote = JobRecord::{
     id: "remote_task_1",
@@ -818,6 +819,7 @@ fn test_e2e_domains(db_path : String, target_path : String) -> Result[Unit, Stri
     screen: None,
     size: None,
     small: Some(1.to_int64()),
+    ran_at: None,
   }
   match insert_job(s.db, j_watch) { Ok(_) => (), Err(e) => { s.close(); return Err(e.message) } }
   match insert_job(s.db, j_remote) { Ok(_) => (), Err(e) => { s.close(); return Err(e.message) } }

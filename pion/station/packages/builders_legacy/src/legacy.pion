@@ -860,6 +860,41 @@ pub fn job_ends_step(db : sql_db::Db) -> Result[Bool, builders_core::StepError] 
   )
 }
 
+fn has_job_ended_time(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  let meta = match db.has_schema("table", "job_ended_time_meta") {
+    Ok(b) => b
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  let by_time = match db.has_schema("table", "job_ended_by_time") {
+    Ok(b) => b
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  let by_id = match db.has_schema("table", "job_ended_time_by_id") {
+    Ok(b) => b
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
+  if !meta || !by_time || !by_id {
+    return Ok(false)
+  }
+  match checked_state(db, "job_ended_time_meta", "the jobs' ended-time lookup has an unsupported version") {
+    Ok(_) => Ok(true)
+    Err(e) => Err(e)
+  }
+}
+
+pub fn job_ended_time_step(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  copy_ids(
+    db,
+    "job_ended_time_meta",
+    "jobs",
+    "INSERT INTO job_ended_time_by_id(id,ended_at) SELECT j.id,j.ended_at FROM jobs j WHERE j.rowid=CAST(?1 AS INTEGER) AND j.id IS NOT NULL AND j.ended_at IS NOT NULL ON CONFLICT(id) DO UPDATE SET ended_at=excluded.ended_at",
+    "unsupported preparation of the jobs' ended times",
+    LEGACY_BATCH,
+    has_job_ended_time,
+    "rowid",
+  )
+}
+
 pub fn decision_time_step(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
   copy_ids(
     db,

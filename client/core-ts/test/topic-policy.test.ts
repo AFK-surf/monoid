@@ -76,6 +76,7 @@ const EXPECTED_VIEWS_KEPT: Record<string, number> = {
   releases: 4,
   station: 16,
   tags: 8,
+  usageWorkload: 8,
 };
 
 const EXPECTED_B2B_POLICY_GATED = [
@@ -86,13 +87,14 @@ const EXPECTED_B2B_POLICY_GATED = [
   "presets",
   "profilesOverview",
   "releases",
+  "usageWorkload",
 ];
 
 describe("topic-policy SSOT", () => {
-  it("matches TOPICS bidirectionally across all 125 protocol topics", () => {
+  it("matches TOPICS bidirectionally across all 127 protocol topics", () => {
     const protocolKeys = Object.keys(TOPICS).sort();
     const policyKeys = Object.keys(TOPIC_POLICY).sort();
-    assert.equal(protocolKeys.length, 125);
+    assert.equal(protocolKeys.length, 127);
     assert.deepEqual(policyKeys, protocolKeys);
     assert.deepEqual([...TOPIC_NAMES].sort(), protocolKeys);
     for (const name of protocolKeys) {
@@ -327,6 +329,7 @@ describe("topic-policy SSOT", () => {
       ["otherPresets", 8],
       ["releases", 4],
       ["fonts", 4],
+      ["usageWorkload", 8],
     ] as const) {
       const ev = evaluateTopicPolicy(name, { scope: "w1" });
       assert.equal(ev.retention, "swr");

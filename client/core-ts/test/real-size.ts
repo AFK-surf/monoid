@@ -22,6 +22,7 @@ import { PENDING_MOST, type Pending } from "../src/lock-pending.ts";
 import type { Topic } from "../src/protocol.ts";
 import { PAGE } from "../src/station/channel-kinds.ts";
 import { localDay } from "../src/views/usage.ts";
+import { workloadWindow } from "../src/views/usage-workload.ts";
 import { MOVE_PAGE, MOVE_SHOWN_MOST, freeText, moveLimit, moveShown, moveWhy } from "../src/move.ts";
 import { hostOf, link, overview, rows, sessions, threads, workspace } from "./views-rig.ts";
 
@@ -1755,7 +1756,71 @@ export function more(now: number): [Topic, unknown][] {
   out.push([{ topic: "stationSearch", station: CHAT.station, q: SEARCH, kind: "chat,message", limit: 200 }, subchatSearchOf(now)]);
   for (const [topic, value] of peeks(now)) out.push([topic, value]);
   for (const asked of MOVES_ASKED) out.push([{ topic: "stationMove", station: CHAT.station, ...asked }, moveOf(now, asked)]);
+  for (const days of [7, 30] as const) {
+    const w = workloadWindow(days, undefined, now, () => 0);
+    for (const [st, at] of UP.entries()) {
+      out.push([{ topic: "stationWorkload", station: at, from: w.from, to: w.to, stepMs: w.stepMs }, workloadOf(now, st, days)]);
+    }
+  }
   return out;
+}
+
+/// What up station `st` answers `GET /usage/workload` for `days` (`7` or `30`), deterministic from `now`.
+export function workloadOf(now: number, st: number, days: 7 | 30, bump = 0): J {
+  const w = workloadWindow(days, undefined, now, () => 0);
+  const info = STATIONS[st]!;
+  const memTotalKib = info.memGb * 1024 * 1024;
+  const hostSince = st === 2 ? now - 12 * DAY : now - 35 * DAY;
+  const buckets: J[] = [];
+  let idx = 0;
+  for (let b0 = w.from; b0 < w.to; b0 += w.stepMs, idx++) {
+    const b1 = Math.min(b0 + w.stepMs, w.to);
+    const started = b0 < now;
+    const isCurrent = started && b1 > now;
+    const wave = (idx * 7 + st * 3) % 11;
+    const agentAvgMilli = started ? (wave % 3 === 0 ? 0 : 600 + wave * 320 + (isCurrent && st === 0 ? 500 * bump : 0)) : 0;
+    const jobAvgMilli = started && wave % 4 !== 0 ? 250 + (wave % 5) * 280 : 0;
+    const taskAvgMilli = started && wave % 5 === 2 ? 400 + st * 150 : 0;
+    const agentPeak = agentAvgMilli > 0 ? Math.max(1, Math.ceil(agentAvgMilli / 900)) : 0;
+    const jobPeak = jobAvgMilli > 0 ? Math.max(1, Math.ceil(jobAvgMilli / 800)) : 0;
+    const taskPeak = taskAvgMilli > 0 ? Math.max(1, Math.ceil(taskAvgMilli / 800)) : 0;
+    const totalPeak = started ? agentPeak + jobPeak + taskPeak + (isCurrent && st === 0 ? bump : 0) : 0;
+    const hasHost = started && b1 > hostSince;
+    const complete = hasHost && b0 >= hostSince && b1 <= now;
+    const cpuBase = Math.min(info.cpus * 950, 1200 + wave * 650 + st * 400 + (isCurrent && st === 0 ? 800 * bump : 0));
+    const cpuPeak = Math.min(info.cpus * 1000, cpuBase + 1800);
+    const memRatio = st === 1 && wave === 9 ? 0.92 : 0.42 + (wave * 0.035);
+    const memBase = Math.round(memTotalKib * Math.min(0.88, memRatio - 0.06)) + (isCurrent && st === 0 ? 256 * 1024 * bump : 0);
+    const memPeak = Math.round(memTotalKib * Math.min(0.96, memRatio));
+    buckets.push({
+      at: b0,
+      end: b1,
+      agentAvgMilli,
+      agentPeak,
+      jobAvgMilli,
+      jobPeak,
+      taskAvgMilli,
+      taskPeak,
+      totalPeak,
+      cpuAvgMilli: hasHost ? cpuBase : null,
+      cpuPeakMilli: hasHost ? cpuPeak : null,
+      cpuComplete: complete,
+      memAvgKib: hasHost ? memBase : null,
+      memPeakKib: hasHost ? memPeak : null,
+      memComplete: complete,
+    });
+  }
+  return {
+    from: w.from,
+    to: w.to,
+    stepMs: w.stepMs,
+    asOf: Math.min(w.to, Math.max(w.from, now)),
+    standingCount: st === 0 ? 2 : 0,
+    hostSince,
+    cpus: info.cpus,
+    memTotalKib,
+    buckets,
+  };
 }
 
 export function subchatSearchOf(now: number, seq = 2): J {

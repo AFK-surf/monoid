@@ -337,6 +337,9 @@ pub fn dispatch_core_route(
     let reading = (host.usage_reading_all)()
     return Some(call_read(host, "usage", r, base_codec::json_obj([("reading", base_codec::json_bool(reading))])))
   }
+  if m == "GET" && n == 2 && segs[0] == "usage" && segs[1] == "workload" {
+    return Some(call_read(host, "usage.workload", r, base_codec::json_obj([])))
+  }
   if m == "GET" && n == 3 && segs[0] == "usage" && segs[1] == "calls" {
     return Some(call_read(host, "usage.calls", r, base_codec::json_obj([("key", base_codec::json_str(segment_decode(segs[2])))])))
   }

@@ -129,6 +129,11 @@ pub struct ClientCore {
   chat_place_order : Array[String]
   chat_sub_snapshots : Map[Int64, ChatSubSnapshot]
   chat_row_dest_ws : Map[Int64, String]
+  station_workloads : Map[String, base_codec::Json]
+  station_workload_keys : Array[String]
+  station_workloads_inflight : Map[String, Int]
+  station_workloads_pending : Map[String, Bool]
+  station_workloads_seq : Map[String, Int]
   mut on_prefs_saved : Option[(base_codec::Json) -> Result[Unit, String]]
   mut auth_seq : Int
   mut lock_state : Option[lock::LockState]
@@ -263,6 +268,11 @@ pub fn ClientCore::new(
     chat_place_order: [],
     chat_sub_snapshots: Map::new(),
     chat_row_dest_ws: Map::new(),
+    station_workloads: Map::new(),
+    station_workload_keys: [],
+    station_workloads_inflight: Map::new(),
+    station_workloads_pending: Map::new(),
+    station_workloads_seq: Map::new(),
     on_prefs_saved: None,
     auth_seq: 0,
     lock_state: None,
@@ -464,6 +474,202 @@ fn ClientCore::wire_station_hooks(
   events.set_on_admission_needed(fn(st : String) -> Unit {
     self.notify_station_admission_needed(st)
   })
+  events.set_on_workload_changed(fn() -> Unit {
+    self.refresh_station_workloads_shown(station)
+  })
+}
+
+fn workload_cache_key_cc(station : String, from_ms : Int64, to_ms : Int64, step_ms : Int) -> String {
+  station + "\n" + from_ms.to_string() + "\n" + to_ms.to_string() + "\n" + step_ms.to_string()
+}
+
+pub fn ClientCore::get_station_workload(
+  self : ClientCore,
+  station : String,
+  from_ms : Int64,
+  to_ms : Int64,
+  step_ms : Int,
+) -> Option[base_codec::Json] {
+  self.station_workloads.get(workload_cache_key_cc(station, from_ms, to_ms, step_ms))
+}
+
+pub fn ClientCore::put_station_workload(
+  self : ClientCore,
+  station : String,
+  from_ms : Int64,
+  to_ms : Int64,
+  step_ms : Int,
+  doc : base_codec::Json,
+) -> Unit {
+  let k = workload_cache_key_cc(station, from_ms, to_ms, step_ms)
+  let prefix = station + "\n"
+  let next_keys : Array[String] = []
+  let mut station_count = 0
+  for i in 0..<self.station_workload_keys.length() {
+    let cur = self.station_workload_keys[i]
+    if cur == k {
+      continue
+    }
+    next_keys.push(cur)
+    if cur.starts_with(prefix) {
+      station_count += 1
+    }
+  }
+  while station_count >= 8 {
+    let mut dropped = false
+    let trimmed : Array[String] = []
+    for i in 0..<next_keys.length() {
+      let cur = next_keys[i]
+      if !dropped && cur.starts_with(prefix) {
+        self.station_workloads.remove(cur)
+        station_count -= 1
+        dropped = true
+      } else {
+        trimmed.push(cur)
+      }
+    }
+    next_keys.clear()
+    for i in 0..<trimmed.length() {
+      next_keys.push(trimmed[i])
+    }
+    if !dropped {
+      break
+    }
+  }
+  next_keys.push(k)
+  self.station_workload_keys.clear()
+  for i in 0..<next_keys.length() {
+    self.station_workload_keys.push(next_keys[i])
+  }
+  self.station_workloads.set(k, doc)
+}
+
+fn ClientCore::emit_usage_workload_deltas(self : ClientCore) -> Unit {
+  let refreshed = self.router.refresh_topic_with_topics("usageWorkload")
+  for i in 0..<refreshed.length() {
+    let (t, sev) = refreshed[i]
+    let (j, b) = self.encode_sub_event(t, sev)
+    self.emit_wire_out(j, bytes=b)
+  }
+}
+
+fn ClientCore::fetch_station_workload(
+  self : ClientCore,
+  station : String,
+  from_ms : Int64,
+  to_ms : Int64,
+  step_ms : Int,
+  force : Bool,
+) -> Unit {
+  let k = workload_cache_key_cc(station, from_ms, to_ms, step_ms)
+  if self.station_workloads_inflight.get(k).is_some() {
+    if force {
+      self.station_workloads_pending.set(k, true)
+    }
+    return
+  }
+  let sync_opt = if station == self.station {
+    Some(self.sync)
+  } else {
+    self.extra_sync.get(station)
+  }
+  let sync = match sync_opt {
+    Some(s) => s
+    None => return
+  }
+  let prev_seq = match self.station_workloads_seq.get(k) {
+    Some(n) => n
+    None => 0
+  }
+  let req_seq = prev_seq + 1
+  self.station_workloads_seq.set(k, req_seq)
+  let epoch_at_start = self.account_epoch
+  let ws = sync.workspace
+  let gen_at_start = self.auth.workspace_auth_gen(ws)
+  let tep_at_start = sync.transport_epoch
+  self.station_workloads_inflight.set(k, req_seq)
+  let now_ms = self.rt.now()
+  let clamped = if now_ms < from_ms { from_ms } else if now_ms > to_ms { to_ms } else { now_ms }
+  let path = "/usage/workload?from=" + from_ms.to_string() + "&to=" + to_ms.to_string() + "&stepMs=" + step_ms.to_string() + "&asOf=" + clamped.to_string()
+  let req_fn = sync.transport.request_k
+  let _ = self.rt.fork_quiet_named("workload:" + station, fn(done_k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    req_fn("GET", path, [], "".to_bytes(), fn(rex : effect::Exit[HttpReply]) -> Unit {
+      match self.station_workloads_inflight.get(k) {
+        Some(active_seq) => if active_seq == req_seq { self.station_workloads_inflight.remove(k) }
+        None => ()
+      }
+      let cur_seq = match self.station_workloads_seq.get(k) {
+        Some(n) => n
+        None => -1
+      }
+      let cur_sync_same = if station == self.station {
+        self.sync.transport_epoch == tep_at_start
+      } else {
+        match self.extra_sync.get(station) {
+          Some(cs) => cs.transport_epoch == tep_at_start
+          None => false
+        }
+      }
+      if self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start || !cur_sync_same || cur_seq != req_seq {
+        self.station_workloads_pending.remove(k)
+        done_k(effect::Exit::Succeeded(()))
+        return
+      }
+      match rex {
+        effect::Exit::Succeeded(reply) => {
+          if reply.status == 404 {
+            self.put_station_workload(station, from_ms, to_ms, step_ms, base_codec::json_obj([("unsupported", base_codec::json_bool(true))]))
+            self.emit_usage_workload_deltas()
+          } else if reply.status >= 200 && reply.status < 300 {
+            let body_s = bytes_to_str(reply.body)
+            match base_codec::json_parse(body_s) {
+              base_codec::JsonParseResult::Ok(doc) => {
+                self.put_station_workload(station, from_ms, to_ms, step_ms, doc)
+                self.emit_usage_workload_deltas()
+              }
+              base_codec::JsonParseResult::Err(_) => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      if self.station_workloads_pending.get(k).is_some() {
+        self.station_workloads_pending.remove(k)
+        self.fetch_station_workload(station, from_ms, to_ms, step_ms, false)
+      }
+      done_k(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn ClientCore::refresh_station_workloads_shown(self : ClientCore, station : String) -> Unit {
+  if !self.live {
+    return
+  }
+  let subs = self.router.active_subs_snapshot()
+  let now_ms = self.rt.now()
+  for i in 0..<subs.length() {
+    let (_sid, topic) = subs[i]
+    if topic.name == "usageWorkload" {
+      let ws_scope = match topic.param("scope") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => self.workspace
+      }
+      if ws_scope.length() > 0 && !station.starts_with(ws_scope + "/") && station != self.station {
+        continue
+      }
+      let days = match topic.param("days") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => 7
+      }
+      let day_opt = match topic.param("day") {
+        Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+        _ => None
+      }
+      let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min)
+      self.fetch_station_workload(station, win.from_ms, win.to_ms, win.step_ms, true)
+    }
+  }
 }
 
 fn push_unique_str_cc(xs : Array[String], v : String) -> Unit {
@@ -2035,6 +2241,11 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.file_reads.kept.clear()
   self.file_reads.in_flight.clear()
   self.file_reads.dispatched.clear()
+  self.station_workloads.clear()
+  self.station_workload_keys.clear()
+  self.station_workloads_inflight.clear()
+  self.station_workloads_pending.clear()
+  self.station_workloads_seq.clear()
   self.doing.clear()
   self.md_store.clear()
   self.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
@@ -2551,7 +2762,7 @@ fn ClientCore::refresh_subs_for_confirmed_key(
     let matches = if resource_key == "workspace:" + ws {
       topic.name == "workspace" || topic.name == "settings" || topic.name == "vaults" ||
       topic.name == "vaultItems" || topic.name == "vaultSecrets" || topic.name == "fleet" ||
-      topic.name == "usage" || topic.name == "railCard"
+      topic.name == "usage" || topic.name == "usageWorkload" || topic.name == "railCard"
     } else if resource_key == "stations:" + ws {
       topic.name == "stations"
     } else if resource_key.starts_with("chats:") {
@@ -2560,7 +2771,7 @@ fn ClientCore::refresh_subs_for_confirmed_key(
       topic.name == "search" || topic.name == "chatSearch" || topic.name == "workspaceMarks" ||
       topic.name == "models" || topic.name == "profiles" || topic.name == "profilesOverview" ||
       topic.name == "stationUpdates" || topic.name == "fleet" || topic.name == "usage" ||
-      topic.name == "agentRates" || topic.name == "railCard" || topic.name == "settings"
+      topic.name == "usageWorkload" || topic.name == "agentRates" || topic.name == "railCard" || topic.name == "settings"
     } else if resource_key.starts_with("chat:") {
       topic.name == "chat"
     } else if resource_key.starts_with("chatJobs:") {
@@ -5011,6 +5222,56 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       days_asked=days,
       split=split,
       include_workspace_doc=ws_doc_ok,
+      allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+    ) {
+      sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+  }
+  if topic.name == "usageWorkload" {
+    let ws_scope = match topic.param("scope") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => self.workspace
+    }
+    let days = match topic.param("days") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 7
+    }
+    let day_opt = match topic.param("day") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+    let st_opt = match topic.param("station") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+    let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
+    let briefs = self.confirmed_station_briefs(ws_scope)
+    let now_ms = self.rt.now()
+    let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min)
+    if self.live && scope_ok {
+      for i in 0..<briefs.length() {
+        let b = briefs[i]
+        if b.online && self.can_read_station_key(b.address, "chats:" + b.address) {
+          if self.get_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms).is_none() {
+            self.fetch_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms, false)
+          }
+        }
+      }
+    }
+    match views::project_usage_workload(
+      self.db,
+      ws_scope,
+      briefs,
+      now_ms,
+      utc_offset_min=self.utc_offset_min,
+      lang=self.lang,
+      days_asked=days,
+      day_opt=day_opt,
+      station_opt=st_opt,
+      mem_lookup=Some(fn(st : String, f_ms : Int64, t_ms : Int64, s_ms : Int) -> Option[base_codec::Json] {
+        self.get_station_workload(st, f_ms, t_ms, s_ms)
+      }),
       allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     ) {
       sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))

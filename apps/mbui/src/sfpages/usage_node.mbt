@@ -275,6 +275,20 @@ fn usage_track_node(parent : @view.View, share : () -> Double) -> Unit {
 }
 
 ///|
+fn ug_overview_card_node(parent : @view.View, body : (@view.View) -> Unit) -> Unit {
+  parent.box(fn(k) {
+    k
+    .padding(Is((@sf.card_pad, @sf.card_pad, @sf.card_pad, 0.0)))
+    .gap(Is(0.0))
+    .radius(By(fn() { @ui.tree_theme().corner(Xl3) }))
+    .ground(By(fn() { @ui.tree_theme().color(Card) }))
+    |> ignore
+    body(k)
+  })
+  |> ignore
+}
+
+///|
 /// What was spent in all (usage_overview's), on a card: its head (what its figure is, active filter chips inline, and
 /// the way to the prices at its end), the cost large and its change against the days before on the left with compact
 /// secondary metrics (input tokens + cache hit rate, output tokens, calls) on the right; once something was spent,
@@ -287,8 +301,9 @@ fn usage_overview_node(parent : @view.View, core : Core, v : () -> Json?, chart 
       None => None
     }
   }
+  let has_daily = fn() { !flag(chart(), "empty") && items(chart(), "daily").length() > 0 }
   parent.show(fn() { items(chart(), "tiles").length() > 0 }, fn(at) {
-    ug_card_node(at, fn(k) {
+    ug_overview_card_node(at, fn(k) {
       k.box(fn(h) {
         h.row(Is(true)).gap(Is(12.0)).lines_up(Is(Some(Middle))).wraps(Is(Some(8.0))) |> ignore
         ug_grow_words(h, fn() {
@@ -301,7 +316,13 @@ fn usage_overview_node(parent : @view.View, core : Core, v : () -> Json?, chart 
       })
       |> ignore
       k.box(fn(f) {
-        f.row(Is(true)).gap(Is(20.0)).lines_up(Is(Some(End))).wraps(Is(Some(12.0))) |> ignore
+        f
+        .row(Is(true))
+        .padding(By(fn() { (0.0, ug_card_gap, 0.0, if has_daily() { 0.0 } else { @sf.card_pad }) }))
+        .gap(Is(20.0))
+        .lines_up(Is(Some(End)))
+        .wraps(Is(Some(12.0)))
+        |> ignore
         f.box(fn(left) {
           left.row(Is(true)).grow(Is(1.0)).basis(Is(Some(160.0))).shrink(Is(1.0)).min_width(Is(Some(0.0))).gap(Is(12.0)).lines_up(Is(Some(End))).wraps(Is(Some(8.0))) |> ignore
           @sf.words_node(left, fn() { if v() is None { "…" } else { text(cost(), "value") } }, fn() { ug_hero_value }) |> ignore
@@ -342,9 +363,9 @@ fn usage_overview_node(parent : @view.View, core : Core, v : () -> Json?, chart 
         })
       })
       |> ignore
-      k.show(fn() { !flag(chart(), "empty") && items(chart(), "daily").length() > 0 }, fn(s) {
+      k.show(has_daily, fn(s) {
         // (each the card's own, as far apart as what is on it)
-        s.gap(Is(ug_card_gap)) |> ignore
+        s.padding(Is((0.0, ug_card_gap, 0.0, @sf.card_pad))).gap(Is(ug_card_gap)) |> ignore
         usage_split_node(s, chart, press)
         usage_chart_node(s, chart, v)
       })
@@ -521,6 +542,7 @@ fn usage_chart_node(parent : @view.View, v : () -> Json?, filtered : () -> Json?
   let days : Map[String, @view.View] = Map([])
   let press = fn(key : String) {
     let now = usage_pick.day.untracked()
+    usage_pick.scrub.set(-1.0)
     usage_pick.day.set(if now == key { "" } else { key })
   }
   // the day nearest a finger's x, by where the days are laid out
@@ -575,6 +597,7 @@ fn usage_chart_node(parent : @view.View, v : () -> Json?, filtered : () -> Json?
         if d.kind == Up {
           let k = under(d.wx)
           if k != "" {
+            usage_pick.scrub.set(-1.0)
             usage_pick.day.set(k)
           }
         }
@@ -774,15 +797,24 @@ fn usage_narrowed_node(parent : @view.View, v : () -> Json?, chart : () -> Json?
     .row(Is(true))
     .gap(Is(8.0))
     .wraps(Is(Some(8.0)))
+    .padding(
+      By(fn() {
+        let scaled_h = @sf.node_sp(chips, 18.0) + 4.0
+        let chip_h = if scaled_h > 30.0 { scaled_h } else { 30.0 }
+        let inset = @sf.card_foot_in(chip_h)
+        let foot = if inset > 0.0 { inset } else { 0.0 }
+        (0.0, 0.0, 0.0, foot)
+      }),
+    )
     .margin(
       By(fn() {
         // chip_node has min_height 30 and vertical padding 4 over an 18pt scaled line;
-        // keep its concentric inset reactive as font scale grows past 1.3x.
+        // keep its concentric horizontal inset reactive without negative vertical margin so leaving is monotonic.
         let scaled_h = @sf.node_sp(chips, 18.0) + 4.0
         let chip_h = if scaled_h > 30.0 { scaled_h } else { 30.0 }
         let inset = @sf.card_foot_in(chip_h)
         let out = (if inset > 0.0 { inset } else { 0.0 }) - @sf.card_pad
-        (out, 0.0, 0.0, out)
+        (out, 0.0, out, 0.0)
       }),
     )
     |> ignore
@@ -826,12 +858,508 @@ fn usage_narrowed_node(parent : @view.View, v : () -> Json?, chart : () -> Json?
       @sf.chip_node(
         s,
         fn() { @sf.t("web-main.usage.only", args=[("name", name())]) },
-        fn() { usage_pick.day.set("") },
+        fn() {
+          usage_pick.scrub.set(-1.0)
+          usage_pick.day.set("")
+        },
         icon="close",
         said=fn() { @sf.t("web-main.usage.onlyOff", args=[("name", name())]) },
         tips?,
       )
       |> ignore
+    })
+  })
+}
+
+///|
+/// Synchronized 3-row concurrency (`Agent` / `后台任务` / `跨站任务`) + whole-machine CPU + whole-machine memory card
+/// (`usageWorkload`, views/usage-workload.ts): shown on `7 天`, `30 天`, and single-day `15m` drilldown (hidden on `累计`).
+/// Hovering or dragging horizontally across the plot scrubs all three rows in lockstep with zero vertical layout shift.
+fn usage_workload_node(
+  parent : @view.View,
+  wl : () -> Json?,
+  hidden : () -> Bool,
+  page_w : () -> Double,
+  tips? : @sf.TipLayer,
+) -> Unit {
+  parent.show(fn() {
+    let v = wl()
+    !hidden() && v is Some(Object(_)) && !flag(v, "empty")
+  }, fn(at) {
+    at.padding(Is((0.0, ug_body_gap, 0.0, 0.0))) |> ignore
+    ug_card_node(at, fn(k) {
+      let buckets_c = @signals.computed(fn(_) { items(wl(), "buckets") })
+      let stations_c = @signals.computed(fn(_) { items(wl(), "stations") })
+      let chart_ref : Ref[@view.View?] = Ref(None)
+      let scale_col_w = fn() { wl_scale_w_of(page_w()) }
+      let piece_fn = fn(px : Double, _py : Double) -> Int {
+        match chart_ref.val {
+          Some(ca) => {
+            let (_, _, aw, _) = ca.rect()
+            let lw = @signals.untracked(scale_col_w) * ca.words_scale() + wl_scale_gap
+            wl_bucket_at_x(px, lw, aw, buckets_c.get().length())
+          }
+          None => -1
+        }
+      }
+      k.owns(fn() {
+        chart_ref.val = None
+        stations_c.dispose()
+        buckets_c.dispose()
+      })
+      |> ignore
+      let active_idx = fn() -> Int {
+        let bs = buckets_c.get()
+        let n = bs.length()
+        if n <= 0 {
+          return -1
+        }
+        let h = match chart_ref.val {
+          Some(ca) => ca.pointer_piece(piece_fn)
+          None => -1
+        }
+        if h >= 0 && h < n {
+          return h
+        }
+        let s_at = usage_pick.scrub.get()
+        if s_at < 0.0 {
+          return -1
+        }
+        match bs.search_by(fn(b) { (number(Some(b), "at") - s_at).abs() < 1.0 }) {
+          Some(idx) => idx
+          None => -1
+        }
+      }
+      let active_bucket = fn() -> Json? {
+        let idx = active_idx()
+        let bs = buckets_c.get()
+        if idx >= 0 && idx < bs.length() { Some(bs[idx]) } else { None }
+      }
+      // Reserve header slot before chart_area in flex order, then populate once chart_ref is bound so hover pointer_piece updates header too.
+      let head = k.box(fn(_) { () })
+      // Unified 3-row synchronized scrub chart area + shared X-axis ticks.
+      k.box(fn(chart_area) {
+        chart_ref.val = Some(chart_area)
+        head.gap(Is(10.0)) |> ignore
+        head.box(fn(line) {
+          line.row(Is(true)).gap(Is(8.0)).lines_up(Is(Some(Middle))) |> ignore
+          ug_grow_words(line, fn() { text(wl(), "title") }, ug_named_title) |> ignore
+          @sf.words_node(line, fn() {
+            match active_bucket() {
+              Some(b) => text(Some(b), "label")
+              None => ""
+            }
+          }, fn() { ug_wl_scrub_time })
+          |> ignore
+        })
+        |> ignore
+        // Header line 2: series color legend + optional active single-station filter chip.
+        head.box(fn(meta) {
+          meta.row(Is(true)).gap(Is(12.0)).wraps(Is(Some(8.0))).lines_up(Is(Some(Middle))) |> ignore
+          meta.box(fn(leg) {
+            leg.row(Is(true)).gap(Is(12.0)).wraps(Is(Some(6.0))).lines_up(Is(Some(Middle))) |> ignore
+            leg.each(
+              fn() { strings(wl(), "series").mapi(fn(i, name) { (i, name) }) },
+              fn(p) { p.0 },
+              fn(item, p) {
+                item.row(Is(true)).gap(Is(6.0)).lines_up(Is(Some(Middle))) |> ignore
+                item.box(fn(dot) {
+                  dot
+                  .width(Is(Some(8.0)))
+                  .height(Is(Some(8.0)))
+                  .radius(Is(1.0e6))
+                  .ground(By(fn() { @sf.usage_series(p.get().0) }))
+                  |> ignore
+                })
+                |> ignore
+                @sf.words_node(item, fn() { p.get().1 }, fn() { ug_legend_words }) |> ignore
+              },
+            )
+          })
+          |> ignore
+          meta.show(fn() { text(wl(), "station") != "" && text(wl(), "stationName") != "" }, fn(chip_slot) {
+            let sname = fn() { text(wl(), "stationName") }
+            @sf.chip_node(
+              chip_slot,
+              fn() { @sf.t("web-main.usage.only", args=[("name", sname())]) },
+              fn() {
+                usage_pick.scrub.set(-1.0)
+                usage_pick.station.set("")
+              },
+              icon="close",
+              said=fn() { @sf.t("web-main.usage.onlyOff", args=[("name", sname())]) },
+              tips?,
+            )
+            |> ignore
+          })
+        })
+        |> ignore
+        let lead_w = fn() { scale_col_w() * chart_area.words_scale() + wl_scale_gap }
+        let at_from_window_x = fn(wx : Double) -> Double {
+          let (ax, _, aw, _) = chart_area.rect()
+          let bs = @signals.untracked(fn() { buckets_c.get() })
+          let idx = wl_bucket_at_x(wx - ax, @signals.untracked(lead_w), aw, bs.length())
+          if idx >= 0 && idx < bs.length() { number(Some(bs[idx]), "at") } else { -1.0 }
+        }
+        chart_area
+        .gap(Is(14.0))
+        .says(By(fn() { Some(@view.said(Region, label=text(wl(), "title"))) }))
+        .gesture(
+          @ui.touch_slop(),
+          tap=fn(d) {
+            let b_at = at_from_window_x(d.wx)
+            if b_at >= 0.0 {
+              let cur = usage_pick.scrub.untracked()
+              usage_pick.scrub.set(if (cur - b_at).abs() < 1.0 { -1.0 } else { b_at })
+            }
+          },
+          drag=fn(d) {
+            let b_at = at_from_window_x(d.wx)
+            if b_at >= 0.0 {
+              usage_pick.scrub.set(b_at)
+            }
+          },
+        )
+        |> ignore
+        let make_row_head = fn(
+          row_box : @view.View,
+          summary_fn : () -> Json?,
+          scrub_full : (Json) -> String,
+          scrub_short : (Json) -> String,
+        ) {
+          row_box.box(fn(hdr) {
+            hdr.row(Is(true)).gap(Is(10.0)).lines_up(Is(Some(Middle))) |> ignore
+            @sf.words_node(hdr, fn() { text(summary_fn(), "title") }, fn() { ug_wl_row_title })
+            .shrink(Is(0.0))
+            |> ignore
+            hdr.box(fn(right) {
+              right
+              .row(Is(true))
+              .grow(Is(1.0))
+              .basis(Is(Some(0.0)))
+              .min_width(Is(Some(0.0)))
+              .lies_along(Is(End))
+              .lines_up(Is(Some(Middle)))
+              |> ignore
+              right.box(fn(txt) {
+                txt
+                .words(By(fn() {
+                  match active_bucket() {
+                    Some(b) => scrub_full(b)
+                    None => {
+                      let s = summary_fn()
+                      let p_lbl = text(s, "peakLabel")
+                      let p_val = text(s, "peakValue")
+                      let a_lbl = text(s, "avgLabel")
+                      let a_val = text(s, "avgValue")
+                      let base = p_lbl + " " + p_val + "   " + a_lbl + " " + a_val
+                      let cap_v = text(s, "capValue")
+                      if cap_v != "" { base + "   / " + cap_v } else { base }
+                    }
+                  }
+                }))
+                .words_look(Is(@ui.style_words(ug_wl_stat_value)))
+                .ink(By(fn() { @ui.style_ink(ug_wl_stat_value) }))
+                .shorter(By(fn() {
+                  match active_bucket() {
+                    Some(b) => [scrub_short(b)]
+                    None => {
+                      let s = summary_fn()
+                      let p_val = text(s, "peakValue")
+                      let p_s = text(s, "peakLabel") + " " + p_val
+                      let a_s = text(s, "avgLabel") + " " + text(s, "avgValue")
+                      [p_s + "  " + a_s, p_val + "  " + a_s, p_val + " " + a_s, p_s]
+                    }
+                  }
+                }))
+                .shrink(Is(1.0))
+                .min_width(Is(Some(0.0)))
+                .allow_ellipsis(Is(true))
+                |> ignore
+              })
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        }
+        let make_scale_and_plot = fn(
+          row_box : @view.View,
+          plot_h : Double,
+          summary_fn : () -> Json?,
+          shapes_fn : (Double) -> Array[@ui.Shape],
+        ) {
+          row_box.box(fn(strip) {
+            strip.row(Is(true)).gap(Is(wl_scale_gap)).lines_up(Is(Some(Middle))) |> ignore
+            strip.box(fn(sc) {
+              sc
+              .width(By(fn() { Some(scale_col_w() * strip.words_scale()) }))
+              .height(Is(Some(plot_h)))
+              .lies_along(Is(Between))
+              .lines_up(Is(Some(End)))
+              .shrink(Is(0.0))
+              |> ignore
+              @sf.words_node(sc, fn() { text(summary_fn(), "topLabel") }, fn() { ug_scale_label })
+              .shrink(Is(1.0))
+              .min_width(Is(Some(0.0)))
+              .allow_ellipsis(Is(true))
+              |> ignore
+              @sf.words_node(sc, fn() { text(summary_fn(), "zeroLabel") }, fn() { ug_scale_label }) |> ignore
+            })
+            |> ignore
+            strip.box(fn(plot_holder) {
+              plot_holder.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
+              plot_holder.by_room(fn(canvas, room) {
+                canvas
+                .height(Is(Some(plot_h)))
+                .shapes(By(fn() {
+                  let w = room.width()
+                  if w > 0.0 { shapes_fn(w) } else { [] }
+                }))
+                |> ignore
+              })
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        }
+        // Row 1: Concurrent agents + background jobs + cross-station tasks
+        let conc_sum = fn() { field(wl(), "concurrent") }
+        chart_area.box(fn(r1) {
+          r1.gap(Is(6.0)) |> ignore
+          make_row_head(
+            r1,
+            conc_sum,
+            fn(b) {
+              let sers = strings(wl(), "series")
+              let s0 = sers.get(0).unwrap_or("Agent")
+              let s1 = sers.get(1).unwrap_or("Job")
+              let s2 = sers.get(2).unwrap_or("Task")
+              let a = wl_one_dec(number(Some(b), "agent") / 1000.0)
+              let j = wl_one_dec(number(Some(b), "job") / 1000.0)
+              let t = wl_one_dec(number(Some(b), "task") / 1000.0)
+              let base = s0 + " " + a + "   " + s1 + " " + j + "   " + s2 + " " + t
+              match wl_opt_number(Some(b), "peak") {
+                Some(pk) => @sf.t("core-views.usage.workload.peak") + " " + pk.round().to_int().to_string() + "   " + base
+                None => base
+              }
+            },
+            fn(b) {
+              let a = wl_one_dec(number(Some(b), "agent") / 1000.0)
+              let j = wl_one_dec(number(Some(b), "job") / 1000.0)
+              let t = wl_one_dec(number(Some(b), "task") / 1000.0)
+              a + " / " + j + " / " + t
+            },
+          )
+          make_scale_and_plot(r1, wl_conc_h, conc_sum, fn(w) {
+            wl_conc_shapes(buckets_c.get(), number(conc_sum(), "top"), w, wl_conc_h, active_idx())
+          })
+        })
+        |> ignore
+        // Row 2: Whole-machine CPU
+        let cpu_sum = fn() { field(wl(), "cpu") }
+        chart_area.box(fn(r2) {
+          r2.gap(Is(6.0)) |> ignore
+          make_row_head(
+            r2,
+            cpu_sum,
+            fn(b) {
+              match wl_opt_number(Some(b), "cpu") {
+                Some(v) => {
+                  let avg_s = @sf.t("core-views.usage.workload.avg") + " " + wl_fmt_cores(v)
+                  match wl_opt_number(Some(b), "cpuPeak") {
+                    Some(pk) => @sf.t("core-views.usage.workload.peak") + " " + wl_fmt_cores(pk) + "   " + avg_s
+                    None => wl_fmt_cores(v)
+                  }
+                }
+                None => "—"
+              }
+            },
+            fn(b) {
+              match wl_opt_number(Some(b), "cpu") {
+                Some(v) => wl_fmt_cores(v)
+                None => "—"
+              }
+            },
+          )
+          make_scale_and_plot(r2, wl_metric_h, cpu_sum, fn(w) {
+            wl_metric_shapes(
+              buckets_c.get(),
+              "cpu",
+              "cpuPeak",
+              number(cpu_sum(), "top"),
+              wl_opt_number(cpu_sum(), "cap"),
+              w,
+              wl_metric_h,
+              @sf.theme().p.accent,
+              active_idx(),
+            )
+          })
+        })
+        |> ignore
+        // Row 3: Whole-machine Memory + shared X-axis ticks
+        let mem_sum = fn() { field(wl(), "memory") }
+        chart_area.box(fn(r3) {
+          r3.gap(Is(6.0)) |> ignore
+          make_row_head(
+            r3,
+            mem_sum,
+            fn(b) {
+              match wl_opt_number(Some(b), "mem") {
+                Some(v) => {
+                  let avg_s = @sf.t("core-views.usage.workload.avg") + " " + wl_fmt_mem(v)
+                  match wl_opt_number(Some(b), "memPeak") {
+                    Some(pk) => @sf.t("core-views.usage.workload.peak") + " " + wl_fmt_mem(pk) + "   " + avg_s
+                    None => wl_fmt_mem(v)
+                  }
+                }
+                None => "—"
+              }
+            },
+            fn(b) {
+              match wl_opt_number(Some(b), "mem") {
+                Some(v) => wl_fmt_mem(v)
+                None => "—"
+              }
+            },
+          )
+          make_scale_and_plot(r3, wl_metric_h, mem_sum, fn(w) {
+            wl_metric_shapes(
+              buckets_c.get(),
+              "mem",
+              "memPeak",
+              number(mem_sum(), "top"),
+              wl_opt_number(mem_sum(), "cap"),
+              w,
+              wl_metric_h,
+              @sf.theme().p.blue,
+              active_idx(),
+            )
+          })
+          // Shared X-axis ticks aligned directly under the plot column
+          r3.box(fn(axis_row) {
+            axis_row.row(Is(true)).gap(Is(wl_scale_gap)) |> ignore
+            axis_row.box(fn(spacer) {
+              spacer.width(By(fn() { Some(scale_col_w() * axis_row.words_scale()) })).shrink(Is(0.0)) |> ignore
+            })
+            |> ignore
+            axis_row.box(fn(ticks_holder) {
+              ticks_holder.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
+              ticks_holder.by_room(fn(ticks, room) {
+                ticks.row(Is(true)) |> ignore
+                ticks.each(
+                  fn() { wl_tick_slots(buckets_c.get(), plot_w=room.width(), words_scale=ticks.words_scale()) },
+                  fn(s) { s.0 },
+                  fn(slot, s) {
+                    slot
+                    .row(Is(true))
+                    .grow(By(fn() { s.get().1 }))
+                    .basis(Is(Some(0.0)))
+                    .min_width(Is(Some(0.0)))
+                    .lies_along(By(fn() {
+                      match s.get().3 {
+                        0 => Start
+                        2 => End
+                        _ => Middle
+                      }
+                    }))
+                    |> ignore
+                    slot.words(By(fn() { s.get().2 }))
+                    .words_look(Is(@ui.style_words(ug_label)))
+                    .ink(By(fn() { @ui.style_ink(ug_label) }))
+                    .shorter(Is([""]))
+                    |> ignore
+                  },
+                )
+              })
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      // Per-station summary & click-to-filter rows (concentric with card corners).
+      k.show(fn() { stations_c.get().length() > 0 }, fn(st_block) {
+        let out = @sf.corner_inset - @sf.card_pad
+        st_block.margin(Is((out, 0.0, out, 0.0))).gap(Is(2.0)) |> ignore
+        st_block.each(
+          fn() { stations_c.get() },
+          fn(s) { text(Some(s), "id") },
+          fn(row, s) {
+            let sv = fn() { Some(s.get()) }
+            let sid = fn() { text(sv(), "id") }
+            let sname = fn() { text(sv(), "name") }
+            let selected = fn() { sid() != "" && text(wl(), "station") == sid() }
+            @sf.action_box_node(
+              row,
+              fn() {
+                let word = if selected() { "web-main.usage.onlyOff" } else { "web-main.usage.only" }
+                @sf.t(word, args=[("name", sname())]) + " " + text(sv(), "peakText")
+              },
+              fn(_) {
+                @signals.untracked(fn() {
+                  let id = sid()
+                  let cur = usage_pick.station.get()
+                  usage_pick.scrub.set(-1.0)
+                  usage_pick.station.set(if cur == id { "" } else { id })
+                })
+              },
+              fn(r) {
+                r
+                .row(Is(true))
+                .padding(Is((@sf.card_pad - @sf.corner_inset, 8.0, @sf.card_pad - @sf.corner_inset, 8.0)))
+                .gap(Is(12.0))
+                .wraps(Is(Some(4.0)))
+                .lines_up(Is(Some(Middle)))
+                .radius(By(ug_row_corner))
+                |> ignore
+                @sf.hover_ground_node(r)
+                let lit = fn() { @sf.lit_node(r) || selected() }
+                r.box(fn(left) {
+                  left.row(Is(true)).grow(Is(1.0)).basis(Is(Some(96.0))).min_width(Is(Some(0.0))).gap(Is(8.0)).lines_up(Is(Some(Middle))) |> ignore
+                  left.box(fn(dot) {
+                    dot
+                    .width(Is(Some(7.0)))
+                    .height(Is(Some(7.0)))
+                    .radius(Is(1.0e6))
+                    .shrink(Is(0.0))
+                    .ground(By(fn() {
+                      let p = @sf.theme().p
+                      if flag(sv(), "online") { p.green } else { p.subtle }
+                    }))
+                    |> ignore
+                  })
+                  |> ignore
+                  ug_grow_words(left, sname, ug_row_title)
+                  .words_look(By(fn() { @ui.style_words(if lit() { ug_row_title_lit } else { ug_row_title }) }))
+                  .ink(By(fn() { @ui.style_ink(if lit() { ug_row_title_lit } else { ug_row_title }) }))
+                  |> ignore
+                })
+                |> ignore
+                r.box(fn(nums) {
+                  nums.row(Is(true)).gap(Is(12.0)).wraps(Is(Some(4.0))).lines_up(Is(Some(Middle))) |> ignore
+                  @sf.words_node(nums, fn() { text(sv(), "peakText") }, fn() { ug_wl_station_stat }) |> ignore
+                  @sf.words_node(nums, fn() { text(sv(), "cpuText") }, fn() {
+                    if flag(sv(), "cpuWarn") { ug_wl_station_warn } else { ug_wl_station_stat }
+                  })
+                  |> ignore
+                  @sf.words_node(nums, fn() { text(sv(), "memText") }, fn() {
+                    if flag(sv(), "memWarn") { ug_wl_station_warn } else { ug_wl_station_stat }
+                  })
+                  |> ignore
+                })
+                |> ignore
+              },
+            )
+            |> ignore
+          },
+        )
+      })
+      usage_notes_node(k, wl)
     })
   })
 }
@@ -1247,6 +1775,32 @@ pub fn usage_node(
       None
     }
   }
+  let last_workload : Ref[((String, Int, String, String), Json?)] = Ref((("", 0, "", ""), None))
+  let workload = fn() {
+    if !(@sfbase.usage_workload_enabled.val)() {
+      return None
+    }
+    let ws = here().workspace
+    let days = usage_pick.days.get()
+    let day = usage_pick.day.get()
+    let station = usage_pick.station.get()
+    let key = (ws, days, day, station)
+    let st = read_of(
+      usage_workload_ask(here(), days, day~, station~),
+    )
+    match st.value {
+      Some(_) as cur => {
+        last_workload.val = (key, cur)
+        cur
+      }
+      None =>
+        if st.error is None && last_workload.val.0 == key {
+          last_workload.val.1
+        } else {
+          None
+        }
+    }
+  }
   // (a choice pressed and what waits for what it reads: one at a time)
   let pressed : @signals.Signal[(Int, String)?] = @signals.signal(None)
   let waiting : Ref[@sfbase.PressWait?] = Ref(None)
@@ -1271,16 +1825,20 @@ pub fn usage_node(
       // (another day's span lets the day seen alone go; another split the part seen alone)
       let day = if days == shown_days { usage_pick.day.get() } else { "" }
       let only = if split == shown_split { usage_pick.only.get() } else { ("", "") }
+      let station = usage_pick.station.get()
       pressed.set(Some((days, split)))
       let w = @sfbase.switch_answered(
         src,
-        usage_reads(here(), days, split, only, day),
+        usage_reads(here(), days, split, only, day, station),
         usage_shown_at,
         fn() {
           usage_pick.days.set(days)
           usage_pick.split.set(split)
           usage_pick.only.set(only)
           usage_pick.day.set(day)
+          if days != shown_days {
+            usage_pick.scrub.set(-1.0)
+          }
           pressed.set(None)
         },
         let_go=fn() {
@@ -1315,6 +1873,7 @@ pub fn usage_node(
   }
   let range_choose = fn(k : Int) {
     if k == 2 {
+      usage_pick.scrub.set(-1.0)
       usage_pick.summary.set(true)
     } else {
       usage_pick.summary.set(false)
@@ -1334,11 +1893,34 @@ pub fn usage_node(
     Some(f) => f(actions, @sf.segmented_node_height)
     None => ()
   }
+  let workload_open : @signals.Signal[Bool] = @signals.signal(false)
+  let blocks = fn() {
+    if workload_open.get() && !usage_pick.summary.get() && (@sfbase.usage_workload_enabled.val)() && chart() is Some(_) {
+      ["body", "workload"]
+    } else {
+      ["body"]
+    }
+  }
   @sf.page_node(
     v,
     fn() { @sf.t("web-pages.settings.usage.title") },
-    fn() { ["body"] },
-    fn(b, _) {
+    blocks,
+    near_foot=(
+      0.5,
+      fn() { !workload_open.get() && !usage_pick.summary.get() && (@sfbase.usage_workload_enabled.val)() && chart() is Some(_) },
+      fn() { workload_open.set(true) },
+    ),
+    fn(b, key) {
+      if key == "workload" {
+        usage_workload_node(
+          b,
+          workload,
+          fn() { flag(value(), "detailsPreparing") || flag(chart(), "detailsPreparing") },
+          page_w,
+          tips~,
+        )
+        return
+      }
       @sf.narrow_bar_choice_node(b, range_labels, range_chosen, range_choose)
       b.pick(
         fn() {
@@ -1363,7 +1945,9 @@ pub fn usage_node(
               let quiet = core.quiet()
               let sample_val = Some(usage_sample())
               let sample = fn() { sample_val }
-              @sf.waiting_node(p, fn(s) { usage_body_node(s, quiet, sample, sample, fn() { None }, fn() { None }, page_w, choice) })
+              @sf.waiting_node(p, fn(s) {
+                usage_body_node(s, quiet, sample, sample, fn() { None }, fn() { None }, page_w, choice)
+              })
             }
           }
         },

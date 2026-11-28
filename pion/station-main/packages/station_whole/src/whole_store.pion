@@ -481,6 +481,12 @@ pub struct PendingVaultConnectPost {
   pub card : Option[base_codec::Json]
 }
 
+pub struct WorkloadDbHooks {
+  pub backfill_step : (Int) -> Bool
+  pub has_active : () -> Bool
+  pub drain_host_15m : (station_store::HostWorkloadAccumulator, Int64) -> Bool
+}
+
 /// Primary SQLite + Vault + Handover state container for the full station.
 pub struct WholeStore {
   pub data_dir : String
@@ -506,6 +512,10 @@ pub struct WholeStore {
   pub mut before_store_ran : Bool
   pub mut last_restored_handover_at : Option[Int64]
   pub mut active_vault_grant_ids : Array[String]
+  pub host_workload : station_store::HostWorkloadAccumulator
+  pub mut last_workload_beat_ms : Int64
+  pub mut machine_stats_json_fn : () -> String
+  pub mut workload_db_hooks : Option[WorkloadDbHooks]
 }
 
 /// Construct `WholeStore` in `PreHandover` phase with an explicit path separator (no FFI calls).
@@ -531,13 +541,19 @@ pub fn WholeStore::new_pre_handover_with_sep(data_dir : String, sep : String) ->
     before_store_ran: false,
     last_restored_handover_at: None,
     active_vault_grant_ids: [],
+    host_workload: station_store::HostWorkloadAccumulator::new(),
+    last_workload_beat_ms: -1000000000000L,
+    machine_stats_json_fn: fn() -> String { "{}" },
+    workload_db_hooks: None,
   }
 }
 
 /// Construct `WholeStore` in `PreHandover` phase without opening SQLite.
 pub fn WholeStore::new_pre_handover(data_dir : String) -> WholeStore {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-  WholeStore::new_pre_handover_with_sep(data_dir, sep)
+  let s = WholeStore::new_pre_handover_with_sep(data_dir, sep)
+  s.machine_stats_json_fn = station_sys::machine_stats_json
+  s
 }
 
 pub fn WholeStore::is_primary_open(self : WholeStore) -> Bool {
@@ -630,8 +646,24 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
           return Err("failed to initialize vault plain/requests schema: " + e.message)
         }
       }
+      let db_ref = st.db
       self.store = Some(st)
       self.vault_store = Some(vs)
+      self.workload_db_hooks = Some(WorkloadDbHooks::{
+        backfill_step: fn(lim : Int) -> Bool {
+          match station_store::backfill_job_ended_time_step(db_ref, limit=lim) {
+            Ok((done, _)) => done
+            Err(_) => false
+          }
+        },
+        has_active: fn() -> Bool { station_store::has_active_workload(db_ref) },
+        drain_host_15m: fn(acc : station_store::HostWorkloadAccumulator, at_ms : Int64) -> Bool {
+          match acc.drain_to(db_ref, at_ms) {
+            Ok((wrote, q_changed)) => wrote || q_changed
+            Err(_) => false
+          }
+        },
+      })
       self.vault_plain_schema_ready = true
       self.phase = StorePhase::PrimaryOpen
       Ok(())
@@ -778,6 +810,7 @@ fn job_record_to_store(rec : station_jobs::JobRecord) -> station_store::JobRecor
     screen: if rec.screen { Some(1L) } else { None },
     size: None,
     small: if rec.small { Some(1L) } else { None },
+    ran_at: rec.ran_at,
   }
 }
 
@@ -820,6 +853,7 @@ fn job_record_from_store(rec : station_store::JobRecord) -> station_jobs::JobRec
       Some(v) => v != 0L
       None => false
     },
+    ran_at: rec.ran_at,
     next_restart_at: None,
     stop_deadline_at: None,
     notices: [],
@@ -854,16 +888,121 @@ pub fn WholeStore::update_job_state(
     st.db,
     rec.id,
     station_jobs::job_state_to_str(rec.state),
+    match rec.pgid {
+      Some(p) => Some(p.to_int64())
+      None => None
+    },
     match rec.exit_code {
       Some(c) => Some(c.to_int64())
       None => None
     },
     rec.ended_at,
-    Some(rec.restarts.to_int64()),
+    ran_at=rec.ran_at,
   ) {
     Ok(_) => Ok(())
     Err(e) => Err("update_job_state failed: " + e.message)
   }
+}
+
+/// Bounded 64-row backfill step for `job_ended_by_time` on >64-job stores.
+pub fn WholeStore::backfill_job_ended_time_step(self : WholeStore, limit : Int = 64) -> Bool {
+  if !self.is_primary_open() {
+    return true
+  }
+  match self.workload_db_hooks {
+    Some(h) => (h.backfill_step)(limit)
+    None => true
+  }
+}
+
+/// Record a 15-second host CPU/memory beat into `host_workload` and flush to `host_15m` when due
+/// (every 60s when active, on 15m quarter rollover when idle). Returns true if `host_15m` wrote or rolled over.
+pub fn WholeStore::beat_host_workload(self : WholeStore, now_ms : Int64) -> Bool {
+  if !self.is_primary_open() {
+    return false
+  }
+  let hooks = match self.workload_db_hooks {
+    Some(h) => h
+    None => return false
+  }
+  if now_ms - self.last_workload_beat_ms < station_store::HOST_CPU_BEAT_MS {
+    return false
+  }
+  self.last_workload_beat_ms = now_ms
+  let stats = station_jobs::parse_machine_stats((self.machine_stats_json_fn)())
+  let active = (hooks.has_active)()
+  match stats.cpus {
+    Some(n) => {
+      if n > 0 && stats.cpu_total_ms > 0L {
+        let busy = if stats.cpu_total_ms > stats.cpu_idle_ms {
+          stats.cpu_total_ms - stats.cpu_idle_ms
+        } else {
+          0L
+        }
+        self.host_workload.note_cpu_ticks(now_ms, busy, stats.cpu_total_ms, n)
+      }
+    }
+    None => ()
+  }
+  if self.host_workload.needs_memory_sample(now_ms, active) {
+    match (stats.total_mem, stats.free_mem) {
+      (Some(tot), Some(free)) => {
+        if tot > 0L {
+          let used = if tot > free { tot - free } else { 0L }
+          self.host_workload.note_memory(now_ms, used, tot)
+        }
+      }
+      _ => ()
+    }
+  }
+  if self.host_workload.should_flush_on_beat(now_ms, active) {
+    return (hooks.drain_host_15m)(self.host_workload, now_ms)
+  }
+  false
+}
+
+/// Flush any buffered in-memory CPU and memory tail up to `up_to_ms` into `host_15m` before answering
+/// `GET /usage/workload` or handing over / shutting down.
+pub fn WholeStore::flush_host_workload(self : WholeStore, up_to_ms : Int64) -> Bool {
+  if !self.is_primary_open() {
+    return false
+  }
+  let hooks = match self.workload_db_hooks {
+    Some(h) => h
+    None => return false
+  }
+  let stats = station_jobs::parse_machine_stats((self.machine_stats_json_fn)())
+  let active = (hooks.has_active)()
+  match stats.cpus {
+    Some(n) => {
+      if n > 0 && stats.cpu_total_ms > 0L {
+        let busy = if stats.cpu_total_ms > stats.cpu_idle_ms {
+          stats.cpu_total_ms - stats.cpu_idle_ms
+        } else {
+          0L
+        }
+        self.host_workload.note_cpu_ticks(up_to_ms, busy, stats.cpu_total_ms, n)
+      }
+    }
+    None => ()
+  }
+  if self.host_workload.needs_memory_sample(up_to_ms, active) {
+    match (stats.total_mem, stats.free_mem) {
+      (Some(tot), Some(free)) => {
+        if tot > 0L {
+          let used = if tot > free { tot - free } else { 0L }
+          self.host_workload.note_memory(up_to_ms, used, tot)
+        }
+      }
+      _ => ()
+    }
+  } else {
+    self.host_workload.advance_held_memory(up_to_ms)
+  }
+  if self.host_workload.has_pending() {
+    return (hooks.drain_host_15m)(self.host_workload, up_to_ms)
+  }
+  false
 }
 
 /// Adopt all running jobs persisted in SQLite `jobs` into `JobManager` on startup/restart.

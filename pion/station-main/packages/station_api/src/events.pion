@@ -16,6 +16,7 @@ pub let EVENTS_SPARED_HEADER : String = "stillfail-spared"
 pub let OVERVIEW_SOON_MS : Int64 = 10000L
 pub let OVERVIEW_VIEWER_BATCH : Int = 4
 pub let OVERVIEW_COUNTS_ONLY_LEGACY_MS : Int64 = 30000L
+pub let WORKLOAD_EVERY_MS : Int64 = 60000L
 
 pub let LOW_DISK_BYTES : Int64 = 10737418240L
 pub let LOW_DISK_STEP : Int64 = 536870912L
@@ -1062,6 +1063,8 @@ pub struct EventsHub {
   mut overview_told_at : Int64
   mut overview_soon_due_at : Option[Int64]
   overview_soon_reasons : Array[String]
+  mut workload_told_at : Int64
+  mut workload_dirty : Bool
   mut shared_initialized : Bool
   mut handed : Bool
   mut last_opened : Option[EventsOpenResult]
@@ -1092,6 +1095,8 @@ pub fn EventsHub::new(run : String, keeps : EventKeeps) -> EventsHub {
     overview_told_at: -1000000000000L,
     overview_soon_due_at: None,
     overview_soon_reasons: [],
+    workload_told_at: -1000000000000L,
+    workload_dirty: false,
     shared_initialized: true,
     handed: false,
     last_opened: None,
@@ -1128,6 +1133,8 @@ pub fn EventsHub::with_visibility(
     overview_told_at: -1000000000000L,
     overview_soon_due_at: None,
     overview_soon_reasons: [],
+    workload_told_at: -1000000000000L,
+    workload_dirty: false,
     shared_initialized: true,
     handed: false,
     last_opened: None,
@@ -1135,6 +1142,43 @@ pub fn EventsHub::with_visibility(
     in_vault: in_vault,
     on_emit: None,
   }
+}
+
+/// Coalesce low-frequency `"workload"` SSE invalidations to at most once per `WORKLOAD_EVERY_MS` (60s).
+pub fn EventsHub::workload_changed(self : EventsHub, now : Int64) -> Unit {
+  if self.handed {
+    return
+  }
+  self.workload_dirty = true
+  let _ = self.flush_workload(now)
+}
+
+pub fn EventsHub::flush_workload(self : EventsHub, now : Int64, force : Bool = false) -> Bool {
+  if self.handed || !self.workload_dirty {
+    return false
+  }
+  if !force && self.workload_told_at + WORKLOAD_EVERY_MS > now {
+    return false
+  }
+  self.workload_dirty = false
+  self.workload_told_at = now
+  let all_target = EventTarget::{
+    lang: None,
+    viewer: None,
+    device: None,
+    email: None,
+    workspace: None,
+    subs: None,
+    read_only: None,
+    managers: None,
+    vault: None,
+    sees_ws: None,
+    sees_session: None,
+    sees_thread: None,
+    sees_job: None,
+  }
+  let _ = self.emit("workload", base_codec::json_obj([]), all_target, now, Some("workload"))
+  true
 }
 
 /// Take the most recent `EventsOpenResult` produced by `open_stream` (for transport adapters

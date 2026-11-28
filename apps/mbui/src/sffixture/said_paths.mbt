@@ -1461,6 +1461,10 @@ pub let said_paths : Map[String, Array[String]] = {
     "summary.stations.items.*.name",
     "summary.places.items.*.name",
   ],
+  "usageWorkload": [
+    "stationName",
+    "stations.*.name",
+  ],
   "vaultItems": [
     "name",
     "items.*.name",

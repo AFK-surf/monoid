@@ -310,7 +310,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   queued INTEGER,
   screen INTEGER,
   size TEXT,
-  small INTEGER
+  small INTEGER,
+  ran_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs (session_key);
 -- The jobs running (store.ts runningJobs, JOBS_RUNNING: every station_list that asks how busy this one is, the
@@ -617,6 +618,19 @@ CREATE TABLE IF NOT EXISTS handover_in (
   id TEXT PRIMARY KEY,
   ctx TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS host_15m (
+  quarter INTEGER PRIMARY KEY,
+  cpu_last_at INTEGER NOT NULL,
+  cpu_up_ms INTEGER NOT NULL,
+  cpu_core_ms INTEGER NOT NULL,
+  cpu_peak_milli INTEGER NOT NULL,
+  mem_last_at INTEGER NOT NULL,
+  mem_up_ms INTEGER NOT NULL,
+  mem_kib_ms INTEGER NOT NULL,
+  mem_peak_kib INTEGER NOT NULL,
+  cpus INTEGER NOT NULL,
+  mem_total_kib INTEGER NOT NULL
+) WITHOUT ROWID;
 `;
 
 /// Each message as it reads now: its latest edit's words, files and quotes.
@@ -866,6 +880,11 @@ export function addQueueColumns(db: DatabaseSync): void {
 /// A job that asked for the single small-work slot (added after jobs.size on older stores too).
 export function addSmallJobColumn(db: DatabaseSync): void {
   if (!has(db, "jobs", "small")) db.exec("ALTER TABLE jobs ADD COLUMN small INTEGER");
+}
+
+/// Forward timestamp recorded when a job actually spawns a process (`jobStarted`), distinct from `started_at` queue time.
+export function addJobRanAtColumn(db: DatabaseSync): void {
+  if (!has(db, "jobs", "ran_at")) db.exec("ALTER TABLE jobs ADD COLUMN ran_at INTEGER");
 }
 
 /// The column saying a wait is its session's watch came with (turns.wait_watch, chat_state waiting `watch`): 1 it is, 0

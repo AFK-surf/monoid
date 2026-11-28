@@ -151,6 +151,7 @@ pub struct JobRecord {
   pub queued : Bool
   pub screen : Bool
   pub small : Bool
+  pub mut ran_at : Option[Int64]
   pub notices : Array[JobNotice]
   pub mut next_restart_at : Option[Int64]
   pub mut stop_deadline_at : Option[Int64]
@@ -249,6 +250,7 @@ fn job_state_persist_json(j : JobRecord) -> String {
     ("queued", base_codec::json_bool(j.queued)),
     ("screen", base_codec::json_bool(j.screen)),
     ("small", base_codec::json_bool(j.small)),
+    ("ranAt", opt_i64_json(j.ran_at)),
   ]
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
@@ -316,6 +318,7 @@ fn parse_persisted_job(text : String) -> Option[JobRecord] {
     queued: job_json_bool(j, "queued"),
     screen: job_json_bool(j, "screen"),
     small: job_json_bool(j, "small"),
+    ran_at: json_opt_i64(j, "ranAt"),
     notices: [],
     next_restart_at: None,
     stop_deadline_at: None,
@@ -640,6 +643,14 @@ fn JobManager::spawn_job_record(
         None => Some(now_ms)
       }
       job.started_at = now_ms
+      job.ran_at = if job.restarts == 0 {
+        match job.ran_at {
+          Some(t) => Some(t)
+          None => Some(now_ms)
+        }
+      } else {
+        Some(now_ms)
+      }
       job.ended_at = None
       job.exit_code = None
       job.next_restart_at = None
@@ -722,6 +733,7 @@ pub fn JobManager::start(
     queued: req.queued,
     screen: req.screen,
     small: req.small,
+    ran_at: None,
     notices: [],
     next_restart_at: None,
     stop_deadline_at: None,

@@ -70,6 +70,11 @@ export const FILE_PEEKS_KEPT = 30;
 export const MESSAGE_PEEK_KEY = "messagePeek\n";
 export const messagePeekKey = (thread: number, seq: number) => `${MESSAGE_PEEK_KEY}${thread}\n${seq}`;
 export const MESSAGE_PEEKS_KEPT = 30;
+/// Windowed concurrency and machine resource series (`GET /usage/workload`, the `stationWorkload` topic), held in RAM
+/// alone (bounded to the latest 8 windows per station; zero SQLite writes).
+export const WORKLOAD_KEY = "workload\n";
+export const workloadKey = (from: number, to: number, stepMs: number) => `${WORKLOAD_KEY}${from}\n${to}\n${stepMs}`;
+export const WORKLOADS_KEPT = 8;
 /// A station's streams carry a keepalive every 25 s; one silent this long is on a link that is gone.
 export const STREAM_IDLE_MS = 40_000;
 /// A stream silent past one keepalive (and a little) may be on a link that is gone.
@@ -481,8 +486,8 @@ export class Links {
     };
     const memory = new Memory(
       keeper,
-      [[LOG_KEY, LOGS_KEPT], [LINK_PREVIEW_KEY, LINK_PREVIEWS_KEPT], [FILE_PEEK_KEY, FILE_PEEKS_KEPT], [MESSAGE_PEEK_KEY, MESSAGE_PEEKS_KEPT]],
-      [PRESETS, LOG_KEY],
+      [[LOG_KEY, LOGS_KEPT], [LINK_PREVIEW_KEY, LINK_PREVIEWS_KEPT], [FILE_PEEK_KEY, FILE_PEEKS_KEPT], [MESSAGE_PEEK_KEY, MESSAGE_PEEKS_KEPT], [WORKLOAD_KEY, WORKLOADS_KEPT]],
+      [PRESETS, LOG_KEY, WORKLOAD_KEY],
     );
     const link = new Link(address, addr, scoped, memory);
     this.#links.set(address, link);
