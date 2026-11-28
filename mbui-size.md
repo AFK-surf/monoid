@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b88664a92](https://github.com/AFK-surf/monoid/commit/b88664a92832a540fb9674d808c024ab89afc996) fix(pion-station): pool outbound peer connections, | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.8 | 69.13 | 103.86 | 135.39 |
 | [dbcfd4d30](https://github.com/AFK-surf/monoid/commit/dbcfd4d304257f487743e999f28895c8eb7d4b6c) fix(pion-station): buffer 0-RTT stillfail/admin/1  | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.77 | 69.08 | 103.74 | 133.7 |
 | [44e7dbe88](https://github.com/AFK-surf/monoid/commit/44e7dbe88c780011d420c672861f59bbb6708871) feat(mbui): add vault setup confirmations and reco | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.77 | 69.08 | 103.74 | 133.7 |
 | [363fc8432](https://github.com/AFK-surf/monoid/commit/363fc84324e0f25d0bc1af2da1aed149db96563f) feat(profiles): add API key priority ordering and  | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.77 | 69.08 | 103.74 | 133.7 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e357675d5](https://github.com/AFK-surf/monoid/commit/e357675d5a2278d43eecb760c508aaa8dba8788e) feat(station): cache borrowed Copilot credentials  | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 | [3d72bcbb6](https://github.com/AFK-surf/monoid/commit/3d72bcbb607929cda3972ee381d05825b53dc988) feat(station-main): Wave 17E-1 wire all 8 Vault MC | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 | [0dc67fc40](https://github.com/AFK-surf/monoid/commit/0dc67fc4064bf45c6ce1aa60be98184c4f8e80ef) fix(station): post vault approval cards to home ch | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.84 | 137.56 |
-| [179d55ea3](https://github.com/AFK-surf/monoid/commit/179d55ea3f7356611c486ed2dab7c9c57823cd91) fix(ci): cap macOS TCP connect timeout (keepinit=1 | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.84 | 137.56 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b88664a92](https://github.com/AFK-surf/monoid/commit/b88664a92832a540fb9674d808c024ab89afc996) fix(pion-station): pool outbound peer connections, | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.89 |
 | [dbcfd4d30](https://github.com/AFK-surf/monoid/commit/dbcfd4d304257f487743e999f28895c8eb7d4b6c) fix(pion-station): buffer 0-RTT stillfail/admin/1  | 0.59 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.8 |
 | [44e7dbe88](https://github.com/AFK-surf/monoid/commit/44e7dbe88c780011d420c672861f59bbb6708871) feat(mbui): add vault setup confirmations and reco | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.54 |
 | [363fc8432](https://github.com/AFK-surf/monoid/commit/363fc84324e0f25d0bc1af2da1aed149db96563f) feat(profiles): add API key priority ordering and  | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.67 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e357675d5](https://github.com/AFK-surf/monoid/commit/e357675d5a2278d43eecb760c508aaa8dba8788e) feat(station): cache borrowed Copilot credentials  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.64 |
 | [3d72bcbb6](https://github.com/AFK-surf/monoid/commit/3d72bcbb607929cda3972ee381d05825b53dc988) feat(station-main): Wave 17E-1 wire all 8 Vault MC | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 58.13 |
 | [0dc67fc40](https://github.com/AFK-surf/monoid/commit/0dc67fc4064bf45c6ce1aa60be98184c4f8e80ef) fix(station): post vault approval cards to home ch | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.56 |
-| [179d55ea3](https://github.com/AFK-surf/monoid/commit/179d55ea3f7356611c486ed2dab7c9c57823cd91) fix(ci): cap macOS TCP connect timeout (keepinit=1 | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.56 |
