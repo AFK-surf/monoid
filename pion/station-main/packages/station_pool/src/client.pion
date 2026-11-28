@@ -1,0 +1,134 @@
+// The main loop's side of the pool: submits jobs, keeps what to call back with each answer, and turns the pool's
+// system events into those calls. Lives on the main thread only (it holds closures, so it never crosses threads).
+
+/// How a job is answered: called on the main thread with the job's `Done`.
+pub struct Pending {
+  pub on_done : (Done) -> Unit
+  pub cancel : AtomicInt
+}
+
+pub struct Client {
+  pool : Option[Pool]
+  /// With no pool: runs a job at once on the caller's thread (unit tests, or a station run without threads).
+  inline : Option[(Job) -> Done]
+  mut next : Int64
+  pending : Map[Int64, Pending]
+  mut late : Int
+}
+
+/// A client of a pool whose workers some `scope` serves.
+pub fn Client::of(pool : Pool) -> Client {
+  Client::{ pool: Some(pool), inline: None, next: 0L, pending: Map::new(), late: 0 }
+}
+
+/// A client with no threads: every job runs inside `submit` with `run`.
+pub fn Client::inline(run : (Job) -> Done) -> Client {
+  Client::{ pool: None, inline: Some(run), next: 0L, pending: Map::new(), late: 0 }
+}
+
+/// Submits a job; `on_done` is called on the main thread with its answer (at once when inline). Returns the job's
+/// id, or None when its class's queue is full or the pool is closed: answer the request busy then.
+pub fn Client::submit(
+  self : Client,
+  op : String,
+  args : String,
+  bulk : Bool,
+  deadline_ms : Int64,
+  on_done : (Done) -> Unit,
+) -> Option[Int64] {
+  self.next = (self.next + 1L) & JOB_ID_MASK
+  while self.pending.contains(self.next) {
+    self.next = (self.next + 1L) & JOB_ID_MASK
+  }
+  let id = self.next
+  let cancel = AtomicInt::new(0)
+  let job = Job::{ id: id, op: op, args: args, deadline_ms: deadline_ms, cancel: cancel }
+  match self.inline {
+    Some(run) => {
+      on_done(run(job))
+      return Some(id)
+    }
+    None => ()
+  }
+  match self.pool {
+    Some(pool) => {
+      self.pending.set(id, Pending::{ on_done: on_done, cancel: cancel })
+      if pool.push(job, bulk) {
+        Some(id)
+      } else {
+        let _ = self.pending.remove(id)
+        None
+      }
+    }
+    None => None
+  }
+}
+
+/// Asks a submitted job to stop. Its callback is still called once, with what the worker answers (`cancelled` when
+/// it had not started).
+pub fn Client::cancel(self : Client, id : Int64) -> Unit {
+  match self.pending.get(id) {
+    Some(p) => p.cancel.store(1)
+    None => ()
+  }
+}
+
+/// Gives up waiting for a job (its request timed out): its callback is never called, its answer is dropped when it
+/// comes, and the worker is asked to stop.
+pub fn Client::forget(self : Client, id : Int64) -> Unit {
+  match self.pending.get(id) {
+    Some(p) => {
+      p.cancel.store(1)
+      let _ = self.pending.remove(id)
+    }
+    None => ()
+  }
+}
+
+/// Handles a system event: true when it was the pool's (answered, or dropped when nobody waits for it any more).
+pub fn Client::on_event(self : Client, event_id : Int64) -> Bool {
+  if !is_pool_event(event_id) {
+    return false
+  }
+  let id = job_of_event(event_id)
+  match self.pool {
+    Some(pool) => {
+      let done = pool.take(id)
+      match (done, self.pending.get(id)) {
+        (Some(d), Some(p)) => {
+          let _ = self.pending.remove(id)
+          (p.on_done)(d)
+        }
+        (Some(_), None) => self.late = self.late + 1
+        (None, _) => ()
+      }
+    }
+    None => ()
+  }
+  true
+}
+
+/// Jobs waiting for an answer, and answers that came for jobs given up on.
+pub fn Client::waiting(self : Client) -> Int {
+  self.pending.length()
+}
+
+pub fn Client::late_answers(self : Client) -> Int {
+  self.late
+}
+
+/// Before the main loop ends: asks every waiting job to stop and closes the queues, so the workers' `serve` return
+/// and the `scope` holding them joins promptly. Callbacks are not called after this.
+pub fn Client::close(self : Client) -> Unit {
+  for id in self.pending.keys() {
+    match self.pending.get(id) {
+      Some(p) => p.cancel.store(1)
+      None => ()
+    }
+  }
+  self.pending.clear()
+  match self.pool {
+    Some(pool) => pool.close()
+    None => ()
+  }
+}

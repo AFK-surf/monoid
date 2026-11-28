@@ -1,0 +1,25 @@
+// The station's bell: the host shim's monotonic clock, and a system event on its queue, which wakes the main loop's
+// `host_shim::wait` from any thread (the shim only queues it; no Pion code runs on the worker for it).
+
+import "host_shim"
+
+extern "C" fn sth_push_sys(id : Int64, data : Ptr, len : Int64) -> Unit
+
+pub val struct HostBell {
+  pub on : Bool
+}
+
+pub fn HostBell::new() -> HostBell {
+  HostBell::{ on: true }
+}
+
+impl Bell for HostBell {
+  fn now_ms(self : HostBell) -> Int64 {
+    host_shim::now_ms()
+  }
+  fn ring(self : HostBell, job_id : Int64) -> Unit {
+    let empty = Bytes::new(1)
+    sth_push_sys(event_of(job_id), bytes_data_ptr(empty), 0L)
+    let _ = empty.length()
+  }
+}

@@ -1,0 +1,145 @@
+// Single-threaded tests: a closed pool's `serve` runs every queued job on the test's thread and returns, so the
+// pool's queues, answers and the client's bookkeeping are checked without threads. The threaded run is
+// `stillfail-station-pion --smoke-pool`.
+
+fn expect(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("expected: " + what)
+  }
+}
+
+/// A test's clock and bell: time stands at `now`, and rings are counted.
+val struct TestBell {
+  now : AtomicInt
+  rung : AtomicInt
+}
+
+fn TestBell::at(ms : Int) -> TestBell {
+  TestBell::{ now: AtomicInt::new(ms), rung: AtomicInt::new(0) }
+}
+
+impl Bell for TestBell {
+  fn now_ms(self : TestBell) -> Int64 {
+    self.now.load().to_int64()
+  }
+  fn ring(self : TestBell, _job_id : Int64) -> Unit {
+    let _ = self.rung.fetch_add(1)
+  }
+}
+
+fn echo(job : Job) -> Done {
+  Done::{ id: job.id, ok: true, body: job.op + "(" + job.args + ")" }
+}
+
+test "pool events stay inside their range and map back to job ids" {
+  expect(event_of(0L) == POOL_EVENT_BASE, "id 0")
+  expect(is_pool_event(event_of(JOB_ID_MASK)), "highest id")
+  expect(!is_pool_event(POOL_EVENT_END), "end is outside")
+  expect(!is_pool_event(POOL_EVENT_BASE - 1L), "below base")
+  expect(job_of_event(event_of(12345L)) == 12345L, "round trip")
+  expect(event_of(JOB_ID_MASK + 7L) == event_of(6L), "ids wrap inside the range")
+}
+
+test "an inline client answers at once on the caller's thread" {
+  let got : Array[String] = []
+  let c = Client::inline(echo)
+  let id = c.submit("read", "a", false, 0L, fn(d : Done) -> Unit { got.push(d.body) })
+  expect(id == Some(1L), "first id")
+  expect(got.length() == 1 && got[0] == "read(a)", "answered inside submit")
+  expect(c.waiting() == 0, "nothing left waiting")
+}
+
+test "interactive and bulk jobs go to their own queues and come back by id" {
+  let pool = Pool::new(8)
+  let c = Client::of(pool)
+  let got : Array[String] = []
+  let a = c.submit("i", "1", false, 0L, fn(d : Done) -> Unit { got.push("i:" + d.body) })
+  let b = c.submit("b", "2", true, 0L, fn(d : Done) -> Unit { got.push("b:" + d.body) })
+  expect(c.waiting() == 2, "two waiting")
+  let (qi, qb, _, _) = pool.counts()
+  expect(qi == 1 && qb == 1, "one queued per class")
+  pool.close()
+  pool.serve(true, TestBell::at(100), echo)
+  let (qi2, qb2, _, done1) = pool.counts()
+  expect(qb2 == 0 && qi2 == 1 && done1 == 1, "the bulk worker took only the bulk job")
+  pool.serve(false, TestBell::at(100), echo)
+  match (a, b) {
+    (Some(ia), Some(ib)) => {
+      expect(c.on_event(event_of(ib)), "bulk answer is the pool's")
+      expect(c.on_event(event_of(ia)), "interactive answer is the pool's")
+    }
+    _ => expect(false, "both submitted")
+  }
+  expect(got.length() == 2 && got[0] == "b:b(2)" && got[1] == "i:i(1)", "callbacks in the order the answers came")
+  expect(c.waiting() == 0, "nothing left waiting")
+  expect(!c.on_event(42L), "another system event is not the pool's")
+}
+
+test "a full queue refuses at once instead of growing" {
+  let pool = Pool::new(2)
+  let c = Client::of(pool)
+  let noop = fn(_d : Done) -> Unit { () }
+  expect(c.submit("x", "", false, 0L, noop).is_some(), "first")
+  expect(c.submit("x", "", false, 0L, noop).is_some(), "second")
+  expect(c.submit("x", "", false, 0L, noop).is_none(), "third is refused")
+  expect(c.submit("x", "", true, 0L, noop).is_some(), "the other class still has room")
+  expect(c.waiting() == 3, "a refused job is not kept")
+}
+
+test "cancelled and expired jobs are answered without running" {
+  let pool = Pool::new(8)
+  let c = Client::of(pool)
+  let bodies : Array[String] = []
+  let runs = AtomicInt::new(0)
+  let counting = fn(j : Job) -> Done {
+    let _ = runs.fetch_add(1)
+    echo(j)
+  }
+  let keep = fn(d : Done) -> Unit { bodies.push(d.body) }
+  let a = c.submit("a", "", false, 0L, keep)
+  let _b = c.submit("b", "", false, 1L, keep)
+  match a {
+    Some(ia) => c.cancel(ia)
+    None => expect(false, "submitted")
+  }
+  pool.close()
+  pool.serve(false, TestBell::at(100), counting)
+  expect(runs.load() == 0, "neither ran")
+  let _ = c.on_event(event_of(1L))
+  let _ = c.on_event(event_of(2L))
+  expect(bodies.length() == 2 && bodies[0] == "cancelled" && bodies[1] == "timed out", "answered as such")
+}
+
+test "an answer for a forgotten job is dropped and counted" {
+  let pool = Pool::new(8)
+  let c = Client::of(pool)
+  let called = AtomicInt::new(0)
+  let id = c.submit("slow", "", false, 0L, fn(_d : Done) -> Unit { let _ = called.fetch_add(1) })
+  match id {
+    Some(i) => {
+      c.forget(i)
+      pool.close()
+      pool.serve(false, TestBell::at(100), echo)
+      expect(c.on_event(event_of(i)), "still the pool's event")
+      expect(called.load() == 0, "no callback")
+      expect(c.late_answers() == 1, "counted late")
+      expect(pool.take(i).is_none(), "the answer is gone from the results")
+    }
+    None => expect(false, "submitted")
+  }
+}
+
+test "closing the client asks waiting jobs to stop and refuses new ones" {
+  let pool = Pool::new(8)
+  let c = Client::of(pool)
+  let runs = AtomicInt::new(0)
+  let _ = c.submit("a", "", false, 0L, fn(_d : Done) -> Unit { () })
+  c.close()
+  expect(c.waiting() == 0, "nothing waiting")
+  expect(c.submit("late", "", false, 0L, fn(_d : Done) -> Unit { () }).is_none(), "closed pool refuses")
+  pool.serve(false, TestBell::at(100), fn(j : Job) -> Done {
+    let _ = runs.fetch_add(1)
+    echo(j)
+  })
+  expect(runs.load() == 0, "the queued job was cancelled, not run")
+}
