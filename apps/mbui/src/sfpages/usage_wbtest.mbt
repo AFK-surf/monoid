@@ -564,18 +564,27 @@ test "用量 · 并行与整机资源: synchronized 3-row scrub without layout s
     assert_true(t.find("并行与整机资源") is Some(_), msg=at)
     assert_true(t.find("并行任务") is Some(_) && t.find("整机 CPU") is Some(_) && t.find("整机内存") is Some(_), msg=at)
     assert_true(t.find("Willow") is Some(_) && t.find("Maple") is Some(_) && t.find("Birch") is Some(_), msg=at)
-    // Audit visual & geometric invariants, including 16pt (ug_body_gap) card separation from preceding card.
+    // Audit visual & geometric invariants: workload card sits below breakdown + notes and above live rates card, each separated by 16pt (ug_body_gap).
     let faults = t.audit().filter(fn(f) { !(f.has_prefix("rule 3:") && f.contains(" meet, in a box in ")) })
     assert_eq(faults, [], msg="\{at} 7d audit")
     let drawn_cards = @ui.view_tree().unwrap().drawn().filter(fn(d) {
       (d.radius - @sf.card_corner).abs() < 0.5 && d.w > 200.0 && d.h > 80.0
     })
     drawn_cards.sort_by(fn(a, b) { a.y.compare(b.y) })
-    assert_true(drawn_cards.length() >= 3, msg="\{at}: expected overview, breakdown/rates, and workload cards")
-    let prev_card = drawn_cards[drawn_cards.length() - 2]
-    let wl_card = drawn_cards[drawn_cards.length() - 1]
-    let card_gap = wl_card.y - (prev_card.y + prev_card.h)
-    assert_true((card_gap - ug_body_gap).abs() < 1.0, msg="\{at}: expected \{ug_body_gap}pt gap above workload card, got \{card_gap}")
+    assert_true(drawn_cards.length() >= 4, msg="\{at}: expected overview, breakdown, workload, and rates cards")
+    let wl_card = drawn_cards[drawn_cards.length() - 2]
+    let rates_card = drawn_cards[drawn_cards.length() - 1]
+    let (_, wl_ty, _, _) = t.rect_of("并行与整机资源").unwrap()
+    let (_, rates_ty, _, _) = t.rect_of("实时输出速度").unwrap()
+    assert_true(
+      wl_ty >= wl_card.y && wl_ty <= wl_card.y + wl_card.h && rates_ty >= rates_card.y && rates_ty <= rates_card.y + rates_card.h,
+      msg="\{at}: workload must precede live rates card at the bottom",
+    )
+    let (_, note_y, _, note_h) = t.rect_of("按各服务商公开的 API 价格折算，不是实际账单。").unwrap()
+    let note_to_wl = wl_card.y - (note_y + note_h)
+    assert_true((note_to_wl - ug_body_gap).abs() < 1.5, msg="\{at}: expected \{ug_body_gap}pt gap between usage notes and workload card, got \{note_to_wl}")
+    let wl_to_rates = rates_card.y - (wl_card.y + wl_card.h)
+    assert_true((wl_to_rates - ug_body_gap).abs() < 1.0, msg="\{at}: expected \{ug_body_gap}pt gap between workload and rates cards, got \{wl_to_rates}")
     // At 320px@1.3x, adaptive tick thinning keeps X-axis labels visible and `.shorter` keeps 均值 visible.
     let (_, mem_ry, _, mem_rh) = t.rect_of("整机内存").unwrap()
     let axis_words = t.words().filter(fn(wd) { wd.2 > mem_ry + mem_rh && wd.0 != "" })
@@ -620,15 +629,24 @@ test "用量 · 并行与整机资源: synchronized 3-row scrub without layout s
     assert_true(t.find("12:00") is Some(_), msg="\{at}: 15m clock ticks")
     t.click(Button, label=@sf.t("web-main.usage.onlyOff", args=[("name", "10/3")]))
     t.run_for(@ui.move_most_ms)
-    // Hidden on 累计 (all-time).
+    // Hidden on 累计 (all-time), while live rates remains the last card below the summary card.
     t.tap_text("累计")
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("并行与整机资源") is None, msg="\{at}: hidden on all-time")
+    assert_true(t.find("实时输出速度") is Some(_), msg="\{at}: live rates remains visible on all-time")
+    let (_, sum_ty, _, _) = t.rect_of("Token 活跃度").unwrap()
+    let (_, sum_rates_ty, _, _) = t.rect_of("实时输出速度").unwrap()
+    assert_true(sum_rates_ty > sum_ty, msg="\{at}: live rates sits below summary on all-time")
+    // Switching back from 累计 to 7 天 keeps live rates mounted without unsub/resub flicker.
+    t.tap_text("7 天")
+    t.draw()
+    assert_true(t.find("实时输出速度") is Some(_), msg="\{at}: live rates stays mounted returning from all-time")
   }
-  // On a 360x740 phone viewport, workload stays off-screen at scroll=0 and materializes cleanly via View::scrolls_window on scroll.
+  // On a 360x740 phone viewport, workload and live rates stay off-screen at scroll=0 and materialize cleanly in order on scroll.
   usage_reset()
   let tp = setting_tester(Usage, 360.0, platform=2, h=740.0)
   assert_true(tp.find("并行与整机资源") is None, msg="phone cold-open keeps workload block virtualized below fold")
+  assert_true(tp.find("实时输出速度") is None, msg="phone cold-open keeps live rates block virtualized below fold")
   tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
   tp.run_for(@ui.move_most_ms + 400.0)
   tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
@@ -636,4 +654,70 @@ test "用量 · 并行与整机资源: synchronized 3-row scrub without layout s
   assert_true(tp.find("并行与整机资源") is Some(_), msg="phone scroll materializes workload block")
   let pfaults = tp.audit().filter(fn(f) { !(f.has_prefix("rule 3:") && f.contains(" meet, in a box in ")) })
   assert_eq(pfaults, [], msg="phone scrolled workload audit")
+  tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
+  tp.run_for(@ui.move_most_ms + 400.0)
+  tp.drag(180.0, 620.0, 180.0, 120.0, steps=24)
+  tp.run_for(@ui.move_most_ms + 400.0)
+  assert_true(tp.find("实时输出速度") is Some(_), msg="phone scroll materializes live rates block at the bottom")
+  let prfaults = tp.audit().filter(fn(f) { !(f.has_prefix("rule 3:") && f.contains(" meet, in a box in ")) })
+  assert_eq(prfaults, [], msg="phone scrolled live rates audit")
+}
+
+///|
+test "用量 · 实时输出速度: live row count changes at the page foot never shift workload or spending cards" {
+  let rates_count : @signals.Signal[Int] = @signals.signal(0, same=fn(a, b) { a == b })
+  let make_rates = fn(n : Int) -> Json {
+    let rows : Array[Json] = []
+    for i in 0..<n {
+      rows.push({
+        "key": Json::string("live-\{i}"),
+        "title": Json::string("活跃会话 \{i + 1}"),
+        "sub": Json::string("Willow · Opus 5.5"),
+        "rate": Json::string("≈ \{40 - i * 5} token/s"),
+        "station": "ws/willow",
+        "chat": Json::null(),
+      })
+    }
+    {
+      "title": "实时输出速度",
+      "total": Json::string(if n == 0 { "0 token/s" } else { "≈ \{n * 35} token/s" }),
+      "status": Json::string("\{n} 个会话正在输出"),
+      "basis": "按模型输出估算；每个会话包含并行的子 agent。",
+      "rows": Json::array(rows),
+      "more": "",
+      "notes": [],
+    }
+  }
+  usage_reset()
+  let t = setting_tester(Usage, 1280.0, platform=0, h=2800.0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "agentRates" {
+          let n = rates_count.get()
+          { value: Some(make_rates(n)), error: None, version: n + 1 }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  let (_, cost_y0, _, _) = t.rect_of("$118").unwrap()
+  let (_, ranks_y0, _, _) = t.rect_of("花费明细").unwrap()
+  let (_, wl_y0, _, wl_h0) = t.rect_of("并行与整机资源").unwrap()
+  let (_, rates_y0, _, _) = t.rect_of("实时输出速度").unwrap()
+  assert_true(rates_y0 > wl_y0 + wl_h0, msg="live rates card must sit below workload card")
+  for n in [3, 1, 5, 0] {
+    rates_count.set(n)
+    t.run_for(@ui.move_most_ms)
+    let (_, cost_y, _, _) = t.rect_of("$118").unwrap()
+    let (_, ranks_y, _, _) = t.rect_of("花费明细").unwrap()
+    let (_, wl_y, _, _) = t.rect_of("并行与整机资源").unwrap()
+    let (_, rates_y, _, _) = t.rect_of("实时输出速度").unwrap()
+    assert_true((cost_y - cost_y0).abs() < 0.01, msg="n=\{n}: overview shifted")
+    assert_true((ranks_y - ranks_y0).abs() < 0.01, msg="n=\{n}: breakdown shifted")
+    assert_true((wl_y - wl_y0).abs() < 0.01, msg="n=\{n}: workload shifted from \{wl_y0} to \{wl_y}")
+    assert_true((rates_y - rates_y0).abs() < 0.01, msg="n=\{n}: live rates top shifted from \{rates_y0} to \{rates_y}")
+  }
 }

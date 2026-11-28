@@ -467,10 +467,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone settings-slack-app": (610, 436, 126),
   "phone settings-memory": (477, 343, 95),
   "phone settings-memory-doc": (370, 266, 63),
-  // Raised once, 2026-11-17: 用量 shows the workspace's live output rates as its last card (sfpages usage_node.mbt
-  // usage_rates_node): its total and the twenty fastest sessions the core lists on a workspace of real size, made,
-  // laid out and measured as the page opens.
-  "phone settings-usage": (780, 584, 155),
+  // Lowered 2026-11-28: live output rates card moved to tail block after workload, virtualized below fold on phone open.
+  "phone settings-usage": (726, 524, 91),
   "phone settings-archive": (676, 452, 83),
   "phone settings-kept": (513, 367, 48),
   "phone settings-kept-many": (599, 417, 55),
@@ -895,10 +893,9 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide settings-slack-app": (694, 541, 110),
   "wide settings-memory": (620, 500, 116),
   "wide settings-memory-doc": (546, 427, 66),
-  // Raised once, 2026-11-17: 用量 shows the workspace's live output rates as its last card (sfpages usage_node.mbt
-  // usage_rates_node): its total and the twenty fastest sessions the core lists on a workspace of real size, made,
-  // laid out and measured as the page opens.
-  "wide settings-usage": (887, 720, 239),
+  // Updated 2026-11-28: moving live output rates below workload brings the workload chart card above the fold on wide
+  // settings-usage in place of the 20-row rates card (measured drops 239 -> 187; made 887 -> 965, laid 720 -> 778).
+  "wide settings-usage": (965, 778, 187),
   "wide settings-archive": (829, 607, 96),
   "wide settings-kept": (627, 503, 75),
   "wide settings-kept-many": (738, 571, 83),
