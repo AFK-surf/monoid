@@ -9,6 +9,7 @@
 import "base64"
 import "base_codec"
 import "host_shim"
+import "jscase"
 import "nodepath"
 import "station_cloud"
 import "station_jobs"
@@ -1464,7 +1465,10 @@ pub fn dispatch_whole_peer_task_rpc(
       let is_manifest = method == "sync.manifest"
       let src_path = if is_manifest { actual_path } else { base_path }
       let cache_kind = if is_manifest { "actual" } else { "base" }
-      let all_entries = load_sync_entries_cached(remote, sync_dir, req_sid, cache_kind, src_path)
+      let all_entries = match load_sync_entries_cached(remote, sync_dir, req_sid, cache_kind, src_path) {
+        Ok(es) => es
+        Err(e) => return Err(e)
+      }
       let after = json_int_field(req, "after", fallback=json_int_field(req, "cursor", fallback=0))
       let start = if after < 0 { 0 } else if after > all_entries.length() { all_entries.length() } else { after }
       let page_lim = 500
@@ -2135,6 +2139,39 @@ pub fn dispatch_whole_peer_task_rpc(
         }
       }
       let mut removed = 0
+      // Track `120000` symlinks committed in this `sync.commit` (both newly written and already-satisfied)
+      // plus case-folded aliases of all committed `set` paths so the remove phase:
+      // 1. skips `remove d/x` ONLY when a strict ancestor `d` was committed as a symlink here (never
+      //    swallowing mirror-root loss or external symlink attacks), and
+      // 2. skips unlinking `Foo` on case-insensitive FS (APFS/Windows) when `foo` was committed to the
+      //    same physical `(dev, ino)` inode (`ino != 0`), preventing permanent data loss on `git mv Foo foo`.
+      let committed_link_paths : Map[String, Bool] = Map::new()
+      let set_by_folded : Map[String, Array[String]] = Map::new()
+      for ai in 0..<applied_sets.length() {
+        let (srel, _, _, smode) = applied_sets[ai]
+        if smode == DIRSYNC_LINK_MODE {
+          committed_link_paths.set(srel, true)
+        }
+        let fk = jscase::lower(srel)
+        match set_by_folded.get(fk) {
+          Some(arr) => arr.push(srel)
+          None => set_by_folded.set(fk, [srel])
+        }
+      }
+      let has_committed_link_ancestor = fn(rel : String) -> Bool {
+        let mut cur = nodepath::dirname("/", rel)
+        while cur.length() > 0 && cur != "." && cur != "/" {
+          if committed_link_paths.contains(cur) {
+            return true
+          }
+          let next = nodepath::dirname("/", cur)
+          if next == cur {
+            break
+          }
+          cur = next
+        }
+        false
+      }
       for ri in 0..<safe_removes.length() {
         let rel = safe_removes[ri]
         if set_paths.contains(rel) {
@@ -2144,20 +2181,59 @@ pub fn dispatch_whole_peer_task_rpc(
         // symlink (e.g. `set d -> symlink e` + `remove d/x`) can never be followed into `e/x`.
         let abs = match safe_mirror_leaf_path(remote.fs, mirror_dir, rel, false) {
           Ok(p) => p
-          Err(_) => {
-            applied_removes.push(rel)
-            continue
+          Err(e) => {
+            if e == "file path contains a symbolic link" && has_committed_link_ancestor(rel) {
+              applied_removes.push(rel)
+              continue
+            }
+            return fail_after_partial("failed to remove " + rel + ": " + e)
           }
         }
-        if (remote.fs.lstat)(abs) is Some(_) {
-          if (remote.fs.remove_file)(abs) {
-            removed = removed + 1
-            applied_removes.push(rel)
-          } else {
-            return fail_after_partial("failed to remove " + rel)
+        // Distinguish ENOENT/ENOTDIR (`-2`) from EACCES/EIO via `lstat_err` so permission errors
+        // never silently drop still-existing files from the manifest.
+        let rem_stat_opt : Option[station_jobs::FsStat] = match remote.fs.lstat_err {
+          Some(f) => match f(abs) {
+            Ok(st) => Some(st)
+            Err(-2) => None
+            Err(code) => {
+              return fail_after_partial("failed to stat " + rel + " before removal (err " + code.to_string() + ")")
+            }
           }
-        } else {
-          applied_removes.push(rel)
+          None => (remote.fs.lstat)(abs)
+        }
+        match rem_stat_opt {
+          None => applied_removes.push(rel)
+          Some(rem_st) => {
+            let mut same_inode_set_alias = false
+            if rem_st.ino != 0L {
+              match set_by_folded.get(jscase::lower(rel)) {
+                Some(cands) => {
+                  for ci in 0..<cands.length() {
+                    let srel = cands[ci]
+                    match safe_mirror_leaf_path(remote.fs, mirror_dir, srel, false) {
+                      Ok(sabs) => match (remote.fs.lstat)(sabs) {
+                        Some(sst) if sst.dev == rem_st.dev && sst.ino == rem_st.ino => {
+                          same_inode_set_alias = true
+                          break
+                        }
+                        _ => ()
+                      }
+                      Err(_) => ()
+                    }
+                  }
+                }
+                None => ()
+              }
+            }
+            if same_inode_set_alias {
+              applied_removes.push(rel)
+            } else if (remote.fs.remove_file)(abs) {
+              removed = removed + 1
+              applied_removes.push(rel)
+            } else {
+              return fail_after_partial("failed to remove " + rel)
+            }
+          }
         }
       }
       let new_ver = prev_ver + 1

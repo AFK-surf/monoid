@@ -1183,16 +1183,17 @@ fn json_to_sorted_entries(v : base_codec::Json) -> Array[base_codec::Json] {
 
 /// Returns cached sorted `[path, hash, mode]` entries for `(sync_dir, sid, kind)`, populating
 /// `RemoteManager`'s bounded LRU cache on a miss (e.g. after handover or cache eviction).
-/// Transient disk-read or JSON-parse failures return `[]` WITHOUT poisoning the cache.
+/// Returns `Err` on disk-read or JSON-parse failure without poisoning the cache so callers
+/// never mistake a read error for an empty manifest.
 fn load_sync_entries_cached(
   remote : station_jobs::RemoteManager,
   sync_dir : String,
   sid : String,
   kind : String,
   src_path : String,
-) -> Array[base_codec::Json] {
+) -> Result[Array[base_codec::Json], String] {
   match remote.get_sync_entries_cache(sync_dir, sid, kind) {
-    Some(cached) => return cached
+    Some(cached) => return Ok(cached)
     None => ()
   }
   match (remote.fs.read_file)(src_path) {
@@ -1200,11 +1201,11 @@ fn load_sync_entries_cached(
       base_codec::JsonParseResult::Ok(j) => {
         let all_entries = json_to_sorted_entries(j)
         remote.put_sync_entries_cache(sync_dir, sid, kind, all_entries)
-        all_entries
+        Ok(all_entries)
       }
-      _ => []
+      _ => Err("corrupt sync " + kind + " manifest")
     }
-    None => []
+    None => Err("failed to read sync " + kind + " manifest")
   }
 }
 
@@ -1665,7 +1666,10 @@ pub fn dispatch_rig_peer_rpc_ext(
       let is_manifest = method == "sync.manifest"
       let src_path = if is_manifest { actual_path } else { base_path }
       let cache_kind = if is_manifest { "actual" } else { "base" }
-      let all_entries = load_sync_entries_cached(remote, sync_dir, active_sid, cache_kind, src_path)
+      let all_entries = match load_sync_entries_cached(remote, sync_dir, active_sid, cache_kind, src_path) {
+        Ok(es) => es
+        Err(e) => return Err(e)
+      }
       let after = json_int_field(env.request, "after", fallback=json_int_field(env.request, "cursor", fallback=0))
       let start = if after < 0 { 0 } else if after > all_entries.length() { all_entries.length() } else { after }
       let page_lim = 500
