@@ -886,6 +886,7 @@ fn usage_workload_node(
     let v = wl()
     !hidden() && v is Some(Object(_)) && !flag(v, "empty")
   }, fn(at) {
+    at.padding(Is((0.0, ug_body_gap, 0.0, 0.0))) |> ignore
     ug_card_node(at, fn(k) {
       let buckets_c = @signals.computed(fn(_) { items(wl(), "buckets") })
       let stations_c = @signals.computed(fn(_) { items(wl(), "stations") })
