@@ -208,7 +208,9 @@ export function answerMarks(marks: StationMarks, request: any, workspace: string
 const newerOf = (a: Record<string, MarkRecord>, b: Record<string, MarkRecord>) => Object.fromEntries(Object.entries(a).filter(([id, r]) => b[id] === undefined || r.at > b[id]!.at));
 
 /// Brings one peer and this station level in `ws`: each station's newer record kept by both.
-async function level(marks: StationMarks, call: PeerCall, peer: string, ws: string, home: boolean): Promise<void> {
+/// Returns the word of the snapshot brought level so a newer local change arriving while
+/// `stationMarks.put` is in flight is not marked already synced.
+async function level(marks: StationMarks, call: PeerCall, peer: string, ws: string, home: boolean): Promise<string> {
   const got: any = await call(peer, home ? null : ws, { method: "stationMarks.get" });
   const theirs: Record<string, MarkRecord> = {};
   for (const [id, raw] of Object.entries(got?.marks ?? {})) {
@@ -217,15 +219,20 @@ async function level(marks: StationMarks, call: PeerCall, peer: string, ws: stri
   }
   const ids = new Set(marks.stationsOf(ws));
   for (const [id, r] of Object.entries(theirs)) if (ids.has(id)) marks.take(id, r);
-  const give = newerOf(marks.of(ws), theirs);
+  const mine = marks.of(ws);
+  const give = newerOf(mine, theirs);
+  const synced = wordOfEntries(mine);
   if (Object.keys(give).length > 0) await call(peer, home ? null : ws, { method: "stationMarks.put", marks: give });
+  return synced;
 }
 
 /// A station from before the marks were the stations': nothing to bring level with it.
 const before = (e: unknown) => /unknown (marks )?method|no such method|not found/i.test((e as Error)?.message ?? "");
 
+const wordOfEntries = (entries: Record<string, MarkRecord>) => JSON.stringify(Object.entries(entries).map(([id, r]) => [id, r.at]));
+
 /// What of `ws`'s records a peer was brought level with, as a word that changes when any of them does.
-const wordOf = (marks: StationMarks, ws: string) => JSON.stringify(Object.entries(marks.of(ws)).map(([id, r]) => [id, r.at]));
+const wordOf = (marks: StationMarks, ws: string) => wordOfEntries(marks.of(ws));
 
 /// Whenever a station's record changes here, or a roster comes, each station of its workspaces is brought level with
 /// this one; one that could not be (offline, the line between them down) is tried again, sooner at first, until it is.
@@ -242,8 +249,8 @@ export function followMarks(marks: StationMarks, call: PeerCall, after: (ms: num
     if (levelAt.get(key) === at || going.has(key) || (retry !== undefined && !retry.due)) return;
     going.add(key);
     level(marks, call, peer, ws, home).then(
-      () => {
-        levelAt.set(key, wordOf(marks, ws));
+      (synced) => {
+        levelAt.set(key, synced);
         retries.delete(key);
       },
       (e) => {

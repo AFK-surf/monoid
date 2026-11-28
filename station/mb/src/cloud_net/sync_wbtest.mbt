@@ -113,6 +113,62 @@ test "a station from before is left be until this station's record changes again
 }
 
 ///|
+test "follow_ways syncs a second change that arrives while the first ways.put is in flight" {
+  // Initial ways.get runs at t=0..10 (both empty). At t=20 first add triggers ways.get (20..30) and
+  // ways.put (30..40). Second add at t=35 lands while ways.put is in flight; once ways.put finishes at t=40,
+  // follow_peers must see word(ws) != synced and immediately push the second record.
+  let peer_state = with_station(base_state([me_id]), peer_b)
+  let c : Json = {
+    "op": "follow",
+    "follow": "ways",
+    "state": base_state([peer_b]),
+    "peers": {
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+        "state": peer_state,
+        "delay": 10,
+        "home": "w1",
+      },
+    },
+    "events": [
+      { "at": 20, "do": "add", "ws": "w1", "url": "https://first.example" },
+      { "at": 35, "do": "add", "ws": "w1", "url": "https://second.example" },
+    ],
+    "until": 100,
+  }
+  let out = follow_case(c)
+  assert_eq(times_asked(field(out, "trace").unwrap(), "ways.put"), [30L, 50L])
+  let b_w1 = field(field(field(out, "peers").unwrap(), peer_b).unwrap(), "w1").unwrap().stringify()
+  assert_true(b_w1.contains("https://first.example"))
+  assert_true(b_w1.contains("https://second.example"))
+}
+
+///|
+test "follow_marks syncs a second change that arrives while the first stationMarks.put is in flight" {
+  let peer_state = with_station(base_state([me_id]), peer_b)
+  let c : Json = {
+    "op": "follow",
+    "follow": "marks",
+    "state": base_state([peer_b]),
+    "peers": {
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+        "state": peer_state,
+        "delay": 10,
+        "home": "w1",
+      },
+    },
+    "events": [
+      { "at": 20, "do": "mark", "name": "first" },
+      { "at": 35, "do": "mark", "name": "second" },
+    ],
+    "until": 100,
+  }
+  let out = follow_case(c)
+  assert_eq(times_asked(field(out, "trace").unwrap(), "stationMarks.put"), [30L, 50L])
+  let b_marks = field(field(out, "peers").unwrap(), peer_b).unwrap().stringify()
+  assert_true(b_marks.contains("\"second\""))
+}
+
+///|
 test "no roster current, nothing is asked; a rig asks no marks" {
   let c : Json = {
     "op": "follow",
