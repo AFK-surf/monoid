@@ -893,6 +893,19 @@ pub fn app_tree(src : Source) -> (@view.View) -> Unit {
           Bar
         }
       },
+      dark=fn() {
+        if @sfbase.preview_video_open() {
+          true
+        } else if @sfbase.preview_open() || @sfbase.tab_full.get() is Some(_) || @sfpages.publish_open() {
+          false
+        } else {
+          // Matches `drive_viewer.mbt` (`picture = !(kind == "audio" || mime.has_prefix("audio/"))`).
+          match app.nav.top() {
+            DrivePlay(at) => @sfbase.preview_kind(at.path).0 != Some(KAudio)
+            _ => false
+          }
+        }
+      },
     )
   }
 }

@@ -159,7 +159,7 @@ pub fn viewer_bar_node(
                     m,
                     glass=fn(_) { viewer_bar_pill_glass(ink()) },
                     shadow=glass_control_shadow,
-                    solid_edge=@glass.liquid_solid_edge,
+                    solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) },
                     clips=true,
                   )
                   |> ignore
@@ -226,7 +226,7 @@ pub fn viewer_bar_node(
               pill,
               glass=fn(_) { viewer_bar_pill_glass(ink()) },
               shadow=glass_control_shadow,
-              solid_edge=@glass.liquid_solid_edge,
+              solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) },
             )
             |> ignore
             corner_card_node(pill, pill_corner, inset=fn() { viewer_tools_pad })
@@ -329,21 +329,36 @@ fn bar_words(size : @ui.TextSize, line : @ui.Leading, weight : Int) -> @view.Wor
 }
 
 ///|
+fn viewer_bar_pill_is_dark(k : ViewerInk) -> Bool {
+  let r = ((k.ground >> 24) & 0xFFL).to_double()
+  let g = ((k.ground >> 16) & 0xFFL).to_double()
+  let b = ((k.ground >> 8) & 0xFFL).to_double()
+  (0.299 * r + 0.587 * g + 0.114 * b) / 255.0 < 0.35
+}
+
+///|
 /// Single-layer adaptive liquid glass recipe for floating capsules in `viewer_bar_node`: picks
 /// `@glass.liquid_viewer_dark_glass` on dark media grounds and `@glass.liquid_viewer_clear_glass` on light/paper
 /// grounds, with `adaptive: true` so capsules adapt optical density and ink over bright or dark media underneath.
 fn viewer_bar_pill_glass(k : ViewerInk, spot? : (Double, Double)? = None) -> @ui.Glass {
   // kept in viewer_bar.mbt (outside Track Q2 file boundary)
   ignore(viewer_bar_share)
-  let r = ((k.ground >> 24) & 0xFFL).to_double()
-  let g = ((k.ground >> 16) & 0xFFL).to_double()
-  let b = ((k.ground >> 8) & 0xFFL).to_double()
-  let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
-  if lum < 0.35 {
+  if viewer_bar_pill_is_dark(k) {
     { ..@glass.liquid_viewer_dark_glass(spot~, solid=k.ground, sharing=true), adaptive: true }
   } else {
     // Opt into clear polarity-inverting adaptive liquid glass via `rim_back: 1.0` (unused on liquid).
     { ..@glass.liquid_viewer_clear_glass(spot~, solid=k.ground, sharing=true), adaptive: true, rim_back: 1.0 }
+  }
+}
+
+///|
+/// 0.5pt hairline border for `viewer_bar_node` capsules under `MBUI_GLASS=solid`, matching dark
+/// media grounds even when the app theme itself is Light.
+fn viewer_bar_pill_solid_edge(k : ViewerInk) -> (Double, Int64) {
+  if viewer_bar_pill_is_dark(k) {
+    (control_edge_w, media_dark_edge)
+  } else {
+    @glass.liquid_solid_edge()
   }
 }
 
@@ -387,7 +402,7 @@ fn back_node(
       interactive=true,
       glass=fn(spot) { viewer_bar_pill_glass(ink(), spot~) },
       shadow=glass_control_shadow,
-      solid_edge=@glass.liquid_solid_edge,
+      solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) },
       clips=true,
     )
     .ground(By(fn() { if lit() { ink().hover } else { 0L } }))

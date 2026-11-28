@@ -348,34 +348,22 @@ test "a desktop's: a film on black, the bar on it in its words; its speeds a men
 }
 
 ///|
-test "a desktop's: the bar's way back under the pointer uses theme hover in light mode and dark media hover in dark mode" {
+test "a desktop's: the bar's way back under the pointer uses dark media hover in both light and dark modes for video" {
   defer { set_dark(None) }
-  // Light mode: floating bar follows theme-light hover.
-  let t = player_tester(false, "a.mp4", [], [], [], dark=false)
-  t.host_says_finger(Some(false))
-  t.draw()
-  let (x, y) = t.find("影片").unwrap()
-  let under = fn(tester : @ui.Tester, colour : Int64) {
-    tester.drawn_rects().iter().any(fn(r) { r.4 == colour && r.0 <= x && x <= r.0 + r.2 && r.1 <= y && y <= r.1 + r.3 })
-  }
-  let light_hover = theme().p.hover
-  assert_false(under(t, light_hover))
-  t.move_to(x, y)
-  t.frame()
-  assert_true(under(t, light_hover))
-  // Dark mode: floating bar uses dark media hover on the black stage.
-  let td = player_tester(false, "a.mp4", [], [], [], dark=true)
-  td.host_says_finger(Some(false))
-  td.draw()
-  let (dx, dy) = td.find("影片").unwrap()
-  let under_d = fn(colour : Int64) {
-    td.drawn_rects().iter().any(fn(r) { r.4 == colour && r.0 <= dx && dx <= r.0 + r.2 && r.1 <= dy && dy <= r.1 + r.3 })
-  }
   let dark_lit = alpha(media_dark_text, media_hot_share)
-  assert_false(under_d(dark_lit))
-  td.move_to(dx, dy)
-  td.frame()
-  assert_true(under_d(dark_lit))
+  for dark in [false, true] {
+    let t = player_tester(false, "a.mp4", [], [], [], dark~)
+    t.host_says_finger(Some(false))
+    t.draw()
+    let (x, y) = t.find("影片").unwrap()
+    let under = fn(colour : Int64) {
+      t.drawn_rects().iter().any(fn(r) { r.4 == colour && r.0 <= x && x <= r.0 + r.2 && r.1 <= y && y <= r.1 + r.3 })
+    }
+    assert_false(under(dark_lit), msg="dark=\{dark}: not lit at rest")
+    t.move_to(x, y)
+    t.frame()
+    assert_true(under(dark_lit), msg="dark=\{dark}: dark media hover under pointer")
+  }
 }
 
 ///|
