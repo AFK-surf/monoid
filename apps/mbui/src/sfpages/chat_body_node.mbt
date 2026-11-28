@@ -1319,29 +1319,19 @@ fn chat_body_node(
   // saying which step lost it, never its words)
   let sent_watched : Set[String] = Set([])
   // (those sent since the last look, each with the newest message there as it was sent, the rows there then and how
-  // many outbox entries the viewer had let go of: looked at as the hold each sending sets again ends)
+  // many outbox entries the viewer had let go of: looked at at the moment each sending sets again, none once put by)
   let sent_looked_for : Array[(String, Double, Map[String, Bool], Int)] = []
   let sent_chat = here.station + "\u{1}" + here.session
-  let (sent_told, sent_holding) = v.holds_for(chat_sent_unseen_ms, later=true)
-  v.reacts(fn() { sending().map(fn(l) { "o:" + l.row.id }) }, fn(sent) {
-    let on_way = @signals.untracked(sending)
-    for k in sent {
-      guard !sent_watched.contains(k) else { continue }
-      let mut at = None
-      for j in 0..<on_way.length() {
-        if "o:" + on_way[j].row.id == k {
-          at = Some(j)
-          break
-        }
-      }
-      guard at is Some(i) else { continue }
-      sent_watched.insert(k)
-      sent_looked_for.push((k, on_way[i].newest, on_way[i].before, sent_discard_now()))
-      sent_told()
+  let sent_check_cancel : Ref[(() -> Unit)?] = Ref(None)
+  let cancel_sent_check = fn() {
+    if sent_check_cancel.val is Some(stop) {
+      stop()
     }
-  })
-  v.reacts(fn() { sent_holding() }, at_start=false, fn(holding) {
-    guard !holding else { return }
+    sent_check_cancel.val = None
+  }
+  let check_sent_looked_for = fn() {
+    sent_check_cancel.val = None
+    guard v.alive() else { return sent_looked_for.clear() }
     for s in sent_looked_for {
       let (k, newest, before, since) = s
       // (refused, or let go of before the core took it: no row of it comes, its words back in the composer; or its
@@ -1396,6 +1386,26 @@ fn chat_body_node(
       }
     }
     sent_looked_for.clear()
+  }
+  v.reacts(fn() { sending().map(fn(l) { "o:" + l.row.id }) }, fn(sent) {
+    let on_way = @signals.untracked(sending)
+    for k in sent {
+      guard !sent_watched.contains(k) else { continue }
+      let mut at = None
+      for j in 0..<on_way.length() {
+        if "o:" + on_way[j].row.id == k {
+          at = Some(j)
+          break
+        }
+      }
+      guard at is Some(i) else { continue }
+      sent_watched.insert(k)
+      sent_looked_for.push((k, on_way[i].newest, on_way[i].before, sent_discard_now()))
+      cancel_sent_check()
+      sent_check_cancel.val = Some(
+        v.at_moment_active(v.cause_at() + chat_sent_unseen_ms, check_sent_looked_for, later=true, while_covered=false),
+      )
+    }
   })
   let (list_keys_index, clear_list_keys_index) = chat_keys_index_cache()
   let rest_sight : Ref[() -> Unit] = Ref(fn() {  })
@@ -1466,6 +1476,8 @@ fn chat_body_node(
     fn() {
       // (put by at rest, its list too, a glide still going stopped and what it has in sight told no more
       // (ListPlace::rest); let go, its list's let go with it)
+      cancel_sent_check()
+      sent_looked_for.clear()
       let drop_sent_from = fn(k : String) {
         @sfbase.sent_from_take(k) |> ignore
         @sfbase.sent_words_room_take(k) |> ignore

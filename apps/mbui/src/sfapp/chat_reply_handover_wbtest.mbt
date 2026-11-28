@@ -238,3 +238,37 @@ test "words kept in the outbox the viewer deletes before they are looked for are
   })
   assert_eq(told, [])
 }
+
+///|
+test "words sent from a chat left before they are looked for leave no timer and no fault as it is woken, the next looked for again" {
+  // (faults stop the run here: one told before in this run is not told again, but stops it all the same)
+  let other : ChatRef = { station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  let (t, held) = rk_open("t1", sent=Err({ "code": "mesh", "message": "waiting station" }))
+  let tree = @ui.view_tree().unwrap()
+  let looking = fn() { tree.subtree_timeline_bys(tree.root()).iter().any(fn(by) { by.contains("chat_body_node.mbt") }) }
+  rv_send(t)
+  t.run_for(rk_core_echo_ms)
+  rk_change(held, [{ "path": ["outbox"], "set": Json::array([rv_out_held("out-offline-1")]) }])
+  t.run_for(rv_switch_past_ms)
+  let serial = @signals.untracked(fn() { app.nav.top_stay().0 })
+  tree.event(t.time(), fn() { open_chat(other) })
+  t.run_for(rv_switch_past_ms)
+  assert_true(@signals.untracked(fn() { app.nav.is_kept_left(serial) }), msg="expected the chat left put by")
+  assert_eq(tree.due_count(), t.subtree_timeline_count(tree.root()), msg="0 parked timers after leaving the chat")
+  // (what was sent gone from the core's outbox while put by: its list without it as it is woken)
+  rk_change(held, [{ "path": ["outbox"], "set": Json::array([]) }])
+  t.run_for(rv_past_check_ms)
+  tree.event(t.time(), fn() { open_chat(rk_ref) })
+  t.run_for(rv_switch_past_ms)
+  assert_eq(@signals.untracked(fn() { app.nav.top_stay().0 }), serial, msg="expected the chat put by woken")
+  t.run_for(rv_past_check_ms)
+  assert_false(looking(), msg="expected nothing looked for as the chat is woken")
+  rv_send(t)
+  assert_true(looking(), msg="expected the next words sent looked for")
+  t.run_for(rk_core_echo_ms)
+  rk_change(held, [{ "path": ["outbox"], "set": Json::array([rv_out_held("out-offline-2")]) }])
+  t.run_for(rv_past_check_ms)
+  assert_eq(rk_reply_drawn().length(), 1, msg="expected the next reply drawn once")
+  assert_false(looking(), msg="expected no timer left once looked for")
+  assert_eq(tree.due_count(), t.subtree_timeline_count(tree.root()), msg="0 parked timers once looked for")
+}
