@@ -332,6 +332,7 @@ pub struct McpPendingReq {
   pub created_at_mono_ms : Int64
   pub mut deadline_mono_ms : Int64
   pub mut ask_id : Int64
+  pub mut rescue_dial_id : Int64
   pub mut fsync_ev_id : Int64
   pub mut upload_fd : Option[Int64]
   pub mut part_fd : Option[Int64]
@@ -423,6 +424,7 @@ pub fn McpPendingTable::register(
       created_at_mono_ms: now_mono_ms,
       deadline_mono_ms: now_mono_ms + eff_timeout,
       ask_id: 0L,
+      rescue_dial_id: 0L,
       fsync_ev_id: 0L,
       upload_fd: None,
       part_fd: None,
@@ -499,6 +501,13 @@ pub fn McpPendingTable::take_part_fd(self : McpPendingTable, conn_id : Int, req_
 pub fn McpPendingTable::set_ask_id(self : McpPendingTable, conn_id : Int, req_gen : Int64, ask_id : Int64) -> Unit {
   match self.by_conn.get(conn_id) {
     Some(r) => if r.req_gen == req_gen { r.ask_id = ask_id }
+    None => ()
+  }
+}
+
+pub fn McpPendingTable::set_rescue_dial_id(self : McpPendingTable, conn_id : Int, req_gen : Int64, dial_id : Int64) -> Unit {
+  match self.by_conn.get(conn_id) {
+    Some(r) => if r.req_gen == req_gen { r.rescue_dial_id = dial_id }
     None => ()
   }
 }
@@ -798,6 +807,52 @@ pub fn resolve_ws_station(
     }
   }
   None
+}
+
+/// Strictly resolve a unique station within `caller_ws` for high-impact operations (`station_rescue`).
+/// Exact ID matches immediately; ambiguous names or >=8-char ID prefixes are explicitly refused.
+pub fn resolve_ws_station_unique(
+  stations : Array[McpStationPeer],
+  caller_ws : String,
+  query : String,
+) -> Result[McpStationPeer, String] {
+  let q = query.trim()
+  if q.length() == 0 {
+    return Err("station is required (station_list lists them)")
+  }
+  let ql = jscase::lower(q)
+  for i in 0..<stations.length() {
+    if stations[i].workspace == caller_ws && stations[i].id == q {
+      return Ok(stations[i])
+    }
+  }
+  let by_name : Array[McpStationPeer] = []
+  for i in 0..<stations.length() {
+    if stations[i].workspace == caller_ws && jscase::lower(stations[i].name) == ql {
+      by_name.push(stations[i])
+    }
+  }
+  if by_name.length() > 1 {
+    return Err("more than one station is named " + q + ": pass its station id")
+  }
+  if by_name.length() == 1 {
+    return Ok(by_name[0])
+  }
+  if q.length() >= 8 {
+    let by_prefix : Array[McpStationPeer] = []
+    for i in 0..<stations.length() {
+      if stations[i].workspace == caller_ws && stations[i].id.starts_with(q) {
+        by_prefix.push(stations[i])
+      }
+    }
+    if by_prefix.length() > 1 {
+      return Err("more than one station matches prefix " + q + ": pass its full station id")
+    }
+    if by_prefix.length() == 1 {
+      return Ok(by_prefix[0])
+    }
+  }
+  Err("no station " + q + " in this chat's workspace")
 }
 
 /// Validate a remote relative path for `station_file` (rejects empty, NUL, absolute, `.` / `..`, backslash).
@@ -1146,9 +1201,44 @@ pub fn handle_remote_domain_tool(
     if named.length() > 0 {
       match resolve_ws_station(stations, caller_ws, named) {
         Some(p) => {
-          return station_tools::text_reply(
-            base_codec::json_stringify(format_station_peer_json(port, p, session, caller_ws, true)),
-          )
+          let base_json = format_station_peer_json(port, p, session, caller_ws, true)
+          if !p.is_self && p.mode != "tasks" && p.unprotected_why is None {
+            match port.defer_capture {
+              Some(cap) => {
+                match cap.cur_rpc_id {
+                  Some(rid) => {
+                    cap.pending = Some(
+                      DeferredMcpIntent::{
+                        conn_id: cap.cur_conn_id,
+                        rpc_id: rid,
+                        caller_ws: caller_ws,
+                        session: session,
+                        tool: "station_list_one",
+                        peer_id: p.id,
+                        peer_name: p.name,
+                        action: "describe",
+                        args: base_json,
+                        ws_root: "",
+                        local_rel: "",
+                        local_path: "",
+                        file_size: 0L,
+                        remote_path: "",
+                        task_key: "",
+                        starter_email: "",
+                        starter_name: "",
+                        chat_title: None,
+                        prepared_spec: None,
+                      },
+                    )
+                    return station_tools::text_reply("deferred")
+                  }
+                  None => ()
+                }
+              }
+              None => ()
+            }
+          }
+          return station_tools::text_reply(base_codec::json_stringify(base_json))
         }
         None => return station_tools::error_reply("no station " + named + " in this chat's workspace")
       }
@@ -1334,9 +1424,9 @@ pub fn handle_remote_domain_tool(
       Ok(p) => p
       Err(e) => return station_tools::error_reply(e)
     }
-    let peer = match resolve_ws_station(stations, caller_ws, target_name) {
-      Some(p) => p
-      None => return station_tools::error_reply("no station " + target_name + " in this chat's workspace")
+    let peer = match resolve_ws_station_unique(stations, caller_ws, target_name) {
+      Ok(p) => p
+      Err(e) => return station_tools::error_reply(e)
     }
     if peer.is_self {
       return station_tools::error_reply("that is this station: name another")
@@ -1604,6 +1694,70 @@ pub fn handle_remote_domain_tool(
       }
       Err(e) => return station_tools::error_reply(e)
     }
+  }
+
+  if tool == "station_rescue" {
+    let target_name = rs_arg_trim(args, "station")
+    let action = rs_arg_trim(args, "action")
+    if target_name.length() == 0 {
+      return station_tools::error_reply("station is required (station_list lists them)")
+    }
+    if action != "ping" && action != "diag" && action != "exec" && action != "file_stat" &&
+    action != "file_read" && action != "file_write" && action != "rollback_app" &&
+    action != "service" && action != "config_patch" && action != "kill_front" {
+      return station_tools::error_reply(
+        "action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front",
+      )
+    }
+    let peer = match resolve_ws_station_unique(stations, caller_ws, target_name) {
+      Ok(p) => p
+      Err(e) => return station_tools::error_reply(e)
+    }
+    if peer.is_self {
+      return station_tools::error_reply("that is this station: name another")
+    }
+    if peer.mode == "tasks" {
+      return station_tools::error_reply(peer.name + " is a tasks-only rig and does not accept station_rescue")
+    }
+    match peer.unprotected_why {
+      Some(why) => return station_tools::error_reply("cannot rescue " + peer.name + ": " + why)
+      None => ()
+    }
+    match port.defer_capture {
+      Some(cap) => {
+        match cap.cur_rpc_id {
+          Some(rid) => {
+            cap.pending = Some(
+              DeferredMcpIntent::{
+                conn_id: cap.cur_conn_id,
+                rpc_id: rid,
+                caller_ws: caller_ws,
+                session: session,
+                tool: "station_rescue",
+                peer_id: peer.id,
+                peer_name: peer.name,
+                action: action,
+                args: args,
+                ws_root: "",
+                local_rel: "",
+                local_path: "",
+                file_size: 0L,
+                remote_path: "",
+                task_key: "",
+                starter_email: "",
+                starter_name: "",
+                chat_title: None,
+                prepared_spec: None,
+              },
+            )
+            return station_tools::text_reply("deferred")
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+    return station_tools::error_reply("station_rescue requires an active JSON-RPC request id for async dispatch")
   }
 
   let _ = now_ms

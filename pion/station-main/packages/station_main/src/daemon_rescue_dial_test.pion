@@ -1,0 +1,204 @@
+// Unit tests for `daemon_rescue_dial.pion`: dedicated one-shot rescue dial lifecycle,
+// timeout/cancel cleanup, front connect args (`RESCUE_ALPN_HEX`), and Ed25519 target resolution.
+
+import "base_codec"
+import "station_cloud"
+
+fn rd_assert(cond : Bool, msg : String = "assertion failed") -> Unit {
+  if !cond {
+    panic("daemon_rescue_dial_test: " + msg)
+  }
+}
+
+fn rd_make_key(seed_byte : Int) -> station_cloud::StationKey {
+  let secret = Bytes::new(32)
+  for i in 0..<32 {
+    secret[i] = ((seed_byte + i * 11) & 0xFF).to_byte()
+  }
+  match station_cloud::StationKey::from_seed(secret) {
+    Ok(k) => k
+    Err(e) => panic("rd_make_key failed: " + e)
+  }
+}
+
+fn rd_hex64(ch : String) -> String {
+  let mut out = ""
+  for _ in 0..<64 {
+    out = out + ch
+  }
+  out
+}
+
+test "RescueDialManager tracks one-shot dials, cancels cleanly, and sweeps expired" {
+  let mgr = RescueDialManager::new()
+  let rid = rd_hex64("a")
+  let wire = match station_cloud::encode_rescue_request("ping", base_codec::json_obj([]), Bytes::new(0)) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let noop = fn(_r : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit { () }
+
+  let bad = mgr.start("not-hex", wire, false, 1000L, 2000L, noop)
+  rd_assert(bad is Err(_), "invalid rescue node id must fail")
+
+  let d1 = match mgr.start(rid, wire, false, 1000L, 2000L, noop) {
+    Ok(d) => d
+    Err(e) => panic(e)
+  }
+  d1.direct_connect_call_id = 77L
+  let d2 = match mgr.start(rid, wire, true, 1000L, 5000L, noop) {
+    Ok(d) => d
+    Err(e) => panic(e)
+  }
+  d2.front_connect_req_id = 88L
+  d2.conn_id = Some(99L)
+  d2.stream_id = Some(123L)
+  mgr.bind_front_stream(123L, d2.id)
+  rd_assert(mgr.count() == 2, "expected 2 active rescue dials")
+
+  // At t=3500ms, d1 (deadline 3000) expires while d2 (deadline 6000) remains active.
+  let exp = mgr.sweep_expired(3500L)
+  rd_assert(exp.length() == 1 && exp[0].0.id == d1.id, "expected d1 expired")
+  rd_assert(exp[0].1.direct_connect_call_id == 77L, "expected direct call id in cleanup")
+  rd_assert(mgr.count() == 1, "expected 1 active rescue dial")
+
+  // Cancelling d2 before front socket arrives records front_cancelled_streams.
+  match mgr.take_and_cleanup(d2.id, 3600L) {
+    Some((_, cl)) => {
+      rd_assert(cl.is_front && cl.front_connect_req_id == 88L && cl.conn_id == Some(99L), "bad front cleanup")
+    }
+    None => panic("expected d2 cleanup")
+  }
+  rd_assert(mgr.take_cancelled_front_stream(123L), "expected cancelled front stream recorded")
+  rd_assert(!mgr.take_cancelled_front_stream(123L), "cancelled front stream consumed once")
+  rd_assert(mgr.count() == 0, "expected 0 active dials")
+}
+
+test "build_front_rescue_connect_args uses stillfail/rescue/1 ALPN and empty ips" {
+  let rid = rd_hex64("b")
+  let args = base_codec::json_obj(
+    build_front_rescue_connect_args(rid, ["https://r1.example.com"], ["https://off.example.com"]),
+  )
+  let s = base_codec::json_stringify(args)
+  rd_assert(s.contains(station_cloud::RESCUE_ALPN_HEX), "missing RESCUE_ALPN_HEX")
+  rd_assert(s.contains("\"ips\":[]"), "rescue dial must not reuse main station UDP ips")
+  rd_assert(s.contains("https://r1.example.com"), "missing relay")
+  rd_assert(s.contains("https://off.example.com"), "missing disabledRelays")
+}
+
+test "resolve_verified_rescue_target re-verifies Ed25519 binding and merges relays" {
+  let key = rd_make_key(42)
+  let rid = rd_hex64("c")
+  let (_, sig) = match station_cloud::sign_rescue_binding(key, rid) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let cache = station_cloud::RescuePeerCache::new()
+  let desc = base_codec::json_obj([
+    ("name", base_codec::json_str("peer-box")),
+    ("rescueId", base_codec::json_str(rid)),
+    ("rescueBindSig", base_codec::json_str(sig)),
+  ])
+  rd_assert(
+    cache.record_from_describe(
+      key.id,
+      "peer-box",
+      desc,
+      ["https://cached.example.com", "https://off.example.com"],
+      [],
+      1000L,
+    ),
+    "record_from_describe failed",
+  )
+
+  match resolve_verified_rescue_target(
+    cache,
+    key.id,
+    ["https://live.example.com"],
+    ["https://off.example.com"],
+  ) {
+    Ok(t) => {
+      rd_assert(t.rescue_id == rid, "rescue_id mismatch")
+      rd_assert(t.relays.length() == 2, "expected 2 merged relays")
+      rd_assert(t.relays[0] == "https://live.example.com", "live relay first")
+      rd_assert(t.relays[1] == "https://cached.example.com", "cached relay second")
+      rd_assert(t.disabled_relays.length() == 1 && t.disabled_relays[0] == "https://off.example.com", "off relay preserved")
+    }
+    Err(e) => panic("resolve_verified_rescue_target failed: " + e)
+  }
+
+  // Tampered cache entry fails signature re-verification.
+  let bad_cache = station_cloud::RescuePeerCache::from_json(
+    "{\"v\":1,\"peers\":{\"" +
+    key.id +
+    "\":{\"name\":\"peer-box\",\"rescueId\":\"" +
+    rd_hex64("d") +
+    "\",\"rescueBindSig\":\"" +
+    sig +
+    "\",\"relays\":[\"https://live.example.com\"],\"disabledRelays\":[],\"seenAt\":1000}}}",
+  )
+  rd_assert(resolve_verified_rescue_target(bad_cache, key.id, [], []) is Err(_), "tampered binding must fail closed")
+}
+
+test "station_list_one describe merge and rescue fallback status formatting" {
+  let rid = rd_hex64("e")
+  let base = base_codec::json_obj([
+    ("id", base_codec::json_str("peer-1")),
+    ("name", base_codec::json_str("box-1")),
+    ("cores", base_codec::json_int(0)),
+  ])
+  let desc = base_codec::json_obj([
+    ("cores", base_codec::json_int(16)),
+    ("os", base_codec::json_str("linux")),
+    ("rescueId", base_codec::json_str(rid)),
+    ("rescueBindSig", base_codec::json_str("secret-sig-omitted")),
+  ])
+  let merged = base_codec::json_stringify(merge_station_describe_into_peer(base, desc))
+  rd_assert(merged.contains("\"cores\":16") && merged.contains("\"os\":\"linux\""), "describe fields not merged")
+  rd_assert(!merged.contains("rescueBindSig"), "rescueBindSig should not clutter station_list output")
+
+  let ok_head = station_cloud::RescueResponseHead::{
+    ok: true,
+    result: Some(base_codec::json_obj([("version", base_codec::json_str("0.1.12110"))])),
+    error: None,
+    body_len: 0,
+  }
+  let ok_rescue = format_station_list_rescue_status(rid, Ok((ok_head, Bytes::new(0))))
+  let with_err = base_codec::json_stringify(attach_station_list_error(base, "timed out", Some(ok_rescue)))
+  rd_assert(with_err.contains("\"reachable\":true") && with_err.contains("station_rescue"), "expected reachable rescue hint")
+
+  let err_rescue = base_codec::json_stringify(format_station_list_rescue_status(rid, Err("dial failed")))
+  rd_assert(err_rescue.contains("\"reachable\":false") && err_rescue.contains("dial failed"), "expected unreachable rescue error")
+}
+
+test "ActiveRescueDial chunked reply flatten and O(N) front_encode_frames multi-chunk" {
+  let mgr = RescueDialManager::new()
+  let rid = rd_hex64("f")
+  let noop = fn(_r : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit { () }
+  let d = match mgr.start(rid, Bytes::new(0), false, 1000L, 5000L, noop) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  d.append_reply_chunk("abc".to_bytes())
+  d.append_reply_chunk("defg".to_bytes())
+  d.append_reply_chunk("hij".to_bytes())
+  rd_assert(d.reply_len == 10, "expected reply_len 10")
+  rd_assert(d.flatten_reply().to_string() == "abcdefghij", "flatten_reply mismatch")
+
+  // Multi-chunk front_encode_frames (> 65536 bytes -> 3 frames) matches exact expected size & frame headers.
+  let payload_len = FRONT_FRAME_MOST * 2 + 123
+  let big = Bytes::new(payload_len)
+  big[0] = (0x41).to_byte()
+  big[FRONT_FRAME_MOST] = (0x42).to_byte()
+  big[payload_len - 1] = (0x43).to_byte()
+  let encoded = front_encode_frames(big)
+  rd_assert(encoded.length() == payload_len + 3 * 4, "expected 3 chunk headers")
+  rd_assert(read_u32_be(encoded, 0) == FRONT_FRAME_MOST.to_int64(), "chunk 0 len")
+  rd_assert(encoded[4] == (0x41).to_byte(), "chunk 0 first byte")
+  let off1 = 4 + FRONT_FRAME_MOST
+  rd_assert(read_u32_be(encoded, off1) == FRONT_FRAME_MOST.to_int64(), "chunk 1 len")
+  rd_assert(encoded[off1 + 4] == (0x42).to_byte(), "chunk 1 first byte")
+  let off2 = off1 + 4 + FRONT_FRAME_MOST
+  rd_assert(read_u32_be(encoded, off2) == 123L, "chunk 2 len")
+  rd_assert(encoded[encoded.length() - 1] == (0x43).to_byte(), "chunk 2 last byte")
+}

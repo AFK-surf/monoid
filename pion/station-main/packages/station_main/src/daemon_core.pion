@@ -76,6 +76,12 @@ let FRONT_TOK_STREAM_END : Int = 4037
 let FRONT_TOK_OUT_WRITE : Int = 4038
 let FRONT_TOK_HTTP_WRITE : Int = 4039
 let FRONT_TOK_HTTP_FINISH : Int = 4040
+let RESCUE_TOK_CONNECT : Int = 4060
+let RESCUE_TOK_OPEN_BI : Int = 4061
+let RESCUE_TOK_WRITE : Int = 4062
+let RESCUE_TOK_FINISH : Int = 4063
+let RESCUE_TOK_READ : Int = 4064
+let RESCUE_TOK_FRONT_WRITE : Int = 4065
 
 // Hardening caps for inbound mesh connections, streams, and outbound tell retries.
 // Shared stations (e.g. office hosts) maintain dozens of member devices plus multi-ALPN
@@ -714,19 +720,22 @@ pub fn write_u32_be(buf : Bytes, off : Int, v : Int64) -> Unit {
 }
 
 pub fn front_encode_frames(data : Bytes) -> Bytes {
-  if data.length() == 0 {
+  let n = data.length()
+  if n == 0 {
     return Bytes::new(0)
   }
+  let num_chunks = (n + FRONT_FRAME_MOST - 1) / FRONT_FRAME_MOST
+  let out = Bytes::new(n + num_chunks * 4)
   let mut at = 0
-  let mut out = Bytes::new(0)
-  while at < data.length() {
-    let take = if data.length() - at > FRONT_FRAME_MOST { FRONT_FRAME_MOST } else { data.length() - at }
-    let frame = Bytes::new(4 + take)
-    write_u32_be(frame, 0, take.to_int64())
+  let mut dst = 0
+  while at < n {
+    let take = if n - at > FRONT_FRAME_MOST { FRONT_FRAME_MOST } else { n - at }
+    write_u32_be(out, dst, take.to_int64())
+    dst = dst + 4
     for i in 0..<take {
-      frame[4 + i] = data[at + i]
+      out[dst + i] = data[at + i]
     }
-    out = concat_bytes_local(out, frame)
+    dst = dst + take
     at = at + take
   }
   out
@@ -1113,6 +1122,9 @@ pub struct DaemonCtx {
   close_mesh_conn_fn : (Int64, Bool, Int, String) -> Unit
   sync_rescue_trust_now_fn : () -> Unit
   record_rescue_describe_fn : (String, String, String, base_codec::Json) -> Unit
+  resolve_rescue_target_fn : (String, String) -> Result[ResolvedRescueTarget, String]
+  dial_rescue_once_fn : (String, Array[String], Array[String], Bytes, Int64, (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit) -> Int64
+  cancel_rescue_dial_fn : (Int64) -> Bool
 }
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
@@ -1131,6 +1143,30 @@ pub fn DaemonCtx::record_rescue_describe(
   described : base_codec::Json,
 ) -> Unit {
   (self.record_rescue_describe_fn)(peer_id, name, ws, described)
+}
+
+pub fn DaemonCtx::resolve_rescue_target(
+  self : DaemonCtx,
+  peer_id : String,
+  ws : String,
+) -> Result[ResolvedRescueTarget, String] {
+  (self.resolve_rescue_target_fn)(peer_id, ws)
+}
+
+pub fn DaemonCtx::dial_rescue_once(
+  self : DaemonCtx,
+  rescue_node_id : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  wire_req : Bytes,
+  timeout_ms : Int64,
+  on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit,
+) -> Int64 {
+  (self.dial_rescue_once_fn)(rescue_node_id, relays, disabled_relays, wire_req, timeout_ms, on_done)
+}
+
+pub fn DaemonCtx::cancel_rescue_dial(self : DaemonCtx, dial_id : Int64) -> Bool {
+  (self.cancel_rescue_dial_fn)(dial_id)
 }
 
 /// Decode a tagged `MUX_TAG_ROLE` `ShellDone` (`id * 4 + 3`) and step `self.mux_role`
@@ -2118,6 +2154,186 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     found
   }
 
+  // Dedicated one-shot `stillfail/rescue/1` outbound dial manager (never shares `peer_out_pool`).
+  let rescue_dials = RescueDialManager::new()
+  let close_front_rescue_sock = fn(sock_id : Int64) -> Unit {
+    let _ = mux_mesh.call_async_raw(
+      builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sock_id),
+      "tcp.close",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sock_id))])),
+      None,
+    )
+  }
+  let apply_rescue_dial_cleanup = fn(cl : RescueDialCleanup) -> Unit {
+    if cl.is_front {
+      if cl.front_connect_req_id > 0L {
+        let _ = front_send_ask("giveUp", [("of", base_codec::json_int64(cl.front_connect_req_id))], "rescue_giveup", 0L)
+      }
+      match cl.sock_id {
+        Some(s) => {
+          front_streams.remove(s)
+          close_front_rescue_sock(s)
+        }
+        None => ()
+      }
+      match cl.stream_id {
+        Some(fsid) => {
+          match front_early_out_socks.get(fsid) {
+            Some((early_sock, _)) => {
+              front_early_out_socks.remove(fsid)
+              front_streams.remove(early_sock)
+              close_front_rescue_sock(early_sock)
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      match cl.conn_id {
+        Some(fconn) => {
+          let _ = front_send_ask(
+            "conn.close",
+            [
+              ("conn", base_codec::json_int64(fconn)),
+              ("code", base_codec::json_int(0)),
+              ("reason", base_codec::json_str("rescue done")),
+            ],
+            "rescue_close",
+            0L,
+          )
+        }
+        None => ()
+      }
+    } else {
+      if cl.direct_connect_call_id > 0L {
+        let _ = mux_mesh.cancel(cl.direct_connect_call_id)
+      }
+      match cl.stream_id {
+        Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+        None => ()
+      }
+      match cl.conn_id {
+        Some(cid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, cid, mesh_door::direct_conn_close(cid, 0, "rescue done"))
+        None => ()
+      }
+    }
+  }
+  let finish_rescue_dial_err = fn(did : Int64, err_msg : String) -> Unit {
+    match rescue_dials.take_and_cleanup(did, host_shim::now_ms()) {
+      Some((d, cl)) => {
+        apply_rescue_dial_cleanup(cl)
+        (d.on_done)(Err(err_msg))
+      }
+      None => ()
+    }
+  }
+  let finish_rescue_dial_raw = fn(did : Int64, raw : Bytes) -> Unit {
+    match rescue_dials.take_and_cleanup(did, host_shim::now_ms()) {
+      Some((d, cl)) => {
+        apply_rescue_dial_cleanup(cl)
+        (d.on_done)(station_cloud::decode_rescue_response(raw))
+      }
+      None => ()
+    }
+  }
+  let front_write_rescue_request = fn(did : Int64, d : ActiveRescueDial, sock_id : Int64) -> Unit {
+    rescue_dials.bind_front_sock(sock_id, did)
+    d.sock_id = Some(sock_id)
+    let framed = concat_bytes_local(front_encode_frames(d.wire_req), front_encode_end_frame())
+    let _ = mux_mesh.call_async_raw(
+      builders_core::MuxToken::Tagged(0, RESCUE_TOK_FRONT_WRITE, did),
+      "tcp.write",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sock_id))])),
+      Some(framed),
+    )
+  }
+  let resolve_rescue_target_impl = fn(peer_id : String, ws : String) -> Result[ResolvedRescueTarget, String] {
+    let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
+    let addr = current_peer_dial_addr(peer_id, ws_opt)
+    match rescue_peer_cache.get(peer_id) {
+      Some(_) => resolve_verified_rescue_target(rescue_peer_cache, peer_id, addr.relays, addr.disabled_relays)
+      None => {
+        let disk_cache = rescue_load_peer_cache(data, sep)
+        resolve_verified_rescue_target(disk_cache, peer_id, addr.relays, addr.disabled_relays)
+      }
+    }
+  }
+  let dial_rescue_once_impl = fn(
+    rescue_node_id : String,
+    relays : Array[String],
+    disabled_relays : Array[String],
+    wire_req : Bytes,
+    timeout_ms : Int64,
+    on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit,
+  ) -> Int64 {
+    let is_front = match mesh_ep_id {
+      Some(_) => false
+      None => {
+        if front_ctrl_id is Some(_) && mesh_bound {
+          true
+        } else {
+          on_done(Err("mesh endpoint is not bound"))
+          return 0L
+        }
+      }
+    }
+    let d = match rescue_dials.start(rescue_node_id, wire_req, is_front, host_shim::now_ms(), timeout_ms, on_done) {
+      Ok(v) => v
+      Err(e) => {
+        on_done(Err(e))
+        return 0L
+      }
+    }
+    match mesh_ep_id {
+      Some(ep) => {
+        let call_id = call_envelope_id(
+          mux_mesh,
+          0,
+          RESCUE_TOK_CONNECT,
+          d.id,
+          mesh_door::direct_iroh_connect(
+            ep,
+            rescue_node_id,
+            station_cloud::RESCUE_ALPN,
+            [],
+            relays,
+            ips=[],
+            disabled_relays=disabled_relays,
+          ),
+        )
+        d.direct_connect_call_id = call_id
+        d.id
+      }
+      None => {
+        let req_id = front_send_ask(
+          "connect",
+          build_front_rescue_connect_args(rescue_node_id, relays, disabled_relays),
+          "rescue_connect",
+          d.id,
+        )
+        if req_id > 0L {
+          d.front_connect_req_id = req_id
+          d.id
+        } else {
+          finish_rescue_dial_err(d.id, "failed to send rescue connect to mesh front")
+          0L
+        }
+      }
+    }
+  }
+  let cancel_rescue_dial_impl = fn(did : Int64) -> Bool {
+    if did <= 0L {
+      return false
+    }
+    match rescue_dials.take_and_cleanup(did, host_shim::now_ms()) {
+      Some((_, cl)) => {
+        apply_rescue_dial_cleanup(cl)
+        true
+      }
+      None => false
+    }
+  }
+
   let requeue_outbound = fn(ob : ActiveOutbound) -> Unit {
     if ob.cancelled {
       return
@@ -2820,6 +3036,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     },
     sync_rescue_trust_now_fn: sync_rescue_trust_now,
     record_rescue_describe_fn: record_rescue_describe,
+    resolve_rescue_target_fn: resolve_rescue_target_impl,
+    dial_rescue_once_fn: dial_rescue_once_impl,
+    cancel_rescue_dial_fn: cancel_rescue_dial_impl,
   }
   ctx_opt = Some(ctx)
 
@@ -3322,6 +3541,18 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
           None => ()
         }
       }
+      let front_rescues = rescue_dials.drain_front_only(host_shim::now_ms())
+      for i in 0..<front_rescues.length() {
+        let (rd, rcl) = front_rescues[i]
+        match rcl.sock_id {
+          Some(s) => {
+            front_streams.remove(s)
+            close_front_rescue_sock(s)
+          }
+          None => ()
+        }
+        (rd.on_done)(Err("mesh front disconnected"))
+      }
     }
     if !stopping {
       // timer: front control disconnect reconnect backoff
@@ -3548,6 +3779,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       // Periodic 100ms tick: role tick, outbound tell timeout, handover RPC cap, stream timeouts, presence ping.
       if now >= next_tick_ms {
         (hooks.on_tick)(ctx, now, wall)
+
+        let expired_rescues = rescue_dials.sweep_expired(now)
+        for ri in 0..<expired_rescues.length() {
+          let (rd, rcl) = expired_rescues[ri]
+          apply_rescue_dial_cleanup(rcl)
+          (rd.on_done)(Err("rescue request timed out"))
+        }
 
         // Enforce 30s slot timeout and per-RPC finite `max_retry_ms` deadline on in-flight outbound tells.
         let ob_keys = active_outbounds.keys()
@@ -5100,6 +5338,80 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       }
                                       None => ()
                                     }
+                                  } else if k == "rescue_connect" && oid > 0L {
+                                    let fconn = match base_codec::json_get(ok_val, "conn") {
+                                      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                                      _ => -1L
+                                    }
+                                    match rescue_dials.get(oid) {
+                                      Some(rd) => {
+                                        rd.front_connect_req_id = 0L
+                                        if fconn >= 0L {
+                                          rd.conn_id = Some(fconn)
+                                          let _ = front_send_ask(
+                                            "openBi",
+                                            [("conn", base_codec::json_int64(fconn))],
+                                            "rescue_open",
+                                            oid,
+                                          )
+                                        } else {
+                                          finish_rescue_dial_err(oid, "rescue connect returned invalid connection")
+                                        }
+                                      }
+                                      None => {
+                                        if fconn >= 0L {
+                                          let _ = front_send_ask(
+                                            "conn.close",
+                                            [
+                                              ("conn", base_codec::json_int64(fconn)),
+                                              ("code", base_codec::json_int(0)),
+                                              ("reason", base_codec::json_str("too late")),
+                                            ],
+                                            "rescue_close",
+                                            0L,
+                                          )
+                                        }
+                                      }
+                                    }
+                                  } else if k == "rescue_open" && oid > 0L {
+                                    let fsid = match ok_val {
+                                      base_codec::Json::Num(n, _) => n.to_int64()
+                                      _ => match base_codec::json_get(ok_val, "stream") {
+                                        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                                        _ => match base_codec::json_get(ok_val, "id") {
+                                          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                                          _ => -1L
+                                        }
+                                      }
+                                    }
+                                    match rescue_dials.get(oid) {
+                                      Some(rd) => {
+                                        if fsid >= 0L {
+                                          rd.stream_id = Some(fsid)
+                                          match front_early_out_socks.get(fsid) {
+                                            Some((early_sock, _)) => {
+                                              front_early_out_socks.remove(fsid)
+                                              front_write_rescue_request(oid, rd, early_sock)
+                                            }
+                                            None => rescue_dials.bind_front_stream(fsid, oid)
+                                          }
+                                        } else {
+                                          finish_rescue_dial_err(oid, "rescue openBi returned invalid stream")
+                                        }
+                                      }
+                                      None => {
+                                        if fsid >= 0L {
+                                          match front_early_out_socks.get(fsid) {
+                                            Some((early_sock, _)) => {
+                                              front_early_out_socks.remove(fsid)
+                                              front_streams.remove(early_sock)
+                                              front_close_sock(early_sock)
+                                            }
+                                            None => front_cancelled_out_streams.set(fsid, host_shim::now_ms())
+                                          }
+                                        }
+                                      }
+                                    }
                                   }
                                 }
                                 mesh_door::FrontReply::Err(req_id, msg) => {
@@ -5152,6 +5464,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       }
                                       None => ()
                                     }
+                                  } else if k == "rescue_connect" && oid > 0L {
+                                    match rescue_dials.get(oid) {
+                                      Some(rd) => rd.front_connect_req_id = 0L
+                                      None => ()
+                                    }
+                                    finish_rescue_dial_err(oid, "rescue connect failed: " + msg)
+                                  } else if k == "rescue_open" && oid > 0L {
+                                    finish_rescue_dial_err(oid, "rescue openBi failed: " + msg)
                                   }
                                 }
                                 _ => ()
@@ -5240,6 +5560,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                           match builders_core::decode_shell_done(d) {
                             Ok((_, Some(chunk))) => {
                               if chunk.length() == 0 {
+                                match rescue_dials.take_by_front_sock(sock_id) {
+                                  Some(rid) => {
+                                    finish_rescue_dial_err(rid, "rescue stream closed unexpectedly")
+                                    return
+                                  }
+                                  None => ()
+                                }
                                 if active_peer_http_streams.contains(sock_id) {
                                   close_peer_http_internal(sock_id, true)
                                   return
@@ -5303,7 +5630,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                   return
                                 }
                                 if fs.kind == 1 {
-                                  if front_cancelled_out_streams.contains(fs.stream_id) {
+                                  if front_cancelled_out_streams.contains(fs.stream_id) || rescue_dials.take_cancelled_front_stream(fs.stream_id) {
                                     front_cancelled_out_streams.remove(fs.stream_id)
                                     front_streams.remove(sock_id)
                                     front_close_sock(sock_id)
@@ -5320,7 +5647,20 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                         }
                                       }
                                     }
-                                    None => front_early_out_socks.set(fs.stream_id, (sock_id, host_shim::now_ms()))
+                                    None => {
+                                      match rescue_dials.take_by_front_stream(fs.stream_id) {
+                                        Some(rid) => {
+                                          match rescue_dials.get(rid) {
+                                            Some(rd) => front_write_rescue_request(rid, rd, sock_id)
+                                            None => {
+                                              front_streams.remove(sock_id)
+                                              front_close_sock(sock_id)
+                                            }
+                                          }
+                                        }
+                                        None => front_early_out_socks.set(fs.stream_id, (sock_id, host_shim::now_ms()))
+                                      }
+                                    }
                                   }
                                 }
                               }
@@ -5429,12 +5769,21 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                     }
                                     let max_fbuf = if fs.rpc_expect_binary {
                                       fs.max_binary_buf
+                                    } else if fs.kind == 1 && rescue_dials.has_front_sock(sock_id) {
+                                      RESCUE_MAX_RESPONSE_BYTES
                                     } else if fs.kind != 1 && !front_conns.contains(fs.conn_id) {
                                       MAX_EARLY_PEER_HTTP_BYTES
                                     } else {
                                       mesh_wire::MAX_PEER_MESSAGE
                                     }
                                     if fs.payload_buf.length() + piece.length() > max_fbuf {
+                                      match rescue_dials.take_by_front_sock(sock_id) {
+                                        Some(rid) => {
+                                          finish_rescue_dial_err(rid, "rescue response exceeded max size")
+                                          return
+                                        }
+                                        None => ()
+                                      }
                                       front_streams.remove(sock_id)
                                       let _ = mux_mesh.call_async_raw(
                                         builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sock_id),
@@ -5475,6 +5824,17 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                               }
                               if fs.kind == 1 {
                                 if stream_failed || stream_eof {
+                                  match rescue_dials.take_by_front_sock(sock_id) {
+                                    Some(rid) => {
+                                      if stream_failed {
+                                        finish_rescue_dial_err(rid, "rescue stream failed")
+                                      } else {
+                                        finish_rescue_dial_raw(rid, fs.payload_buf)
+                                      }
+                                      return
+                                    }
+                                    None => ()
+                                  }
                                   front_streams.remove(sock_id)
                                   match front_out_by_sock.get(sock_id) {
                                     Some(oid) => {
@@ -5669,6 +6029,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                               }
                             }
                             _ => {
+                              match rescue_dials.take_by_front_sock(sock_id) {
+                                Some(rid) => {
+                                  finish_rescue_dial_err(rid, "rescue stream read error")
+                                  return
+                                }
+                                None => ()
+                              }
                               if active_peer_http_streams.contains(sock_id) {
                                 close_peer_http_internal(sock_id, true)
                                 return
@@ -5724,6 +6091,155 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                             None => ()
                           }
                         }
+                        Ok(_) => ()
+                      }
+                    } else if kind == RESCUE_TOK_CONNECT {
+                      let did = tag
+                      let mut dial_cid = -1L
+                      let mut err_str = "rescue connect failed"
+                      match builders_core::decode_shell_done(d) {
+                        Ok((Some(v), _)) => {
+                          dial_cid = match v {
+                            base_codec::Json::Num(n, _) => n.to_int64()
+                            _ => match base_codec::json_get(v, "id") {
+                              Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                              _ => -1L
+                            }
+                          }
+                        }
+                        Err(e) => err_str = "rescue connect failed: " + e.message
+                        _ => ()
+                      }
+                      match rescue_dials.get(did) {
+                        Some(rd) => {
+                          rd.direct_connect_call_id = 0L
+                          if dial_cid >= 0L {
+                            rd.conn_id = Some(dial_cid)
+                            call_envelope(mux_mesh, 0, RESCUE_TOK_OPEN_BI, did, mesh_door::direct_conn_open_bi(dial_cid))
+                          } else {
+                            finish_rescue_dial_err(did, err_str)
+                          }
+                        }
+                        None => {
+                          if dial_cid >= 0L {
+                            call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, dial_cid, mesh_door::direct_conn_close(dial_cid, 0, "too late"))
+                          }
+                        }
+                      }
+                    } else if kind == RESCUE_TOK_OPEN_BI {
+                      let did = tag
+                      let mut sid = -1L
+                      let mut err_str = "rescue openBi failed"
+                      match builders_core::decode_shell_done(d) {
+                        Ok((Some(v), _)) => {
+                          sid = match v {
+                            base_codec::Json::Num(n, _) => n.to_int64()
+                            _ => match base_codec::json_get(v, "id") {
+                              Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                              _ => -1L
+                            }
+                          }
+                        }
+                        Err(e) => err_str = "rescue openBi failed: " + e.message
+                        _ => ()
+                      }
+                      match rescue_dials.get(did) {
+                        Some(rd) => {
+                          if sid >= 0L {
+                            rd.stream_id = Some(sid)
+                            call_envelope(mux_mesh, 0, RESCUE_TOK_WRITE, did, mesh_door::direct_istream_write(sid, rd.wire_req))
+                          } else {
+                            finish_rescue_dial_err(did, err_str)
+                          }
+                        }
+                        None => {
+                          if sid >= 0L {
+                            call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                          }
+                        }
+                      }
+                    } else if kind == RESCUE_TOK_WRITE {
+                      let did = tag
+                      match rescue_dials.get(did) {
+                        Some(rd) => {
+                          match builders_core::decode_shell_done(d) {
+                            Ok(_) => {
+                              match rd.stream_id {
+                                Some(sid) => call_envelope(mux_mesh, 0, RESCUE_TOK_FINISH, did, mesh_door::direct_istream_finish(sid))
+                                None => finish_rescue_dial_err(did, "rescue stream missing after write")
+                              }
+                            }
+                            Err(e) => finish_rescue_dial_err(did, "rescue write failed: " + e.message)
+                          }
+                        }
+                        None => ()
+                      }
+                    } else if kind == RESCUE_TOK_FINISH {
+                      let did = tag
+                      match rescue_dials.get(did) {
+                        Some(rd) => {
+                          match builders_core::decode_shell_done(d) {
+                            Ok(_) => {
+                              match rd.stream_id {
+                                Some(sid) => call_envelope(mux_mesh, 0, RESCUE_TOK_READ, did, mesh_door::direct_istream_read(sid))
+                                None => finish_rescue_dial_err(did, "rescue stream missing after finish")
+                              }
+                            }
+                            Err(e) => finish_rescue_dial_err(did, "rescue finish failed: " + e.message)
+                          }
+                        }
+                        None => ()
+                      }
+                    } else if kind == RESCUE_TOK_READ {
+                      let did = tag
+                      match rescue_dials.get(did) {
+                        Some(rd) => {
+                          match builders_core::decode_shell_done(d) {
+                            Ok((_, Some(chunk))) => {
+                              if chunk.length() > 0 {
+                                if rd.reply_len + chunk.length() > RESCUE_MAX_RESPONSE_BYTES {
+                                  finish_rescue_dial_err(did, "rescue response exceeded max size")
+                                  return
+                                }
+                                rd.append_reply_chunk(chunk)
+                                if rd.expected_total is None {
+                                  match station_cloud::probe_rescue_response_len(rd.flatten_reply()) {
+                                    Err(e) => {
+                                      finish_rescue_dial_err(did, e)
+                                      return
+                                    }
+                                    Ok(Some(total)) => rd.expected_total = Some(total)
+                                    Ok(None) => ()
+                                  }
+                                }
+                                match rd.expected_total {
+                                  Some(total) => {
+                                    if rd.reply_len >= total {
+                                      let flat = rd.flatten_reply()
+                                      finish_rescue_dial_raw(did, slice_bytes_local(flat, 0, total))
+                                      return
+                                    }
+                                  }
+                                  None => ()
+                                }
+                                match rd.stream_id {
+                                  Some(sid) => call_envelope(mux_mesh, 0, RESCUE_TOK_READ, did, mesh_door::direct_istream_read(sid))
+                                  None => finish_rescue_dial_raw(did, rd.flatten_reply())
+                                }
+                              } else {
+                                finish_rescue_dial_raw(did, rd.flatten_reply())
+                              }
+                            }
+                            Ok((_, None)) => finish_rescue_dial_raw(did, rd.flatten_reply())
+                            Err(e) => finish_rescue_dial_err(did, "rescue read failed: " + e.message)
+                          }
+                        }
+                        None => ()
+                      }
+                    } else if kind == RESCUE_TOK_FRONT_WRITE {
+                      let did = tag
+                      match builders_core::decode_shell_done(d) {
+                        Err(e) => finish_rescue_dial_err(did, "rescue front write failed: " + e.message)
                         Ok(_) => ()
                       }
                     } else if kind == FRONT_TOK_HTTP_WRITE {
@@ -5983,6 +6499,12 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let shutdown_ph_ks = active_peer_http_streams.keys()
   for i in 0..<shutdown_ph_ks.length() {
     close_peer_http_internal(shutdown_ph_ks[i], true)
+  }
+  let shutdown_rescues = rescue_dials.drain_all(host_shim::now_ms())
+  for i in 0..<shutdown_rescues.length() {
+    let (rd, rcl) = shutdown_rescues[i]
+    apply_rescue_dial_cleanup(rcl)
+    (rd.on_done)(Err("station stopping"))
   }
   if rescue_trust_due_ms > 0L {
     sync_rescue_trust_now()

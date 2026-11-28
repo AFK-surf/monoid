@@ -23,7 +23,7 @@ const ASKS = [
 /// These say nothing in any chat: they read, or work on the station, its jobs, its screens, its devices and its other
 /// stations. feishu_api among them: it refuses to send, answer or change a message, and adds only reactions.
 const QUIET = [
-  "chat_history", "chat_list", "chat_read", "session_history", "archive_policy", "station_list", "station_task", "station_file", "workspace_limit",
+  "chat_history", "chat_list", "chat_read", "session_history", "archive_policy", "station_list", "station_task", "station_file", "station_rescue", "workspace_limit",
   "job_start", "job_list", "job_log", "job_stop", "screen", "permissions", "computer", "peer_forward", "relays", "phone_send", "adb_devices", "browser",
   "device_list", "device_control", "feishu_api", "skill_read", "search", "secret_list", "secret_run", "station_version",
 ];
