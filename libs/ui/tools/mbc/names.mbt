@@ -17,24 +17,29 @@ let same_hash : Ref[Bool] = { val: false }
 ///|
 /// {content: name}, each named by its content_hash; contents whose hashes are the same numbered apart in the order
 /// of their text.
-fn by_content(contents : Array[Bytes], prefix : Bytes) -> Map[Bytes, Bytes] {
-  let groups : Map[Bytes, Array[Bytes]] = Map([])
-  let seen = BSet::new()
+fn by_content(contents : Array[Bytes], prefix : Bytes) -> BTab[Bytes] {
+  let groups : BTab[Array[Bytes]] = BTab::with_capacity(imax(16, contents.length()))
+  let seen = BSet::with_capacity(imax(16, contents.length()))
   for c in contents {
-    if seen.has(c) {
+    let ch = hash_range(c, 0, c.length())
+    if seen.t.find_hashed(c, 0, c.length(), ch) >= 0 {
       continue
     }
-    seen.add(c)
+    seen.t.put_new(c, ch, ())
     let h = content_hash(c)
-    match groups.get(h) {
-      Some(a) => a.push(c)
-      None => groups[h] = [c]
+    let gi = groups.find(h)
+    if gi >= 0 {
+      groups.vals[gi].push(c)
+    } else {
+      groups.set(h, [c])
     }
   }
-  let out = Map([])
-  for h, cs in groups {
-    for k, c in sort_bytes(cs) {
-      out[c] = cat([prefix, h, if k > 0 { cat([b"_", bint(k)]) } else { b"" }])
+  let out : BTab[Bytes] = BTab::with_capacity(imax(16, seen.size()))
+  for gi, h in groups.keys {
+    let cs = groups.vals[gi]
+    let ordered = if cs.length() > 1 { sort_bytes(cs) } else { cs }
+    for k, c in ordered {
+      out.set(c, cat([prefix, h, if k > 0 { cat([b"_", bint(k)]) } else { b"" }]))
     }
   }
   out
@@ -43,8 +48,8 @@ fn by_content(contents : Array[Bytes], prefix : Bytes) -> Map[Bytes, Bytes] {
 ///|
 fn fn_type_key(
   n : Bytes,
-  defs : Map[Bytes, Bytes],
-  keys : Map[Bytes, Bytes],
+  defs : BTab[Bytes],
+  keys : BTab[Bytes],
   stack : Array[Bytes],
   cyclic : BSet,
 ) -> Bytes {
@@ -63,7 +68,7 @@ fn fn_type_key(
     return b"cycle"
   }
   stack.push(n)
-  let t = fn_type_sub(defs[n], fn(m) {
+  let t = fn_type_sub(defs.get(n).unwrap(), fn(m) {
     if m == n {
       b"self"
     } else if defs.contains(m) {
@@ -74,7 +79,7 @@ fn fn_type_key(
   })
   let _ = stack.pop()
   let k = content_hash(t)
-  keys[n] = k
+  keys.set(n, k)
   k
 }
 
@@ -86,46 +91,69 @@ fn fn_type_key(
 /// unit that named one: an app's change of 20 files of its own made 666 of 1116 units new (main db433ae9 against
 /// 7aba69f6, 2026-11-16), compiled again on every runner. Only those whose key went through a cycle (where "cycle"
 /// stands for a type it does not say) are kept apart, numbered as before.
-fn fn_type_names(defs : Map[Bytes, Bytes]) -> Map[Bytes, Bytes] {
-  let keys : Map[Bytes, Bytes] = Map([])
+fn fn_type_names(defs : BTab[Bytes]) -> BTab[Bytes] {
+  let keys : BTab[Bytes] = BTab::with_capacity(imax(16, defs.length()))
   let cyclic = BSet::new()
-  for n, _ in defs {
+  for n in defs.keys {
     let _ = fn_type_key(n, defs, keys, [], cyclic)
   }
-  let ns = []
-  for n, _ in defs {
-    ns.push(n)
-  }
-  let named = by_content(sort_bytes(ns).map(fn(n) { keys[n] }), b"_Mw")
+  let ns = defs.keys.copy()
+  let named = by_content(sort_bytes(ns).map(fn(n) { keys.get(n).unwrap() }), b"_Mw")
   let order = stable_sort(ns, fn(a, b) {
-    let c = bcmp(keys[a], keys[b])
+    let c = bcmp(keys.get(a).unwrap(), keys.get(b).unwrap())
     if c != 0 {
       c
     } else {
       bcmp(a, b)
     }
   })
-  let out = Map([])
-  let seen : Map[Bytes, Int] = Map([])
+  let out : BTab[Bytes] = BTab::with_capacity(imax(16, ns.length()))
+  let seen : BTab[Int] = BTab::new()
   for n in order {
-    let w = named[keys[n]]
+    let w = named.get(keys.get(n).unwrap()).unwrap()
     if !cyclic.has(n) {
-      out[n] = w
+      out.set(n, w)
       continue
     }
     let c = seen.get_or_default(w, 0) + 1
-    seen[w] = c
-    out[n] = cat([w, b"_c", bint(c)])
+    seen.set(w, c)
+    out.set(n, cat([w, b"_c", bint(c)]))
   }
   out
 }
 
 ///|
-/// A name's numbers: re.sub(r'\d+', '#', name), and the numbers
-fn digits_stem(name : Bytes) -> (Bytes, Array[Bytes]) {
-  let buf = Buffer()
-  let nums = []
+/// A name's digit-collapsed stem: re.sub(r'\d+', '#', name) without allocating digit slices
+fn digits_stem_only(name : Bytes) -> Bytes {
   let n = name.length()
+  let out : FixedArray[Byte] = FixedArray::make(n, b'\x00')
+  let mut w = 0
+  let mut i = 0
+  while i < n {
+    if is_digit(name[i]) {
+      while i < n && is_digit(name[i]) {
+        i += 1
+      }
+      out[w] = b'#'
+      w += 1
+    } else {
+      out[w] = name[i]
+      w += 1
+      i += 1
+    }
+  }
+  if w == n {
+    made_text(out)
+  } else {
+    made_text(out)[0:w].to_owned()
+  }
+}
+
+///|
+/// A name's digit runs (used only when a stem group has > 1 member)
+fn digits_nums(name : Bytes) -> Array[Bytes] {
+  let n = name.length()
+  let nums = []
   let mut i = 0
   while i < n {
     if is_digit(name[i]) {
@@ -134,13 +162,23 @@ fn digits_stem(name : Bytes) -> (Bytes, Array[Bytes]) {
         i += 1
       }
       nums.push(sub(name, s, i))
-      buf.write_byte(b'#')
     } else {
-      buf.write_byte(name[i])
       i += 1
     }
   }
-  (buf.to_bytes(), nums)
+  nums
+}
+
+///|
+/// Fast single-pass '#' -> '0' replacement for stem -> flat
+fn stem_to_flat(stem : Bytes) -> Bytes {
+  let n = stem.length()
+  let out : FixedArray[Byte] = FixedArray::make(n, b'\x00')
+  for i in 0..<n {
+    let c = stem[i]
+    out[i] = if c == b'#' { b'0' } else { c }
+  }
+  made_text(out)
 }
 
 ///|
@@ -167,60 +205,82 @@ fn num_cmp(a : Bytes, b : Bytes) -> Int {
 /// numbers in one group, numbered in the order of their numbers; a string literal by its content.
 fn stable_names(
   names : Array[Bytes],
-  data_text : Map[Bytes, Bytes],
-  fn_defs : Map[Bytes, Bytes],
-) -> Map[Bytes, Bytes] {
-  let groups : Map[Bytes, Array[(Bytes, Array[Bytes])]] = Map([])
-  let out : Map[Bytes, Bytes] = Map([])
+  lit_data_text : BTab[Bytes],
+  fn_defs : BTab[Bytes],
+) -> BTab[Bytes] {
+  let groups : BTab[Array[Bytes]] = BTab::with_capacity(
+    imax(16, names.length() / 2),
+  )
+  let out : BTab[Bytes] = BTab::with_capacity(imax(16, names.length()))
   let literals : Array[(Bytes, Bytes)] = []
   for name in names {
-    if starts(name, b"moonbit_string_literal_") && data_text.contains(name) {
-      literals.push((name, replace_all(data_text[name], name, b"")))
-      continue
+    if starts(name, b"moonbit_string_literal_") {
+      let di = lit_data_text.find(name)
+      if di >= 0 {
+        let dt = lit_data_text.vals[di]
+        let k = find(dt, name, 0)
+        let stripped = if k >= 0 && find(dt, name, k + name.length()) < 0 {
+          concat([dt[0:k], dt[k + name.length():]])
+        } else {
+          replace_all(dt, name, b"")
+        }
+        literals.push((name, stripped))
+        continue
+      }
     }
-    let (stem, nums) = digits_stem(name)
-    match groups.get(stem) {
-      Some(a) => a.push((name, nums))
-      None => groups[stem] = [(name, nums)]
+    let stem = digits_stem_only(name)
+    let sh = hash_range(stem, 0, stem.length())
+    let gi = groups.find_hashed(stem, 0, stem.length(), sh)
+    if gi >= 0 {
+      groups.vals[gi].push(name)
+    } else {
+      groups.put_new(stem, sh, [name])
     }
   }
-  for stem, members in groups {
-    let sorted = stable_sort(members, fn(x, y) {
-      let (_, a) = x
-      let (_, b) = y
-      for i in 0..<imin(a.length(), b.length()) {
-        let c = num_cmp(a[i], b[i])
-        if c != 0 {
-          return c
+  for gi, stem in groups.keys {
+    let members = groups.vals[gi]
+    let flat = stem_to_flat(stem)
+    if members.length() == 1 {
+      out.set(members[0], cat([b"_Mz0_", flat]))
+    } else {
+      let keyed = members.map(fn(m) { (m, digits_nums(m)) })
+      let sorted = stable_sort(keyed, fn(x, y) {
+        let (_, a) = x
+        let (_, b) = y
+        for i in 0..<imin(a.length(), b.length()) {
+          let c = num_cmp(a[i], b[i])
+          if c != 0 {
+            return c
+          }
         }
+        a.length() - b.length()
+      })
+      for k, m in sorted {
+        out.set(m.0, cat([b"_Mz", bint(k), b"_", flat]))
       }
-      a.length() - b.length()
-    })
-    let flat = replace_all(stem, b"#", b"0")
-    for k, m in sorted {
-      out[m.0] = cat([b"_Mz", bint(k), b"_", flat])
     }
   }
   // (moonc's function types by their definitions)
-  let defs : Map[Bytes, Bytes] = Map([])
-  for n, d in fn_defs {
-    if out.contains(n) {
-      defs[n] = d
-    }
-  }
   if fn_defs.length() > 0 {
-    for n, w in fn_type_names(defs) {
-      out[n] = w
+    let defs : BTab[Bytes] = BTab::with_capacity(imax(16, fn_defs.length()))
+    for i, n in fn_defs.keys {
+      if out.contains(n) {
+        defs.set(n, fn_defs.vals[i])
+      }
+    }
+    let ftn = fn_type_names(defs)
+    for i, n in ftn.keys {
+      out.set(n, ftn.vals[i])
     }
   }
   // a string literal by its content (two the same, which moonc does not make: numbered apart, in its order)
   let named = by_content(literals.map(fn(x) { x.1 }), b"_Ms")
-  let seen : Map[Bytes, Int] = Map([])
+  let seen : BTab[Int] = BTab::with_capacity(imax(16, literals.length()))
   for x in literals {
-    let n = named[x.1]
+    let n = named.get(x.1).unwrap()
     let c = seen.get_or_default(n, 0) + 1
-    seen[n] = c
-    out[x.0] = if c == 1 { n } else { cat([n, b"_x", bint(c)]) }
+    seen.set(n, c)
+    out.set(x.0, if c == 1 { n } else { cat([n, b"_x", bint(c)]) })
   }
   out
 }

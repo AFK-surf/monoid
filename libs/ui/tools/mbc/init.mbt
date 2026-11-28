@@ -30,7 +30,7 @@ fn init_pieces(text : Bytes) -> Array[(Bytes, Bytes, Bytes)]? {
   if start < 0 || end <= start {
     return None
   }
-  let stmts : Array[Bytes] = []
+  let stmt_spans : Array[(Int, Int)] = []
   let mut depth = 0
   let mut paren = 0
   let mut s = start + 1
@@ -66,12 +66,12 @@ fn init_pieces(text : Bytes) -> Array[(Bytes, Bytes, Bytes)]? {
           nxt == b"else" ||
           (nxt == b"while" && starts(lstrip(sub(b, s, i)), b"do"))
         if !go_on {
-          stmts.push(sub(text, s, i + 1))
+          stmt_spans.push((s, i + 1))
           s = i + 1
         }
       }
     } else if c == b';' && depth == 0 && paren == 0 {
-      stmts.push(sub(text, s, i + 1))
+      stmt_spans.push((s, i + 1))
       s = i + 1
     }
     i += 1
@@ -79,7 +79,7 @@ fn init_pieces(text : Bytes) -> Array[(Bytes, Bytes, Bytes)]? {
   if depth != 0 ||
     paren != 0 ||
     strip(sub(text, s, end)).length() > 0 ||
-    stmts.length() == 0 {
+    stmt_spans.length() == 0 {
     return None
   }
   // the locals moonc declares (no initial value), and the statements in runs by the package they set
@@ -88,8 +88,15 @@ fn init_pieces(text : Bytes) -> Array[(Bytes, Bytes, Bytes)]? {
   let runs : Array[Run] = []
   let mut pending : Array[Bytes] = []
   let mut pending_locals = BSet::new()
-  for st in stmts {
-    let bst = blank(st)
+  for sp in stmt_spans {
+    let sa = sp.0
+    let se = sp.1
+    let st = sub(text, sa, se)
+    let bst : BytesView = if sa == 0 || text[sa - 1] == b'\n' || !has_byte(st, b'#') {
+      b[sa:se]
+    } else {
+      blank(st)[:]
+    }
     match init_decl(bst) {
       Some(m) if is_local(m) && !has_byte(bst, b'=') => {
         floating[m] = match floating.get(m) {
@@ -101,10 +108,13 @@ fn init_pieces(text : Bytes) -> Array[(Bytes, Bytes, Bytes)]? {
       _ => ()
     }
     let loc = BSet::new()
-    for n in idents(bst).items() {
-      if is_local(n) {
-        loc.add(n)
-      }
+    let lraw = c_scan_locals(bst.data(), bst.start_offset(), bst.length())
+    let mut li = 0
+    while li < lraw.length() {
+      let ls = lraw[li]
+      let le = lraw[li + 1]
+      loc.add_hashed(bst, ls, le, hash_range(bst, ls, le))
+      li += 2
     }
     let o = init_owner(bst)
     if o is None &&
@@ -215,98 +225,144 @@ fn init_pieces(text : Bytes) -> Array[(Bytes, Bytes, Bytes)]? {
 }
 
 ///|
-/// The struct types that functions' `texts` need defined, not only declared: by value (a local, a parameter, a
-/// compound literal), sizeof, a member or an element through a variable declared as one or a pointer to one; None
-/// when that cannot be told (a member through anything else). `globals`: {name: (type, pointers)} of the externs.
-fn defined_needed(
-  texts : Array[BytesView],
+/// Flat read-only globals & struct fields tables for zero-CoW C defined_needed in forked workers.
+struct FlatDN {
+  tp : BTab[Int]
+  g_slots : FixedArray[Int]
+  g_hashes : FixedArray[Int]
+  g_key_at : FixedArray[Int]
+  g_bytes : FixedArray[Byte]
+  g_tid : FixedArray[Int]
+  g_ptrs : FixedArray[Int]
+  f_at : FixedArray[Int]
+  f_hash : FixedArray[Int]
+  f_noff : FixedArray[Int]
+  f_nlen : FixedArray[Int]
+  f_nbytes : FixedArray[Byte]
+  f_tid : FixedArray[Int]
+  f_ptrs : FixedArray[Int]
+}
+
+///|
+fn FlatDN::build(
   globals : BTab[(Bytes, Int)],
-  fields : Map[Bytes, BTab[(Bytes, Int)]],
-) -> BSet? {
-  let need = BSet::new()
-  for t in texts {
-    let b = drop_header_of(blank(t))
-    // (a member through a cast: ((struct X*)v)->$0, an enum's case's)
-    let (casts, rest) = cast_accesses(b)
-    for c in casts {
-      need.add(c)
+  fields : BTab[BTab[(Bytes, Int)]],
+) -> FlatDN {
+  let tp : BTab[Int] = BTab::with_capacity(imax(16, fields.length() * 2))
+  let intern = fn(name : Bytes) -> Int {
+    let h = hash_range(name, 0, name.length())
+    let at = tp.find_hashed(name, 0, name.length(), h)
+    if at >= 0 {
+      at
+    } else {
+      let id = tp.length()
+      tp.put_new(name, h, id)
+      id
     }
-    if member_after_bracket(rest) {
+  }
+  let g_len = globals.vals.length()
+  let g_tid = FixedArray::make(g_len, 0)
+  let g_ptrs = FixedArray::make(g_len, 0)
+  for i, v in globals.vals {
+    g_tid[i] = intern(v.0)
+    g_ptrs[i] = v.1
+  }
+  for fi, sname in fields.keys {
+    let ftab = fields.vals[fi]
+    let _ = intern(sname)
+    for v in ftab.vals {
+      let _ = intern(v.0)
+    }
+  }
+  let ntypes = tp.length()
+  let lists : Array[Array[(Int, Bytes, Int, Int)]] = Array::makei(ntypes, fn(_) { [] })
+  let mut total_fields = 0
+  let mut total_nbytes = 0
+  for fi, sname in fields.keys {
+    let ftab = fields.vals[fi]
+    let sid = intern(sname)
+    let flist = lists[sid]
+    for i, fname in ftab.keys {
+      let v = ftab.vals[i]
+      let ftid = intern(v.0)
+      flist.push((ftab.hashes[i], fname, ftid, v.1))
+      total_nbytes += fname.length()
+      total_fields += 1
+    }
+  }
+  let f_at = FixedArray::make(ntypes + 1, 0)
+  let f_hash = FixedArray::make(total_fields, 0)
+  let f_noff = FixedArray::make(total_fields, 0)
+  let f_nlen = FixedArray::make(total_fields, 0)
+  let f_nbytes = FixedArray::make(total_nbytes, b'\x00')
+  let f_tid = FixedArray::make(total_fields, 0)
+  let f_ptrs = FixedArray::make(total_fields, 0)
+  let mut w = 0
+  let mut bpos = 0
+  for sid in 0..<ntypes {
+    for e in lists[sid] {
+      let fname = e.1
+      f_hash[w] = e.0
+      f_noff[w] = bpos
+      f_nlen[w] = fname.length()
+      if fname.length() > 0 {
+        f_nbytes.blit_from_bytes(bpos, fname, 0, fname.length())
+        bpos += fname.length()
+      }
+      f_tid[w] = e.2
+      f_ptrs[w] = e.3
+      w += 1
+    }
+    f_at[sid + 1] = w
+  }
+  {
+    tp,
+    g_slots: globals.slots,
+    g_hashes: globals.hashes,
+    g_key_at: globals.key_at,
+    g_bytes: globals.bytes,
+    g_tid,
+    g_ptrs,
+    f_at,
+    f_hash,
+    f_noff,
+    f_nlen,
+    f_nbytes,
+    f_tid,
+    f_ptrs,
+  }
+}
+
+///|
+/// C-accelerated defined_needed returning packed needed struct names, or None when member_after_bracket triggers.
+fn defined_needed_packed(texts : Array[BytesView], dn : FlatDN) -> Bytes? {
+  c_dn_begin()
+  for t in texts {
+    let ok = c_dn_func(
+      t.data(),
+      t.start_offset(),
+      t.length(),
+      dn.tp.slots,
+      dn.tp.hashes,
+      dn.tp.key_at,
+      dn.tp.bytes,
+      dn.g_slots,
+      dn.g_hashes,
+      dn.g_key_at,
+      dn.g_bytes,
+      dn.g_tid,
+      dn.g_ptrs,
+      dn.f_at,
+      dn.f_hash,
+      dn.f_noff,
+      dn.f_nlen,
+      dn.f_nbytes,
+      dn.f_tid,
+      dn.f_ptrs,
+    )
+    if ok == 0 {
       return None
     }
-    let sizes = []
-    let by_value = []
-    let vars = []
-    struct_mentions(b, sizes, by_value, vars)
-    for n in sizes {
-      need.add(n)
-    }
-    for n in by_value {
-      if !(starts(n, b"enum") && boundary(n, 4)) {
-        need.add(n)
-      }
-    }
-    let locals : BTab[(Bytes, Int)] = BTab::new()
-    for v in vars {
-      locals.set(v.0, (v.1, v.2))
-    }
-    // (a name's type and pointers: a local's, else a global's; looked up where it is in the text)
-    let type_at = fn(s : Int, e : Int) -> (Bytes, Int)? {
-      let h = hash_range(b, s, e)
-      let i = locals.find_hashed(b, s, e, h)
-      if i >= 0 {
-        return Some(locals.vals[i])
-      }
-      let g = globals.find_hashed(b, s, e, h)
-      if g >= 0 {
-        Some(globals.vals[g])
-      } else {
-        None
-      }
-    }
-    member_uses(
-      b,
-      fn(s, e, op) {
-        match type_at(s, e) {
-          Some(v) =>
-            if v.1 == 0 || (v.1 == 1 && op != 2) {
-              need.add(v.0)
-            }
-          None => ()
-        }
-      },
-      // (a member's member: through the struct's definition, the member's type)
-      fn(s, e, steps) {
-        let mut v = type_at(s, e)
-        let mut i = 0
-        while i < steps.length() {
-          let op = steps[i]
-          let fs = steps[i + 1]
-          let fe = steps[i + 2]
-          i += 3
-          match v {
-            None => break
-            Some(tv) => {
-              if (op == 0) != (tv.1 == 1) {
-                break
-              }
-              need.add(tv.0)
-              v = match fields.get(tv.0) {
-                Some(f) => {
-                  let at = f.find_range(b, fs, fe)
-                  if at >= 0 {
-                    Some(f.vals[at])
-                  } else {
-                    None
-                  }
-                }
-                None => None
-              }
-            }
-          }
-        }
-      },
-    )
   }
-  Some(need)
+  Some(c_dn_finish())
 }
