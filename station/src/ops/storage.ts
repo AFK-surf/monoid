@@ -386,7 +386,8 @@ export async function capByAge(dir: string, maxBytes: number): Promise<number> {
 }
 
 /// The readings kept of transcripts (transcript-marks/, read/transcripts.ts) whose transcript is gone, removed; and those
-/// that do not read. The names removed.
+/// that do not read. A transcript put away (its `.zst` beside, sessions/archive.ts) is not gone: its reading is what spares
+/// a reader reading the whole of it again (59 s for one chat's 35 put away). The names removed.
 export async function orphanMarks(dir: string): Promise<string[]> {
   const gone: string[] = [];
   for (const n of await readdir(dir).catch(() => [] as string[])) {
@@ -398,7 +399,7 @@ export async function orphanMarks(dir: string): Promise<string[]> {
     } catch {
       path = null;
     }
-    const there = typeof path === "string" && (await stat(path).then(() => true, () => false));
+    const there = typeof path === "string" && ((await stat(path).then(() => true, () => false)) || (await stat(`${path}.zst`).then(() => true, () => false)));
     if (there) continue;
     await rm(file, { force: true }).catch(() => undefined);
     gone.push(n);

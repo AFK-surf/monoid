@@ -569,8 +569,9 @@ pub fn orphan_marks(fs : FsPort, dir : String) -> Array[String] {
       }
       None => None
     }
+    // 1:1 with `storage.ts` `orphanMarks`: a transcript put away (its `.zst` beside) is not gone.
     let still_there = match target_opt {
-      Some(tp) => (fs.exists)(tp)
+      Some(tp) => (fs.exists)(tp) || (fs.exists)(tp + ".zst")
       None => false
     }
     if !still_there {

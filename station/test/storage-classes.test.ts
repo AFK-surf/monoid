@@ -112,8 +112,11 @@ describe("the upkeep", () => {
     writeFileSync(join(marks, "a.json"), JSON.stringify({ reading: 1, state: { path: join(data, "t.jsonl") }, marks: [] }));
     writeFileSync(join(marks, "b.json"), JSON.stringify({ reading: 1, state: { path: join(data, "gone.jsonl") }, marks: [] }));
     writeFileSync(join(marks, "c.json"), "not json");
+    // A transcript put away is not gone: its reading spares reading the whole of it again.
+    writeFileSync(join(data, "p.jsonl.zst"), "");
+    writeFileSync(join(marks, "d.json"), JSON.stringify({ reading: 1, state: { path: join(data, "p.jsonl") }, marks: [] }));
     assert.deepEqual((await orphanMarks(marks)).sort(), ["b.json", "c.json"]);
-    assert.deepEqual(readdirSync(marks), ["a.json"]);
+    assert.deepEqual(readdirSync(marks).sort(), ["a.json", "d.json"]);
   });
 
   test("the database's log past its bound is written into the database once, and only then", async () => {
