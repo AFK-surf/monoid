@@ -909,7 +909,8 @@ test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation
 
     const chatsResp = await adminCall(adminConn, "GET", "/chats");
     assert.equal(chatsResp.status, 200);
-    assert.ok(JSON.parse(chatsResp.body.toString("utf8")).total >= 1);
+    const chatsList = JSON.parse(chatsResp.body.toString("utf8"));
+    assert.ok(Array.isArray(chatsList) && chatsList.length >= 1, `expected non-empty chats array, got: ${chatsResp.body.toString("utf8")}`);
 
     const searchHit = await adminCall(adminConn, "GET", `/search?q=${encodeURIComponent("άννα 300k")}`);
     assert.equal(searchHit.status, 200);
@@ -3757,7 +3758,8 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   const chatsResp = await adminCall(conn, "GET", "/chats");
   assert.equal(chatsResp.status, 200, chatsResp.body.toString());
   const chatsJson = JSON.parse(chatsResp.body.toString("utf8"));
-  const foundChat = (chatsJson.chats ?? []).find((c: any) => c.id === threadId);
+  assert.ok(Array.isArray(chatsJson), `expected production chats array, got: ${chatsResp.body.toString()}`);
+  const foundChat = chatsJson.find((c: any) => c.thread === threadId || c.session === sessKey);
   assert.ok(foundChat, `expected seeded chat ${threadId} in GET /chats: ${chatsResp.body.toString()}`);
 
   // 2. Stale failure (seq=1) and ordinary notice (seq=3) MUST return 409
@@ -5293,4 +5295,230 @@ test("Wave 17G-1: stillfail/admin/1 0-RTT early stream replay, out-of-order cont
 
   wd.sendCtrl({ op: "stop" });
   assert.equal(await wd.waitExit(), 0, wd.stderr());
+});
+
+test("W17G-2: /admin/api path normalization and production readops_* parity (entries, letters, chats, changed/*, sessions, threads, openJobs)", { skip: process.platform === "win32", timeout: 90_000 }, async (t) => {
+  const { digest } = await import("../../client/core-ts/src/digest.ts");
+  const addon = resolveMeshAddon();
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const root = mkdtempSync(join(tmpdir(), "sf-w17g2-e2e-"));
+  dirs.push(root);
+  const data = join(root, "data");
+  const drive = join(root, "drive");
+  mkdirSync(drive, { recursive: true });
+  const ws = "ws-w17g2";
+  const otherWs = "ws-w17g2-other";
+
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stId = probe.id();
+  await probe.close();
+
+  const epOwner = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epOwner);
+
+  seedWholeDataDir(data, stSeed, stId, epOwner.id(), drive, ws, grantKeys, "http://127.0.0.1:1");
+  const seededCloud = JSON.parse(readFileSync(join(data, "mesh", "cloud.json"), "utf8"));
+  seededCloud.peers = [];
+  writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify(seededCloud), { mode: 0o600 });
+
+  const wd = startWholeDaemon(bin, data);
+  t.after(async () => {
+    try { wd.sendCtrl({ op: "stop" }); } catch {}
+    await wd.waitExit(5_000);
+  });
+  await until("w17g2 daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const meshAddr = await until("w17g2 mesh bound", () => wd.meshAddr());
+
+  const jwtOwner = signMemberJwt({ ws, device: epOwner.id(), sub: "sub-owner", email: "owner@w17g2.test", name: "Owner", role: "owner" });
+  const { conn, helloReply } = await openAdminConn(epOwner, stId, meshAddr, jwtOwner);
+  t.after(async () => { try { await conn.close(0, "done"); } catch {} });
+  assert.equal(helloReply?.ok, true, JSON.stringify(helloReply));
+
+  // 1. Verify /admin/api/status routes cleanly
+  const stResp = await adminCall(conn, "GET", "/admin/api/status");
+  assert.equal(stResp.status, 200, `GET /admin/api/status failed: ${stResp.body.toString()}`);
+
+  // 2. Seed SQLite with sessions, threads, entries (messages + edit), letters, reads, turns, jobs, and a cross-workspace thread
+  const dbPath = join(data, "stillfail.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA busy_timeout = 5000;");
+  const now = Date.now();
+  const sessKey = "c-w17g2-main";
+  const otherSessKey = "c-w17g2-other";
+  db.prepare(`INSERT INTO sessions (key, connect, scope, title, runtime, profile, model, workspace, token, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'Main Session', 'claude', 'default', 'claude-sonnet-4-5', ?, 'tok-w17g2-main', ?, ?, 0, ?)`)
+    .run(sessKey, join(data, "sessions", sessKey), now - 5000, now - 1000, ws);
+  db.prepare(`INSERT INTO sessions (key, connect, scope, title, runtime, profile, model, workspace, token, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'Other WS Session', 'claude', 'default', 'claude-sonnet-4-5', ?, 'tok-w17g2-other', ?, ?, 0, ?)`)
+    .run(otherSessKey, join(data, "sessions", otherSessKey), now - 5000, now - 1000, otherWs);
+
+  const tid = Number(
+    db.prepare(`INSERT INTO threads (surface, channel, thread_ts, title, created_by, created_at, home) VALUES ('chat', 'CHAT', '1795870000.000001', 'Alpha Chat', 'owner@w17g2.test', ?, ?)`)
+      .run(now - 4000, sessKey).lastInsertRowid,
+  );
+  const otherTid = Number(
+    db.prepare(`INSERT INTO threads (surface, channel, thread_ts, title, created_by, created_at, home) VALUES ('chat', 'CHAT', '1795870000.000099', 'Secret Other WS', 'other@w17g2.test', ?, ?)`)
+      .run(now - 4000, otherSessKey).lastInsertRowid,
+  );
+  db.prepare(`INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?)`).run(tid, sessKey, now - 4000);
+  db.prepare(`INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?)`).run(otherTid, otherSessKey, now - 4000);
+
+  db.prepare(`INSERT INTO entries (thread, n, kind, author, author_kind, text, at, ts) VALUES (?, 1, 'message', 'owner@w17g2.test', 'person', 'hello world 1', ?, '1795870001.000001')`).run(tid, now - 3000);
+  db.prepare(`INSERT INTO entries (thread, n, kind, author, author_kind, text, at, ts) VALUES (?, 2, 'message', ?, 'agent', 'agent reply 2', ?, '1795870002.000002')`).run(tid, sessKey, now - 2000);
+  db.prepare(`INSERT INTO entries (thread, n, kind, author, author_kind, text, at, ts) VALUES (?, 3, 'message', 'owner@w17g2.test', 'person', 'follow up 3', ?, '1795870003.000003')`).run(tid, now - 1000);
+  db.prepare(`INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (?, 1, '1795870004.000001', 'agent', ?, 'peer letter 1', ?, '{"from":"peer-1"}')`).run(tid, sessKey, now - 900);
+  db.prepare(`INSERT INTO reads (thread, viewer, n, at) VALUES (?, 'owner@w17g2.test', 2, ?)`).run(tid, now - 800);
+  db.prepare(`INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, declared, profile, thread) VALUES ('turn-w17g2-1', ?, 'turn', ?, ?, 'done', 'all_done', 'default', ?)`)
+    .run(sessKey, now - 2500, now - 2000, tid);
+  db.prepare(`INSERT INTO jobs (id, session_key, name, command, cwd, token, state, pgid, started_at, log) VALUES ('job-w17g2-1', ?, 'build-check', 'echo ok', ?, 'jtok-w17g2-1', 'running', 12345, ?, ?)`)
+    .run(sessKey, data, now - 1500, join(data, "job.log"));
+  db.close();
+
+  // 3. GET /admin/api/threads/:id/entries -> must include kind === "message", pagination, and 404 cross-ws
+  const entriesResp = await adminCall(conn, "GET", `/admin/api/threads/${tid}/entries`);
+  assert.equal(entriesResp.status, 200, `GET /admin/api/threads/${tid}/entries failed: ${entriesResp.body.toString()}`);
+  const entriesJson = JSON.parse(entriesResp.body.toString("utf8"));
+  assert.equal(entriesJson.last, 3);
+  assert.equal(entriesJson.entries.length, 3);
+  for (const e of entriesJson.entries) {
+    assert.equal(e.kind, "message", `entry must have kind === "message": ${JSON.stringify(e)}`);
+    assert.equal(typeof e.n, "number");
+    assert.equal(typeof e.ts, "string");
+    assert.equal(typeof e.authorKind, "string");
+    assert.equal(typeof e.author, "string");
+    assert.equal(typeof e.text, "string");
+    assert.equal(typeof e.at, "number");
+  }
+  // P2-1: authorName is populated (note: whole_daemon.pion:4080 currently sets viewer.name = sess.email; ask.names propagates viewer.name)
+  assert.ok(typeof entriesJson.entries[0].authorName === "string" && entriesJson.entries[0].authorName.length > 0, `expected non-empty authorName: ${JSON.stringify(entriesJson.entries[0])}`);
+  const pagedBefore = JSON.parse((await adminCall(conn, "GET", `/admin/api/threads/${tid}/entries?before=3&limit=1`)).body.toString("utf8"));
+  assert.equal(pagedBefore.entries.length, 1);
+  assert.equal(pagedBefore.entries[0].n, 2);
+  const pagedAfter = JSON.parse((await adminCall(conn, "GET", `/admin/api/threads/${tid}/entries?after=1&limit=1`)).body.toString("utf8"));
+  assert.equal(pagedAfter.entries.length, 1);
+  assert.equal(pagedAfter.entries[0].n, 2);
+  const crossWsEntries = await adminCall(conn, "GET", `/admin/api/threads/${otherTid}/entries`);
+  assert.equal(crossWsEntries.status, 404, `cross-ws entries must be 404, got ${crossWsEntries.status}`);
+
+  // 4. GET /admin/api/threads/:id/letters
+  const lettersResp = await adminCall(conn, "GET", `/admin/api/threads/${tid}/letters`);
+  assert.equal(lettersResp.status, 200, lettersResp.body.toString());
+  const lettersJson = JSON.parse(lettersResp.body.toString("utf8"));
+  assert.equal(lettersJson.last, 1);
+  assert.equal(lettersJson.letters.length, 1);
+  assert.equal(lettersJson.letters[0].kind, "message");
+  assert.equal(lettersJson.letters[0].text, "peer letter 1");
+
+  // 5. GET /admin/api/chats?shared=1, ?marks=1&own=1, and default
+  const sharedResp = await adminCall(conn, "GET", "/admin/api/chats?shared=1");
+  assert.equal(sharedResp.status, 200, sharedResp.body.toString());
+  const sharedRows = JSON.parse(sharedResp.body.toString("utf8"));
+  assert.ok(Array.isArray(sharedRows) && sharedRows.length === 1, `expected 1 shared row, got: ${sharedResp.body.toString()}`);
+  assert.equal(sharedRows[0].thread, tid);
+  assert.ok(typeof sharedRows[0].id === "string" && sharedRows[0].id.length > 0);
+
+  const marksResp = await adminCall(conn, "GET", "/admin/api/chats?marks=1&own=1");
+  assert.equal(marksResp.status, 200, marksResp.body.toString());
+  const marksJson = JSON.parse(marksResp.body.toString("utf8"));
+  assert.equal(marksJson.reads?.[String(tid)], 2, `expected read mark 2 for thread ${tid}: ${marksResp.body.toString()}`);
+
+  const chatsDefault = JSON.parse((await adminCall(conn, "GET", "/admin/api/chats")).body.toString("utf8"));
+  assert.ok(Array.isArray(chatsDefault) && chatsDefault.length === 1 && chatsDefault[0].thread === tid);
+
+  // 6. POST /admin/api/changed/shared: digest baseline hit (empty rows), mutation (1 row), invalid body (400)
+  const badChanged = await adminCall(conn, "POST", "/admin/api/changed/shared", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(badChanged.status, 400);
+  const sharedId = sharedRows[0].id as string;
+  const sharedDigest = digest(sharedRows[0]);
+  const hitChanged = await adminCall(
+    conn,
+    "POST",
+    "/admin/api/changed/shared",
+    { "content-type": "application/json", "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot" },
+    Buffer.from(JSON.stringify({ held: { [sharedId]: sharedDigest } })),
+  );
+  assert.equal(hitChanged.status, 200, hitChanged.body.toString());
+  const hitJson = JSON.parse(hitChanged.body.toString("utf8"));
+  assert.deepEqual(hitJson.order, [sharedId]);
+  assert.deepEqual(hitJson.rows, [], `matching digest baseline must yield empty rows, got: ${hitChanged.body.toString()}`);
+
+  // Mutate thread title in SQLite -> POST /admin/api/changed/shared must return the changed row!
+  const dbMut = new DatabaseSync(dbPath);
+  dbMut.exec("PRAGMA busy_timeout = 5000;");
+  dbMut.prepare(`UPDATE threads SET title = 'Alpha Chat Renamed' WHERE id = ?`).run(tid);
+  dbMut.close();
+  const mutChanged = JSON.parse(
+    (
+      await adminCall(
+        conn,
+        "POST",
+        "/admin/api/changed/shared",
+        { "content-type": "application/json", "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot" },
+        Buffer.from(JSON.stringify({ held: { [sharedId]: sharedDigest } })),
+      )
+    ).body.toString("utf8"),
+  );
+  assert.deepEqual(mutChanged.order, [sharedId]);
+  assert.equal(mutChanged.rows.length, 1, `mutated chat must appear in changed rows: ${JSON.stringify(mutChanged)}`);
+
+  // 7. GET /admin/api/sessions & GET /admin/api/sessions/:key
+  const sessionsResp = await adminCall(conn, "GET", "/admin/api/sessions");
+  assert.equal(sessionsResp.status, 200, sessionsResp.body.toString());
+  const sessionsList = JSON.parse(sessionsResp.body.toString("utf8"));
+  assert.ok(Array.isArray(sessionsList) && sessionsList.length === 1, `expected 1 session, got: ${sessionsResp.body.toString()}`);
+  assert.equal(sessionsList[0].key, sessKey);
+  assert.equal(sessionsList[0].profile, "default");
+  assert.equal(sessionsList[0].model, "claude-sonnet-4-5");
+  assert.equal(sessionsList[0].connect, "chat");
+  assert.ok(sessionsList[0].lastTurn && sessionsList[0].lastTurn.outcome === "done", `missing lastTurn: ${JSON.stringify(sessionsList[0])}`);
+
+  const sessPageResp = await adminCall(conn, "GET", `/admin/api/sessions/${encodeURIComponent(sessKey)}`);
+  assert.equal(sessPageResp.status, 200, sessPageResp.body.toString());
+  const sessPage = JSON.parse(sessPageResp.body.toString("utf8"));
+  assert.equal(sessPage.session?.key, sessKey);
+  assert.ok(Array.isArray(sessPage.threads) && sessPage.threads.length === 1);
+  assert.ok(Array.isArray(sessPage.turns) && sessPage.turns.length === 1);
+  assert.ok(Array.isArray(sessPage.jobs) && sessPage.jobs.length === 1);
+  assert.ok(Array.isArray(sessPage.adoptedOutput));
+
+  // 8. GET /admin/api/threads, GET /admin/api/threads/:id, GET /admin/api/jobs
+  const threadsList = JSON.parse((await adminCall(conn, "GET", "/admin/api/threads")).body.toString("utf8"));
+  assert.ok(Array.isArray(threadsList) && threadsList.length === 1 && threadsList[0].id === tid);
+  const threadOne = JSON.parse((await adminCall(conn, "GET", `/admin/api/threads/${tid}`)).body.toString("utf8"));
+  assert.equal(threadOne.id, tid);
+  assert.equal(threadOne.last, 3);
+  assert.equal(threadOne.read, 2);
+  const openJobs = JSON.parse((await adminCall(conn, "GET", "/admin/api/jobs")).body.toString("utf8"));
+  assert.ok(Array.isArray(openJobs) && openJobs.length === 1 && openJobs[0].id === "job-w17g2-1");
+
+  // 9. P1-1: verify 1:1 installSaidState triggers & markers in SQLite
+  const dbCheck = new DatabaseSync(dbPath);
+  const trRows = dbCheck.prepare(
+    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN ('thread_state_add','said_state_before_insert','said_state_before_delete','said_state_before_update')",
+  ).all() as Array<{ name: string; sql: string }>;
+  dbCheck.close();
+  const trMap = new Map(trRows.map((r) => [r.name, r.sql]));
+  assert.equal(trMap.size, 4, `expected all 4 said-state triggers, got: ${[...trMap.keys()].join(",")}`);
+  assert.ok((trMap.get("thread_state_add") ?? "").includes("said_after_insert_v2") && (trMap.get("thread_state_add") ?? "").includes("entries_said"));
+  assert.ok((trMap.get("said_state_before_insert") ?? "").includes("said_after_insert_v2") && (trMap.get("said_state_before_insert") ?? "").includes("entries_said"));
+  assert.ok((trMap.get("said_state_before_update") ?? "").includes("said_rowid_v2"));
+
+  // 10. P1-2 (words: {}, no baked "Untitled"/"未命名") + P2-1 (ask.clientKeys)
+  const unnamedCreate = await adminCall(
+    conn,
+    "POST",
+    "/admin/api/threads",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ runtime: "claude", clientKey: "ck-w17g2-unnamed" })),
+  );
+  assert.equal(unnamedCreate.status, 200, `POST /admin/api/threads failed: ${unnamedCreate.body.toString()}`);
+  const unnamedCreated = JSON.parse(unnamedCreate.body.toString("utf8")) as { id: number; key: string };
+  const chatsAfterUnnamed = JSON.parse((await adminCall(conn, "GET", "/admin/api/chats")).body.toString("utf8")) as Array<Record<string, unknown>>;
+  const unnamedRow = chatsAfterUnnamed.find((r) => r.thread === unnamedCreated.id);
+  assert.ok(unnamedRow, `unnamed chat ${unnamedCreated.id} missing from GET /admin/api/chats`);
+  assert.ok(unnamedRow.named && typeof unnamedRow.named === "object", `words:{} must preserve named object on unnamed chat: ${JSON.stringify(unnamedRow)}`);
+  assert.notEqual(unnamedRow.title, "Untitled", `must not bake English UI word into title: ${JSON.stringify(unnamedRow)}`);
+  assert.notEqual(unnamedRow.title, "未命名", `must not bake Chinese UI word into title: ${JSON.stringify(unnamedRow)}`);
+  const sharedAfterUnnamed = JSON.parse((await adminCall(conn, "GET", "/admin/api/chats?shared=1")).body.toString("utf8")) as Array<Record<string, unknown>>;
+  const unnamedShared = sharedAfterUnnamed.find((r) => r.thread === unnamedCreated.id);
+  assert.equal(unnamedShared?.clientKey, "ck-w17g2-unnamed", `ask.clientKeys must propagate clientKey on shared chat row: ${JSON.stringify(unnamedShared)}`);
 });

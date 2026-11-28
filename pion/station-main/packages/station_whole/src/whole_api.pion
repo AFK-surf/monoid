@@ -404,9 +404,19 @@ fn ws_allowed(allowed : Array[String], ws : String) -> Bool {
   false
 }
 
-/// Strip optional `/api` prefix so `/api/status`, `/api/chats`, `/api/projects`, `/api/search`,
-/// `/api/drive/upload`, `/api/drive/read` route identically to their unprefixed forms.
+/// Strip optional `/admin/api` or `/api` prefix so `/admin/api/status`, `/admin/api/chats`,
+/// `/admin/api/threads/:id/entries`, `/admin/api/changed/*`, `/admin/api/drive/*`, `/api/*`
+/// route identically to their unprefixed forms (aligned with `station_api::normalize_api_path`).
 pub fn normalize_api_path(raw_path : String) -> String {
+  if raw_path == "/admin/api" {
+    return "/"
+  }
+  if raw_path.starts_with("/admin/api/") {
+    return raw_path.slice(10, raw_path.length())
+  }
+  if raw_path.starts_with("/admin/api?") {
+    return "/" + raw_path.slice(10, raw_path.length())
+  }
   if raw_path == "/api" {
     return "/"
   }
@@ -1288,151 +1298,32 @@ pub fn WholeApi::new(
     req : station_api::ApiRequest,
     args : base_codec::Json,
   ) -> Result[base_codec::Json, station_api::ApiError] {
-    let st = match whole_store.require_open() {
+    let _ = match whole_store.require_open() {
       Ok(s) => s
       Err(e) => return Err(station_api::ApiError::new(503, e))
     }
     if op == "chats" {
-      let limit = match req.param("limit") {
-        Some(s) => match base_codec::parse_int64_str(s) {
-          Some(n) => n.to_int()
-          None => 50
-        }
-        None => 50
-      }
-      let offset = match req.param("offset") {
-        Some(s) => match base_codec::parse_int64_str(s) {
-          Some(n) => n.to_int()
-          None => 0
-        }
-        None => 0
-      }
-      let q = match req.param("q") {
-        Some(s) => s
-        None => ""
-      }
-      let filter = station_store::ChatListFilter::{
-        model: req.param("model"),
-        created_by: req.param("created_by"),
-        archived: parse_opt_bool_param(req.param("archived")),
-        project: req.param("project"),
-        offset: offset,
-      }
-      match st.search_chat_threads(Some(req.viewer.workspace), Some(get_home_ws()), q, filter, limit) {
-        Ok((threads, total)) => {
-          let items : Array[base_codec::Json] = []
-          for i in 0..<threads.length() {
-            items.push(thread_row_to_json(threads[i]))
-          }
-          return Ok(
-            base_codec::json_obj([
-              ("total", base_codec::json_int(total)),
-              ("chats", base_codec::json_arr(items)),
-            ]),
-          )
-        }
-        Err(e) => return Err(station_api::ApiError::new(500, "chats query failed: " + e.message))
-      }
+      return (runtime_port.readops.read_chats)(req)
     }
     if op == "sessions" {
-      match st.db.all(
-        "SELECT key, title, runtime, profile, model, running, created_at, last_active_at, archived_at, ws" +
-        " FROM sessions WHERE COALESCE(ws, ?1) = ?2 ORDER BY last_active_at DESC LIMIT 200",
-        [base_codec::json_str(get_home_ws()), base_codec::json_str(req.viewer.workspace)],
-      ) {
-        Ok(rows) => {
-          let items : Array[base_codec::Json] = []
-          for i in 0..<rows.length() {
-            let r = rows[i]
-            let k_j = match r.get("key") { Some(v) => v, None => base_codec::json_str("") }
-            let t_j = match r.get("title") { Some(v) => v, None => base_codec::json_null() }
-            let rt_j = match r.get("runtime") { Some(v) => v, None => base_codec::json_str("") }
-            let run_j = match r.get("running") { Some(v) => v, None => base_codec::json_int(0) }
-            items.push(
-              base_codec::json_obj([
-                ("key", k_j),
-                ("title", t_j),
-                ("runtime", rt_j),
-                ("running", run_j),
-              ]),
-            )
-          }
-          return Ok(base_codec::json_obj([("sessions", base_codec::json_arr(items))]))
-        }
-        Err(e) => return Err(station_api::ApiError::new(500, "sessions query failed: " + e.message))
-      }
+      return (runtime_port.readops.read_sessions)(req)
     }
     if op == "session" {
       let key = match json_field_str(args, "key") {
         Some(k) => k
         None => return Err(station_api::ApiError::new(400, "missing key"))
       }
-      match st.get_session(key) {
-        Ok(Some(row)) => {
-          let out_items : Array[base_codec::Json] = []
-          let lines = agents.read_adopted_runner_output(key)
-          for li in 0..<lines.length() {
-            out_items.push(base_codec::json_str(lines[li]))
-          }
-          return Ok(
-            base_codec::json_obj([
-              ("key", base_codec::json_str(row.key)),
-              ("runtime", base_codec::json_str(row.runtime)),
-              ("profile", base_codec::json_str(row.profile)),
-              ("running", base_codec::json_bool(row.running)),
-              ("createdAt", base_codec::json_int64(row.created_at)),
-              (
-                "title",
-                match row.title {
-                  Some(t) => base_codec::json_str(t)
-                  None => base_codec::json_null()
-                },
-              ),
-              ("adoptedOutput", base_codec::json_arr(out_items)),
-            ]),
-          )
-        }
-        Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + key))
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
-      }
+      return (runtime_port.readops.read_session)(req, key)
     }
     if op == "threads" {
-      match st.search_chat_threads(
-        Some(req.viewer.workspace),
-        Some(get_home_ws()),
-        "",
-        station_store::ChatListFilter::empty(),
-        100,
-      ) {
-        Ok((threads, total)) => {
-          let items : Array[base_codec::Json] = []
-          for i in 0..<threads.length() {
-            items.push(thread_row_to_json(threads[i]))
-          }
-          return Ok(
-            base_codec::json_obj([
-              ("total", base_codec::json_int(total)),
-              ("threads", base_codec::json_arr(items)),
-            ]),
-          )
-        }
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
-      }
+      return (runtime_port.readops.read_threads)(req)
     }
     if op == "thread" {
       let id_s = match json_field_str(args, "id") {
         Some(s) => s
         None => return Err(station_api::ApiError::new(400, "missing thread id"))
       }
-      let tid = match base_codec::parse_int64_str(id_s) {
-        Some(n) => n
-        None => return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
-      }
-      match st.get_thread(tid) {
-        Ok(Some(t)) => return Ok(thread_row_to_json(t))
-        Ok(None) => return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
-      }
+      return (runtime_port.readops.read_thread)(req, id_s)
     }
     if op == "thread.entries" {
       let id_s = match json_field_str(args, "id") {
@@ -1443,45 +1334,13 @@ pub fn WholeApi::new(
         Some(n) => n
         None => return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
       }
-      match st.db.all(
-        "SELECT n, author_kind, author, text, at FROM entries WHERE thread = ?1 AND kind = 'message' ORDER BY n ASC LIMIT 200",
-        [sql_db::int64_to_json(tid)],
-      ) {
-        Ok(rows) => {
-          let entries : Array[base_codec::Json] = []
-          for i in 0..<rows.length() {
-            let r = rows[i]
-            let n_j = match r.get("n") { Some(v) => v, None => base_codec::json_int(0) }
-            let ak_j = match r.get("author_kind") { Some(v) => v, None => base_codec::json_str("") }
-            let au_j = match r.get("author") { Some(v) => v, None => base_codec::json_str("") }
-            let tx_j = match r.get("text") { Some(v) => v, None => base_codec::json_str("") }
-            let at_j = match r.get("at") { Some(v) => v, None => base_codec::json_int(0) }
-            entries.push(
-              base_codec::json_obj([
-                ("n", n_j),
-                ("authorKind", ak_j),
-                ("author", au_j),
-                ("text", tx_j),
-                ("at", at_j),
-              ]),
-            )
-          }
-          return Ok(base_codec::json_obj([("entries", base_codec::json_arr(entries))]))
-        }
-        Err(e) => return Err(station_api::ApiError::new(500, e.message))
+      if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+        return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
       }
+      return (runtime_port.readops.read_thread_entries)(req, id_s)
     }
     if op == "openJobs" {
-      let list = agents.jobs.list()
-      let items : Array[base_codec::Json] = []
-      for i in 0..<list.length() {
-        let j = list[i]
-        // Strictly filter jobs by workspace visibility via `session_seen`.
-        if station_api::session_seen(seen_store, req.viewer, j.session) {
-          items.push(j.to_json())
-        }
-      }
-      return Ok(base_codec::json_obj([("jobs", base_codec::json_arr(items))]))
+      return (runtime_port.readops.read_open_jobs)(req)
     }
     if op == "job" {
       let id = match json_field_str(args, "id") {
@@ -1831,7 +1690,7 @@ pub fn WholeApi::new(
       }
     }
     if op == "hub.session.create" {
-      return handle_hub_session_create_with(
+      let created = handle_hub_session_create_with(
         agents,
         body,
         req,
@@ -1860,6 +1719,16 @@ pub fn WholeApi::new(
           )
         },
       )
+      match created {
+        Ok(j) => {
+          match (json_field_str(j, "key"), json_field_str(body, "clientKey")) {
+            (Some(k), Some(ck)) => (runtime_port.readops.record_client_key)(k, ck, now_ms)
+            _ => ()
+          }
+          return Ok(j)
+        }
+        Err(e) => return Err(e)
+      }
     }
     if op == "accounts.runtimes.put" {
       return handle_accounts_runtimes_put_with(
