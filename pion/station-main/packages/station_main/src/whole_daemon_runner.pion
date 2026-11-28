@@ -1156,7 +1156,7 @@ pub fn parse_agent_stdout_line(
       match station_drivers::acp_outcome(j) {
         station_drivers::TurnOutcome::Completed => return ParsedAgentEvent::TurnCompleted(None, None)
         station_drivers::TurnOutcome::Aborted => return ParsedAgentEvent::TurnAborted
-        station_drivers::TurnOutcome::Failed(_, msg) => return ParsedAgentEvent::TurnFailed(msg, None)
+        station_drivers::TurnOutcome::Failed(reason, msg) => return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, msg), None)
       }
     }
     return ParsedAgentEvent::LiveActivity
@@ -3386,6 +3386,44 @@ pub fn insert_unique_station_notice_in_tx(
   Err(sql_db::SqlError::{ code: -1, message: "failed to allocate unique station notice ts" })
 }
 
+/// Ensures every `"failed"` turn ended through `live_runner_finish_turn` or `fail_before_spawn`
+/// carries a canonical `<reason>: ...` prefix (matching `station/src/sessions/actor.ts` and
+/// `station_drivers::failure_reason_to_str`), so runner startup/socket failures remain retryable
+/// (`other: ...`) and emit bound station notices while non-retryable categories (`auth:`, `quota:`,
+/// `refused:`, etc.) stay intact. Internal handover-deferred markers (`handover before prompt
+/// delivery`) bypass this path intentionally so they neither emit a notice nor trigger retry.
+pub fn normalize_failed_detail(raw : String) -> String {
+  if raw.starts_with("network:")
+  || raw.starts_with("model:")
+  || raw.starts_with("other:")
+  || raw.starts_with("exited:")
+  || raw.starts_with("auth:")
+  || raw.starts_with("quota:")
+  || raw.starts_with("refused:")
+  || raw.starts_with("blocked:")
+  || raw.starts_with("denied:")
+  || raw.starts_with("rate_limit:")
+  || raw.starts_with("overloaded:")
+  || raw.starts_with("context:") {
+    raw
+  } else {
+    "other: " + raw
+  }
+}
+
+/// Formats `station_drivers::TurnOutcome::Failed(reason, msg)` without discarding `reason`.
+/// Only skips prefixing when `msg` already carries the matching `<reason>:` prefix, so an
+/// inner string starting with another category (e.g. `model:` inside `FailureReason::Auth`)
+/// cannot override a non-retryable `reason`.
+pub fn format_turn_outcome_failed(reason : station_drivers::FailureReason, msg : String) -> String {
+  let prefix = station_drivers::failure_reason_to_str(reason) + ":"
+  if msg.starts_with(prefix) {
+    msg
+  } else {
+    prefix + " " + msg
+  }
+}
+
 /// Formats the localized station notice text for a retryable turn outcome using `station_ops::tr`.
 pub fn live_runner_retry_notice_text(
   lang : station_ops::Lang,
@@ -3838,11 +3876,19 @@ fn live_runner_finish_turn(
     }
   }
 
+  let norm_detail = if outcome == "failed" {
+    match detail {
+      Some(d) => Some(normalize_failed_detail(d))
+      None => Some("other: turn failed")
+    }
+  } else {
+    detail
+  }
   let (declared_str, need_opt, wait_secs_opt, wait_for_opt, wait_watch_opt) = turn_declared_fields(eff_declared)
   let pend = PendingEndTurn::{
     turn_id: sess.current_turn_id,
     outcome: outcome,
-    detail: detail,
+    detail: norm_detail,
     declared_str: declared_str,
     need_opt: need_opt,
     wait_secs_opt: wait_secs_opt,
@@ -4831,7 +4877,7 @@ fn live_runner_handle_agent_line(
               sess.phase = LiveRunnerPhase::Exited
             }
             if sess.current_turn_id is Some(_) {
-              let reason = if sess.stopping { "live policy revoked or drifted before prompt" } else { "runner write queue overflow" }
+              let reason = if sess.stopping { "refused: live policy revoked or drifted before prompt" } else { "runner write queue overflow" }
               live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some(reason), now_ms, wall_ms)
             }
           }
@@ -4868,7 +4914,7 @@ fn live_runner_handle_agent_line(
               sess.phase = LiveRunnerPhase::Exited
             }
             if sess.current_turn_id is Some(_) {
-              let reason = if sess.stopping { "live policy revoked or drifted before prompt" } else { "runner write queue overflow" }
+              let reason = if sess.stopping { "refused: live policy revoked or drifted before prompt" } else { "runner write queue overflow" }
               live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some(reason), now_ms, wall_ms)
             }
           }
@@ -4890,7 +4936,7 @@ fn live_runner_handle_agent_line(
                   sess.phase = LiveRunnerPhase::Exited
                 }
                 if sess.current_turn_id is Some(_) {
-                  let reason = if sess.stopping { "live policy revoked or drifted before steer" } else { "runner write queue overflow" }
+                  let reason = if sess.stopping { "refused: live policy revoked or drifted before steer" } else { "runner write queue overflow" }
                   live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some(reason), now_ms, wall_ms)
                 }
               }
@@ -5748,17 +5794,7 @@ fn LiveRunnerManager::dispatch_prompt(
 
   let fail_before_spawn = fn(reason : String) -> Unit {
     ctx.log("[live-runner] cannot start runner for " + session_key + ": " + reason)
-    let eff_detail = if reason.starts_with("network:")
-    || reason.starts_with("model:")
-    || reason.starts_with("other:")
-    || reason.starts_with("exited:")
-    || reason.starts_with("auth:")
-    || reason.starts_with("quota:")
-    || reason.starts_with("refused:") {
-      reason
-    } else {
-      "other: " + reason
-    }
+    let eff_detail = normalize_failed_detail(reason)
     let notice_txt = "Could not start agent: " + reason
     // P1-2 / R8 P1-4 / W17E-3A: Atomically record failed turn + failure notice + exact `(about_thread, about_n, about_ts)`
     // in ONE SQLite transaction (zero thread-tail heuristics); if `st.tx` fails, defer in `pending_end_turns`.
@@ -5944,7 +5980,7 @@ fn LiveRunnerManager::dispatch_prompt(
                 self.by_conn_id.remove(existing.conn_id)
               }
               actor.has_process = false
-              let reason = if existing.stopping { "live policy revoked or drifted before prompt" } else { "runner write queue overflow" }
+              let reason = if existing.stopping { "refused: live policy revoked or drifted before prompt" } else { "runner write queue overflow" }
               live_runner_finish_turn(self, ctx, core, existing, "failed", Some(reason), now_ms, wall_ms)
             }
             return
@@ -6393,7 +6429,7 @@ pub fn LiveRunnerManager::handle_sys_event(
                   sess.runner_exited = true
                   sess.phase = LiveRunnerPhase::Exited
                   if sess.current_turn_id is Some(_) {
-                    live_runner_finish_turn(self, ctx, core, sess, "failed", Some("runner did not start: " + detail), now_ms, wall_ms)
+                    live_runner_finish_turn(self, ctx, core, sess, "failed", Some("other: runner did not start: " + detail), now_ms, wall_ms)
                   } else if !is_draining {
                     let _ = live_runner_finish_compaction(self, ctx, core, Some(sess), skey, sess.ws, sess.runtime_str, false, Some("runner did not start: " + detail), now_ms, wall_ms)
                   }
@@ -6420,7 +6456,7 @@ pub fn LiveRunnerManager::handle_sys_event(
                   }
                   sess.phase = LiveRunnerPhase::Exited
                   if sess.current_turn_id is Some(_) {
-                    live_runner_finish_turn(self, ctx, core, sess, "failed", Some("runner stdout closed without ready: " + detail), now_ms, wall_ms)
+                    live_runner_finish_turn(self, ctx, core, sess, "failed", Some("other: runner stdout closed without ready: " + detail), now_ms, wall_ms)
                   } else if !is_draining {
                     let _ = live_runner_finish_compaction(self, ctx, core, Some(sess), skey, sess.ws, sess.runtime_str, false, Some("runner stdout closed without ready: " + detail), now_ms, wall_ms)
                   }
@@ -6850,7 +6886,7 @@ pub fn LiveRunnerManager::handle_role_done(
                             fail_close_reason = Some("runner write queue overflow")
                             exited_now = true
                           } else if sess.current_turn_id is Some(_) {
-                            live_runner_finish_turn(self, ctx, core, sess, "failed", Some("live policy revoked or drifted before prompt"), now_ms, wall_ms)
+                            live_runner_finish_turn(self, ctx, core, sess, "failed", Some("refused: live policy revoked or drifted before prompt"), now_ms, wall_ms)
                           }
                           break
                         }
@@ -6864,7 +6900,7 @@ pub fn LiveRunnerManager::handle_role_done(
                             fail_close_reason = Some("runner write queue overflow")
                             exited_now = true
                           } else if sess.current_turn_id is Some(_) {
-                            live_runner_finish_turn(self, ctx, core, sess, "failed", Some("live policy revoked or drifted before prompt"), now_ms, wall_ms)
+                            live_runner_finish_turn(self, ctx, core, sess, "failed", Some("refused: live policy revoked or drifted before prompt"), now_ms, wall_ms)
                           }
                           break
                         }
@@ -7041,7 +7077,7 @@ pub fn LiveRunnerManager::handle_role_done(
                   let (out_str, det_opt) = match outcome_opt {
                     Some(station_drivers::TurnOutcome::Aborted) => ("aborted", None)
                     Some(station_drivers::TurnOutcome::Completed) => ("completed", None)
-                    Some(station_drivers::TurnOutcome::Failed(_, msg)) => ("failed", Some(msg))
+                    Some(station_drivers::TurnOutcome::Failed(reason, msg)) => ("failed", Some(format_turn_outcome_failed(reason, msg)))
                     None => if code_opt == Some(0) { ("completed", None) } else { ("failed", Some("exited: " + said)) }
                   }
                   live_runner_finish_turn(self, ctx, core, sess, out_str, det_opt, now_ms, wall_ms)

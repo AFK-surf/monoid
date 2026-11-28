@@ -785,3 +785,71 @@ test "w17e3a-r3: Codex turn/started compaction correlation, PendingCompaction li
     panic("Codex turn/started with matching threadId must be accepted")
   }
 }
+
+test "w17e3a-failed-detail-normalization: runner start/socket failures become retryable other: while non-retryable categories stay non-retryable" {
+  // Unprefixed runner spawn/socket failure must normalize to `other:` so `is_retryable_turn`
+  // returns true and `insert_retry_about_notice_in_tx` writes the station notice + about binding.
+  let raw_spawn = "runner did not start: cannot start claude: No such file or directory"
+  let norm_spawn = normalize_failed_detail(raw_spawn)
+  if norm_spawn != "other: " + raw_spawn {
+    panic("expected other: prefix for unprefixed spawn failure, got: " + norm_spawn)
+  }
+  if !station_sessions::is_retryable_turn(Some("failed"), None, Some(norm_spawn)) {
+    panic("normalized runner spawn failure must be retryable")
+  }
+
+  // Already-prefixed retryable & non-retryable categories must never be double-prefixed.
+  let preserved = [
+    ("network: reset", true),
+    ("model: 502", true),
+    ("other: timeout", true),
+    ("exited: code 1", true),
+    ("auth: token expired", false),
+    ("quota: limit reached", false),
+    ("refused: live policy revoked or drifted before prompt", false),
+    ("blocked: safety", false),
+    ("denied: forbidden", false),
+    ("rate_limit: 429", false),
+    ("overloaded: 529", false),
+    ("context: too long", false),
+  ]
+  for i in 0..<preserved.length() {
+    let (d, want_retryable) = preserved[i]
+    let got = normalize_failed_detail(d)
+    if got != d {
+      panic("expected detail preserved verbatim: want=" + d + " got=" + got)
+    }
+    let got_retryable = station_sessions::is_retryable_turn(Some("failed"), None, Some(got))
+    if got_retryable != want_retryable {
+      panic("retryable mismatch for " + d)
+    }
+  }
+
+  // `format_turn_outcome_failed` must preserve FailureReason instead of discarding it.
+  let auth_fmt = format_turn_outcome_failed(station_drivers::FailureReason::Auth, "401 unauthorized")
+  if auth_fmt != "auth: 401 unauthorized" {
+    panic("expected auth: prefix, got: " + auth_fmt)
+  }
+  if station_sessions::is_retryable_turn(Some("failed"), None, Some(auth_fmt)) {
+    panic("FailureReason::Auth must stay non-retryable")
+  }
+  let net_fmt = format_turn_outcome_failed(station_drivers::FailureReason::Network, "connection reset")
+  if net_fmt != "network: connection reset" {
+    panic("expected network: prefix, got: " + net_fmt)
+  }
+  if !station_sessions::is_retryable_turn(Some("failed"), None, Some(net_fmt)) {
+    panic("FailureReason::Network must stay retryable")
+  }
+  let already_prefixed = format_turn_outcome_failed(station_drivers::FailureReason::Model, "model: 502")
+  if already_prefixed != "model: 502" {
+    panic("must not double-prefix already classified message, got: " + already_prefixed)
+  }
+  // A different prefix inside msg must NOT override a stricter FailureReason (e.g. Auth).
+  let auth_override_guard = format_turn_outcome_failed(station_drivers::FailureReason::Auth, "model: 500")
+  if auth_override_guard != "auth: model: 500" {
+    panic("expected auth: prefix to dominate mismatched inner prefix, got: " + auth_override_guard)
+  }
+  if station_sessions::is_retryable_turn(Some("failed"), None, Some(auth_override_guard)) {
+    panic("FailureReason::Auth with inner model: text must stay non-retryable")
+  }
+}
