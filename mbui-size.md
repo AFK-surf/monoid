@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [71f89c31b](https://github.com/AFK-surf/monoid/commit/71f89c31bb4767b7aef7643efe29ad25f277cce9) feat(mbui,core): reveal downloaded files in folder | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.88 | 69.36 | 105.37 | 131.89 |
 | [fe3eb8bd3](https://github.com/AFK-surf/monoid/commit/fe3eb8bd393f0c5b1b63dfc5889419585157fe9c) feat(mbui,core): add personal and workspace scope  | 2.76 | 3.74 | 15.52 | 38.64 | 59.9 | 33.88 | 69.36 | 105.37 | 124.14 |
 | [845143c1b](https://github.com/AFK-surf/monoid/commit/845143c1b693cfb91f62c6734bfeb17a90500bd4) feat(usage): add synchronized concurrency and mach | 2.76 | 3.74 | 15.52 | 38.64 | 59.89 | 33.82 | 69.24 | 104.78 | 106.7 |
 | [77b735672](https://github.com/AFK-surf/monoid/commit/77b73567245d4554b6100035fc9b31e0c2700cb3) [Wave 17H] Implement share.lend and eliminate defa | 2.75 | 3.73 | 15.48 | 38.59 | 59.74 | 33.82 | 69.24 | 104.78 | 131.49 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [96aa3efa5](https://github.com/AFK-surf/monoid/commit/96aa3efa50a270159dde58e467fc564fd3e1ab46) refactor(mbui): annotate closure param in stillfai | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [832d7566c](https://github.com/AFK-surf/monoid/commit/832d7566c4a04c027a40ea2c25afe0514a2f9d08) feat(station-main): durable projects.rename/merge, | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.47 | 115.71 |
 | [c57d728ef](https://github.com/AFK-surf/monoid/commit/c57d728ef180815d364170eefb5ad888d92ee2d5) perf(core): restore O(1) zero-parse wire-identity  | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 127.75 |
-| [06b51f973](https://github.com/AFK-surf/monoid/commit/06b51f9732f0ca4a02f08024378c4d36c4104483) fix(ui): make DampedDrag::progress react to set_bo | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [71f89c31b](https://github.com/AFK-surf/monoid/commit/71f89c31bb4767b7aef7643efe29ad25f277cce9) feat(mbui,core): reveal downloaded files in folder | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.67 |
 | [fe3eb8bd3](https://github.com/AFK-surf/monoid/commit/fe3eb8bd393f0c5b1b63dfc5889419585157fe9c) feat(mbui,core): add personal and workspace scope  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.84 |
 | [845143c1b](https://github.com/AFK-surf/monoid/commit/845143c1b693cfb91f62c6734bfeb17a90500bd4) feat(usage): add synchronized concurrency and mach | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.36 |
 | [77b735672](https://github.com/AFK-surf/monoid/commit/77b73567245d4554b6100035fc9b31e0c2700cb3) [Wave 17H] Implement share.lend and eliminate defa | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.66 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [96aa3efa5](https://github.com/AFK-surf/monoid/commit/96aa3efa50a270159dde58e467fc564fd3e1ab46) refactor(mbui): annotate closure param in stillfai | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.89 |
 | [832d7566c](https://github.com/AFK-surf/monoid/commit/832d7566c4a04c027a40ea2c25afe0514a2f9d08) feat(station-main): durable projects.rename/merge, | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.71 |
 | [c57d728ef](https://github.com/AFK-surf/monoid/commit/c57d728ef180815d364170eefb5ad888d92ee2d5) perf(core): restore O(1) zero-parse wire-identity  | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.62 |
-| [06b51f973](https://github.com/AFK-surf/monoid/commit/06b51f9732f0ca4a02f08024378c4d36c4104483) fix(ui): make DampedDrag::progress react to set_bo | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.93 |
