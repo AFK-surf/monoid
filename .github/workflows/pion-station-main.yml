@@ -432,6 +432,9 @@ jobs:
           w17c3a_out="$("$BIN" --smoke-w17c3a-sqlite)"
           echo "$w17c3a_out"
           printf '%s\n' "$w17c3a_out" | grep -q '"ok":true'
+          pool_out="$("$BIN" --smoke-pool)"
+          echo "$pool_out"
+          printf '%s\n' "$pool_out" | grep -q '"ok":true'
           set +e
           "$BIN" --unknown >/dev/null 2>&1
           rc=$?

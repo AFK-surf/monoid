@@ -1,0 +1,165 @@
+// A pool of worker threads for the station's blocking reads, and the doorbell that hands their answers back to the
+// main loop (the one `host_shim::wait` owner).
+//
+// Two classes of work never wait behind each other: interactive jobs (a device's read, a mesh control read, a tool's
+// read) go to the interactive threads, bulk jobs (statistics, backfills, search) to the bulk threads. A worker runs a
+// job with state it owns on its thread (its own read connection and caches, made in its `spawn`); only `Job` and
+// `Done` cross threads. When a job is done the worker puts its answer in the results and rings the main loop with a
+// `host_shim` system event in `[POOL_EVENT_BASE, POOL_EVENT_END)`; the main loop takes the answer by id.
+//
+// With no threads (`Client::inline`) a submitted job runs at once on the caller's thread and its callback is called
+// before `submit` returns: unit tests stay single-threaded and deterministic.
+
+/// How a worker tells the time and rings the main loop: `HostBell` in the station (the host shim's monotonic clock
+/// and system events), a test's own in unit tests, which link no host shim.
+pub trait Bell {
+  fn now_ms(self : Self) -> Int64
+  fn ring(self : Self, job_id : Int64) -> Unit
+}
+
+/// The system events the pool rings the main loop with: `POOL_EVENT_BASE + (job id & JOB_ID_MASK)`.
+pub let POOL_EVENT_BASE : Int64 = 85899345920L
+pub let POOL_EVENT_END : Int64 = 90194313216L
+pub let JOB_ID_MASK : Int64 = 4294967295L
+
+/// What a worker is asked: `op` and `args` as the consumer's worker reads them.
+pub val struct Job {
+  pub id : Int64
+  pub op : String
+  pub args : String
+  /// `host_shim::now_ms()` past which the job is answered `timed out` without running (0: none).
+  pub deadline_ms : Int64
+  /// Set to 1 by the main loop to ask the job to stop: checked before it runs, and by long loops while it runs.
+  pub cancel : AtomicInt
+}
+
+/// A job's answer.
+pub val struct Done {
+  pub id : Int64
+  pub ok : Bool
+  pub body : String
+}
+
+pub fn Done::failed(id : Int64, why : String) -> Done {
+  Done::{ id: id, ok: false, body: why }
+}
+
+/// Whether a job asked to stop (for long loops inside a worker's `run`).
+pub fn Job::cancelled(self : Job) -> Bool {
+  self.cancel.load() != 0
+}
+
+/// The queues and results shared by the main loop and the workers. Every field is `Send`, so a worker's `spawn`
+/// captures the pool whole.
+pub val struct Pool {
+  interactive : Channel[Job]
+  bulk : Channel[Job]
+  results : Mutex[Map[Int64, Done]]
+  /// Jobs queued and not yet taken by a worker, per class (bounded by `most`).
+  queued_interactive : AtomicInt
+  queued_bulk : AtomicInt
+  /// Jobs running now, and done since the pool was made.
+  running : AtomicInt
+  finished : AtomicInt
+  most : Int
+}
+
+/// A pool holding at most `most` queued jobs per class.
+pub fn Pool::new(most : Int) -> Pool {
+  let cap = if most < 1 { 1 } else { most }
+  Pool::{
+    interactive: Channel::new(cap),
+    bulk: Channel::new(cap),
+    results: Mutex::new(Map::new()),
+    queued_interactive: AtomicInt::new(0),
+    queued_bulk: AtomicInt::new(0),
+    running: AtomicInt::new(0),
+    finished: AtomicInt::new(0),
+    most: cap,
+  }
+}
+
+/// The system event a job's answer rings with.
+pub fn event_of(job_id : Int64) -> Int64 {
+  POOL_EVENT_BASE + (job_id & JOB_ID_MASK)
+}
+
+/// Whether a system event is the pool's.
+pub fn is_pool_event(event_id : Int64) -> Bool {
+  event_id >= POOL_EVENT_BASE && event_id < POOL_EVENT_END
+}
+
+/// The job id a pool event rings for.
+pub fn job_of_event(event_id : Int64) -> Int64 {
+  event_id - POOL_EVENT_BASE
+}
+
+fn Pool::queued_of(self : Pool, bulk : Bool) -> AtomicInt {
+  if bulk { self.queued_bulk } else { self.queued_interactive }
+}
+
+/// Queues `job` for its class. False when that class already holds `most` queued jobs or the pool is closed: the
+/// caller answers the request busy at once instead of letting the queue grow without bound.
+pub fn Pool::push(self : Pool, job : Job, bulk : Bool) -> Bool {
+  let queued = self.queued_of(bulk)
+  if queued.fetch_add(1) >= self.most {
+    let _ = queued.fetch_add(-1)
+    return false
+  }
+  let sent = if bulk { self.bulk.send(job) } else { self.interactive.send(job) }
+  if !sent {
+    let _ = queued.fetch_add(-1)
+  }
+  sent
+}
+
+/// Runs on a worker thread until the pool closes: takes jobs of its class and answers each with `run`, which is
+/// called on this thread only and may hold state that never leaves it, then rings the main loop through `bell`.
+pub fn Pool::serve[B : Bell](self : Pool, bulk : Bool, bell : B, run : (Job) -> Done) -> Unit {
+  let ch = if bulk { self.bulk } else { self.interactive }
+  let queued = self.queued_of(bulk)
+  while true {
+    match ch.recv() {
+      Some(job) => {
+        let _ = queued.fetch_add(-1)
+        let _ = self.running.fetch_add(1)
+        let done = if job.cancelled() {
+          Done::failed(job.id, "cancelled")
+        } else if job.deadline_ms > 0L && bell.now_ms() > job.deadline_ms {
+          Done::failed(job.id, "timed out")
+        } else {
+          run(job)
+        }
+        self.results.with_lock(fn(m : Map[Int64, Done]) -> Unit { m.set(job.id, done) })
+        let _ = self.running.fetch_add(-1)
+        let _ = self.finished.fetch_add(1)
+        bell.ring(job.id)
+      }
+      None => break
+    }
+  }
+}
+
+/// Takes a finished job's answer, if it is there.
+pub fn Pool::take(self : Pool, id : Int64) -> Option[Done] {
+  self.results.with_lock(fn(m : Map[Int64, Done]) -> Option[Done] {
+    let got = m.get(id)
+    match got {
+      Some(_) => m.remove(id)
+      None => ()
+    }
+    got
+  })
+}
+
+/// How many jobs are queued, running and done.
+pub fn Pool::counts(self : Pool) -> (Int, Int, Int, Int) {
+  (self.queued_interactive.load(), self.queued_bulk.load(), self.running.load(), self.finished.load())
+}
+
+/// Stops taking jobs: workers finish what they took, then their `serve` returns, so the `scope` that spawned them
+/// can join. Jobs still queued are answered by their `cancel` flag, which `Client::close` sets first.
+pub fn Pool::close(self : Pool) -> Unit {
+  self.interactive.close()
+  self.bulk.close()
+}

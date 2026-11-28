@@ -1,0 +1,119 @@
+// `--smoke-pool`: the read pool on real threads against the real shell. Three interactive workers and one bulk
+// worker; the bulk worker holds a long job (asking the shell all the while) while 200 interactive jobs, each asking
+// the shell and reading a module constant, must all be answered through the doorbell before it ends. Then the long
+// job is cancelled, the pool closed, the workers joined, and only then the shell stopped.
+
+import "host_shim"
+import "station_pool"
+import "station_sys"
+
+let SMOKE_POOL_WORDS : Array[String] = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"]
+
+fn smoke_pool_interactive(job : station_pool::Job) -> station_pool::Done {
+  // sync: the pool's workers ask the shell synchronously, off the main thread.
+  let pong = host_shim::shell_sync("ping", "{}")
+  let n = job.id.to_int() % SMOKE_POOL_WORDS.length()
+  station_pool::Done::{ id: job.id, ok: pong.length() > 0, body: SMOKE_POOL_WORDS[n] }
+}
+
+fn smoke_pool_bulk(job : station_pool::Job) -> station_pool::Done {
+  let mut asked = 0
+  while !job.cancelled() {
+    // sync: the bulk worker keeps the shell busy from its own thread while the interactive ones answer.
+    let _ = host_shim::shell_sync("ping", "{}")
+    asked = asked + 1
+  }
+  station_pool::Done::{ id: job.id, ok: true, body: "stopped after " + asked.to_string() }
+}
+
+fn smoke_pool_fail(why : String) -> Int {
+  let _ = host_shim::write_stderr_line("smoke-pool: " + why)
+  1
+}
+
+pub fn run_smoke_pool(world : World) -> Int {
+  let shell_dir = station_sys::tmpdir() + "/stillfail-smoke-pool-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  if !host_shim::start(shell_dir, false) {
+    return smoke_pool_fail("host_shim::start failed")
+  }
+  let pool = station_pool::Pool::new(256)
+  let client = station_pool::Client::of(pool)
+  let answered = AtomicInt::new(0)
+  let wrong = AtomicInt::new(0)
+  let bulk_body : Array[String] = []
+  let mut failure = ""
+  let t0 = host_shim::now_ms()
+  scope(world, fn(s : Scope) -> Unit {
+    let mut w = 0
+    while w < 3 {
+      spawn(s, fn() -> Unit { pool.serve(false, station_pool::HostBell::new(), smoke_pool_interactive) })
+      w = w + 1
+    }
+    spawn(s, fn() -> Unit { pool.serve(true, station_pool::HostBell::new(), smoke_pool_bulk) })
+
+    let long = client.submit("spin", "", true, 0L, fn(d : station_pool::Done) -> Unit { bulk_body.push(d.body) })
+    let total = 200
+    let mut k = 0
+    while k < total {
+      // The long job took id 1, so this one is id k + 2.
+      let want = SMOKE_POOL_WORDS[(k + 2) % SMOKE_POOL_WORDS.length()]
+      let id = client.submit("read", k.to_string(), false, 0L, fn(d : station_pool::Done) -> Unit {
+        let _ = answered.fetch_add(1)
+        if !d.ok || d.body != want {
+          let _ = wrong.fetch_add(1)
+        }
+      })
+      if id.is_none() {
+        failure = "interactive job refused at " + k.to_string()
+      }
+      k = k + 1
+    }
+    let deadline = host_shim::now_ms() + 20000L
+    while answered.load() < total && host_shim::now_ms() < deadline {
+      match host_shim::wait(200L) {
+        Some(host_shim::HostEvent::Sys(ev, _)) => {
+          let _ = client.on_event(ev)
+        }
+        _ => ()
+      }
+    }
+    if answered.load() < total && failure == "" {
+      failure = "only " + answered.load().to_string() + " of " + total.to_string() + " interactive answers came"
+    }
+    if bulk_body.length() != 0 && failure == "" {
+      failure = "the long bulk job ended before the interactive ones were answered"
+    }
+    match long {
+      Some(id) => client.cancel(id)
+      None => failure = "bulk job refused"
+    }
+    while bulk_body.length() == 0 && host_shim::now_ms() < deadline {
+      match host_shim::wait(200L) {
+        Some(host_shim::HostEvent::Sys(ev, _)) => {
+          let _ = client.on_event(ev)
+        }
+        _ => ()
+      }
+    }
+    if bulk_body.length() == 0 && failure == "" {
+      failure = "the cancelled bulk job never answered"
+    }
+    client.close()
+  })
+  let ms = host_shim::now_ms() - t0
+  host_shim::stop()
+  if failure != "" {
+    return smoke_pool_fail(failure)
+  }
+  if wrong.load() != 0 {
+    return smoke_pool_fail(wrong.load().to_string() + " wrong answers")
+  }
+  let (qi, qb, running, finished) = pool.counts()
+  if qi != 0 || qb != 0 || running != 0 || finished != 201 {
+    return smoke_pool_fail("counts after join: queued " + qi.to_string() + "/" + qb.to_string() + ", running " + running.to_string() + ", finished " + finished.to_string())
+  }
+  let _ = host_shim::write_stdout_line(
+    "{\"ok\":true,\"interactive\":200,\"bulk\":\"" + bulk_body[0] + "\",\"late\":" + client.late_answers().to_string() + ",\"ms\":" + ms.to_string() + "}",
+  )
+  0
+}
