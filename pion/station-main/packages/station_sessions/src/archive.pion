@@ -378,3 +378,23 @@ pub fn left_tmp_droppable(
     None => false
   }
 }
+
+/// 1:1 with `cold.ts` `carriedOn`: where subagent transcript `file` of Claude runtime session `id` (in project directory
+/// `parent`) went on, carried to the runtime session `current` the session goes on with: the same name in its
+/// `subagents/`. None for any other file. A left copy that is the start of that one is let go instead of packed.
+pub fn carried_on(parent : String, id : String, current : Option[String], file : String) -> Option[String] {
+  let sep = path_sep_of(parent)
+  match current {
+    None => None
+    Some(c) => {
+      if c == id || nodepath::dirname(sep, file) != nodepath::join(sep, [parent, id, "subagents"]) {
+        return None
+      }
+      Some(nodepath::join(sep, [parent, c, "subagents", nodepath::basename(sep, file)]))
+    }
+  }
+}
+
+/// 1:1 with `cold.ts` `LEFT_UNPACK_CHECKED_PER_CALL`: packed left subagent transcripts restored aside to be checked
+/// against where they went on, at most, per runtime session looked at.
+pub let LEFT_UNPACK_CHECKED_PER_CALL : Int = 4

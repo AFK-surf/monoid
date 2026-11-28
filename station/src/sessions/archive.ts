@@ -208,6 +208,71 @@ export async function packFileIf(path: string, ready: () => boolean, opts?: Arch
   }
 }
 
+/// Lets go of transcript `path` (or, with it packed, of its packed copy) when it is, byte for byte, the start of
+/// transcript `whole`, which holds all of it still and more: a subagent's that was carried on to the runtime session a
+/// session went on with (afresh.ts `carrySubagents`) and went on there. Packing each such copy apart instead kept one
+/// whole copy per account a chat ran through (cloned, they had shared their blocks), 1 GB for one subagent carried
+/// through 30. Checked whole, a packed copy restored aside for it; let go only while `ready`. Its bytes let go (0 when
+/// it was not), and whether it was found not to be the start of `whole`.
+export async function dropIfStartOf(
+  path: string,
+  whole: string,
+  ready: () => boolean,
+  opts?: ArchiveProgramOpts,
+): Promise<{ dropped: number; differs: boolean }> {
+  const release = await fileLock(withExtension(path, "jsonl.archive-lock"));
+  try {
+    const raw = (await lstatOrNull(path))?.isFile() === true;
+    const kept = raw ? path : packed(path);
+    const size = (await lstatOrNull(kept))?.size;
+    if (size === undefined) return { dropped: 0, differs: false };
+    const temp = withExtension(path, "jsonl.comparing");
+    try {
+      if (!raw) await (opts?.program ?? packedProgram()).ask("restore", { source: kept, temp });
+      const starts = await startsWith(whole, raw ? path : temp);
+      if (starts === null) return { dropped: 0, differs: false };
+      if (!starts || !ready()) return { dropped: 0, differs: !starts };
+      await unlink(kept);
+      return { dropped: size, differs: false };
+    } finally {
+      await rm(temp, { force: true });
+    }
+  } finally {
+    release();
+  }
+}
+
+/// Whether file `whole` begins with all of file `start`'s bytes (read a piece at a time); null when `whole` is gone (packed
+/// meanwhile, as archiving does).
+async function startsWith(whole: string, start: string): Promise<boolean | null> {
+  const a = await open(whole, "r").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (a === null) return null;
+  try {
+    const b = await open(start, "r");
+    try {
+      const n = (await b.stat()).size;
+      if ((await a.stat()).size < n) return false;
+      const pa = Buffer.allocUnsafe(COMPARE_PIECE);
+      const pb = Buffer.allocUnsafe(COMPARE_PIECE);
+      for (let at = 0; at < n; ) {
+        const len = Math.min(COMPARE_PIECE, n - at);
+        const [ra, rb] = [await a.read(pa, 0, len, at), await b.read(pb, 0, len, at)];
+        if (ra.bytesRead !== len || rb.bytesRead !== len || pa.compare(pb, 0, len, 0, len) !== 0) return false;
+        at += len;
+      }
+      return true;
+    } finally {
+      await b.close();
+    }
+  } finally {
+    await a.close();
+  }
+}
+const COMPARE_PIECE = 1 << 20;
+
 /// A transcript put away before it was in segments, or with its last segment stored as it is, put away again as
 /// `packFile` puts one away now: whether it was (not where it is in segments already).
 export async function segmentFile(path: string, opts?: ArchiveProgramOpts): Promise<boolean> {
