@@ -7483,9 +7483,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           // -> `McpServer::handle_or_defer`, guaranteeing identical HTTP method/path,
           // `check_local_origin`, Bearer auth, notification 202 (no `id` -> no exec, no grant spend),
           // `bump_heard`, `station_tool` unwrap, schema coercion, and `outward` `UNBOUND_REFUSAL`!
-          let this_station_name = match base_codec::json_get(ctx.cfg_raw, "name") {
-            Some(base_codec::Json::Str(s)) => s.trim()
-            _ => ""
+          let this_station_name = match ctx.cloud.state {
+            Some(cs) => cs.name.trim()
+            None => ""
           }
           let mut mresp_opt : Option[station_whole::McpHttpResponse] = None
           match core.handle_mcp_http_or_defer(

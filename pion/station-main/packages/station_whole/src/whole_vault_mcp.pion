@@ -1001,143 +1001,81 @@ fn vault_card_ts_format(now_ms : Int64, n : Int64) -> String {
   sec.to_string() + "." + ms_s + n.to_string()
 }
 
-/// Post a vault approval card into the session's thread via `Store::insert_message`,
-/// emitting a `"thread"` SSE event on `events_opt`, queuing outbound Connects delivery
-/// for non-`chat` surfaces, and returning `Some(card_ts)`.
-fn vault_mcp_post_card(
+/// Atomically commit a first-time Vault approval request (`vault_requests` + `vault_audit`) AND its
+/// chat card (`station_store::insert_message_in_tx`) in a SINGLE SQLite transaction.
+/// Emits SSE (`"thread"` + `"vault.request"`) and queues Connects outbound posts ONLY AFTER commit!
+fn vault_commit_request_with_card(
   whole_store : WholeStore,
   st : station_store::Store,
   events_opt : Option[station_api::EventsHub],
   ws : String,
   req_id : String,
   session : String,
-  thr : VaultSessionThread,
-  text : String,
-  card_opt : Option[base_codec::Json],
-  now_ms : Int64,
-) -> Result[Option[String], String] {
-  let card_str_opt : Option[String] = match card_opt {
-    Some(c) => Some(base_codec::json_stringify(c))
-    None => None
-  }
-  let next_n_est : Int64 = match st.db.first(
-    "SELECT COALESCE(MAX(n), 0) + 1 AS nn FROM entries WHERE thread = ?1",
-    [sql_db::int64_to_json(thr.id)],
-  ) {
-    Ok(Some(r)) => match r.get("nn") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 1L }
-    _ => 1L
-  }
-  let ts_str = vault_card_ts_format(now_ms, next_n_est)
-  let msg = station_store::NewMessage::{
-    thread: thr.id,
-    ts: Some(ts_str),
-    author_kind: "agent",
-    author: session,
-    agent_identity: None,
-    text: Some(text),
-    attachments: None,
-    quotes: None,
-    declared: None,
-    client: None,
-    card: card_str_opt,
-    options: None,
-    proposal: None,
-    at: now_ms,
-  }
-  let (n, _) = match st.insert_message(msg) {
-    Ok(res) => res
-    Err(e) => return Err("vault card insert_message failed: " + e.message)
-  }
-  if thr.surface != "chat" && thr.connect.length() > 0 {
-    whole_store.pending_vault_connect_posts.push(
-      PendingVaultConnectPost::{
-        ws: ws,
-        req_id: req_id,
-        session: session,
-        thread_id: thr.id,
-        channel: thr.channel,
-        thread_ts: thr.thread_ts,
-        connect_id: thr.connect,
-        n_seq: n,
-        text: text,
-        card: card_opt,
-      },
-    )
-  }
-  match events_opt {
-    Some(ev) => {
-      let entry_fs : Array[(String, base_codec::Json)] = [
-        ("thread", sql_db::int64_to_json(thr.id)),
-        ("n", sql_db::int64_to_json(n)),
-        ("kind", base_codec::json_str("message")),
-        ("ts", base_codec::json_str(ts_str)),
-        ("authorKind", base_codec::json_str("agent")),
-        ("author", base_codec::json_str(session)),
-        ("text", base_codec::json_str(text)),
-        ("at", sql_db::int64_to_json(now_ms)),
-      ]
-      match card_opt {
-        Some(c) => entry_fs.push(("card", c))
-        None => ()
-      }
-      let ev_target = station_api::EventTarget::{
-        lang: None,
-        viewer: None,
-        device: None,
-        email: None,
-        workspace: None,
-        subs: None,
-        read_only: None,
-        managers: None,
-        vault: None,
-        sees_ws: None,
-        sees_session: None,
-        sees_thread: Some(thr.id.to_int()),
-        sees_job: None,
-      }
-      let _ = ev.emit(
-        "thread",
-        base_codec::json_obj([
-          ("id", sql_db::int64_to_json(thr.id)),
-          ("entries", base_codec::json_arr([base_codec::json_obj(entry_fs)])),
-        ]),
-        ev_target,
-        now_ms,
-        None,
-      )
-    }
-    None => ()
-  }
-  if card_opt.is_some() {
-    Ok(Some(ts_str))
-  } else {
-    Ok(None)
-  }
-}
-
-fn vault_save_request_row(
-  st : station_store::Store,
   req_body : base_codec::Json,
-  ws : String,
-  id : String,
-  session : String,
-  thread_opt : Option[Int64],
-  card_ts_opt : Option[String],
+  thr_opt : Option[VaultSessionThread],
+  card_and_text_opt : Option[(String, Option[base_codec::Json])],
   audit_event : String,
   audit_detail : String,
+  now_ms : Int64,
   now_sec : Int64,
 ) -> Result[Unit, String] {
   let raw_body = base_codec::json_stringify(req_body)
   let vault_id = match json_field_str(req_body, "vault") { Some(s) => s, None => "" }
   let item_id = match json_field_str(req_body, "item") { Some(s) => s, None => "" }
-  let tid_j = match thread_opt { Some(t) => sql_db::int64_to_json(t), None => base_codec::json_null() }
-  let cts_j = match card_ts_opt { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }
+  let mut committed_n = 0L
+  let mut committed_ts = ""
   match st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let mut tid_j = base_codec::json_null()
+    let mut cts_j = base_codec::json_null()
+    match (thr_opt, card_and_text_opt) {
+      (Some(thr), Some((text, card_opt))) => {
+        let card_str_opt : Option[String] = match card_opt {
+          Some(c) => Some(base_codec::json_stringify(c))
+          None => None
+        }
+        let next_n_est : Int64 = match txdb.first(
+          "SELECT COALESCE(MAX(n), 0) + 1 AS nn FROM entries WHERE thread = ?1",
+          [sql_db::int64_to_json(thr.id)],
+        ) {
+          Ok(Some(r)) => match r.get("nn") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 1L }
+          Ok(None) => 1L
+          Err(e) => return Err(e)
+        }
+        let ts_str = vault_card_ts_format(now_ms, next_n_est)
+        let msg = station_store::NewMessage::{
+          thread: thr.id,
+          ts: Some(ts_str),
+          author_kind: "agent",
+          author: session,
+          agent_identity: None,
+          text: Some(text),
+          attachments: None,
+          quotes: None,
+          declared: None,
+          client: None,
+          card: card_str_opt,
+          options: None,
+          proposal: None,
+          at: now_ms,
+        }
+        let (ins_n, _) = match station_store::insert_message_in_tx(txdb, msg) {
+          Ok(res) => res
+          Err(e) => return Err(e)
+        }
+        committed_n = ins_n
+        committed_ts = ts_str
+        tid_j = sql_db::int64_to_json(thr.id)
+        if card_opt.is_some() {
+          cts_j = base_codec::json_str(ts_str)
+        }
+      }
+      _ => ()
+    }
     match txdb.run(
       "INSERT INTO vault_requests (ws, id, session, status, body, thread, card_ts) VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6)",
       [
         base_codec::json_str(ws),
-        base_codec::json_str(id),
+        base_codec::json_str(req_id),
         base_codec::json_str(session),
         base_codec::json_str(raw_body),
         tid_j,
@@ -1154,7 +1092,7 @@ fn vault_save_request_row(
         base_codec::json_str(ws),
         base_codec::json_str(vault_id),
         base_codec::json_str(item_id),
-        base_codec::json_str(id),
+        base_codec::json_str(req_id),
         base_codec::json_str(session),
         base_codec::json_str(audit_event),
         base_codec::json_str(audit_detail),
@@ -1164,9 +1102,77 @@ fn vault_save_request_row(
       Err(e) => Err(e)
     }
   }) {
-    Ok(_) => Ok(())
-    Err(e) => Err("failed to save vault request: " + e.message)
+    Ok(_) => ()
+    Err(e) => return Err("failed to save vault request: " + e.message)
   }
+  // Transaction committed cleanly -> queue Connects outbound post and emit SSE events!
+  match (thr_opt, card_and_text_opt) {
+    (Some(thr), Some((text, card_opt))) => {
+      if thr.surface != "chat" && thr.connect.length() > 0 {
+        whole_store.pending_vault_connect_posts.push(
+          PendingVaultConnectPost::{
+            ws: ws,
+            req_id: req_id,
+            session: session,
+            thread_id: thr.id,
+            channel: thr.channel,
+            thread_ts: thr.thread_ts,
+            connect_id: thr.connect,
+            n_seq: committed_n,
+            text: text,
+            card: card_opt,
+          },
+        )
+      }
+      match events_opt {
+        Some(ev) => {
+          let entry_fs : Array[(String, base_codec::Json)] = [
+            ("thread", sql_db::int64_to_json(thr.id)),
+            ("n", sql_db::int64_to_json(committed_n)),
+            ("kind", base_codec::json_str("message")),
+            ("ts", base_codec::json_str(committed_ts)),
+            ("authorKind", base_codec::json_str("agent")),
+            ("author", base_codec::json_str(session)),
+            ("text", base_codec::json_str(text)),
+            ("at", sql_db::int64_to_json(now_ms)),
+          ]
+          match card_opt {
+            Some(c) => entry_fs.push(("card", c))
+            None => ()
+          }
+          let ev_target = station_api::EventTarget::{
+            lang: None,
+            viewer: None,
+            device: None,
+            email: None,
+            workspace: None,
+            subs: None,
+            read_only: None,
+            managers: None,
+            vault: None,
+            sees_ws: None,
+            sees_session: None,
+            sees_thread: Some(thr.id.to_int()),
+            sees_job: None,
+          }
+          let _ = ev.emit(
+            "thread",
+            base_codec::json_obj([
+              ("id", sql_db::int64_to_json(thr.id)),
+              ("entries", base_codec::json_arr([base_codec::json_obj(entry_fs)])),
+            ]),
+            ev_target,
+            now_ms,
+            None,
+          )
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  vault_emit_req_sse(events_opt, req_body, now_ms)
+  Ok(())
 }
 
 fn vault_emit_req_sse(
@@ -1929,18 +1935,58 @@ fn vault_canonicalize_with_ancestor(
   Err("cwd canonicalization failed")
 }
 
-/// Pure DI canonical `cwd` workspace-boundary check (resolves symlinks via `realpath_fn`,
-/// walking existing ancestors so symlinks pointing outside `workspace` are always rejected).
+/// Pure DI canonical `cwd` workspace-boundary check (aligned with `whole_daemon_runner.pion:415-455`):
+/// when `trusted_sessions_root` is provided (`<data>/sessions`), anchors the session workspace root
+/// itself strictly inside `canon_sessions` (rejecting workspace roots replaced with external or
+/// cross-session symlinks), then verifies `cwd` resolves inside that canonical workspace root.
 pub fn vault_resolve_cwd_in_workspace_with(
   workspace : String,
   raw_cwd : Option[String],
   realpath_fn : (String) -> Result[String, Int],
+  trusted_sessions_root : Option[String] = None,
 ) -> Result[String, String] {
   let ws_norm = workspace.trim()
   if ws_norm.length() == 0 {
     return Err("session workspace is empty")
   }
   let sep = if ws_norm.contains("\\") { "\\" } else { "/" }
+  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn) {
+    Ok(c) => c
+    Err(e) => return Err(e)
+  }
+  match trusted_sessions_root {
+    Some(sr) if sr.trim().length() > 0 => {
+      let sr_norm = sr.trim()
+      let canon_sessions = match vault_canonicalize_with_ancestor(sep, sr_norm, realpath_fn) {
+        Ok(c) => c
+        Err(e) => return Err("cannot canonicalize sessions root: " + e)
+      }
+      if ws_clean == canon_sessions || !ws_clean.starts_with(canon_sessions + sep) {
+        return Err("session workspace symlink escape")
+      }
+      let sr_prefix = if sr_norm.ends_with(sep) { sr_norm } else { sr_norm + sep }
+      if ws_norm.starts_with(sr_prefix) {
+        let mut rel = ws_norm.slice(sr_prefix.length(), ws_norm.length())
+        while rel.ends_with(sep) && rel.length() > 0 {
+          rel = rel.slice(0, rel.length() - sep.length())
+        }
+        if rel.length() == 0 {
+          return Err("session workspace symlink escape")
+        }
+        let segs = rel.split(sep)
+        for i in 0..<segs.length() {
+          if segs[i] == ".." {
+            return Err("session workspace symlink escape")
+          }
+        }
+        let expected_ws = nodepath::join(sep, [canon_sessions, rel])
+        if ws_clean != expected_ws {
+          return Err("session workspace symlink escape")
+        }
+      }
+    }
+    _ => ()
+  }
   let candidate = match raw_cwd {
     Some(c) => {
       let tr = c.trim()
@@ -1954,10 +2000,6 @@ pub fn vault_resolve_cwd_in_workspace_with(
     }
     None => ws_norm
   }
-  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn) {
-    Ok(c) => c
-    Err(e) => return Err(e)
-  }
   let cand_clean = match vault_canonicalize_with_ancestor(sep, candidate, realpath_fn) {
     Ok(c) => c
     Err(e) => return Err(e)
@@ -1969,9 +2011,19 @@ pub fn vault_resolve_cwd_in_workspace_with(
   }
 }
 
-/// Validate that `raw_cwd` resolves inside `workspace` using real OS `station_sys::realpath_err`.
-pub fn vault_resolve_cwd_in_workspace(workspace : String, raw_cwd : Option[String]) -> Result[String, String] {
-  vault_resolve_cwd_in_workspace_with(workspace, raw_cwd, station_sys::realpath_err)
+/// Validate that `raw_cwd` resolves inside `workspace` (anchored to `trusted_sessions_root` when
+/// provided) using real OS `station_sys::realpath_err`.
+pub fn vault_resolve_cwd_in_workspace(
+  workspace : String,
+  raw_cwd : Option[String],
+  trusted_sessions_root : Option[String] = None,
+) -> Result[String, String] {
+  vault_resolve_cwd_in_workspace_with(
+    workspace,
+    raw_cwd,
+    station_sys::realpath_err,
+    trusted_sessions_root=trusted_sessions_root,
+  )
 }
 
 /// Live grant-active check for `VaultProxy` / `SshAgentServer` (immediately reflects
@@ -2311,7 +2363,8 @@ pub fn prepare_secret_run(
             }
           }
           let ro_name = match json_field_str(ro, "name") { Some(s) if s.trim().length() > 0 => s.trim(), _ => ro_id }
-          if ro_id.length() == 0 || !vault_is_this_station(ro_id, this_station_id, this_station_name) {
+          // Strict canonical station_id match for issued grant `runOn.id` (NEVER match display name!).
+          if ro_id.length() == 0 || ro_id != this_station_id {
             let label = if ro_name.length() > 0 { ro_name } else { "another station" }
             return Err("This grant is for commands on " + label + ": remote secret_run is not supported on this station yet.")
           }
@@ -2356,8 +2409,15 @@ pub fn prepare_secret_run(
     }
     _ => VAULT_RUN_DEFAULT_MS
   }
-  // Security check BEFORE spending: `cwd` MUST be strictly inside the session workspace.
-  let cwd = match vault_resolve_cwd_in_workspace(srow.workspace, mcp_arg_str(args, "cwd")) {
+  // Security check BEFORE spending: `cwd` MUST be strictly inside the session workspace anchored
+  // to trusted `<data_dir>/sessions` (rejects workspace roots swapped to external symlinks).
+  let ws_sep = if whole_store.data_dir.contains("\\") { "\\" } else { "/" }
+  let sessions_root = nodepath::join(ws_sep, [whole_store.data_dir, "sessions"])
+  let cwd = match vault_resolve_cwd_in_workspace(
+    srow.workspace,
+    mcp_arg_str(args, "cwd"),
+    trusted_sessions_root=Some(sessions_root),
+  ) {
     Ok(c) => c
     Err(e) => return Err(e)
   }
@@ -2532,26 +2592,33 @@ pub fn handle_vault_mcp_tool(
         ("owner", base_codec::json_str(email)),
         ("browse", browse_obj),
       ])
-      match vault_latest_thread(st, session) {
+      let thr_opt = vault_latest_thread(st, session)
+      let card_and_text_opt = match thr_opt {
         Some(thr) => {
           chat_addr = thr.channel + "/" + thr.thread_ts
           req_body = json_obj_set(req_body, "chat", Some(base_codec::json_str(chat_addr)))
-          let (text, card_opt) = vault_build_browse_card_and_text(req_body, thr.surface == "chat")
-          match vault_mcp_post_card(whole_store, st, deps.events, ws, req_id, session, thr, text, card_opt, now_ms) {
-            Ok(cts) => {
-              thr_id_opt = Some(thr.id)
-              card_ts_opt = cts
-            }
-            Err(e) => return station_tools::error_reply(e)
-          }
+          Some(vault_build_browse_card_and_text(req_body, thr.surface == "chat"))
         }
-        None => ()
+        None => None
       }
-      match vault_save_request_row(st, req_body, ws, req_id, session, thr_id_opt, card_ts_opt, "browse-request", hint, now_sec) {
+      match vault_commit_request_with_card(
+        whole_store,
+        st,
+        deps.events,
+        ws,
+        req_id,
+        session,
+        req_body,
+        thr_opt,
+        card_and_text_opt,
+        "browse-request",
+        hint,
+        now_ms,
+        now_sec,
+      ) {
         Ok(_) => ()
         Err(e) => return station_tools::error_reply(e)
       }
-      vault_emit_req_sse(deps.events, req_body, now_ms)
       return station_tools::text_reply(
         "Asked " +
         email +
@@ -2812,7 +2879,7 @@ pub fn handle_vault_mcp_tool(
       req_fs.push(("hosts", json_str_array(hosts)))
     }
     match mcp_arg_str(args, "station") {
-      Some(stn) if stn.trim().length() > 0 && stn.trim() != deps.station_id => {
+      Some(stn) if stn.trim().length() > 0 && !vault_is_this_station(stn.trim(), deps.station_id, deps.station_name) => {
         let s_clean = stn.trim()
         req_fs.push((
           "runOn",
@@ -2839,42 +2906,46 @@ pub fn handle_vault_mcp_tool(
       None => ()
     }
     let mut req_body = base_codec::json_obj(req_fs)
-    let mut thr_id_opt : Option[Int64] = None
-    let mut card_ts_opt : Option[String] = None
-    match vault_latest_thread(st, session) {
+    let thr_opt = vault_latest_thread(st, session)
+    let card_and_text_opt = match thr_opt {
       Some(thr) => {
         req_body = json_obj_set(req_body, "chat", Some(base_codec::json_str(thr.channel + "/" + thr.thread_ts)))
-        let (text, card_opt) = vault_build_use_card_and_text(
-          whole_store,
-          st,
-          ws,
-          req_body,
-          found.listing,
-          decider_opt,
-          found.vault_lasts,
-          thr.surface == "chat",
+        Some(
+          vault_build_use_card_and_text(
+            whole_store,
+            st,
+            ws,
+            req_body,
+            found.listing,
+            decider_opt,
+            found.vault_lasts,
+            thr.surface == "chat",
+          ),
         )
-        match vault_mcp_post_card(whole_store, st, deps.events, ws, req_id, session, thr, text, card_opt, now_ms) {
-          Ok(cts) => {
-            thr_id_opt = Some(thr.id)
-            card_ts_opt = cts
-          }
-          Err(e) => {
-            whole_store.vault_boxes.remove(req_id)
-            return station_tools::error_reply(e)
-          }
-        }
       }
-      None => ()
+      None => None
     }
-    match vault_save_request_row(st, req_body, ws, req_id, session, thr_id_opt, card_ts_opt, "request", mode, now_sec) {
+    match vault_commit_request_with_card(
+      whole_store,
+      st,
+      deps.events,
+      ws,
+      req_id,
+      session,
+      req_body,
+      thr_opt,
+      card_and_text_opt,
+      "request",
+      mode,
+      now_ms,
+      now_sec,
+    ) {
       Ok(_) => ()
       Err(e) => {
         whole_store.vault_boxes.remove(req_id)
         return station_tools::error_reply(e)
       }
     }
-    vault_emit_req_sse(deps.events, req_body, now_ms)
     let who = match decider_opt { Some(d) if d.length() > 0 => d, _ => "the vault's owner" }
     return station_tools::text_reply(
       "Asked for 「" +
@@ -3201,26 +3272,29 @@ pub fn handle_vault_mcp_tool(
       None => ()
     }
     let mut req_body = base_codec::json_obj(req_fs)
-    let mut thr_id_opt : Option[Int64] = None
-    let mut card_ts_opt : Option[String] = None
-    match vault_latest_thread(st, session) {
+    let thr_opt = vault_latest_thread(st, session)
+    let card_and_text_opt = match thr_opt {
       Some(thr) => {
         req_body = json_obj_set(req_body, "chat", Some(base_codec::json_str(thr.channel + "/" + thr.thread_ts)))
-        let (text, card_opt) = vault_build_save_card_and_text(req_body, thr.surface == "chat")
-        match vault_mcp_post_card(whole_store, st, deps.events, ws, req_id, session, thr, text, card_opt, now_ms) {
-          Ok(cts) => {
-            thr_id_opt = Some(thr.id)
-            card_ts_opt = cts
-          }
-          Err(e) => {
-            whole_store.vault_boxes.remove(req_id)
-            return station_tools::error_reply(e)
-          }
-        }
+        Some(vault_build_save_card_and_text(req_body, thr.surface == "chat"))
       }
-      None => ()
+      None => None
     }
-    match vault_save_request_row(st, req_body, ws, req_id, session, thr_id_opt, card_ts_opt, "save-request", vd_join_strs(modes, " "), now_sec) {
+    match vault_commit_request_with_card(
+      whole_store,
+      st,
+      deps.events,
+      ws,
+      req_id,
+      session,
+      req_body,
+      thr_opt,
+      card_and_text_opt,
+      "save-request",
+      vd_join_strs(modes, " "),
+      now_ms,
+      now_sec,
+    ) {
       Ok(_) => ()
       Err(e) => {
         whole_store.vault_boxes.remove(req_id)
@@ -3234,7 +3308,6 @@ pub fn handle_vault_mcp_tool(
       }
       None => ()
     }
-    vault_emit_req_sse(deps.events, req_body, now_ms)
     let off = if target_vault.length() == 0 && !typed {
       " Their vault is not turned on yet: the card lets them turn it on in the still.fail app, and then keep it."
     } else {
@@ -3330,24 +3403,32 @@ pub fn handle_vault_mcp_tool(
       match found.owner { Some(o) => req_fs.push(("owner", base_codec::json_str(o))), None => () }
     }
     let mut req_body = base_codec::json_obj(req_fs)
-    let mut thr_id_opt : Option[Int64] = None
-    let mut card_ts_opt : Option[String] = None
-    match vault_latest_thread(st, session) {
+    let thr_opt = vault_latest_thread(st, session)
+    let card_and_text_opt = match thr_opt {
       Some(thr) => {
         req_body = json_obj_set(req_body, "chat", Some(base_codec::json_str(thr.channel + "/" + thr.thread_ts)))
-        let (text, card_opt) = vault_build_describe_card_and_text(req_body, decider_opt, thr.surface == "chat")
-        match vault_mcp_post_card(whole_store, st, deps.events, ws, req_id, session, thr, text, card_opt, now_ms) {
-          Ok(cts) => { thr_id_opt = Some(thr.id); card_ts_opt = cts }
-          Err(e) => return station_tools::error_reply(e)
-        }
+        Some(vault_build_describe_card_and_text(req_body, decider_opt, thr.surface == "chat"))
       }
-      None => ()
+      None => None
     }
-    match vault_save_request_row(st, req_body, ws, req_id, session, thr_id_opt, card_ts_opt, "describe-request", if next_name == was_name { "about" } else { "name " + next_name }, now_sec) {
+    match vault_commit_request_with_card(
+      whole_store,
+      st,
+      deps.events,
+      ws,
+      req_id,
+      session,
+      req_body,
+      thr_opt,
+      card_and_text_opt,
+      "describe-request",
+      if next_name == was_name { "about" } else { "name " + next_name },
+      now_ms,
+      now_sec,
+    ) {
       Ok(_) => ()
       Err(e) => return station_tools::error_reply(e)
     }
-    vault_emit_req_sse(deps.events, req_body, now_ms)
     let for_who = match decider_opt { Some(d) if d.length() > 0 => " It is for " + d + " to decide.", _ => "" }
     return station_tools::text_reply(
       "Asked to change 「" +
@@ -3409,24 +3490,32 @@ pub fn handle_vault_mcp_tool(
       match found.owner { Some(o) => req_fs.push(("owner", base_codec::json_str(o))), None => () }
     }
     let mut req_body = base_codec::json_obj(req_fs)
-    let mut thr_id_opt : Option[Int64] = None
-    let mut card_ts_opt : Option[String] = None
-    match vault_latest_thread(st, session) {
+    let thr_opt = vault_latest_thread(st, session)
+    let card_and_text_opt = match thr_opt {
       Some(thr) => {
         req_body = json_obj_set(req_body, "chat", Some(base_codec::json_str(thr.channel + "/" + thr.thread_ts)))
-        let (text, card_opt) = vault_build_remove_card_and_text(req_body, decider_opt, thr.surface == "chat")
-        match vault_mcp_post_card(whole_store, st, deps.events, ws, req_id, session, thr, text, card_opt, now_ms) {
-          Ok(cts) => { thr_id_opt = Some(thr.id); card_ts_opt = cts }
-          Err(e) => return station_tools::error_reply(e)
-        }
+        Some(vault_build_remove_card_and_text(req_body, decider_opt, thr.surface == "chat"))
       }
-      None => ()
+      None => None
     }
-    match vault_save_request_row(st, req_body, ws, req_id, session, thr_id_opt, card_ts_opt, "remove-request", "", now_sec) {
+    match vault_commit_request_with_card(
+      whole_store,
+      st,
+      deps.events,
+      ws,
+      req_id,
+      session,
+      req_body,
+      thr_opt,
+      card_and_text_opt,
+      "remove-request",
+      "",
+      now_ms,
+      now_sec,
+    ) {
       Ok(_) => ()
       Err(e) => return station_tools::error_reply(e)
     }
-    vault_emit_req_sse(deps.events, req_body, now_ms)
     let for_who = match decider_opt { Some(d) if d.length() > 0 => " It is for " + d + " to decide.", _ => "" }
     return station_tools::text_reply(
       "Asked to delete 「" +
@@ -3555,22 +3644,6 @@ pub fn handle_vault_mcp_tool(
       Ok(None) => ()
       Err(e) => return station_tools::error_reply("pending card lookup failed: " + e.message)
     }
-    // Close old card via `card_outbox` BEFORE posting the new card (if any).
-    match (old_tid_opt, old_cts_opt) {
-      (Some(otid), Some(octs)) => {
-        match st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-          match station_store::install_card_outbox(txdb) { Ok(_) => (), Err(e) => return Err(e) }
-          match station_store::enqueue_card_outcome(txdb, otid, octs, session, "vault", true, "{\"status\":\"reasked\"}", dedup=true) {
-            Ok(_) => Ok(())
-            Err(e) => Err(e)
-          }
-        }) {
-          Ok(_) => { let _ = drain_card_outbox_once(whole_store, deps.events, now_ms) }
-          Err(e) => return station_tools::error_reply("secret_reask failed to close previous card: " + e.message)
-        }
-      }
-      _ => ()
-    }
     let decider_opt : Option[String] = match json_field_str(req_j, "owner") {
       Some(o) if o.length() > 0 => Some(o)
       _ => match (lock_opt, whole_store.vault_store, json_field_str(req_j, "vault")) {
@@ -3654,6 +3727,17 @@ pub fn handle_vault_mcp_tool(
         Ok(None) => ()
         Err(e) => return Err(e)
       }
+      // Enqueue old-card close inside the SAME SQLite transaction so a conflict/rollback NEVER closes the old card!
+      match (old_tid_opt, old_cts_opt) {
+        (Some(otid), Some(octs)) => {
+          match station_store::install_card_outbox(txdb) { Ok(_) => (), Err(e) => return Err(e) }
+          match station_store::enqueue_card_outcome(txdb, otid, octs, session, "vault", true, "{\"status\":\"reasked\"}", dedup=true) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        _ => ()
+      }
       let next_n_est : Int64 = match txdb.first(
         "SELECT COALESCE(MAX(n), 0) + 1 AS nn FROM entries WHERE thread = ?1",
         [sql_db::int64_to_json(thr.id)],
@@ -3713,7 +3797,8 @@ pub fn handle_vault_mcp_tool(
         return station_tools::error_reply(msg)
       }
     }
-    // Transaction committed cleanly -> emit `"thread"` SSE & queue Connects outbound post!
+    // Transaction committed cleanly -> drain card outbox, emit `"thread"` SSE & queue Connects outbound post!
+    let _ = drain_card_outbox_once(whole_store, deps.events, now_ms)
     if thr.surface != "chat" && thr.connect.length() > 0 {
       whole_store.pending_vault_connect_posts.push(
         PendingVaultConnectPost::{
@@ -4047,10 +4132,12 @@ pub fn run_vault_mcp_sqlite_selftest() -> Result[Unit, String] {
   let _ = vstore.put_item_if(station_rules_bridge::base_to_form(it_a_stale), va_body, None)
   let _ = vstore.put_item_if(station_rules_bridge::base_to_form(it_bob), vb_body, None)
 
-  // Seed session started by Alice + thread 800.
+  // Seed session started by Alice + thread 800 (anchored under `<data>/sessions/s-mcp/workspace`).
+  let s_mcp_ws = nodepath::join(sep, [tmp_dir, "sessions", "s-mcp", "workspace"])
+  let _ = station_sys::mkdir_p(s_mcp_ws)
   let _ = st.db.run(
     "INSERT INTO sessions (key, connect, scope, created_by, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('s-mcp', 'chat', 'all', 'alice@test.io', 'claude', 'default', ?1, 'tok-mcp', ?2, ?2, ?3)",
-    [base_codec::json_str(tmp_dir), sql_db::int64_to_json(now_ms), base_codec::json_str(ws)],
+    [base_codec::json_str(s_mcp_ws), sql_db::int64_to_json(now_ms), base_codec::json_str(ws)],
   )
   let _ = st.db.run(
     "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at) VALUES (800, 'chat', 'CHAT', '800.1', 'MCP Vault Test', 'alice@test.io', ?1)",
@@ -4292,6 +4379,48 @@ pub fn run_vault_mcp_sqlite_selftest() -> Result[Unit, String] {
   match ws_store.vault_grants.get_record("r_browser_1") {
     Some(rec) if rec.uses == 0 => ()
     _ => { let _ = ws_store.close(); return Err("browser grant was consumed despite refusal!") }
+  }
+  // 5b. R5 P1-4: `runOn.id` MUST strictly match `this_station_id` — NEVER match `this_station_name`!
+  //     Even if this station's display name equals another station's ID ("tokyo-box"), MUST refuse!
+  let ro_fields : Map[String, String] = Map::new()
+  ro_fields.set("value", "sk_remote_only_secret")
+  let ro_grant = station_vault::GrantRecord::{
+    id: "r_runon_collision",
+    session: "s-mcp",
+    mode: station_vault::DeliveryMode::Env,
+    grant_scope: station_vault::GrantScope::Once,
+    hosts: [],
+    env_var: Some("REMOTE_TOK"),
+    secret: station_vault::VaultSecret::{ kind: "token", name: "Remote Tok", fields: ro_fields },
+    expires_sec: now_sec + 3600L,
+    idle_sec: 0L,
+    uses: 0,
+    revoked: false,
+  }
+  let _ = ws_store.register_vault_grant(ro_grant, now_sec)
+  let ro_req_j = base_codec::json_obj([
+    ("id", base_codec::json_str("r_runon_collision")),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str(v_alice_id)),
+    ("item", base_codec::json_str("i_01J0000000000000000000000A")),
+    ("runOn", base_codec::json_obj([("id", base_codec::json_str("tokyo-box")), ("name", base_codec::json_str("Tokyo Box"))])),
+  ])
+  ws_store.vault_held_meta.set("r_runon_collision", (ro_req_j, base_codec::json_obj([]), None))
+  match prepare_secret_run(
+    ws_store,
+    "s-mcp",
+    ws,
+    "st-mcp",
+    base_codec::json_obj([("grant", base_codec::json_str("r_runon_collision")), ("command", base_codec::json_str("echo hi"))]),
+    now_ms,
+    this_station_name="tokyo-box",
+  ) {
+    Ok(_) => { let _ = ws_store.close(); return Err("prepare_secret_run must refuse runOn.id matching display name instead of station_id") }
+    Err(_) => ()
+  }
+  match ws_store.vault_grants.get_record("r_runon_collision") {
+    Some(rec) if rec.uses == 0 => ()
+    _ => { let _ = ws_store.close(); return Err("runOn.id mismatch grant was consumed despite refusal!") }
   }
   // 6. R4 regression: verify `WholeAgents::build_domain_handlers` still dispatches `sign_in`
   //    through `signin_tool_override` alongside all 8 Vault MCP tools!

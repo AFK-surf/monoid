@@ -181,3 +181,53 @@ test "w17e1 R4: vault_is_this_station matches station_id and case-insensitive st
   vmcp_assert(vault_is_this_station("mystation", "st-id-1", "MyStation"), "match by name case-insensitive")
   vmcp_assert(!vault_is_this_station("other-box", "st-id-1", "MyStation"), "reject remote station")
 }
+
+test "w17e1 R5: vault_resolve_cwd_in_workspace_with anchors workspace root to trusted <data>/sessions" {
+  let mock_rp = fn(p : String) -> Result[String, Int] {
+    if p == "/data/sessions" {
+      Ok("/data/sessions")
+    } else if p == "/data/sessions/s-good/workspace" {
+      Ok("/data/sessions/s-good/workspace")
+    } else if p == "/data/sessions/s-good/workspace/sub" {
+      Ok("/data/sessions/s-good/workspace/sub")
+    } else if p == "/data/sessions/s-escaped/workspace" {
+      // Workspace root itself was replaced with a symlink pointing outside <data>/sessions!
+      Ok("/etc")
+    } else if p == "/data/sessions/s-cross/workspace" {
+      // Workspace root was replaced with a symlink pointing to another session's workspace!
+      Ok("/data/sessions/s-good/workspace")
+    } else {
+      Err(-2)
+    }
+  }
+  // 1. Legitimate workspace + subdir under trusted <data>/sessions -> allowed.
+  match vault_resolve_cwd_in_workspace_with(
+    "/data/sessions/s-good/workspace",
+    Some("sub"),
+    mock_rp,
+    trusted_sessions_root=Some("/data/sessions"),
+  ) {
+    Ok(c) => vmcp_assert_eq_str(c, "/data/sessions/s-good/workspace/sub", "valid anchored cwd")
+    Err(e) => panic("valid anchored cwd rejected: " + e)
+  }
+  // 2. Workspace root replaced with external symlink -> MUST reject!
+  match vault_resolve_cwd_in_workspace_with(
+    "/data/sessions/s-escaped/workspace",
+    None,
+    mock_rp,
+    trusted_sessions_root=Some("/data/sessions"),
+  ) {
+    Ok(p) => panic("must reject workspace root symlinked outside sessions, got: " + p)
+    Err(_) => ()
+  }
+  // 3. Workspace root replaced with cross-session symlink -> MUST reject!
+  match vault_resolve_cwd_in_workspace_with(
+    "/data/sessions/s-cross/workspace",
+    None,
+    mock_rp,
+    trusted_sessions_root=Some("/data/sessions"),
+  ) {
+    Ok(p) => panic("must reject cross-session symlinked workspace root, got: " + p)
+    Err(_) => ()
+  }
+}
