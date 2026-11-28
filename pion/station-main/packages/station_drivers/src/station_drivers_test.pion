@@ -66,6 +66,7 @@ fn make_profile(
     withheld: [],
     max_concurrent_sessions: max_sessions,
     direct_quota: false,
+    priority: None,
   }
 }
 
@@ -1714,4 +1715,48 @@ test "claude keeps its temporary files in the session's own room when given one"
     Err(e) => panic(e)
   }
   expect(opt_str_eq(env_get(s2.env, "CLAUDE_CODE_TMPDIR"), None), "none for a session continued from a terminal")
+}
+
+test "api key priority ordering and 402 credit classification" {
+  // 1. 402 and credit-exhaustion phrases classify as RateLimit ahead of Auth
+  let fw = FailureWords::empty()
+  expect(failure_reason_to_str(failure_of("HTTP 402 Payment Required", fw)) == "rate_limit", "402 is rate_limit")
+  expect(failure_reason_to_str(failure_of("API key has insufficient credits", fw)) == "rate_limit", "API key credit error is rate_limit, not auth")
+  expect(is_credit_failure("This request requires more credits, or fewer max_tokens"), "OpenRouter credit error detected")
+  expect(!is_credit_failure("401 Unauthorized: invalid API key"), "401 is not credit failure")
+
+  // 2. pick_profile strictly prefers lower API key priority over load/recency, while keeping subscriptions first
+  let p_high = Profile::{
+    ..Profile::default("vertex", Some(RuntimeKind::Claude), "/homes/vertex"),
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("google-vertex"),
+    models: ["claude-sonnet-4"],
+    priority: Some(0),
+  }
+  let p_mid = Profile::{
+    ..Profile::default("openrouter", Some(RuntimeKind::Claude), "/homes/or"),
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("openrouter"),
+    models: ["claude-sonnet-4"],
+    priority: Some(1),
+  }
+  let p_unset = Profile::{
+    ..Profile::default("unset", Some(RuntimeKind::Claude), "/homes/u"),
+    access_kind: AccessKind::AnthropicApi,
+    models: ["claude-sonnet-4"],
+    priority: None,
+  }
+  let signals = PoolSignals::{
+    now_ms: 1000L,
+    health_fn: fn(_id : String) -> ProfileHealth { ProfileHealth::ok([]) },
+    load_fn: fn(id : String) -> Int { if id == "vertex" { 20 } else { 0 } },
+    local_active_fn: fn(_id : String) -> Int { 0 },
+    remote_active_fn: fn(_id : String) -> Int { 0 },
+    last_picked_fn: fn(id : String) -> Int64 { if id == "vertex" { 999L } else { 1L } },
+    max_sessions_fn: fn(_id : String) -> Option[Int] { None },
+  }
+  match pick_profile([p_unset, p_mid, p_high], Some("claude-sonnet-4"), signals, true) {
+    Ok(picked) => expect(picked.id == "vertex", "priority 0 beats priority 1 and unset despite higher load")
+    Err(e) => panic("expected vertex, got error: " + e)
+  }
 }

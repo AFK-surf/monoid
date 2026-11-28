@@ -550,6 +550,12 @@ let fx_new_login_done : Ref[Bool] = Ref(false)
 let fx_google_profiles : Ref[Bool] = Ref(false)
 
 ///|
+let fx_key_priority_profiles : Ref[Bool] = Ref(false)
+
+///|
+let fx_key_order : Ref[Array[String]] = Ref(["ds", "vertex", "or"])
+
+///|
 /// Whether the person's Google account asks Google's API for its quota beside its CLI (`directQuota`; on in
 /// settings-profile-google-direct).
 // kept across runs: the fixture's state, reset with the rest of it (fixture_reset)
@@ -738,6 +744,8 @@ fn fixture_reset() -> Unit {
   fx_google_login.val = ""
   fx_new_login_done.val = false
   fx_google_profiles.val = false
+  fx_key_priority_profiles.val = false
+  fx_key_order.val = ["ds", "vertex", "or"]
   fx_google_direct.val = false
   fx_colab_profiles.val = false
   fx_colab_login.val = false
@@ -1281,6 +1289,7 @@ pub fn fixture_page(mode : String) -> String {
       fx_google_login.val = "needs_project"
     }
     "settings-profiles-google" | "settings-profile-google" => fx_google_profiles.val = true
+    "settings-profiles-keys" => fx_key_priority_profiles.val = true
     "settings-profile-google-direct" => {
       fx_google_profiles.val = true
       fx_google_direct.val = true
@@ -1555,7 +1564,7 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
     "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer"
-    | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" => "profiles"
+    | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
@@ -1752,13 +1761,43 @@ fn fx_profiles() -> Array[Json] {
       ),
     ])),
     fx_profile("cx", "ChatGPT 团队", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", fx_cx_more()),
-    fx_profile("k2", "备用 key", "anthropic-api", if fx.key_enabled { "red" } else { "neutral" }, if fx.key_enabled { "没能使用" } else { "已停用" }, "key", "API key", [
-      ("enabled", Json::boolean(fx.key_enabled)),
-      // (as the core says it: present.ts issue, trouble.key_next, trouble.key_label)
-      ("trouble", if fx.key_enabled { obj([("title", str("key 已失效")), ("detail", str("服务商拒绝了这个 key")), ("next", str("核对服务商的 key 是否有效、余额和权限是否足够；可以更换 key，保存后会自动检查")), ("action", str("key")), ("label", str("更换 key"))]) } else { Json::null() }),
-      ("quota", obj([("state", str("unsupported")), ("windows", []), ("checkedAt", Json::number(0.0))])),
-      ("usedBy", []),
-    ]),
+    ..if fx_key_priority_profiles.val {
+      let key_defs : Map[String, (String, String, String, String)] = Map([
+        ("ds", ("DeepSeek", "deepseek", "deepseek", "DeepSeek Harness · Claude Code")),
+        ("vertex", ("Google Vertex AI", "google-vertex", "google", "Antigravity CLI")),
+        ("or", ("OpenRouter", "openrouter", "openrouter", "Claude Code · Codex · DeepSeek Harness")),
+      ])
+      let keys : Array[Json] = []
+      for idx, kid in fx_key_order.val {
+        match key_defs.get(kid) {
+          Some((label, prov, mark, uses)) =>
+            keys.push(
+              fx_profile(kid, label, "api-provider", "green", "可用", "key", "API Key", [
+                ("access", obj([("kind", str("api-provider")), ("key", str("sk-•••" + kid)), ("provider", str(prov)), ("login", Json::boolean(false))])),
+                ("providerName", str(label)),
+                ("providerMark", str(mark)),
+                ("usesText", str(uses)),
+                ("kindText", str(label)),
+                ("priority", Json::number(idx.to_double())),
+                ("quota", obj([("state", str("unsupported")), ("windows", []), ("checkedAt", Json::number(0.0))])),
+                ("usedBy", []),
+              ]),
+            )
+          None => ()
+        }
+      }
+      keys
+    } else {
+      [
+        fx_profile("k2", "备用 key", "anthropic-api", if fx.key_enabled { "red" } else { "neutral" }, if fx.key_enabled { "没能使用" } else { "已停用" }, "key", "API key", [
+          ("enabled", Json::boolean(fx.key_enabled)),
+          // (as the core says it: present.ts issue, trouble.key_next, trouble.key_label)
+          ("trouble", if fx.key_enabled { obj([("title", str("key 已失效")), ("detail", str("服务商拒绝了这个 key")), ("next", str("核对服务商的 key 是否有效、余额和权限是否足够；可以更换 key，保存后会自动检查")), ("action", str("key")), ("label", str("更换 key"))]) } else { Json::null() }),
+          ("quota", obj([("state", str("unsupported")), ("windows", []), ("checkedAt", Json::number(0.0))])),
+          ("usedBy", []),
+        ]),
+      ]
+    },
   ]
   if fx_google_profiles.val {
     // Google accounts signed in to (settings-profiles-google): a company's on Gemini Enterprise, a person's on Ultra 5x,
@@ -5185,6 +5224,20 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       fx.cc_follows = flag(p, "allowAuto")
       fx_changed()
       Some(Ok(obj([])))
+    }
+    "profiles.reorder" => {
+      let next : Array[String] = []
+      for k in items(p, "keys") {
+        if k is String(s) {
+          let id = if s.has_prefix("ws1/st1/") { s.unsafe_substring(start=8, end=s.length()) } else { s }
+          next.push(id)
+        }
+      }
+      if next.length() > 0 {
+        fx_key_order.val = next
+        fx_changed()
+      }
+      Some(Ok(obj([("updated", Json::number(next.length().to_double()))])))
     }
     "profile.quota" | "profile.check" | "profile.put" | "profile.share" => Some(Ok(obj([])))
     // the subscription's sign-in begun: as settings-profile-login has it, waiting on the code

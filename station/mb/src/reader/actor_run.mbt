@@ -3370,11 +3370,22 @@ async fn Actors::on_turn_ended(self : Actors, a : Actor, generation : Int, outco
   if spent {
     a.nudges = 0
     let model = self.rpc(a.key, "node.words", [jstr("modelLimitOf"), jstr(message)])
-    let moved = self.deps(a, "spend", [jstr(a.key), a.profile, model]) catch {
+    let moved = self.deps(a, "spend", [jstr(a.key), a.profile, model, jstr(message)]) catch {
       e => {
         self.log(a, "warn", "could not move off a spent profile", fields={ "error": jstr(e.to_string()) })
         Json::null()
       }
+    }
+    if moved is Object(o) && num_of(o.get("retry")) is Some(secs) && secs > 0.0 {
+      if turn is Some(t) {
+        ignore(self.store(a, "setWaitFor", [jstr(t.id), jstr(self.t(a, "station.wait.credits")), jbool(false)]))
+      }
+      self.log(a, "info", "credit error on API key; retrying before failover", fields={ "seconds": jnum(secs) })
+      self.await_refill(a, self.now + secs * 1000.0)
+      self.notify_store(a)
+      self.cool(a, warm)
+      ignore(self.deps(a, "idle", [jstr(a.key)]))
+      return
     }
     if moved is Array(m) {
       let agent = a.agent

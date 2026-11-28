@@ -200,11 +200,34 @@ pub fn refused(text : String) -> Bool {
   lower.contains("request not allowed") || has_bounded(lower, "forbidden")
 }
 
+fn credit_limit_phrases() -> Array[String] {
+  [
+    "credit balance",
+    "insufficient credits",
+    "insufficient balance",
+    "insufficient quota",
+    "insufficient_quota",
+    "insufficient funds",
+    "out of credits",
+    "no credits",
+    "not enough credits",
+    "payment required",
+    "billing hard limit",
+    "exceeded your current quota",
+    "more credits",
+    "fewer max_tokens",
+    "add credits",
+  ]
+}
+
 /// claude.ts `classifyResult`: what failed a turn whose result was an error, by what it said.
 pub fn classify_result(text : String) -> String {
   let lower = jscase::lower(text)
   if refused(text) {
     return "refused"
+  }
+  if jscase::has_word(lower, "402") || any_contains(lower, credit_limit_phrases()) {
+    return "rate_limit"
   }
   if jscase::has_word(lower, "401") ||
   jscase::has_word(lower, "403") ||
@@ -221,7 +244,6 @@ pub fn classify_result(text : String) -> String {
     "rate_limit",
     "ratelimit",
     "usage limit",
-    "credit balance",
   ]
   if jscase::has_word(lower, "429") ||
   any_contains(lower, rate_words) ||
@@ -342,7 +364,7 @@ pub fn failure_of(
       return "denied"
     }
   }
-  if has_word_ident(lower, "429") || any_word_ident(lower, limit_codes) {
+  if has_word_ident(lower, "402") || has_word_ident(lower, "429") || any_word_ident(lower, limit_codes) {
     return "rate_limit"
   }
   if has_word_ident(lower, "529") {
@@ -353,6 +375,9 @@ pub fn failure_of(
   }
   if lower.contains("forbidden") {
     return "denied"
+  }
+  if any_contains(lower, credit_limit_phrases()) {
+    return "rate_limit"
   }
   if any_contains(lower, base_auth) || any_contains(lower, auth) {
     return "auth"

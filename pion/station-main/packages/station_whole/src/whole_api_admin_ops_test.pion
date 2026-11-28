@@ -806,3 +806,45 @@ test "wave17c3b R3: MCP URL normalization and arbitrary-delimiter redaction" {
     panic("redact_error_urls damaged surrounding delimiters: " + redacted)
   }
 }
+
+test "accounts.profiles.priorities batch updates owned profile priorities and rejects borrowed or negative" {
+  let (_, _, api, _, mem_fs, _, _) = make_mem_whole_api_fixture_full()
+  let owner = w3b_owner("ws-main")
+  let seed = "{\"profiles\":[{\"id\":\"p-a\",\"name\":\"A\",\"enabled\":true},{\"id\":\"p-b\",\"name\":\"B\",\"enabled\":true},{\"id\":\"p-bor\",\"name\":\"Shared\",\"enabled\":true,\"share\":{\"borrowed\":true,\"from\":\"s2\"}}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
+
+  // Batch update owned profiles succeeds
+  let body = base_codec::json_obj([
+    ("priorities", base_codec::json_obj([
+      ("p-a", base_codec::json_int(1)),
+      ("p-b", base_codec::json_int(0)),
+    ])),
+  ])
+  match (api.admin.host.call)("accounts.profiles.priorities", make_test_api_req_as("PUT", "/profiles/priorities", owner), [], body) {
+    Ok(_) => ()
+    Err(e) => panic("accounts.profiles.priorities failed: " + e.message)
+  }
+  match (mem_fs.ops().read_bytes)("/tmp/w17c2-api-test/config.json") {
+    Ok(b) => {
+      let saved = b.to_string()
+      if !saved.contains("\"priority\": 1") || !saved.contains("\"priority\": 0") {
+        panic("priorities not saved to config.json: " + saved)
+      }
+    }
+    Err(_) => panic("read config failed")
+  }
+
+  // Negative priority rejected with 400
+  let bad = base_codec::json_obj([("priorities", base_codec::json_obj([("p-a", base_codec::json_int(-1))]))])
+  match (api.admin.host.call)("accounts.profiles.priorities", make_test_api_req_as("PUT", "/profiles/priorities", owner), [], bad) {
+    Err(e) => if e.status != 400 { panic("negative priority must return 400") }
+    Ok(_) => panic("negative priority must fail")
+  }
+
+  // Borrowed profile rejected with 409
+  let bor = base_codec::json_obj([("priorities", base_codec::json_obj([("p-bor", base_codec::json_int(0))]))])
+  match (api.admin.host.call)("accounts.profiles.priorities", make_test_api_req_as("PUT", "/profiles/priorities", owner), [], bor) {
+    Err(e) => if e.status != 409 { panic("borrowed priority must return 409") }
+    Ok(_) => panic("borrowed priority must fail")
+  }
+}

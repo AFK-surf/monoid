@@ -941,7 +941,10 @@ export class MbActor {
           this.#mirror = { ...this.#mirror, unread: [] };
           this.#routing.cleared = true;
         }
-      } else if (event.type === "turnEnded") this.#routing.outcome = event.outcome;
+      } else if (event.type === "turnEnded") {
+        if (event.outcome.kind === "completed") this.#deps.turnSucceeded?.(this.key);
+        this.#routing.outcome = event.outcome;
+      }
       return;
     }
     if (event.type === "live") {
@@ -963,6 +966,7 @@ export class MbActor {
       return;
     }
     if (event.type === "turnEnded") {
+      if (event.outcome.kind === "completed") this.#deps.turnSucceeded?.(this.key);
       // What it wrote last is read (off the main thread) and told before the turn is said to be over.
       const read = ++this.#next;
       this.#reads.set(read, this.#deps.live?.turnEnded(this.key));

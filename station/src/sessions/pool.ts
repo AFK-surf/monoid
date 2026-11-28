@@ -46,6 +46,13 @@ const CROWDED_PERCENT = 80;
 /// The least weight: a profile with nothing to lose still takes a session when every other is busier.
 const MIN_WEIGHT = 0.01;
 
+/// Priority rank of an API key profile (smaller integer = higher priority; unset ranks after prioritized keys).
+export function apiKeyPriority(profile: Profile): number {
+  return typeof profile.priority === "number" && Number.isInteger(profile.priority) && profile.priority >= 0
+    ? profile.priority
+    : Number.POSITIVE_INFINITY;
+}
+
 /// Whether a subscription profile has a configured concurrency cap and has reached it.
 export function isSessionCapped(profile: Profile, cap: number | null | undefined, activeCount: number): boolean {
   if (billedPerUse(profile)) return false;
@@ -206,9 +213,18 @@ export function pickProfile(candidates: Profile[], model: string | null | undefi
   // Each profile's sessions over its weight, with the new one: the least is where it adds the least crowding.
   const share = (i: number) => (signals.load(rank[i]![0].id) + 1) / urgencies.get(i)!.weight;
   // A stable sort, as Rust's sort_by.
+  // Among billed-per-use (API key) profiles, respect user-configured priority strictly before load/recency.
   pool.sort((a, b) => {
+    const [pa, pb] = [rank[a]![0], rank[b]![0]];
+    const [billedA, billedB] = [billedPerUse(pa), billedPerUse(pb)];
+    if (billedA !== billedB) return Number(billedA) - Number(billedB);
+    if (billedA && billedB) {
+      const prioA = apiKeyPriority(pa);
+      const prioB = apiKeyPriority(pb);
+      if (prioA !== prioB) return prioA < prioB ? -1 : 1;
+    }
     const [ua, ub] = [urgencies.get(a)!, urgencies.get(b)!];
-    return Number(ua.crowded) - Number(ub.crowded) || share(a) - share(b) || signals.lastPicked(rank[a]![0].id) - signals.lastPicked(rank[b]![0].id);
+    return Number(ua.crowded) - Number(ub.crowded) || share(a) - share(b) || signals.lastPicked(pa.id) - signals.lastPicked(pb.id);
   });
   return rank[pool[0]!]![0];
 }

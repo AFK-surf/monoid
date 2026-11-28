@@ -11,13 +11,23 @@ import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
 import { type HubConfig, noProfileHere, type Profile, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
-import { availableEfforts, cheapToLeave, commonEfforts, isSessionCapped, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf } from "./pool.ts";
+import { apiKeyPriority, availableEfforts, cheapToLeave, commonEfforts, isSessionCapped, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
-import { accountRestricted, type RuntimeKind } from "../agents/runtime.ts";
+import { accountRestricted, isCreditFailure, type RuntimeKind } from "../agents/runtime.ts";
 import { accessKind, billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
 
 /// How long a profile a turn ran into the allowance of is passed over when its allowance is not read again.
 const SPENT_FOR_MS = 60 * 60 * 1000;
+/// Grace retry delays (seconds) before failing over an API key on HTTP 402 / insufficient credits, so transient
+/// provider glitches or in-progress credit top-ups (e.g. OpenRouter auto-recharge) recover without switching keys.
+export const CREDIT_RETRY_DELAYS_S = [15, 30] as const;
+/// Minimum spacing between distinct credit-failure strikes so concurrent sessions hitting one brief blip do not
+/// immediately exhaust the retry budget.
+export const CREDIT_STRIKE_MIN_GAP_MS = 10_000;
+/// Window within which consecutive credit-failure strikes accumulate; older strikes expire cleanly.
+export const CREDIT_STRIKE_WINDOW_MS = 5 * 60 * 1000;
+/// How long an API key confirmed out of credits is cooled down before being tried again automatically.
+export const CREDIT_COOLDOWN_MS = 15 * 60 * 1000;
 /// How long a profile is passed over for a runtime whose processes on it kept missing the station's tools (FB-66), unless
 /// a turn there reaches them first (`toolsReached`).
 export const TOOLS_OUT_FOR_MS = 60 * 60 * 1000;
@@ -60,6 +70,8 @@ export class AccountCapError extends Error {
 
 /// Returned by `spend` when failover only has subscription accounts at their concurrency cap.
 export type SpendPaused = { paused: "session_cap"; profile: string; profileId: string; active: number; cap: number; protection: boolean };
+/// Returned by `spend` when a billed-per-use API key hit a 402/credits error that may be transient (retry same key first).
+export type SpendRetry = { retry: number; credit: true };
 
 const withSpelling = (p: Profile): RunOn => ({ ...p, spelling: (model: string) => spelling(p, model) });
 
@@ -95,6 +107,10 @@ export class Accounts {
   /// Accounts a turn ran into the allowance of, and when: passed over until their allowance is read again, or for
   /// SPENT_FOR_MS when it is not.
   private spent = new Map<string, number>();
+  /// Consecutive 402 / insufficient-credit strikes on a billed-per-use API key before confirming failover.
+  private creditStrikes = new Map<string, { count: number; lastAt: number }>();
+  /// Billed-per-use API keys confirmed out of credits, cooled down for CREDIT_COOLDOWN_MS (or until refreshed/succeeded).
+  private creditSpent = new Map<string, number>();
   /// Models that ran into their own limit on an account (Claude Code's "You've reached your Fable limit."), by account:
   /// the model as the runtime named it, as the session ran it (null: its profile's default) and when. That model alone
   /// is passed over there, for SPENT_FOR_MS (the runtime says no refill time); the account's others run on (#4643).
@@ -208,8 +224,25 @@ export class Accounts {
   resetAllowance(id: string): void {
     const key = this.accountKey(id);
     this.spent.delete(key);
+    this.creditStrikes.delete(key);
+    this.creditSpent.delete(key);
     this.modelSpent.delete(key);
     for (const scope of ["gemini", "3p"]) this.scopeSpent.delete(`${key}\0${scope}`);
+  }
+
+  /// Clears credit-exhaustion strikes and cooldown for `id` (on successful turn, key update, or positive balance refresh).
+  clearCreditCooldown(id: string): void {
+    const key = this.accountKey(id);
+    this.creditStrikes.delete(key);
+    this.creditSpent.delete(key);
+  }
+
+  /// A turn completed on session `sessionKey`: clear any transient credit-failure strikes on its profile.
+  noteTurnSucceeded(sessionKey: string): void {
+    if (this.creditStrikes.size === 0 && this.creditSpent.size === 0) return;
+    const row = this.deps.store.getSession(sessionKey);
+    if (!row || !row.profile) return;
+    this.clearCreditCooldown(row.profile);
   }
 
   /// Whether profile `id`'s windows are split by model group (Antigravity's), so a limit its runtime names no model of
@@ -231,11 +264,17 @@ export class Accounts {
         if (health.quota?.state !== "ok" || Number(candidate.quota.checkedAt ?? 0) > Number(health.quota.checkedAt ?? 0)) health.quota = candidate.quota;
       }
     }
+    const now = this.deps.clock.currentTimeMillisUnsafe();
     const at = this.spent.get(key);
     if (at !== undefined) {
       // Read again since: what it says now counts.
       const checked = health.quota?.checkedAt;
-      if ((typeof checked === "number" && checked > at) || this.deps.clock.currentTimeMillisUnsafe() - at > SPENT_FOR_MS) this.spent.delete(key);
+      if ((typeof checked === "number" && checked > at) || now - at > SPENT_FOR_MS) this.spent.delete(key);
+      else health.spent = true;
+    }
+    const creditAt = this.creditSpent.get(key);
+    if (creditAt !== undefined) {
+      if (now - creditAt > CREDIT_COOLDOWN_MS) this.creditSpent.delete(key);
       else health.spent = true;
     }
     return health;
@@ -456,9 +495,9 @@ export class Accounts {
     const all = config.profiles.filter((p) => p.runtimes.includes(runtime));
     const workspaceCandidates = all.filter((p) => this.allows(key, p));
     // Left to the station, none of its runtime's able to run its model now: one of another runtime's that can.
-    const elsewhere = (kept: string[] | null, onlyPaid = false, avoidCrowdedCapped = false): RunOn | null => {
+    const elsewhere = (kept: string[] | null, onlyPaid = false, avoidCrowdedCapped = false, maxApiPriority?: number): RunOn | null => {
       if (!across || row.profilePinned || kept !== null || row.model === null) return null;
-      const next = this.takeAcross(key, row, null, "session taken on by another runtime's profile", quiet, onlyPaid, forceCap, avoidCrowdedCapped, excludeCapped);
+      const next = this.takeAcross(key, row, null, "session taken on by another runtime's profile", quiet, onlyPaid, forceCap, avoidCrowdedCapped, excludeCapped, maxApiPriority);
       return next ? withSpelling(next) : null;
     };
     if (workspaceCandidates.length === 0) {
@@ -512,22 +551,35 @@ export class Accounts {
         // and from a crowded paid-for account to an uncrowded one (the pool puts those last) only when that loses little
         // (`cheapToLeave`); never from one paid for already to one billed per use.
         const unavailable = (p: Profile) => quotaUnavailable(this.healthOf(p.id));
+        const higherApiPriority = (p: Profile) => !paid(current) && !paid(p) && apiKeyPriority(p) < apiKeyPriority(current);
         const better = (p: Profile) =>
           p.id !== current.id &&
           fits(p) &&
           this.can(p.id, row.model) &&
           (paid(p) === paid(current)
-            ? ((unavailable(current) && !unavailable(p)) || (!unavailable(p) && crowded(current) && !crowded(p))) && (forceCap || !capped(p))
+            ? ((unavailable(current) && !unavailable(p)) || (!unavailable(p) && crowded(current) && !crowded(p)) || higherApiPriority(p)) && (forceCap || !capped(p))
             : paid(p) && (capOf(p) === undefined || (!capped(p) && !crowded(p))));
         among = candidates.filter(better);
         // Billed per use, none of its runtime's paid for able to take it: back to another runtime's paid for that can
-        // (one `spend` or `takeAcross` left when its allowance ran out, refilled, or one added since), as above.
+        // (or a strictly higher-priority API key on another runtime when cheap to leave / fresh session), as above.
         if (among.length === 0 && !paid(current) && !holding) {
-          const moved = elsewhere(keptProfiles, true, true);
+          const curPrio = apiKeyPriority(current);
+          const model = row.model;
+          const hasHigherElsewhere =
+            across &&
+            !row.profilePinned &&
+            keptProfiles === null &&
+            model !== null &&
+            config.profiles.some(
+              (p) => !p.runtimes.includes(runtime) && billedPerUse(p) && apiKeyPriority(p) < curPrio && runs(p, model) && this.allows(key, p) && this.can(p.id, model),
+            );
+          const allowHigherKey = hasHigherElsewhere && (row.runtimeSessionId === null || this.cheapToLeave(key));
+          const moved = elsewhere(keptProfiles, true, true, allowHigherKey ? curPrio : undefined);
           if (moved) return moved;
         }
         const upgrading = (!paid(current) && among.some(paid)) || (unavailable(current) && among.some((p) => !unavailable(p)));
-        if (among.length === 0 || holding || (!upgrading && !this.cheapToLeave(key))) return withSpelling(current);
+        const freshHigherPriority = row.runtimeSessionId === null && among.some(higherApiPriority);
+        if (among.length === 0 || holding || (!upgrading && !freshHigherPriority && !this.cheapToLeave(key))) return withSpelling(current);
       }
     } else {
       // It goes to those that can run it now; none can: to those that at least sign in (it waits for their refill).
@@ -634,27 +686,53 @@ export class Accounts {
   /// where it was moved. `model`: the model whose own limit it was, as the runtime named it (runtime.ts `modelLimitOf`),
   /// which alone is passed over on that account, its other models still run there (#4643). The names of the one left and
   /// the one taken when it moved; null when it is kept to its profile or none other can.
-  spend(key: string, ranOn: string | null, model: string | null = null): [string, string] | SpendPaused | null {
+  spend(key: string, ranOn: string | null, model: string | null = null, message = ""): [string, string] | SpendPaused | SpendRetry | null {
     const { store } = this.deps;
     const row = store.getSession(key);
     if (!row) throw new Error(`unknown session ${key}`);
     const left = ranOn ?? row.profile;
     const config = this.deps.config();
     const now = this.deps.clock.currentTimeMillisUnsafe();
-    const ran = row.model ?? config.profiles.find((p) => p.id === left)?.model ?? null;
-    const spendModel = (named: string) => this.modelSpent.set(this.accountKey(left), [...(this.modelSpent.get(this.accountKey(left)) ?? []), { named, ran, at: now }]);
-    if (model !== null) spendModel(model);
-    else {
-      // Its words name no model (Antigravity's "Individual quota reached"): the model's own week (`scoped`, a Pro
-      // account's Argon) when that is what is used up, else the model's group on an account whose windows are split by
-      // group, else the account.
-      const q = this.healthOf(left).quota;
-      const fresh = (w: any) => (typeof w?.resetsAt === "number" && w.resetsAt <= now ? 0 : Number(w?.usedPercent) || 0);
-      const own = ran !== null && q?.state === "ok" && Array.isArray(q.scoped) ? q.scoped.find((w: any) => ownedBy(w, ran)) : undefined;
-      const baseUsed = Math.max(0, ...windowsOf(this.quotaForModel(left, q, ran)).map(fresh));
-      if (own && (fresh(own) >= 100 || (fresh(own) > baseUsed && baseUsed < 90))) spendModel(own.scope as string);
-      else if (this.hasAgyScopes(left, q)) this.scopeSpent.set(`${this.accountKey(left)}\0${agyScopeForModel(ran)}`, now);
-      else this.spent.set(this.accountKey(left), now);
+    const leftProfile = config.profiles.find((p) => p.id === left);
+    const creditErr = model === null && leftProfile !== undefined && billedPerUse(leftProfile) && message !== "" && isCreditFailure(message);
+    if (creditErr) {
+      const acctKey = this.accountKey(left);
+      const alreadySpentAt = this.creditSpent.get(acctKey);
+      const alreadyDepleted = alreadySpentAt !== undefined && now - alreadySpentAt <= CREDIT_COOLDOWN_MS;
+      if (!alreadyDepleted) {
+        const prev = this.creditStrikes.get(acctKey);
+        if (!prev || now - prev.lastAt > CREDIT_STRIKE_WINDOW_MS) {
+          this.creditStrikes.set(acctKey, { count: 1, lastAt: now });
+          return { retry: CREDIT_RETRY_DELAYS_S[0], credit: true };
+        }
+        if (now - prev.lastAt < CREDIT_STRIKE_MIN_GAP_MS) {
+          const idx = Math.min(prev.count - 1, CREDIT_RETRY_DELAYS_S.length - 1);
+          return { retry: CREDIT_RETRY_DELAYS_S[idx]!, credit: true };
+        }
+        if (prev.count < CREDIT_RETRY_DELAYS_S.length) {
+          const count = prev.count + 1;
+          this.creditStrikes.set(acctKey, { count, lastAt: now });
+          return { retry: CREDIT_RETRY_DELAYS_S[count - 1]!, credit: true };
+        }
+        this.creditStrikes.delete(acctKey);
+        this.creditSpent.set(acctKey, now);
+      }
+    } else {
+      const ran = row.model ?? leftProfile?.model ?? null;
+      const spendModel = (named: string) => this.modelSpent.set(this.accountKey(left), [...(this.modelSpent.get(this.accountKey(left)) ?? []), { named, ran, at: now }]);
+      if (model !== null) spendModel(model);
+      else {
+        // Its words name no model (Antigravity's "Individual quota reached"): the model's own week (`scoped`, a Pro
+        // account's Argon) when that is what is used up, else the model's group on an account whose windows are split by
+        // group, else the account.
+        const q = this.healthOf(left).quota;
+        const fresh = (w: any) => (typeof w?.resetsAt === "number" && w.resetsAt <= now ? 0 : Number(w?.usedPercent) || 0);
+        const own = ran !== null && q?.state === "ok" && Array.isArray(q.scoped) ? q.scoped.find((w: any) => ownedBy(w, ran)) : undefined;
+        const baseUsed = Math.max(0, ...windowsOf(this.quotaForModel(left, q, ran)).map(fresh));
+        if (own && (fresh(own) >= 100 || (fresh(own) > baseUsed && baseUsed < 90))) spendModel(own.scope as string);
+        else if (this.hasAgyScopes(left, q)) this.scopeSpent.set(`${this.accountKey(left)}\0${agyScopeForModel(ran)}`, now);
+        else this.spent.set(this.accountKey(left), now);
+      }
     }
     const name = (id: string) => config.profiles.find((p) => p.id === id)?.name ?? id;
     if (row.profile !== left) return [name(left), name(row.profile)];
@@ -783,7 +861,7 @@ export class Accounts {
   /// profile taken; null when none can.
   /// `avoidCrowdedCapped`: none with a concurrency cap whose windows for the model are crowded, as `runOn` leaves for
   /// one paid for only then.
-  private takeAcross(key: string, row: SessionRow, left: string | null, said: string, quiet: boolean, onlyPaid = false, forceCap = false, avoidCrowdedCapped = false, excludeCapped?: ReadonlySet<string>): Profile | null {
+  private takeAcross(key: string, row: SessionRow, left: string | null, said: string, quiet: boolean, onlyPaid = false, forceCap = false, avoidCrowdedCapped = false, excludeCapped?: ReadonlySet<string>, maxApiPriority?: number): Profile | null {
     const runtime = runtimeNamed(row.runtime);
     const model = row.model;
     if (!runtime || model === null || row.speed === "ultrafast") return null;
@@ -793,8 +871,9 @@ export class Accounts {
     // (the runtime it would run there: another that runs the model, one whose processes there kept missing the station's
     // tools passed over, FB-66)
     const targetOf = (p: Profile) => p.runtimes.find((r) => r !== runtime && !this.toolsOutOf(p.id, r));
+    const tierOk = (p: Profile) => !onlyPaid || !billedPerUse(p) || (maxApiPriority !== undefined && apiKeyPriority(p) < maxApiPriority);
     const matching = config.profiles.filter(
-      (p) => !p.runtimes.includes(runtime) && (!onlyPaid || !billedPerUse(p)) && runs(p, model) && targetOf(p) !== undefined && this.allows(key, p) && this.can(p.id, model),
+      (p) => !p.runtimes.includes(runtime) && tierOk(p) && runs(p, model) && targetOf(p) !== undefined && this.allows(key, p) && this.can(p.id, model),
     );
     if (matching.length === 0) return null;
     const active = forceCap ? null : this.activeMap(key);
@@ -854,6 +933,8 @@ export class Accounts {
     const quota = this.modelQuota(id, this.healthOf(id).quota, model);
     const full = windowsOf(quota).filter((w) => Number(w.usedPercent) >= 100 && typeof w.resetsAt === "number" && w.resetsAt > now);
     if (full.length > 0) return Math.max(...full.map((w) => w.resetsAt as number));
+    const creditAt = this.creditSpent.get(this.accountKey(id));
+    if (creditAt !== undefined) return creditAt + CREDIT_COOLDOWN_MS;
     return (this.spent.get(this.accountKey(id)) ?? this.scopeSpentAt(id, model) ?? this.modelSpentAt(id, model) ?? since) + SPENT_FOR_MS;
   }
 

@@ -129,6 +129,11 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
         throw new Error(`profile ${p.id}: maxConcurrentSessions must be a non-negative integer`);
       }
     }
+    if (p.priority !== undefined && p.priority !== null) {
+      if (typeof p.priority !== "number" || !Number.isInteger(p.priority) || p.priority < 0) {
+        throw new Error(`profile ${p.id}: priority must be a non-negative integer`);
+      }
+    }
     if (p.models !== undefined && p.models !== null && (!Array.isArray(p.models) || p.models.some((m: unknown) => typeof m !== "string"))) {
       throw new Error("invalid type: expected a sequence of strings");
     }

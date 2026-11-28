@@ -363,7 +363,7 @@ export function profileRowKey(): string {
 /// station's decorated profile: what a station's rows keep of each (#profileRowsMade).
 const PROFILE_ROW_FIELDS = [
   "id", "name", "email", "runtime", "access", "enabled", "share", "trouble", "checkText", "checkTone", "usedBy", "serves", "workspaces", "machine",
-  "providerMark", "usesText", "kindText", "planText", "quota", "shareable",
+  "providerMark", "usesText", "kindText", "planText", "priority", "quota", "shareable",
 ] as const;
 /// Of an allowance, what a row draws (RowQuota), its windows' `resetsAt` beside (what its refills are said of at read).
 const ROW_QUOTA_FIELDS = ["state", "detail", "creditsText", "windows"] as const;

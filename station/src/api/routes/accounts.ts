@@ -131,13 +131,21 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         return ok(await view(r));
       }),
     ),
+    route("PUT", /^\/*profiles\/+priorities\/*$/, (r) =>
+      answer(async (a) => {
+        await a.putPriorities(input(r).priorities, r.viewer, r.lang);
+        return ok(await view(r));
+      }),
+    ),
     route("PUT", /^\/*profiles\/+([^/]+)\/*$/, (r, [id]) =>
       answer(async (a) => {
         const profile = segment(id!);
-        await a.putProfile(profile, input(r), r.viewer, r.lang);
+        const body = input(r);
+        await a.putProfile(profile, body, r.viewer, r.lang);
         const answered = ok(await view(r));
-        // Its new state is reported once known.
-        void a.check(profile).catch(() => {});
+        // Its new state is reported once known (skip external check when only priority changed).
+        const keys = Object.keys(body);
+        if (!(keys.length === 1 && keys[0] === "priority")) void a.check(profile).catch(() => {});
         return answered;
       }),
     ),

@@ -592,6 +592,7 @@ fn api_env(runtime : RuntimeKind, key : String, model : Option[String], via : Vi
       withheld: base.withheld,
       max_concurrent_sessions: base.max_concurrent_sessions,
       direct_quota: base.direct_quota,
+      priority: base.priority,
     }
     match dsh_route(probe) {
       None => return []
@@ -623,6 +624,7 @@ fn api_env(runtime : RuntimeKind, key : String, model : Option[String], via : Vi
       withheld: base.withheld,
       max_concurrent_sessions: base.max_concurrent_sessions,
       direct_quota: base.direct_quota,
+      priority: base.priority,
     }
     match pi_route(probe) {
       None => return []

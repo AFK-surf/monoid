@@ -252,34 +252,51 @@ export function workspaceProfiles(stations: J[]): J {
       usedCount: Array.isArray(p.usedBy) ? p.usedBy.length : 0,
     });
   }
-  // By kind of account; in each, what needs a look first, then by name.
+  // By kind of account; for API keys, follow explicit priority (unset last) then name so user-defined priority order is
+  // never jumped by transient warnings; in other kinds, what needs a look first, then by name.
   // Not localeCompare: Hermes on Android asks Java for it, which the app does not carry (it aborts the app).
   const byName = (a: J, b: J) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
-  items.sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || Number(b.look) - Number(a.look) || byName(a, b));
+  const keyPrio = (item: J) => {
+    const n = item?.profile?.priority;
+    return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
+  };
+  items.sort((a, b) => {
+    const byGroup = GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group);
+    if (byGroup !== 0) return byGroup;
+    if (a.group === "key") {
+      const pa = keyPrio(a);
+      const pb = keyPrio(b);
+      if (pa !== pb) return pa < pb ? -1 : 1;
+      return byName(a, b);
+    }
+    return Number(b.look) - Number(a.look) || byName(a, b);
+  });
   return { items, attention: items.filter((e) => e.look).length, wait: waitNote(waiting, [], items.length === 0) };
 }
 
-/// A station's profiles by account kind; those needing a look come first within their kind.
+/// A station's profiles by account kind; API keys stay in explicit priority order, while other kinds put those needing a look first.
 export function stationProfileSummary(overview: J, station: J, byId: Map<string, J>): { profileGroups: J[]; profileStates: Record<string, J> } {
   const profiles = listedProfiles(overview, station);
   const profileStates: Record<string, J> = {};
-  const groups = new Map<string, { group: string; title: string; troubled: string[]; fine: string[] }>();
+  const groups = new Map<string, { group: string; title: string; troubled: string[]; fine: string[]; ordered: string[]; attention: number }>();
   for (const p of profiles) {
     if (!isObject(p) || typeof p.id !== "string") continue;
     const kind = group(p);
     let g = groups.get(kind);
     if (!g) {
-      g = { group: kind, title: groupTitle(kind), troubled: [], fine: [] };
+      g = { group: kind, title: groupTitle(kind), troubled: [], fine: [], ordered: [], attention: 0 };
       groups.set(kind, g);
     }
     const { usable, awayName } = profileAvailability(station, p, byId);
     const { state, look } = stateOf(usable, awayName, p, null);
     if (state !== null) profileStates[p.id] = state;
-    (look ? g.troubled : g.fine).push(p.id);
+    if (look) g.attention++;
+    if (kind === "key") g.ordered.push(p.id);
+    else (look ? g.troubled : g.fine).push(p.id);
   }
   const profileGroups = GROUPS.flatMap((kind) => {
     const g = groups.get(kind);
-    return g ? [{ group: g.group, title: g.title, profiles: [...g.troubled, ...g.fine], attention: g.troubled.length }] : [];
+    return g ? [{ group: g.group, title: g.title, profiles: kind === "key" ? g.ordered : [...g.troubled, ...g.fine], attention: g.attention }] : [];
   });
   return { profileGroups, profileStates };
 }

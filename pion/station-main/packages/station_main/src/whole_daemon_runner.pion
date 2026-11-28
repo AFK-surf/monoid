@@ -1534,6 +1534,13 @@ pub fn resolve_authorized_profile(
             Some(base_codec::Json::Bool(b)) => b
             _ => false
           }
+          let priority : Option[Int] = match base_codec::json_get(p, "priority") {
+            Some(base_codec::Json::Num(n, _)) => {
+              let v = n.to_int()
+              if v.to_double() == n && v >= 0 { Some(v) } else { None }
+            }
+            _ => None
+          }
           // Full `access` object parsing (`kind`, `key`, `provider`, `endpoint`, `protocol`, `service`, `login`).
           let mut access_kind = station_drivers::AccessKind::Env
           let mut access_key = ""
@@ -1612,6 +1619,7 @@ pub fn resolve_authorized_profile(
             withheld: withheld,
             max_concurrent_sessions: max_conc,
             direct_quota: direct_quota,
+            priority: priority,
           }
           // Verify `runtime_kind` is offered by `runtimes[]` (if present) or `station_drivers::profile_runtimes(prof)`.
           let mut rt_offered = false

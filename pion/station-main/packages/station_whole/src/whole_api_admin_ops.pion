@@ -536,6 +536,18 @@ fn dispatch_accounts_op(
         }
         Some(_) => return Err(station_api::ApiError::new(400, "maxConcurrentSessions must be an integer or null"))
       }
+      match base_codec::json_get(body, "priority") {
+        None => ()
+        Some(base_codec::Json::Null) => entry = json_obj_set(entry, "priority", None)
+        Some(base_codec::Json::Num(d, _)) => {
+          let n = d.to_int()
+          if n.to_double() != d || n < 0 {
+            return Err(station_api::ApiError::new(400, "priority must be a non-negative integer or null"))
+          }
+          entry = json_obj_set(entry, "priority", Some(base_codec::json_int(n)))
+        }
+        Some(_) => return Err(station_api::ApiError::new(400, "priority must be a non-negative integer or null"))
+      }
       match base_codec::json_get(body, "models") {
         None => ()
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "models", None)
@@ -648,6 +660,72 @@ fn dispatch_accounts_op(
           ("id", base_codec::json_str(id)),
           ("profile", updated_view),
         ])))
+      }
+      Err(e) => return Some(Err(e))
+    }
+  }
+
+  if op == "accounts.profiles.priorities" {
+    if !req.viewer.manages_station() {
+      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can manage profiles")))
+    }
+    let prios = match base_codec::json_get(body, "priorities") {
+      Some(base_codec::Json::Obj(fs)) => fs
+      _ => return Some(Err(station_api::ApiError::new(400, "priorities must be an object")))
+    }
+    let parsed : Array[(String, Option[Int])] = []
+    for i in 0..<prios.length() {
+      let (pid, pv) = prios[i]
+      match pv {
+        base_codec::Json::Null => parsed.push((pid, None))
+        base_codec::Json::Num(d, _) => {
+          let n = d.to_int()
+          if n.to_double() != d || n < 0 {
+            return Some(Err(station_api::ApiError::new(400, "priority for " + pid + " must be a non-negative integer or null")))
+          }
+          parsed.push((pid, Some(n)))
+        }
+        _ => return Some(Err(station_api::ApiError::new(400, "priority for " + pid + " must be a non-negative integer or null")))
+      }
+    }
+    if parsed.length() == 0 {
+      return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    }
+    match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      let cur = read_profiles_array(raw)
+      for pi in 0..<parsed.length() {
+        let (pid, _) = parsed[pi]
+        let idx = find_profile_index(cur, pid)
+        if idx < 0 {
+          return Err(station_api::ApiError::new(404, "unknown profile " + pid))
+        }
+        if is_borrowed_profile(cur[idx]) {
+          return Err(station_api::ApiError::new(409, "cannot edit a shared profile owned by another station"))
+        }
+      }
+      let next : Array[base_codec::Json] = []
+      for i in 0..<cur.length() {
+        let mut entry = cur[i]
+        let eid = match json_field_str(entry, "id") {
+          Some(s) => s
+          None => ""
+        }
+        for pi in 0..<parsed.length() {
+          let (pid, pval) = parsed[pi]
+          if pid == eid {
+            entry = match pval {
+              Some(n) => json_obj_set(entry, "priority", Some(base_codec::json_int(n)))
+              None => json_obj_set(entry, "priority", None)
+            }
+          }
+        }
+        next.push(entry)
+      }
+      Ok(json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))))
+    }) {
+      Ok(_) => {
+        hooks_notify_overview(hooks, "profiles")
+        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
       }
       Err(e) => return Some(Err(e))
     }

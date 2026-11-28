@@ -29,18 +29,106 @@ pub fn nav_item_node(
   foot_capsule? : Double,
   loc~ : SourceLoc,
 ) -> Unit {
+  nav_item_node_impl(
+    parent,
+    at,
+    on,
+    label,
+    press,
+    mark,
+    title,
+    end?,
+    lines?,
+    keep_lines~,
+    more~,
+    foot?,
+    foot_on~,
+    foot_capsule?,
+    None,
+    fn() { false },
+    loc,
+  )
+}
+
+///|
+/// As `nav_item_node`, with optional context menu (`on_menu`) and extra vertical room (`roomy`) for inline buttons.
+#callsite(autofill(loc))
+pub fn nav_item_roomy_node(
+  parent : @view.View,
+  at : ListAt,
+  on : () -> Bool,
+  label : () -> String,
+  press : (@view.View) -> Unit,
+  mark : (@view.View) -> Unit,
+  title : (@view.View) -> Unit,
+  end? : (@view.View) -> Unit,
+  lines? : (@view.View) -> Unit,
+  keep_lines? : Int = 0,
+  more? : () -> Bool = fn() { false },
+  foot? : (@view.View) -> Unit,
+  foot_on? : () -> Bool = fn() { true },
+  foot_capsule? : Double,
+  on_menu? : (@view.Menu) -> Unit,
+  roomy? : () -> Bool = fn() { false },
+  loc~ : SourceLoc,
+) -> Unit {
+  nav_item_node_impl(
+    parent,
+    at,
+    on,
+    label,
+    press,
+    mark,
+    title,
+    end?,
+    lines?,
+    keep_lines~,
+    more~,
+    foot?,
+    foot_on~,
+    foot_capsule?,
+    on_menu,
+    roomy,
+    loc,
+  )
+}
+
+///|
+fn nav_item_node_impl(
+  parent : @view.View,
+  at : ListAt,
+  on : () -> Bool,
+  label : () -> String,
+  press : (@view.View) -> Unit,
+  mark : (@view.View) -> Unit,
+  title : (@view.View) -> Unit,
+  end? : (@view.View) -> Unit,
+  lines? : (@view.View) -> Unit,
+  keep_lines~ : Int,
+  more~ : () -> Bool,
+  foot? : (@view.View) -> Unit,
+  foot_on~ : () -> Bool,
+  foot_capsule? : Double,
+  on_menu : ((@view.Menu) -> Unit)?,
+  roomy : () -> Bool,
+  loc : SourceLoc,
+) -> Unit {
   parent.box(made_for=loc, fn(o) {
     // (rows that keep room for lines under the title stand as cards: 6 apart, so two lit at once never read as one)
     style_node(o, fn() {
       if !more() {
         nav_item_last
-      } else if keep_lines > 0 {
+      } else if keep_lines > 0 || roomy() {
         nav_item_card_more
       } else {
         list_more(at)
       }
     })
     @headless.button(o, label, press, fn(r, _) {
+      match on_menu {
+        Some(f) => r.on_menu(f) |> ignore
+        None => ()
+      }
       style_node(r, fn() {
         let l = theme().chat_list
         // (a capsule on its last line kept as far in from its foot corner as one of its height is from a corner)
@@ -49,7 +137,12 @@ pub fn nav_item_node(
             let bottom = @ui.capsule_in(row_corner, h) - (l.meta_h - h) / 2.0
             l.item.then(@ui.style(pb=room(bottom)))
           }
-          _ => l.item
+          _ =>
+            if roomy() {
+              l.item.then(nav_item_roomy_pad)
+            } else {
+              l.item
+            }
         }
         item.then(list_row_in(at))
       })
@@ -213,6 +306,11 @@ let nav_item_last : @ui.Style = @ui.css("w=Full")
 // kept across runs: a value (no field of it changes)
 // (pb: S1_5, 6 under a card-high row with another under it)
 let nav_item_card_more : @ui.Style = @ui.css("w=Full pb=S1_5")
+
+///|
+// kept across runs: a value (no field of it changes)
+// (py: S2, 8 above and below so inline icon controls keep >= 36pt vertical press room)
+let nav_item_roomy_pad : @ui.Style = @ui.css("py=S2")
 
 ///|
 /// What stands at its first line's end, 5 apart, kept whole.

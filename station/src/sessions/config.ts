@@ -38,6 +38,8 @@ export type Profile = RuntimeProfile & {
   maxConcurrentSessions?: number;
   /// Whether this profile is currently in new-account protection (auto-set on new subscription sign-in).
   newAccountProtection?: boolean;
+  /// User-configured priority rank for API key profiles (non-negative integer, smaller = higher priority).
+  priority?: number;
 };
 
 export type ConnectMode = "multi-session" | "single-session";
@@ -128,9 +130,14 @@ export function hubConfig(raw: any, dataDir: string, found: (id: string) => read
       .filter((m: string) => m !== "" && !seen.has(m) && (seen.add(m), true));
     const base: RuntimeProfile = { ...p, home: under(dataDir, String(p.home ?? "")) };
     delete (base as any).maxConcurrentSessions;
+    delete (base as any).priority;
     const maxConcurrentSessions =
       typeof p.maxConcurrentSessions === "number" && Number.isInteger(p.maxConcurrentSessions) && p.maxConcurrentSessions > 0
         ? p.maxConcurrentSessions
+        : undefined;
+    const priority =
+      typeof p.priority === "number" && Number.isInteger(p.priority) && p.priority >= 0
+        ? p.priority
         : undefined;
     const allRuntimes = profileRuntimes(base);
     const runtimes = allRuntimes.filter((r) => !disabledSet.has(r));
@@ -160,6 +167,7 @@ export function hubConfig(raw: any, dataDir: string, found: (id: string) => read
       ...(Array.isArray(p.withheld) ? { withheld: p.withheld.filter((w: unknown): w is string => typeof w === "string" && w !== "") } : {}),
       ...(maxConcurrentSessions !== undefined ? { maxConcurrentSessions } : {}),
       ...(p.newAccountProtection === true && maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
+      ...(priority !== undefined ? { priority } : {}),
     };
   });
   const connects: Connect[] = (Array.isArray(raw?.connects) ? raw.connects : []).map((c: any): Connect => {

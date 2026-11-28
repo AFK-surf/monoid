@@ -231,3 +231,30 @@ pub fn list_heading_node(parent : @view.View, label : () -> String, at : ListAt,
   })
   |> ignore
 }
+
+///|
+/// As `list_heading_node`, with trailing `ends` controls aligned at the end of the heading line.
+#callsite(autofill(loc))
+pub fn list_heading_with_ends_node(
+  parent : @view.View,
+  label : () -> String,
+  at : ListAt,
+  ends : (@view.View) -> Unit,
+  loc~ : SourceLoc,
+) -> Unit {
+  parent.box(made_for=loc, fn(h) {
+    style_node(h, fn() { theme().chat_list.heading.then(list_heading_in(at)) })
+    h.row(Is(true)).gap(Is(8.0)).lies_along(Is(Between)).lines_up(Is(Some(Middle))) |> ignore
+    h.box(fn(w) {
+      w.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+      words_node(w, label, fn() { theme().chat_list.heading_words.then(in_lines) }) |> ignore
+    })
+    |> ignore
+    h.box(fn(e) {
+      e.row(Is(true)).gap(Is(6.0)).lines_up(Is(Some(Middle))) |> ignore
+      ends(e)
+    })
+    |> ignore
+  })
+  |> ignore
+}

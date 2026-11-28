@@ -169,6 +169,7 @@ export const PARAMS: Record<string, string> = {
   "profile.add": "runtime?:string access?:json",
   "profile.useMachineLogin": "runtime?:string",
   "profile.put": "id:string input?:json",
+  "profile.setPriorities": "priorities:json",
   "profile.addModel": "id:string model:string",
   "profile.delete": "id:string",
   "profile.share": "id:string on?:boolean allow?:strings allowAuto?:boolean among?:strings",
@@ -687,6 +688,8 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("POST", () => "/profiles/machine", p.pick(["runtime"]), OVERVIEW);
     case "profile.put":
       return op("PUT", () => `/profiles/${p.at("id")}`, profileInput(p.has("input") ? p.v.input : {}), OVERVIEW);
+    case "profile.setPriorities":
+      return op("PUT", () => "/profiles/priorities", { priorities: p.v.priorities }, OVERVIEW);
     case "profile.addModel":
       return op("PUT", () => `/profiles/${p.at("id")}`, { addModel: p.word("model") ?? "" }, OVERVIEW);
     case "profile.delete":

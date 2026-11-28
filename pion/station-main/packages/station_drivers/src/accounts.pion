@@ -827,6 +827,13 @@ fn effective_urgency(p : Profile, h : ProfileHealth, signals : PoolSignals) -> U
   u
 }
 
+pub fn api_key_priority(p : Profile) -> Int {
+  match p.priority {
+    Some(n) if n >= 0 => n
+    _ => 2147483647
+  }
+}
+
 fn rank_better(
   candidates : Array[Profile],
   healths : Array[ProfileHealth],
@@ -836,6 +843,18 @@ fn rank_better(
 ) -> Bool {
   let pa = candidates[a]
   let pb = candidates[b]
+  let ba = billed_per_use(pa)
+  let bb = billed_per_use(pb)
+  if ba != bb {
+    return !ba
+  }
+  if ba && bb {
+    let prio_a = api_key_priority(pa)
+    let prio_b = api_key_priority(pb)
+    if prio_a != prio_b {
+      return prio_a < prio_b
+    }
+  }
   let ua = effective_urgency(pa, healths[a], signals)
   let ub = effective_urgency(pb, healths[b], signals)
   if ua.crowded != ub.crowded {
