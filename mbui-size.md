@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7e278e37d](https://github.com/AFK-surf/monoid/commit/7e278e37d1bcb8ce5bb932a1dff5a23457a71c26) feat(pion-station): add a worker pool for blocking | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [85079502c](https://github.com/AFK-surf/monoid/commit/85079502c52d67543affa50ab1593cbaab799a89) feat(station): default every target to Pion on bet | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [e144b0647](https://github.com/AFK-surf/monoid/commit/e144b0647c85456c411336f65692397e87e4426a) fix(pion-station): adopt Node mirror manifests and | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
 | [5e4c0c8cf](https://github.com/AFK-surf/monoid/commit/5e4c0c8cfb37328155d85b6f9e5d67637ec759ac) fix(ui): render viewer_bar_node back button as an  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4aea5e67e](https://github.com/AFK-surf/monoid/commit/4aea5e67e3a9184e63cd82c656bae08e284f700b) fix(cloud): bound outbox SQL parameters in Directo | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [c97d49e05](https://github.com/AFK-surf/monoid/commit/c97d49e05cf021d3516201d72e72e8eafffd1da7) fix(core): handle Windows drives, case-insensitive | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [269c4cba6](https://github.com/AFK-surf/monoid/commit/269c4cba638fbfdaa84cbe18f129aaccf48c7265) fix(ci): strip blank-line Co-authored-by footer in | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
-| [ea56d045a](https://github.com/AFK-surf/monoid/commit/ea56d045a4bcdd8950b5a445dc17d3d004dd2e24) perf(core): batch existing thread reads in Session | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7e278e37d](https://github.com/AFK-surf/monoid/commit/7e278e37d1bcb8ce5bb932a1dff5a23457a71c26) feat(pion-station): add a worker pool for blocking | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.89 |
 | [85079502c](https://github.com/AFK-surf/monoid/commit/85079502c52d67543affa50ab1593cbaab799a89) feat(station): default every target to Pion on bet | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.7 |
 | [e144b0647](https://github.com/AFK-surf/monoid/commit/e144b0647c85456c411336f65692397e87e4426a) fix(pion-station): adopt Node mirror manifests and | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.07 |
 | [5e4c0c8cf](https://github.com/AFK-surf/monoid/commit/5e4c0c8cfb37328155d85b6f9e5d67637ec759ac) fix(ui): render viewer_bar_node back button as an  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.75 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4aea5e67e](https://github.com/AFK-surf/monoid/commit/4aea5e67e3a9184e63cd82c656bae08e284f700b) fix(cloud): bound outbox SQL parameters in Directo | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.71 |
 | [c97d49e05](https://github.com/AFK-surf/monoid/commit/c97d49e05cf021d3516201d72e72e8eafffd1da7) fix(core): handle Windows drives, case-insensitive | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.8 |
 | [269c4cba6](https://github.com/AFK-surf/monoid/commit/269c4cba638fbfdaa84cbe18f129aaccf48c7265) fix(ci): strip blank-line Co-authored-by footer in | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.49 |
-| [ea56d045a](https://github.com/AFK-surf/monoid/commit/ea56d045a4bcdd8950b5a445dc17d3d004dd2e24) perf(core): batch existing thread reads in Session | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.49 |
