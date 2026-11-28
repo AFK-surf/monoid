@@ -5,7 +5,7 @@
 // - Frame cap: both SSE events and non-SSE JSON responses enforce a 4 MiB byte cap before
 //   `truncate_content` (bounding station memory on single-threaded Pion).
 // - ZERO `await_call` / ZERO `host_shim::wait` on any HTTP/MCP path.
-// - Disjoint `station_sys` event_id range: `[12 << 32, 13 << 32)` (`51539607552L ..< 55834574848L`).
+// - Disjoint `station_sys` event_id range: `[16 << 32, 17 << 32)` (`68719476736L ..< 73014444032L`).
 // - Disjoint `MuxToken::Tagged` kinds on `ctx.mux_role`: `5300..5309`.
 
 import "base_codec"
@@ -17,9 +17,9 @@ import "station_http"
 import "station_sys"
 import "station_tools"
 
-/// Disjoint `station_sys` event_id segment for Managed MCP stdio child processes (`[12 << 32, 13 << 32)`).
-pub let MANAGED_MCP_EVENT_BASE : Int64 = 51539607552L
-pub let MANAGED_MCP_EVENT_END : Int64 = 55834574848L
+/// Disjoint `station_sys` event_id segment for Managed MCP stdio child processes (`[16 << 32, 17 << 32)`).
+pub let MANAGED_MCP_EVENT_BASE : Int64 = 68719476736L
+pub let MANAGED_MCP_EVENT_END : Int64 = 73014444032L
 
 /// Strict half-open interval check for Managed MCP `station_sys` events.
 pub fn is_managed_mcp_event(ev_id : Int64) -> Bool {

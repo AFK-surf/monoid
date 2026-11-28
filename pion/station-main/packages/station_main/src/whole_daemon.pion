@@ -1841,6 +1841,7 @@ struct WholeRuntimeState {
   terminals : station_whole::TerminalsOsRuntime
   logins : station_whole::LoginsOsRuntime
   browser : station_whole::BrowserOsManager
+  dsb : station_whole::DeviceScreenBrowserRuntime
   connects : station_whole::ConnectsOsRuntime
   managed_mcp : station_whole::ManagedMcpRuntime
   upkeep : AsyncUpkeepRunner
@@ -7794,7 +7795,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       live_runners_cell[0] = Some(live_runners)
       let now0 = host_shim::now_ms()
       let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
-      wire_whole_core_runtime_hooks(ctx, core, logins, browser, seen_members, managed_mcp=Some(managed_mcp))
+      let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, browser, seen_members, managed_mcp=Some(managed_mcp))
       let upkeep = AsyncUpkeepRunner::new(ctx.data, ctx.sep, core.agents.jobs.fs, host_shim::now_ms())
       state_opt = Some(WholeRuntimeState::{
         core: core,
@@ -7803,6 +7804,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         terminals: terminals,
         logins: logins,
         browser: browser,
+        dsb: dsb,
         connects: connects,
         managed_mcp: managed_mcp,
         upkeep: upkeep,
@@ -9298,6 +9300,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           let _ = st.terminals.tick(now)
           let _ = st.logins.tick(now)
           let _ = st.browser.tick(now)
+          let _ = st.dsb.tick(st.core.store, st.core.agents, st.core.api.events, st.core.api.hooks, wall)
           let _ = st.connects.tick(now)
           // `#8886`: poll `PeerChangeNotifier` and `CommaUnreadRetry` due retries.
           let comma_due = st.connects.comma_poll_unread_due(wall)
@@ -9681,6 +9684,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           let _ = st.managed_mcp.drain_kills_with_hub(ctx.edge_hub, max_ms=500L)
           st.connects.stop()
           st.upkeep.shutdown()
+          st.dsb.shutdown()
           st.browser.stop_all()
           let _ = st.browser.drain_kills_with_hub(max_ms=500L)
           st.terminals.stop_all()

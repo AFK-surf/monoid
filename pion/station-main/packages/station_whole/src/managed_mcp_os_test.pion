@@ -1,5 +1,5 @@
 // Unit tests for Wave 17E-4A Managed MCP runtime (`managed_mcp_os.pion`):
-// - Disjoint `event_id` `[12<<32, 13<<32)` & `MuxToken::Tagged` `5300..5309` boundaries
+// - Disjoint `event_id` `[16<<32, 17<<32)` & `MuxToken::Tagged` `5300..5309` boundaries
 // - Stdio JSON-RPC 2.0 state machine (`clean_env` + `agentEnv`, chunked framing, pagination, exposed names, view masking, tools/call, `list_changed` incl. queued refresh, crash reason & redaction, backoff, SIGTERM->SIGKILL)
 // - Streamable HTTP (strict `Notifying` serialization, `Mcp-Session-Id`, view masking, SSE `tools/call` + `list_changed`, 15m call budget, call timeout + orphaned stream close, `RefreshingTools` fail-safe, OLD-cfg DELETE, shutdown DELETE, disconnect cancel, `agentEnv` HTTPS proxy + `NO_PROXY`, multi-POST cancellation)
 // - Legacy HTTP+SSE (root/relative/`//host` URL resolution, no 60s idle `stallMs`, streaming UTF-8 + per-event 4 MiB cap, `tools/call` over GET SSE stream, drop/reconnect, immediate handshake POST 500 failure)
@@ -123,8 +123,8 @@ fn mock_shell_done_err(msg : String) -> host_shim::ShellDone {
   }
 }
 
-test "w17e4a: event_id [12<<32, 13<<32) and MuxToken 5300..5309 strict boundaries" {
-  if MANAGED_MCP_EVENT_BASE != 51539607552L || MANAGED_MCP_EVENT_END != 55834574848L {
+test "w17e4a: event_id [16<<32, 17<<32) and MuxToken 5300..5309 strict boundaries" {
+  if MANAGED_MCP_EVENT_BASE != 68719476736L || MANAGED_MCP_EVENT_END != 73014444032L {
     panic("MANAGED_MCP_EVENT_BASE/END mismatch")
   }
   if is_managed_mcp_event(MANAGED_MCP_EVENT_BASE - 1L) || !is_managed_mcp_event(MANAGED_MCP_EVENT_BASE) {
