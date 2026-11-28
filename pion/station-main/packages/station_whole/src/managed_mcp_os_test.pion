@@ -1,0 +1,1055 @@
+// Unit tests for Wave 17E-4A Managed MCP runtime (`managed_mcp_os.pion`):
+// - Disjoint `event_id` `[16<<32, 17<<32)` & `MuxToken::Tagged` `5300..5309` boundaries
+// - Stdio JSON-RPC 2.0 state machine (`clean_env` + `agentEnv`, chunked framing, pagination, exposed names, view masking, tools/call, `list_changed` incl. queued refresh, crash reason & redaction, backoff, SIGTERM->SIGKILL)
+// - Streamable HTTP (strict `Notifying` serialization, `Mcp-Session-Id`, view masking, SSE `tools/call` + `list_changed`, 15m call budget, call timeout + orphaned stream close, `RefreshingTools` fail-safe, OLD-cfg DELETE, shutdown DELETE, disconnect cancel, `agentEnv` HTTPS proxy + `NO_PROXY`, multi-POST cancellation)
+// - Legacy HTTP+SSE (root/relative/`//host` URL resolution, no 60s idle `stallMs`, streaming UTF-8 + per-event 4 MiB cap, `tools/call` over GET SSE stream, drop/reconnect, immediate handshake POST 500 failure)
+// - `ManagedMcpAsks` approval card gate & `marks.thread.closed-card` (`may_decide` before close, `cardEndedAfter` 409, replay 403 without closing, strict `action=="close"`, non-mcpServer 404)
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "station_api"
+import "station_sys"
+import "station_tools"
+
+struct MockMcpHarness {
+  spawns : Array[(Int64, station_sys::SpawnOptions)]
+  stdin_writes : Array[(Int64, String)]
+  stdin_closed : Array[Int64]
+  kills : Array[(Int64, Int, Bool)]
+  proc_closed : Array[Int64]
+  stream_opens : Array[(builders_core::MuxToken, String, Option[Bytes])]
+  stream_reads : Array[(builders_core::MuxToken, Int, Option[Int])]
+  stream_closes : Array[Int]
+  cancelled_calls : Array[Int64]
+  mut status_changes : Int
+  deferred_replies : Array[(Int, Int, String)]
+  deferred_cancels : Array[Int]
+  mut next_handle : Int64
+}
+
+fn MockMcpHarness::new() -> (MockMcpHarness, ManagedMcpIo) {
+  let h = MockMcpHarness::{
+    spawns: [],
+    stdin_writes: [],
+    stdin_closed: [],
+    kills: [],
+    proc_closed: [],
+    stream_opens: [],
+    stream_reads: [],
+    stream_closes: [],
+    cancelled_calls: [],
+    status_changes: 0,
+    deferred_replies: [],
+    deferred_cancels: [],
+    next_handle: 100L,
+  }
+  let io = ManagedMcpIo::{
+    spawn_proc: fn(ev_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      h.spawns.push((ev_id, opts))
+      let hid = h.next_handle
+      h.next_handle = h.next_handle + 1L
+      Ok(station_sys::ChildProcess::{ handle: hid, pid: hid.to_int() + 1000 })
+    },
+    write_stdin: fn(ch : station_sys::ChildProcess, d : Bytes) -> Bool {
+      h.stdin_writes.push((ch.handle, d.to_string()))
+      true
+    },
+    close_stdin: fn(ch : station_sys::ChildProcess) -> Bool {
+      h.stdin_closed.push(ch.handle)
+      true
+    },
+    kill_proc: fn(ch : station_sys::ChildProcess, sig : Int, group : Bool) -> Int {
+      h.kills.push((ch.handle, sig, group))
+      0
+    },
+    close_proc: fn(ch : station_sys::ChildProcess) -> Bool {
+      h.proc_closed.push(ch.handle)
+      true
+    },
+    stream_open: fn(tok : builders_core::MuxToken, args : String, body : Option[Bytes]) -> Int64 {
+      h.stream_opens.push((tok, args, body))
+      h.stream_opens.length().to_int64()
+    },
+    stream_read: fn(tok : builders_core::MuxToken, sid : Int, stall : Option[Int]) -> Int64 {
+      h.stream_reads.push((tok, sid, stall))
+      1000L + h.stream_reads.length().to_int64()
+    },
+    stream_close: fn(sid : Int) -> Unit {
+      h.stream_closes.push(sid)
+    },
+    cancel_call: fn(cid : Int64) -> Unit {
+      h.cancelled_calls.push(cid)
+    },
+    base_env: fn() -> Array[(String, String)] {
+      [
+        ("PATH", "/usr/bin:/bin"),
+        ("STILLFAIL_MESH_FRONT", "/tmp/front.sock"),
+        ("HTTP_PROXY", "http://10.0.0.1:8080"),
+      ]
+    },
+    on_status_changed: fn() -> Unit {
+      h.status_changes = h.status_changes + 1
+    },
+    on_deferred_mcp_reply: fn(cid : Int, st : Int, body : String) -> Unit {
+      h.deferred_replies.push((cid, st, body))
+    },
+    on_deferred_mcp_cancel: fn(cid : Int) -> Unit {
+      h.deferred_cancels.push(cid)
+    },
+  }
+  (h, io)
+}
+
+fn mock_shell_done_ok(json_str : String, bytes : Option[Bytes]) -> host_shim::ShellDone {
+  host_shim::ShellDone::{
+    id: 1L,
+    json: json_str,
+    bytes: bytes,
+    error: "",
+  }
+}
+
+fn mock_shell_done_ok_id(cid : Int64, json_str : String, bytes : Option[Bytes]) -> host_shim::ShellDone {
+  host_shim::ShellDone::{
+    id: cid,
+    json: json_str,
+    bytes: bytes,
+    error: "",
+  }
+}
+
+fn mock_shell_done_err(msg : String) -> host_shim::ShellDone {
+  host_shim::ShellDone::{
+    id: 1L,
+    json: "",
+    bytes: None,
+    error: msg,
+  }
+}
+
+test "w17e4a: event_id [16<<32, 17<<32) and MuxToken 5300..5309 strict boundaries" {
+  if MANAGED_MCP_EVENT_BASE != 68719476736L || MANAGED_MCP_EVENT_END != 73014444032L {
+    panic("MANAGED_MCP_EVENT_BASE/END mismatch")
+  }
+  if is_managed_mcp_event(MANAGED_MCP_EVENT_BASE - 1L) || !is_managed_mcp_event(MANAGED_MCP_EVENT_BASE) {
+    panic("BASE boundary check failed")
+  }
+  if !is_managed_mcp_event(MANAGED_MCP_EVENT_END - 1L) || is_managed_mcp_event(MANAGED_MCP_EVENT_END) {
+    panic("END half-open boundary check failed")
+  }
+  if is_managed_mcp_mux_kind(5299) || is_managed_mcp_mux_kind(5310) || !is_managed_mcp_mux_kind(5300) || !is_managed_mcp_mux_kind(5309) {
+    panic("MuxToken range must be strictly 5300..5309")
+  }
+  let (_, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  if rt.handle_sys_event(MANAGED_MCP_EVENT_BASE - 1L, station_sys::SysEvent::ProcStdout(Bytes::new(0)), 1000L) {
+    panic("handle_sys_event must reject ev_id below BASE")
+  }
+  if rt.handle_sys_event(MANAGED_MCP_EVENT_END, station_sys::SysEvent::ProcStdout(Bytes::new(0)), 1000L) {
+    panic("handle_sys_event must reject ev_id at END")
+  }
+  if rt.handle_role_done(builders_core::MuxToken::Tagged(1, 5299, 0L), mock_shell_done_ok("{}", None), 1000L) {
+    panic("handle_role_done must reject kind 5299")
+  }
+  if rt.handle_role_done(builders_core::MuxToken::Tagged(1, 5310, 0L), mock_shell_done_ok("{}", None), 1000L) {
+    panic("handle_role_done must reject kind 5310")
+  }
+}
+
+test "w17e4a: stdio clean_env, chunked JSON-RPC, pagination, tools/call, list_changed, crash reason, backoff & SIGTERM->SIGKILL" {
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  let raw_cfg = base_codec::json_obj([
+    ("agentEnv", base_codec::json_obj([("FROM_AGENT_ENV", base_codec::json_str("val-ok"))])),
+    ("mcpServers", base_codec::json_obj([
+      ("local", base_codec::json_obj([
+        ("command", base_codec::json_str("/usr/bin/node")),
+        ("args", base_codec::json_arr([base_codec::json_str("mock-mcp.js")])),
+        ("env", base_codec::json_obj([("API_KEY", base_codec::json_str("super_secret_token_12345"))])),
+      ])),
+    ])),
+  ])
+  // Reload while `!running` must NOT create stuck `connecting` entries
+  rt.reload(raw_cfg, None, 500L)
+  let stopped_view = base_codec::json_stringify(base_codec::json_arr(rt.view(raw_cfg)))
+  if !stopped_view.contains("\"status\":\"stopped\"") {
+    panic("reload before start must keep status stopped: " + stopped_view)
+  }
+
+  rt.start(raw_cfg, 1000L)
+  if h.spawns.length() != 1 {
+    panic("expected 1 stdio spawn")
+  }
+  let (ev_id, spawn_opts) = h.spawns[0]
+  if !is_managed_mcp_event(ev_id) || !spawn_opts.new_pgid {
+    panic("spawn must use MANAGED_MCP_EVENT_BASE range and new_pgid=true")
+  }
+  if h.stdin_writes.length() != 1 || !h.stdin_writes[0].1.contains("\"method\":\"initialize\"") {
+    panic("expected initialize request on stdin")
+  }
+  // Verify clean_env: stripped STILLFAIL_MESH_FRONT, included FROM_AGENT_ENV, added loopback NO_PROXY
+  let env_arr = match spawn_opts.env { Some(e) => e, None => [] }
+  let mut has_agent_env = false
+  let mut has_no_proxy = false
+  let mut leaked_front = false
+  for ei in 0..<env_arr.length() {
+    if env_arr[ei] == "FROM_AGENT_ENV=val-ok" {
+      has_agent_env = true
+    }
+    if env_arr[ei].starts_with("NO_PROXY=") && env_arr[ei].contains("127.0.0.1") {
+      has_no_proxy = true
+    }
+    if env_arr[ei].starts_with("STILLFAIL_MESH_FRONT=") {
+      leaked_front = true
+    }
+  }
+  if !has_agent_env || !has_no_proxy || leaked_front {
+    panic("stdio env must use clean_env + agentEnv + NO_PROXY and strip STILLFAIL_MESH_FRONT")
+  }
+
+  // Feed initialize response split across 2 stdout chunks
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStdout("{\"jsonrpc\":\"2.0\",\"id\":1,".to_bytes()), 1100L)
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStdout("\"result\":{\"protocolVersion\":\"2025-06-18\"}}\n".to_bytes()), 1110L)
+  if h.stdin_writes.length() != 3 || !h.stdin_writes[1].1.contains("notifications/initialized") || !h.stdin_writes[2].1.contains("\"method\":\"tools/list\"") {
+    panic("expected notifications/initialized and tools/list after initialize")
+  }
+
+  // Feed paginated tools/list (page 1 with nextCursor, page 2 final)
+  let page1 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo text\",\"inputSchema\":{\"properties\":{\"msg\":{\"type\":\"string\"}}}}],\"nextCursor\":\"c2\"}}\n"
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStdout(page1.to_bytes()), 1200L)
+  if h.stdin_writes.length() != 4 || !h.stdin_writes[3].1.contains("\"cursor\":\"c2\"") {
+    panic("expected second tools/list page with cursor c2")
+  }
+  let page2 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"tools\":[{\"name\":\"slow\",\"description\":\"Slow op\"}]}}\n"
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStdout(page2.to_bytes()), 1250L)
+
+  // Verify exposed tools and masked view
+  let decls = rt.exposed_tool_decls()
+  if decls.length() != 2 || decls[0].name != "local__echo" || decls[1].name != "local__slow" {
+    panic("unexpected exposed tools count/names")
+  }
+  let views_str = base_codec::json_stringify(base_codec::json_arr(rt.view(raw_cfg)))
+  if views_str.contains("super_secret_token_12345") || !views_str.contains("\"status\":\"ready\"") {
+    panic("view must mask env secret and report ready: " + views_str)
+  }
+
+  // Deferred tools/call on `local__echo` succeeds with reply & conn_id
+  let mut got_text = ""
+  match rt.start_tool_call(
+    "local__echo",
+    base_codec::json_obj([("msg", base_codec::json_str("hi"))]),
+    42,
+    base_codec::json_int(99),
+    None,
+    1300L,
+    Some(fn(rep : station_tools::ToolReply) -> Unit {
+      got_text = base_codec::json_stringify(station_tools::content_item_to_json(rep.content[0]))
+    }),
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("start_tool_call failed: " + base_codec::json_stringify(station_tools::content_item_to_json(e.content[0])))
+  }
+  let call_resp = "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello back\"}]}}\n"
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStdout(call_resp.to_bytes()), 1350L)
+  if !got_text.contains("hello back") || h.deferred_replies.length() != 1 || h.deferred_replies[0].0 != 42 {
+    panic("deferred stdio tools/call reply missing or wrong conn_id")
+  }
+
+  // `notifications/tools/list_changed` triggers live refresh; a second notification mid-refresh queues a follow-up refresh
+  let writes_before_lc = h.stdin_writes.length()
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStdout("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n".to_bytes()), 1400L)
+  if h.stdin_writes.length() != writes_before_lc + 1 || !h.stdin_writes[writes_before_lc].1.contains("\"method\":\"tools/list\"") {
+    panic("expected tools/list refresh on list_changed")
+  }
+  // Second list_changed while RefreshingTools -> sets pending_tools_refresh, does NOT send immediately
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStdout("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n".to_bytes()), 1410L)
+  if h.stdin_writes.length() != writes_before_lc + 1 {
+    panic("queued list_changed must wait for in-flight refresh")
+  }
+  // Complete first refresh (rpc_id 5) -> immediately sends queued follow-up tools/list (rpc_id 6)
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStdout("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"tools\":[{\"name\":\"echo\"},{\"name\":\"slow\"}]}}\n".to_bytes()), 1420L)
+  if h.stdin_writes.length() != writes_before_lc + 2 || !h.stdin_writes[writes_before_lc + 1].1.contains("\"method\":\"tools/list\"") {
+    panic("expected queued follow-up tools/list refresh after first refresh finished")
+  }
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStdout("{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{\"tools\":[{\"name\":\"echo\"},{\"name\":\"slow\"}]}}\n".to_bytes()), 1430L)
+
+  // Start an in-flight call, then crash the stdio process -> in-flight call must receive actual exit/stderr error (redacted) & server enters reconnecting
+  let mut crash_call_err = ""
+  let _ = rt.start_tool_call(
+    "local__slow",
+    base_codec::json_obj([]),
+    43,
+    base_codec::json_int(100),
+    None,
+    1450L,
+    Some(fn(rep : station_tools::ToolReply) -> Unit {
+      crash_call_err = base_codec::json_stringify(station_tools::content_item_to_json(rep.content[0]))
+    }),
+  )
+  let kills_before_crash = h.kills.length()
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcStderr("boom at https://bob:pw999@internal.local/x".to_bytes()), 1500L)
+  let _ = rt.handle_sys_event(ev_id, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 137, signal: 0, signal_name: "" }), 1510L)
+  if !crash_call_err.contains("137") || crash_call_err.contains("pw999") {
+    panic("in-flight call must receive redacted exit code + stderr tail, got: " + crash_call_err)
+  }
+  if h.kills.length() <= kills_before_crash || h.kills[kills_before_crash].1 != station_sys::SIG_TERM || !h.kills[kills_before_crash].2 {
+    panic("ProcExit must signal process group with SIGTERM")
+  }
+  let crashed_view = base_codec::json_stringify(base_codec::json_arr(rt.view(raw_cfg)))
+  if crashed_view.contains("pw999") || !crashed_view.contains("\"status\":\"reconnecting\"") {
+    panic("crash view must redact stderr URL password and enter reconnecting: " + crashed_view)
+  }
+
+  // Advance clock past 1000ms backoff -> respawns
+  let _ = rt.tick(2600L)
+  if h.spawns.length() != 2 {
+    panic("expected respawn after 1000ms backoff")
+  }
+
+  // Shutdown sends SIGTERM to process group, then SIGKILL after grace period
+  let kills_before_sd = h.kills.length()
+  rt.shutdown(3000L)
+  if h.kills.length() <= kills_before_sd || h.kills[kills_before_sd].1 != station_sys::SIG_TERM || !h.kills[kills_before_sd].2 {
+    panic("shutdown must send SIGTERM to process group")
+  }
+  let _ = rt.tick(3000L + MANAGED_MCP_STDIO_GRACE_MS + 1L)
+  if h.kills.length() <= kills_before_sd + 1 || h.kills[kills_before_sd + 1].1 != station_sys::SIG_KILL || !h.kills[kills_before_sd + 1].2 {
+    panic("grace expiry must escalate to SIGKILL on process group")
+  }
+  if rt.active_count() != 0 {
+    panic("active_count must be 0 after shutdown + grace drain")
+  }
+}
+
+test "w17e4a: Streamable HTTP Notifying ordering, proxy, SSE call, timeout, orphan close, disconnect cancel, OLD-cfg & shutdown DELETE" {
+  // Verify resolve_mcp_proxy honors HTTPS_PROXY / ALL_PROXY + NO_PROXY + loopback exclusion
+  let env_proxy = [("HTTPS_PROXY", "http://proxy.corp:8443"), ("NO_PROXY", ".internal.corp,skip.example.com")]
+  match resolve_mcp_proxy("https://mcp.example.com/v1", env_proxy) {
+    Some(p) if p == "http://proxy.corp:8443" => ()
+    _ => panic("expected HTTPS_PROXY for external https URL")
+  }
+  if resolve_mcp_proxy("http://mcp.example.com/v1", env_proxy).is_some() {
+    panic("plain http URL must not use HTTPS_PROXY (matches Node profileFetch)")
+  }
+  if resolve_mcp_proxy("https://127.0.0.1:8080/v1", env_proxy).is_some() {
+    panic("loopback 127.0.0.1 must bypass proxy")
+  }
+  if resolve_mcp_proxy("https://api.internal.corp/v1", env_proxy).is_some() {
+    panic("NO_PROXY suffix must bypass proxy")
+  }
+  if resolve_mcp_proxy("https://skip.example.com:9443/v1", env_proxy).is_some() {
+    panic("NO_PROXY exact host with port must bypass proxy")
+  }
+
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  let raw_cfg = base_codec::json_obj([
+    ("agentEnv", base_codec::json_obj([("HTTPS_PROXY", base_codec::json_str("http://proxy.corp:8443"))])),
+    ("mcpServers", base_codec::json_obj([
+      ("remote", base_codec::json_obj([
+        ("type", base_codec::json_str("http")),
+        ("url", base_codec::json_str("https://alice:topsecret@old.example.com/v1")),
+        ("headers", base_codec::json_obj([("Authorization", base_codec::json_str("Bearer tok_secret_8888"))])),
+      ])),
+    ])),
+  ])
+  rt.start(raw_cfg, 1000L)
+  if h.stream_opens.length() != 1 || !h.stream_opens[0].1.contains("\"proxy\":\"http://proxy.corp:8443\"") {
+    panic("expected 1 stream.open for HTTP initialize with agentEnv proxy")
+  }
+  let init_tok = h.stream_opens[0].0
+  let _ = rt.handle_role_done(
+    init_tok,
+    mock_shell_done_ok_id(1L, "{\"id\":11,\"status\":200,\"headers\":[[\"mcp-session-id\",\"sess-old\"],[\"content-type\",\"text/event-stream\"]]}", None),
+    1050L,
+  )
+  let read_tok1 = h.stream_reads[0].0
+  let _ = rt.handle_role_done(
+    read_tok1,
+    mock_shell_done_ok_id(1001L, "{\"end\":false}", Some("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n".to_bytes())),
+    1060L,
+  )
+  let _ = rt.handle_role_done(read_tok1, mock_shell_done_ok_id(1002L, "{\"end\":true}", None), 1070L)
+
+  // ONLY `notifications/initialized` must be sent so far (tools/list MUST wait for NOTIFY_OPEN to finish)
+  if h.stream_opens.length() != 2 {
+    panic("tools/list MUST wait for notifications/initialized to complete; opens=" + h.stream_opens.length().to_string())
+  }
+  // Complete NOTIFY_OPEN -> triggers tools/list with captured mcp-session-id
+  let _ = rt.handle_role_done(h.stream_opens[1].0, mock_shell_done_ok_id(2L, "{\"id\":12,\"status\":202,\"headers\":[]}", None), 1080L)
+  if h.stream_opens.length() != 3 || !h.stream_opens[2].1.contains("sess-old") {
+    panic("expected tools/list AFTER notify completion with captured mcp-session-id")
+  }
+
+  // Complete tools/list
+  let _ = rt.handle_role_done(
+    h.stream_opens[2].0,
+    mock_shell_done_ok_id(3L, "{\"id\":13,\"status\":200,\"headers\":[[\"content-type\",\"application/json\"]]}", None),
+    1090L,
+  )
+  let list_read_tok = h.stream_reads[h.stream_reads.length() - 1].0
+  let _ = rt.handle_role_done(
+    list_read_tok,
+    mock_shell_done_ok_id(1003L, "{\"end\":false}", Some("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"Ping\"}]}}".to_bytes())),
+    1100L,
+  )
+  let _ = rt.handle_role_done(list_read_tok, mock_shell_done_ok_id(1004L, "{\"end\":true}", None), 1110L)
+  if rt.exposed_tool_decls().length() != 1 || rt.exposed_tool_decls()[0].name != "remote__ping" {
+    panic("expected remote__ping exposed")
+  }
+
+  // View must redact URL userinfo `topsecret` and header secret `tok_secret_8888`
+  let vs = base_codec::json_stringify(base_codec::json_arr(rt.view(raw_cfg)))
+  if vs.contains("topsecret") || vs.contains("tok_secret_8888") || !vs.contains("https://old.example.com/v1") {
+    panic("HTTP view leaked secret or mangled URL: " + vs)
+  }
+
+  // SSE response `tools/call` delivers result AND honors `notifications/tools/list_changed` inside SSE stream
+  let mut sse_call_reply = ""
+  let _ = rt.start_tool_call(
+    "remote__ping",
+    base_codec::json_obj([]),
+    75,
+    base_codec::json_int(4),
+    None,
+    1500L,
+    Some(fn(rep : station_tools::ToolReply) -> Unit {
+      sse_call_reply = base_codec::json_stringify(station_tools::content_item_to_json(rep.content[0]))
+    }),
+  )
+  let sse_call_open_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.handle_role_done(
+    sse_call_open_tok,
+    mock_shell_done_ok("{\"id\":54,\"status\":200,\"headers\":[[\"content-type\",\"text/event-stream\"]]}", None),
+    1510L,
+  )
+  // stallMs MUST be ~900000ms (15 min), NOT capped at 60000ms
+  let call_read_idx = h.stream_reads.length() - 1
+  match h.stream_reads[call_read_idx].2 {
+    Some(ms) if ms > 600000 => ()
+    _ => panic("HTTP tools/call stallMs must use full remaining 15m budget, not 60s")
+  }
+  let sse_call_read_tok = h.stream_reads[call_read_idx].0
+  let opens_before_sse_call_end = h.stream_opens.length()
+  let _ = rt.handle_role_done(
+    sse_call_read_tok,
+    mock_shell_done_ok(
+      "{\"end\":false}",
+      Some("event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"pong-sse\"}]}}\n\n".to_bytes()),
+    ),
+    1520L,
+  )
+  let _ = rt.handle_role_done(sse_call_read_tok, mock_shell_done_ok("{\"end\":true}", None), 1530L)
+  if !sse_call_reply.contains("pong-sse") {
+    panic("SSE tools/call reply missing: " + sse_call_reply)
+  }
+  if h.stream_opens.length() != opens_before_sse_call_end + 1 {
+    panic("list_changed inside HTTP SSE tools/call response must trigger tools/list refresh")
+  }
+  // Refresh failure (HTTP 500) must abort refresh without tearing down Ready server
+  let refresh_open_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.handle_role_done(refresh_open_tok, mock_shell_done_err("transient 500"), 1540L)
+  let vs_after_refresh_err = base_codec::json_stringify(base_codec::json_arr(rt.view(raw_cfg)))
+  if !vs_after_refresh_err.contains("\"status\":\"ready\"") {
+    panic("RefreshingTools failure must keep server ready: " + vs_after_refresh_err)
+  }
+
+  // Timeout + orphaned late stream.open immediately closes handle 99
+  let mut timed_out_err = false
+  let _ = rt.start_tool_call(
+    "remote__ping",
+    base_codec::json_obj([]),
+    76,
+    base_codec::json_int(5),
+    None,
+    2000L,
+    Some(fn(rep : station_tools::ToolReply) -> Unit {
+      timed_out_err = rep.is_error
+    }),
+  )
+  let timeout_open_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.tick(2000L + MANAGED_MCP_CALL_TIMEOUT_MS + 1L)
+  if !timed_out_err {
+    panic("timed out HTTP tool call must settle with isError=true")
+  }
+  let closes_before_orphan = h.stream_closes.length()
+  let _ = rt.handle_role_done(timeout_open_tok, mock_shell_done_ok("{\"id\":99,\"status\":200,\"headers\":[]}", None), 999999L)
+  if h.stream_closes.length() != closes_before_orphan + 1 || h.stream_closes[h.stream_closes.length() - 1] != 99 {
+    panic("orphaned late stream.open must be immediately closed")
+  }
+
+  // Caller disconnect cancels in-flight upstream mux call & closes stream 55
+  let _ = rt.start_tool_call("remote__ping", base_codec::json_obj([]), 77, base_codec::json_int(6), None, 2100L, None)
+  let disc_open_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.handle_role_done(
+    disc_open_tok,
+    mock_shell_done_ok("{\"id\":55,\"status\":200,\"headers\":[[\"content-type\",\"text/event-stream\"]]}", None),
+    2110L,
+  )
+  let cancelled_before = h.cancelled_calls.length()
+  let closed_before = h.stream_closes.length()
+  let n_disc = rt.cancel_disconnected_calls(fn(cid : Int) -> Bool { cid != 77 })
+  if n_disc != 1 || h.cancelled_calls.length() != cancelled_before + 1 || h.stream_closes.length() != closed_before + 1 {
+    panic("caller disconnect must cancel upstream mux call and close stream handle")
+  }
+
+  // Config update MUST send DELETE to OLD URL (`old.example.com/v1`) before swapping to new URL
+  let new_cfg = base_codec::json_obj([
+    ("mcpServers", base_codec::json_obj([
+      ("remote", base_codec::json_obj([
+        ("type", base_codec::json_str("http")),
+        ("url", base_codec::json_str("https://new.example.com/v2")),
+      ])),
+    ])),
+  ])
+  let opens_before_sync = h.stream_opens.length()
+  rt.sync_config(new_cfg, 3000L)
+  if h.stream_opens.length() < opens_before_sync + 2 {
+    panic("expected DELETE old + POST new initialize on config update")
+  }
+  let del_args = h.stream_opens[opens_before_sync].1
+  if !del_args.contains("\"method\":\"DELETE\"") || !del_args.contains("old.example.com/v1") {
+    panic("DELETE must target OLD URL before config swap, got: " + del_args)
+  }
+
+  // Complete new initialize with a new session_id, then verify shutdown sends DELETE for active HTTP session
+  let new_init_tok = h.stream_opens[opens_before_sync + 1].0
+  let _ = rt.handle_role_done(
+    new_init_tok,
+    mock_shell_done_ok("{\"id\":66,\"status\":200,\"headers\":[[\"mcp-session-id\",\"sess-new\"],[\"content-type\",\"application/json\"]]}", None),
+    3050L,
+  )
+  let opens_before_sd = h.stream_opens.length()
+  rt.shutdown(4000L)
+  if h.stream_opens.length() != opens_before_sd + 1 || !h.stream_opens[opens_before_sd].1.contains("\"method\":\"DELETE\"") || !h.stream_opens[opens_before_sd].1.contains("sess-new") {
+    panic("shutdown must send DELETE for active HTTP mcp-session-id")
+  }
+}
+
+test "w17e4a: Legacy SSE URL resolution, UTF-8 & per-event 4 MiB cap, no idle stallMs, tools/call, drop & POST 500" {
+  match resolve_sse_endpoint_url("https://mcp.example.com/api/sse", "/messages?session=1") {
+    Ok(u) => if u != "https://mcp.example.com/messages?session=1" { panic("bad root-relative resolve: " + u) }
+    Err(e) => panic(e)
+  }
+  match resolve_sse_endpoint_url("https://mcp.example.com/api/sse", "post?id=2") {
+    Ok(u) => if u != "https://mcp.example.com/api/post?id=2" { panic("bad relative resolve: " + u) }
+    Err(e) => panic(e)
+  }
+  match resolve_sse_endpoint_url("https://mcp.example.com/api/sse", "//other.example.com/rpc?s=1") {
+    Ok(u) => if u != "https://other.example.com/rpc?s=1" { panic("bad protocol-relative resolve: " + u) }
+    Err(e) => panic(e)
+  }
+
+  // Streaming UTF-8 split across chunks: `中` = 0xE4 0xB8 0xAD
+  let parser = SseFrameParser::new()
+  let part1 = Bytes::new(8)
+  let hdr = "data: ".to_bytes()
+  for i in 0..<6 { part1[i] = hdr[i] }
+  part1[6] = 0xE4.to_byte()
+  part1[7] = 0xB8.to_byte()
+  let part2 = Bytes::new(3)
+  part2[0] = 0xAD.to_byte()
+  part2[1] = 10.to_byte()
+  part2[2] = 10.to_byte()
+  match parser.feed(part1) {
+    Ok(evs) => if evs.length() != 0 { panic("expected 0 events on partial line") }
+    Err(e) => panic(e)
+  }
+  match parser.feed(part2) {
+    Ok(evs) => if evs.length() != 1 || evs[0].1 != "中" { panic("UTF-8 split corrupted") }
+    Err(e) => panic(e)
+  }
+  // Multi-event chunk: two events in one chunk whose individual sizes are well under 4 MiB must succeed
+  match parser.feed("data: first\n\ndata: second\n\n".to_bytes()) {
+    Ok(evs) => if evs.length() != 2 || evs[0].1 != "first" || evs[1].1 != "second" { panic("multi-event chunk failed") }
+    Err(e) => panic(e)
+  }
+
+  // Legacy SSE full handshake + GET stream tools/call + disconnect cleanup
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  let raw_cfg = base_codec::json_obj([
+    ("mcpServers", base_codec::json_obj([
+      ("legacy", base_codec::json_obj([
+        ("type", base_codec::json_str("sse")),
+        ("url", base_codec::json_str("http://127.0.0.1:9001/sse")),
+      ])),
+    ])),
+  ])
+  rt.start(raw_cfg, 1000L)
+  let sse_open_tok = h.stream_opens[0].0
+  let _ = rt.handle_role_done(sse_open_tok, mock_shell_done_ok("{\"id\":21,\"status\":200,\"headers\":[]}", None), 1010L)
+  if h.stream_reads[0].2.is_some() {
+    panic("Legacy SSE GET stream.read MUST NOT set stallMs")
+  }
+  let sse_read_tok = h.stream_reads[0].0
+  let _ = rt.handle_role_done(
+    sse_read_tok,
+    mock_shell_done_ok("{\"end\":false}", Some("event: endpoint\ndata: /rpc?sid=abc\n\n".to_bytes())),
+    1020L,
+  )
+  if h.stream_opens.length() != 2 || !h.stream_opens[1].1.contains("http://127.0.0.1:9001/rpc?sid=abc") {
+    panic("expected initialize POST to resolved SSE endpoint")
+  }
+  // Deliver initialize reply over SSE -> sends notifications/initialized -> complete notify -> sends tools/list
+  let _ = rt.handle_role_done(
+    sse_read_tok,
+    mock_shell_done_ok("{\"end\":false}", Some("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n".to_bytes())),
+    1030L,
+  )
+  let notify_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.handle_role_done(notify_tok, mock_shell_done_ok("{\"id\":22,\"status\":202,\"headers\":[]}", None), 1035L)
+  let _ = rt.handle_role_done(
+    sse_read_tok,
+    mock_shell_done_ok("{\"end\":false}", Some("data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"greet\"}]}}\n\n".to_bytes())),
+    1040L,
+  )
+  if rt.exposed_tool_decls().length() != 1 || rt.exposed_tool_decls()[0].name != "legacy__greet" {
+    panic("expected legacy__greet exposed")
+  }
+
+  // `tools/call` over Legacy SSE: POSTs to endpoint, result delivered over GET SSE stream
+  let mut sse_greet_out = ""
+  match rt.start_tool_call(
+    "legacy__greet",
+    base_codec::json_obj([("who", base_codec::json_str("world"))]),
+    88,
+    base_codec::json_int(7),
+    None,
+    1050L,
+    Some(fn(rep : station_tools::ToolReply) -> Unit {
+      sse_greet_out = base_codec::json_stringify(station_tools::content_item_to_json(rep.content[0]))
+    }),
+  ) {
+    Ok(_) => ()
+    Err(_) => panic("legacy SSE tools/call start failed")
+  }
+  let call_post_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let _ = rt.handle_role_done(call_post_tok, mock_shell_done_ok("{\"id\":23,\"status\":202,\"headers\":[]}", None), 1055L)
+  let _ = rt.handle_role_done(
+    sse_read_tok,
+    mock_shell_done_ok("{\"end\":false}", Some("data: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hi world\"}]}}\n\n".to_bytes())),
+    1060L,
+  )
+  if !sse_greet_out.contains("hi world") || h.deferred_replies.length() != 1 || h.deferred_replies[0].0 != 88 {
+    panic("legacy SSE tools/call reply missing or wrong conn_id: " + sse_greet_out)
+  }
+
+  // Drop SSE stream -> closes handle 21 and enters reconnecting
+  let closes_before_drop = h.stream_closes.length()
+  let _ = rt.handle_role_done(sse_read_tok, mock_shell_done_err("connection reset"), 1070L)
+  let vs_drop = base_codec::json_stringify(base_codec::json_arr(rt.view(raw_cfg)))
+  if !vs_drop.contains("\"status\":\"reconnecting\"") || h.stream_closes.length() <= closes_before_drop {
+    panic("SSE drop must close stream and transition to reconnecting: " + vs_drop)
+  }
+
+  // Separate server: handshake POST returning HTTP 500 MUST immediately fail handshake (not wait 30s)
+  let (h2, io2) = MockMcpHarness::new()
+  let rt2 = ManagedMcpRuntime::new(io2)
+  rt2.start(raw_cfg, 1000L)
+  let _ = rt2.handle_role_done(h2.stream_opens[0].0, mock_shell_done_ok("{\"id\":31,\"status\":200,\"headers\":[]}", None), 1010L)
+  let _ = rt2.handle_role_done(
+    h2.stream_reads[0].0,
+    mock_shell_done_ok("{\"end\":false}", Some("event: endpoint\ndata: /rpc?sid=fail\n\n".to_bytes())),
+    1020L,
+  )
+  let _ = rt2.handle_role_done(h2.stream_opens[1].0, mock_shell_done_ok("{\"id\":32,\"status\":500,\"headers\":[]}", None), 1030L)
+  let vs2 = base_codec::json_stringify(base_codec::json_arr(rt2.view(raw_cfg)))
+  if !vs2.contains("\"status\":\"reconnecting\"") {
+    panic("SSE handshake POST 500 must fail immediately into reconnecting: " + vs2)
+  }
+}
+
+test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before close, 409 cardEndedAfter, 403 replay)" {
+  // 1. Direct ManagedMcpAsks role & workspace checks (R1 preserved)
+  let asks = station_tools::ManagedMcpAsks::new()
+  let mut posted_tid = 0
+  let mut posted_ts = ""
+  let mut posted_card_direct = base_codec::json_null()
+  let upsert_args = base_codec::json_obj([
+    ("action", base_codec::json_str("upsert")),
+    ("name", base_codec::json_str("demo")),
+    ("command", base_codec::json_str("node")),
+    ("args", base_codec::json_arr([base_codec::json_str("srv.js")])),
+  ])
+  let ask_id = match asks.tool("s-1", Some("ws-main"), upsert_args, [], [], fn(_s, _t, c) {
+    posted_tid = 17
+    posted_ts = "ts-17"
+    posted_card_direct = c
+    Some((17, "ts-17"))
+  }) {
+    Ok(res) => match base_codec::json_get(res, "ask") {
+      Some(base_codec::Json::Str(id)) => id
+      _ => panic("missing ask id")
+    }
+    Err(e) => panic("upsert failed: " + e)
+  }
+  if posted_tid != 17 || posted_ts != "ts-17" || !base_codec::json_stringify(posted_card_direct).contains(ask_id) {
+    panic("confirmation card not posted with ask id")
+  }
+  if asks.may_decide("member", Some("ws-main"), ask_id, 17, "ts-17").is_none() {
+    panic("member must not approve MCP server changes")
+  }
+  if asks.may_decide("owner", Some("ws-other"), ask_id, 17, "ts-17").is_none() {
+    panic("cross-workspace owner must not approve MCP server changes")
+  }
+  if asks.may_decide("owner", Some("ws-main"), ask_id, 17, "ts-17").is_some() {
+    panic("workspace owner must be allowed to approve")
+  }
+  match asks.choose("owner@example.com", ask_id, station_tools::MCP_CONFIRM_LABEL, 17, "ts-17", []) {
+    station_tools::McpChoiceOutcome::ApprovedPatch(sess, next_cfg, _) => {
+      if sess != "s-1" || next_cfg.length() != 1 || next_cfg[0].0 != "demo" {
+        panic("ApprovedPatch produced wrong config")
+      }
+    }
+    _ => panic("expected ApprovedPatch")
+  }
+
+  // 2. HTTP route `marks.thread.closed-card` end-to-end checks
+  let (_, agents, api, _, _, hooks, port) = make_mem_whole_api_fixture_full()
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let other_ws_owner = make_test_viewer("other@example.com", "u-other", "ws-other", true, "owner")
+  let member = make_test_viewer("member@example.com", "u-mem", "ws-main", true, "member")
+  let mut posted_card = base_codec::json_null()
+  let _ = match agents.mcp_asks.tool("s-1", Some("ws-main"), upsert_args, [], [], fn(_s, _t, c) {
+    posted_card = c
+    Some((10, "ts-10"))
+  }) {
+    Ok(r) => r
+    Err(e) => panic("upsert failed: " + e)
+  }
+  let mut close_calls = 0
+  let mut simulate_ended_after = false
+  let mut cur_card : Option[base_codec::Json] = Some(posted_card)
+  port.get_entry_card = fn(_tid : Int64, _n : Int64) -> Result[Option[(String, Option[base_codec::Json])], station_api::ApiError] {
+    Ok(Some(("ts-10", cur_card)))
+  }
+  port.close_card_atomic = fn(_tid : Int64, _n : Int64, _v : String, _opt : String, _now : Int64) -> Result[(Bool, Option[String]), station_api::ApiError] {
+    if simulate_ended_after {
+      return Ok((false, None))
+    }
+    close_calls = close_calls + 1
+    Ok((true, Some("s-1")))
+  }
+  let mut sync_calls = 0
+  hooks.on_mcp_sync = Some(fn() -> Unit { sync_calls = sync_calls + 1 })
+  hooks.read_only_handover_cell[0] = false
+
+  // 2a. Invalid option -> 400 & card NOT closed
+  match (api.admin.host.call)(
+    "marks.thread.closed-card",
+    make_test_api_req_as("PUT", "/threads/10/closed-card", owner),
+    ["10"],
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str("not-a-real-option"))]),
+  ) {
+    Err(e) if e.status == 400 => if close_calls != 0 { panic("400 must not close card") }
+    _ => panic("invalid option must return 400")
+  }
+  // 2b. Regular member -> 403 & card NOT closed
+  match (api.admin.host.call)(
+    "marks.thread.closed-card",
+    make_test_api_req_as("PUT", "/threads/10/closed-card", member),
+    ["10"],
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+  ) {
+    Err(e) if e.status == 403 => if close_calls != 0 { panic("403 member must not close card") }
+    _ => panic("regular member must return 403")
+  }
+  // 2c. Cross-workspace owner -> 403 from `may_decide` BEFORE `close_card_atomic`, so card MUST remain unclosed!
+  match (api.admin.host.call)(
+    "marks.thread.closed-card",
+    make_test_api_req_as("PUT", "/threads/10/closed-card", other_ws_owner),
+    ["10"],
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+  ) {
+    Err(e) if e.status == 403 => if close_calls != 0 { panic("403 may_decide MUST NOT close card in DB") }
+    _ => panic("cross-workspace owner must return 403")
+  }
+  // 2d. Superseded card (`cardEndedAfter` -> close_card_atomic returns false) -> 409 & config NOT applied!
+  simulate_ended_after = true
+  match (api.admin.host.call)(
+    "marks.thread.closed-card",
+    make_test_api_req_as("PUT", "/threads/10/closed-card", owner),
+    ["10"],
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+  ) {
+    Err(e) if e.status == 409 => if sync_calls != 0 { panic("409 cardEndedAfter must not apply config") }
+    _ => panic("expired card (cardEndedAfter) must return 409")
+  }
+  simulate_ended_after = false
+  // 2e. Valid owner approves -> 200 & applied once & card closed once
+  match (api.admin.host.call)(
+    "marks.thread.closed-card",
+    make_test_api_req_as("PUT", "/threads/10/closed-card", owner),
+    ["10"],
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+  ) {
+    Ok(_) => if sync_calls != 1 || close_calls != 1 { panic("expected exactly 1 close & 1 sync call") }
+    Err(e) => panic("owner approval must succeed: " + e.message)
+  }
+  // 2f. Replay after approval -> 403 from `may_decide` ("no longer pending") WITHOUT touching close_card_atomic or re-applying!
+  match (api.admin.host.call)(
+    "marks.thread.closed-card",
+    make_test_api_req_as("PUT", "/threads/10/closed-card", owner),
+    ["10"],
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+  ) {
+    Err(e) if e.status == 403 => if sync_calls != 1 || close_calls != 1 { panic("replay must NOT re-close or double-apply") }
+    _ => panic("replay on decided MCP card must return 403 (aligned with Node marks.ts)")
+  }
+  // 2g. Non-mcpServer ordinary agent card falls through to 404 (never half-closed)
+  cur_card = Some(base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([]))]))
+  match (api.admin.host.call)(
+    "marks.thread.closed-card",
+    make_test_api_req_as("PUT", "/threads/10/closed-card", owner),
+    ["10"],
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str("anything"))]),
+  ) {
+    Err(e) if e.status == 404 => ()
+    _ => panic("non-mcpServer card must fall through to 404 without half-closing")
+  }
+}
+
+test "w17e4a R4: peer_eof deferred cancel hook, unexpected stdio exit SIGTERM->SIGKILL grace, manager DELETE tracking, and Node 24 NO_PROXY rules" {
+  // 1. Node 24 NO_PROXY rules: exact host for plain domain, port matching, leading `.` / `*.` subdomain matching
+  let p_env = [("HTTPS_PROXY", "http://proxy.local:8080"), ("NO_PROXY", "example.com,api.internal:8443,.corp.local,*.svc.internal")]
+  if resolve_mcp_proxy("https://example.com/mcp", p_env) != None {
+    panic("plain NO_PROXY entry must match exact host")
+  }
+  if resolve_mcp_proxy("https://sub.example.com/mcp", p_env) != Some("http://proxy.local:8080") {
+    panic("plain NO_PROXY entry MUST NOT implicitly match subdomains (Node 24 semantics)")
+  }
+  if resolve_mcp_proxy("https://api.internal:8443/mcp", p_env) != None {
+    panic("NO_PROXY host:port entry must bypass matching port")
+  }
+  if resolve_mcp_proxy("https://api.internal:9443/mcp", p_env) != Some("http://proxy.local:8080") {
+    panic("NO_PROXY host:port entry MUST NOT bypass non-matching port")
+  }
+  if resolve_mcp_proxy("https://sub.corp.local/mcp", p_env) != None {
+    panic("leading dot NO_PROXY entry must match subdomains")
+  }
+  if resolve_mcp_proxy("https://a.svc.internal/mcp", p_env) != None {
+    panic("leading *. NO_PROXY entry must match subdomains")
+  }
+
+  // 2. peer_eof disconnect cancel invokes `on_deferred_mcp_cancel` so local HTTP Deferred conn is closed
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  let cfg = base_codec::json_obj([
+    (
+      "mcpServers",
+      base_codec::json_obj([
+        (
+          "stdio1",
+          base_codec::json_obj([
+            ("command", base_codec::json_str("mock-cmd")),
+          ]),
+        ),
+        (
+          "http1",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("http")),
+            ("url", base_codec::json_str("https://remote.example/mcp")),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  rt.start(cfg, 1000L)
+  let ev_id = h.spawns[0].0
+  let _ = rt.handle_sys_event(
+    ev_id,
+    station_sys::SysEvent::ProcStdout("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}\n".to_bytes()),
+    1010L,
+  )
+  let _ = rt.handle_sys_event(
+    ev_id,
+    station_sys::SysEvent::ProcStdout("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"slow\"}]}}\n".to_bytes()),
+    1020L,
+  )
+  match rt.start_tool_call("stdio1__slow", base_codec::json_obj([]), 77, base_codec::json_int(1), None, 1030L, None) {
+    Ok(_) => ()
+    Err(_) => panic("start_tool_call failed")
+  }
+  let cancelled = rt.cancel_disconnected_calls(fn(cid : Int) -> Bool { cid != 77 })
+  if cancelled != 1 || h.deferred_cancels.length() != 1 || h.deferred_cancels[0] != 77 {
+    panic("cancel_disconnected_calls must invoke on_deferred_mcp_cancel for disconnected conn 77")
+  }
+
+  // 3. Unexpected stdio ProcExit keeps handle open across short grace (`SIGTERM` group -> `SIGKILL` group -> `close_proc`)
+  let kills_before = h.kills.length()
+  let closes_before = h.proc_closed.length()
+  let _ = rt.handle_sys_event(
+    ev_id,
+    station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 1, signal: 0, signal_name: "" }),
+    2000L,
+  )
+  if h.kills.length() != kills_before + 1 || h.kills[kills_before].1 != station_sys::SIG_TERM || !h.kills[kills_before].2 {
+    panic("unexpected ProcExit must immediately SIGTERM process group")
+  }
+  if h.proc_closed.length() != closes_before {
+    panic("unexpected ProcExit must NOT close_proc before grace deadline (keeps waitid WNOWAIT PGID pinned)")
+  }
+  let _ = rt.tick(2299L)
+  if h.proc_closed.length() != closes_before {
+    panic("unexpected ProcExit grace must not expire early")
+  }
+  let _ = rt.tick(2300L)
+  if h.kills.length() != kills_before + 2 || h.kills[kills_before + 1].1 != station_sys::SIG_KILL || !h.kills[kills_before + 1].2 {
+    panic("unexpected ProcExit grace expiry must SIGKILL process group")
+  }
+  if h.proc_closed.length() != closes_before + 1 {
+    panic("unexpected ProcExit grace expiry must close_proc after SIGKILL")
+  }
+
+  // 4. Manager-level HTTP DELETE tracking survives `shutdown()` clearing `servers` and cleans up on completion
+  let http_tok = h.stream_opens[0].0
+  let _ = rt.handle_role_done(
+    http_tok,
+    mock_shell_done_ok("{\"id\":501,\"status\":200,\"headers\":[[\"mcp-session-id\",\"sid-r4\"],[\"content-type\",\"application/json\"]]}", None),
+    2400L,
+  )
+  let opens_before_sd = h.stream_opens.length()
+  rt.shutdown(2500L)
+  if h.stream_opens.length() != opens_before_sd + 1 {
+    panic("shutdown must send HTTP DELETE for active session")
+  }
+  if rt.delete_mux_calls.length() != 1 {
+    panic("manager-level delete_mux_calls must track in-flight DELETE across shutdown")
+  }
+  let del_tok = h.stream_opens[opens_before_sd].0
+  let del_cid = rt.delete_mux_calls.keys()[0]
+  let _ = rt.handle_role_done(
+    del_tok,
+    host_shim::ShellDone::{ id: del_cid, json: "{\"id\":502,\"status\":204}", bytes: None, error: "" },
+    2510L,
+  )
+  if rt.delete_mux_calls.length() != 0 {
+    panic("DELETE completion must remove call id from manager-level delete_mux_calls")
+  }
+  if h.stream_closes.length() == 0 || h.stream_closes[h.stream_closes.length() - 1] != 502 {
+    panic("DELETE completion must close opened stream handle 502")
+  }
+}
+
+test "w17e4a R5: drain_kills_with_hub drains shell_mux_inbox DELETE 204 to stream.close + Node 24 NO_PROXY edge cases" {
+  // 1. Node 24 NO_PROXY edge cases:
+  //    - `*.example.invalid` matches subdomains ONLY (NOT apex `example.invalid`)
+  //    - `*example.invalid` does NOT match subdomains or suffix hosts
+  //    - `.example.invalid:8443` matches port 8443 ONLY (does NOT bypass default port 443 subdomains)
+  let p_wild = [("HTTPS_PROXY", "http://proxy.local:8080"), ("NO_PROXY", "*.example.invalid")]
+  if resolve_mcp_proxy("https://sub.example.invalid/mcp", p_wild) != None {
+    panic("*.example.invalid must bypass subdomains")
+  }
+  if resolve_mcp_proxy("https://example.invalid/mcp", p_wild) != Some("http://proxy.local:8080") {
+    panic("*.example.invalid MUST NOT bypass apex example.invalid")
+  }
+  let p_star_nodot = [("HTTPS_PROXY", "http://proxy.local:8080"), ("NO_PROXY", "*example.invalid")]
+  if resolve_mcp_proxy("https://sub.example.invalid/mcp", p_star_nodot) != Some("http://proxy.local:8080") {
+    panic("*example.invalid MUST NOT bypass subdomains")
+  }
+  if resolve_mcp_proxy("https://fooexample.invalid/mcp", p_star_nodot) != Some("http://proxy.local:8080") {
+    panic("*example.invalid MUST NOT bypass suffix hosts")
+  }
+  let p_dot_port = [("HTTPS_PROXY", "http://proxy.local:8080"), ("NO_PROXY", ".example.invalid:8443")]
+  if resolve_mcp_proxy("https://sub.example.invalid/mcp", p_dot_port) != Some("http://proxy.local:8080") {
+    panic(".example.invalid:8443 MUST NOT bypass port 443 subdomains")
+  }
+  if resolve_mcp_proxy("https://sub.example.invalid:8443/mcp", p_dot_port) != Some("http://proxy.local:8080") {
+    panic(".example.invalid:8443 MUST NOT bypass port 8443 subdomains (Node 24 semantics)")
+  }
+
+  // 2. Shutdown `drain_kills_with_hub` consumes encoded `MUX_TAG_ROLE` (`id * 4 + 3`) ShellDone from
+  //    `shell_mux_inbox` via the real `on_shell_mux_done` callback -> `stream.close` without timing out!
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  let cfg = base_codec::json_obj([
+    (
+      "mcpServers",
+      base_codec::json_obj([
+        (
+          "http_del",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("http")),
+            ("url", base_codec::json_str("https://remote.example/mcp")),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  rt.start(cfg, 1000L)
+  let init_tok = h.stream_opens[0].0
+  let _ = rt.handle_role_done(
+    init_tok,
+    mock_shell_done_ok("{\"id\":801,\"status\":200,\"headers\":[[\"mcp-session-id\",\"sid-r5\"],[\"content-type\",\"application/json\"]]}", None),
+    1050L,
+  )
+  rt.shutdown(1100L)
+  if rt.delete_mux_calls.length() != 1 {
+    panic("expected 1 in-flight DELETE after shutdown")
+  }
+  let del_cid = rt.delete_mux_calls.keys()[0]
+  let del_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let encoded_role_id = del_cid * 4L + 3L
+  let mut delivered_once = false
+  let mock_transport = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, _op : String, _json : String, _body : Option[Bytes]) -> Unit {},
+    call_sync: fn(_op : String, _json : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_f : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1110L },
+    wall_ms: fn() -> Int64 { 1110L },
+    wait: fn(_timeout_ms : Int64) -> Option[host_shim::HostEvent] {
+      if !delivered_once {
+        delivered_once = true
+        return Some(
+          host_shim::HostEvent::ShellDone(
+            host_shim::ShellDone::{
+              id: encoded_role_id,
+              json: "{\"id\":901,\"status\":204,\"headers\":[]}",
+              bytes: None,
+              error: "",
+            },
+          ),
+        )
+      }
+      None
+    },
+  }
+  let hub = EdgeMuxHub::from_transport(mock_transport)
+  let _ = rt.drain_kills_with_hub(
+    hub,
+    max_ms=50L,
+    on_shell_mux_done=Some(fn(done : host_shim::ShellDone, now : Int64) -> Bool {
+      if done.id % 4L != 3L {
+        return false
+      }
+      let orig_id = done.id / 4L
+      let unwrapped = host_shim::ShellDone::{
+        id: orig_id,
+        json: done.json,
+        bytes: done.bytes,
+        error: done.error,
+      }
+      rt.handle_role_done(del_tok, unwrapped, now)
+    }),
+  )
+  if rt.delete_mux_calls.length() != 0 {
+    panic("drain_kills_with_hub must drain DELETE completion from shell_mux_inbox")
+  }
+  let mut closed_901 = false
+  for i in 0..<h.stream_closes.length() {
+    if h.stream_closes[i] == 901 {
+      closed_901 = true
+    }
+  }
+  if !closed_901 {
+    panic("DELETE 204 via shell_mux_inbox must trigger stream.close(901)")
+  }
+  for i in 0..<h.cancelled_calls.length() {
+    if h.cancelled_calls[i] == del_cid {
+      panic("completed DELETE call MUST NOT be cancelled on timeout")
+    }
+  }
+}

@@ -875,6 +875,33 @@ fn HttpServer::apply_handler_action(
   }
 }
 
+/// Whether `conn_id` is still open (neither closed nor peer-EOF disconnected) and awaiting a deferred reply (`ConnMode::Deferred`).
+pub fn HttpServer::is_deferred_open(self : HttpServer, conn_id : Int) -> Bool {
+  match self.conns.get(conn_id) {
+    Some(c) if !c.closed && !c.peer_eof => match c.mode {
+      ConnMode::Deferred(_, _, _) => true
+      _ => false
+    }
+    _ => false
+  }
+}
+
+/// Close and release a connection currently in `ConnMode::Deferred` (e.g. when `peer_eof`
+/// causes a deferred handler to abandon its reply so the socket never leaks in `self.conns`).
+pub fn HttpServer::cancel_deferred(
+  self : HttpServer,
+  conn_id : Int,
+  callbacks : ServerCallbacks,
+) -> Unit {
+  match self.conns.get(conn_id) {
+    Some(c) if !c.closed => match c.mode {
+      ConnMode::Deferred(_, _, _) => self.close_conn_with_callbacks(conn_id, callbacks, false)
+      _ => ()
+    }
+    _ => ()
+  }
+}
+
 /// Complete a previously deferred request (`HandlerAction::Defer`) with `Respond`, `StartChunked`, or `UpgradeSse`,
 /// immediately resuming any buffered pipelined HTTP requests in `rx_buf`.
 /// Must be called after `on_request` has returned `HandlerAction::Defer` (not re-entrantly inside `on_request`).

@@ -835,6 +835,7 @@ pub struct DaemonCtx {
   pub edge_hub : station_whole::EdgeMuxHub
   pub mux_door : builders_core::ShellMux
   pub mux_role : builders_core::ShellMux
+  slot_role : MuxSlot
   log_fn : (String) -> Unit
   has_predecessor_fn : () -> Bool
   is_stopping_fn : () -> Bool
@@ -864,6 +865,38 @@ pub struct DaemonCtx {
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
   (self.log_fn)(msg)
+}
+
+/// Decode a tagged `MUX_TAG_ROLE` `ShellDone` (`id * 4 + 3`) and step `self.mux_role`
+/// through the exact same production decode path as the main event loop.
+pub fn DaemonCtx::dispatch_role_shell_done(
+  self : DaemonCtx,
+  done : host_shim::ShellDone,
+  on_done : (builders_core::MuxToken, host_shim::ShellDone) -> Bool,
+) -> Bool {
+  let (orig_id, mux_tag) = decode_mux_id(done.id)
+  if mux_tag != MUX_TAG_ROLE {
+    return false
+  }
+  let unwrapped = host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
+    id: orig_id,
+    error: done.error,
+    json: done.json,
+    bytes: done.bytes,
+  })
+  self.slot_role.next_ev = Some(unwrapped)
+  let mut handled = false
+  let _ = self.mux_role.step(
+    0L,
+    fn(_l : String) -> Unit {},
+    fn() -> Unit {},
+    fn(tok, d) {
+      if on_done(tok, d) {
+        handled = true
+      }
+    },
+  )
+  handled
 }
 
 /// True when a live previous `hub.json` process was detected at startup (mirrors TS `prior.pid !== null`).
@@ -2089,6 +2122,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     edge_hub: edge_hub,
     mux_door: mux_door,
     mux_role: mux_role,
+    slot_role: slot_role,
     log_fn: log,
     has_predecessor_fn: fn() -> Bool { has_predecessor },
     is_stopping_fn: fn() -> Bool { stopping },
