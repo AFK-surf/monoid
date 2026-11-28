@@ -148,19 +148,32 @@ fn rep_remove_tree(path : String) -> Unit {
   }
 }
 
+/// Infer path separator (`\` for Windows paths containing backslashes, `/` otherwise)
+/// so `dirname`/`basename`/`join` work identically on POSIX and Windows drive paths.
+pub fn rep_path_sep_for(path : String) -> String {
+  if path.contains("\\") { "\\" } else { "/" }
+}
+
+/// Pure testable atomic temp-path builder supporting both `/` and `\` separators.
+pub fn rep_make_tmp_path(dst_path : String, suffix : String) -> String {
+  let sep = rep_path_sep_for(dst_path)
+  let parent = nodepath::dirname(sep, dst_path)
+  let base = nodepath::basename(sep, dst_path)
+  nodepath::join(sep, [parent, "." + base + ".sf-tmp-" + suffix])
+}
+
 fn rep_unique_tmp_path(dst_path : String) -> Result[String, String] {
   let suffix = match station_sys::random_hex(8) {
     Ok(h) => h
     Err(e) => return Err("random_hex failed: " + e)
   }
-  let parent = nodepath::dirname("/", dst_path)
-  let base = nodepath::basename("/", dst_path)
-  Ok(nodepath::join("/", [parent, "." + base + ".sf-tmp-" + suffix]))
+  Ok(rep_make_tmp_path(dst_path, suffix))
 }
 
 /// Raw binary atomic file write over `station_sys` (`write_at` + `sync_file` + `rename`).
 pub fn rep_write_binary_atomic(dst_path : String, data : Bytes) -> Result[Unit, String] {
-  let parent = nodepath::dirname("/", dst_path)
+  let sep = rep_path_sep_for(dst_path)
+  let parent = nodepath::dirname(sep, dst_path)
   if !station_sys::mkdir_p(parent) {
     return Err("mkdir_p failed for " + parent)
   }
