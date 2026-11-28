@@ -492,6 +492,28 @@ export class Account extends ProductionAccount {
     this.#losing.call();
     return super.signedIn(claims);
   }
+  #authLosing = new Losing();
+  #authLate = false;
+  /** The next calls of `refresh` and `logout` fail: before they do anything, or (`late`) once they did it, as an answer lost. */
+  loseAuth(times: number, overloaded?: boolean, late = false) {
+    this.#authLosing.lose(times, overloaded);
+    this.#authLate = late;
+  }
+  authAskedSince() {
+    return this.#authLosing.askedSince();
+  }
+  override async refresh(token: string, requestId: string): Promise<Response> {
+    if (!this.#authLate) this.#authLosing.call();
+    const answer = await super.refresh(token, requestId);
+    if (this.#authLate) this.#authLosing.call();
+    return answer;
+  }
+  override async logout(token: string, all: boolean): Promise<Response> {
+    if (!this.#authLate) this.#authLosing.call();
+    const answer = await super.logout(token, all);
+    if (this.#authLate) this.#authLosing.call();
+    return answer;
+  }
   /** What the constructor does as a deploy that rolls the sockets back starts it. */
   handBackNow() {
     this.handBack();
