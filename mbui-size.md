@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c25fb8f62](https://github.com/AFK-surf/monoid/commit/c25fb8f625665f185a53c4f6544e50f1e417f462) fix(cloud): say why a socket's opening was refused | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 | [b8704c062](https://github.com/AFK-surf/monoid/commit/b8704c062d4a5600dcc1ad774d397c5769f304e3) feat(pion-station): add W17E-3A retry & compact st | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 | [e357675d5](https://github.com/AFK-surf/monoid/commit/e357675d5a2278d43eecb760c508aaa8dba8788e) feat(station): cache borrowed Copilot credentials  | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 | [3d72bcbb6](https://github.com/AFK-surf/monoid/commit/3d72bcbb607929cda3972ee381d05825b53dc988) feat(station-main): Wave 17E-1 wire all 8 Vault MC | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b87c497ea](https://github.com/AFK-surf/monoid/commit/b87c497ea9240be77e404ac03ec66fe6457d8365) refactor(mbui): use named key structs for the last | 2.74 | 3.71 | 15.39 | 38.51 | 59.55 | 33.75 | 69.03 | 103.65 | 122.94 |
 | [2ad497b3a](https://github.com/AFK-surf/monoid/commit/2ad497b3a3ed3000712abba3bb4293702f546b8b) feat(pion-core): add account DB lifecycle, non-ree | 2.74 | 3.71 | 15.39 | 38.51 | 59.53 | 33.75 | 69.03 | 103.65 | 122.94 |
 | [a6465c140](https://github.com/AFK-surf/monoid/commit/a6465c140f77b23adc174d21dcb75c3ffa02e42c) perf(ui): skip look-only withins passes and time t | 2.74 | 3.71 | 15.39 | 38.51 | 59.53 | 33.75 | 69.03 | 103.65 | 122.94 |
-| [7841c1f72](https://github.com/AFK-surf/monoid/commit/7841c1f721767c6012292e73d48c2ead4af27370) test(station): bind mesh port 0 in retire harness  | 2.74 | 3.71 | 15.39 | 38.51 | 59.53 | 33.75 | 69.03 | 103.65 | 125.47 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c25fb8f62](https://github.com/AFK-surf/monoid/commit/c25fb8f625665f185a53c4f6544e50f1e417f462) fix(cloud): say why a socket's opening was refused | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.64 |
 | [b8704c062](https://github.com/AFK-surf/monoid/commit/b8704c062d4a5600dcc1ad774d397c5769f304e3) feat(pion-station): add W17E-3A retry & compact st | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.85 |
 | [e357675d5](https://github.com/AFK-surf/monoid/commit/e357675d5a2278d43eecb760c508aaa8dba8788e) feat(station): cache borrowed Copilot credentials  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.64 |
 | [3d72bcbb6](https://github.com/AFK-surf/monoid/commit/3d72bcbb607929cda3972ee381d05825b53dc988) feat(station-main): Wave 17E-1 wire all 8 Vault MC | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 58.13 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b87c497ea](https://github.com/AFK-surf/monoid/commit/b87c497ea9240be77e404ac03ec66fe6457d8365) refactor(mbui): use named key structs for the last | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.82 |
 | [2ad497b3a](https://github.com/AFK-surf/monoid/commit/2ad497b3a3ed3000712abba3bb4293702f546b8b) feat(pion-core): add account DB lifecycle, non-ree | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.82 |
 | [a6465c140](https://github.com/AFK-surf/monoid/commit/a6465c140f77b23adc174d21dcb75c3ffa02e42c) perf(ui): skip look-only withins passes and time t | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.82 |
-| [7841c1f72](https://github.com/AFK-surf/monoid/commit/7841c1f721767c6012292e73d48c2ead4af27370) test(station): bind mesh port 0 in retire harness  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.64 |
