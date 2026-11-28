@@ -1111,10 +1111,26 @@ pub struct DaemonCtx {
   set_stream_idle_exempt_fn : (Int64, Bool) -> Unit
   set_peer_http_read_paused_fn : (Int64, Bool) -> Unit
   close_mesh_conn_fn : (Int64, Bool, Int, String) -> Unit
+  sync_rescue_trust_now_fn : () -> Unit
+  record_rescue_describe_fn : (String, String, String, base_codec::Json) -> Unit
 }
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
   (self.log_fn)(msg)
+}
+
+pub fn DaemonCtx::sync_rescue_trust_now(self : DaemonCtx) -> Unit {
+  (self.sync_rescue_trust_now_fn)()
+}
+
+pub fn DaemonCtx::record_rescue_describe(
+  self : DaemonCtx,
+  peer_id : String,
+  name : String,
+  ws : String,
+  described : base_codec::Json,
+) -> Unit {
+  (self.record_rescue_describe_fn)(peer_id, name, ws, described)
 }
 
 /// Decode a tagged `MUX_TAG_ROLE` `ShellDone` (`id * 4 + 3`) and step `self.mux_role`
@@ -1753,6 +1769,29 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     resolve_peer_dial_addr(roster, eff_ways, peer, ws, wanted)
   }
 
+  // Offline rescue trust snapshot sync (`<data>/rescue/trust.json` + `.bak`) and verified peer rescue cache.
+  let rescue_peer_cache = rescue_load_peer_cache(data, sep)
+  let mut rescue_trust_due_ms = 0L
+  let sync_rescue_trust_now = fn() -> Unit {
+    rescue_trust_due_ms = 0L
+    let w_ms = host_shim::wall_ms()
+    let w_s = (w_ms / 1000L).to_double()
+    let (roster, eff_ways, _fallback) = current_effective_ways(w_s)
+    let _ = rescue_sync_trust_now(data, sep, cloud, roster, eff_ways, w_s, w_ms)
+  }
+  let schedule_rescue_trust_sync = fn() -> Unit {
+    // timer: debounce rescue trust.json writes on bursty cloud/ways changes
+    rescue_trust_due_ms = host_shim::now_ms() + RESCUE_TRUST_DEBOUNCE_MS
+  }
+  let record_rescue_describe = fn(peer_id : String, name : String, ws : String, described : base_codec::Json) -> Unit {
+    let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
+    let addr = current_peer_dial_addr(peer_id, ws_opt)
+    if rescue_peer_cache.record_from_describe(peer_id, name, described, addr.relays, addr.disabled_relays, host_shim::wall_ms()) {
+      let _ = rescue_save_peer_cache(data, sep, rescue_peer_cache)
+    }
+  }
+  sync_rescue_trust_now()
+
   // Optional shared mesh front (`STILLFAIL_MESH_FRONT`) state.
   let front_sock_opt : Option[String] = match station_sys::env_get("STILLFAIL_MESH_FRONT") {
     Some(p) => if p.length() > 0 { Some(p) } else { None }
@@ -1984,7 +2023,22 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     on_done : (Result[base_codec::Json, String]) -> Unit,
     timeout_ms : Int64,
   ) -> Int64 {
-    enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms)
+    let is_describe = match base_codec::json_get(request, "method") {
+      Some(base_codec::Json::Str(m)) => m == "describe"
+      _ => false
+    }
+    let wrapped = if is_describe {
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        match res {
+          Ok(desc) => record_rescue_describe(peer, "", ws, desc)
+          Err(_) => ()
+        }
+        on_done(res)
+      }
+    } else {
+      on_done
+    }
+    enqueue_outbound_inner(peer, ws, request, Some(wrapped), timeout_ms)
   }
 
   let cancel_peer_rpc = fn(ask_id : Int64) -> Bool {
@@ -2737,6 +2791,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         }
       }
     },
+    sync_rescue_trust_now_fn: sync_rescue_trust_now,
+    record_rescue_describe_fn: record_rescue_describe,
   }
   ctx_opt = Some(ctx)
 
@@ -3322,6 +3378,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
 
       // Role fast per-iteration step (e.g. door_srv announcement & tick).
       (hooks.on_loop_step)(ctx, now, wall)
+      if rescue_trust_due_ms > 0L && now >= rescue_trust_due_ms {
+        sync_rescue_trust_now()
+      }
 
       // Dispatch due outbound peer tells through the single-flight outbound connection pool.
       // Interactive RPCs (`on_ask_done is Some(_)`) are popped ahead of background `tell_peer` entries.
@@ -5813,6 +5872,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                             peer_ips = extract_peer_ips(cloud, w_s.to_double())
                           }
                           sync_mesh_relays()
+                          schedule_rescue_trust_sync()
                           for oi in 0..<res.outbound.length() {
                             let _ = ws_client.send_text_async(owner_id, base_codec::json_stringify(res.outbound[oi]))
                           }
@@ -5828,6 +5888,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                           let phase = presence.on_close(code_opt, why, w_s, now_c)
                           if cloud.removed() {
                             cloud.peers_current = false
+                            sync_rescue_trust_now()
                           }
                           (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
                           let delay = match phase {
@@ -5890,6 +5951,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let shutdown_ph_ks = active_peer_http_streams.keys()
   for i in 0..<shutdown_ph_ks.length() {
     close_peer_http_internal(shutdown_ph_ks[i], true)
+  }
+  if rescue_trust_due_ms > 0L {
+    sync_rescue_trust_now()
   }
   (hooks.on_shutdown)(ctx)
   loopback_srv.close_with_callbacks(loopback_cb)

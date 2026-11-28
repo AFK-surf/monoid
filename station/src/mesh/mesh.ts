@@ -39,6 +39,7 @@ import { lanAddrs, tailnetAddrs } from "./lan.ts";
 import { Superseded } from "./superseded.ts";
 import { Storms } from "./storms.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
+import { RescueTrustSync } from "../rescue/trust.ts";
 
 export const MeshLive = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -184,6 +185,15 @@ export const MeshLive = Layer.effectDiscard(
       yield* Effect.acquireRelease(
         Effect.sync(() => tellMarks(stationMarksOf(cloud.state), (event, data, of, to) => events.tell(event, data, of, to))),
         (stop) => Effect.sync(stop),
+      );
+      // Offline rescue trust snapshot (<data>/rescue/trust.json + .bak), debounced on cloud/ways/lock changes.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const sync = new RescueTrustSync(data, cloud.state);
+          sync.start();
+          return sync;
+        }),
+        (sync) => Effect.promise(() => sync.close()),
       );
       const connections = yield* FiberSet.make();
       // The mesh's spans (read at start, as the Rust does): `telemetry.traces` false, none; true, every one; unset, only

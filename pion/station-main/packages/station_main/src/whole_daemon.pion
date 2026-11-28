@@ -9223,6 +9223,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           ) {
             Ok(_) => {
               let _ = read_opened.fetch_add(1)
+              ctx.sync_rescue_trust_now()
               st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
               recover_pending_workspace_join(ctx, st)
               run_pending_project_rename_continuations(ctx, st)
@@ -9806,7 +9807,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
             match dispatch_whole_peer_readonly_rpc(st.core, ws, auth.remote_id, method, now_w, live_role_fn=live_role) {
               Ok(res_base) => {
-                let reply_b = station_mesh::encode_peer_answer_ok(res_base, false, v2_bytes)
+                let final_res = if method == "describe" {
+                  rescue_attach_describe_binding(ctx.data, ctx.sep, ctx.station_key, res_base)
+                } else {
+                  res_base
+                }
+                let reply_b = station_mesh::encode_peer_answer_ok(final_res, false, v2_bytes)
                 ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
               }
               Err(msg) => {

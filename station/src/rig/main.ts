@@ -37,6 +37,7 @@ import { McpEndpoint } from "../tools/mcp.ts";
 import { makeUpdates } from "../updates/updates.ts";
 import { Incoming } from "../vault/incoming.ts";
 import { Proxy } from "../vault/proxy.ts";
+import { RescueTrustSync } from "../rescue/trust.ts";
 import { Rig } from "./module.ts";
 
 /// `remote:<workspace>:<station>:<session>`: whose a task's job is (jobs/remote.ts `owner`). A session's key has
@@ -311,6 +312,15 @@ export const RigMeshLive = Layer.effectDiscard(
       // What it tells the stations (rig/module.ts), and nothing it asks of them.
       const call = peerCall(endpoint, cloud);
       peers.attach(call);
+      // Keep <data>/rescue/trust.json synced even on pure rigs (rig: true, allowedPeers: []) so stale snapshots never admit peers.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const sync = new RescueTrustSync(data, cloud);
+          sync.start();
+          return sync;
+        }),
+        (sync) => Effect.promise(() => sync.close()),
+      );
       // (its watch of the ways, which lets go of connections through a relay turned off, ends with the mesh)
       yield* Effect.addFinalizer(() => Effect.sync(() => { call.close?.(); closePeerRelays(endpoint); }));
       stationLog.sendWith((body) => Effect.runPromise(plane.logs(body)));
