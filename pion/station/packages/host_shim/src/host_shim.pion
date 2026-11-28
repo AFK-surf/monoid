@@ -29,6 +29,7 @@ extern "C" fn sth_rss_bytes() -> Int64
 extern "C" fn sth_open_fd_count() -> Int
 extern "C" fn sth_open_thread_count() -> Int
 extern "C" fn sth_build_info(out_len : Ptr) -> Ptr
+extern "C" fn sth_disable_thp() -> Unit
 extern "C" fn sth_malloc_trim() -> Unit
 extern "C" fn sth_free(ptr : Ptr) -> Unit
 
@@ -491,6 +492,12 @@ pub fn LineReader::push(self : LineReader, chunk : Bytes) -> Array[LineItem] {
     }
   }
   items
+}
+
+/// Disable Transparent Huge Pages for this process on Linux (`PR_SET_THP_DISABLE`).
+/// Inherited across fork/exec: call only from leaf processes that never spawn user children (e.g. mesh front).
+pub fn disable_thp() -> Unit {
+  sth_disable_thp()
 }
 
 pub fn malloc_trim() -> Unit {

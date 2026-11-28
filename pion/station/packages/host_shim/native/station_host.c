@@ -544,21 +544,12 @@ static void stop_shell_held(void) {
     free_events(late);
 }
 
-static void tune_linux_memory(void) {
-#if defined(__linux__) && defined(PR_SET_THP_DISABLE)
-    // Prevent Linux THP=[always] from promoting fragmented 256 KiB stream buffers
-    // inside glibc per-thread arenas into 2 MiB pinned AnonHugePages.
-    (void)prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
-#endif
-}
-
 int32_t sth_start(const char *shell_dir, int32_t start_stdin) {
     ensure_queue_init();
 #ifndef _WIN32
     raise_nofile();
     signal(SIGPIPE, SIG_IGN);
 #endif
-    tune_linux_memory();
     sth_lock(&g_life);
     int started_shell_now = 0;
     if (shell_dir != NULL && shell_dir[0] != '\0') {
@@ -1353,6 +1344,14 @@ void *sth_build_info(int64_t *out_len) {
         *out_len = (int64_t)len;
     }
     return out;
+}
+
+// Opt-in for leaf processes that never spawn user child processes (e.g. mesh front):
+// PR_SET_THP_DISABLE is inherited across fork/exec, so it must NOT be enabled globally in sth_start.
+void sth_disable_thp(void) {
+#if defined(__linux__) && defined(PR_SET_THP_DISABLE)
+    (void)prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+#endif
 }
 
 void sth_malloc_trim(void) {
