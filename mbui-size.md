@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [beae66c55](https://github.com/AFK-surf/monoid/commit/beae66c551a77b39687fa1f306293a794680a3e0) fix(ui,mbui): unify dark liquid glass across video | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.08 | 103.73 | 133.68 |
 | [952a38e20](https://github.com/AFK-surf/monoid/commit/952a38e20adf2bea350324f39ab69bc3f414483d) fix(station): record synced snapshot in follow_way | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [1509d11ba](https://github.com/AFK-surf/monoid/commit/1509d11ba29961d1232a0f25e9747560481c6e14) fix(station): keep the readings of transcripts put | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [3f702b0f0](https://github.com/AFK-surf/monoid/commit/3f702b0f0cfe225781860d0eb7949ed810afb9c6) feat(station): host machine role cache upkeep, nes | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3ff199971](https://github.com/AFK-surf/monoid/commit/3ff19997143a331df663142bccbc2546744c5327) refactor(mbui): hoist invariant reads and simplify | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.74 | 118.11 |
 | [94a5b9728](https://github.com/AFK-surf/monoid/commit/94a5b97280aa7ec730e3db48e0df1841d3c73767) perf(core): replace byte flatMap spreads with Uint | 2.74 | 3.72 | 15.43 | 38.52 | 59.57 | 33.77 | 69.06 | 103.6 | 135.11 |
 | [92be89c03](https://github.com/AFK-surf/monoid/commit/92be89c034ea1bc12b4464c3a5fd084c2aab43d0) feat(station-main): wire device/screen/browser MCP | 2.74 | 3.72 | 15.43 | 38.52 | 59.57 | 33.77 | 69.06 | 103.6 | 135.11 |
-| [cd9bea710](https://github.com/AFK-surf/monoid/commit/cd9bea710ec3962cc8e130f086d62c290593dad6) fix(cli): guard trailing argument slices in bin/st | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [beae66c55](https://github.com/AFK-surf/monoid/commit/beae66c551a77b39687fa1f306293a794680a3e0) fix(ui,mbui): unify dark liquid glass across video | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.59 |
 | [952a38e20](https://github.com/AFK-surf/monoid/commit/952a38e20adf2bea350324f39ab69bc3f414483d) fix(station): record synced snapshot in follow_way | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.72 |
 | [1509d11ba](https://github.com/AFK-surf/monoid/commit/1509d11ba29961d1232a0f25e9747560481c6e14) fix(station): keep the readings of transcripts put | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.77 |
 | [3f702b0f0](https://github.com/AFK-surf/monoid/commit/3f702b0f0cfe225781860d0eb7949ed810afb9c6) feat(station): host machine role cache upkeep, nes | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 58.08 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3ff199971](https://github.com/AFK-surf/monoid/commit/3ff19997143a331df663142bccbc2546744c5327) refactor(mbui): hoist invariant reads and simplify | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.74 |
 | [94a5b9728](https://github.com/AFK-surf/monoid/commit/94a5b97280aa7ec730e3db48e0df1841d3c73767) perf(core): replace byte flatMap spreads with Uint | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.89 |
 | [92be89c03](https://github.com/AFK-surf/monoid/commit/92be89c034ea1bc12b4464c3a5fd084c2aab43d0) feat(station-main): wire device/screen/browser MCP | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.72 |
-| [cd9bea710](https://github.com/AFK-surf/monoid/commit/cd9bea710ec3962cc8e130f086d62c290593dad6) fix(cli): guard trailing argument slices in bin/st | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.87 |
