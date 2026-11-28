@@ -137,15 +137,14 @@ for t in $targets; do
   export MBC_LIGHT_TESTS="$light"
   # (release/*: a whole app's program built alone keeps mbui's and the library's units at its own level (mbc's
   # MBC_LIGHT_KEEP), which run in every frame of its tests, at -O0 2.5 times as long, 44243493008. Leave
-  # sfapp_pages_test light: its default-rate run is ~44 s across 4 cores (~110 s even fully unoptimised, well under
-  # 5 minutes), while cold-compiling ui_/stillfail_sfgraphic_ at -O2 on 4-core runners added ~60 s and pushed
-  # pages test build past its 234 s cut on release/2026-11-28 (46025875592); unchanged units still hit main's -O2
-  # store via mbc's alt_argv.)
+  # sfapp_pages_test and sfreplay/flows light: release/* runs them at the default rate alone (~44-86 s across 4 cores,
+  # well under 5 minutes even unoptimised), while cold-compiling ui_/stillfail_sfgraphic_ at -O2 on 4-core runners
+  # added ~60 s and pushed pages test build (46025875592) and replay build (46160393323) past their 234 s cuts;
+  # unchanged units still hit main's -O2 store via mbc's alt_argv.)
   if [ "$release_light" = 1 ]; then
     case " $light " in
       *" sfapp/sfapp.whitebox_test "*) [ "$pkgs" = "-p stillfail/sfapp" ] && export MBC_LIGHT_KEEP="ui_ stillfail_sfgraphic_" ;;
       *" sfapp_realsize/sfapp_realsize.blackbox_test "*) [ -n "${REALSIZE_BUILD_OUT:-}" ] && export MBC_LIGHT_KEEP="ui_ stillfail_sfgraphic_" ;;
-      *" sfreplay/flows/flows.blackbox_test "*) [ -n "${REPLAY_BUILD_OUT:-}" ] && export MBC_LIGHT_KEEP="ui_ stillfail_sfgraphic_" ;;
     esac
   fi
   # A test's functions (its *_test.mbt's, *_wbtest.mbt's) in units of their own (mbc's test.<unit>), compiled at -O1 in
@@ -241,6 +240,10 @@ for t in $targets; do
     cp "$(bash "$D/testexe" path)" "$PKGS_BUILD_OUT/testexe" || exit 1
     ! command -v strip >/dev/null 2>&1 || [ "$(uname -s)" != Linux ] || strip --strip-unneeded "$PKGS_BUILD_OUT/testexe" || true
     echo "test.sh: the packages' test programs put in $PKGS_BUILD_OUT ($(du -sh "$PKGS_BUILD_OUT" | cut -f1))"
+    if [ "${PKGS_BUILD_ONLY:-}" = 1 ]; then
+      [ -z "${MBUI_BUILT_MARK:-}" ] || touch "$MBUI_BUILT_MARK"
+      exit 0
+    fi
     # (and run from there side by side, pkgs_run, on the runner of their own (APP_GROUP=pkgs) as at a rate)
     PKGS_EXE=$PKGS_BUILD_OUT
   fi
@@ -693,6 +696,10 @@ for t in $targets; do
       else
         runs+=("${rs_other[*]}")
       fi
+    fi
+    # (default-rate small-package runs alongside realsize when PKGS_EXE is handed in without sfapp)
+    if [ -n "${PKGS_EXE:-}" ] && [[ " $pkgs " != *" -p stillfail/sfapp "* ]]; then
+      runs+=("@pkgs")
     fi
   fi
   # Pages, settings, stations, files and viewer blackbox tests (src/sfapp_pages_test): built apart from sfapp so
