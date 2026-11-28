@@ -1366,10 +1366,11 @@ fn usage_workload_node(
 
 ///|
 /// Live output in the workspace: the total includes every session, the rows show the fastest ones as the core says them.
-/// Its card is the page's last, under what was spent, so the period's figures, legends and chart stand where they did
-/// without it; the total on the title's line, as a row's cost, where a hero's figure would be cut on a phone.
+/// Its card is the page's last, under what was spent and the workload charts, so live row-count changes never shift
+/// anything below it; the total on the title's line, as a row's cost, where a hero's figure would be cut on a phone.
 fn usage_rates_node(parent : @view.View, rates : () -> Json?) -> Unit {
   parent.show(fn() { rates() is Some(Object(_)) }, fn(at) {
+    at.padding(Is((0.0, ug_body_gap, 0.0, 0.0))) |> ignore
     ug_card_node(at, fn(k) {
       k.box(fn(summary) {
         summary.gap(Is(4.0)) |> ignore
@@ -1404,7 +1405,6 @@ fn usage_body_node(
   core : Core,
   v : () -> Json?,
   chart : () -> Json?,
-  rates : () -> Json?,
   error : () -> Json?,
   page_w : () -> Double,
   press : UsagePress,
@@ -1454,7 +1454,6 @@ fn usage_body_node(
         usage_notes_node(body, v)
       }
     })
-    usage_rates_node(b, rates)
   })
   |> ignore
 }
@@ -1893,13 +1892,20 @@ pub fn usage_node(
     Some(f) => f(actions, @sf.segmented_node_height)
     None => ()
   }
-  let workload_open : @signals.Signal[Bool] = @signals.signal(false)
+  let tail_open : @signals.Signal[Bool] = @signals.signal(false)
   let blocks = fn() {
-    if workload_open.get() && !usage_pick.summary.get() && (@sfbase.usage_workload_enabled.val)() && chart() is Some(_) {
-      ["body", "workload"]
-    } else {
-      ["body"]
+    let out = ["body"]
+    if chart() is Some(_) {
+      if usage_pick.summary.get() {
+        out.push("rates")
+      } else if tail_open.get() {
+        if (@sfbase.usage_workload_enabled.val)() {
+          out.push("workload")
+        }
+        out.push("rates")
+      }
     }
+    out
   }
   @sf.page_node(
     v,
@@ -1907,8 +1913,8 @@ pub fn usage_node(
     blocks,
     near_foot=(
       0.5,
-      fn() { !workload_open.get() && !usage_pick.summary.get() && (@sfbase.usage_workload_enabled.val)() && chart() is Some(_) },
-      fn() { workload_open.set(true) },
+      fn() { !tail_open.get() && chart() is Some(_) },
+      fn() { tail_open.set(true) },
     ),
     fn(b, key) {
       if key == "workload" {
@@ -1919,6 +1925,10 @@ pub fn usage_node(
           page_w,
           tips~,
         )
+        return
+      }
+      if key == "rates" {
+        usage_rates_node(b, rates)
         return
       }
       @sf.narrow_bar_choice_node(b, range_labels, range_chosen, range_choose)
@@ -1932,7 +1942,7 @@ pub fn usage_node(
         },
         fn(p, state) {
           match state {
-            0 => usage_body_node(p, core, value, chart, rates, fn() { read().error }, page_w, choice, tips~)
+            0 => usage_body_node(p, core, value, chart, fn() { read().error }, page_w, choice, tips~)
             1 =>
               @sf.words_node(p, fn() {
                 match chart_read().error {
@@ -1946,7 +1956,7 @@ pub fn usage_node(
               let sample_val = Some(usage_sample())
               let sample = fn() { sample_val }
               @sf.waiting_node(p, fn(s) {
-                usage_body_node(s, quiet, sample, sample, fn() { None }, fn() { None }, page_w, choice)
+                usage_body_node(s, quiet, sample, sample, fn() { None }, page_w, choice)
               })
             }
           }
