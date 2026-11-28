@@ -348,6 +348,10 @@ if part ts; then
   if touches '^libs/ui/src/controls/(font_assets|math_glyphs|icon_data|palette_data)\.mbt$|^libs/ui/src/controls/math(\.json|-mac\.textrec)$|^pion/ui/packages/sf_assets_native/|^pion/tools/mbt2pion-monoid/gen_assets\.mjs$'; then
     step "pion-ui assets" node pion/tools/mbt2pion-monoid/gen_assets.mjs --check
   fi
+  # Upstream libs/ui -> AFK-surf/invar sync manifest coverage and sync script self-tests.
+  if touches '^libs/ui/src/|^scripts/invar-sync-manifest\.json$|^scripts/sync-invar\.py$|^scripts/sync_invar_test\.py$'; then
+    step "invar sync manifest and self-test" sh -c 'python3 scripts/sync-invar.py --check && python3 -m unittest scripts/sync_invar_test.py'
+  fi
   # Every file cloud's api, the station and the beta apps' core are built from deploys them (scripts/plan.sh).
   if touches '^(cloud/src/|station/src/|shared/|client/|apps/mbui/core/|rules/|scripts/plan)'; then
     prep station deps station

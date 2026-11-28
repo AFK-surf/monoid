@@ -1,0 +1,405 @@
+{
+  "schema_version": 1,
+  "upstream_repo": "AFK-surf/invar",
+  "scope_note": "Tracks upstream libs/ui/** -> AFK-surf/invar sync independently of Wave M1 pion/tools/mbt2pion-monoid/manifest.toml (which pins pion/ui/packages/sf).",
+  "pinned": {
+    "invar_commit": "15f7d1704782dcfce7bda31e123b7b84197bca5c",
+    "mbt2pion_commit": "d884755cd81cb78aedf8de14f96294f5ea2ed85f",
+    "toolchain_lock": "pion-d884755cd8",
+    "monoid_baseline_commit": "edbba054d0ab9ef8f24bd0cc2a5e37f295bedfd3"
+  },
+  "packages": [
+    {
+      "monoid_pkg": "awly",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid-specific accessibility/layout helper"
+    },
+    {
+      "monoid_pkg": "bench",
+      "invar_pkg": "bench",
+      "mode": "hand_maintained",
+      "notes": "Benchmark harness maintained natively in Invar"
+    },
+    {
+      "monoid_pkg": "codec",
+      "invar_pkg": "codec",
+      "mode": "generated",
+      "with_tests": true
+    },
+    {
+      "monoid_pkg": "controls",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "still.fail app controls; migrated via Wave M1 to pion/ui/packages/sf"
+    },
+    {
+      "monoid_pkg": "damage",
+      "invar_pkg": "damage",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained pure Pion package in Invar"
+    },
+    {
+      "monoid_pkg": "demo",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid local demo executable"
+    },
+    {
+      "monoid_pkg": "devicedemo",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid local device demo"
+    },
+    {
+      "monoid_pkg": "dmath",
+      "invar_pkg": "dmath",
+      "mode": "generated",
+      "with_tests": true
+    },
+    {
+      "monoid_pkg": "effect",
+      "invar_pkg": "ui_effect",
+      "mode": "hand_maintained",
+      "notes": "Renamed to ui_effect in Invar; hand-maintained CPS effect runtime"
+    },
+    {
+      "monoid_pkg": "effectdemo",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid local effect demo"
+    },
+    {
+      "monoid_pkg": "effecttest",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid local effect test package"
+    },
+    {
+      "monoid_pkg": "figure",
+      "invar_pkg": "figure",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained pure Pion package in Invar"
+    },
+    {
+      "monoid_pkg": "film",
+      "invar_pkg": "film",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained pure Pion package in Invar"
+    },
+    {
+      "monoid_pkg": "flex",
+      "invar_pkg": "flex",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "font",
+      "invar_pkg": "font",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "glass",
+      "invar_pkg": "glass",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "halt",
+      "invar_pkg": "halt",
+      "mode": "generated",
+      "with_tests": true
+    },
+    {
+      "monoid_pkg": "headless",
+      "invar_pkg": "headless",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "host",
+      "invar_pkg": "host",
+      "mode": "hand_maintained",
+      "notes": "Native GPU/OS host bindings; C/C++/ObjC files tracked under host_native"
+    },
+    {
+      "monoid_pkg": "hostapi",
+      "invar_pkg": "hostapi",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "ios27_parity",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid iOS 27 visual parity probe"
+    },
+    {
+      "monoid_pkg": "kit",
+      "invar_pkg": "kit",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained component kit in Invar"
+    },
+    {
+      "monoid_pkg": "kitdemo",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid local kit demo"
+    },
+    {
+      "monoid_pkg": "media",
+      "invar_pkg": "media",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained pure Pion package in Invar"
+    },
+    {
+      "monoid_pkg": "motion",
+      "invar_pkg": "motion",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "pacedemo",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid local frame pacing demo"
+    },
+    {
+      "monoid_pkg": "paint",
+      "invar_pkg": "paint",
+      "mode": "generated",
+      "with_tests": true
+    },
+    {
+      "monoid_pkg": "pdftext",
+      "invar_pkg": "pdftext",
+      "mode": "generated",
+      "with_tests": true
+    },
+    {
+      "monoid_pkg": "pixels",
+      "invar_pkg": "pixels",
+      "mode": "generated",
+      "with_tests": true
+    },
+    {
+      "monoid_pkg": "player",
+      "invar_pkg": "player",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "render",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid offscreen render CLI"
+    },
+    {
+      "monoid_pkg": "runfs",
+      "invar_pkg": "runfs",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained pure Pion package in Invar"
+    },
+    {
+      "monoid_pkg": "shape",
+      "invar_pkg": "shape",
+      "mode": "generated",
+      "with_tests": true
+    },
+    {
+      "monoid_pkg": "signals",
+      "invar_pkg": "signals",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained reactive signals runtime in Invar"
+    },
+    {
+      "monoid_pkg": "skia",
+      "invar_pkg": "skia",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "skiatest",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid Skia oracle test runner"
+    },
+    {
+      "monoid_pkg": "streamdemo",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid local stream demo"
+    },
+    {
+      "monoid_pkg": "studio",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid studio demo"
+    },
+    {
+      "monoid_pkg": "studio_pages",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid studio pages demo"
+    },
+    {
+      "monoid_pkg": "studio_shots",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid studio screenshots harness"
+    },
+    {
+      "monoid_pkg": "svg",
+      "invar_pkg": "svg",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "svgtest",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid SVG oracle test runner"
+    },
+    {
+      "monoid_pkg": "text",
+      "invar_pkg": "text",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "textdiff",
+      "invar_pkg": "textdiff",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained pure Pion package in Invar"
+    },
+    {
+      "monoid_pkg": "ui",
+      "invar_pkg": "ui",
+      "mode": "hand_maintained",
+      "notes": "Core retained-mode UI package maintained in Invar with INVAR-EXT guards"
+    },
+    {
+      "monoid_pkg": "updater",
+      "invar_pkg": "updater",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained pure Pion package in Invar"
+    },
+    {
+      "monoid_pkg": "view",
+      "invar_pkg": "view",
+      "mode": "generated"
+    },
+    {
+      "monoid_pkg": "wasmrt",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid MoonBit Wasm runtime glue"
+    },
+    {
+      "monoid_pkg": "webdemo",
+      "invar_pkg": null,
+      "mode": "monoid_only",
+      "notes": "Monoid local web demo"
+    },
+    {
+      "monoid_pkg": "webpage",
+      "invar_pkg": "webpage",
+      "mode": "hand_maintained",
+      "notes": "Hand-maintained pure Pion package in Invar"
+    },
+    {
+      "monoid_pkg": "zip",
+      "invar_pkg": "zip",
+      "mode": "generated",
+      "with_tests": true
+    }
+  ],
+  "host_native": {
+    "monoid_dir": "libs/ui/src/host",
+    "invar_dir": "packages/host/native",
+    "extensions": [
+      ".c",
+      ".cpp",
+      ".h",
+      ".m",
+      ".mm",
+      ".metal",
+      ".wgsl",
+      ".glsl"
+    ],
+    "monoid_only_files": [
+      "linux_launch.h",
+      "mimalloc_android.c",
+      "stream_pace_test.c",
+      "update_delta_test.c",
+      "wasm_shell.c",
+      "wasmhost.h"
+    ],
+    "invar_only_files": [
+      "atlas_pages.h",
+      "cr_mips.h",
+      "groups_test.c",
+      "win_shaders_baked.h"
+    ],
+    "invar_ext_files": [
+      "android_device.h",
+      "android_host.c",
+      "apple.h",
+      "apple_device.h",
+      "apple_film.m",
+      "apple_image.m",
+      "apple_render.m",
+      "apple_stream.m",
+      "apple_text.m",
+      "apple_views.m",
+      "apple_webm.h",
+      "bands.h",
+      "done_watch.h",
+      "film_none.c",
+      "glass_damage.h",
+      "gles_render.h",
+      "groups.h",
+      "ios_app.m",
+      "ios_ime.h",
+      "ios_nav.h",
+      "linux.h",
+      "linux_a11y.h",
+      "linux_app.c",
+      "linux_browser_login.c",
+      "linux_device.h",
+      "linux_film.c",
+      "linux_image.c",
+      "linux_life.h",
+      "linux_render.c",
+      "linux_stream.c",
+      "linux_text.c",
+      "linux_update.h",
+      "listen_api.h",
+      "mac_app.m",
+      "mac_latency.h",
+      "raw_premul.h",
+      "stream_pace.h",
+      "term.h",
+      "update_delta.h",
+      "win.h",
+      "win_a11y.cpp",
+      "win_app.c",
+      "win_badge_sched.h",
+      "win_browser_login.c",
+      "win_files.h",
+      "win_image.cpp",
+      "win_life.h",
+      "win_notify.cpp",
+      "win_render.cpp",
+      "win_stream.cpp",
+      "win_text.cpp",
+      "win_update.h"
+    ]
+  },
+  "rules": {
+    "allowed_overlay_files": [
+      "00_init_order.pion",
+      "invar_ext.pion"
+    ],
+    "allowed_overlay_prefixes": [
+      "zz_invar_"
+    ],
+    "allowed_overlay_suffixes": [
+      "_test.pion"
+    ],
+    "forbidden_artifacts": [
+      "mbt2pion_abi.json"
+    ]
+  }
+}

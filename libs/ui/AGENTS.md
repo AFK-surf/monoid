@@ -73,6 +73,12 @@ Subsystem rules live in narrower `AGENTS.md` files loaded when touching those di
 
 - On native, `Array::clear`, `truncate`, `pop` and `remove` leave what they took out in the slots past the end, still counted as held. On a long-lived or pooled array of references or closures (a node's children or handlers, a tree's queues, a frame's tells, a reuse pool), follow them with `release_unused(placeholder=…)`, or `shrink_to_fit()` once it is empty, or what they held stays alive and two such arrays can hold each other in a ring.
 
+## Upstream sync to `AFK-surf/invar`
+
+- `scripts/invar-sync-manifest.json` tracks every directory under `libs/ui/src/` (`generated`, `hand_maintained`, or `monoid_only`) and every shared native host file under `libs/ui/src/host/`. `scripts/check.sh` and `.github/workflows/mbui-sync-invar.yml` run `scripts/sync-invar.py --check` to prevent unclassified directories or silent unilateral drift.
+- When `mbui-sync-invar` fails on a push after editing a shared `libs/ui/src/host/*` file, sync the same change into `AFK-surf/invar` and bump `pinned.invar_commit` in `scripts/invar-sync-manifest.json` (or classify an intentional `INVAR-EXT` divergence under `host_native.invar_ext_files`).
+- `scripts/invar-sync-manifest.json` governs upstream `libs/ui/**` → `AFK-surf/invar` sync (`invar_commit`, `mbt2pion_commit`, `toolchain_lock`), whereas `pion/tools/mbt2pion-monoid/manifest.toml` independently pins the Wave M1 `libs/ui/src/controls` → `pion/ui/packages/sf` workspace dependency (`invar_lock_sha`, checked by `pion/tools/mbt2pion-monoid/check_single_invar_pin.sh`).
+
 ## Before a PR
 
 - Keep generic tree/list functions as thin shells over non-generic bodies to prevent C monomorphization bloat (`libs/ui/src/view/AGENTS.md`).
