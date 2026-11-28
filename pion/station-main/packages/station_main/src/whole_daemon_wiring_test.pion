@@ -901,3 +901,106 @@ test "w17e1 R5: SshAgentServer exact inflight_ops + out-of-order LISTEN/ACCEPT d
     panic("closing_ssh must drain to 0 once all in-flight ops complete")
   }
 }
+
+test "FB-85: shared desktop device id and sign_key across two non-safe-mode workspaces stay isolated per workspace" {
+  let cloud_fs = station_cloud::CloudFs::{
+    read_text: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    write_private_text: fn(_p : String, _s : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(_p : String) -> Bool { false },
+  }
+  let vf = Some(fn(_alg : String, _key : Bytes, _sig : Bytes, _msg : Bytes) -> Bool { true })
+  let cloud = station_cloud::CloudStore::open("/tmp/w17c2-fb85-shared-dev", cloud_fs, verify_fn=vf)
+  let joined_b = station_cloud::Joined::{
+    workspace: "ws-B",
+    workspace_name: "Workspace B",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "st-b",
+    peers: [],
+    revocations: [],
+    locked: false,
+    rigs: None,
+    ways: None,
+    rig: None,
+  }
+  cloud.state = Some(station_cloud::CloudState::{
+    provider: None,
+    origin: "https://cloud.example",
+    station: "st-1",
+    workspace: "ws-A",
+    workspace_name: "Workspace A",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "st-a",
+    relay_url: "",
+    relay_urls: [],
+    stillfail_relays: None,
+    mesh_relays: None,
+    grant_keys: base_codec::json_null(),
+    peers: [],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [joined_b],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  })
+  // Both accounts share the exact same desktop device id and sign_key; account-b is appended after account-a.
+  let shared_hex = "77708f2677708f2677708f2677708f2677708f2677708f2677708f2677708f26"
+  let c_a = w17c2_person_genesis("account-a", shared_hex)
+  let c_b = w17c2_person_genesis("account-b", shared_hex)
+  cloud.set_person_chains([c_a, c_b])
+
+  let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
+  record_seen_member(seen_members, "ws-A", "account-a", seen_member_session_key("sid-a", 1L), "a@x.test", "owner", 1700000000L, "sid-a", 1700005000L)
+  record_seen_member(seen_members, "ws-B", "account-b", seen_member_session_key("sid-b", 2L), "b@x.test", "owner", 1700000000L, "sid-b", 1700005000L)
+  let known = fn(ws : String) -> (Map[String, String], Map[String, String]) {
+    active_seen_members_for_ws(seen_members, cloud, ws, 1700000100.0)
+  }
+
+  let shared_sign_key = "ed25519:" + shared_hex
+  match resolve_vault_lock_for_ws(cloud, None, known, "ws-A", 1700000100.0, vf) {
+    Some(ls) => {
+      if ls.members.contains("account-b") || ls.persons.contains("account-b") {
+        panic("ws-A lock must not include ws-B account-b")
+      }
+      match ls.devices.get(shared_hex) {
+        Some(d) => {
+          if d.sub != "account-a" { panic("ws-A shared device sub overwritten to " + d.sub) }
+          match d.sign_key {
+            Some(k) => if k != shared_sign_key { panic("ws-A shared device sign_key mismatch: " + k) }
+            None => panic("ws-A shared device missing sign_key")
+          }
+        }
+        None => panic("ws-A missing shared device")
+      }
+    }
+    None => panic("expected personal vault lock for ws-A")
+  }
+  match resolve_vault_lock_for_ws(cloud, None, known, "ws-B", 1700000100.0, vf) {
+    Some(ls) => {
+      if ls.members.contains("account-a") || ls.persons.contains("account-a") {
+        panic("ws-B lock must not include ws-A account-a")
+      }
+      match ls.devices.get(shared_hex) {
+        Some(d) => {
+          if d.sub != "account-b" { panic("ws-B shared device sub overwritten to " + d.sub) }
+          match d.sign_key {
+            Some(k) => if k != shared_sign_key { panic("ws-B shared device sign_key mismatch: " + k) }
+            None => panic("ws-B shared device missing sign_key")
+          }
+        }
+        None => panic("ws-B missing shared device")
+      }
+    }
+    None => panic("expected personal vault lock for ws-B")
+  }
+}
