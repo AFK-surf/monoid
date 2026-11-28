@@ -55,3 +55,35 @@ test("a rejected model request renews the credential and replays the same body o
   assert.deepEqual(calls, [["Bearer first", "prompt"], ["Bearer second", "prompt"]]);
   assert.deepEqual(rejected, [undefined, "first"]);
 });
+
+test("the door sends only origin-relative paths and the length of the body it sends", async (t) => {
+  const seen: Array<[string | undefined, string | undefined]> = [];
+  const listen = async (server: ReturnType<typeof createServer>) => {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return address.port;
+  };
+  const upstream = await listen(createServer((req, res) => {
+    seen.push([req.url, req.headers["content-length"]]);
+    req.resume();
+    req.on("end", () => res.writeHead(200).end("ok"));
+  }));
+  const http = await import("node:http");
+  const route = copilotDoor(() => "secret", async () => ({ api: `http://127.0.0.1:${upstream}`, token: "t", expiresAt: 1e15 }), http.request);
+  const port = await listen(createServer((req, res) => void route.request(req, res)));
+  const ask = (path: string, headers: Record<string, string>, body?: string) => new Promise<[number, string]>((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path, method: "GET", headers: { authorization: `Bearer ${copilotDoorToken("secret", "p")}`, ...headers } }, (res) => {
+      let text = "";
+      res.on("data", (c) => { text += c; });
+      res.on("end", () => resolve([res.statusCode ?? 0, text]));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+  assert.equal((await ask("/copilot-api/s/p//elsewhere.example/models", {}))[0], 404);
+  // (a GET's body is not sent on: the length said is the one sent, or the upstream waits for bytes that never come)
+  assert.deepEqual(await ask("/copilot-api/s/p/models", { "content-length": "5" }, "hello"), [200, "ok"]);
+  assert.deepEqual(seen, [["/models", "0"]]);
+});

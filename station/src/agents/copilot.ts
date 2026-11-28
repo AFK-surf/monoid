@@ -41,7 +41,7 @@ type Json = any;
 
 /// Inherited variables that would let a session use another GitHub account, another Copilot home or another provider
 /// than its profile's.
-const SCRUBBED = [
+export const SCRUBBED = [
   "COPILOT_HOME",
   "GITHUB_COPILOT_API_TOKEN",
   "COPILOT_API_URL",

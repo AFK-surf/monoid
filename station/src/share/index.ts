@@ -48,7 +48,7 @@ import { readFileSync, watch } from "node:fs";
 import { lstat, mkdir, readdir, readFile, readlink, rm, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { BorrowedCopilotLeases, CopilotLeases, readCopilotLease } from "./copilot.ts";
-import { copilotToken, NOT_SIGNED_IN } from "../agents/copilot.ts";
+import { copilotToken, NOT_SIGNED_IN, SCRUBBED } from "../agents/copilot.ts";
 import type { Clock } from "effect";
 import type { Env, MachineToken } from "../agents/machine-logins.ts";
 import { codexAuthFile } from "../agents/machine-logins.ts";
@@ -288,6 +288,7 @@ export function signInFiles(p: Json, services: ServiceRegistry = DEFAULT_SERVICE
   if (kimiSignedIn(p)) out.push(KIMI_FILE, KIMI_TOKEN_FILE);
   return out;
 }
+const COPILOT_SCRUBBED = new Set(SCRUBBED);
 const keyed = (kind: unknown) => kind === "opencode-go" || kind === "anthropic-api" || kind === "api-provider";
 
 /// A profile as another station gets it: what it is, its key when it has one, never where its files are or a login.
@@ -298,7 +299,8 @@ export function portable(p: Json, moving = false): Json {
   // A proxy is this machine's, not the profile's: the other station has its own way out, or none.
   if (isObject(out.env)) for (const k of Object.keys(out.env)) if (machineProxy(k)) delete out.env[k];
   if (!moving && p.runtime === "copilot" && isObject(out.env)) {
-    for (const key of ["COPILOT_GITHUB_TOKEN", "GITHUB_COPILOT_API_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "STILLFAIL_COPILOT_TOKEN"]) delete out.env[key];
+    // (any GitHub login, provider key or other account the session would take instead; Windows names in any case)
+    for (const key of Object.keys(out.env)) if (COPILOT_SCRUBBED.has(key.toUpperCase())) delete out.env[key];
   }
   return out;
 }

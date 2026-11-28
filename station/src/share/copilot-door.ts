@@ -23,7 +23,8 @@ export function copilotDoor(
     async upgrade(_req, socket) { socket.destroy(); },
     async request(req: IncomingMessage, res: ServerResponse) {
       const route = /^\/copilot-api\/([^/?]+)\/([^/?]+)(\/[^#]*)$/.exec(req.url ?? "");
-      if (!route || (req.method !== "GET" && req.method !== "POST")) { res.writeHead(404).end(); return; }
+      // (an origin-relative path only: `//host/…` would name another host to anything joining it to the API origin)
+      if (!route || route[3]!.startsWith("//") || (req.method !== "GET" && req.method !== "POST")) { res.writeHead(404).end(); return; }
       let key: string, profile: string;
       try { key = decodeURIComponent(route[1]!); profile = decodeURIComponent(route[2]!); }
       catch { res.writeHead(400).end(); return; }
@@ -46,11 +47,16 @@ export function copilotDoor(
         }
         const headers: IncomingHttpHeaders = { ...req.headers, authorization: `Bearer ${lease.token}` };
         for (const name of ["host", "cookie", "connection", "transfer-encoding", "proxy-authorization", "upgrade", "forwarded"]) delete headers[name];
+        // A kept body is sent whole: its length is the one sent, whatever the SDK said.
+        if (replay !== undefined) headers["content-length"] = String(replay.length);
         const upstream = connect(lease.api, { method: req.method, path: route[3], headers, agent: proxyAgent() ?? undefined });
         const abort = () => upstream.destroy();
         res.once("close", abort);
         upstream.once("close", () => res.off("close", abort));
+        // Only the request answering now writes the reply: one given up on for a retry is silent.
+        let current = true;
         upstream.on("error", () => {
+          if (!current) return;
           if (!res.headersSent) res.writeHead(502).end("Copilot API unavailable");
           else res.destroy();
         });
@@ -58,7 +64,9 @@ export function copilotDoor(
           const status = answer.statusCode ?? 502;
           if (status === 401) {
             if (!rejected && replay !== undefined) {
-              answer.resume();
+              current = false;
+              res.off("close", abort);
+              upstream.destroy();
               await send(lease.token).catch(() => res.destroy());
               return;
             }

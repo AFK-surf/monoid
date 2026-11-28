@@ -1579,7 +1579,7 @@ test("Copilot reuses its in-memory grant while the host is offline and evicts it
   const all = new Map<string, Station>();
   let exchanges = 0;
   const api = "https://api.individual.githubcopilot.com";
-  const host = station(cloud, A, () => all, [{ ...SUB, runtime: "copilot", env: { COPILOT_GITHUB_TOKEN: "gho_host", GH_TOKEN: "other" } }], undefined, {
+  const host = station(cloud, A, () => all, [{ ...SUB, runtime: "copilot", env: { COPILOT_GITHUB_TOKEN: "gho_host", GH_TOKEN: "other", gh_token: "lower", COPILOT_PROVIDER_API_KEY: "sk-host" } }], undefined, {
     copilotExchange: async (url, init) => {
       exchanges++;
       assert.equal(url, "https://api.github.com/copilot_internal/v2/token");
