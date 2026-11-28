@@ -1405,9 +1405,9 @@ fn main(world : World) -> Unit {
         // Wave 17C-1: live `stillfail-runner` spawning & turn execution are wired in Pion
         // `whole_daemon`; external connects & cross-station `connect.event` run natively on Pion.
         let rc = if should_run_whole_daemon(argv) {
-          run_whole_daemon(argv)
+          run_whole_daemon(argv, world)
         } else {
-          run_rig_daemon(argv)
+          run_rig_daemon(argv, world)
         }
         if rc != 0 {
           host_shim::exit_process(rc)

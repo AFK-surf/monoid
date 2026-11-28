@@ -305,6 +305,7 @@ pub fn WholeApiRuntimePort::production(
   agents : WholeAgents,
   get_home_ws : () -> String,
   shared_transfers : station_screens::TransfersManager,
+  offload : ReadOffload = ReadOffload::off(),
 ) -> WholeApiRuntimePort {
   WholeApiRuntimePort::{
     os_name: station_sys::os_name,
@@ -878,7 +879,7 @@ pub fn WholeApiRuntimePort::production(
       }
     },
     vault_plain: VaultPlainStorePort::production(whole_store),
-    readops: ReadOpsPort::production(whole_store, agents, get_home_ws, shared_transfers),
+    readops: ReadOpsPort::production(whole_store, agents, get_home_ws, shared_transfers, offload=offload),
     vault_decisions: VaultDecisionsPort::production(whole_store),
     accounts_store: AccountsStorePort::production(whole_store),
   }

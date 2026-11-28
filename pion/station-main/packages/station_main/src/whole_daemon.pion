@@ -44,6 +44,7 @@ import "station_drivers"
 import "station_http"
 import "station_jobs"
 import "station_mesh"
+import "station_pool"
 import "station_ops"
 import "station_replica"
 import "station_rules_bridge"
@@ -200,6 +201,8 @@ enum AdminStreamMode {
   WaitingAsyncOp(AsyncAdminHttpState)
   WaitingLinkPreview(LinkPreviewAsyncState)
   WaitingFeedbackReport(Int64)
+  /// A read handed to the read workers; their answer comes through the pool's doorbell.
+  WaitingRead
   SendingBody(AdminBodySendingState)
   SseStreaming(Int)
   Done
@@ -4378,9 +4381,67 @@ fn build_upstream_http_request(
 }
 
 /// Entrypoint for `stillfail-station-pion run --whole-daemon ...` (or `STILLFAIL_PION_WHOLE_DAEMON=1`).
-pub fn run_whole_daemon(argv : Array[String]) -> Int {
+/// How many reads may wait for a read worker before more are answered busy.
+let READ_QUEUE_MOST : Int = 256
+/// How long a read may wait for a worker before it is answered without running.
+let READ_JOB_MS : Int64 = 30000L
+
+/// Interactive read workers: `STILLFAIL_READ_THREADS` (0 runs every read on the main loop), else the machine's cores
+/// less two, at least 2 and at most 4.
+fn read_threads_wanted() -> Int {
+  match station_sys::env_get("STILLFAIL_READ_THREADS") {
+    Some(v) => {
+      let mut n = 0
+      let mut ok = v.length() > 0
+      for i in 0..<v.length() {
+        let c = v.code_unit_at(i)
+        if c >= 48 && c <= 57 {
+          n = n * 10 + (c - 48)
+        } else {
+          ok = false
+        }
+      }
+      if ok {
+        return if n > 16 { 16 } else { n }
+      }
+    }
+    None => ()
+  }
+  let cpus = match base_codec::json_parse(station_sys::machine_stats_json()) {
+    base_codec::JsonParseResult::Ok(v) => match base_codec::json_get(v, "cpus") {
+      Some(base_codec::Json::Arr(cs)) => cs.length()
+      _ => 0
+    }
+    base_codec::JsonParseResult::Err(_) => 0
+  }
+  let n = cpus - 2
+  if n < 2 { 2 } else if n > 4 { 4 } else { n }
+}
+
+pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
   let mut state_opt : Option[WholeRuntimeState] = None
   let mut shutdown_exit_code = 0
+  // Read workers (`station_pool`): device reads run off the main loop. `read_opened` moves on each time the primary
+  // store opens, so every worker opens (again) its read-only connection.
+  let read_pool = station_pool::Pool::new(READ_QUEUE_MOST)
+  let read_client = station_pool::Client::of(read_pool)
+  let read_opened = AtomicInt::new(0)
+  let mut read_first_told = false
+  // Which admin stream each read is for: a stream that goes away drops its reads (`forget`), and a read refused for
+  // something pending is not brought on for a stream no longer waiting. `read_sid` is the stream being handled now.
+  let read_jobs_by_sid : Map[Int64, Array[Int64]] = Map::new()
+  let mut read_sid = 0L
+  let read_forget_sid = fn(sid : Int64) -> Unit {
+    match read_jobs_by_sid.get(sid) {
+      Some(ids) => {
+        for i in 0..<ids.length() {
+          read_client.forget(ids[i])
+        }
+        let _ = read_jobs_by_sid.remove(sid)
+      }
+      None => ()
+    }
+  }
 
   let pump_admin_body_chunk = fn(
     ctx : DaemonCtx,
@@ -5430,8 +5491,32 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       }
     }
 
-    let action = st.core.handle_peer_http(peer_id, head.method, head.path, head.headers, body, now_w)
+    let later_sid = astream.sid
+    astream.mode = AdminStreamMode::WaitingRead
+    read_sid = later_sid
+    let action = st.core.handle_peer_http(
+      peer_id,
+      head.method,
+      head.path,
+      head.headers,
+      body,
+      now_w,
+      later_to=Some(fn(later_resp : station_http::HttpResponse) -> Unit {
+        match st.admin_streams.get(later_sid) {
+          Some(waiting) => match waiting.mode {
+            AdminStreamMode::WaitingRead => {
+              waiting.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, later_sid, later_resp)
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }),
+    )
+    read_sid = 0L
     match action {
+      station_http::HandlerAction::Defer => return
       station_http::HandlerAction::Respond(resp) => {
         if resp.status >= 200 && resp.status < 300 {
           match extract_session_stop_key(head.method, head.path) {
@@ -6125,6 +6210,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       | AdminStreamMode::WaitingAsyncOp(_)
       | AdminStreamMode::WaitingLinkPreview(_)
       | AdminStreamMode::WaitingFeedbackReport(_)
+      | AdminStreamMode::WaitingRead
       | AdminStreamMode::SendingBody(_) => {
         astream.rx_buf = Bytes::new(0)
         return Ok(())
@@ -9136,6 +9222,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             now_ms=w_now,
           ) {
             Ok(_) => {
+              let _ = read_opened.fetch_add(1)
               st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
               recover_pending_workspace_join(ctx, st)
               run_pending_project_rename_continuations(ctx, st)
@@ -9971,6 +10058,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             fn(sid : Int64) -> Unit { ctx.close_peer_http(sid) },
             fn(astream : AdminStreamState) -> Unit {
               match astream.mode {
+                AdminStreamMode::WaitingRead => read_forget_sid(astream.sid)
                 AdminStreamMode::SseStreaming(cid) => {
                   let _ = st.core.api.events.disconnect(cid)
                 }
@@ -10215,6 +10303,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 | AdminStreamMode::WaitingAsyncOp(_)
                 | AdminStreamMode::WaitingLinkPreview(_)
                 | AdminStreamMode::WaitingFeedbackReport(_)
+                | AdminStreamMode::WaitingRead
                 | AdminStreamMode::SendingBody(_) => {
                   return Ok(())
                 }
@@ -10360,6 +10449,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                   }
                   true
                 }
+                AdminStreamMode::WaitingRead => {
+                  read_forget_sid(astream.sid)
+                  false
+                }
                 AdminStreamMode::SseStreaming(cid) => {
                   let _ = st.core.api.events.disconnect(cid)
                   false
@@ -10454,6 +10547,102 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       }
     },
     on_outbound_reply: fn(_ctx : DaemonCtx, _method : String, _ref_id : String, _until_opt : Option[Int64]) -> Unit {},
+    on_pool_event: fn(ev_id : Int64) -> Unit {
+      let _ = read_client.on_event(ev_id)
+    },
+    start_threads: fn(s : Scope) -> Unit {
+      let interactive = read_threads_wanted()
+      if interactive <= 0 {
+        return
+      }
+      match state_opt {
+        Some(st) => {
+          let db_path = st.core.store.db_path
+          let data_dir = st.core.agents.config.data_dir
+          let sep = st.core.agents.jobs.fs.sep
+          let mut w = 0
+          while w < interactive {
+            spawn(s, fn() -> Unit {
+              let worker = station_whole::ReadWorker::new(db_path, data_dir, sep)
+              read_pool.serve(false, station_pool::HostBell::new(), fn(job : station_pool::Job) -> station_pool::Done {
+                station_pool::Done::{ id: job.id, ok: true, body: worker.run(read_opened.load(), job.op, job.args) }
+              })
+              worker.close()
+            })
+            w = w + 1
+          }
+          let _ = host_shim::write_stderr_line("[whole] read workers: " + interactive.to_string() + " threads")
+          let stream_waiting = fn(sid : Int64) -> Bool {
+            if sid == 0L {
+              return true
+            }
+            match st.admin_streams.get(sid) {
+              Some(a) => match a.mode {
+                AdminStreamMode::WaitingRead => true
+                _ => false
+              }
+              None => false
+            }
+          }
+          st.core.api.read_offload.set_submit(
+            fn(name : String, ask_text : String, on_answer : (String) -> Unit) -> Int {
+              let sid = read_sid
+              if !stream_waiting(sid) {
+                return station_whole::GONE
+              }
+              let deadline = host_shim::now_ms() + READ_JOB_MS
+              let id = read_client.submit(name, ask_text, false, deadline, fn(d : station_pool::Done) -> Unit {
+                match read_jobs_by_sid.get(sid) {
+                  Some(ids) => {
+                    let kept : Array[Int64] = []
+                    for i in 0..<ids.length() {
+                      if ids[i] != d.id {
+                        kept.push(ids[i])
+                      }
+                    }
+                    if kept.length() == 0 {
+                      let _ = read_jobs_by_sid.remove(sid)
+                    } else {
+                      read_jobs_by_sid.set(sid, kept)
+                    }
+                  }
+                  None => ()
+                }
+                let before = read_sid
+                read_sid = sid
+                on_answer(if d.ok { d.body } else { station_whole::offload_not_run(d.body) })
+                read_sid = before
+              })
+              match id {
+                Some(job_id) => {
+                  if sid != 0L {
+                    match read_jobs_by_sid.get(sid) {
+                      Some(ids) => ids.push(job_id)
+                      None => read_jobs_by_sid.set(sid, [job_id])
+                    }
+                  }
+                  if !read_first_told {
+                    read_first_told = true
+                    let _ = host_shim::write_stderr_line("[whole] read workers took their first read: " + name)
+                  }
+                  station_whole::TAKEN
+                }
+                None => station_whole::REFUSED
+              }
+            },
+            fn() -> Bool { stream_waiting(read_sid) },
+          )
+        }
+        None => ()
+      }
+    },
+    stop_threads: fn() -> Unit {
+      match state_opt {
+        Some(st) => st.core.api.read_offload.clear_submit()
+        None => ()
+      }
+      read_client.close()
+    },
     on_sys_event: fn(ctx : DaemonCtx, ev_id : Int64, sev : station_sys::SysEvent) -> Unit {
       match state_opt {
         Some(st) => {
@@ -11238,7 +11427,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
     },
   }
 
-  let rc = run_daemon(argv, hooks)
+  let rc = run_daemon(argv, hooks, world)
   if rc != 0 { rc } else { shutdown_exit_code }
 }
 

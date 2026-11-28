@@ -297,6 +297,8 @@ pub fn AdminApi::handle_http(
   http_req : station_http::HttpRequest,
   viewer : Viewer,
   now_ms : Int64,
+  /// Where an answer that comes later goes (stamped like any other); None answers every read now.
+  later_to : Option[(station_http::HttpResponse) -> Unit] = None,
 ) -> station_http::HandlerAction {
   let r = ApiRequest::from_http(http_req, viewer)
 
@@ -443,7 +445,17 @@ pub fn AdminApi::handle_http(
   }
 
   // 7. Dispatch route.
-  let result = self.dispatch(r, segs)
+  let dispatched = self.dispatch(r, segs)
+  let result = match dispatched.later {
+    Some(l) => match later_to {
+      Some(deliver) => {
+        (l.start)(fn(done : RouteResult) -> Unit { deliver(self.stamp_response(r, done.response)) })
+        return station_http::HandlerAction::Defer
+      }
+      None => (l.now)()
+    }
+    None => dispatched
+  }
   if keyed && result.response.status < 500 && !result.no_cache {
     self.slots.push(IdempotencySlot::{
       slot_key: active_slot_key,
@@ -528,7 +540,7 @@ fn AdminApi::handle_batch(self : AdminApi, r : ApiRequest) -> station_http::Http
             lang: r.lang,
             background: true,
           }
-          let res = self.dispatch(sub_req, split_segments(sub_path))
+          let res = self.dispatch(sub_req, split_segments(sub_path)).settled()
           runtime_compatible(sub_req, res.response)
         }
       }

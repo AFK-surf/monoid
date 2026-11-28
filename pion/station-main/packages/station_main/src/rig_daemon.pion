@@ -187,7 +187,7 @@ fn extract_zstd_sync_put(line : String, bin_opt : Option[Bytes]) -> Option[Bytes
 }
 
 /// Entrypoint for `stillfail-station-pion run ...` (roles:rig).
-pub fn run_rig_daemon(argv : Array[String]) -> Int {
+pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
   let mut state_opt : Option[RigRuntimeState] = None
 
   let hooks = DaemonRoleHooks::{
@@ -1109,6 +1109,9 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
         }
       }
     },
+    on_pool_event: fn(_ev_id : Int64) -> Unit { () },
+    start_threads: fn(_s : Scope) -> Unit { () },
+    stop_threads: fn() -> Unit { () },
     on_sys_event: fn(_ctx : DaemonCtx, ev_id : Int64, sev : station_sys::SysEvent) -> Unit {
       match state_opt {
         Some(st) => {
@@ -1378,7 +1381,7 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
     },
   }
 
-  run_daemon(argv, hooks)
+  run_daemon(argv, hooks, world)
 }
 
 fn handle_peer_rpc_line(
