@@ -367,53 +367,110 @@ test "perf_aux: memoized estimate_origin_x matches reference within floating-poi
 }
 
 ///|
-test "perf_aux: measured_height_of outside compute invalidates layout_mark_epoch (counterexamples a & b)" {
+test "perf_aux: measured_height_of outside compute invalidates layout_mark_epoch (counterexample a: same leaf)" {
   let text_l1 = @signals.signal("short")
   let text_l2 = @signals.signal("a")
+  let q_h = @signals.signal(20.0)
   let p_at = Ref(-1)
   let l1_at = Ref(-1)
+  let tree = Tree::new(
+    measure=fn(s, _look, _max_w, _scale) { (100.0, (s.length() * 10).to_double()) },
+    fn(root) {
+      root.width(Is(Some(200.0))).height(Is(Some(400.0))) |> ignore
+      // Intermediate wrapper A so mutating sibling Q advances `@flex.computes()` while A hits `p_ok`
+      // and skips P completely (keeping `P.flex.cache_gen < @flex.computes()`).
+      root.box(fn(a) {
+        a.box(fn(p) {
+          p_at.val = p.at
+          p.box(fn(l1) {
+            l1_at.val = l1.at
+            l1.words(By(fn() { text_l1.get() })) |> ignore
+          }) |> ignore
+          p.box(fn(l2) {
+            l2.words(By(fn() { text_l2.get() })) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+      // Unrelated sibling Q so mutating Q forces a new `@flex.compute` generation while A/P are skipped via `p_ok`.
+      root.box(fn(q) {
+        q.height(By(fn() { Some(q_h.get()) })) |> ignore
+      }) |> ignore
+    },
+  )
+  // Initial layout so A and P have p_ok=true.
+  tree.frame(200.0, 400.0, now=0.0) |> ignore
+
+  // Mutate Q to advance @flex.computes() while A hits p_ok and skips P (P.cache_gen < computes()).
+  q_h.set(24.0)
+  tree.frame(200.0, 400.0, now=16.0) |> ignore
+  assert_true(tree.nodes[p_at.val].flex.cache_gen < @flex.computes())
+
+  // Counterexample a: mark L1 dirty -> measure P outside compute (touch clears P & L1 dirty and caches h1) ->
+  // mutate L1 again -> layout_marked_at must NOT early-exit on stale epoch, so layout recomputes h2.
+  text_l1.set("123456") // h=60
+  tree.pull()
+  assert_true(tree.nodes[p_at.val].flex.dirty)
+  let h1 = tree.measured_height_of(tree.nodes[p_at.val].flex, 200.0)
+  assert_eq(h1, 70.0) // 60 + 10
+  assert_false(tree.nodes[p_at.val].flex.dirty)
+  text_l1.set("1234567890") // h=100
+  tree.pull()
+  assert_true(tree.nodes[l1_at.val].flex.dirty)
+  assert_true(tree.nodes[p_at.val].flex.dirty)
+  tree.frame(200.0, 400.0, now=32.0) |> ignore
+  assert_eq(tree.nodes[l1_at.val].flex.height, 100.0)
+  assert_eq(tree.nodes[p_at.val].flex.height, 110.0)
+  tree.dispose()
+}
+
+///|
+test "perf_aux: measured_height_of outside compute invalidates layout_mark_epoch (counterexample b: sibling leaf)" {
+  let text_l1 = @signals.signal("short")
+  let text_l2 = @signals.signal("a")
+  let q_h = @signals.signal(20.0)
+  let p_at = Ref(-1)
   let l2_at = Ref(-1)
   let tree = Tree::new(
     measure=fn(s, _look, _max_w, _scale) { (100.0, (s.length() * 10).to_double()) },
     fn(root) {
       root.width(Is(Some(200.0))).height(Is(Some(400.0))) |> ignore
-      root.box(fn(p) {
-        p_at.val = p.at
-        p.box(fn(l1) {
-          l1_at.val = l1.at
-          l1.words(By(fn() { text_l1.get() })) |> ignore
+      root.box(fn(a) {
+        a.box(fn(p) {
+          p_at.val = p.at
+          p.box(fn(l1) {
+            l1.words(By(fn() { text_l1.get() })) |> ignore
+          }) |> ignore
+          p.box(fn(l2) {
+            l2_at.val = l2.at
+            l2.words(By(fn() { text_l2.get() })) |> ignore
+          }) |> ignore
         }) |> ignore
-        p.box(fn(l2) {
-          l2_at.val = l2.at
-          l2.words(By(fn() { text_l2.get() })) |> ignore
-        }) |> ignore
+      }) |> ignore
+      root.box(fn(q) {
+        q.height(By(fn() { Some(q_h.get()) })) |> ignore
       }) |> ignore
     },
   )
-  // Initial layout so P has p_ok=true.
   tree.frame(200.0, 400.0, now=0.0) |> ignore
-  // Second frame with no changes so P takes p_ok skip on a newer generation.
+
+  // Advance @flex.computes() via Q so A hits p_ok and skips P (P.cache_gen < computes()).
+  q_h.set(28.0)
   tree.frame(200.0, 400.0, now=16.0) |> ignore
+  assert_true(tree.nodes[p_at.val].flex.cache_gen < @flex.computes())
 
-  // Counterexample a: mark L1 dirty -> measure P outside compute (clears P/L1 dirty & caches h1) -> mutate L1 again -> layout must recompute h2.
-  text_l1.set("123456") // h=60
-  tree.pull()
-  let h1 = tree.measured_height_of(tree.nodes[p_at.val].flex, 200.0)
-  assert_eq(h1, 70.0) // 60 + 10
-  text_l1.set("1234567890") // h=100
-  tree.frame(200.0, 400.0, now=32.0) |> ignore
-  assert_eq(tree.nodes[l1_at.val].flex.height, 100.0)
-  assert_eq(tree.nodes[p_at.val].flex.height, 110.0)
-
-  // Counterexample b: mark L1 dirty -> measure P outside compute (clears P dirty) -> mark NEVER-marked sibling L2 -> P must be marked dirty too.
+  // Counterexample b: mark L1 dirty -> measure P outside compute (touch clears P dirty) -> mark NEVER-marked
+  // sibling L2 -> P must be marked dirty too (cannot early-exit on P's stale layout_mark_seen).
   text_l1.set("12345678") // h=80
   tree.pull()
+  assert_true(tree.nodes[p_at.val].flex.dirty)
   let _ = tree.measured_height_of(tree.nodes[p_at.val].flex, 200.0)
+  assert_false(tree.nodes[p_at.val].flex.dirty)
   text_l2.set("12345") // h=50
-  tree.frame(200.0, 400.0, now=48.0) |> ignore
+  tree.pull()
+  assert_true(tree.nodes[p_at.val].flex.dirty)
+  tree.frame(200.0, 400.0, now=32.0) |> ignore
   assert_eq(tree.nodes[l2_at.val].flex.height, 50.0)
   assert_eq(tree.nodes[p_at.val].flex.height, 130.0)
-
   tree.dispose()
 }
 

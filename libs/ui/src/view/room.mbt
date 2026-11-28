@@ -353,5 +353,6 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
   }
   // (outside it: what reads what it told and is not in it (a layer over it reading how far it scrolls), marked once all
   // of it is laid out, a change of its own then)
+  @flex.note_room_spill()
   self.room_spill.push(at)
 }

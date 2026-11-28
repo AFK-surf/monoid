@@ -260,9 +260,10 @@ test "flex pre fast path invalidated safely when room adds children mid-compute"
   }
   assert_pre_parity(make_room_tree, 230.0, 500.0)
 
-  // Regression: child's `room` callback appends a sibling to its parent Column mid-iteration while parent has
-  // an Absolute child (so `flow` aliases `parent.children` and grows mid-loop without marking parent dirty yet).
-  // `can_pre` must reject stale `pre` (matching slow path bit-for-bit, never leaving unwritten zeros or OOB).
+  // Regression (P0): auto-height child's `room` callback fires during parent Column's MEASURE pass and appends a
+  // non-zero-height sibling directly to `bar.children` (while `bar` has an Absolute child, so `flow` aliases
+  // `bar.children` and grows mid-loop without dirtying `bar` yet). `can_pre` must reject stale `pre` (`pre_gen == -1`)
+  // and match the slow path bit-for-bit.
   let make_mid_loop_append_tree = fn() -> Node {
     let root = Node::new()
     root.style.set_width(Pt(230.0))
@@ -270,7 +271,10 @@ test "flex pre fast path invalidated safely when room adds children mid-compute"
     let bar = Node::new()
     let row1 = Node::new()
     row1.room = true
-    row1.style.set_height(Pt(50.0))
+    // Auto height driven by inner child so `bar` must measure `row1` during its basis (measure) phase.
+    let row1_inner = Node::new()
+    row1_inner.style.set_height(Pt(50.0))
+    row1.add(row1_inner)
     let badge = Node::new()
     badge.style.position = Absolute
     badge.style.set_width(Pt(10.0))
@@ -279,10 +283,9 @@ test "flex pre fast path invalidated safely when room adds children mid-compute"
     row1.measure = Some(fn(_w, _wm, _h, _hm) {
       if !appended.val {
         appended.val = true
-        // Appends a 0-height sibling directly to `bar` during `bar`'s measure loop without dirtying `bar`.
         let row2 = Node::new()
         let inner = Node::new()
-        inner.style.set_height(Pt(0.0))
+        inner.style.set_height(Pt(36.0))
         row2.add(inner)
         bar.add(row2)
       }
@@ -294,6 +297,51 @@ test "flex pre fast path invalidated safely when room adds children mid-compute"
     root
   }
   assert_pre_parity(make_mid_loop_append_tree, 230.0, 500.0)
+  let checked_append = make_mid_loop_append_tree()
+  compute(checked_append, width=230.0, height=500.0, round=false, reuse=true)
+  assert_eq(checked_append.children[0].pre_gen, -1)
+  // Verify the appended row2 got its real slow-path layout (top=50, width=230, height=36), not (0, 0, 0).
+  let appended_row2 = checked_append.children[0].children[2]
+  assert_eq(appended_row2.top, 50.0)
+  assert_eq(appended_row2.width, 230.0)
+  assert_eq(appended_row2.height, 36.0)
+
+  // Regression (P2-C): equal-length replacement of an earlier sibling via room spill during parent's measure pass
+  // (`[old(h=20), room(50)]` -> room replaces `old` with `new(h=40)` and notifies `note_room_spill()`).
+  // `can_pre` must reject `pre` (`pre_gen == -1`) and match the slow path bit-for-bit.
+  let make_equal_len_replace_tree = fn() -> Node {
+    let root = Node::new()
+    root.style.set_width(Pt(230.0))
+    root.style.set_height(Pt(500.0))
+    let bar = Node::new()
+    let old_sib = Node::new()
+    old_sib.style.set_height(Pt(20.0))
+    let row_room = Node::new()
+    row_room.room = true
+    let row_inner = Node::new()
+    row_inner.style.set_height(Pt(50.0))
+    row_room.add(row_inner)
+    let replaced = Ref(false)
+    row_room.measure = Some(fn(_w, _wm, _h, _hm) {
+      if !replaced.val {
+        replaced.val = true
+        let new_sib = Node::new()
+        new_sib.style.set_height(Pt(40.0))
+        bar.children[0] = new_sib
+        note_room_spill()
+      }
+      (0.0, 0.0)
+    })
+    bar.add(old_sib)
+    bar.add(row_room)
+    root.add(bar)
+    root
+  }
+  assert_pre_parity(make_equal_len_replace_tree, 230.0, 500.0)
+  let checked_replace = make_equal_len_replace_tree()
+  compute(checked_replace, width=230.0, height=500.0, round=false, reuse=true)
+  assert_eq(checked_replace.children[0].pre_gen, -1)
+  assert_eq(checked_replace.children[0].children[0].height, 40.0)
 }
 
 ///|

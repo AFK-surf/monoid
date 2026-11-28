@@ -328,6 +328,19 @@ let reusing : Ref[Bool] = { val: false }
 let pre_enabled : Ref[Bool] = { val: true }
 
 ///|
+/// Monotonic counter bumped whenever an external mutation (`room_spill`) occurs during layout,
+/// preventing outer containers from caching or reusing stale `pre` item layouts across the mutation.
+// kept across runs: monotonic counter, only compared for equality across a single layout pass
+let spill_gen : Ref[Int] = { val: 0 }
+
+///|
+/// Record an external mutation (such as `room_spill`) occurring during layout so outer containers
+/// reject caching or reusing stale `pre` item layouts across it.
+pub fn note_room_spill() -> Unit {
+  spill_gen.val = spill_gen.val + 1
+}
+
+///|
 /// Device pixels a point the current compute() places nodes on (its `grid`), 0: anywhere; the last one's, before.
 let placing_grid : Ref[Double] = { val: 0.0 }
 
@@ -1383,6 +1396,7 @@ fn layout_flex(
     (flow, [], [])
   }
   let init_flow_len = flow.length()
+  let init_spill_gen = spill_gen.val
   // laid out at the height it was measured to come to before that height
   // was known (in this compute, at this width), nothing in it depending on
   // it: its items where that measure put them
@@ -1391,12 +1405,13 @@ fn layout_flex(
     pre_enabled.val &&
     !node.dirty &&
     node.pre_gen == generation.val &&
-    pre.length() >= 5 &&
+    pre.length() >= 6 &&
     known(w0) &&
     w0 == pre.unsafe_get(0) &&
     known(h0) &&
     h0 == pre.unsafe_get(2) &&
-    init_flow_len.to_double() == pre.unsafe_get(4)
+    init_flow_len.to_double() == pre.unsafe_get(4) &&
+    init_spill_gen.to_double() == pre.unsafe_get(5)
   if fast {
     let mut flow_count = 0
     for c in flow {
@@ -1404,7 +1419,7 @@ fn layout_flex(
         flow_count = flow_count + 1
       }
     }
-    if flow_count.to_double() != pre.unsafe_get(3) || pre.length() < 5 + flow_count * 4 {
+    if flow_count.to_double() != pre.unsafe_get(3) || pre.length() < 6 + flow_count * 4 {
       fast = false
     }
   }
@@ -1431,7 +1446,7 @@ fn layout_flex(
       pool.aligns.unsafe_set(k, Auto)
       pool.count = k + 1
       let i = k * ITEM
-      let p = 5 + k * 4
+      let p = 6 + k * 4
       let f = pool.f
       f.unsafe_set(i + MAIN, pre.unsafe_get(p))
       f.unsafe_set(i + CROSS, pre.unsafe_get(p + 1))
@@ -2159,6 +2174,7 @@ fn layout_flex(
     let can_pre = pre_enabled.val &&
       !perform &&
       flow.length() == init_flow_len &&
+      spill_gen.val == init_spill_gen &&
       s.wrap == NoWrap &&
       known(w0) &&
       !known(h0) &&
@@ -2192,8 +2208,8 @@ fn layout_flex(
       // where they are now (lines, sizes and positions alike: its one line's
       // size is that height's content box, as here), so they are kept
       // for that layout (the fast path above)
-      // (its unsafe_get / unsafe_set within the 5 + 4 × count it has)
-      let need = 5 + count * 4
+      // (its unsafe_get / unsafe_set within the 6 + 4 × count it has)
+      let need = 6 + count * 4
       let pre = if pre.length() >= need {
         pre
       } else {
@@ -2206,9 +2222,10 @@ fn layout_flex(
       pre.unsafe_set(2, fh)
       pre.unsafe_set(3, count.to_double())
       pre.unsafe_set(4, init_flow_len.to_double())
+      pre.unsafe_set(5, init_spill_gen.to_double())
       for k in 0..<count {
         let i = k * ITEM
-        let j = 5 + k * 4
+        let j = 6 + k * 4
         pre.unsafe_set(j, f.unsafe_get(i + MAIN))
         pre.unsafe_set(j + 1, f.unsafe_get(i + CROSS))
         pre.unsafe_set(j + 2, f.unsafe_get(i + MAIN_POS))
