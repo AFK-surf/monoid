@@ -2033,8 +2033,19 @@ pub fn Client::later(self : Client, text : String) -> Bool {
 let max_safe_wire_int : Int64 = 9007199254740991L
 
 ///|
+/// Compares an ASCII pattern against `text` at UTF-16 code-unit offset `start` without constructing a `StringView`
+/// (which would abort if a speculative probe offset lands on a UTF-16 low surrogate).
 fn string_matches_at(text : String, start : Int, pat : String) -> Bool {
-  start >= 0 && start + pat.length() <= text.length() && text.exact_view(start=start).has_prefix(pat)
+  let plen = pat.length()
+  if start < 0 || start + plen > text.length() {
+    return false
+  }
+  for i = 0; i < plen; i = i + 1 {
+    if text.unsafe_get(start + i) != pat.unsafe_get(i) {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -2141,12 +2152,21 @@ fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
 }
 
 ///|
-/// Checks whether raw wire text `text` is stale for `s` on a handshaked connection (`self.conn_id > 0L`), using the
-/// O(1) tail wire-identity scanner when all required identity fields for `s` appear at the canonical root tail (or
-/// when a mismatched trailing `conn` already proves staleness), and falling back to `@json.parse` otherwise.
-fn Client::text_stale_for(self : Client, text : String, s : Sub) -> Bool {
+priv enum WireCheck {
+  Fresh
+  Stale
+  Corrupt
+}
+
+///|
+/// Checks whether raw wire text `text` is fresh, definitely stale, or unparseable/corrupt for `s` on a handshaked
+/// connection (`self.conn_id > 0L`), using the O(1) tail wire-identity scanner when all required identity fields for
+/// `s` appear at the canonical root tail (or when a mismatched trailing `conn` already proves staleness), and falling
+/// back to `@json.parse` otherwise. Distinguishes `Stale` from `Corrupt` so `Client::later_at` can fail closed and
+/// invalidate cached bases when a fallback frame cannot be parsed.
+fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
   if s.gen_expired || self.awaiting_auth_sync {
-    return true
+    return Stale
   }
   let name = topic_name(s.topic)
   let is_device = (self.device_global_policy)(name)
@@ -2154,21 +2174,25 @@ fn Client::text_stale_for(self : Client, text : String, s : Sub) -> Bool {
   match tail_wire_gen(text) {
     Some((conn_opt, ag_opt, vg_opt)) => {
       if conn_opt is Some(c) && c != self.conn_id {
-        return true
+        return Stale
       }
       let has_all_required = conn_opt is Some(_) &&
         (is_device || ag_opt is Some(_)) &&
         (!is_vault || vg_opt is Some(_))
       if has_all_required {
-        return self.msg_stale_fields_resolved(s, is_device, is_vault, conn_opt, ag_opt, vg_opt)
+        return if self.msg_stale_fields_resolved(s, is_device, is_vault, conn_opt, ag_opt, vg_opt) {
+          Stale
+        } else {
+          Fresh
+        }
       }
     }
     None => ()
   }
-  let parsed = @json.parse(text) catch { _ => return true }
+  let parsed = @json.parse(text) catch { _ => return Corrupt }
   match parsed {
-    Object(m) => self.msg_stale_for_resolved(m, s, is_device, is_vault)
-    _ => true
+    Object(m) => if self.msg_stale_for_resolved(m, s, is_device, is_vault) { Stale } else { Fresh }
+    _ => Corrupt
   }
 }
 
@@ -2186,8 +2210,17 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
   if !whole && !s.holds() {
     return true
   }
-  if self.conn_id > 0L && self.text_stale_for(text, s) {
-    return true
+  if self.conn_id > 0L {
+    match self.text_wire_check(text, s) {
+      Stale => return true
+      Corrupt => {
+        s.value = None
+        s.later = None
+        s.held = None
+        return true
+      }
+      Fresh => ()
+    }
   }
   let l = match s.later {
     Some(l) => l
@@ -2626,6 +2659,8 @@ fn Client::reask_after_restart(self : Client) -> Unit {
 }
 
 ///|
+/// Checks wire-identity staleness against pre-resolved `is_device` / `is_vault` flags.
+/// Precondition: caller has already checked `s.gen_expired || self.awaiting_auth_sync`.
 fn Client::msg_stale_fields_resolved(
   self : Client,
   s : Sub,
@@ -2702,6 +2737,8 @@ fn Client::msg_stale_fields_resolved(
 }
 
 ///|
+/// Extracts wire-identity fields from a parsed JSON object and checks staleness against pre-resolved flags.
+/// Precondition: caller has already checked `s.gen_expired || self.awaiting_auth_sync`.
 fn Client::msg_stale_for_resolved(
   self : Client,
   m : Map[String, Json],

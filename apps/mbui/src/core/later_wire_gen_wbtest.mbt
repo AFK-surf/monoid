@@ -67,6 +67,19 @@ test "tail_wire_gen handles 16-digit production conn IDs, 2^53-1 boundary, and r
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":,\"conn\":1,\"authGen\":2}"), None)
   // Adversarial long digit run (must stop in O(1) at 17-char bound)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":9999999999999999999999999999999999999999}"), None)
+
+  // Non-BMP UTF-16 surrogate pairs at every speculative probe alignment (`i - 7`, `i - 10`, `i - 11`):
+  // MUST NOT abort/panic when a speculative probe lands on a trailing surrogate code unit.
+  for pad = 0; pad < 16; pad = pad + 1 {
+    let mut filler = ""
+    for _k = 0; _k < pad; _k = _k + 1 {
+      filler = filler + "a"
+    }
+    let unknown_num = "{\"id\":1,\"v\":\"😀" + filler + "\",\"x\":1}"
+    assert_eq(tail_wire_gen(unknown_num), None)
+    let valid_tail = "{\"id\":1,\"v\":\"😀" + filler + "\",\"conn\":1795869167405123,\"authGen\":4}"
+    assert_eq(tail_wire_gen(valid_tail), Some((Some(1795869167405123L), Some(4), None)))
+  }
 }
 
 ///|
@@ -105,10 +118,8 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   assert_true(c.later("{\"id\":1,\"delta\":[{\"path\":[\"n\"],\"set\":11}],\"conn\":" + prod_conn + ",\"authGen\":4}"))
   // Spoofed nested object with no root conn/authGen -> falls back to @json.parse and is REJECTED (never clobbers n=11!)
   assert_true(c.later("{\"id\":1,\"value\":{\"n\":999,\"conn\":" + prod_conn + ",\"authGen\":4}}"))
-  // Spoofed string tail -> falls back to @json.parse and is REJECTED
+  // Spoofed string tail -> falls back to @json.parse and is REJECTED (valid JSON, definitely stale -> keeps n=11)
   assert_true(c.later("{\"id\":1,\"value\":\"evil,\\\"conn\\\":" + prod_conn + ",\\\"authGen\\\":4\"}"))
-  // Unparseable garbage without valid tail -> falls back to @json.parse and is fail-closed REJECTED
-  assert_true(c.later("{\"id\":1,\"value\":{corrupt_no_tail"))
   // True fallback path (`extra` AFTER `conn`/`authGen`): tail_wire_gen MUST return None, fallback accepts valid fresh delta
   let fb_delta = "{\"id\":1,\"delta\":[{\"path\":[\"n\"],\"set\":12}],\"conn\":" + prod_conn + ",\"authGen\":4,\"extra\":true}"
   assert_true(tail_wire_gen(fb_delta) is None, msg="extra trailing field must exercise @json.parse fallback")
@@ -117,7 +128,7 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   let s2 = c.subscribe("station", params={ "scope": "wsA", "station": "wsA/st1" })
   assert_eq(s2.value.unwrap().stringify(), "{\"n\":12}")
 
-  // 2. Fail-closed cache consistency (Codex P1): if a queued whole frame fails `@json.parse` in `Later::now()`
+  // 2. Fail-closed cache consistency (Codex R1 P1): if a queued whole frame fails `@json.parse` in `Later::now()`
   //    (e.g. lone UTF-16 surrogate or corrupt body with valid tail), re-subscribing MUST NOT return stale `base`
   //    and MUST NOT send `have: <token>` bound to stale data.
   assert_true(c.receive("{\"id\":2,\"value\":{\"n\":20},\"conn\":" + prod_conn + ",\"authGen\":4}"))
@@ -128,7 +139,40 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
   let s3 = c.subscribe("station", params={ "scope": "wsA", "station": "wsA/st1" })
   assert_true(s3.value is None, msg="corrupt queued whole must fail closed instead of returning stale base")
   assert_false(sent[sent.length() - 1].stringify().contains("have"), msg="must not send have token for corrupt kept entry")
+
+  // 2b. Fail-closed fallback parse failure (Codex R2 P1): if a frame enters the `@json.parse` fallback and fails to
+  //     parse (staleness unknown), `Client::later_at` MUST invalidate the cached base so a subsequent keep receipt `v`
+  //     cannot bind stale data to the new token (even for lazy non-`show_kept` topics like `chats`), until a valid
+  //     whole value arrives.
+  assert_true(c.receive("{\"id\":" + s3.id.to_string() + ",\"value\":{\"n\":30},\"conn\":" + prod_conn + ",\"authGen\":4}"))
   c.unsubscribe(s3)
+  let corrupt_fb = "{\"id\":" + s3.id.to_string() + ",\"delta\":[{corrupt},\"conn\":" + prod_conn + ",\"authGen\":4,\"extra\":true}"
+  assert_true(tail_wire_gen(corrupt_fb) is None)
+  assert_true(c.later(corrupt_fb))
+  assert_true(c.receive("{\"id\":" + s3.id.to_string() + ",\"v\":\"k:st-fb-corrupt\",\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  let s4 = c.subscribe("station", params={ "scope": "wsA", "station": "wsA/st1" })
+  assert_true(s4.value is None, msg="fallback parse failure must invalidate stale base")
+  assert_false(sent[sent.length() - 1].stringify().contains("have"), msg="must not send have token after fallback parse failure")
+  // Verify lazy kept topic (`chats`) also drops base immediately on fallback parse failure and recovers on valid whole
+  let ch1 = c.subscribe("chats", params={ "scope": "wsA" })
+  assert_true(c.receive("{\"id\":" + ch1.id.to_string() + ",\"value\":{\"n\":40},\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  c.unsubscribe(ch1)
+  assert_true(c.later("{\"id\":" + ch1.id.to_string() + ",\"value\":{corrupt_no_tail"))
+  assert_true(c.receive("{\"id\":" + ch1.id.to_string() + ",\"v\":\"k:ch-corrupt\",\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  let ch2 = c.subscribe("chats", params={ "scope": "wsA" })
+  assert_false(sent[sent.length() - 1].stringify().contains("have"), msg="lazy kept topic must not keep stale base after fallback parse failure")
+  // Recovery: valid whole value after fallback parse failure heals the ending sub before `v`
+  assert_true(c.receive("{\"id\":" + ch2.id.to_string() + ",\"value\":{\"n\":41},\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  c.unsubscribe(ch2)
+  assert_true(c.later("{\"id\":" + ch2.id.to_string() + ",\"value\":{corrupt_no_tail"))
+  assert_true(c.later("{\"id\":" + ch2.id.to_string() + ",\"value\":{\"n\":42},\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  assert_true(c.receive("{\"id\":" + ch2.id.to_string() + ",\"v\":\"k:ch-healed\",\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  let ch3 = c.subscribe("chats", params={ "scope": "wsA" })
+  assert_true(sent[sent.length() - 1].stringify().contains("\"have\":\"k:ch-healed\""))
+  assert_true(c.receive("{\"id\":" + ch3.id.to_string() + ",\"same\":true,\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  assert_eq(ch3.value.unwrap().stringify(), "{\"n\":42}")
+  c.unsubscribe(ch3)
+  c.unsubscribe(s4)
 
   // 3. Discarded ending sub (!s.keeping && !has_from): drops immediately before any tail/JSON inspection
   let r1 = c.subscribe("chatRows", params={ "station": "wsA/st1", "limit": 2 })
@@ -215,12 +259,19 @@ test "seeded differential test: text_stale_for == msg_stale_for across valid, sp
     "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ".0,\"authGen\":3,\"vaultGen\":5}",
     "{\"id\":1,\"value\":{},\"conn\":-1,\"authGen\":3,\"vaultGen\":5}",
     "{\"id\":1,\"value\":{}, \"conn\": " + conn_ok + ", \"authGen\": 3, \"vaultGen\": 5 }",
+    "{\"id\":1,\"value\":\"😀\",\"x\":1}",
+    "{\"id\":1,\"value\":\"😀a\",\"conn\":" + conn_ok + ",\"authGen\":3,\"extra\":1}",
   ]
   for sub in subs {
     for text in curated {
       let parsed = @json.parse(text) catch { _ => fail("case must be valid JSON: " + text) }
       guard parsed is Object(m) else { fail("expected object") }
-      assert_eq(c.text_stale_for(text, sub), c.msg_stale_for(m, sub), msg="curated mismatch: " + text)
+      let ref_stale = c.msg_stale_for(m, sub)
+      match c.text_wire_check(text, sub) {
+        Stale => assert_true(ref_stale, msg="curated mismatch (Stale vs Fresh): " + text)
+        Fresh => assert_false(ref_stale, msg="curated mismatch (Fresh vs Stale): " + text)
+        Corrupt => fail("valid JSON must not return Corrupt: " + text)
+      }
     }
   }
 
@@ -283,7 +334,12 @@ test "seeded differential test: text_stale_for == msg_stale_for across valid, sp
     let parsed = @json.parse(text) catch { _ => fail("generated invalid JSON: " + text) }
     guard parsed is Object(m) else { fail("expected object") }
     for sub in subs {
-      assert_eq(c.text_stale_for(text, sub), c.msg_stale_for(m, sub), msg="fuzz mismatch: " + text)
+      let ref_stale = c.msg_stale_for(m, sub)
+      match c.text_wire_check(text, sub) {
+        Stale => assert_true(ref_stale, msg="fuzz mismatch (Stale vs Fresh): " + text)
+        Fresh => assert_false(ref_stale, msg="fuzz mismatch (Fresh vs Stale): " + text)
+        Corrupt => fail("valid JSON must not return Corrupt: " + text)
+      }
     }
   }
   assert_true(fast_hits > 100, msg="expected seeded fuzz to exercise fast path heavily")
