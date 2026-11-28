@@ -549,3 +549,150 @@ test("non-security mode PUT /vault/vaults: owner/admin creates & copies workspac
   assert.equal(safeRes.status, 400);
   assert.match(JSON.parse(String(safeRes.body)).error, /member carol is not in the lock/);
 });
+
+test("FB-85: non-security mode personalVaultLock scopes chains to the workspace so another workspace's account on the same device cannot overwrite the signer", async () => {
+  const WS_B = "01HYYYYYYYYYYYYYYYYYYYYYYY";
+  const data = mkdtempSync(join(tmpdir(), "vault-lock-fb85-"));
+  const hDir = mkdtempSync(join(tmpdir(), "vault-fb85-run-"));
+  try {
+    writeState(data, {
+      origin: "https://stillfail.test", station: "st", workspace: WS, workspace_name: "W-A", name: "studio",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [], revocations: [],
+      joined: [{ workspace: WS_B, workspace_name: "W-B", name: "studio", peers: [], revocations: [] }],
+    } as never);
+    const c = new Cloud(data, false);
+    // Two accounts signed in on the same desktop app: identical device base id and signing key.
+    const sharedBase = ed();
+    const sharedSigner = ed();
+    const makeOnShared = (sub: string, at: number) => {
+      const logKey = ed();
+      const box = newBoxPair();
+      const e = { v: 1, ws: `person:${sub}`, seq: 0, prev: null, at, kind: "genesis", body: { sub, device: { key: logKey.id, id: sharedBase.hex, label: "MacBook Pro", sign_key: sharedSigner.id } } } as Omit<Entry, "sig">;
+      const chain = [{ ...e, sig: { key: logKey.id, alg: "Ed25519" as const, sig: logKey.sign(lockBytes(entryHash(e as Entry))) } } as Entry];
+      return { sub, log: logKey, base: sharedBase, signer: sharedSigner, box, chain, genesis: entryHash(chain[0]!), cert: (ws: string, boxAt = at): BoxCert => signed({ v: 1 as const, ws, device: sharedBase.hex, box: box.pub, at: boxAt }, TAG.box, sharedSigner) };
+    };
+    const accountA = makeOnShared("account-a", 1000);
+    const accountB = makeOnShared("account-b", 2000);
+    // Account A heard in WS, Account B written later in WS_B.
+    personChainsOf(c).keep(accountA.genesis, accountA.chain, WS);
+    personChainsOf(c).keep(accountB.genesis, accountB.chain, WS_B);
+    seenDevicesOf(c).saw(1000, { workspace: WS, sub: "account-a", email: "a@x.com", role: "owner" }, sharedBase.hex, sharedBase.hex, { kind: "app" });
+    seenDevicesOf(c).saw(2000, { workspace: WS_B, sub: "account-b", email: "b@x.com", role: "owner" }, sharedBase.hex, sharedBase.hex, { kind: "app" });
+
+    const lockA = c.vaultLock(WS)!;
+    assert.equal(lockA.devices.get(sharedBase.hex)?.sub, "account-a", "WS must keep account-a as the shared device owner");
+    assert.equal(lockA.members.has("account-b"), false, "WS lock must not include WS_B member account-b");
+    assert.equal(lockA.persons.has("account-b"), false);
+    assert.deepEqual(Object.keys(c.vaultChains(WS)), ["account-a"], "GET /vault/boxes chains in WS must not leak WS_B");
+
+    const lockB = c.vaultLock(WS_B)!;
+    assert.equal(lockB.devices.get(sharedBase.hex)?.sub, "account-b", "WS_B must keep account-b as the shared device owner");
+    assert.equal(lockB.members.has("account-a"), false, "WS_B lock must not include WS member account-a");
+    assert.deepEqual(Object.keys(c.vaultChains(WS_B)), ["account-b"]);
+
+    // End-to-end grant approval in WS signed by the shared desktop key succeeds (previously failed with
+    // "a grant is signed by a vault member's device in the lock").
+    const db = new DatabaseSync(":memory:");
+    const vaults = new VaultStore(db);
+    const plain = new PlainStore(db);
+    const hub = {
+      store: {
+        getSession: (k: string) => (k === "s-a" ? { key: "s-a", ws: null, workspace: hDir, archivedAt: null } : null),
+        starter: () => "a@x.com",
+        participants: (k: string) => new Map(k === "s-a" ? [["s-a", ["a@x.com"]]] : []),
+        latestThread: () => ({ connect: "c", thread: { id: 1, channel: "CHAT", threadTs: "1.0", surface: STILLFAIL_SURFACE } }),
+        sessionThreadById: () => ({ connect: "c", thread: { id: 1, channel: "CHAT", threadTs: "1.0", surface: STILLFAIL_SURFACE } }),
+        withdrawCard: () => true,
+        restateCard: () => true,
+        insertMessage: () => [1],
+        pendingCardHeader: () => null,
+        subscribe: () => () => {},
+      },
+      chat: () => ({ post: async () => "1" }),
+      shared: () => {},
+      notify: () => {},
+    };
+    const getLock = (ws: string) => c.vaultLock(ws, heldBy(vaults))!;
+    const secrets = new Secrets({ db: withoutUseReader(db), vaults, plain, home: () => WS, hub: hub as never, data: hDir, lock: (ws) => getLock(ws ?? WS), now: () => 1_000_000 });
+    const itemId = "i_01HZZZZZZZZZZZZZZZZZZZZZAA";
+    const vaultA: Vault = signed(
+      { v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "account-a", name: "Personal", members: ["account-a"], epoch: 0, keys: [{ cert: accountA.cert(WS), wrapped: seal(accountA.box.pub, fill(3), keyContext(WS, VAULT, 0)) }], at: 1000 },
+      TAG.vault, sharedSigner,
+    );
+    const itemA: Item = signed(
+      { v: 1 as const, ws: WS, vault: VAULT, id: itemId, version: 0, epoch: 0, ct: "A".repeat(48), listing: { name: "Router Password", kind: "login" as const, modes: ["env" as const], hosts: [] }, at: 1000 },
+      TAG.item, sharedSigner,
+    );
+    vaults.putBox(accountA.cert(WS));
+    vaults.putVault(vaultA);
+    vaults.putItem(itemA);
+
+    await secrets.ask("s-a", { item: itemId, reason: "check qos", command: "python3 check.py" });
+    const [req] = secrets.pending(WS, getLock(WS), { sub: "account-a", email: "a@x.com" });
+    assert.ok(req !== undefined && req.box !== "");
+    const grant: Grant = signed(
+      { v: 1 as const, ws: WS, request: req.id, vault: VAULT, item: itemId, mode: "env" as const, hosts: [], scope: "hour" as const, timeout: { kind: "idle" as const, seconds: 3600 }, exp: 1000 + 3600, secret: seal(req.box, Buffer.from(JSON.stringify({ kind: "login", name: "Router Password", fields: { password: "pw" } })), grantContext(WS, req.id)), at: 1000 },
+      TAG.grant, sharedSigner,
+    );
+    const postGrant = requestRoutes({ secrets, plain, lock: (ws) => getLock(ws) }).find((x) => x.method === "POST" && x.pattern.test("/vault/grants"))!;
+    const ans = await postGrant.handle({ method: "POST", path: "/vault/grants", query: [], headers: {}, body: Buffer.from(JSON.stringify(grant)), viewer: { sub: "account-a", email: "a@x.com", workspace: WS, device: sharedBase.hex }, lang: "en" } as never, []);
+    assert.equal(ans.status, 200, `expected grant approval in WS to succeed, got ${ans.status}: ${ans.body}`);
+    await secrets.close();
+
+    // Cache invalidation: a chain first heard only in WS_B becomes visible in WS once newly heard in WS.
+    const carol = person("carol", 3000);
+    personChainsOf(c).keep(carol.genesis, carol.chain, WS_B);
+    const beforeHeard = c.vaultLock(WS)!;
+    assert.equal(beforeHeard.persons.has("carol"), false);
+    const verBefore = personChainsOf(c).version();
+    personChainsOf(c).keep(carol.genesis, carol.chain, WS);
+    assert.ok(personChainsOf(c).version() > verBefore, "hearing an existing chain in a new workspace must bump version");
+    const afterHeard = c.vaultLock(WS)!;
+    assert.notEqual(afterHeard, beforeHeard);
+    assert.equal(afterHeard.devices.get(carol.base.hex)?.sub, "carol");
+
+    // Same member in both workspaces: a member known in WS via seenDevices still gets their chain even if heard only in WS_B.
+    const dave = person("dave", 4000);
+    personChainsOf(c).keep(dave.genesis, dave.chain, WS_B);
+    assert.equal(c.vaultLock(WS)!.persons.has("dave"), false);
+    seenDevicesOf(c).remember(WS, "dave", "dave@x.com", "member");
+    assert.equal(c.vaultLock(WS)!.devices.get(dave.base.hex)?.sub, "dave");
+
+    await Promise.all([personChainsOf(c).written(), seenDevicesOf(c).written()]);
+    c.close();
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+    rmSync(hDir, { recursive: true, force: true });
+  }
+});
+
+test("personalVaultLock preserves sign_key across duplicate device ids of the same person and does not bleed signKeys across different accounts", () => {
+  // Same person with two entries sharing one base device id: first sets sign_key, second omits sign_key.
+  const base = ed();
+  const log1 = ed(), log2 = ed(), signer1 = ed();
+  const e0 = { v: 1, ws: "person:alice", seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub: "alice", device: { key: log1.id, id: base.hex, label: "Mac", sign_key: signer1.id } } } as Omit<Entry, "sig">;
+  const s0 = { ...e0, sig: { key: log1.id, alg: "Ed25519" as const, sig: log1.sign(lockBytes(entryHash(e0 as Entry))) } } as Entry;
+  const e1 = { v: 1, ws: "person:alice", seq: 1, prev: entryHash(s0), at: 1001, kind: "device", body: { key: log2.id, id: base.hex, label: "Mac" } } as Omit<Entry, "sig">;
+  const s1 = { ...e1, sig: { key: log1.id, alg: "Ed25519" as const, sig: log1.sign(lockBytes(entryHash(e1 as Entry))) } } as Entry;
+  const aliceDup = { genesis: entryHash(s0), chain: [s0, s1] };
+
+  const sSame = {
+    chains: { version: () => 0, every: () => [[aliceDup.genesis, aliceDup.chain]] as [string, unknown[]][] },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"]]) },
+  };
+  const lockSame = personalVaultLock({}, WS, sSame);
+  assert.equal(lockSame.devices.get(base.hex)?.sign_key, signer1.id);
+  assert.deepEqual(lockSame.signKeys.get(base.hex), [signer1.id]);
+
+  // Two distinct members in the same workspace sharing one base device id: signKeys must not mix accounts.
+  const signer2 = ed(), logB = ed();
+  const b0 = { v: 1, ws: "person:bob", seq: 0, prev: null, at: 1002, kind: "genesis", body: { sub: "bob", device: { key: logB.id, id: base.hex, label: "Mac", sign_key: signer2.id } } } as Omit<Entry, "sig">;
+  const sb0 = { ...b0, sig: { key: logB.id, alg: "Ed25519" as const, sig: logB.sign(lockBytes(entryHash(b0 as Entry))) } } as Entry;
+  const sTwo = {
+    chains: { version: () => 0, every: () => [[aliceDup.genesis, aliceDup.chain], [entryHash(sb0), [sb0]]] as [string, unknown[]][] },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"], ["bob", "bob@x.com"]]) },
+  };
+  const lockTwo = personalVaultLock({}, WS, sTwo);
+  assert.equal(lockTwo.devices.get(base.hex)?.sub, "bob");
+  assert.deepEqual(lockTwo.signKeys.get(base.hex), [signer2.id]);
+});

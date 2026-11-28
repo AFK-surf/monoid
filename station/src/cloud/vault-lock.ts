@@ -20,7 +20,7 @@ export type VaultsHeld = { version(): number; vaults(ws: string): Vault[]; boxes
 
 /// What the lock is made of besides the vault: the person logs kept and the members known.
 export type PersonalSources = {
-  chains: { version(): number; every(): [string, unknown[]][] };
+  chains: { version(): number; every(): [string, unknown[]][]; heardIn?(ws: string): [string, unknown[]][] };
   members: { version(): number; members(ws: string): ReadonlyMap<string, string>; roles?(ws: string): ReadonlyMap<string, string> };
 };
 
@@ -66,8 +66,11 @@ function lockOfOne(ws: string, sub: string, f: Folded): LockState {
   const devices = new Map<string, Device>();
   const signKeys = new Map<string, string[]>();
   for (const d of f.devices) {
-    devices.set(d.id, { id: d.id, sub, kind: "app", label: d.label, ...(d.sign_key !== undefined ? { sign_key: d.sign_key } : {}), own: true });
-    signKeys.set(d.id, d.sign_keys);
+    const had = devices.get(d.id);
+    const prev = signKeys.get(d.id) ?? [];
+    const signKey = d.sign_key ?? had?.sign_key;
+    devices.set(d.id, { id: d.id, sub, kind: "app", label: d.label, ...(signKey !== undefined ? { sign_key: signKey } : {}), own: true });
+    signKeys.set(d.id, prev.length === 0 ? d.sign_keys : [...new Set([...prev, ...d.sign_keys])]);
   }
   return bare(ws, new Map([[sub, { sub, email: "", role: "member" }]]), devices, signKeys, new Map([[sub, f.genesis]]));
 }
@@ -97,19 +100,38 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
   return [...logs].sort((a, b) => a.at - b.at).at(-1)!;
 }
 
-function selectLogs(ws: string, from: PersonalSources, held?: VaultsHeld): { vaults: Vault[] | null; picked: Map<string, Folded> } {
+function selectLogs(
+  ws: string,
+  from: PersonalSources,
+  held?: VaultsHeld,
+  knownSubs?: ReadonlySet<string>,
+): { vaults: Vault[] | null; picked: Map<string, Folded> } {
+  // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
+  // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
+  const vaults = held === undefined ? null : held.vaults(ws);
+  const allowedSubs = new Set<string>(knownSubs);
+  if (knownSubs === undefined) {
+    for (const sub of from.members.members(ws).keys()) allowedSubs.add(sub);
+    for (const sub of from.members.roles?.(ws).keys() ?? []) allowedSubs.add(sub);
+  }
+  for (const v of vaults ?? []) {
+    if (v.deleted) continue;
+    allowedSubs.add(v.owner);
+    for (const m of v.members) allowedSubs.add(m);
+  }
+  const heard = from.chains.heardIn === undefined ? null : new Set(from.chains.heardIn(ws).map(([g]) => g));
   const logs = new Map<string, Folded[]>();
   for (const [genesis, chain] of from.chains.every()) {
     const sub = subOf(chain);
     if (sub === null) continue;
+    if (!allowedSubs.has(sub) && !(heard !== null && heard.has(genesis))) continue;
     const f = fold(genesis, chain, sub);
     if (f === null) continue;
     const of = logs.get(sub) ?? [];
     of.push(f);
     logs.set(sub, of);
   }
-  // (read only where they say something: a person with more than one log, or a vault's owners and members)
-  const vaults = held === undefined ? null : held.vaults(ws);
+  // (read only where they say something: a person with more than one log)
   const several = [...logs.values()].some((l) => l.length > 1);
   const boxes = held === undefined || !several ? null : held.boxes(ws);
   const picked = new Map<string, Folded>();
@@ -130,7 +152,9 @@ export function personalVaultChains(ws: string, from: PersonalSources, held?: Va
 function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockState {
   const emails = from.members.members(ws);
   const roles = from.members.roles?.(ws);
-  const { vaults, picked } = selectLogs(ws, from, held);
+  const knownSubs = new Set<string>(emails.keys());
+  for (const sub of roles?.keys() ?? []) knownSubs.add(sub);
+  const { vaults, picked } = selectLogs(ws, from, held, knownSubs);
   const members = new Map<string, Member>();
   const name = (sub: string) => {
     const role = roles?.get(sub);
@@ -149,8 +173,11 @@ function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockSta
     name(sub);
     persons.set(sub, f.genesis);
     for (const d of f.devices) {
-      const prev = signKeys.get(d.id) ?? [];
-      devices.set(d.id, { id: d.id, sub, kind: "app", label: d.label, ...(d.sign_key !== undefined ? { sign_key: d.sign_key } : {}), own: true });
+      const had = devices.get(d.id);
+      const sameSub = had?.sub === sub;
+      const prev = sameSub ? (signKeys.get(d.id) ?? []) : [];
+      const signKey = d.sign_key ?? (sameSub ? had?.sign_key : undefined);
+      devices.set(d.id, { id: d.id, sub, kind: "app", label: d.label, ...(signKey !== undefined ? { sign_key: signKey } : {}), own: true });
       signKeys.set(d.id, prev.length === 0 ? d.sign_keys : [...new Set([...prev, ...d.sign_keys])]);
     }
   }
