@@ -109,7 +109,7 @@ pub fn viewer_bar_node(
         |> ignore
         // clear of the window's buttons at its left, the system's (not in full screen)
         row.show(@ui.window_keys_left_now, fn(k) { k.width(Is(Some(viewer_buttons_w))) |> ignore })
-        // the way back, at its start; short of room, its words give way, the chevron stays
+        // the circular way back, at its start; stays 36pt so the middle title pill truncates first
         row.box(fn(start) {
           // (as wide as the tools' side, whatever each holds: the middle in the window's middle, viewer_bar's grow)
           start
@@ -289,9 +289,9 @@ fn bar_end_in(w : Double) -> Double {
 }
 
 ///|
-/// How far in from the window's left the bar's full-capsule way back stands (viewer_bar's start): 12pt before the
+/// How far in from the window's left the bar's circular way back stands (viewer_bar's start): 12pt before the
 /// system's window buttons when they sit on the left (`window_keys_left_now`), otherwise clear of any rounded window
-/// corner (`window_corner_past`: 28pt on macOS 16pt corners, 12pt on 8pt/square corners) so the 16pt capsule keeps
+/// corner (`window_corner_past`: 28pt on macOS 16pt corners, 12pt on 8pt/square corners) so the 18pt circle keeps
 /// `corner_faults` clean.
 fn bar_start_in() -> Double {
   if @ui.window_keys_left_now() {
@@ -382,49 +382,64 @@ fn back_node(
   tips : TipLayer,
   loc~ : SourceLoc,
 ) -> @view.View {
-  @headless.button(made_for=loc, parent, words, fn(_) { went() }, fn(v, b) {
-    match parent.lent(viewer_bar_back_watch_lent) {
-      Some(watch) => watch(v)
-      None => ()
-    }
-    let lit = fn() {
-      b.focus_shown() ||
-      (match @ui.pointing() {
-        Mouse => b.hovered()
-        Finger => b.pressed()
-      })
-    }
-    v
-    .row(Is(true))
-    .lies_along(Is(Middle))
-    .lines_up(Is(Some(Middle)))
-    .width(Is(Some(bar_back_side)))
-    .height(Is(Some(bar_back_side)))
-    .radius(By(bar_back_corner))
-    .shrink(Is(0.0))
-    |> ignore
-    @glass.liquid_capsule_decorate(
-      v,
-      interactive=true,
-      glass=fn(spot) { viewer_bar_pill_glass(ink(), spot~) },
-      shadow=glass_control_shadow,
-      solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) },
-      clips=true,
-    )
-    .ground(By(fn() { if lit() { ink().hover } else { 0L } }))
-    |> ignore
-    v.box(fn(i) {
-      i
-      .width(Is(Some(viewer_back_icon)))
-      .height(Is(Some(viewer_back_icon)))
-      .shapes(Is(back_shapes()))
-      .drawn_as(Is("/icon/chevron-left/"))
-      .tint(By(fn() { ink().ink }))
+  let hand : Ref[TipHand?] = Ref(None)
+  @headless.button(
+    made_for=loc,
+    parent,
+    words,
+    fn(_) { went() },
+    hold=@headless.Hold::new(
+      @ui.touch_slop(),
+      @ui.long_press_ms,
+      fn() { @ui.pointing() is Finger },
+      on_hold=fn() { if hand.val is Some(h) { (h.hold)() } },
+      on_lift=fn() { if hand.val is Some(h) { (h.lift)() } },
+      on_cancel=fn() { if hand.val is Some(h) { (h.cancel)() } },
+    ),
+    fn(v, b) {
+      match parent.lent(viewer_bar_back_watch_lent) {
+        Some(watch) => watch(v)
+        None => ()
+      }
+      let lit = fn() {
+        b.focus_shown() ||
+        (match @ui.pointing() {
+          Mouse => b.hovered()
+          Finger => b.pressed()
+        })
+      }
+      v
+      .row(Is(true))
+      .lies_along(Is(Middle))
+      .lines_up(Is(Some(Middle)))
+      .width(Is(Some(bar_back_side)))
+      .height(Is(Some(bar_back_side)))
+      .radius(By(bar_back_corner))
+      .shrink(Is(0.0))
       |> ignore
-    })
-    |> ignore
-    tip_node(tips, v, words, side=Bottom) |> ignore
-  })
+      @glass.liquid_capsule_decorate(
+        v,
+        interactive=true,
+        glass=fn(spot) { viewer_bar_pill_glass(ink(), spot~) },
+        shadow=glass_control_shadow,
+        solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) },
+        clips=true,
+      )
+      .ground(By(fn() { if lit() { ink().hover } else { 0L } }))
+      |> ignore
+      v.box(fn(i) {
+        i
+        .width(Is(Some(viewer_back_icon)))
+        .height(Is(Some(viewer_back_icon)))
+        .shapes(Is(back_shapes()))
+        .drawn_as(Is("/icon/chevron-left/"))
+        .tint(By(fn() { ink().ink }))
+        |> ignore
+      })
+      |> ignore
+      hand.val = Some(tip_node(tips, v, words, side=Bottom))
+    },
+  )
 }
 
 ///|

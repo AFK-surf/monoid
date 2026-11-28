@@ -124,6 +124,47 @@ test "viewer_bar_node: circular left back button (36x36, r=18) and right tools p
 }
 
 ///|
+test "viewer_bar_node: circular back button shows tooltip on hover and touch long-press, dismisses when hidden, and rests with no clock reads" {
+  let ink : ViewerInk = {
+    ground: 0xF7F7FAFFL,
+    ink: 0x111111FFL,
+    muted: 0x666666FFL,
+    line: 0xE0E0E4FFL,
+    hover: 0x2427E70FL,
+    chosen: 0x2427E71FL,
+  }
+  let hidden = @signals.signal(false, same=fn(a, b) { a == b })
+  let t = @ui.Tester::new(fn(_c) {  }, w=1280.0, h=800.0, platform=0, window_corner=16.0)
+  @ui.set_view_app(fn(root) { viewer_bar_test_node(root, ink, fn() { hidden.get() }) })
+  t.draw()
+  assert_true(t.find("整理发布清单") is None, msg="no tooltip before hover")
+  let (x, y, w, h) = t.get(Button, label="整理发布清单").rect
+  let (cx, cy) = (x + w / 2.0, y + h / 2.0)
+  t.move_to(cx, cy)
+  t.run_for(tip_delay_ms + tip_in_ms + 20.0)
+  assert_true(t.find("整理发布清单") is Some(_), msg="hover reveals back destination tooltip")
+  // Hiding the bar dismisses the tooltip and leaves the tree idle with no clock reads.
+  @ui.view_tree().unwrap().event(t.time(), fn() { hidden.set(true) })
+  t.run_for(viewer_bar_ms + tip_in_ms + 40.0)
+  assert_true(t.find("整理发布清单") is None, msg="hidden bar dismisses back tooltip")
+  assert_false(@ui.view_tree().unwrap().clock_read(), msg="settled hidden bar reads no clock")
+  // Touch long-press on the circular back button shows the tooltip and releasing dismisses it.
+  let t2 = @ui.Tester::new(fn(_c) {  }, w=1280.0, h=800.0, platform=2)
+  t2.host_says_finger(Some(true))
+  @ui.set_view_app(fn(root) { viewer_bar_test_node(root, ink, fn() { false }) })
+  t2.draw()
+  let (x2, y2, w2, h2) = t2.get(Button, label="整理发布清单").rect
+  let (cx2, cy2) = (x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t2.press_at(cx2, cy2)
+  t2.run_for(@ui.long_press_ms + tip_in_ms + 20.0)
+  assert_true(t2.find("整理发布清单") is Some(_), msg="touch long-press reveals back destination tooltip")
+  t2.release(cx2, cy2)
+  t2.run_for(@headless.tooltip_lifted_ms + tip_in_ms + 40.0)
+  assert_true(t2.find("整理发布清单") is None, msg="lifting finger dismisses back tooltip after linger")
+  assert_false(@ui.view_tree().unwrap().clock_read(), msg="settled touch release reads no clock")
+}
+
+///|
 /// The bar across the top of a file opened as nodes, over `root` 1280 wide: back to "整理发布清单", the file "a.png" of
 /// "18 KB", no tools, gone up out of the way while `hidden` says.
 fn viewer_bar_test_node(root : @view.View, ink : ViewerInk, hidden : () -> Bool) -> Unit {
