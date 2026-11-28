@@ -2271,14 +2271,7 @@ mod engine_tests {
     }
 
     fn write_script(path: &Path, body: &str, executable: bool) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        let tmp = path.with_extension(format!("tmp-{}", SEQ.fetch_add(1, Ordering::Relaxed)));
-        std::fs::write(&tmp, body).unwrap();
-        let mode = if executable { 0o755 } else { 0o644 };
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)).unwrap();
-        std::fs::rename(&tmp, path).unwrap();
+        crate::tests::write_test_executable(path, body, executable);
     }
 
     fn os(s: &str) -> Option<&OsStr> {
@@ -3760,13 +3753,17 @@ mod engine_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_front_started_without_the_arena_cap_is_replaced_once() {
-        // Written binaries are run under `EXEC_LOCK`: another test's fork holding the copy's write fd makes exec fail
-        // with ETXTBSY.
-        let _exec = EXEC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("arena-cap");
         // A stand-in for the front's program: `sleep` under the front's name, so `/proc/<pid>/exe` names it.
+        // Copied by `/bin/cp` (a child process) rather than `std::fs::copy` so this test binary never holds a writable
+        // fd to `front_bin` across concurrent tests' `fork()` calls (which otherwise fails `execve` with `ETXTBSY`).
         let front_bin = dir.join("stillfail-pion");
-        std::fs::copy("/bin/sleep", &front_bin).expect("copy sleep");
+        let status = Command::new("/bin/cp")
+            .arg("/bin/sleep")
+            .arg(&front_bin)
+            .status()
+            .expect("cp sleep");
+        assert!(status.success(), "cp sleep failed: {status}");
         let running = |child: &std::process::Child| {
             // The child has exec'd once its exe is the stand-in (before that, it is still this test's fork).
             let exe = format!("/proc/{}/exe", child.id());
