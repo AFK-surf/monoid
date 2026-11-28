@@ -1836,6 +1836,7 @@ pub fn route_whole_config_fs_event(
 }
 
 struct WholeRuntimeState {
+  copilot : CopilotDoorState
   core : station_whole::WholeCore
   replica : station_whole::ReplicaOsRuntime
   devices : station_whole::DevicesOsRuntime
@@ -7269,6 +7270,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
 
       // Bind inherited `mcp_fd` (or `127.0.0.1:0` when `< 0`) BEFORE handover completes so `/mcp`
       // immediately answers `503` (zero internal info leaked) until `open_after_predecessor_gone` succeeds.
+      let copilot_door = CopilotDoorState::new()
       let mcp_pending = station_whole::McpPendingTable::new()
       let remote_outbox = station_whole::RemoteTaskOutbox::new(ctx.data, core.agents.jobs.fs)
       let mcp_defer_capture = station_whole::DeferredMcpCapture::new()
@@ -7282,6 +7284,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       let mcp_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
         if req.method == "GET" && req.path == "/healthz" {
           return station_http::HandlerAction::Respond(station_http::HttpResponse::text(200, "ok"))
+        }
+        if req.path.starts_with("/copilot-api/") {
+          return copilot_accept(ctx, core, mcp_srv, copilot_door, req)
         }
         if req.path == "/mcp" || req.path.starts_with("/mcp/") {
           let req_body = req.body_text()
@@ -7829,6 +7834,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       wire_daemon_mcp_remote_system(ctx, core, logins, ways_store, move_sched, mcp_defer_capture, remote_outbox)
       let upkeep = AsyncUpkeepRunner::new(ctx.data, ctx.sep, core.agents.jobs.fs, host_shim::now_ms())
       let st_made = WholeRuntimeState::{
+        copilot: copilot_door,
         core: core,
         replica: replica,
         devices: devices,
@@ -8233,13 +8239,18 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           if is_outside {
             if method == "describe" || method.starts_with("xshare.") {
               match w17e4d_handle_xshare_peer_rpc(ctx, st, auth.remote_id, ws, req, true) {
-                Ok(res_j) => {
+                XsharePeerRpcOutcome::Reply(res_j) => {
                   let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
                   ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
                 }
-                Err(msg) => {
+                XsharePeerRpcOutcome::Refused(msg) => {
                   let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
                   ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+                }
+                XsharePeerRpcOutcome::TransientUnavailable(_) => {
+                  // Close stream without an application-level `{"error":...}` so Node `peer.ts`
+                  // sees a retryable transport EOF rather than `Refused` (which would wipe `borrowed`).
+                  ctx.reply_peer_rpc(sid, Bytes::new(0), None, v2_bytes, is_front)
                 }
               }
             } else {
@@ -8253,18 +8264,40 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           if method.starts_with("xshare.") {
             match w17e4d_handle_xshare_peer_rpc(ctx, st, auth.remote_id, ws, req, false) {
-              Ok(res_j) => {
+              XsharePeerRpcOutcome::Reply(res_j) => {
                 let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
                 ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
               }
-              Err(msg) => {
+              XsharePeerRpcOutcome::Refused(msg) => {
                 let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
                 ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+              }
+              XsharePeerRpcOutcome::TransientUnavailable(_) => {
+                ctx.reply_peer_rpc(sid, Bytes::new(0), None, v2_bytes, is_front)
               }
             }
             return
           }
           let now_w = host_shim::wall_ms()
+
+          if method == "share.changed" {
+            // The share protocol retains responsibility for accepting moves and updating profiles.
+            // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
+            st.copilot.forget(auth.remote_id, json_str_field(req, "id"))
+          }
+          if method == "share.autoChats" || method == "share.copilotInvalidate" {
+            if method == "share.autoChats" {
+              st.copilot.auto_peers.set(auth.remote_id, json_bool_field(req, "acceptAutoChats") && !json_bool_field(req, "tasksOnly"))
+              copilot_recheck_recipients(ctx, st)
+            } else { st.copilot.forget(auth.remote_id, json_str_field(req, "id")) }
+            let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(answer, false, v2_bytes), None, v2_bytes, is_front)
+            return
+          }
+          if method == "share.copilotLease" {
+            copilot_host_lease(ctx, st, auth, sid, v2_bytes, is_front)
+            return
+          }
 
           // Roster station HTTP-over-RPC: strictly read-only `AuthenticatedStation` (`role: "viewer"`).
           // NEVER trusts self-asserted email/role headers; write routes (e.g. `POST /sessions`) MUST return `403`.
@@ -9179,6 +9212,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       match state_opt {
         Some(st) => {
           if route_whole_config_fs_event(st.core, ev_id, sev) {
+            copilot_recheck_recipients(ctx, st)
             return
           }
           if w17e4d_handle_sys_event(ctx, st, ev_id, sev) {
@@ -9336,7 +9370,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox)
             }
             DaemonExtraEvent::RoleDone(tok, d) => {
-              handle_proxy_role_done(ctx, st, tok, d)
+              if !copilot_stream_done(ctx, st, tok, d) { handle_proxy_role_done(ctx, st, tok, d) }
             }
           }
         }
@@ -9354,6 +9388,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             ctx.announce_mcp_port(mport)
             ctx.log("mcp server listening on 127.0.0.1:" + mport.to_string())
           }
+          copilot_start_queued(ctx, st)
           let _ = st.mcp_srv.tick(st.mcp_cb)
           st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), _now, _wall)
         }
@@ -9556,6 +9591,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
     on_cloud_changed: fn(ctx : DaemonCtx, w_s : Int64, w_ms : Int64, connected : Bool) -> Unit {
       match state_opt {
         Some(st) => {
+          copilot_recheck_recipients(ctx, st)
           // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
           let now_s = w_s.to_double()
           let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)

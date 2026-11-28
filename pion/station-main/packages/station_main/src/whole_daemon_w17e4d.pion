@@ -815,12 +815,14 @@ pub struct CopiesRestoreJob {
   pub mut s3_final_path : Option[String]
   pub mut s3_write_offset : Int64
   pub mut s3_hasher : Option[crypto::Sha256]
-  // Chunked LocalKept copy cursor (bounded per-tick I/O)
+  // Chunked LocalKept copy & metadata-read cursor (bounded per-tick I/O)
   pub mut kept_src_path : Option[String]
   pub mut kept_part_path : Option[String]
   pub mut kept_final_path : Option[String]
   pub mut kept_offset : Int64
   pub mut kept_hasher : Option[crypto::Sha256]
+  pub mut kept_meta_chunks : Array[Bytes]
+  pub mut kept_meta_bytes : Int
 }
 
 pub struct W17e4dRuntime {
@@ -843,6 +845,8 @@ pub struct W17e4dRuntime {
   pub mut restoring_view : Option[RestoringView]
   pub xshare_listed : Map[String, Bool]
   pub xshare_heard : Map[String, Int64]
+  pub xshare_inflight : Map[String, Bool]
+  pub xshare_dirty : Map[String, (String, String, String)]
   pub mut xshare_reconcile_count : Int64
   pub xshare_retry_queue : Array[(String, String, String)]
   pub mut xshare_retry_at_ms : Int64
@@ -868,6 +872,8 @@ pub fn W17e4dRuntime::new() -> W17e4dRuntime {
     restoring_view: None,
     xshare_listed: Map::new(),
     xshare_heard: Map::new(),
+    xshare_inflight: Map::new(),
+    xshare_dirty: Map::new(),
     xshare_reconcile_count: 0L,
     xshare_retry_queue: [],
     xshare_retry_at_ms: 0L,
@@ -1339,7 +1345,19 @@ pub fn w17e4d_trigger_wait_feed_check(ctx : DaemonCtx, st : WholeRuntimeState, c
   )
 }
 
-/// Strict snapshot matcher for `last_release`: requires exact `(channel, Some(base_url))` equality
+/// Pure freshness guard for late background feed replies: requires BOTH `(channel, base_url)`
+/// to still match current configuration before updating `latest`/`updatable` or emitting SSE.
+pub fn w17e4d_feed_reply_matches_current(
+  req_ch : String,
+  req_base : String,
+  cur_ch : String,
+  cur_base : Option[String],
+) -> Bool {
+  match cur_base {
+    Some(cb) => req_ch == cur_ch && req_base.length() > 0 && cb == req_base
+    None => false
+  }
+}
 /// (`None` never hits a cached release bound to an older `base_url`).
 pub fn w17e4d_match_bound_release(
   cached : Option[(String, String, station_cli::SignedRelease)],
@@ -2153,6 +2171,36 @@ fn w17e4d_clear_restore_item_cursors(job : CopiesRestoreJob) -> Unit {
   job.kept_final_path = None
   job.kept_offset = 0L
   job.kept_hasher = None
+  job.kept_meta_chunks = []
+  job.kept_meta_bytes = 0
+}
+
+/// Pure per-tick budget guard for `LocalKept` metadata JSON (`head.json` / manifests):
+/// if this tick has already done work (`items_done > 0`) and reading `next_file_size` would exceed
+/// `W17E4D_KEPT_TICK_BYTE_BUDGET` (2 MiB), yield to the next tick instead of reading up to 16 MiB on 1 byte left!
+pub fn w17e4d_kept_should_yield_before_read(bytes_done : Int64, items_done : Int, next_file_size : Int64) -> Bool {
+  items_done > 0 && bytes_done + next_file_size > W17E4D_KEPT_TICK_BYTE_BUDGET
+}
+
+fn w17e4d_unget_restore_item(job : CopiesRestoreJob, item : RestoreFetchItem) -> Unit {
+  match item {
+    RestoreFetchItem::ManifestRoot(_) | RestoreFetchItem::ManifestLeaf(_, _) => {
+      if job.manifest_idx > 0 { job.manifest_idx = job.manifest_idx - 1 }
+    }
+    _ => {
+      if job.queue_idx > 0 { job.queue_idx = job.queue_idx - 1 }
+    }
+  }
+}
+
+fn w17e4d_parse_lstat_file_size(raw : String) -> Option[Int64] {
+  if !raw.starts_with("file|") { return None }
+  let parts = raw.split("|")
+  if parts.length() < 2 || parts[1].length() == 0 { return None }
+  match base_codec::json_parse(parts[1]) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
 }
 
 /// Drive the next item of `CopiesRestoreJob`:
@@ -2258,6 +2306,43 @@ fn w17e4d_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job : Co
           }
         }
       }
+      // 1b. Continue an in-progress chunked metadata JSON read (`Head` / `ManifestRoot` / `ManifestLeaf` > 2 MiB).
+      (Some(it), Some(src_p), None, None) => {
+        match station_sys::read_range_meta(src_p, job.kept_offset, W17E4D_KEPT_CHUNK_BYTES) {
+          Err(-2) => {
+            w17e4d_clear_restore_item_cursors(job)
+            job.current_item = None
+            w17e4d_handle_restore_item_bytes(ctx, st, job, it, 404, Bytes::new(0), false)
+            return
+          }
+          Err(code) => {
+            fail_copies_restore_job(ctx, st, "kept restore metadata read failed (errno " + code.to_string() + ")", "error")
+            return
+          }
+          Ok((chunk, total_sz, _)) => {
+            if total_sz > W17E4D_RESTORE_SMALL_JSON_CAP.to_int64()
+            || job.kept_meta_bytes + chunk.length() > W17E4D_RESTORE_SMALL_JSON_CAP {
+              fail_copies_restore_job(ctx, st, "kept restore metadata JSON exceeded 16 MiB cap", "error")
+              return
+            }
+            if chunk.length() > 0 {
+              job.kept_meta_chunks.push(chunk)
+              job.kept_meta_bytes = job.kept_meta_bytes + chunk.length()
+              job.kept_offset = job.kept_offset + chunk.length().to_int64()
+              bytes_done = bytes_done + chunk.length().to_int64()
+            }
+            if job.kept_offset >= total_sz || chunk.length() == 0 {
+              let full = live_concat_chunks(job.kept_meta_chunks, job.kept_meta_bytes)
+              w17e4d_clear_restore_item_cursors(job)
+              job.current_item = None
+              w17e4d_handle_restore_item_bytes(ctx, st, job, it, 200, full, false)
+              if st.w17e4d.restore_job.is_none() { return }
+              items_done = items_done + 1
+            }
+            continue
+          }
+        }
+      }
       _ => ()
     }
     // 2. Otherwise dequeue next item.
@@ -2292,27 +2377,41 @@ fn w17e4d_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job : Co
         job.kept_hasher = match expected_hash_opt { Some(_) => Some(crypto::Sha256::new()), None => None }
       }
       None => {
-        // Small JSON metadata (`Head`, `ManifestRoot`, `ManifestLeaf`) with strict 16 MiB cap & budget accounting
-        match station_sys::read_range_meta(full_p, 0L, (W17E4D_RESTORE_SMALL_JSON_CAP + 1).to_int64()) {
-          Ok((b, total_sz, _)) => {
-            if total_sz > W17E4D_RESTORE_SMALL_JSON_CAP.to_int64() || b.length() > W17E4D_RESTORE_SMALL_JSON_CAP {
-              fail_copies_restore_job(ctx, st, "kept restore metadata JSON exceeded 16 MiB cap", "error")
-              return
-            }
-            bytes_done = bytes_done + b.length().to_int64()
-            w17e4d_handle_restore_item_bytes(ctx, st, job, item, 200, b, false)
-            if st.w17e4d.restore_job.is_none() {
-              return
-            }
-            items_done = items_done + 1
-          }
+        // Small JSON metadata (`Head`, `ManifestRoot`, `ManifestLeaf`):
+        // Stat first to enforce 16 MiB cap + remaining per-tick budget BEFORE reading;
+        // if > 2 MiB (or if remaining budget is too small on a non-first item), yield or chunk at 256 KiB!
+        match station_sys::lstat_raw_err(full_p) {
           Err(-2) => {
             w17e4d_handle_restore_item_bytes(ctx, st, job, item, 404, Bytes::new(0), false)
             return
           }
           Err(code) => {
-            fail_copies_restore_job(ctx, st, "kept restore metadata read failed (errno " + code.to_string() + ")", "error")
+            fail_copies_restore_job(ctx, st, "kept restore metadata stat failed (errno " + code.to_string() + ")", "error")
             return
+          }
+          Ok(raw_meta) => match w17e4d_parse_lstat_file_size(raw_meta) {
+            None => {
+              fail_copies_restore_job(ctx, st, "kept restore metadata is not a regular file", "error")
+              return
+            }
+            Some(file_sz) => {
+              if file_sz > W17E4D_RESTORE_SMALL_JSON_CAP.to_int64() {
+                fail_copies_restore_job(ctx, st, "kept restore metadata JSON exceeded 16 MiB cap", "error")
+                return
+              }
+              if w17e4d_kept_should_yield_before_read(bytes_done, items_done, file_sz) {
+                w17e4d_unget_restore_item(job, item)
+                return
+              }
+              // Read in bounded 256 KiB chunks (respects 2 MiB per-tick budget even for >2 MiB manifests).
+              job.current_item = Some(item)
+              job.kept_src_path = Some(full_p)
+              job.kept_part_path = None
+              job.kept_final_path = None
+              job.kept_offset = 0L
+              job.kept_meta_chunks = []
+              job.kept_meta_bytes = 0
+            }
           }
         }
       }
@@ -2538,6 +2637,8 @@ pub fn start_copies_restore_job(
     kept_final_path: None,
     kept_offset: 0L,
     kept_hasher: None,
+    kept_meta_chunks: [],
+    kept_meta_bytes: 0,
   }
   st.w17e4d.restore_job = Some(job)
   st.core.api.events.overview_changed("copies")
@@ -2790,16 +2891,57 @@ fn w17e4d_workspace_roster_for_xshare(ctx : DaemonCtx, own_ws : String) -> Optio
 }
 
 /// Pure `heard` sequence guard (1:1 with Node `xshare/index.ts:448-460`):
-/// returns `true` when an `xshare.changed` arrived while `xshare.list` was in flight (`cur_heard > mark`),
-/// meaning the stale `xshare.list` reply must NOT overwrite the newer change/revocation.
+/// returns `true` when an `xshare.changed` arrived while `xshare.list` was in flight (`cur_heard > mark`).
 pub fn w17e4d_xshare_list_reply_stale(mark : Int64, cur_heard : Int64) -> Bool {
   cur_heard > mark
 }
 
+/// Pure per-host coalesced reconcile gate: allows at most 1 in-flight `xshare.list` + 1 pending dirty flag
+/// per `(own_ws, host_station)` key.
+pub fn w17e4d_xshare_try_start_reconcile(
+  inflight : Map[String, Bool],
+  dirty : Map[String, (String, String, String)],
+  list_key : String,
+  own_ws : String,
+  host_station : String,
+  target_ws : String,
+) -> Bool {
+  if inflight.contains(list_key) {
+    dirty.set(list_key, (own_ws, host_station, target_ws))
+    return false
+  }
+  inflight.set(list_key, true)
+  dirty.remove(list_key)
+  true
+}
+
+/// Pure completion helper: clears in-flight state and returns `Some((own_ws, host_station, target_ws))`
+/// when either the completed reply was stale (`cur_heard > mark`) OR a coalesced dirty flag was set
+/// while in flight — ensuring ONE follow-up `xshare.list` re-query keeps all other chats on that host fresh.
+pub fn w17e4d_xshare_finish_reconcile(
+  inflight : Map[String, Bool],
+  dirty : Map[String, (String, String, String)],
+  list_key : String,
+  own_ws : String,
+  host_station : String,
+  target_ws : String,
+  stale : Bool,
+) -> Option[(String, String, String)] {
+  inflight.remove(list_key)
+  match dirty.get(list_key) {
+    Some(next) => {
+      dirty.remove(list_key)
+      Some(next)
+    }
+    None => if stale { Some((own_ws, host_station, target_ws)) } else { None }
+  }
+}
+
 /// Trigger real xshare reconciliation for a trusted host (`station/src/xshare/index.ts:448-524`):
-/// - Invalidates `xshare_listed["<as>/<station>"]` and sends non-blocking `xshare.list` peer RPC.
-/// - Snapshots `xshare_heard[list_key]` before dispatch so any stale reply superseded by a newer
-///   `xshare.changed` (including `gone: true` revocation) is discarded without clobbering newer state.
+/// - Enforces at most 1 in-flight `xshare.list` + 1 coalesced dirty flag per `(own_ws, host_station)`.
+/// - Snapshots `xshare_heard[list_key]` before dispatch; if `cur_heard > mark` on reply, discards the
+///   stale snapshot AND schedules ONE coalesced follow-up `xshare.list` re-query so other chats on the
+///   same host never stall on stale state.
 /// - Unwraps `{"result": ...}`, performs whole replacement of `borrowed` (clearing stale entries on
 ///   empty list or refusal), pushes `xshare.roster` when roster hash changes, and retries with
 ///   exponential backoff on transient errors.
@@ -2814,6 +2956,9 @@ pub fn w17e4d_reconcile_xshare_host(
   st.w17e4d.xshare_listed.remove(list_key)
   st.w17e4d.xshare_reconcile_count = st.w17e4d.xshare_reconcile_count + 1L
   st.core.api.events.overview_changed("xshare")
+  if !w17e4d_xshare_try_start_reconcile(st.w17e4d.xshare_inflight, st.w17e4d.xshare_dirty, list_key, own_ws, host_station, target_ws) {
+    return
+  }
   let home_ws = st.core.config.home_workspace
   let heard_mark = match st.w17e4d.xshare_heard.get(list_key) { Some(n) => n, None => 0L }
   let req = base_codec::json_obj([
@@ -2823,12 +2968,32 @@ pub fn w17e4d_reconcile_xshare_host(
   ])
   ctx.ask_peer_rpc(host_station, target_ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
     let cur_heard = match st.w17e4d.xshare_heard.get(list_key) { Some(n) => n, None => 0L }
-    if w17e4d_xshare_list_reply_stale(heard_mark, cur_heard) {
+    let stale = w17e4d_xshare_list_reply_stale(heard_mark, cur_heard)
+    let follow_up = w17e4d_xshare_finish_reconcile(
+      st.w17e4d.xshare_inflight,
+      st.w17e4d.xshare_dirty,
+      list_key,
+      own_ws,
+      host_station,
+      target_ws,
+      stale,
+    )
+    if stale {
+      match follow_up {
+        Some((f_ws, f_st, f_target)) => w17e4d_reconcile_xshare_host(ctx, st, f_ws, f_st, f_target)
+        None => ()
+      }
       return
     }
     let existing = match w17e4d_read_xshare_state_anchored(ctx.data, ctx.sep) {
       Ok(j) => j
-      Err(_) => return
+      Err(_) => {
+        match follow_up {
+          Some((f_ws, f_st, f_target)) => w17e4d_reconcile_xshare_host(ctx, st, f_ws, f_st, f_target)
+          None => ()
+        }
+        return
+      }
     }
     let (next_state, has_borrowed, should_retry) = w17e4d_apply_xshare_list_reply(
       existing,
@@ -2839,13 +3004,20 @@ pub fn w17e4d_reconcile_xshare_host(
       res,
     )
     if should_retry {
-      w17e4d_schedule_xshare_retry(st, own_ws, host_station, target_ws)
+      match follow_up {
+        Some((f_ws, f_st, f_target)) => w17e4d_reconcile_xshare_host(ctx, st, f_ws, f_st, f_target)
+        None => w17e4d_schedule_xshare_retry(st, own_ws, host_station, target_ws)
+      }
       return
     }
     st.w17e4d.xshare_listed.set(list_key, true)
     st.w17e4d.xshare_retry_backoff_ms = W17E4D_XSHARE_RETRY_BASE_MS
     let _ = w17e4d_write_xshare_state_anchored(ctx.data, ctx.sep, next_state)
     st.core.api.events.overview_changed("xshare")
+    match follow_up {
+      Some((f_ws, f_st, f_target)) => w17e4d_reconcile_xshare_host(ctx, st, f_ws, f_st, f_target)
+      None => ()
+    }
     // Push `xshare.roster` so the host knows our workspace stations for `xshare.changed` pushes.
     if has_borrowed {
       match w17e4d_workspace_roster_for_xshare(ctx, own_ws) {
@@ -3245,6 +3417,18 @@ fn w17e4d_load_hosted_chats_from_store(
   Ok(out)
 }
 
+/// Inbound `xshare.*` peer RPC outcome distinguishing:
+/// - `Reply(json)`: normal `{"result": ...}` response;
+/// - `Refused(msg)`: true authorization/policy refusal (`{"error": msg}`, Node treats as `Refused`);
+/// - `TransientUnavailable(msg)`: transient store/SQL/IO unavailability — caller closes the stream
+///   without an application-level `{"error":...}` so Node `peer.ts:508,551` sees a retryable transport
+///   EOF rather than `Refused` and NEVER wipes `borrowed`!
+pub enum XsharePeerRpcOutcome {
+  Reply(base_codec::Json)
+  Refused(String)
+  TransientUnavailable(String)
+}
+
 /// Live inbound `xshare.*` / outside `describe` peer RPC handler wired into `whole_daemon.pion::on_peer_rpc`.
 pub fn w17e4d_handle_xshare_peer_rpc(
   ctx : DaemonCtx,
@@ -3253,16 +3437,16 @@ pub fn w17e4d_handle_xshare_peer_rpc(
   ws : String,
   req : base_codec::Json,
   is_outside : Bool,
-) -> Result[base_codec::Json, String] {
+) -> XsharePeerRpcOutcome {
   let existing = match w17e4d_read_xshare_state_anchored(ctx.data, ctx.sep) {
     Ok(j) => j
-    Err(e) => return Err(e)
+    Err(e) => return XsharePeerRpcOutcome::TransientUnavailable(e)
   }
   let method = match live_json_str_f(req, "method") { Some(s) => s, None => "" }
   let hosted_chats = if method == "xshare.list" {
     match w17e4d_load_hosted_chats_from_store(ctx, st, host_shim::wall_ms()) {
       Ok(cs) => cs
-      Err(e) => return Err(e)
+      Err(e) => return XsharePeerRpcOutcome::TransientUnavailable(e)
     }
   } else {
     []
@@ -3281,7 +3465,7 @@ pub fn w17e4d_handle_xshare_peer_rpc(
     hosted_chats=hosted_chats,
     from_ws_name=ws_name,
   ) {
-    Err(e) => Err(e)
+    Err(e) => XsharePeerRpcOutcome::Refused(e)
     Ok((reply, updated_opt, reconcile_opt)) => {
       if method == "xshare.changed" {
         let here = if ws.length() > 0 { ws } else { st.core.config.home_workspace }
@@ -3292,7 +3476,7 @@ pub fn w17e4d_handle_xshare_peer_rpc(
       match updated_opt {
         Some(next_st) => match w17e4d_write_xshare_state_anchored(ctx.data, ctx.sep, next_st) {
           Ok(_) => st.core.api.events.overview_changed("xshare")
-          Err(e) => return Err(e)
+          Err(e) => return XsharePeerRpcOutcome::TransientUnavailable(e)
         }
         None => ()
       }
@@ -3300,7 +3484,7 @@ pub fn w17e4d_handle_xshare_peer_rpc(
         Some((own_ws, host_st, target_ws)) => w17e4d_reconcile_xshare_host(ctx, st, own_ws, host_st, target_ws)
         None => ()
       }
-      Ok(reply)
+      XsharePeerRpcOutcome::Reply(reply)
     }
   }
 }
@@ -3780,7 +3964,8 @@ pub fn w17e4d_handle_role_done(
               let base_u = job.base_url
               st.w17e4d.wait_feed_job = None
               let cur_ch = resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
-              if req_ch == cur_ch {
+              let cur_base = w17e4d_release_base_url(station_sys::env_get("STILLFAIL_RELEASE_URL"), ctx.cloud.state)
+              if w17e4d_feed_reply_matches_current(req_ch, base_u, cur_ch, cur_base) {
                 match base_codec::json_parse(full.to_string()) {
                   base_codec::JsonParseResult::Ok(feed_j) => {
                     match station_cli::verify_feed(feed_j, live_trusted_release_keys(), verify_fn=st.core.api.auth_policy.verify_fn) {

@@ -473,4 +473,38 @@ test "wave17e4d: R4 history.json Node schema, rollback holdAuto guard, Windows a
   if w17e4d_xshare_list_reply_stale(5L, 5L) || !w17e4d_xshare_list_reply_stale(5L, 6L) {
     panic("xshare heard sequence guard mismatch")
   }
+
+  // 6. R6: coalesced xshare re-query on stale reply, LocalKept pre-read budget guard, late feed (channel, base_url) guard
+  let inflight : Map[String, Bool] = Map::new()
+  let dirty : Map[String, (String, String, String)] = Map::new()
+  if !w17e4d_xshare_try_start_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p") {
+    panic("first reconcile must start immediately")
+  }
+  if w17e4d_xshare_try_start_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p") {
+    panic("concurrent reconcile for same host must coalesce into dirty flag")
+  }
+  match w17e4d_xshare_finish_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p", true) {
+    Some((w, s, t)) if w == "ws-1" && s == "st-h" && t == "ws-p" => ()
+    _ => panic("stale/dirty reconcile completion must schedule exactly one follow-up re-query")
+  }
+  if w17e4d_xshare_finish_reconcile(inflight, dirty, "ws-1/st-h", "ws-1", "st-h", "ws-p", false).is_some() {
+    panic("clean non-stale completion with no dirty flag must not re-query")
+  }
+  // LocalKept budget guard: yield when tick already did work and next metadata exceeds 2 MiB budget
+  if !w17e4d_kept_should_yield_before_read(W17E4D_KEPT_TICK_BYTE_BUDGET - 1L, 1, 16384L) {
+    panic("must yield before reading 16 KiB metadata with only 1 byte budget left")
+  }
+  if w17e4d_kept_should_yield_before_read(0L, 0, 4194304L) {
+    panic("first item of tick must not yield forever (will chunk at 256 KiB)")
+  }
+  // Late feed reply guard requires exact (channel, base_url) match
+  if w17e4d_feed_reply_matches_current("beta", "https://feed-a.example", "beta", Some("https://feed-b.example")) {
+    panic("late feed from old base_url on same channel must be dropped")
+  }
+  if w17e4d_feed_reply_matches_current("beta", "https://feed-a.example", "beta", None) {
+    panic("late feed when cur_base is None must be dropped")
+  }
+  if !w17e4d_feed_reply_matches_current("beta", "https://feed-a.example", "beta", Some("https://feed-a.example")) {
+    panic("matching (channel, base_url) feed must be accepted")
+  }
 }
