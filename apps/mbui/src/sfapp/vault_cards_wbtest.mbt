@@ -1047,3 +1047,24 @@ test "vault_pending clears when vault.approve succeeds so buttons do not stay st
   assert_false(t.get(Button, label="允许").disabled)
   assert_false(t.get(Button, label="拒绝").disabled)
 }
+
+///|
+test "a secret_save request on an untrusted device (noKey) guides to Vault authorization without secret inputs and lets 不存 call vault.deny" {
+  new_run()
+  let calls = []
+  let src = vault_src(["r1"], true, calls, save=true, set_up=false)
+  let t = ask_card(src, save=true, typed="token", answer="noKey")
+  t.draw()
+  assert_true(t.find("这台设备未获此库授权") is Some(_))
+  assert_true(t.find("前往授权") is Some(_))
+  assert_true(t.find("不存") is Some(_))
+  assert_true(t.find("开启密钥库") is None)
+  let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt") })
+  assert_true(faults.is_empty(), msg="save noKey audit: " + faults.join(" | "))
+  t.tap_text("不存")
+  t.draw()
+  assert_eq(calls, ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r1\"}"])
+  t.tap_text("前往授权")
+  t.draw()
+  assert_true(app.nav.top() == Setting(@settings.Route::Vault))
+}
