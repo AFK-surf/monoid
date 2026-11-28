@@ -148,6 +148,9 @@ int32_t sts_signal_unwatch(void);
 // 5. Advisory exclusive non-blocking file lock (flock / LockFileEx) + unlink helper.
 // `sts_flock_try` returns handle > 0 if acquired, 0 if contended, -1 on error.
 int64_t sts_flock_try(const char *path);
+// `sts_flock_try_nofollow` opens with O_NOFOLLOW (and O_CREAT only when create != 0), verifies regular file:
+// returns handle > 0 if acquired, 0 if contended, -2 if missing (when create == 0), -1 on symlink/error.
+int64_t sts_flock_try_nofollow(const char *path, int32_t create);
 int32_t sts_flock_unlock(int64_t handle);
 int32_t sts_unlink(const char *path);
 int32_t sts_rmdir(const char *path);

@@ -50,6 +50,9 @@ const optional = (v: unknown, type: "string" | "boolean" | "number", what: strin
 /// Throws what parse_config refuses in `raw` (config.json as written); `data` is the data directory homes are under.
 export function checkConfig(raw: any, _data: string, services: ServiceRegistry = DEFAULT_SERVICES): void {
   if (!isObject(raw)) throw new Error(`invalid type: ${describe(raw)}, expected struct RawConfig`);
+  if (raw.machine !== undefined && raw.machine !== null) {
+    variant(raw.machine, ["personal", "dedicated"], "a machine role");
+  }
   // The device tools' access (src/device/tools.ts).
   if (raw.tools !== undefined && raw.tools !== null) {
     if (!isObject(raw.tools)) throw new Error(`invalid type: ${describe(raw.tools)}, expected struct RawTools`);
