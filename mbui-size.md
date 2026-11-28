@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e357675d5](https://github.com/AFK-surf/monoid/commit/e357675d5a2278d43eecb760c508aaa8dba8788e) feat(station): cache borrowed Copilot credentials  | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 | [3d72bcbb6](https://github.com/AFK-surf/monoid/commit/3d72bcbb607929cda3972ee381d05825b53dc988) feat(station-main): Wave 17E-1 wire all 8 Vault MC | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 | [0dc67fc40](https://github.com/AFK-surf/monoid/commit/0dc67fc4064bf45c6ce1aa60be98184c4f8e80ef) fix(station): post vault approval cards to home ch | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.84 | 137.56 |
 | [179d55ea3](https://github.com/AFK-surf/monoid/commit/179d55ea3f7356611c486ed2dab7c9c57823cd91) fix(ci): cap macOS TCP connect timeout (keepinit=1 | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.84 | 137.56 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a6465c140](https://github.com/AFK-surf/monoid/commit/a6465c140f77b23adc174d21dcb75c3ffa02e42c) perf(ui): skip look-only withins passes and time t | 2.74 | 3.71 | 15.39 | 38.51 | 59.53 | 33.75 | 69.03 | 103.65 | 122.94 |
 | [7841c1f72](https://github.com/AFK-surf/monoid/commit/7841c1f721767c6012292e73d48c2ead4af27370) test(station): bind mesh port 0 in retire harness  | 2.74 | 3.71 | 15.39 | 38.51 | 59.53 | 33.75 | 69.03 | 103.65 | 125.47 |
 | [d19a0458c](https://github.com/AFK-surf/monoid/commit/d19a0458c9e4ad9dd7b8bebbc6460e1be3e14591) fix(ci,station): fix macOS readlink fallback in bi | 2.74 | 3.71 | 15.39 | 38.51 | 59.53 | 33.75 | 69.03 | 103.65 | 125.47 |
-| [2e7445a86](https://github.com/AFK-surf/monoid/commit/2e7445a866ebe508ce29b2e8e4bcc6cd9c1b9e4b) refactor(mbui): use named key structs instead of t | 2.74 | 3.71 | 15.39 | 38.51 | 59.53 | 33.75 | 69.03 | 103.65 | 125.47 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e357675d5](https://github.com/AFK-surf/monoid/commit/e357675d5a2278d43eecb760c508aaa8dba8788e) feat(station): cache borrowed Copilot credentials  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.64 |
 | [3d72bcbb6](https://github.com/AFK-surf/monoid/commit/3d72bcbb607929cda3972ee381d05825b53dc988) feat(station-main): Wave 17E-1 wire all 8 Vault MC | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 58.13 |
 | [0dc67fc40](https://github.com/AFK-surf/monoid/commit/0dc67fc4064bf45c6ce1aa60be98184c4f8e80ef) fix(station): post vault approval cards to home ch | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.56 |
 | [179d55ea3](https://github.com/AFK-surf/monoid/commit/179d55ea3f7356611c486ed2dab7c9c57823cd91) fix(ci): cap macOS TCP connect timeout (keepinit=1 | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.56 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a6465c140](https://github.com/AFK-surf/monoid/commit/a6465c140f77b23adc174d21dcb75c3ffa02e42c) perf(ui): skip look-only withins passes and time t | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.82 |
 | [7841c1f72](https://github.com/AFK-surf/monoid/commit/7841c1f721767c6012292e73d48c2ead4af27370) test(station): bind mesh port 0 in retire harness  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.64 |
 | [d19a0458c](https://github.com/AFK-surf/monoid/commit/d19a0458c9e4ad9dd7b8bebbc6460e1be3e14591) fix(ci,station): fix macOS readlink fallback in bi | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.82 |
-| [2e7445a86](https://github.com/AFK-surf/monoid/commit/2e7445a866ebe508ce29b2e8e4bcc6cd9c1b9e4b) refactor(mbui): use named key structs instead of t | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.71 |
