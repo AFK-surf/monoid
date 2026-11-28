@@ -29,6 +29,7 @@ extern "C" fn sth_rss_bytes() -> Int64
 extern "C" fn sth_open_fd_count() -> Int
 extern "C" fn sth_open_thread_count() -> Int
 extern "C" fn sth_build_info(out_len : Ptr) -> Ptr
+extern "C" fn sth_malloc_trim() -> Unit
 extern "C" fn sth_free(ptr : Ptr) -> Unit
 
 pub struct ShellDone {
@@ -490,6 +491,10 @@ pub fn LineReader::push(self : LineReader, chunk : Bytes) -> Array[LineItem] {
     }
   }
   items
+}
+
+pub fn malloc_trim() -> Unit {
+  sth_malloc_trim()
 }
 
 pub fn LineReader::flush(self : LineReader) -> Option[LineItem] {

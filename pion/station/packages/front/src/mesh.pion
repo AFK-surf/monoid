@@ -2303,8 +2303,15 @@ pub fn run_mesh(
     stringify=stringify,
   )
   runner.start()
+  let mut last_trim_ms = host_shim::now_ms()
+  let trim_interval_ms = 60000.to_int64()
   while runner.is_running() && !accept_ended {
     let _ = runner.step(5000.to_int64())
+    let now = host_shim::now_ms()
+    if now - last_trim_ms >= trim_interval_ms {
+      host_shim::malloc_trim()
+      last_trim_ms = now
+    }
   }
   let code = if accept_ended { 1 } else { runner.exit_code() }
   host_shim::stop()

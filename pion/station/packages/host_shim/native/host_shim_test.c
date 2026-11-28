@@ -504,6 +504,7 @@ int main(void) {
     test_shell_lifecycle_and_foreign_thread_race();
     test_mt_sys_queue();
     test_process_utils();
+    sth_malloc_trim();
     test_read_file_slice();
     printf("host_shim_test: ALL PASSED\n");
     return 0;

@@ -886,6 +886,15 @@ const ENDS_WITHIN: Duration = Duration::from_secs(1);
 /// How long a front left from before is waited for to be gone once killed.
 const ORPHAN_GONE_WITHIN: Duration = Duration::from_secs(2);
 
+/// Default glibc arena cap for the Linux mesh front when `MALLOC_ARENA_MAX` is unset or empty.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn front_malloc_arena_max(existing: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    match existing {
+        Some(v) if !v.is_empty() => None,
+        _ => Some("2"),
+    }
+}
+
 fn spawn_front(
     program: &Path,
     engine: &str,
@@ -912,6 +921,13 @@ fn spawn_front(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .process_group(0);
+    // On Linux glibc, default MALLOC_ARENA_MAX (8 * cores) gives every tokio worker thread its own 64 MiB arena;
+    // transient 256 KiB stream buffers fragment and pin 12-24 MiB per arena (212-354 MiB RSS on 8-16 core hosts vs
+    // 26-45 MiB on macOS). Cap to 2 arenas unless the caller explicitly overrides MALLOC_ARENA_MAX.
+    #[cfg(target_os = "linux")]
+    if let Some(arenas) = front_malloc_arena_max(std::env::var_os("MALLOC_ARENA_MAX").as_deref()) {
+        command.env("MALLOC_ARENA_MAX", arenas);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -3695,5 +3711,12 @@ mod engine_tests {
         clear_probe_timeout_backoff(Some(&data), &slow_pion_9c2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn front_malloc_arena_max_defaults_to_two_and_respects_override() {
+        assert_eq!(super::front_malloc_arena_max(None), Some("2"));
+        assert_eq!(super::front_malloc_arena_max(Some(std::ffi::OsStr::new(""))), Some("2"));
+        assert_eq!(super::front_malloc_arena_max(Some(std::ffi::OsStr::new("4"))), None);
     }
 }
