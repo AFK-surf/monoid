@@ -141,6 +141,24 @@ fn encode_usage_list_fuv(
   out
 }
 
+fn eq_ascii_icase_fuv(a : String, b : String) -> Bool {
+  let ab = a.to_bytes()
+  let bb = b.to_bytes()
+  if ab.length() != bb.length() {
+    return false
+  }
+  for i in 0..<ab.length() {
+    let ca = ab[i].to_int()
+    let cb = bb[i].to_int()
+    let la = if ca >= 65 && ca <= 90 { ca + 32 } else { ca }
+    let lb = if cb >= 65 && cb <= 90 { cb + 32 } else { cb }
+    if la != lb {
+      return false
+    }
+  }
+  true
+}
+
 /// Project `usage` topic (`usage.ts`): aggregates usage rows from `station` (`kind = "usage"`)
 /// and `account_doc` (`"usage:" + ws_scope`) into tiles, daily bars, and split lists.
 pub fn project_usage(
@@ -152,6 +170,7 @@ pub fn project_usage(
   split : Option[String] = None,
   include_workspace_doc : Bool = true,
   allow_station : Option[(String) -> Bool] = None,
+  mine_person : Option[String] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let days = if days_asked < 1 { 1 } else if days_asked > 30 { 30 } else { days_asked }
   let rows_all : Array[base_codec::Json] = []
@@ -214,6 +233,11 @@ pub fn project_usage(
 
   for i in 0..<rows_all.length() {
     let r = rows_all[i]
+    let person = match j_opt_str(r, "person") { Some(p) => p; None => "unknown" }
+    match mine_person {
+      Some(me) => if me.length() == 0 || !eq_ascii_icase_fuv(person, me) { continue }
+      None => ()
+    }
     let cost = j_num_fuv(r, "cost")
     let calls = match j_opt_int64(r, "calls") {
       Some(c) => c
@@ -245,7 +269,6 @@ pub fn project_usage(
     let prev_c = match day_calls_map.get(day) { Some(v) => v; None => 0.to_int64() }
     day_calls_map.set(day, prev_c + calls)
 
-    let person = match j_opt_str(r, "person") { Some(p) => p; None => "unknown" }
     add_usage_agg_fuv(people_map, people_order, person, person, cost, calls, tokens)
 
     let chat_k = match j_opt_str(r, "chat") {
@@ -580,6 +603,8 @@ pub fn project_rail_card(
   now_ms : Int64,
   include_workspace_doc : Bool = true,
   allow_station : Option[(String) -> Bool] = None,
+  mine : Bool = false,
+  viewer_email : String = "",
 ) -> sql::SqlResult[base_codec::Json] {
   if place == "usage" {
     let u = match project_usage(
@@ -590,13 +615,14 @@ pub fn project_rail_card(
       days_asked=7,
       include_workspace_doc=include_workspace_doc,
       allow_station=allow_station,
+      mine_person=if mine { Some(viewer_email) } else { None },
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(v) => v
     }
     if j_bool(u, "empty") {
       return sql::SqlResult::Ok(base_codec::json_obj([
-        ("head", base_codec::json_str("近 7 天暂无用量")),
+        ("head", base_codec::json_str(if mine { "个人近 7 天没有用量" } else { "近 7 天暂无用量" })),
         ("stats", base_codec::json_arr([])),
         ("rows", base_codec::json_arr([])),
         ("share", base_codec::json_bool(false)),
@@ -622,7 +648,7 @@ pub fn project_rail_card(
       }
     }
     return sql::SqlResult::Ok(base_codec::json_obj([
-      ("head", base_codec::json_str("近 7 天共 " + total_cost)),
+      ("head", base_codec::json_str((if mine { "个人近 7 天折合 " } else { "近 7 天共 " }) + total_cost)),
       ("stats", base_codec::json_arr([
         base_codec::json_obj([("value", base_codec::json_str(today_cost)), ("label", base_codec::json_str("今天"))]),
         base_codec::json_obj([("value", base_codec::json_str(input_val)), ("label", base_codec::json_str("输入 token"))]),

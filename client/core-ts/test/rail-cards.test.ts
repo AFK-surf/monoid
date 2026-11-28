@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { holdLanguage } from "../src/i18n.ts";
+import { set as setPrefs } from "../src/prefs.ts";
+import { parseTopic } from "../src/protocol.ts";
 import { rowState } from "../src/present.ts";
 import { chatsCard, usageCard } from "../src/views/rail-cards.ts";
+import { usageView, type Source } from "../src/views/usage.ts";
 
 holdLanguage();
 // deno-lint-ignore no-explicit-any
@@ -45,9 +48,78 @@ test("用量's card: the last 7 days' cost, today's and the input tokens, a bar 
   assert.deepEqual(card.rows.map((r: J) => [r.name, r.value]), [["Opus 5.5", "$9 · 75%"], ["GPT-6", "$2 · 17%"], ["Sonnet 5", "$1 · 8%"]]);
   assert.deepEqual(card.days, [{ label: "10/25", share: 0.5, today: false }, { label: "10/26", share: 1, today: true }]);
   assert.equal(card.share, true);
+  const mineCard = usageCard(usage, true);
+  assert.equal(mineCard.head, "个人近 7 天折合 $12");
   // nothing spent: said so, nothing to share
   assert.deepEqual(usageCard({ empty: true }), { head: "近 7 天没有用量", stats: [], rows: [] });
-  const waiting = usageCard({ empty: true, detailsPreparing: true });
-  assert.notEqual(waiting.head, "近 7 天没有用量");
+  assert.deepEqual(usageCard({ empty: true }, true), { head: "个人近 7 天没有用量", stats: [], rows: [] });
+  const waiting = usageCard({ empty: true, detailsPreparing: true }, true);
+  assert.notEqual(waiting.head, "个人近 7 天没有用量");
   assert.deepEqual([waiting.stats, waiting.rows, waiting.share], [[], [], undefined]);
+});
+
+test("用量's card switched to mine counts only the viewer's own calls across stations and Slack refs", () => {
+  const now = Date.UTC(2026, 9, 26, 12);
+  const sources: Source[] = [
+    {
+      address: "ws/s1",
+      name: "s1",
+      online: true,
+      value: {
+        ok: {
+          since: 0,
+          reading: false,
+          rows: [
+            { day: "2026-10-26", session: "chat:c-1", thread: 1, person: "alice@cue.surf", profile: "p1", runtime: "claude", model: "claude-opus-5-5", calls: 4, input: 100, cacheRead: 400, cacheWrite: 0, output: 50, cost: 10 },
+            { day: "2026-10-25", session: "chat:c-2", thread: 2, person: "slack:c1:U_ALICE", profile: "p1", runtime: "agy", model: "gemini-4-neon", calls: 2, input: 200, cacheRead: 300, cacheWrite: 0, output: 40, cost: 6 },
+            { day: "2026-10-26", session: "chat:c-3", thread: 3, person: "bob@cue.surf", profile: "p1", runtime: "claude", model: "claude-opus-5-5", calls: 10, input: 1000, cacheRead: 4000, cacheWrite: 0, output: 200, cost: 50 },
+          ],
+          threads: {
+            "1": { title: "A1", surface: "ember", home: "chat:c-1", archived: false },
+            "2": { title: "A2", surface: "slack:T1", home: "chat:c-2", archived: false },
+            "3": { title: "B1", surface: "ember", home: "chat:c-3", archived: false },
+          },
+          people: {
+            "alice@cue.surf": { id: "alice@cue.surf", name: "Alice", email: "alice@cue.surf", via: "cloud" },
+            "slack:c1:U_ALICE": { id: "slack:c1:U_ALICE", name: "Alice", email: "alice@cue.surf", via: "slack" },
+            "bob@cue.surf": { id: "bob@cue.surf", name: "Bob", email: "bob@cue.surf", via: "cloud" },
+          },
+          profiles: { p1: { name: "Team", runtime: "claude" } },
+        },
+      },
+    },
+  ];
+  const members = [
+    { email: "alice@cue.surf", name: "Alice" },
+    { email: "bob@cue.surf", name: "Bob" },
+  ];
+  const me = { id: "alice@cue.surf", email: "alice@cue.surf" };
+  const whole = usageCard(usageView(sources, 7, now, 0, me, members), false);
+  assert.equal(whole.head, "近 7 天折合 $66.00");
+  assert.deepEqual(figures(whole), [["$60.00", "今天", ""], ["6,000", "输入 token", ""]]);
+
+  const mine = usageCard(usageView(sources, 7, now, 0, me, members, { mine: true }), true);
+  assert.equal(mine.head, "个人近 7 天折合 $16.00");
+  assert.deepEqual(figures(mine), [["$10.00", "今天", ""], ["1,000", "输入 token", ""]]);
+  assert.deepEqual(mine.rows, [
+    { name: "Opus 5.5", value: "$10.00 · 63%" },
+    { name: "Gemini 4 Neon", value: "$6.00 · 38%" },
+  ]);
+
+  const noneMine = usageCard(usageView(sources, 7, now, 0, { id: "carol@cue.surf", email: "carol@cue.surf" }, members, { mine: true }), true);
+  assert.deepEqual(noneMine, { head: "个人近 7 天没有用量", stats: [], rows: [] });
+
+  assert.deepEqual(parseTopic({ topic: "railCard", scope: "ws", place: "usage", mine: false }), { topic: "railCard", scope: "ws", place: "usage" });
+  assert.deepEqual(parseTopic({ topic: "railCard", scope: "ws", place: "usage", mine: true }), { topic: "railCard", scope: "ws", place: "usage", mine: true });
+
+  const held: Record<string, unknown> = {};
+  const fakeData: J = {
+    get: () => held.device,
+    set: (_k: unknown, v: unknown) => { held.device = v; },
+  };
+  setPrefs(fakeData, { railUsage: "mine" }, false, 1);
+  assert.equal((held.device as J).railUsage, "mine");
+  assert.throws(() => setPrefs(fakeData, { railUsage: "workspace" }, false, 2));
+  setPrefs(fakeData, { railUsage: null }, false, 3);
+  assert.equal((held.device as J).railUsage, undefined);
 });

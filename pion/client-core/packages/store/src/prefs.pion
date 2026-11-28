@@ -27,7 +27,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "cpuDial" || f == "sendKey" || f == "moveTo" || f == "experimental" ||
+  f == "cpuDial" || f == "railUsage" || f == "sendKey" || f == "moveTo" || f == "experimental" ||
   f == "reports"
 }
 
@@ -719,6 +719,11 @@ pub fn apply_prefs_patch(
   match prefs.get("cpuDial") {
     Some(base_codec::Json::Str("busy")) => ()
     Some(_) => return Err("invalid:cpuDial")
+    None => ()
+  }
+  match prefs.get("railUsage") {
+    Some(base_codec::Json::Str("mine")) => ()
+    Some(_) => return Err("invalid:railUsage")
     None => ()
   }
   match prefs.get("shareLook") {

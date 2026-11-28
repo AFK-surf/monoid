@@ -2421,6 +2421,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
       }
       // the board's (board_fixture.mbt)
       board_prefs_into(o)
+      rail_card_prefs_into(o)
       if f.mode == "home-stale-build" {
         o["staleBuild"] = Json::boolean(true)
       }
@@ -3206,6 +3207,7 @@ pub fn fixture(mode : String) -> Source {
   board_started_rows.clear()
   // the board shown and its drafts, as the prefs keep them (but board-list: the same chats as Home's list)
   board_prefs_seed(mode)
+  rail_card_prefs_seed()
   paged_rows.clear()
   if mode == "newchat-preset-many" {
     new_fix.presets.clear()
@@ -3664,6 +3666,7 @@ pub fn fixture(mode : String) -> Source {
             Some(Null) => f.cpu_dial = ""
             _ => ()
           }
+          rail_card_prefs_set(params)
           match field(Some(params), "motion") {
             Some(String(m)) => f.motion = m
             Some(Null) => f.motion = ""

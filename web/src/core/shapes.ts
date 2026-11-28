@@ -2068,6 +2068,11 @@ export interface PrefsView {
 	 * of it is used; or (none) how much is idle.
 	 */
 	cpuDial?: string;
+	/**
+	 * Whose usage the rail's 用量 card shows on this device (the choice at its head): `mine`, this person's own; or
+	 * (none) the whole workspace's.
+	 */
+	railUsage?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
 	/**
