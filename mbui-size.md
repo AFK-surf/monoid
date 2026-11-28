@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [fc39f6f94](https://github.com/AFK-surf/monoid/commit/fc39f6f94d95a86acb3779b82920e5a736b261b1) fix(station): let go of left subagent transcripts  | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.86 | 132.28 |
 | [7b3833a15](https://github.com/AFK-surf/monoid/commit/7b3833a156d770b972886f3ebb3331b317b554e0) fix(ui,mbui): intersect section-slot and horizonta | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.76 | 130.64 |
 | [ec4d6dc71](https://github.com/AFK-surf/monoid/commit/ec4d6dc71514d3a6f63e5496e96d8eb94b628a72) fix(vault): guide untrusted devices on secret card | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.8 | 69.13 | 103.86 | 135.39 |
 | [b88664a92](https://github.com/AFK-surf/monoid/commit/b88664a92832a540fb9674d808c024ab89afc996) fix(pion-station): pool outbound peer connections, | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.8 | 69.13 | 103.86 | 135.39 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [991b129c3](https://github.com/AFK-surf/monoid/commit/991b129c3bffe8991470b2dfe4d2efd50fc393e8) refactor(mbui): use named ShareChatKey, explicit l | 2.74 | 3.72 | 15.43 | 38.52 | 59.57 | 33.77 | 69.06 | 103.91 | 126.11 |
 | [c25fb8f62](https://github.com/AFK-surf/monoid/commit/c25fb8f625665f185a53c4f6544e50f1e417f462) fix(cloud): say why a socket's opening was refused | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 | [b8704c062](https://github.com/AFK-surf/monoid/commit/b8704c062d4a5600dcc1ad774d397c5769f304e3) feat(pion-station): add W17E-3A retry & compact st | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
-| [e357675d5](https://github.com/AFK-surf/monoid/commit/e357675d5a2278d43eecb760c508aaa8dba8788e) feat(station): cache borrowed Copilot credentials  | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 104.37 | 136.25 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [fc39f6f94](https://github.com/AFK-surf/monoid/commit/fc39f6f94d95a86acb3779b82920e5a736b261b1) fix(station): let go of left subagent transcripts  | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.89 |
 | [7b3833a15](https://github.com/AFK-surf/monoid/commit/7b3833a156d770b972886f3ebb3331b317b554e0) fix(ui,mbui): intersect section-slot and horizonta | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.66 |
 | [ec4d6dc71](https://github.com/AFK-surf/monoid/commit/ec4d6dc71514d3a6f63e5496e96d8eb94b628a72) fix(vault): guide untrusted devices on secret card | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.75 |
 | [b88664a92](https://github.com/AFK-surf/monoid/commit/b88664a92832a540fb9674d808c024ab89afc996) fix(pion-station): pool outbound peer connections, | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.89 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [991b129c3](https://github.com/AFK-surf/monoid/commit/991b129c3bffe8991470b2dfe4d2efd50fc393e8) refactor(mbui): use named ShareChatKey, explicit l | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.74 |
 | [c25fb8f62](https://github.com/AFK-surf/monoid/commit/c25fb8f625665f185a53c4f6544e50f1e417f462) fix(cloud): say why a socket's opening was refused | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.64 |
 | [b8704c062](https://github.com/AFK-surf/monoid/commit/b8704c062d4a5600dcc1ad774d397c5769f304e3) feat(pion-station): add W17E-3A retry & compact st | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.85 |
-| [e357675d5](https://github.com/AFK-surf/monoid/commit/e357675d5a2278d43eecb760c508aaa8dba8788e) feat(station): cache borrowed Copilot credentials  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.64 |
