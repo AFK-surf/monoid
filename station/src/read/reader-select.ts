@@ -9,7 +9,7 @@
 //   `"shadow"` and fall back safely to `"mb"` so two engines never mutate the same store or state concurrently.
 // - Requesting `"pion"` (or an allowed `"shadow"`) when no Pion binary is available falls back safely
 //   to `"mb"` with a structured reason for logging.
-import { platform } from "../platform/index.ts";
+import { platform, RELEASE_TARGETS } from "../platform/index.ts";
 import type { PionCircuitBreaker } from "./pion-breaker.ts";
 
 export type ReaderEngine = "mb" | "pion" | "shadow";
@@ -25,8 +25,8 @@ export type DefaultPolicyTable = Readonly<Record<InstalledChannel, readonly stri
  * and unknown targets stay on `"mb"`.
  */
 export const PION_DEFAULT_TARGETS_BY_CHANNEL: DefaultPolicyTable = {
-  beta: ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"],
-  stable: ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"],
+  beta: RELEASE_TARGETS,
+  stable: RELEASE_TARGETS,
 };
 
 /**
