@@ -10098,7 +10098,15 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
 
           // Cleanly stop all Wave 16C/17E edge OS adapters with zero orphan processes / leaked FDs.
           st.managed_mcp.shutdown(host_shim::now_ms())
-          let _ = st.managed_mcp.drain_kills_with_hub(ctx.edge_hub, max_ms=500L)
+          let _ = st.managed_mcp.drain_kills_with_hub(
+            ctx.edge_hub,
+            max_ms=500L,
+            on_shell_mux_done=Some(fn(done : host_shim::ShellDone, now : Int64) -> Bool {
+              ctx.dispatch_role_shell_done(done, fn(tok : builders_core::MuxToken, d : host_shim::ShellDone) -> Bool {
+                st.managed_mcp.handle_role_done(tok, d, now)
+              })
+            }),
+          )
           st.connects.stop()
           st.upkeep.shutdown()
           st.dsb.shutdown()

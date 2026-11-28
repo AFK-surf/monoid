@@ -956,12 +956,12 @@ test "w17e4a R5: drain_kills_with_hub drains shell_mux_inbox DELETE 204 to strea
   if resolve_mcp_proxy("https://sub.example.invalid/mcp", p_dot_port) != Some("http://proxy.local:8080") {
     panic(".example.invalid:8443 MUST NOT bypass port 443 subdomains")
   }
-  if resolve_mcp_proxy("https://sub.example.invalid:8443/mcp", p_dot_port) != None {
-    panic(".example.invalid:8443 must bypass port 8443 subdomains")
+  if resolve_mcp_proxy("https://sub.example.invalid:8443/mcp", p_dot_port) != Some("http://proxy.local:8080") {
+    panic(".example.invalid:8443 MUST NOT bypass port 8443 subdomains (Node 24 semantics)")
   }
 
-  // 2. Shutdown `drain_kills_with_hub` consumes `shell_mux_inbox` ShellDone (id < EDGE_MUX_CALL_ID_BASE)
-  //    and dispatches real role completion -> `stream.close` without timing out or cancelling!
+  // 2. Shutdown `drain_kills_with_hub` consumes encoded `MUX_TAG_ROLE` (`id * 4 + 3`) ShellDone from
+  //    `shell_mux_inbox` via the real `on_shell_mux_done` callback -> `stream.close` without timing out!
   let (h, io) = MockMcpHarness::new()
   let rt = ManagedMcpRuntime::new(io)
   let cfg = base_codec::json_obj([
@@ -990,6 +990,8 @@ test "w17e4a R5: drain_kills_with_hub drains shell_mux_inbox DELETE 204 to strea
     panic("expected 1 in-flight DELETE after shutdown")
   }
   let del_cid = rt.delete_mux_calls.keys()[0]
+  let del_tok = h.stream_opens[h.stream_opens.length() - 1].0
+  let encoded_role_id = del_cid * 4L + 3L
   let mut delivered_once = false
   let mock_transport = builders_core::MuxTransport::{
     call_async: fn(_id : Int64, _op : String, _json : String, _body : Option[Bytes]) -> Unit {},
@@ -1004,7 +1006,7 @@ test "w17e4a R5: drain_kills_with_hub drains shell_mux_inbox DELETE 204 to strea
         return Some(
           host_shim::HostEvent::ShellDone(
             host_shim::ShellDone::{
-              id: del_cid,
+              id: encoded_role_id,
               json: "{\"id\":901,\"status\":204,\"headers\":[]}",
               bytes: None,
               error: "",
@@ -1016,7 +1018,23 @@ test "w17e4a R5: drain_kills_with_hub drains shell_mux_inbox DELETE 204 to strea
     },
   }
   let hub = EdgeMuxHub::from_transport(mock_transport)
-  let _ = rt.drain_kills_with_hub(hub, max_ms=50L)
+  let _ = rt.drain_kills_with_hub(
+    hub,
+    max_ms=50L,
+    on_shell_mux_done=Some(fn(done : host_shim::ShellDone, now : Int64) -> Bool {
+      if done.id % 4L != 3L {
+        return false
+      }
+      let orig_id = done.id / 4L
+      let unwrapped = host_shim::ShellDone::{
+        id: orig_id,
+        json: done.json,
+        bytes: done.bytes,
+        error: done.error,
+      }
+      rt.handle_role_done(del_tok, unwrapped, now)
+    }),
+  )
   if rt.delete_mux_calls.length() != 0 {
     panic("drain_kills_with_hub must drain DELETE completion from shell_mux_inbox")
   }

@@ -582,7 +582,7 @@ fn host_matches_no_proxy(host : String, port : String, no_proxy_raw : String) ->
       if base.length() > 0 && host.ends_with("." + base) {
         return true
       }
-    } else if entry_host.starts_with(".") {
+    } else if entry_host.starts_with(".") && entry_port.is_none() {
       let base = entry_host.slice(1, entry_host.length())
       if base.length() > 0 && (host == base || host.ends_with("." + base)) {
         return true
@@ -2742,20 +2742,14 @@ pub fn ManagedMcpRuntime::drain_kills_with_hub(
     let _ = hub.drain_deferred_done(fn(tok : builders_core::MuxToken, done : host_shim::ShellDone) -> Bool {
       self.handle_role_done(tok, done, now)
     })
-    let _ = hub.drain_shell_mux_done(fn(done : host_shim::ShellDone) -> Bool {
-      match on_shell_mux_done {
-        Some(f) => if f(done, now) { return true }
-        None => ()
+    match on_shell_mux_done {
+      Some(f) => {
+        let _ = hub.drain_shell_mux_done(fn(done : host_shim::ShellDone) -> Bool {
+          f(done, now)
+        })
       }
-      if self.delete_mux_calls.contains(done.id) {
-        return self.handle_role_done(
-          builders_core::MuxToken::Tagged(0, MANAGED_MCP_TOK_DELETE_OPEN, 0L),
-          done,
-          now,
-        )
-      }
-      false
-    })
+      None => ()
+    }
     finalized = finalized + self.tick(now)
   }
   let rem = self.pending_kills.keys()
