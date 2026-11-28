@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c57d728ef](https://github.com/AFK-surf/monoid/commit/c57d728ef180815d364170eefb5ad888d92ee2d5) perf(core): restore O(1) zero-parse wire-identity  | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 127.75 |
 | [06b51f973](https://github.com/AFK-surf/monoid/commit/06b51f9732f0ca4a02f08024378c4d36c4104483) fix(ui): make DampedDrag::progress react to set_bo | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
 | [f63964755](https://github.com/AFK-surf/monoid/commit/f63964755b57017d891c9d6527821d2243a70c2f) fix(core): guard missing profile name and empty ru | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
 | [1716f7bf6](https://github.com/AFK-surf/monoid/commit/1716f7bf6814b902915335c2b50a7f2ef0d5f700) feat(station-main): wire updates.install/wait, cop | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [256a6e6f1](https://github.com/AFK-surf/monoid/commit/256a6e6f1a314819c4bec7734251b4fb3c483c93) fix(ui,mbui): soften scroll-edge .soft fade curve  | 2.74 | 3.71 | 15.39 | 38.51 | 59.55 | 33.75 | 69.05 | 103.61 | 127.18 |
 | [2cc9a6279](https://github.com/AFK-surf/monoid/commit/2cc9a627904b345c85a1191d94d48af05f20cf35) fix(ui,mbui): align iOS 27 sheet grabber, modal ti | 2.74 | 3.71 | 15.39 | 38.51 | 59.55 | 33.75 | 69.05 | 103.61 | 127.18 |
 | [cba4de5f0](https://github.com/AFK-surf/monoid/commit/cba4de5f05ca9a62bf03454d1637dd6f03937070) refactor(mbui): hoist invariant reads out of iter  | 2.74 | 3.71 | 15.39 | 38.51 | 59.55 | 33.75 | 69.05 | 103.61 | 127.18 |
-| [f92fad1dc](https://github.com/AFK-surf/monoid/commit/f92fad1dc2a9440d7fa5fcd025153adba15080ec) feat(station-main): wire live stillfail-runner tur | 2.74 | 3.71 | 15.39 | 38.51 | 59.55 | 33.75 | 69.05 | 103.81 | 116.86 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c57d728ef](https://github.com/AFK-surf/monoid/commit/c57d728ef180815d364170eefb5ad888d92ee2d5) perf(core): restore O(1) zero-parse wire-identity  | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.62 |
 | [06b51f973](https://github.com/AFK-surf/monoid/commit/06b51f9732f0ca4a02f08024378c4d36c4104483) fix(ui): make DampedDrag::progress react to set_bo | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.93 |
 | [f63964755](https://github.com/AFK-surf/monoid/commit/f63964755b57017d891c9d6527821d2243a70c2f) fix(core): guard missing profile name and empty ru | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.79 |
 | [1716f7bf6](https://github.com/AFK-surf/monoid/commit/1716f7bf6814b902915335c2b50a7f2ef0d5f700) feat(station-main): wire updates.install/wait, cop | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.59 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [256a6e6f1](https://github.com/AFK-surf/monoid/commit/256a6e6f1a314819c4bec7734251b4fb3c483c93) fix(ui,mbui): soften scroll-edge .soft fade curve  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.75 |
 | [2cc9a6279](https://github.com/AFK-surf/monoid/commit/2cc9a627904b345c85a1191d94d48af05f20cf35) fix(ui,mbui): align iOS 27 sheet grabber, modal ti | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.79 |
 | [cba4de5f0](https://github.com/AFK-surf/monoid/commit/cba4de5f05ca9a62bf03454d1637dd6f03937070) refactor(mbui): hoist invariant reads out of iter  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.95 |
-| [f92fad1dc](https://github.com/AFK-surf/monoid/commit/f92fad1dc2a9440d7fa5fcd025153adba15080ec) feat(station-main): wire live stillfail-runner tur | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.75 |
