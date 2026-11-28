@@ -392,9 +392,6 @@ pub fn refuse_mirror_busy(
       })
       if !owned_by_self {
         match m.state {
-          station_jobs::MirrorState::Syncing => {
-            return Err("mirror " + mirror_name + " is currently syncing another task; wait for it to finish")
-          }
           station_jobs::MirrorState::InUse => {
             return Err("mirror " + mirror_name + " is currently in use by another task; wait for it or stop it")
           }
@@ -415,11 +412,17 @@ pub fn refuse_mirror_busy(
     }
     match t.mirror_name {
       Some(tm) if tm == mirror_name => {
-        let is_prepared = match t.state {
-          station_jobs::RemoteTaskState::Prepared => true
+        // Fail-open liveness: only `Queued`, `Running`, `Stopping` (or a `Syncing` task that
+        // already has a `job_id`) hold the mirror exclusively; an unstarted/abandoned `Syncing`
+        // task (`job_id is None`) never permanently wedges `sync.begin` or `task.clean`.
+        let blocks = match t.state {
+          station_jobs::RemoteTaskState::Queued => true
+          station_jobs::RemoteTaskState::Running => true
+          station_jobs::RemoteTaskState::Stopping => true
+          station_jobs::RemoteTaskState::Syncing => t.job_id is Some(_)
           _ => false
         }
-        if !is_prepared && !station_jobs::remote_task_is_done(t.state) {
+        if blocks {
           return Err("task " + t.key + " is active (" + station_jobs::remote_task_state_str(t.state) + ") in " + mirror_name + " on this station; wait for it or stop it")
         }
       }

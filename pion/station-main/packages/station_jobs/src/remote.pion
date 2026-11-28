@@ -866,7 +866,8 @@ fn RemoteManager::start(
               m.state = MirrorState::Idle
             }
             MirrorState::Syncing => {
-              if !(match m.active_task { Some(at) => at == task.task_id; None => false }) {
+              let same_owner = match m.active_task { Some(at) => at == task.task_id; None => false }
+              if !same_owner && !self.takeover_abandoned_sync(m) {
                 return Err("mirror busy (" + mirror_state_str(m.state) + "): " + mname)
               }
             }
@@ -896,8 +897,48 @@ fn RemoteManager::start(
   Ok(task)
 }
 
-/// Claims exclusive `Syncing` ownership of `task`'s mirror for `sync.begin`.
-/// Idempotent when `task` already owns the mirror in `Syncing` state.
+/// Fail-open liveness helper: if `m` is in `Syncing` owned by an unstarted task (`job_id is None`
+/// and state `Syncing`/`Prepared`, or orphaned), resets that task back to `Prepared`, releases `m`
+/// to `Idle`, and returns `true` so an abandoned sync can never permanently wedge a mirror.
+fn RemoteManager::takeover_abandoned_sync(self : RemoteManager, m : MirrorRecord) -> Bool {
+  match m.state {
+    MirrorState::Syncing => ()
+    _ => return false
+  }
+  match m.active_task {
+    None => {
+      m.state = MirrorState::Idle
+      true
+    }
+    Some(prev_tid) => match self.tasks.get(prev_tid) {
+      None => {
+        m.state = MirrorState::Idle
+        m.active_task = None
+        true
+      }
+      Some(prev_t) => {
+        let unstarted_sync = prev_t.job_id is None
+        && (match prev_t.state {
+          RemoteTaskState::Syncing | RemoteTaskState::Prepared => true
+          _ => false
+        })
+        if unstarted_sync {
+          prev_t.state = RemoteTaskState::Prepared
+          let _ = self.persist_incoming_task(prev_t)
+          m.state = MirrorState::Idle
+          m.active_task = None
+          true
+        } else {
+          false
+        }
+      }
+    }
+  }
+}
+
+/// Claims `Syncing` ownership of `task`'s mirror for `sync.begin`.
+/// Idempotent when `task` already owns the mirror, and fail-open takes over an abandoned
+/// unstarted `Syncing` lock (`job_id is None`) by resetting the abandoned task back to `Prepared`.
 pub fn RemoteManager::begin_mirror_sync(
   self : RemoteManager,
   task : RemoteTaskRecord,
@@ -919,7 +960,8 @@ pub fn RemoteManager::begin_mirror_sync(
       m.state = MirrorState::Idle
     }
     MirrorState::Syncing => {
-      if !(match m.active_task { Some(at) => at == task.task_id; None => false }) {
+      let same_owner = match m.active_task { Some(at) => at == task.task_id; None => false }
+      if !same_owner && !self.takeover_abandoned_sync(m) {
         return Err("mirror " + mname + " is busy syncing another task")
       }
     }
@@ -1235,6 +1277,8 @@ fn RemoteManager::stop(
             Some(ak) => ak == task.task_id
             None => false
           } {
+            let sync_state = nodepath::join(self.fs.sep, [self.root, "sessions", task.room_id, "sync", mname, "state.json"])
+            let _ = (self.fs.remove_file)(sync_state)
             m.state = MirrorState::Idle
             m.active_task = None
           }
@@ -1344,6 +1388,11 @@ fn RemoteManager::clean_mirror(
   match m.state {
     MirrorState::Idle => ()
     MirrorState::Cleaned => return Ok(false)
+    MirrorState::Syncing => {
+      if !self.takeover_abandoned_sync(m) {
+        return Err("cannot clean mirror while " + mirror_state_str(m.state))
+      }
+    }
     _ => return Err("cannot clean mirror while " + mirror_state_str(m.state))
   }
   let _ = (self.fs.remove_dir_all)(m.path)
@@ -1977,6 +2026,8 @@ fn RemoteManager::release_task_mirror_idle(self : RemoteManager, task : RemoteTa
             Some(ak) => ak == task.task_id
             None => false
           } {
+            let sync_state = nodepath::join(self.fs.sep, [self.root, "sessions", task.room_id, "sync", mname, "state.json"])
+            let _ = (self.fs.remove_file)(sync_state)
             m.state = MirrorState::Idle
             m.active_task = None
           }

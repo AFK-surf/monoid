@@ -878,7 +878,9 @@ test "w17f1 R3: mirror Syncing/Queued exclusivity, untracked conflict protection
     }
   }
 
-  // R3-2: `sync.begin` on task `a` locks mirror in `Syncing` -> task `b` `sync.begin` and `task.clean` MUST be refused!
+  // R4-M1: `sync.begin` on task `a` sets `Syncing`, and abandoning `a` (`job_id == None`) MUST NOT
+  // permanently wedge the mirror: task `b` can take over via `sync.begin` (resetting `a` to `Prepared`),
+  // commit, start, and after collection `task.clean` works; meanwhile a `Queued` task DOES block!
   let sb_a = match dispatch_whole_peer_task_rpc(
     core,
     "ws-main",
@@ -897,6 +899,12 @@ test "w17f1 R3: mirror Syncing/Queued exclusivity, untracked conflict protection
     Err(e) => panic("sync.begin a failed: " + e)
   }
   let sid_a = json_str_field(sb_a.json, "id")
+  // Verify `Queued` state (even with `job_id == None`) DOES block `b`'s `sync.begin` & `task.clean`
+  let rec_a_q = match core.remote.get_scoped("ws-main", "peer-1", "s-r3m", "a") {
+    Some(r) => r
+    None => panic("rec_a missing")
+  }
+  rec_a_q.state = station_jobs::RemoteTaskState::Queued
   match dispatch_whole_peer_task_rpc(
     core,
     "ws-main",
@@ -911,7 +919,7 @@ test "w17f1 R3: mirror Syncing/Queued exclusivity, untracked conflict protection
     hooks,
     710006L,
   ) {
-    Ok(_) => panic("R3-2: concurrent sync.begin on Syncing mirror must be refused")
+    Ok(_) => panic("R3-2/R4: Queued task must block concurrent sync.begin")
     Err(_) => ()
   }
   match dispatch_whole_peer_task_rpc(
@@ -928,9 +936,11 @@ test "w17f1 R3: mirror Syncing/Queued exclusivity, untracked conflict protection
     hooks,
     710007L,
   ) {
-    Ok(_) => panic("R3-2: task.clean on Syncing mirror must be refused")
+    Ok(_) => panic("R3-2/R4: Queued task must block task.clean")
     Err(_) => ()
   }
+  // Restore `a` to `Syncing` for the rest of the test
+  rec_a_q.state = station_jobs::RemoteTaskState::Syncing
 
   // R3-3: Untracked remote file on disk MUST block `sync.commit` `set` with conflict (and release Syncing lock on error!)
   let rec_a = match core.remote.get_scoped("ws-main", "peer-1", "s-r3m", "a") {
@@ -1237,5 +1247,280 @@ test "w17f1 R3: mirror Syncing/Queued exclusivity, untracked conflict protection
   ) {
     Ok(_) => panic("R3-4 offset > 1GiB must be rejected")
     Err(_) => ()
+  }
+}
+
+test "w17f1 R4 M1: abandoned sync.begin does not wedge mirror; new key takes over sync -> commit -> start -> clean" {
+  let now = [720000L]
+  let fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+
+  // Prepare A and B sharing mirror `repo-m1`
+  for k in ["abandoned-a", "takeover-b"] {
+    let prep = base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str(k)),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("n-" + k)),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-m1")),
+      ])),
+    ])
+    let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep, None, true, hooks, 720001L) {
+      Ok(r) => r
+      Err(e) => panic("M1 prep " + k + " failed: " + e)
+    }
+  }
+
+  // A calls `sync.begin` and abandons (never calls `sync.commit` or `task.start`)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("abandoned-a")),
+    ]),
+    None,
+    true,
+    hooks,
+    720005L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 sync.begin A failed: " + e)
+  }
+
+  // B takes over the same mirror with a new key: `sync.begin` -> `sync.put` -> `sync.commit` -> `task.start`
+  let sb_b = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+    ]),
+    None,
+    true,
+    hooks,
+    720010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1: B sync.begin must take over abandoned Syncing mirror: " + e)
+  }
+  // Confirm abandoned A was reset back to `Prepared`
+  match core.remote.get_scoped("ws-main", "peer-1", "s-m1", "abandoned-a") {
+    Some(ra) => match ra.state {
+      station_jobs::RemoteTaskState::Prepared => ()
+      _ => panic("M1: abandoned task A should be reset to Prepared")
+    }
+    None => panic("M1: abandoned task A missing")
+  }
+  let sid_b = json_str_field(sb_b.json, "id")
+  let data = "m1-ok".to_bytes()
+  let h = w17f1_git_blob_sha1(data)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+      ("id", base_codec::json_str(sid_b)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h),
+          base_codec::json_int(data.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(data.length()),
+        ]),
+      ])),
+    ]),
+    Some(data),
+    true,
+    hooks,
+    720011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 sync.put B failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+      ("id", base_codec::json_str(sid_b)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("f.txt"),
+          base_codec::json_str(h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    720012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 sync.commit B failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.start")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+    ]),
+    None,
+    true,
+    hooks,
+    720015L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 task.start B failed: " + e)
+  }
+  // Finish B and collect, then verify `task.clean` succeeds!
+  let rec_b = match core.remote.get_scoped("ws-main", "peer-1", "s-m1", "takeover-b") {
+    Some(r) => r
+    None => panic("M1 rec_b missing")
+  }
+  let jid = match rec_b.job_id { Some(id) => id; None => panic("M1 job_id missing") }
+  let job = match core.agents.jobs.get(jid) { Some(j) => j; None => panic("M1 job missing") }
+  job.state = station_jobs::JobState::Exited
+  job.exit_code = Some(0)
+  let _ = core.remote.on_job_event(job, 720020L, results_saved=false)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.collected")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+    ]),
+    None,
+    true,
+    hooks,
+    720025L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 task.collected B failed: " + e)
+  }
+  let cleaned = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-m1")),
+      ("mirror", base_codec::json_str("repo-m1")),
+    ]),
+    None,
+    true,
+    hooks,
+    720030L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 task.clean after B finished failed: " + e)
+  }
+  if !json_bool_field(cleaned.json, "removed") {
+    panic("M1 task.clean should report removed=true")
+  }
+
+  // Codex R3-1: `task.stop` on a `Syncing` task invalidates `state.json` and rejects late `sync.commit`!
+  let prep_c = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-m1")),
+    ("key", base_codec::json_str("stop-c")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n-stop-c")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-m1")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep_c, None, true, hooks, 720035L) {
+    Ok(r) => r
+    Err(e) => panic("prep_c failed: " + e)
+  }
+  let sb_c = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("stop-c")),
+    ]),
+    None,
+    true,
+    hooks,
+    720036L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin c failed: " + e)
+  }
+  let sid_c = json_str_field(sb_c.json, "id")
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.stop")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("stop-c")),
+    ]),
+    None,
+    true,
+    hooks,
+    720037L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("task.stop c failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("stop-c")),
+      ("id", base_codec::json_str(sid_c)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    720038L,
+  ) {
+    Ok(_) => panic("Codex R3-1: late sync.commit after task.stop must be rejected")
+    Err(_) => ()
+  }
+
+  // Codex R3-3: `can_start_whole_remote_task` rejects when calling peer is no longer admitted
+  if can_start_whole_remote_task(
+    core,
+    "ws-main",
+    "peer-1",
+    "s-m1",
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  ) {
+    panic("Codex R3-3: can_start must reject unadmitted calling peer")
   }
 }

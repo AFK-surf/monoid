@@ -78,6 +78,30 @@ pub fn live_cloud_ws_role(cloud : station_cloud::CloudStore, ws : String, now_se
   0
 }
 
+/// Live workspace peer admission check (reads local cached `CloudStore` roster; returns `false`
+/// if the calling `peer` was removed from `ws` or downgraded to rig).
+pub fn live_cloud_peer_admitted(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  peer : String,
+  method : String,
+  now_secs : Double,
+) -> Bool {
+  if cloud.removed() || ws.length() == 0 || peer.length() == 0 {
+    return false
+  }
+  let roster = build_cloud_roster(cloud, now_secs, cloud.peers_current)
+  let env = station_mesh::PeerRequestEnvelope::{
+    workspace: ws,
+    request: base_codec::json_obj([("method", base_codec::json_str(method))]),
+    has_bytes: false,
+  }
+  match authenticate_peer_rpc(roster, peer, env) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
 /// Validate that symlink `target` placed at relative path `rel` stays strictly inside the mirror root
 /// (`station/mb/src/reader/dirsync.mbt` `link_inside`).
 pub fn link_inside(rel : String, target : String) -> Bool {
@@ -429,7 +453,8 @@ pub fn wire_whole_remote_callbacks(ctx : DaemonCtx, core : station_whole::WholeC
   core.remote.can_start = Some(fn(ws : String, peer : String, session : String) -> Bool {
     let now_secs = (host_shim::wall_ms() / 1000L).to_double()
     let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
-    can_start_whole_remote_task(core, ws, peer, session, live_role_fn=live_role)
+    let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, "task.start", now_secs) })
+    can_start_whole_remote_task(core, ws, peer, session, live_role_fn=live_role, peer_admitted_fn=peer_ok)
   })
 }
 
@@ -500,14 +525,20 @@ fn authorize_whole_peer_task(
   Ok(false)
 }
 
-/// Re-verify live workspace role and rig grant right before a queued remote task is spawned (`RemoteManager.can_start`).
+/// Re-verify live workspace role, rig grant, and calling peer membership right before a queued
+/// remote task is spawned (`RemoteManager.can_start`).
 pub fn can_start_whole_remote_task(
   core : station_whole::WholeCore,
   ws : String,
   peer : String,
   session : String,
   live_role_fn : Option[(String) -> Int] = None,
+  peer_admitted_fn : Option[(String, String) -> Bool] = None,
 ) -> Bool {
+  match peer_admitted_fn {
+    Some(f) => if !f(ws, peer) { return false }
+    None => ()
+  }
   let req = base_codec::json_obj([
     ("method", base_codec::json_str("task.start")),
     ("session", base_codec::json_str(session)),
@@ -796,16 +827,24 @@ pub fn feed_whole_streaming_put(
 }
 
 /// Pure testable EOF commit logic for streaming `file.put`:
-/// re-checks live workspace authorization & grant, validates expected size, truncates at the
-/// final end offset (`cur_offset`), atomically renames temp file if staged, and marks upload complete.
+/// re-checks calling peer membership, live workspace authorization & grant, validates expected size,
+/// truncates at the final end offset (`cur_offset`), atomically renames temp file if staged, and marks upload complete.
 pub fn commit_whole_streaming_put_core(
   core : station_whole::WholeCore,
   st : WholeStreamPutState,
   target_rel : String,
   hooks : RigDispatchHooks,
   live_role_fn : Option[(String) -> Int] = None,
+  peer_admitted_fn : Option[(String, String) -> Bool] = None,
 ) -> Result[base_codec::Json, String] {
   let remote = core.remote
+  match peer_admitted_fn {
+    Some(f) => if !f(st.ctx.ws, st.peer) {
+      cleanup_whole_streaming_put(remote.fs, st)
+      return Err("peer station is no longer admitted in workspace: " + st.ctx.ws)
+    }
+    None => ()
+  }
   match authorize_whole_peer_task(core, st.ctx.ws, st.peer, "file.put", st.req, live_role_fn=live_role_fn) {
     Ok(_) => ()
     Err(e) => {
@@ -908,8 +947,9 @@ pub fn finalize_whole_streaming_put(
 ) -> Unit {
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
   let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
+  let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, "file.put", now_secs) })
   let hooks = whole_peer_os_dispatch_hooks()
-  match commit_whole_streaming_put_core(core, st, target_rel, hooks, live_role_fn=live_role) {
+  match commit_whole_streaming_put_core(core, st, target_rel, hooks, live_role_fn=live_role, peer_admitted_fn=peer_ok) {
     Ok(rep_j) => ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(rep_j, false, v2_bytes), None, v2_bytes, is_front)
     Err(e) => ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(e, v2_bytes), None, v2_bytes, is_front)
   }
@@ -1316,6 +1356,18 @@ pub fn dispatch_whole_peer_task_rpc(
       return Ok(reply_json(base_codec::json_obj([("pieces", base_codec::json_int(parsed_pieces.length()))])))
     }
     if method == "sync.commit" {
+      // Verify this task still owns the active sync generation (blocks late commits after `task.stop` or takeover).
+      let still_syncing = match rec.state {
+        station_jobs::RemoteTaskState::Syncing => true
+        _ => false
+      }
+      let mirror_owned = match remote.mirrors_map.get(rec.room_id + "/" + mname) {
+        Some(m) => match m.active_task { Some(at) => at == rec.task_id; None => false }
+        None => false
+      }
+      if !still_syncing || !mirror_owned {
+        return Err("sync session is no longer active for this task")
+      }
       let set_arr = match base_codec::json_get(req, "set") {
         Some(base_codec::Json::Arr(a)) => a
         _ => []
@@ -1596,6 +1648,23 @@ pub fn dispatch_whole_peer_task_rpc(
         }
         set_paths.set(rel, true)
       }
+      // Pre-flight 100k manifest cap BEFORE modifying any files in `mirror_dir`.
+      let mut projected_count = base_map.length()
+      for ri in 0..<safe_removes.length() {
+        let rel = safe_removes[ri]
+        if !set_paths.contains(rel) && base_map.contains(rel) {
+          projected_count = projected_count - 1
+        }
+      }
+      for si in 0..<staged_items.length() {
+        let (rel, _, _, _, _, _, _, _) = staged_items[si]
+        if !base_map.contains(rel) {
+          projected_count = projected_count + 1
+        }
+      }
+      if projected_count > SYNC_MAX_TRACKED_FILES {
+        return fail_commit("mirror exceeds maximum tracked file limit (" + SYNC_MAX_TRACKED_FILES.to_string() + ")")
+      }
       let is_posix = remote.fs.sep != "\\"
       let mut removed = 0
       for ri in 0..<safe_removes.length() {
@@ -1612,6 +1681,8 @@ pub fn dispatch_whole_peer_task_rpc(
           }
         }
       }
+      // Keep ALL staging temp files inside private `sync/<m>/stage/` (same filesystem as `mirror_dir`),
+      // then atomically `rename()` onto `dst_abs` — zero temp files ever created in the user's mirror!
       let mut written = 0
       for si in 0..<staged_items.length() {
         let (rel, plan_kind, src_ref, src_sz, fmode, _, _, link_opt) = staged_items[si]
@@ -1619,18 +1690,14 @@ pub fn dispatch_whole_peer_task_rpc(
           Ok(p) => p
           Err(e) => return fail_commit(e)
         }
-        let dir_rel = nodepath::dirname("/", rel)
-        let tmp_name = ".sf-sync-" + si.to_string() + ".tmp"
-        let tmp_rel = if dir_rel.length() == 0 || dir_rel == "." || dir_rel == "/" {
-          tmp_name
-        } else {
-          dir_rel + "/" + tmp_name
-        }
-        let tmp_abs = match safe_mirror_leaf_path(remote.fs, mirror_dir, tmp_rel, false) {
-          Ok(p) => p
-          Err(e) => return fail_commit(e)
-        }
         if plan_kind == 0 {
+          if !stage_dir_ready {
+            if !(remote.fs.mkdir_p)(stage_dir) {
+              return fail_commit("failed to create sync stage directory")
+            }
+            stage_dir_ready = true
+          }
+          let tmp_abs = nodepath::join(remote.fs.sep, [stage_dir, "l_" + si.to_string() + ".tmp"])
           let target_str = match link_opt { Some(t) => t; None => "" }
           let ok = match symlink_fn {
             Some(f) => {
@@ -1653,21 +1720,25 @@ pub fn dispatch_whole_peer_task_rpc(
           }
           written = written + 1
         } else if plan_kind == 1 || plan_kind == 3 {
-          // O(1) direct rename from verified private blob (or staged `by_hash` copy) to target sibling tmp -> dst.
-          if !(remote.fs.rename)(src_ref, tmp_abs) {
-            return fail_commit("failed to move blob into target directory for " + rel)
-          }
+          // O(1) atomic rename directly from private `blobs/<hash>` (or `stage/s_<i>`) onto `dst_abs`.
           if is_posix {
-            let _ = (remote.fs.chmod)(tmp_abs, fmode)
+            let _ = (remote.fs.chmod)(src_ref, fmode)
           }
-          if !(remote.fs.rename)(tmp_abs, dst_abs) {
-            let _ = (remote.fs.remove_file)(tmp_abs)
+          if !(remote.fs.rename)(src_ref, dst_abs) {
             return fail_commit("failed to atomically replace " + rel)
           }
           written = written + 1
         } else {
-          // Multi-target blob reuse (`plan_kind == 2`): copy directly from `blobs/<hash>` to target sibling tmp -> dst.
-          match stream_copy_file(remote.fs, hooks, blobs_dir, src_ref, mirror_dir, tmp_rel, src_sz, fmode) {
+          // Multi-target blob reuse (`plan_kind == 2`): copy into private `stage/c_<i>.tmp`, chmod, then atomic rename.
+          if !stage_dir_ready {
+            if !(remote.fs.mkdir_p)(stage_dir) {
+              return fail_commit("failed to create sync stage directory")
+            }
+            stage_dir_ready = true
+          }
+          let tmp_name = "c_" + si.to_string() + ".tmp"
+          let tmp_abs = nodepath::join(remote.fs.sep, [stage_dir, tmp_name])
+          match stream_copy_file(remote.fs, hooks, blobs_dir, src_ref, stage_dir, tmp_name, src_sz, fmode) {
             Ok(_) => {
               if is_posix {
                 let _ = (remote.fs.chmod)(tmp_abs, fmode)
