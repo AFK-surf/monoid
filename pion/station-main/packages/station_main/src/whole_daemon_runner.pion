@@ -3011,9 +3011,36 @@ pub fn LiveRunnerManager::confirm_carried_prompt_ids(
   removed
 }
 
-/// R7 Item 5: Commits a confirmed `UNIX_WRITE` batch's `handed` tokens and `carried_ids`.
-/// If `mark_fn` fails (transient SQLite error), defers `(handed, carried_ids)` to `self.pending_db_acks`
-/// without calling `confirm_carried_prompt_ids` (and NEVER re-sending the prompt!).
+/// R8 P1-1: Outcome of `control.on("handover")` based on `on_handover_start`.
+/// When `on_handover_start` returns `Err(msg)` (e.g., Phase 0 snapshot write failure before
+/// any SQLite commit or runner stop), handover is cancelled cleanly: launcher is notified
+/// with `handoverFailed`, while `should_stop` and `handover_stopping` stay `false` so the
+/// predecessor keeps serving and dispatching its intact actor queues.
+pub struct HandoverControlOutcome {
+  pub should_stop : Bool
+  pub handover_stopping : Bool
+  pub carry_failed_msg : Option[String]
+}
+
+pub fn resolve_handover_start_outcome(res : Result[Unit, String]) -> HandoverControlOutcome {
+  match res {
+    Ok(_) => HandoverControlOutcome::{
+      should_stop: true,
+      handover_stopping: true,
+      carry_failed_msg: None,
+    }
+    Err(msg) => HandoverControlOutcome::{
+      should_stop: false,
+      handover_stopping: false,
+      carry_failed_msg: Some(msg),
+    }
+  }
+}
+
+/// R7/R8: Commits a confirmed `UNIX_WRITE` batch's `handed` tokens and `carried_ids`.
+/// Because bytes have ALREADY reached the runner, `carried_ids` are confirmed immediately
+/// regardless of whether `mark_fn` hits a transient SQLite error (preventing replay on handover!).
+/// On `mark_fn` failure, `handed` is deferred to `self.pending_db_acks` and persisted to disk immediately.
 pub fn LiveRunnerManager::commit_written_delivery_with(
   self : LiveRunnerManager,
   session_key : String,
@@ -3022,14 +3049,16 @@ pub fn LiveRunnerManager::commit_written_delivery_with(
   mark_fn : (String, Array[(Int64, Int64, Bool)], Int64) -> Result[Unit, String],
   persist_fn : () -> Unit,
 ) -> Bool {
+  let removed_prompts = if finished_commit.carried_ids.length() > 0 {
+    self.confirm_carried_prompt_ids(finished_commit.carried_ids)
+  } else {
+    0
+  }
   if finished_commit.handed.length() > 0 {
     match mark_fn(session_key, finished_commit.handed, wall_ms) {
       Ok(_) => {
-        if finished_commit.carried_ids.length() > 0 {
-          let removed = self.confirm_carried_prompt_ids(finished_commit.carried_ids)
-          if removed > 0 {
-            persist_fn()
-          }
+        if removed_prompts > 0 {
+          persist_fn()
         }
         true
       }
@@ -3040,22 +3069,20 @@ pub fn LiveRunnerManager::commit_written_delivery_with(
           carried_ids: finished_commit.carried_ids,
           wall_ms: wall_ms,
         })
+        persist_fn()
         false
       }
     }
   } else {
-    if finished_commit.carried_ids.length() > 0 {
-      let removed = self.confirm_carried_prompt_ids(finished_commit.carried_ids)
-      if removed > 0 {
-        persist_fn()
-      }
+    if removed_prompts > 0 {
+      persist_fn()
     }
     true
   }
 }
 
-/// R7 Item 5: Retries deferred `pending_db_acks` on `tick()` / `prepare_handover()`;
-/// removes each entry and calls `confirm_carried_prompt_ids` ONLY once SQLite succeeds!
+/// R7/R8: Retries deferred `pending_db_acks` on `tick()` / `prepare_handover()`;
+/// persists to disk whenever ANY ack (including plain inputs without `carried_ids`) settles!
 pub fn LiveRunnerManager::retry_pending_db_acks_with(
   self : LiveRunnerManager,
   mark_fn : (String, Array[(Int64, Int64, Bool)], Int64) -> Result[Unit, String],
@@ -3066,16 +3093,13 @@ pub fn LiveRunnerManager::retry_pending_db_acks_with(
   }
   let remaining : Array[PendingDbAck] = []
   let mut settled = 0
-  let mut need_persist = false
   for i in 0..<self.pending_db_acks.length() {
     let ack = self.pending_db_acks[i]
     match mark_fn(ack.session_key, ack.handed, ack.wall_ms) {
       Ok(_) => {
         settled = settled + 1
         if ack.carried_ids.length() > 0 {
-          if self.confirm_carried_prompt_ids(ack.carried_ids) > 0 {
-            need_persist = true
-          }
+          let _ = self.confirm_carried_prompt_ids(ack.carried_ids)
         }
       }
       Err(_) => remaining.push(ack)
@@ -3085,7 +3109,7 @@ pub fn LiveRunnerManager::retry_pending_db_acks_with(
   for i in 0..<remaining.length() {
     self.pending_db_acks.push(remaining[i])
   }
-  if need_persist {
+  if settled > 0 {
     persist_fn()
   }
   settled
@@ -8701,10 +8725,19 @@ pub fn LiveRunnerManager::restore_carried_pending_prompts_into_hub(
   self : LiveRunnerManager,
   hub : station_sessions::SessionHub,
 ) -> Int {
+  // R8 P1-2 defense-in-depth: skip any carried prompt ID already present in `pending_db_acks`
+  // (its bytes were already written to the runner; only its SQLite `delivered_at` is pending).
+  let ack_cids : Map[String, Bool] = Map::new()
+  for ai in 0..<self.pending_db_acks.length() {
+    let cids = self.pending_db_acks[ai].carried_ids
+    for ci in 0..<cids.length() {
+      ack_cids.set(cids[ci], true)
+    }
+  }
   let mut restored = 0
   for i in 0..<self.pending_prompts.length() {
     let cp = self.pending_prompts[i]
-    if self.restored_prompt_ids.get(cp.id) is Some(true) {
+    if self.restored_prompt_ids.get(cp.id) is Some(true) || ack_cids.get(cp.id) is Some(true) {
       continue
     }
     self.restored_prompt_ids.set(cp.id, true)

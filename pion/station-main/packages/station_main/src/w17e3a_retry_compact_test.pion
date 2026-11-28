@@ -618,7 +618,9 @@ test "w17e3a-r3: Codex turn/started compaction correlation, PendingCompaction li
   if mgr_new.pending_prompts.length() != 2 {
     panic("pending_prompts must NOT be cleared before UNIX_WRITE + SQLite confirmation")
   }
-  // Simulate UNIX_WRITE Ok + transient SQLite failure -> deferred to `pending_db_acks`, `pending_prompts` STILL intact!
+  // R8 P1-2 & P1-3: `UNIX_WRITE` Ok + transient SQLite failure MUST:
+  // (a) IMMEDIATELY confirm `carried_prompt_ids` (bytes already reached runner -> never replay on handover!),
+  //     push `handed` to `pending_db_acks`, AND persist snapshot (`persist_calls == 1`).
   let mut persist_calls = 0
   let ok_first = mgr_new.commit_written_delivery_with(
     "chat:compact-ho-1",
@@ -627,24 +629,102 @@ test "w17e3a-r3: Codex turn/started compaction correlation, PendingCompaction li
     fn(_, _, _) { Err("SQLITE_BUSY") },
     fn() { persist_calls = persist_calls + 1 },
   )
-  if ok_first || mgr_new.pending_db_acks.length() != 1 || mgr_new.pending_prompts.length() != 2 || persist_calls != 0 {
-    panic("transient SQLite failure must defer to pending_db_acks without clearing pending_prompts")
+  if ok_first || mgr_new.pending_db_acks.length() != 1 || mgr_new.pending_prompts.length() != 1 || persist_calls != 1 {
+    panic("UNIX_WRITE Ok + SQLITE_BUSY must confirm carried_id immediately, queue pending_db_acks, and persist")
   }
-  // Retry on tick succeeds -> `pending_db_acks` drained, prompt 1 removed from `pending_prompts`, disk synced!
-  let settled = mgr_new.retry_pending_db_acks_with(
-    fn(_, _, _) { Ok(()) },
+  // Confirm prompt 2 as well (UNIX_WRITE Ok + SQLITE_BUSY) -> pending_prompts empty, pending_db_acks=2, persisted!
+  let ok_second = mgr_new.commit_written_delivery_with(
+    "chat:compact-ho-1",
+    WriteCommitMeta::{ handed: [(701L, 102L, false)], carried_ids: ["chat:compact-ho-1:100-aaaa1111-2"] },
+    5001L,
+    fn(_, _, _) { Err("SQLITE_BUSY") },
     fn() { persist_calls = persist_calls + 1 },
   )
-  if settled != 1 || mgr_new.pending_db_acks.length() != 0 || mgr_new.pending_prompts.length() != 1 || persist_calls != 1 {
-    panic("retry_pending_db_acks_with must settle ack, remove confirmed prompt, and persist snapshot")
+  if ok_second || mgr_new.pending_db_acks.length() != 2 || mgr_new.pending_prompts.length() != 0 || persist_calls != 2 {
+    panic("confirming prompt 2 on SQLITE_BUSY must empty pending_prompts, keep pending_db_acks=2, and persist")
   }
-  let rem2 = mgr_new.confirm_carried_prompt_ids(["chat:compact-ho-1:100-aaaa1111-2"])
-  if rem2 != 1 || mgr_new.pending_prompts.length() != 0 {
-    panic("confirming prompt 2 must empty pending_prompts")
+  // (b) Successor imports exported snapshot while `pending_db_acks` is non-empty -> `restored == 0`, `started == 0`!
+  let snap_after_busy = mgr_new.export_handover_state_json()
+  let mgr_succ = LiveRunnerManager::new()
+  let hub_succ = station_sessions::SessionHub::new()
+  mgr_succ.import_handover_state_json(snap_after_busy)
+  let succ_restored = mgr_succ.restore_carried_pending_prompts_into_hub(hub_succ)
+  if succ_restored != 0 || hub_succ.actors.keys().length() != 0 || mgr_succ.pending_db_acks.length() != 2 {
+    panic("successor importing snapshot after UNIX_WRITE+SQLITE_BUSY must NOT replay prompts (restored=0, started=0)")
+  }
+  // Defense-in-depth: even if a stale snapshot somehow still carries a prompt whose ID is in `pending_db_acks`,
+  // `restore_carried_pending_prompts_into_hub` skips it!
+  let mgr_stale = LiveRunnerManager::new()
+  let hub_stale = station_sessions::SessionHub::new()
+  mgr_stale.import_handover_state_json(exported)
+  mgr_stale.pending_db_acks.push(PendingDbAck::{
+    session_key: "chat:compact-ho-1",
+    handed: [(701L, 101L, false)],
+    carried_ids: ["chat:compact-ho-1:100-aaaa1111-1"],
+    wall_ms: 5000L,
+  })
+  mgr_stale.pending_db_acks.push(PendingDbAck::{
+    session_key: "chat:compact-ho-1",
+    handed: [(701L, 102L, false)],
+    carried_ids: ["chat:compact-ho-1:100-aaaa1111-2"],
+    wall_ms: 5001L,
+  })
+  if mgr_stale.restore_carried_pending_prompts_into_hub(hub_stale) != 0 {
+    panic("defense-in-depth must skip carried prompts whose IDs are already in pending_db_acks")
+  }
+  // (c) Plain input (no `carried_ids`) hitting `SQLITE_BUSY` -> persists on enqueue AND persists on settle!
+  let mut plain_persist = 0
+  let ok_plain = mgr_succ.commit_written_delivery_with(
+    "chat:plain-1",
+    WriteCommitMeta::{ handed: [(888L, 1L, false)], carried_ids: [] },
+    6000L,
+    fn(_, _, _) { Err("SQLITE_BUSY") },
+    fn() { plain_persist = plain_persist + 1 },
+  )
+  if ok_plain || mgr_succ.pending_db_acks.length() != 3 || plain_persist != 1 {
+    panic("plain input SQLITE_BUSY must enqueue pending_db_acks and persist immediately")
+  }
+  let settled = mgr_succ.retry_pending_db_acks_with(
+    fn(_, _, _) { Ok(()) },
+    fn() { plain_persist = plain_persist + 1 },
+  )
+  if settled != 3 || mgr_succ.pending_db_acks.length() != 0 || plain_persist != 2 {
+    panic("retry_pending_db_acks_with must settle all acks (incl. plain acks) and persist to clear snapshot")
   }
   mgr_new.import_handover_state_json(exported)
   if mgr_new.pending_prompts.length() != 0 {
     panic("re-importing already-confirmed snapshot must remain idempotent (0 duplicates)")
+  }
+
+  // R8 P1-1: Phase 0 snapshot write failure cancels handover cleanly (`should_stop == false`,
+  // `handover_stopping == false`, `carry_failed_msg == Some(...)`) so the predecessor stays alive
+  // and keeps dispatching its intact actor queue once compaction finishes!
+  let mgr_cancel = LiveRunnerManager::new()
+  let actor_cancel = station_sessions::SessionActor::new("chat:cancel-ho", "claude")
+  actor_cancel.compacting = true
+  let _ = actor_cancel.submit_input("queued-survives-cancel", handed=[(909L, 1L, false)])
+  let cancel_res = mgr_cancel.carry_compacting_actors_two_phase(
+    [("chat:cancel-ho", actor_cancel)],
+    fn(_k, _a) { panic("commit_fn must NOT run when Phase 0 snapshot write fails") },
+    persist_snapshot_fn=fn() -> Result[Unit, String] { Err("ENOSPC") },
+    wall_ms=9000L,
+    nonce="eeee9999",
+  )
+  let cancel_outcome = resolve_handover_start_outcome(cancel_res)
+  if cancel_outcome.should_stop || cancel_outcome.handover_stopping || cancel_outcome.carry_failed_msg is None {
+    panic("Phase 0 failure must cancel handover without setting stopping=true or handover_stopping=true")
+  }
+  // Predecessor remains alive: when compaction finishes, queued input dispatches normally!
+  actor_cancel.compacting = false
+  actor_cancel.pump_next_prompt()
+  if actor_cancel.started_prompts.length() != 1
+  || actor_cancel.started_prompts[0] != "queued-survives-cancel"
+  || actor_cancel.started_entries[0].meta.handed[0] != (909L, 1L, false) {
+    panic("after cancelled handover, predecessor must still dispatch intact actor queue")
+  }
+  let ok_outcome = resolve_handover_start_outcome(Ok(()))
+  if !ok_outcome.should_stop || !ok_outcome.handover_stopping || ok_outcome.carry_failed_msg is Some(_) {
+    panic("successful handover start must set should_stop=true and handover_stopping=true")
   }
 
   // R5 P1-3(b): Codex `turn/started` MUST reject missing `threadId` (`None`) and mismatched `threadId`!
