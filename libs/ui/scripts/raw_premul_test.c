@@ -127,6 +127,36 @@ int main(void) {
   assert(dst1[3] >= 191 && dst1[3] <= 192);
   assert(dst1[0] <= dst1[3] && dst1[1] <= dst1[3] && dst1[2] <= dst1[3]);
 
+  // 4x downscale preserves 1px vertical white lines every 4 columns (bilinear drops them to 0; area filter yields 64)
+  uint8_t src_lines[16 * 4 * 4];
+  memset(src_lines, 0, sizeof(src_lines));
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 16; x += 4) {
+      uint8_t *p = src_lines + (y * 16 + x) * 4;
+      p[0] = 255; p[1] = 255; p[2] = 255; p[3] = 255;
+    }
+  }
+  uint8_t dst_lines4[4 * 1 * 4];
+  mb_raw_premul_downscale(src_lines, 16, 4, dst_lines4, 4, 1);
+  for (int x = 0; x < 4; x++) {
+    assert(dst_lines4[x * 4 + 0] == 64);
+    assert(dst_lines4[x * 4 + 1] == 64);
+    assert(dst_lines4[x * 4 + 2] == 64);
+    assert(dst_lines4[x * 4 + 3] == 64);
+  }
+  // Non-integer 3.2x downscale (16x4 -> 5x1) conserves total white line energy and maintains rgb <= a
+  uint8_t dst_lines5[5 * 1 * 4];
+  mb_raw_premul_downscale(src_lines, 16, 4, dst_lines5, 5, 1);
+  int sum_r = 0;
+  for (int x = 0; x < 5; x++) {
+    assert(dst_lines5[x * 4 + 0] <= dst_lines5[x * 4 + 3]);
+    assert(dst_lines5[x * 4 + 1] <= dst_lines5[x * 4 + 3]);
+    assert(dst_lines5[x * 4 + 2] <= dst_lines5[x * 4 + 3]);
+    sum_r += dst_lines5[x * 4 + 0];
+  }
+  // Expected average is 63.75 * 5 = 318.75 (5 outputs with fractional rounding within +/- 5)
+  assert(sum_r >= 314 && sum_r <= 324);
+
   printf("raw_premul_test: OK\n");
   return 0;
 }

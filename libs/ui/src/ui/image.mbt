@@ -357,14 +357,24 @@ fn vector_parsed_lookup(src : String, data : Bytes) -> ((Int) -> (Int, Int, Fixe
   }
   // Reuse parsed SVG documents across distinct `mem:` keys holding identical bytes (e.g. Chat tile -> Viewer).
   // Cache has at most `vector_parsed_max_entries` (4) entries and is cleared on `redraw_vector_pictures()`.
+  let mut hit : ((Int) -> (Int, Int, FixedArray[Byte])?)? = None
   for k, v in vector_parsed_cache {
     let (cached_bytes, draw) = v
     if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && cached_bytes == data) {
       vector_parsed_touch(k)
-      return Some(draw)
+      hit = Some(draw)
+      break
     }
   }
-  None
+  match hit {
+    Some(draw) => {
+      // Register `src -> (data, draw)` so subsequent bucket upgrades on `src` hit O(1) physical_equal instead of
+      // re-scanning up to 4 × 512 KB entries, and any stale entry previously under `src` is replaced immediately.
+      vector_parsed_insert(src, data, draw)
+      Some(draw)
+    }
+    None => None
+  }
 }
 
 ///|

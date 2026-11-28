@@ -470,7 +470,8 @@ fn rich_lzw_gif(w : Int, h : Int) -> Bytes {
     ] {
       out.push(b)
     }
-    // Simple valid LZW encoder (9..12-bit codes with clear resets every 2000 codes)
+    // Simple valid LZW encoder (9..12-bit codes; emits deferred clear after staying full at 4096 for 256 codes so both
+    // the full-table stop-inserting path and post-full-table clear reset are exercised).
     let block : Array[Byte] = []
     let mut acc = 0
     let mut bits = 0
@@ -494,14 +495,19 @@ fn rich_lzw_gif(w : Int, h : Int) -> Bytes {
     let end = 257
     let mut size = 9
     let mut next = 258
+    let mut full_codes = 0
     let dict : Map[Int, Int] = Map([])
     push_code(clear, size)
     let total = fw * fh
     let mut prev = -1
     for i in 0..<total {
-      // Structured runs + pseudo-random transitions to produce long LZW runs and >512 code tables
-      let run_band = (i / 13) + seed
-      let px = if i % 17 < 10 { (run_band * 7) & 0xFF } else { ((i * 29 + seed * 13) & 0xFF) }
+      // High-entropy transitions mixed with short runs so 192x128 hits next == 4096 (full table + clear reset)
+      let px = if seed == 6 {
+        ((i * 73 + (i / 19) * 37 + (i % 13) * 19) ^ (i >> 3)) & 0xFF
+      } else {
+        let run_band = (i / 13) + seed
+        if i % 17 < 10 { (run_band * 7) & 0xFF } else { ((i * 29 + seed * 13) & 0xFF) }
+      }
       if prev < 0 {
         prev = px
       } else {
@@ -517,10 +523,14 @@ fn rich_lzw_gif(w : Int, h : Int) -> Bytes {
                 size = size + 1
               }
             } else {
-              push_code(clear, size)
-              dict.clear()
-              size = 9
-              next = 258
+              full_codes = full_codes + 1
+              if full_codes >= 256 {
+                push_code(clear, size)
+                dict.clear()
+                size = 9
+                next = 258
+                full_codes = 0
+              }
             }
             prev = px
           }
@@ -552,17 +562,20 @@ fn rich_lzw_gif(w : Int, h : Int) -> Bytes {
   emit_frame(0, 0, w, h, 2, -1, false, 4)
   // Frame 4: sub-rect starting completely right of canvas (fx >= w)
   emit_frame(w + 4, 0, 8, 8, 1, -1, false, 5)
+  // Frame 5: full high-entropy opaque frame (disposal 1) exercising 4096 full LZW table + deferred clear
+  emit_frame(0, 0, w, h, 1, -1, false, 6)
   out.push(b'\x3B')
   Bytes::from_array(out)
 }
 
 ///|
-test "GIF fast LZW + MBRAWPRE parity on 256-colour 12-bit LZW, clipped rects, interlaced, and disposal 0..3" {
-  let data = rich_lzw_gif(96, 64)
+test "GIF fast LZW + MBRAWPRE parity on 256-colour full 4096 LZW table, clipped rects, interlaced, disposal 0..3, truncation, and edge cases" {
+  let (w, h) = (192, 128)
+  let data = rich_lzw_gif(w, h)
   let now = gif_frames(data).unwrap()
   let before = gif_frames_before(data).unwrap()
   assert_eq((now.w, now.h, now.delays), (before.w, before.h, before.delays))
-  assert_eq(now.frames.length(), 5)
+  assert_eq(now.frames.length(), 6)
   for k in 0..<now.frames.length() {
     assert_true(now.frames[k] == before.frames[k], msg="frame \{k} pixel mismatch")
     // Verify binary-alpha premul invariant on every pixel (A==0 -> RGB==0, else A==255)
@@ -574,6 +587,107 @@ test "GIF fast LZW + MBRAWPRE parity on 256-colour 12-bit LZW, clipped rects, in
         assert_true(f[p] == b'\x00' && f[p + 1] == b'\x00' && f[p + 2] == b'\x00')
       }
     }
+  }
+  // Verify Frame 5 (full 4096-entry LZW table + clear reset) decoded to exact source pixels, not just decoder parity
+  let f5 = now.frames[5]
+  for i in 0..<(w * h) {
+    let px = ((i * 73 + (i / 19) * 37 + (i % 13) * 19) ^ (i >> 3)) & 0xFF
+    let r = ((px * 37) & 0xFF).to_byte()
+    let g = ((px * 73 + 17) & 0xFF).to_byte()
+    let b = ((px * 109 + 53) & 0xFF).to_byte()
+    let o = i * 4
+    assert_eq((f5[o], f5[o + 1], f5[o + 2], f5[o + 3]), (r, g, b, b'\xFF'))
+  }
+
+  let assert_gif_parity = fn(g : Bytes, label : String) -> Unit raise {
+    match (gif_frames(g), gif_frames_before(g)) {
+      (None, None) => ()
+      (Some(a), Some(b)) => {
+        assert_eq((a.w, a.h, a.delays), (b.w, b.h, b.delays), msg="\{label}: meta")
+        assert_eq(a.frames.length(), b.frames.length(), msg="\{label}: frame count")
+        for k in 0..<a.frames.length() {
+          assert_true(a.frames[k] == b.frames[k], msg="\{label}: frame \{k}")
+        }
+      }
+      _ => fail("\{label}: Some/None mismatch")
+    }
+  }
+
+  // Prefix truncation + deterministic byte mutation parity on rich_lzw_gif (smaller 32x24 to test every length)
+  let small_rich = rich_lzw_gif(32, 24)
+  for cut in 0..<=small_rich.length() {
+    let prefix = small_rich[:cut].to_owned()
+    assert_gif_parity(prefix, "rich truncation \{cut}")
+  }
+  let mut rng = 0x1234567
+  for trial in 0..<48 {
+    let mut_buf = FixedArray::makei(small_rich.length(), fn(i) { small_rich[i] })
+    for _ in 0..<4 {
+      rng = (rng * 1103515245 + 12345) & 0x7FFFFFFF
+      let idx = 13 + (rng % (small_rich.length() - 13))
+      rng = (rng * 1103515245 + 12345) & 0x7FFFFFFF
+      mut_buf[idx] = ((rng >> 16) & 0xFF).to_byte()
+    }
+    let mutated = Bytes::from_array(mut_buf[:])
+    assert_gif_parity(mutated, "mutation trial \{trial}")
+  }
+
+  // Adversarial / boundary cases: min_code=2, min_code=11, global_len=0 with no local table,
+  // local table smaller than code (ci >= colours), fy >= h, and invalid code > next.
+  let edge_gifs : Array[(String, Bytes)] = [
+    // min_code = 2 (clear=4, end=5), 2x2 opaque
+    (
+      "min_code=2",
+      Bytes::from_array([
+        b'G', b'I', b'F', b'8', b'9', b'a', 2, 0, 2, 0, 0x81, 0, 0,
+        255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0,
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+        2, 3, 0x44, 0x8C, 0x51, 0, 0x3B,
+      ]),
+    ),
+    // min_code = 11 (clear=2048, end=2049, 12-bit codes) with 2-colour global table (exercises ci >= colours)
+    (
+      "min_code=11_and_ci_ge_colours",
+      Bytes::from_array([
+        b'G', b'I', b'F', b'8', b'9', b'a', 2, 0, 2, 0, 0x80, 0, 0,
+        10, 20, 30, 40, 50, 60,
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+        11, 8, 0x00, 0x08, 0x00, 0x01, 0x00, 0x02, 0x01, 0x80, 0, 0x3B,
+      ]),
+    ),
+    // global_len = 0, no local colour table
+    (
+      "global_len=0_no_lct",
+      Bytes::from_array([
+        b'G', b'I', b'F', b'8', b'9', b'a', 2, 0, 2, 0, 0x00, 0, 0,
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+        2, 2, 0x44, 0x01, 0, 0x3B,
+      ]),
+    ),
+    // fy >= h (sub-rect completely below canvas)
+    (
+      "fy_ge_h",
+      Bytes::from_array([
+        b'G', b'I', b'F', b'8', b'9', b'a', 4, 0, 4, 0, 0x80, 0, 0,
+        255, 0, 0, 0, 255, 0,
+        0x2C, 0, 0, 8, 0, 2, 0, 2, 0, 0,
+        2, 2, 0x44, 0x01, 0, 0x3B,
+      ]),
+    ),
+    // invalid code > next (first code after clear is 7 > next=6 for min_code=2)
+    (
+      "invalid_code_gt_next",
+      Bytes::from_array([
+        b'G', b'I', b'F', b'8', b'9', b'a', 2, 0, 2, 0, 0x80, 0, 0,
+        255, 0, 0, 0, 255, 0,
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+        2, 2, 0x3C, 0x00, 0, 0x3B,
+      ]),
+    ),
+  ]
+  for pair in edge_gifs {
+    let (label, g) = pair
+    assert_gif_parity(g, "edge \{label}")
   }
 }
 

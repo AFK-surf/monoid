@@ -65,6 +65,35 @@ public final class RawPremulTest {
         int[] s4 = RawPremul.targetSize(200, 100, 0);
         check(s4[0] == 200 && s4[1] == 100, "maxPx<=0 passthrough");
 
+        // Area-averaging downscale: constant color + 4x 1px line preservation (matches raw_premul_test.c)
+        byte[] solid = makeBuf(8, 4, 8 * 4 * 4);
+        for (int i = 0; i < 8 * 4; i++) {
+            int o = 16 + i * 4;
+            solid[o] = 100; solid[o + 1] = 50; solid[o + 2] = 25; solid[o + 3] = (byte) 128;
+        }
+        byte[] solidOut = RawPremul.downscale(solid, 16, 8, 4, 4, 2);
+        for (int i = 0; i < 4 * 2; i++) {
+            int o = i * 4;
+            check((solidOut[o] & 0xFF) == 100 && (solidOut[o + 1] & 0xFF) == 50
+                    && (solidOut[o + 2] & 0xFF) == 25 && (solidOut[o + 3] & 0xFF) == 128,
+                    "solid downscale");
+        }
+        byte[] lines = makeBuf(16, 4, 16 * 4 * 4);
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 16; x += 4) {
+                int o = 16 + (y * 16 + x) * 4;
+                lines[o] = (byte) 255; lines[o + 1] = (byte) 255;
+                lines[o + 2] = (byte) 255; lines[o + 3] = (byte) 255;
+            }
+        }
+        byte[] linesOut = RawPremul.downscale(lines, 16, 16, 4, 4, 1);
+        for (int x = 0; x < 4; x++) {
+            int o = x * 4;
+            check((linesOut[o] & 0xFF) == 64 && (linesOut[o + 1] & 0xFF) == 64
+                    && (linesOut[o + 2] & 0xFF) == 64 && (linesOut[o + 3] & 0xFF) == 64,
+                    "4x 1px line preserved");
+        }
+
         System.out.println("RawPremulTest: OK");
     }
 }
