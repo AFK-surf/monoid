@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4aea5e67e](https://github.com/AFK-surf/monoid/commit/4aea5e67e3a9184e63cd82c656bae08e284f700b) fix(cloud): bound outbox SQL parameters in Directo | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [c97d49e05](https://github.com/AFK-surf/monoid/commit/c97d49e05cf021d3516201d72e72e8eafffd1da7) fix(core): handle Windows drives, case-insensitive | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [269c4cba6](https://github.com/AFK-surf/monoid/commit/269c4cba638fbfdaa84cbe18f129aaccf48c7265) fix(ci): strip blank-line Co-authored-by footer in | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [ea56d045a](https://github.com/AFK-surf/monoid/commit/ea56d045a4bcdd8950b5a445dc17d3d004dd2e24) perf(core): batch existing thread reads in Session | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c4362f5f7](https://github.com/AFK-surf/monoid/commit/c4362f5f7427daa525820fb0d22fd5819a23c5b0) fix(station): preserve Slack ordered list numberin | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 | [e196a2778](https://github.com/AFK-surf/monoid/commit/e196a27789a9bbe5a84d0a6138ac178716863e7e) feat(station-main): wire 17 live updates, accounts | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.68 | 120.63 |
 | [258434e6d](https://github.com/AFK-surf/monoid/commit/258434e6dce28924e77455fce7222cb52a75add2) perf(core): open a leading chat without reading it | 2.74 | 3.71 | 15.4 | 38.51 | 59.55 | 33.76 | 69.05 | 103.94 | 133.96 |
-| [063dabbb3](https://github.com/AFK-surf/monoid/commit/063dabbb3797b9316cac9754f27c8f27070ec32b) feat(station-pion): wire Wave 17D-1 all 11 Vault a | 2.74 | 3.71 | 15.4 | 38.51 | 59.55 | 33.76 | 69.05 | 103.94 | 133.96 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4aea5e67e](https://github.com/AFK-surf/monoid/commit/4aea5e67e3a9184e63cd82c656bae08e284f700b) fix(cloud): bound outbox SQL parameters in Directo | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.71 |
 | [c97d49e05](https://github.com/AFK-surf/monoid/commit/c97d49e05cf021d3516201d72e72e8eafffd1da7) fix(core): handle Windows drives, case-insensitive | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.8 |
 | [269c4cba6](https://github.com/AFK-surf/monoid/commit/269c4cba638fbfdaa84cbe18f129aaccf48c7265) fix(ci): strip blank-line Co-authored-by footer in | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.49 |
 | [ea56d045a](https://github.com/AFK-surf/monoid/commit/ea56d045a4bcdd8950b5a445dc17d3d004dd2e24) perf(core): batch existing thread reads in Session | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.49 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c4362f5f7](https://github.com/AFK-surf/monoid/commit/c4362f5f7427daa525820fb0d22fd5819a23c5b0) fix(station): preserve Slack ordered list numberin | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.43 |
 | [e196a2778](https://github.com/AFK-surf/monoid/commit/e196a27789a9bbe5a84d0a6138ac178716863e7e) feat(station-main): wire 17 live updates, accounts | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.72 |
 | [258434e6d](https://github.com/AFK-surf/monoid/commit/258434e6dce28924e77455fce7222cb52a75add2) perf(core): open a leading chat without reading it | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.49 |
-| [063dabbb3](https://github.com/AFK-surf/monoid/commit/063dabbb3797b9316cac9754f27c8f27070ec32b) feat(station-pion): wire Wave 17D-1 all 11 Vault a | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.8 |
