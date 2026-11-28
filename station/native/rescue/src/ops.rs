@@ -592,6 +592,184 @@ fn handle_config_patch(ctx: &OpsContext, args: &Value) -> OpOutcome {
     )
 }
 
+fn path_matches_data_subdir(candidate: &str, data_dir: &Path, subdirs: &[&str], basenames: &[&str]) -> bool {
+    let cand = Path::new(candidate);
+    let Some(fname) = cand.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if !basenames.iter().any(|b| *b == fname) {
+        return false;
+    }
+    let Some(parent) = cand.parent() else {
+        return false;
+    };
+    let mut roots = vec![data_dir.to_path_buf()];
+    if let Ok(canon) = fs::canonicalize(data_dir) {
+        if canon != data_dir {
+            roots.push(canon);
+        }
+    }
+    let parent_canon = fs::canonicalize(parent).ok();
+    for root in &roots {
+        for sub in subdirs {
+            let expected = root.join(sub);
+            if parent == expected {
+                return true;
+            }
+            if let Some(pc) = &parent_canon {
+                if *pc == expected {
+                    return true;
+                }
+                if let Ok(ec) = fs::canonicalize(&expected) {
+                    if *pc == ec {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn verify_front_cmdline(data_dir: &Path, exe: Option<&str>, argv: &[String]) -> Result<(), String> {
+    let exe_ok = exe
+        .map(|p| {
+            path_matches_data_subdir(
+                p,
+                data_dir,
+                &["app/station", "app.old/station"],
+                &["stillfail-pion", "stillfail-reader"],
+            )
+        })
+        .unwrap_or(false);
+    let argv0_ok = argv
+        .first()
+        .map(|p| {
+            path_matches_data_subdir(
+                p,
+                data_dir,
+                &["app/station", "app.old/station"],
+                &["stillfail-pion", "stillfail-reader"],
+            )
+        })
+        .unwrap_or(false);
+    let has_builder_mesh = argv
+        .windows(2)
+        .any(|w| w[0] == "--builder" && w[1] == "mesh");
+    if !(exe_ok || argv0_ok) || !has_builder_mesh {
+        return Err(format!(
+            "process identity mismatch for front (exe={exe:?}, argv={argv:?})"
+        ));
+    }
+    // If --socket is present, ensure it points to this data_dir's run/front.sock.
+    if let Some(pos) = argv.iter().position(|a| a == "--socket") {
+        if let Some(sock) = argv.get(pos + 1) {
+            if !path_matches_data_subdir(sock, data_dir, &["run"], &["front.sock"]) {
+                return Err(format!(
+                    "process identity mismatch for front socket (socket={sock})"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(unix, test))]
+fn verify_station_cmdline(data_dir: &Path, exe: Option<&str>, argv: &[String]) -> Result<(), String> {
+    let pion_ok = exe
+        .into_iter()
+        .chain(argv.first().map(String::as_str))
+        .any(|p| {
+            path_matches_data_subdir(
+                p,
+                data_dir,
+                &["app/station", "app.old/station", "app/bin", "app.old/bin"],
+                &["stillfail-station-pion"],
+            )
+        });
+    if pion_ok {
+        return Ok(());
+    }
+    let is_node = exe
+        .into_iter()
+        .chain(argv.first().map(String::as_str))
+        .any(|p| Path::new(p).file_name().and_then(|s| s.to_str()) == Some("node"));
+    if is_node {
+        let mut prefixes = vec![
+            data_dir.join("app/station").to_string_lossy().into_owned(),
+            data_dir.join("app.old/station").to_string_lossy().into_owned(),
+        ];
+        if let Ok(canon) = fs::canonicalize(data_dir) {
+            prefixes.push(canon.join("app/station").to_string_lossy().into_owned());
+            prefixes.push(canon.join("app.old/station").to_string_lossy().into_owned());
+        }
+        let runs_station = argv
+            .iter()
+            .skip(1)
+            .any(|arg| prefixes.iter().any(|pre| arg.starts_with(pre)));
+        if runs_station {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "process identity mismatch for station (exe={exe:?}, argv={argv:?})"
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn read_pid_identity(pid: i32) -> Result<(Option<String>, Vec<String>), String> {
+    let exe = fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| {
+        let s = p.to_string_lossy();
+        s.strip_suffix(" (deleted)").unwrap_or(&s).to_string()
+    });
+    let raw = fs::read(format!("/proc/{pid}/cmdline"))
+        .map_err(|e| format!("failed to read /proc/{pid}/cmdline: {e}"))?;
+    let argv: Vec<String> = raw
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    if argv.is_empty() && exe.is_none() {
+        return Err(format!("empty process identity for pid {pid}"));
+    }
+    Ok((exe, argv))
+}
+
+#[cfg(target_os = "macos")]
+fn read_pid_identity(pid: i32) -> Result<(Option<String>, Vec<String>), String> {
+    unsafe extern "C" {
+        fn proc_pidpath(pid: libc::c_int, buffer: *mut libc::c_void, buffersize: u32) -> libc::c_int;
+    }
+    let mut buf = vec![0u8; 4096];
+    let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let exe = if n > 0 {
+        let s = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+        if s.is_empty() { None } else { Some(s) }
+    } else {
+        None
+    };
+    let out = std::process::Command::new("ps")
+        .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
+        .output()
+        .map_err(|e| format!("ps failed for pid {pid}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("ps could not inspect pid {pid}"));
+    }
+    let line = String::from_utf8_lossy(&out.stdout);
+    let argv: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+    if argv.is_empty() && exe.is_none() {
+        return Err(format!("empty process identity for pid {pid}"));
+    }
+    Ok((exe, argv))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn read_pid_identity(pid: i32) -> Result<(Option<String>, Vec<String>), String> {
+    Err(format!(
+        "refusing to signal pid {pid}: process identity verification unsupported on this platform"
+    ))
+}
+
 async fn handle_kill_front(ctx: &OpsContext) -> OpOutcome {
     let pid_path = ctx.data_dir.join("run/front.pid");
     let Some(pid) = read_trimmed(&pid_path).and_then(|s| s.parse::<i32>().ok()) else {
@@ -606,6 +784,17 @@ async fn handle_kill_front(ctx: &OpsContext) -> OpOutcome {
             Some(format!("front pid {pid} already dead")),
             None,
         );
+    }
+    match read_pid_identity(pid)
+        .and_then(|(exe, argv)| verify_front_cmdline(&ctx.data_dir, exe.as_deref(), &argv))
+    {
+        Ok(()) => {}
+        Err(reason) => {
+            return OpOutcome::err(
+                format!("refusing to kill front pid {pid}: {reason}"),
+                Some(format!("refused kill_front pid {pid}: identity mismatch")),
+            );
+        }
     }
     #[cfg(unix)]
     {
@@ -704,6 +893,9 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
         #[cfg(unix)]
         if let Some(p) = pid {
             if p > 0 && p as u32 != std::process::id() && pid_alive(p) {
+                read_pid_identity(p)
+                    .and_then(|(exe, argv)| verify_station_cmdline(&ctx.data_dir, exe.as_deref(), &argv))
+                    .map_err(|reason| format!("refusing to signal station pid {p}: {reason}"))?;
                 unsafe {
                     libc::kill(p, libc::SIGTERM);
                 }
@@ -943,6 +1135,62 @@ mod tests {
         assert!(to.head.ok);
         assert_eq!(to.head.result.unwrap()["timedOut"], true);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_pid_identity_helpers() {
+        let (dir, _ctx) = temp_ctx("pidid");
+        let front_bin = dir.join("app/station/stillfail-pion").to_string_lossy().into_owned();
+        let sock = dir.join("run/front.sock").to_string_lossy().into_owned();
+        assert!(verify_front_cmdline(
+            &dir,
+            Some(&front_bin),
+            &[front_bin.clone(), "--builder".into(), "mesh".into(), "--socket".into(), sock.clone()],
+        )
+        .is_ok());
+        // Wrong builder must be refused.
+        assert!(verify_front_cmdline(
+            &dir,
+            Some(&front_bin),
+            &[front_bin.clone(), "--builder".into(), "read".into()],
+        )
+        .is_err());
+        // Unrelated binary must be refused.
+        assert!(verify_front_cmdline(&dir, Some("/bin/sleep"), &["sleep".into(), "30".into()]).is_err());
+
+        let station_bin = dir.join("app/station/stillfail-station-pion").to_string_lossy().into_owned();
+        assert!(verify_station_cmdline(&dir, Some(&station_bin), &[station_bin.clone(), "run".into()]).is_ok());
+        let node_entry = dir.join("app/station/dist/main.js").to_string_lossy().into_owned();
+        assert!(verify_station_cmdline(&dir, Some("/usr/bin/node"), &["node".into(), node_entry]).is_ok());
+        assert!(verify_station_cmdline(&dir, Some("/bin/sleep"), &["sleep".into(), "30".into()]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_front_refuses_unrelated_pid() {
+        let (dir, ctx) = temp_ctx("killrefuse");
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let cpid = child.id().unwrap() as i32;
+        fs::write(dir.join("run/front.pid"), format!("{cpid}\n")).unwrap();
+
+        let res = dispatch(
+            &ctx,
+            RequestHead { op: "control.kill_front".into(), args: json!({}), body_len: 0 },
+            vec![],
+        )
+        .await;
+        assert!(!res.head.ok, "unrelated pid must not be killed");
+        assert!(
+            res.head.error.as_deref().unwrap_or("").contains("identity mismatch"),
+            "unexpected error: {:?}",
+            res.head.error
+        );
+        assert!(pid_alive(cpid), "unrelated child must still be alive");
+
+        let _ = child.kill().await;
+        let _ = child.wait().await;
         let _ = fs::remove_dir_all(&dir);
     }
 }
