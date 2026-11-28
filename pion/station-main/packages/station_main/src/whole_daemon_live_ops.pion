@@ -12,6 +12,7 @@
 import "base_codec"
 import "builders_core"
 import "host_shim"
+import "http1"
 import "nodepath"
 import "station_api"
 import "station_cli"
@@ -26,6 +27,9 @@ import "station_whole"
 /// Disjoint `MuxToken::Tagged` kinds on `ctx.mux_role` for non-blocking live admin HTTP ops.
 pub let LIVE_OP_TOK_HTTP_OPEN : Int = 5210
 pub let LIVE_OP_TOK_HTTP_READ : Int = 5211
+/// Pre-allocated disjoint `MuxToken::Tagged` kinds (`5320..5329`) for Wave 17E-4C Accounts HTTP ops.
+pub let ACCOUNTS_TOK_HTTP_OPEN : Int = 5320
+pub let ACCOUNTS_TOK_HTTP_READ : Int = 5321
 
 /// Dynamic platform string matching release manifest keys (`darwin-arm64`, `linux-x64`, `linux-arm64`, `win32-x64`).
 pub fn live_current_platform(os_name : String, arch_name : String) -> String {
@@ -48,6 +52,14 @@ pub enum AsyncAdminOpKind {
   UpdatesInstall(String, Option[String], String)
   CopiesS3Test(station_replica::NormalizedS3Target)
   ProfileCreateKeyed(String, Option[String], Option[String], Option[String], String, Option[String], String, String, Bool)
+  /// `(profile_id, provider_kind, include_resets, generation, req_seq, retried_refresh, cred_path_opt, refresh_token_opt, is_refresh_step)`
+  ProfileQuota(String, String, Bool, Int64, Int64, Bool, Option[String], Option[String], Bool)
+  /// `(profile_id, base_url, token, generation, req_seq, step, payload_str, tier_plan_opt, summary_json_opt)`
+  /// step 0: POST loadCodeAssist; step 1: POST retrieveUserQuotaSummary; step 2: POST fetchAvailableModels
+  ProfileAgyQuota(String, String, String, Int64, Int64, Int, String, Option[String], Option[String])
+  /// `(profile_id, runtime, base_url, token, idem_key, reset_kind, step, carried, req_seq, cred_path_opt, refresh_token_opt, retried_refresh, resume_step)`
+  /// step 0: Claude GET usage -> claim; step 1: Claude GET profile -> org; step 2: POST reset; step 3: GET usage refresh; step 99: OAuth refresh -> resume_step
+  ProfileResetQuota(String, String, String, String, String, Option[String], Int, Option[String], Int64, Option[String], Option[String], Bool, Int)
   WorkspaceJoin(Int64)
   ProjectRenameMerge(Int64)
 }
@@ -60,6 +72,9 @@ pub struct AsyncAdminHttpState {
   pub mut op : AsyncAdminOpKind
   pub viewer : station_api::Viewer
   pub lang : station_api::Lang
+  pub tok_open : Int
+  pub tok_read : Int
+  pub mut inflight_call_id : Int64
   pub mut stream_id : Option[Int]
   pub mut status : Int
   pub body_chunks : Array[Bytes]
@@ -418,13 +433,19 @@ fn start_async_http_stream(
   max_bytes : Int,
   timeout_ms : Int64,
   idem_claim : Option[(String, String)],
+  tok_open : Int = LIVE_OP_TOK_HTTP_OPEN,
+  tok_read : Int = LIVE_OP_TOK_HTTP_READ,
 ) -> AsyncAdminHttpState {
-  let open_tok = match op {
+  let eff_tok_open = match op {
     AsyncAdminOpKind::UpdatesInstall(_, _, _) => W17E4D_TOK_UPDATE_FEED_OPEN
-    _ => LIVE_OP_TOK_HTTP_OPEN
+    _ => tok_open
   }
-  let _ = ctx.mux_role.call_async_raw(
-    builders_core::MuxToken::Tagged(0, open_tok, sid),
+  let eff_tok_read = match op {
+    AsyncAdminOpKind::UpdatesInstall(_, _, _) => W17E4D_TOK_UPDATE_FEED_READ
+    _ => tok_read
+  }
+  let call_id = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, eff_tok_open, sid),
     "stream.open",
     live_build_stream_open_args(http_method, url, headers, timeout_ms),
     body_opt,
@@ -437,6 +458,9 @@ fn start_async_http_stream(
     op: op,
     viewer: viewer,
     lang: lang,
+    tok_open: eff_tok_open,
+    tok_read: eff_tok_read,
+    inflight_call_id: call_id,
     stream_id: None,
     status: 0,
     body_chunks: [],
@@ -447,8 +471,1179 @@ fn start_async_http_stream(
   }
 }
 
-/// Close any open `stream.open` handle and abort any in-flight idempotency claim when an admin stream
-/// disconnects, times out, or shuts down.
+fn live_strip_trailing_slash(s : String) -> String {
+  let mut out = s.trim()
+  while out.length() > 0 && out.ends_with("/") {
+    out = out.slice(0, out.length() - 1)
+  }
+  out
+}
+
+let CLAUDE_OAUTH_CLIENT_ID : String = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+let CLAUDE_OAUTH_MARGIN_MS : Int64 = 300000L
+let MAX_CRED_FILE_BYTES : Int = 262144
+
+fn live_anthropic_base() -> String {
+  match station_sys::env_get("STILLFAIL_ANTHROPIC_API") {
+    Some(v) if v.trim().length() > 0 => live_strip_trailing_slash(v)
+    _ => "https://api.anthropic.com"
+  }
+}
+
+fn live_claude_token_url() -> String {
+  match station_sys::env_get("STILLFAIL_ANTHROPIC_API") {
+    Some(v) if v.trim().length() > 0 => live_strip_trailing_slash(v) + "/v1/oauth/token"
+    _ => "https://platform.claude.com/v1/oauth/token"
+  }
+}
+
+/// Immediately re-project every active SSE stream on `aconn` when its effective role changes
+/// (Wave 17E-4C R3 P1-1): clears stale privileged outbox frames so a downgraded manager NEVER
+/// receives login URLs or one-time codes on an already-open `/events` stream.
+pub fn sync_conn_sse_role(
+  st : WholeRuntimeState,
+  aconn : AdminConnState,
+  sess : station_mesh::MemberSession,
+) -> Unit {
+  let eff_role = if aconn.effective_role.length() > 0 { aconn.effective_role } else { sess.role }
+  let is_home = sess.workspace == st.core.config.home_workspace
+  let next_viewer = station_api::Viewer::{
+    email: sess.email,
+    sub: sess.user_sub,
+    name: sess.email,
+    workspace: sess.workspace,
+    home: is_home,
+    role: eff_role,
+    device: Some(sess.device_id),
+    lock_base: aconn.lock_base,
+    lock_proof: aconn.lock_proof,
+  }
+  let sids = st.admin_streams.keys()
+  for i in 0..<sids.length() {
+    match st.admin_streams.get(sids[i]) {
+      Some(astream) if astream.conn_id == aconn.conn_id => match astream.mode {
+        AdminStreamMode::SseStreaming(cid) => {
+          let _ = st.core.api.events.update_client_viewer(cid, next_viewer)
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+}
+
+fn live_next_quota_seq(st : WholeRuntimeState, profile_id : String) -> Int64 {
+  let prev = match st.quota_req_seq.get(profile_id) { Some(s) => s, None => 0L }
+  let next = prev + 1L
+  st.quota_req_seq.set(profile_id, next)
+  next
+}
+
+fn live_can_apply_quota_seq(st : WholeRuntimeState, profile_id : String, req_seq : Int64) -> Bool {
+  let applied = match st.quota_applied_seq.get(profile_id) { Some(s) => s, None => 0L }
+  req_seq >= applied
+}
+
+fn live_mark_quota_seq_applied(st : WholeRuntimeState, profile_id : String, req_seq : Int64) -> Unit {
+  let prev = match st.quota_applied_seq.get(profile_id) { Some(s) => s, None => 0L }
+  if req_seq > prev {
+    st.quota_applied_seq.set(profile_id, req_seq)
+  }
+}
+
+/// Trigger a non-blocking post-login background quota refresh (`afterSignIn` parity, Wave 17E-4C R3 P1-6).
+pub fn trigger_post_login_profile_quota(ctx : DaemonCtx, st : WholeRuntimeState, profile_id : String) -> Unit {
+  let raw_cfg = ctx.config_file.raw()
+  let entry = match live_find_profile_by_id(raw_cfg, profile_id) {
+    Some(e) => e
+    None => return
+  }
+  if live_json_bool_f(entry, "enabled") == Some(false) {
+    return
+  }
+  let acc_kind = match base_codec::json_get(entry, "access") {
+    Some(acc) => match live_json_str_f(acc, "kind") { Some(k) => k, None => "" }
+    None => ""
+  }
+  let rt = match live_json_str_f(entry, "runtime") { Some(r) => r, None => "" }
+  if acc_kind != "subscription" || (rt != "claude" && rt != "codex") {
+    return
+  }
+  let bg_sid = st.next_bg_sid()
+  let cur_gen = match st.quota_generations.get(profile_id) { Some(g) => g, None => 0L }
+  let req_seq = live_next_quota_seq(st, profile_id)
+  let dummy_viewer = station_api::Viewer::{
+    email: "station@local",
+    sub: "station",
+    name: "station",
+    workspace: st.core.config.home_workspace,
+    home: true,
+    role: "owner",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+  if rt == "claude" {
+    match live_read_claude_creds(ctx, entry, profile_id) {
+      Some((tok, rtok_opt, _exp, cred_path)) => {
+        let ver = live_claude_version(ctx, st)
+        let base = live_anthropic_base()
+        let path = if ver.is_some() { "/api/oauth/usage?at_wall=1" } else { "/api/oauth/usage" }
+        let async_st = start_async_http_stream(
+          ctx, bg_sid, -1L, "POST", "/profiles/" + profile_id + "/quota",
+          AsyncAdminOpKind::ProfileQuota(profile_id, "claude", ver.is_some(), cur_gen, req_seq, false, Some(cred_path), rtok_opt, false),
+          dummy_viewer, station_api::Lang::En,
+          "GET", base + path, live_claude_headers(tok, ver), None,
+          65536, 15000L, None,
+          tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+        )
+        st.admin_streams.set(bg_sid, AdminStreamState::{
+          sid: bg_sid,
+          conn_id: -1L,
+          remote_id: "post-login",
+          is_front: false,
+          mode: AdminStreamMode::WaitingAsyncOp(async_st),
+          rx_buf: Bytes::new(0),
+          last_sse_ping_ms: 0L,
+        })
+      }
+      None => ()
+    }
+  } else {
+    match live_read_codex_tokens(ctx, entry, profile_id) {
+      Some((tok, acct_opt)) => {
+        let hdrs : Array[(String, String)] = [
+          ("authorization", "Bearer " + tok),
+          ("user-agent", "codex_cli_rs"),
+        ]
+        match acct_opt {
+          Some(a) => hdrs.push(("chatgpt-account-id", a))
+          None => ()
+        }
+        let async_st = start_async_http_stream(
+          ctx, bg_sid, -1L, "POST", "/profiles/" + profile_id + "/quota",
+          AsyncAdminOpKind::ProfileQuota(profile_id, "codex", false, cur_gen, req_seq, false, None, None, false),
+          dummy_viewer, station_api::Lang::En,
+          "GET", "https://chatgpt.com/backend-api/wham/usage", hdrs, None,
+          65536, 15000L, None,
+          tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+        )
+        st.admin_streams.set(bg_sid, AdminStreamState::{
+          sid: bg_sid,
+          conn_id: -1L,
+          remote_id: "post-login",
+          is_front: false,
+          mode: AdminStreamMode::WaitingAsyncOp(async_st),
+          rx_buf: Bytes::new(0),
+          last_sse_ping_ms: 0L,
+        })
+      }
+      None => ()
+    }
+  }
+}
+
+/// Installed Claude Code CLI version using `st.core.updates.find_runtime("claude")` (1:1 with Node
+/// `sessions/agents.ts:746`), falling back to `<data>/updates.json` when `updates.runtimes` is not yet populated.
+/// Returns `None` if unknown (disables resets -> quota uses `/api/oauth/usage`, reset returns 503).
+fn live_claude_version(ctx : DaemonCtx, st : WholeRuntimeState) -> Option[String] {
+  match station_sys::env_get("STILLFAIL_CLAUDE_VERSION") {
+    Some(v) if v.trim().length() > 0 => return Some(v.trim())
+    _ => ()
+  }
+  match st.core.updates.find_runtime("claude") {
+    Some(rt) => match rt.version {
+      Some(v) if v.trim().length() > 0 => return Some(v.trim())
+      _ => ()
+    }
+    None => ()
+  }
+  let upd_path = nodepath::join(ctx.sep, [ctx.data, "updates.json"])
+  match live_read_cred_file_capped(upd_path) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "runtimes") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            if live_json_str_f(xs[i], "id") == Some("claude") {
+              match live_json_str_f(xs[i], "version") {
+                Some(v) if v.trim().length() > 0 => return Some(v.trim())
+                _ => ()
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  None
+}
+
+fn live_claude_headers(token : String, version_opt : Option[String]) -> Array[(String, String)] {
+  let hdrs : Array[(String, String)] = [
+    ("authorization", "Bearer " + token),
+    ("anthropic-beta", "oauth-2025-04-20"),
+  ]
+  match version_opt {
+    Some(v) if v.length() > 0 => hdrs.push(("user-agent", "claude-cli/" + v + " (external, cli)"))
+    _ => ()
+  }
+  hdrs
+}
+
+fn live_profile_home_path(ctx : DaemonCtx, entry : base_codec::Json, id : String) -> String {
+  let raw_home = match live_json_str_f(entry, "home") {
+    Some(h) if h.trim().length() > 0 => h.trim()
+    _ => "homes/" + id
+  }
+  if raw_home.starts_with("/") || (raw_home.length() >= 2 && raw_home.code_unit_at(1) == 58) {
+    raw_home
+  } else {
+    nodepath::join(ctx.sep, [ctx.data, raw_home])
+  }
+}
+
+/// Read a small regular credential file safely via C-level `sts_read_file_strict_capped` (O_NONBLOCK
+/// regular-file-only + hard 256 KiB cap enforced BEFORE allocation and inside the read loop).
+fn live_read_cred_file_capped(path : String) -> Option[String] {
+  match station_sys::read_file_strict_capped(path, MAX_CRED_FILE_BYTES.to_int64()) {
+    Ok(b) if b.length() > 0 => Some(b.to_string())
+    _ => None
+  }
+}
+
+/// Resolve Kimi Code access token 1:1 with Node `station/src/accounts/quota.ts:299` & `profiles.ts:36`:
+/// - `kimiSignedIn(profile)` (`access.login === true`): read ONLY `<home>/kimi-code.json` (`access`) or `<home>/kimi-code.token` (never fall back to `access.key`).
+/// - Otherwise (API key profile): use ONLY `access.key` (never read disk token files).
+fn live_read_kimi_token(ctx : DaemonCtx, entry : base_codec::Json, id : String, fallback_key : String) -> String {
+  let signed_in = match base_codec::json_get(entry, "access") {
+    Some(acc) => live_json_bool_f(acc, "login") == Some(true)
+    None => false
+  }
+  if !signed_in {
+    return fallback_key
+  }
+  let home = live_profile_home_path(ctx, entry, id)
+  let kimi_json = nodepath::join(ctx.sep, [home, "kimi-code.json"])
+  match live_read_cred_file_capped(kimi_json) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => match live_json_str_f(j, "access") {
+        Some(tok) if tok.trim().length() > 0 => return tok.trim()
+        _ => ()
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let kimi_tok = nodepath::join(ctx.sep, [home, "kimi-code.token"])
+  match live_read_cred_file_capped(kimi_tok) {
+    Some(raw) if raw.trim().length() > 0 => return raw.trim()
+    _ => ()
+  }
+  ""
+}
+
+/// Read Claude OAuth credentials (`accessToken`, `refreshToken`, `expiresAt`, `credPath`), respecting
+/// `CLAUDE_CONFIG_DIR` for machine profiles and enforcing a 256 KiB regular-file read cap.
+fn live_read_claude_creds(
+  ctx : DaemonCtx,
+  entry : base_codec::Json,
+  id : String,
+) -> Option[(String, Option[String], Int64, String)] {
+  let is_machine = live_json_bool_f(entry, "machine") == Some(true)
+  let cred_path = if is_machine {
+    match station_sys::env_get("CLAUDE_CONFIG_DIR") {
+      Some(cd) if cd.trim().length() > 0 => nodepath::join(ctx.sep, [cd.trim(), ".credentials.json"])
+      _ => {
+        let home = match station_sys::env_get("HOME") {
+          Some(h) if h.length() > 0 => h
+          _ => match station_sys::env_get("USERPROFILE") { Some(h) => h, None => "." }
+        }
+        nodepath::join(ctx.sep, [home, ".claude", ".credentials.json"])
+      }
+    }
+  } else {
+    nodepath::join(ctx.sep, [live_profile_home_path(ctx, entry, id), ".credentials.json"])
+  }
+  match live_read_cred_file_capped(cred_path) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "claudeAiOauth") {
+        Some(oa) => match live_json_str_f(oa, "accessToken") {
+          Some(tok) if tok.trim().length() > 0 => {
+            let rtok = match live_json_str_f(oa, "refreshToken") {
+              Some(r) if r.trim().length() > 0 => Some(r.trim())
+              _ => None
+            }
+            let exp : Int64 = match base_codec::json_get(oa, "expiresAt") {
+              Some(base_codec::Json::Num(d, _)) if d > 0.0 => d.to_int64()
+              _ => 0L
+            }
+            Some((tok.trim(), rtok, exp, cred_path))
+          }
+          _ => None
+        }
+        None => None
+      }
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    None => None
+  }
+}
+
+fn live_build_claude_refresh_body(cred_path_opt : Option[String], refresh_token : String) -> Bytes {
+  let mut client_id = CLAUDE_OAUTH_CLIENT_ID
+  let mut scope_str : Option[String] = None
+  match cred_path_opt {
+    Some(p) => match live_read_cred_file_capped(p) {
+      Some(raw) => match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "claudeAiOauth") {
+          Some(oa) => {
+            match live_json_str_f(oa, "clientId") {
+              Some(c) if c.trim().length() > 0 => client_id = c.trim()
+              _ => ()
+            }
+            match base_codec::json_get(oa, "scopes") {
+              Some(base_codec::Json::Arr(xs)) => {
+                let sb = StringBuilder::new()
+                let mut cnt = 0
+                for i in 0..<xs.length() {
+                  match xs[i] {
+                    base_codec::Json::Str(s) if s.length() > 0 => {
+                      if cnt > 0 { sb.write_string(" ") }
+                      sb.write_string(s)
+                      cnt = cnt + 1
+                    }
+                    _ => ()
+                  }
+                }
+                if cnt > 0 {
+                  scope_str = Some(sb.to_string())
+                }
+              }
+              _ => ()
+            }
+          }
+          None => ()
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("grant_type", base_codec::json_str("refresh_token")),
+    ("refresh_token", base_codec::json_str(refresh_token)),
+    ("client_id", base_codec::json_str(client_id)),
+  ]
+  match scope_str {
+    Some(sc) => fs.push(("scope", base_codec::json_str(sc)))
+    None => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(fs)).to_bytes()
+}
+
+/// Atomically persist refreshed Claude OAuth credentials with CAS verification on `expected_refresh_token`
+/// (1:1 with Node `oauth.ts:297-315`): if another CLI/process already rotated or re-logged in, never
+/// clobber disk; if atomic write fails, return an explicit error instead of swallowing it.
+fn live_save_refreshed_claude_creds(
+  cred_path_opt : Option[String],
+  expected_refresh_token : String,
+  rejected_access_token : Option[String],
+  access_token : String,
+  expires_in_sec : Int64,
+  new_refresh_opt : Option[String],
+  now_w : Int64,
+) -> Result[String, String] {
+  let path = match cred_path_opt {
+    Some(p) if p.length() > 0 => p
+    _ => return Ok(access_token)
+  }
+  let raw = match live_read_cred_file_capped(path) {
+    Some(s) => s
+    None => return Err("failed to re-read Claude credentials before save")
+  }
+  let root = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => return Err("Claude credentials JSON unreadable before save")
+  }
+  // CAS check: verify disk `refreshToken` still matches `expected_refresh_token`.
+  let mut disk_rt = ""
+  let mut disk_at = ""
+  for i in 0..<root.length() {
+    if root[i].0 == "claudeAiOauth" {
+      match live_json_str_f(root[i].1, "refreshToken") {
+        Some(s) => disk_rt = s.trim()
+        None => ()
+      }
+      match live_json_str_f(root[i].1, "accessToken") {
+        Some(s) => disk_at = s.trim()
+        None => ()
+      }
+    }
+  }
+  if expected_refresh_token.length() > 0 && disk_rt != expected_refresh_token {
+    // Another process rotated credentials or user signed in again: never overwrite!
+    let differs = match rejected_access_token {
+      Some(rej) => disk_at.length() > 0 && disk_at != rej
+      None => disk_at.length() > 0
+    }
+    if differs {
+      return Ok(disk_at)
+    }
+    return Err("Claude credentials changed during refresh")
+  }
+  let new_root : Array[(String, base_codec::Json)] = []
+  let mut updated = false
+  for i in 0..<root.length() {
+    let (k, v) = root[i]
+    if k == "claudeAiOauth" {
+      match v {
+        base_codec::Json::Obj(ofs) => {
+          let next_oa : Array[(String, base_codec::Json)] = []
+          let mut has_exp = false
+          let mut has_rt = false
+          for oi in 0..<ofs.length() {
+            let (ok, ov) = ofs[oi]
+            if ok == "accessToken" {
+              next_oa.push((ok, base_codec::json_str(access_token)))
+            } else if ok == "expiresAt" {
+              has_exp = true
+              next_oa.push((ok, base_codec::json_int64(now_w + expires_in_sec * 1000L)))
+            } else if ok == "refreshToken" {
+              has_rt = true
+              match new_refresh_opt {
+                Some(nr) if nr.length() > 0 => next_oa.push((ok, base_codec::json_str(nr)))
+                _ => next_oa.push((ok, ov))
+              }
+            } else {
+              next_oa.push((ok, ov))
+            }
+          }
+          if !has_exp {
+            next_oa.push(("expiresAt", base_codec::json_int64(now_w + expires_in_sec * 1000L)))
+          }
+          if !has_rt {
+            match new_refresh_opt {
+              Some(nr) if nr.length() > 0 => next_oa.push(("refreshToken", base_codec::json_str(nr)))
+              _ => ()
+            }
+          }
+          new_root.push((k, base_codec::json_obj(next_oa)))
+          updated = true
+        }
+        _ => new_root.push((k, v))
+      }
+    } else {
+      new_root.push((k, v))
+    }
+  }
+  if !updated {
+    return Err("Claude credentials missing claudeAiOauth object")
+  }
+  let encoded = base_codec::json_stringify(base_codec::json_obj(new_root)).to_bytes()
+  if !station_sys::write_file_atomic(path, encoded, mode=384) {
+    return Err("failed to save refreshed Claude credentials")
+  }
+  Ok(access_token)
+}
+
+/// Parse mtime in ms from `station_sys::stat_raw` (`size:mtime_ms:mode:kind`).
+fn live_stat_mtime_ms(raw : String) -> Int64 {
+  let parts = raw.split(":")
+  if parts.length() < 2 {
+    return 0L
+  }
+  let s = parts[1].trim()
+  if s.length() == 0 {
+    return 0L
+  }
+  let mut v = 0L
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 {
+      return 0L
+    }
+    v = v * 10L + (c - 48).to_int64()
+  }
+  v
+}
+
+/// Directory path of Claude Code's `.oauth_refresh.lock` beside `.credentials.json` (`oauth.ts:247`).
+fn live_claude_refresh_lock_dir(cred_path : String) -> String {
+  let sep = if cred_path.contains("\\") { "\\" } else { "/" }
+  let dir = nodepath::dirname(sep, cred_path)
+  nodepath::join(sep, [dir, ".oauth_refresh.lock"])
+}
+
+/// Single-flight + Claude Code `.oauth_refresh.lock` mkdir-lock helper (Node `oauth.ts:245-370`).
+/// Returns:
+/// - `1`: acquired lock as owner (`owners[0] == sid`) — caller should send the OAuth refresh POST.
+/// - `0`: another in-flight station request already owns the refresh for `cred_path` — `sid` was queued as a waiter and will be resumed with the shared refresh result!
+/// - `-1`: external CLI holds `.oauth_refresh.lock` (fresh < 60s) — cannot refresh right now.
+fn live_try_lock_claude_refresh(st : WholeRuntimeState, cred_path_opt : Option[String], sid : Int64) -> Int {
+  match cred_path_opt {
+    Some(p) if p.length() > 0 => {
+      match st.claude_refresh_inflight.get(p) {
+        Some(owners) if owners.length() > 0 => {
+          if owners[0] == sid {
+            return 1
+          }
+          let mut exists = false
+          for i in 0..<owners.length() {
+            if owners[i] == sid {
+              exists = true
+              break
+            }
+          }
+          if !exists {
+            owners.push(sid)
+          }
+          return 0
+        }
+        _ => ()
+      }
+      let lock_dir = live_claude_refresh_lock_dir(p)
+      let mut got_fs = station_sys::mkdir_exclusive(lock_dir)
+      if !got_fs {
+        match station_sys::stat_raw(lock_dir) {
+          Some(sr) => {
+            let mtime = live_stat_mtime_ms(sr)
+            if mtime > 0L && (host_shim::wall_ms() - mtime) > 60000L {
+              let _ = station_sys::rmdir(lock_dir)
+              got_fs = station_sys::mkdir_exclusive(lock_dir)
+            }
+          }
+          None => {
+            got_fs = station_sys::mkdir_exclusive(lock_dir)
+          }
+        }
+      }
+      if !got_fs {
+        return -1
+      }
+      st.claude_refresh_inflight.set(p, [sid])
+      1
+    }
+    _ => 1
+  }
+}
+
+/// Release Claude OAuth refresh lock AFTER atomic disk write completes, and wake any single-flight
+/// queued waiters (`owners[1..]`) with the shared refresh result (`Ok(new_tok)` or `Err(detail)`).
+fn live_finish_claude_refresh_lock(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  cred_path_opt : Option[String],
+  sid : Int64,
+  outcome_opt : Option[Result[String, String]],
+) -> Unit {
+  let p = match cred_path_opt {
+    Some(path) if path.length() > 0 => path
+    _ => return
+  }
+  let waiters : Array[Int64] = []
+  match st.claude_refresh_inflight.get(p) {
+    Some(owners) if owners.length() > 0 => {
+      if owners[0] == sid {
+        for i in 1..<owners.length() {
+          waiters.push(owners[i])
+        }
+        st.claude_refresh_inflight.remove(p)
+        let _ = station_sys::rmdir(live_claude_refresh_lock_dir(p))
+      } else {
+        // Removing a cancelled waiter without disturbing the active owner.
+        let kept : Array[Int64] = []
+        for i in 0..<owners.length() {
+          if owners[i] != sid {
+            kept.push(owners[i])
+          }
+        }
+        st.claude_refresh_inflight.set(p, kept)
+      }
+    }
+    _ => ()
+  }
+  if waiters.length() == 0 {
+    return
+  }
+  let ver = live_claude_version(ctx, st)
+  let base = live_anthropic_base()
+  let usage_path = if ver.is_some() { "/api/oauth/usage?at_wall=1" } else { "/api/oauth/usage" }
+  for wi in 0..<waiters.length() {
+    let wsid = waiters[wi]
+    match st.admin_streams.get(wsid) {
+      Some(astream) => match astream.mode {
+        AdminStreamMode::WaitingAsyncOp(wstate) => match outcome_opt {
+          Some(Ok(new_tok)) => match wstate.op {
+            AsyncAdminOpKind::ProfileQuota(pid, _, _, g, rseq, _, cp, rtok, _) => {
+              continue_async_http_step(
+                ctx, wstate,
+                AsyncAdminOpKind::ProfileQuota(pid, "claude", ver.is_some(), g, rseq, true, cp, rtok, false),
+                "GET", base + usage_path, live_claude_headers(new_tok, ver), None,
+              )
+            }
+            AsyncAdminOpKind::ProfileResetQuota(pid, rt, burl, _, ikey, rkind, _, carried, rseq, cp, rtok, _, rstep) => {
+              if rstep == 1 {
+                continue_async_http_step(
+                  ctx, wstate,
+                  AsyncAdminOpKind::ProfileResetQuota(pid, rt, burl, new_tok, ikey, rkind, 1, carried, rseq, cp, rtok, true, 1),
+                  "GET", burl + "/api/oauth/profile", live_claude_headers(new_tok, ver), None,
+                )
+              } else {
+                continue_async_http_step(
+                  ctx, wstate,
+                  AsyncAdminOpKind::ProfileResetQuota(pid, rt, burl, new_tok, ikey, rkind, 0, None, rseq, cp, rtok, true, 0),
+                  "GET", burl + "/api/oauth/usage?at_wall=1", live_claude_headers(new_tok, ver), None,
+                )
+              }
+            }
+            _ => ()
+          }
+          Some(Err(detail)) => {
+            astream.mode = AdminStreamMode::Done
+            let resp = finish_idem_claim(st, wstate, station_api::json_error(502, detail))
+            if wsid < 0L {
+              st.admin_streams.remove(wsid)
+            } else {
+              let head_b = encode_admin_head_line(resp.status, resp.headers, Some(resp.body.length().to_int64()))
+              ctx.write_peer_http_chunk(wsid, head_b)
+              if resp.body.length() > 0 {
+                ctx.write_peer_http_chunk(wsid, resp.body)
+              }
+              ctx.finish_peer_http(wsid)
+            }
+          }
+          None => {
+            astream.mode = AdminStreamMode::Done
+            let resp = finish_idem_claim(st, wstate, station_api::json_error(502, "OAuth refresh cancelled"))
+            if wsid < 0L {
+              st.admin_streams.remove(wsid)
+            } else {
+              let head_b = encode_admin_head_line(resp.status, resp.headers, Some(resp.body.length().to_int64()))
+              ctx.write_peer_http_chunk(wsid, head_b)
+              if resp.body.length() > 0 {
+                ctx.write_peer_http_chunk(wsid, resp.body)
+              }
+              ctx.finish_peer_http(wsid)
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+}
+
+/// Spawn a detached background (`bg_sid < 0L`) Claude OAuth refresh flight for `cred_path` and queue
+/// `waiter_sid` in `st.claude_refresh_inflight[cred_path]` (R5 P1-4):
+/// - Initiator disconnect or generation change NEVER cancels the in-flight OAuth refresh or CAS write-back.
+/// - On completion, `bg_sid` writes credentials atomically under `.oauth_refresh.lock`, releases the lock,
+///   and wakes every remaining waiter (each waiter independently enforces its own `gen`/`req_seq`/role).
+/// Returns: `true` if `waiter_sid` is now parked awaiting either this new flight or an existing in-flight one;
+/// `false` only if an external CLI holds a fresh `.oauth_refresh.lock`.
+fn live_attach_or_start_claude_refresh(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  profile_id : String,
+  cred_path : String,
+  rtok : String,
+  waiter_sid : Int64,
+) -> Bool {
+  let bg_sid = st.next_bg_sid()
+  let lock_rc = live_try_lock_claude_refresh(st, Some(cred_path), bg_sid)
+  if lock_rc == -1 {
+    return false
+  }
+  if lock_rc == 0 {
+    // Another background flight already owns `cred_path`: queue `waiter_sid` behind it.
+    let _ = live_try_lock_claude_refresh(st, Some(cred_path), waiter_sid)
+    return true
+  }
+  // We acquired the lock as `bg_sid`: append `waiter_sid` as first waiter and start detached POST!
+  match st.claude_refresh_inflight.get(cred_path) {
+    Some(owners) => owners.push(waiter_sid)
+    None => ()
+  }
+  let ver = live_claude_version(ctx, st)
+  let body_b = live_build_claude_refresh_body(Some(cred_path), rtok)
+  let hdrs : Array[(String, String)] = [("content-type", "application/json")]
+  match ver {
+    Some(v) => hdrs.push(("user-agent", "claude-cli/" + v + " (external, cli)"))
+    None => ()
+  }
+  let dummy_viewer = station_api::Viewer::{
+    email: "station@local",
+    sub: "station",
+    name: "station",
+    workspace: st.core.config.home_workspace,
+    home: true,
+    role: "owner",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let bg_state = start_async_http_stream(
+    ctx, bg_sid, -1L, "POST", "/profiles/" + profile_id + "/oauth-refresh",
+    AsyncAdminOpKind::ProfileQuota(profile_id, "claude", ver.is_some(), 0L, 0L, true, Some(cred_path), Some(rtok), true),
+    dummy_viewer, station_api::Lang::En,
+    "POST", live_claude_token_url(), hdrs, Some(body_b),
+    65536, 25000L, None,
+    tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+  )
+  st.admin_streams.set(bg_sid, AdminStreamState::{
+    sid: bg_sid,
+    conn_id: -1L,
+    remote_id: "oauth-refresh",
+    is_front: false,
+    mode: AdminStreamMode::WaitingAsyncOp(bg_state),
+    rx_buf: Bytes::new(0),
+    last_sse_ping_ms: 0L,
+  })
+  true
+}
+
+/// Persist quota in SQLite atomically; NEVER advance `quota_applied_seq` or mark caches dirty on DB error!
+fn live_save_quota_or_err(
+  st : WholeRuntimeState,
+  profile_id : String,
+  q : base_codec::Json,
+  now_w : Int64,
+  req_seq : Int64,
+) -> Result[Unit, station_http::HttpResponse] {
+  match station_whole::save_profile_quota_sql(st.core.store, profile_id, q, now_w) {
+    Ok(_) => {
+      live_mark_quota_seq_applied(st, profile_id, req_seq)
+      st.core.api.hooks.pace_cache.mark_quotas_dirty()
+      st.core.api.events.overview_changed("profiles")
+      Ok(())
+    }
+    Err(e) => Err(station_api::json_error(500, e))
+  }
+}
+
+/// Re-read Claude `.credentials.json` after a failed refresh to see if a concurrent CLI won the race (`oauth.ts:279-281`).
+fn live_reread_usable_claude_token(cred_path_opt : Option[String], rejected_opt : Option[String], now_w : Int64) -> Option[String] {
+  let path = match cred_path_opt { Some(p) if p.length() > 0 => p, _ => return None }
+  match live_read_cred_file_capped(path) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "claudeAiOauth") {
+        Some(oa) => match live_json_str_f(oa, "accessToken") {
+          Some(at) if at.trim().length() > 0 => {
+            let tok = at.trim()
+            let not_rejected = match rejected_opt { Some(r) => tok != r, None => true }
+            let exp : Int64 = match base_codec::json_get(oa, "expiresAt") {
+              Some(base_codec::Json::Num(d, _)) if d > 0.0 => d.to_int64()
+              _ => 0L
+            }
+            if not_rejected && (exp == 0L || (exp - now_w) > CLAUDE_OAUTH_MARGIN_MS) {
+              Some(tok)
+            } else {
+              None
+            }
+          }
+          _ => None
+        }
+        None => None
+      }
+      _ => None
+    }
+    None => None
+  }
+}
+
+fn live_agy_quota_base() -> String {
+  match station_sys::env_get("STILLFAIL_AGY_QUOTA_URL") {
+    Some(v) if v.trim().length() > 0 => live_strip_trailing_slash(v)
+    _ => "https://daily-cloudcode-pa.googleapis.com"
+  }
+}
+
+/// Read Antigravity CLI OAuth access token from `<home>/agy/.gemini/antigravity-cli/antigravity-oauth-token`.
+fn live_read_agy_token(ctx : DaemonCtx, entry : base_codec::Json, id : String) -> Option[String] {
+  let home = live_profile_home_path(ctx, entry, id)
+  let tok_path = nodepath::join(ctx.sep, [home, "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token"])
+  match live_read_cred_file_capped(tok_path) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "token") {
+        Some(t) => match live_json_str_f(t, "access_token") {
+          Some(at) if at.trim().length() > 0 => Some(at.trim())
+          _ => None
+        }
+        None => None
+      }
+      _ => None
+    }
+    None => None
+  }
+}
+
+fn live_read_codex_tokens(ctx : DaemonCtx, entry : base_codec::Json, id : String) -> Option[(String, Option[String])] {
+  let is_machine = live_json_bool_f(entry, "machine") == Some(true)
+  let auth_path = if is_machine {
+    let ch = match station_sys::env_get("CODEX_HOME") {
+      Some(c) if c.trim().length() > 0 => c.trim()
+      _ => {
+        let home = match station_sys::env_get("HOME") {
+          Some(h) if h.length() > 0 => h
+          _ => match station_sys::env_get("USERPROFILE") { Some(h) => h, None => "." }
+        }
+        nodepath::join(ctx.sep, [home, ".codex"])
+      }
+    }
+    nodepath::join(ctx.sep, [ch, "auth.json"])
+  } else {
+    nodepath::join(ctx.sep, [live_profile_home_path(ctx, entry, id), "auth.json"])
+  }
+  match live_read_cred_file_capped(auth_path) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "tokens") {
+        Some(toks) => match live_json_str_f(toks, "access_token") {
+          Some(tok) if tok.trim().length() > 0 => {
+            let acct = match live_json_str_f(toks, "account_id") {
+              Some(a) if a.trim().length() > 0 => Some(a.trim())
+              _ => None
+            }
+            Some((tok.trim(), acct))
+          }
+          _ => None
+        }
+        None => None
+      }
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    None => None
+  }
+}
+
+fn live_profile_visible_ws(entry : base_codec::Json, viewer : station_api::Viewer) -> Bool {
+  let home_opt : Option[String] = if viewer.home {
+    Some(viewer.workspace)
+  } else {
+    Some("\u{0}other-home")
+  }
+  station_whole::live_profile_allowed_in_ws(entry, viewer.workspace, home_opt)
+}
+
+fn live_find_profile_by_id(raw_cfg : base_codec::Json, id : String) -> Option[base_codec::Json] {
+  match base_codec::json_get(raw_cfg, "profiles") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        if live_json_str_f(xs[i], "id") == Some(id) {
+          return Some(xs[i])
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+/// Match `/profiles/<id>/quota` or `/profiles/<id>/reset-quota` -> `Some((id, sub))`.
+pub fn parse_async_accounts_profile_route(norm_path : String) -> Option[(String, String)] {
+  if !norm_path.starts_with("/profiles/") {
+    return None
+  }
+  let rest = norm_path.slice(10, norm_path.length())
+  let parts = rest.split("/")
+  if parts.length() < 2 {
+    return None
+  }
+  let id = station_api::segment_decode(parts[0])
+  let sub = parts[1]
+  if id.length() == 0 {
+    return None
+  }
+  if sub == "quota" || sub == "reset-quota" {
+    return Some((id, sub))
+  }
+  None
+}
+
+fn live_valid_reset_kind(s : String) -> Bool {
+  if s.length() == 0 || s.length() > 20 {
+    return false
+  }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 97 || c > 122 {
+      return false
+    }
+  }
+  true
+}
+
+fn live_valid_org_uuid(s : String) -> Bool {
+  if s.length() == 0 || s.length() > 64 {
+    return false
+  }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Non-blocking interceptor for `POST /profiles/:id/quota` and `POST /profiles/:id/reset-quota`.
+/// Uses `ACCOUNTS_TOK_HTTP_OPEN` (`5320`) / `ACCOUNTS_TOK_HTTP_READ` (`5321`) on `ctx.mux_role`.
+pub fn try_intercept_async_accounts_op(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  sid : Int64,
+  conn_id : Int64,
+  method_name : String,
+  norm_path : String,
+  headers : Array[http1::Header],
+  body_bytes : Bytes,
+  viewer : station_api::Viewer,
+  lang : station_api::Lang,
+  idem_claim : Option[(String, String)],
+) -> Option[Result[AsyncAdminHttpState, station_http::HttpResponse]] {
+  if method_name != "POST" {
+    return None
+  }
+  let (id, sub) = match parse_async_accounts_profile_route(norm_path) {
+    Some(p) => p
+    None => return None
+  }
+  let ops_lang = match lang { station_api::Lang::Zh => station_ops::Lang::Zh, station_api::Lang::En => station_ops::Lang::En }
+  let raw_cfg = ctx.config_file.raw()
+  let entry = match live_find_profile_by_id(raw_cfg, id) {
+    Some(e) if live_profile_visible_ws(e, viewer) => e
+    _ => return Some(Err(station_api::json_error(404, "unknown profile " + id)))
+  }
+  let acc_kind = match base_codec::json_get(entry, "access") {
+    Some(acc) => match live_json_str_f(acc, "kind") { Some(k) => k, None => "" }
+    None => ""
+  }
+  let acc_key = match base_codec::json_get(entry, "access") {
+    Some(acc) => match live_json_str_f(acc, "key") { Some(k) => k.trim(), None => "" }
+    None => ""
+  }
+  let acc_prov = match base_codec::json_get(entry, "access") {
+    Some(acc) => match live_json_str_f(acc, "provider") { Some(p) => p.trim(), None => "" }
+    None => ""
+  }
+  let rt = match live_json_str_f(entry, "runtime") { Some(r) => r, None => "" }
+  let now_w = host_shim::wall_ms()
+  let cur_gen = match st.quota_generations.get(id) { Some(g) => g, None => 0L }
+
+  if sub == "quota" {
+    if live_json_bool_f(entry, "enabled") == Some(false) {
+      let cached = match station_whole::load_profile_quota_sql(st.core.store, id) {
+        Some(q) => q
+        None => station_whole::make_quota_json("unavailable", [], None, now_w)
+      }
+      return Some(Err(station_api::json_ok(cached)))
+    }
+    let req_seq = live_next_quota_seq(st, id)
+    if acc_kind == "opencode-go" {
+      let state = start_async_http_stream(
+        ctx, sid, conn_id, method_name, norm_path,
+        AsyncAdminOpKind::ProfileQuota(id, "opencode-go", false, cur_gen, req_seq, false, None, None, false),
+        viewer, lang,
+        "GET", "https://opencode.ai/zen/go/v1/usage", [("authorization", "Bearer " + acc_key)], None,
+        65536, 15000L, idem_claim,
+        tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+      )
+      return Some(Ok(state))
+    }
+    if acc_kind == "api-provider" && acc_prov == "kimi-code" {
+      let kimi_tok = live_read_kimi_token(ctx, entry, id, acc_key)
+      let state = start_async_http_stream(
+        ctx, sid, conn_id, method_name, norm_path,
+        AsyncAdminOpKind::ProfileQuota(id, "kimi-code", false, cur_gen, req_seq, false, None, None, false),
+        viewer, lang,
+        "GET", "https://api.kimi.com/coding/v1/usages", [("authorization", "Bearer " + kimi_tok), ("accept", "application/json")], None,
+        65536, 15000L, idem_claim,
+        tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+      )
+      return Some(Ok(state))
+    }
+    if acc_kind == "subscription" && rt == "agy" {
+      // 1:1 with Node `agy-quota.ts:380-441`: NEVER bypass `directQuota`!
+      // Only contact Google Cloud Code API when `directQuota: true` is explicitly configured on the profile.
+      if live_json_bool_f(entry, "directQuota") != Some(true) {
+        return Some(Err(station_api::json_error(501, station_ops::tr(ops_lang, "station.quota.agyUnsupported"))))
+      }
+      let agy_tok = match live_read_agy_token(ctx, entry, id) {
+        Some(t) => t
+        None => {
+          let q = station_whole::make_quota_json("unavailable", [], Some(station_ops::tr(ops_lang, "station.quota.signInExpired")), now_w)
+          match live_save_quota_or_err(st, id, q, now_w, req_seq) {
+            Ok(_) => return Some(Err(station_api::json_ok(q)))
+            Err(db_resp) => return Some(Err(db_resp))
+          }
+        }
+      }
+      let base = live_agy_quota_base()
+      let hdrs : Array[(String, String)] = [
+        ("authorization", "Bearer " + agy_tok),
+        ("content-type", "application/json"),
+        ("accept", "application/json"),
+        ("user-agent", "antigravity/cli/1.5.15"),
+      ]
+      let state = start_async_http_stream(
+        ctx, sid, conn_id, method_name, norm_path,
+        AsyncAdminOpKind::ProfileAgyQuota(id, base, agy_tok, cur_gen, req_seq, 0, "{}", None, None),
+        viewer, lang,
+        "POST", base + "/v1internal:loadCodeAssist", hdrs, Some("{\"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}".to_bytes()),
+        131072, 20000L, idem_claim,
+        tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+      )
+      return Some(Ok(state))
+    }
+    if acc_kind == "subscription" && rt == "claude" {
+      let (tok, rtok_opt, exp_at, cred_path) = match live_read_claude_creds(ctx, entry, id) {
+        Some(c) => c
+        None => {
+          let q = station_whole::make_quota_json("unavailable", [], Some(station_ops::tr(ops_lang, "station.quota.signInExpired")), now_w)
+          match live_save_quota_or_err(st, id, q, now_w, req_seq) {
+            Ok(_) => return Some(Err(station_api::json_ok(q)))
+            Err(db_resp) => return Some(Err(db_resp))
+          }
+        }
+      }
+      let ver = live_claude_version(ctx, st)
+      // If token is expiring within 5 min and we have a refresh token, attach/start a detached background refresh!
+      let needs_early_refresh = exp_at > 0L && (exp_at - now_w) <= CLAUDE_OAUTH_MARGIN_MS
+      if needs_early_refresh {
+        match rtok_opt {
+          Some(rtok) => {
+            if live_attach_or_start_claude_refresh(ctx, st, id, cred_path, rtok, sid) {
+              let parked = AsyncAdminHttpState::{
+                sid: sid,
+                conn_id: conn_id,
+                method_name: method_name,
+                norm_path: norm_path,
+                op: AsyncAdminOpKind::ProfileQuota(id, "claude", ver.is_some(), cur_gen, req_seq, true, Some(cred_path), Some(rtok), true),
+                viewer: viewer,
+                lang: lang,
+                tok_open: ACCOUNTS_TOK_HTTP_OPEN,
+                tok_read: ACCOUNTS_TOK_HTTP_READ,
+                inflight_call_id: 0L,
+                stream_id: None,
+                status: 0,
+                body_chunks: [],
+                total_bytes: 0,
+                max_bytes: 65536,
+                deadline_ms: host_shim::now_ms() + 25000L,
+                idem_claim: idem_claim,
+              }
+              return Some(Ok(parked))
+            }
+          }
+          None => ()
+        }
+      }
+      let base = live_anthropic_base()
+      let path = if ver.is_some() { "/api/oauth/usage?at_wall=1" } else { "/api/oauth/usage" }
+      let state = start_async_http_stream(
+        ctx, sid, conn_id, method_name, norm_path,
+        AsyncAdminOpKind::ProfileQuota(id, "claude", ver.is_some(), cur_gen, req_seq, false, Some(cred_path), rtok_opt, false),
+        viewer, lang,
+        "GET", base + path, live_claude_headers(tok, ver), None,
+        65536, 15000L, idem_claim,
+        tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+      )
+      return Some(Ok(state))
+    }
+    if acc_kind == "subscription" && rt == "codex" {
+      let (tok, acct_opt) = match live_read_codex_tokens(ctx, entry, id) {
+        Some(p) => p
+        None => {
+          let q = station_whole::make_quota_json("unavailable", [], Some(station_ops::tr(ops_lang, "station.quota.codexLogin")), now_w)
+          match live_save_quota_or_err(st, id, q, now_w, req_seq) {
+            Ok(_) => return Some(Err(station_api::json_ok(q)))
+            Err(db_resp) => return Some(Err(db_resp))
+          }
+        }
+      }
+      let hdrs : Array[(String, String)] = [
+        ("authorization", "Bearer " + tok),
+        ("user-agent", "codex_cli_rs"),
+      ]
+      match acct_opt {
+        Some(a) => hdrs.push(("chatgpt-account-id", a))
+        None => ()
+      }
+      let state = start_async_http_stream(
+        ctx, sid, conn_id, method_name, norm_path,
+        AsyncAdminOpKind::ProfileQuota(id, "codex", false, cur_gen, req_seq, false, None, None, false),
+        viewer, lang,
+        "GET", "https://chatgpt.com/backend-api/wham/usage", hdrs, None,
+        65536, 15000L, idem_claim,
+        tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+      )
+      return Some(Ok(state))
+    }
+    // Unsupported / env / cursor / devin -> fall through to synchronous handler!
+    return None
+  }
+
+  // `POST /profiles/:id/reset-quota`
+  if station_whole::is_profile_borrowed(entry) {
+    return Some(Err(station_api::json_error(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
+  }
+  if acc_kind != "subscription" || (rt != "claude" && rt != "codex") {
+    return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.quota.resetSubscriptionOnly"))))
+  }
+  if rt == "codex" {
+    // Codex reset uses app-server `account/rateLimitResetCredit/consume` (no HTTP endpoint exists).
+    return Some(Err(station_api::json_error(501, station_ops::tr(ops_lang, "station.quota.resetUnsupported"))))
+  }
+  let mut idem_key = ""
+  for hi in 0..<headers.length() {
+    if station_http::ascii_eq_ci(headers[hi].name, "idempotency-key") {
+      idem_key = headers[hi].value
+      break
+    }
+  }
+  if idem_key.length() == 0 || idem_key.length() > 200 {
+    return Some(Err(station_api::json_error(400, "reset requires an idempotency key")))
+  }
+  let mut reset_kind : Option[String] = None
+  let raw_body = body_bytes.to_string().trim()
+  if raw_body.length() > 0 {
+    match base_codec::json_parse(raw_body) {
+      base_codec::JsonParseResult::Ok(j) => match live_json_str_f(j, "reset") {
+        Some(rk) if live_valid_reset_kind(rk) => reset_kind = Some(rk)
+        _ => ()
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+  }
+
+  let ver = match live_claude_version(ctx, st) {
+    Some(v) => v
+    None => return Some(Err(station_api::json_error(503, station_ops::tr(ops_lang, "station.quota.resetUnsupported"))))
+  }
+  let (tok, rtok_opt, _exp_at, cred_path) = match live_read_claude_creds(ctx, entry, id) {
+    Some(c) => c
+    None => return Some(Err(station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.signInExpired"))))
+  }
+  let base = live_anthropic_base()
+  let req_seq = live_next_quota_seq(st, id)
+  let state = start_async_http_stream(
+    ctx, sid, conn_id, method_name, norm_path,
+    AsyncAdminOpKind::ProfileResetQuota(id, "claude", base, tok, idem_key, reset_kind, 0, None, req_seq, Some(cred_path), rtok_opt, false, 0),
+    viewer, lang,
+    "GET", base + "/api/oauth/usage?at_wall=1", live_claude_headers(tok, Some(ver)), None,
+    65536, 25000L, idem_claim,
+    tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+  )
+  Some(Ok(state))
+}
+
+/// Close any open `stream.open` handle, cancel any in-flight `mux_role` call (Wave 17E-4C R3 P2-1),
+/// release any Claude OAuth refresh lock, and abort any in-flight idempotency claim when an admin
+/// stream disconnects, times out, or shuts down.
 pub fn cancel_async_admin_op(ctx : DaemonCtx, st : WholeRuntimeState, state : AsyncAdminHttpState) -> Unit {
   // Durable transactions (`WorkspaceJoin` / `ProjectRenameMerge`) are owned by `WholeRuntimeState`
   // and MUST continue running to completion even if the HTTP client disconnects or times out!
@@ -460,6 +1655,19 @@ pub fn cancel_async_admin_op(ctx : DaemonCtx, st : WholeRuntimeState, state : As
     AsyncAdminOpKind::ProjectRenameMerge(op_num) => {
       detach_durable_project_op_waiter(st, op_num)
       return
+    }
+    _ => ()
+  }
+  if state.inflight_call_id > 0L {
+    let _ = ctx.mux_role.cancel(state.inflight_call_id)
+    state.inflight_call_id = 0L
+  }
+  match state.op {
+    AsyncAdminOpKind::ProfileQuota(_, _, _, _, _, _, cred_path_opt, _, true) => {
+      live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, None)
+    }
+    AsyncAdminOpKind::ProfileResetQuota(_, _, _, _, _, _, 99, _, _, cred_path_opt, _, _, _) => {
+      live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, None)
     }
     _ => ()
   }
@@ -918,18 +2126,45 @@ pub fn apply_updates_check_result(
   true
 }
 
+/// Continue an `AsyncAdminHttpState` onto a next non-blocking HTTP step (for multi-step `ProfileResetQuota`).
+fn continue_async_http_step(
+  ctx : DaemonCtx,
+  state : AsyncAdminHttpState,
+  next_op : AsyncAdminOpKind,
+  http_method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body_opt : Option[Bytes],
+) -> Unit {
+  state.op = next_op
+  state.stream_id = None
+  state.status = 0
+  state.body_chunks.clear()
+  state.total_bytes = 0
+  let rem = state.deadline_ms - host_shim::now_ms()
+  let timeout = if rem > 1000L { rem } else { 1000L }
+  state.inflight_call_id = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, state.tok_open, state.sid),
+    "stream.open",
+    live_build_stream_open_args(http_method, url, headers, timeout),
+    body_opt,
+  )
+}
+
 /// Complete an async admin HTTP op once the response body (or error) has arrived.
+/// Returns `None` when a multi-step op (`ProfileResetQuota`) launched its next non-blocking HTTP step.
 fn complete_async_admin_op(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
   state : AsyncAdminHttpState,
   fetch_res : Result[(Int, Bytes), String],
-) -> station_http::HttpResponse {
+) -> Option[station_http::HttpResponse] {
   let ops_lang = match state.lang { station_api::Lang::Zh => station_ops::Lang::Zh, station_api::Lang::En => station_ops::Lang::En }
+  let now_w = host_shim::wall_ms()
   let resp = match state.op {
     AsyncAdminOpKind::UpdatesCheck(req_ch) => {
       if !live_viewer_still_manager(st, state) {
-        return finish_idem_claim(st, state, station_api::json_error(403, "manager role no longer active"))
+        return Some(finish_idem_claim(st, state, station_api::json_error(403, "manager role no longer active")))
       }
       refresh_runtime_install_paths(st.core.updates, ctx.ops_fs, ctx.sep)
       let raw_cfg = ctx.config_file.raw()
@@ -970,17 +2205,17 @@ fn complete_async_admin_op(
     AsyncAdminOpKind::UpdatesInstall(req_ch, to_opt, base_url) => {
       if !live_viewer_still_manager(st, state) {
         st.core.updates.station.updating = None
-        return finish_idem_claim(st, state, station_api::json_error(403, "manager role no longer active"))
+        return Some(finish_idem_claim(st, state, station_api::json_error(403, "manager role no longer active")))
       }
       let body_b = match fetch_res {
         Err(e) => {
           st.core.updates.station.updating = None
-          return finish_idem_claim(st, state, station_api::json_error(400, "failed to fetch release feed: " + e))
+          return Some(finish_idem_claim(st, state, station_api::json_error(400, "failed to fetch release feed: " + e)))
         }
         Ok((status, b)) => {
           if status < 200 || status >= 300 {
             st.core.updates.station.updating = None
-            return finish_idem_claim(st, state, station_api::json_error(400, "release feed HTTP " + status.to_string()))
+            return Some(finish_idem_claim(st, state, station_api::json_error(400, "release feed HTTP " + status.to_string())))
           }
           b
         }
@@ -989,7 +2224,7 @@ fn complete_async_admin_op(
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(pe) => {
           st.core.updates.station.updating = None
-          return finish_idem_claim(st, state, station_api::json_error(400, "invalid release feed JSON: " + pe))
+          return Some(finish_idem_claim(st, state, station_api::json_error(400, "invalid release feed JSON: " + pe)))
         }
       }
       let trusted = live_trusted_release_keys()
@@ -1009,7 +2244,7 @@ fn complete_async_admin_op(
             Some(r) => r
             None => {
               st.core.updates.station.updating = None
-              return finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.updates.backUnknown")))
+              return Some(finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.updates.backUnknown"))))
             }
           }
         }
@@ -1017,7 +2252,7 @@ fn complete_async_admin_op(
           Ok(r) => r
           Err(ve) => {
             st.core.updates.station.updating = None
-            return finish_idem_claim(st, state, station_api::json_error(400, "release signature verification failed: " + ve))
+            return Some(finish_idem_claim(st, state, station_api::json_error(400, "release signature verification failed: " + ve)))
           }
         }
       }
@@ -1034,7 +2269,7 @@ fn complete_async_admin_op(
         Ok(_) => ()
         Err(msg) => {
           st.core.updates.station.updating = None
-          return finish_idem_claim(st, state, station_api::json_error(400, msg))
+          return Some(finish_idem_claim(st, state, station_api::json_error(400, msg)))
         }
       }
       let plat = live_current_platform(station_sys::os_name(), station_sys::arch_name())
@@ -1042,7 +2277,7 @@ fn complete_async_admin_op(
         Ok(b) => b
         Err(msg) => {
           st.core.updates.station.updating = None
-          return finish_idem_claim(st, state, station_api::json_error(400, msg))
+          return Some(finish_idem_claim(st, state, station_api::json_error(400, msg)))
         }
       }
       let lang_code = match state.lang { station_api::Lang::Zh => "zh", station_api::Lang::En => "en" }
@@ -1050,7 +2285,7 @@ fn complete_async_admin_op(
         Some(p) => p
         None => {
           st.core.updates.station.updating = None
-          return finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.updates.noInstaller")))
+          return Some(finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.updates.noInstaller"))))
         }
       }
       if is_rollback {
@@ -1060,7 +2295,7 @@ fn complete_async_admin_op(
           Err(msg) => {
             w17e4d_restore_held_auto(ctx, held_left)
             st.core.updates.station.updating = None
-            return finish_idem_claim(st, state, station_api::json_error(500, msg))
+            return Some(finish_idem_claim(st, state, station_api::json_error(500, msg)))
           }
           Ok(_) => {
             st.core.api.events.overview_changed("updates")
@@ -1074,7 +2309,7 @@ fn complete_async_admin_op(
         match w17e4d_launch_detached_installer(ctx, st, installer_src, rel, build, req_ch, base_url, lang_code, None) {
           Err(msg) => {
             st.core.updates.station.updating = None
-            return finish_idem_claim(st, state, station_api::json_error(500, msg))
+            return Some(finish_idem_claim(st, state, station_api::json_error(500, msg)))
           }
           Ok(_) => {
             let raw_cfg = ctx.config_file.raw()
@@ -1108,29 +2343,24 @@ fn complete_async_admin_op(
 
     AsyncAdminOpKind::ProfileCreateKeyed(kind, prov_opt, clean_ep, final_proto, key, env_rt, label, base_slug, is_api_provider) => {
       if !live_viewer_still_manager(st, state) {
-        return finish_idem_claim(st, state, station_api::json_error(403, "manager role no longer active"))
+        return Some(finish_idem_claim(st, state, station_api::json_error(403, "manager role no longer active")))
       }
-      // 1:1 with Node `accounts/index.ts:841`:
-      // - For `api-provider` (`is_api_provider`), only `state == "failed"` (auth 401/403) refuses creation;
-      //   providers without a model list (404/405/5xx/network) leave check state `"unknown"` and succeed.
-      // - For legacy keyed kinds (`anthropic-api`, `openai-api`, `opencode-go`), non-2xx or network error refuses.
       match fetch_res {
         Err(e) => {
           if !is_api_provider {
-            return finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.profile.checkFailed") + ": " + e))
+            return Some(finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.profile.checkFailed") + ": " + e)))
           }
         }
         Ok((status, _)) => {
           if is_api_provider {
             if status == 401 || status == 403 {
-              return finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.profile.checkFailed") + " (HTTP " + status.to_string() + ")"))
+              return Some(finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.profile.checkFailed") + " (HTTP " + status.to_string() + ")")))
             }
           } else if status < 200 || status >= 300 {
-            return finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.profile.checkFailed") + " (HTTP " + status.to_string() + ")"))
+            return Some(finish_idem_claim(st, state, station_api::json_error(400, station_ops::tr(ops_lang, "station.profile.checkFailed") + " (HTTP " + status.to_string() + ")")))
           }
         }
       }
-      // Key verified! Create home dir (never swallow failure) and persist atomically to config.json.
       let mut created_id = ""
       let mut fail_err : Option[station_api::ApiError] = None
       match ctx.config_file.try_update(fn(raw : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -1194,14 +2424,662 @@ fn complete_async_admin_op(
       }
     }
 
+    AsyncAdminOpKind::ProfileQuota(profile_id, provider_kind, include_resets, gen, req_seq, retried_refresh, cred_path_opt, refresh_tok_opt, is_refresh_step) => {
+      // Per-profile generation & monotonic seq guard: a newer login/reset/quota invalidates stale writes!
+      // NOTE (R5 P1-4): When `is_refresh_step == true`, NEVER abort before completing CAS credential write-back
+      // and unlocking/waking single-flight waiters! Instead let the refresh finish its disk CAS write and wake
+      // all waiters, and only gate quota publication on `cur_gen == gen && live_can_apply_quota_seq(...)`.
+      let cur_gen = match st.quota_generations.get(profile_id) { Some(g) => g, None => 0L }
+      let caller_stale = cur_gen != gen || !live_can_apply_quota_seq(st, profile_id, req_seq)
+      if !is_refresh_step && caller_stale {
+        let latest = match station_whole::load_profile_quota_sql(st.core.store, profile_id) {
+          Some(q) => q
+          None => station_whole::make_quota_json("unavailable", [], None, now_w)
+        }
+        return Some(finish_idem_claim(st, state, station_api::json_ok(latest)))
+      }
+      // Helper: preserve a recent valid (`state == "ok"` within `QUOTA_STANDS_MS`) quota on unanswered errors.
+      let preserve_if_stands = fn(q_new : base_codec::Json, detail : String) -> station_http::HttpResponse {
+        let prev_stands = match station_whole::load_profile_quota_sql(st.core.store, profile_id) {
+          Some(prev) => {
+            let is_ok = live_json_str_f(prev, "state") == Some("ok")
+            let prev_at = match base_codec::json_get(prev, "checkedAt") {
+              Some(base_codec::Json::Num(d, _)) => d.to_int64()
+              _ => 0L
+            }
+            is_ok && prev_at > 0L && (now_w - prev_at) < station_whole::ACCOUNTS_QUOTA_STANDS_MS
+          }
+          None => false
+        }
+        if !prev_stands {
+          match live_save_quota_or_err(st, profile_id, q_new, now_w, req_seq) {
+            Ok(_) => ()
+            Err(db_resp) => return db_resp
+          }
+        }
+        station_api::json_error(502, detail)
+      }
+
+      if is_refresh_step {
+        // Detached background OAuth refresh (`state.sid < 0L` when spawned by `live_attach_or_start_claude_refresh`):
+        // Hold `.oauth_refresh.lock` THROUGH disk re-read, CAS check, and atomic save; release & wake waiters ONLY AFTER!
+        let is_bg_flight = state.sid < 0L
+        match fetch_res {
+          Err(_) => {
+            match live_reread_usable_claude_token(cred_path_opt, None, now_w) {
+              Some(disk_tok) => {
+                live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Ok(disk_tok)))
+                if is_bg_flight {
+                  return Some(station_api::json_ok(base_codec::json_null()))
+                }
+                let ver = live_claude_version(ctx, st)
+                let base = live_anthropic_base()
+                let path = if ver.is_some() { "/api/oauth/usage?at_wall=1" } else { "/api/oauth/usage" }
+                continue_async_http_step(
+                  ctx, state,
+                  AsyncAdminOpKind::ProfileQuota(profile_id, "claude", ver.is_some(), gen, req_seq, true, cred_path_opt, refresh_tok_opt, false),
+                  "GET", base + path, live_claude_headers(disk_tok, ver), None,
+                )
+                return None
+              }
+              None => ()
+            }
+            let detail = station_ops::tr(ops_lang, "station.claudeAuth.refreshFailed")
+            live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Err(detail)))
+            if is_bg_flight {
+              return Some(station_api::json_ok(base_codec::json_null()))
+            }
+            let q = station_whole::make_quota_json("unavailable", [], Some(detail), now_w)
+            preserve_if_stands(q, detail)
+          }
+          Ok((status, body_b)) => {
+            if status < 200 || status >= 300 {
+              match live_reread_usable_claude_token(cred_path_opt, None, now_w) {
+                Some(disk_tok) => {
+                  live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Ok(disk_tok)))
+                  if is_bg_flight {
+                    return Some(station_api::json_ok(base_codec::json_null()))
+                  }
+                  let ver = live_claude_version(ctx, st)
+                  let base = live_anthropic_base()
+                  let path = if ver.is_some() { "/api/oauth/usage?at_wall=1" } else { "/api/oauth/usage" }
+                  continue_async_http_step(
+                    ctx, state,
+                    AsyncAdminOpKind::ProfileQuota(profile_id, "claude", ver.is_some(), gen, req_seq, true, cred_path_opt, refresh_tok_opt, false),
+                    "GET", base + path, live_claude_headers(disk_tok, ver), None,
+                  )
+                  return None
+                }
+                None => ()
+              }
+              if status == 400 || status == 401 {
+                let detail = station_ops::tr(ops_lang, "station.quota.signInExpired")
+                live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Err(detail)))
+                if is_bg_flight {
+                  return Some(station_api::json_ok(base_codec::json_null()))
+                }
+                let q = station_whole::make_quota_json("unavailable", [], Some(detail), now_w)
+                match live_save_quota_or_err(st, profile_id, q, now_w, req_seq) {
+                  Ok(_) => station_api::json_ok(q)
+                  Err(db_resp) => db_resp
+                }
+              } else {
+                let detail = station_ops::tr(ops_lang, "station.claudeAuth.refreshUnavailable", [("status", status.to_string())])
+                live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Err(detail)))
+                if is_bg_flight {
+                  return Some(station_api::json_ok(base_codec::json_null()))
+                }
+                let q = station_whole::make_quota_json("unavailable", [], Some(detail), now_w)
+                preserve_if_stands(q, detail)
+              }
+            } else {
+              // Strict `expires_in` validation (1:1 with Node `oauth.ts:294-296`, never default 3600).
+              let parsed_tok : Result[(String, Int64, Option[String]), String] = match base_codec::json_parse(body_b.to_string()) {
+                base_codec::JsonParseResult::Ok(j) => match live_json_str_f(j, "access_token") {
+                  Some(at) if at.trim().length() > 0 => {
+                    match base_codec::json_get(j, "expires_in") {
+                      Some(base_codec::Json::Num(d, _)) if d > 0.0 && d < 4500000000000.0 && d == d.to_int64().to_double() => {
+                        let nr = live_json_str_f(j, "refresh_token")
+                        Ok((at.trim(), d.to_int64(), nr))
+                      }
+                      _ => Err(station_ops::tr(ops_lang, "station.claudeAuth.noExpiry"))
+                    }
+                  }
+                  _ => Err(station_ops::tr(ops_lang, "station.claudeAuth.noAccessToken"))
+                }
+                base_codec::JsonParseResult::Err(_) => Err(station_ops::tr(ops_lang, "station.claudeAuth.badResponse"))
+              }
+              match parsed_tok {
+                Ok((new_tok, exp_s, nr)) => {
+                  let exp_rt = match refresh_tok_opt { Some(r) => r, None => "" }
+                  let save_res = live_save_refreshed_claude_creds(cred_path_opt, exp_rt, None, new_tok, exp_s, nr, now_w)
+                  live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(save_res))
+                  if is_bg_flight {
+                    return Some(station_api::json_ok(base_codec::json_null()))
+                  }
+                  match save_res {
+                    Ok(final_tok) => {
+                      let ver = live_claude_version(ctx, st)
+                      let base = live_anthropic_base()
+                      let path = if ver.is_some() { "/api/oauth/usage?at_wall=1" } else { "/api/oauth/usage" }
+                      continue_async_http_step(
+                        ctx, state,
+                        AsyncAdminOpKind::ProfileQuota(profile_id, "claude", ver.is_some(), gen, req_seq, true, cred_path_opt, nr, false),
+                        "GET", base + path, live_claude_headers(final_tok, ver), None,
+                      )
+                      return None
+                    }
+                    Err(save_err) => {
+                      let q = station_whole::make_quota_json("unavailable", [], Some(save_err), now_w)
+                      preserve_if_stands(q, save_err)
+                    }
+                  }
+                }
+                Err(detail) => {
+                  live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Err(detail)))
+                  if is_bg_flight {
+                    return Some(station_api::json_ok(base_codec::json_null()))
+                  }
+                  let q = station_whole::make_quota_json("unavailable", [], Some(detail), now_w)
+                  preserve_if_stands(q, detail)
+                }
+              }
+            }
+          }
+        }
+      } else {
+        match fetch_res {
+          Err(_) => {
+            let detail = station_ops::tr(ops_lang, "station.quota.unreachable")
+            let q = station_whole::make_quota_json("unavailable", [], Some(detail), now_w)
+            preserve_if_stands(q, detail)
+          }
+          Ok((status, body_b)) => {
+            let text = body_b.to_string()
+            if status < 200 || status >= 300 {
+              // Claude 401 or non-blocked 403 -> attach/start detached background OAuth refresh!
+              if provider_kind == "claude" && !retried_refresh && (status == 401 || (status == 403 && !station_whole::accounts_is_blocked_text(text))) {
+                match (cred_path_opt, refresh_tok_opt) {
+                  (Some(cp), Some(rtok)) => {
+                    if live_attach_or_start_claude_refresh(ctx, st, profile_id, cp, rtok, state.sid) {
+                      state.op = AsyncAdminOpKind::ProfileQuota(profile_id, "claude", include_resets, gen, req_seq, true, cred_path_opt, Some(rtok), true)
+                      state.inflight_call_id = 0L
+                      return None
+                    }
+                  }
+                  _ => ()
+                }
+              }
+              let prov_name = if provider_kind == "claude" {
+                "Anthropic "
+              } else if provider_kind == "codex" {
+                "ChatGPT "
+              } else if provider_kind == "kimi-code" {
+                "Kimi Code "
+              } else {
+                "OpenCode Go "
+              }
+              let (q, _signed_out, unanswered) = station_whole::accounts_refused_quota(prov_name, status, text, now_w, ops_lang)
+              if unanswered {
+                let d = match live_json_str_f(q, "detail") {
+                  Some(s) => s
+                  None => station_ops::tr(ops_lang, "station.quota.providerStatus", [("provider", prov_name), ("status", status.to_string())])
+                }
+                preserve_if_stands(q, d)
+              } else {
+                match live_save_quota_or_err(st, profile_id, q, now_w, req_seq) {
+                  Ok(_) => station_api::json_ok(q)
+                  Err(db_resp) => db_resp
+                }
+              }
+            } else {
+              let parsed = match base_codec::json_parse(text) {
+                base_codec::JsonParseResult::Ok(j) => {
+                  if provider_kind == "opencode-go" {
+                    station_whole::parse_opencode_quota(j, now_w)
+                  } else if provider_kind == "claude" {
+                    station_whole::parse_claude_quota(j, now_w, include_resets)
+                  } else if provider_kind == "codex" {
+                    station_whole::parse_codex_quota(j, now_w, ops_lang)
+                  } else if provider_kind == "kimi-code" {
+                    station_whole::parse_kimi_quota(j, now_w, ops_lang)
+                  } else {
+                    station_whole::make_quota_json("unsupported", [], None, now_w)
+                  }
+                }
+                base_codec::JsonParseResult::Err(_) => {
+                  station_whole::make_quota_json("unavailable", [], Some(station_ops::tr(ops_lang, "station.quota.planUnavailable")), now_w)
+                }
+              }
+              match live_save_quota_or_err(st, profile_id, parsed, now_w, req_seq) {
+                Ok(_) => station_api::json_ok(parsed)
+                Err(db_resp) => db_resp
+              }
+            }
+          }
+        }
+      }
+    }
+
+    AsyncAdminOpKind::ProfileAgyQuota(profile_id, base_url, token, gen, req_seq, step, payload_str, tier_plan_opt, summary_json_opt) => {
+      let cur_gen = match st.quota_generations.get(profile_id) { Some(g) => g, None => 0L }
+      if cur_gen != gen || !live_can_apply_quota_seq(st, profile_id, req_seq) {
+        let latest = match station_whole::load_profile_quota_sql(st.core.store, profile_id) {
+          Some(q) => q
+          None => station_whole::make_quota_json("unavailable", [], None, now_w)
+        }
+        return Some(finish_idem_claim(st, state, station_api::json_ok(latest)))
+      }
+      let agy_hdrs : Array[(String, String)] = [
+        ("authorization", "Bearer " + token),
+        ("content-type", "application/json"),
+        ("accept", "application/json"),
+        ("user-agent", "antigravity/cli/1.5.15"),
+      ]
+      if step == 0 {
+        match fetch_res {
+          Err(_) => station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.unreachable"))
+          Ok((status, body_b)) => {
+            if status == 401 {
+              let q = station_whole::make_quota_json("unavailable", [], Some(station_ops::tr(ops_lang, "station.quota.signInExpired")), now_w)
+              match live_save_quota_or_err(st, profile_id, q, now_w, req_seq) {
+                Ok(_) => station_api::json_ok(q)
+                Err(db_resp) => db_resp
+              }
+            } else if status < 200 || status >= 300 {
+              station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.providerStatus", [("provider", "Antigravity "), ("status", status.to_string())]))
+            } else {
+              let mut plan_opt : Option[String] = None
+              let mut next_payload = "{}"
+              match base_codec::json_parse(body_b.to_string()) {
+                base_codec::JsonParseResult::Ok(j) => {
+                  let tier_opt = match base_codec::json_get(j, "paidTier") {
+                    Some(base_codec::Json::Obj(_)) => base_codec::json_get(j, "paidTier")
+                    _ => match base_codec::json_get(j, "currentTier") {
+                      Some(base_codec::Json::Obj(_)) => base_codec::json_get(j, "currentTier")
+                      _ => None
+                    }
+                  }
+                  match tier_opt {
+                    Some(t) => plan_opt = station_whole::parse_agy_plan(t)
+                    None => {
+                      // 1:1 with Node `agy-quota.ts:278-279`: empty tier without CLI location refusal is NOT `blocked`!
+                      let q = station_whole::make_quota_json("unavailable", [], Some(station_ops::tr(ops_lang, "station.quota.agyNoWindows")), now_w)
+                      match live_save_quota_or_err(st, profile_id, q, now_w, req_seq) {
+                        Ok(_) => return Some(finish_idem_claim(st, state, station_api::json_ok(q)))
+                        Err(db_resp) => return Some(finish_idem_claim(st, state, db_resp))
+                      }
+                    }
+                  }
+                  match live_json_str_f(j, "cloudaicompanionProject") {
+                    Some(proj) if proj.trim().length() > 0 => {
+                      next_payload = base_codec::json_stringify(base_codec::json_obj([("project", base_codec::json_str(proj.trim()))]))
+                    }
+                    _ => ()
+                  }
+                }
+                _ => ()
+              }
+              continue_async_http_step(
+                ctx, state,
+                AsyncAdminOpKind::ProfileAgyQuota(profile_id, base_url, token, gen, req_seq, 1, next_payload, plan_opt, None),
+                "POST", base_url + "/v1internal:retrieveUserQuotaSummary", agy_hdrs, Some(next_payload.to_bytes()),
+              )
+              return None
+            }
+          }
+        }
+      } else if step == 1 {
+        let sum_str : Option[String] = match fetch_res {
+          Ok((status, body_b)) if status >= 200 && status < 300 => Some(body_b.to_string())
+          _ => None
+        }
+        continue_async_http_step(
+          ctx, state,
+          AsyncAdminOpKind::ProfileAgyQuota(profile_id, base_url, token, gen, req_seq, 2, payload_str, tier_plan_opt, sum_str),
+          "POST", base_url + "/v1internal:fetchAvailableModels", agy_hdrs, Some(payload_str.to_bytes()),
+        )
+        return None
+      } else {
+        let (windows, scoped) = match summary_json_opt {
+          Some(s) => match base_codec::json_parse(s) {
+            base_codec::JsonParseResult::Ok(j) => station_whole::parse_agy_allowance(j)
+            _ => ([], [])
+          }
+          None => ([], [])
+        }
+        let extra = match fetch_res {
+          Ok((status, body_b)) if status >= 200 && status < 300 => match base_codec::json_parse(body_b.to_string()) {
+            base_codec::JsonParseResult::Ok(j) => station_whole::parse_agy_model_windows(j)
+            _ => []
+          }
+          _ => []
+        }
+        let merged : Array[base_codec::Json] = []
+        let has_win = fn(sc : Option[String], mins : Option[Int]) -> Bool {
+          for wi in 0..<windows.length() {
+            let wsc = live_json_str_f(windows[wi], "scope")
+            let wmins = match base_codec::json_get(windows[wi], "minutes") {
+              Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+              _ => None
+            }
+            if wsc == sc && wmins == mins {
+              return true
+            }
+          }
+          false
+        }
+        for ei in 0..<extra.length() {
+          let sc = live_json_str_f(extra[ei], "scope")
+          let mins = match base_codec::json_get(extra[ei], "minutes") {
+            Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+            _ => None
+          }
+          if sc == Some("gemini") && !has_win(sc, mins) {
+            merged.push(extra[ei])
+          }
+        }
+        for wi in 0..<windows.length() {
+          merged.push(windows[wi])
+        }
+        for ei in 0..<extra.length() {
+          let sc = live_json_str_f(extra[ei], "scope")
+          let mins = match base_codec::json_get(extra[ei], "minutes") {
+            Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+            _ => None
+          }
+          if sc != Some("gemini") && !has_win(sc, mins) {
+            merged.push(extra[ei])
+          }
+        }
+        let primary = if merged.length() > 0 { merged } else { scoped }
+        let q_fields : Array[(String, base_codec::Json)] = if primary.length() == 0 {
+          [
+            ("state", base_codec::json_str("unavailable")),
+            ("windows", base_codec::json_arr([])),
+            ("detail", base_codec::json_str(station_ops::tr(ops_lang, "station.quota.agyNoWindows"))),
+            ("checkedAt", base_codec::json_int64(now_w)),
+          ]
+        } else {
+          let fs : Array[(String, base_codec::Json)] = [
+            ("state", base_codec::json_str("ok")),
+            ("windows", base_codec::json_arr(primary)),
+            ("detail", base_codec::json_null()),
+            ("checkedAt", base_codec::json_int64(now_w)),
+          ]
+          if merged.length() > 0 && scoped.length() > 0 {
+            fs.push(("scoped", base_codec::json_arr(scoped)))
+          }
+          match tier_plan_opt {
+            Some(pl) if pl.length() > 0 => fs.push(("plan", base_codec::json_str(pl)))
+            _ => ()
+          }
+          fs
+        }
+        let q = base_codec::json_obj(q_fields)
+        match live_save_quota_or_err(st, profile_id, q, now_w, req_seq) {
+          Ok(_) => station_api::json_ok(q)
+          Err(db_resp) => db_resp
+        }
+      }
+    }
+
+    AsyncAdminOpKind::ProfileResetQuota(profile_id, rt, base_url, token, idem_key, reset_kind, step, carried, req_seq, cred_path_opt, refresh_tok_opt, retried_refresh, resume_step) => {
+      if !live_viewer_still_manager(st, state) {
+        if step == 99 {
+          live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, None)
+        }
+        return Some(finish_idem_claim(st, state, station_api::json_error(403, "manager role no longer active")))
+      }
+      // Helper to kick off a single detached background OAuth refresh on 401 during step 0/1/2.
+      let try_refresh_for_reset = fn(target_step : Int, keep_carried : Option[String]) -> Bool {
+        if retried_refresh {
+          return false
+        }
+        match (cred_path_opt, refresh_tok_opt) {
+          (Some(cp), Some(rtok)) => {
+            if live_attach_or_start_claude_refresh(ctx, st, profile_id, cp, rtok, state.sid) {
+              state.op = AsyncAdminOpKind::ProfileResetQuota(profile_id, rt, base_url, token, idem_key, reset_kind, 99, keep_carried, req_seq, cred_path_opt, Some(rtok), true, target_step)
+              state.inflight_call_id = 0L
+              return true
+            }
+            false
+          }
+          _ => false
+        }
+      }
+      if step == 99 {
+        // Hold `.oauth_refresh.lock` THROUGH disk re-read, CAS check, and atomic save; release & wake waiters ONLY AFTER!
+        let next_tok_res : Result[String, String] = match fetch_res {
+          Ok((status, body_b)) if status >= 200 && status < 300 => {
+            match base_codec::json_parse(body_b.to_string()) {
+              base_codec::JsonParseResult::Ok(j) => match live_json_str_f(j, "access_token") {
+                Some(at) if at.trim().length() > 0 => match base_codec::json_get(j, "expires_in") {
+                  Some(base_codec::Json::Num(d, _)) if d > 0.0 && d < 4500000000000.0 && d == d.to_int64().to_double() => {
+                    let nr = live_json_str_f(j, "refresh_token")
+                    let exp_rt = match refresh_tok_opt { Some(r) => r, None => "" }
+                    live_save_refreshed_claude_creds(cred_path_opt, exp_rt, Some(token), at.trim(), d.to_int64(), nr, now_w)
+                  }
+                  _ => Err(station_ops::tr(ops_lang, "station.claudeAuth.noExpiry"))
+                }
+                _ => Err(station_ops::tr(ops_lang, "station.claudeAuth.noAccessToken"))
+              }
+              _ => Err(station_ops::tr(ops_lang, "station.claudeAuth.badResponse"))
+            }
+          }
+          _ => match live_reread_usable_claude_token(cred_path_opt, Some(token), now_w) {
+            Some(disk_tok) => Ok(disk_tok)
+            None => Err(station_ops::tr(ops_lang, "station.quota.signInExpired"))
+          }
+        }
+        live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(next_tok_res))
+        match next_tok_res {
+          Err(msg) => station_api::json_error(502, msg)
+          Ok(new_tok) => {
+            let ver = live_claude_version(ctx, st)
+            if resume_step == 1 {
+              continue_async_http_step(
+                ctx, state,
+                AsyncAdminOpKind::ProfileResetQuota(profile_id, rt, base_url, new_tok, idem_key, reset_kind, 1, carried, req_seq, cred_path_opt, refresh_tok_opt, true, 1),
+                "GET", base_url + "/api/oauth/profile", live_claude_headers(new_tok, ver), None,
+              )
+              return None
+            } else {
+              // Step 0 or 2 retries from step 0 (usage -> claim -> org -> reset; safe because claim uses deterministic idempotency-key hash).
+              continue_async_http_step(
+                ctx, state,
+                AsyncAdminOpKind::ProfileResetQuota(profile_id, rt, base_url, new_tok, idem_key, reset_kind, 0, None, req_seq, cred_path_opt, refresh_tok_opt, true, 0),
+                "GET", base_url + "/api/oauth/usage?at_wall=1", live_claude_headers(new_tok, ver), None,
+              )
+              return None
+            }
+          }
+        }
+      } else if step == 3 {
+        // Step 3: post-reset quota refresh (best-effort) + strict allowanceReset actor wakeup -> return `{ outcome }`
+        let prev_g = match st.quota_generations.get(profile_id) { Some(g) => g, None => 0L }
+        st.quota_generations.set(profile_id, prev_g + 1L)
+        let mut quota_ok_and_all_under_100 = false
+        match fetch_res {
+          Ok((status, body_b)) if status >= 200 && status < 300 => {
+            match base_codec::json_parse(body_b.to_string()) {
+              base_codec::JsonParseResult::Ok(j) => {
+                let q = station_whole::parse_claude_quota(j, now_w, true)
+                if live_json_str_f(q, "state") == Some("ok") {
+                  match base_codec::json_get(q, "windows") {
+                    Some(base_codec::Json::Arr(ws)) if ws.length() > 0 => {
+                      let mut all_lt_100 = true
+                      for wi in 0..<ws.length() {
+                        match base_codec::json_get(ws[wi], "usedPercent") {
+                          Some(base_codec::Json::Num(p, _)) if p < 100.0 => ()
+                          _ => {
+                            all_lt_100 = false
+                            break
+                          }
+                        }
+                      }
+                      quota_ok_and_all_under_100 = all_lt_100
+                    }
+                    _ => ()
+                  }
+                }
+                if live_can_apply_quota_seq(st, profile_id, req_seq) {
+                  let _ = live_save_quota_or_err(st, profile_id, q, now_w, req_seq)
+                }
+              }
+              base_codec::JsonParseResult::Err(_) => ()
+            }
+          }
+          _ => ()
+        }
+        let outcome = match carried { Some(o) => o, None => "reset" }
+        // 1:1 with Node `hub.ts:1969` & `actor_run.mbt:217-221`: wake sessions bound to this profile ONLY when
+        // `outcome == "reset"` or `outcome == "alreadyRedeemed" && quota.state == "ok" && ALL windows < 100%`,
+        // ONLY when their latest turn failed with `rate_limit:` / `spent:`, and skip any actor that is currently busy!
+        if outcome == "reset" || (outcome == "alreadyRedeemed" && quota_ok_and_all_under_100) {
+          let blocked = station_whole::find_quota_blocked_sessions_sql(st.core.store, profile_id)
+          for bi in 0..<blocked.length() {
+            let (skey, srt) = blocked[bi]
+            match st.core.agents.hub.actors.get(skey) {
+              Some(a) if a.is_busy() => continue
+              _ => ()
+            }
+            let eff_rt = if srt.length() > 0 { srt } else { rt }
+            let actor = st.core.agents.hub.ensure_actor(skey, eff_rt)
+            actor.enqueue_internal_notice(station_drivers::GO_ON_AFTER_REFILL)
+            match st.core.api.hooks.on_session_changed {
+              Some(f) => f(skey)
+              None => ()
+            }
+          }
+        }
+        st.core.api.events.overview_changed("profiles")
+        station_api::json_ok(base_codec::json_obj([("outcome", base_codec::json_str(outcome))]))
+      } else if rt == "claude" && step == 0 {
+        // Step 0: GET /api/oauth/usage?at_wall=1 -> select claim
+        match fetch_res {
+          Err(_) => station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.unreachable"))
+          Ok((status, body_b)) => {
+            if status == 401 {
+              if try_refresh_for_reset(0, None) {
+                return None
+              }
+              station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.signInExpired"))
+            } else if status < 200 || status >= 300 {
+              station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.providerStatus", [("provider", "Anthropic "), ("status", status.to_string())]))
+            } else {
+              let usage_j = match base_codec::json_parse(body_b.to_string()) {
+                base_codec::JsonParseResult::Ok(j) => j
+                base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+              }
+              match station_whole::claude_claim(usage_j, idem_key, reset_kind) {
+                station_whole::ClaudeClaimResult::NoneAvailable => {
+                  station_api::json_error(409, station_ops::tr(ops_lang, "station.quota.nothingToReset"))
+                }
+                station_whole::ClaudeClaimResult::NoCredit => {
+                  station_api::json_error(409, station_ops::tr(ops_lang, "station.quota.noCredit"))
+                }
+                station_whole::ClaudeClaimResult::Claim(claim_j) => {
+                  let ver = live_claude_version(ctx, st)
+                  continue_async_http_step(
+                    ctx, state,
+                    AsyncAdminOpKind::ProfileResetQuota(profile_id, rt, base_url, token, idem_key, reset_kind, 1, Some(base_codec::json_stringify(claim_j)), req_seq, cred_path_opt, refresh_tok_opt, retried_refresh, 1),
+                    "GET", base_url + "/api/oauth/profile", live_claude_headers(token, ver), None,
+                  )
+                  return None
+                }
+              }
+            }
+          }
+        }
+      } else if rt == "claude" && step == 1 {
+        // Step 1: GET /api/oauth/profile -> extract organization.uuid -> POST reset_rate_limits
+        match fetch_res {
+          Err(_) => station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.unreachable"))
+          Ok((status, body_b)) => {
+            if status == 401 {
+              if try_refresh_for_reset(1, carried) {
+                return None
+              }
+              station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.signInExpired"))
+            } else if status < 200 || status >= 300 {
+              station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.providerStatus", [("provider", "Anthropic "), ("status", status.to_string())]))
+            } else {
+              let org_opt : Option[String] = match base_codec::json_parse(body_b.to_string()) {
+                base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "organization") {
+                  Some(o) => live_json_str_f(o, "uuid")
+                  None => None
+                }
+                base_codec::JsonParseResult::Err(_) => None
+              }
+              match org_opt {
+                Some(org) if live_valid_org_uuid(org) => {
+                  let ver = live_claude_version(ctx, st)
+                  let hdrs = live_claude_headers(token, ver)
+                  hdrs.push(("content-type", "application/json"))
+                  let claim_str = match carried { Some(s) => s, None => "{}" }
+                  continue_async_http_step(
+                    ctx, state,
+                    AsyncAdminOpKind::ProfileResetQuota(profile_id, rt, base_url, token, idem_key, reset_kind, 2, None, req_seq, cred_path_opt, refresh_tok_opt, retried_refresh, 2),
+                    "POST", base_url + "/api/organizations/" + org + "/reset_rate_limits", hdrs, Some(claim_str.to_bytes()),
+                  )
+                  return None
+                }
+                _ => station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.planUnavailable"))
+              }
+            }
+          }
+        }
+      } else {
+        // Step 2: POST reset_rate_limits (Claude)
+        match fetch_res {
+          Err(_) => station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.unreachable"))
+          Ok((status, body_b)) => {
+            if status == 401 {
+              if try_refresh_for_reset(2, None) {
+                return None
+              }
+              station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.signInExpired"))
+            } else if status == 429 {
+              station_api::json_error(409, station_ops::tr(ops_lang, "station.quota.resetUnavailable"))
+            } else if status < 200 || status >= 300 {
+              station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.providerStatus", [("provider", "Anthropic "), ("status", status.to_string())]))
+            } else {
+              let outcome = match base_codec::json_parse(body_b.to_string()) {
+                base_codec::JsonParseResult::Ok(j) => station_whole::claude_claim_outcome(live_json_str_f(j, "result"))
+                base_codec::JsonParseResult::Err(_) => "unconfirmed"
+              }
+              if outcome == "reset" || outcome == "alreadyRedeemed" {
+                let ver = live_claude_version(ctx, st)
+                continue_async_http_step(
+                  ctx, state,
+                  AsyncAdminOpKind::ProfileResetQuota(profile_id, rt, base_url, token, idem_key, reset_kind, 3, Some(outcome), req_seq, cred_path_opt, refresh_tok_opt, retried_refresh, 3),
+                  "GET", base_url + "/api/oauth/usage?at_wall=1", live_claude_headers(token, ver), None,
+                )
+                return None
+              } else if outcome == "nothingToReset" {
+                station_api::json_error(409, station_ops::tr(ops_lang, "station.quota.nothingToReset"))
+              } else if outcome == "noCredit" {
+                station_api::json_error(409, station_ops::tr(ops_lang, "station.quota.noCredit"))
+              } else if outcome == "unavailable" {
+                station_api::json_error(409, station_ops::tr(ops_lang, "station.quota.resetUnavailable"))
+              } else {
+                station_api::json_error(502, station_ops::tr(ops_lang, "station.quota.resetUnconfirmed"))
+              }
+            }
+          }
+        }
+      }
+    }
+
     AsyncAdminOpKind::WorkspaceJoin(_) | AsyncAdminOpKind::ProjectRenameMerge(_) => {
       station_api::json_error(500, "unexpected durable op completion on generic HTTP stream")
     }
   }
-  finish_idem_claim(st, state, resp)
+  Some(finish_idem_claim(st, state, resp))
 }
 
-/// Drive one non-blocking `LIVE_OP_TOK_HTTP_OPEN` / `LIVE_OP_TOK_HTTP_READ` completion on `ctx.mux_role`.
+/// Drive one non-blocking `LIVE_OP_TOK_HTTP_OPEN`/`READ` or `ACCOUNTS_TOK_HTTP_OPEN`/`READ` completion on `ctx.mux_role`.
 /// Returns `Some(resp)` when the op has finished and the response should be sent on `state.sid`.
 pub fn step_async_admin_http_done(
   ctx : DaemonCtx,
@@ -1210,13 +3088,10 @@ pub fn step_async_admin_http_done(
   state : AsyncAdminHttpState,
   d : host_shim::ShellDone,
 ) -> Option[station_http::HttpResponse] {
-  let read_tok = match state.op {
-    AsyncAdminOpKind::UpdatesInstall(_, _, _) => W17E4D_TOK_UPDATE_FEED_READ
-    _ => LIVE_OP_TOK_HTTP_READ
-  }
-  if kind == LIVE_OP_TOK_HTTP_OPEN || kind == W17E4D_TOK_UPDATE_FEED_OPEN {
+  if kind == state.tok_open {
+    state.inflight_call_id = 0L
     match station_http::decode_stream_open_done(d) {
-      Err(e) => return Some(complete_async_admin_op(ctx, st, state, Err(e.message)))
+      Err(e) => return complete_async_admin_op(ctx, st, state, Err(e.message))
       Ok(head) => {
         state.stream_id = Some(head.id)
         state.status = head.status
@@ -1229,15 +3104,15 @@ pub fn step_async_admin_http_done(
             }
             None => ()
           }
-          return Some(complete_async_admin_op(ctx, st, state, Err("request timed out")))
+          return complete_async_admin_op(ctx, st, state, Err("request timed out"))
         }
         let stall = if rem > 2147483647L { 2147483647 } else { rem.to_int() }
         let read_args = base_codec::json_stringify(base_codec::json_obj([
           ("id", base_codec::json_int(head.id)),
           ("stallMs", base_codec::json_int(stall)),
         ]))
-        let _ = ctx.mux_role.call_async_raw(
-          builders_core::MuxToken::Tagged(0, read_tok, state.sid),
+        state.inflight_call_id = ctx.mux_role.call_async_raw(
+          builders_core::MuxToken::Tagged(0, state.tok_read, state.sid),
           "stream.read",
           read_args,
           None,
@@ -1246,7 +3121,8 @@ pub fn step_async_admin_http_done(
       }
     }
   }
-  if kind == LIVE_OP_TOK_HTTP_READ || kind == W17E4D_TOK_UPDATE_FEED_READ {
+  if kind == state.tok_read {
+    state.inflight_call_id = 0L
     match station_http::decode_stream_read_done(d) {
       Err(e) => {
         match state.stream_id {
@@ -1256,7 +3132,7 @@ pub fn step_async_admin_http_done(
           }
           None => ()
         }
-        return Some(complete_async_admin_op(ctx, st, state, Err(e.message)))
+        return complete_async_admin_op(ctx, st, state, Err(e.message))
       }
       Ok(chunk) => {
         match chunk {
@@ -1269,7 +3145,7 @@ pub fn step_async_admin_http_done(
               None => ()
             }
             let full = live_concat_chunks(state.body_chunks, state.total_bytes)
-            return Some(complete_async_admin_op(ctx, st, state, Ok((state.status, full))))
+            return complete_async_admin_op(ctx, st, state, Ok((state.status, full)))
           }
           station_http::StreamChunk::Data(data) => {
             if data.length() > 0 {
@@ -1281,7 +3157,7 @@ pub fn step_async_admin_http_done(
                   }
                   None => ()
                 }
-                return Some(complete_async_admin_op(ctx, st, state, Err("response body exceeded limit")))
+                return complete_async_admin_op(ctx, st, state, Err("response body exceeded limit"))
               }
               state.body_chunks.push(data)
               state.total_bytes = state.total_bytes + data.length()
@@ -1297,16 +3173,16 @@ pub fn step_async_admin_http_done(
             }
             None => ()
           }
-          return Some(complete_async_admin_op(ctx, st, state, Err("request timed out")))
+          return complete_async_admin_op(ctx, st, state, Err("request timed out"))
         }
-        let stream_id = match state.stream_id { Some(id) => id, None => return Some(complete_async_admin_op(ctx, st, state, Err("stream closed"))) }
+        let stream_id = match state.stream_id { Some(id) => id, None => return complete_async_admin_op(ctx, st, state, Err("stream closed")) }
         let stall = if rem > 2147483647L { 2147483647 } else { rem.to_int() }
         let read_args = base_codec::json_stringify(base_codec::json_obj([
           ("id", base_codec::json_int(stream_id)),
           ("stallMs", base_codec::json_int(stall)),
         ]))
-        let _ = ctx.mux_role.call_async_raw(
-          builders_core::MuxToken::Tagged(0, read_tok, state.sid),
+        state.inflight_call_id = ctx.mux_role.call_async_raw(
+          builders_core::MuxToken::Tagged(0, state.tok_read, state.sid),
           "stream.read",
           read_args,
           None,

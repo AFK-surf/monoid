@@ -3748,10 +3748,10 @@ void *sts_getcwd(int64_t *out_len) {
     return u8;
 }
 
-void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err) {
+void *sts_read_file_strict_capped(const char *path, int64_t max_bytes, int64_t *out_len, int32_t *out_err) {
     if (out_len != NULL) *out_len = 0;
     if (out_err != NULL) *out_err = 3;
-    if (path == NULL || path[0] == '\0') return NULL;
+    if (path == NULL || path[0] == '\0' || max_bytes < 0) return NULL;
     wchar_t *w = utf8_to_wide(path);
     if (w == NULL) return NULL;
     HANDLE h = CreateFileW(
@@ -3772,24 +3772,52 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
         }
         return NULL;
     }
-    LARGE_INTEGER fsz;
-    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 0 || fsz.QuadPart > (1LL << 30)) {
+    if (GetFileType(h) != FILE_TYPE_DISK) {
         CloseHandle(h);
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
-    size_t sz = (size_t)fsz.QuadPart;
-    uint8_t *buf = (uint8_t *)malloc(sz + 1);
+    LARGE_INTEGER fsz;
+    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 0) {
+        CloseHandle(h);
+        if (out_err != NULL) *out_err = 3;
+        return NULL;
+    }
+    if (fsz.QuadPart > max_bytes || fsz.QuadPart > (1LL << 30)) {
+        CloseHandle(h);
+        if (out_err != NULL) *out_err = 4;
+        return NULL;
+    }
+    size_t cap = (size_t)max_bytes;
+    size_t max_alloc = cap + 1;
+    size_t init_cap = (size_t)fsz.QuadPart + 1;
+    if (init_cap < 4096) init_cap = 4096;
+    if (init_cap > max_alloc) init_cap = max_alloc;
+    uint8_t *buf = (uint8_t *)malloc(init_cap + 1);
     if (buf == NULL) {
         CloseHandle(h);
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
     size_t off = 0;
-    while (off < sz) {
-        DWORD chunk = (DWORD)((sz - off) > 0x7fffffffULL ? 0x7fffffffULL : (sz - off));
+    while (off <= cap) {
+        if (off == init_cap) {
+            size_t next_cap = init_cap < (max_alloc / 2) ? (init_cap * 2) : max_alloc;
+            if (next_cap <= init_cap) next_cap = max_alloc;
+            uint8_t *nb = (uint8_t *)realloc(buf, next_cap + 1);
+            if (nb == NULL) {
+                free(buf);
+                CloseHandle(h);
+                if (out_err != NULL) *out_err = 3;
+                return NULL;
+            }
+            buf = nb;
+            init_cap = next_cap;
+        }
+        size_t avail = init_cap - off;
+        DWORD want = (DWORD)(avail > 65536ULL ? 65536ULL : avail);
         DWORD got = 0;
-        if (!ReadFile(h, buf + off, chunk, &got, NULL)) {
+        if (!ReadFile(h, buf + off, want, &got, NULL)) {
             free(buf);
             CloseHandle(h);
             if (out_err != NULL) *out_err = 3;
@@ -3797,12 +3825,22 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
         }
         if (got == 0) break;
         off += (size_t)got;
+        if (off > cap) {
+            free(buf);
+            CloseHandle(h);
+            if (out_err != NULL) *out_err = 4;
+            return NULL;
+        }
     }
     CloseHandle(h);
     buf[off] = 0;
     if (out_len != NULL) *out_len = (int64_t)off;
     if (out_err != NULL) *out_err = 0;
     return buf;
+}
+
+void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err) {
+    return sts_read_file_strict_capped(path, (int64_t)(1LL << 30), out_len, out_err);
 }
 
 int32_t sts_write_file_atomic(const char *path, const uint8_t *data, int64_t len, int32_t mode) {
@@ -8373,10 +8411,10 @@ void *sts_getcwd(int64_t *out_len) {
     return out;
 }
 
-void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err) {
+void *sts_read_file_strict_capped(const char *path, int64_t max_bytes, int64_t *out_len, int32_t *out_err) {
     if (out_len != NULL) *out_len = 0;
     if (out_err != NULL) *out_err = 3;
-    if (path == NULL || path[0] == '\0') return NULL;
+    if (path == NULL || path[0] == '\0' || max_bytes < 0) return NULL;
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         if (out_err != NULL) {
@@ -8392,70 +8430,47 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
-    if (st.st_size < 0 || (uint64_t)st.st_size > (1ULL << 30)) {
+    if (st.st_size < 0) {
         close(fd);
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
-    if (st.st_size == 0) {
-        // Zero-size regular files include Linux procfs/sysfs (`/proc/cmdline`), which report
-        // `st_size == 0` until read to EOF. Stream in chunks up to a 1 MiB safety cap.
-        const size_t max_virtual = 1ULL << 20;
-        size_t cap = 4096;
-        uint8_t *buf = (uint8_t *)malloc(cap + 1);
-        if (buf == NULL) {
-            close(fd);
-            if (out_err != NULL) *out_err = 3;
-            return NULL;
-        }
-        size_t off = 0;
-        for (;;) {
-            if (off == cap) {
-                if (cap >= max_virtual) {
-                    free(buf);
-                    close(fd);
-                    if (out_err != NULL) *out_err = 3;
-                    return NULL;
-                }
-                size_t next_cap = cap * 2;
-                if (next_cap > max_virtual) next_cap = max_virtual;
-                uint8_t *grown = (uint8_t *)realloc(buf, next_cap + 1);
-                if (grown == NULL) {
-                    free(buf);
-                    close(fd);
-                    if (out_err != NULL) *out_err = 3;
-                    return NULL;
-                }
-                buf = grown;
-                cap = next_cap;
-            }
-            ssize_t n = read(fd, buf + off, cap - off);
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                free(buf);
-                close(fd);
-                if (out_err != NULL) *out_err = 3;
-                return NULL;
-            }
-            if (n == 0) break;
-            off += (size_t)n;
-        }
+    if ((int64_t)st.st_size > max_bytes || (uint64_t)st.st_size > (1ULL << 30)) {
         close(fd);
-        buf[off] = 0;
-        if (out_len != NULL) *out_len = (int64_t)off;
-        if (out_err != NULL) *out_err = 0;
-        return buf;
+        if (out_err != NULL) *out_err = 4;
+        return NULL;
     }
-    size_t cap = (size_t)st.st_size;
-    uint8_t *buf = (uint8_t *)malloc(cap + 1);
+    // Handles both normal regular files and zero-size procfs/sysfs files (`/proc/cmdline`)
+    // via incremental 4 KiB -> `max_alloc` growth up to `max_bytes`.
+    size_t cap = (size_t)max_bytes;
+    size_t max_alloc = cap + 1;
+    size_t alloc_sz = (size_t)st.st_size + 1;
+    if (alloc_sz < 4096) alloc_sz = 4096;
+    if (alloc_sz > max_alloc) alloc_sz = max_alloc;
+    uint8_t *buf = (uint8_t *)malloc(alloc_sz + 1);
     if (buf == NULL) {
         close(fd);
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
     size_t off = 0;
-    while (off < cap) {
-        ssize_t n = read(fd, buf + off, cap - off);
+    while (off <= cap) {
+        if (off == alloc_sz) {
+            size_t next_sz = alloc_sz < (max_alloc / 2) ? (alloc_sz * 2) : max_alloc;
+            if (next_sz <= alloc_sz) next_sz = max_alloc;
+            uint8_t *nb = (uint8_t *)realloc(buf, next_sz + 1);
+            if (nb == NULL) {
+                free(buf);
+                close(fd);
+                if (out_err != NULL) *out_err = 3;
+                return NULL;
+            }
+            buf = nb;
+            alloc_sz = next_sz;
+        }
+        size_t want = alloc_sz - off;
+        if (want > 65536) want = 65536;
+        ssize_t n = read(fd, buf + off, want);
         if (n < 0) {
             if (errno == EINTR) continue;
             free(buf);
@@ -8465,12 +8480,22 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
         }
         if (n == 0) break;
         off += (size_t)n;
+        if (off > cap) {
+            free(buf);
+            close(fd);
+            if (out_err != NULL) *out_err = 4;
+            return NULL;
+        }
     }
     close(fd);
     buf[off] = 0;
     if (out_len != NULL) *out_len = (int64_t)off;
     if (out_err != NULL) *out_err = 0;
     return buf;
+}
+
+void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err) {
+    return sts_read_file_strict_capped(path, (int64_t)(1LL << 30), out_len, out_err);
 }
 
 int32_t sts_write_file_atomic(const char *path, const uint8_t *data, int64_t len, int32_t mode) {

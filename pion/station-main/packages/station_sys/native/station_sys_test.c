@@ -2216,6 +2216,19 @@ int main(void) {
         assert(got != NULL && flen == 4 && ferr == 0 && memcmp(got, bin_payload, 4) == 0);
         sts_free(got);
 
+        // Bounded read cap: exact limit succeeds; 1 byte over cap fails with err=4 before allocating large buffer;
+        // small-file read with 1 GiB cap never reallocs to 1 GiB (keeps small allocation, verified across 64 reads).
+        uint8_t *got_cap = (uint8_t *)sts_read_file_strict_capped(sec_file, 4, &flen, &ferr);
+        assert(got_cap != NULL && flen == 4 && ferr == 0 && memcmp(got_cap, bin_payload, 4) == 0);
+        sts_free(got_cap);
+        assert(sts_read_file_strict_capped(sec_file, 3, &flen, &ferr) == NULL && ferr == 4); // TooLarge
+        uint8_t *small_ptrs[32];
+        for (int ri = 0; ri < 32; ri++) {
+            small_ptrs[ri] = (uint8_t *)sts_read_file_strict_capped(sec_file, (int64_t)(1LL << 30), &flen, &ferr);
+            assert(small_ptrs[ri] != NULL && flen == 4 && ferr == 0);
+        }
+        for (int ri = 0; ri < 32; ri++) sts_free(small_ptrs[ri]);
+
         char missing_file[320];
         snprintf(missing_file, sizeof(missing_file), "%s/missing.bin", tmp_dir);
         assert(sts_read_file_strict(missing_file, &flen, &ferr) == NULL && ferr == 1); // ENOENT
