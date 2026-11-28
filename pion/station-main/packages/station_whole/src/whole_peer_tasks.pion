@@ -365,10 +365,11 @@ fn require_peer_key_form(params : form::Json) -> Result[String, String] {
   }
 }
 
-/// Mirror exclusivity guard (`station/mb/src/reader/remote_target.mbt:206-218`):
-/// refuses concurrent `sync.begin`, `sync.commit`, `task.start`, or `task.clean` on `mirror_name`
-/// while the mirror is owned by another active task (`Syncing`, `Queued`, `Running`, `Stopping`,
-/// or finished with uncollected `pending_results`).
+/// Mirror exclusivity guard (`station/mb/src/reader/remote_target.mbt:88-114,206-218`):
+/// refuses concurrent `task.start` / `task.clean` on `mirror_name` while another task is
+/// `Queued`/`Running`/`Stopping`, has uncollected `pending_results`, OR has a live in-progress
+/// sync (`remote.has_live_sync`). When `for_sync_begin=true`, allows `sync.begin` to reach
+/// `begin_mirror_sync` so an abandoned unstarted sync can be cleanly taken over (Opus M1).
 pub fn refuse_mirror_busy(
   remote : station_jobs::RemoteManager,
   ws : String,
@@ -376,33 +377,13 @@ pub fn refuse_mirror_busy(
   session : String,
   current_key : String,
   mirror_name : String,
+  for_sync_begin : Bool = false,
 ) -> Result[Unit, String] {
   let rid = station_jobs::remote_room_id_v2(ws, peer, session)
   let cur_tid = if current_key.length() > 0 {
     station_jobs::remote_task_id(ws, peer, session, current_key)
   } else {
     ""
-  }
-  match remote.mirrors_map.get(rid + "/" + mirror_name) {
-    Some(m) => {
-      let owned_by_self = cur_tid.length() > 0
-      && (match m.active_task {
-        Some(at) => at == cur_tid
-        None => false
-      })
-      if !owned_by_self {
-        match m.state {
-          station_jobs::MirrorState::InUse => {
-            return Err("mirror " + mirror_name + " is currently in use by another task; wait for it or stop it")
-          }
-          station_jobs::MirrorState::PendingRelease => {
-            return Err("mirror " + mirror_name + " is still bringing back results; wait for its completion notice")
-          }
-          _ => ()
-        }
-      }
-    }
-    None => ()
   }
   let tasks = remote.list_scoped(ws, peer, session)
   for i in 0..<tasks.length() {
@@ -412,9 +393,6 @@ pub fn refuse_mirror_busy(
     }
     match t.mirror_name {
       Some(tm) if tm == mirror_name => {
-        // Fail-open liveness: only `Queued`, `Running`, `Stopping` (or a `Syncing` task that
-        // already has a `job_id`) hold the mirror exclusively; an unstarted/abandoned `Syncing`
-        // task (`job_id is None`) never permanently wedges `sync.begin` or `task.clean`.
         let blocks = match t.state {
           station_jobs::RemoteTaskState::Queued => true
           station_jobs::RemoteTaskState::Running => true
@@ -442,6 +420,32 @@ pub fn refuse_mirror_busy(
       }
       _ => ()
     }
+  }
+  match remote.mirrors_map.get(rid + "/" + mirror_name) {
+    Some(m) => {
+      let owned_by_self = cur_tid.length() > 0
+      && (match m.active_task {
+        Some(at) => at == cur_tid
+        None => false
+      })
+      if !owned_by_self {
+        match m.state {
+          station_jobs::MirrorState::Syncing => {
+            if !for_sync_begin && remote.has_live_sync(rid, mirror_name) {
+              return Err("mirror " + mirror_name + " is currently syncing another task; wait for it to finish")
+            }
+          }
+          station_jobs::MirrorState::InUse => {
+            return Err("mirror " + mirror_name + " is currently in use by another task; wait for it or stop it")
+          }
+          station_jobs::MirrorState::PendingRelease => {
+            return Err("mirror " + mirror_name + " is still bringing back results; wait for its completion notice")
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
   }
   Ok(())
 }

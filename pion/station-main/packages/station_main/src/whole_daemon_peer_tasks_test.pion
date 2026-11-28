@@ -1524,3 +1524,460 @@ test "w17f1 R4 M1: abandoned sync.begin does not wedge mirror; new key takes ove
     panic("Codex R3-3: can_start must reject unadmitted calling peer")
   }
 }
+
+test "w17f1 R5: unified sync state machine (stop->begin rejected & cleanable, live sync protected, same-mtime conflict, partial commit retry, staged file.put & async sync.put peer check)" {
+  let now = [730000L]
+  let fail_second_rename = [false]
+  let fail_target_suffix = ["second.txt"]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    rename: fn(src : String, dst : String) -> Bool {
+      if fail_second_rename[0] && dst.ends_with(fail_target_suffix[0]) {
+        fail_second_rename[0] = false
+        return false
+      }
+      (base_fs.rename)(src, dst)
+    },
+  }
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+
+  // --- Test 1: `task.stop` cancels sync -> same key `sync.begin` REJECTED, mirror stays Idle, `task.clean` succeeds ---
+  let prep1 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r5-1")),
+    ("key", base_codec::json_str("k1")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n1")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r5-1")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep1, None, true, hooks, 730001L) {
+    Ok(r) => r
+    Err(e) => panic("R5-1 prep1 failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-1 sync.begin failed: " + e)
+  }
+  // While live sync is active, `task.clean` MUST be refused (Test 2a: protect slow sync!)
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("mirror", base_codec::json_str("repo-r5-1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730003L,
+  ) {
+    Ok(_) => panic("R5-2: task.clean must be refused while live sync is in progress")
+    Err(_) => ()
+  }
+  // Stop `k1` -> invalidates sync/<m>, resets mirror Idle
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.stop")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730004L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-1 task.stop failed: " + e)
+  }
+  // Re-sending `sync.begin` on stopped key `k1` MUST be rejected and mirror MUST stay Idle!
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730005L,
+  ) {
+    Ok(_) => panic("R5-1: sync.begin on Stopped task must be rejected")
+    Err(_) => ()
+  }
+  // `task.clean` must IMMEDIATELY succeed because mirror stayed Idle!
+  let clean1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("mirror", base_codec::json_str("repo-r5-1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-1: task.clean after stop + rejected sync.begin must succeed: " + e)
+  }
+  if !json_bool_field(clean1.json, "removed") {
+    panic("R5-1: task.clean should remove mirror")
+  }
+
+  // --- Test 2b: Old `sync.put` rejected immediately after new `sync.begin` takeover ---
+  for k in ["old-a", "new-b"] {
+    let prep = base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str(k)),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("n-" + k)),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-r5-2")),
+      ])),
+    ])
+    let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep, None, true, hooks, 730010L) {
+      Ok(r) => r
+      Err(e) => panic("R5-2 prep failed: " + e)
+    }
+  }
+  let sb_old = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("old-a")),
+    ]),
+    None,
+    true,
+    hooks,
+    730011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-2 sb_old failed: " + e)
+  }
+  let sid_old = json_str_field(sb_old.json, "id")
+  let sb_new = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("new-b")),
+    ]),
+    None,
+    true,
+    hooks,
+    730012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-2 sb_new takeover failed: " + e)
+  }
+  let sid_new = json_str_field(sb_new.json, "id")
+  let b1 = "aaaa".to_bytes()
+  let h1 = w17f1_git_blob_sha1(b1)
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("old-a")),
+      ("id", base_codec::json_str(sid_old)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h1),
+          base_codec::json_int(b1.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b1.length()),
+        ]),
+      ])),
+    ]),
+    Some(b1),
+    true,
+    hooks,
+    730013L,
+  ) {
+    Ok(_) => panic("R5-2: stale sync.put from superseded owner old-a must be rejected")
+    Err(_) => ()
+  }
+
+  // --- Test 4: Partial commit failure preserves `blobs/`, persists applied subset to manifest, and retry converges ---
+  let b2 = "bbbb".to_bytes()
+  let h2 = w17f1_git_blob_sha1(b2)
+  let both = concat_bytes_local(b1, b2)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("new-b")),
+      ("id", base_codec::json_str(sid_new)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h1),
+          base_codec::json_int(b1.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b1.length()),
+        ]),
+        base_codec::json_arr([
+          base_codec::json_str(h2),
+          base_codec::json_int(b2.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b2.length()),
+        ]),
+      ])),
+    ]),
+    Some(both),
+    true,
+    hooks,
+    730014L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-4 sync.put failed: " + e)
+  }
+  fail_second_rename[0] = true
+  let commit_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-r5-2")),
+    ("key", base_codec::json_str("new-b")),
+    ("id", base_codec::json_str(sid_new)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("first.txt"),
+        base_codec::json_str(h1),
+        base_codec::json_str("100644"),
+      ]),
+      base_codec::json_arr([
+        base_codec::json_str("second.txt"),
+        base_codec::json_str(h2),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit_req, None, true, hooks, 730015L) {
+    Ok(_) => panic("R5-4: simulated mid-apply failure must return Err")
+    Err(_) => ()
+  }
+  // Retry the exact same `sync.commit` -> `blobs/` intact, `first.txt` persisted in manifest/base, converges cleanly!
+  let retry_res = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit_req, None, true, hooks, 730016L) {
+    Ok(r) => r
+    Err(e) => panic("R5-4: retry after partial commit must converge cleanly: " + e)
+  }
+  if !json_bool_field(retry_res.json, "synced") {
+    panic("R5-4: retry should report synced=true")
+  }
+
+  // --- Test 3: Same-size, same-mtime, different-bytes in-place edit MUST be caught as conflict on `sync.commit` ---
+  let rec_b = match core.remote.get_scoped("ws-main", "peer-1", "s-r5-2", "new-b") {
+    Some(r) => r
+    None => panic("R5-3 rec_b missing")
+  }
+  let mdir2 = core.remote.task_base_dir(rec_b)
+  // Prepare `k3` on same mirror, begin sync, then overwrite `first.txt` IN-PLACE with SAME size (4) & SAME mtime (`now[0]`)!
+  let prep3 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r5-2")),
+    ("key", base_codec::json_str("k3")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n3")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r5-2")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep3, None, true, hooks, 730020L) {
+    Ok(r) => r
+    Err(e) => panic("R5-3 prep3 failed: " + e)
+  }
+  let sb3 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("k3")),
+    ]),
+    None,
+    true,
+    hooks,
+    730021L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-3 sb3 failed: " + e)
+  }
+  let sid3 = json_str_field(sb3.json, "id")
+  // Same `now[0]` (`730000L`), same 4-byte length, DIFFERENT bytes `"zzzz"`!
+  let _ = (fs.write_file_mode)(mdir2 + "/first.txt", "zzzz".to_bytes(), 420, false)
+  let b3 = "cccc".to_bytes()
+  let h3 = w17f1_git_blob_sha1(b3)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("k3")),
+      ("id", base_codec::json_str(sid3)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h3),
+          base_codec::json_int(b3.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b3.length()),
+        ]),
+      ])),
+    ]),
+    Some(b3),
+    true,
+    hooks,
+    730022L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-3 sync.put failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("k3")),
+      ("id", base_codec::json_str(sid3)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("first.txt"),
+          base_codec::json_str(h3),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    730023L,
+  ) {
+    Ok(_) => panic("R5-3: same-size same-mtime in-place modification must be caught as sync conflict")
+    Err(_) => ()
+  }
+  if match (fs.read_file)(mdir2 + "/first.txt") { Some(s) => s; None => "" } != "zzzz" {
+    panic("R5-3: remote modified file was overwritten")
+  }
+
+  // --- Test 5: Streaming `file.put` (offset > 0 / non-final) stays staged; EOF peer removal leaves target untouched & cleans temp; async `sync.put` with unadmitted peer rejected ---
+  let work2 = core.remote.session_work_dir("ws-main", "peer-1", "s-r5-2", 730030L)
+  let _ = (fs.write_file_mode)(work2 + "/target.bin", "orig-data".to_bytes(), 384, false)
+  let seg_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r5-2")),
+    ("key", base_codec::json_str("k3")),
+    ("path", base_codec::json_str("target.bin")),
+    ("offset", base_codec::json_int(4)),
+    ("final", base_codec::json_bool(false)),
+  ])
+  let seg_st = match begin_whole_streaming_file_put(
+    core,
+    "ws-main",
+    "peer-1",
+    seg_req,
+    777L,
+    730031L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("R5-5 begin segmented put failed: " + e)
+  }
+  // Confirm it staged into `.sf-put-777.part` rather than `target.bin`
+  if seg_st.temp_rel is None || seg_st.ctx.rel == "target.bin" {
+    panic("R5-5 segmented file.put must stage into temp file")
+  }
+  // Simulate EOF after peer was removed (`peer_admitted_fn = false`)
+  match commit_whole_streaming_put_core(
+    core,
+    seg_st,
+    "target.bin",
+    hooks,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  ) {
+    Ok(_) => panic("R5-5: EOF commit must reject unadmitted peer")
+    Err(_) => ()
+  }
+  // Target file untouched and temp file cleaned up!
+  if match (fs.read_file)(work2 + "/target.bin") { Some(s) => s; None => "" } != "orig-data" {
+    panic("R5-5: target.bin was modified before EOF admission check")
+  }
+  if (fs.lstat)(work2 + "/.sf-put-777.part") is Some(_) {
+    panic("R5-5: temp file .sf-put-777.part was not cleaned up")
+  }
+  // Async `sync.put` callback with unadmitted peer must refuse to write
+  let b4 = "dddd".to_bytes()
+  let h4 = w17f1_git_blob_sha1(b4)
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("k3")),
+      ("id", base_codec::json_str(sid3)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h4),
+          base_codec::json_int(b4.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b4.length()),
+        ]),
+      ])),
+    ]),
+    Some(b4),
+    true,
+    hooks,
+    730035L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  ) {
+    Ok(_) => panic("R5-5: sync.put must reject unadmitted peer")
+    Err(_) => ()
+  }
+}
