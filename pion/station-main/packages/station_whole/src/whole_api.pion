@@ -1690,7 +1690,7 @@ pub fn WholeApi::new(
       }
     }
     if op == "hub.session.create" {
-      return handle_hub_session_create_with(
+      let created = handle_hub_session_create_with(
         agents,
         body,
         req,
@@ -1719,6 +1719,16 @@ pub fn WholeApi::new(
           )
         },
       )
+      match created {
+        Ok(j) => {
+          match (json_field_str(j, "key"), json_field_str(body, "clientKey")) {
+            (Some(k), Some(ck)) => (runtime_port.readops.record_client_key)(k, ck, now_ms)
+            _ => ()
+          }
+          return Ok(j)
+        }
+        Err(e) => return Err(e)
+      }
     }
     if op == "accounts.runtimes.put" {
       return handle_accounts_runtimes_put_with(

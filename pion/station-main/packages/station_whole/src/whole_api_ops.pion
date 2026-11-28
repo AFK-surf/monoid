@@ -2103,6 +2103,10 @@ pub fn dispatch_extra_call_op(
     let runtime = match json_field_str(body, "runtime") { Some(r) => if r.length() > 0 { r } else { "claude" }, None => "claude" }
     match (port.create_thread_session)(key, title, runtime, json_field_str(body, "model"), req.viewer.email, req.viewer.workspace, now_ms) {
       Ok(tid) => {
+        match json_field_str(body, "clientKey") {
+          Some(ck) => (port.readops.record_client_key)(key, ck, now_ms)
+          None => ()
+        }
         hooks_notify_session(hooks, key)
         return Some(Ok(base_codec::json_obj([
           ("id", base_codec::json_int64(tid)),

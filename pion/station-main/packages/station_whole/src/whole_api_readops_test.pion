@@ -701,3 +701,48 @@ test "w17g2: /admin/api routes through WholeApi with read-only changed/* and cro
     _ => panic("expected Respond for POST /admin/api/changed/shared stale")
   }
 }
+
+test "w17g2 review: ro_said_state_triggers_ddl, ro_names_pairs, ro_client_keys_pairs, RoStepBudget" {
+  // 1. P1-1: both modern and legacy said-state DDL include all 4 triggers and version markers
+  let modern = ro_said_state_triggers_ddl(false)
+  if !modern.contains("CREATE TRIGGER thread_state_add") || !modern.contains("CREATE TRIGGER said_state_before_insert") ||
+  !modern.contains("CREATE TRIGGER said_state_before_delete") || !modern.contains("CREATE TRIGGER said_state_before_update") ||
+  !modern.contains("said_after_insert_v2") || !modern.contains("said_rowid_v2") || !modern.contains("entries_said") {
+    panic("modern said-state DDL missing required triggers/markers")
+  }
+  let legacy = ro_said_state_triggers_ddl(true)
+  if !legacy.contains("said_write_probe") || !legacy.contains("legacy_said_meta") ||
+  !legacy.contains("said_after_insert_v2") || !legacy.contains("said_rowid_v2") {
+    panic("legacy said-state DDL missing required legacy_said / said_write_probe markers")
+  }
+  // 2. P2-1: viewer display name tracking & clientKeys TTL pruning
+  let seen : Map[String, String] = Map::new()
+  let v = station_api::Viewer::{
+    email: "alice@example.com",
+    sub: "sub-alice",
+    name: "Alice Display",
+    workspace: "ws-main",
+    home: true,
+    role: "owner",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+  ro_note_viewer(seen, v)
+  let names_str = base_codec::json_stringify(ro_names_pairs(seen))
+  if !names_str.contains("[\"alice@example.com\",\"Alice Display\"]") {
+    panic("ro_names_pairs missing recorded viewer name: " + names_str)
+  }
+  let cks : Map[String, (String, Int64)] = Map::new()
+  cks.set("c-fresh", ("ck-1", 1000000L))
+  cks.set("c-stale", ("ck-old", 1000L))
+  let ck_str = base_codec::json_stringify(ro_client_keys_pairs(cks, 1005000L))
+  if !ck_str.contains("[\"c-fresh\",\"ck-1\"]") || ck_str.contains("c-stale") {
+    panic("ro_client_keys_pairs failed TTL filter: " + ck_str)
+  }
+  // 3. P2-2: per-request backfill step budget
+  let b = RoStepBudget::new()
+  if b.remaining != 16 {
+    panic("expected RO_REQUEST_STEP_BUDGET == 16, got " + b.remaining.to_string())
+  }
+}

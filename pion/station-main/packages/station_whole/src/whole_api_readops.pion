@@ -90,6 +90,7 @@ pub struct ReadOpsPort {
   pub read_thread : (station_api::ApiRequest, String) -> Result[base_codec::Json, station_api::ApiError]
   pub read_open_jobs : (station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError]
   pub read_changed : (String, station_api::ApiRequest, base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]
+  pub record_client_key : (String, String, Int64) -> Unit
 }
 
 fn read_error_to_api(e : readops_core::ReadError) -> station_api::ApiError {
@@ -540,22 +541,19 @@ pub fn ReadOpsPort::in_memory(
         _ => Err(station_api::ApiError::new(400, "held: each held row's digest by its id"))
       }
     },
+    record_client_key: fn(_session_key : String, _client_key : String, _now_ms : Int64) -> Unit { () },
   }
 }
 
-fn ro_words_for_lang(lang : station_api::Lang) -> base_codec::Json {
-  match lang {
-    station_api::Lang::Zh => base_codec::json_obj([
-      ("untitled", base_codec::json_str("未命名")),
-      ("directMessage", base_codec::json_str("私聊")),
-      ("quotedOnly", base_codec::json_str("引用消息")),
-    ])
-    station_api::Lang::En => base_codec::json_obj([
-      ("untitled", base_codec::json_str("Untitled")),
-      ("directMessage", base_codec::json_str("Direct message")),
-      ("quotedOnly", base_codec::json_str("Quoted message")),
-    ])
-  }
+let RO_CLIENT_KEY_KEPT_MS : Int64 = 600000L
+let RO_REQUEST_STEP_BUDGET : Int = 16
+
+struct RoStepBudget {
+  mut remaining : Int
+}
+
+fn RoStepBudget::new() -> RoStepBudget {
+  RoStepBudget::{ remaining: RO_REQUEST_STEP_BUDGET }
 }
 
 fn ro_query_pairs_json(req : station_api::ApiRequest) -> base_codec::Json {
@@ -585,20 +583,70 @@ fn ro_processes_pairs(agents : WholeAgents) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
+fn ro_note_viewer(seen_names : Map[String, String], viewer : station_api::Viewer) -> Unit {
+  if viewer.email.length() > 0 && viewer.name.length() > 0 {
+    seen_names.set(viewer.email, viewer.name)
+  }
+}
+
+fn ro_names_pairs(seen_names : Map[String, String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  let keys = seen_names.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match seen_names.get(k) {
+      Some(v) => out.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)]))
+      None => ()
+    }
+  }
+  base_codec::json_arr(out)
+}
+
+fn ro_client_keys_pairs(client_keys : Map[String, (String, Int64)], now_ms : Int64) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  let expired : Array[String] = []
+  let keys = client_keys.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match client_keys.get(k) {
+      Some((ck, at)) => {
+        if now_ms - at < RO_CLIENT_KEY_KEPT_MS {
+          out.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(ck)]))
+        } else {
+          expired.push(k)
+        }
+      }
+      None => ()
+    }
+  }
+  for i in 0..<expired.length() {
+    client_keys.remove(expired[i])
+  }
+  base_codec::json_arr(out)
+}
+
 fn ro_build_ask(
   agents : WholeAgents,
+  seen_names : Map[String, String],
+  client_keys : Map[String, (String, Int64)],
+  viewer_opt : Option[station_api::Viewer],
   args_fields : Array[(String, base_codec::Json)],
 ) -> base_codec::Json {
-  args_fields.push(("now", base_codec::json_int64(host_shim::wall_ms())))
+  match viewer_opt {
+    Some(v) => ro_note_viewer(seen_names, v)
+    None => ()
+  }
+  let now_ms = host_shim::wall_ms()
+  args_fields.push(("now", base_codec::json_int64(now_ms)))
   base_codec::json_obj([
     ("args", base_codec::json_obj(args_fields)),
-    ("names", base_codec::json_arr([])),
+    ("names", ro_names_pairs(seen_names)),
     ("processes", ro_processes_pairs(agents)),
-    ("clientKeys", base_codec::json_arr([])),
+    ("clientKeys", ro_client_keys_pairs(client_keys, now_ms)),
   ])
 }
 
-fn ro_ensure_session_list_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+fn ro_ensure_session_list_index(db : sql_db::Db, budget : RoStepBudget) -> Result[Unit, station_api::ApiError] {
   let has = match db.has_schema("table", "session_list_meta") {
     Ok(b) => b
     Err(e) => return Err(station_api::ApiError::new(500, e.message))
@@ -632,18 +680,18 @@ fn ro_ensure_session_list_index(db : sql_db::Db) -> Result[Unit, station_api::Ap
       Err(e) => return Err(station_api::ApiError::new(500, e.message))
     }
   }
-  let mut steps = 0
-  while steps < 64 {
+  while budget.remaining > 0 {
+    budget.remaining = budget.remaining - 1
     match builders_index::session_list_step(db, limit=256) {
       Ok(true) => return Ok(())
-      Ok(false) => steps = steps + 1
+      Ok(false) => ()
       Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
     }
   }
   Ok(())
 }
 
-fn ro_ensure_session_binding_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+fn ro_ensure_session_binding_index(db : sql_db::Db, budget : RoStepBudget) -> Result[Unit, station_api::ApiError] {
   let has = match db.has_schema("table", "session_binding_meta") {
     Ok(b) => b
     Err(e) => return Err(station_api::ApiError::new(500, e.message))
@@ -676,24 +724,253 @@ fn ro_ensure_session_binding_index(db : sql_db::Db) -> Result[Unit, station_api:
       Err(e) => return Err(station_api::ApiError::new(500, e.message))
     }
   }
-  let mut steps = 0
-  while steps < 64 {
+  while budget.remaining > 0 {
+    budget.remaining = budget.remaining - 1
     match builders_core::session_bindings_step(db, limit=256) {
       Ok(true) => return Ok(())
-      Ok(false) => steps = steps + 1
+      Ok(false) => ()
       Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
     }
   }
   Ok(())
 }
 
+// 1:1 port of `station/src/store/legacy-said-build.ts` (`hasLegacySaid`, `legacySaidLatest`)
+// and `station/src/store/said-state.ts` (`installSaidState`).
+fn ro_has_legacy_said(db : sql_db::Db) -> Result[Bool, String] {
+  let has_view = match db.has_schema("view", "legacy_said") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  if !has_view {
+    return Ok(false)
+  }
+  let has_meta = match db.has_schema("table", "legacy_said_meta") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  if !has_meta {
+    return Err("legacy said view has no metadata")
+  }
+  match db.all("SELECT version, scanned FROM legacy_said_meta WHERE id = 1", []) {
+    Ok(rows) => {
+      if rows.length() == 0 {
+        return Err("legacy said view has an unsupported version")
+      }
+      let row = rows[0]
+      let ver = match row.get("version") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => -1 }
+      let scanned = match row.get("scanned") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => -1 }
+      if ver != 1 || (scanned != 0 && scanned != 1) {
+        return Err("legacy said view has an unsupported version")
+      }
+      Ok(true)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+fn ro_legacy_said_latest_new_thread(except : Option[String]) -> String {
+  let except_entry = match except { Some(ex) => " AND e.n != " + ex, None => "" }
+  let except_prepared = match except { Some(ex) => " AND s.n != " + ex, None => "" }
+  "WITH dirty_latest AS MATERIALIZED (" +
+  " SELECT e.n,e.author_kind,e.author FROM legacy_said_meta m CROSS JOIN legacy_said_dirty d" +
+  " CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n" +
+  " WHERE m.id=1 AND m.scanned=1 AND d.thread=NEW.thread AND e.kind='message' AND e.letter IS NULL" + except_entry +
+  " ORDER BY d.n DESC LIMIT 1" +
+  " )" +
+  " SELECT n,author_kind,author FROM dirty_latest" +
+  " UNION ALL" +
+  " SELECT n,author_kind,author FROM (" +
+  " SELECT s.n,s.author_kind,s.author FROM legacy_said_meta m CROSS JOIN legacy_said_build s" +
+  " WHERE m.id=1 AND m.scanned=1 AND s.thread=NEW.thread" + except_prepared +
+  " AND s.n >= COALESCE((SELECT n FROM dirty_latest), -9223372036854775808)" +
+  " AND NOT EXISTS (SELECT 1 FROM legacy_said_dirty d WHERE d.thread=s.thread AND d.n=s.n)" +
+  " ORDER BY s.n DESC LIMIT 1" +
+  " )" +
+  " UNION ALL" +
+  " SELECT n,author_kind,author FROM (" +
+  " SELECT e.n,e.author_kind,e.author FROM legacy_said_meta m CROSS JOIN entries e" +
+  " WHERE m.id=1 AND m.scanned=0 AND e.thread=NEW.thread AND e.kind='message' AND e.letter IS NULL" + except_entry +
+  " ORDER BY e.n DESC LIMIT 1" +
+  " )" +
+  " ORDER BY n DESC LIMIT 1"
+}
+
+fn ro_legacy_write_head(except : Option[String]) -> String {
+  let where_clause = match except {
+    Some(ex) => "thread=NEW.thread AND n != " + ex
+    None => "thread=NEW.thread"
+  }
+  let ordinary = "kind='message' AND letter IS NULL"
+  let bounded = "(SELECT scanned FROM legacy_said_meta WHERE id=1)=1 AND NOT EXISTS (" +
+  " SELECT 1 FROM legacy_said_dirty WHERE " + where_clause + " LIMIT 1 OFFSET 64)"
+  let staged = "(SELECT n FROM (" + ro_legacy_said_latest_new_thread(except) + "))"
+  "WITH said_write_first AS MATERIALIZED (" +
+  " SELECT n,kind,letter FROM entries WHERE " + where_clause + " ORDER BY n DESC LIMIT 1" +
+  " ), said_write_probe AS MATERIALIZED (" +
+  " SELECT n,kind,letter FROM entries WHERE " + where_clause + " ORDER BY n DESC LIMIT 65" +
+  " ) SELECT" +
+  " CASE WHEN (SELECT n FROM said_write_first) IS NULL THEN NULL" +
+  " WHEN (SELECT " + ordinary + " FROM said_write_first) THEN (SELECT n FROM said_write_first)" +
+  " WHEN " + bounded + " THEN " + staged +
+  " ELSE (SELECT n FROM said_write_probe WHERE " + ordinary + " ORDER BY n DESC LIMIT 1) END AS n," +
+  " CASE WHEN (SELECT n FROM said_write_first) IS NULL THEN 1" +
+  " WHEN (SELECT " + ordinary + " FROM said_write_first) THEN 1" +
+  " WHEN " + bounded + " THEN 1" +
+  " WHEN EXISTS (SELECT 1 FROM said_write_probe WHERE " + ordinary + ") THEN 1" +
+  " WHEN (SELECT COUNT(*) FROM said_write_probe)<65 THEN 1 ELSE 0 END AS known"
+}
+
+fn ro_said_state_triggers_ddl(legacy : Bool) -> String {
+  let eligible = "NEW.kind = 'message' AND NEW.letter IS NULL"
+  let conflict = "(EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.n = NEW.n)" +
+  " OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.ts = NEW.ts)))"
+  let rowid_victim = "SELECT thread FROM entries WHERE rowid=NEW.rowid AND kind='message' AND letter IS NULL"
+  let source = if legacy { "legacy_said" } else { "entries INDEXED BY entries_said" }
+  let filter = if legacy { "" } else { " AND kind = 'message' AND letter IS NULL" }
+  let prior = "(SELECT n FROM " + source + " WHERE thread = NEW.thread" + filter + " ORDER BY n DESC LIMIT 1)"
+  let other = if legacy {
+    "(SELECT CASE WHEN p.known=1 AND p.n IS NULL THEN 0 ELSE 1 END FROM (" + ro_legacy_write_head(Some("NEW.n")) + ") p)"
+  } else {
+    "EXISTS (SELECT 1 FROM " + source + " WHERE thread = NEW.thread" + filter + " AND n != NEW.n LIMIT 1)"
+  }
+  let same = "EXISTS (SELECT 1 FROM entries p WHERE p.thread = NEW.thread AND p.n = " + prior +
+  " AND p.author_kind = 'person' AND p.author = NEW.author)"
+  let append_same = if legacy {
+    "(" + eligible + " AND NEW.author_kind='person' AND COALESCE((" +
+    " SELECT p.known=1 AND p.n IS NOT NULL AND NEW.n>p.n AND EXISTS (" +
+    " SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.n=p.n" +
+    " AND e.author_kind='person' AND e.author=NEW.author)" +
+    " FROM (" + ro_legacy_write_head(None) + ") p),0))"
+  } else {
+    "(" + eligible + " AND NEW.author_kind = 'person' AND NEW.n > " + prior + " AND " + same + ")"
+  }
+  let initial_known = if legacy {
+    "CASE WHEN EXISTS (SELECT 1 FROM thread_state WHERE thread=NEW.thread) THEN 0 WHEN " + eligible + " AND NOT " + other + " THEN 1 ELSE 0 END"
+  } else {
+    "CASE WHEN " + eligible + " AND NOT " + other + " THEN 1 ELSE 0 END"
+  }
+  let previous = if legacy {
+    ro_legacy_write_head(Some("NEW.n"))
+  } else {
+    "SELECT (SELECT n FROM entries INDEXED BY entries_said WHERE thread=NEW.thread AND n != NEW.n" +
+    " AND kind='message' AND letter IS NULL ORDER BY n DESC LIMIT 1) AS n,1 AS known"
+  }
+  let after_state = "(said_other_known,said_other_n) = (" +
+  " WITH previous AS MATERIALIZED (" + previous + ")," +
+  " previous_context AS MATERIALIZED (" +
+  " SELECT previous.n,previous.known," +
+  " EXISTS (SELECT 1 FROM entries p WHERE p.thread=NEW.thread AND p.n=previous.n" +
+  " AND p.author_kind='person' AND p.author=NEW.author) AS same" +
+  " FROM previous" +
+  " )" +
+  " SELECT said_other_known,said_other_n WHERE NOT (" + eligible + ")" +
+  " UNION ALL" +
+  " SELECT CASE" +
+  " WHEN p.known=0 THEN 0" +
+  " WHEN p.n IS NOT NULL AND NEW.n <= p.n THEN 0" +
+  " WHEN NEW.author_kind != 'person' OR p.n IS NULL OR NOT p.same THEN 1" +
+  " WHEN said_n = p.n THEN said_other_known ELSE 0 END," +
+  " CASE" +
+  " WHEN p.known=0 THEN said_other_n" +
+  " WHEN p.n IS NOT NULL AND NEW.n <= p.n THEN said_other_n" +
+  " WHEN NEW.author_kind != 'person' OR p.n IS NULL THEN NULL" +
+  " WHEN NOT p.same THEN p.n" +
+  " WHEN said_n = p.n THEN said_other_n ELSE NULL END" +
+  " FROM previous_context p WHERE " + eligible +
+  " )"
+  let add_state = "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN\n" +
+  "  -- said_after_insert_v2\n" +
+  "  INSERT INTO thread_state (thread, last_n, said_n, person_n, letters, said_other_known)" +
+  " VALUES (NEW.thread, NEW.n," +
+  " CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END," +
+  " CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END," +
+  " CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END," +
+  " " + initial_known + ")" +
+  " ON CONFLICT (thread) DO UPDATE SET" +
+  " last_n = MAX(last_n, excluded.last_n)," +
+  " said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END," +
+  " person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END," +
+  " letters = letters + excluded.letters," +
+  " " + after_state + ";" +
+  " INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person'" +
+  " ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n);" +
+  "\nEND;"
+  let before_insert = "CREATE TRIGGER said_state_before_insert BEFORE INSERT ON entries" +
+  " WHEN " + eligible + " OR " + conflict + " OR EXISTS (" + rowid_victim + ") BEGIN\n" +
+  "  -- said_after_insert_v2\n" +
+  "  DELETE FROM said_state_guard WHERE thread = NEW.thread" +
+  " AND (" + conflict + " OR (" + eligible + " AND NOT COALESCE(" + append_same + ", 0)));" +
+  " UPDATE thread_state SET said_other_known=0 WHERE thread=NEW.thread AND " + conflict + ";" +
+  " DELETE FROM said_state_guard WHERE thread = (" + rowid_victim + ");" +
+  " UPDATE thread_state SET said_other_known=0 WHERE thread = (" + rowid_victim + ");" +
+  "\nEND;"
+  let changed = "OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.rowid IS NOT NEW.rowid OR OLD.kind IS NOT NEW.kind OR OLD.author_kind IS NOT NEW.author_kind OR OLD.author IS NOT NEW.author OR OLD.letter IS NOT NEW.letter OR OLD.ts IS NOT NEW.ts"
+  let before_delete = "CREATE TRIGGER said_state_before_delete BEFORE DELETE ON entries BEGIN DELETE FROM said_state_guard WHERE thread = OLD.thread; UPDATE thread_state SET said_other_known = 0 WHERE thread = OLD.thread; END;"
+  let before_update = "CREATE TRIGGER said_state_before_update BEFORE UPDATE OF thread,n,rowid,_rowid_,oid,kind,author_kind,author,letter,ts ON entries" +
+  " WHEN " + changed + " BEGIN\n" +
+  "  -- said_rowid_v2\n" +
+  "  DELETE FROM said_state_guard WHERE thread IN (OLD.thread, NEW.thread);" +
+  " UPDATE thread_state SET said_other_known = 0 WHERE thread IN (OLD.thread, NEW.thread);" +
+  " DELETE FROM said_state_guard WHERE thread = (" + rowid_victim + " AND OLD.rowid IS NOT NEW.rowid);" +
+  " UPDATE thread_state SET said_other_known=0 WHERE thread = (" + rowid_victim + " AND OLD.rowid IS NOT NEW.rowid);" +
+  "\nEND;"
+  add_state + "\n" + before_insert + "\n" + before_delete + "\n" + before_update
+}
+
+fn ro_trigger_sql(db : sql_db::Db, name : String) -> Result[String, sql_db::SqlError] {
+  match db.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1", [base_codec::json_str(name)]) {
+    Ok(rows) => {
+      if rows.length() == 0 {
+        return Ok("")
+      }
+      match rows[0].get("sql") {
+        Some(base_codec::Json::Str(s)) => Ok(s)
+        _ => Ok("")
+      }
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn ro_said_state_current(db : sql_db::Db, legacy : Bool) -> Result[Bool, sql_db::SqlError] {
+  let source = if legacy { "said_write_probe" } else { "entries_said" }
+  let s1 = match ro_trigger_sql(db, "said_state_before_insert") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  if !s1.contains(source) || !s1.contains("said_after_insert_v2") {
+    return Ok(false)
+  }
+  let s2 = match ro_trigger_sql(db, "thread_state_add") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  if !s2.contains(source) || !s2.contains("said_after_insert_v2") {
+    return Ok(false)
+  }
+  let s3 = match ro_trigger_sql(db, "said_state_before_update") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  Ok(s3.contains("said_rowid_v2"))
+}
+
 fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
-  let has = match db.has_schema("table", "said_state_guard") {
+  let installed = match db.has_schema("table", "said_state_guard") {
     Ok(b) => b
     Err(e) => return Err(station_api::ApiError::new(500, e.message))
   }
-  if has {
-    return Ok(())
+  let legacy = match ro_has_legacy_said(db) {
+    Ok(b) => b
+    Err(msg) => return Err(station_api::ApiError::new(500, msg))
+  }
+  if installed {
+    match ro_said_state_current(db, legacy) {
+      Ok(true) => return Ok(())
+      Ok(false) => ()
+      Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    }
   }
   let tx_res = db.tx_err(
     fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -701,39 +978,53 @@ fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiE
         Ok(b) => b
         Err(e) => return Err(e)
       }
-      if already {
+      let is_current = if already {
+        match ro_said_state_current(t, legacy) {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
+      } else {
+        false
+      }
+      if already && is_current {
         return Ok(())
       }
-      let cols = match t.all("PRAGMA table_info(thread_state)", []) {
-        Ok(rs) => rs
+      if !already {
+        let cols = match t.all("PRAGMA table_info(thread_state)", []) {
+          Ok(rs) => rs
+          Err(e) => return Err(e)
+        }
+        let mut has_other_n = false
+        let mut has_other_known = false
+        for i in 0..<cols.length() {
+          match cols[i].get("name") {
+            Some(base_codec::Json::Str("said_other_n")) => has_other_n = true
+            Some(base_codec::Json::Str("said_other_known")) => has_other_known = true
+            _ => ()
+          }
+        }
+        if !has_other_n {
+          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_n INTEGER") {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        if !has_other_known {
+          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_known INTEGER NOT NULL DEFAULT 0") {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        match t.exec("CREATE TABLE said_state_guard(thread INTEGER PRIMARY KEY, token TEXT NOT NULL, author TEXT, other_n INTEGER, ready INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;") {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      match t.exec("DROP TRIGGER IF EXISTS thread_state_add; DROP TRIGGER IF EXISTS said_state_before_insert; DROP TRIGGER IF EXISTS said_state_before_delete; DROP TRIGGER IF EXISTS said_state_before_update;") {
+        Ok(_) => ()
         Err(e) => return Err(e)
       }
-      let mut has_other_n = false
-      let mut has_other_known = false
-      for i in 0..<cols.length() {
-        match cols[i].get("name") {
-          Some(base_codec::Json::Str("said_other_n")) => has_other_n = true
-          Some(base_codec::Json::Str("said_other_known")) => has_other_known = true
-          _ => ()
-        }
-      }
-      if !has_other_n {
-        match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_n INTEGER") {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-      }
-      if !has_other_known {
-        match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_known INTEGER NOT NULL DEFAULT 0") {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-      }
-      t.exec(
-        "CREATE TABLE IF NOT EXISTS said_state_guard (thread INTEGER PRIMARY KEY, token TEXT NOT NULL, author TEXT, other_n INTEGER, ready INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
-        " DROP TRIGGER IF EXISTS thread_state_add;" +
-        " CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) VALUES (NEW.thread, NEW.n, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END) ON CONFLICT (thread) DO UPDATE SET last_n = MAX(last_n, excluded.last_n), said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END, person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END, letters = letters + excluded.letters, said_other_known = 0, said_other_n = NULL; DELETE FROM said_state_guard WHERE thread = NEW.thread; INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person' ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n); END;",
-      )
+      t.exec(ro_said_state_triggers_ddl(legacy))
     },
     fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
   )
@@ -841,6 +1132,7 @@ fn ro_ensure_cc_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
 
 fn ro_run_with_pending(
   db : sql_db::Db,
+  budget : RoStepBudget,
   run : () -> Result[base_codec::Json, readops_core::ReadError],
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let mut attempt = 0
@@ -857,11 +1149,14 @@ fn ro_run_with_pending(
                 match tids[i] {
                   base_codec::Json::Num(n, _) => {
                     let tid = n.to_int64()
-                    let mut stp = 0
-                    while stp < 64 {
+                    while true {
+                      if budget.remaining <= 0 {
+                        return Err(station_api::ApiError::new(503, msg))
+                      }
+                      budget.remaining = budget.remaining - 1
                       match builders_core::card_posts_step(db, tid, limit=256) {
                         Ok(true) => break
-                        Ok(false) => stp = stp + 1
+                        Ok(false) => ()
                         Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
                       }
                     }
@@ -883,11 +1178,14 @@ fn ro_run_with_pending(
               for i in 0..<skeys.length() {
                 match skeys[i] {
                   base_codec::Json::Str(sk) => {
-                    let mut stp = 0
-                    while stp < 64 {
+                    while true {
+                      if budget.remaining <= 0 {
+                        return Err(station_api::ApiError::new(503, msg))
+                      }
+                      budget.remaining = budget.remaining - 1
                       match cc.step(db, sk, existing=true, limit=256) {
                         Ok(true) => break
-                        Ok(false) => stp = stp + 1
+                        Ok(false) => ()
                         Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
                       }
                     }
@@ -936,8 +1234,11 @@ pub fn ReadOpsPort::production(
   let sep = agents.jobs.fs.sep
   let data_dir = agents.config.data_dir
   let reader_state = readops_core::ReaderState::new(builders_core::ShellClient::new(), sep)
+  let seen_names : Map[String, String] = Map::new()
+  let client_keys : Map[String, (String, Int64)] = Map::new()
   ReadOpsPort::{
     read_memory: fn(viewer : station_api::Viewer) -> Result[base_codec::Json, station_api::ApiError] {
+      ro_note_viewer(seen_names, viewer)
       let args = if viewer.home {
         base_codec::json_obj([])
       } else {
@@ -1302,12 +1603,13 @@ pub fn ReadOpsPort::production(
         ("workspace", base_codec::json_str(ws)),
         ("home", base_codec::json_bool(ws == get_home_ws())),
       ])
-      let ask = ro_build_ask(agents, [
+      let budget = RoStepBudget::new()
+      let ask = ro_build_ask(agents, seen_names, client_keys, None, [
         ("sessions", base_codec::json_arr(s_arr)),
         ("viewer", viewer_j),
-        ("words", ro_words_for_lang(station_api::Lang::En)),
+        ("words", base_codec::json_obj([])),
       ])
-      ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::resource_chats(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1409,6 +1711,7 @@ pub fn ReadOpsPort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
+      let budget = RoStepBudget::new()
       match ro_ensure_said_state_index(st.db) {
         Ok(_) => ()
         Err(e) => return Err(e)
@@ -1428,12 +1731,12 @@ pub fn ReadOpsPort::production(
         } else {
           base_codec::json_null()
         }
-        let ask = ro_build_ask(agents, [
+        let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
           ("viewer", viewer_j),
           ("scope", scope_j),
           ("own", base_codec::json_bool(req.param("own") == Some("1"))),
         ])
-        return ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        return ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
           readops_views::chat_marks(st.db, reader_state.client, data_dir, sep, ask)
         })
       }
@@ -1451,33 +1754,33 @@ pub fn ReadOpsPort::production(
             ("threads", base_codec::json_null()),
           ]
         }
-        let ask = ro_build_ask(agents, af)
-        return ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
+        return ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
           readops_chats::shared_chats(st.db, reader_state.client, data_dir, sep, ask)
         })
       }
       if some {
-        let ask = ro_build_ask(agents, [
+        let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
           ("viewer", viewer_j),
           ("sessions", base_codec::json_arr(s_arr)),
           ("threads", base_codec::json_arr(t_arr)),
-          ("words", ro_words_for_lang(req.lang)),
+          ("words", base_codec::json_obj([])),
         ])
-        return ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        return ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
           readops_chats::viewer_chat_rows(st.db, reader_state.client, data_dir, sep, ask)
         })
       }
       let af : Array[(String, base_codec::Json)] = [
         ("viewer", viewer_j),
         ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
-        ("words", ro_words_for_lang(req.lang)),
+        ("words", base_codec::json_obj([])),
       ]
       match req.param("page") {
         Some(p) => af.push(("page", base_codec::json_str(p)))
         None => ()
       }
-      let ask = ro_build_ask(agents, af)
-      ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_chats::viewer_chat_list(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1490,12 +1793,13 @@ pub fn ReadOpsPort::production(
         Some(n) => n
         None => return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
       }
-      let ask = ro_build_ask(agents, [
+      let budget = RoStepBudget::new()
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("viewer", viewer_to_readops_json(req.viewer)),
         ("thread", tid),
         ("params", ro_query_pairs_json(req)),
       ])
-      ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::thread_entries(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1508,12 +1812,13 @@ pub fn ReadOpsPort::production(
         Some(n) => n
         None => return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
       }
-      let ask = ro_build_ask(agents, [
+      let budget = RoStepBudget::new()
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("viewer", viewer_to_readops_json(req.viewer)),
         ("thread", tid),
         ("params", ro_query_pairs_json(req)),
       ])
-      ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::thread_letters(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1522,11 +1827,12 @@ pub fn ReadOpsPort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
-      match ro_ensure_session_list_index(st.db) {
+      let budget = RoStepBudget::new()
+      match ro_ensure_session_list_index(st.db, budget) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      match ro_ensure_session_binding_index(st.db) {
+      match ro_ensure_session_binding_index(st.db, budget) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
@@ -1536,8 +1842,8 @@ pub fn ReadOpsPort::production(
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
         ("viewer", viewer_to_readops_json(req.viewer)),
       ]
-      let ask = ro_build_ask(agents, af)
-      ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::session_list(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1546,11 +1852,12 @@ pub fn ReadOpsPort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
+      let budget = RoStepBudget::new()
       match ro_ensure_cc_index(st.db) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      match ro_ensure_session_binding_index(st.db) {
+      match ro_ensure_session_binding_index(st.db, budget) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
@@ -1561,9 +1868,9 @@ pub fn ReadOpsPort::production(
       ]
       match req.param("turns") { Some(t) => af.push(("turns", base_codec::json_str(t))), None => () }
       match req.param("jobs") { Some(j) => af.push(("jobs", base_codec::json_str(j))), None => () }
-      let ask = ro_build_ask(agents, af)
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
       let signals = readops_core::ReadSignals::new()
-      let page = match ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      let page = match ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::session_page(st.db, reader_state.client, data_dir, sep, signals, ask)
       }) {
         Ok(v) => v
@@ -1581,16 +1888,17 @@ pub fn ReadOpsPort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
+      let budget = RoStepBudget::new()
       match ro_ensure_cc_index(st.db) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      let ask = ro_build_ask(agents, [
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("viewer", viewer_to_readops_json(req.viewer)),
         ("session", match req.param("session") { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }),
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
       ])
-      ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::thread_list_of(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1599,16 +1907,17 @@ pub fn ReadOpsPort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
+      let budget = RoStepBudget::new()
       match ro_ensure_cc_index(st.db) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      let ask = ro_build_ask(agents, [
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("id", base_codec::json_str(id_s)),
         ("viewer", viewer_to_readops_json(req.viewer)),
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
       ])
-      ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::thread_of(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1617,18 +1926,19 @@ pub fn ReadOpsPort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
+      let budget = RoStepBudget::new()
       match ro_ensure_cc_index(st.db) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      let ask = ro_build_ask(agents, [
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
         ("viewer", viewer_to_readops_json(req.viewer)),
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
         ("chats", base_codec::json_bool(req.param("chats") != Some("0"))),
-        ("words", ro_words_for_lang(req.lang)),
+        ("words", base_codec::json_obj([])),
       ])
       let signals = readops_core::ReadSignals::new()
-      ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::open_jobs(st.db, reader_state.client, data_dir, sep, signals, ask)
       })
     },
@@ -1644,6 +1954,7 @@ pub fn ReadOpsPort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
+      let budget = RoStepBudget::new()
       let list_op = if op == "changed.sharedChats" {
         "sharedChats"
       } else if op == "changed.chats" {
@@ -1656,6 +1967,10 @@ pub fn ReadOpsPort::production(
         return Err(station_api::ApiError::new(404, "no read " + op))
       }
       if list_op == "sharedChats" || list_op == "chats" {
+        match ro_ensure_said_state_index(st.db) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
         match ro_ensure_card_post_index(st.db) {
           Ok(_) => ()
           Err(e) => return Err(e)
@@ -1666,7 +1981,7 @@ pub fn ReadOpsPort::production(
           Err(e) => return Err(e)
         }
       } else if list_op == "sessions" {
-        match ro_ensure_session_list_index(st.db) {
+        match ro_ensure_session_list_index(st.db, budget) {
           Ok(_) => ()
           Err(e) => return Err(e)
         }
@@ -1684,7 +1999,7 @@ pub fn ReadOpsPort::production(
       ])
       let viewer_j = viewer_to_readops_json(req.viewer)
       let ask = if list_op == "sharedChats" {
-        ro_build_ask(agents, [
+        ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
           ("viewer", viewer_j),
           ("sessions", base_codec::json_null()),
           ("threads", base_codec::json_null()),
@@ -1693,28 +2008,28 @@ pub fn ReadOpsPort::production(
         let af : Array[(String, base_codec::Json)] = [
           ("viewer", viewer_j),
           ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
-          ("words", ro_words_for_lang(req.lang)),
+          ("words", base_codec::json_obj([])),
         ]
         match req.param("page") {
           Some(p) => af.push(("page", base_codec::json_str(p)))
           None => ()
         }
-        ro_build_ask(agents, af)
+        ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
       } else if list_op == "threads" {
-        ro_build_ask(agents, [
+        ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
           ("viewer", viewer_j),
           ("session", match req.param("session") { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }),
           ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
         ])
       } else {
-        ro_build_ask(agents, [
+        ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
           ("connect", match req.param("connect") { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }),
           ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
           ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
           ("viewer", viewer_j),
         ])
       }
-      ro_run_with_pending(st.db, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         let list_res = if list_op == "sharedChats" {
           readops_chats::shared_chats(st.db, reader_state.client, data_dir, sep, ask)
         } else if list_op == "chats" {
@@ -1729,6 +2044,26 @@ pub fn ReadOpsPort::production(
           Err(e) => Err(e)
         }
       })
+    },
+    record_client_key: fn(session_key : String, raw_ck : String, now_ms : Int64) -> Unit {
+      let ck0 = raw_ck.trim()
+      if session_key.length() == 0 || ck0.length() == 0 {
+        return ()
+      }
+      let ck = if ck0.length() > 120 { ck0.slice(0, 120) } else { ck0 }
+      let expired : Array[String] = []
+      let keys = client_keys.keys()
+      for i in 0..<keys.length() {
+        let k = keys[i]
+        match client_keys.get(k) {
+          Some((_, at)) => if now_ms - at >= RO_CLIENT_KEY_KEPT_MS { expired.push(k) }
+          None => ()
+        }
+      }
+      for i in 0..<expired.length() {
+        client_keys.remove(expired[i])
+      }
+      client_keys.set(session_key, (ck, now_ms))
     },
   }
 }

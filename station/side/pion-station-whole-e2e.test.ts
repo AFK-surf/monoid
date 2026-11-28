@@ -5388,6 +5388,8 @@ test("W17G-2: /admin/api path normalization and production readops_* parity (ent
     assert.equal(typeof e.text, "string");
     assert.equal(typeof e.at, "number");
   }
+  // P2-1: authorName is populated (note: whole_daemon.pion:4080 currently sets viewer.name = sess.email; ask.names propagates viewer.name)
+  assert.ok(typeof entriesJson.entries[0].authorName === "string" && entriesJson.entries[0].authorName.length > 0, `expected non-empty authorName: ${JSON.stringify(entriesJson.entries[0])}`);
   const pagedBefore = JSON.parse((await adminCall(conn, "GET", `/admin/api/threads/${tid}/entries?before=3&limit=1`)).body.toString("utf8"));
   assert.equal(pagedBefore.entries.length, 1);
   assert.equal(pagedBefore.entries[0].n, 2);
@@ -5487,4 +5489,36 @@ test("W17G-2: /admin/api path normalization and production readops_* parity (ent
   assert.equal(threadOne.read, 2);
   const openJobs = JSON.parse((await adminCall(conn, "GET", "/admin/api/jobs")).body.toString("utf8"));
   assert.ok(Array.isArray(openJobs) && openJobs.length === 1 && openJobs[0].id === "job-w17g2-1");
+
+  // 9. P1-1: verify 1:1 installSaidState triggers & markers in SQLite
+  const dbCheck = new DatabaseSync(dbPath);
+  const trRows = dbCheck.prepare(
+    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN ('thread_state_add','said_state_before_insert','said_state_before_delete','said_state_before_update')",
+  ).all() as Array<{ name: string; sql: string }>;
+  dbCheck.close();
+  const trMap = new Map(trRows.map((r) => [r.name, r.sql]));
+  assert.equal(trMap.size, 4, `expected all 4 said-state triggers, got: ${[...trMap.keys()].join(",")}`);
+  assert.ok((trMap.get("thread_state_add") ?? "").includes("said_after_insert_v2") && (trMap.get("thread_state_add") ?? "").includes("entries_said"));
+  assert.ok((trMap.get("said_state_before_insert") ?? "").includes("said_after_insert_v2") && (trMap.get("said_state_before_insert") ?? "").includes("entries_said"));
+  assert.ok((trMap.get("said_state_before_update") ?? "").includes("said_rowid_v2"));
+
+  // 10. P1-2 (words: {}, no baked "Untitled"/"未命名") + P2-1 (ask.clientKeys)
+  const unnamedCreate = await adminCall(
+    conn,
+    "POST",
+    "/admin/api/threads",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ runtime: "claude", clientKey: "ck-w17g2-unnamed" })),
+  );
+  assert.equal(unnamedCreate.status, 200, `POST /admin/api/threads failed: ${unnamedCreate.body.toString()}`);
+  const unnamedCreated = JSON.parse(unnamedCreate.body.toString("utf8")) as { id: number; key: string };
+  const chatsAfterUnnamed = JSON.parse((await adminCall(conn, "GET", "/admin/api/chats")).body.toString("utf8")) as Array<Record<string, unknown>>;
+  const unnamedRow = chatsAfterUnnamed.find((r) => r.thread === unnamedCreated.id);
+  assert.ok(unnamedRow, `unnamed chat ${unnamedCreated.id} missing from GET /admin/api/chats`);
+  assert.ok(unnamedRow.named && typeof unnamedRow.named === "object", `words:{} must preserve named object on unnamed chat: ${JSON.stringify(unnamedRow)}`);
+  assert.notEqual(unnamedRow.title, "Untitled", `must not bake English UI word into title: ${JSON.stringify(unnamedRow)}`);
+  assert.notEqual(unnamedRow.title, "未命名", `must not bake Chinese UI word into title: ${JSON.stringify(unnamedRow)}`);
+  const sharedAfterUnnamed = JSON.parse((await adminCall(conn, "GET", "/admin/api/chats?shared=1")).body.toString("utf8")) as Array<Record<string, unknown>>;
+  const unnamedShared = sharedAfterUnnamed.find((r) => r.thread === unnamedCreated.id);
+  assert.equal(unnamedShared?.clientKey, "ck-w17g2-unnamed", `ask.clientKeys must propagate clientKey on shared chat row: ${JSON.stringify(unnamedShared)}`);
 });
