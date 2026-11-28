@@ -839,7 +839,7 @@ pub let file_capsule_h : @ui.Len
 pub let file_capsule_words_end : Double
 
 #callsite(autofill(loc))
-pub fn file_card_node(@view.View, TipLayer, () -> String, () -> String, () -> Bool, () -> Bool, () -> Bool, () -> String, () -> String, (FileCardPress) -> Unit, menu? : (Double, Double) -> Unit, pending? : () -> Bool, progress? : () -> Double?, open? : () -> Bool, loc~ : SourceLoc) -> @view.View
+pub fn file_card_node(@view.View, TipLayer, () -> String, () -> String, () -> Bool, () -> Bool, () -> Bool, () -> String, () -> String, (FileCardPress) -> Unit, menu? : (Double, Double) -> Unit, pending? : () -> Bool, progress? : () -> Double?, open? : () -> Bool, embedded? : Bool, loc~ : SourceLoc) -> @view.View
 
 pub let file_card_w : Double
 
@@ -1206,6 +1206,8 @@ pub fn input_node(@view.View, @ui.Field, placeholder? : String, label? : String,
 
 pub let inset_room : @ui.Space
 
+pub fn is_quote_pin(String, String) -> Bool
+
 #callsite(autofill(loc))
 pub fn item_row_node(@view.View, (@view.View) -> Unit, loc~ : SourceLoc) -> Unit
 
@@ -1490,6 +1492,24 @@ pub fn md_node_at(@json.Json) -> Int32
 
 pub let md_typography_default : MdTypography
 
+pub let media_badge_h : Double
+
+pub let media_badge_optical_pr : @ui.Space
+
+pub fn media_badge_pad_for(Double) -> (@ui.Space, @ui.Space)
+
+pub let media_badge_pl : @ui.Space
+
+pub let media_badge_pr : @ui.Space
+
+pub let media_badge_ring : Double
+
+pub let media_badge_stroke : Double
+
+pub let media_badge_track : Int64
+
+pub let media_badge_words : @ui.TextStyle
+
 pub fn media_bar_foot() -> Double
 
 pub fn media_bar_h() -> Double
@@ -1521,6 +1541,9 @@ pub fn media_ink(Bool) -> MediaInk
 pub let media_key_d : Double
 
 pub let media_rate_share : Double
+
+#callsite(autofill(loc))
+pub fn media_ring_node(@view.View, () -> Double, label? : () -> String, loc~ : SourceLoc) -> @view.View
 
 pub fn media_row_h() -> Double
 
@@ -2283,7 +2306,7 @@ pub let quiet_row_top : @ui.Style
 pub let quieter : @ui.TextStyle
 
 #callsite(autofill(loc))
-pub fn quote_card_node(@view.View, TipLayer, () -> String, () -> String, () -> String, () -> String, () -> Bool, () -> Unit, pictured? : () -> Bool, picture? : (@view.View) -> Unit, loc~ : SourceLoc) -> @view.View
+pub fn quote_card_node(@view.View, TipLayer, () -> String, () -> String, () -> String, () -> String, () -> Bool, () -> Unit, pictured? : () -> Bool, picture? : (@view.View) -> Unit, embedded? : Bool, loc~ : SourceLoc) -> @view.View
 
 pub let quote_picture_corner : Double
 
@@ -3656,6 +3679,7 @@ pub struct DataTableScope {
   // private fields
 }
 pub fn DataTableScope::empty(Self, (@view.View) -> Unit) -> Unit
+pub fn DataTableScope::group_header(Self, (String) -> Bool, (@view.View, () -> String) -> Unit) -> Unit
 pub fn DataTableScope::head(Self, (DataTableHead) -> Unit) -> Unit
 #callsite(autofill(loc))
 pub fn DataTableScope::rows(Self, () -> Array[String], (DataTableRow, String) -> Unit, loc~ : SourceLoc) -> Unit

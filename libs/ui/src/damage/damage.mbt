@@ -989,9 +989,13 @@ fn is_glass(kind : Int) -> Bool {
 }
 
 ///|
-/// Liquid glass's 23 at `o`: liquid glass merge radius.
+/// Liquid glass's 23 at `o`: liquid glass merge radius, or 8pt tail protrusion for bubble tails (`-1.0` / `-2.0`).
 fn glass_rim(a : FixedArray[Double], o : Int) -> Double {
-  dmax(a[o + 23], 0.0)
+  if a[o + 23] < -0.5 && a[o + 23] > -2.5 {
+    8.0
+  } else {
+    dmax(a[o + 23], 0.0)
+  }
 }
 
 ///|
@@ -1006,18 +1010,22 @@ fn glass_margin(a : FixedArray[Double], k : Int) -> Double {
   }
   let eff_blur = if liquid && a[o + 7] < 0.0 { 0.0 } else { a[o + 7] }
   3.0 * eff_blur +
-  (if liquid { a[o + 21] * (1.0 + a[o + 22].abs()) + glass_rim(a, o) } else { 0.0 }) +
+  (if liquid { a[o + 21] * (1.0 + a[o + 22].abs()) + dmax(a[o + 23], 0.0) } else { 0.0 }) +
   2.0 +
   reach_pad
 }
 
 ///|
 /// What of instance `k` of `a` a capture of glass takes in (grab_of's): liquid glass its rect and its rim (23) round
-/// it, the rest what its clip shows of its rect.
+/// it, frosted bubble tail its 8pt tail protrusion, the rest what its clip shows of its rect.
 fn glass_box(a : FixedArray[Double], k : Int, into : Rect) -> Unit {
   let o = k * inst_size
-  if kind_at(a, k) == 6 {
+  let kind = kind_at(a, k)
+  if kind == 6 {
     let e = glass_rim(a, o)
+    into.add(a[o] - e, a[o + 1] - e, a[o] + a[o + 2] + e, a[o + 1] + a[o + 3] + e)
+  } else if kind == 5 && a[o + 21] == 0.0 && a[o + 22] == 0.0 && a[o + 23] < -0.5 && a[o + 23] > -2.5 {
+    let e = 8.0
     into.add(a[o] - e, a[o + 1] - e, a[o] + a[o + 2] + e, a[o + 1] + a[o + 3] + e)
   } else {
     into.add(
@@ -1048,13 +1056,16 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut? : Bool = true) -> Un
     }
     return
   }
-  // a shadow's blur (the renderers' vertex grows it 3 sigma and 2 more), or content_lens (kind 8) blur + refraction,
-  // else its antialiased edge
+  // a shadow's blur (the renderers' vertex grows it 3 sigma and 2 more), content_lens (kind 8) blur + refraction,
+  // or a solid bubble tail (kind 0, slots 21..22 == 0, slot 23 in (-2.5, -0.5): +8pt protrusion), else its antialiased edge
+  let solid_tail = kind == 0 && a[o + 21] == 0.0 && a[o + 22] == 0.0 && a[o + 23] < -0.5 && a[o + 23] > -2.5
   let grow = reach_pad +
     (if kind == 2 {
       3.0 * a[o + 7] + 2.0
     } else if kind == 8 {
       3.0 * dmax(a[o + 7], 0.0) + dmax(a[o + 14], 0.0) + 4.0
+    } else if solid_tail {
+      8.0
     } else {
       0.0
     })

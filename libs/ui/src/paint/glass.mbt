@@ -49,6 +49,8 @@ pub(all) struct Glass {
   // built-in zero-blur droplet lens role (0: default/loupe, 1: slider, 2: switch, 3: segmented, 4: tab lens);
   // never scaled by `at_strength` or `effective_glass` frost.
   droplet_role : Int
+  // integrated message-bubble SDF tail: 0 none, 1 trailing bottom-right, -1 leading bottom-left
+  tail : Int
 }
 
 ///|
@@ -65,6 +67,7 @@ pub fn Glass::frosted(
   contained? : Bool = false,
   progressive? : Bool = false,
   strength? : Double = 1.0,
+  tail? : Int = 0,
 ) -> Glass {
   {
     blur,
@@ -90,6 +93,7 @@ pub fn Glass::frosted(
     layer: 0,
     break_gap: 0.0,
     droplet_role: 0,
+    tail,
   }
 }
 
@@ -124,6 +128,7 @@ pub fn Glass::liquid(
   layer? : Int = 0,
   break_gap? : Double = 0.0,
   droplet_role? : Int = 0,
+  tail? : Int = 0,
 ) -> Glass {
   {
     blur,
@@ -149,6 +154,7 @@ pub fn Glass::liquid(
     layer,
     break_gap,
     droplet_role,
+    tail,
   }
 }
 
@@ -194,6 +200,7 @@ pub fn Glass::clear(
   spot? : (Double, Double)? = None,
   zoom? : Double = 1.0,
   strength? : Double = 1.0,
+  tail? : Int = 0,
 ) -> Glass {
   Glass::liquid(
     blur~,
@@ -209,6 +216,7 @@ pub fn Glass::clear(
     spot~,
     zoom~,
     strength~,
+    tail~,
   )
 }
 

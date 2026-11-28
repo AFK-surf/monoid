@@ -24,11 +24,16 @@ fn glass_reply(i : Int) -> String {
 /// frame: their words drawn where the pane is.
 fn under_glass(f : @sfreplay.Flow, top~ : Bool) -> Bool {
   let (_, h) = f.t.size()
-  let panes = f.t
+  let all = f.t
     .drawn_glass()
     .filter(fn(g) {
-      (g.4 == 5 || g.4 == 6) && (if top { g.2 >= 40.0 && g.1 < h / 2.0 } else { g.2 > 100.0 && g.1 >= h / 2.0 })
+      (g.4 == 5 || g.4 == 6) && (if top { g.2 >= 40.0 && g.1 < 100.0 } else { g.2 > 100.0 && g.1 > h / 2.0 })
     })
+  // Top bar and bottom composer glass overlays are painted after the message list, so the last matching pane is the chrome bar.
+  let panes = match all.last() {
+    Some(bar) => [bar]
+    None => []
+  }
   panes.length() > 0 &&
   glass_words.iter().any(fn(words) {
     match (f.t.drawn_of(words), f.t.rect_of(words)) {
@@ -112,7 +117,7 @@ fn glass_align(f : @sfreplay.Flow, words : String, top~ : Bool) -> Unit {
     .filter(fn(g) {
       (g.4 == 5 || g.4 == 6) && (if top { g.2 >= 40.0 && g.1 < 100.0 } else { g.2 > 100.0 && g.1 > 350.0 })
     })
-    .get(0)
+    .last()
   let down = f.measured(
     match (bar, f.t.rect_of(words)) {
       (Some((_, by, _, bh, _, _)), Some((_, y, _, h))) => {

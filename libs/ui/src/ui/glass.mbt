@@ -478,7 +478,13 @@ fn Ctx::glass_inst(
   } else {
     0.0
   }
-  a[b + 23] = gl.merge
+  a[b + 23] = if gl.liquid && gl.merge <= 0.0 && gl.tail != 0 {
+    if gl.tail > 0 { -1.0 } else { -2.0 }
+  } else if !gl.liquid && gl.tail != 0 && a[b + 21] == 0.0 && a[b + 22] == 0.0 {
+    if gl.tail > 0 { -1.0 } else { -2.0 }
+  } else {
+    gl.merge
+  }
 }
 
 ///|
@@ -791,6 +797,12 @@ fn Ctx::paint_glass(self : Ctx, n : Node, gl : Glass, alpha : Double) -> Unit {
     self.emit_rect(n.x, n.y, n.fw, n.fh, n.radius, gl.solid, 0.0, 0L, alpha * gl.strength)
     self.notch_last(n)
     self.corners_last(n)
+    if gl.tail != 0 {
+      let b = (self.ninst - 1) * inst_size
+      self.inst[b + 21] = 0.0
+      self.inst[b + 22] = 0.0
+      self.inst[b + 23] = if gl.tail > 0 { -1.0 } else { -2.0 }
+    }
     return
   }
   if !gl.liquid || glass_paint.in_group == 0 {

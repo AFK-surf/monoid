@@ -469,3 +469,42 @@ test "content_lens (kind 8): reach includes 3*blur + refraction + 4 + reach_pad"
   // max grow from b: 3*3.5 + 6 + 4 + 2 = 22.5 -> x0 = 77.5, y0 = 57.5, w = 105, h = 85
   debug_inspect(next(d, b), content="[(77.5, 57.5, 105, 85)]")
 }
+
+///|
+test "bubble tail instances (kind 0, 5, 6) expand damage reach by at least 8pt past x1" {
+  // 1. Solid bubble tail (kind 0, slots 21..22 == 0, slot 23 == -1.0)
+  let a0 = frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 0)])
+  a0[60 + 23] = -1.0
+  let d0 = seen(a0)
+  let b0 = copy(a0)
+  b0[60 + 8] = 0.5
+  let r0 = next(d0, b0)
+  assert_eq(r0.length(), 1)
+  assert_true(r0[0].0 + r0[0].2 >= 188.0, msg="kind 0 tail reach must cover x1+8: \{Repr(r0)}")
+
+  // 2. Frosted bubble tail (kind 5, slots 21..22 == 0, slot 23 == -1.0)
+  let a5 = frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 5)])
+  a5[60 + 7] = 2.0
+  a5[60 + 20] = -1.0
+  a5[60 + 23] = -1.0
+  let d5 = seen(a5)
+  let b5 = copy(a5)
+  b5[60 + 8] = 0.5
+  let r5 = next(d5, b5)
+  assert_eq(r5.length(), 1)
+  assert_true(r5[0].0 + r5[0].2 >= 188.0, msg="kind 5 tail reach must cover x1+8: \{Repr(r5)}")
+
+  // 3. Liquid bubble tail (kind 6, slot 23 == -1.0)
+  let a6 = frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 6)])
+  a6[60 + 7] = 2.0
+  a6[60 + 20] = -1.0
+  a6[60 + 21] = 22.0
+  a6[60 + 22] = 0.05
+  a6[60 + 23] = -1.0
+  let d6 = seen(a6)
+  let b6 = copy(a6)
+  b6[60 + 8] = 0.5
+  let r6 = next(d6, b6)
+  assert_eq(r6.length(), 1)
+  assert_true(r6[0].0 + r6[0].2 >= 188.0, msg="kind 6 tail reach must cover x1+8: \{Repr(r6)}")
+}

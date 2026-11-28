@@ -20,6 +20,8 @@ pub fn bind_pill_press_by(@view.View, () -> Bool) -> Unit
 
 pub let black : Int64
 
+pub let bubble_radius : Double
+
 pub fn clamp(Double, Double, Double) -> Double
 
 pub let clear : Int64
@@ -86,6 +88,17 @@ pub fn liquid_menu_morph_glass(Double, solid? : Int64, dark? : Bool, merge? : Do
 
 #callsite(autofill(loc))
 pub fn liquid_merge_node(@view.View, controller? : LiquidMerge, main_w? : Double, main_h? : Double, sat_size? : Double, arena_w? : Double, arena_h? : Double, arena? : () -> (Double, Double), main_label? : () -> String, sat_label? : () -> String, label? : () -> String, loc~ : SourceLoc) -> @view.View
+
+pub fn liquid_message_bubble_corners(outgoing~ : Bool, tail? : Bool, group? : BubbleGroup) -> (Double, Double, Double, Double)
+
+pub fn liquid_message_bubble_glass(outgoing~ : Bool, accent? : Int64, tail? : Bool, clear_style? : Bool, spot? : (Double, Double)?, solid? : Int64, sharing? : Bool, adaptive? : Bool?) -> @paint.Glass
+
+#callsite(autofill(loc))
+pub fn liquid_message_bubble_node(@view.View, (@view.View) -> Unit, outgoing~ : Bool, tail? : Bool, group? : BubbleGroup, accent? : Int64, interactive? : Bool, label? : String, on_press? : () -> Unit, loc~ : SourceLoc) -> @view.View
+
+pub fn liquid_neutral_bubble_decorate(@view.View, outgoing~ : Bool, () -> Bool, sharing? : Bool, strength? : () -> Double, max_w? : () -> Double?) -> @view.View
+
+pub fn liquid_neutral_bubble_glass(outgoing~ : Bool, tail? : Bool, spot? : (Double, Double)?, solid? : Int64, sharing? : Bool) -> @paint.Glass
 
 pub fn liquid_overlay_solid_edge() -> (Double, Int64)
 
@@ -288,6 +301,14 @@ pub fn words_at(Double, weight? : Int32, wrap? : Bool, lines? : Int32) -> @view.
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum BubbleGroup {
+  Solo
+  First
+  Middle
+  Last
+}
+
 pub(all) struct Colors {
   accent : Int64
   toggle_on : Int64

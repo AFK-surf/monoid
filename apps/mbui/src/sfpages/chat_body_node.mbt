@@ -506,7 +506,7 @@ fn chat_body_piece_make(piece : @sf.MdPiece?) -> Int {
 fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : @sf.MdPiece?) -> Int? {
   guard r.entry is Said(m) && !m.said && m.attachments.is_empty() else { return None }
   let made = if m.mine {
-    0
+    if m.quotes.is_empty() { 0 } else { return None }
   } else if m.system {
     1
   } else if m.author_kind == "person" {
