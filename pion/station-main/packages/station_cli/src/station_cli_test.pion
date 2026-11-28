@@ -1220,9 +1220,44 @@ test "worktree: parse_worktree_args handles -C, single worktree token, flags, an
   assert_eq(p_double.worktree_args[0], "worktree")
   assert_true(p_double.fast_path is None)
 
-  // Non-detach / extra flags fall back to passthrough.
-  let p_branch = parse_worktree_args(["worktree", "add", "-b", "feat/x", "wt2"], "/caller", env)
-  assert_true(p_branch.fast_path is None)
+  // `-b` and `-B` (split and attached) enter fast_path; mutually exclusive or unknown flags fall back to passthrough.
+  let p_branch = parse_worktree_args(["worktree", "add", "-b", "feat/x", "wt2", "origin/main"], "/caller", env)
+  match p_branch.fast_path {
+    Some(fp) => {
+      assert_eq(fp.abs_path, "/caller/wt2")
+      assert_eq(fp.commitish, "origin/main")
+      assert_true(fp.explicit_commitish)
+      match fp.mode {
+        WorktreeAddMode::Branch(n, force) => {
+          assert_eq(n, "feat/x")
+          assert_true(!force)
+        }
+        _ => panic("expected Branch mode for -b")
+      }
+    }
+    None => panic("expected fast_path for -b feat/x")
+  }
+  let p_branch_attached = parse_worktree_args(["worktree", "add", "-Bfeat/y", "wt2b"], "/caller", env)
+  match p_branch_attached.fast_path {
+    Some(fp) => {
+      assert_eq(fp.commitish, "HEAD")
+      assert_true(!fp.explicit_commitish)
+      match fp.mode {
+        WorktreeAddMode::Branch(n, force) => {
+          assert_eq(n, "feat/y")
+          assert_true(force)
+        }
+        _ => panic("expected Branch mode for -Bfeat/y")
+      }
+    }
+    None => panic("expected fast_path for -Bfeat/y")
+  }
+  // Mutually exclusive flags, empty branch name, option-like commitish, 0-flag DWIM, and unknown flags bypass CoW.
+  assert_true(parse_worktree_args(["worktree", "add", "--detach", "-b", "feat/x", "wt"], "/caller", env).fast_path is None)
+  assert_true(parse_worktree_args(["worktree", "add", "-b", "", "wt"], "/caller", env).fast_path is None)
+  assert_true(parse_worktree_args(["worktree", "add", "-b", "feat/x", "wt", "-bad"], "/caller", env).fast_path is None)
+  assert_true(parse_worktree_args(["worktree", "add", "wt-dwim"], "/caller", env).fast_path is None)
+  assert_true(parse_worktree_args(["worktree", "add", "--orphan", "feat/o", "wt"], "/caller", env).fast_path is None)
   let p_list = parse_worktree_args(["worktree", "list"], "/caller", env)
   assert_true(p_list.fast_path is None)
 
@@ -1271,7 +1306,7 @@ test "worktree: skip-worktree strip failure prevents promoting dirty generation"
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get-regexp") || joined.contains("config --get") {
+        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -1452,7 +1487,7 @@ test "worktree: tracked symlink on relative core.hooksPath prefix bypasses CoW a
         if joined.contains("config --get core.hooksPath") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: "hooks\n".to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get-regexp") || joined.contains("config --get") {
+        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -1518,7 +1553,7 @@ test "worktree: tracked symlink on relative core.hooksPath prefix bypasses CoW a
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get-regexp") || joined.contains("config --get") {
+        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -1552,4 +1587,167 @@ test "worktree: tracked symlink on relative core.hooksPath prefix bypasses CoW a
   let p_expired = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "--detach", "wt_ok2", "HEAD"], empty_env(), clean_ports)
   assert_true(p_expired.used_cow)
   assert_true((clean_ports.fs.stat)("/repo/.git/cow/" + broken_key) is Err(_))
+}
+
+test "worktree: -b/-B CoW normalization, Step A original commitish, TOCTOU fallback, and Step C rollback" {
+  let mem = station_ops::MemFs::new()
+  let _ = mem.put_text("/repo/.git/HEAD", "ref: refs/heads/main\n")
+  let _ = mem.put_text("/repo/.git/worktrees/wt1/index", "dummy-index")
+  let base_ports = make_test_ports(mem, dummy_http, fn() -> Int64 { 1800000000000L })
+  let _ = (base_ports.fs.mkdir_p)("/repo")
+  let oid1 = "1111111111111111111111111111111111111111"
+  let oid2 = "2222222222222222222222222222222222222222"
+
+  let seen_cmds : Array[String] = []
+  let branch_exists : Array[Bool] = [false]
+  let post_step_a_oid : Array[String] = [oid1]
+  let fail_reset : Array[Bool] = [false]
+  let fail_checkout : Array[Bool] = [false]
+
+  let ports = CliPorts::{
+    ..base_ports,
+    caller_cwd: "/repo",
+    same_cloneable_volume: Some(fn(_a : String, _b : String) -> Bool { true }),
+    clone_tree: Some(fn(_src : String, dst : String) -> Result[Unit, String] {
+      let _ = (base_ports.fs.mkdir_p)(dst)
+      Ok(())
+    }),
+    run_git: Some(
+      fn(
+        _cwd : String,
+        args : Array[String],
+        _extra : Option[Map[String, String]],
+        _stdin : Option[Bytes],
+      ) -> Result[GitExecResult, String] {
+        let joined = cli_join(args, " ")
+        seen_cmds.push(joined)
+        if joined.contains("--git-common-dir") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("refs/heads/") && joined.contains("--verify") {
+          return if branch_exists[0] {
+            Ok(GitExecResult::{ exit_code: 0, stdout: (post_step_a_oid[0] + "\n").to_bytes(), stderr: Bytes::new(0) })
+          } else {
+            Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+          }
+        }
+        if joined.contains("-C /repo") && joined.contains("--verify origin/main^{commit}") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: (oid1 + "\n").to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("--verify HEAD^{commit}") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: (post_step_a_oid[0] + "\n").to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
+          return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+        }
+        if joined.contains("var GIT_ATTR_") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("worktree add --no-checkout") {
+          branch_exists[0] = true
+          return Ok(GitExecResult::{ exit_code: 0, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+        }
+        if joined.contains("--absolute-git-dir") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git/worktrees/wt1\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("reset --hard -q") && fail_reset[0] {
+          return Ok(GitExecResult::{ exit_code: 128, stdout: Bytes::new(0), stderr: "reset failed\n".to_bytes() })
+        }
+        if joined.contains("checkout -f -q HEAD") && fail_checkout[0] {
+          return Ok(GitExecResult::{ exit_code: 128, stdout: Bytes::new(0), stderr: "checkout failed\n".to_bytes() })
+        }
+        Ok(GitExecResult::{ exit_code: 0, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+      },
+    ),
+  }
+
+  // 1) `-B feat/new wt_b1 origin/main` when `feat/new` does NOT exist -> normalizes Step A to `-b feat/new -- /repo/wt_b1 origin/main`!
+  let o1 = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "-B", "feat/new", "wt_b1", "origin/main"], empty_env(), ports)
+  assert_eq(o1.result.exit_code, 0)
+  assert_true(o1.used_cow)
+  let mut saw_normalized_b = false
+  for i in 0..<seen_cmds.length() {
+    if seen_cmds[i].contains("worktree add --no-checkout -b feat/new -- /repo/wt_b1 origin/main") {
+      saw_normalized_b = true
+    }
+  }
+  assert_true(saw_normalized_b)
+
+  // 2) Step C `reset --hard` failure on newly created branch rolls back worktree AND runs atomic `update-ref -d refs/heads/feat/fail <oid1>`!
+  seen_cmds.clear()
+  branch_exists[0] = false
+  fail_reset[0] = true
+  let o_fail = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "-b", "feat/fail", "wt_fail", "origin/main"], empty_env(), ports)
+  assert_eq(o_fail.result.exit_code, 128)
+  let mut saw_wt_rm = false
+  let mut saw_branch_del = false
+  for i in 0..<seen_cmds.length() {
+    if seen_cmds[i].contains("worktree remove --force -- /repo/wt_fail") {
+      saw_wt_rm = true
+    }
+    if seen_cmds[i].contains("update-ref -d refs/heads/feat/fail " + oid1) {
+      saw_branch_del = true
+    }
+  }
+  assert_true(saw_wt_rm && saw_branch_del)
+  fail_reset[0] = false
+
+  // 3) Post-Step A TOCTOU mismatch (`origin/main` moved from `oid1` to `oid2`):
+  //    a) New `-b` branch materializes in-place via `checkout -f -q HEAD` WITHOUT deleting/re-adding the branch!
+  seen_cmds.clear()
+  branch_exists[0] = false
+  post_step_a_oid[0] = oid2
+  let o_race_new = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "-b", "feat/race", "wt_race", "origin/main"], empty_env(), ports)
+  assert_eq(o_race_new.result.exit_code, 0)
+  assert_true(!o_race_new.used_cow)
+  let mut saw_new_inplace = false
+  let mut deleted_new_race = false
+  for i in 0..<seen_cmds.length() {
+    if seen_cmds[i].contains("checkout -f -q HEAD") {
+      saw_new_inplace = true
+    }
+    if seen_cmds[i].contains("update-ref -d refs/heads/feat/race") {
+      deleted_new_race = true
+    }
+  }
+  assert_true(saw_new_inplace && !deleted_new_race)
+
+  //    b) Existing `-B` branch materializes in-place via `checkout -f -q HEAD` without deleting the existing branch!
+  seen_cmds.clear()
+  branch_exists[0] = true
+  post_step_a_oid[0] = oid2
+  let o_race_existing = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "-B", "feat/existing", "wt_race_ex", "origin/main"], empty_env(), ports)
+  assert_eq(o_race_existing.result.exit_code, 0)
+  assert_true(!o_race_existing.used_cow)
+  let mut saw_inplace_co = false
+  let mut deleted_existing = false
+  for i in 0..<seen_cmds.length() {
+    if seen_cmds[i].contains("checkout -f -q HEAD") {
+      saw_inplace_co = true
+    }
+    if seen_cmds[i].contains("update-ref -d refs/heads/feat/existing") || seen_cmds[i].contains("branch -D") {
+      deleted_existing = true
+    }
+  }
+  assert_true(saw_inplace_co && !deleted_existing)
+
+  //    c) Post-Step A concurrent ref advance (`oid2`) + checkout failure removes ONLY worktree, NEVER `update-ref -d`!
+  seen_cmds.clear()
+  branch_exists[0] = false
+  post_step_a_oid[0] = oid2
+  fail_checkout[0] = true
+  let o_drift_fail = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "-b", "feat/drift-fail", "wt_drift_fail", "origin/main"], empty_env(), ports)
+  assert_eq(o_drift_fail.result.exit_code, 128)
+  let mut saw_drift_wt_rm = false
+  let mut deleted_drift_ref = false
+  for i in 0..<seen_cmds.length() {
+    if seen_cmds[i].contains("worktree remove --force -- /repo/wt_drift_fail") {
+      saw_drift_wt_rm = true
+    }
+    if seen_cmds[i].contains("update-ref -d") || seen_cmds[i].contains("branch -D") {
+      deleted_drift_ref = true
+    }
+  }
+  assert_true(saw_drift_wt_rm && !deleted_drift_ref)
+  fail_checkout[0] = false
 }

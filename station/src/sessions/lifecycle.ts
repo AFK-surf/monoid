@@ -6,7 +6,7 @@ import { modelSpeed, type ModelSpeed } from "../../../client/core-ts/src/model-s
 import { latest as latestNote } from "../agents/migrations.ts";
 import { COPY as PRESET_COPY_FILE, NoPreset, type PresetCopy, keepCopy, presetRefusal } from "./presets.ts";
 import { createHash } from "node:crypto";
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { DISK_LOW_BYTES } from "../ops/disk.ts";
 import { PlaceRefused } from "../ops/places.ts";
@@ -15,7 +15,7 @@ import { tr, type Lang, stationLang } from "../ops/i18n.ts";
 import { clean, inside, samePath, within } from "../ops/paths.ts";
 import { RELIEVE_FULL_EVERY_MS, pruneRepoWorktrees, relieveOrphanTranscripts, treeBytes } from "../ops/storage.ts";
 import { IDLE_MEASURED_MAX, emptyUpkeepState, patchUpkeepState } from "../ops/upkeep-state.ts";
-import { REPO_GIT_TIMEOUT_MS, type RepoGitRun, isProcessFile, pruneRepoBranchesIn, runRepoGit } from "../ops/repo-branches.ts";
+import { REPO_GIT_TIMEOUT_MS, type RepoGitRun, isProcessFile, listSharedClones, pruneRepoBranchesIn, runRepoGit } from "../ops/repo-branches.ts";
 import { checkContext } from "./context-cap.ts";
 import { type MachineSession, type Roots, ROLLOUT_DEPTH, ROLLOUT_ENTRIES, extension, rolloutOf } from "../read/machine.ts";
 import { usageNow } from "../read/usage.ts";
@@ -28,6 +28,7 @@ import { sessionBindingsReady } from "../store/session-bindings-index.ts";
 import { archiveMarksReady } from "../store/archive-mark-index.ts";
 import type { SessionChange } from "./accounts.ts";
 import { runChanged, runShown } from "./run-change.ts";
+import { legacyClaudeTmp } from "./cold.ts";
 import { collectWorktreeRegistrations, jsonlFilesSoon, packed, removeWorktreeRegistrations, unlockWorktrees, withLock } from "./archive.ts";
 import { agentHomes } from "./agent-home.ts";
 import { safeUrl } from "./clones.ts";
@@ -774,7 +775,8 @@ export const LEFT_PACK_MAX_PER_ROUND = 16;
 
 /// Packs the transcripts of runtime sessions that unarchived sessions went on from (another account: afresh.ts), a few
 /// pages of every session's runtime sessions a round, going on from where the last round stopped (`leftPackCursor`).
-/// Each is packed once nothing of it was written for a while (cold.ts `packLeft`). Returns the bytes let go.
+/// Each is packed once nothing of it was written for a while (cold.ts `packLeft`), and its temporary files let go a while
+/// after it was left (`dropLeftTmp`). Returns the bytes let go.
 export async function packLeftSegments(
   hub: Hub,
   now: number,
@@ -795,7 +797,7 @@ export async function packLeftSegments(
       hub.leftPackCursor = { key: r.key, id: r.id };
       if (r.archivedAt !== null || r.current === null || r.current === r.id) continue;
       try {
-        const bytes = await cold.packLeft(r.key, r.id, now);
+        const bytes = (await cold.packLeft(r.key, r.id, now)) + ((await cold.dropLeftTmp?.(r.key, r.id, now)) ?? 0);
         if (bytes > 0) {
           packed++;
           freed += bytes;
@@ -1087,13 +1089,9 @@ export async function relieveRepos(
   }
 
   const now = hub.now();
+  const discovered = await listSharedClones(dataDir);
   const candidates: { name: string; path: string; rawPath: string; mtime: number }[] = [];
-  for (const name of await readdir(realRepos).catch(() => [] as string[])) {
-    if (name.startsWith(".")) continue;
-    const repoPath = join(realRepos, name);
-    const rawPath = join(rawRepos, name);
-    const st = await lstat(repoPath).catch(() => null);
-    if (st === null || !st.isDirectory() || st.isSymbolicLink()) continue;
+  for (const { name, path: repoPath, rawPath } of discovered) {
     // Condition 4: no worktree registrations remaining (including locked ones).
     const worktrees = await readdir(join(repoPath, ".git", "worktrees")).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? [] : null));
     if (worktrees === null || worktrees.length > 0) continue;
@@ -1159,6 +1157,11 @@ export async function relieveRepos(
     if (hub.clones.hasActive() || (!full && (await free()) >= low)) break;
     const { bytes } = await treeBytes(cand.path);
     await rm(cand.path, { recursive: true, force: true });
+    // Tidy empty intermediate namespace directories up to `<data>/repos` via non-recursive `rmdir`.
+    for (let cur = dirname(cand.path); inside(cur, realRepos); cur = dirname(cur)) {
+      const ok = await rmdir(cur).then(() => true, () => false);
+      if (!ok) break;
+    }
     log.info("hub", "reclaimed unused shared clone", { path: cand.path, remote: safeUrl(remoteUrl), freed: bytes });
     removed.push(cand.name);
   }
@@ -1501,6 +1504,9 @@ export async function deleteSession(hub: Hub, key: string) {
       const worktrees = await collectWorktreeRegistrations(room);
       await unlockWorktrees(room);
       await rm(room, { recursive: true, force: true });
+      // (with its tmp/ went what Claude keeps of it now; what it kept in the machine's /tmp before, too)
+      const legacy = row.cwd ? null : legacyClaudeTmp(row.workspace);
+      if (legacy !== null) await rm(legacy, { recursive: true, force: true }).catch(() => undefined);
       const rawRoom = clean(dirname(row.workspace));
       await removeWorktreeRegistrations(worktrees, rawRoom === room ? [room] : [room, rawRoom]);
     });

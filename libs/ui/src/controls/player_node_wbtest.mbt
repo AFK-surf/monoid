@@ -69,7 +69,7 @@ fn liquid_blurs(t : @ui.Tester) -> Array[Double] {
 }
 
 ///|
-test "player_node video controls use adaptive Floating glass in light mode and ViewerDark in dark mode, degrading cleanly under MBUI_GLASS=solid" {
+test "player_node video controls use adaptive ViewerDark glass in both light and dark modes, degrading cleanly under MBUI_GLASS=solid" {
   for narrow in [false, true] {
     for dark in [false, true] {
       let t = player_glass_tester(narrow, "video", dark, false)
@@ -88,35 +88,23 @@ test "player_node video controls use adaptive Floating glass in light mode and V
         let scroll_edges = glass.filter(fn(g) { g.4 == 5 })
         assert_eq(scroll_edges.length(), 0, msg="narrow dark=\{dark}: media player emits zero full-width scroll-edge scrims")
       }
-      // Dark mode video uses ViewerDark (blur = 4.0) with media_dark_text; light mode video uses adaptive Floating (blur = 1.2)
-      // on player bars (desktop viewer_bar_node top pills use adaptive liquid_viewer_clear_glass blur = 4.0) with light ink.
+      // Video always uses adaptive ViewerDark (blur = 4.0, dark tint luma < 0.35, non-inverting sat > 0) with media_dark_text
+      // in both Light and Dark themes so native video holes (kind == 9) never split glass polarity against the black stage.
       let blurs = liquid_blurs(t)
-      if dark {
-        assert_true(
-          blurs.iter().all(fn(b) { (b - 4.0).abs() < 0.01 }),
-          msg="narrow=\{narrow} dark=\{dark} blurs=\{Repr(blurs)}",
-        )
-        assert_eq(media_ink(true).text, media_dark_text, msg="dark video uses media_dark_text")
-      } else {
-        if narrow {
-          assert_true(
-            blurs.iter().all(fn(b) { (b - 1.2).abs() < 0.01 }),
-            msg="narrow=\{narrow} dark=\{dark} blurs=\{Repr(blurs)}",
-          )
-        } else {
-          assert_true(
-            blurs.iter().any(fn(b) { (b - 1.2).abs() < 0.01 }),
-            msg="narrow=\{narrow} dark=\{dark} blurs=\{Repr(blurs)}",
-          )
-        }
-        let adaptive_count = t
-          .drawn_instances()
-          .filter(fn(a) { a.length() > 14 && a[5] == 6.0 && a[14] < 0.0 })
-          .length()
-        assert_eq(adaptive_count, liquid.length(), msg="narrow=\{narrow} light video all glass adaptive")
-        assert_eq(media_ink(true).text, theme().p.text, msg="light video uses theme text ink")
+      assert_true(
+        blurs.iter().all(fn(b) { (b - 4.0).abs() < 0.01 }),
+        msg="narrow=\{narrow} dark=\{dark} blurs=\{Repr(blurs)}",
+      )
+      let liquid_insts = t.drawn_instances().filter(fn(a) { a.length() > 14 && a[5] == 6.0 })
+      assert_eq(liquid_insts.length(), liquid.length(), msg="narrow=\{narrow} dark=\{dark} liquid instance count")
+      for a in liquid_insts {
+        let lum = 0.2126 * a[8] + 0.7152 * a[9] + 0.0722 * a[10]
+        assert_true(lum < 0.35, msg="narrow=\{narrow} dark=\{dark} video glass must stay dark, luma=\{lum}")
+        assert_true(a[6] > 0.0, msg="narrow=\{narrow} dark=\{dark} dark video glass must not use clear-invert sat<0")
+        assert_true(a[14] < -0.5, msg="narrow=\{narrow} dark=\{dark} video glass must stay adaptive")
       }
-      // Solid fallback: 0 liquid glass instances, 0 bare adaptive ink glyphs, solid ground drawn.
+      assert_eq(media_ink(true).text, media_dark_text, msg="dark=\{dark} video uses media_dark_text")
+      // Solid fallback: 0 liquid glass instances, 0 bare adaptive ink glyphs, solid dark ground + light hairline drawn.
       let ts = player_glass_tester(narrow, "video", dark, true)
       assert_eq(ts.drawn_glass().length(), 0, msg="narrow=\{narrow} dark=\{dark} solid glass count")
       if narrow {
@@ -127,6 +115,10 @@ test "player_node video controls use adaptive Floating glass in light mode and V
       assert_true(
         ts.drawn_rects().iter().any(fn(r) { r.4 == expected_ground }),
         msg="narrow=\{narrow} dark=\{dark} solid ground fallback",
+      )
+      assert_true(
+        has_pill_solid_edge(ts, 0xFFFFFF26L),
+        msg="narrow=\{narrow} dark=\{dark} solid video pills must use light hairline border",
       )
     }
   }

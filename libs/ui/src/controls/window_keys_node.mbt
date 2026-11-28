@@ -47,15 +47,17 @@ fn window_keys_at_line(kl : KeysLine, roots : @ui.CornerRoots) -> (Double, Doubl
 ///|
 /// The window's own buttons over all else of the window in `root` (minimize, maximize/restore, close, in one liquid
 /// glass pill), shown while `@ui.window_keys_own_now()` holds. `line`: shell-driven band (`Bar`, `Tape`, or `Band`);
-/// when omitted, falls back to `whole` + `layout(width)`.
+/// when omitted, falls back to `whole` + `layout(width)`. `dark`: when true in Light mode (e.g. over a dark full-window
+/// video stage), switches the pill glass, solid fallback, and button icons/hover wash to dark-surface styling.
 #callsite(autofill(loc))
 pub fn window_keys_node(
   root : @view.View,
   whole? : () -> Bool = fn() { false },
   line? : () -> KeysLine,
+  dark? : () -> Bool = fn() { false },
   loc~ : SourceLoc,
 ) -> Unit {
-  window_keys_made(loc~, root, whole, fn(_) {  }, line?)
+  window_keys_made(loc~, root, whole, fn(_) {  }, line?, dark~)
 }
 
 ///|
@@ -66,6 +68,7 @@ fn window_keys_made(
   whole : () -> Bool,
   made : (@view.View) -> Unit,
   line? : () -> KeysLine,
+  dark? : () -> Bool = fn() { false },
   loc~ : SourceLoc,
 ) -> Unit {
   let pill_owner : @signals.Signal[@view.NodeId?] = @signals.signal(None, same=fn(a, b) { a == b })
@@ -119,13 +122,16 @@ fn window_keys_made(
       }),
     )
     |> ignore
+    let on_dark = fn() { theme().dark || dark() }
     let pill = bar_pill_group_with(
       loc~,
       layer,
       height=window_keys_pill_h,
       pad=window_keys_pill_pad,
       gap=window_keys_gap,
-      tint=Some(window_keys_glass_tint),
+      tint=Some(fn() { if dark() { media_dark_glass_tint } else { window_keys_glass_tint() } }),
+      solid=fn() { if dark() { media_dark_ground } else { panel_ground() } },
+      solid_edge=fn() { if dark() { (control_edge_w, media_dark_edge) } else { (control_edge_w, panel_edge()) } },
       adaptive=true,
       fn(r) {
         icon_button_by(
@@ -139,6 +145,7 @@ fn window_keys_made(
           16.0,
           None,
           never_disabled,
+          dark_surface=on_dark,
         )
         |> ignore
         // (pressed with the keys alone: the pointer's press on it is the host's, the pill's press as the host says it is held)
@@ -155,6 +162,7 @@ fn window_keys_made(
           never_disabled,
           on=fn() { @ui.window_snap_state() == 2 },
           lit=fn() { @ui.window_snap_state() == 1 },
+          dark_surface=on_dark,
         )
         bind_pill_press_by(max_btn, fn() { @ui.window_snap_state() == 2 })
         let close_btn = icon_button_by(
@@ -169,7 +177,8 @@ fn window_keys_made(
           None,
           never_disabled,
           ink=fn() { 0xFFFFFFFFL },
-          hover_bg=fn() { if theme().dark { 0xFF453AD9L } else { 0xE53935D9L } },
+          hover_bg=fn() { if on_dark() { 0xFF453AD9L } else { 0xE53935D9L } },
+          dark_surface=on_dark,
         )
         close_btn.focus_ring(Is(Some((1.5, -1.5, 0xFFFFFFD9L)))) |> ignore
       },

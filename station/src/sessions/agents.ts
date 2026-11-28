@@ -1199,6 +1199,7 @@ export const AgentsLive = (control: Control) =>
         checkpoint: () => readers.checkpointHard(),
         orphans: store,
         clonesActive: () => hub.clones.hasActive(),
+        rawConfig: () => config.raw(),
       });
       upkeep.start();
 
@@ -1213,7 +1214,7 @@ export const AgentsLive = (control: Control) =>
           const disk = await diskOf(data).catch(() => null);
           tier = disk === null ? "ok" : diskTier(disk.free, disk.total);
           if (tier !== "ok") {
-            await upkeep.renewables(now);
+            await upkeep.renewables(now, tier);
             await remote.relieve(now, disk === null ? DISK_LOW_BYTES : diskSoft(disk.total));
           }
           const low = disk === null ? DISK_LOW_BYTES : diskLow(disk.total);

@@ -384,7 +384,7 @@ fn level_marks(
   peer : String,
   ws : String,
   home : Bool,
-  done : (Result[Unit, String]) -> Unit,
+  done : (Result[String, String]) -> Unit,
 ) -> Unit {
   let asked = if home { None } else { Some(ws) }
   (call.call)(peer, asked, { "method": "stationMarks.get" }, got => match got {
@@ -406,12 +406,12 @@ fn level_marks(
           ignore(marks.take(id, r))
         }
       }
-      let give = marks
-        .of(ws)
-        .filter(p => match theirs.get(p.0) {
-          None => true
-          Some(t) => p.1.at > t.at
-        })
+      let mine = marks.of(ws)
+      let give = mine.filter(p => match theirs.get(p.0) {
+        None => true
+        Some(t) => p.1.at > t.at
+      })
+      let synced = word_of_entries(mine)
       if give.length() > 0 {
         (call.call)(
           peer,
@@ -419,22 +419,27 @@ fn level_marks(
           { "method": "stationMarks.put", "marks": marks_json(give) },
           put => match put {
             Err(e) => done(Err(e))
-            Ok(_) => done(Ok(()))
+            Ok(_) => done(Ok(synced))
           },
         )
       } else {
-        done(Ok(()))
+        done(Ok(synced))
       }
     }
   })
 }
 
 ///|
+fn word_of_entries(entries : Array[(String, MarkRecord)]) -> String {
+  Json::array(
+    entries.map(p => Json::array([Json::string(p.0), int_json(p.1.at)])),
+  ).stringify()
+}
+
+///|
 /// What of `ws`'s records a peer was brought level with, as a word that changes when any of them does.
 fn word_of(marks : StationMarks, ws : String) -> String {
-  Json::array(
-    marks.of(ws).map(p => Json::array([Json::string(p.0), int_json(p.1.at)])),
-  ).stringify()
+  word_of_entries(marks.of(ws))
 }
 
 ///|

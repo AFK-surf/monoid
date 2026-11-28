@@ -52,6 +52,7 @@ struct RigRuntimeState {
   store : station_store::Store
   job_mgr : station_jobs::JobManager
   remote_mgr : station_jobs::RemoteManager
+  storage_upkeep : DaemonStorageUpkeep
   incoming_vault : station_vault::IncomingRegistry
   vault_grants : station_vault::GrantStore
   rig : station_rig::Rig
@@ -72,7 +73,6 @@ struct RigRuntimeState {
   mut door_announced : Bool
   mut jobs_adopted : Bool
   mut giving : Bool
-  mut next_disk_ms : Int64
   mut next_awake_ms : Int64
   mut next_upkeep_ms : Int64
 }
@@ -863,10 +863,18 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
       }
 
       let now0 = host_shim::now_ms()
+      let storage_upkeep = DaemonStorageUpkeep::new(
+        ctx.data,
+        host_shim::pid(),
+        job_mgr.fs,
+        station_jobs::sys_dedicated_cache_ports(),
+        now0,
+      )
       state_opt = Some(RigRuntimeState::{
         store: store,
         job_mgr: job_mgr,
         remote_mgr: remote_mgr,
+        storage_upkeep: storage_upkeep,
         incoming_vault: incoming_vault,
         vault_grants: vault_grants,
         rig: rig,
@@ -887,8 +895,6 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
         door_announced: false,
         jobs_adopted: false,
         giving: false,
-        // timer: local machine disk pressure check
-        next_disk_ms: now0 + station_ops::DISK_EVERY_MS,
         // timer: local machine awake state check
         next_awake_ms: now0 + station_ops::AWAKE_EVERY_MS,
         // timer: periodic jobs and remote upkeep (10m)
@@ -1201,34 +1207,27 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
             }
           }
 
-          // Periodic disk pressure check.
-          if now >= st.next_disk_ms {
-            let mut tier = station_ops::DiskTier::Ok
-            match station_ops::disk_space(ctx.data) {
-              Some(ds) => {
-                tier = station_ops::disk_tier(ds.free, ds.total)
-                match tier {
-                  station_ops::DiskTier::Ok => ()
-                  station_ops::DiskTier::Soft => {
-                    let _ = st.job_mgr.upkeep(wall)
-                    let _ = st.remote_mgr.sweep(wall, low_disk=false, disk_total=Some(ds.total))
-                  }
-                  station_ops::DiskTier::Low => {
-                    let _ = st.job_mgr.upkeep(wall)
-                    let _ = st.remote_mgr.sweep(wall, low_disk=true, disk_total=Some(ds.total))
-                  }
-                }
-              }
-              None => ()
-            }
-            // timer: local machine disk pressure sampling
-            st.next_disk_ms = now + station_ops::disk_every(tier)
-          }
+          // Cooperative storage & dedicated host cache upkeep + disk pressure check.
+          st.storage_upkeep.tick(
+            now,
+            wall,
+            ctx.cfg_raw,
+            fn(msg : String) -> Unit { ctx.log(msg) },
+            None,
+            fn(w_ms : Int64, low_disk : Bool, disk_total : Int64) -> Unit {
+              let _ = st.job_mgr.upkeep(w_ms)
+              let _ = st.remote_mgr.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
+            },
+          )
 
           // Periodic upkeep (10m).
           if now >= st.next_upkeep_ms {
             let _ = st.job_mgr.upkeep(wall)
-            let _ = st.remote_mgr.sweep(wall, low_disk=false, disk_total=None)
+            let dt_opt = match station_ops::disk_space(ctx.data) {
+              Some(ds) => Some(ds.total)
+              None => None
+            }
+            let _ = st.remote_mgr.sweep(wall, low_disk=false, disk_total=dt_opt)
             // timer: periodic jobs and remote upkeep (10m)
             st.next_upkeep_ms = now + UPKEEP_EVERY_MS
           }

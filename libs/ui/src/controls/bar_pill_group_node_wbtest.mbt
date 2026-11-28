@@ -523,3 +523,67 @@ test "window_keys_node: Tab focus renders unclipped concentric 1.5pt inset focus
   }
   set_dark(None)
 }
+
+///|
+test "window_keys_node: dark stage override in Light mode switches pill tint, icons, hover wash, and solid fallback to dark styling" {
+  defer {
+    @ui.set_glass_solid(None)
+    set_dark(None)
+  }
+  presenters_reset()
+  set_words(fn(key, _) { key })
+  let dark_stage = @signals.signal(true)
+  let t = @ui.Tester::new(fn(_c) {  }, w=1280.0, h=700.0, dark=false, platform=3, window_corner=8.0, window_inset=true)
+  set_dark(Some(false))
+  @ui.set_glass_solid(None)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    root.box(fn(page) { page.grow(Is(1.0)).ground(By(fn() { if dark_stage.get() { media_dark_stage } else { theme().p.bg } })) |> ignore })
+    |> ignore
+    window_keys_node(root, line=fn() { Bar }, dark=fn() { dark_stage.get() })
+  })
+  t.draw()
+  let dark_tint = @glass.liquid_viewer_dark_glass().tint
+  let light_tint = window_keys_glass_tint()
+  assert_eq(window_pill_tint_rgb(t), Some(dark_tint >> 8), msg="dark stage in Light mode uses neutral dark cinema pill tint")
+  // Icons inside the pill use light media_dark_muted ink at rest on dark stage (not dark Light-mode muted).
+  let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+  let has_light_icon = t.drawn_instances().iter().any(fn(a) {
+    a.length() > 11 &&
+    a[5] == 11.0 &&
+    ((ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11])) == media_dark_muted
+  })
+  assert_true(has_light_icon, msg="dark stage in Light mode uses light icon ink at rest")
+  // Hovering minimize uses white translucent hover wash (not dark).
+  let (mx, my, mw, mh) = window_key_rect(t, "desktop.menu.minimize")
+  t.move_to(mx + mw / 2.0, my + mh / 2.0)
+  t.run_for(dur_ms + 40.0)
+  let hover_discs = t.drawn_instances().filter(fn(a) {
+    a.length() > 23 && a[5] == 0.0 && (a[0] - mx).abs() < 0.5 && (a[1] - my).abs() < 0.5 && a[11] > 0.0
+  })
+  assert_true(hover_discs.length() >= 1 && hover_discs[0][8] > 0.9 && hover_discs[0][11] >= 0.14, msg="dark stage hover wash must be white")
+  t.move_to(10.0, 10.0)
+  t.run_for(@ui.move_most_ms)
+  // Solid fallback on dark stage uses dark media ground + light hairline edge.
+  @ui.set_glass_solid(Some(true))
+  t.draw()
+  let solid_dark_ground = over(media_dark_ground, alpha(dark_tint, 0.24))
+  assert_true(
+    t.drawn_rects().iter().any(fn(r) { r.4 == solid_dark_ground && r.2 == 104.0 && r.3 == 36.0 }),
+    msg="dark stage solid fallback uses dark ground",
+  )
+  assert_true(has_pill_solid_edge(t, 0xFFFFFF26L), msg="dark stage solid fallback uses light hairline")
+  // Leaving dark stage in Light mode reverts reactively back to Light pill tint.
+  @ui.set_glass_solid(None)
+  dark_stage.set(false)
+  t.draw()
+  assert_eq(window_pill_tint_rgb(t), Some(light_tint >> 8), msg="leaving dark stage restores Light pill tint")
+  // In Dark theme too, dark=true switches from theme-accent tint to neutral dark cinema glass, and reverts when false.
+  t.set_dark(true)
+  let dark_theme_accent_tint = window_keys_glass_tint()
+  t.draw()
+  assert_eq(window_pill_tint_rgb(t), Some(dark_theme_accent_tint >> 8), msg="Dark mode normal page keeps theme-accent tint")
+  dark_stage.set(true)
+  t.draw()
+  assert_eq(window_pill_tint_rgb(t), Some(dark_tint >> 8), msg="Dark mode video stage uses neutral dark cinema tint")
+}

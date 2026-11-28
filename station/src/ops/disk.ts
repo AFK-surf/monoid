@@ -11,7 +11,96 @@
 // none, and its 89G disk was down to 2.3G free with 10G of archived workspaces waiting out their week (2026-10-25). And
 // only under 20 GiB at all, every five minutes, while remote/sessions grew to 63 GiB in five days (2026-11-15).
 
-import { statfs } from "node:fs/promises";
+import { lstat, readFile, realpath, statfs } from "node:fs/promises";
+import { platform } from "../platform/index.ts";
+import { inside } from "./paths.ts";
+
+export type MachineRole = "personal" | "dedicated";
+
+export type MachineRoleResolution = {
+  machine: MachineRole;
+  source: "config" | "monoid-vm" | "default";
+};
+
+/// Whether a Linux `/proc/cmdline` string contains a standalone `monoid.vm=<non-empty>` kernel parameter token.
+export function hasMonoidVmCmdlineToken(cmdline: string): boolean {
+  for (const tok of cmdline.trim().split(/\s+/)) {
+    if (tok.startsWith("monoid.vm=") && tok.length > "monoid.vm=".length) return true;
+  }
+  return false;
+}
+
+/// Pure deterministic machine-role resolver:
+/// 1. Explicit `config.json` `"machine": "personal" | "dedicated"` wins unconditionally;
+/// 2. Unset: `"dedicated"` ONLY when `isLinux`, `/proc/cmdline` has standalone `monoid.vm=<val>`,
+///    `/data/.monoid/system` is a regular non-symlink file, and `realData` lies strictly inside `/data`;
+/// 3. Everything else defaults to `"personal"`.
+export function resolveMachineRolePure(input: {
+  rawConfig: unknown;
+  isLinux: boolean;
+  procCmdline: string | null;
+  monoidSystemRegularFile: boolean;
+  realData: string | null;
+}): MachineRoleResolution {
+  const cfgMachine =
+    input.rawConfig !== null && typeof input.rawConfig === "object" && !Array.isArray(input.rawConfig)
+      ? (input.rawConfig as Record<string, unknown>).machine
+      : undefined;
+  if (cfgMachine === "dedicated") return { machine: "dedicated", source: "config" };
+  if (cfgMachine === "personal") return { machine: "personal", source: "config" };
+  if (cfgMachine !== undefined && cfgMachine !== null) return { machine: "personal", source: "default" };
+  if (
+    input.isLinux &&
+    input.monoidSystemRegularFile &&
+    input.procCmdline !== null &&
+    hasMonoidVmCmdlineToken(input.procCmdline) &&
+    input.realData !== null &&
+    inside(input.realData, "/data")
+  ) {
+    return { machine: "dedicated", source: "monoid-vm" };
+  }
+  return { machine: "personal", source: "default" };
+}
+
+/// Resolves the host machine role (`"personal"` vs `"dedicated"`), probing `/data/.monoid/system` and
+/// `/proc/cmdline` only on Linux when `config.json` leaves `"machine"` unset.
+export async function resolveMachineRole(
+  rawConfig: unknown,
+  dataDir: string,
+  probes?: {
+    os?: string;
+    procCmdlinePath?: string;
+    monoidSystemPath?: string;
+  },
+): Promise<MachineRoleResolution> {
+  const cfgMachine =
+    rawConfig !== null && typeof rawConfig === "object" && !Array.isArray(rawConfig)
+      ? (rawConfig as Record<string, unknown>).machine
+      : undefined;
+  if (cfgMachine === "dedicated") return { machine: "dedicated", source: "config" };
+  if (cfgMachine === "personal") return { machine: "personal", source: "config" };
+  if (cfgMachine !== undefined && cfgMachine !== null) return { machine: "personal", source: "default" };
+
+  const osName = probes?.os ?? platform.os;
+  if (osName !== "linux") return { machine: "personal", source: "default" };
+
+  const markerPath = probes?.monoidSystemPath ?? "/data/.monoid/system";
+  const markerSt = await lstat(markerPath).catch(() => null);
+  if (markerSt === null || !markerSt.isFile() || markerSt.isSymbolicLink()) {
+    return { machine: "personal", source: "default" };
+  }
+  const [cmdline, realData] = await Promise.all([
+    readFile(probes?.procCmdlinePath ?? "/proc/cmdline", "utf8").catch(() => null),
+    realpath(dataDir).catch(() => null),
+  ]);
+  return resolveMachineRolePure({
+    rawConfig,
+    isLinux: true,
+    procCmdline: cmdline,
+    monoidSystemRegularFile: true,
+    realData,
+  });
+}
 
 /// The low mark's most: under it (or a tenth of the disk, where that is less) what can go goes.
 export const DISK_LOW_BYTES = 20 * 1024 ** 3;

@@ -289,13 +289,24 @@ export function answerWays(ways: Ways, request: any, workspace: string): unknown
   throw new Error("unknown ways method");
 }
 
+const wordOf = (r: WaysRecord | null) => (r === null ? "" : `${r.at}:${r.station}`);
+
 /// Brings one peer and this station level in `ws`: the newer record of the two kept by both.
-async function level(ways: Ways, call: PeerCall, peer: string, ws: string, home: boolean): Promise<void> {
+/// Returns the word of the record both stations converged on so a newer local change arriving
+/// while `ways.put` is in flight is not marked already synced.
+async function level(ways: Ways, call: PeerCall, peer: string, ws: string, home: boolean): Promise<string> {
   const got: any = await call(peer, home ? null : ws, { method: "ways.get" });
   const theirs = recordOf(got?.record);
   const mine = ways.record(ws);
-  if (theirs !== null && (mine === null || newer(theirs, mine))) ways.take(ws, theirs);
-  else if (mine !== null && (theirs === null || newer(mine, theirs))) await call(peer, home ? null : ws, { method: "ways.put", record: mine });
+  if (theirs !== null && (mine === null || newer(theirs, mine))) {
+    ways.take(ws, theirs);
+    return wordOf(theirs);
+  }
+  if (mine !== null && (theirs === null || newer(mine, theirs))) {
+    await call(peer, home ? null : ws, { method: "ways.put", record: mine });
+    return wordOf(mine);
+  }
+  return wordOf(mine);
 }
 
 /// A station from before the ways were the stations': nothing to bring level with it.
@@ -313,15 +324,13 @@ export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: ()
   let stopped = false;
   const bring = (peer: string, ws: string, home: boolean) => {
     const key = `${ws}|${peer}`;
-    const r = ways.record(ws);
-    const at = r === null ? "" : `${r.at}:${r.station}`;
+    const at = wordOf(ways.record(ws));
     const retry = retries.get(key);
     if (levelAt.get(key) === at || going.has(key) || (retry !== undefined && !retry.due)) return;
     going.add(key);
     level(ways, call, peer, ws, home).then(
-      () => {
-        const now = ways.record(ws);
-        levelAt.set(key, now === null ? "" : `${now.at}:${now.station}`);
+      (synced) => {
+        levelAt.set(key, synced);
         retries.delete(key);
       },
       (e) => {

@@ -353,3 +353,28 @@ pub fn left_segment_packable(
 pub fn of_runtime_session(path : String, id : String) -> Bool {
   path.contains(id)
 }
+
+/// 1:1 with `cold.ts` `LEFT_TMP_AFTER_MS`: how long after a session went on from a Claude runtime session that runtime
+/// session's own temporary files (scratchpad, background commands' output) are let go (2 h).
+pub let LEFT_TMP_AFTER_MS : Int64 = 7200000L
+
+/// 1:1 with `cold.ts` `dropLeftTmp`: whether a left Claude runtime session's temporary files may be let go now. Only a
+/// Claude runtime session of an unarchived session not continued from a terminal, no longer its current one, no other
+/// session in use going on with it, left (`left_at_ms`, when the next one began) `LEFT_TMP_AFTER_MS` ago.
+pub fn left_tmp_droppable(
+  runtime : String,
+  archived : Bool,
+  from_terminal : Bool,
+  is_current : Bool,
+  in_use_elsewhere : Bool,
+  left_at_ms : Option[Int64],
+  now_ms : Int64,
+) -> Bool {
+  if runtime != "claude" || archived || from_terminal || is_current || in_use_elsewhere {
+    return false
+  }
+  match left_at_ms {
+    Some(at) => now_ms - at >= LEFT_TMP_AFTER_MS
+    None => false
+  }
+}

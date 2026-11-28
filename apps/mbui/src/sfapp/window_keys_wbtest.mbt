@@ -613,9 +613,11 @@ test "a Windows window's buttons pressed, maximize held down as the host says: t
 
 ///|
 test "a Windows window in Light mode: window_keys_node uses adaptive glass and adaptive icon ink with symmetric 9pt top/right margin across chat, previews, and player" {
-  for mode in ["chat", "chat-preview-video", "chat-preview-image", "player-video"] {
+  for mode in ["chat", "chat-preview-video", "chat-preview-image", "player-video", "player-audio"] {
     let t = if mode == "chat-preview-image" {
       desk_tester(mode, platform=3, window_corner=8.0, window_inset=true)
+    } else if mode == "player-video" || mode == "player-audio" {
+      wk_mode_tester(mode, w=1280.0, h=800.0)
     } else {
       let calls : Array[Made] = []
       wide_tester(calls, mode~, w=1280.0, h=800.0, platform=3, window_corner=8.0, window_inset=true)
@@ -654,6 +656,79 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
         a[23] > 0.0
       })
     assert_eq((has_adaptive_glass, has_adaptive_icon, window_keys_faults(t)), (true, true, []), msg=mode)
+    let is_video = mode == "chat-preview-video" || mode == "player-video"
+    let wk_insts = t
+      .drawn_instances()
+      .filter(fn(a) {
+        a.length() > 14 &&
+        a[5] == 6.0 &&
+        (a[0] - gx).abs() < 0.5 &&
+        (a[1] - gy).abs() < 0.5 &&
+        (a[2] - 104.0).abs() < 0.01 &&
+        (a[3] - 36.0).abs() < 0.01
+      })
+    assert_eq(wk_insts.length(), 1, msg="\{mode}: expected 1 window_keys glass instance")
+    let wk_lum = 0.2126 * wk_insts[0][8] + 0.7152 * wk_insts[0][9] + 0.0722 * wk_insts[0][10]
+    if is_video {
+      let wk_chroma = dmax(wk_insts[0][8], dmax(wk_insts[0][9], wk_insts[0][10])) -
+        dmin(wk_insts[0][8], dmin(wk_insts[0][9], wk_insts[0][10]))
+      assert_true(wk_lum < 0.35 && wk_chroma < 0.02, msg="\{mode}: window_keys must switch to neutral dark glass over video stage, luma=\{wk_lum}, chroma=\{wk_chroma}")
+      // Every liquid glass pill drawn above the opaque black video stage (ignoring occluded chat pills underneath
+      // a modal preview) must agree on dark polarity (luma < 0.35) and neutral cinema tone (chroma < 0.02).
+      let mut stage_idx = -1
+      let drawn = t.drawn_instances()
+      for i, a in drawn {
+        if a.length() > 11 &&
+          a[5] == 0.0 &&
+          a[2] >= 1200.0 &&
+          a[3] >= 750.0 &&
+          a[8] < 0.05 &&
+          a[9] < 0.05 &&
+          a[10] < 0.05 &&
+          a[11] > 0.95 {
+          stage_idx = i
+        }
+      }
+      assert_true(stage_idx >= 0, msg="\{mode}: expected opaque black video stage rect")
+      let mut dark_pills = 0
+      for i = stage_idx + 1; i < drawn.length(); i = i + 1 {
+        let a = drawn[i]
+        if a.length() > 14 && a[5] == 6.0 {
+          let lum = 0.2126 * a[8] + 0.7152 * a[9] + 0.0722 * a[10]
+          let chroma = dmax(a[8], dmax(a[9], a[10])) - dmin(a[8], dmin(a[9], a[10]))
+          assert_true(
+            lum < 0.35 && chroma < 0.02,
+            msg="\{mode}: every visible video glass pill must be neutral dark, got luma=\{lum} chroma=\{chroma} at (\{a[0]}, \{a[1]}, \{a[2]}x\{a[3]})",
+          )
+          dark_pills += 1
+        }
+      }
+      assert_true(dark_pills >= 4, msg="\{mode}: expected >= 4 dark video glass pills above stage, got \{dark_pills}")
+      if mode == "chat-preview-video" {
+        // Closing video preview keeps window_keys dark while pv_leaving fades out, then restores Light glass.
+        t.key(@ui.key_escape)
+        t.run_for(pv_fade_ms / 2.0)
+        let mid_wk = t
+          .drawn_instances()
+          .filter(fn(a) {
+            a.length() > 14 && a[5] == 6.0 && (a[0] - gx).abs() < 0.5 && (a[1] - gy).abs() < 0.5 && (a[2] - 104.0).abs() < 0.01
+          })
+        assert_eq(mid_wk.length(), 1, msg="chat-preview-video mid-close: expected 1 window_keys pill")
+        let mid_lum = 0.2126 * mid_wk[0][8] + 0.7152 * mid_wk[0][9] + 0.0722 * mid_wk[0][10]
+        assert_true(mid_lum < 0.35, msg="chat-preview-video mid-close: window_keys stays dark during close fade, luma=\{mid_lum}")
+        t.run_for(@ui.move_most_ms)
+        let after_wk = t
+          .drawn_instances()
+          .filter(fn(a) {
+            a.length() > 14 && a[5] == 6.0 && (a[0] - gx).abs() < 0.5 && (a[1] - gy).abs() < 0.5 && (a[2] - 104.0).abs() < 0.01
+          })
+        assert_eq(after_wk.length(), 1, msg="chat-preview-video after-close: expected 1 window_keys pill")
+        let after_lum = 0.2126 * after_wk[0][8] + 0.7152 * after_wk[0][9] + 0.0722 * after_wk[0][10]
+        assert_true(after_lum >= 0.35, msg="chat-preview-video after-close: window_keys restores Light glass, luma=\{after_lum}")
+      }
+    } else {
+      assert_true(wk_lum >= 0.35, msg="\{mode}: window_keys stays light on light pages, luma=\{wk_lum}")
+    }
   }
 }
 

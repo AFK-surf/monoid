@@ -16,6 +16,7 @@ export type UpkeepState = {
   lastOrphanRoomsAt: number | null;
   lastFullRelieveAt: number | null;
   lastArchiveUpkeepAt: number | null;
+  lastExternalCachesAt: number | null;
 };
 
 export type UpkeepStatePatch = Partial<UpkeepState>;
@@ -28,6 +29,7 @@ export function emptyUpkeepState(): UpkeepState {
     lastOrphanRoomsAt: null,
     lastFullRelieveAt: null,
     lastArchiveUpkeepAt: null,
+    lastExternalCachesAt: null,
   };
 }
 
@@ -60,6 +62,7 @@ export function parseUpkeepState(text: string): UpkeepState {
       lastOrphanRoomsAt: finiteNumberOrNull(obj.lastOrphanRoomsAt),
       lastFullRelieveAt: finiteNumberOrNull(obj.lastFullRelieveAt),
       lastArchiveUpkeepAt: finiteNumberOrNull(obj.lastArchiveUpkeepAt),
+      lastExternalCachesAt: finiteNumberOrNull(obj.lastExternalCachesAt),
     };
   } catch {
     return emptyUpkeepState();
@@ -93,6 +96,7 @@ function sameUpkeepState(a: UpkeepState, b: UpkeepState): boolean {
     a.lastOrphanRoomsAt === b.lastOrphanRoomsAt &&
     a.lastFullRelieveAt === b.lastFullRelieveAt &&
     a.lastArchiveUpkeepAt === b.lastArchiveUpkeepAt &&
+    a.lastExternalCachesAt === b.lastExternalCachesAt &&
     sameIdleMeasured(a.idleMeasured, b.idleMeasured)
   );
 }
@@ -122,6 +126,7 @@ export function patchUpkeepState(dataDir: string, patch: UpkeepStatePatch, opts?
       lastOrphanRoomsAt: patch.lastOrphanRoomsAt !== undefined ? finiteNumberOrNull(patch.lastOrphanRoomsAt) : current.lastOrphanRoomsAt,
       lastFullRelieveAt: patch.lastFullRelieveAt !== undefined ? finiteNumberOrNull(patch.lastFullRelieveAt) : current.lastFullRelieveAt,
       lastArchiveUpkeepAt: patch.lastArchiveUpkeepAt !== undefined ? finiteNumberOrNull(patch.lastArchiveUpkeepAt) : current.lastArchiveUpkeepAt,
+      lastExternalCachesAt: patch.lastExternalCachesAt !== undefined ? finiteNumberOrNull(patch.lastExternalCachesAt) : current.lastExternalCachesAt,
     };
     if (sameUpkeepState(current, next)) return false;
     // This process's own: two of them write it during a handover.

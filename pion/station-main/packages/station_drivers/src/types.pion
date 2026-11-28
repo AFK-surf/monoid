@@ -243,6 +243,9 @@ pub struct OpenOptions {
   pub tui : Bool
   pub instructions : String
   pub skills : Option[String]
+  /// 1:1 with `runtime.ts` `tmpDir`: where Claude Code keeps its own temporary files (`CLAUDE_CODE_TMPDIR`), the
+  /// session's `tmp/` beside its workspace; `None` for a session continued from a terminal.
+  pub tmp_dir : Option[String]
   pub mcp_token : String
   pub mcp_url : String
   pub route : String
@@ -345,6 +348,7 @@ pub fn OpenOptions::new(
     tui: false,
     instructions: "",
     skills: None,
+    tmp_dir: None,
     mcp_token: mcp_token,
     mcp_url: mcp_url,
     route: "route-1",

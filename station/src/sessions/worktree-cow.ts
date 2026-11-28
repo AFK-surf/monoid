@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { access, copyFile, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { cloneTree, sameCloneableVolume } from "../ops/clone.ts";
 import { wall } from "../ops/fibers.ts";
@@ -94,11 +94,22 @@ function passthroughGit(repo: string, worktreeArgs: string[], cwd: string): Prom
   });
 }
 
+export type WorktreeAddMode =
+  | { kind: "detach" }
+  | { kind: "branch"; name: string; force: boolean };
+
+export type WorktreeFastPath = {
+  absPath: string;
+  commitish: string;
+  explicitCommitish: boolean;
+  mode: WorktreeAddMode;
+};
+
 /// Parses `[-C <repo>] [worktree] <rest...>` or `[worktree] [-C <repo>] <rest...>`.
 export function parseWorktreeArgs(argv: readonly string[], callerCwd: string): {
   repo: string;
   worktreeArgs: string[];
-  fastPath: { absPath: string; commitish: string } | null;
+  fastPath: WorktreeFastPath | null;
 } {
   let repoDir: string | null = null;
   let i = 0;
@@ -135,7 +146,7 @@ export function parseWorktreeArgs(argv: readonly string[], callerCwd: string): {
     return { repo, worktreeArgs, fastPath: null };
   }
 
-  let hasDetach = false;
+  let mode: WorktreeAddMode | null = null;
   let endOpts = false;
   const positionals: string[] = [];
 
@@ -147,22 +158,40 @@ export function parseWorktreeArgs(argv: readonly string[], callerCwd: string): {
     }
     if (!endOpts && a.startsWith("-")) {
       if (a === "--detach" || a === "-d") {
-        hasDetach = true;
+        if (mode !== null && mode.kind === "branch") return { repo, worktreeArgs, fastPath: null };
+        mode = { kind: "detach" };
         continue;
       }
-      // Any other option (-b, -B, -f, --lock, --orphan, etc.) falls back to native git.
+      if (a === "-b" || a === "-B") {
+        if (mode !== null || j + 1 >= worktreeArgs.length) return { repo, worktreeArgs, fastPath: null };
+        const name = worktreeArgs[j + 1]!;
+        if (name === "") return { repo, worktreeArgs, fastPath: null };
+        mode = { kind: "branch", name, force: a === "-B" };
+        j += 1;
+        continue;
+      }
+      if ((a.startsWith("-b") || a.startsWith("-B")) && a.length > 2) {
+        if (mode !== null) return { repo, worktreeArgs, fastPath: null };
+        mode = { kind: "branch", name: a.slice(2), force: a.startsWith("-B") };
+        continue;
+      }
+      // Any other option (-f, --lock, --track, --orphan, etc.) falls back to native git.
       return { repo, worktreeArgs, fastPath: null };
     }
     positionals.push(a);
   }
 
-  if (!hasDetach || positionals.length < 1 || positionals.length > 2) {
+  if (mode === null || positionals.length < 1 || positionals.length > 2) {
+    return { repo, worktreeArgs, fastPath: null };
+  }
+  const explicitCommitish = positionals.length === 2;
+  if (explicitCommitish && positionals[1]!.startsWith("-")) {
     return { repo, worktreeArgs, fastPath: null };
   }
 
   const absPath = resolve(repo, positionals[0]!);
-  const commitish = positionals[1] ?? "HEAD";
-  return { repo, worktreeArgs, fastPath: { absPath, commitish } };
+  const commitish = explicitCommitish ? positionals[1]! : "HEAD";
+  return { repo, worktreeArgs, fastPath: { absPath, commitish, explicitCommitish, mode } };
 }
 
 async function nearestExistingAncestor(targetPath: string): Promise<string | null> {
@@ -644,15 +673,54 @@ async function cleanupCowDir(cowDir: string, keepPreferKey?: string): Promise<vo
   }
 }
 
+async function branchCommitOid(repo: string, branchName: string): Promise<string | null> {
+  const res = await execGit(repo, ["rev-parse", "--verify", "-q", `refs/heads/${branchName}^{commit}`], {
+    env: { GIT_NO_LAZY_FETCH: "1" },
+  });
+  if (res.code !== 0) return null;
+  const oid = res.stdout.toString("utf8").trim();
+  return HEX40_RE.test(oid) ? oid : null;
+}
+
+async function rollbackWorktreeAndNewBranch(
+  repo: string,
+  absPath: string,
+  newBranchName: string | null,
+  expectedOid: string | null,
+): Promise<boolean> {
+  const rmWt = await execGit(repo, ["worktree", "remove", "--force", "--", absPath]).catch(() => ({ code: 1 }));
+  if (rmWt.code !== 0) return false;
+  await rmdir(absPath).catch(() => {});
+  if (newBranchName !== null) {
+    if (expectedOid === null || !HEX40_RE.test(expectedOid)) return false;
+    const delRef = await execGit(repo, ["update-ref", "-d", `refs/heads/${newBranchName}`, expectedOid]).catch(() => ({
+      code: 1,
+    }));
+    if (delRef.code !== 0) return false;
+  }
+  return true;
+}
+
+export type WorktreeCowHooks = {
+  /// Deterministic test hook invoked immediately before Step A `git worktree add --no-checkout`.
+  beforeStepA?: () => Promise<void> | void;
+  /// Deterministic test hook invoked immediately after Step A succeeds (before reading `HEAD^{commit}`).
+  afterStepA?: () => Promise<void> | void;
+};
+
 /// Core CoW worktree creation entry point, returning structured metadata for tests and CLI.
-export async function runWorktreeCow(argv: readonly string[], callerCwd: string): Promise<WorktreeCowResult> {
+export async function runWorktreeCow(
+  argv: readonly string[],
+  callerCwd: string,
+  hooks?: WorktreeCowHooks,
+): Promise<WorktreeCowResult> {
   const { repo, worktreeArgs, fastPath } = parseWorktreeArgs(argv, callerCwd);
   if (fastPath === null) {
     const code = await passthroughGit(repo, worktreeArgs, callerCwd);
     return { code, usedCow: false, promoted: false, hitGen: null };
   }
 
-  const { absPath, commitish } = fastPath;
+  const { absPath, commitish, explicitCommitish, mode } = fastPath;
   const pre = await runPreflight(repo, absPath, commitish).catch(() => ({ ok: false as const }));
   if (!pre.ok) {
     const code = await passthroughGit(repo, worktreeArgs, callerCwd);
@@ -675,17 +743,87 @@ export async function runWorktreeCow(argv: readonly string[], callerCwd: string)
     }
   }
 
-  // Step A: register detached worktree without checkout.
-  const addRes = await execGit(repo, ["worktree", "add", "--no-checkout", "--detach", absPath, commitOid]);
+  // Pre-Step A normalization for `-B <name>`: if `refs/heads/<name>` does not exist yet,
+  // normalize Step A to `-b <name>` so concurrent branch creation is detected cleanly and
+  // rollback knows this call created the ref.
+  let newBranchForRollback: string | null = null;
+  let normalizedForceB = false;
+  const stepAArgs = ["worktree", "add", "--no-checkout"];
+  if (mode.kind === "detach") {
+    stepAArgs.push("--detach", "--", absPath, commitOid);
+  } else {
+    if (mode.force) {
+      const existingOid = await branchCommitOid(repo, mode.name);
+      if (existingOid !== null) {
+        stepAArgs.push("-B", mode.name);
+      } else {
+        normalizedForceB = true;
+        newBranchForRollback = mode.name;
+        stepAArgs.push("-b", mode.name);
+      }
+    } else {
+      newBranchForRollback = mode.name;
+      stepAArgs.push("-b", mode.name);
+    }
+    stepAArgs.push("--", absPath);
+    if (explicitCommitish) stepAArgs.push(commitish);
+  }
+
+  if (hooks?.beforeStepA) await hooks.beforeStepA();
+
+  // Step A: register worktree (detached or branch with native autoSetupMerge) without checkout.
+  const addRes = await execGit(repo, stepAArgs);
   if (addRes.code !== 0) {
+    const stderrText = addRes.stderr.toString("utf8");
+    if (
+      normalizedForceB &&
+      mode.kind === "branch" &&
+      stderrText.includes("already exists") &&
+      !(await lstat(absPath).then(() => true, () => false)) &&
+      (await branchCommitOid(repo, mode.name)) !== null
+    ) {
+      const code = await passthroughGit(repo, worktreeArgs, callerCwd);
+      return { code, usedCow: false, promoted: false, hitGen: null };
+    }
     if (addRes.stdout.length > 0) process.stdout.write(addRes.stdout);
     if (addRes.stderr.length > 0) process.stderr.write(addRes.stderr);
     return { code: addRes.code, usedCow: true, promoted: false, hitGen: null };
   }
 
+  if (hooks?.afterStepA) await hooks.afterStepA();
+
+  // Post-Step A TOCTOU verification for `-b`/`-B`: confirm `HEAD` resolved to `pre.commitOid`.
+  // Once Step A succeeds, NEVER delete the branch on drift (`actualOid !== commitOid`), since `actualOid`
+  // may already be a concurrent writer's new tip; materialize in-place with submodule recursion disabled
+  // (matching Git `builtin/worktree.c`), and on checkout failure remove ONLY this worktree registration!
+  let actualOid = commitOid;
+  if (mode.kind === "branch") {
+    const headRes = await execGit(absPath, ["rev-parse", "--verify", "HEAD^{commit}"], {
+      env: { GIT_NO_LAZY_FETCH: "1" },
+    });
+    const headTrimmed = headRes.code === 0 ? headRes.stdout.toString("utf8").trim() : "";
+    if (!HEX40_RE.test(headTrimmed)) {
+      await rollbackWorktreeAndNewBranch(repo, absPath, null, null);
+      if (headRes.stderr.length > 0) process.stderr.write(headRes.stderr);
+      return { code: headRes.code || 1, usedCow: true, promoted: false, hitGen: null };
+    }
+    actualOid = headTrimmed;
+    if (actualOid !== commitOid) {
+      const coRes = await execGit(absPath, ["-c", "submodule.recurse=false", "checkout", "-f", "-q", "HEAD"]);
+      if (coRes.code !== 0) {
+        await rollbackWorktreeAndNewBranch(repo, absPath, null, null);
+        if (coRes.stdout.length > 0) process.stdout.write(coRes.stdout);
+        if (coRes.stderr.length > 0) process.stderr.write(coRes.stderr);
+        return { code: coRes.code, usedCow: false, promoted: false, hitGen: null };
+      }
+      if (addRes.stderr.length > 0) process.stderr.write(addRes.stderr);
+      return { code: 0, usedCow: false, promoted: false, hitGen: null };
+    }
+  }
+
   const gitDirRes = await execGit(absPath, ["rev-parse", "--absolute-git-dir"]);
   if (gitDirRes.code !== 0) {
-    await execGit(repo, ["worktree", "remove", "--force", absPath]).catch(() => {});
+    await rollbackWorktreeAndNewBranch(repo, absPath, newBranchForRollback, actualOid);
     if (gitDirRes.stderr.length > 0) process.stderr.write(gitDirRes.stderr);
     return { code: gitDirRes.code, usedCow: true, promoted: false, hitGen: null };
   }
@@ -709,10 +847,10 @@ export async function runWorktreeCow(argv: readonly string[], callerCwd: string)
     }
   }
 
-  // Step C: always finalize working tree and index against target commit (handles diffs and sparse checkout).
-  const resetRes = await execGit(absPath, ["reset", "--hard", "-q"]);
+  // Step C: always finalize working tree and index against target commit (preserves symbolic HEAD for -b/-B).
+  const resetRes = await execGit(absPath, ["reset", "--hard", "-q", "--no-recurse-submodules", "HEAD"]);
   if (resetRes.code !== 0) {
-    await execGit(repo, ["worktree", "remove", "--force", absPath]).catch(() => {});
+    await rollbackWorktreeAndNewBranch(repo, absPath, newBranchForRollback, actualOid);
     if (resetRes.stdout.length > 0) process.stdout.write(resetRes.stdout);
     if (resetRes.stderr.length > 0) process.stderr.write(resetRes.stderr);
     return { code: resetRes.code, usedCow: true, promoted: false, hitGen };
@@ -728,7 +866,12 @@ export async function runWorktreeCow(argv: readonly string[], callerCwd: string)
       if (baseOid === commitOid) shouldPromote = true;
     }
     if (shouldPromote && !hasValidExact) {
-      promoted = await promoteGeneration(cowDir, absPath, wtGitDir, commitOid, checkoutFingerprint);
+      const postHead = await execGit(absPath, ["rev-parse", "--verify", "HEAD^{commit}"], {
+        env: { GIT_NO_LAZY_FETCH: "1" },
+      });
+      if (postHead.code === 0 && postHead.stdout.toString("utf8").trim() === commitOid) {
+        promoted = await promoteGeneration(cowDir, absPath, wtGitDir, commitOid, checkoutFingerprint);
+      }
     }
     await cleanupCowDir(cowDir, promoted ? makeGenKey(commitOid, checkoutFingerprint) : undefined);
   } catch {
