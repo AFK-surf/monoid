@@ -272,6 +272,34 @@ test('MBRAWPRE downscales when exceeding maxPx or gl.MAX_TEXTURE_SIZE while keep
   assert.equal(b.createImageBitmapCalls, 0);
 });
 
+test('MBRAWPRE 4x area-averaging downscale preserves 1px vertical white lines without aliasing', async () => {
+  const b = makeBrowser();
+  const payload = new Uint8Array(16 + 16 * 4 * 4);
+  payload.set([0x4d, 0x42, 0x52, 0x41, 0x57, 0x50, 0x52, 0x45], 0);
+  const dv = new DataView(payload.buffer);
+  dv.setUint32(8, 16, true);
+  dv.setUint32(12, 4, true);
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 16; x += 4) {
+      const o = 16 + (y * 16 + x) * 4;
+      payload[o] = 255;
+      payload[o + 1] = 255;
+      payload[o + 2] = 255;
+      payload[o + 3] = 255;
+    }
+  }
+  const id = b.host.imageLoadBytes(payload, 4);
+  await tick();
+  const info = [0, 0, 0, 0];
+  assert.equal(b.host.imageInfo(id, info), 1);
+  assert.deepEqual(info, [4, 1, 16, 4]);
+  const out = new Uint8Array(4 * 1 * 4);
+  assert.equal(b.host.imagePixels(id, out), 1);
+  for (let x = 0; x < 4; x++) {
+    assert.deepEqual(Array.from(out.slice(x * 4, x * 4 + 4)), [64, 64, 64, 64]);
+  }
+});
+
 test('malformed MBRAWPRE vectors fail with state=-1 and never call createImageBitmap', async () => {
   const b = makeBrowser();
   const malformed = [

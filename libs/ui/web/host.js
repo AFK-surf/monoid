@@ -5502,6 +5502,90 @@
     const out = new Uint8Array(dw * dh * 4);
     const sxScale = sw / dw;
     const syScale = sh / dh;
+    if (dw <= sw && dh <= sh) {
+      // Exact box / area averaging (Fant filter) matching native raw_premul.h.
+      for (let y = 0; y < dh; y++) {
+        const sy0 = y * syScale;
+        const sy1 = Math.min(sh, y + 1 === dh ? sh : (y + 1) * syScale);
+        let iy0 = sy0 | 0;
+        if (iy0 >= sh) iy0 = sh - 1;
+        let iy1 = sy1 | 0;
+        if (iy1 >= sy1) iy1--;
+        if (iy1 < iy0) iy1 = iy0;
+        if (iy1 >= sh) iy1 = sh - 1;
+        const dstRow = y * dw * 4;
+        for (let x = 0; x < dw; x++) {
+          const sx0 = x * sxScale;
+          const sx1 = Math.min(sw, x + 1 === dw ? sw : (x + 1) * sxScale);
+          let ix0 = sx0 | 0;
+          if (ix0 >= sw) ix0 = sw - 1;
+          let ix1 = sx1 | 0;
+          if (ix1 >= sx1) ix1--;
+          if (ix1 < ix0) ix1 = ix0;
+          if (ix1 >= sw) ix1 = sw - 1;
+          let wx0 = ix0 === ix1 ? (sx1 - sx0) : (ix0 + 1 - sx0);
+          let wx1 = ix0 === ix1 ? 0 : (sx1 - ix1);
+          if (wx0 < 0) wx0 = 0;
+          if (wx1 < 0) wx1 = 0;
+          let sr = 0, sg = 0, sb = 0, sa = 0, swTotal = 0;
+          for (let iy = iy0; iy <= iy1; iy++) {
+            const wy = (iy + 1 < sy1 ? iy + 1 : sy1) - (iy > sy0 ? iy : sy0);
+            if (wy <= 0) continue;
+            const row = iy * sw * 4;
+            const p0 = row + ix0 * 4;
+            let rr = src[p0] * wx0;
+            let rg = src[p0 + 1] * wx0;
+            let rb = src[p0 + 2] * wx0;
+            let ra = src[p0 + 3] * wx0;
+            let rw = wx0;
+            if (ix0 + 1 < ix1) {
+              let ir = 0, ig = 0, ib = 0, ia = 0;
+              for (let ix = ix0 + 1; ix < ix1; ix++) {
+                const p = row + ix * 4;
+                ir += src[p];
+                ig += src[p + 1];
+                ib += src[p + 2];
+                ia += src[p + 3];
+              }
+              rr += ir;
+              rg += ig;
+              rb += ib;
+              ra += ia;
+              rw += ix1 - ix0 - 1;
+            }
+            if (ix1 > ix0) {
+              const p1 = row + ix1 * 4;
+              rr += src[p1] * wx1;
+              rg += src[p1 + 1] * wx1;
+              rb += src[p1 + 2] * wx1;
+              ra += src[p1 + 3] * wx1;
+              rw += wx1;
+            }
+            sr += rr * wy;
+            sg += rg * wy;
+            sb += rb * wy;
+            sa += ra * wy;
+            swTotal += rw * wy;
+          }
+          const inv = swTotal > 0 ? 1 / swTotal : 0;
+          let a = (sa * inv + 0.5) | 0;
+          if (a < 0) a = 0;
+          else if (a > 255) a = 255;
+          let r = (sr * inv + 0.5) | 0;
+          let g = (sg * inv + 0.5) | 0;
+          let bl = (sb * inv + 0.5) | 0;
+          if (r < 0) r = 0; else if (r > a) r = a;
+          if (g < 0) g = 0; else if (g > a) g = a;
+          if (bl < 0) bl = 0; else if (bl > a) bl = a;
+          const dst = dstRow + x * 4;
+          out[dst] = r;
+          out[dst + 1] = g;
+          out[dst + 2] = bl;
+          out[dst + 3] = a;
+        }
+      }
+      return out;
+    }
     for (let y = 0; y < dh; y++) {
       const fy = (y + 0.5) * syScale - 0.5;
       const y0 = fy < 0 ? 0 : (fy >= sh ? sh - 1 : Math.floor(fy));
