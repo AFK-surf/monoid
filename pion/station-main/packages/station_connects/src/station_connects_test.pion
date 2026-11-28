@@ -1182,3 +1182,25 @@ test "W17C-1 feishu: non-message event resets last_event_create_time_ms to 0" {
   let _ = f.handle_frame(tr, WsFrame::Binary(f2))
   debug_assert(f.last_event_create_time_ms == i64(0), "non-message event must clear last_event_create_time_ms")
 }
+
+test "CommaUnreadRetry preserves pending usage retry across 1s chats-only fast builds" {
+  debug_assert(!comma_build_includes_usage(true), "fast chat/read/nudge builds skip 31-day usage")
+  debug_assert(comma_build_includes_usage(false), "full usage/hourly builds include usage")
+  let ur = CommaUnreadRetry::new()
+  // Full build leaves 1 peer unread -> arms 5s retry and marks unread_needs_usage.
+  match ur.on_build_result_for(1, false, true, i64(1000)) {
+    Some(ms) => debug_assert(ms == i64(5000), "full build unread retry at +5s")
+    None => debug_assert(false, "expected 5s retry")
+  }
+  debug_assert(ur.has_unread && ur.unread_needs_usage, "unread usage flag set")
+  // Subsequent 1s chats-only build succeeds with 0 unread -> must keep usage retry intact.
+  let kept = ur.on_build_result_for(0, false, false, i64(2000))
+  debug_assert(ur.has_unread && ur.unread_needs_usage, "chats-only build must not clear unread usage")
+  match kept {
+    Some(due) => debug_assert(due == i64(6000), "existing usage retry deadline preserved")
+    None => debug_assert(false, "expected preserved usage retry deadline")
+  }
+  // Full build succeeds -> clears both flags and timer.
+  debug_assert(ur.on_build_result_for(0, false, true, i64(6000)) is None, "clean full build clears retry")
+  debug_assert(!ur.has_unread && !ur.unread_needs_usage, "both unread flags cleared")
+}

@@ -820,3 +820,128 @@ test("routerReadFile reads bounded chunks of recorded uploads inside the workspa
     await rig.hub.shutdown();
   }
 });
+
+test("workspaceRead skips outflowUsage when options.usage is false while still reading chats from local and peer stations", async () => {
+  const asked: [string, string][] = [];
+  const read = workspaceRead({
+    of: () => ({ workspace: "ws-home", home: true }),
+    here: async (op) => {
+      asked.push(["", op]);
+      if (op === "outflowUsage") throw new Error("outflowUsage must not run on chats-only read");
+      return JSON.stringify({ chats: [chat(1, "working")], more: false });
+    },
+    others: async () => ["st-peer"],
+    there: async (station, op) => {
+      asked.push([station, op]);
+      if (op === "outflowUsage") throw new Error("peer outflowUsage must not run on chats-only read");
+      return JSON.stringify({ chats: [chat(2, "need_human")], more: false });
+    },
+  });
+  const got = await read(FROM, FROM + DAY, { usage: false });
+  assert.deepEqual(asked, [["", "outflowChats"], ["st-peer", "outflowChats"]]);
+  assert.equal(got.unread.length, 0);
+  assert.equal(got.stations.length, 2);
+  assert.equal(got.stations[0]!.usage, undefined);
+  assert.equal(got.stations[1]!.usage, undefined);
+  assert.deepEqual(got.stations.map((s) => s.chats.map((c: Json) => c.thread)), [[1], [2]]);
+});
+
+test("CommaStats runs 1s chat/nudge builds without outflowUsage, preserves usage rows, coalesces 60s usage builds, and retains unread usage retries", async () => {
+  type Scheduled = { ms: number; fn: () => void; cancelled: boolean };
+  const scheduled: Scheduled[] = [];
+  const fakeAfter = (ms: number, fn: () => void) => {
+    const entry: Scheduled = { ms, fn, cancelled: false };
+    scheduled.push(entry);
+    return () => { entry.cancelled = true; };
+  };
+  const active = () => scheduled.filter((t) => !t.cancelled);
+  const fireNext = (ms: number) => {
+    const idx = scheduled.findIndex((t) => !t.cancelled && t.ms === ms);
+    assert.notEqual(idx, -1, `expected timer ${ms}ms, active=${active().map((t) => t.ms)}`);
+    const entry = scheduled[idx]!;
+    entry.cancelled = true;
+    entry.fn();
+  };
+
+  let emitChange: ((fast?: boolean) => void) | null = null;
+  const calls: boolean[] = [];
+  let peerUsageMissing = true;
+  let chatState = "working";
+  let costCalls = 3;
+
+  const stats = CommaStats.at(
+    tempdir(),
+    async (_from, _to, options) => {
+      const includeUsage = options?.usage !== false;
+      calls.push(includeUsage);
+      if (includeUsage) {
+        const unread = peerUsageMissing ? ["st-peer"] : [];
+        const stations: StationRows[] = [
+          here([usageRow("2026-11-02", "s1", "ann@x", costCalls)], {}, [chat(10, chatState)]),
+          ...(peerUsageMissing ? [] : [{ station: "st-peer", ...here([usageRow("2026-11-02", "s2", "bob@x")], {}, [chat(20, "all_done")]) }]),
+        ];
+        return { stations, unread };
+      }
+      return {
+        stations: [
+          { chats: [chat(10, chatState)] },
+          { station: "st-peer", chats: [chat(20, "all_done")] },
+        ],
+        unread: [],
+      };
+    },
+    (changed) => { emitChange = changed; return () => { emitChange = null; }; },
+    Promise.resolve(),
+    LOCKED_MS,
+    { baseMs: 5_000, maxMs: 60_000, maxAttempts: 4, after: fakeAfter },
+  );
+
+  try {
+    // 1. Initial start() runs a full build (includeUsage=true); peer is unread so 5s unread retry is armed.
+    stats.start();
+    await stats.settled();
+    assert.deepEqual(calls, [true]);
+    assert.ok(active().some((t) => t.ms === 5_000), "unread usage retry armed at 5s");
+    assert.ok(rows(stats.stats).some((r) => r.kind === "usage" && r.row?.session === "s1"));
+
+    // 2. Fast chat nudge (1s) runs chats-only (includeUsage=false): updates task_index, keeps existing usage rows,
+    // and does NOT cancel or clear the pending 5s unread retry for the earlier usage build.
+    chatState = "need_human";
+    stats.nudge();
+    assert.ok(active().some((t) => t.ms === 1_000), "fast nudge arms 1s timer");
+    fireNext(1_000);
+    await stats.settled();
+    assert.deepEqual(calls, [true, false]);
+    assert.ok(rows(stats.stats).some((r) => r.kind === "usage" && r.row?.session === "s1"), "existing usage row preserved on chats-only build");
+    assert.equal(rows(stats.tasks).find((r) => r.row?.task === "10")?.row?.status, "needs_review", "task_index updated by fast chats-only build");
+    assert.ok(active().some((t) => t.ms === 5_000), "pending usage unread retry kept intact after chats-only build");
+
+    // 3. The 5s unread retry fires with includeUsage=true and recovers the peer's usage.
+    peerUsageMissing = false;
+    fireNext(5_000);
+    await stats.settled();
+    assert.deepEqual(calls, [true, false, true]);
+    assert.ok(rows(stats.stats).some((r) => r.kind === "usage" && r.row?.session === "s2"), "peer usage landed on unread retry");
+    assert.equal(active().some((t) => t.ms === 5_000), false, "unread retry cleared once full build succeeds");
+
+    // 4. Overlapping usage (60s) and fast chat (1s) events: 1s fires chats-only while 60s remains armed for usage.
+    costCalls = 9;
+    chatState = "all_done";
+    emitChange!(false);
+    emitChange!(true);
+    assert.ok(active().some((t) => t.ms === 1_000), "1s chats timer armed");
+    assert.ok(active().some((t) => t.ms === 60_000), "60s usage timer armed");
+    fireNext(1_000);
+    await stats.settled();
+    assert.deepEqual(calls, [true, false, true, false]);
+    assert.equal(rows(stats.tasks).find((r) => r.row?.task === "10")?.row?.status, "done");
+    assert.equal(rows(stats.stats).find((r) => r.kind === "usage" && r.row?.session === "s1")?.row?.calls, 3, "usage waits for 60s timer");
+    fireNext(60_000);
+    await stats.settled();
+    assert.deepEqual(calls, [true, false, true, false, true]);
+    assert.equal(rows(stats.stats).find((r) => r.kind === "usage" && r.row?.session === "s1")?.row?.calls, 9, "usage updated at 60s");
+  } finally {
+    stats.close();
+  }
+  assert.deepEqual(active(), [], "close() cancels all timers");
+});
