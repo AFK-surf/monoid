@@ -28,6 +28,7 @@ import { sessionBindingsReady } from "../store/session-bindings-index.ts";
 import { archiveMarksReady } from "../store/archive-mark-index.ts";
 import type { SessionChange } from "./accounts.ts";
 import { runChanged, runShown } from "./run-change.ts";
+import { legacyClaudeTmp } from "./cold.ts";
 import { collectWorktreeRegistrations, jsonlFilesSoon, packed, removeWorktreeRegistrations, unlockWorktrees, withLock } from "./archive.ts";
 import { agentHomes } from "./agent-home.ts";
 import { safeUrl } from "./clones.ts";
@@ -1502,6 +1503,9 @@ export async function deleteSession(hub: Hub, key: string) {
       const worktrees = await collectWorktreeRegistrations(room);
       await unlockWorktrees(room);
       await rm(room, { recursive: true, force: true });
+      // (with its tmp/ went what Claude keeps of it now; what it kept in the machine's /tmp before, too)
+      const legacy = row.cwd ? null : legacyClaudeTmp(row.workspace);
+      if (legacy !== null) await rm(legacy, { recursive: true, force: true }).catch(() => undefined);
       const rawRoom = clean(dirname(row.workspace));
       await removeWorktreeRegistrations(worktrees, rawRoom === room ? [room] : [room, rawRoom]);
     });

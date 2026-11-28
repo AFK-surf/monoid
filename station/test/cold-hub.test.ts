@@ -887,3 +887,19 @@ test("a left Claude runtime session's temporary files are let go a while after i
     await r.close();
   }
 });
+
+test("deleting a session lets go of what Claude kept of it in /tmp before its room had a tmp/", { skip: process.platform === "win32" && "Claude Code's temporary files are kept elsewhere there" }, async () => {
+  const [r] = coldRig();
+  const { key } = await idleSession(r);
+  const workspace = r.session(key).workspace;
+  const legacy = claudeTmp("/tmp", workspace, r.session(key).runtimeSessionId!);
+  mkdirSync(join(legacy, "scratchpad"), { recursive: true });
+  try {
+    await deleteSession(r.hub, key);
+    assert.ok(!existsSync(dirname(legacy)));
+    assert.ok(!existsSync(dirname(workspace)));
+  } finally {
+    rmSync(dirname(legacy), { recursive: true, force: true });
+    await r.close();
+  }
+});

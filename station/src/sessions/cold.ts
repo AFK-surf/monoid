@@ -116,6 +116,12 @@ function claudeTmpDirs(workspace: string, project: string, id?: string): string[
   const own = `claude-${process.getuid?.() ?? 0}`;
   return [sessionTmpDir(workspace), "/tmp"].map((base) => (id === undefined ? join(base, own, project) : join(base, own, project, id)));
 }
+/// Where Claude Code kept a session's temporary files in the machine's /tmp before they were in its room (none on Windows,
+/// or for a workspace not laid out as the station's).
+export function legacyClaudeTmp(workspace: string): string | null {
+  const project = basename(workspace) === "workspace" ? claudeProject(workspace) : null;
+  return project === null ? null : (claudeTmpDirs(workspace, project)[1] ?? null);
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /// Whether `path`, one of a session's transcript files, is of runtime session `id` (its own file, or a subagent's in
@@ -542,9 +548,9 @@ export class ColdRooms implements ColdStorage {
   /// machine's /tmp from before it was there): nothing runs in it now, and what they held is no one's to keep.
   private async dropTmp(key: string): Promise<void> {
     const row = this.hub().store.getSession(key);
-    if (!row || row.cwd) return;
-    const project = claudeProject(row.workspace);
-    const dirs = [sessionTmpDir(row.workspace), ...(project === null ? [] : claudeTmpDirs(row.workspace, project).slice(1))];
+    if (!row || row.cwd || basename(row.workspace) !== "workspace") return;
+    const legacy = legacyClaudeTmp(row.workspace);
+    const dirs = [sessionTmpDir(row.workspace), ...(legacy === null ? [] : [legacy])];
     for (const dir of dirs) await archive.removeTree(dir, { force: true }).catch((error) => log.warn("hub", "an archived session's temporary files not let go", { session: key, error: (error as Error).message }));
   }
 
@@ -553,7 +559,7 @@ export class ColdRooms implements ColdStorage {
   async dropLeftTmp(key: string, id: string, now: number): Promise<number> {
     const hub = this.hub();
     const row = hub.store.getSession(key);
-    if (!row || row.cwd || row.archivedAt !== null || row.runtimeSessionId === id || !UUID.test(id)) return 0;
+    if (!row || row.cwd || basename(row.workspace) !== "workspace" || row.archivedAt !== null || row.runtimeSessionId === id || !UUID.test(id)) return 0;
     const source = hub.store.runtimeSessionSource(key, id);
     if (source?.runtime !== "claude" || hub.store.transcriptInUse("claude", id, key)) return 0;
     const left = hub.store.leftAt(key, id);
