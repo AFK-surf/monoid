@@ -898,12 +898,12 @@ fn front_runs_without_arena_cap(pid: i32) -> bool {
         let runs_front = std::fs::read_link(format!("/proc/{pid}/exe"))
             .ok()
             .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .is_some_and(|name| name == "stillfail-pion" || name == "stillfail-reader");
+            .is_some_and(|name| is_front_program_name(&name));
         if !runs_front {
             return false;
         }
         match std::fs::read(format!("/proc/{pid}/environ")) {
-            Ok(env) => !env.split(|b| *b == 0).any(|kv| kv.starts_with(b"MALLOC_ARENA_MAX=")),
+            Ok(env) => !env_has_arena_cap(&env),
             Err(_) => false,
         }
     }
@@ -912,6 +912,22 @@ fn front_runs_without_arena_cap(pid: i32) -> bool {
         let _ = pid;
         false
     }
+}
+
+/// Whether `/proc/<pid>/exe`'s last part names a front's program. A front kept across updates runs a binary since
+/// replaced (`app` moved to `app.old`, then deleted), which Linux shows as `<name> (deleted)`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_front_program_name(name: &str) -> bool {
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    name == "stillfail-pion" || name == "stillfail-reader"
+}
+
+/// Whether a NUL-separated environment sets `MALLOC_ARENA_MAX` to a value (empty counts as unset, as in
+/// `front_malloc_arena_max`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn env_has_arena_cap(env: &[u8]) -> bool {
+    const KEY: &[u8] = b"MALLOC_ARENA_MAX=";
+    env.split(|b| *b == 0).any(|kv| kv.len() > KEY.len() && kv.starts_with(KEY))
 }
 
 /// Default glibc arena cap for the Linux mesh front when `MALLOC_ARENA_MAX` is unset or empty.
@@ -3744,6 +3760,9 @@ mod engine_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_front_started_without_the_arena_cap_is_replaced_once() {
+        // Written binaries are run under `EXEC_LOCK`: another test's fork holding the copy's write fd makes exec fail
+        // with ETXTBSY.
+        let _exec = EXEC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("arena-cap");
         // A stand-in for the front's program: `sleep` under the front's name, so `/proc/<pid>/exe` names it.
         let front_bin = dir.join("stillfail-pion");
@@ -3769,6 +3788,19 @@ mod engine_tests {
             let _ = c.wait();
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_front_program_is_known_by_its_name_also_once_its_binary_was_replaced() {
+        assert!(super::is_front_program_name("stillfail-pion"));
+        assert!(super::is_front_program_name("stillfail-reader"));
+        assert!(super::is_front_program_name("stillfail-pion (deleted)"));
+        assert!(super::is_front_program_name("stillfail-reader (deleted)"));
+        assert!(!super::is_front_program_name("sleep"));
+        assert!(!super::is_front_program_name("stillfail-pion-old"));
+        assert!(super::env_has_arena_cap(b"A=1\0MALLOC_ARENA_MAX=2\0"));
+        assert!(!super::env_has_arena_cap(b"A=1\0MALLOC_ARENA_MAX=\0"));
+        assert!(!super::env_has_arena_cap(b"A=1\0B=2\0"));
     }
 
     #[test]
