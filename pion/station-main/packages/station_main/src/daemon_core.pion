@@ -75,6 +75,8 @@ let FRONT_TOK_HTTP_WRITE : Int = 4039
 let FRONT_TOK_HTTP_FINISH : Int = 4040
 
 // Hardening caps for inbound mesh connections, streams, and outbound tell retries.
+// Shared stations (e.g. office hosts) maintain dozens of member devices plus multi-ALPN
+// cross-station connections concurrently; 512 avoids false `too many connections` rejections.
 pub let MAX_ACTIVE_CONNS : Int = 512
 pub let MAX_ACTIVE_STREAMS : Int = 512
 pub let MAX_ACTIVE_PEER_HTTP_STREAMS : Int = 128
@@ -607,6 +609,21 @@ pub fn call_envelope(
   env : mesh_door::ShellEnvelope,
 ) -> Unit {
   let _ = mux.call_async_raw(
+    builders_core::MuxToken::Tagged(owner, kind, tag),
+    env.op,
+    base_codec::json_stringify(env.args),
+    env.bytes,
+  )
+}
+
+pub fn call_envelope_id(
+  mux : builders_core::ShellMux,
+  owner : Int,
+  kind : Int,
+  tag : Int64,
+  env : mesh_door::ShellEnvelope,
+) -> Int64 {
+  mux.call_async_raw(
     builders_core::MuxToken::Tagged(owner, kind, tag),
     env.op,
     base_codec::json_stringify(env.args),
@@ -1419,19 +1436,35 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     Err(_) => None
   }
   let ways_store = load_ways_store_from_json(station_key.id, init_cloud_relays, ways_raw_opt)
-  let current_bind_relays = fn() -> Array[String] {
+  let mut bound_relays : Array[String] = []
+  let current_effective_ways = fn(w_s : Double) -> (station_mesh::CloudRoster, station_mesh::WaysStore, Array[String]) {
     let fallback : Array[String] = match cloud.state {
       Some(s) => s.relay_urls
       None => []
     }
-    let w_s = (host_shim::wall_ms() / 1000L).to_double()
+    let ms = cloud.memberships(w_s)
+    let cloud_ways : Array[(String, Array[String], Array[String])] = []
+    for mi in 0..<ms.length() {
+      let m = ms[mi]
+      match m.ways {
+        Some(ws_said) => cloud_ways.push((m.workspace, ws_said.relays, ws_said.off))
+        None => cloud_ways.push((m.workspace, [], []))
+      }
+    }
+    let eff_ways = effective_ways_store(ways_store, fallback, cloud_ways)
     let roster = build_cloud_roster(cloud, w_s, cloud.peers_current)
-    resolve_bind_relays(roster, ways_store, fallback)
+    (roster, eff_ways, fallback)
+  }
+  let current_bind_relays = fn() -> Array[String] {
+    let w_s = (host_shim::wall_ms() / 1000L).to_double()
+    let (roster, eff_ways, fallback) = current_effective_ways(w_s)
+    resolve_bind_relays(roster, eff_ways, fallback)
   }
   let current_peer_dial_addr = fn(peer : String, ws : Option[String]) -> station_mesh::StationDialAddr {
     let w_s = (host_shim::wall_ms() / 1000L).to_double()
-    let roster = build_cloud_roster(cloud, w_s, cloud.peers_current)
-    resolve_peer_dial_addr(roster, ways_store, peer, ws, current_bind_relays())
+    let (roster, eff_ways, fallback) = current_effective_ways(w_s)
+    let wanted = resolve_bind_relays(roster, eff_ways, fallback)
+    resolve_peer_dial_addr(roster, eff_ways, peer, ws, wanted)
   }
 
   // Optional shared mesh front (`STILLFAIL_MESH_FRONT`) state.
@@ -1506,6 +1539,81 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
         )
       } else {
         call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, conn_id, mesh_door::direct_conn_close(conn_id, 0, reason))
+      }
+    }
+  }
+
+  let cancel_dial_target = fn(target : DialCancelTarget) -> Unit {
+    match target {
+      DialCancelTarget::FrontGiveUp(req_id) => {
+        let _ = front_send_ask("giveUp", [("of", base_codec::json_int64(req_id))], "out_giveup", 0L)
+      }
+      DialCancelTarget::DirectCancel(call_id) => {
+        let _ = mux_mesh.cancel(call_id)
+      }
+    }
+  }
+
+  let direct_send_keep = fn(ep : Int64, urls : Array[String]) -> Unit {
+    let arr : Array[base_codec::Json] = []
+    for i in 0..<urls.length() {
+      arr.push(base_codec::json_str(urls[i]))
+    }
+    let _ = mux_mesh.call_async_raw(
+      builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
+      "iroh.keep",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ep)), ("urls", base_codec::json_arr(arr))])),
+      None,
+    )
+  }
+
+  let sync_mesh_relays = fn() -> Unit {
+    let next = current_bind_relays()
+    if next.length() == 0 || relays_equal(bound_relays, next) {
+      return
+    }
+    let (to_insert, to_remove) = diff_relay_sets(bound_relays, next)
+    bound_relays = next
+    match mesh_ep_id {
+      Some(ep) => {
+        for i in 0..<to_insert.length() {
+          let _ = mux_mesh.call_async_raw(
+            builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
+            "iroh.insertRelay",
+            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ep)), ("url", base_codec::json_str(to_insert[i]))])),
+            None,
+          )
+        }
+        for i in 0..<to_remove.length() {
+          let _ = mux_mesh.call_async_raw(
+            builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
+            "iroh.removeRelay",
+            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ep)), ("url", base_codec::json_str(to_remove[i]))])),
+            None,
+          )
+        }
+        direct_send_keep(ep, next)
+      }
+      None => {
+        if front_ctrl_id is Some(_) && mesh_bound {
+          for i in 0..<to_insert.length() {
+            let _ = front_send_ask(
+              "insertRelay",
+              [("args", base_codec::json_obj([("url", base_codec::json_str(to_insert[i]))]))],
+              "relay_sync",
+              0L,
+            )
+          }
+          for i in 0..<to_remove.length() {
+            let _ = front_send_ask(
+              "removeRelay",
+              [("args", base_codec::json_obj([("url", base_codec::json_str(to_remove[i]))]))],
+              "relay_sync",
+              0L,
+            )
+          }
+          let _ = front_send_ask("keep", build_front_keep_args(next), "keep", 0L)
+        }
       }
     }
   }
@@ -1619,12 +1727,18 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
             found = true
             if ob.conn_id is None {
               match peer_out_pool.leave_dial(ob.peer, oid) {
-                Some(req_id) => {
-                  let _ = front_send_ask("giveUp", [("of", base_codec::json_int64(req_id))], "out_giveup", 0L)
-                }
+                Some(target) => cancel_dial_target(target)
                 None => ()
               }
               active_outbounds.remove(oid)
+            } else if mesh_ep_id is Some(_) {
+              match ob.stream_id {
+                Some(sid) => {
+                  call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                  active_outbounds.remove(oid)
+                }
+                None => ()
+              }
             }
           }
         }
@@ -2521,10 +2635,12 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
         )
       }
       None => {
+        let br = current_bind_relays()
+        bound_relays = br
         let bind_env = mesh_door::direct_iroh_bind(
           station_key.seed,
           build_bind_alpns(),
-          current_bind_relays(),
+          br,
           discovery,
           dht,
           cong,
@@ -2887,7 +3003,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
             created_at_ms: tell.created_at_ms,
             started_at_ms: now,
             max_retry_ms: tell.max_retry_ms,
-            alpn: station_mesh::PEER_BYTES_ALPN,
+            alpn: station_mesh::PEER_ALPN,
             conn_id: None,
             stream_id: None,
             sock_id: None,
@@ -2916,7 +3032,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
               let dial_addr = current_peer_dial_addr(tell.peer, tell.ws)
               match mesh_ep_id {
                 Some(ep) => {
-                  call_envelope(
+                  let call_id = call_envelope_id(
                     mux_mesh,
                     0,
                     MESH_TOK_OUT_CONNECT,
@@ -2924,13 +3040,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                     mesh_door::direct_iroh_connect(
                       ep,
                       tell.peer,
-                      station_mesh::PEER_BYTES_ALPN,
-                      [station_mesh::PEER_ALPN],
+                      station_mesh::PEER_ALPN,
+                      [],
                       dial_addr.relays,
                       ips=ips,
                       disabled_relays=dial_addr.disabled_relays,
                     ),
                   )
+                  peer_out_pool.set_dial_direct_call_id(dial_id, call_id)
                 }
                 None => {
                   let req_id = front_send_ask(
@@ -3016,32 +3133,45 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
             let eff_max = if ob.max_retry_ms > 0L { ob.max_retry_ms } else { TELL_RETRY_MAX_MS }
             let slot_expired = now - ob.started_at_ms >= TELL_SLOT_TIMEOUT_MS
             if slot_expired || now - ob.created_at_ms >= eff_max {
-              match ob.conn_id {
-                None => {
-                  // Still waiting on a single-flight dial: leave it and send `giveUp` if last waiter.
+              match classify_outbound_timeout(ob.conn_id, ob.stream_id, slot_expired) {
+                OutboundTimeoutAction::LeaveDial => {
+                  // Still waiting on a single-flight dial: leave it and cancel handshake if last waiter.
                   match peer_out_pool.leave_dial(ob.peer, oid) {
-                    Some(req_id) => {
-                      let _ = front_send_ask("giveUp", [("of", base_codec::json_int64(req_id))], "out_giveup", 0L)
-                    }
+                    Some(target) => cancel_dial_target(target)
                     None => ()
                   }
                   active_outbounds.remove(oid)
                 }
-                Some(cid) => {
+                OutboundTimeoutAction::EvictStarvedConn(cid) => {
+                  // `openBi` never returned within slot timeout (MAX_STREAMS starvation): evict & close pooled conn.
                   if mesh_ep_id is Some(_) {
                     active_outbounds.remove(oid)
-                    if slot_expired {
-                      evict_and_close_pooled_conn(ob.peer, cid, false, "stream timeout")
-                    }
+                    evict_and_close_pooled_conn(ob.peer, cid, false, "openBi timeout")
                   } else if front_ctrl_id is Some(_) {
                     match ob.sock_id {
                       Some(sid) => front_streams.remove(sid)
                       None => ()
                     }
                     front_close_cancelled_outbound(oid, ob, ob.stream_id, ob.sock_id)
-                    if slot_expired {
-                      evict_and_close_pooled_conn(ob.peer, cid, true, "stream timeout")
+                    evict_and_close_pooled_conn(ob.peer, cid, true, "openBi timeout")
+                  } else {
+                    active_outbounds.remove(oid)
+                  }
+                }
+                OutboundTimeoutAction::ResetStreamOnly(_cid, sid_opt) => {
+                  // Single RPC timed out on an already-opened stream: reset ONLY this stream, preserve shared pooled conn!
+                  if mesh_ep_id is Some(_) {
+                    match sid_opt {
+                      Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                      None => ()
                     }
+                    active_outbounds.remove(oid)
+                  } else if front_ctrl_id is Some(_) {
+                    match ob.sock_id {
+                      Some(sid) => front_streams.remove(sid)
+                      None => ()
+                    }
+                    front_close_cancelled_outbound(oid, ob, sid_opt, ob.sock_id)
                   } else {
                     active_outbounds.remove(oid)
                   }
@@ -3335,6 +3465,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                           Err(_) => "[]"
                         }
                         log("mesh listening " + hooks.role_name + "=" + station_key.id + " sockets=" + sockets_str)
+                        if bound_relays.length() > 0 {
+                          direct_send_keep(ep, bound_relays)
+                        }
                         call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT, ep, mesh_door::direct_iroh_accept(ep))
                       }
                       None => {
@@ -3764,7 +3897,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                         Ok(base_codec::Json::Str(s)) => s
                         _ => ""
                       }
-                      let alpn = decode_alpn_hex(alpn_hex, station_mesh::PEER_BYTES_ALPN)
+                      let alpn = decode_alpn_hex(alpn_hex, station_mesh::PEER_ALPN)
                       match peer_out_pool.on_dial_succeeded(
                         dial_id,
                         dial_ok_cid,
@@ -3832,7 +3965,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                             }
                             if sid >= 0L {
                               if ob.cancelled {
-                                call_envelope(mux_mesh, 0, MESH_TOK_OUT_FINISH, oid, mesh_door::direct_istream_finish(sid))
+                                call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
                                 active_outbounds.remove(oid)
                               } else {
                                 ob.stream_id = Some(sid)
@@ -3859,12 +3992,37 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                           }
                         }
                       }
-                      None => ()
+                      None => {
+                        // Late `openBi` arrived after timeout/cancel evicted `oid`: reset stream immediately so QUIC MAX_STREAMS never leaks!
+                        match builders_core::decode_shell_done(d) {
+                          Ok((Some(v), _)) => {
+                            let sid = match v {
+                              base_codec::Json::Num(n, _) => n.to_int64()
+                              _ => match base_codec::json_get(v, "id") {
+                                Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                                _ => -1L
+                              }
+                            }
+                            if sid >= 0L {
+                              call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                            }
+                          }
+                          _ => ()
+                        }
+                      }
                     }
                   } else if kind == MESH_TOK_OUT_WRITE {
                     let oid = tag
                     match active_outbounds.get(oid) {
                       Some(ob) => {
+                        if ob.cancelled {
+                          match ob.stream_id {
+                            Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                            None => ()
+                          }
+                          active_outbounds.remove(oid)
+                          return
+                        }
                         match builders_core::decode_shell_done(d) {
                           Ok(_) => {
                             match ob.stream_id {
@@ -3891,6 +4049,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                     let oid = tag
                     match active_outbounds.get(oid) {
                       Some(ob) => {
+                        if ob.cancelled {
+                          match ob.stream_id {
+                            Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                            None => ()
+                          }
+                          active_outbounds.remove(oid)
+                          return
+                        }
                         match builders_core::decode_shell_done(d) {
                           Ok(_) => {
                             match ob.stream_id {
@@ -3916,6 +4082,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                     let oid = tag
                     match active_outbounds.get(oid) {
                       Some(ob) => {
+                        if ob.cancelled {
+                          match ob.stream_id {
+                            Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                            None => ()
+                          }
+                          active_outbounds.remove(oid)
+                          return
+                        }
                         let mut done_read = false
                         let mut read_err = false
                         match builders_core::decode_shell_done(d) {
@@ -4030,6 +4204,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                           )
                           let alpns_j = build_bind_alpns_json()
                           let bind_relays = current_bind_relays()
+                          bound_relays = bind_relays
                           let relays_j : Array[base_codec::Json] = []
                           for ri in 0..<bind_relays.length() {
                             relays_j.push(base_codec::json_str(bind_relays[ri]))
@@ -4120,7 +4295,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                     None => "[]"
                                   }
                                   log("mesh listening " + hooks.role_name + "=" + station_key.id + " sockets=" + sockets_str + " via=front")
-                                  let _ = front_send_ask("keep", build_front_keep_args(current_bind_relays()), "keep", 0L)
+                                  let keep_relays = current_bind_relays()
+                                  bound_relays = keep_relays
+                                  let _ = front_send_ask("keep", build_front_keep_args(keep_relays), "keep", 0L)
                                   let _ = front_send_ask("accept", [], "accept", 0L)
                                 } else if k == "accept" {
                                   let is_end = match base_codec::json_get(ok_val, "en" + "d") {
@@ -4366,7 +4543,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                     Some(base_codec::Json::Str(s)) => s
                                     _ => ""
                                   }
-                                  let alpn = decode_alpn_hex(alpn_hex, station_mesh::PEER_BYTES_ALPN)
+                                  let alpn = decode_alpn_hex(alpn_hex, station_mesh::PEER_ALPN)
                                   if fconn >= 0L {
                                     match peer_out_pool.on_dial_succeeded(
                                       dial_id,
@@ -5267,6 +5444,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                         if cloud.peers_current {
                           peer_ips = extract_peer_ips(cloud, w_s.to_double())
                         }
+                        sync_mesh_relays()
                         for oi in 0..<res.outbound.length() {
                           let _ = ws_client.send_text_async(owner_id, base_codec::json_stringify(res.outbound[oi]))
                         }
@@ -5316,10 +5494,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     }
   }
 
-  // Graceful shutdown: giveUp all in-flight dials, close pooled outbound conns, close active peer_http streams, role teardown, then close listeners, mesh, control, `hub.json`, and `host_shim`.
-  let (shutdown_giveup_ids, shutdown_pooled_conns) = peer_out_pool.drain_all_for_shutdown()
-  for i in 0..<shutdown_giveup_ids.length() {
-    let _ = front_send_ask("giveUp", [("of", base_codec::json_int64(shutdown_giveup_ids[i]))], "out_giveup", 0L)
+  // Graceful shutdown: cancel all in-flight dials (front giveUp / direct cancel), close pooled outbound conns, close active peer_http streams, role teardown, then close listeners, mesh, control, `hub.json`, and `host_shim`.
+  let (shutdown_cancels, shutdown_pooled_conns) = peer_out_pool.drain_all_for_shutdown()
+  for i in 0..<shutdown_cancels.length() {
+    cancel_dial_target(shutdown_cancels[i])
   }
   for i in 0..<shutdown_pooled_conns.length() {
     let pc = shutdown_pooled_conns[i]

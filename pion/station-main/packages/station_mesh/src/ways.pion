@@ -386,7 +386,7 @@ pub fn ways_record_from_json(raw : base_codec::Json) -> Option[WaysRecord] {
 pub struct WaysStore {
   pub station_id : String
   pub insecure : Bool
-  pub stillfail_relays : Array[String]
+  pub mut stillfail_relays : Array[String]
   mut kept : Map[String, WaysRecord]
 }
 
