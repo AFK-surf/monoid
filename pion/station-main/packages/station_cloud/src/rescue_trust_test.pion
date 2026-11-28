@@ -1,0 +1,142 @@
+import "base_codec"
+import "crypto"
+
+fn rescue_test_seed(b : Int) -> Bytes {
+  let out = Bytes::new(32)
+  for i in 0..<32 {
+    out[i] = b.to_byte()
+  }
+  out
+}
+
+fn rescue_test_hex64(ch : String) -> String {
+  let mut out = ""
+  for _i in 0..<64 {
+    out = out + ch
+  }
+  out
+}
+
+test "rescue binding sign and verify roundtrip with domain separation" {
+  let k1 = match StationKey::from_seed(rescue_test_seed(0x11)) {
+    Ok(k) => k
+    Err(e) => panic("from_seed failed: " + e)
+  }
+  let k2 = match StationKey::from_seed(rescue_test_seed(0x22)) {
+    Ok(k) => k
+    Err(e) => panic("from_seed failed: " + e)
+  }
+  let rid = rescue_test_hex64("a")
+  let (got_rid, sig) = match sign_rescue_binding(k1, rid) {
+    Ok(p) => p
+    Err(e) => panic("sign failed: " + e)
+  }
+  if got_rid != rid {
+    panic("rescueId mismatch")
+  }
+  if !verify_rescue_binding(k1.id, rid, sig) {
+    panic("valid binding signature rejected")
+  }
+  if verify_rescue_binding(k2.id, rid, sig) {
+    panic("wrong station key must fail verification")
+  }
+  if verify_rescue_binding(k1.id, rescue_test_hex64("b"), sig) {
+    panic("tampered rescueId must fail verification")
+  }
+  // Payload must start with "stillfail-rescue-bind-v1\0" (25 bytes including NUL).
+  let payload = rescue_binding_payload(k1.id, rid)
+  if payload.length() != 25 + 64 + 64 || (payload[24].to_int() & 0xFF) != 0 {
+    panic("binding payload missing NUL domain separator")
+  }
+}
+
+test "rescue trust snapshot validates schema and rejects corrupt json" {
+  let snap = RescueTrustSnapshot::{
+    v: RESCUE_TRUST_VERSION,
+    updated_at: 1795898000000L,
+    station_id: rescue_test_hex64("1"),
+    workspaces: [
+      RescueWorkspaceTrust::{
+        id: "ws-1",
+        rig: false,
+        safe_mode: true,
+        allowed_peers: [rescue_test_hex64("2")],
+        relays: ["https://relay.example"],
+        disabled_relays: [],
+      },
+    ],
+    ours_off: false,
+  }
+  let raw = base_codec::json_stringify(rescue_trust_to_json(snap))
+  if !is_valid_rescue_trust_json(raw) {
+    panic("valid trust snapshot rejected")
+  }
+  if is_valid_rescue_trust_json("{broken") {
+    panic("corrupt json must fail validation")
+  }
+  if is_valid_rescue_trust_json("{\"v\":2,\"updatedAt\":1,\"stationId\":\"" + rescue_test_hex64("1") + "\",\"workspaces\":[],\"oursOff\":false}") {
+    panic("wrong version must fail validation")
+  }
+  if is_valid_rescue_trust_json("{\"v\":1,\"updatedAt\":1,\"stationId\":\"\",\"workspaces\":[],\"oursOff\":false}") {
+    panic("empty stationId must fail validation (matches Rust TrustSnapshot::validate)")
+  }
+  // Unloaded cloud.state (None) with !removed must return None (skip write, preserve existing trust.json).
+  let mem_fs = MemCloudFs::new()
+  let unloaded = CloudStore::open("/mem", mem_fs.as_fs())
+  match build_rescue_trust_snapshot(
+    unloaded,
+    rescue_test_hex64("1"),
+    1000.0,
+    1000000L,
+    fn(_ws : String) -> Array[String] { [] },
+    fn(_ws : String) -> Array[String] { [] },
+    false,
+  ) {
+    None => ()
+    Some(_) => panic("unloaded cloud state must skip writing trust.json")
+  }
+}
+
+test "rescue peer cache verifies signatures on record and reload" {
+  let k = match StationKey::from_seed(rescue_test_seed(0x55)) {
+    Ok(k) => k
+    Err(e) => panic("from_seed failed: " + e)
+  }
+  let rid = rescue_test_hex64("c")
+  let (_, sig) = match sign_rescue_binding(k, rid) {
+    Ok(p) => p
+    Err(e) => panic("sign failed: " + e)
+  }
+  let cache = RescuePeerCache::new()
+  // Spoofed signature must be rejected.
+  let bad_desc = base_codec::json_obj([
+    ("rescueId", base_codec::json_str(rid)),
+    ("rescueBindSig", base_codec::json_str(rescue_test_hex64("f") + rescue_test_hex64("f"))),
+  ])
+  if cache.record_from_describe(k.id, "peer-1", bad_desc, ["https://r.example"], [], 1000L) {
+    panic("spoofed signature must be rejected")
+  }
+  if cache.get(k.id).is_some() {
+    panic("spoofed peer must not be cached")
+  }
+
+  // Valid signature is accepted, picks up described.name when caller name is empty, and survives JSON roundtrip.
+  let ok_desc = base_codec::json_obj([
+    ("name", base_codec::json_str("peer-from-desc")),
+    ("rescueId", base_codec::json_str(rid)),
+    ("rescueBindSig", base_codec::json_str(sig)),
+  ])
+  if !cache.record_from_describe(k.id, "", ok_desc, ["https://r.example"], ["https://off.example"], 2000L) {
+    panic("valid signature must be accepted")
+  }
+  let dumped = base_codec::json_stringify(cache.to_json())
+  let reloaded = RescuePeerCache::from_json(dumped)
+  match reloaded.get(k.id) {
+    Some(e) => {
+      if e.rescue_id != rid || e.name != "peer-from-desc" || e.relays.length() != 1 || e.disabled_relays.length() != 1 {
+        panic("reloaded peer entry mismatch")
+      }
+    }
+    None => panic("reloaded cache missing verified peer")
+  }
+}

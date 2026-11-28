@@ -38,6 +38,7 @@ import { Bulk, LINK, PACKED, patchOf } from "./dirsync.ts";
 import { DEFAULT_LIMIT, WorkspaceReader } from "./workspace-size.ts";
 import { MEASURE_UP_TO, measuredUpTo } from "../sessions/footprint.ts";
 import { removeTree } from "../sessions/archive.ts";
+import type { RescueBinding, RescuePeerCache } from "../rescue/trust.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { COLAB_GPUS, type ColabAccount, type ColabGpu, SANDBOX, SANDBOX_NAME_RE, type Sandbox, ensureIdentity, isColab, parseRemoteSandbox, sandboxDescribed } from "../agents/sandbox.ts";
 
@@ -94,6 +95,12 @@ export type RemoteOptions = {
   traces?: () => Traces | null;
   /// Live `config.json` `readers` snapshot getter for `--builder footprint` workspace size reads.
   readers?: () => ReaderSelectConfig;
+  /// Lazily reads `<data>/rescue/node_id` and signs the domain-separated binding for `describe`.
+  rescueBinding?: () => Promise<RescueBinding | null>;
+  /// Persisted offline cache of cryptographically verified peer `rescueId` bindings.
+  rescuePeerCache?: RescuePeerCache;
+  /// Resolves the effective relays/disabledRelays for a workspace peer (used when caching peer `rescueId`).
+  rescueAddrFor?: (stationId: string, workspace: string) => { relays: string[]; disabledRelays: string[] };
 };
 
 /// A start that syncs a directory answers within this, synced or not (the sync goes on): an agent's tool call is given
@@ -367,12 +374,18 @@ export class Remote {
   /// Where this process lands a sync's packed pieces for the program (`answer`): its own, as the next Node of a
   /// handover answers beside it.
   private landing: string;
+  private rescueBinding: (() => Promise<RescueBinding | null>) | null;
+  private rescuePeerCache: RescuePeerCache | null;
+  private rescueAddrFor: ((stationId: string, workspace: string) => { relays: string[]; disabledRelays: string[] }) | null;
 
   constructor(options: RemoteOptions) {
     this.data = options.data;
     this.version = options.version ?? runningVersion();
     this.acceptAutoChats = options.acceptAutoChats ?? null;
     this.traces = options.traces ?? null;
+    this.rescueBinding = options.rescueBinding ?? null;
+    this.rescuePeerCache = options.rescuePeerCache ?? null;
+    this.rescueAddrFor = options.rescueAddrFor ?? null;
     this.store = options.store;
     this.workspaceReader = new WorkspaceReader(
       () => this.store.now(),
@@ -998,7 +1011,21 @@ export class Remote {
         answer.sandboxes = colabBoxes.map((d) => ({ name: d.name, kind: "colab", gpu: d.gpu, accounts: colabAccts.length }));
       }
     }
+    if (this.rescueBinding !== null) {
+      const bound = await this.rescueBinding().catch(() => null);
+      if (bound !== null) {
+        answer.rescueId = bound.rescueId;
+        answer.rescueBindSig = bound.rescueBindSig;
+      }
+    }
     return this.described === null ? answer : { ...answer, ...this.described(peer, workspace) };
+  }
+
+  private recordRescueFromDescribe(id: string, name: string, workspace: string, described: Json): void {
+    if (this.rescuePeerCache === null || !described || typeof described !== "object") return;
+    if (typeof described.rescueId !== "string" || typeof described.rescueBindSig !== "string") return;
+    const addr = this.rescueAddrFor ? this.rescueAddrFor(id, workspace) : { relays: [], disabledRelays: [] };
+    void this.rescuePeerCache.recordFromDescribe(id, name, described, addr.relays, addr.disabledRelays, wall.now()).catch(() => undefined);
   }
 
   /// This station's own description (load, mode, sessions) without sending a peer RPC to itself.
@@ -1047,6 +1074,7 @@ export class Remote {
         if (id === "" || id === own) return;
         const got = await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
         if (got !== null && "ok" in got) {
+          this.recordRescueFromDescribe(id, text(entry, "name") || id, workspace, got.ok);
           found.push(...this.advertisedSandboxes(id, text(entry, "name") || id, got.ok));
         }
       }),
@@ -1074,6 +1102,7 @@ export class Remote {
         if (id === own) return { ...rest, here: true, version: this.version, load: summary((await this.describe("", workspace)).load ?? null) };
         const got = await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
         if (got !== null && "ok" in got) {
+          this.recordRescueFromDescribe(id, text(entry, "name") || id, workspace, got.ok);
           remoteSandboxes.push(...this.advertisedSandboxes(id, text(entry, "name") || id, got.ok));
         }
         return { ...rest, ...heard(got, seen) };
@@ -1255,6 +1284,7 @@ export class Remote {
     const got = await this.bounded(this.ask(station, { method: "describe", workspace }), LIST_ALONE_WAIT_MS);
     if (got === null) return { id: station, unanswered: `did not answer within ${LIST_ALONE_WAIT_MS / 1000} s; not known to be offline (it may be starting or updating): ask again in a minute` };
     if ("error" in got) throw got.error;
+    this.recordRescueFromDescribe(station, station, workspace, got.ok);
     return detailed(got.ok);
   }
 

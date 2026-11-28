@@ -43,6 +43,7 @@ import { permissionsView } from "../api/routes/permissions.ts";
 import { Net, measure } from "../jobs/load.ts";
 import { BilledCooldown, Notifier, ProfileLoginCooldown } from "../cloud/notify.ts";
 import { type Cloud as CloudState } from "../cloud/state.ts";
+import { RescuePeerCache, readOwnRescueBinding } from "../rescue/trust.ts";
 import { screenTools } from "../tools/screen.ts";
 import { permissionTools } from "../tools/permissions.ts";
 import { HelperFiles } from "../helper/files.ts";
@@ -418,7 +419,24 @@ export const AgentsLive = (control: Control) =>
       });
       const meshBus = yield* Peers;
       const rigSide = yield* RigSide;
-      const remote = new Remote({ data, store, jobs, notify: (session, text) => hub.notify(session, text), places: hub.places, bus: meshBus, acceptAutoChats: () => config.raw()?.acceptAutoChats === true, traces: () => meshSide.traces ?? null, readers: readerConfig });
+      const rescuePeerCache = new RescuePeerCache(data);
+      const remote = new Remote({
+        data,
+        store,
+        jobs,
+        notify: (session, text) => hub.notify(session, text),
+        places: hub.places,
+        bus: meshBus,
+        acceptAutoChats: () => config.raw()?.acceptAutoChats === true,
+        traces: () => meshSide.traces ?? null,
+        readers: readerConfig,
+        rescueBinding: () => readOwnRescueBinding(data, key),
+        rescuePeerCache,
+        rescueAddrFor: (id, ws) => {
+          const addr = stationAddr(cloud, id, ws || null);
+          return { relays: addr.relays ?? [], disabledRelays: addr.disabledRelays };
+        },
+      });
       // Its sandboxes (config.json's `sandboxes` + default Colab sandboxes when Colab profiles exist): wired once `accounts` is created below.
       // Measure only working chats, and only station-owned workspaces. A chat's remote workspaces are measured on the
       // machines that hold them; an offline or older station supplies no reading until it can answer.

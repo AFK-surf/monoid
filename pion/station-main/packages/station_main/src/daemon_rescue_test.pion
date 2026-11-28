@@ -1,0 +1,150 @@
+import "base_codec"
+import "station_cloud"
+
+fn dr_test_seed(b : Int) -> Bytes {
+  let out = Bytes::new(32)
+  for i in 0..<32 {
+    out[i] = b.to_byte()
+  }
+  out
+}
+
+fn dr_hex64(ch : String) -> String {
+  let mut s = ""
+  for _i in 0..<64 {
+    s = s + ch
+  }
+  s
+}
+
+test "rescue_attach_describe_with handles missing, malformed, and valid rescue node_id" {
+  let key = match station_cloud::StationKey::from_seed(dr_test_seed(0x41)) {
+    Ok(k) => k
+    Err(e) => panic("seed failed: " + e)
+  }
+  let base = base_codec::json_obj([("protocol", base_codec::json_int(1))])
+  // Missing node_id leaves describe untouched.
+  let out_none = rescue_attach_describe_with(fn() -> Option[String] { None }, key, base)
+  match base_codec::json_get(out_none, "rescueId") {
+    None => ()
+    Some(_) => panic("expected no rescueId when node_id missing")
+  }
+  // Malformed node_id is rejected and leaves describe untouched.
+  let out_bad = rescue_attach_describe_with(fn() -> Option[String] { Some("not-hex") }, key, base)
+  match base_codec::json_get(out_bad, "rescueId") {
+    None => ()
+    Some(_) => panic("expected no rescueId when node_id malformed")
+  }
+  // Valid node_id attaches a cryptographically verifiable Ed25519 binding signature.
+  let rid = dr_hex64("d")
+  let out_ok = rescue_attach_describe_with(fn() -> Option[String] { Some(rid) }, key, base)
+  let got_rid = match base_codec::json_get(out_ok, "rescueId") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => panic("missing rescueId")
+  }
+  let got_sig = match base_codec::json_get(out_ok, "rescueBindSig") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => panic("missing rescueBindSig")
+  }
+  if got_rid != rid || !station_cloud::verify_rescue_binding(key.id, got_rid, got_sig) {
+    panic("attached rescue binding failed Ed25519 verification")
+  }
+}
+
+test "rescue_write_trust_with rotates valid primary to .bak and preserves .bak across corrupt primary" {
+  let fs : Map[String, Bytes] = Map::new()
+  let primary = "/mem/rescue/trust.json"
+  let bak = "/mem/rescue/trust.json.bak"
+  let write_fn = fn(p : String, b : Bytes) -> Bool {
+    fs.set(p, b)
+    true
+  }
+  let read_fn = fn() -> Option[Bytes] { fs.get(primary) }
+  let snap1 = station_cloud::RescueTrustSnapshot::{
+    v: station_cloud::RESCUE_TRUST_VERSION,
+    updated_at: 1795900000000L,
+    station_id: dr_hex64("1"),
+    workspaces: [
+      station_cloud::RescueWorkspaceTrust::{
+        id: "ws-home",
+        rig: false,
+        safe_mode: true,
+        allowed_peers: [dr_hex64("2")],
+        relays: ["https://relay.example"],
+        disabled_relays: ["https://off.example"],
+      },
+    ],
+    ours_off: false,
+  }
+  let snap2 = station_cloud::RescueTrustSnapshot::{
+    v: station_cloud::RESCUE_TRUST_VERSION,
+    updated_at: 1795900005000L,
+    station_id: dr_hex64("1"),
+    workspaces: [
+      station_cloud::RescueWorkspaceTrust::{
+        id: "ws-home",
+        rig: false,
+        safe_mode: true,
+        allowed_peers: [dr_hex64("3")],
+        relays: ["https://relay.example"],
+        disabled_relays: [],
+      },
+    ],
+    ours_off: false,
+  }
+  let snap_revoked = station_cloud::RescueTrustSnapshot::{
+    v: station_cloud::RESCUE_TRUST_VERSION,
+    updated_at: 1795900009000L,
+    station_id: dr_hex64("1"),
+    workspaces: [],
+    ours_off: false,
+  }
+  if !rescue_write_trust_with(fn() -> Bool { true }, read_fn, write_fn, primary, bak, snap1) {
+    panic("first write failed")
+  }
+  if fs.contains(bak) {
+    panic("first write must not create .bak")
+  }
+  // Second non-empty write rotates valid snap1 into .bak.
+  if !rescue_write_trust_with(fn() -> Bool { true }, read_fn, write_fn, primary, bak, snap2) {
+    panic("second write failed")
+  }
+  let bak_after_2 = match fs.get(bak) {
+    Some(b) => b.to_string()
+    None => panic(".bak missing after second write")
+  }
+  if !bak_after_2.contains("\"updatedAt\":1795900000000") {
+    panic(".bak does not hold snap1: " + bak_after_2)
+  }
+  // Corrupt primary before third non-empty write: valid .bak must NOT be clobbered.
+  fs.set(primary, "{corrupt".to_bytes())
+  if !rescue_write_trust_with(fn() -> Bool { true }, read_fn, write_fn, primary, bak, snap2) {
+    panic("third write failed")
+  }
+  let bak_after_3 = match fs.get(bak) {
+    Some(b) => b.to_string()
+    None => panic(".bak lost after corrupt primary write")
+  }
+  if bak_after_3 != bak_after_2 {
+    panic("corrupt primary clobbered valid .bak")
+  }
+  // Revocation (empty workspaces with valid 64-hex stationId): BOTH primary and .bak must
+  // pass validation and contain zero workspaces/peers so .bak can never resurrect revoked peers.
+  if !rescue_write_trust_with(fn() -> Bool { true }, read_fn, write_fn, primary, bak, snap_revoked) {
+    panic("revocation write failed")
+  }
+  let p_rev = match fs.get(primary) {
+    Some(b) => b.to_string()
+    None => panic("primary missing after revocation")
+  }
+  let b_rev = match fs.get(bak) {
+    Some(b) => b.to_string()
+    None => panic(".bak missing after revocation")
+  }
+  if !station_cloud::is_valid_rescue_trust_json(p_rev) || !p_rev.contains("\"workspaces\":[]") {
+    panic("revocation primary must be valid and have empty workspaces: " + p_rev)
+  }
+  if !station_cloud::is_valid_rescue_trust_json(b_rev) || !b_rev.contains("\"workspaces\":[]") {
+    panic("revocation .bak must also have empty workspaces: " + b_rev)
+  }
+}
