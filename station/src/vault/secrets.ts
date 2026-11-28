@@ -2633,16 +2633,17 @@ export class Secrets {
     if (d.v !== 1 || d.ws !== lock.ws) return "a refusal is {v: 1, ws, request, at, sig} of this workspace";
     const by = typeof d.sig?.key === "string" ? signerOf(lock, d.sig.key) : null;
     const ownerOnly = Boolean(k.request.save) || k.request.browse !== undefined || k.request.cross !== undefined;
-    const callerEmail = (email ?? lock.members.get(sub)?.email)?.toLowerCase();
+    const reqOwner = typeof k.request.owner === "string" ? k.request.owner.toLowerCase() : "";
+    const callerEmail = (email ?? lock.members.get(sub)?.email)?.toLowerCase() ?? "";
     if (ownerOnly && lock.genesis === "") {
       // Security mode off (personal locks): whoever it is kept for may turn down a save/browse/cross request from
       // any of their signed-in app devices, even before this device joins their personal lock. Refusing never reads
       // or writes secrets or alters locks; the refusal signature is still verified and may never use another member's key.
-      if (callerEmail !== k.request.owner) return "only the person it is kept for decides it";
+      if (reqOwner === "" || callerEmail !== reqOwner) return "only the person it is kept for decides it";
       if (by !== null && by.sub !== sub) return "a refusal is signed by one of their devices in the lock";
     } else if (ownerOnly) {
       // Security mode on: its owner's to turn down, from one of their devices in the lock.
-      if (lock.members.get(sub)?.email.toLowerCase() !== k.request.owner) return "only the person it is kept for decides it";
+      if (reqOwner === "" || lock.members.get(sub)?.email.toLowerCase() !== reqOwner) return "only the person it is kept for decides it";
       if (by === null || by.sub !== sub) return "a refusal is signed by one of their devices in the lock";
     } else {
       const vault = this.#d.vaults.vault(lock.ws, k.request.vault);

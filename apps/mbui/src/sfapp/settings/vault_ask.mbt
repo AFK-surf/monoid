@@ -351,7 +351,7 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : S
   let save = field(row, "save") is Some(_) || field(row, "describe") is Some(_) || flag(row, "remove")
   let typed = typed_of(field(row, "save"))
   let is_save = field(row, "save") is Some(_)
-  if !flag(view, "plain") && cant_sign {
+  if !flag(view, "plain") && text(row, "vault") != "plain" && cant_sign {
     Some((NoKey, save, typed))
   } else if !is_save && flag(row, "noKey") {
     Some((NoKey, save, typed))

@@ -767,6 +767,21 @@ test("non-security mode allows an owner/member's untrusted app device to deny pe
     assert.equal((await sendDeny(homeUseDeny, "alice", "alice@x.com")).status, 200);
     assert.deepEqual(h.secrets.pending(WS, lock(), { sub: "alice", email: "alice@x.com" }), []);
 
+    // 2b. An ownerless ownerOnly request (e.g., browse with empty owner) cannot be denied even if viewer email is empty.
+    const ownerlessId = "r_01ARZ3NDEKTSV4RRFFQ69G5OL";
+    const ownerlessBody = JSON.stringify({
+      v: 1, ws: WS, id: ownerlessId, session: "s1", vault: "", item: "",
+      mode: "env", hosts: [], reason: "list", box: "", at: 1002, status: "pending",
+      owner: "", browse: {},
+    });
+    h.db.prepare("INSERT INTO vault_requests (ws, id, session, status, body, thread, card_ts) VALUES (?, ?, ?, ?, ?, NULL, NULL)")
+      .run(WS, ownerlessId, "s1", "pending", ownerlessBody);
+    const ownerlessDeny = signed({ v: 1 as const, ws: WS, request: ownerlessId, at: 1002 }, TAG.deny, homeKey);
+    assert.equal((await sendDeny(ownerlessDeny, "alice", "")).status, 409);
+    assert.equal((await sendDeny(ownerlessDeny, "alice", "alice@x.com")).status, 409);
+    assert.match(h.secrets.deny(lock(), "alice", ownerlessDeny, "")!, /only the person it is kept for decides it/);
+    h.db.prepare("DELETE FROM vault_requests WHERE ws = ? AND id = ?").run(WS, ownerlessId);
+
     // 3. In security mode (genesis !== ""), an unenrolled device is STILL strictly rejected for both save and use.
     const gEntry: Omit<Entry, "sig"> = {
       v: 1, ws: WS, seq: 0, prev: null, at: 1000, kind: "genesis",

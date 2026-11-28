@@ -1293,6 +1293,41 @@ test "personal-lock mode allows owner/member untrusted app device to deny pendin
     Err(e) => panic("untrusted personal-lock save deny failed: " + e.message)
   }
 
+  // 1b. Owner-only request with empty/missing owner MUST be rejected even when viewer email is also empty.
+  let rid_ownerless = "r_01ARZ3NDEKTSV4RRFFQ69G5O41"
+  let ownerless_req = base_codec::json_obj([
+    ("id", base_codec::json_str(rid_ownerless)),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str("")),
+    ("item", base_codec::json_str("i_o41")),
+    ("session", base_codec::json_str("s-1")),
+    ("mode", base_codec::json_str("browse")),
+    ("reason", base_codec::json_str("browse")),
+    ("status", base_codec::json_str("pending")),
+    ("at", base_codec::json_int64(now_sec)),
+    ("browse", base_codec::json_obj([])),
+  ])
+  vd_seed_req(port, ws, rid_ownerless, "s-1", ownerless_req)
+  let ownerless_deny = match station_vault::sign_record_ed25519(
+    home_seed,
+    home_pub,
+    [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws)),
+      ("request", form::Json::Str(rid_ownerless)),
+      ("at", form::Json::Num(now_sec.to_double())),
+    ],
+    VAULT_TAG_DENY,
+  ) {
+    Ok(d) => station_rules_bridge::form_to_base(d)
+    Err(e) => panic(e)
+  }
+  let empty_viewer = make_test_viewer("", "u-unknown", ws, true, "member")
+  match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", empty_viewer), [], ownerless_deny) {
+    Err(e) => if e.status != 409 { panic("ownerless save/browse deny must return 409") }
+    Ok(_) => panic("ownerless save/browse deny must fail")
+  }
+
   // 2. `use` request denied by Alice's unenrolled home app key succeeds; non-member Bob or Bob's lock key fails.
   let rid_use = "r_01ARZ3NDEKTSV4RRFFQ69G5U41"
   let use_req = base_codec::json_obj([

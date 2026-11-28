@@ -1055,7 +1055,7 @@ test "a secret_save request on an untrusted device (noKey) guides to Vault autho
   let src = vault_src(["r1"], true, calls, save=true, set_up=false)
   let t = ask_card(src, save=true, typed="token", answer="noKey")
   t.draw()
-  assert_true(t.find("这台设备未获此库授权") is Some(_))
+  assert_true(t.find("这台设备未获授权") is Some(_))
   assert_true(t.find("前往授权") is Some(_))
   assert_true(t.find("不存") is Some(_))
   assert_true(t.find("开启密钥库") is None)
@@ -1067,4 +1067,63 @@ test "a secret_save request on an untrusted device (noKey) guides to Vault autho
   t.tap_text("前往授权")
   t.draw()
   assert_true(app.nav.top() == Setting(@settings.Route::Vault))
+}
+
+///|
+test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross, keeps plain approve, and keeps canSign=true + setUp=false as SetUp" {
+  let make_src = fn(can_sign : Bool, set_up : Bool, req_obj : Map[String, Json]) -> Source {
+    let base = fixture("settings")
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "vaults" {
+          {
+            value: Some(
+              Json::object({
+                "available": Json::boolean(true),
+                "locked": Json::boolean(false),
+                "canSign": Json::boolean(can_sign),
+                "setUp": Json::boolean(set_up),
+                "requests": Json::array([Json::object(req_obj)]),
+              }),
+            ),
+            error: None,
+            version: 1,
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+      call: fn(_name, _params, done) { done(Ok(Json::null())) },
+    }
+  }
+  // 1. canSign=false on save -> NoKey (NOT SetUp)
+  new_run()
+  let t_save = vault_ask(make_src(false, false, { "id": Json::string("r1"), "vault": Json::string("v1"), "save": Json::object({ "kind": Json::string("token") }) }))
+  assert_true(t_save.find("未获") is Some(_))
+  assert_true(t_save.find("开启密钥库") is None)
+
+  // 2. canSign=false on browse -> NoKey
+  new_run()
+  let t_browse = vault_ask(make_src(false, false, { "id": Json::string("r1"), "browse": Json::object({}), "browseItems": Json::number(2.0) }))
+  assert_true(t_browse.find("未获") is Some(_))
+  assert_true(t_browse.find("允许查看") is None)
+
+  // 3. canSign=false on cross -> NoKey
+  new_run()
+  let t_cross = vault_ask(make_src(false, false, { "id": Json::string("r1"), "vault": Json::string("v1"), "cross": Json::object({ "workspace": Json::string("ws2") }), "lasts": Json::string("chat") }))
+  assert_true(t_cross.find("未获") is Some(_))
+  assert_true(t_cross.find("允许") is None)
+
+  // 4. canSign=false on legacy plain vault request -> stays Approve (NOT NoKey)
+  new_run()
+  let t_plain = vault_ask(make_src(false, false, { "id": Json::string("r1"), "vault": Json::string("plain"), "lasts": Json::string("chat") }))
+  assert_true(t_plain.find("未获") is None)
+  assert_true(t_plain.find("允许") is Some(_))
+
+  // 5. personalNone (canSign=true, setUp=false) on save -> stays SetUp ("开启密钥库")
+  new_run()
+  let t_setup = vault_ask(make_src(true, false, { "id": Json::string("r1"), "vault": Json::string(""), "save": Json::object({ "kind": Json::string("token") }) }))
+  assert_true(t_setup.find("开启密钥库") is Some(_))
+  assert_true(t_setup.find("未获") is None)
 }

@@ -2146,15 +2146,7 @@ pub fn dispatch_vault_decisions_op(
         // still verifying the refusal signature and rejecting another member's lock key.
         let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
         if l.genesis == "" {
-          let caller_email = if owner.length() > 0 {
-            owner
-          } else {
-            match vd_lock_member_email(l, req.viewer.sub) {
-              Some(e) => e
-              None => ""
-            }
-          }
-          if caller_email != r_owner {
+          if r_owner.length() == 0 || owner != r_owner {
             return Some(Err(vault_err_json(409, "vault_refused", "only the person it is kept for decides it")))
           }
           match signer_opt {
@@ -2162,7 +2154,7 @@ pub fn dispatch_vault_decisions_op(
             _ => ()
           }
         } else {
-          if vd_lock_member_email(l, req.viewer.sub) != Some(r_owner) {
+          if r_owner.length() == 0 || vd_lock_member_email(l, req.viewer.sub) != Some(r_owner) {
             return Some(Err(vault_err_json(409, "vault_refused", "only the person it is kept for decides it")))
           }
           match signer_opt {
