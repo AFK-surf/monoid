@@ -239,17 +239,35 @@ priv struct Later {
 }
 
 ///|
-/// What it holds as the core has it: its messages read and applied, as Client::take applies them to one let go of
-/// (one that is not JSON, none of its own, let be as `receive` lets it be). Read once: what it read is its base after.
+/// What it holds as the core has it: its messages read and applied, as Client::take applies them to one let go of.
+/// Read once: what it read is its base after. If any queued frame fails to parse or is malformed (e.g. a lone UTF-16
+/// surrogate or truncated frame), fail closed (`None`) so a stale `base` is never kept under a newer keep token `v`.
 fn Later::now(self : Later) -> Json? {
   let mut v = self.base
   for i, text in self.raw {
-    let msg = @json.parse(text) catch { _ => continue }
-    guard msg is Object(m) else { continue }
+    let msg = @json.parse(text) catch {
+      _ => {
+        self.base = None
+        self.raw.clear()
+        self.whole = false
+        return None
+      }
+    }
+    guard msg is Object(m) else {
+      self.base = None
+      self.raw.clear()
+      self.whole = false
+      return None
+    }
     match (m.get("value"), m.get("delta"), v) {
       (Some(whole), _, _) if i == 0 && self.whole => v = Some(whole)
       (_, Some(Array(ops)), Some(had)) => v = Some(apply_delta(had, ops))
-      _ => ()
+      _ => {
+        self.base = None
+        self.raw.clear()
+        self.whole = false
+        return None
+      }
     }
   }
   self.base = v
@@ -2009,31 +2027,31 @@ pub fn Client::later(self : Client, text : String) -> Bool {
 }
 
 ///|
+/// Exact IEEE-754 double integer ceiling (`2^53 - 1`): integers up to this value convert identically through
+/// `@json.parse` (`Double::to_int64()`) and direct decimal scanning, covering 16-digit production `conn` IDs
+/// (`Math.floor(Date.now() * 1000) + jitter`, e.g. `1795869167405123`).
+let max_safe_wire_int : Int64 = 9007199254740991L
+
+///|
 fn string_matches_at(text : String, start : Int, pat : String) -> Bool {
-  let plen = pat.length()
-  if start < 0 || start + plen > text.length() {
-    return false
-  }
-  for j = 0; j < plen; j = j + 1 {
-    if text.unsafe_get(start + j) != pat.unsafe_get(j) {
-      return false
-    }
-  }
-  true
+  start >= 0 && start + pat.length() <= text.length() && text.exact_view(start=start).has_prefix(pat)
 }
 
 ///|
 /// Reads trailing canonical top-level wire-identity integer fields (`conn`, `authGen`, `vaultGen`) from the end of a
-/// compact JSON object emitted by `core-ts` (`{ id, value|delta, ...gen }`), without parsing the payload body.
+/// compact JSON object emitted by `core-ts` (`{ id, value|delta, ...gen }`), in strictly O(1) time and zero
+/// allocations without parsing the payload body.
 ///
-/// Soundness: because the matched suffix contains only `,"<key>":<digits>` pairs immediately before the final `}`
-/// (with no `"`, `}`, `]`, or whitespace), in any valid JSON object starting with `{"id":` those pairs are
-/// grammatically guaranteed to be rightmost top-level members of the root object. Any non-canonical form (whitespace,
-/// duplicate tail keys, extra trailing fields, non-integer or oversized numbers, or invalid preceding value token)
-/// returns `None` so the caller falls back to full `@json.parse`.
+/// Soundness (for valid JSON, as emitted by `core-ts` `JSON.stringify`): because the matched suffix contains only
+/// `,"<key>":<digits>` pairs immediately before the final `}` (with no `"`, `}`, `]`, or whitespace), in any valid
+/// JSON object starting with `{"id":` those pairs are grammatically guaranteed to be rightmost top-level members of
+/// the root object. Malformed bodies are not validated here; if any queued frame fails `@json.parse` later,
+/// `Later::now()` fails closed (`None`) so stale `base` is never retained under a newer keep token. Any non-canonical
+/// form (whitespace, duplicate tail keys, extra trailing fields, non-integer or out-of-range numbers, or invalid
+/// preceding value token) returns `None` so the caller falls back to full `@json.parse`.
 fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
   let n = text.length()
-  if n < 4 || text.unsafe_get(n - 1).to_int() != 125 {
+  if n < 4 || text.unsafe_get(n - 1).to_int() != '}'.to_int() {
     return None
   }
   let mut pos = n - 1
@@ -2041,12 +2059,17 @@ fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
   let mut auth_gen : Int? = None
   let mut vault_gen : Int? = None
   let mut count = 0
+  let ch_0 = '0'.to_int()
+  let ch_9 = '9'.to_int()
+  let ch_colon = ':'.to_int()
   for _step = 0; _step < 3; _step = _step + 1 {
     let end_digits = pos
+    // Hard-bound backward digit scan to 17 chars so worst-case work is strictly O(1) even on adversarial inputs.
+    let min_i = if pos > 17 { pos - 17 } else { 0 }
     let mut i = pos - 1
-    while i >= 0 {
+    while i >= min_i {
       let ch = text.unsafe_get(i).to_int()
-      if ch >= 48 && ch <= 57 {
+      if ch >= ch_0 && ch <= ch_9 {
         i -= 1
       } else {
         break
@@ -2054,41 +2077,44 @@ fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
     }
     let start_digits = i + 1
     let dlen = end_digits - start_digits
-    if dlen == 0 {
+    if dlen == 0 || dlen > 16 {
       break
     }
-    if i < 0 || text.unsafe_get(i).to_int() != 58 {
+    if i < 0 || text.unsafe_get(i).to_int() != ch_colon {
       break
     }
     if string_matches_at(text, i - 7, ",\"conn\"") {
-      if conn is Some(_) || dlen > 15 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == 48) {
+      if conn is Some(_) || (dlen > 1 && text.unsafe_get(start_digits).to_int() == ch_0) {
         return None
       }
       let mut v = 0L
       for j = start_digits; j < end_digits; j = j + 1 {
-        v = v * 10L + (text.unsafe_get(j).to_int() - 48).to_int64()
+        v = v * 10L + (text.unsafe_get(j).to_int() - ch_0).to_int64()
+      }
+      if v > max_safe_wire_int {
+        return None
       }
       conn = Some(v)
       pos = i - 7
       count += 1
     } else if string_matches_at(text, i - 10, ",\"authGen\"") {
-      if auth_gen is Some(_) || dlen > 9 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == 48) {
+      if auth_gen is Some(_) || dlen > 9 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == ch_0) {
         return None
       }
       let mut v = 0
       for j = start_digits; j < end_digits; j = j + 1 {
-        v = v * 10 + (text.unsafe_get(j).to_int() - 48)
+        v = v * 10 + (text.unsafe_get(j).to_int() - ch_0)
       }
       auth_gen = Some(v)
       pos = i - 10
       count += 1
     } else if string_matches_at(text, i - 11, ",\"vaultGen\"") {
-      if vault_gen is Some(_) || dlen > 9 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == 48) {
+      if vault_gen is Some(_) || dlen > 9 || (dlen > 1 && text.unsafe_get(start_digits).to_int() == ch_0) {
         return None
       }
       let mut v = 0
       for j = start_digits; j < end_digits; j = j + 1 {
-        v = v * 10 + (text.unsafe_get(j).to_int() - 48)
+        v = v * 10 + (text.unsafe_get(j).to_int() - ch_0)
       }
       vault_gen = Some(v)
       pos = i - 11
@@ -2102,12 +2128,12 @@ fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
   }
   // In valid compact JSON, the token immediately preceding the peeled `,` must end a JSON value.
   let prev = text.unsafe_get(pos - 1).to_int()
-  let ok_prev = prev == 125 || // '}'
-    prev == 93 || // ']'
-    prev == 34 || // '"'
-    prev == 101 || // 'e' (true / false)
-    prev == 108 || // 'l' (null)
-    (prev >= 48 && prev <= 57) // digit
+  let ok_prev = prev == '}'.to_int() ||
+    prev == ']'.to_int() ||
+    prev == '"'.to_int() ||
+    prev == 'e'.to_int() || // true / false
+    prev == 'l'.to_int() || // null
+    (prev >= ch_0 && prev <= ch_9)
   if !ok_prev {
     return None
   }
@@ -2116,8 +2142,8 @@ fn tail_wire_gen(text : String) -> (Int64?, Int?, Int?)? {
 
 ///|
 /// Checks whether raw wire text `text` is stale for `s` on a handshaked connection (`self.conn_id > 0L`), using the
-/// O(1) tail wire-identity scanner when all required identity fields for `s` appear at the canonical root tail and
-/// falling back to `@json.parse` otherwise.
+/// O(1) tail wire-identity scanner when all required identity fields for `s` appear at the canonical root tail (or
+/// when a mismatched trailing `conn` already proves staleness), and falling back to `@json.parse` otherwise.
 fn Client::text_stale_for(self : Client, text : String, s : Sub) -> Bool {
   if s.gen_expired || self.awaiting_auth_sync {
     return true
@@ -2127,18 +2153,21 @@ fn Client::text_stale_for(self : Client, text : String, s : Sub) -> Bool {
   let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
   match tail_wire_gen(text) {
     Some((conn_opt, ag_opt, vg_opt)) => {
+      if conn_opt is Some(c) && c != self.conn_id {
+        return true
+      }
       let has_all_required = conn_opt is Some(_) &&
         (is_device || ag_opt is Some(_)) &&
         (!is_vault || vg_opt is Some(_))
       if has_all_required {
-        return self.msg_stale_fields(s, conn_opt, ag_opt, vg_opt)
+        return self.msg_stale_fields_resolved(s, is_device, is_vault, conn_opt, ag_opt, vg_opt)
       }
     }
     None => ()
   }
   let parsed = @json.parse(text) catch { _ => return true }
   match parsed {
-    Object(m) => self.msg_stale_for(m, s)
+    Object(m) => self.msg_stale_for_resolved(m, s, is_device, is_vault)
     _ => true
   }
 }
@@ -2597,19 +2626,15 @@ fn Client::reask_after_restart(self : Client) -> Unit {
 }
 
 ///|
-fn Client::msg_stale_fields(
+fn Client::msg_stale_fields_resolved(
   self : Client,
   s : Sub,
+  is_device : Bool,
+  is_vault : Bool,
   conn_opt : Int64?,
   auth_gen_opt : Int?,
   vault_gen_opt : Int?,
 ) -> Bool {
-  if s.gen_expired || self.awaiting_auth_sync {
-    return true
-  }
-  let name = topic_name(s.topic)
-  let is_device = (self.device_global_policy)(name)
-  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
   if self.conn_id > 0L {
     match conn_opt {
       Some(c) if c == self.conn_id => ()
@@ -2677,7 +2702,13 @@ fn Client::msg_stale_fields(
 }
 
 ///|
-fn Client::msg_stale_for(self : Client, m : Map[String, Json], s : Sub) -> Bool {
+fn Client::msg_stale_for_resolved(
+  self : Client,
+  m : Map[String, Json],
+  s : Sub,
+  is_device : Bool,
+  is_vault : Bool,
+) -> Bool {
   let conn_opt = match m.get("conn") {
     Some(Number(d, ..)) => Some(d.to_int64())
     _ => None
@@ -2690,7 +2721,18 @@ fn Client::msg_stale_for(self : Client, m : Map[String, Json], s : Sub) -> Bool 
     Some(Number(d, ..)) => Some(d.to_int())
     _ => None
   }
-  self.msg_stale_fields(s, conn_opt, auth_gen_opt, vault_gen_opt)
+  self.msg_stale_fields_resolved(s, is_device, is_vault, conn_opt, auth_gen_opt, vault_gen_opt)
+}
+
+///|
+fn Client::msg_stale_for(self : Client, m : Map[String, Json], s : Sub) -> Bool {
+  if s.gen_expired || self.awaiting_auth_sync {
+    return true
+  }
+  let name = topic_name(s.topic)
+  let is_device = (self.device_global_policy)(name)
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  self.msg_stale_for_resolved(m, s, is_device, is_vault)
 }
 
 ///|

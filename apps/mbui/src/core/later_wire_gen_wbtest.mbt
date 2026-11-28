@@ -1,8 +1,9 @@
-// White-box unit & adversarial security tests for O(1) wire-identity tail scanning in `Client::later_at`.
+// White-box unit, security, and seeded differential tests for O(1) wire-identity tail scanning in `Client::later_at`.
 
 ///|
-fn wire_test_client() -> Client {
-  let c = Client::new(fn(_) { () })
+fn wire_test_client() -> (Client, Array[Json]) {
+  let sent : Array[Json] = []
+  let c = Client::new(fn(s) { sent.push(@json.parse(s) catch { _ => Json::null() }) })
   c.keep(fn(name, _) {
     match name {
       "chats" | "chatJobs" | "station" | "prefs" => 16
@@ -11,21 +12,38 @@ fn wire_test_client() -> Client {
   })
   c.show_kept(fn(name) { name == "chatJobs" || name == "station" || name == "prefs" })
   c.device_global(fn(name) { name == "prefs" })
-  c
+  (c, sent)
 }
 
 ///|
-test "tail_wire_gen parses canonical wire suffixes and rejects spoofed or non-canonical forms" {
-  // Standard canonical payloads from core-ts `to()`
+test "tail_wire_gen handles 16-digit production conn IDs, 2^53-1 boundary, and rejects spoofed/non-canonical forms" {
+  // Standard canonical payloads from core-ts `to()`, including 16-digit production `conn` (Date.now()*1000 + jitter)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1,\"authGen\":2}"), Some((Some(1L), Some(2), None)))
-  assert_eq(tail_wire_gen("{\"id\":1,\"delta\":[],\"conn\":123456789012345,\"authGen\":7,\"vaultGen\":9}"), Some((Some(123456789012345L), Some(7), Some(9))))
+  assert_eq(
+    tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1795869167405123,\"authGen\":4}"),
+    Some((Some(1795869167405123L), Some(4), None)),
+  )
+  assert_eq(
+    tail_wire_gen("{\"id\":1,\"delta\":[],\"conn\":9007199254740991,\"authGen\":7,\"vaultGen\":9}"),
+    Some((Some(9007199254740991L), Some(7), Some(9))),
+  )
+  // 2^53 (9007199254740992) and >16 digits MUST force @json.parse fallback (`conn=None` or `None`)
+  assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":9007199254740992,\"authGen\":2}"), None)
+  assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":12345678901234567,\"authGen\":2}"), Some((None, Some(2), None)))
+  assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":12345678901234567}"), None)
+  // A >16-digit numeric payload BEFORE canonical wire-gen fields still hits the fast path cleanly
+  assert_eq(
+    tail_wire_gen("{\"id\":1,\"value\":12345678901234567890,\"conn\":1795869167405123,\"authGen\":2}"),
+    Some((Some(1795869167405123L), Some(2), None)),
+  )
+
+  // All valid JSON value terminators before `,`
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":\"ok\",\"conn\":3,\"authGen\":0}"), Some((Some(3L), Some(0), None)))
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":true,\"conn\":4,\"authGen\":5}"), Some((Some(4L), Some(5), None)))
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":false,\"conn\":4,\"authGen\":5}"), Some((Some(4L), Some(5), None)))
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":null,\"conn\":4,\"authGen\":5}"), Some((Some(4L), Some(5), None)))
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":42,\"conn\":4,\"authGen\":5}"), Some((Some(4L), Some(5), None)))
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":9}"), Some((Some(9L), None, None)))
-  // Any permutation of conn / authGen / vaultGen at the root tail
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"vaultGen\":3,\"authGen\":2,\"conn\":1}"), Some((Some(1L), Some(2), Some(3))))
 
   // Adversarial nested spoof attempts MUST return None (force full @json.parse fallback)
@@ -33,128 +51,242 @@ test "tail_wire_gen parses canonical wire suffixes and rejects spoofed or non-ca
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":\"x,\\\"conn\\\":1,\\\"authGen\\\":2\"}"), None)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":[{\"conn\":1,\"authGen\":2}]}"), None)
 
-  // Non-canonical / malformed / duplicate / oversized numbers MUST return None
+  // Non-canonical / malformed / duplicate / oversized numbers MUST return None (or leave conn=None to force fallback)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1,\"authGen\":2,\"extra\":3}"), None)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1,\"authGen\":2,\"extra\":true}"), None)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1,\"conn\":2,\"authGen\":2}"), None)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":01,\"authGen\":2}"), None)
-  // Negative / float on preceding field stops peeling before `conn`, leaving `conn=None` so caller falls back to `@json.parse`
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":-1,\"authGen\":2}"), Some((None, Some(2), None)))
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1.0,\"authGen\":2}"), Some((None, Some(2), None)))
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1,\"authGen\":-2}"), None)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1,\"authGen\":2.0}"), None)
-  assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1234567890123456,\"authGen\":2}"), None)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1,\"authGen\":1000000000}"), None)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{}, \"conn\":1,\"authGen\":2}"), Some((None, Some(2), None)))
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1, \"authGen\":2}"), None)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":{},\"conn\":1,\"authGen\":2} "), None)
   assert_eq(tail_wire_gen("{\"id\":1,\"value\":,\"conn\":1,\"authGen\":2}"), None)
+  // Adversarial long digit run (must stop in O(1) at 17-char bound)
+  assert_eq(tail_wire_gen("{\"id\":1,\"value\":9999999999999999999999999999999999999999}"), None)
 }
 
 ///|
-test "Client::later_at skips JSON parse on handshaked ending subs and still enforces conn/authGen/vaultGen" {
-  let c = wire_test_client()
-  assert_true(c.receive("{\"auth\":{\"conn\":5,\"global\":2,\"aggregate\":2,\"vaultGlobal\":3,\"scopes\":{\"wsA\":4},\"vaults\":{}}}"))
+test "Client::later_at hits zero-parse fast path with 16-digit production conn and fails closed on corrupt queued frames" {
+  let (c, sent) = wire_test_client()
+  let prod_conn = "1795869167405123"
+  let stale_conn = "1795869167405122"
+  assert_true(
+    c.receive(
+      "{\"auth\":{\"conn\":" + prod_conn + ",\"global\":2,\"aggregate\":2,\"vaultGlobal\":3,\"scopes\":{\"wsA\":4},\"vaults\":{}}}",
+    ),
+  )
 
-  // 1. Kept ending sub: fresh canonical tail takes O(1) zero-parse fast path (unparseable body proves no @json.parse!)
+  // 1. Kept ending sub with realistic 16-digit production conn: unparseable body proves O(1) zero-parse fast path
   let s = c.subscribe("station", params={ "scope": "wsA", "station": "wsA/st1" })
-  assert_true(c.receive("{\"id\":1,\"value\":{\"n\":1},\"conn\":5,\"authGen\":4}"))
+  assert_true(c.receive("{\"id\":1,\"value\":{\"n\":1},\"conn\":" + prod_conn + ",\"authGen\":4}"))
   c.unsubscribe(s)
   let v_before = s.version
   // Stale authGen=3 with unparseable body -> rejected in O(1) without touching s.version or s.later
-  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":5,\"authGen\":3}"))
+  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":" + prod_conn + ",\"authGen\":3}"))
   assert_eq(s.version, v_before)
   assert_true(s.later is None)
-  // Stale conn=4 with unparseable body -> rejected in O(1)
-  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":4,\"authGen\":4}"))
+  // Stale 16-digit conn with unparseable body -> rejected in O(1)
+  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":" + stale_conn + ",\"authGen\":4}"))
   assert_eq(s.version, v_before)
   assert_true(s.later is None)
-  // Fresh conn=5, authGen=4 with unparseable body -> accepted in O(1) without parsing body
-  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":5,\"authGen\":4}"))
+  // Mismatched trailing conn WITHOUT authGen -> early-rejected in O(1) without parsing body
+  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":" + stale_conn + "}"))
+  assert_eq(s.version, v_before)
+  assert_true(s.later is None)
+  // Fresh 16-digit conn + authGen with unparseable body -> accepted in O(1) without parsing body
+  assert_true(c.later("{\"id\":1,\"value\":{never read},\"conn\":" + prod_conn + ",\"authGen\":4}"))
   assert_eq(s.version, v_before + 1)
-  // Replaced by real valid whole value + delta, both fresh on fast path
-  assert_true(c.later("{\"id\":1,\"value\":{\"n\":10},\"conn\":5,\"authGen\":4}"))
-  assert_true(c.later("{\"id\":1,\"delta\":[{\"path\":[\"n\"],\"set\":11}],\"conn\":5,\"authGen\":4}"))
+  // Replaced by real valid whole value + delta on fast path
+  assert_true(c.later("{\"id\":1,\"value\":{\"n\":10},\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  assert_true(c.later("{\"id\":1,\"delta\":[{\"path\":[\"n\"],\"set\":11}],\"conn\":" + prod_conn + ",\"authGen\":4}"))
   // Spoofed nested object with no root conn/authGen -> falls back to @json.parse and is REJECTED (never clobbers n=11!)
-  assert_true(c.later("{\"id\":1,\"value\":{\"n\":999,\"conn\":5,\"authGen\":4}}"))
+  assert_true(c.later("{\"id\":1,\"value\":{\"n\":999,\"conn\":" + prod_conn + ",\"authGen\":4}}"))
   // Spoofed string tail -> falls back to @json.parse and is REJECTED
-  assert_true(c.later("{\"id\":1,\"value\":\"evil,\\\"conn\\\":5,\\\"authGen\\\":4\"}"))
-  // Unparseable garbage without valid tail -> falls back to @json.parse and is fail-closed REJECTED (never clobbers n=11!)
+  assert_true(c.later("{\"id\":1,\"value\":\"evil,\\\"conn\\\":" + prod_conn + ",\\\"authGen\\\":4\"}"))
+  // Unparseable garbage without valid tail -> falls back to @json.parse and is fail-closed REJECTED
   assert_true(c.later("{\"id\":1,\"value\":{corrupt_no_tail"))
-  // Non-canonical key order (authGen before value, conn at tail) -> falls back to @json.parse and accepts fresh delta!
-  assert_true(c.later("{\"id\":1,\"delta\":[{\"path\":[\"n\"],\"set\":12}],\"extra\":true,\"conn\":5,\"authGen\":4}"))
-  assert_true(c.receive("{\"id\":1,\"v\":\"k:st1\",\"conn\":5,\"authGen\":4}"))
+  // True fallback path (`extra` AFTER `conn`/`authGen`): tail_wire_gen MUST return None, fallback accepts valid fresh delta
+  let fb_delta = "{\"id\":1,\"delta\":[{\"path\":[\"n\"],\"set\":12}],\"conn\":" + prod_conn + ",\"authGen\":4,\"extra\":true}"
+  assert_true(tail_wire_gen(fb_delta) is None, msg="extra trailing field must exercise @json.parse fallback")
+  assert_true(c.later(fb_delta))
+  assert_true(c.receive("{\"id\":1,\"v\":\"k:st1\",\"conn\":" + prod_conn + ",\"authGen\":4}"))
   let s2 = c.subscribe("station", params={ "scope": "wsA", "station": "wsA/st1" })
   assert_eq(s2.value.unwrap().stringify(), "{\"n\":12}")
 
-  // 2. Discarded ending sub (!s.keeping && !has_from): drops immediately before any tail/JSON inspection
+  // 2. Fail-closed cache consistency (Codex P1): if a queued whole frame fails `@json.parse` in `Later::now()`
+  //    (e.g. lone UTF-16 surrogate or corrupt body with valid tail), re-subscribing MUST NOT return stale `base`
+  //    and MUST NOT send `have: <token>` bound to stale data.
+  assert_true(c.receive("{\"id\":2,\"value\":{\"n\":20},\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  c.unsubscribe(s2)
+  assert_true(c.later("{\"id\":2,\"delta\":[{\"path\":[\"n\"],\"set\":21}],\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  assert_true(c.later("{\"id\":2,\"value\":{corrupt_whole},\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  assert_true(c.receive("{\"id\":2,\"v\":\"k:st-corrupt\",\"conn\":" + prod_conn + ",\"authGen\":4}"))
+  let s3 = c.subscribe("station", params={ "scope": "wsA", "station": "wsA/st1" })
+  assert_true(s3.value is None, msg="corrupt queued whole must fail closed instead of returning stale base")
+  assert_false(sent[sent.length() - 1].stringify().contains("have"), msg="must not send have token for corrupt kept entry")
+  c.unsubscribe(s3)
+
+  // 3. Discarded ending sub (!s.keeping && !has_from): drops immediately before any tail/JSON inspection
   let r1 = c.subscribe("chatRows", params={ "station": "wsA/st1", "limit": 2 })
-  assert_true(c.receive("{\"id\":3,\"value\":{\"items\":[]},\"conn\":5,\"authGen\":4}"))
+  assert_true(c.receive("{\"id\":" + r1.id.to_string() + ",\"value\":{\"items\":[]},\"conn\":" + prod_conn + ",\"authGen\":4}"))
   let r2 = c.subscribe("chatRows", params={ "station": "wsA/st1", "limit": 4 })
   c.unsubscribe(r1)
   c.unsubscribe(r2)
-  assert_true(c.later("{\"id\":3,\"value\":{never read"))
+  assert_true(c.later("{\"id\":" + r1.id.to_string() + ",\"value\":{never read"))
   assert_true(r1.later is None)
 
-  // 3. Ending kept sub with no value yet (!s.holds()): delta is discarded immediately before any parse
+  // 4. Ending kept sub with no value yet (!s.holds()): delta is discarded immediately before any parse
   let k0 = c.subscribe("chatJobs", params={ "scope": "wsA" })
   c.unsubscribe(k0)
   let kv0 = k0.version
-  assert_true(c.later("{\"id\":5,\"delta\":[never read"))
+  assert_true(c.later("{\"id\":" + k0.id.to_string() + ",\"delta\":[never read"))
   assert_eq(k0.version, kv0)
   assert_true(k0.later is None)
 
-  // 4. Device-global topic requires only `conn` (no `authGen` needed) on fast path
+  // 5. Device-global topic requires only `conn` (no `authGen` needed) on fast path
   let p = c.subscribe("prefs")
-  assert_true(c.receive("{\"id\":6,\"value\":{\"dark\":false},\"conn\":5}"))
+  assert_true(c.receive("{\"id\":" + p.id.to_string() + ",\"value\":{\"dark\":false},\"conn\":" + prod_conn + "}"))
   c.unsubscribe(p)
   let pv0 = p.version
-  assert_true(c.later("{\"id\":6,\"value\":{never read},\"conn\":4}"))
+  assert_true(c.later("{\"id\":" + p.id.to_string() + ",\"value\":{never read},\"conn\":" + stale_conn + "}"))
   assert_eq(p.version, pv0)
-  assert_true(c.later("{\"id\":6,\"value\":{never read},\"conn\":5}"))
+  assert_true(c.later("{\"id\":" + p.id.to_string() + ",\"value\":{never read},\"conn\":" + prod_conn + "}"))
   assert_eq(p.version, pv0 + 1)
-  assert_true(c.later("{\"id\":6,\"value\":{\"dark\":true},\"conn\":5}"))
-  assert_true(c.receive("{\"id\":6,\"v\":\"k:p\",\"conn\":5}"))
+  assert_true(c.later("{\"id\":" + p.id.to_string() + ",\"value\":{\"dark\":true},\"conn\":" + prod_conn + "}"))
+  assert_true(c.receive("{\"id\":" + p.id.to_string() + ",\"v\":\"k:p\",\"conn\":" + prod_conn + "}"))
   let p2 = c.subscribe("prefs")
   assert_eq(p2.value.unwrap().stringify(), "{\"dark\":true}")
 }
 
 ///|
-test "text_stale_for matches msg_stale_for across valid, reordered, duplicate, and vault payloads" {
-  let c = wire_test_client()
+fn xorshift32(state : Ref[Int]) -> Int {
+  let mut x = state.val
+  x = x ^ (x << 13)
+  x = x ^ ((x.reinterpret_as_uint() >> 17).reinterpret_as_int())
+  x = x ^ (x << 5)
+  state.val = x
+  x & 0x7FFFFFFF
+}
+
+///|
+test "seeded differential test: text_stale_for == msg_stale_for across valid, spoofed, masked, and 16-digit conn cases" {
+  let (c, _) = wire_test_client()
+  let conn_ok = "1795869167405123"
+  let conn_bad = "1795869167405122"
   assert_true(
     c.receive(
-      "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":3,\"vaultGlobal\":4,\"scopes\":{\"wsA\":3},\"vaults\":{\"wsA/v1\":5}}}",
+      "{\"auth\":{\"conn\":" + conn_ok + ",\"global\":2,\"aggregate\":3,\"vaultGlobal\":4,\"scopes\":{\"wsA\":3,\"wsB\":3},\"vaults\":{\"wsA/v1\":5,\"wsB/v1\":5}}}",
     ),
   )
   let ws_sub = c.subscribe("station", params={ "scope": "wsA", "station": "wsA/st1" })
   let vault_sub = c.subscribe("vaultItems", params={ "workspace": "wsA", "vault": "v1" })
   let dev_sub = c.subscribe("prefs")
-  let cases = [
-    "{\"id\":1,\"value\":{},\"conn\":7,\"authGen\":3}",
-    "{\"id\":1,\"value\":{},\"conn\":7,\"authGen\":2}",
-    "{\"id\":1,\"value\":{},\"conn\":6,\"authGen\":3}",
-    "{\"id\":1,\"value\":{},\"conn\":7,\"authGen\":3,\"vaultGen\":5}",
-    "{\"id\":1,\"value\":{},\"conn\":7,\"authGen\":3,\"vaultGen\":4}",
-    "{\"id\":1,\"value\":{},\"conn\":7}",
-    "{\"id\":1,\"value\":{\"conn\":7,\"authGen\":3,\"vaultGen\":5}}",
-    "{\"id\":1,\"value\":\"x,\\\"conn\\\":7,\\\"authGen\\\":3,\\\"vaultGen\\\":5\"}",
-    "{\"id\":1,\"authGen\":3,\"value\":{},\"conn\":7}",
-    "{\"id\":1,\"vaultGen\":5,\"value\":{},\"conn\":7,\"authGen\":3}",
-    "{\"id\":1,\"conn\":1,\"authGen\":1,\"value\":{},\"conn\":7,\"authGen\":3,\"vaultGen\":5}",
-    "{\"id\":1,\"value\":{},\"conn\":7,\"conn\":6,\"authGen\":3,\"vaultGen\":5}",
-    "{\"id\":1,\"value\":{},\"conn\":7,\"authGen\":3,\"vaultGen\":5,\"extra\":1}",
-    "{\"id\":1,\"value\":{},\"conn\":7.0,\"authGen\":3,\"vaultGen\":5}",
+  // Masked subscriptions (`s.masked == true` + active scope mask `is_topic_masked == true`)
+  let masked_ws = c.subscribe("station", params={ "scope": "wsB", "station": "wsB/st1" })
+  let masked_vault = c.subscribe("vaultItems", params={ "workspace": "wsB", "vault": "v1" })
+  let undo_ws = c.mask_scope(Workspace("wsB"))
+  let undo_v = c.mask_scope(Vault("wsB", "v1"))
+
+  let subs = [ws_sub, vault_sub, dev_sub, masked_ws, masked_vault]
+
+  // Fixed curated cases first
+  let curated = [
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ",\"authGen\":3}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ",\"authGen\":4}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ",\"authGen\":2}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_bad + ",\"authGen\":3}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ",\"authGen\":3,\"vaultGen\":5}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ",\"authGen\":4,\"vaultGen\":6}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ",\"authGen\":3,\"vaultGen\":4}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + "}",
+    "{\"id\":1,\"value\":{\"conn\":" + conn_ok + ",\"authGen\":3,\"vaultGen\":5}}",
+    "{\"id\":1,\"value\":\"x,\\\"conn\\\":" + conn_ok + ",\\\"authGen\\\":3,\\\"vaultGen\\\":5\"}",
+    "{\"id\":1,\"authGen\":3,\"value\":{},\"conn\":" + conn_ok + "}",
+    "{\"id\":1,\"vaultGen\":5,\"value\":{},\"conn\":" + conn_ok + ",\"authGen\":3}",
+    "{\"id\":1,\"conn\":1,\"authGen\":1,\"value\":{},\"conn\":" + conn_ok + ",\"authGen\":3,\"vaultGen\":5}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ",\"conn\":" + conn_bad + ",\"authGen\":3,\"vaultGen\":5}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ",\"authGen\":3,\"vaultGen\":5,\"extra\":1}",
+    "{\"id\":1,\"value\":{},\"conn\":9007199254740991,\"authGen\":3,\"vaultGen\":5}",
+    "{\"id\":1,\"value\":{},\"conn\":9007199254740992,\"authGen\":3,\"vaultGen\":5}",
+    "{\"id\":1,\"value\":{},\"conn\":" + conn_ok + ".0,\"authGen\":3,\"vaultGen\":5}",
     "{\"id\":1,\"value\":{},\"conn\":-1,\"authGen\":3,\"vaultGen\":5}",
-    "{\"id\":1,\"value\":{}, \"conn\": 7, \"authGen\": 3, \"vaultGen\": 5 }",
+    "{\"id\":1,\"value\":{}, \"conn\": " + conn_ok + ", \"authGen\": 3, \"vaultGen\": 5 }",
   ]
-  for sub in [ws_sub, vault_sub, dev_sub] {
-    for text in cases {
+  for sub in subs {
+    for text in curated {
       let parsed = @json.parse(text) catch { _ => fail("case must be valid JSON: " + text) }
       guard parsed is Object(m) else { fail("expected object") }
-      let expected = c.msg_stale_for(m, sub)
-      let got = c.text_stale_for(text, sub)
-      assert_eq(got, expected, msg="mismatch for sub=" + topic_name(sub.topic) + " text=" + text)
+      assert_eq(c.text_stale_for(text, sub), c.msg_stale_for(m, sub), msg="curated mismatch: " + text)
     }
   }
+
+  // Seeded random differential fuzz (500 generated JSON payloads x 5 subs = 2,500 differential checks)
+  let rng = Ref(0x13572468)
+  let bodies = [
+    "{}",
+    "[]",
+    "true",
+    "false",
+    "null",
+    "0",
+    "42",
+    "\"plain\"",
+    "\"中文😀\\\"escaped\\\",\\\"conn\\\":" + conn_ok + "\"",
+    "{\"nested\":1,\"conn\":" + conn_ok + ",\"authGen\":3,\"vaultGen\":5}",
+    "[{\"conn\":" + conn_ok + ",\"authGen\":3}]",
+  ]
+  let conn_vals = [conn_ok, conn_bad, "0", "9007199254740991", "9007199254740992", conn_ok + ".0", "-1"]
+  let ag_vals = ["0", "2", "3", "4", "1000000000", "-1", "3.0"]
+  let vg_vals = ["0", "4", "5", "6", "1000000000", "5.0"]
+  let mut fast_hits = 0
+  for _iter = 0; _iter < 500; _iter = _iter + 1 {
+    let sb = StringBuilder()
+    sb.write_string("{\"id\":1")
+    // Optionally inject duplicate earlier key before value
+    if xorshift32(rng) % 5 == 0 {
+      sb.write_string(",\"conn\":" + conn_vals[xorshift32(rng) % conn_vals.length()])
+    }
+    if xorshift32(rng) % 5 == 0 {
+      sb.write_string(",\"authGen\":" + ag_vals[xorshift32(rng) % ag_vals.length()])
+    }
+    let body = bodies[xorshift32(rng) % bodies.length()]
+    sb.write_string(",\"value\":" + body)
+    // Add 0..3 trailing fields in random order, optionally with whitespace or extra tail key
+    let order = xorshift32(rng) % 6
+    let has_conn = xorshift32(rng) % 4 != 0
+    let has_ag = xorshift32(rng) % 4 != 0
+    let has_vg = xorshift32(rng) % 3 == 0
+    let sp = if xorshift32(rng) % 10 == 0 { " " } else { "" }
+    let f_conn = if has_conn { "," + sp + "\"conn\":" + conn_vals[xorshift32(rng) % conn_vals.length()] } else { "" }
+    let f_ag = if has_ag { "," + sp + "\"authGen\":" + ag_vals[xorshift32(rng) % ag_vals.length()] } else { "" }
+    let f_vg = if has_vg { "," + sp + "\"vaultGen\":" + vg_vals[xorshift32(rng) % vg_vals.length()] } else { "" }
+    match order {
+      0 => sb.write_string(f_conn + f_ag + f_vg)
+      1 => sb.write_string(f_conn + f_vg + f_ag)
+      2 => sb.write_string(f_ag + f_conn + f_vg)
+      3 => sb.write_string(f_ag + f_vg + f_conn)
+      4 => sb.write_string(f_vg + f_conn + f_ag)
+      _ => sb.write_string(f_vg + f_ag + f_conn)
+    }
+    if xorshift32(rng) % 7 == 0 {
+      sb.write_string(",\"extra\":1")
+    }
+    sb.write_string("}")
+    let text = sb.to_string()
+    if tail_wire_gen(text) is Some(_) {
+      fast_hits += 1
+    }
+    let parsed = @json.parse(text) catch { _ => fail("generated invalid JSON: " + text) }
+    guard parsed is Object(m) else { fail("expected object") }
+    for sub in subs {
+      assert_eq(c.text_stale_for(text, sub), c.msg_stale_for(m, sub), msg="fuzz mismatch: " + text)
+    }
+  }
+  assert_true(fast_hits > 100, msg="expected seeded fuzz to exercise fast path heavily")
+  undo_v()
+  undo_ws()
 }
