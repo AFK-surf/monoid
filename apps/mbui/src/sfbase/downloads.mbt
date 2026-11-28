@@ -20,10 +20,35 @@ priv struct Downloads {
 let downloads : Downloads = { saving: {}, unread: 0 }
 
 ///|
+/// Where a file downloaded during this run was saved on this device, keyed by `saved_key_chat` / `saved_key_drive`,
+/// so open previews immediately offer 在访达中显示 without waiting for another round-trip.
+let saved_paths : @sf.LiveMap[String, String] = @sf.LiveMap::new()
+
+///|
+fn saved_key_chat(station : String, key : String, name : String) -> String {
+  if station == "" || key == "" || name == "" {
+    ""
+  } else {
+    "chat\n" + station + "\n" + key + "\n" + name
+  }
+}
+
+///|
+fn saved_key_drive(station : String, root : String, path : String) -> String {
+  if station == "" || root == "" {
+    ""
+  } else {
+    "drive\n" + station + "\n" + root + "\n" + path
+  }
+}
+
+///|
 /// None being saved (a sign-out, a test's start).
 pub fn downloads_reset() -> Unit {
   downloads.saving.clear()
   downloads.unread = 0
+  saved_paths.clear()
+  viewer_saved_reset()
 }
 
 ///|
@@ -213,9 +238,16 @@ fn take_ready(src : Source, listed : Array[Json]) -> Unit {
     // The station's stored name can have an upload timestamp; the core's title is the sender's filename.
     let title = text(d, "title")
     let (name, size) = (if title == "" { text(d, "name") } else { title }, number(d, "size"))
+    let saved_key = if flag(d, "zip") {
+      ""
+    } else if field(d, "root") is Some(_) {
+      saved_key_drive(text(d, "station"), text(d, "root"), text(d, "path"))
+    } else {
+      saved_key_chat(text(d, "station"), text(d, "key"), text(d, "name"))
+    }
     (src.call)("download.take", { "id": Json::string(id) }, fn(r) {
       match r {
-        Ok(a) if flag(Some(a), "taken") => save_download(src, id, name, size)
+        Ok(a) if flag(Some(a), "taken") => save_download(src, id, name, size, saved_key)
         // taken by another page: being saved by it
         Ok(_) => ()
         // (asked again as the list next says it is ready)
@@ -228,7 +260,7 @@ fn take_ready(src : Source, listed : Array[Json]) -> Unit {
 ///|
 /// A download taken, read off the device a part at a time into the host's keep; done once the host has answered (or
 /// when it could not be read: 下载失败).
-fn save_download(src : Source, id : String, name : String, size : Double) -> Unit {
+fn save_download(src : Source, id : String, name : String, size : Double, saved_key : String) -> Unit {
   let done = fn(at : String) {
     let p : Map[String, Json] = { "id": Json::string(id) }
     if at != "" {
@@ -286,7 +318,12 @@ fn save_download(src : Source, id : String, name : String, size : Double) -> Uni
               failed: failed_said,
               then: fn(kept) {
                 match kept {
-                  KeptAt(at) => done(at)
+                  KeptAt(at) => {
+                    if at != "" && saved_key != "" {
+                      saved_paths[saved_key] = at
+                    }
+                    done(at)
+                  }
                   _ => done("")
                 }
               },
@@ -351,9 +388,73 @@ pub fn file_here(src : Source, station : String, key : String, name : String, si
 }
 
 ///|
+/// Local path of a drive file on this machine (`root` + `path`), when `root` is an absolute disk path.
+fn drive_local_path(root : String, path : String) -> String {
+  if !path_whole(root) {
+    return ""
+  }
+  if path == "" {
+    return root
+  }
+  let clean_root = if root.has_suffix("/") || root.has_suffix("\\") {
+    root.exact_view(end=root.length() - 1).to_owned()
+  } else {
+    root
+  }
+  let clean_path = if path.has_prefix("/") || path.has_prefix("\\") {
+    path.exact_view(start=1).to_owned()
+  } else {
+    path
+  }
+  clean_root + "/" + clean_path
+}
+
+///|
+/// Where a drive file (`station`, `root`, `path`, `size`, `mtime`) is on this device, for 在访达中显示.
+pub fn drive_file_here(
+  src : Source,
+  station : String,
+  root : String,
+  path : String,
+  size : Double,
+  mtime : Double,
+  then : (String) -> Unit,
+) -> Unit {
+  if !@hostapi.reveals_files() || root == "" {
+    then("")
+  } else if station != "" && station == this_machine() && path_whole(root) {
+    then(drive_local_path(root, path))
+  } else {
+    let p : Map[String, Json] = {
+      "station": Json::string(station),
+      "root": Json::string(root),
+      "path": Json::string(path),
+      "size": Json::number(size),
+      "mtime": Json::number(mtime),
+    }
+    (src.call)("download.saved", Json::object(p), fn(r) {
+      match r {
+        Ok(v) => then(text(Some(v), "at"))
+        Err(_) => then("")
+      }
+    })
+  }
+}
+
+///|
+/// The file at `at` on this device shown in its folder (reveal_words); gone from there since, said so (`name`).
+/// Returns whether the host revealed it.
+pub fn reveal_here_ok(at : String, name : String) -> Bool {
+  if @hostapi.reveal_file(at) {
+    true
+  } else {
+    toast_later(@sf.t("web-main.preview.revealGone", args=[("name", name)]))
+    false
+  }
+}
+
+///|
 /// The file at `at` on this device shown in its folder (reveal_words); gone from there since, said so (`name`).
 pub fn reveal_here(at : String, name : String) -> Unit {
-  if !@hostapi.reveal_file(at) {
-    toast_later(@sf.t("web-main.preview.revealGone", args=[("name", name)]))
-  }
+  reveal_here_ok(at, name) |> ignore
 }

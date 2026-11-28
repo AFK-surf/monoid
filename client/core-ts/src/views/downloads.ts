@@ -554,6 +554,11 @@ export class Downloads {
     if (c.action === "saved") {
       const station = need(p.station, "station");
       const size = typeof p.size === "number" ? p.size : 0;
+      if (typeof p.root === "string") {
+        const id = keptId(station, p.root, need(p.path, "path"));
+        const mtime = typeof p.mtime === "number" ? p.mtime : 0;
+        return Effect.map(this.#inner.driveKept.savedAt(id, size, mtime), (at) => ({ at }));
+      }
       const id = chatKeptId(station, need(p.key, "key"), need(p.name, "name"));
       return Effect.map(this.#inner.driveKept.savedAt(id, size), (at) => ({ at }));
     }

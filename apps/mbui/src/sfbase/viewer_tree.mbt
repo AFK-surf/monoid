@@ -255,7 +255,10 @@ fn image_layer(n : @view.View, src : Source, vw : Viewer, stage : () -> (Double,
         vw.whole_due(),
       )
     },
-    fn(_) { vw.fetch(src) },
+    fn(_) {
+      vw.fetch(src)
+      vw.check_saved(src)
+    },
   )
   // release the preview image once the whole image is decoded so host memory stays bounded
   n.reacts(
@@ -1890,6 +1893,19 @@ fn image_tools(
       ),
     )
   })
+  // 在访达中显示: where this file is on this device (local station or downloaded here)
+  row.show(fn() { @hostapi.reveals_files() && !is_mini_app() && !vw.coming() && vw.saved_path() != "" }, fn(r) {
+    watch_focus(
+      @sf.tool_node(
+        r,
+        fn() { { icon: "folder", label: reveal_words(), on: false, disabled: false } },
+        ink,
+        corner,
+        fn() { vw.reveal_saved() },
+        tip=tips,
+      ),
+    )
+  })
   // download: what is here saved at once; one told of, read whole first; a ring while the core downloads it (none for a `.mbui` mini-program)
   row.show(fn() { !is_mini_app() && !vw.coming() }, fn(r) {
     watch_focus(
@@ -2569,18 +2585,38 @@ fn viewer_facts_node(f : @view.View, src : Source, vw : Viewer) -> Unit {
         _ => reading_words
       }
     }
+    let has_saved = fn() { vw.saved_path() != "" }
     if apk {
       @sf.button_node(r, fn() { label(1, pv("android-chat.file.install")) }, fn() { vw.ask_install() }, tone=Primary, busy=fn() {
         reading_for(1)
       }, disabled=fn() { reading() && !reading_for(1) }, across=true)
       |> ignore
     }
-    @sf.button_node(r, fn() { label(0, @sf.t("web-main.preview.download")) }, fn() { vw.save_tree() }, tone=if apk {
-      Ghost
+    r.show(has_saved, fn(s) {
+      s.width(Is(Some(@sf.viewer_facts_actions))) |> ignore
+      @sf.button_node(s, reveal_words, fn() { vw.reveal_saved() }, tone=if apk {
+        Ghost
+      } else {
+        Primary
+      }, icon="folder", disabled=reading, across=true)
+      |> ignore
+    })
+    if apk {
+      @sf.button_node(r, fn() { label(0, @sf.t("web-main.preview.download")) }, fn() { vw.save_tree() }, tone=Ghost, icon="download", busy=fn() {
+        reading_for(0)
+      }, disabled=fn() { reading() && !reading_for(0) }, across=true)
+      |> ignore
     } else {
-      Primary
-    }, icon="download", busy=fn() { reading_for(0) }, disabled=fn() { reading() && !reading_for(0) }, across=true)
-    |> ignore
+      r.pick(has_saved, fn(s, saved) {
+        s.width(Is(Some(@sf.viewer_facts_actions))) |> ignore
+        @sf.button_node(s, fn() { label(0, @sf.t("web-main.preview.download")) }, fn() { vw.save_tree() }, tone=if saved {
+          Ghost
+        } else {
+          Primary
+        }, icon="download", busy=fn() { reading_for(0) }, disabled=fn() { reading() && !reading_for(0) }, across=true)
+        |> ignore
+      })
+    }
     // 分享 on a phone (shares_out), the quieter: read whole, then the system's share sheet
     if shares_out() {
       @sf.button_node(r, fn() { label(2, @sf.t("android-misc.drive.share")) }, fn() { vw.ask_share() }, tone=Ghost, icon="share", busy=fn() {

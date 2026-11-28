@@ -644,6 +644,25 @@ test("where a chat's file was saved is said while it is still there (在访达�
   r.core.close();
 });
 
+test("download.saved also reports a saved drive file while it is still there and clears when version or file changes", async () => {
+  const zip = bytesOf(3 * MB, 7);
+  const mtime = 1_700_000_000_000;
+  const r = await rig(new Map(), new Map([["/docs|release.zip", { bytes: zip, mtime }]]));
+  const asked = { station: ST, root: "/docs", path: "release.zip", size: zip.length, mtime };
+  assert.deepEqual((await r.ask("download.saved", asked)).ok, { at: "" });
+  const id = (await r.ask("download.start", { ...asked, name: "release.zip" })).ok.download.id;
+  await r.view();
+  await r.ask("download.take", { id });
+  const at = "/Users/lin/Downloads/release.zip";
+  r.host.saved.set(at, zip);
+  await r.ask("download.done", { id, at });
+  assert.deepEqual((await r.ask("download.saved", asked)).ok, { at });
+  assert.deepEqual((await r.ask("download.saved", { ...asked, mtime: mtime + 1 })).ok, { at: "" });
+  r.host.saved.delete(at);
+  assert.deepEqual((await r.ask("download.saved", asked)).ok, { at: "" });
+  r.core.close();
+});
+
 test("saving an attachment sent from this device reads the uploaded bytes locally", async () => {
   const r = await rig(new Map());
   const name = "posted.apk";

@@ -491,3 +491,104 @@ test "downloads: the desk's files page lists the drive's downloads among its tra
   t.frame()
   assert_eq(calls.filter(fn(m) { m.0 == "download.cancel" }).length(), 1)
 }
+
+///|
+test "downloads: saving on a desktop offers revealing the file in its folder from the toast; none where the device reveals none" {
+  for case in [
+    (0, "web-main.preview.revealFinder", true),
+    (3, "web-main.preview.revealExplorer", true),
+    (5, "web-main.preview.revealFolder", true),
+    (2, "web-main.preview.revealFolder", false),
+  ] {
+    let (platform, key, reveals) = case
+    new_run()
+    let action = tr(key)
+    let calls : Array[(String, Json)] = []
+    let list : Array[Json] = []
+    let told = @signals.signal(0)
+    let src = downloads_src("home", list, calls, told~)
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform~)
+    t.set_reveals(reveals)
+    list.push(listed("dist.zip", "ready", 4.0, 4.0, "已下载 · 4 B"))
+    told.set(1)
+    t.frame()
+    t.frame()
+    t.run_for(@motion.presence_in_ms)
+    assert_true(t.find("已保存到「下载」") is Some(_), msg="\{Repr(case)}")
+    if !reveals {
+      assert_true(t.query(Button, label=action) is None, msg="\{Repr(case)}")
+      continue
+    }
+    let btn = t.get(Button, label=action)
+    let (x, y, w, h) = btn.rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(@motion.presence_out_ms)
+    assert_eq(t.revealed(), ["Download/dist.zip"], msg="\{Repr(case)}")
+  }
+}
+
+///|
+test "downloads: unsupported file preview shows reveal button after download and when already saved on this device" {
+  // 1) Download in the preview: toast and preview both offer 在访达中显示 once saved.
+  new_run()
+  let calls : Array[(String, Json)] = []
+  let list : Array[Json] = []
+  let told = @signals.signal(0)
+  let src = downloads_src("chat-download", list, calls, told~)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.set_reveals(true)
+  open_fixture_mode("chat-download")
+  t.run_for(@ui.move_most_ms)
+  let (fx, fy) = t.locate("发布包.zip")[0]
+  t.tap(fx, fy)
+  t.run_for(@ui.move_most_ms)
+  let finder = tr("web-main.preview.revealFinder")
+  assert_true(t.find(tr("web-main.preview.unsupported")) is Some(_))
+  assert_true(t.query(Button, label=finder) is None, msg="not saved yet")
+  // Complete download via core downloads topic
+  list.push(listed("发布包.zip", "ready", 4.0, 4.0, "已下载 · 4 B"))
+  told.set(1)
+  t.frame()
+  t.frame()
+  list.clear()
+  told.set(2)
+  t.run_for(@motion.presence_in_ms)
+  assert_true(t.find("已保存到「下载」") is Some(_))
+  // Toast action + tab toolbar icon + facts primary button all offer 在访达中显示
+  let reveals = t.all(Button, label=finder)
+  assert_true(reveals.length() >= 2, msg="expected reveal buttons on preview and toast, got \{reveals.length()}")
+  let faults = t.audit()
+  assert_eq(faults, [], msg="audit faults: \{Repr(faults)}")
+  // Dismiss toast by tapping the facts reveal button (not the toast's), verify reveal path
+  let facts_btn = reveals.iter().find_first(fn(b) { b.rect.2 >= @sf.viewer_facts_actions - 1.0 }).unwrap()
+  t.tap(facts_btn.rect.0 + facts_btn.rect.2 / 2.0, facts_btn.rect.1 + facts_btn.rect.3 / 2.0)
+  t.frame()
+  assert_eq(t.revealed(), ["Download/发布包.zip"])
+
+  // 2) Opening an already-saved file queries download.saved and offers 在访达中显示 right away.
+  new_run()
+  let base = fixture("chat-download")
+  let src2 : Source = {
+    ..base,
+    call: fn(name, params, done) {
+      if name == "download.saved" {
+        done(Ok({ "at": Json::string("/Users/me/Downloads/发布包.zip") }))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  let t2 = @ui.Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=1280.0, h=800.0, platform=0)
+  t2.set_reveals(true)
+  open_fixture_mode("chat-download")
+  t2.run_for(@ui.move_most_ms)
+  let (fx2, fy2) = t2.locate("发布包.zip")[0]
+  t2.tap(fx2, fy2)
+  t2.run_for(@ui.move_most_ms)
+  let btns = t2.all(Button, label=finder)
+  assert_true(btns.length() >= 1, msg="saved file should offer reveal on open")
+  let (bx, by, bw, bh) = btns[btns.length() - 1].rect
+  t2.tap(bx + bw / 2.0, by + bh / 2.0)
+  t2.frame()
+  assert_eq(t2.revealed(), ["/Users/me/Downloads/发布包.zip"])
+}

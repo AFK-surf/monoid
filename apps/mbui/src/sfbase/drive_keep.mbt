@@ -62,7 +62,11 @@ pub fn keeps_frame(c : @ui.Ctx) -> Unit {
       KeptAt(at) => {
         @hostapi.log("kept \{k.name}: \{at}")
         k.keep.end()
-        toast_later(k.saved)
+        if @hostapi.reveals_files() && at != "" {
+          toast_later(k.saved, action=reveal_words(), run=fn() { reveal_here(at, k.name) })
+        } else {
+          toast_later(k.saved)
+        }
       }
       // the person called the panel or the sheet off: nothing to say
       CalledOff => k.keep.end()
@@ -193,6 +197,29 @@ pub fn keep_now(name : String, mime : String, bytes : Bytes) -> Unit {
   let (saved, failed) = keep_words(way)
   match @ui.keep(name, mime, bytes, way~) {
     Some(k) => keepings.push({ keep: k, name, saved, failed, then: fn(_) {  } })
+    None => toast_later(failed)
+  }
+}
+
+///|
+/// Same as `keep_now`, notifying `on_kept` with the host's saved path once kept.
+fn keep_now_with(name : String, mime : String, bytes : Bytes, on_kept : (String) -> Unit) -> Unit {
+  let way = keep_way_of(name)
+  let (saved, failed) = keep_words(way)
+  match @ui.keep(name, mime, bytes, way~) {
+    Some(k) =>
+      keepings.push({
+        keep: k,
+        name,
+        saved,
+        failed,
+        then: fn(kept) {
+          match kept {
+            KeptAt(at) => on_kept(at)
+            _ => ()
+          }
+        },
+      })
     None => toast_later(failed)
   }
 }
