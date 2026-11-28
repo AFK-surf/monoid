@@ -4266,7 +4266,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                           let reply_str = bytes_to_str_local(ob.reply_buf, ob.reply_buf.length())
                           let (should_retry, until_opt) = if read_err {
                             (true, None)
-                          } else if ob.method == "share.copilotLease" && ob.on_ask_done.is_some() {
+                          } else if (ob.method == "share.copilotLease" || ob.method == "share.lend") && ob.on_ask_done.is_some() {
                             (false, None)
                           } else {
                             parse_tell_reply(reply_str)
@@ -5195,7 +5195,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                         let reply_str = bytes_to_str_local(fs.payload_buf, fs.payload_buf.length())
                                         let (should_retry, until_opt) = if stream_failed {
                                           (true, None)
-                                        } else if ob.method == "share.copilotLease" && ob.on_ask_done.is_some() {
+                                        } else if (ob.method == "share.copilotLease" || ob.method == "share.lend") && ob.on_ask_done.is_some() {
                                           (false, None)
                                         } else {
                                           parse_tell_reply(reply_str)

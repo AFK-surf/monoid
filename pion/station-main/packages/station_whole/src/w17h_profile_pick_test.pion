@@ -1,0 +1,155 @@
+// Wave 17H `station_whole` tests: automatic profile picking on session creation (zero `"default"`
+// hardcoding) and `external_token` -> `CLAUDE_CODE_OAUTH_TOKEN` injection in `build_driver_launch_spec`.
+
+test "W17H: WholeAgents::create_session & handle_hub_session_create_with auto-pick borrowed profile and build_driver_launch_spec injects CLAUDE_CODE_OAUTH_TOKEN" {
+  let cfg_json = "{\"profiles\":[" +
+  "{\"id\":\"sh-claude-prod\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-claude-prod\",\"borrowed\":true,\"host\":\"host-mac\",\"workspaces\":[\"ws-prod\"]}}," +
+  "{\"id\":\"sh-codex-prod\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-codex-prod\",\"borrowed\":true,\"host\":\"host-mac\",\"workspaces\":[\"ws-prod\"]}}" +
+  "]}"
+  let files : Map[String, String] = Map::new()
+  files.set("/tmp/w17h-data/config.json", cfg_json)
+  let base_fs = mem_job_fs_port(fn() -> Int64 { 1000L })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    read_file: fn(p : String) -> Option[String] { files.get(p) },
+  }
+  let agents = WholeAgents::new_with_deps(
+    WholeAgentsConfig::{
+      data_dir: "/tmp/w17h-data",
+      assets_dir: "/tmp/w17h-assets",
+      runner_bin: "/bin/true",
+      mcp_port: 5365,
+      home_ws: "ws-prod",
+    },
+    fs,
+    wc_noop_proc_backend(),
+    fn(n : Int) -> Result[Bytes, String] {
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = ((i + 17) & 0xFF).to_byte()
+      }
+      Ok(b)
+    },
+  )
+
+  // 1. handle_hub_session_create_with picks real borrowed profile when request omits profile or passes "default"
+  let picked_profiles : Array[String] = []
+  let (p_path, p_qraw, p_q) = station_http::parse_request_target("/sessions")
+  let http_req = station_http::HttpRequest::{
+    conn_id: 1,
+    method: "POST",
+    raw_target: "/sessions",
+    path: p_path,
+    query_raw: p_qraw,
+    query: p_q,
+    version: http1::Version::Http11,
+    headers: [],
+    body: Bytes::new(0),
+    peer: "",
+    raw_head: Bytes::new(0),
+  }
+  let req = station_api::ApiRequest::{
+    http: http_req,
+    method: "POST",
+    path: "/sessions",
+    query: [],
+    search: "",
+    headers: [],
+    body: Bytes::new(0),
+    viewer: station_api::Viewer::{
+      email: "dev@example.com",
+      sub: "sub-dev",
+      name: "Dev",
+      role: "owner",
+      workspace: "ws-prod",
+      home: true,
+      device: Some("dev-1"),
+      lock_base: None,
+      lock_proof: None,
+    },
+    lang: station_api::Lang::En,
+    background: false,
+  }
+  let body_empty = match base_codec::json_parse("{\"key\":\"c-w17h-1\",\"runtime\":\"claude\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("json parse failed")
+  }
+  match handle_hub_session_create_with(
+    agents,
+    body_empty,
+    req,
+    1000L,
+    fn(key : String, _c : String, _t : Option[String], _rt : String, prof : String, _m : Option[String], _wd : String) -> Result[(String, Int64), String] {
+      picked_profiles.push(prof)
+      Ok((key, 1L))
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("expected Ok, got: " + e.message)
+  }
+  if picked_profiles.length() != 1 || picked_profiles[0] != "sh-claude-prod" {
+    panic("expected sh-claude-prod, got: " + (if picked_profiles.length() > 0 { picked_profiles[0] } else { "<none>" }))
+  }
+
+  // 2. Refuses HTTP 400 when viewer workspace is not authorized for any profile
+  let req_other = station_api::ApiRequest::{
+    ..req,
+    viewer: station_api::Viewer::{ ..req.viewer, workspace: "ws-other" },
+  }
+  match handle_hub_session_create_with(
+    agents,
+    body_empty,
+    req_other,
+    1000L,
+    fn(key : String, _c : String, _t : Option[String], _rt : String, _prof : String, _m : Option[String], _wd : String) -> Result[(String, Int64), String] {
+      Ok((key, 1L))
+    },
+  ) {
+    Err(e) => if e.status != 400 { panic("expected 400, got: " + e.status.to_string()) }
+    Ok(_) => panic("expected 400 when no profile serves ws-other")
+  }
+
+  // 3. open_options_with_deps + build_os_driver_launch with external_token injects CLAUDE_CODE_OAUTH_TOKEN
+  let prof = station_drivers::Profile::{
+    ..station_drivers::Profile::default("sh-claude-prod", Some(station_drivers::RuntimeKind::Claude), "/tmp/w17h-data/homes/sh-claude-prod"),
+    access_kind: station_drivers::AccessKind::Subscription,
+    borrowed: true,
+    share_id: Some("sh-claude-prod"),
+    share_host: Some("host-mac"),
+    share_workspaces: ["ws-prod"],
+  }
+  let opts = open_options_with_deps(
+    "c-w17h-1",
+    prof,
+    "/tmp/w17h-ws",
+    "http://127.0.0.1:5365/mcp",
+    "tok-1",
+    "/tmp/w17h-data",
+    "/tmp/w17h-assets",
+    "/bin/true",
+    "linux",
+    "/home/u",
+    "/tmp",
+    1000,
+    1000,
+    None,
+    fn(_p : String) -> Bool { false },
+    fn() -> String { "11111111-2222-4333-8444-555555555555" },
+    [],
+    external_token=Some("sk-ant-oat01-lent-e2e"),
+  )
+  let spec = match build_os_driver_launch(station_drivers::RuntimeKind::Claude, opts) {
+    Ok(s) => s
+    Err(e) => panic("build_os_driver_launch failed: " + e)
+  }
+  let mut found_oauth = false
+  for i in 0..<spec.env.length() {
+    let (k, v) = spec.env[i]
+    if k == "CLAUDE_CODE_OAUTH_TOKEN" && v == "sk-ant-oat01-lent-e2e" {
+      found_oauth = true
+    }
+  }
+  if !found_oauth {
+    panic("CLAUDE_CODE_OAUTH_TOKEN was not injected from external_token")
+  }
+}

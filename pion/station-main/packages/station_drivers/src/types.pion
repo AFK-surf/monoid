@@ -196,6 +196,8 @@ pub struct Profile {
   pub access_login : Bool
   pub env : Array[(String, String)]
   pub borrowed : Bool
+  pub share_id : Option[String]
+  pub share_host : Option[String]
   pub share_workspaces : Array[String]
   pub withheld : Array[String]
   pub max_concurrent_sessions : Option[Int]
@@ -225,6 +227,8 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     access_login: false,
     env: [],
     borrowed: false,
+    share_id: None,
+    share_host: None,
     share_workspaces: [],
     withheld: [],
     max_concurrent_sessions: None,

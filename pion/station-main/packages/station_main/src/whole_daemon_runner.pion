@@ -1398,6 +1398,8 @@ pub fn resolve_authorized_profile(
   home_ws : String,
   data_dir : String,
   sep : String,
+  model~ : Option[String] = None,
+  now_ms~ : Int64 = 0L,
 ) -> Result[station_drivers::Profile, String] {
   let rt_str = station_drivers::runtime_kind_to_str(runtime_kind)
   let disabled_rts = station_whole::disabled_runtimes_from_json(cfg_raw)
@@ -1422,24 +1424,39 @@ pub fn resolve_authorized_profile(
           _ => ""
         }
         if pid == req_id && pid.length() > 0 {
-          let enabled = match base_codec::json_get(p, "enabled") {
+          let mut enabled = match base_codec::json_get(p, "enabled") {
             Some(base_codec::Json::Bool(b)) => b
             _ => true
-          }
-          if !enabled {
-            return Err("profile is disabled: " + pid)
           }
           let machine = match base_codec::json_get(p, "machine") {
             Some(base_codec::Json::Bool(b)) => b
             _ => false
           }
-          // 1:1 with `whole_api.pion:458` & `config.ts:239`: `share.borrowed` + `share.workspaces`.
+          // 1:1 with `whole_api.pion:458` & `config.ts:239`: `share.borrowed` + `share.workspaces` + `share.id`/`host`/`paused`/`hostOff`.
           let mut borrowed = false
+          let mut share_id : Option[String] = None
+          let mut share_host : Option[String] = None
           let share_ws : Array[String] = []
           match base_codec::json_get(p, "share") {
             Some(sh) => {
               match base_codec::json_get(sh, "borrowed") {
                 Some(base_codec::Json::Bool(b)) => borrowed = b
+                _ => ()
+              }
+              match base_codec::json_get(sh, "id") {
+                Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_id = Some(s.trim()) }
+                _ => ()
+              }
+              match base_codec::json_get(sh, "host") {
+                Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_host = Some(s.trim()) }
+                _ => ()
+              }
+              match base_codec::json_get(sh, "paused") {
+                Some(base_codec::Json::Bool(true)) => enabled = false
+                _ => ()
+              }
+              match base_codec::json_get(sh, "hostOff") {
+                Some(base_codec::Json::Bool(true)) => enabled = false
                 _ => ()
               }
               match base_codec::json_get(sh, "workspaces") {
@@ -1455,6 +1472,9 @@ pub fn resolve_authorized_profile(
               }
             }
             None => ()
+          }
+          if !enabled {
+            return Err("profile is disabled: " + pid)
           }
           let withheld : Array[String] = []
           match base_codec::json_get(p, "withheld") {
@@ -1615,6 +1635,8 @@ pub fn resolve_authorized_profile(
             access_login: access_login,
             env: env_pairs,
             borrowed: borrowed,
+            share_id: share_id,
+            share_host: share_host,
             share_workspaces: share_ws,
             withheld: withheld,
             max_concurrent_sessions: max_conc,
@@ -1653,8 +1675,31 @@ pub fn resolve_authorized_profile(
     }
     _ => ()
   }
-  if has_profiles_cfg && req_id.length() > 0 && req_id != "default" {
-    return Err("unknown profile: " + req_id)
+  if has_profiles_cfg {
+    if req_id.length() > 0 && req_id != "default" {
+      return Err("unknown profile: " + req_id)
+    }
+    // Session row has empty or legacy `"default"` profile while `config.json` defines real profiles:
+    // automatically pick an enabled, workspace-authorized profile for `(runtime_kind, session_ws, model)`.
+    let ws_opt = if session_ws.length() > 0 { Some(session_ws) } else { None }
+    let home_opt = if home_ws.length() > 0 { Some(home_ws) } else { None }
+    match station_whole::pick_profile_id_from_config(
+      cfg_raw,
+      "",
+      rt_str,
+      disabled_rts,
+      ws_opt,
+      home_opt,
+      model,
+      data_dir,
+      sep,
+      now_ms,
+    ) {
+      Ok(picked_id) => if picked_id.length() > 0 && picked_id != "default" {
+        return resolve_authorized_profile(cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep, model=model, now_ms=now_ms)
+      }
+      Err(e) => return Err("no available profile for runtime " + rt_str + " in workspace " + session_ws + ": " + e)
+    }
   }
   Ok(station_drivers::Profile::default(safe_id, Some(runtime_kind), fallback_home))
 }
@@ -1731,7 +1776,7 @@ pub fn resolve_session_launch_policy(
     Some(w) => if w.length() > 0 { w } else { home_ws }
     None => home_ws
   }
-  let profile = match resolve_authorized_profile(cfg_raw, row.profile, runtime_kind, sess_ws, home_ws, data_dir, sep) {
+  let profile = match resolve_authorized_profile(cfg_raw, row.profile, runtime_kind, sess_ws, home_ws, data_dir, sep, model=row.model) {
     Ok(p) => p
     Err(e) => return Err(e)
   }
@@ -1952,6 +1997,8 @@ pub struct LiveRunnerManager {
   handover_carried_actors : Array[String]
   draining_stopping_ids : Map[String, Bool]
   draining_stop_sessions : Map[String, String]
+  lent_claude : Map[String, LentClaudeToken]
+  pending_lends : Map[String, Bool]
   mut handover_state_path : Option[String]
   mut handover_state_dirty : Bool
   reprompt_restarts : Map[String, Int]
@@ -1976,6 +2023,8 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     handover_carried_actors: [],
     draining_stopping_ids: Map::new(),
     draining_stop_sessions: Map::new(),
+    lent_claude: Map::new(),
+    pending_lends: Map::new(),
     handover_state_path: None,
     handover_state_dirty: false,
     reprompt_restarts: Map::new(),
@@ -1983,6 +2032,20 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     next_ev_id: LIVE_RUNNER_EV_BASE,
     next_turn_seq: 1,
     next_prompt_carry_seq: 1,
+  }
+}
+
+pub fn LiveRunnerManager::forget_lent_claude_by_share(self : LiveRunnerManager, share_id : String) -> Unit {
+  if share_id.length() == 0 {
+    return
+  }
+  let keys = self.lent_claude.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.lent_claude.get(k) {
+      Some(tok) => if tok.share_id == share_id { self.lent_claude.remove(k) }
+      None => ()
+    }
   }
 }
 
@@ -5545,6 +5608,7 @@ pub fn LiveRunnerManager::pump(
     // for `key` has not yet been confirmed exited!
     if self.has_draining_session(key)
     || self.pending_end_turns.get(key) is Some(_)
+    || self.pending_lends.get(key) is Some(_)
     || self.has_pending_draining_stop_for_session(key) {
       continue
     }
@@ -6074,177 +6138,223 @@ fn LiveRunnerManager::dispatch_prompt(
       final_prompt = nsb.to_string()
     }
   }
-  let spec = match core.agents.build_driver_launch_spec(
-    session_key,
-    rt_kind,
-    profile,
-    cwd,
-    instructions=instr,
-    resume=rt_sid_opt,
-    model=row.model,
-    effort=row.effort,
-  ) {
-    Ok(s) => s
-    Err(e) => {
-      fail_before_spawn("build_driver_launch_spec failed: " + e)
-      return
-    }
-  }
-
-  // Security (P0-2): Pass ONLY `spec.env` built by `station_drivers` — never globally inject
-  // `STILLFAIL_MCP_TOKEN` or `STILLFAIL_MCP_URL` for non-Claude runtimes.
-  let env_list : Array[String] = []
-  for ei in 0..<spec.env.length() {
-    let (ek, ev) = spec.env[ei]
-    env_list.push(ek + "=" + ev)
-  }
-
-  let is_codex = is_codex_runtime(rt_kind)
-  let codex_params_opt : Option[String] = if is_codex {
-    let mcp_url = "http://127.0.0.1:" + core.agents.config.mcp_port.to_string() + "/mcp"
-    let tok = match core.agents.token_for_session(session_key) {
-      Some(t) => t
-      None => row.token
-    }
-    let copts = station_whole::os_open_options(
+  let spawn_runner = fn(external_token : Option[String]) -> Unit {
+    let spec = match core.agents.build_driver_launch_spec(
       session_key,
+      rt_kind,
       profile,
       cwd,
-      mcp_url,
-      tok,
-      core.agents.config.data_dir,
-      core.agents.config.assets_dir,
-      core.agents.config.runner_bin,
       instructions=instr,
       resume=rt_sid_opt,
       model=row.model,
       effort=row.effort,
-    )
-    Some(station_drivers::codex_thread_start_params_json(copts, [], []))
-  } else {
-    None
+      external_token=external_token,
+    ) {
+      Ok(s) => s
+      Err(e) => {
+        fail_before_spawn("build_driver_launch_spec failed: " + e)
+        return
+      }
+    }
+
+    // Security (P0-2): Pass ONLY `spec.env` built by `station_drivers` — never globally inject
+    // `STILLFAIL_MCP_TOKEN` or `STILLFAIL_MCP_URL` for non-Claude runtimes.
+    let env_list : Array[String] = []
+    for ei in 0..<spec.env.length() {
+      let (ek, ev) = spec.env[ei]
+      env_list.push(ek + "=" + ev)
+    }
+
+    let is_codex = is_codex_runtime(rt_kind)
+    let codex_params_opt : Option[String] = if is_codex {
+      let mcp_url = "http://127.0.0.1:" + core.agents.config.mcp_port.to_string() + "/mcp"
+      let tok = match core.agents.token_for_session(session_key) {
+        Some(t) => t
+        None => row.token
+      }
+      let copts = station_whole::os_open_options(
+        session_key,
+        profile,
+        cwd,
+        mcp_url,
+        tok,
+        core.agents.config.data_dir,
+        core.agents.config.assets_dir,
+        core.agents.config.runner_bin,
+        instructions=instr,
+        resume=rt_sid_opt,
+        model=row.model,
+        effort=row.effort,
+        external_token=external_token,
+      )
+      Some(station_drivers::codex_thread_start_params_json(copts, [], []))
+    } else {
+      None
+    }
+
+    let rid = station_drivers::runner_id(rt_kind, session_key)
+    let runner_args = build_live_runner_args(rdir, rid, cwd, spec.program, spec.args)
+    let ev_id = self.next_ev_id
+    self.next_ev_id = self.next_ev_id + 1L
+    let spawn_opts = station_sys::SpawnOptions::{
+      program: runner_bin,
+      args: runner_args,
+      env: Some(env_list),
+      cwd: cwd,
+      // R22: POSIX `stillfail-runner` (`station/native/runner/src/sys/unix.rs::leave_session`)
+      // calls `setsid()` in-place with ZERO `fork()` when NOT already a process group leader;
+      // passing `new_pgid: false` on POSIX guarantees `child.pid == ready_info.runner_pid`!
+      // Windows keeps `new_pgid: true` so the child runs inside a Job Object.
+      new_pgid: os_name == "win32",
+      strip_malloc_space_efficient: true,
+      pipe_stdin: false,
+      pipe_stdout: true,
+      pipe_stderr: true,
+    }
+    // R7 P1-4: Record `turn_start` in SQLite BEFORE `proc_spawn` so a SQLite failure NEVER leaves
+    // an already-detached `stillfail-runner` process group; if `proc_spawn` fails, `fail_before_spawn`
+    // atomically rolls back `turns.ended_at` + `outcome = 'failed'` + `sessions.running = 0`!
+    match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
+      Err(e) => {
+        fail_before_spawn(e)
+        return
+      }
+      Ok(_) => ()
+    }
+    match station_sys::proc_spawn(ev_id, spawn_opts) {
+      Err(e) => {
+        fail_before_spawn("proc_spawn failed: " + e)
+      }
+      Ok(child) => {
+        live_runner_emit_session_event(core, sess_ws, session_key, true, None, wall_ms)
+        let cid = self.next_conn_id
+        self.next_conn_id = self.next_conn_id + 1
+        let is_acp = is_acp_runtime(rt_kind)
+        // timer: bounded deadline for stillfail-runner to report ready (30s)
+        let deadline = now_ms + LIVE_RUNNER_READY_MS
+        let spawn_os_start_ms = match station_sys::proc_start_time_ms(child.pid) {
+          Some(t) => if t > 0L { t } else { 0L }
+          None => 0L
+        }
+        let spawn_boot_id = station_sys::boot_id()
+        let spawn_start_ticks = station_sys::proc_start_ticks(child.pid)
+        let sess = LiveRunnerSession::{
+          conn_id: cid,
+          session_key: session_key,
+          ws: sess_ws,
+          profile_id: profile.id,
+          model_opt: row.model,
+          person_opt: eff_person,
+          thread_id_opt: tid_opt,
+          runtime_kind: rt_kind,
+          runtime_str: row.runtime,
+          runner_id: rid,
+          spawn_pid: child.pid,
+          spawn_os_start_ms: spawn_os_start_ms,
+          spawn_boot_id: spawn_boot_id,
+          spawn_start_ticks: spawn_start_ticks,
+          is_acp: is_acp,
+          is_codex: is_codex,
+          is_adopted: false,
+          adopted_instance_id: None,
+          adopted_db_initialized: false,
+          phase: LiveRunnerPhase::Spawning(ev_id, child, Bytes::new(0), Bytes::new(0), deadline),
+          pending_prompt: Some(final_prompt),
+          pending_prompt_meta: Some(WriteCommitMeta::from_delivery_meta(delivery_meta)),
+          pending_steers: [],
+          pending_steer_metas: [],
+          runtime_session_id: rt_sid_opt,
+          current_turn_id: Some(turn_id),
+          turn_started_at: wall_ms,
+          turn_start_out_offset: 0L,
+          pending_ack_out: 0L,
+          last_turn_ended_at: now_ms,
+          stop_guard: station_drivers::OwnProcessStopGuard::new(rt_kind),
+          acp_guard: station_drivers::AcpTurnGuard::new(rt_kind),
+          agy_tracker: station_drivers::AgyStateTracker::new("", None),
+          claude_turn: parse_claude::Turn::new(),
+          codex_live: parse_codex::Live::new(),
+          mcp_config_json: spec.mcp_config_json,
+          codex_thread_params_json: codex_params_opt,
+          cwd: cwd,
+          rx_chunks: [],
+          rx_total_bytes: 0,
+          out_line_buf: Bytes::new(0),
+          err_line_buf: Bytes::new(0),
+          acked_out: 0L,
+          acked_err: 0L,
+          out_at: -1L,
+          err_at: -1L,
+          prompt_seq: 0,
+          kill_escalate_at: None,
+          detached_for_handover: false,
+          close_after_write: false,
+          attached: false,
+          write_inflight: false,
+          write_inflight_bytes: 0,
+          write_inflight_commit: WriteCommitMeta::empty(),
+          write_queue: [],
+          write_queue_commits: [],
+          write_queue_bytes: 0,
+          codex_active_turn_id: None,
+          dropping_oversized_out_line: false,
+          stopping: false,
+          spawn_proc_exited: false,
+          runner_exited: false,
+          identity_verified: true,
+          adopted_passive_only: false,
+          prompt_write_pending: false,
+          pending_end_turn: None,
+          adopted_db_out: 0L,
+        }
+        self.sessions.set(session_key, sess)
+        self.by_conn_id.set(cid, session_key)
+        self.by_spawn_ev.set(ev_id, cid)
+        actor.has_process = true
+        ctx.log("[live-runner] spawned runner " + rid + " (ev=" + ev_id.to_string() + ") for " + session_key)
+      }
+    }
   }
 
-  let rid = station_drivers::runner_id(rt_kind, session_key)
-  let runner_args = build_live_runner_args(rdir, rid, cwd, spec.program, spec.args)
-  let ev_id = self.next_ev_id
-  self.next_ev_id = self.next_ev_id + 1L
-  let spawn_opts = station_sys::SpawnOptions::{
-    program: runner_bin,
-    args: runner_args,
-    env: Some(env_list),
-    cwd: cwd,
-    // R22: POSIX `stillfail-runner` (`station/native/runner/src/sys/unix.rs::leave_session`)
-    // calls `setsid()` in-place with ZERO `fork()` when NOT already a process group leader;
-    // passing `new_pgid: false` on POSIX guarantees `child.pid == ready_info.runner_pid`!
-    // Windows keeps `new_pgid: true` so the child runs inside a Job Object.
-    new_pgid: os_name == "win32",
-    strip_malloc_space_efficient: true,
-    pipe_stdin: false,
-    pipe_stdout: true,
-    pipe_stderr: true,
-  }
-  // R7 P1-4: Record `turn_start` in SQLite BEFORE `proc_spawn` so a SQLite failure NEVER leaves
-  // an already-detached `stillfail-runner` process group; if `proc_spawn` fails, `fail_before_spawn`
-  // atomically rolls back `turns.ended_at` + `outcome = 'failed'` + `sessions.running = 0`!
-  match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
-    Err(e) => {
-      fail_before_spawn(e)
-      return
-    }
-    Ok(_) => ()
-  }
-  match station_sys::proc_spawn(ev_id, spawn_opts) {
-    Err(e) => {
-      fail_before_spawn("proc_spawn failed: " + e)
-    }
-    Ok(child) => {
-      live_runner_emit_session_event(core, sess_ws, session_key, true, None, wall_ms)
-      let cid = self.next_conn_id
-      self.next_conn_id = self.next_conn_id + 1
-      let is_acp = is_acp_runtime(rt_kind)
-      // timer: bounded deadline for stillfail-runner to report ready (30s)
-      let deadline = now_ms + LIVE_RUNNER_READY_MS
-      let spawn_os_start_ms = match station_sys::proc_start_time_ms(child.pid) {
-        Some(t) => if t > 0L { t } else { 0L }
-        None => 0L
+  // Wave 17H: Borrowed subscription credential gate (`share.lend`) before spawning Claude/Codex/Agy runners.
+  match resolve_share_lend_target(profile, rt_kind, ctx.data, ctx.sep, core.agents.jobs.fs.read_file) {
+    None => spawn_runner(None)
+    Some(target) => {
+      match share_lend_local_reusable(profile, rt_kind, self.lent_claude, core.agents.jobs.fs.read_file, ctx.sep, wall_ms) {
+        Some(ext_tok) => spawn_runner(ext_tok)
+        None => {
+          self.pending_lends.set(session_key, true)
+          let lend_req = base_codec::json_obj([
+            ("method", base_codec::json_str("share.lend")),
+            ("id", base_codec::json_str(target.share_id)),
+          ])
+          let write_priv = fn(p : String, data : Bytes) -> Bool {
+            station_sys::write_file_atomic(p, data, mode=384)
+          }
+          ctx.ask_peer_rpc(target.host, sess_ws, lend_req, fn(answer : Result[base_codec::Json, String]) -> Unit {
+            self.pending_lends.remove(session_key)
+            if !core.ready || core.shut_down || actor.archived {
+              return
+            }
+            let now_reply = host_shim::wall_ms()
+            match apply_share_lend_reply(
+              profile,
+              rt_kind,
+              target.share_id,
+              answer,
+              self.lent_claude,
+              core.agents.jobs.fs.read_file,
+              station_sys::mkdir_p,
+              write_priv,
+              ctx.sep,
+              now_reply,
+            ) {
+              Ok(ext_tok) => spawn_runner(ext_tok)
+              Err(err_msg) => fail_before_spawn(err_msg)
+            }
+          })
+        }
       }
-      let spawn_boot_id = station_sys::boot_id()
-      let spawn_start_ticks = station_sys::proc_start_ticks(child.pid)
-      let sess = LiveRunnerSession::{
-        conn_id: cid,
-        session_key: session_key,
-        ws: sess_ws,
-        profile_id: profile.id,
-        model_opt: row.model,
-        person_opt: eff_person,
-        thread_id_opt: tid_opt,
-        runtime_kind: rt_kind,
-        runtime_str: row.runtime,
-        runner_id: rid,
-        spawn_pid: child.pid,
-        spawn_os_start_ms: spawn_os_start_ms,
-        spawn_boot_id: spawn_boot_id,
-        spawn_start_ticks: spawn_start_ticks,
-        is_acp: is_acp,
-        is_codex: is_codex,
-        is_adopted: false,
-        adopted_instance_id: None,
-        adopted_db_initialized: false,
-        phase: LiveRunnerPhase::Spawning(ev_id, child, Bytes::new(0), Bytes::new(0), deadline),
-        pending_prompt: Some(final_prompt),
-        pending_prompt_meta: Some(WriteCommitMeta::from_delivery_meta(delivery_meta)),
-        pending_steers: [],
-        pending_steer_metas: [],
-        runtime_session_id: rt_sid_opt,
-        current_turn_id: Some(turn_id),
-        turn_started_at: wall_ms,
-        turn_start_out_offset: 0L,
-        pending_ack_out: 0L,
-        last_turn_ended_at: now_ms,
-        stop_guard: station_drivers::OwnProcessStopGuard::new(rt_kind),
-        acp_guard: station_drivers::AcpTurnGuard::new(rt_kind),
-        agy_tracker: station_drivers::AgyStateTracker::new("", None),
-        claude_turn: parse_claude::Turn::new(),
-        codex_live: parse_codex::Live::new(),
-        mcp_config_json: spec.mcp_config_json,
-        codex_thread_params_json: codex_params_opt,
-        cwd: cwd,
-        rx_chunks: [],
-        rx_total_bytes: 0,
-        out_line_buf: Bytes::new(0),
-        err_line_buf: Bytes::new(0),
-        acked_out: 0L,
-        acked_err: 0L,
-        out_at: -1L,
-        err_at: -1L,
-        prompt_seq: 0,
-        kill_escalate_at: None,
-        detached_for_handover: false,
-        close_after_write: false,
-        attached: false,
-        write_inflight: false,
-        write_inflight_bytes: 0,
-        write_inflight_commit: WriteCommitMeta::empty(),
-        write_queue: [],
-        write_queue_commits: [],
-        write_queue_bytes: 0,
-        codex_active_turn_id: None,
-        dropping_oversized_out_line: false,
-        stopping: false,
-        spawn_proc_exited: false,
-        runner_exited: false,
-        identity_verified: true,
-        adopted_passive_only: false,
-        prompt_write_pending: false,
-        pending_end_turn: None,
-        adopted_db_out: 0L,
-      }
-      self.sessions.set(session_key, sess)
-      self.by_conn_id.set(cid, session_key)
-      self.by_spawn_ev.set(ev_id, cid)
-      actor.has_process = true
-      ctx.log("[live-runner] spawned runner " + rid + " (ev=" + ev_id.to_string() + ") for " + session_key)
     }
   }
 }
@@ -7742,6 +7852,10 @@ pub fn LiveRunnerManager::compact_session(
     _ => None
   }
   let instr = build_session_launch_instructions(ctx, core, policy, row, session_key, sess_ws, row.created_by)
+  let compact_ext_tok : Option[String] = match self.lent_claude.get(policy.profile.id) {
+    Some(c) => if c.token.length() > 0 && (c.expires_at_ms == 0L || c.expires_at_ms - wall_ms >= SHARE_CLAUDE_KEEP_MS) { Some(c.token) } else { None }
+    None => None
+  }
   let spec = match core.agents.build_driver_launch_spec(
     session_key,
     rt_kind,
@@ -7751,6 +7865,7 @@ pub fn LiveRunnerManager::compact_session(
     resume=Some(rsid),
     model=row.model,
     effort=row.effort,
+    external_token=compact_ext_tok,
   ) {
     Ok(s) => s
     Err(e) => return Err(station_api::ApiError::new(409, e))

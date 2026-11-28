@@ -159,9 +159,9 @@ pub fn handle_hub_session_create_with(
     Some(r) => if r.length() > 0 { r } else { "claude" }
     None => "claude"
   }
-  let profile = match json_field_str(body, "profile") {
-    Some(p) => if p.length() > 0 { p } else { "default" }
-    None => "default"
+  let requested_profile = match json_field_str(body, "profile") {
+    Some(p) => p.trim()
+    None => ""
   }
   let model = json_field_str(body, "model")
   let workspace_dir = match json_field_str(body, "workspace") {
@@ -170,6 +170,10 @@ pub fn handle_hub_session_create_with(
   }
   match agents.check_runtime_enabled_tr(runtime, lang=api_lang_to_ops(req.lang)) {
     Ok(_) => ()
+    Err(msg) => return Err(station_api::ApiError::new(400, msg))
+  }
+  let profile = match agents.resolve_profile_for_create(requested_profile, runtime, Some(req.viewer.workspace), model, now_ms) {
+    Ok(p) => p
     Err(msg) => return Err(station_api::ApiError::new(400, msg))
   }
   match create_fn(key, connect, title, runtime, profile, model, workspace_dir) {
