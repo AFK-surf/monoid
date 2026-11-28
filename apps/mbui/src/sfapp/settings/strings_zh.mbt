@@ -1003,7 +1003,7 @@ let zh : Map[String, String] = {
   "android-settings.vault.waiting": "{n} 个待批准",
   "android-settings.vault.waitingTitle": "待批准",
   "android-settings.vault.wordsDone": "我已保存",
-  "android-settings.vault.wordsOnce": "仅显示这一次，请先复制或保存为文件，再关闭本页",
+  "android-settings.vault.wordsOnce": "仅显示这一次，请先复制、保存为明文文件或抄写并妥善存放，再点「我已保存」",
   "android-settings.vault.wordsTitle": "保存恢复码",
   "android-settings.vault.wordsWhy": "所有受信任设备丢失或重置后，仅能用这 24 个词找回个人密钥库。still.fail 不保存恢复码，无法代为恢复",
   "android-settings.version.auto": "自动更新",

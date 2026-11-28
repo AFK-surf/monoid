@@ -2117,3 +2117,112 @@ test "turning on personal vault asks for cross-device confirmation before callin
     assert_true(fd.is_empty(), msg="setup confirm \{w}×\{h} @\{scale}: " + fd.join(" | "))
   }
 }
+
+///|
+test "hasRecovery=true shows existing-recovery warning for both none (vault.create) and off (vault.setup)" {
+  // 1. none card (setUp=true, hasRecovery=true, vaults=[]) -> confirms with warningExisting and dispatches vault.create only
+  let none_calls : Array[(String, Json)] = []
+  let t_none = setting_tester(Vault, 1280.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "vaults" {
+          {
+            value: Some(
+              Json::object({
+                "available": Json::boolean(true),
+                "plain": Json::boolean(false),
+                "canSign": Json::boolean(true),
+                "setUp": Json::boolean(true),
+                "hasRecovery": Json::boolean(true),
+                "thisDeviceText": Json::string("林的 MacBook Pro"),
+                "vaults": Json::array([]),
+                "requests": Json::array([]),
+                "refused": Json::array([]),
+              }),
+            ),
+            error: None,
+            version: 1,
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+      call: fn(name, params, done) {
+        none_calls.push((name, params))
+        if name == "vault.create" {
+          done(Ok(Json::object({ "id": Json::string("v-personal") })))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t_none.run_for(@ui.move_most_ms)
+  t_none.click(Button, label="开启密钥库")
+  t_none.frame()
+  presented_in(t_none)
+  assert_true(t_none.find("沿用此前保存的 24 个词恢复码") is Some(_), msg="none+hasRecovery must show existing recovery warning")
+  assert_true(t_none.find("下一步将生成") is None, msg="none+hasRecovery must not promise new recovery words")
+  t_none.click(Button, label="取消")
+  t_none.run_for(@ui.move_most_ms)
+  assert_eq(none_calls.length(), 0, msg="cancel must not send RPC")
+  t_none.click(Button, label="开启密钥库")
+  t_none.frame()
+  presented_in(t_none)
+  t_none.click(Button, label="确认开启")
+  t_none.run_for(@ui.move_most_ms)
+  let create_calls = none_calls.filter(fn(c) { c.0 == "vault.create" })
+  assert_eq(create_calls.length(), 1, msg="none+hasRecovery must call vault.create once")
+  assert_eq(none_calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 0, msg="none+hasRecovery must not call vault.setup")
+  assert_eq(text(Some(create_calls[0].1), "name"), "个人")
+  assert_eq(text(Some(create_calls[0].1), "scope"), "")
+  // 2. off card (setUp=false, hasRecovery=true, vaults=[]) -> shows warningExisting and dispatches vault.setup
+  let off_calls : Array[(String, Json)] = []
+  let t_off = setting_tester(Vault, 1280.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "vaults" {
+          {
+            value: Some(
+              Json::object({
+                "available": Json::boolean(true),
+                "plain": Json::boolean(false),
+                "canSign": Json::boolean(true),
+                "setUp": Json::boolean(false),
+                "hasRecovery": Json::boolean(true),
+                "thisDeviceText": Json::string("林的 MacBook Pro"),
+                "vaults": Json::array([]),
+                "requests": Json::array([]),
+                "refused": Json::array([]),
+              }),
+            ),
+            error: None,
+            version: 1,
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+      call: fn(name, params, done) {
+        off_calls.push((name, params))
+        if name == "vault.setup" {
+          done(Ok(Json::object({})))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t_off.run_for(@ui.move_most_ms)
+  t_off.click(Button, label="开启密钥库")
+  t_off.frame()
+  presented_in(t_off)
+  assert_true(t_off.find("沿用此前保存的 24 个词恢复码") is Some(_), msg="off+hasRecovery must show existing recovery warning")
+  assert_true(t_off.find("下一步将生成") is None, msg="off+hasRecovery must not promise new recovery words")
+  t_off.click(Button, label="确认开启")
+  t_off.run_for(@ui.move_most_ms)
+  assert_eq(off_calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 1, msg="off+hasRecovery must call vault.setup once")
+  assert_eq(off_calls.filter(fn(c) { c.0 == "vault.create" }).length(), 0)
+}

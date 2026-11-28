@@ -1029,7 +1029,7 @@ let en : Map[String, String] = {
   "android-settings.vault.waiting.one": "1 waiting for you",
   "android-settings.vault.waitingTitle": "Waiting for you",
   "android-settings.vault.wordsDone": "I've saved them",
-  "android-settings.vault.wordsOnce": "Shown only this once. Copy or save them to a file before closing.",
+  "android-settings.vault.wordsOnce": "Shown only this once. Copy, save as a plain-text file, or write them down safely before clicking I've saved them.",
   "android-settings.vault.wordsTitle": "Save these 24 recovery words",
   "android-settings.vault.wordsWhy": "If all your trusted devices are lost or reset, only these 24 words can recover your personal vault. still.fail keeps no copy and can't recover them for you.",
   "android-settings.version.auto": "Automatic updates",

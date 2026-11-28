@@ -815,11 +815,12 @@ fn vault_confirm_facts(here : Here, v : Json?) -> Array[(String, String)] {
 /// Confirm before turning on Secrets (`vault.setup`) or creating the personal vault (`vault.create`), warning that
 /// other devices will need online approval and explaining what the 24 recovery words cover.
 fn vault_setup_confirm(core : Core, here : Here, v : Json?, create_only~ : Bool) -> Unit {
+  let has_recovery = create_only || flag(v, "hasRecovery")
   @sf.confirm(
     @sf.t("web-pages.vault.setupConfirm.title"),
-    @sf.t(if create_only { "web-pages.vault.setupConfirm.bodyExisting" } else { "web-pages.vault.setupConfirm.body" }),
+    @sf.t(if has_recovery { "web-pages.vault.setupConfirm.bodyExisting" } else { "web-pages.vault.setupConfirm.body" }),
     @sf.t("web-pages.vault.setupConfirm.action"),
-    warning=@sf.t(if create_only { "web-pages.vault.setupConfirm.warningExisting" } else { "web-pages.vault.setupConfirm.warning" }),
+    warning=@sf.t(if has_recovery { "web-pages.vault.setupConfirm.warningExisting" } else { "web-pages.vault.setupConfirm.warning" }),
     facts=vault_confirm_facts(here, v),
     fn() {
       if create_only {
