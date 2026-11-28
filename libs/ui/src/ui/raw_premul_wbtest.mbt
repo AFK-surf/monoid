@@ -81,6 +81,13 @@ test "set_vector_pictures_parsed caches parsed trees up to 4 entries, skips >512
   assert_true(is_raw_premul(b512))
   assert_eq(parse_calls.val, 1)
   assert_eq(draw_calls, [256, 512])
+  // Cross-key reuse (e.g. Chat `mem:chat-file/...` -> Viewer `mem:preview/...` with identical bytes):
+  // distinct Bytes instance with equal content MUST reuse the cached parsed SVG without re-parsing.
+  let svg1_copy = Bytes::makei(svg1.length(), fn(i) { svg1[i] })
+  let b1024 = host_bytes("mem:s1-viewer", svg1_copy, 1024)
+  assert_true(is_raw_premul(b1024))
+  assert_eq(parse_calls.val, 1)
+  assert_eq(draw_calls, [256, 512, 1024])
 
   let svg2 = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1' id='2'/>"
   let svg3 = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1' id='3'/>"

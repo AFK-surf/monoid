@@ -280,7 +280,10 @@ pub fn raw_premul_of(w : Int, h : Int, premul_rgba : FixedArray[Byte]) -> Bytes?
   out[14] = ((h >> 16) & 0xFF).to_byte()
   out[15] = ((h >> 24) & 0xFF).to_byte()
   premul_rgba.blit_to(out, len=n, dst_offset=16)
-  Some(Bytes::from_array(out[:]))
+  // `out` is freshly allocated and never mutated after this point, so zero-copy reinterpret avoids a second
+  // full-buffer allocation and memcpy on wasm-gc/js (where Bytes::from_array lacks unique-ref copy elision) while
+  // matching native's zero-copy elision.
+  Some(out.unsafe_reinterpret_as_bytes())
 }
 
 ///|
@@ -341,6 +344,27 @@ fn vector_parsed_touch(key : String) -> Unit {
     }
   }
   vector_parsed_order.val.push(key)
+}
+
+///|
+fn vector_parsed_lookup(src : String, data : Bytes) -> ((Int) -> (Int, Int, FixedArray[Byte])?)? {
+  match vector_parsed_cache.get(src) {
+    Some((cached_bytes, draw)) if physical_equal(cached_bytes, data) => {
+      vector_parsed_touch(src)
+      return Some(draw)
+    }
+    _ => ()
+  }
+  // Reuse parsed SVG documents across distinct `mem:` keys holding identical bytes (e.g. Chat tile -> Viewer).
+  // Cache has at most `vector_parsed_max_entries` (4) entries and is cleared on `redraw_vector_pictures()`.
+  for k, v in vector_parsed_cache {
+    let (cached_bytes, draw) = v
+    if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && cached_bytes == data) {
+      vector_parsed_touch(k)
+      return Some(draw)
+    }
+  }
+  None
 }
 
 ///|
@@ -407,12 +431,9 @@ fn host_bytes(src : String, data : Bytes, px : Int) -> Bytes {
     match vector_pictures.val {
       VecParsedPremul(parse) => {
         let t0 = @hostapi.work_began()
-        let draw_opt = match vector_parsed_cache.get(src) {
-          Some((cached_bytes, draw)) if physical_equal(cached_bytes, data) => {
-            vector_parsed_touch(src)
-            Some(draw)
-          }
-          _ =>
+        let draw_opt = match vector_parsed_lookup(src, data) {
+          Some(draw) => Some(draw)
+          None =>
             match parse(data) {
               Some(draw) => {
                 vector_parsed_insert(src, data, draw)
@@ -929,16 +950,17 @@ fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit
         m.frame_used[want] = self.frame_no
         m.frame_used[next] = self.frame_no
       }
-      let ready = Array::makei(m.keys.length(), fn(i) { m.made[i] && self.image_ready(m.keys[i], px) })
-      let mut k = want
-      while k > 0 && !ready[k] {
-        k = k - 1
-      }
-      if ready[k] {
-        if m.streaming {
-          m.frame_used[k] = self.frame_no
+      let mut best = -1
+      for i in 0..<m.keys.length() {
+        if m.made[i] && self.image_ready(m.keys[i], px) && i <= want {
+          best = i
         }
-        m.keys[k]
+      }
+      if best >= 0 {
+        if m.streaming {
+          m.frame_used[best] = self.frame_no
+        }
+        m.keys[best]
       } else {
         src
       }

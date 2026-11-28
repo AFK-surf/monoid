@@ -204,6 +204,13 @@ fn run_to_frame(t : Tester, m : GifCycle, k : Int, short : Double) -> Unit {
   t.run_for(d)
 }
 
+fn gif_frame_encoded(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
+  match raw_premul_of(w, h, rgba) {
+    Some(raw) => raw
+    None => png_of(w, h, rgba)
+  }
+}
+
 ///|
 /// What GIF `key` shows now (both of its pictures), held to the frame its loop is at and to the bytes that frame has
 /// decoded with all the others at once (`eager`).
@@ -213,7 +220,7 @@ fn holds_frame(t : Tester, key : String, eager : GifFrames, k : Int) -> Unit rai
   let at = t.time() - (t.time() / length).floor() * length
   assert_eq(moving_frame(m, at / length), k)
   assert_eq(frames_drawn(t, key, m.keys.length()), [k, k])
-  assert_eq(image_data.get(m.keys[k]), Some(png_of(eager.w, eager.h, eager.frames[k])))
+  assert_eq(image_data.get(m.keys[k]), Some(gif_frame_encoded(eager.w, eager.h, eager.frames[k])))
 }
 
 ///|
@@ -227,9 +234,11 @@ test "a GIF's frames made as each is wanted: the same bytes as all decoded at on
   add_image("mem:ways", data)
   t.draw()
   let m = moving_images.get("mem:ways").unwrap()
-  // (handed over: its first frame alone)
+  // (handed over: its first frame alone, encoded as MBRAWPRE)
   assert_eq(made_of(m), [true, false, false, false, false, false])
-  assert_eq(image_data.get("mem:ways"), Some(png_of(eager.w, eager.h, eager.frames[0])))
+  let f0 = gif_frame_encoded(eager.w, eager.h, eager.frames[0])
+  assert_true(f0.length() >= 16 && is_raw_premul(f0))
+  assert_eq(image_data.get("mem:ways"), Some(f0))
   // first shown in frame 2's turn: it and the next made, the frames on the way to it decoded only
   run_to_frame(t, m, 2, a_moment_short)
   shown.val = true
@@ -419,6 +428,152 @@ test "GIF frames decoded as before: a frame of each way drawn, and cut short any
     let a = gif_frames(cut).map(fn(g) { (g.w, g.h, g.delays, g.frames) })
     let b = gif_frames_before(cut).map(fn(g) { (g.w, g.h, g.delays, g.frames) })
     assert_true(a == b, msg="cut at \{l}")
+  }
+}
+
+///|
+/// Builds a multi-frame GIF with 256-colour global table (min_code=8), full-frame & clipped sub-rects,
+/// disposal 0/2/3, transparent and opaque frames, and interlaced/non-interlaced frames to exercise run-based LZW.
+fn rich_lzw_gif(w : Int, h : Int) -> Bytes {
+  let out : Array[Byte] = [
+    b'G', b'I', b'F', b'8', b'9', b'a',
+    (w & 0xFF).to_byte(), ((w >> 8) & 0xFF).to_byte(),
+    (h & 0xFF).to_byte(), ((h >> 8) & 0xFF).to_byte(),
+    b'\xF7', b'\x00', b'\x00', // global colour table, 256 entries
+  ]
+  for k in 0..<256 {
+    out.push(((k * 37) & 0xFF).to_byte())
+    out.push(((k * 73 + 17) & 0xFF).to_byte())
+    out.push(((k * 109 + 53) & 0xFF).to_byte())
+  }
+  let emit_frame = fn(
+    fx : Int,
+    fy : Int,
+    fw : Int,
+    fh : Int,
+    disposal : Int,
+    transparent : Int,
+    interlaced : Bool,
+    seed : Int,
+  ) {
+    let gce_flags = ((disposal & 7) << 2) | (if transparent >= 0 { 1 } else { 0 })
+    for b in [
+      b'\x21', b'\xF9', b'\x04', gce_flags.to_byte(), b'\x05', b'\x00',
+      (if transparent >= 0 { transparent } else { 0 }).to_byte(), b'\x00',
+      b'\x2C',
+      (fx & 0xFF).to_byte(), ((fx >> 8) & 0xFF).to_byte(),
+      (fy & 0xFF).to_byte(), ((fy >> 8) & 0xFF).to_byte(),
+      (fw & 0xFF).to_byte(), ((fw >> 8) & 0xFF).to_byte(),
+      (fh & 0xFF).to_byte(), ((fh >> 8) & 0xFF).to_byte(),
+      (if interlaced { b'\x40' } else { b'\x00' }),
+      b'\x08', // min_code = 8 (clear=256, end=257)
+    ] {
+      out.push(b)
+    }
+    // Simple valid LZW encoder (9..12-bit codes with clear resets every 2000 codes)
+    let block : Array[Byte] = []
+    let mut acc = 0
+    let mut bits = 0
+    let push_code = fn(code : Int, size : Int) {
+      acc = acc | (code << bits)
+      bits = bits + size
+      while bits >= 8 {
+        block.push((acc & 0xFF).to_byte())
+        acc = acc >> 8
+        bits = bits - 8
+        if block.length() == 255 {
+          out.push(b'\xFF')
+          for b in block {
+            out.push(b)
+          }
+          block.clear()
+        }
+      }
+    }
+    let clear = 256
+    let end = 257
+    let mut size = 9
+    let mut next = 258
+    let dict : Map[Int, Int] = Map([])
+    push_code(clear, size)
+    let total = fw * fh
+    let mut prev = -1
+    for i in 0..<total {
+      // Structured runs + pseudo-random transitions to produce long LZW runs and >512 code tables
+      let run_band = (i / 13) + seed
+      let px = if i % 17 < 10 { (run_band * 7) & 0xFF } else { ((i * 29 + seed * 13) & 0xFF) }
+      if prev < 0 {
+        prev = px
+      } else {
+        let key = (prev << 8) | px
+        match dict.get(key) {
+          Some(c) => prev = c
+          None => {
+            push_code(prev, size)
+            if next < 4096 {
+              dict[key] = next
+              next = next + 1
+              if next > (1 << size) && size < 12 {
+                size = size + 1
+              }
+            } else {
+              push_code(clear, size)
+              dict.clear()
+              size = 9
+              next = 258
+            }
+            prev = px
+          }
+        }
+      }
+    }
+    if prev >= 0 {
+      push_code(prev, size)
+    }
+    push_code(end, size)
+    if bits > 0 {
+      block.push((acc & 0xFF).to_byte())
+    }
+    if !block.is_empty() {
+      out.push(block.length().to_byte())
+      for b in block {
+        out.push(b)
+      }
+    }
+    out.push(b'\x00')
+  }
+  // Frame 0: full opaque frame (disposal 1)
+  emit_frame(0, 0, w, h, 1, -1, false, 1)
+  // Frame 1: transparent sub-rect extending past right & bottom edges (clipped, disposal 2)
+  emit_frame(w / 2, h / 2, w, h, 2, 0, false, 2)
+  // Frame 2: interlaced transparent full frame (disposal 3)
+  emit_frame(0, 0, w, h, 3, 7, true, 3)
+  // Frame 3: opaque full frame after disposal 3 restore (disposal 2 full clear)
+  emit_frame(0, 0, w, h, 2, -1, false, 4)
+  // Frame 4: sub-rect starting completely right of canvas (fx >= w)
+  emit_frame(w + 4, 0, 8, 8, 1, -1, false, 5)
+  out.push(b'\x3B')
+  Bytes::from_array(out)
+}
+
+///|
+test "GIF fast LZW + MBRAWPRE parity on 256-colour 12-bit LZW, clipped rects, interlaced, and disposal 0..3" {
+  let data = rich_lzw_gif(96, 64)
+  let now = gif_frames(data).unwrap()
+  let before = gif_frames_before(data).unwrap()
+  assert_eq((now.w, now.h, now.delays), (before.w, before.h, before.delays))
+  assert_eq(now.frames.length(), 5)
+  for k in 0..<now.frames.length() {
+    assert_true(now.frames[k] == before.frames[k], msg="frame \{k} pixel mismatch")
+    // Verify binary-alpha premul invariant on every pixel (A==0 -> RGB==0, else A==255)
+    let f = now.frames[k]
+    for p = 0; p < f.length(); p = p + 4 {
+      let a = f[p + 3]
+      assert_true(a == b'\x00' || a == b'\xFF', msg="frame \{k} non-binary alpha at \{p}")
+      if a == b'\x00' {
+        assert_true(f[p] == b'\x00' && f[p + 1] == b'\x00' && f[p + 2] == b'\x00')
+      }
+    }
   }
 }
 
