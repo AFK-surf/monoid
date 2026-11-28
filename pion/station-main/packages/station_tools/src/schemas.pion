@@ -518,6 +518,30 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
   )
   out.push(
     make_tool_decl(
+      "station_rescue",
+      "Call another station's independent stillfail-rescue daemon (stillfail/rescue/1) when its main station/front is down or wedged. Refused for self, rigs, and unprotected peers.",
+      s_obj(
+        [
+          ("station", s_str("")),
+          ("action", s_str_enum(["ping", "diag", "exec", "file_stat", "file_read", "file_write", "rollback_app", "service", "config_patch", "kill_front"], "")),
+          ("command", s_str("")),
+          ("cwd", s_str("")),
+          ("path", s_str("")),
+          ("offset", s_int("")),
+          ("max_bytes", s_int("")),
+          ("content", s_str("")),
+          ("content_base64", s_str("")),
+          ("mode", s_int("")),
+          ("service_action", s_str_enum(["restart", "status"], "")),
+          ("patch", s_obj([], [])),
+          ("timeout_ms", s_int("")),
+        ],
+        ["station", "action"],
+      ),
+    ),
+  )
+  out.push(
+    make_tool_decl(
       "workspace_limit",
       "Read or change this chat's soft workspace-size limit on one station (10 GiB by default). When a working chat exceeds its limit, the station tells its agent and repeats hourly until it cleans up or raises the limit; it never deletes files or stops work for this.",
       s_obj(

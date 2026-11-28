@@ -29,7 +29,7 @@ pub fn classify_tool_domain(name : String) -> ToolDomain {
   } else if name == "job_start" || name == "job_list" || name == "job_log" || name == "job_stop" {
     ToolDomain::Job
   } else if name == "station_list" || name == "station_task" || name == "station_file" ||
-  name == "station_use" || name == "peer_forward" || name == "workspace_limit" {
+  name == "station_rescue" || name == "station_use" || name == "peer_forward" || name == "workspace_limit" {
     ToolDomain::Remote
   } else if name == "secret_list" || name == "secret_use" || name == "secret_run" ||
   name == "secret_save" || name == "secret_describe" || name == "secret_delete" ||

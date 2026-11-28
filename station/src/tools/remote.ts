@@ -52,6 +52,34 @@ export const STATION_TOOLS: { name: string; description: string; inputSchema: un
       additionalProperties: false,
     },
   },
+  {
+    name: "station_rescue",
+    description:
+      "Call another station's independent stillfail-rescue daemon (stillfail/rescue/1) when its main station/front is down or wedged. Refused for self, rigs, and unprotected peers.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        station: { type: "string" },
+        action: {
+          type: "string",
+          enum: ["ping", "diag", "exec", "file_stat", "file_read", "file_write", "rollback_app", "service", "config_patch", "kill_front"],
+        },
+        command: { type: "string" },
+        cwd: { type: "string" },
+        path: { type: "string" },
+        offset: { type: "integer" },
+        max_bytes: { type: "integer" },
+        content: { type: "string" },
+        content_base64: { type: "string" },
+        mode: { type: "integer" },
+        service_action: { type: "string", enum: ["restart", "status"] },
+        patch: { type: "object" },
+        timeout_ms: { type: "integer" },
+      },
+      required: ["station", "action"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 export function remoteTools(remote: Remote): Tool[] {

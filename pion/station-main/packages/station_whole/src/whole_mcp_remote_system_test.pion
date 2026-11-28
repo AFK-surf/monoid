@@ -228,6 +228,7 @@ test "w17e2a wired_mcp_tool_names advertises all 14 remote and system tools" {
     "station_list",
     "station_task",
     "station_file",
+    "station_rescue",
     "station_use",
     "peer_forward",
     "workspace_limit",
@@ -871,4 +872,131 @@ test "w17e2a_r3 WholeAgents live is_workspace_bound triggers UNBOUND_REFUSAL inc
   )
   rs_assert(remote_called == 1, "unbound station must NOT execute remote handler")
   rs_assert(ref_resp.body.contains("isError") && ref_resp.body.contains("Refused:"), "must return UNBOUND_REFUSAL")
+}
+
+test "rescue_r2b station_rescue gating and deferred intent capture" {
+  let (fs, _, _) = rs_test_fs_with_symlink(fn() -> Int64 { 60000L })
+  let (st, _) = rs_test_mem_store_port()
+  let cap = DeferredMcpCapture::new()
+  let unprotected = McpStationPeer::{
+    ..rs_test_peer("st-unprot", "unprot-box", "ws-1", false, "whole"),
+    unprotected_why: Some("workspace lock missing"),
+  }
+  let port = McpRemoteSystemPort::{
+    ..default_mcp_remote_system_port("st-self", "0.1.999", fs),
+    defer_capture: Some(cap),
+    list_stations: fn(_ws : String) -> Array[McpStationPeer] {
+      [
+        rs_test_peer("st-self", "self-box", "ws-1", true, "whole"),
+        rs_test_peer("st-peer", "build-1", "ws-1", false, "whole"),
+        rs_test_peer("st-rig", "gpu-rig", "ws-1", false, "tasks"),
+        unprotected,
+        rs_test_peer("st-other", "secret-ws2", "ws-2", false, "whole"),
+      ]
+    },
+  }
+
+  cap.reset_for_request(10, Some(base_codec::json_int(1)))
+  let r_self = handle_remote_domain_tool(
+    port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_rescue",
+    base_codec::json_obj([("station", base_codec::json_str("self-box")), ("action", base_codec::json_str("ping"))]),
+    60000L,
+  )
+  rs_assert(r_self.is_error && cap.take_pending() is None, "self station_rescue must fail")
+
+  cap.reset_for_request(11, Some(base_codec::json_int(2)))
+  let r_rig = handle_remote_domain_tool(
+    port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_rescue",
+    base_codec::json_obj([("station", base_codec::json_str("gpu-rig")), ("action", base_codec::json_str("ping"))]),
+    60000L,
+  )
+  rs_assert(r_rig.is_error && rs_reply_text(r_rig).contains("tasks-only rig"), "rig station_rescue must fail")
+
+  cap.reset_for_request(12, Some(base_codec::json_int(3)))
+  let r_unprot = handle_remote_domain_tool(
+    port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_rescue",
+    base_codec::json_obj([("station", base_codec::json_str("unprot-box")), ("action", base_codec::json_str("ping"))]),
+    60000L,
+  )
+  rs_assert(r_unprot.is_error && rs_reply_text(r_unprot).contains("workspace lock"), "unprotected station_rescue must fail")
+
+  cap.reset_for_request(13, Some(base_codec::json_int(4)))
+  let r_cross = handle_remote_domain_tool(
+    port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_rescue",
+    base_codec::json_obj([("station", base_codec::json_str("secret-ws2")), ("action", base_codec::json_str("ping"))]),
+    60000L,
+  )
+  rs_assert(r_cross.is_error, "cross-workspace station_rescue must fail")
+
+  cap.reset_for_request(14, Some(base_codec::json_int(5)))
+  let r_bad_act = handle_remote_domain_tool(
+    port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_rescue",
+    base_codec::json_obj([("station", base_codec::json_str("build-1")), ("action", base_codec::json_str("nuke"))]),
+    60000L,
+  )
+  rs_assert(r_bad_act.is_error, "unknown station_rescue action must fail")
+
+  cap.reset_for_request(15, Some(base_codec::json_int(6)))
+  let r_ok = handle_remote_domain_tool(
+    port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_rescue",
+    base_codec::json_obj([("station", base_codec::json_str("build-1")), ("action", base_codec::json_str("diag"))]),
+    60000L,
+  )
+  rs_assert(!r_ok.is_error && rs_reply_text(r_ok) == "deferred", "valid station_rescue should defer")
+  match cap.take_pending() {
+    Some(intent) => {
+      rs_assert(intent.tool == "station_rescue" && intent.peer_id == "st-peer" && intent.action == "diag", "bad rescue intent")
+    }
+    None => panic("expected pending rescue intent")
+  }
+
+  // Single-station station_list defers to live describe + rescue fallback when defer_capture is active.
+  cap.reset_for_request(16, Some(base_codec::json_int(7)))
+  let r_list = handle_remote_domain_tool(
+    port,
+    "/tmp/rs-rescue",
+    st,
+    "ws-1",
+    "sess-ws1",
+    "station_list",
+    base_codec::json_obj([("station", base_codec::json_str("build-1"))]),
+    60000L,
+  )
+  rs_assert(!r_list.is_error && rs_reply_text(r_list) == "deferred", "single-station station_list should defer")
+  match cap.take_pending() {
+    Some(intent) => {
+      rs_assert(intent.tool == "station_list_one" && intent.peer_id == "st-peer", "bad station_list_one intent")
+    }
+    None => panic("expected pending station_list_one intent")
+  }
 }

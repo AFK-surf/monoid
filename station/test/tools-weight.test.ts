@@ -36,8 +36,10 @@ const PARTS_GIVE = 15;
 // CORE_TOTAL raised to 14,200 (2026-11-27: 14,124 bytes) for chat_post's reply_to, which lets an agent answer a Feishu
 // group in a message's thread rather than the whole group (no tool did it before); chat_post's other descriptions were
 // cut to keep its schema under SCHEMA.
+// TOTAL raised to 63,000 (2026-11-29) for station_rescue, the out-of-band rescue channel when a peer's main
+// station/front is down or wedged (no existing tool can reach an unreachable station).
 // TOOLS_WEIGHT_TABLE=1 prints every tool's.
-const TOTAL = 62_000;
+const TOTAL = 63_000;
 const CORE_TOTAL = 14_200;
 const HEAVIEST = 5_000;
 // One tool's input schema, as compact JSON. Not a rounding: Codex 0.169.0 strips every description from an MCP tool's
