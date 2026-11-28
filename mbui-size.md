@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [197dd581f](https://github.com/AFK-surf/monoid/commit/197dd581f1899ffb3558674602084753d91e01bd) feat(station): pack the runtime sessions a live ch | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.68 | 132.25 |
 | [44872b80a](https://github.com/AFK-surf/monoid/commit/44872b80a4b3551a19b005d76a5f9734e95ea3b8) fix(cloud): return 4xx instead of 500 on malformed | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [54ca3bb00](https://github.com/AFK-surf/monoid/commit/54ca3bb007aced6a604839ee3af815284115891f) fix(station): keep mesh control reads from waiting | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [4aea5e67e](https://github.com/AFK-surf/monoid/commit/4aea5e67e3a9184e63cd82c656bae08e284f700b) fix(cloud): bound outbox SQL parameters in Directo | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [90c65ef4a](https://github.com/AFK-surf/monoid/commit/90c65ef4a7bf6a97695a910e98f370d1458d03e2) feat(pion-core): add PendingAuthConfirm, admitted_ | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 | [c09350c0b](https://github.com/AFK-surf/monoid/commit/c09350c0bc20bc276d00dd73d913c9319c8fb6b1) fix(cloud): match weak If-None-Match headers and c | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 | [02544a117](https://github.com/AFK-surf/monoid/commit/02544a11796d97f393e109172f7fd1d7a00a8d25) fix(install): stage unpacked release on data files | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
-| [c4362f5f7](https://github.com/AFK-surf/monoid/commit/c4362f5f7427daa525820fb0d22fd5819a23c5b0) fix(station): preserve Slack ordered list numberin | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.7 | 130.13 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [197dd581f](https://github.com/AFK-surf/monoid/commit/197dd581f1899ffb3558674602084753d91e01bd) feat(station): pack the runtime sessions a live ch | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.82 |
 | [44872b80a](https://github.com/AFK-surf/monoid/commit/44872b80a4b3551a19b005d76a5f9734e95ea3b8) fix(cloud): return 4xx instead of 500 on malformed | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.57 |
 | [54ca3bb00](https://github.com/AFK-surf/monoid/commit/54ca3bb007aced6a604839ee3af815284115891f) fix(station): keep mesh control reads from waiting | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.66 |
 | [4aea5e67e](https://github.com/AFK-surf/monoid/commit/4aea5e67e3a9184e63cd82c656bae08e284f700b) fix(cloud): bound outbox SQL parameters in Directo | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.71 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [90c65ef4a](https://github.com/AFK-surf/monoid/commit/90c65ef4a7bf6a97695a910e98f370d1458d03e2) feat(pion-core): add PendingAuthConfirm, admitted_ | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.56 |
 | [c09350c0b](https://github.com/AFK-surf/monoid/commit/c09350c0bc20bc276d00dd73d913c9319c8fb6b1) fix(cloud): match weak If-None-Match headers and c | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.95 |
 | [02544a117](https://github.com/AFK-surf/monoid/commit/02544a11796d97f393e109172f7fd1d7a00a8d25) fix(install): stage unpacked release on data files | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.82 |
-| [c4362f5f7](https://github.com/AFK-surf/monoid/commit/c4362f5f7427daa525820fb0d22fd5819a23c5b0) fix(station): preserve Slack ordered list numberin | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.43 |
