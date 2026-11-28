@@ -365,8 +365,7 @@ fn release_launcher(station: &Station, script: &str) {
     let dir = station.app.join("mesh/target/release");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("stillfail-station");
-    std::fs::write(&path, format!("#!/bin/sh\nBUILT='{BUILT}'\n{script}")).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_exec_script(&path, &format!("#!/bin/sh\nBUILT='{BUILT}'\n{script}"));
 }
 
 #[test]
@@ -658,8 +657,10 @@ fn release_front(station: &Station) {
 fn release_front_saying(station: &Station, more: &str) {
     let path = station.app.join("station/stillfail-reader");
     let fronts = station.data.join("fronts");
-    std::fs::write(&path, format!("#!/bin/sh\n# --builder mesh --socket S --shell-dir D\necho $$ >> '{}'\nprintf '{{\"listening\":\"%s\"{}}}\\n' \"$4\"\nexec cat > /dev/null\n", fronts.display(), more)).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_exec_script(
+        &path,
+        &format!("#!/bin/sh\n# --builder mesh --socket S --shell-dir D\necho $$ >> '{}'\nprintf '{{\"listening\":\"%s\"{}}}\\n' \"$4\"\nexec cat > /dev/null\n", fronts.display(), more),
+    );
 }
 
 impl Station {
@@ -1012,8 +1013,10 @@ fn a_front_that_does_not_end_with_its_stdin_is_killed_as_the_launcher_stops() {
     // a front whose thread reading stdin is held: its end of the pipe is never read
     let path = station.app.join("station/stillfail-reader");
     let fronts = station.data.join("fronts");
-    std::fs::write(&path, format!("#!/bin/sh\necho $$ >> '{}'\nprintf '{{\"listening\":\"%s\",\"streams\":8}}\\n' \"$4\"\nexec sleep 1000000\n", fronts.display())).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_exec_script(
+        &path,
+        &format!("#!/bin/sh\necho $$ >> '{}'\nprintf '{{\"listening\":\"%s\",\"streams\":8}}\\n' \"$4\"\nexec sleep 1000000\n", fronts.display()),
+    );
     station.start("");
     station.up();
     let front = station.fronts()[0];
@@ -1105,8 +1108,7 @@ fn a_front_given_up_is_started_again_and_the_node_serving_hands_over_to_one_link
 fn release_answering_front(station: &Station) {
     let path = station.app.join("station/stillfail-reader");
     let js = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/front.cjs");
-    std::fs::write(&path, format!("#!/bin/sh\nexec '{}' '{}' \"$@\"\n", node(), js.display())).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_exec_script(&path, &format!("#!/bin/sh\nexec '{}' '{}' \"$@\"\n", node(), js.display()));
 }
 
 impl Station {
@@ -1238,17 +1240,15 @@ impl Station {
         let program = station.app.join("station/stillfail-reader");
         let main = station.dir.join("stand-in.cjs");
         std::fs::copy(fixtures.join("main.js"), &main).unwrap();
-        std::fs::write(
+        write_exec_script(
             &program,
-            format!(
+            &format!(
                 "#!/bin/sh\ncase \"$1\" in --builder) exec '{node}' '{front}' \"$@\" ;; esac\nexec '{node}' '{main}' \"$@\"\n",
                 node = node(),
                 front = fixtures.join("front.cjs").display(),
                 main = main.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         assert!(!station.app.join("node").exists() && !station.app.join("station/main.js").exists());
         station
     }
@@ -1349,20 +1349,34 @@ fn the_moonbit_station_s_commands_are_its_own_with_the_same_arguments_and_its_re
     let dir = station.app.join("mesh/target/release");
     std::fs::create_dir_all(&dir).unwrap();
     let launcher = dir.join("stillfail-station");
-    std::fs::copy(BUILT, &launcher).unwrap();
+    let cp_status = Command::new("/bin/cp").arg(BUILT).arg(&launcher).status().expect("cp launcher");
+    assert!(cp_status.success(), "cp launcher failed: {cp_status}");
     let mut command = Command::new(&launcher);
     command.env_remove("STILLFAIL_DATA").env_remove("STILLFAIL_NODE").env_remove("STILLFAIL_MB_READER").stdin(Stdio::null());
     let said = run(&mut command, &["heap", "--data", data]);
     assert_eq!(said["args"], serde_json::json!(["heap", "--data", data]));
 }
 
-/// Installs an executable script atomically via temp file + rename.
+/// Installs an executable script atomically via a short-lived child process so the parent test binary never holds a
+/// writable fd across concurrent `fork()` calls (preventing Linux `ETXTBSY`).
 fn write_exec_script(path: &Path, body: &str) {
+    use std::io::Write;
     static SCRIPT_SEQ: AtomicUsize = AtomicUsize::new(0);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
     let tmp = path.with_extension(format!("tmp-{}", SCRIPT_SEQ.fetch_add(1, Ordering::Relaxed)));
-    std::fs::write(&tmp, body).unwrap();
-    std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    std::fs::rename(&tmp, path).unwrap();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 0755 \"$1\" && mv \"$1\" \"$2\"", "sh"])
+        .arg(&tmp)
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn sh to write test script");
+    let write_err = child.stdin.take().unwrap().write_all(body.as_bytes()).err();
+    let status = child.wait().expect("wait sh writing test script");
+    assert!(status.success(), "write_exec_script failed for {}: {status} (write: {write_err:?})", path.display());
+    assert!(write_err.is_none(), "write_exec_script write failed for {}: {write_err:?}", path.display());
 }
 
 /// Installs tagged MB and Pion front stand-ins that append "<tag> <pid>" to `<data>/fronts-engines`.

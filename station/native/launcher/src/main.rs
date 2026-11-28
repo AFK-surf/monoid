@@ -650,9 +650,10 @@ pub(crate) mod tests {
             .stdin(Stdio::piped())
             .spawn()
             .expect("spawn sh to write test script");
-        child.stdin.take().unwrap().write_all(body.as_bytes()).expect("write script body");
+        let write_err = child.stdin.take().unwrap().write_all(body.as_bytes()).err();
         let status = child.wait().expect("wait sh writing test script");
-        assert!(status.success(), "write_test_executable failed for {}: {status}", path.display());
+        assert!(status.success(), "write_test_executable failed for {}: {status} (write: {write_err:?})", path.display());
+        assert!(write_err.is_none(), "write_test_executable write failed for {}: {write_err:?}", path.display());
     }
 
     #[cfg(unix)]
