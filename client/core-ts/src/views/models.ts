@@ -243,16 +243,18 @@ function profilesRunning(overview: J, runtime: string, m: string | null, current
 function profileLines(profiles: J[], runtime: string, m: string | null, current: string | null, now: number): J[] {
   return profiles.map((p) => {
     const id = str(get(p, "id")) ?? "";
+    const label = str(get(p, "label"));
+    const profileRuntime = str(get(p, "runtime"));
     const quota = quotaFor(get(p, "quota"), m ?? str(get(p, "model")));
     const spent = spentUntil(quota);
     const line: J = {
       id,
-      name: get(p, "name") ?? id,
+      name: str(get(p, "name")) ?? (label !== null && label !== "" ? label : id),
       current: id === current,
       spent: spent !== null ? spentView(spent, now) : null,
       efforts: profileEfforts(p, runtime, m),
       kind: get(get(p, "access"), "kind") ?? null,
-      runtime: get(p, "runtime") ?? null,
+      runtime: profileRuntime !== null && profileRuntime !== "" ? profileRuntime : null,
       quota: quota ?? null,
       quotaLine: quotaLine(quota),
     };

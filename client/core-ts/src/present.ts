@@ -1020,6 +1020,13 @@ export function profilePlanText(p: J, quota = legacyCodexQuota(p)): string {
 export function profile(p: J): J {
   if (!isObject(p)) return p;
   const o: J = { ...p };
+  const id = str(o.id) ?? "";
+  if (typeof o.id !== "string") o.id = id;
+  if (typeof o.name !== "string") {
+    const label = str(o.label);
+    o.name = label !== undefined && label !== "" ? label : id;
+  }
+  if (o.runtime === "") o.runtime = null;
   if (isObject(o.quota)) o.quota = legacyCodexQuota(o);
   if (get(o.access, "kind") === "env" && typeof get(o.access, "provider") === "string") o.access = { ...o.access, kind: "api-provider" };
   const blocked = get(o.quota, "state") === "blocked";
