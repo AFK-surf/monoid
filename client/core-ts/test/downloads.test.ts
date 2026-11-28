@@ -647,11 +647,17 @@ test("where a chat's file was saved is said while it is still there (在访达�
 test("download.saved also reports a saved drive file while it is still there and clears when version or file changes", async () => {
   const zip = bytesOf(3 * MB, 7);
   const mtime = 1_700_000_000_000;
-  const r = await rig(new Map(), new Map([["/docs|release.zip", { bytes: zip, mtime }]]));
+  const t = await started();
+  files(t.host, new Map(), new Set(), new Set(), {
+    files: new Map([["/docs\nrelease.zip", { bytes: zip, mtime }]]),
+    zips: new Map(),
+  });
+  const r = await watch(t);
   const asked = { station: ST, root: "/docs", path: "release.zip", size: zip.length, mtime };
   assert.deepEqual((await r.ask("download.saved", asked)).ok, { at: "" });
   const id = (await r.ask("download.start", { ...asked, name: "release.zip" })).ok.download.id;
-  await r.view();
+  const [d] = await r.view();
+  assert.equal(d.state, "ready");
   await r.ask("download.take", { id });
   const at = "/Users/lin/Downloads/release.zip";
   r.host.saved.set(at, zip);

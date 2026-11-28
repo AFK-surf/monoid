@@ -63,7 +63,11 @@ pub fn keeps_frame(c : @ui.Ctx) -> Unit {
         @hostapi.log("kept \{k.name}: \{at}")
         k.keep.end()
         if @hostapi.reveals_files() && at != "" {
-          toast_later(k.saved, action=reveal_words(), run=fn() { reveal_here(at, k.name) })
+          toast_later(k.saved, action=reveal_words(), run=fn() {
+            if !reveal_here_ok(at, k.name) {
+              forget_saved("", at)
+            }
+          })
         } else {
           toast_later(k.saved)
         }
@@ -193,12 +197,7 @@ pub fn drive_fetch(
 /// `bytes` kept as keep_bytes keeps them, asked of the host at once: from a press's handler outside any build (a node of
 /// the window's tree's), where there is no build to wait the end of.
 pub fn keep_now(name : String, mime : String, bytes : Bytes) -> Unit {
-  let way = keep_way_of(name)
-  let (saved, failed) = keep_words(way)
-  match @ui.keep(name, mime, bytes, way~) {
-    Some(k) => keepings.push({ keep: k, name, saved, failed, then: fn(_) {  } })
-    None => toast_later(failed)
-  }
+  keep_now_with(name, mime, bytes, fn(_) {  })
 }
 
 ///|

@@ -879,8 +879,8 @@ fn tab_tools_node(row : @view.View, src : Source, vw : Viewer, full : (() -> Uni
 
 ///|
 /// A file tab's keys in row `r` (tab_tools_node's, and the bar's over the whole window: viewer_tab_bar_tools): 预览 /
-/// 源码, the reader's 目录, 搜索, 排版 panels (scroll-to-bottom floats at the stage's bottom-right), 下载 and 全屏
-/// (`full`, where it is given), in `ink`, each `corner` round, their tips in `tips`.
+/// 源码, the reader's 目录, 搜索, 排版 panels (scroll-to-bottom floats at the stage's bottom-right), 在访达中显示 (when
+/// saved on this device), 下载 and 全屏 (`full`, where it is given), in `ink`, each `corner` round, their tips in `tips`.
 fn tab_keys_node(
   r : @view.View,
   src : Source,
@@ -1113,7 +1113,7 @@ fn tab_keys_node(
 
 ///|
 /// Which of a file's keys in the bar of a window of its own leaves it first where it has not the room (View::drops: 1
-/// first): 预览 / 源码 (the widest), then the reader's 排版, 搜索, 目录, then 标注图片, 复制, then 下载.
+/// first): 预览 / 源码 (the widest), then the reader's 排版, 搜索, 目录, then 标注图片, 复制, 在访达中显示, then 下载.
 let tab_keys_drop_source : Int = 1
 
 ///|

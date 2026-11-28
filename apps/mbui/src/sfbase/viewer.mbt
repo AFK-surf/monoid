@@ -3555,24 +3555,50 @@ pub fn Viewer::set_source(self : Viewer, on : Bool) -> Unit {
 let viewer_saved_at : @sf.LiveMap[Int, String] = @sf.LiveMap::new()
 
 ///|
+/// Plain mirror of `viewer_saved_at` so `viewer_saved_forget` scans open viewers without subscribing to every serial.
+let viewer_saved_paths : Map[Int, String] = Map([])
+
+///|
 let viewer_saved_checked : Map[Int, Bool] = Map([])
+
+///|
+fn viewer_saved_put(serial : Int, at : String) -> Unit {
+  viewer_saved_at[serial] = at
+  viewer_saved_paths[serial] = at
+}
 
 ///|
 fn viewer_saved_drop(serial : Int) -> Unit {
   viewer_saved_at.remove(serial)
+  viewer_saved_paths.remove(serial)
   viewer_saved_checked.remove(serial)
+}
+
+///|
+fn viewer_saved_forget(at : String) -> Unit {
+  let gone : Array[Int] = []
+  for serial, path in viewer_saved_paths {
+    if path == at {
+      gone.push(serial)
+    }
+  }
+  for serial in gone {
+    viewer_saved_at.remove(serial)
+    viewer_saved_paths.remove(serial)
+  }
 }
 
 ///|
 fn viewer_saved_reset() -> Unit {
   viewer_saved_at.clear()
+  viewer_saved_paths.clear()
   viewer_saved_checked.clear()
 }
 
 ///|
 fn Viewer::saved_key(self : Viewer) -> String {
   match self.drive {
-    Some(d) => saved_key_drive(d.station, d.root, d.path)
+    Some(d) => saved_key_drive(d.station, d.root, d.path, d.mtime)
     None =>
       if self.chat_file() {
         saved_key_chat(self.station, self.key, self.name)
@@ -3599,15 +3625,13 @@ pub fn Viewer::saved_path(self : Viewer) -> String {
 }
 
 ///|
+/// Record a path saved directly from in-memory preview bytes for this run (core downloads persist via `download.done`).
 fn Viewer::note_saved(self : Viewer, at : String) -> Unit {
   if at == "" {
     return
   }
-  viewer_saved_at[self.serial] = at
-  let key = self.saved_key()
-  if key != "" {
-    saved_paths[key] = at
-  }
+  viewer_saved_put(self.serial, at)
+  saved_paths_put(self.saved_key(), at)
 }
 
 ///|
@@ -3622,8 +3646,8 @@ fn Viewer::check_saved(self : Viewer, src : Source) -> Unit {
   }
   let serial = self.serial
   let apply = fn(at : String) {
-    if at != "" && viewer_saved_checked.contains(serial) && @signals.untracked(fn() { viewer_saved_at.get(serial).unwrap_or("") }) == "" {
-      viewer_saved_at[serial] = at
+    if at != "" && viewer_saved_checked.contains(serial) && !viewer_saved_paths.contains(serial) {
+      viewer_saved_put(serial, at)
     }
   }
   match self.drive {
@@ -3640,17 +3664,13 @@ fn Viewer::check_saved(self : Viewer, src : Source) -> Unit {
 }
 
 ///|
-/// Reveal this file in the system file manager; if missing since, clear the stale path so 下载 is offered again.
+/// Reveal this file in the system file manager; if missing since, clear all stale references so 下载 is offered again.
 pub fn Viewer::reveal_saved(self : Viewer) -> Unit {
   let at = @signals.untracked(fn() { self.saved_path() })
   if at == "" {
     return
   }
   if !reveal_here_ok(at, self.file.name) {
-    viewer_saved_at.remove(self.serial)
-    let key = self.saved_key()
-    if key != "" {
-      saved_paths.remove(key)
-    }
+    forget_saved(self.saved_key(), at)
   }
 }

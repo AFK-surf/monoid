@@ -25,6 +25,41 @@ let downloads : Downloads = { saving: {}, unread: 0 }
 let saved_paths : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 
 ///|
+/// Plain mirror of `saved_paths` for untracked cleanup in `forget_saved` without subscribing to every key.
+let saved_paths_raw : Map[String, String] = Map([])
+
+///|
+fn saved_paths_put(key : String, at : String) -> Unit {
+  if key == "" || at == "" {
+    return
+  }
+  saved_paths[key] = at
+  saved_paths_raw[key] = at
+}
+
+///|
+/// Clear a stale saved path from the global run map and from every open viewer holding `at`.
+fn forget_saved(key : String, at : String) -> Unit {
+  if key != "" {
+    saved_paths.remove(key)
+    saved_paths_raw.remove(key)
+  }
+  if at != "" {
+    let gone : Array[String] = []
+    for k, v in saved_paths_raw {
+      if v == at {
+        gone.push(k)
+      }
+    }
+    for k in gone {
+      saved_paths.remove(k)
+      saved_paths_raw.remove(k)
+    }
+    viewer_saved_forget(at)
+  }
+}
+
+///|
 fn saved_key_chat(station : String, key : String, name : String) -> String {
   if station == "" || key == "" || name == "" {
     ""
@@ -34,11 +69,11 @@ fn saved_key_chat(station : String, key : String, name : String) -> String {
 }
 
 ///|
-fn saved_key_drive(station : String, root : String, path : String) -> String {
+fn saved_key_drive(station : String, root : String, path : String, mtime : Double) -> String {
   if station == "" || root == "" {
     ""
   } else {
-    "drive\n" + station + "\n" + root + "\n" + path
+    "drive\n" + station + "\n" + root + "\n" + path + "\n" + mtime.to_int64().to_string()
   }
 }
 
@@ -48,6 +83,7 @@ pub fn downloads_reset() -> Unit {
   downloads.saving.clear()
   downloads.unread = 0
   saved_paths.clear()
+  saved_paths_raw.clear()
   viewer_saved_reset()
 }
 
@@ -238,16 +274,25 @@ fn take_ready(src : Source, listed : Array[Json]) -> Unit {
     // The station's stored name can have an upload timestamp; the core's title is the sender's filename.
     let title = text(d, "title")
     let (name, size) = (if title == "" { text(d, "name") } else { title }, number(d, "size"))
-    let saved_key = if flag(d, "zip") {
-      ""
-    } else if field(d, "root") is Some(_) {
-      saved_key_drive(text(d, "station"), text(d, "root"), text(d, "path"))
-    } else {
-      saved_key_chat(text(d, "station"), text(d, "key"), text(d, "name"))
-    }
+    let is_zip = flag(d, "zip")
+    let is_drive = field(d, "root") is Some(_)
+    let station = text(d, "station")
+    let key = text(d, "key")
+    let root = text(d, "root")
+    let path = text(d, "path")
+    let stored = text(d, "name")
     (src.call)("download.take", { "id": Json::string(id) }, fn(r) {
       match r {
-        Ok(a) if flag(Some(a), "taken") => save_download(src, id, name, size, saved_key)
+        Ok(a) if flag(Some(a), "taken") => {
+          let saved_key = if is_zip {
+            ""
+          } else if is_drive {
+            saved_key_drive(station, root, path, number(Some(a), "mtime"))
+          } else {
+            saved_key_chat(station, key, stored)
+          }
+          save_download(src, id, name, size, saved_key)
+        }
         // taken by another page: being saved by it
         Ok(_) => ()
         // (asked again as the list next says it is ready)
@@ -319,9 +364,7 @@ fn save_download(src : Source, id : String, name : String, size : Double, saved_
               then: fn(kept) {
                 match kept {
                   KeptAt(at) => {
-                    if at != "" && saved_key != "" {
-                      saved_paths[saved_key] = at
-                    }
+                    saved_paths_put(saved_key, at)
                     done(at)
                   }
                   _ => done("")
@@ -396,17 +439,12 @@ fn drive_local_path(root : String, path : String) -> String {
   if path == "" {
     return root
   }
-  let clean_root = if root.has_suffix("/") || root.has_suffix("\\") {
-    root.exact_view(end=root.length() - 1).to_owned()
-  } else {
-    root
-  }
   let clean_path = if path.has_prefix("/") || path.has_prefix("\\") {
     path.exact_view(start=1).to_owned()
   } else {
     path
   }
-  clean_root + "/" + clean_path
+  dv_absolute(root, clean_path)
 }
 
 ///|
@@ -442,8 +480,7 @@ pub fn drive_file_here(
 }
 
 ///|
-/// The file at `at` on this device shown in its folder (reveal_words); gone from there since, said so (`name`).
-/// Returns whether the host revealed it.
+/// Reveal `at` in the system file manager, toasting `revealGone` if missing; returns whether the host succeeded.
 pub fn reveal_here_ok(at : String, name : String) -> Bool {
   if @hostapi.reveal_file(at) {
     true
@@ -454,7 +491,7 @@ pub fn reveal_here_ok(at : String, name : String) -> Bool {
 }
 
 ///|
-/// The file at `at` on this device shown in its folder (reveal_words); gone from there since, said so (`name`).
+/// Fire-and-forget wrapper around `reveal_here_ok` for menu items that do not track local reveal state.
 pub fn reveal_here(at : String, name : String) -> Unit {
   reveal_here_ok(at, name) |> ignore
 }

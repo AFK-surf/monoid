@@ -556,7 +556,7 @@ test "downloads: unsupported file preview shows reveal button after download and
   assert_true(t.find("已保存到「下载」") is Some(_))
   // Toast action + tab toolbar icon + facts primary button all offer 在访达中显示
   let reveals = t.all(Button, label=finder)
-  assert_true(reveals.length() >= 2, msg="expected reveal buttons on preview and toast, got \{reveals.length()}")
+  assert_eq(reveals.length(), 3, msg="expected reveal buttons on toast, toolbar, and preview, got \{reveals.length()}")
   let faults = t.audit()
   assert_eq(faults, [], msg="audit faults: \{Repr(faults)}")
   // Dismiss toast by tapping the facts reveal button (not the toast's), verify reveal path
@@ -586,9 +586,57 @@ test "downloads: unsupported file preview shows reveal button after download and
   t2.tap(fx2, fy2)
   t2.run_for(@ui.move_most_ms)
   let btns = t2.all(Button, label=finder)
-  assert_true(btns.length() >= 1, msg="saved file should offer reveal on open")
+  assert_eq(btns.length(), 2, msg="saved file should offer reveal in toolbar and preview facts, got \{btns.length()}")
+  assert_eq(t2.audit(), [], msg="saved preview audit faults")
   let (bx, by, bw, bh) = btns[btns.length() - 1].rect
   t2.tap(bx + bw / 2.0, by + bh / 2.0)
   t2.frame()
   assert_eq(t2.revealed(), ["/Users/me/Downloads/发布包.zip"])
+
+  // 3) When the host cannot reveal files (e.g. phone/web), neither toast nor preview offers reveal.
+  new_run()
+  let calls3 : Array[(String, Json)] = []
+  let list3 : Array[Json] = []
+  let told3 = @signals.signal(0)
+  let src3 = downloads_src("chat-download", list3, calls3, told=told3)
+  let t3 = @ui.Tester::new(fn(c) { view(c, src3) }, tree=app_tree(src3), w=1280.0, h=800.0, platform=0)
+  t3.set_reveals(false)
+  open_fixture_mode("chat-download")
+  t3.run_for(@ui.move_most_ms)
+  let (fx3, fy3) = t3.locate("发布包.zip")[0]
+  t3.tap(fx3, fy3)
+  t3.run_for(@ui.move_most_ms)
+  list3.push(listed("发布包.zip", "ready", 4.0, 4.0, "已下载 · 4 B"))
+  told3.set(1)
+  t3.frame()
+  t3.frame()
+  list3.clear()
+  told3.set(2)
+  t3.run_for(@motion.presence_in_ms)
+  assert_true(t3.find("已保存到「下载」") is Some(_))
+  assert_eq(t3.all(Button, label=finder).length(), 0, msg="no reveal buttons when reveals_files is false")
+
+  // 4) An already-saved APK keeps 安装 primary with 在访达中显示 and 下载 below it, zero audit faults.
+  new_run()
+  let apk_base = fixture("chat-download")
+  let apk_src : Source = {
+    ..apk_base,
+    call: fn(name, params, done) {
+      if name == "download.saved" {
+        done(Ok({ "at": Json::string("/Users/me/Downloads/测试版.apk") }))
+      } else {
+        (apk_base.call)(name, params, done)
+      }
+    },
+  }
+  let t4 = @ui.Tester::new(fn(c) { view(c, apk_src) }, tree=app_tree(apk_src), w=1280.0, h=800.0, platform=0)
+  t4.set_reveals(true)
+  open_fixture_mode("chat-download")
+  t4.run_for(@ui.move_most_ms)
+  @sfbase.open_preview("ws1/st1", "s-c1", @sfbase.attachment_of({ "name": "测试版.apk", "path": "work/s-c1/测试版.apk", "size": 8192.0 }), beside=false)
+  t4.run_for(@ui.move_most_ms)
+  assert_true(t4.find(tr("android-chat.file.install")) is Some(_))
+  assert_eq(t4.all(Button, label=finder).length(), 2, msg="saved APK should show reveal in bar and preview facts")
+  assert_true(t4.all(Button, label=tr("web-main.preview.download")).length() >= 1, msg="saved APK should keep download button")
+  assert_eq(t4.audit(), [], msg="saved APK preview audit faults")
 }

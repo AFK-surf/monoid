@@ -572,7 +572,7 @@ export class Downloads {
       if (d === undefined || d.state !== "ready") return Effect.succeed({ taken: false });
       d.state = "saving";
       this.#invalidate();
-      return Effect.succeed({ taken: true });
+      return Effect.succeed({ taken: true, ...(d.from.kind === "drive" ? { mtime: d.from.mtime } : {}) });
     }
     if (c.action === "read") {
       // as its readers read it: what is kept answered, what is not fetched again and kept (`keep`)
