@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e9cce4b29](https://github.com/AFK-surf/monoid/commit/e9cce4b295dd7a29e79496d2e52f80bc534c8830) fix(pion-station): guard post-set symlink removes  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [56b2b329d](https://github.com/AFK-surf/monoid/commit/56b2b329dd3f057959a858178d9e32cb7b6cc66f) feat(station): add minimal failure-domain-isolated | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [a7544e848](https://github.com/AFK-surf/monoid/commit/a7544e848190386ca9c82a52097ae699ed76ca02) feat(pion-station): answer device reads on the rea | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [31c1967d6](https://github.com/AFK-surf/monoid/commit/31c1967d6f363067fbf6187e47725724d481b597) perf(pion-station): eliminate O(N^2) sync sorting, | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ccf241265](https://github.com/AFK-surf/monoid/commit/ccf2412654bb5419e3278000ff75894f5a7449f5) ci(mbui): speed up replay-build and app pkgs on re | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [30b830f89](https://github.com/AFK-surf/monoid/commit/30b830f89ea18f603d1536241d205dc38e760d3a) fix(cloud): ask a refresh and a session's logout o | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
 | [3f397069d](https://github.com/AFK-surf/monoid/commit/3f397069d32495b4c88172103591344ecedffc61) fix(core): clean up unsettled #pictures entry when | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.78 | 133.03 |
-| [fb10c35c5](https://github.com/AFK-surf/monoid/commit/fb10c35c5b4cff47e059b7ac160254c801d6b5e2) fix(web): prevent suspended CoreClient from reconn | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.7 | 136.01 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e9cce4b29](https://github.com/AFK-surf/monoid/commit/e9cce4b295dd7a29e79496d2e52f80bc534c8830) fix(pion-station): guard post-set symlink removes  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.08 |
 | [56b2b329d](https://github.com/AFK-surf/monoid/commit/56b2b329dd3f057959a858178d9e32cb7b6cc66f) feat(station): add minimal failure-domain-isolated | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.74 |
 | [a7544e848](https://github.com/AFK-surf/monoid/commit/a7544e848190386ca9c82a52097ae699ed76ca02) feat(pion-station): answer device reads on the rea | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.67 |
 | [31c1967d6](https://github.com/AFK-surf/monoid/commit/31c1967d6f363067fbf6187e47725724d481b597) perf(pion-station): eliminate O(N^2) sync sorting, | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.89 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ccf241265](https://github.com/AFK-surf/monoid/commit/ccf2412654bb5419e3278000ff75894f5a7449f5) ci(mbui): speed up replay-build and app pkgs on re | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.59 |
 | [30b830f89](https://github.com/AFK-surf/monoid/commit/30b830f89ea18f603d1536241d205dc38e760d3a) fix(cloud): ask a refresh and a session's logout o | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.67 |
 | [3f397069d](https://github.com/AFK-surf/monoid/commit/3f397069d32495b4c88172103591344ecedffc61) fix(core): clean up unsettled #pictures entry when | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 58 |
-| [fb10c35c5](https://github.com/AFK-surf/monoid/commit/fb10c35c5b4cff47e059b7ac160254c801d6b5e2) fix(web): prevent suspended CoreClient from reconn | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.62 |
