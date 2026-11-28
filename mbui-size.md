@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [df641787c](https://github.com/AFK-surf/monoid/commit/df641787cef5213b627b09cce6a26535e7589ad4) feat(ui,mbui): add liquid glass chat bubble with c | 2.75 | 3.73 | 15.48 | 38.59 | 59.74 | 33.82 | 69.24 | 104.78 | 131.49 |
 | [ee517d01d](https://github.com/AFK-surf/monoid/commit/ee517d01d5c267046e898c2b7ef86f0a1be1491b) feat(pion/station-main): implement Accounts quota, | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.86 | 132.28 |
 | [2961ca8fb](https://github.com/AFK-surf/monoid/commit/2961ca8fb81ec357c67736f9d590b9696b3c66d9) feat(station): add Pion inbound peer RPCs for sess | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.86 | 132.28 |
 | [fc39f6f94](https://github.com/AFK-surf/monoid/commit/fc39f6f94d95a86acb3779b82920e5a736b261b1) fix(station): let go of left subagent transcripts  | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.86 | 132.28 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f63964755](https://github.com/AFK-surf/monoid/commit/f63964755b57017d891c9d6527821d2243a70c2f) fix(core): guard missing profile name and empty ru | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
 | [1716f7bf6](https://github.com/AFK-surf/monoid/commit/1716f7bf6814b902915335c2b50a7f2ef0d5f700) feat(station-main): wire updates.install/wait, cop | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
 | [76a2d2766](https://github.com/AFK-surf/monoid/commit/76a2d27662fc179e5453cfea5da4ebfbd5294013) fix(ui): tighten swipe axis lock and delay touch p | 2.75 | 3.72 | 15.44 | 38.52 | 59.58 | 33.77 | 69.06 | 103.86 | 132.08 |
-| [991b129c3](https://github.com/AFK-surf/monoid/commit/991b129c3bffe8991470b2dfe4d2efd50fc393e8) refactor(mbui): use named ShareChatKey, explicit l | 2.74 | 3.72 | 15.43 | 38.52 | 59.57 | 33.77 | 69.06 | 103.91 | 126.11 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [df641787c](https://github.com/AFK-surf/monoid/commit/df641787cef5213b627b09cce6a26535e7589ad4) feat(ui,mbui): add liquid glass chat bubble with c | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.84 |
 | [ee517d01d](https://github.com/AFK-surf/monoid/commit/ee517d01d5c267046e898c2b7ef86f0a1be1491b) feat(pion/station-main): implement Accounts quota, | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.61 |
 | [2961ca8fb](https://github.com/AFK-surf/monoid/commit/2961ca8fb81ec357c67736f9d590b9696b3c66d9) feat(station): add Pion inbound peer RPCs for sess | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.95 |
 | [fc39f6f94](https://github.com/AFK-surf/monoid/commit/fc39f6f94d95a86acb3779b82920e5a736b261b1) fix(station): let go of left subagent transcripts  | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.89 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f63964755](https://github.com/AFK-surf/monoid/commit/f63964755b57017d891c9d6527821d2243a70c2f) fix(core): guard missing profile name and empty ru | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.79 |
 | [1716f7bf6](https://github.com/AFK-surf/monoid/commit/1716f7bf6814b902915335c2b50a7f2ef0d5f700) feat(station-main): wire updates.install/wait, cop | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.59 |
 | [76a2d2766](https://github.com/AFK-surf/monoid/commit/76a2d27662fc179e5453cfea5da4ebfbd5294013) fix(ui): tighten swipe axis lock and delay touch p | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.74 |
-| [991b129c3](https://github.com/AFK-surf/monoid/commit/991b129c3bffe8991470b2dfe4d2efd50fc393e8) refactor(mbui): use named ShareChatKey, explicit l | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.74 |
