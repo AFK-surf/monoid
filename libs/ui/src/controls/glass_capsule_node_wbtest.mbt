@@ -190,8 +190,7 @@ test "viewer_bar_node uses progressive scroll edge and floating adaptive liquid 
     let bare_text_count = t.drawn_instances().filter(fn(a) { a.length() >= 60 && a[5] == 7.0 && a[23] < 0.0 }).length()
     let cap_text_count = t.drawn_instances().filter(fn(a) { a.length() >= 60 && a[5] == 7.0 && a[23] > 0.0 }).length()
     let scroll_edge_count = t.drawn_glass().filter(fn(g) { g.4 == 5 }).length()
-    // `back_node` uses intentional optical 6pt/12pt icon-label padding which triggers rule 4 under solid hairline border.
-    let audits = t.audit().filter(fn(a) { !(solid && a.has_prefix("rule 4:")) })
+    let audits = t.audit()
     assert_eq(
       (
         dark,

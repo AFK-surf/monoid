@@ -29,16 +29,17 @@ fn viewer_bars_at_once(n : @view.View) -> Bool {
 
 ///|
 /// The bar across the top in `parent` (a layer over the viewer's, all of its room): a progressive blur soft scroll-edge
-/// backdrop, 45 high under the room's top (`top`: a tablet's status bar); the way back first as a 32pt full-capsule
-/// liquid glass pill (16pt radius: `back`'s words after the chevron, `went` as it is pressed), clear of the system's
-/// window buttons on the left or of rounded window corners (`window_corner_past`); `name` and `meta` under it in the
-/// middle, as wide as they are, where the file is (`title`, none: "") its tip while the pointer is over them; what
-/// `tools` makes in the 36pt full-capsule liquid glass pill (18pt radius, concentric 16pt inner tool corner) at its
-/// end, clear of the app's own window buttons or of rounded window corners (`window_corner_past`). There while
-/// `hidden` holds not (gone up its height and faded over 240 ms, eased out, from where it is at the moment it is told,
-/// and back so; at once with motion reduced or where its viewer says so: viewer_bars_at_once), as far in as `shown`
-/// says of the node as it is drawn (the viewer's fade). A press on it where nothing of it takes one is its own, moving
-/// the window while it has none of the system's title bar (the app's own top row). Its tips in `tips`. The bar's node.
+/// backdrop, 45 high under the room's top (`top`: a tablet's status bar); the way back first as a 36pt circular liquid
+/// glass button (18pt radius: centered chevron, `back` as its accessible label and hover tooltip, `went` as it is
+/// pressed), clear of the system's window buttons on the left or of rounded window corners (`window_corner_past`);
+/// `name` and `meta` under it in the middle, as wide as they are, where the file is (`title`, none: "") its tip while
+/// the pointer is over them; what `tools` makes in the 36pt full-capsule liquid glass pill (18pt radius, concentric
+/// 16pt inner tool corner) at its end, clear of the app's own window buttons or of rounded window corners
+/// (`window_corner_past`). There while `hidden` holds not (gone up its height and faded over 240 ms, eased out, from
+/// where it is at the moment it is told, and back so; at once with motion reduced or where its viewer says so:
+/// viewer_bars_at_once), as far in as `shown` says of the node as it is drawn (the viewer's fade). A press on it where
+/// nothing of it takes one is its own, moving the window while it has none of the system's title bar (the app's own top
+/// row). Its tips in `tips`. The bar's node.
 #callsite(autofill(loc))
 pub fn viewer_bar_node(
   parent : @view.View,
@@ -117,13 +118,13 @@ pub fn viewer_bar_node(
           .basis(By(fn() { if held() { None } else { Some(dmax(0.0, right_edge() - left_edge())) } }))
           .grow(By(fn() { if held() { 0.0 } else { 1.0 } }))
           // (short of room, what it was given for the other side's buttons given back first, before the name is cut;
-          // a way back in it keeps room for its chevron + short label so the middle title pill truncates first)
+          // a way back in it keeps room for its circular 36pt chevron button so the middle title pill truncates first)
           .shrink(By(fn() { if held() || back() != "" { 1.0 } else { viewer_side_gives } }))
-          .min_width(By(fn() { Some(if back() != "" { 72.0 } else { 0.0 }) }))
+          .min_width(By(fn() { Some(if back() != "" { bar_back_side } else { 0.0 }) }))
           |> ignore
           // (no way back where there is nowhere to go back to: a page alone in a window of its own, whose window's own
           // close closes it; its room kept, the name in the middle as ever)
-          start.show(fn() { back() != "" }, fn(k) { back_node(k, back, ink, went) |> ignore })
+          start.show(fn() { back() != "" }, fn(k) { back_node(k, back, ink, went, tips) |> ignore })
         })
         |> ignore
         row.pick(at_once=true, held, fn(slot, is_held) {
@@ -301,9 +302,14 @@ fn bar_start_in() -> Double {
 }
 
 ///|
-/// The corner radius of the bar's way back: a full 16pt capsule (half its 32pt `S8` height) on every platform.
+/// Side length of the bar's circular way back: 36pt, matching the 36pt right tools pill and middle title capsule.
+let bar_back_side : Double = tool_side + 2.0 * viewer_tools_pad
+
+///|
+/// The corner radius of the bar's way back: a full 18pt circle (half its 36pt side) on every platform, matching
+/// `bar_tools_pill_corner`.
 fn bar_back_corner() -> Double {
-  @ui.Space::px(S8) / 2.0
+  bar_back_side / 2.0
 }
 
 ///|
@@ -363,9 +369,9 @@ fn viewer_bar_pill_solid_edge(k : ViewerInk) -> (Double, Int64) {
 }
 
 ///|
-/// The way back in `parent`: 32 high full 16pt capsule (`bar_back_corner`), 6 before the 20×20 chevron (concentric
-/// with the 16pt left semicircle) and 12 after the words; the chevron and `words` in the ink's own, its hover ground
-/// where the hand is on it (or the keyboard's focus shows); `went` as it is pressed, at the press's moment. Read out a
+/// The way back in `parent`: circular 36pt Liquid Glass button (`bar_back_side`, 18pt radius) holding the centered
+/// 20×20 chevron in the ink's own, its hover ground where the hand is on it (or the keyboard's focus shows), with
+/// `words` as its accessible label and hover tooltip; `went` as it is pressed, at the press's moment. Read out a
 /// button, by its words.
 #callsite(autofill(loc))
 fn back_node(
@@ -373,6 +379,7 @@ fn back_node(
   words : () -> String,
   ink : () -> ViewerInk,
   went : () -> Unit,
+  tips : TipLayer,
   loc~ : SourceLoc,
 ) -> @view.View {
   @headless.button(made_for=loc, parent, words, fn(_) { went() }, fn(v, b) {
@@ -389,13 +396,12 @@ fn back_node(
     }
     v
     .row(Is(true))
+    .lies_along(Is(Middle))
     .lines_up(Is(Some(Middle)))
-    .height(Is(Some(@ui.Space::px(S8))))
-    .padding(Is((@ui.Space::px(S1_5), 0.0, @ui.Space::px(S3), 0.0)))
-    .gap(Is(@ui.Space::px(S0_5)))
+    .width(Is(Some(bar_back_side)))
+    .height(Is(Some(bar_back_side)))
     .radius(By(bar_back_corner))
-    .shrink(Is(1.0))
-    .min_width(Is(Some(0.0)))
+    .shrink(Is(0.0))
     |> ignore
     @glass.liquid_capsule_decorate(
       v,
@@ -417,16 +423,7 @@ fn back_node(
       |> ignore
     })
     |> ignore
-    v.box(fn(w) {
-      w
-      .words(By(words))
-      .words_look(By(fn() { bar_words(Ui, L6, 400) }))
-      .ink(By(fn() { ink().ink }))
-      .shrink(Is(1.0))
-      .min_width(Is(Some(0.0)))
-      |> ignore
-    })
-    |> ignore
+    tip_node(tips, v, words, side=Bottom) |> ignore
   })
 }
 
