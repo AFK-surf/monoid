@@ -3451,6 +3451,7 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within? : Bool = false) -> Unit
       return
     }
     n.flex.dirty = true
+    n.flex.pre_gen = -1
     // (in what lays out alone, laid out as big as it was asked before: laid out again from it, nothing above it)
     if stop_alone {
       // (once a pass however much under it is marked: what is made in it marks each node it makes)

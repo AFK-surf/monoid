@@ -229,7 +229,7 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
         })
         for o in items {
           if o != i {
-            across = across + @flex.measured_width(self.nodes[o].flex, 0.0 / 0.0) + side(o)
+            across = across + self.measured_width_of(self.nodes[o].flex, 0.0 / 0.0) + side(o)
           }
         }
         across = across + pt(ps.gap_col_kind(), ps.gap_col_value()) * (items.length() - 1).to_double()
@@ -237,7 +237,7 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     }
     i = p
   }
-  @flex.measured_height(self.nodes[at].flex, dmax(0.0, w - across))
+  self.measured_height_of(self.nodes[at].flex, dmax(0.0, w - across))
 }
 
 ///|
@@ -344,8 +344,10 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
       let n = self.nodes[i]
       n.flex.dirty = true
       n.flex.cache_gen = -1
+      n.flex.pre_gen = -1
       i = n.parent
     }
+    self.ox_invalidate()
     self.room_marks = self.room_marks + 1
     return
   }

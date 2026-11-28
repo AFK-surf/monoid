@@ -301,6 +301,7 @@ fn touch(node : Node) -> Unit {
       node.cache_n = 0
       node.p_ok = false
       node.dirty = false
+      node.pre_gen = -1
       // (where its first line is, as its measure tells it again: first_line_at)
       node.first_baseline = undef
       node.first_line_mid = undef
@@ -320,6 +321,11 @@ let out_b : Ref[Double] = { val: 0.0 }
 ///|
 /// Whether the current compute() reuses what nodes kept from the last.
 let reusing : Ref[Bool] = { val: false }
+
+///|
+/// Whitebox test switch to force the `layout_flex` `pre` fast path off for slow-path parity checks.
+// kept across runs: whitebox test-only toggle, always restored to true before test return
+let pre_enabled : Ref[Bool] = { val: true }
 
 ///|
 /// Device pixels a point the current compute() places nodes on (its `grid`), 0: anywhere; the last one's, before.
@@ -1376,16 +1382,32 @@ fn layout_flex(
   } else {
     (flow, [], [])
   }
+  let init_flow_len = flow.length()
   // laid out at the height it was measured to come to before that height
   // was known (in this compute, at this width), nothing in it depending on
   // it: its items where that measure put them
   let pre = node.pre
-  let fast = perform &&
+  let mut fast = perform &&
+    pre_enabled.val &&
+    !node.dirty &&
     node.pre_gen == generation.val &&
+    pre.length() >= 5 &&
     known(w0) &&
     w0 == pre.unsafe_get(0) &&
     known(h0) &&
-    h0 == pre.unsafe_get(2)
+    h0 == pre.unsafe_get(2) &&
+    init_flow_len.to_double() == pre.unsafe_get(4)
+  if fast {
+    let mut flow_count = 0
+    for c in flow {
+      if c.style.position != Absolute {
+        flow_count = flow_count + 1
+      }
+    }
+    if flow_count.to_double() != pre.unsafe_get(3) || pre.length() < 5 + flow_count * 4 {
+      fast = false
+    }
+  }
   let mut fh = 0.0
   // (holding nothing but what comes from none or goes to none: as much less of its padding top and foot as that is not
   // there, Style's gone_empty)
@@ -1409,7 +1431,7 @@ fn layout_flex(
       pool.aligns.unsafe_set(k, Auto)
       pool.count = k + 1
       let i = k * ITEM
-      let p = 3 + k * 4
+      let p = 5 + k * 4
       let f = pool.f
       f.unsafe_set(i + MAIN, pre.unsafe_get(p))
       f.unsafe_set(i + CROSS, pre.unsafe_get(p + 1))
@@ -1437,6 +1459,7 @@ fn layout_flex(
     // (and whether an item's cross size or column main size depends on this container's height once known)
     let mut cross_by_height = false
     let mut col_by_height = false
+    let mut any_neg_col_margin = false
     let mut any_baseline = false
     let mut any_fits = false
     // (an item on its way along this row: Style's come_across, its gap below)
@@ -1455,6 +1478,7 @@ fn layout_flex(
           c.cache_n = 0
           c.p_ok = false
           c.dirty = false
+          c.pre_gen = -1
         }
       }
       let cb = match c.box_memo {
@@ -1525,6 +1549,9 @@ fn layout_flex(
       }
       if !row && (cs.basis_k >= LEN_PCT || cs.grow > 0.0) {
         col_by_height = true
+      }
+      if !row && (cb.mar_t < 0.0 || cb.mar_b < 0.0) {
+        any_neg_col_margin = true
       }
       // (along a row, with what it holds where it is never narrower than that: row_item_min)
       let min_main = if row { row_item_min(c, cb, cb_w, cb_h) } else { cb.min_h }
@@ -1752,6 +1779,8 @@ fn layout_flex(
     // resolve flexible lengths, line by line
     let mut max_line_main = 0.0
     let mut single_line_hyp = 0.0
+    let mut single_line_gaps = 0.0
+    let mut single_line_items_hyp = 0.0
     for ln in lines {
       let n = ln.end - ln.start
       let gaps = if comes {
@@ -1798,6 +1827,8 @@ fn layout_flex(
         items_hyp = items_hyp + hyp + margin
       }
       single_line_hyp = sum_hyp
+      single_line_gaps = gaps
+      single_line_items_hyp = items_hyp
       // the main size to fill: the container's, or the space available when
       // the content would overflow it
       let mut space = inner_main
@@ -2125,7 +2156,9 @@ fn layout_flex(
         s.come_k = 1.0 - gone_cut
       }
     }
-    let can_pre = !perform &&
+    let can_pre = pre_enabled.val &&
+      !perform &&
+      flow.length() == init_flow_len &&
       s.wrap == NoWrap &&
       known(w0) &&
       !known(h0) &&
@@ -2145,10 +2178,13 @@ fn layout_flex(
         fmax(fh - pbh, 0.0) == cross_size
       } else {
         !col_by_height &&
+        !any_neg_col_margin &&
+        gap_main >= 0.0 &&
         s.gap_row_k < LEN_PCT &&
         single_line_hyp == main_size &&
         (s.overflow == Scroll || !known(avail_inner_h) || avail_inner_h >= main_size) &&
-        fmax(fh - pbh, 0.0) == main_size
+        fmax(fh - pbh, 0.0) == main_size &&
+        fmax(fh - pbh, 0.0) - single_line_gaps == single_line_items_hyp
       })
     if can_pre {
       // measured before its height was known, and nothing in it depends on
@@ -2156,20 +2192,23 @@ fn layout_flex(
       // where they are now (lines, sizes and positions alike: its one line's
       // size is that height's content box, as here), so they are kept
       // for that layout (the fast path above)
-      // (its unsafe_get / unsafe_set within the 3 + 4 × count it has)
-      let pre = if pre.length() >= 3 + count * 4 {
+      // (its unsafe_get / unsafe_set within the 5 + 4 × count it has)
+      let need = 5 + count * 4
+      let pre = if pre.length() >= need {
         pre
       } else {
-        let a = Array::make(3 + count * 4, 0.0)
+        let a = Array::make(need, 0.0)
         node.pre = a
         a
       }
       pre.unsafe_set(0, w0)
       pre.unsafe_set(1, fw)
       pre.unsafe_set(2, fh)
+      pre.unsafe_set(3, count.to_double())
+      pre.unsafe_set(4, init_flow_len.to_double())
       for k in 0..<count {
         let i = k * ITEM
-        let j = 3 + k * 4
+        let j = 5 + k * 4
         pre.unsafe_set(j, f.unsafe_get(i + MAIN))
         pre.unsafe_set(j + 1, f.unsafe_get(i + CROSS))
         pre.unsafe_set(j + 2, f.unsafe_get(i + MAIN_POS))

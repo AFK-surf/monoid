@@ -239,7 +239,7 @@ test "perf_aux: kids_seek_seen tracks dynamic View::says and said_pass" {
 }
 
 ///|
-test "perf_aux: memoized estimate_origin_x exact parity with reference" {
+test "perf_aux: memoized estimate_origin_x matches reference within floating-point tolerance" {
   let show_sig = @signals.signal(true)
   let pad_sig = @signals.signal(12.0)
   let scroll_x = Ref(0.0)
@@ -346,5 +346,100 @@ test "perf_aux: memoized estimate_origin_x exact parity with reference" {
     }
   }
 
+  // Non-binary decimals (0.1 / 0.2 / 0.3): root-to-leaf vs leaf-to-root addition stays within 1e-12.
+  let dec_leaf = Ref(-1)
+  let dec_tree = Tree::new(fn(root) {
+    root.width(Is(Some(100.0))).height(Is(Some(100.0))).padding(Is((0.3, 0.0, 0.0, 0.0))) |> ignore
+    root.box(fn(p) {
+      p.padding(Is((0.2, 0.0, 0.0, 0.0))) |> ignore
+      p.box(fn(c) {
+        dec_leaf.val = c.at
+        c.margin(Is((0.1, 0.0, 0.0, 0.0))) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let dec_got = dec_tree.estimate_origin_x_with_aux(dec_tree.perf_aux(), dec_leaf.val)
+  let dec_want = ref_estimate_origin_x(dec_tree, dec_leaf.val)
+  assert_true((dec_got - dec_want).abs() <= 1.0e-12)
+  dec_tree.dispose()
+
+  tree.dispose()
+}
+
+///|
+test "perf_aux: measured_height_of outside compute invalidates layout_mark_epoch (counterexamples a & b)" {
+  let text_l1 = @signals.signal("short")
+  let text_l2 = @signals.signal("a")
+  let p_at = Ref(-1)
+  let l1_at = Ref(-1)
+  let l2_at = Ref(-1)
+  let tree = Tree::new(
+    measure=fn(s, _look, _max_w, _scale) { (100.0, (s.length() * 10).to_double()) },
+    fn(root) {
+      root.width(Is(Some(200.0))).height(Is(Some(400.0))) |> ignore
+      root.box(fn(p) {
+        p_at.val = p.at
+        p.box(fn(l1) {
+          l1_at.val = l1.at
+          l1.words(By(fn() { text_l1.get() })) |> ignore
+        }) |> ignore
+        p.box(fn(l2) {
+          l2_at.val = l2.at
+          l2.words(By(fn() { text_l2.get() })) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+  )
+  // Initial layout so P has p_ok=true.
+  tree.frame(200.0, 400.0, now=0.0) |> ignore
+  // Second frame with no changes so P takes p_ok skip on a newer generation.
+  tree.frame(200.0, 400.0, now=16.0) |> ignore
+
+  // Counterexample a: mark L1 dirty -> measure P outside compute (clears P/L1 dirty & caches h1) -> mutate L1 again -> layout must recompute h2.
+  text_l1.set("123456") // h=60
+  tree.pull()
+  let h1 = tree.measured_height_of(tree.nodes[p_at.val].flex, 200.0)
+  assert_eq(h1, 70.0) // 60 + 10
+  text_l1.set("1234567890") // h=100
+  tree.frame(200.0, 400.0, now=32.0) |> ignore
+  assert_eq(tree.nodes[l1_at.val].flex.height, 100.0)
+  assert_eq(tree.nodes[p_at.val].flex.height, 110.0)
+
+  // Counterexample b: mark L1 dirty -> measure P outside compute (clears P dirty) -> mark NEVER-marked sibling L2 -> P must be marked dirty too.
+  text_l1.set("12345678") // h=80
+  tree.pull()
+  let _ = tree.measured_height_of(tree.nodes[p_at.val].flex, 200.0)
+  text_l2.set("12345") // h=50
+  tree.frame(200.0, 400.0, now=48.0) |> ignore
+  assert_eq(tree.nodes[l2_at.val].flex.height, 50.0)
+  assert_eq(tree.nodes[p_at.val].flex.height, 130.0)
+
+  tree.dispose()
+}
+
+///|
+test "perf_aux: room_marked_at invalidates ox_rev and pre_gen" {
+  let pad_left = Ref(10.0)
+  let child_at = Ref(-1)
+  let room_at = Ref(-1)
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(300.0))).height(Is(Some(300.0))) |> ignore
+    root.box(fn(r) {
+      room_at.val = r.at
+      r.box(fn(c) {
+        child_at.val = c.at
+        c.padding(Is((pad_left.val, 0.0, 0.0, 0.0))) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let ox_before = tree.estimate_origin_x_with_aux(tree.perf_aux(), child_at.val)
+  let rev_before = tree.perf_aux().ox_rev
+  tree.nodes[child_at.val].flex.pre_gen = 999
+  tree.rooming = room_at.val
+  tree.room_marked_at(child_at.val)
+  tree.rooming = -1
+  assert_eq(tree.nodes[child_at.val].flex.pre_gen, -1)
+  assert_true(tree.perf_aux().ox_rev > rev_before)
+  let _ = ox_before
   tree.dispose()
 }

@@ -135,6 +135,31 @@ fn ensure_ox_slot(epochs : Array[Int], vals : Array[Double], idx : Int) -> Unit 
 }
 
 ///|
+fn Tree::ox_invalidate(self : Tree) -> Unit {
+  match self.perf_aux_opt() {
+    Some(aux) => aux.ox_rev = aux.ox_rev + 1
+    None => ()
+  }
+}
+
+///|
+/// Run `@flex.measured_height` and invalidate `layout_mark_epoch` because `size_node -> touch`
+/// clears `dirty = false` outside `@flex.compute` without advancing `@flex.computes()`.
+fn Tree::measured_height_of(self : Tree, node : @flex.Node, width : Double) -> Double {
+  let h = @flex.measured_height(node, width)
+  self.layout_marks_invalidate()
+  h
+}
+
+///|
+/// Run `@flex.measured_width` and invalidate `layout_mark_epoch` for the same reason as `measured_height_of`.
+fn Tree::measured_width_of(self : Tree, node : @flex.Node, height : Double) -> Double {
+  let w = @flex.measured_width(node, height)
+  self.layout_marks_invalidate()
+  w
+}
+
+///|
 fn Tree::layout_marks_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
