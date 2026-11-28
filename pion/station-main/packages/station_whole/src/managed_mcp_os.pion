@@ -579,17 +579,12 @@ fn host_matches_no_proxy(host : String, port : String, no_proxy_raw : String) ->
     }
     if entry_host.starts_with("*.") {
       let base = entry_host.slice(2, entry_host.length())
-      if base.length() > 0 && (host == base || host.ends_with("." + base)) {
+      if base.length() > 0 && host.ends_with("." + base) {
         return true
       }
     } else if entry_host.starts_with(".") {
       let base = entry_host.slice(1, entry_host.length())
       if base.length() > 0 && (host == base || host.ends_with("." + base)) {
-        return true
-      }
-    } else if entry_host.starts_with("*") {
-      let suffix = entry_host.slice(1, entry_host.length())
-      if suffix.length() > 0 && host.ends_with(suffix) {
         return true
       }
     } else if host == entry_host {
@@ -2726,13 +2721,14 @@ pub fn ManagedMcpRuntime::drain_kills_with_hub(
   self : ManagedMcpRuntime,
   hub : EdgeMuxHub,
   max_ms : Int64 = 500L,
+  on_shell_mux_done : Option[(host_shim::ShellDone, Int64) -> Bool] = None,
 ) -> Int {
   let mut finalized = 0
-  let start = host_shim::now_ms()
+  let start = (hub.now_fn)()
   let limit = start + (if max_ms > 0L { max_ms } else { 1L })
-  while (self.pending_kills.length() > 0 || self.delete_mux_calls.length() > 0) && host_shim::now_ms() < limit {
+  while (self.pending_kills.length() > 0 || self.delete_mux_calls.length() > 0) && (hub.now_fn)() < limit {
     let _ = hub.pump_one(20L)
-    let now = host_shim::now_ms()
+    let now = (hub.now_fn)()
     let _ = hub.drain_deferred_sys(fn(ev_id : Int64, payload : Bytes) -> Bool {
       if is_managed_mcp_event(ev_id) {
         match station_sys::decode_sys_event(payload) {
@@ -2745,6 +2741,20 @@ pub fn ManagedMcpRuntime::drain_kills_with_hub(
     })
     let _ = hub.drain_deferred_done(fn(tok : builders_core::MuxToken, done : host_shim::ShellDone) -> Bool {
       self.handle_role_done(tok, done, now)
+    })
+    let _ = hub.drain_shell_mux_done(fn(done : host_shim::ShellDone) -> Bool {
+      match on_shell_mux_done {
+        Some(f) => if f(done, now) { return true }
+        None => ()
+      }
+      if self.delete_mux_calls.contains(done.id) {
+        return self.handle_role_done(
+          builders_core::MuxToken::Tagged(0, MANAGED_MCP_TOK_DELETE_OPEN, 0L),
+          done,
+          now,
+        )
+      }
+      false
     })
     finalized = finalized + self.tick(now)
   }

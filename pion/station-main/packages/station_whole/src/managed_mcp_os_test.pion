@@ -932,3 +932,106 @@ test "w17e4a R4: peer_eof deferred cancel hook, unexpected stdio exit SIGTERM->S
     panic("DELETE completion must close opened stream handle 502")
   }
 }
+
+test "w17e4a R5: drain_kills_with_hub drains shell_mux_inbox DELETE 204 to stream.close + Node 24 NO_PROXY edge cases" {
+  // 1. Node 24 NO_PROXY edge cases:
+  //    - `*.example.invalid` matches subdomains ONLY (NOT apex `example.invalid`)
+  //    - `*example.invalid` does NOT match subdomains or suffix hosts
+  //    - `.example.invalid:8443` matches port 8443 ONLY (does NOT bypass default port 443 subdomains)
+  let p_wild = [("HTTPS_PROXY", "http://proxy.local:8080"), ("NO_PROXY", "*.example.invalid")]
+  if resolve_mcp_proxy("https://sub.example.invalid/mcp", p_wild) != None {
+    panic("*.example.invalid must bypass subdomains")
+  }
+  if resolve_mcp_proxy("https://example.invalid/mcp", p_wild) != Some("http://proxy.local:8080") {
+    panic("*.example.invalid MUST NOT bypass apex example.invalid")
+  }
+  let p_star_nodot = [("HTTPS_PROXY", "http://proxy.local:8080"), ("NO_PROXY", "*example.invalid")]
+  if resolve_mcp_proxy("https://sub.example.invalid/mcp", p_star_nodot) != Some("http://proxy.local:8080") {
+    panic("*example.invalid MUST NOT bypass subdomains")
+  }
+  if resolve_mcp_proxy("https://fooexample.invalid/mcp", p_star_nodot) != Some("http://proxy.local:8080") {
+    panic("*example.invalid MUST NOT bypass suffix hosts")
+  }
+  let p_dot_port = [("HTTPS_PROXY", "http://proxy.local:8080"), ("NO_PROXY", ".example.invalid:8443")]
+  if resolve_mcp_proxy("https://sub.example.invalid/mcp", p_dot_port) != Some("http://proxy.local:8080") {
+    panic(".example.invalid:8443 MUST NOT bypass port 443 subdomains")
+  }
+  if resolve_mcp_proxy("https://sub.example.invalid:8443/mcp", p_dot_port) != None {
+    panic(".example.invalid:8443 must bypass port 8443 subdomains")
+  }
+
+  // 2. Shutdown `drain_kills_with_hub` consumes `shell_mux_inbox` ShellDone (id < EDGE_MUX_CALL_ID_BASE)
+  //    and dispatches real role completion -> `stream.close` without timing out or cancelling!
+  let (h, io) = MockMcpHarness::new()
+  let rt = ManagedMcpRuntime::new(io)
+  let cfg = base_codec::json_obj([
+    (
+      "mcpServers",
+      base_codec::json_obj([
+        (
+          "http_del",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("http")),
+            ("url", base_codec::json_str("https://remote.example/mcp")),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  rt.start(cfg, 1000L)
+  let init_tok = h.stream_opens[0].0
+  let _ = rt.handle_role_done(
+    init_tok,
+    mock_shell_done_ok("{\"id\":801,\"status\":200,\"headers\":[[\"mcp-session-id\",\"sid-r5\"],[\"content-type\",\"application/json\"]]}", None),
+    1050L,
+  )
+  rt.shutdown(1100L)
+  if rt.delete_mux_calls.length() != 1 {
+    panic("expected 1 in-flight DELETE after shutdown")
+  }
+  let del_cid = rt.delete_mux_calls.keys()[0]
+  let mut delivered_once = false
+  let mock_transport = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, _op : String, _json : String, _body : Option[Bytes]) -> Unit {},
+    call_sync: fn(_op : String, _json : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_f : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1110L },
+    wall_ms: fn() -> Int64 { 1110L },
+    wait: fn(_timeout_ms : Int64) -> Option[host_shim::HostEvent] {
+      if !delivered_once {
+        delivered_once = true
+        return Some(
+          host_shim::HostEvent::ShellDone(
+            host_shim::ShellDone::{
+              id: del_cid,
+              json: "{\"id\":901,\"status\":204,\"headers\":[]}",
+              bytes: None,
+              error: "",
+            },
+          ),
+        )
+      }
+      None
+    },
+  }
+  let hub = EdgeMuxHub::from_transport(mock_transport)
+  let _ = rt.drain_kills_with_hub(hub, max_ms=50L)
+  if rt.delete_mux_calls.length() != 0 {
+    panic("drain_kills_with_hub must drain DELETE completion from shell_mux_inbox")
+  }
+  let mut closed_901 = false
+  for i in 0..<h.stream_closes.length() {
+    if h.stream_closes[i] == 901 {
+      closed_901 = true
+    }
+  }
+  if !closed_901 {
+    panic("DELETE 204 via shell_mux_inbox must trigger stream.close(901)")
+  }
+  for i in 0..<h.cancelled_calls.length() {
+    if h.cancelled_calls[i] == del_cid {
+      panic("completed DELETE call MUST NOT be cancelled on timeout")
+    }
+  }
+}
