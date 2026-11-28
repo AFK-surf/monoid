@@ -31,19 +31,28 @@ export class LeafLinks {
     if(at<1){if(trace)trace.stage="skip:addr";return undefined;}
     const state=this.#held.get(endpoint)?.get(address.slice(0,at));
     if(!state){if(trace)trace.stage="skip:no-state";return undefined;}
-    if(trace)trace.ingress=state.link.conn.remoteId().slice(0,8);
+    const ingress=state.link.conn.remoteId();
+    if(trace)trace.ingress=ingress.slice(0,8);
     if(!state.config){if(trace)trace.stage="skip:no-config";return undefined;}
     if(state.link.closed()!==null){if(trace)trace.stage="skip:closed";return undefined;}
     const target=address.slice(at+1);
-    if(target===state.link.conn.remoteId()){if(trace)trace.stage="skip:self";return undefined;}
+    if(target===ingress){if(trace)trace.stage="skip:self";return undefined;}
     // A target without a descriptor here is dialled as before, not through this
     // station: an older station, one enrolled but not yet in the lock, one not
     // protected, or one this station has not yet heard of from the cloud. This
     // station grants no access and may not refuse a device's dial to another
     // (the lock guards against stations): the TLS endpoint key and the core's
-    // own lock rules authenticate the target. A descriptor-bearing peer always
-    // attaches, and a signing or policy failure there is never downgraded.
-    if(!state.config.peers.some(p=>hex(new Uint8Array(p.binding.endpoint))===target)){if(trace)trace.stage="skip:no-peer";return undefined;}
+    // own lock rules authenticate the target. A descriptor-bearing peer in the
+    // active policy lane always attaches, and a signing or policy failure there
+    // is never downgraded.
+    const peer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===target);
+    if(!peer){if(trace)trace.stage="skip:no-peer";return undefined;}
+    const issuer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ingress);
+    if(!issuer?.binding.transit || !sameBytes(peer.binding.policy,issuer.binding.policy)
+      || (state.descriptor!==null && !sameBytes(peer.binding.policy,state.descriptor.binding.policy))){
+      if(trace)trace.stage="skip:policy-lane";
+      return undefined;
+    }
     const lockAt=trace?.now();
     if(trace){trace.stage="lock";if(state.lockHolder)trace.heldBy=state.lockHolder;}
     return yield* state.lock.withPermits(1)(Effect.gen({self:this},function*(){
@@ -57,6 +66,15 @@ export class LeafLinks {
         if(trace)trace.stage="configure";
         state.descriptor=yield* native(state.endpoint.meshConfigure!({...state.config,transit:false}));
         if(trace&&cfgAt!==undefined)trace.configureMs=Math.max(0,trace.now()-cfgAt);
+      }
+      const latestPeer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===target);
+      if(!latestPeer){if(trace)trace.stage="skip:no-peer";return undefined;}
+      const latestIssuer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ingress);
+      if(!latestIssuer?.binding.transit
+        || !sameBytes(latestIssuer.binding.policy,state.descriptor.binding.policy)
+        || !sameBytes(latestPeer.binding.policy,state.descriptor.binding.policy)){
+        if(trace)trace.stage="skip:policy-lane";
+        return undefined;
       }
       return yield* this.#attach(state,target,trace);
     }).pipe(Effect.ensuring(Effect.sync(()=>{state.lockHolder=null;}))));
@@ -119,7 +137,9 @@ export class LeafLinks {
             if(!config || typeof config.scope!=="string" || !/^[0-9a-f]{64}$/i.test(config.scope)
               || !Array.isArray(config.peers) || config.peers.length>=256
               || config.peers.some(p=>!Array.isArray(p?.binding?.endpoint) || p.binding.endpoint.length!==32
-                || p.binding.endpoint.some(b=>!Number.isInteger(b) || b<0 || b>255))
+                || p.binding.endpoint.some(b=>!Number.isInteger(b) || b<0 || b>255)
+                || !Array.isArray(p?.binding?.policy) || p.binding.policy.length!==32
+                || p.binding.policy.some(b=>!Number.isInteger(b) || b<0 || b>255))
               || !Array.isArray(config.relayUrls) || config.relayUrls.length>32 || config.relayUrls.some(url=>typeof url!=="string"))return yield* Effect.fail(error("invalid leaf config"));
             if(config.stations!==undefined && (!Array.isArray(config.stations) || config.stations.length>256 || config.stations.some(n=>typeof n!=="string" || !/^[0-9a-f]{64}$/.test(n))))return yield* Effect.fail(error("invalid leaf station roster"));
             yield* state.lock.withPermits(1)(Effect.gen({self:this},function*(){
@@ -135,16 +155,19 @@ export class LeafLinks {
               if(!descriptor)return;
               for(const [target,attachment] of [...state.attachments]){
                 const issuer=config.peers.find(p=>sameBytes(p.binding.endpoint,attachment.issuer.endpoint))?.binding;
-                const targetPresent=config.peers.some(p=>hex(new Uint8Array(p.binding.endpoint))===target);
+                const targetPeer=config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===target)?.binding;
+                const inLane=!!issuer?.transit && !!targetPeer
+                  && sameBytes(issuer.policy,descriptor.binding.policy)
+                  && sameBytes(targetPeer.policy,descriptor.binding.policy);
                 const valid=previous?.scope===config.scope && sameBytes(attachment.policy,descriptor.binding.policy)
-                  && issuer?.generation===attachment.issuer.generation && sameBytes(issuer.neighbor,attachment.issuer.neighbor)
-                  && issuer.transit && targetPresent
+                  && inLane
+                  && issuer.generation===attachment.issuer.generation && sameBytes(issuer.neighbor,attachment.issuer.neighbor)
                   && (config.credentialExpiresUnixMs===undefined || config.credentialExpiresUnixMs===attachment.expires_unix_ms);
                 if(valid)continue;
                 state.lockHolder=`follow:detach:${target.slice(0,8)}`;
                 if(previous)yield* native(state.endpoint.meshDetachLeaf!({scope:previous.scope,attachmentId:attachment.id}));
                 state.attachments.delete(target);
-                if(targetPresent && issuer){
+                if(inLane){
                   state.lockHolder=`follow:attach:${target.slice(0,8)}`;
                   yield* this.#attach(state,target);
                 }
