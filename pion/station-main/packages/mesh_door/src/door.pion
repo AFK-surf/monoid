@@ -117,9 +117,23 @@ pub fn DoorConn::new(
   }
 }
 
+pub fn DoorConn::is_awaiting_hello(self : DoorConn) -> Bool {
+  match self.phase {
+    DoorPhase::AwaitingHello => true
+    _ => false
+  }
+}
+
 pub fn DoorConn::is_open(self : DoorConn) -> Bool {
   match self.phase {
     DoorPhase::Open => true
+    _ => false
+  }
+}
+
+pub fn DoorConn::is_refused_or_ending(self : DoorConn) -> Bool {
+  match self.phase {
+    DoorPhase::RefusedPendingClose(_, _, _, _) | DoorPhase::EndingPendingClose(_, _, _, _) => true
     _ => false
   }
 }

@@ -5168,3 +5168,130 @@ rl.on("line", (line) => {
   assert.equal(isAlive(stdioPid), false, `mock stdio child PID ${stdioPid} survived daemon shutdown!`);
   void httpDeleteCalled;
 });
+
+test("Wave 17G-1: stillfail/admin/1 0-RTT early stream replay, out-of-order control detection, hello/renew fields, and real BUILD version", async () => {
+  const bin = resolvePionBinary();
+  const addon = resolveMeshAddon();
+  const base = freshDir("w17g1");
+  const data = join(base, "data");
+  const drive = join(base, "drive");
+  const appDir = join(base, "app");
+  mkdirSync(drive, { recursive: true });
+  mkdirSync(appDir, { recursive: true });
+  writeFileSync(join(appDir, "BUILD"), "13999\n");
+
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const ep = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(ep);
+  const ws = "ws_w17g1_0rtt";
+  seedWholeDataDir(data, stSeed, stationId, ep.id(), drive, ws, grantKeys, "https://cloud.test");
+  const cloudJsonPath = join(data, "mesh", "cloud.json");
+  const seededCloud = JSON.parse(readFileSync(cloudJsonPath, "utf8"));
+  seededCloud.name = "W17G1-Station";
+  seededCloud.peers = [];
+  writeFileSync(cloudJsonPath, JSON.stringify(seededCloud), { mode: 0o600 });
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expSec = nowSec + 3600;
+  const jwt = signMemberJwt({
+    ws,
+    device: ep.id(),
+    sub: "u-w17g1",
+    email: "w17g1@example.com",
+    name: "W17G1 Tester",
+    role: "owner",
+    iat: nowSec - 10,
+    exp: expSec,
+    sid: "sid-w17g1",
+  });
+
+  const wd = startWholeDaemon(bin, data, {}, ["--app", appDir]);
+  const readyMsg = await until("w17g1 daemon ready", () => wd.messages.find((m) => m.ready === true));
+  assert.equal(readyMsg.version, "0.1.13999", `launcher ready must report real BUILD version, got: ${JSON.stringify(readyMsg)}`);
+  const meshAddr = await until("w17g1 mesh bound", () => wd.meshAddr());
+
+  // 1. 0-RTT pipelining: send hello on control stream and immediately open /status + half-open /events WITHOUT awaiting hello reply!
+  const conn1 = await ep.connect({ id: stationId, relays: [], ips: [meshAddr] }, ADMIN_ALPN);
+  const ctrl1 = await conn1.openBi();
+  const sStatus = await conn1.openBi();
+  const sEvents = await conn1.openBi();
+  await Promise.all([
+    writeLine(ctrl1, { credential: jwt }),
+    (async () => {
+      await writeLine(sStatus, { method: "GET", path: "/status", headers: {} });
+      await sStatus.finish();
+    })(),
+    writeLine(sEvents, { method: "GET", path: "/events", headers: {} }),
+  ]);
+
+  const ctrl1Reader = new Reader(ctrl1);
+  const hello1 = await ctrl1Reader.line();
+  assert.equal(hello1?.ok, true, `0-RTT hello failed: ${JSON.stringify(hello1)}`);
+  assert.equal(hello1?.station, "W17G1-Station", `expected station name in hello: ${JSON.stringify(hello1)}`);
+  assert.equal(hello1?.expires_at, expSec, `expected expires_at in hello: ${JSON.stringify(hello1)}`);
+
+  const statusReader = new Reader(sStatus);
+  const statusHead = await statusReader.line();
+  assert.equal(statusHead?.status, 200, `0-RTT /status must succeed with 200, got: ${JSON.stringify(statusHead)}`);
+  const hdrs = (statusHead?.headers ?? {}) as Record<string, string>;
+  const buildHeader = hdrs["stillfail-build"] ?? hdrs["Stillfail-Build"] ?? hdrs["x-stillfail-build"];
+  assert.equal(buildHeader, "0.1.13999", `stillfail-build header must report real BUILD version, got headers: ${JSON.stringify(hdrs)}`);
+
+  const eventsReader = new Reader(sEvents);
+  const eventsHead = await eventsReader.line();
+  assert.equal(eventsHead?.status, 200, `0-RTT /events SSE must succeed with 200 (not reset), got: ${JSON.stringify(eventsHead)}`);
+
+  // Renew on control stream must also include expires_at and station name
+  await writeLine(ctrl1, { credential: jwt });
+  const renew1 = await ctrl1Reader.line();
+  assert.equal(renew1?.ok, true, `renew failed: ${JSON.stringify(renew1)}`);
+  assert.equal(renew1?.expires_at, expSec, `renew missing expires_at: ${JSON.stringify(renew1)}`);
+  assert.equal(renew1?.station, "W17G1-Station", `renew missing station name: ${JSON.stringify(renew1)}`);
+
+  await conn1.close(0, "done");
+
+  // 2. Out-of-order stream arrival: request stream opens & sends head+EOF BEFORE control stream even opens!
+  const conn2 = await ep.connect({ id: stationId, relays: [], ips: [meshAddr] }, ADMIN_ALPN);
+  const earlyReq = await conn2.openBi();
+  await writeLine(earlyReq, { method: "GET", path: "/status", headers: {} });
+  await earlyReq.finish();
+  await new Promise((r) => setTimeout(r, 60));
+  const ctrl2 = await conn2.openBi();
+  await writeLine(ctrl2, { credential: jwt });
+  const ctrl2Reader = new Reader(ctrl2);
+  const hello2 = await ctrl2Reader.line();
+  assert.equal(hello2?.ok, true, `out-of-order hello failed: ${JSON.stringify(hello2)}`);
+  const earlyReader = new Reader(earlyReq);
+  const earlyHead = await earlyReader.line();
+  assert.equal(earlyHead?.status, 200, `out-of-order early /status must replay with 200, got: ${JSON.stringify(earlyHead)}`);
+  await conn2.close(0, "done");
+
+  // 3. 0-RTT auth refusal: early request stream must be reset/closed cleanly without hanging
+  const conn3 = await ep.connect({ id: stationId, relays: [], ips: [meshAddr] }, ADMIN_ALPN);
+  const earlyBad = await conn3.openBi();
+  await writeLine(earlyBad, { method: "GET", path: "/status", headers: {} });
+  await earlyBad.finish();
+  const ctrl3 = await conn3.openBi();
+  await writeLine(ctrl3, { credential: "not.a.valid.jwt" });
+  const ctrl3Reader = new Reader(ctrl3);
+  const badReply = await ctrl3Reader.line();
+  assert.ok(typeof badReply?.error === "string" && badReply.error.length > 0, `expected refusal error: ${JSON.stringify(badReply)}`);
+  let earlyBadClosed = false;
+  try {
+    const r = new Reader(earlyBad);
+    const line = await r.line();
+    if (line === null) earlyBadClosed = true;
+  } catch {
+    earlyBadClosed = true;
+  }
+  assert.equal(earlyBadClosed, true, "early request stream must be reset/closed on hello refusal");
+  await conn3.close(0, "done");
+
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
+});

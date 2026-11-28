@@ -132,6 +132,36 @@ pub fn ServeEndpoint::member_of(self : ServeEndpoint, conn_id : Int64) -> Option
   self.members.get(conn_id)
 }
 
+pub fn ServeEndpoint::is_member_awaiting_hello(self : ServeEndpoint, conn_id : Int64) -> Bool {
+  match self.doors.get(conn_id) {
+    Some(d) => d.is_awaiting_hello()
+    None => false
+  }
+}
+
+pub fn ServeEndpoint::is_member_open(self : ServeEndpoint, conn_id : Int64) -> Bool {
+  match self.doors.get(conn_id) {
+    Some(d) => d.is_open()
+    None => false
+  }
+}
+
+/// Signal EOF on a member connection's control stream.
+pub fn ServeEndpoint::eof_member_control(
+  self : ServeEndpoint,
+  conn_id : Int64,
+) -> Array[mesh_door::DoorAction] {
+  let door = match self.doors.get(conn_id) {
+    Some(d) => d
+    None => return []
+  }
+  let acts = door.eof_control()
+  if door.is_closed() {
+    self.accept.mark_handler_closed(conn_id)
+  }
+  acts
+}
+
 /// Process control-stream bytes for a member connection using caller-provided admit/renew callbacks.
 /// Renew failures returning `MemberRenewResult::SoftError` reply `{error}` without closing the connection.
 pub fn ServeEndpoint::feed_member_control(
