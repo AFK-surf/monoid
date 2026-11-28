@@ -1349,8 +1349,8 @@ fn the_moonbit_station_s_commands_are_its_own_with_the_same_arguments_and_its_re
     let dir = station.app.join("mesh/target/release");
     std::fs::create_dir_all(&dir).unwrap();
     let launcher = dir.join("stillfail-station");
-    let cp_status = Command::new("/bin/cp").arg(BUILT).arg(&launcher).status().expect("cp launcher");
-    assert!(cp_status.success(), "cp launcher failed: {cp_status}");
+    let cp = output(Command::new("/bin/cp").arg(BUILT).arg(&launcher));
+    assert!(cp.status.success(), "cp launcher failed: {}", cp.status);
     let mut command = Command::new(&launcher);
     command.env_remove("STILLFAIL_DATA").env_remove("STILLFAIL_NODE").env_remove("STILLFAIL_MB_READER").stdin(Stdio::null());
     let said = run(&mut command, &["heap", "--data", data]);
@@ -1358,7 +1358,8 @@ fn the_moonbit_station_s_commands_are_its_own_with_the_same_arguments_and_its_re
 }
 
 /// Installs an executable script atomically via a short-lived child process so the parent test binary never holds a
-/// writable fd across concurrent `fork()` calls (preventing Linux `ETXTBSY`).
+/// writable fd across concurrent `fork()` calls (preventing Linux `ETXTBSY`). Spawns via `spawn()` so `FORKS`
+/// protects concurrent macOS socket creation from inheriting listening fds.
 fn write_exec_script(path: &Path, body: &str) {
     use std::io::Write;
     static SCRIPT_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -1366,13 +1367,12 @@ fn write_exec_script(path: &Path, body: &str) {
         std::fs::create_dir_all(parent).unwrap();
     }
     let tmp = path.with_extension(format!("tmp-{}", SCRIPT_SEQ.fetch_add(1, Ordering::Relaxed)));
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", "cat > \"$1\" && chmod 0755 \"$1\" && mv \"$1\" \"$2\"", "sh"])
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "cat > \"$1\" && chmod 0755 \"$1\" && mv \"$1\" \"$2\"", "sh"])
         .arg(&tmp)
         .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("spawn sh to write test script");
+        .stdin(Stdio::piped());
+    let mut child = spawn(&mut cmd);
     let write_err = child.stdin.take().unwrap().write_all(body.as_bytes()).err();
     let status = child.wait().expect("wait sh writing test script");
     assert!(status.success(), "write_exec_script failed for {}: {status} (write: {write_err:?})", path.display());

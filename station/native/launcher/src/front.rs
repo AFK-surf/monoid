@@ -2237,6 +2237,7 @@ mod engine_tests {
     use std::time::{Duration, Instant};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    /// Serializes engine tests that exercise process-global probe caches and timeout backoff state.
     static EXEC_LOCK: Mutex<()> = Mutex::new(());
 
     fn select_requested_engine(
