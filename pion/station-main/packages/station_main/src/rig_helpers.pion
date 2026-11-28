@@ -1620,23 +1620,35 @@ pub fn dispatch_rig_peer_rpc_ext(
       if !(remote.fs.mkdir_p)(blobs_dir) {
         return Err("failed to create sync staging directory")
       }
+      let (actual_obj, actual_entries) = files_map_to_json_and_entries(actual_map)
+      let (base_obj, base_entries) = files_map_to_json_and_entries(base_map)
+      if !(remote.fs.write_file_mode)(actual_path, base_codec::json_stringify(actual_obj).to_bytes(), 384, false) {
+        remote.evict_sync_entries_cache(sync_dir)
+        let _ = (remote.fs.remove_dir_all)(sync_dir)
+        return Err("failed to write sync actual.json")
+      }
+      if !(remote.fs.write_file_mode)(base_path, base_codec::json_stringify(base_obj).to_bytes(), 384, false) {
+        remote.evict_sync_entries_cache(sync_dir)
+        let _ = (remote.fs.remove_dir_all)(sync_dir)
+        return Err("failed to write sync base.json")
+      }
+      if !(remote.fs.write_file_mode)(plan_path, Bytes::new(0), 384, false) {
+        remote.evict_sync_entries_cache(sync_dir)
+        let _ = (remote.fs.remove_dir_all)(sync_dir)
+        return Err("failed to write sync plan.jsonl")
+      }
       let st_json = base_codec::json_stringify(base_codec::json_obj([
         ("id", base_codec::json_str(sid)),
         ("key", base_codec::json_str(rec.key)),
         ("version", base_codec::json_int(prev_version)),
       ]))
       if !(remote.fs.write_file_mode)(state_path, st_json.to_bytes(), 384, false) {
+        remote.evict_sync_entries_cache(sync_dir)
+        let _ = (remote.fs.remove_dir_all)(sync_dir)
         return Err("failed to write sync state.json")
       }
-      let (actual_obj, actual_entries) = files_map_to_json_and_entries(actual_map)
-      let (base_obj, base_entries) = files_map_to_json_and_entries(base_map)
-      if (remote.fs.write_file_mode)(actual_path, base_codec::json_stringify(actual_obj).to_bytes(), 384, false) {
-        remote.put_sync_entries_cache(sync_dir, sid, "actual", actual_entries)
-      }
-      if (remote.fs.write_file_mode)(base_path, base_codec::json_stringify(base_obj).to_bytes(), 384, false) {
-        remote.put_sync_entries_cache(sync_dir, sid, "base", base_entries)
-      }
-      let _ = (remote.fs.write_file_mode)(plan_path, Bytes::new(0), 384, false)
+      remote.put_sync_entries_cache(sync_dir, sid, "actual", actual_entries)
+      remote.put_sync_entries_cache(sync_dir, sid, "base", base_entries)
       return Ok(reply_json(base_codec::json_obj([
         ("key", base_codec::json_str(rec.key)),
         ("id", base_codec::json_str(sid)),
@@ -1833,17 +1845,20 @@ pub fn dispatch_rig_peer_rpc_ext(
       }
       let plan_raw = match (remote.fs.read_file)(plan_path) {
         Some(s) => s
-        None => ""
+        None => return Err("failed to read sync plan")
       }
       let plan_lines = plan_raw.split("\n")
       // Phase 1: load `base.json` and scan live mirror on disk (streaming Git SHA-1, O(1) RAM)
       // to enforce MB conflict protection (`dirsync.mbt:520-542`) and stage all sets on disk (`<sync>/stage`).
       let base_map : Map[String, base_codec::Json] = match (remote.fs.read_file)(base_path) {
         Some(braw) => match base_codec::json_parse(braw) {
-          base_codec::JsonParseResult::Ok(bj) => parse_files_map_from_json(bj)
-          _ => Map::new()
+          base_codec::JsonParseResult::Ok(bj) => match bj {
+            base_codec::Json::Obj(_) | base_codec::Json::Arr(_) => parse_files_map_from_json(bj)
+            _ => return Err("corrupt sync base manifest")
+          }
+          _ => return Err("corrupt sync base manifest")
         }
-        None => Map::new()
+        None => return Err("failed to read sync base manifest")
       }
       let current_map : Map[String, base_codec::Json] = Map::new()
       scan_mirror_files_map(remote.fs, hooks, mirror_dir, "", current_map)
