@@ -1,0 +1,1468 @@
+// Wave 17F-2: Daemon-level inbound Peer RPC handlers for:
+// - `session.*`, `search.query`, `skill.read`, `memory.*`, `outflow.read`, `comma.read`, `comma.say`
+//   (delegating to `station_whole::handle_whole_peer_sessions_rpc`)
+// - `vault.*`: `vault.capabilities`, `vault.revoke`, `vault.run`, `vault.capture`, `vault.used`, `vault.done`
+// - `connect.*`: `connect.holds`, `connect.moved`, `connect.call`, `connect.list`, `connect.take`, `connect.bots`, `connect.route`
+// - `login.*`: `login.call`, `login.told`
+//
+// Disjoint `event_id` range reserved for Wave 17F-2: `18L << 32 .. 19L << 32`.
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "station_connects"
+import "station_devices"
+import "station_mesh"
+import "station_sys"
+import "station_vault"
+import "station_whole"
+
+pub let PEER_VAULT_EV_BASE : Int64 = 18L << 32
+pub let PEER_VAULT_EV_END : Int64 = 19L << 32
+let PEER_VAULT_MAX_OUTPUT : Int = 262144
+
+/// Unified composite ownership key `(peer, ws, id)` for all inbound/away Vault state.
+pub fn pi_vault_key(peer : String, ws : String, id : String) -> String {
+  peer + "\u{0000}" + ws + "\u{0000}" + id
+}
+
+/// Active incoming Vault run record keyed strictly by `(peer, ws, id)`.
+pub struct PeerVaultRun {
+  pub peer : String
+  pub ws : String
+  pub id : String
+  pub session : String
+  pub grant_id : String
+  pub mut revoked : Bool
+  pub mut used : Bool
+  pub mut expires_sec : Int64
+}
+
+/// Termination state machine for active `vault.run` / `vault.capture` process groups.
+/// Once in `Terminating` or `ForceKilling`, `SIGKILL` to the process group is ALWAYS issued
+/// before closing the native process handle — even if the lead process exits early!
+pub enum VaultTermState {
+  Running
+  Terminating(Int64) // sigkill_at_ms
+  ForceKilling(Int64) // settle_at_ms
+}
+
+pub fn pi_vault_needs_pgid_sigkill(term : VaultTermState, sigkill_sent : Bool) -> Bool {
+  if sigkill_sent {
+    return false
+  }
+  match term {
+    VaultTermState::Running => false
+    VaultTermState::Terminating(_) => true
+    VaultTermState::ForceKilling(_) => true
+  }
+}
+
+/// Trim any incomplete trailing UTF-8 sequence from a byte buffer sliced at `max_bytes`.
+fn pi_utf8_trim_bytes_end(bs : Bytes) -> Bytes {
+  let n = bs.length()
+  if n == 0 {
+    return bs
+  }
+  // Walk back over at most 3 trailing continuation bytes (`10xxxxxx`) to find the lead byte.
+  let mut start = n - 1
+  while start > 0 && (bs[start].to_int() & 0xC0) == 0x80 && (n - start) < 4 {
+    start = start - 1
+  }
+  let lead = bs[start].to_int() & 0xFF
+  let need = if lead < 0x80 {
+    1
+  } else if (lead & 0xE0) == 0xC0 {
+    2
+  } else if (lead & 0xF0) == 0xE0 {
+    3
+  } else if (lead & 0xF8) == 0xF0 {
+    4
+  } else {
+    // Stray continuation byte / invalid lead at cut boundary
+    return bs
+  }
+  let have = n - start
+  if have >= need {
+    return bs
+  }
+  let out = Bytes::new(start)
+  for i in 0..<start {
+    out[i] = bs[i]
+  }
+  out
+}
+
+/// UTF-8 codepoint-safe byte truncation (never splits a multi-byte UTF-8 sequence mid-codepoint).
+pub fn pi_utf8_truncate(s : String, max_bytes : Int) -> (String, Bool) {
+  if max_bytes <= 0 {
+    return ("", s.length() > 0)
+  }
+  if s.length() <= max_bytes {
+    return (s, false)
+  }
+  let bs = s.to_bytes()
+  let cut_bs = Bytes::new(max_bytes)
+  for i in 0..<max_bytes {
+    cut_bs[i] = bs[i]
+  }
+  (pi_utf8_trim_bytes_end(cut_bs).to_string(), true)
+}
+
+/// Streaming scrub-before-truncate output cap wrapping `station_vault::Scrubber`.
+/// Accumulates raw scrubbed `Bytes` as a strictly contiguous prefix: once `max_len` is reached,
+/// `cut` becomes `true` and ALL subsequent bytes are discarded (never letting smaller later chars
+/// fill leftover bytes). UTF-8 boundary trimming runs once at `finish()`.
+pub struct VaultOutputCap {
+  scrubber : station_vault::Scrubber
+  chunks : Array[Bytes]
+  mut kept_len : Int
+  pub mut cut : Bool
+  pub max_len : Int
+}
+
+pub fn VaultOutputCap::new(secrets : Array[String], max_len : Int) -> VaultOutputCap {
+  VaultOutputCap::{
+    scrubber: station_vault::Scrubber::new(secrets),
+    chunks: [],
+    kept_len: 0,
+    cut: false,
+    max_len: max_len,
+  }
+}
+
+fn pi_vault_cap_append(buf : VaultOutputCap, chunk : Bytes) -> Unit {
+  if chunk.length() == 0 {
+    return
+  }
+  if buf.cut || buf.kept_len >= buf.max_len {
+    buf.cut = true
+    return
+  }
+  let room = buf.max_len - buf.kept_len
+  if chunk.length() <= room {
+    buf.chunks.push(chunk)
+    buf.kept_len = buf.kept_len + chunk.length()
+  } else {
+    let part = Bytes::new(room)
+    for i in 0..<room {
+      part[i] = chunk[i]
+    }
+    buf.chunks.push(part)
+    buf.kept_len = buf.max_len
+    buf.cut = true
+  }
+}
+
+pub fn pi_vault_buf_push(buf : VaultOutputCap, chunk : Bytes) -> Unit {
+  if chunk.length() == 0 {
+    return
+  }
+  let scrubbed = buf.scrubber.push(chunk)
+  pi_vault_cap_append(buf, scrubbed)
+}
+
+pub fn pi_vault_buf_finish(buf : VaultOutputCap) -> (String, Bool) {
+  let tail = buf.scrubber.end()
+  pi_vault_cap_append(buf, tail)
+  let total = Bytes::new(buf.kept_len)
+  let mut pos = 0
+  for i in 0..<buf.chunks.length() {
+    let c = buf.chunks[i]
+    for j in 0..<c.length() {
+      total[pos + j] = c[j]
+    }
+    pos = pos + c.length()
+  }
+  let final_bytes = if buf.cut { pi_utf8_trim_bytes_end(total) } else { total }
+  (final_bytes.to_string(), buf.cut)
+}
+
+struct IncomingVaultProc {
+  id : String
+  peer : String
+  ws : String
+  is_capture : Bool
+  proc : station_sys::ChildProcess
+  deadline_ms : Int64
+  mut expires_ms : Int64
+  out_buf : VaultOutputCap
+  err_buf : VaultOutputCap
+  mut timed_out : Bool
+  mut term : VaultTermState
+  mut sigkill_sent : Bool
+  mut abandoned : Bool
+  mut exited : Bool
+  mut exit_code : Int
+  mut exit_signal : Int
+  mut exit_signal_name : String
+  mut stdout_eof : Bool
+  mut stderr_eof : Bool
+}
+
+pub struct AwayVaultEntry {
+  pub peer : String
+  pub ws : String
+  pub until_sec : Int64
+}
+
+pub struct PeerLoginStarter {
+  pub peer : String
+  pub ws : String
+  pub session : String
+}
+
+pub struct PeerInboundState {
+  pub vault_runs : Map[String, PeerVaultRun]
+  vault_procs : Map[Int64, IncomingVaultProc]
+  pub vault_away : Map[String, AwayVaultEntry]
+  pub told_bots : Map[String, Array[String]]
+  pub login_starters : Map[String, PeerLoginStarter]
+  pub remote_logins : Map[String, Bool]
+  mut next_ev_id : Int64
+}
+
+pub fn PeerInboundState::new() -> PeerInboundState {
+  PeerInboundState::{
+    vault_runs: Map::new(),
+    vault_procs: Map::new(),
+    vault_away: Map::new(),
+    told_bots: Map::new(),
+    login_starters: Map::new(),
+    remote_logins: Map::new(),
+    next_ev_id: PEER_VAULT_EV_BASE,
+  }
+}
+
+pub fn PeerInboundState::shutdown(self : PeerInboundState) -> Unit {
+  let keys = self.vault_procs.keys()
+  for i in 0..<keys.length() {
+    match self.vault_procs.get(keys[i]) {
+      Some(vp) => {
+        let _ = vp.proc.kill(9, true)
+        let _ = vp.proc.close()
+      }
+      None => ()
+    }
+  }
+  self.vault_procs.clear()
+}
+
+fn pi_str(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn pi_opt_str(j : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+}
+
+fn pi_bool(j : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+fn pi_i64(j : base_codec::Json, key : String, fallback : Int64) -> Int64 {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => fallback
+  }
+}
+
+fn pi_opt_i64(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+pub fn pi_parse_known_connect(req : base_codec::Json, here_station : String) -> Option[(String, String, String)] {
+  // Returns `Some((orig_id, origin_station, local_id))`
+  match base_codec::json_get(req, "connect") {
+    Some(c) => {
+      let id = pi_str(c, "id")
+      let origin = pi_str(c, "origin")
+      if id.length() == 0 || origin.length() == 0 {
+        return None
+      }
+      let local_id = if origin == here_station { id } else { id + "@" + origin }
+      Some((id, origin, local_id))
+    }
+    None => None
+  }
+}
+
+/// Pure helper: check whether `cfg.connects` configures `local_id` in workspace `ws`.
+pub fn pi_config_holds_connect(
+  cfg : base_codec::Json,
+  home_ws : String,
+  ws : String,
+  local_id : String,
+) -> Bool {
+  match base_codec::json_get(cfg, "connects") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        let c = items[i]
+        let cid = pi_str(c, "id")
+        if cid != local_id { continue }
+        let cws = match pi_opt_str(c, "workspace") { Some(w) => w, None => home_ws }
+        if cws == ws {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+/// Pure helper: check whether a connect is routed (Slack or Feishu and not single-session).
+pub fn pi_is_routed_connect(config_surface : String, single : Bool) -> Bool {
+  if single {
+    return false
+  }
+  config_surface.starts_with("slack:") || config_surface.starts_with("feishu:")
+}
+
+fn pi_reply_ok(
+  ctx : DaemonCtx,
+  sid : Int64,
+  body : base_codec::Json,
+  bin_opt : Option[Bytes],
+  v2_bytes : Bool,
+  is_front : Bool,
+) -> Unit {
+  match bin_opt {
+    Some(raw) => {
+      if v2_bytes {
+        let hdr = station_mesh::encode_peer_answer_ok(body, true, true)
+        ctx.reply_peer_rpc(sid, concat_bytes_local(hdr, raw), None, true, is_front)
+        return
+      }
+    }
+    None => ()
+  }
+  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(body, false, v2_bytes), None, v2_bytes, is_front)
+}
+
+fn pi_reply_err(
+  ctx : DaemonCtx,
+  sid : Int64,
+  msg : String,
+  v2_bytes : Bool,
+  is_front : Bool,
+) -> Unit {
+  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(msg, v2_bytes), None, v2_bytes, is_front)
+}
+
+// ---------------------------------------------------------------------------
+// 1. `vault.*` inbound peer RPCs (`station/src/vault/secrets.ts` & `incoming.ts`)
+// ---------------------------------------------------------------------------
+
+pub fn pi_vault_start_run(
+  state : PeerInboundState,
+  peer : String,
+  ws : String,
+  id : String,
+  session : String,
+  grant_id : String,
+  expires_sec : Int64,
+) -> Result[Unit, String] {
+  let k = pi_vault_key(peer, ws, id)
+  if state.vault_runs.contains(k) {
+    return Err("command id already exists")
+  }
+  state.vault_runs.set(
+    k,
+    PeerVaultRun::{
+      peer: peer,
+      ws: ws,
+      id: id,
+      session: session,
+      grant_id: grant_id,
+      revoked: false,
+      used: false,
+      expires_sec: expires_sec,
+    },
+  )
+  Ok(())
+}
+
+pub fn pi_vault_finish_run(state : PeerInboundState, peer : String, ws : String, id : String) -> Option[Bool] {
+  let k = pi_vault_key(peer, ws, id)
+  match state.vault_runs.get(k) {
+    Some(r) => {
+      let was_used = r.used
+      state.vault_runs.remove(k)
+      Some(was_used)
+    }
+    None => None
+  }
+}
+
+pub fn handle_vault_peer_rpc_pure(
+  state : PeerInboundState,
+  peer : String,
+  ws : String,
+  method : String,
+  req : base_codec::Json,
+) -> Option[Result[base_codec::Json, String]] {
+  if method == "vault.capabilities" {
+    return Some(Ok(base_codec::json_obj([("timeouts", base_codec::json_bool(true))])))
+  }
+  if method == "vault.revoke" {
+    let id = pi_str(req, "id")
+    let k = pi_vault_key(peer, ws, id)
+    match state.vault_runs.get(k) {
+      Some(r) => {
+        r.revoked = true
+        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+      }
+      None => return Some(Err("no such command from that station"))
+    }
+  }
+  if method == "vault.used" {
+    let id = pi_str(req, "id")
+    let k = pi_vault_key(peer, ws, id)
+    match state.vault_away.get(k) {
+      Some(entry) => {
+        if entry.peer != peer || entry.ws != ws {
+          return Some(Err("no such command sent to that station"))
+        }
+        return Some(Ok(base_codec::json_obj([("until", base_codec::json_int64(entry.until_sec))])))
+      }
+      None => return Some(Err("no such command sent to that station"))
+    }
+  }
+  if method == "vault.done" {
+    let id = pi_str(req, "id")
+    let k = pi_vault_key(peer, ws, id)
+    match state.vault_away.get(k) {
+      Some(entry) => {
+        if entry.peer != peer || entry.ws != ws {
+          return Some(Err("no such command sent to that station"))
+        }
+        state.vault_away.remove(k)
+        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+      }
+      None => return Some(Err("no such command sent to that station"))
+    }
+  }
+  None
+}
+
+fn handle_vault_run_or_capture(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  peer : String,
+  ws : String,
+  method : String,
+  req : base_codec::Json,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  let id = pi_str(req, "id")
+  let session = pi_str(req, "session")
+  let command = pi_str(req, "command")
+  let under = pi_str(req, "under")
+  if !station_vault::is_valid_command_id(id) || session.length() == 0 || session.length() > 256 || command.trim().length() == 0 {
+    return Err("id, session and command are required")
+  }
+  if !station_vault::is_safe_under_path(under) {
+    return Err("under is a path inside the session's directory")
+  }
+  let work_dir = st.core.remote.session_work_dir(ws, peer, session, now_ms)
+  let cwd = if under.length() == 0 { work_dir } else { nodepath::join(ctx.sep, [work_dir, under]) }
+  let _ = station_sys::mkdir_p(cwd)
+  let is_capture = method == "vault.capture"
+  let overrides : Array[(String, String)] = []
+  let secret_values : Array[String] = []
+  let mut expires_ms : Int64 = 0L
+
+  if !is_capture {
+    let mode_str = pi_str(req, "mode")
+    let grant = pi_str(req, "grant")
+    if station_vault::DeliveryMode::parse(mode_str).is_none() || grant.length() == 0 {
+      return Err("mode, grant and secret are required")
+    }
+    // Zero fake success: only `env` delivery is wired on Pion station right now.
+    // Explicitly reject file/header/basic/bearer/proxy modes instead of spawning without the secret.
+    if mode_str != "env" {
+      return Err("vault.run delivery mode not supported on Pion station: " + mode_str)
+    }
+    let secret_obj = match base_codec::json_get(req, "secret") {
+      Some(s) => s
+      None => return Err("mode, grant and secret are required")
+    }
+    let fields_obj = match base_codec::json_get(secret_obj, "fields") {
+      Some(f) => f
+      None => return Err("mode, grant and secret are required")
+    }
+    let kind = pi_str(secret_obj, "kind")
+    let fields_map : Map[String, String] = Map::new()
+    match fields_obj {
+      base_codec::Json::Obj(entries) => {
+        for i in 0..<entries.length() {
+          let (k, v) = entries[i]
+          match v {
+            base_codec::Json::Str(sv) => {
+              fields_map.set(k, sv)
+              if sv.length() > 0 {
+                secret_values.push(sv)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => return Err("mode, grant and secret are required")
+    }
+    let vs = station_vault::VaultSecret::{ kind: kind, name: pi_str(secret_obj, "name"), fields: fields_map }
+    let secret_val = match vs.value() {
+      Some(v) => v
+      None => return Err("the secret holds no value")
+    }
+    let env_name = match pi_opt_str(req, "env") {
+      Some(en) => {
+        if !station_vault::is_valid_env_name(en) {
+          return Err("invalid env var name")
+        }
+        en
+      }
+      None => "STILLFAIL_SECRET"
+    }
+    let exp_sec = pi_i64(req, "expires", (now_ms / 1000L) + 3600L)
+    if exp_sec <= now_ms / 1000L {
+      return Err("grant has already expired")
+    }
+    expires_ms = exp_sec * 1000L
+    match pi_vault_start_run(st.peer_inbound, peer, ws, id, session, grant, exp_sec) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+    overrides.push((env_name, secret_val))
+    match vs.account() {
+      Some(acct) => overrides.push(("STILLFAIL_ACCOUNT", acct))
+      None => ()
+    }
+  }
+
+  let timeout_ms = if is_capture {
+    station_vault::clamp_capture_timeout_ms(pi_opt_i64(req, "timeoutMs"))
+  } else {
+    station_vault::clamp_run_timeout_ms(pi_opt_i64(req, "timeoutMs"))
+  }
+  let deadline_ms = now_ms + timeout_ms
+
+  let ev_id = st.peer_inbound.next_ev_id
+  st.peer_inbound.next_ev_id = ev_id + 1L
+  if st.peer_inbound.next_ev_id >= PEER_VAULT_EV_END {
+    st.peer_inbound.next_ev_id = PEER_VAULT_EV_BASE
+  }
+  // Use filtered `vault_base_env()` (stripping STILLFAIL_*/ANTHROPIC_*/CLAUDE_*/OPENAI_*/CODEX_*).
+  let env_list = build_child_env_from(vault_base_env(), overrides)
+  let opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", command],
+    cwd: cwd,
+    env: Some(env_list),
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }
+  match station_sys::proc_spawn(ev_id, opts) {
+    Ok(proc) => {
+      st.peer_inbound.vault_procs.set(
+        ev_id,
+        IncomingVaultProc::{
+          id: id,
+          peer: peer,
+          ws: ws,
+          is_capture: is_capture,
+          proc: proc,
+          deadline_ms: deadline_ms,
+          expires_ms: expires_ms,
+          out_buf: VaultOutputCap::new(secret_values, PEER_VAULT_MAX_OUTPUT),
+          err_buf: VaultOutputCap::new(secret_values, PEER_VAULT_MAX_OUTPUT),
+          timed_out: false,
+          term: VaultTermState::Running,
+          sigkill_sent: false,
+          abandoned: false,
+          exited: false,
+          exit_code: 0,
+          exit_signal: 0,
+          exit_signal_name: "",
+          stdout_eof: false,
+          stderr_eof: false,
+        },
+      )
+      if !is_capture {
+        let vk = pi_vault_key(peer, ws, id)
+        match st.peer_inbound.vault_runs.get(vk) {
+          Some(r) => r.used = true
+          None => ()
+        }
+        let used_req = base_codec::json_obj([
+          ("method", base_codec::json_str("vault.used")),
+          ("workspace", base_codec::json_str(ws)),
+          ("id", base_codec::json_str(id)),
+        ])
+        ctx.ask_peer_rpc(peer, ws, used_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+          match res {
+            Ok(ans) => {
+              match pi_opt_i64(ans, "until") {
+                Some(until_sec) if until_sec > 0L => {
+                  match st.peer_inbound.vault_runs.get(vk) {
+                    Some(r) => r.expires_sec = until_sec
+                    None => ()
+                  }
+                  match st.peer_inbound.vault_procs.get(ev_id) {
+                    Some(vp) if vp.id == id && vp.peer == peer && vp.ws == ws => {
+                      vp.expires_ms = until_sec * 1000L
+                    }
+                    _ => ()
+                  }
+                }
+                _ => ()
+              }
+            }
+            Err(_) => ()
+          }
+        })
+      }
+      Ok(base_codec::json_obj([("started", base_codec::json_bool(true))]))
+    }
+    Err(e) => {
+      if !is_capture {
+        let _ = pi_vault_finish_run(st.peer_inbound, peer, ws, id)
+      }
+      Err("could not start command: " + e)
+    }
+  }
+}
+
+/// Immediately enter `Terminating` state and send `SIGTERM` to the active child process group matching `(peer, ws, id)`.
+fn kill_revoked_vault_procs(state : PeerInboundState, peer : String, ws : String, id : String, now_ms : Int64) -> Unit {
+  let keys = state.vault_procs.keys()
+  for i in 0..<keys.length() {
+    match state.vault_procs.get(keys[i]) {
+      Some(vp) => {
+        if vp.id == id && vp.peer == peer && vp.ws == ws {
+          match vp.term {
+            VaultTermState::Running => {
+              vp.term = VaultTermState::Terminating(now_ms + 3000L)
+              let _ = vp.proc.kill(station_sys::SIG_TERM, true)
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+/// Periodic tick: enforce `timeoutMs` deadlines & grant expiry via `VaultTermState`:
+/// `Running` -> `Terminating(SIGTERM, +3s)` -> `ForceKilling(SIGKILL pgroup, +2s)` -> forced settlement (`abandoned: true`).
+pub fn tick_peer_inbound(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let keys = st.peer_inbound.vault_procs.keys()
+  for i in 0..<keys.length() {
+    let ev_id = keys[i]
+    match st.peer_inbound.vault_procs.get(ev_id) {
+      Some(vp) => {
+        match vp.term {
+          VaultTermState::Running => {
+            let timed_out = now_ms >= vp.deadline_ms
+            let expired = !vp.is_capture && vp.expires_ms > 0L && now_ms >= vp.expires_ms
+            if timed_out || expired {
+              if timed_out { vp.timed_out = true }
+              vp.term = VaultTermState::Terminating(now_ms + 3000L)
+              let _ = vp.proc.kill(station_sys::SIG_TERM, true)
+            }
+          }
+          VaultTermState::Terminating(sigkill_at) => {
+            if now_ms >= sigkill_at {
+              vp.term = VaultTermState::ForceKilling(now_ms + 2000L)
+              if !vp.sigkill_sent {
+                vp.sigkill_sent = true
+                let _ = vp.proc.kill(9, true)
+              }
+            }
+          }
+          VaultTermState::ForceKilling(settle_at) => {
+            if now_ms >= settle_at {
+              if !vp.exited {
+                vp.abandoned = true
+              }
+              finalize_vault_proc(ctx, st, ev_id, vp)
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn finalize_vault_proc(ctx : DaemonCtx, st : WholeRuntimeState, ev_id : Int64, vp : IncomingVaultProc) -> Unit {
+  st.peer_inbound.vault_procs.remove(ev_id)
+  // Termination invariant: if this run entered `Terminating` or `ForceKilling`, ALWAYS issue `SIGKILL`
+  // to the entire process group BEFORE closing the native handle so descendants ignoring SIGTERM are reaped!
+  if pi_vault_needs_pgid_sigkill(vp.term, vp.sigkill_sent) {
+    vp.sigkill_sent = true
+    let _ = vp.proc.kill(9, true)
+  }
+  let _ = vp.proc.close()
+  let used = if !vp.is_capture {
+    match pi_vault_finish_run(st.peer_inbound, vp.peer, vp.ws, vp.id) {
+      Some(u) => u
+      None => false
+    }
+  } else {
+    false
+  }
+  let (clean_out, cut_out) = pi_vault_buf_finish(vp.out_buf)
+  let (clean_err, cut_err) = pi_vault_buf_finish(vp.err_buf)
+  let too_long = cut_out || cut_err
+  let (code_j, sig_j) = if vp.abandoned {
+    (base_codec::json_null(), base_codec::json_str("SIGKILL"))
+  } else {
+    let sj = if vp.exit_signal != 0 {
+      base_codec::json_str(if vp.exit_signal_name.length() > 0 { vp.exit_signal_name } else { vp.exit_signal.to_string() })
+    } else {
+      base_codec::json_null()
+    }
+    (base_codec::json_int(vp.exit_code), sj)
+  }
+  let result_j = if vp.is_capture {
+    base_codec::json_obj([
+      ("code", code_j),
+      ("signal", sig_j),
+      ("out", base_codec::json_str(clean_out)),
+      ("err", base_codec::json_str(clean_err)),
+      ("timedOut", base_codec::json_bool(vp.timed_out)),
+      ("tooLong", base_codec::json_bool(too_long)),
+    ])
+  } else {
+    let combined_raw = if clean_err.length() > 0 { clean_out + clean_err } else { clean_out }
+    let (combined, cut_comb) = pi_utf8_truncate(combined_raw, PEER_VAULT_MAX_OUTPUT)
+    base_codec::json_obj([
+      ("code", code_j),
+      ("signal", sig_j),
+      ("output", base_codec::json_str(combined)),
+      ("cut", base_codec::json_bool(too_long || cut_comb)),
+      ("timedOut", base_codec::json_bool(vp.timed_out)),
+      ("used", base_codec::json_bool(used)),
+    ])
+  }
+  let done_req = base_codec::json_obj([
+    ("method", base_codec::json_str("vault.done")),
+    ("workspace", base_codec::json_str(vp.ws)),
+    ("id", base_codec::json_str(vp.id)),
+    ("result", result_j),
+  ])
+  ctx.ask_peer_rpc(vp.peer, vp.ws, done_req, fn(_res : Result[base_codec::Json, String]) -> Unit {})
+}
+
+/// Handle `station_sys::SysEvent` for `vault.run` / `vault.capture` processes (`18L << 32 .. 19L << 32`).
+/// Streams stdout/stderr through `VaultOutputCap` (`station_vault::Scrubber` before truncate), and waits for `ProcExit`
+/// AND both `ProcStdoutEof` and `ProcStderrEof` before finalizing (with pgroup SIGKILL if terminating).
+pub fn handle_peer_inbound_sys_event(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ev_id : Int64,
+  sev : station_sys::SysEvent,
+) -> Bool {
+  if ev_id < PEER_VAULT_EV_BASE || ev_id >= PEER_VAULT_EV_END {
+    return false
+  }
+  match st.peer_inbound.vault_procs.get(ev_id) {
+    Some(vp) => {
+      match sev {
+        station_sys::SysEvent::ProcStdout(data) => {
+          pi_vault_buf_push(vp.out_buf, data)
+        }
+        station_sys::SysEvent::ProcStderr(data) => {
+          pi_vault_buf_push(vp.err_buf, data)
+        }
+        station_sys::SysEvent::ProcStdoutEof => {
+          vp.stdout_eof = true
+          if vp.exited && vp.stdout_eof && vp.stderr_eof {
+            finalize_vault_proc(ctx, st, ev_id, vp)
+          }
+        }
+        station_sys::SysEvent::ProcStderrEof => {
+          vp.stderr_eof = true
+          if vp.exited && vp.stdout_eof && vp.stderr_eof {
+            finalize_vault_proc(ctx, st, ev_id, vp)
+          }
+        }
+        station_sys::SysEvent::ProcExit(exit_st) => {
+          vp.exited = true
+          vp.exit_code = exit_st.code
+          vp.exit_signal = exit_st.signal
+          vp.exit_signal_name = exit_st.signal_name
+          if vp.exited && vp.stdout_eof && vp.stderr_eof {
+            finalize_vault_proc(ctx, st, ev_id, vp)
+          }
+        }
+        _ => ()
+      }
+      true
+    }
+    None => true
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. `connect.*` inbound peer RPCs (`station/src/connects/workspace.ts`)
+// ---------------------------------------------------------------------------
+
+fn handle_connect_peer_rpc(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  peer : String,
+  ws : String,
+  method : String,
+  req : base_codec::Json,
+) -> Option[Result[base_codec::Json, String]] {
+  let here = ctx.station_key.id
+  if method == "connect.holds" {
+    match pi_parse_known_connect(req, here) {
+      Some((_, _, local_id)) => {
+        let cfg = live_config_raw(st.core, ctx.cfg_raw)
+        let home_ws = st.core.config.home_workspace
+        let in_cfg = pi_config_holds_connect(cfg, home_ws, ws, local_id)
+        let running_in_ws = if st.connects.has_connect(local_id) {
+          match st.connect_meta.get(local_id) {
+            Some(m) => m.ws == ws
+            None => false
+          }
+        } else {
+          false
+        }
+        return Some(Ok(base_codec::json_obj([("holds", base_codec::json_bool(in_cfg || running_in_ws))])))
+      }
+      None => return Some(Err("no such connect"))
+    }
+  }
+  if method == "connect.moved" {
+    let target_station = pi_str(req, "station")
+    match pi_parse_known_connect(req, here) {
+      Some((_, _, local_id)) => {
+        if target_station.length() == 0 {
+          return Some(Err("no such connect"))
+        }
+        match st.remote_connects.get(local_id) {
+          Some(rec) => {
+            // Verify existing record's workspace matches `ws` (never overwrite cross-workspace).
+            let existing_ws = match st.connect_meta.get(local_id) {
+              Some(m) => m.ws
+              None => match pi_opt_str(rec.described, "workspace") {
+                Some(w) => w
+                None => st.core.config.home_workspace
+              }
+            }
+            if existing_ws != ws {
+              return Some(Err("connect workspace mismatch"))
+            }
+            st.remote_connects.set(local_id, RemoteConnectRecord::{ station: target_station, described: rec.described })
+            save_remote_connects_file(ctx.ops_fs, st.remote_connects_path, st.remote_connects, ctx.self_pid, ctx.sep)
+          }
+          None => ()
+        }
+        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+      }
+      None => return Some(Err("no such connect"))
+    }
+  }
+  if method == "connect.list" {
+    let want_fp = pi_str(req, "fingerprint")
+    let cfg = live_config_raw(st.core, ctx.cfg_raw)
+    let home_ws = st.core.config.home_workspace
+    let mut found = false
+    if want_fp.length() > 0 {
+      match base_codec::json_get(cfg, "connects") {
+        Some(base_codec::Json::Arr(items)) => {
+          for i in 0..<items.length() {
+            let c = items[i]
+            let cws = match pi_opt_str(c, "workspace") { Some(w) => w, None => home_ws }
+            if cws != ws { continue }
+            let kind = match pi_opt_str(c, "kind") { Some(k) => k, None => "slack" }
+            let secret = match base_codec::json_get(c, kind) {
+              Some(own) => {
+                if kind == "feishu" { pi_str(own, "appId") }
+                else if kind == "comma" { pi_str(own, "token") }
+                else if kind == "group" { pi_str(own, "key") }
+                else { pi_str(own, "botToken") }
+              }
+              None => ""
+            }
+            match station_connects::connect_fingerprint(kind, secret) {
+              Some(fp) => if fp == want_fp { found = true; break }
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    return Some(Ok(base_codec::json_obj([("has", base_codec::json_bool(found))])))
+  }
+  if method == "connect.bots" {
+    let bots : Array[String] = []
+    match base_codec::json_get(req, "bots") {
+      Some(base_codec::Json::Arr(arr)) => {
+        let cap = if arr.length() > 200 { 200 } else { arr.length() }
+        for i in 0..<cap {
+          match arr[i] {
+            base_codec::Json::Str(s) => if s.length() > 0 { bots.push(s) }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    st.peer_inbound.told_bots.set(peer, bots)
+    return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  }
+  if method == "connect.route" {
+    let (_, _, local_id) = match pi_parse_known_connect(req, here) {
+      Some(k) => k
+      None => return Some(Err("no such connect"))
+    }
+    if !st.connects.has_connect(local_id) {
+      return Some(Err("no such connect"))
+    }
+    match st.connect_meta.get(local_id) {
+      Some(m) => {
+        if m.ws != ws {
+          return Some(Err("no such connect"))
+        }
+        if !pi_is_routed_connect(m.config_surface, m.single) {
+          return Some(Err("connect is not routed"))
+        }
+      }
+      None => return Some(Err("no such connect"))
+    }
+    let ch = pi_str(req, "channel")
+    let tts = pi_str(req, "threadTs")
+    if ch.length() == 0 || tts.length() == 0 {
+      return Some(Err("no such thread"))
+    }
+    let st_db = match st.core.store.require_open() {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let target_st = pi_opt_str(req, "station")
+    match target_st {
+      Some(s) => {
+        if s == here {
+          let _ = st_db.db.run(
+            "DELETE FROM connect_threads WHERE connect = ?1 AND channel = ?2 AND thread_ts = ?3",
+            [base_codec::json_str(local_id), base_codec::json_str(ch), base_codec::json_str(tts)],
+          )
+        } else {
+          let _ = st_db.db.run(
+            "INSERT OR REPLACE INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4)",
+            [base_codec::json_str(local_id), base_codec::json_str(ch), base_codec::json_str(tts), base_codec::json_str(s)],
+          )
+        }
+      }
+      None => {
+        let _ = st_db.db.run(
+          "DELETE FROM connect_threads WHERE connect = ?1 AND channel = ?2 AND thread_ts = ?3",
+          [base_codec::json_str(local_id), base_codec::json_str(ch), base_codec::json_str(tts)],
+        )
+      }
+    }
+    return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  }
+  if method == "connect.call" {
+    let (_, _, local_id) = match pi_parse_known_connect(req, here) {
+      Some(k) => k
+      None => return Some(Err("no such connect"))
+    }
+    if !st.connects.has_connect(local_id) {
+      return Some(Err("connect " + local_id + " does not run on this station"))
+    }
+    match st.connect_meta.get(local_id) {
+      Some(m) => if m.ws != ws { return Some(Err("connect workspace mismatch")) }
+      None => return Some(Err("connect workspace mismatch"))
+    }
+    let op = pi_str(req, "op")
+    let args = match base_codec::json_get(req, "args") {
+      Some(base_codec::Json::Arr(a)) => a
+      _ => []
+    }
+    // Zero fake success: only `post` without replyTo/attachments/card is wired end-to-end with real platform `ts`.
+    // Reject all other ops (`edit`, `working`, `standsAt`, `cardEnded`, `person`, `channel`, `api`, etc.) explicitly.
+    if op == "post" {
+      if args.length() < 2 {
+        return Some(Err("connect.call post requires thread and text"))
+      }
+      let ch = pi_str(args[0], "channel")
+      let tts = pi_str(args[0], "threadTs")
+      let reply_to = pi_str(args[0], "replyTo")
+      if reply_to.length() > 0 {
+        return Some(Err("connect.call post replyTo is not supported on Pion station yet"))
+      }
+      if args.length() >= 3 {
+        match args[2] {
+          base_codec::Json::Null => ()
+          base_codec::Json::Arr(a) => if a.length() > 0 {
+            return Some(Err("connect.call post attachments are not supported on Pion station yet"))
+          }
+          _ => return Some(Err("connect.call post attachments are not supported on Pion station yet"))
+        }
+      }
+      if args.length() >= 4 {
+        match args[3] {
+          base_codec::Json::Null => ()
+          _ => return Some(Err("connect.call post card is not supported on Pion station yet"))
+        }
+      }
+      let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+      if ch.length() == 0 {
+        return Some(Err("channel is required"))
+      }
+      let tref = station_connects::ThreadRef::new(ch, tts)
+      let real_ts = match st.connects.send_message(local_id, tref, text) {
+        Ok(ts_out) => {
+          if ts_out.length() == 0 {
+            return Some(Err("connect " + local_id + " returned empty platform ts"))
+          }
+          ts_out
+        }
+        Err(e) => return Some(Err("connect " + local_id + " failed to send message: " + e))
+      }
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            (
+              "result",
+              base_codec::json_obj([
+                ("ts", base_codec::json_str(real_ts)),
+                (
+                  "thread",
+                  base_codec::json_obj([
+                    ("channel", base_codec::json_str(ch)),
+                    ("threadTs", base_codec::json_str(if tts.length() > 0 { tts } else { real_ts })),
+                  ]),
+                ),
+              ]),
+            ),
+          ]),
+        ),
+      )
+    }
+    return Some(Err("unsupported connect.call op: " + op))
+  }
+  if method == "connect.take" {
+    // Zero fake success (P0-1): moving a connect requires persisting `config.json`, starting the
+    // connector, verifying `entry.workspace == ws`, and broadcasting `remote.moved`. Returning
+    // `{ok: true}` without persisting would cause the source station to permanently delete its bot token.
+    return Some(Err("connect.take is not supported on Pion station yet"))
+  }
+  None
+}
+
+// ---------------------------------------------------------------------------
+// 3. `login.*` inbound peer RPCs (`station/src/logins/module.ts` & `tool.ts:172`)
+// ---------------------------------------------------------------------------
+
+/// Extract the leading balanced JSON object `{...}` (respecting string literals and escapes)
+/// from `text`, handling both Node multi-line `JSON.stringify(..., null, 2)` and Pion single-line replies.
+fn pi_slice_leading_json_obj(text : String) -> Option[String] {
+  let s = text.trim()
+  if !s.starts_with("{") {
+    return None
+  }
+  let bs = s.to_bytes()
+  let mut depth = 0
+  let mut in_str = false
+  let mut esc = false
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if in_str {
+      if esc {
+        esc = false
+      } else if c == 92 { // '\\'
+        esc = true
+      } else if c == 34 { // '"'
+        in_str = false
+      }
+    } else if c == 34 { // '"'
+      in_str = true
+    } else if c == 123 { // '{'
+      depth = depth + 1
+    } else if c == 125 { // '}'
+      depth = depth - 1
+      if depth == 0 {
+        return Some(s.slice(0, i + 1))
+      }
+    }
+  }
+  None
+}
+
+/// Extract the remote login `"id"` from a `login.call` peer RPC reply (`{"text":"{\"id\":\"...\",...}\n..."}` or `{"id":"..."}`).
+pub fn pi_extract_login_id_from_rpc_reply(reply : base_codec::Json) -> Option[String] {
+  let raw_text = match reply {
+    base_codec::Json::Str(s) => s
+    _ => match pi_opt_str(reply, "id") {
+      Some(id) => return Some(id)
+      None => match pi_opt_str(reply, "text") {
+        Some(t) => t
+        None => return None
+      }
+    }
+  }
+  let json_head = match pi_slice_leading_json_obj(raw_text) {
+    Some(obj_s) => obj_s
+    None => raw_text.trim()
+  }
+  match base_codec::json_parse(json_head) {
+    base_codec::JsonParseResult::Ok(j) => pi_opt_str(j, "id")
+    _ => None
+  }
+}
+
+pub fn pi_remote_login_key(peer : String, ws : String, session : String, login_id : String) -> String {
+  peer + "\u{0000}" + ws + "\u{0000}" + session + "\u{0000}" + login_id
+}
+
+pub fn pi_register_remote_login(
+  state : PeerInboundState,
+  peer : String,
+  ws : String,
+  session : String,
+  login_id : String,
+) -> Unit {
+  if peer.length() > 0 && ws.length() > 0 && session.length() > 0 && login_id.length() > 0 {
+    state.remote_logins.set(pi_remote_login_key(peer, ws, session, login_id), true)
+  }
+}
+
+fn handle_login_peer_rpc(
+  st : WholeRuntimeState,
+  peer : String,
+  ws : String,
+  method : String,
+  req : base_codec::Json,
+  now_ms : Int64,
+) -> Option[Result[base_codec::Json, String]] {
+  if method == "login.told" {
+    let session = pi_str(req, "session")
+    let text = match base_codec::json_get(req, "text") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return Some(Err("no such session"))
+    }
+    // Strict origin + login-ID binding (Codex R5-4): `login.told` MUST supply a non-empty `login` ID
+    // and match an actual remote login for `(peer, ws, session, login)` (registered on remote `login.call`
+    // or a pending remote login card with exact `station == peer && login == lid`).
+    let lid = match pi_opt_str(req, "login") {
+      Some(id) => id
+      None => return Some(Err("login id is required"))
+    }
+    let st_db = match st.core.store.require_open() {
+      Ok(s) => s
+      Err(e) => return Some(Err(e))
+    }
+    let home_ws = st.core.config.home_workspace
+    match station_whole::session_effective_ws(st_db, session, home_ws) {
+      Ok(Some(sws)) => if sws != ws { return Some(Err("no such session")) }
+      _ => return Some(Err("no such session"))
+    }
+    let srow = match st_db.get_session(session) {
+      Ok(Some(r)) => r
+      _ => return Some(Err("no such session"))
+    }
+    let ended = pi_bool(req, "ended")
+    let rl_key = pi_remote_login_key(peer, ws, session, lid)
+    let reg_matched = st.peer_inbound.remote_logins.contains(rl_key)
+    let card_matched = match st_db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+      match t.all(
+        "SELECT p.thread, p.n, COALESCE(e.card, '') AS card FROM pending_cards p" +
+        " JOIN thread_sessions m ON m.thread = p.thread AND m.session = ?1" +
+        " JOIN entries e ON e.thread = p.thread AND e.n = p.n",
+        [base_codec::json_str(session)],
+      ) {
+        Ok(rows) => {
+          let mut found = false
+          for ri in 0..<rows.length() {
+            let r = rows[ri]
+            let c_raw = match r.get("card") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            match base_codec::json_parse(c_raw) {
+              base_codec::JsonParseResult::Ok(cj) => {
+                if pi_str(cj, "type") == "login" && pi_str(cj, "station") == peer && pi_str(cj, "login") == lid {
+                  found = true
+                  if ended {
+                    let tid_j = match r.get("thread") { Some(v) => v, None => base_codec::json_int(0) }
+                    let n_j = match r.get("n") { Some(v) => v, None => base_codec::json_int(0) }
+                    match t.run(
+                      "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+                      [tid_j, n_j, base_codec::json_str("station"), base_codec::json_int64(now_ms)],
+                    ) {
+                      Ok(_) => ()
+                      Err(e) => return Err(e)
+                    }
+                    match t.run("DELETE FROM pending_cards WHERE thread = ?1 AND n = ?2", [tid_j, n_j]) {
+                      Ok(_) => ()
+                      Err(e) => return Err(e)
+                    }
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+          Ok(found)
+        }
+        Err(e) => Err(e)
+      }
+    }) {
+      Ok(b) => b
+      Err(e) => return Some(Err("login.told failed: " + e.message))
+    }
+    if !card_matched && !reg_matched {
+      return Some(Err("no matching remote login for session"))
+    }
+    if ended {
+      st.peer_inbound.remote_logins.remove(rl_key)
+    }
+    let actor = st.core.agents.hub.ensure_actor(session, srow.runtime)
+    let _ = actor.submit_input(text, handed=[])
+    return Some(Ok(base_codec::json_obj([])))
+  }
+  if method == "login.call" {
+    let args = match base_codec::json_get(req, "args") {
+      Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "args") { Some(a) => a, None => base_codec::json_obj([]) }
+      _ => base_codec::json_obj([])
+    }
+    let session = pi_str(req, "session")
+    // 1:1 with `station/src/logins/tool.ts:172` (`act`):
+    // - `args.id`: inspect / cancel / paste / input / key an existing login owned by `(peer, ws, session)`
+    // - `args.command`: start a new login command
+    match pi_opt_str(args, "id") {
+      Some(login_id) => {
+        match st.peer_inbound.login_starters.get(login_id) {
+          Some(s) => {
+            if s.peer != peer || s.ws != ws || s.session != session {
+              return Some(Err("no login " + login_id))
+            }
+          }
+          None => return Some(Err("no login " + login_id))
+        }
+        if st.logins.manager.get(login_id).is_none() {
+          return Some(Err("no login " + login_id))
+        }
+        if pi_bool(args, "cancel") {
+          let _ = st.logins.cancel_login(login_id, None, now_ms)
+        } else {
+          match base_codec::json_get(args, "paste") {
+            Some(base_codec::Json::Bool(on)) => {
+              match st.logins.manager.paste(login_id, on) {
+                Ok(_) => ()
+                Err(r) => return Some(Err(r.message))
+              }
+            }
+            _ => {
+              let has_input = match base_codec::json_get(args, "input") {
+                Some(base_codec::Json::Str(_)) => true
+                _ => false
+              }
+              let key_raw_opt = match base_codec::json_get(args, "key") {
+                Some(base_codec::Json::Str(k)) => Some(k)
+                _ => None
+              }
+              if has_input || key_raw_opt.is_some() {
+                let key_opt = match key_raw_opt {
+                  Some(kn) => {
+                    match station_devices::parse_login_key(kn) {
+                      Some(k) => Some(k)
+                      None => return Some(Err("key: one of enter, tab, up, down, left, right, esc, backspace, space, ctrl-c, ctrl-d"))
+                    }
+                  }
+                  None => None
+                }
+                let txt_opt = pi_opt_str(args, "input")
+                match st.logins.send_input(login_id, txt_opt, key_opt) {
+                  Ok(_) => ()
+                  Err(e) => return Some(Err(e))
+                }
+              }
+            }
+          }
+        }
+        match st.logins.manager.get(login_id) {
+          Some(view) => {
+            let text = station_devices::login_told(view, None, None)
+            return Some(Ok(base_codec::json_obj([("text", base_codec::json_str(text))])))
+          }
+          None => return Some(Err("no login " + login_id))
+        }
+      }
+      None => ()
+    }
+    let cmd_words : Array[String] = match base_codec::json_get(args, "command") {
+      Some(base_codec::Json::Arr(arr)) => {
+        let w : Array[String] = []
+        for i in 0..<arr.length() {
+          match arr[i] { base_codec::Json::Str(s) => if s.length() > 0 { w.push(s) }, _ => () }
+        }
+        w
+      }
+      Some(base_codec::Json::Str(s)) => {
+        let parts = s.trim().split(" ")
+        let w : Array[String] = []
+        for i in 0..<parts.length() {
+          if parts[i].length() > 0 { w.push(parts[i]) }
+        }
+        w
+      }
+      _ => []
+    }
+    if cmd_words.length() == 0 {
+      return Some(Err("command: the tool's own login command (e.g. gh auth login); or id to see or act on one"))
+    }
+    let by_email = match base_codec::json_get(req, "by") { Some(b) => pi_str(b, "email"), None => "" }
+    let by_name = match base_codec::json_get(req, "by") { Some(b) => pi_str(b, "name"), None => "" }
+    // Scope `chat` to `(peer, ws, session)` so deduplication never collides across stations/sessions!
+    let peer_scope_chat = "peer:" + peer + ":" + ws + ":" + session
+    let starter = station_devices::LoginStarter::{
+      by: station_devices::LoginPerson::{ email: by_email, name: by_name },
+      workspace: Some(ws),
+      chat: Some(peer_scope_chat),
+      chat_title: pi_opt_str(req, "chatTitle"),
+    }
+    match st.logins.start_login_words(cmd_words, starter, st.core.config.data_dir, [], now_ms) {
+      Ok(view) => {
+        // Never overwrite an existing active login's owner if another `(peer, ws, session)` owns it!
+        match st.peer_inbound.login_starters.get(view.id) {
+          Some(existing) => {
+            if existing.peer != peer || existing.ws != ws || existing.session != session {
+              return Some(Err("login " + view.id + " belongs to another session"))
+            }
+          }
+          None => st.peer_inbound.login_starters.set(view.id, PeerLoginStarter::{ peer: peer, ws: ws, session: session })
+        }
+        let text = station_devices::login_told(view, None, None)
+        return Some(Ok(base_codec::json_obj([("text", base_codec::json_str(text))])))
+      }
+      Err(e) => return Some(Err(e))
+    }
+  }
+  None
+}
+
+// ---------------------------------------------------------------------------
+// Unified daemon entry point called from `whole_daemon.pion:on_peer_rpc`
+// ---------------------------------------------------------------------------
+
+pub fn handle_daemon_peer_sessions_rpc(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  sid : Int64,
+  auth : PeerAuthInfo,
+  bin_opt : Option[Bytes],
+  v2_bytes : Bool,
+  is_front : Bool,
+  now_w : Int64,
+) -> Bool {
+  let req = auth.env.request
+  let method = pi_str(req, "method")
+  let ws = auth.env.workspace
+  let peer = auth.remote_id
+
+  // 1. `session.*`, `search.query`, `skill.read`, `memory.*`, `outflow.read`, `comma.read`, `comma.say`
+  let cloud_origin_opt : Option[String] = match ctx.cloud.state {
+    Some(cs) if cs.origin.length() > 0 => Some(cs.origin)
+    _ => None
+  }
+  let hooks = station_whole::PeerSessionHooks::{
+    on_session_archived: Some(fn(skey : String) -> Unit {
+      let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+    }),
+    profiles_json: Some(fn() -> Array[base_codec::Json] {
+      let cfg = live_config_raw(st.core, ctx.cfg_raw)
+      match base_codec::json_get(cfg, "profiles") {
+        Some(base_codec::Json::Arr(arr)) => arr
+        _ => []
+      }
+    }),
+    agent_home: None,
+    cloud_origin: cloud_origin_opt,
+  }
+  match station_whole::handle_whole_peer_sessions_rpc(st.core, peer, ws, method, req, bin_opt, v2_bytes, now_w, hooks=hooks) {
+    station_whole::PeerSessionRpcOutcome::Ok(ans, opt_bin) => {
+      pi_reply_ok(ctx, sid, ans, opt_bin, v2_bytes, is_front)
+      return true
+    }
+    station_whole::PeerSessionRpcOutcome::Err(msg) => {
+      pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
+      return true
+    }
+    station_whole::PeerSessionRpcOutcome::NotHandled => ()
+  }
+
+  // 2. `vault.*`
+  if method.starts_with("vault.") {
+    match handle_vault_peer_rpc_pure(st.peer_inbound, peer, ws, method, req) {
+      Some(Ok(ans)) => {
+        if method == "vault.revoke" {
+          kill_revoked_vault_procs(st.peer_inbound, peer, ws, pi_str(req, "id"), now_w)
+        }
+        pi_reply_ok(ctx, sid, ans, None, v2_bytes, is_front)
+        return true
+      }
+      Some(Err(msg)) => {
+        pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
+        return true
+      }
+      None => ()
+    }
+    if method == "vault.run" || method == "vault.capture" {
+      match handle_vault_run_or_capture(ctx, st, peer, ws, method, req, now_w) {
+        Ok(ans) => pi_reply_ok(ctx, sid, ans, None, v2_bytes, is_front)
+        Err(msg) => pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
+      }
+      return true
+    }
+    pi_reply_err(ctx, sid, "unknown method " + method, v2_bytes, is_front)
+    return true
+  }
+
+  // 3. `connect.*` (`connect.holds`, `connect.moved`, `connect.call`, `connect.list`, `connect.take`, `connect.bots`, `connect.route`)
+  match handle_connect_peer_rpc(ctx, st, peer, ws, method, req) {
+    Some(Ok(ans)) => {
+      pi_reply_ok(ctx, sid, ans, None, v2_bytes, is_front)
+      return true
+    }
+    Some(Err(msg)) => {
+      pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
+      return true
+    }
+    None => ()
+  }
+
+  // 4. `login.*`
+  if method.starts_with("login.") {
+    match handle_login_peer_rpc(st, peer, ws, method, req, now_w) {
+      Some(Ok(ans)) => pi_reply_ok(ctx, sid, ans, None, v2_bytes, is_front)
+      Some(Err(msg)) => pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
+      None => pi_reply_err(ctx, sid, "unknown method " + method, v2_bytes, is_front)
+    }
+    return true
+  }
+
+  false
+}

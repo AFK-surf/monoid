@@ -769,6 +769,7 @@ pub fn WholeAgents::create_session(
   ws : Option[String],
   now_ms : Int64,
   initial_msg : Option[(String, String)] = None,
+  thread_ts : Option[String] = None,
 ) -> Result[(String, Int64), String] {
   let st = match whole_store.require_open() {
     Ok(s) => s
@@ -822,15 +823,20 @@ pub fn WholeAgents::create_session(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
+    let eff_thread_ts = match thread_ts {
+      Some(ts) if ts.length() > 0 => ts
+      _ => key
+    }
     match t.run(
       "INSERT OR IGNORE INTO threads (surface, channel, thread_ts, title, created_by, created_at, home)" +
-      " SELECT 'chat', 'CHAT', ?1, ?2, ?3, ?4, ?1 WHERE NOT EXISTS" +
+      " SELECT 'chat', 'CHAT', ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS" +
       " (SELECT 1 FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND thread_ts = ?1)",
       [
-        base_codec::json_str(key),
+        base_codec::json_str(eff_thread_ts),
         opt_str_json_param(title),
         opt_str_json_param(created_by),
         sql_db::int64_to_json(now_ms),
+        base_codec::json_str(key),
       ],
     ) {
       Ok(_) => ()
@@ -838,7 +844,7 @@ pub fn WholeAgents::create_session(
     }
     let thread_id = match t.first(
       "SELECT id FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND thread_ts = ?1",
-      [base_codec::json_str(key)],
+      [base_codec::json_str(eff_thread_ts)],
     ) {
       Ok(Some(r)) => match r.get("id") {
         Some(base_codec::Json::Num(n, _)) => n.to_int64()

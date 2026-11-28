@@ -92,6 +92,8 @@ extern "C" fn sts_write_at_under_nofollow(
   sync : Int,
 ) -> Int
 extern "C" fn sts_publish_noreplace_under_nofollow(root : Ptr, src_rel : Ptr, dst_rel : Ptr) -> Int
+extern "C" fn sts_publish_replace_under_nofollow(root : Ptr, src_rel : Ptr, dst_rel : Ptr) -> Int
+extern "C" fn sts_write_atomic_under_nofollow(root : Ptr, rel : Ptr, data : Ptr, len : Int64, mode : Int) -> Int
 extern "C" fn sts_unlink_under_nofollow(root : Ptr, rel : Ptr) -> Int
 extern "C" fn sts_file_open_ro(path : Ptr, out_size : Ptr, out_err : Ptr) -> Int64
 extern "C" fn sts_file_pread(
@@ -1429,6 +1431,45 @@ pub fn publish_noreplace_under_nofollow(root : String, src_rel : String, dst_rel
   let _ = root.length()
   let _ = src_rel.length()
   let _ = dst_rel.length()
+  if rc != 0 {
+    return Err(rc)
+  }
+  Ok(())
+}
+
+/// Dirfd-anchored atomic replace publish under `root`: `renameat` over `O_DIRECTORY|O_NOFOLLOW`
+/// parent handles on POSIX, reparse-verified `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` on Windows.
+/// Refuses symlink parents, symlink/directory targets (`-5`), and missing sources (`-2`).
+pub fn publish_replace_under_nofollow(root : String, src_rel : String, dst_rel : String) -> Result[Unit, Int] {
+  let rc = sts_publish_replace_under_nofollow(root.as_cstr(), src_rel.as_cstr(), dst_rel.as_cstr())
+  let _ = root.length()
+  let _ = src_rel.length()
+  let _ = dst_rel.length()
+  if rc != 0 {
+    return Err(rc)
+  }
+  Ok(())
+}
+
+/// Dirfd-anchored atomic write under `root`: creates parent directories via `mkdirat`+`openat(O_DIRECTORY|O_NOFOLLOW)`
+/// (zero `lstat`+`mkdir_p` TOCTOU window), writes & fsyncs a temp file inside the opened parent dirfd,
+/// and atomically replaces `rel` (`renameat` on POSIX; handle-based `SetFileInformationByHandle(FileRenameInfo)` on Windows).
+pub fn write_atomic_under_nofollow(
+  root : String,
+  rel : String,
+  data : Bytes,
+  mode : Int = 384,
+) -> Result[Unit, Int] {
+  let rc = sts_write_atomic_under_nofollow(
+    root.as_cstr(),
+    rel.as_cstr(),
+    bytes_data_ptr(data),
+    data.length().to_int64(),
+    mode,
+  )
+  let _ = root.length()
+  let _ = rel.length()
+  let _ = data.length()
   if rc != 0 {
     return Err(rc)
   }

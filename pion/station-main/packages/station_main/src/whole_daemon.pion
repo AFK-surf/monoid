@@ -2353,6 +2353,7 @@ struct WholeRuntimeState {
   live_runners : LiveRunnerManager
   w17e4d : W17e4dRuntime
   secret_runs : SecretRunManager
+  peer_inbound : PeerInboundState
   mut next_runner_conn_id : Int
   mut carried_handover_failed : Option[String]
   mut mcp_announced : Bool
@@ -8899,6 +8900,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         live_runners: live_runners,
         w17e4d: W17e4dRuntime::new(),
         secret_runs: secret_runs,
+        peer_inbound: PeerInboundState::new(),
         next_runner_conn_id: 1,
         carried_handover_failed: None,
         mcp_announced: false,
@@ -9728,6 +9730,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             return
           }
 
+          // Wave 17F-2: Full-station inbound peer RPCs (`session.*`, `search.query`, `skill.read`,
+          // `memory.*`, `vault.*`, `connect.*`, `comma.{read,say}` / `outflow.read`, `login.*`).
+          if handle_daemon_peer_sessions_rpc(ctx, st, sid, auth, bin_opt, v2_bytes, is_front, now_w) {
+            return
+          }
+
           // Standard `WholeCore::handle_peer_rpc` (full-station `describe`, `devices.list` + isolated `MixedRig` RPCs).
           let params_form = station_rules_bridge::base_to_form(req)
           match st.core.handle_peer_rpc(auth.remote_id, ws, method, params_form, now_w) {
@@ -10447,6 +10455,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             copilot_recheck_recipients(ctx, st)
             return
           }
+          if handle_peer_inbound_sys_event(ctx, st, ev_id, sev) {
+            return
+          }
           if w17e4d_handle_sys_event(ctx, st, ev_id, sev) {
             return
           }
@@ -10631,7 +10642,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             DaemonExtraEvent::SysEvent(_, _) => ()
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
-              flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox)
+              flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
             }
             DaemonExtraEvent::RoleDone(tok, d) => {
               if !copilot_stream_done(ctx, st, tok, d) { handle_proxy_role_done(ctx, st, tok, d) }
@@ -10740,7 +10751,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           if st.accounts_logins.tick(now) {
             st.core.api.events.overview_changed("profiles")
           }
-          flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox)
+          tick_peer_inbound(ctx, st, wall)
+          flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
           sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
           dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
           dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, now)
@@ -11079,6 +11091,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       match state_opt {
         Some(st) => {
           st.secret_runs.shutdown(ctx.mux_role)
+          st.peer_inbound.shutdown()
           let as_keys = st.admin_streams.keys()
           for ai in 0..<as_keys.length() {
             let sid = as_keys[ai]
