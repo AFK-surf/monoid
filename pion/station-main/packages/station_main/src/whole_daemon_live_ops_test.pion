@@ -452,4 +452,29 @@ test "wave17e4b: durable join constants, CloudStore::reload, PeerAuthPolicy::set
   if tx.stream_id != Some(42) || tx.idem_claim.is_none() {
     panic("detaching waiter_sid must NOT close outbound stream or abort idem_claim")
   }
+  // Verify P0: cloud.json peers WITHOUT `online` field MUST default to online=true (only explicit online:false is offline)
+  let peer_no_online = base_codec::json_obj([
+    ("id", base_codec::json_str("peer-no-online")),
+    ("name", base_codec::json_str("Box B")),
+    ("version", base_codec::json_str("0.1.0")),
+  ])
+  let peer_explicit_offline = base_codec::json_obj([
+    ("id", base_codec::json_str("peer-offline")),
+    ("name", base_codec::json_str("Box C")),
+    ("online", base_codec::json_bool(false)),
+  ])
+  let peer_rig = base_codec::json_obj([
+    ("id", base_codec::json_str("peer-rig")),
+    ("mode", base_codec::json_str("tasks")),
+  ])
+  let parsed_peers = full_peer_stations_from_json([peer_no_online, peer_explicit_offline, peer_rig], "self-id")
+  if parsed_peers.length() != 2 {
+    panic("expected 2 non-rig peers, got " + parsed_peers.length().to_string())
+  }
+  if parsed_peers[0].id != "peer-no-online" || !parsed_peers[0].online {
+    panic("peer without online field MUST default to online=true")
+  }
+  if parsed_peers[1].id != "peer-offline" || parsed_peers[1].online {
+    panic("peer with explicit online=false MUST be offline")
+  }
 }

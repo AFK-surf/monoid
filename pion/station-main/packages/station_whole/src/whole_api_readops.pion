@@ -490,7 +490,7 @@ pub fn ReadOpsPort::in_memory(
 pub fn ReadOpsPort::production(
   whole_store : WholeStore,
   agents : WholeAgents,
-  home_ws_str : String,
+  get_home_ws : () -> String,
   shared_transfers : station_screens::TransfersManager,
 ) -> ReadOpsPort {
   let sep = agents.jobs.fs.sep
@@ -861,7 +861,7 @@ pub fn ReadOpsPort::production(
           "SELECT s.key, s.title, COALESCE(s.ws, ?1) AS eff_ws," +
           " (SELECT ts.thread FROM thread_sessions ts WHERE ts.session = s.key ORDER BY ts.joined_at DESC LIMIT 1) AS tid" +
           " FROM sessions s WHERE s.key = ?2",
-          [base_codec::json_str(home_ws_str), base_codec::json_str(sk)],
+          [base_codec::json_str(get_home_ws()), base_codec::json_str(sk)],
         ) {
           Ok(Some(r)) => {
             let eff_ws = match r.get("eff_ws") { Some(base_codec::Json::Str(s)) => s, _ => "" }

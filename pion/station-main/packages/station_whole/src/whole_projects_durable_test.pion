@@ -96,7 +96,46 @@ test "wave17e4b: PROJECTS.jsonl consumer rename/merge/replay/prune and 0600 priv
   let init_jsonl = "{\"name\":\"Alpha\",\"note\":\"Alpha note\",\"noteAt\":100,\"refs\":[\"https://a.example\"],\"refsAt\":100,\"refAts\":{\"https://a.example\":100},\"updatedAt\":100}\n{\"name\":\"Beta\",\"note\":\"Beta note\",\"noteAt\":150,\"refs\":[\"https://b.example\"],\"refsAt\":150,\"refAts\":{\"https://b.example\":150},\"updatedAt\":150}\n"
   // Verify MemFs 0600 private isolation with skip_private=true
   let mfs = station_ops::MemFs::new()
-  let path = workspace_projects_jsonl_path("/agent", "ws-1", "ws-1", "/")
+  let path = match workspace_projects_jsonl_path("/agent", "ws-1", "ws-1", "/") {
+    Ok(p) => p
+    Err(e) => panic("workspace_projects_jsonl_path failed: " + e)
+  }
+  // Path traversal / invalid workspace id rejected before joining workspaces/<ws>
+  if !is_valid_workspace_id("ws_good-123") || is_valid_workspace_id("../evil") || is_valid_workspace_id("a/b") || is_valid_workspace_id("") {
+    panic("is_valid_workspace_id validation failed")
+  }
+  match workspace_projects_jsonl_path("/agent", "../evil", "ws-home", "/") {
+    Ok(_) => panic("expected invalid workspace id to be rejected")
+    Err(_) => ()
+  }
+  // Non-ENOENT stat error must NOT be treated as empty PROJECTS.jsonl
+  let base_ops = mfs.ops()
+  let denied_ops = station_ops::OpsFs::{
+    read_bytes: base_ops.read_bytes,
+    write_bytes: base_ops.write_bytes,
+    stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      Err(station_ops::FsErr::PermissionDenied("EACCES"))
+    },
+    lstat: base_ops.lstat,
+    readlink: base_ops.readlink,
+    realpath: base_ops.realpath,
+    mkdir_p: base_ops.mkdir_p,
+    rename: base_ops.rename,
+    remove: base_ops.remove,
+    truncate: base_ops.truncate,
+    readdir: base_ops.readdir,
+    rotate_in_place_native: base_ops.rotate_in_place_native,
+  }
+  match read_projects_jsonl_for_ws(denied_ops, "/agent", "ws-1", "ws-1", "/", false) {
+    Ok(_) => panic("expected EACCES stat error to fail, not return empty doc")
+    Err(msg) => if !msg.contains("EACCES") { panic("unexpected error: " + msg) }
+  }
+  // sort_name_counts sorts by count DESC then name ASC
+  let nc = [("zeta", 1, false), ("alpha", 1, false), ("beta", 5, true)]
+  sort_name_counts(nc)
+  if nc[0].0 != "beta" || nc[1].0 != "alpha" || nc[2].0 != "zeta" {
+    panic("sort_name_counts order wrong")
+  }
   let _ = mfs.put_text(path, init_jsonl, 384) // 0600
   match read_projects_jsonl_for_ws(mfs.ops(), "/agent", "ws-1", "ws-1", "/", true) {
     Ok(p) => if p.entries.length() != 0 { panic("0600 PROJECTS.jsonl leaked with skip_private=true") }

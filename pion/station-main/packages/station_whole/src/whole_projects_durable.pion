@@ -278,16 +278,20 @@ pub fn find_unfinished_project_rename_sql(
   }
 }
 
-pub fn list_unfinished_project_renames_sql(store : WholeStore) -> Array[DurableProjectRenameRow] {
+pub fn list_unfinished_project_renames_sql(
+  store : WholeStore,
+  limit : Int = 200,
+) -> Array[DurableProjectRenameRow] {
   let out : Array[DurableProjectRenameRow] = []
   let st = match store.require_open() {
     Ok(s) => s
     Err(_) => return out
   }
+  let cap = if limit < 1 { 1 } else if limit > 500 { 500 } else { limit }
   match st.db.all(
     "SELECT seq, workspace, action, from_name, to_name, renamed_at, wall_at, origin_seq, op_key, op_id, pending_peers, pending_roster, pending_info, local_updated, remote_updated" +
-    " FROM project_rename_events WHERE pending_peers != '[]' OR pending_roster = 1 OR pending_info != 0 ORDER BY seq ASC",
-    [],
+    " FROM project_rename_events WHERE pending_peers != '[]' OR pending_roster = 1 OR pending_info != 0 ORDER BY seq ASC LIMIT ?1",
+    [base_codec::json_int(cap)],
   ) {
     Ok(rows) => {
       for i in 0..<rows.length() {
@@ -393,15 +397,17 @@ pub fn list_pending_rename_info_op_ids_sql(store : WholeStore, ws : String) -> A
   out
 }
 
-pub fn mark_rename_info_state_sql(store : WholeStore, seq : Int64, state : Int) -> Unit {
-  match store.require_open() {
-    Ok(st) => {
-      let _ = st.db.run(
-        "UPDATE project_rename_events SET pending_info = ?1 WHERE seq = ?2",
-        [base_codec::json_int(state), sql_db::int64_to_json(seq)],
-      )
-    }
-    Err(_) => ()
+pub fn mark_rename_info_state_sql(store : WholeStore, seq : Int64, state : Int) -> Result[Unit, String] {
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  match st.db.run(
+    "UPDATE project_rename_events SET pending_info = ?1 WHERE seq = ?2",
+    [base_codec::json_int(state), sql_db::int64_to_json(seq)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
   }
 }
 
@@ -442,15 +448,15 @@ pub fn mark_rename_peers_resolved_sql(
   seq : Int64,
   resolved_peer_ids : Array[String],
   any_remote_updated : Bool,
-) -> Unit {
+) -> Result[Unit, String] {
   if resolved_peer_ids.length() == 0 && !any_remote_updated {
-    return
+    return Ok(())
   }
   let st = match store.require_open() {
     Ok(s) => s
-    Err(_) => return
+    Err(e) => return Err(e)
   }
-  let _ = st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  match st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let r = match txdb.first(
       "SELECT pending_peers, pending_info, remote_updated FROM project_rename_events WHERE seq = ?1",
       [sql_db::int64_to_json(seq)],
@@ -493,7 +499,10 @@ pub fn mark_rename_peers_resolved_sql(
     } else {
       Ok(())
     }
-  })
+  }) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
 }
 
 pub fn has_active_project_in_workspace_sql(
@@ -526,39 +535,134 @@ pub fn has_active_project_in_workspace_sql(
   }
 }
 
+pub fn sort_name_counts(items : Array[(String, Int, Bool)]) -> Unit {
+  // Insertion sort by (count DESC, name ASC).
+  for i in 1..<items.length() {
+    let key = items[i]
+    let mut j = i - 1
+    while j >= 0 {
+      let cur = items[j]
+      let swap = if cur.1 != key.1 {
+        cur.1 < key.1
+      } else {
+        cur.0 > key.0
+      }
+      if !swap {
+        break
+      }
+      items[j + 1] = cur
+      j = j - 1
+    }
+    items[j + 1] = key
+  }
+}
+
+pub fn workspace_project_names_and_tags_sql(
+  store : WholeStore,
+  ws : String,
+  home : String,
+  limit : Int,
+) -> (Array[(String, Int, Bool)], Array[(String, Int, Bool)]) {
+  let projects : Array[(String, Int, Bool)] = []
+  let tags : Array[(String, Int, Bool)] = []
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(_) => return (projects, tags)
+  }
+  let cap = if limit < 1 { 1 } else if limit > 500 { 500 } else { limit }
+  let (ws_cond, ws_args) = dur_ws_cond_and_args(ws, home)
+  let p_args : Array[base_codec::Json] = []
+  for i in 0..<ws_args.length() {
+    p_args.push(ws_args[i])
+  }
+  p_args.push(base_codec::json_int(cap))
+  let p_sql =
+  "SELECT t.project AS name, COUNT(*) AS cnt FROM threads t WHERE t.project IS NOT NULL AND t.project != ''" +
+  " AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " +
+  ws_cond +
+  ") GROUP BY t.project ORDER BY cnt DESC, name ASC LIMIT ?"
+  match st.db.all(p_sql, p_args) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let name = dur_row_str(rows[i], "name")
+        let raw_cnt = dur_row_i64(rows[i], "cnt").to_int()
+        if name.length() > 0 && raw_cnt > 0 {
+          if raw_cnt > 10000 {
+            projects.push((name, 10000, true))
+          } else {
+            projects.push((name, raw_cnt, false))
+          }
+        }
+      }
+    }
+    Err(_) => ()
+  }
+
+  // Tags: aggregate from `threads.tags` JSON arrays for threads belonging to `ws` (exact counts up to 10,000).
+  let tag_counts : Map[String, Int] = Map::new()
+  let t_args : Array[base_codec::Json] = []
+  for i in 0..<ws_args.length() {
+    t_args.push(ws_args[i])
+  }
+  let t_sql =
+  "SELECT t.tags AS tags FROM threads t WHERE t.tags IS NOT NULL AND t.tags != '' AND t.tags != '[]'" +
+  " AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " +
+  ws_cond +
+  ") LIMIT 20000"
+  match st.db.all(t_sql, t_args) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let arr = dur_parse_str_arr(dur_row_str(rows[i], "tags"))
+        let seen_in_thread : Map[String, Bool] = Map::new()
+        for ai in 0..<arr.length() {
+          let tag = arr[ai].trim()
+          if tag.length() > 0 && seen_in_thread.get(tag).is_none() {
+            seen_in_thread.set(tag, true)
+            let prev = match tag_counts.get(tag) { Some(v) => v, None => 0 }
+            if prev <= 10000 {
+              tag_counts.set(tag, prev + 1)
+            }
+          }
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  let tks = tag_counts.keys()
+  for i in 0..<tks.length() {
+    let name = tks[i]
+    let raw_cnt = match tag_counts.get(name) { Some(v) => v, None => 0 }
+    if raw_cnt > 10000 {
+      tags.push((name, 10000, true))
+    } else if raw_cnt > 0 {
+      tags.push((name, raw_cnt, false))
+    }
+  }
+  sort_name_counts(projects)
+  sort_name_counts(tags)
+  let out_p : Array[(String, Int, Bool)] = []
+  let p_len = if projects.length() < cap { projects.length() } else { cap }
+  for i in 0..<p_len {
+    out_p.push(projects[i])
+  }
+  let out_t : Array[(String, Int, Bool)] = []
+  let t_len = if tags.length() < cap { tags.length() } else { cap }
+  for i in 0..<t_len {
+    out_t.push(tags[i])
+  }
+  (out_p, out_t)
+}
+
 pub fn workspace_project_names_sql(
   store : WholeStore,
   ws : String,
   home : String,
   limit : Int,
 ) -> Array[(String, Int)] {
+  let (projs, _) = workspace_project_names_and_tags_sql(store, ws, home, limit)
   let out : Array[(String, Int)] = []
-  let st = match store.require_open() {
-    Ok(s) => s
-    Err(_) => return out
-  }
-  let (ws_cond, ws_args) = dur_ws_cond_and_args(ws, home)
-  let args : Array[base_codec::Json] = []
-  for i in 0..<ws_args.length() {
-    args.push(ws_args[i])
-  }
-  args.push(base_codec::json_int(limit))
-  let sql =
-  "SELECT t.project AS name, COUNT(*) AS cnt FROM threads t WHERE t.project IS NOT NULL AND t.project != ''" +
-  " AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " +
-  ws_cond +
-  ") GROUP BY t.project ORDER BY cnt DESC, name ASC LIMIT ?"
-  match st.db.all(sql, args) {
-    Ok(rows) => {
-      for i in 0..<rows.length() {
-        let name = dur_row_str(rows[i], "name")
-        let cnt = dur_row_i64(rows[i], "cnt").to_int()
-        if name.length() > 0 {
-          out.push((name, cnt))
-        }
-      }
-    }
-    Err(_) => ()
+  for i in 0..<projs.length() {
+    out.push((projs[i].0, projs[i].1))
   }
   out
 }
@@ -582,6 +686,7 @@ pub fn commit_local_project_rename_atomic_sql(
   pending_peers : Array[String],
   pending_roster : Bool,
   pending_info : Bool,
+  effective_watermark : Option[EffectiveWatermark] = None,
 ) -> Result[CommitLocalRenameResult, String] {
   let from = match station_api::normalize_project_name(from_raw) {
     Ok(s) => s
@@ -703,6 +808,7 @@ pub fn commit_local_project_rename_atomic_sql(
     }
 
     let updated_tids : Array[Int64] = []
+    let preset_notifies : Array[(String, String)] = []
     if from != effective_to {
       let mut last_id = 0L
       while true {
@@ -735,6 +841,164 @@ pub fn commit_local_project_rename_atomic_sql(
           }
         }
       }
+      // Migrate `preset_projects` in the same SQLite transaction (1:1 with `station/src/store/store.ts:1901-1976`):
+      // preserve user `rev`/`at`, advance logical `ren`, and record causal watermark in server-only `meta`.
+      let ws_keys : Array[String] = [ws_key]
+      if is_home && ws_key.length() > 0 {
+        ws_keys.push("")
+      }
+      for wki in 0..<ws_keys.length() {
+        let wk = ws_keys[wki]
+        let p_rows = match txdb.all(
+          "SELECT sub, json, meta FROM preset_projects WHERE workspace = ?1",
+          [base_codec::json_str(wk)],
+        ) {
+          Ok(rs) => rs
+          Err(e) => return Err(e)
+        }
+        for pri in 0..<p_rows.length() {
+          let pr = p_rows[pri]
+          let sub = dur_row_str(pr, "sub")
+          let raw_json = dur_row_str(pr, "json")
+          let obj_fields = match base_codec::json_parse(raw_json) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+            _ => continue
+          }
+          let meta_map : Map[String, EffectiveWatermark] = Map::new()
+          match dur_row_opt_str(pr, "meta") {
+            Some(mraw) if mraw.length() > 0 => {
+              match base_codec::json_parse(mraw) {
+                base_codec::JsonParseResult::Ok(base_codec::Json::Obj(mfs)) => {
+                  for mfi in 0..<mfs.length() {
+                    let (mpid, mval) = mfs[mfi]
+                    let mat = match base_codec::json_get(mval, "at") {
+                      Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) { Some(v) => Some(v), None => Some(n.to_int64()) }
+                      _ => None
+                    }
+                    let morig = match base_codec::json_get(mval, "originSeq") {
+                      Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) { Some(v) => Some(v), None => Some(n.to_int64()) }
+                      _ => None
+                    }
+                    let mseq = match base_codec::json_get(mval, "seq") {
+                      Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) { Some(v) => Some(v), None => Some(n.to_int64()) }
+                      _ => None
+                    }
+                    match (mat, morig, mseq) {
+                      (Some(a), Some(o), Some(s)) => {
+                        let mwall = match base_codec::json_get(mval, "wallAt") {
+                          Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) { Some(v) => v, None => n.to_int64() }
+                          _ => a
+                        }
+                        meta_map.set(mpid, EffectiveWatermark::{ at: a, wall_at: mwall, origin_seq: o, seq: s })
+                      }
+                      _ => ()
+                    }
+                  }
+                }
+                _ => ()
+              }
+            }
+            _ => ()
+          }
+          let mut changed = false
+          let next_obj_fields : Array[(String, base_codec::Json)] = []
+          for ofi in 0..<obj_fields.length() {
+            let (pid, entry) = obj_fields[ofi]
+            let entry_proj = match base_codec::json_get(entry, "project") {
+              Some(base_codec::Json::Str(s)) => Some(s)
+              _ => None
+            }
+            if entry_proj != Some(from) {
+              next_obj_fields.push((pid, entry))
+              continue
+            }
+            let entry_rev = match base_codec::json_get(entry, "rev") {
+              Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) { Some(v) => v, None => n.to_int64() }
+              _ => 0L
+            }
+            let entry_at = match base_codec::json_get(entry, "at") {
+              Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) { Some(v) => v, None => n.to_int64() }
+              _ => 0L
+            }
+            let entry_ren : Option[Int64] = match base_codec::json_get(entry, "ren") {
+              Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) { Some(v) => Some(v), None => Some(n.to_int64()) }
+              _ => None
+            }
+            let after_wm_meta = match meta_map.get(pid) {
+              Some(wm) =>
+              renamed_at > wm.at ||
+              (renamed_at == wm.at && (origin_seq > wm.origin_seq || (origin_seq == wm.origin_seq && seq > wm.seq)))
+              None => true
+            }
+            let after_ren = match entry_ren {
+              Some(er) => renamed_at > er
+              None => true
+            }
+            let eligible = after_wm_meta && after_ren && (entry_at < eff_wall || (entry_at == eff_wall && entry_at < renamed_at))
+            if eligible {
+              let next_wm = match effective_watermark {
+                Some(ew) => EffectiveWatermark::{
+                  at: ew.at,
+                  wall_at: if ew.wall_at > 0L { ew.wall_at } else { ew.at },
+                  origin_seq: ew.origin_seq,
+                  seq: ew.seq,
+                }
+                None => EffectiveWatermark::{ at: renamed_at, wall_at: eff_wall, origin_seq: origin_seq, seq: seq }
+              }
+              let next_entry = base_codec::json_obj([
+                ("project", base_codec::json_str(effective_to)),
+                ("rev", base_codec::json_int64(entry_rev)),
+                ("at", base_codec::json_int64(entry_at)),
+                ("ren", base_codec::json_int64(next_wm.at)),
+              ])
+              next_obj_fields.push((pid, next_entry))
+              meta_map.set(pid, next_wm)
+              changed = true
+            } else {
+              next_obj_fields.push((pid, entry))
+            }
+          }
+          if changed {
+            let mks = meta_map.keys()
+            let next_meta_j = if mks.length() == 0 {
+              base_codec::Json::Null
+            } else {
+              let m_out : Array[(String, base_codec::Json)] = []
+              for mki in 0..<mks.length() {
+                let mk = mks[mki]
+                match meta_map.get(mk) {
+                  Some(wm) => {
+                    m_out.push((
+                      mk,
+                      base_codec::json_obj([
+                        ("at", base_codec::json_int64(wm.at)),
+                        ("wallAt", base_codec::json_int64(wm.wall_at)),
+                        ("originSeq", base_codec::json_int64(wm.origin_seq)),
+                        ("seq", base_codec::json_int64(wm.seq)),
+                      ]),
+                    ))
+                  }
+                  None => ()
+                }
+              }
+              base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(m_out)))
+            }
+            match txdb.run(
+              "INSERT INTO preset_projects (workspace, sub, json, meta) VALUES (?1, ?2, ?3, ?4)" +
+              " ON CONFLICT (workspace, sub) DO UPDATE SET json = excluded.json, meta = excluded.meta",
+              [
+                base_codec::json_str(wk),
+                base_codec::json_str(sub),
+                base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(next_obj_fields))),
+                next_meta_j,
+              ],
+            ) {
+              Ok(_) => preset_notifies.push((wk, sub))
+              Err(e) => return Err(e)
+            }
+          }
+        }
+      }
       if updated_tids.length() > 0 && seq > 0L {
         match txdb.run(
           "UPDATE project_rename_events SET local_updated = ?1 WHERE seq = ?2",
@@ -753,7 +1017,7 @@ pub fn commit_local_project_rename_atomic_sql(
       updated: updated_tids.length(),
       skipped_locked: 0,
       updated_thread_ids: updated_tids,
-      preset_notifies: [],
+      preset_notifies: preset_notifies,
     })
   })
   match tx_res {
@@ -766,27 +1030,100 @@ pub fn commit_local_project_rename_atomic_sql(
 // Workspace-scoped `PROJECTS.jsonl` file consumer & atomic writer
 // ---------------------------------------------------------------------------
 
+pub fn is_valid_workspace_id(ws : String) -> Bool {
+  let n = ws.length()
+  if n == 0 || n > 128 {
+    return false
+  }
+  for i in 0..<n {
+    let c = ws.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
 pub fn workspace_projects_jsonl_path(
   agent_home : String,
   ws : String,
   home : String,
   sep : String,
-) -> String {
+) -> Result[String, String] {
   let dir = if ws.length() == 0 || ws == home {
     agent_home
   } else {
+    if !is_valid_workspace_id(ws) {
+      return Err("invalid workspace id")
+    }
     nodepath::join(sep, [agent_home, "workspaces", ws])
   }
-  nodepath::join(sep, [dir, station_api::PROJECTS_INFO_FILE])
+  Ok(nodepath::join(sep, [dir, station_api::PROJECTS_INFO_FILE]))
 }
 
-fn projects_file_target_mode(ops_fs : station_ops::OpsFs, path : String) -> Int {
+struct ProjectsFileSnap {
+  exists : Bool
+  mtime_ms : Int64
+  mtime_exact : String
+  size : Int64
+  mode : Int
+}
+
+fn read_projects_for_write(
+  ops_fs : station_ops::OpsFs,
+  path : String,
+) -> Result[(station_api::ParsedProjectsJsonl, ProjectsFileSnap), String] {
   match (ops_fs.stat)(path) {
-    Ok(st) => {
-      let perm = st.mode & 511 // 0o777
-      if (perm & 63) == 0 { perm } else { 420 } // preserve 0600 private mode, else 0644
+    Err(station_ops::FsErr::NotFound) => {
+      return Ok((
+        station_api::ParsedProjectsJsonl::{
+          entries: [],
+          tombstones: [],
+          tombstone_op_ids: [],
+          preserved_raw_lines: [],
+        },
+        ProjectsFileSnap::{ exists: false, mtime_ms: 0L, mtime_exact: "", size: 0L, mode: 420 },
+      ))
     }
-    Err(_) => 420
+    Err(e) => return Err(station_ops::fs_err_msg(e))
+    Ok(st) => {
+      if st.size > station_api::PROJECTS_INFO_MAX_BYTES.to_int64() {
+        return Err("PROJECTS.jsonl exceeds maximum size")
+      }
+      let text = match ops_fs.read_text(path) {
+        Ok(t) => t
+        Err(e) => return Err(station_ops::fs_err_msg(e))
+      }
+      if text.to_bytes().length() > station_api::PROJECTS_INFO_MAX_BYTES {
+        return Err("PROJECTS.jsonl exceeds maximum size")
+      }
+      let parsed = match station_api::parse_projects_jsonl(text, false) {
+        Ok(p) => p
+        Err(e) => return Err(e)
+      }
+      let snap = ProjectsFileSnap::{
+        exists: true,
+        mtime_ms: st.mtime_ms,
+        mtime_exact: st.mtime_exact,
+        size: st.size,
+        mode: st.mode & 511,
+      }
+      Ok((parsed, snap))
+    }
+  }
+}
+
+fn stat_matches_projects_snap(ops_fs : station_ops::OpsFs, path : String, snap : ProjectsFileSnap) -> Bool {
+  match (ops_fs.stat)(path) {
+    Ok(st) =>
+    snap.exists &&
+    st.mtime_ms == snap.mtime_ms &&
+    st.mtime_exact == snap.mtime_exact &&
+    st.size == snap.size &&
+    (st.mode & 511) == snap.mode
+    Err(station_ops::FsErr::NotFound) => !snap.exists
+    Err(_) => false
   }
 }
 
@@ -798,9 +1135,12 @@ pub fn read_projects_jsonl_for_ws(
   sep : String,
   skip_private : Bool,
 ) -> Result[station_api::ParsedProjectsJsonl, String] {
-  let path = workspace_projects_jsonl_path(agent_home, ws, home, sep)
+  let path = match workspace_projects_jsonl_path(agent_home, ws, home, sep) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
   match (ops_fs.stat)(path) {
-    Err(_) => {
+    Err(station_ops::FsErr::NotFound) => {
       return Ok(station_api::ParsedProjectsJsonl::{
         entries: [],
         tombstones: [],
@@ -808,6 +1148,7 @@ pub fn read_projects_jsonl_for_ws(
         preserved_raw_lines: [],
       })
     }
+    Err(e) => return Err(station_ops::fs_err_msg(e))
     Ok(st) => {
       if skip_private && ((st.mode & 63) == 0) {
         return Ok(station_api::ParsedProjectsJsonl::{
@@ -837,6 +1178,7 @@ fn write_projects_jsonl_file_atomic(
   path : String,
   sep : String,
   parsed : station_api::ParsedProjectsJsonl,
+  snap : ProjectsFileSnap,
   keep_op_ids : Option[Array[String]],
 ) -> Result[Unit, String] {
   let text = match station_api::serialize_projects_jsonl_with_keep(parsed, keep_op_ids) {
@@ -848,7 +1190,7 @@ fn write_projects_jsonl_file_atomic(
     Ok(_) => ()
     Err(e) => return Err(station_ops::fs_err_msg(e))
   }
-  let mode = projects_file_target_mode(ops_fs, path)
+  let mode = if snap.exists && ((snap.mode & 63) == 0) { snap.mode } else { 420 }
   if station_sys::write_file_atomic(path, text.to_bytes(), mode) {
     Ok(())
   } else {
@@ -869,22 +1211,31 @@ pub fn apply_rename_project_info_file(
   op_id : Option[String],
   keep_op_ids : Option[Array[String]],
 ) -> Result[station_api::RenameProjectInfoResult, String] {
-  let path = workspace_projects_jsonl_path(agent_home, ws, home, sep)
-  let parsed = match read_projects_jsonl_for_ws(ops_fs, agent_home, ws, home, sep, false) {
+  let path = match workspace_projects_jsonl_path(agent_home, ws, home, sep) {
     Ok(p) => p
     Err(e) => return Err(e)
   }
-  let res = match station_api::rename_project_info_doc(parsed, from_raw, to_raw, renamed_at, create_if_missing, op_id, keep_op_ids) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  if res.changed {
-    match write_projects_jsonl_file_atomic(ops_fs, path, sep, res.doc, keep_op_ids) {
-      Ok(_) => ()
+  for attempt in 0..<3 {
+    let (parsed, snap) = match read_projects_for_write(ops_fs, path) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let res = match station_api::rename_project_info_doc(parsed, from_raw, to_raw, renamed_at, create_if_missing, op_id, keep_op_ids) {
+      Ok(r) => r
+      Err(e) => return Err(e)
+    }
+    if !res.changed {
+      return Ok(res)
+    }
+    if attempt < 2 && !stat_matches_projects_snap(ops_fs, path, snap) {
+      continue
+    }
+    match write_projects_jsonl_file_atomic(ops_fs, path, sep, res.doc, snap, keep_op_ids) {
+      Ok(_) => return Ok(res)
       Err(e) => return Err(e)
     }
   }
-  Ok(res)
+  Err("PROJECTS.jsonl concurrent modification retry exhausted")
 }
 
 pub fn apply_ensure_project_registered_file(
@@ -897,22 +1248,31 @@ pub fn apply_ensure_project_registered_file(
   now : Int64,
   keep_op_ids : Option[Array[String]],
 ) -> Result[Bool, String] {
-  let path = workspace_projects_jsonl_path(agent_home, ws, home, sep)
-  let parsed = match read_projects_jsonl_for_ws(ops_fs, agent_home, ws, home, sep, false) {
+  let path = match workspace_projects_jsonl_path(agent_home, ws, home, sep) {
     Ok(p) => p
     Err(e) => return Err(e)
   }
-  let (next_doc, changed) = match station_api::ensure_project_registered_doc(parsed, name_raw, now, keep_op_ids) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if changed {
-    match write_projects_jsonl_file_atomic(ops_fs, path, sep, next_doc, keep_op_ids) {
-      Ok(_) => ()
+  for attempt in 0..<3 {
+    let (parsed, snap) = match read_projects_for_write(ops_fs, path) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let (next_doc, changed) = match station_api::ensure_project_registered_doc(parsed, name_raw, now, keep_op_ids) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    if !changed {
+      return Ok(false)
+    }
+    if attempt < 2 && !stat_matches_projects_snap(ops_fs, path, snap) {
+      continue
+    }
+    match write_projects_jsonl_file_atomic(ops_fs, path, sep, next_doc, snap, keep_op_ids) {
+      Ok(_) => return Ok(true)
       Err(e) => return Err(e)
     }
   }
-  Ok(changed)
+  Err("PROJECTS.jsonl concurrent modification retry exhausted")
 }
 
 pub fn apply_prune_applied_op_ids_file(
@@ -924,21 +1284,29 @@ pub fn apply_prune_applied_op_ids_file(
   op_ids : Array[String],
   keep_op_ids : Option[Array[String]],
 ) -> Result[Bool, String] {
-  let path = workspace_projects_jsonl_path(agent_home, ws, home, sep)
-  match (ops_fs.stat)(path) {
-    Err(_) => return Ok(false)
-    Ok(_) => ()
-  }
-  let parsed = match read_projects_jsonl_for_ws(ops_fs, agent_home, ws, home, sep, false) {
+  let path = match workspace_projects_jsonl_path(agent_home, ws, home, sep) {
     Ok(p) => p
     Err(e) => return Err(e)
   }
-  let (next_doc, changed) = station_api::prune_applied_op_ids_doc(parsed, op_ids, keep_op_ids)
-  if changed {
-    match write_projects_jsonl_file_atomic(ops_fs, path, sep, next_doc, keep_op_ids) {
-      Ok(_) => ()
+  for attempt in 0..<3 {
+    let (parsed, snap) = match read_projects_for_write(ops_fs, path) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    if !snap.exists {
+      return Ok(false)
+    }
+    let (next_doc, changed) = station_api::prune_applied_op_ids_doc(parsed, op_ids, keep_op_ids)
+    if !changed {
+      return Ok(false)
+    }
+    if attempt < 2 && !stat_matches_projects_snap(ops_fs, path, snap) {
+      continue
+    }
+    match write_projects_jsonl_file_atomic(ops_fs, path, sep, next_doc, snap, keep_op_ids) {
+      Ok(_) => return Ok(true)
       Err(e) => return Err(e)
     }
   }
-  Ok(changed)
+  Err("PROJECTS.jsonl concurrent modification retry exhausted")
 }

@@ -1,12 +1,14 @@
 // Wave 17E-4B:
 // 1. Durable async `workspaces.join` (`DurableJoinTx` owned by `WholeRuntimeState`, decoupled from
-//    single HTTP connection/stream lifecycle; client disconnect or HTTP timeout does NOT interrupt
-//    in-flight cloud redemption or `cloud.json` atomic 0600 commit).
-// 2. Durable async `projects.rename` & `projects.merge` (CSPRNG UUID v4 `opId`, atomic SQLite +
-//    `PROJECTS.jsonl` consumer with `forward_resolve_target`, durable continuation runner on
-//    startup/retry, partial-outcome `noCache` guard against `AdminApi` permanent success cache,
-//    and non-blocking `ctx.ask_peer_rpc` fan-out).
-// 3. Inbound peer RPC handlers (`projects.names` and `thread.classify` with `rename`).
+//    single HTTP connection/stream lifecycle; persists redeemed cloud result in `mesh/join-pending.json`
+//    for crash recovery, fail-closed on `CloudStore::reload`, hot-switches `home_workspace`).
+// 2. Durable async `projects.rename` & `projects.merge` (CSPRNG UUID v4 `opId`, cross-station
+//    `projects.names` preflight, atomic SQLite + `preset_projects` migration + `PROJECTS.jsonl`
+//    consumer with `forward_resolve_target` & CAS retry, single-flight cancellable peer RPCs,
+//    shared durable continuation runner with `claim_rename_roster_result_sql`, and partial-outcome
+//    `noCache` guard against `AdminApi` permanent success cache).
+// 3. Inbound peer RPC handlers (`projects.names` with real `tags` + sorting + cap 200 + `countCapped`,
+//    and `thread.classify` with `rename` + `effectiveWatermark`).
 
 import "base_codec"
 import "builders_core"
@@ -28,7 +30,7 @@ pub let JOIN_TOK_HTTP_OPEN : Int = 5310
 pub let JOIN_TOK_HTTP_READ : Int = 5311
 
 // ---------------------------------------------------------------------------
-// Shared JSON & SSE helpers
+// Shared JSON, Path & SSE helpers
 // ---------------------------------------------------------------------------
 
 fn pw_json_str(obj : base_codec::Json, key : String) -> Option[String] {
@@ -55,7 +57,25 @@ fn pw_json_i64(obj : base_codec::Json, key : String) -> Option[Int64] {
   }
 }
 
+/// Resolve configured `agentHome` from `<data>/config.json` (1:1 with `whole_api_admin_ops.pion:869-878`).
 fn pw_agent_home(ctx : DaemonCtx, _st : WholeRuntimeState) -> String {
+  let cfg_path = nodepath::join(ctx.sep, [ctx.data, "config.json"])
+  match ctx.ops_fs.read_text(cfg_path) {
+    Ok(text) => match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(raw_cfg) => match pw_json_str(raw_cfg, "agentHome") {
+        Some(ah) if ah.trim().length() > 0 => {
+          let t = ah.trim()
+          if t.starts_with("/") || t.starts_with("\\") || (t.length() >= 2 && t.code_unit_at(1) == 58) {
+            return t
+          }
+          return nodepath::join(ctx.sep, [ctx.data, t])
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
   nodepath::join(ctx.sep, [ctx.data, "agent"])
 }
 
@@ -64,6 +84,10 @@ fn pw_home_ws(ctx : DaemonCtx, st : WholeRuntimeState) -> String {
     Some(h) if h.length() > 0 => h
     _ => st.core.api.auth_policy.home_workspace
   }
+}
+
+fn pw_is_read_only(v : station_api::Viewer) -> Bool {
+  v.role == "read-only" || v.role == "readonly" || v.role == "viewer"
 }
 
 fn pw_emit_projects_sse(st : WholeRuntimeState, ws : String, now_ms : Int64) -> Unit {
@@ -91,6 +115,7 @@ fn pw_emit_projects_sse(st : WholeRuntimeState, ws : String, now_ms : Int64) -> 
   )
 }
 
+/// Emit `chat-changed { thread }` SSE (aligned with `station/src/api/events.ts:1504`; NOT message stream `"thread"`).
 fn pw_emit_thread_sse(st : WholeRuntimeState, tid : Int64, now_ms : Int64) -> Unit {
   let target = station_api::EventTarget::{
     lang: None,
@@ -108,11 +133,37 @@ fn pw_emit_thread_sse(st : WholeRuntimeState, tid : Int64, now_ms : Int64) -> Un
     sees_job: None,
   }
   let _ = st.core.api.events.emit(
-    "thread",
+    "chat-changed",
     base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
     target,
     now_ms,
-    Some("thread:" + tid.to_string()),
+    Some("chat-changed:" + tid.to_string()),
+  )
+}
+
+/// Emit private `presetProjects` SSE for a user `(ws, sub)` whose preset defaults were migrated.
+fn pw_emit_preset_projects_sse(st : WholeRuntimeState, ws : String, sub : String, now_ms : Int64) -> Unit {
+  let target = station_api::EventTarget::{
+    lang: None,
+    viewer: None,
+    device: None,
+    email: None,
+    workspace: if ws.length() > 0 { Some(ws) } else { None },
+    subs: Some([sub]),
+    read_only: None,
+    managers: None,
+    vault: None,
+    sees_ws: None,
+    sees_session: None,
+    sees_thread: None,
+    sees_job: None,
+  }
+  let _ = st.core.api.events.emit(
+    "presetProjects",
+    base_codec::json_obj([]),
+    target,
+    now_ms,
+    Some("presetProjects:" + ws + ":" + sub),
   )
 }
 
@@ -152,6 +203,114 @@ pub fn workspaces_view_json(
 // ---------------------------------------------------------------------------
 // 1. Durable Async `workspaces.join` Transaction Owner (`WholeRuntimeState.durable_joins`)
 // ---------------------------------------------------------------------------
+
+fn join_pending_journal_path(ctx : DaemonCtx) -> String {
+  nodepath::join(ctx.sep, [ctx.data, "mesh", "join-pending.json"])
+}
+
+fn persist_pending_join_journal(
+  ctx : DaemonCtx,
+  status : Int,
+  body_text : String,
+  lock_hash : Option[String],
+  rig_person_hash : Option[String],
+  now_secs : Int64,
+  provider : String,
+) -> Result[Unit, String] {
+  let path = join_pending_journal_path(ctx)
+  let parent = nodepath::dirname(ctx.sep, path)
+  match (ctx.cloud.fs.mkdir_p)(parent) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("status", base_codec::json_int(status)),
+    ("body", base_codec::json_str(body_text)),
+    ("nowSecs", base_codec::json_int64(now_secs)),
+    ("provider", base_codec::json_str(provider)),
+  ]
+  match lock_hash {
+    Some(h) => fields.push(("lockHash", base_codec::json_str(h)))
+    None => ()
+  }
+  match rig_person_hash {
+    Some(h) => fields.push(("rigPersonHash", base_codec::json_str(h)))
+    None => ()
+  }
+  (ctx.cloud.fs.write_private_text)(path, base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+fn clear_pending_join_journal(ctx : DaemonCtx) -> Unit {
+  let _ = (ctx.cloud.fs.remove_file)(join_pending_journal_path(ctx))
+}
+
+/// Recover any redeemed-but-uncommitted `workspaces.join` journal (`mesh/join-pending.json`) on startup.
+pub fn recover_pending_workspace_join(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  if st.core.api.read_only_handover {
+    return
+  }
+  let path = join_pending_journal_path(ctx)
+  let raw = match (ctx.cloud.fs.read_text)(path) {
+    Ok(Some(t)) if t.trim().length() > 0 => t
+    _ => return
+  }
+  let doc = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return
+  }
+  let status = match pw_json_i64(doc, "status") { Some(v) => v.to_int(), None => 200 }
+  let body_text = match pw_json_str(doc, "body") { Some(s) => s, None => return }
+  let now_secs = match pw_json_i64(doc, "nowSecs") { Some(v) if v > 0L => v, _ => host_shim::wall_ms() / 1000L }
+  let lock_hash = pw_json_str(doc, "lockHash")
+  let rig_person_hash = pw_json_str(doc, "rigPersonHash")
+  let state = match station_cloud::read_state(ctx.data, ctx.cloud.fs, sep=ctx.sep) {
+    Ok(Some(s)) => s
+    _ => return
+  }
+  let provider : station_cloud::Provider = match pw_json_str(doc, "provider") {
+    Some(p) if p.length() > 0 => station_cloud::provider_of(p)
+    _ => match state.provider {
+      Some(p) => p
+      None => station_cloud::Provider::Stillfail
+    }
+  }
+  let prep = station_cloud::PreparedJoinRequest::{
+    state: state,
+    provider: provider,
+    plane: station_cloud::spec_of(provider),
+    url: "",
+    bodies: [],
+    is_rig: rig_person_hash.is_some(),
+    verify_fn: st.core.api.auth_policy.verify_fn,
+  }
+  match station_cloud::apply_join_workspace_response(
+    ctx.data,
+    ctx.cloud.fs,
+    prep,
+    status,
+    body_text,
+    now_secs,
+    lock_hash=lock_hash,
+    at_machine=false,
+    rig_person_hash=rig_person_hash,
+    sep=ctx.sep,
+  ) {
+    Ok(jr) => {
+      match apply_durable_join_reload(ctx, st, jr.workspace, jr.became_home) {
+        Ok(_) => clear_pending_join_journal(ctx)
+        Err(_) => ()
+      }
+    }
+    Err(msg) => {
+      if msg.contains("keeps another security mode record") {
+        match apply_durable_join_reload(ctx, st, "", false) {
+          Ok(_) => clear_pending_join_journal(ctx)
+          Err(_) => ()
+        }
+      }
+    }
+  }
+}
 
 pub struct DurableJoinTx {
   pub join_id : Int64
@@ -248,24 +407,28 @@ fn finish_durable_join_tx(
   }
 }
 
+/// Reload `CloudStore` and update `PeerAuthPolicy` fail-closed: if `ctx.cloud.reload()` fails,
+/// do NOT mutate `auth_policy` allowlist or `home_workspace`!
 fn apply_durable_join_reload(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
   joined_ws : String,
   became_home : Bool,
-) -> Unit {
-  let _ = ctx.cloud.reload()
-  if became_home {
+) -> Result[Unit, String] {
+  if !ctx.cloud.reload() {
+    return Err("failed to reload cloud state")
+  }
+  if became_home && joined_ws.length() > 0 {
     st.core.api.auth_policy.set_home_workspace(joined_ws)
-  } else {
+  } else if joined_ws.length() > 0 {
     st.core.api.auth_policy.add_workspace(joined_ws)
   }
-  // Ensure every membership from reloaded `cloud.json` is admitted in `auth_policy`.
   let ms = ctx.cloud.memberships((host_shim::wall_ms() / 1000L).to_double())
   for i in 0..<ms.length() {
     st.core.api.auth_policy.add_workspace(ms[i].workspace)
   }
   st.core.api.events.overview_changed("workspaces")
+  Ok(())
 }
 
 /// Start a durable, non-blocking `POST /workspaces/join` transaction.
@@ -462,6 +625,17 @@ pub fn step_durable_join_http_done(
               }
             }
             let now_s = host_shim::wall_ms() / 1000L
+            // Persist redeemed 2xx cloud response BEFORE local disk mutations so a crash/restart
+            // after one-time token redemption can still replay and finish `cloud.json` + locks!
+            if tx.status >= 200 && tx.status < 300 {
+              match persist_pending_join_journal(ctx, tx.status, body_text, tx.lock_hash, tx.rig_person_hash, now_s, station_cloud::provider_to_string(tx.prep.provider)) {
+                Ok(_) => ()
+                Err(e) => {
+                  finish_durable_join_tx(ctx, st, tx, station_api::json_error(500, "failed to persist join journal: " + e), false, send_resp)
+                  return
+                }
+              }
+            }
             match station_cloud::apply_join_workspace_response(
               ctx.data,
               ctx.cloud.fs,
@@ -475,35 +649,49 @@ pub fn step_durable_join_http_done(
               sep=ctx.sep,
             ) {
               Ok(jr) => {
-                apply_durable_join_reload(ctx, st, jr.workspace, jr.became_home)
-                let view_j = workspaces_view_json(ctx, tx.viewer, now_s.to_double())
-                let joined_j = base_codec::json_obj([
-                  ("workspace", base_codec::json_str(jr.workspace)),
-                  ("workspaceName", base_codec::json_str(jr.workspace_name)),
-                  ("name", base_codec::json_str(jr.name)),
-                ])
-                let out_fields : Array[(String, base_codec::Json)] = [("joined", joined_j)]
-                match view_j {
-                  base_codec::Json::Obj(fs) => {
-                    for fi in 0..<fs.length() {
-                      out_fields.push(fs[fi])
+                match apply_durable_join_reload(ctx, st, jr.workspace, jr.became_home) {
+                  Ok(_) => {
+                    clear_pending_join_journal(ctx)
+                    let view_j = workspaces_view_json(ctx, tx.viewer, now_s.to_double())
+                    let joined_j = base_codec::json_obj([
+                      ("workspace", base_codec::json_str(jr.workspace)),
+                      ("workspaceName", base_codec::json_str(jr.workspace_name)),
+                      ("name", base_codec::json_str(jr.name)),
+                    ])
+                    let out_fields : Array[(String, base_codec::Json)] = [("joined", joined_j)]
+                    match view_j {
+                      base_codec::Json::Obj(fs) => {
+                        for fi in 0..<fs.length() {
+                          out_fields.push(fs[fi])
+                        }
+                      }
+                      _ => ()
                     }
+                    finish_durable_join_tx(ctx, st, tx, station_api::json_ok(base_codec::json_obj(out_fields)), true, send_resp)
                   }
-                  _ => ()
+                  Err(re) => {
+                    // Fail-closed: `CloudStore::reload` failed; keep `join-pending.json` for recovery and do NOT cache 200.
+                    finish_durable_join_tx(ctx, st, tx, station_api::json_error(500, re), false, send_resp)
+                  }
                 }
-                finish_durable_join_tx(ctx, st, tx, station_api::json_ok(base_codec::json_obj(out_fields)), true, send_resp)
               }
               Err(msg) => {
                 // KeptLock: station DID join and updated `cloud.json`, so reload & notify before returning 409!
                 if msg.contains("keeps another security mode record") {
-                  let _ = ctx.cloud.reload()
-                  let ms = ctx.cloud.memberships(now_s.to_double())
-                  for i in 0..<ms.length() {
-                    st.core.api.auth_policy.add_workspace(ms[i].workspace)
+                  match apply_durable_join_reload(ctx, st, "", false) {
+                    Ok(_) => {
+                      clear_pending_join_journal(ctx)
+                      finish_durable_join_tx(ctx, st, tx, station_api::json_error(409, msg), true, send_resp)
+                    }
+                    Err(re) => {
+                      finish_durable_join_tx(ctx, st, tx, station_api::json_error(500, re), false, send_resp)
+                    }
                   }
-                  st.core.api.events.overview_changed("workspaces")
-                  finish_durable_join_tx(ctx, st, tx, station_api::json_error(409, msg), true, send_resp)
                 } else {
+                  if tx.status >= 200 && tx.status < 300 {
+                    // Invalid response payload that cannot be applied: clear journal.
+                    clear_pending_join_journal(ctx)
+                  }
                   let err_msg = if tx.status >= 400 && tx.status < 600 && !msg.contains("cannot add a station") {
                     controlled_join_error_message(tx.status)
                   } else {
@@ -605,19 +793,41 @@ pub fn shutdown_durable_joins(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
 // 2. Durable Async `projects.rename` & `projects.merge` + Continuation Runner
 // ---------------------------------------------------------------------------
 
-struct PeerStationTarget {
-  id : String
-  name : String
-  online : Bool
+pub struct PeerStationTarget {
+  pub id : String
+  pub name : String
+  pub online : Bool
+}
+
+/// Parse non-rig workspace peer stations from `cloud.json` (1:1 with `station/src/sessions/projects.ts:1564`):
+/// ONLY explicit `online: false` marks a peer offline; missing `online` field is treated as online (`true`).
+pub fn full_peer_stations_from_json(
+  peers : Array[base_codec::Json],
+  self_id : String,
+) -> Array[PeerStationTarget] {
+  let out : Array[PeerStationTarget] = []
+  for i in 0..<peers.length() {
+    let p = peers[i]
+    let pid = match pw_json_str(p, "id") { Some(s) => s, None => "" }
+    let pname = match pw_json_str(p, "name") { Some(s) => s, None => "" }
+    let online = match pw_json_bool(p, "online") { Some(false) => false, _ => true }
+    let mode = match pw_json_str(p, "mode") { Some(s) => s, None => "" }
+    let has_rig = match base_codec::json_get(p, "rig") {
+      None | Some(base_codec::Json::Null) => false
+      _ => true
+    }
+    if pid.length() > 0 && pid != self_id && !has_rig && mode != "tasks" && mode != "rig" {
+      out.push(PeerStationTarget::{ id: pid, name: pname, online: online })
+    }
+  }
+  out
 }
 
 fn full_peer_stations_for_ws(ctx : DaemonCtx, ws : String) -> Array[PeerStationTarget] {
-  let out : Array[PeerStationTarget] = []
   let state = match ctx.cloud.state {
     Some(s) => s
-    None => return out
+    None => return []
   }
-  let self_id = ctx.station_key.id
   let peers : Array[base_codec::Json] = if ws == state.workspace || ws.length() == 0 {
     state.peers
   } else {
@@ -630,21 +840,11 @@ fn full_peer_stations_for_ws(ctx : DaemonCtx, ws : String) -> Array[PeerStationT
     }
     found
   }
-  for i in 0..<peers.length() {
-    let p = peers[i]
-    let pid = match pw_json_str(p, "id") { Some(s) => s, None => "" }
-    let pname = match pw_json_str(p, "name") { Some(s) => s, None => "" }
-    let online = match pw_json_bool(p, "online") { Some(b) => b, None => false }
-    let mode = match pw_json_str(p, "mode") { Some(s) => s, None => "" }
-    let has_rig = match base_codec::json_get(p, "rig") {
-      None | Some(base_codec::Json::Null) => false
-      _ => true
-    }
-    if pid.length() > 0 && pid != self_id && !has_rig && mode != "tasks" && mode != "rig" {
-      out.push(PeerStationTarget::{ id: pid, name: pname, online: online })
-    }
-  }
-  out
+  full_peer_stations_from_json(peers, ctx.station_key.id)
+}
+
+fn inflight_rpc_key(event_seq : Int64, peer_id : String) -> String {
+  event_seq.to_string() + ":" + peer_id
 }
 
 pub struct DurableProjectOp {
@@ -659,6 +859,13 @@ pub struct DurableProjectOp {
   pub method_name : String
   pub norm_path : String
   pub mut idem_claim : Option[(String, String)]
+  pub mut phase : String
+  pub mut preflight_remaining : Int
+  pub mut preflight_from_known : Bool
+  pub mut preflight_to_known : Bool
+  pub mut preflight_to_uncertain : Option[String]
+  pub preflight_rpc_ids : Array[Int64]
+  pub mut all_peers : Array[PeerStationTarget]
   pub mut event_seq : Int64
   pub mut origin_seq : Int64
   pub mut op_id : String
@@ -670,11 +877,12 @@ pub struct DurableProjectOp {
   pub mut phase1_info_error : Option[String]
   pub mut roster_error : Option[String]
   pub mut remaining_rpcs : Int
+  pub fanout_pending : Map[String, (String, Int64)]
   pub peer_results : Array[base_codec::Json]
   pub peer_statuses : Array[String]
   pub resolved_peer_ids : Array[String]
   pub mut any_remote_updated : Bool
-  pub deadline_ms : Int64
+  pub mut deadline_ms : Int64
 }
 
 pub fn detach_durable_project_op_waiter(st : WholeRuntimeState, op_num : Int64) -> Unit {
@@ -686,8 +894,56 @@ pub fn detach_durable_project_op_waiter(st : WholeRuntimeState, op_num : Int64) 
   }
 }
 
-/// Enforce monotonic deadline on in-flight `DurableProjectOp` peer fan-outs so hung peers
-/// finalize cleanly as partial failures (never entering `AdminApi` permanent success cache).
+fn finish_project_op_error(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  op : DurableProjectOp,
+  resp : station_http::HttpResponse,
+  no_cache : Bool,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+) -> Unit {
+  for i in 0..<op.preflight_rpc_ids.length() {
+    ctx.cancel_peer_rpc(op.preflight_rpc_ids[i])
+  }
+  op.preflight_rpc_ids.clear()
+  match op.idem_claim {
+    Some((slot_key, idem_key)) => {
+      if no_cache {
+        st.core.api.admin.abort_async_idempotency(slot_key)
+      } else {
+        st.core.api.admin.complete_async_idempotency(
+          slot_key,
+          idem_key,
+          op.viewer,
+          op.method_name,
+          op.norm_path,
+          resp,
+          host_shim::wall_ms(),
+        )
+      }
+      op.idem_claim = None
+    }
+    None => ()
+  }
+  st.durable_project_ops.remove(op.op_num)
+  match op.waiter_sid {
+    Some(sid) => {
+      op.waiter_sid = None
+      match st.admin_streams.get(sid) {
+        Some(astream) => {
+          astream.mode = AdminStreamMode::Done
+          send_resp(ctx, sid, resp)
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+/// Enforce monotonic deadlines on in-flight `DurableProjectOp` preflight & peer fan-outs.
+/// Cancels straggling peer RPCs immediately (never leaves 1h background retries!) and marks
+/// timed-out peers as `status: "error"` so partial failures never enter `AdminApi` success cache.
 pub fn tick_durable_project_ops(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -699,10 +955,44 @@ pub fn tick_durable_project_ops(
     let op_num = ids[i]
     match st.durable_project_ops.get(op_num) {
       Some(op) if now_mono >= op.deadline_ms => {
-        if op.roster_error.is_none() {
-          op.roster_error = Some("peer rename fan-out timed out")
+        if op.phase == "preflight" {
+          for ri in 0..<op.preflight_rpc_ids.length() {
+            ctx.cancel_peer_rpc(op.preflight_rpc_ids[ri])
+          }
+          op.preflight_rpc_ids.clear()
+          if op.action == "rename" && op.preflight_to_uncertain.is_none() {
+            op.preflight_to_uncertain = Some("peer lookup timed out")
+          }
+          let _ = complete_project_preflight_and_commit(ctx, st, op, send_resp)
+        } else {
+          let pks = op.fanout_pending.keys()
+          for pi in 0..<pks.length() {
+            let pid = pks[pi]
+            match op.fanout_pending.get(pid) {
+              Some((pname, rpc_id)) => {
+                ctx.cancel_peer_rpc(rpc_id)
+                let key = inflight_rpc_key(op.event_seq, pid)
+                if st.inflight_project_rpcs.get(key) == Some(rpc_id) {
+                  st.inflight_project_rpcs.remove(key)
+                }
+                let pfs : Array[(String, base_codec::Json)] = [
+                  ("station", base_codec::json_str(pid)),
+                  ("status", base_codec::json_str("error")),
+                  ("error", base_codec::json_str("peer " + pid + " timed out")),
+                ]
+                if pname.length() > 0 {
+                  pfs.push(("name", base_codec::json_str(pname)))
+                }
+                op.peer_results.push(base_codec::json_obj(pfs))
+                op.peer_statuses.push("error")
+              }
+              None => ()
+            }
+            op.fanout_pending.remove(pid)
+          }
+          op.remaining_rpcs = 0
+          let _ = finalize_project_rename_op(ctx, st, op, send_resp)
         }
-        let _ = finalize_project_rename_op(ctx, st, op, send_resp)
       }
       _ => ()
     }
@@ -776,6 +1066,140 @@ fn build_rename_result_json(
   base_codec::json_obj(fields)
 }
 
+/// Shared 4-state `pending_info` (`0|1|2|3`) convergence function used by BOTH foreground
+/// `finalize_project_rename_op` and background `run_pending_project_rename_continuations`.
+/// Never swallows SQLite errors (returns `Some(err)` so caller never caches 200 on DB failure).
+fn converge_rename_info_state(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  event_seq : Int64,
+  ws : String,
+  from_name : String,
+  to_name : String,
+  renamed_at : Int64,
+  wall_at : Int64,
+  origin_seq : Int64,
+  op_id : Option[String],
+  allow_state_1 : Bool,
+  extra_updated : Bool,
+  initial_info_error : Option[String],
+) -> Option[String] {
+  let store = st.core.store
+  let agent_home = pw_agent_home(ctx, st)
+  let home = pw_home_ws(ctx, st)
+  let now_ms = host_shim::wall_ms()
+  let mut info_error = initial_info_error
+
+  match station_whole::get_project_rename_event_sql(store, event_seq) {
+    Some(latest) => {
+      if latest.pending_info_state == 1 && allow_state_1 {
+        let events = station_whole::list_project_rename_events_sql(store, ws)
+        let eff_to = station_api::forward_resolve_target(
+          events,
+          to_name,
+          renamed_at,
+          origin_seq,
+          op_id,
+          wall_at,
+        ).target
+        let had_any = extra_updated || latest.local_updated > 0 || latest.remote_updated
+        let keep_ops = station_whole::list_pending_rename_info_op_ids_sql(store, ws)
+        match station_whole::apply_rename_project_info_file(
+          ctx.ops_fs,
+          agent_home,
+          ws,
+          home,
+          ctx.sep,
+          from_name,
+          eff_to,
+          renamed_at,
+          had_any,
+          op_id,
+          Some(keep_ops),
+        ) {
+          Ok(ires) => {
+            if ires.changed {
+              pw_emit_projects_sse(st, ws, now_ms)
+            }
+            let next_st = if ires.already_applied || ires.changed || had_any || (latest.pending_peers.length() == 0 && !latest.pending_roster) {
+              0
+            } else {
+              2
+            }
+            match station_whole::mark_rename_info_state_sql(store, event_seq, next_st) {
+              Ok(_) => {
+                match op_id {
+                  Some(oid) if oid.length() > 0 => {
+                    let keep_after = station_whole::list_pending_rename_info_op_ids_sql(store, ws)
+                    let _ = station_whole::apply_prune_applied_op_ids_file(
+                      ctx.ops_fs,
+                      agent_home,
+                      ws,
+                      home,
+                      ctx.sep,
+                      [oid],
+                      Some(keep_after),
+                    )
+                  }
+                  _ => ()
+                }
+              }
+              Err(e) => info_error = Some(e)
+            }
+          }
+          Err(e) => info_error = Some(e)
+        }
+      } else if latest.pending_info_state == 3 {
+        let events = station_whole::list_project_rename_events_sql(store, ws)
+        let eff_to = station_api::forward_resolve_target(
+          events,
+          to_name,
+          renamed_at,
+          origin_seq,
+          op_id,
+          wall_at,
+        ).target
+        if eff_to.length() > 0 {
+          let keep_ops = station_whole::list_pending_rename_info_op_ids_sql(store, ws)
+          match station_whole::apply_ensure_project_registered_file(
+            ctx.ops_fs,
+            agent_home,
+            ws,
+            home,
+            ctx.sep,
+            eff_to,
+            renamed_at,
+            Some(keep_ops),
+          ) {
+            Ok(changed) => {
+              if changed {
+                pw_emit_projects_sse(st, ws, now_ms)
+              }
+              match station_whole::mark_rename_info_state_sql(store, event_seq, 0) {
+                Ok(_) => ()
+                Err(e) => info_error = Some(e)
+              }
+            }
+            Err(e) => info_error = Some(e)
+          }
+        } else {
+          match station_whole::mark_rename_info_state_sql(store, event_seq, 0) {
+            Ok(_) => ()
+            Err(e) => info_error = Some(e)
+          }
+        }
+      } else if latest.pending_info_state == 2 && latest.pending_peers.length() == 0 && !latest.pending_roster {
+        match station_whole::mark_rename_info_state_sql(store, event_seq, 0) {
+          Ok(_) => ()
+          Err(e) => info_error = Some(e)
+        }
+      }
+    }
+    None => ()
+  }
+  info_error
+}
+
 fn finalize_project_rename_op(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -783,102 +1207,29 @@ fn finalize_project_rename_op(
   send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
 ) -> station_http::HttpResponse {
   let store = st.core.store
-  let agent_home = pw_agent_home(ctx, st)
-  let home = pw_home_ws(ctx, st)
   let now_ms = host_shim::wall_ms()
-
-  station_whole::mark_rename_peers_resolved_sql(store, op.event_seq, op.resolved_peer_ids, op.any_remote_updated)
-
   let mut info_error = op.phase1_info_error
-  match station_whole::get_project_rename_event_sql(store, op.event_seq) {
-    Some(latest) => {
-      if latest.pending_info_state == 1 && op.is_continuation {
-        let events = station_whole::list_project_rename_events_sql(store, op.ws)
-        let eff_to = station_api::forward_resolve_target(
-          events,
-          op.to_name,
-          op.renamed_at,
-          op.origin_seq,
-          Some(op.op_id),
-          op.wall_at,
-        ).target
-        let had_any = op.local_updated > 0 || latest.local_updated > 0 || latest.remote_updated || op.any_remote_updated
-        let keep_ops = station_whole::list_pending_rename_info_op_ids_sql(store, op.ws)
-        match station_whole::apply_rename_project_info_file(
-          ctx.ops_fs,
-          agent_home,
-          op.ws,
-          home,
-          ctx.sep,
-          op.from_name,
-          eff_to,
-          op.renamed_at,
-          had_any,
-          Some(op.op_id),
-          Some(keep_ops),
-        ) {
-          Ok(ires) => {
-            if ires.changed {
-              pw_emit_projects_sse(st, op.ws, now_ms)
-            }
-            let next_st = if ires.already_applied || ires.changed || had_any || (latest.pending_peers.length() == 0 && !latest.pending_roster) {
-              0
-            } else {
-              2
-            }
-            station_whole::mark_rename_info_state_sql(store, op.event_seq, next_st)
-            let keep_after = station_whole::list_pending_rename_info_op_ids_sql(store, op.ws)
-            let _ = station_whole::apply_prune_applied_op_ids_file(
-              ctx.ops_fs,
-              agent_home,
-              op.ws,
-              home,
-              ctx.sep,
-              [op.op_id],
-              Some(keep_after),
-            )
-          }
-          Err(e) => info_error = Some(e)
-        }
-      } else if latest.pending_info_state == 3 {
-        let events = station_whole::list_project_rename_events_sql(store, op.ws)
-        let eff_to = station_api::forward_resolve_target(
-          events,
-          op.to_name,
-          op.renamed_at,
-          op.origin_seq,
-          Some(op.op_id),
-          op.wall_at,
-        ).target
-        if eff_to.length() > 0 {
-          let keep_ops = station_whole::list_pending_rename_info_op_ids_sql(store, op.ws)
-          match station_whole::apply_ensure_project_registered_file(
-            ctx.ops_fs,
-            agent_home,
-            op.ws,
-            home,
-            ctx.sep,
-            eff_to,
-            op.renamed_at,
-            Some(keep_ops),
-          ) {
-            Ok(changed) => {
-              if changed {
-                pw_emit_projects_sse(st, op.ws, now_ms)
-              }
-              station_whole::mark_rename_info_state_sql(store, op.event_seq, 0)
-            }
-            Err(e) => info_error = Some(e)
-          }
-        } else {
-          station_whole::mark_rename_info_state_sql(store, op.event_seq, 0)
-        }
-      } else if latest.pending_info_state == 2 && latest.pending_peers.length() == 0 && !latest.pending_roster {
-        station_whole::mark_rename_info_state_sql(store, op.event_seq, 0)
-      }
-    }
-    None => ()
+
+  match station_whole::mark_rename_peers_resolved_sql(store, op.event_seq, op.resolved_peer_ids, op.any_remote_updated) {
+    Ok(_) => ()
+    Err(e) => if info_error.is_none() { info_error = Some(e) }
   }
+
+  info_error = converge_rename_info_state(
+    ctx,
+    st,
+    op.event_seq,
+    op.ws,
+    op.from_name,
+    op.to_name,
+    op.renamed_at,
+    op.wall_at,
+    op.origin_seq,
+    Some(op.op_id),
+    op.is_continuation,
+    op.local_updated > 0 || op.any_remote_updated,
+    info_error,
+  )
 
   pw_emit_projects_sse(st, op.ws, now_ms)
   let res_json = build_rename_result_json(
@@ -930,9 +1281,331 @@ fn finalize_project_rename_op(
   resp
 }
 
+/// Start Phase 2 (peer fan-out) for `op` after Phase 1 has committed locally.
+/// Returns `Some(resp)` if completed synchronously (no online peers), or `None` if async fan-out started.
+fn start_project_op_fanout(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  op : DurableProjectOp,
+  pending_peer_ids : Array[String],
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+) -> Option[station_http::HttpResponse] {
+  op.phase = "fanout"
+  op.deadline_ms = host_shim::now_ms() + 30000L
+  let online_targets : Array[PeerStationTarget] = []
+  for pi in 0..<pending_peer_ids.length() {
+    let pid = pending_peer_ids[pi]
+    let mut found : Option[PeerStationTarget] = None
+    for ai in 0..<op.all_peers.length() {
+      if op.all_peers[ai].id == pid {
+        found = Some(op.all_peers[ai])
+        break
+      }
+    }
+    let target = match found {
+      Some(t) => t
+      None => PeerStationTarget::{ id: pid, name: "", online: false }
+    }
+    if !target.online {
+      let pfs : Array[(String, base_codec::Json)] = [
+        ("station", base_codec::json_str(target.id)),
+        ("status", base_codec::json_str("offline")),
+      ]
+      if target.name.length() > 0 {
+        pfs.push(("name", base_codec::json_str(target.name)))
+      }
+      op.peer_results.push(base_codec::json_obj(pfs))
+      op.peer_statuses.push("offline")
+      if op.action == "merge" {
+        op.resolved_peer_ids.push(target.id)
+      }
+    } else {
+      online_targets.push(target)
+    }
+  }
+
+  if online_targets.length() == 0 {
+    return Some(finalize_project_rename_op(ctx, st, op, send_resp))
+  }
+
+  op.remaining_rpcs = online_targets.length()
+  st.durable_project_ops.set(op.op_num, op)
+  let rpc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("thread.classify")),
+    (
+      "rename",
+      base_codec::json_obj([
+        ("from", base_codec::json_str(op.from_name)),
+        ("to", base_codec::json_str(op.to_name)),
+        ("action", base_codec::json_str(op.action)),
+        ("opId", base_codec::json_str(op.op_id)),
+        ("renamedAt", base_codec::json_int64(op.renamed_at)),
+        ("wallAt", base_codec::json_int64(op.wall_at)),
+        ("originSeq", base_codec::json_int64(op.origin_seq)),
+      ]),
+    ),
+  ])
+
+  let op_num = op.op_num
+  let ev_seq = op.event_seq
+  for oi in 0..<online_targets.length() {
+    let target = online_targets[oi]
+    let sf_key = inflight_rpc_key(ev_seq, target.id)
+    // Single-flight `(event_seq, peer_id)`: if a background continuation RPC is in flight, cancel it so foreground owns it.
+    match st.inflight_project_rpcs.get(sf_key) {
+      Some(prev_rpc_id) => {
+        ctx.cancel_peer_rpc(prev_rpc_id)
+        st.inflight_project_rpcs.remove(sf_key)
+      }
+      None => ()
+    }
+    let rpc_id = ctx.ask_peer_rpc_cancellable(target.id, op.ws, rpc_req, 30000L, fn(res : Result[base_codec::Json, String]) -> Unit {
+      match st.durable_project_ops.get(op_num) {
+        None => ()
+        Some(cur) => {
+          match cur.fanout_pending.get(target.id) {
+            Some((_, expected_id)) => {
+              cur.fanout_pending.remove(target.id)
+              if st.inflight_project_rpcs.get(sf_key) == Some(expected_id) {
+                st.inflight_project_rpcs.remove(sf_key)
+              }
+            }
+            None => return
+          }
+          match res {
+            Ok(ans) => {
+              let upd = match pw_json_i64(ans, "updated") { Some(v) => v.to_int(), None => 0 }
+              let skp = match pw_json_i64(ans, "skippedLocked") { Some(v) => v.to_int(), None => 0 }
+              if upd > 0 {
+                cur.any_remote_updated = true
+              }
+              let pfs : Array[(String, base_codec::Json)] = [
+                ("station", base_codec::json_str(target.id)),
+                ("status", base_codec::json_str("ok")),
+                ("updated", base_codec::json_int(upd)),
+                ("skippedLocked", base_codec::json_int(skp)),
+              ]
+              if target.name.length() > 0 {
+                pfs.push(("name", base_codec::json_str(target.name)))
+              }
+              cur.peer_results.push(base_codec::json_obj(pfs))
+              cur.peer_statuses.push("ok")
+              cur.resolved_peer_ids.push(target.id)
+            }
+            Err(msg) => {
+              let lower = wd_ascii_lower(msg)
+              let status_s = if lower.contains("a rig does not") {
+                cur.resolved_peer_ids.push(target.id)
+                "rig"
+              } else if lower.contains("unknown peer method") || lower.contains("unsupported") {
+                cur.resolved_peer_ids.push(target.id)
+                "unsupported"
+              } else if lower.contains("timed out") || lower.contains("connection closed") || lower.contains("connection reset") {
+                "error"
+              } else if lower.contains("offline") || lower.contains("not connected") || lower.contains("unreachable") {
+                if cur.action == "merge" {
+                  cur.resolved_peer_ids.push(target.id)
+                }
+                "offline"
+              } else {
+                "error"
+              }
+              let pfs : Array[(String, base_codec::Json)] = [
+                ("station", base_codec::json_str(target.id)),
+                ("status", base_codec::json_str(status_s)),
+                ("error", base_codec::json_str(msg)),
+              ]
+              if target.name.length() > 0 {
+                pfs.push(("name", base_codec::json_str(target.name)))
+              }
+              cur.peer_results.push(base_codec::json_obj(pfs))
+              cur.peer_statuses.push(status_s)
+            }
+          }
+          cur.remaining_rpcs = cur.remaining_rpcs - 1
+          if cur.remaining_rpcs <= 0 {
+            let _ = finalize_project_rename_op(ctx, st, cur, send_resp)
+          }
+        }
+      }
+    })
+    if rpc_id > 0L {
+      op.fanout_pending.set(target.id, (target.name, rpc_id))
+      st.inflight_project_rpcs.set(sf_key, rpc_id)
+    }
+  }
+  None
+}
+
+/// Complete async preflight checks, execute Phase 1 (atomic SQLite + `preset_projects` + `PROJECTS.jsonl`),
+/// and transition into Phase 2 (peer fan-out).
+fn complete_project_preflight_and_commit(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  op : DurableProjectOp,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+) -> Option[station_http::HttpResponse] {
+  if !op.preflight_from_known {
+    let r = station_api::json_error(404, "unknown project \"" + op.from_name + "\": pick an existing project")
+    finish_project_op_error(ctx, st, op, r, false, send_resp)
+    return Some(r)
+  }
+  if op.action == "merge" && op.to_name.length() > 0 && !op.preflight_to_known {
+    let r = station_api::json_error(404, "unknown project \"" + op.to_name + "\": pick an existing project")
+    finish_project_op_error(ctx, st, op, r, false, send_resp)
+    return Some(r)
+  }
+  if op.action == "rename" {
+    if station_whole::has_pending_project_target_sql(st.core.store, op.ws, op.to_name) {
+      let r = station_api::json_error(409, "project \"" + op.to_name + "\" is already targeted by an unfinished rename/merge")
+      finish_project_op_error(ctx, st, op, r, true, send_resp)
+      return Some(r)
+    }
+    if op.preflight_to_known {
+      let r = station_api::json_error(409, "project \"" + op.to_name + "\" already exists; use merge instead")
+      finish_project_op_error(ctx, st, op, r, false, send_resp)
+      return Some(r)
+    }
+    match op.preflight_to_uncertain {
+      Some(reason) => {
+        let r = station_api::json_error(
+          503,
+          "cannot verify whether project \"" + op.to_name + "\" exists on peers (" + reason + "); retry when peers are reachable",
+        )
+        finish_project_op_error(ctx, st, op, r, true, send_resp)
+        return Some(r)
+      }
+      None => ()
+    }
+  }
+
+  let store = st.core.store
+  let home = pw_home_ws(ctx, st)
+  let agent_home = pw_agent_home(ctx, st)
+  let now_ms = host_shim::wall_ms()
+  let op_id = match station_whole::generate_project_op_id() {
+    Ok(id) => id
+    Err(e) => {
+      let r = station_api::json_error(500, e)
+      finish_project_op_error(ctx, st, op, r, true, send_resp)
+      return Some(r)
+    }
+  }
+  let wall_at = now_ms
+  let last_at = station_whole::max_project_rename_at_sql(store, op.ws)
+  let renamed_at = if wall_at > last_at { wall_at } else { last_at + 1L }
+  let pending_peer_ids : Array[String] = []
+  for pi in 0..<op.all_peers.length() {
+    pending_peer_ids.push(op.all_peers[pi].id)
+  }
+  let committed = match station_whole::commit_local_project_rename_atomic_sql(
+    store,
+    op.ws,
+    home,
+    op.action,
+    op.from_name,
+    op.to_name,
+    op.to_name,
+    renamed_at,
+    wall_at,
+    None,
+    op.op_key,
+    Some(op_id),
+    pending_peer_ids,
+    false,
+    true,
+  ) {
+    Ok(c) => c
+    Err(e) => {
+      let r = station_api::json_error(500, e)
+      finish_project_op_error(ctx, st, op, r, true, send_resp)
+      return Some(r)
+    }
+  }
+  op.event_seq = committed.seq
+  op.origin_seq = committed.origin_seq
+  op.op_id = op_id
+  op.renamed_at = renamed_at
+  op.wall_at = wall_at
+  op.local_updated = committed.updated
+  op.local_skipped_locked = committed.skipped_locked
+  for ti in 0..<committed.updated_thread_ids.length() {
+    pw_emit_thread_sse(st, committed.updated_thread_ids[ti], now_ms)
+  }
+  for pi in 0..<committed.preset_notifies.length() {
+    let (wk, sub) = committed.preset_notifies[pi]
+    pw_emit_preset_projects_sse(st, wk, sub, now_ms)
+  }
+
+  // Phase 1 local PROJECTS.jsonl migration (pure local disk I/O with CAS retry).
+  let keep_ops = station_whole::list_pending_rename_info_op_ids_sql(store, op.ws)
+  match station_whole::apply_rename_project_info_file(
+    ctx.ops_fs,
+    agent_home,
+    op.ws,
+    home,
+    ctx.sep,
+    op.from_name,
+    op.to_name,
+    renamed_at,
+    op.local_updated > 0,
+    Some(op_id),
+    Some(keep_ops),
+  ) {
+    Ok(ires) => {
+      if ires.changed {
+        pw_emit_projects_sse(st, op.ws, now_ms)
+      }
+      let next_st = if ires.already_applied || ires.changed || op.local_updated > 0 || pending_peer_ids.length() == 0 {
+        0
+      } else {
+        2
+      }
+      match station_whole::mark_rename_info_state_sql(store, op.event_seq, next_st) {
+        Ok(_) => {
+          let keep_after = station_whole::list_pending_rename_info_op_ids_sql(store, op.ws)
+          let _ = station_whole::apply_prune_applied_op_ids_file(
+            ctx.ops_fs,
+            agent_home,
+            op.ws,
+            home,
+            ctx.sep,
+            [op_id],
+            Some(keep_after),
+          )
+        }
+        Err(e) => op.phase1_info_error = Some(e)
+      }
+    }
+    Err(e) => op.phase1_info_error = Some(e)
+  }
+
+  start_project_op_fanout(ctx, st, op, pending_peer_ids, send_resp)
+}
+
+fn peer_projects_names_has(ans : base_codec::Json, target_name : String) -> Bool {
+  match pw_json_bool(ans, "exists") {
+    Some(true) => return true
+    Some(false) => return false
+    None => ()
+  }
+  // Legacy peer fallback: `{ projects: [{ name }] }`.
+  match base_codec::json_get(ans, "projects") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        if pw_json_str(items[i], "name") == Some(target_name) {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
 /// Start durable `POST /projects/rename` or `POST /projects/merge`.
 /// Owns `idem_claim` completely (completes on clean success/4xx, aborts on `no_cache` or partial failure).
-/// Returns `Ok(async_st)` when peer RPC fan-out is in flight (zero blocking), or `Err(resp)` when
+/// Returns `Ok(async_st)` when peer preflight or fan-out is in flight (zero blocking), or `Err(resp)` when
 /// completed synchronously (or rejected with 4xx/5xx).
 pub fn start_durable_project_rename_or_merge(
   ctx : DaemonCtx,
@@ -973,8 +1646,8 @@ pub fn start_durable_project_rename_or_merge(
   if ws.length() == 0 {
     return finish_sync(station_api::json_error(400, "workspace is required"), false)
   }
-  if !viewer.manages_station() {
-    return finish_sync(station_api::json_error(403, "only workspace owners and admins can rename or merge projects"), false)
+  if pw_is_read_only(viewer) {
+    return finish_sync(station_api::json_error(403, "read-only members cannot rename or merge projects"), false)
   }
   if ctx.cloud.rig_in(ws).is_some() {
     return finish_sync(station_api::json_error(403, "a rig does not manage workspace projects"), false)
@@ -1019,8 +1692,6 @@ pub fn start_durable_project_rename_or_merge(
   }
 
   let store = st.core.store
-  let home = pw_home_ws(ctx, st)
-  let agent_home = pw_agent_home(ctx, st)
   let actor_id = if viewer.sub.length() > 0 { viewer.sub } else { viewer.email }
   let op_key : Option[String] = match raw_idem_key {
     Some(rk) if rk.trim().length() > 0 => Some(actor_id + "\u{0}" + action + "\u{0}" + rk.trim())
@@ -1061,149 +1732,15 @@ pub fn start_durable_project_rename_or_merge(
   }
 
   let all_peers = full_peer_stations_for_ws(ctx, ws)
-
-  if !is_continuation {
-    if !is_known_project_locally(ctx, st, ws, from_name) {
-      return finish_sync(
-        station_api::json_error(
-          404,
-          "unknown project \"" + from_name + "\": pick an existing project",
-        ),
-        false,
-      )
-    }
-    if action == "merge" && to_name.length() > 0 && !is_known_project_locally(ctx, st, ws, to_name) {
-      return finish_sync(
-        station_api::json_error(
-          404,
-          "unknown project \"" + to_name + "\": pick an existing project",
-        ),
-        false,
-      )
-    }
-    if action == "rename" {
-      if station_whole::has_pending_project_target_sql(store, ws, to_name) {
-        return finish_sync(
-          station_api::json_error(409, "project \"" + to_name + "\" is already targeted by an unfinished rename/merge"),
-          true,
-        )
-      }
-      if is_known_project_locally(ctx, st, ws, to_name) {
-        return finish_sync(
-          station_api::json_error(409, "project \"" + to_name + "\" already exists; use merge instead"),
-          false,
-        )
-      }
-    }
-  }
-
-  // Phase 1: atomic local SQLite commit + local PROJECTS.jsonl update
-  let mut event_seq = 0L
-  let mut origin_seq = 0L
-  let mut op_id = ""
-  let mut renamed_at = 0L
-  let mut wall_at = 0L
-  let mut local_updated = 0
-  let mut local_skipped_locked = 0
-  let mut pending_peer_ids : Array[String] = []
-  let mut phase1_info_error : Option[String] = None
-  let now_ms = host_shim::wall_ms()
-
-  match unfinished {
-    Some(un) => {
-      match op_key {
-        Some(ok_s) if existing_by_op.is_none() => station_whole::bind_project_rename_op_key_sql(store, ws, ok_s, un.seq)
-        _ => ()
-      }
-      event_seq = un.seq
-      origin_seq = un.origin_seq
-      op_id = match un.op_id {
-        Some(id) if id.length() > 0 => id
-        _ => match station_whole::generate_project_op_id() {
-          Ok(id) => id
-          Err(e) => return finish_sync(station_api::json_error(500, e), true)
-        }
-      }
-      renamed_at = un.renamed_at
-      wall_at = un.wall_at
-      pending_peer_ids = un.pending_peers
-    }
-    None => {
-      op_id = match station_whole::generate_project_op_id() {
-        Ok(id) => id
-        Err(e) => return finish_sync(station_api::json_error(500, e), true)
-      }
-      wall_at = now_ms
-      let last_at = station_whole::max_project_rename_at_sql(store, ws)
-      renamed_at = if wall_at > last_at { wall_at } else { last_at + 1L }
-      for pi in 0..<all_peers.length() {
-        pending_peer_ids.push(all_peers[pi].id)
-      }
-      let committed = match station_whole::commit_local_project_rename_atomic_sql(
-        store,
-        ws,
-        home,
-        action,
-        from_name,
-        to_name,
-        to_name,
-        renamed_at,
-        wall_at,
-        None,
-        op_key,
-        Some(op_id),
-        pending_peer_ids,
-        false,
-        true,
-      ) {
-        Ok(c) => c
-        Err(e) => return finish_sync(station_api::json_error(500, e), true)
-      }
-      event_seq = committed.seq
-      origin_seq = committed.origin_seq
-      local_updated = committed.updated
-      local_skipped_locked = committed.skipped_locked
-      for ti in 0..<committed.updated_thread_ids.length() {
-        pw_emit_thread_sse(st, committed.updated_thread_ids[ti], now_ms)
-      }
-      // Execute Phase 1 local PROJECTS.jsonl migration synchronously (pure local disk I/O).
-      let keep_ops = station_whole::list_pending_rename_info_op_ids_sql(store, ws)
-      match station_whole::apply_rename_project_info_file(
-        ctx.ops_fs,
-        agent_home,
-        ws,
-        home,
-        ctx.sep,
-        from_name,
-        to_name,
-        renamed_at,
-        local_updated > 0,
-        Some(op_id),
-        Some(keep_ops),
-      ) {
-        Ok(ires) => {
-          if ires.changed {
-            pw_emit_projects_sse(st, ws, now_ms)
-          }
-          let next_st = if ires.already_applied || ires.changed || local_updated > 0 || pending_peer_ids.length() == 0 {
-            0
-          } else {
-            2
-          }
-          station_whole::mark_rename_info_state_sql(store, event_seq, next_st)
-          let keep_after = station_whole::list_pending_rename_info_op_ids_sql(store, ws)
-          let _ = station_whole::apply_prune_applied_op_ids_file(
-            ctx.ops_fs,
-            agent_home,
-            ws,
-            home,
-            ctx.sep,
-            [op_id],
-            Some(keep_after),
-          )
-        }
-        Err(e) => phase1_info_error = Some(e)
-      }
+  let all_peer_ids : Array[String] = []
+  let online_peers : Array[PeerStationTarget] = []
+  let offline_peers : Array[PeerStationTarget] = []
+  for pi in 0..<all_peers.length() {
+    all_peer_ids.push(all_peers[pi].id)
+    if all_peers[pi].online {
+      online_peers.push(all_peers[pi])
+    } else {
+      offline_peers.push(all_peers[pi])
     }
   }
 
@@ -1221,17 +1758,25 @@ pub fn start_durable_project_rename_or_merge(
     method_name: method_name,
     norm_path: norm_path,
     idem_claim: idem_claim,
-    event_seq: event_seq,
-    origin_seq: origin_seq,
-    op_id: op_id,
-    renamed_at: renamed_at,
-    wall_at: wall_at,
+    phase: "fanout",
+    preflight_remaining: 0,
+    preflight_from_known: true,
+    preflight_to_known: false,
+    preflight_to_uncertain: None,
+    preflight_rpc_ids: [],
+    all_peers: all_peers,
+    event_seq: 0L,
+    origin_seq: 0L,
+    op_id: "",
+    renamed_at: 0L,
+    wall_at: 0L,
     is_continuation: is_continuation,
-    local_updated: local_updated,
-    local_skipped_locked: local_skipped_locked,
-    phase1_info_error: phase1_info_error,
+    local_updated: 0,
+    local_skipped_locked: 0,
+    phase1_info_error: None,
     roster_error: None,
     remaining_rpcs: 0,
+    fanout_pending: Map::new(),
     peer_results: [],
     peer_statuses: [],
     resolved_peer_ids: [],
@@ -1239,126 +1784,207 @@ pub fn start_durable_project_rename_or_merge(
     deadline_ms: host_shim::now_ms() + 30000L,
   }
 
-  // Phase 2: classify target peers into offline vs online for non-blocking `ctx.ask_peer_rpc` fan-out.
-  let online_targets : Array[PeerStationTarget] = []
-  for pi in 0..<pending_peer_ids.length() {
-    let pid = pending_peer_ids[pi]
-    let mut found : Option[PeerStationTarget] = None
-    for ai in 0..<all_peers.length() {
-      if all_peers[ai].id == pid {
-        found = Some(all_peers[ai])
-        break
+  match unfinished {
+    Some(un) => {
+      match op_key {
+        Some(ok_s) if existing_by_op.is_none() => station_whole::bind_project_rename_op_key_sql(store, ws, ok_s, un.seq)
+        _ => ()
+      }
+      op.event_seq = un.seq
+      op.origin_seq = un.origin_seq
+      op.op_id = match un.op_id {
+        Some(id) if id.length() > 0 => id
+        _ => match station_whole::generate_project_op_id() {
+          Ok(id) => id
+          Err(e) => return finish_sync(station_api::json_error(500, e), true)
+        }
+      }
+      op.renamed_at = un.renamed_at
+      op.wall_at = un.wall_at
+      // Align 1:1 with `station/src/sessions/projects.ts:1549-1557`: claim `pending_roster=1` atomically!
+      let pending_peer_ids = if un.pending_roster {
+        if station_whole::claim_rename_roster_result_sql(store, un.seq, all_peer_ids) {
+          all_peer_ids
+        } else {
+          match station_whole::get_project_rename_event_sql(store, un.seq) {
+            Some(latest) => latest.pending_peers
+            None => []
+          }
+        }
+      } else {
+        un.pending_peers
+      }
+      match start_project_op_fanout(ctx, st, op, pending_peer_ids, send_resp) {
+        Some(resp) => {
+          op.waiter_sid = None
+          return Err(resp)
+        }
+        None => {
+          return Ok(AsyncAdminHttpState::{
+            sid: sid,
+            conn_id: conn_id,
+            method_name: method_name,
+            norm_path: norm_path,
+            op: AsyncAdminOpKind::ProjectRenameMerge(op_num),
+            viewer: viewer,
+            lang: lang,
+            stream_id: None,
+            status: 0,
+            body_chunks: [],
+            total_bytes: 0,
+            max_bytes: 0,
+            deadline_ms: op.deadline_ms + 5000L,
+            idem_claim: None,
+          })
+        }
       }
     }
-    let target = match found {
-      Some(t) => t
-      None => PeerStationTarget::{ id: pid, name: "", online: false }
-    }
-    if !target.online {
-      let pfs : Array[(String, base_codec::Json)] = [
-        ("station", base_codec::json_str(target.id)),
-        ("status", base_codec::json_str("offline")),
-      ]
-      if target.name.length() > 0 {
-        pfs.push(("name", base_codec::json_str(target.name)))
-      }
-      op.peer_results.push(base_codec::json_obj(pfs))
-      op.peer_statuses.push("offline")
-      if action == "merge" {
-        op.resolved_peer_ids.push(target.id)
-      }
-    } else {
-      online_targets.push(target)
-    }
+    None => ()
   }
 
-  if online_targets.length() == 0 {
-    // No online peers to await -> finalize immediately without blocking!
+  // Fresh rename/merge: local preflight + optional async cross-station `projects.names` preflight.
+  let local_from = is_known_project_locally(ctx, st, ws, from_name)
+  let local_to = if to_name.length() == 0 { true } else { is_known_project_locally(ctx, st, ws, to_name) }
+  if action == "rename" {
+    if station_whole::has_pending_project_target_sql(store, ws, to_name) {
+      return finish_sync(
+        station_api::json_error(409, "project \"" + to_name + "\" is already targeted by an unfinished rename/merge"),
+        true,
+      )
+    }
+    if local_to {
+      return finish_sync(
+        station_api::json_error(409, "project \"" + to_name + "\" already exists; use merge instead"),
+        false,
+      )
+    }
+  }
+  op.preflight_from_known = local_from
+  op.preflight_to_known = local_to
+
+  let need_from_peer = !local_from && online_peers.length() > 0
+  let need_to_peer_merge = action == "merge" && to_name.length() > 0 && !local_to && online_peers.length() > 0
+  let need_to_peer_rename = action == "rename" && (online_peers.length() > 0 || offline_peers.length() > 0)
+
+  if !need_from_peer && !need_to_peer_merge && !need_to_peer_rename {
+    // Pure local preflight succeeded or failed immediately without peer RPCs.
+    if !local_from {
+      return finish_sync(
+        station_api::json_error(404, "unknown project \"" + from_name + "\": pick an existing project"),
+        false,
+      )
+    }
+    if action == "merge" && to_name.length() > 0 && !local_to {
+      return finish_sync(
+        station_api::json_error(404, "unknown project \"" + to_name + "\": pick an existing project"),
+        false,
+      )
+    }
     op.waiter_sid = None
-    let resp = finalize_project_rename_op(ctx, st, op, send_resp)
-    // `finalize_project_rename_op` already handled idempotency (completed or aborted on partial failure).
-    return Err(resp)
+    match complete_project_preflight_and_commit(ctx, st, op, send_resp) {
+      Some(resp) => return Err(resp)
+      None => {
+        op.waiter_sid = Some(sid)
+        return Ok(AsyncAdminHttpState::{
+          sid: sid,
+          conn_id: conn_id,
+          method_name: method_name,
+          norm_path: norm_path,
+          op: AsyncAdminOpKind::ProjectRenameMerge(op_num),
+          viewer: viewer,
+          lang: lang,
+          stream_id: None,
+          status: 0,
+          body_chunks: [],
+          total_bytes: 0,
+          max_bytes: 0,
+          deadline_ms: op.deadline_ms + 5000L,
+          idem_claim: None,
+        })
+      }
+    }
   }
 
-  op.remaining_rpcs = online_targets.length()
-  st.durable_project_ops.set(op_num, op)
-  let rpc_req = base_codec::json_obj([
-    ("method", base_codec::json_str("thread.classify")),
-    (
-      "rename",
-      base_codec::json_obj([
-        ("from", base_codec::json_str(from_name)),
-        ("to", base_codec::json_str(to_name)),
-        ("action", base_codec::json_str(action)),
-        ("opId", base_codec::json_str(op_id)),
-        ("renamedAt", base_codec::json_int64(renamed_at)),
-        ("wallAt", base_codec::json_int64(wall_at)),
-        ("originSeq", base_codec::json_int64(origin_seq)),
-      ]),
-    ),
-  ])
+  // Async cross-station preflight via `projects.names` (non-blocking, bounded to 10s matching Node PEER_RPC_TIMEOUT_MS).
+  op.phase = "preflight"
+  op.deadline_ms = host_shim::now_ms() + 10000L
+  if action == "rename" && offline_peers.length() > 0 {
+    op.preflight_to_uncertain = Some("peer " + offline_peers[0].id + " is offline")
+  }
+  let mut total_checks = 0
+  if need_from_peer {
+    total_checks = total_checks + online_peers.length()
+  }
+  if need_to_peer_merge || (need_to_peer_rename && online_peers.length() > 0) {
+    total_checks = total_checks + online_peers.length()
+  }
+  if total_checks == 0 {
+    // Only offline peers for `rename` -> immediate 503 uncertain!
+    let reason = match op.preflight_to_uncertain { Some(r) => r, None => "peer offline" }
+    return finish_sync(
+      station_api::json_error(
+        503,
+        "cannot verify whether project \"" + to_name + "\" exists on peers (" + reason + "); retry when peers are reachable",
+      ),
+      true,
+    )
+  }
 
-  for oi in 0..<online_targets.length() {
-    let target = online_targets[oi]
-    ctx.ask_peer_rpc(target.id, ws, rpc_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+  op.preflight_remaining = total_checks
+  st.durable_project_ops.set(op_num, op)
+
+  let launch_preflight_check = fn(peer : PeerStationTarget, check_name : String, is_from : Bool) -> Unit {
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("projects.names")),
+      ("check", base_codec::json_str(check_name)),
+    ])
+    let rpc_id = ctx.ask_peer_rpc_cancellable(peer.id, ws, req, 10000L, fn(res : Result[base_codec::Json, String]) -> Unit {
       match st.durable_project_ops.get(op_num) {
         None => ()
+        Some(cur) if cur.phase != "preflight" => ()
         Some(cur) => {
           match res {
             Ok(ans) => {
-              let upd = match pw_json_i64(ans, "updated") { Some(v) => v.to_int(), None => 0 }
-              let skp = match pw_json_i64(ans, "skippedLocked") { Some(v) => v.to_int(), None => 0 }
-              if upd > 0 {
-                cur.any_remote_updated = true
+              if peer_projects_names_has(ans, check_name) {
+                if is_from {
+                  cur.preflight_from_known = true
+                } else {
+                  cur.preflight_to_known = true
+                }
               }
-              let pfs : Array[(String, base_codec::Json)] = [
-                ("station", base_codec::json_str(target.id)),
-                ("status", base_codec::json_str("ok")),
-                ("updated", base_codec::json_int(upd)),
-                ("skippedLocked", base_codec::json_int(skp)),
-              ]
-              if target.name.length() > 0 {
-                pfs.push(("name", base_codec::json_str(target.name)))
-              }
-              cur.peer_results.push(base_codec::json_obj(pfs))
-              cur.peer_statuses.push("ok")
-              cur.resolved_peer_ids.push(target.id)
             }
             Err(msg) => {
-              let lower = wd_ascii_lower(msg)
-              let status_s = if lower.contains("a rig does not") {
-                cur.resolved_peer_ids.push(target.id)
-                "rig"
-              } else if lower.contains("unknown peer method") || lower.contains("unsupported") {
-                cur.resolved_peer_ids.push(target.id)
-                "unsupported"
-              } else if lower.contains("offline") || lower.contains("not connected") || lower.contains("unreachable") {
-                if cur.action == "merge" {
-                  cur.resolved_peer_ids.push(target.id)
+              if !is_from && cur.action == "rename" {
+                let lower = wd_ascii_lower(msg)
+                let ignore = lower.contains("a rig does not") || lower.contains("unknown peer method") || lower.contains("unsupported")
+                if !ignore && cur.preflight_to_uncertain.is_none() {
+                  cur.preflight_to_uncertain = Some("peer " + peer.id + " lookup failed: " + msg)
                 }
-                "offline"
-              } else {
-                "error"
               }
-              let pfs : Array[(String, base_codec::Json)] = [
-                ("station", base_codec::json_str(target.id)),
-                ("status", base_codec::json_str(status_s)),
-                ("error", base_codec::json_str(msg)),
-              ]
-              if target.name.length() > 0 {
-                pfs.push(("name", base_codec::json_str(target.name)))
-              }
-              cur.peer_results.push(base_codec::json_obj(pfs))
-              cur.peer_statuses.push(status_s)
             }
           }
-          cur.remaining_rpcs = cur.remaining_rpcs - 1
-          if cur.remaining_rpcs <= 0 {
-            let _ = finalize_project_rename_op(ctx, st, cur, send_resp)
+          cur.preflight_remaining = cur.preflight_remaining - 1
+          if cur.preflight_remaining <= 0 {
+            cur.preflight_rpc_ids.clear()
+            let _ = complete_project_preflight_and_commit(ctx, st, cur, send_resp)
           }
         }
       }
     })
+    if rpc_id > 0L {
+      op.preflight_rpc_ids.push(rpc_id)
+    }
+  }
+
+  if need_from_peer {
+    for i in 0..<online_peers.length() {
+      launch_preflight_check(online_peers[i], from_name, true)
+    }
+  }
+  if need_to_peer_merge || (need_to_peer_rename && online_peers.length() > 0) {
+    for i in 0..<online_peers.length() {
+      launch_preflight_check(online_peers[i], to_name, false)
+    }
   }
 
   Ok(AsyncAdminHttpState::{
@@ -1374,122 +2000,66 @@ pub fn start_durable_project_rename_or_merge(
     body_chunks: [],
     total_bytes: 0,
     max_bytes: 0,
-    deadline_ms: host_shim::now_ms() + 30000L,
+    deadline_ms: op.deadline_ms + 5000L,
     idem_claim: None,
   })
 }
 
 /// Durable continuation runner: executed on startup (after store opens) and on cloud peer updates
-/// to converge any unfinished `project_rename_events` (`pending_info != 0` or `pending_peers != '[]'`).
+/// to converge any unfinished `project_rename_events` (`pending_info != 0`, `pending_roster = 1`, or `pending_peers != '[]'`).
+/// Shares `converge_rename_info_state` and `claim_rename_roster_result_sql` with foreground rename/merge,
+/// and enforces single-flight `(event_seq, peer_id)` via `st.inflight_project_rpcs`.
 pub fn run_pending_project_rename_continuations(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   if st.core.api.read_only_handover {
     return
   }
   let store = st.core.store
-  let unfinished = station_whole::list_unfinished_project_renames_sql(store)
+  let unfinished = station_whole::list_unfinished_project_renames_sql(store, limit=200)
   if unfinished.length() == 0 {
     return
   }
-  let agent_home = pw_agent_home(ctx, st)
-  let home = pw_home_ws(ctx, st)
-  let now_ms = host_shim::wall_ms()
 
   for i in 0..<unfinished.length() {
     let ev = unfinished[i]
     let ws = ev.workspace
-    if ev.pending_info_state == 1 {
-      let events = station_whole::list_project_rename_events_sql(store, ws)
-      let eff_to = station_api::forward_resolve_target(
-        events,
-        ev.to_name,
-        ev.renamed_at,
-        ev.origin_seq,
-        ev.op_id,
-        ev.wall_at,
-      ).target
-      let had_any = ev.local_updated > 0 || ev.remote_updated
-      let keep_ops = station_whole::list_pending_rename_info_op_ids_sql(store, ws)
-      match station_whole::apply_rename_project_info_file(
-        ctx.ops_fs,
-        agent_home,
-        ws,
-        home,
-        ctx.sep,
-        ev.from_name,
-        eff_to,
-        ev.renamed_at,
-        had_any,
-        ev.op_id,
-        Some(keep_ops),
-      ) {
-        Ok(ires) => {
-          if ires.changed {
-            pw_emit_projects_sse(st, ws, now_ms)
-          }
-          let next_st = if ires.already_applied || ires.changed || had_any || (ev.pending_peers.length() == 0 && !ev.pending_roster) {
-            0
-          } else {
-            2
-          }
-          station_whole::mark_rename_info_state_sql(store, ev.seq, next_st)
-          match ev.op_id {
-            Some(oid) => {
-              let keep_after = station_whole::list_pending_rename_info_op_ids_sql(store, ws)
-              let _ = station_whole::apply_prune_applied_op_ids_file(
-                ctx.ops_fs,
-                agent_home,
-                ws,
-                home,
-                ctx.sep,
-                [oid],
-                Some(keep_after),
-              )
-            }
-            None => ()
-          }
-        }
-        Err(_) => ()
-      }
-    } else if ev.pending_info_state == 3 {
-      let events = station_whole::list_project_rename_events_sql(store, ws)
-      let eff_to = station_api::forward_resolve_target(
-        events,
-        ev.to_name,
-        ev.renamed_at,
-        ev.origin_seq,
-        ev.op_id,
-        ev.wall_at,
-      ).target
-      if eff_to.length() > 0 {
-        let keep_ops = station_whole::list_pending_rename_info_op_ids_sql(store, ws)
-        match station_whole::apply_ensure_project_registered_file(
-          ctx.ops_fs,
-          agent_home,
-          ws,
-          home,
-          ctx.sep,
-          eff_to,
-          ev.renamed_at,
-          Some(keep_ops),
-        ) {
-          Ok(changed) => {
-            if changed {
-              pw_emit_projects_sse(st, ws, now_ms)
-            }
-            station_whole::mark_rename_info_state_sql(store, ev.seq, 0)
-          }
-          Err(_) => ()
-        }
-      } else {
-        station_whole::mark_rename_info_state_sql(store, ev.seq, 0)
-      }
-    } else if ev.pending_info_state == 2 && ev.pending_peers.length() == 0 && !ev.pending_roster {
-      station_whole::mark_rename_info_state_sql(store, ev.seq, 0)
+    let all_peers = full_peer_stations_for_ws(ctx, ws)
+    let all_peer_ids : Array[String] = []
+    for ai in 0..<all_peers.length() {
+      all_peer_ids.push(all_peers[ai].id)
     }
 
-    // Fan out any remaining pending peers that are currently online.
-    if ev.pending_peers.length() > 0 {
-      let all_peers = full_peer_stations_for_ws(ctx, ws)
+    // Claim `pending_roster=1` atomically if needed (1:1 with `projects.ts:1549-1557`).
+    let pending_peers = if ev.pending_roster {
+      if station_whole::claim_rename_roster_result_sql(store, ev.seq, all_peer_ids) {
+        all_peer_ids
+      } else {
+        match station_whole::get_project_rename_event_sql(store, ev.seq) {
+          Some(latest) => latest.pending_peers
+          None => []
+        }
+      }
+    } else {
+      ev.pending_peers
+    }
+
+    let _ = converge_rename_info_state(
+      ctx,
+      st,
+      ev.seq,
+      ws,
+      ev.from_name,
+      ev.to_name,
+      ev.renamed_at,
+      ev.wall_at,
+      ev.origin_seq,
+      ev.op_id,
+      true,
+      false,
+      None,
+    )
+
+    // Fan out any remaining pending peers that are currently online (single-flight per `(event_seq, peer_id)`).
+    if pending_peers.length() > 0 {
       let oid_str = match ev.op_id { Some(s) => s, None => "" }
       let rpc_req = base_codec::json_obj([
         ("method", base_codec::json_str("thread.classify")),
@@ -1506,8 +2076,12 @@ pub fn run_pending_project_rename_continuations(ctx : DaemonCtx, st : WholeRunti
           ]),
         ),
       ])
-      for pi in 0..<ev.pending_peers.length() {
-        let pid = ev.pending_peers[pi]
+      for pi in 0..<pending_peers.length() {
+        let pid = pending_peers[pi]
+        let sf_key = inflight_rpc_key(ev.seq, pid)
+        if st.inflight_project_rpcs.get(sf_key).is_some() {
+          continue
+        }
         let mut is_online = false
         for ai in 0..<all_peers.length() {
           if all_peers[ai].id == pid && all_peers[ai].online {
@@ -1517,20 +2091,51 @@ pub fn run_pending_project_rename_continuations(ctx : DaemonCtx, st : WholeRunti
         }
         if is_online {
           let seq_cap = ev.seq
-          ctx.ask_peer_rpc(pid, ws, rpc_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+          let ws_cap = ws
+          let from_cap = ev.from_name
+          let to_cap = ev.to_name
+          let ren_at_cap = ev.renamed_at
+          let wall_at_cap = ev.wall_at
+          let orig_cap = ev.origin_seq
+          let op_id_cap = ev.op_id
+          let rpc_id = ctx.ask_peer_rpc_cancellable(pid, ws, rpc_req, 30000L, fn(res : Result[base_codec::Json, String]) -> Unit {
+            st.inflight_project_rpcs.remove(sf_key)
             match res {
               Ok(ans) => {
                 let upd = match pw_json_i64(ans, "updated") { Some(v) => v.to_int(), None => 0 }
-                station_whole::mark_rename_peers_resolved_sql(st.core.store, seq_cap, [pid], upd > 0)
+                match station_whole::mark_rename_peers_resolved_sql(st.core.store, seq_cap, [pid], upd > 0) {
+                  Ok(_) => {
+                    // Re-run shared info convergence so `pending_info=3` (remote updated) immediately registers in `PROJECTS.jsonl`!
+                    let _ = converge_rename_info_state(
+                      ctx,
+                      st,
+                      seq_cap,
+                      ws_cap,
+                      from_cap,
+                      to_cap,
+                      ren_at_cap,
+                      wall_at_cap,
+                      orig_cap,
+                      op_id_cap,
+                      true,
+                      upd > 0,
+                      None,
+                    )
+                  }
+                  Err(_) => ()
+                }
               }
               Err(msg) => {
                 let lower = wd_ascii_lower(msg)
                 if lower.contains("a rig does not") || lower.contains("unknown peer method") || lower.contains("unsupported") {
-                  station_whole::mark_rename_peers_resolved_sql(st.core.store, seq_cap, [pid], false)
+                  let _ = station_whole::mark_rename_peers_resolved_sql(st.core.store, seq_cap, [pid], false)
                 }
               }
             }
           })
+          if rpc_id > 0L {
+            st.inflight_project_rpcs.set(sf_key, rpc_id)
+          }
         }
       }
     }
@@ -1566,10 +2171,11 @@ pub fn handle_peer_projects_names(
     }
     _ => ()
   }
-  let local = station_whole::workspace_project_names_sql(st.core.store, eff_ws, home, 200)
-  let by_name : Map[String, Int] = Map::new()
-  for i in 0..<local.length() {
-    by_name.set(local[i].0, local[i].1)
+  let (local_projects, local_tags) = station_whole::workspace_project_names_and_tags_sql(st.core.store, eff_ws, home, 200)
+  let by_name : Map[String, (Int, Bool)] = Map::new()
+  for i in 0..<local_projects.length() {
+    let (name, cnt, capped) = local_projects[i]
+    by_name.set(name, (cnt, capped))
   }
   let agent_home = pw_agent_home(ctx, st)
   match station_whole::read_projects_jsonl_for_ws(ctx.ops_fs, agent_home, eff_ws, home, ctx.sep, true) {
@@ -1577,25 +2183,51 @@ pub fn handle_peer_projects_names(
       for i in 0..<parsed.entries.length() {
         let name = parsed.entries[i].name
         if by_name.get(name).is_none() {
-          by_name.set(name, 0)
+          by_name.set(name, (0, false))
         }
       }
     }
     Err(_) => ()
   }
-  let p_arr : Array[base_codec::Json] = []
+  let merged : Array[(String, Int, Bool)] = []
   let ks = by_name.keys()
   for i in 0..<ks.length() {
     let k = ks[i]
-    let c = match by_name.get(k) { Some(v) => v, None => 0 }
-    p_arr.push(base_codec::json_obj([
-      ("name", base_codec::json_str(k)),
-      ("count", base_codec::json_int(c)),
-    ]))
+    match by_name.get(k) {
+      Some((c, cap)) => merged.push((k, c, cap))
+      None => ()
+    }
+  }
+  station_whole::sort_name_counts(merged)
+  let p_arr : Array[base_codec::Json] = []
+  let p_limit = if merged.length() < 200 { merged.length() } else { 200 }
+  for i in 0..<p_limit {
+    let (name, cnt, capped) = merged[i]
+    let fs : Array[(String, base_codec::Json)] = [
+      ("name", base_codec::json_str(name)),
+      ("count", base_codec::json_int(cnt)),
+    ]
+    if capped {
+      fs.push(("countCapped", base_codec::json_bool(true)))
+    }
+    p_arr.push(base_codec::json_obj(fs))
+  }
+  let t_arr : Array[base_codec::Json] = []
+  let t_limit = if local_tags.length() < 200 { local_tags.length() } else { 200 }
+  for i in 0..<t_limit {
+    let (name, cnt, capped) = local_tags[i]
+    let fs : Array[(String, base_codec::Json)] = [
+      ("name", base_codec::json_str(name)),
+      ("count", base_codec::json_int(cnt)),
+    ]
+    if capped {
+      fs.push(("countCapped", base_codec::json_bool(true)))
+    }
+    t_arr.push(base_codec::json_obj(fs))
   }
   Ok(base_codec::json_obj([
     ("projects", base_codec::json_arr(p_arr)),
-    ("tags", base_codec::json_arr([])),
+    ("tags", base_codec::json_arr(t_arr)),
   ]))
 }
 
@@ -1648,6 +2280,16 @@ pub fn handle_peer_thread_classify_rename(
 
   let events = station_whole::list_project_rename_events_sql(st.core.store, eff_ws)
   let resolved = station_api::forward_resolve_target(events, to_name, renamed_at, origin_seq, op_id, wall_at)
+  let eff_wm : Option[station_whole::EffectiveWatermark] = if resolved.advanced {
+    Some(station_whole::EffectiveWatermark::{
+      at: resolved.at,
+      wall_at: resolved.wall_at,
+      origin_seq: resolved.origin_seq,
+      seq: resolved.seq,
+    })
+  } else {
+    None
+  }
   let committed = match station_whole::commit_local_project_rename_atomic_sql(
     st.core.store,
     eff_ws,
@@ -1664,12 +2306,17 @@ pub fn handle_peer_thread_classify_rename(
     [],
     false,
     false,
+    effective_watermark=eff_wm,
   ) {
     Ok(c) => c
     Err(e) => return Err(e)
   }
   for ti in 0..<committed.updated_thread_ids.length() {
     pw_emit_thread_sse(st, committed.updated_thread_ids[ti], now_ms)
+  }
+  for pi in 0..<committed.preset_notifies.length() {
+    let (wk, sub) = committed.preset_notifies[pi]
+    pw_emit_preset_projects_sse(st, wk, sub, now_ms)
   }
   pw_emit_projects_sse(st, eff_ws, now_ms)
   Ok(base_codec::json_obj([

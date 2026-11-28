@@ -1972,7 +1972,7 @@ fn dispatch_settings_and_copies_op(
         hooks_notify_overview(hooks, "tools")
         return Some(Ok(tools_access_view_json(asked)))
       }
-      Err(e) => return Some(Err(e))
+      Err(e) => return Some(Err(station_api::ApiError::new(400, e.message)))
     }
   }
 

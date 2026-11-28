@@ -3174,7 +3174,7 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
 
   // Slow mock cloud server for POST /v1/stations/join (900ms delay)
   let joinHits = 0;
-  let lastJoinBody: Record<string, unknown> | null = null;
+  const joinCapture: { body: Record<string, unknown> | null } = { body: null };
   const mockCloud = createHttpServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(Buffer.from(c)));
@@ -3182,7 +3182,7 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
       if (req.method === "POST" && req.url === "/v1/stations/join") {
         joinHits++;
         try {
-          lastJoinBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          joinCapture.body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         } catch {}
         setTimeout(() => {
           res.writeHead(200, { "content-type": "application/json" });
@@ -3204,6 +3204,10 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
 
   const ws = "ws-w17e4b";
   seedWholeDataDir(data, stSeed, stationId, epOwner.id(), drive, ws, grantKeys, `http://127.0.0.1:${cloudPort}`);
+  // Clear dummy unreachable peer for single-station rename/merge phase (multi-station peer without `online` is tested separately below).
+  const seededCloud = JSON.parse(readFileSync(join(data, "mesh", "cloud.json"), "utf8"));
+  seededCloud.peers = [];
+  writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify(seededCloud), { mode: 0o600 });
 
   const wd = startWholeDaemon(bin, data);
   await until("w17e4b daemon ready", () => wd.messages.find((m) => m.ready === true));
@@ -3258,8 +3262,8 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
   const joinJson = JSON.parse(joinResp.body.toString("utf8"));
   assert.equal(joinJson.joined?.workspace, "ws-joined-e2e");
   assert.equal(joinHits, 1);
-  assert.equal(lastJoinBody?.locks, true, "workspaces.join MUST send locks:true");
-  assert.equal(lastJoinBody?.token, "tok-e2e-join-1");
+  assert.equal(joinCapture.body?.locks, true, "workspaces.join MUST send locks:true");
+  assert.equal(joinCapture.body?.token, "tok-e2e-join-1");
 
   // Verify mesh/cloud.json updated atomically with 0600 mode and original home workspace preserved
   const cloudJsonPath = join(data, "mesh", "cloud.json");
@@ -3279,12 +3283,36 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
   assert.equal(joinReplay.status, 200);
   assert.equal(joinHits, 1, "idempotency replay must not hit cloud server twice");
 
-  // GET /workspaces reflects newly joined workspace without restart
+  // GET /workspaces reflects newly joined workspace with full fields (workspaceName, name, mode) without restart
   const wsListAfter = await adminCall(conn, "GET", "/workspaces");
   assert.equal(wsListAfter.status, 200);
-  assert.ok(wsListAfter.body.toString("utf8").includes("ws-joined-e2e"), `GET /workspaces missing joined ws: ${wsListAfter.body.toString()}`);
+  const wsListJson = JSON.parse(wsListAfter.body.toString("utf8")) as {
+    workspaces: { workspace: string; workspaceName?: string; name?: string; home: boolean; mode?: string }[];
+    canJoin: boolean;
+  };
+  assert.equal(wsListJson.canJoin, true);
+  const joinedEntry = wsListJson.workspaces.find((w) => w.workspace === "ws-joined-e2e");
+  assert.ok(joinedEntry !== undefined, `GET /workspaces missing joined ws: ${wsListAfter.body.toString()}`);
+  assert.equal(joinedEntry.workspaceName, "Joined E2E");
+  assert.equal(joinedEntry.name, "E2E Box");
+  assert.equal(joinedEntry.mode, "full");
 
-  // 3. Durable projects.rename + projects.merge on real SQLite sessions/threads + PROJECTS.jsonl
+  // 3. Durable projects.rename + projects.merge on real SQLite sessions/threads + preset_projects + PROJECTS.jsonl
+  // Also verify non-admin member CAN rename/merge while read-only member is rejected with 403.
+  const epMember = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epMember);
+  const jwtReadOnly = signMemberJwt({ ws, device: epMember.id(), sub: "u-ro", email: "ro@example.com", name: "RO", role: "viewer" });
+  const { conn: connRo } = await openAdminConn(epMember, stationId, meshAddr, jwtReadOnly);
+  const roRen = await adminCall(
+    connRo,
+    "POST",
+    "/projects/rename",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ from: "ProjAlpha", to: "ProjBeta" })),
+  );
+  assert.equal(roRen.status, 403, `read-only member must be rejected with 403, got ${roRen.status}`);
+  await connRo.close(0, "done");
+
   const create1 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ prompt: "hello alpha" })));
   assert.equal(create1.status, 200, `POST /sessions 1 failed: ${create1.body.toString()}`);
   const tid1 = JSON.parse(create1.body.toString("utf8")).thread as number;
@@ -3298,25 +3326,49 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
   const cls2 = await adminCall(conn, "PUT", `/threads/${tid2}/classification`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ project: "ProjTarget" })));
   assert.equal(cls2.status, 200, `PUT classification 2 failed: ${cls2.body.toString()}`);
 
+  // Seed a preset_projects preference pointing to ProjAlpha (older than rename) and verify same-tx migration preserves rev/at!
+  const ppPut = await adminCall(
+    conn,
+    "PUT",
+    "/preset-projects",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ presetProjects: { p_default: { project: "ProjAlpha", rev: 3, at: 1000 } } })),
+  );
+  assert.equal(ppPut.status, 200, `PUT /preset-projects failed: ${ppPut.body.toString()}`);
+
   const info1 = await adminCall(conn, "PUT", "/projects/info", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ name: "ProjAlpha", note: "Alpha note" })));
   assert.equal(info1.status, 200);
   const info2 = await adminCall(conn, "PUT", "/projects/info", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ name: "ProjTarget", note: "Target note" })));
   assert.equal(info2.status, 200);
 
-  // Rename ProjAlpha -> ProjBeta
+  // Regular (non-admin) member renames ProjAlpha -> ProjBeta (aligned with Node routes/projects.ts:361-398)
+  const jwtMember = signMemberJwt({ ws, device: epMember.id(), sub: "u-mem", email: "mem@example.com", name: "Member", role: "member" });
+  const { conn: connMem } = await openAdminConn(epMember, stationId, meshAddr, jwtMember);
   const renResp = await adminCall(
-    conn,
+    connMem,
     "POST",
     "/projects/rename",
     { "content-type": "application/json", "idempotency-key": "ren-1" },
     Buffer.from(JSON.stringify({ from: "ProjAlpha", to: "ProjBeta" })),
   );
-  assert.equal(renResp.status, 200, `POST /projects/rename failed: ${renResp.body.toString()}`);
+  await connMem.close(0, "done");
+  assert.equal(renResp.status, 200, `POST /projects/rename by regular member failed: ${renResp.body.toString()}`);
   const renJson = JSON.parse(renResp.body.toString("utf8"));
   assert.equal(renJson.action, "rename");
   assert.equal(renJson.from, "ProjAlpha");
   assert.equal(renJson.to, "ProjBeta");
   assert.equal(renJson.local.updated, 1);
+
+  // Verify preset_projects migrated ProjAlpha -> ProjBeta while preserving rev=3 and at=1000
+  const ppAfterRen = await adminCall(conn, "GET", "/preset-projects");
+  assert.equal(ppAfterRen.status, 200);
+  const ppJson = JSON.parse(ppAfterRen.body.toString("utf8")) as {
+    presetProjects: Record<string, { project: string | null; rev: number; at: number; ren?: number }>;
+  };
+  assert.equal(ppJson.presetProjects.p_default?.project, "ProjBeta");
+  assert.equal(ppJson.presetProjects.p_default?.rev, 3, "preset_projects migration must preserve user rev");
+  assert.equal(ppJson.presetProjects.p_default?.at, 1000, "preset_projects migration must preserve user at");
+  assert.ok(typeof ppJson.presetProjects.p_default?.ren === "number" && ppJson.presetProjects.p_default.ren > 0, "preset_projects migration must set ren");
 
   // Merge ProjBeta -> ProjTarget
   const mergeResp = await adminCall(
@@ -3387,6 +3439,37 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
   await conn2.close(0, "done");
   wd2.sendCtrl({ op: "stop" });
   assert.equal(await wd2.waitExit(), 0, wd2.stderr());
+
+  // 5. P0 regression check: peer in cloud.json WITHOUT `online` field MUST NOT be treated as offline;
+  //    rename MUST actively invoke cross-station `projects.names` preflight RPC (503 uncertain when unreachable, never 200!).
+  const cloudForPeerCheck = JSON.parse(readFileSync(cloudJsonPath, "utf8"));
+  cloudForPeerCheck.peers = [{ id: epMember.id(), name: "PeerNoOnline", version: "0.1.0" }];
+  writeFileSync(cloudJsonPath, JSON.stringify(cloudForPeerCheck), { mode: 0o600 });
+
+  const wd3 = startWholeDaemon(bin, data);
+  await until("w17e4b peer-check daemon ready", () => wd3.messages.find((m) => m.ready === true));
+  const meshAddr3 = await until("w17e4b peer-check mesh bound", () => wd3.meshAddr());
+  const { conn: conn3, helloReply: hello3 } = await openAdminConn(epOwner, stationId, meshAddr3, jwtOwner);
+  assert.equal(hello3?.ok, true, JSON.stringify(hello3));
+  const peerPreflightRen = await adminCall(
+    conn3,
+    "POST",
+    "/projects/rename",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ from: "ProjRecovered", to: "ProjPeerCheck" })),
+  );
+  assert.equal(
+    peerPreflightRen.status,
+    503,
+    `peer without online field must trigger active peer RPC preflight (503 uncertain when unreachable), got ${peerPreflightRen.status}: ${peerPreflightRen.body.toString()}`,
+  );
+  assert.ok(
+    peerPreflightRen.body.toString("utf8").includes("cannot verify whether project"),
+    `expected peer preflight uncertain error, got: ${peerPreflightRen.body.toString()}`,
+  );
+  await conn3.close(0, "done");
+  wd3.sendCtrl({ op: "stop" });
+  assert.equal(await wd3.waitExit(), 0, wd3.stderr());
 
   const dbAfter = new DatabaseSync(dbPath);
   const pendingRow = dbAfter.prepare("SELECT pending_info FROM project_rename_events WHERE op_id = ?").get(crashOpId) as { pending_info: number } | undefined;

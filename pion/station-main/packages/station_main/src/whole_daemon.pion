@@ -1871,6 +1871,7 @@ struct WholeRuntimeState {
   mut next_upkeep_ms : Int64
   durable_joins : Map[Int64, DurableJoinTx]
   durable_project_ops : Map[Int64, DurableProjectOp]
+  inflight_project_rpcs : Map[String, Int64]
   mut next_durable_op_id : Int64
 }
 
@@ -4510,13 +4511,28 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             }
           }
         }
-        let is_live_async_route = head.method == "POST"
-        && (norm_path == "/updates/check"
-          || norm_path == "/copies/s3/test"
-          || norm_path == "/profiles"
-          || norm_path == "/workspaces/join"
-          || norm_path == "/projects/rename"
-          || norm_path == "/projects/merge")
+        if head.method == "GET" && norm_path == "/workspaces" {
+          match check_oldest_core_fast(st, head.method, head.path, head.headers) {
+            Some(old_resp) => {
+              astream.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+              return
+            }
+            None => ()
+          }
+          let view_j = workspaces_view_json(ctx, v, (now_w / 1000L).to_double())
+          astream.mode = AdminStreamMode::Done
+          send_admin_resp_and_finish(ctx, astream.sid, station_api::json_ok(view_j))
+          return
+        }
+        let is_project_write_route = head.method == "POST"
+        && (norm_path == "/projects/rename" || norm_path == "/projects/merge")
+        let is_live_async_route = is_project_write_route
+        || (head.method == "POST"
+          && (norm_path == "/updates/check"
+            || norm_path == "/copies/s3/test"
+            || norm_path == "/profiles"
+            || norm_path == "/workspaces/join"))
         if is_live_async_route {
           match check_oldest_core_fast(st, head.method, head.path, head.headers) {
             Some(old_resp) => {
@@ -4533,7 +4549,13 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           // Authorization MUST run BEFORE idempotency claim/replay so a downgraded member
           // can never replay a cached 200 admin response with a prior Idempotency-Key!
-          if !v.manages_station() {
+          if is_project_write_route {
+            if v.role == "read-only" || v.role == "readonly" || v.role == "viewer" {
+              astream.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only members cannot rename or merge projects"))
+              return
+            }
+          } else if !v.manages_station() {
             astream.mode = AdminStreamMode::Done
             send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "only workspace owners and admins can perform this action"))
             return
@@ -7765,6 +7787,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         next_upkeep_ms: now0 + WHOLE_UPKEEP_EVERY_MS,
         durable_joins: Map::new(),
         durable_project_ops: Map::new(),
+        inflight_project_rpcs: Map::new(),
         next_durable_op_id: 1L,
       })
       Ok(())
@@ -7964,6 +7987,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           ) {
             Ok(_) => {
               st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
+              recover_pending_workspace_join(ctx, st)
               run_pending_project_rename_continuations(ctx, st)
               // Load persisted cross-station `remote-connects.json` and start all enabled local external
               // connects (Slack / Feishu / Comma / Group) directly onto `WholeCore` `Hub`!

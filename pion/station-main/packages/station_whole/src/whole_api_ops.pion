@@ -263,7 +263,7 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
 pub fn WholeApiRuntimePort::production(
   whole_store : WholeStore,
   agents : WholeAgents,
-  home_ws_str : String,
+  get_home_ws : () -> String,
   shared_transfers : station_screens::TransfersManager,
 ) -> WholeApiRuntimePort {
   WholeApiRuntimePort::{
@@ -307,7 +307,7 @@ pub fn WholeApiRuntimePort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
-      match st.search_chat_threads(Some(ws), Some(home_ws_str), "", station_store::ChatListFilter::empty(), 100) {
+      match st.search_chat_threads(Some(ws), Some(get_home_ws()), "", station_store::ChatListFilter::empty(), 100) {
         Ok((threads, total)) => {
           let items : Array[base_codec::Json] = []
           for i in 0..<threads.length() {
@@ -325,7 +325,7 @@ pub fn WholeApiRuntimePort::production(
       }
       match st.db.all(
         "SELECT key, title, runtime, running, last_active_at FROM sessions WHERE COALESCE(ws, ?1) = ?2 ORDER BY last_active_at DESC LIMIT 100",
-        [base_codec::json_str(home_ws_str), base_codec::json_str(ws)],
+        [base_codec::json_str(get_home_ws()), base_codec::json_str(ws)],
       ) {
         Ok(rows) => {
           let items : Array[base_codec::Json] = []
@@ -401,7 +401,7 @@ pub fn WholeApiRuntimePort::production(
           [
             base_codec::json_str(to_name),
             base_codec::json_str(from_name),
-            base_codec::json_str(home_ws_str),
+            base_codec::json_str(get_home_ws()),
             base_codec::json_str(ws),
           ],
         ) {
@@ -693,7 +693,7 @@ pub fn WholeApiRuntimePort::production(
       }
     },
     vault_plain: VaultPlainStorePort::production(whole_store),
-    readops: ReadOpsPort::production(whole_store, agents, home_ws_str, shared_transfers),
+    readops: ReadOpsPort::production(whole_store, agents, get_home_ws, shared_transfers),
     vault_decisions: VaultDecisionsPort::production(whole_store),
   }
 }
