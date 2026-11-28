@@ -81,7 +81,7 @@ fn feed_streaming_put(ctx : StreamPutCtx, chunk : Bytes) -> Result[Unit, String]
   if chunk.length() == 0 {
     return Ok(())
   }
-  if ctx.written + chunk.length().to_int64() > station_jobs::REMOTE_MAX_FILE {
+  if ctx.cur_offset > station_jobs::REMOTE_MAX_FILE - chunk.length().to_int64() {
     return Err("file upload exceeds 1 GiB limit")
   }
   let trunc = ctx.cur_offset == 0L
@@ -146,7 +146,7 @@ fn finalize_streaming_put_to_stream(
 
 fn to_daemon_file_plan(plan_opt : Option[StreamFilePlan]) -> Option[DaemonFileStreamPlan] {
   match plan_opt {
-    Some(p) => Some(DaemonFileStreamPlan::{ root: p.root, rel: p.rel, offset: p.offset, size: p.size })
+    Some(p) => Some(DaemonFileStreamPlan::{ root: p.root, rel: p.rel, offset: p.offset, size: p.size, ro_file: p.ro_file })
     None => None
   }
 }
@@ -785,6 +785,24 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
             Err("offset mismatch")
           } else {
             Err("failed to write file safely: " + rel)
+          }
+        }),
+        open_ro_under_hook: Some(fn(root : String, rel : String) -> Result[station_sys::ReadOnlyFile, String] {
+          match station_sys::file_open_ro_under_nofollow(root, rel) {
+            Ok(rf) => Ok(rf)
+            Err(_) => Err("failed to open file safely: " + rel)
+          }
+        }),
+        pread_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile, off : Int64, len : Int64) -> Result[Bytes, Int] {
+          rf.pread(off, len)
+        }),
+        close_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile) -> Unit {
+          let _ = rf.close()
+        }),
+        unlink_under_hook: Some(fn(root : String, rel : String) -> Bool {
+          match station_sys::unlink_under_nofollow(root, rel) {
+            Ok(_) => true
+            Err(_) => false
           }
         }),
       }

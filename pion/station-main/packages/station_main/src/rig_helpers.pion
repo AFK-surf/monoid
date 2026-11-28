@@ -626,6 +626,7 @@ pub struct StreamFilePlan {
   pub rel : String
   pub offset : Int64
   pub size : Int64
+  pub ro_file : Option[station_sys::ReadOnlyFile]
 }
 
 /// Wire reply returned by `dispatch_rig_peer_rpc_ext` (JSON header + optional binary tail or streamed file).
@@ -648,6 +649,10 @@ pub struct RigDispatchHooks {
   pub take_grants_write_err : () -> Option[String]
   pub read_under_hook : Option[(String, String, Int64, Int) -> Result[(Bytes, Int64), String]]
   pub write_under_hook : Option[(String, String, Bytes, Int64, Int, Bool) -> Result[Unit, String]]
+  pub open_ro_under_hook : Option[(String, String) -> Result[station_sys::ReadOnlyFile, String]]
+  pub pread_ro_hook : Option[(station_sys::ReadOnlyFile, Int64, Int64) -> Result[Bytes, Int]]
+  pub close_ro_hook : Option[(station_sys::ReadOnlyFile) -> Unit]
+  pub unlink_under_hook : Option[(String, String) -> Bool]
 }
 
 pub fn default_rig_dispatch_hooks() -> RigDispatchHooks {
@@ -677,6 +682,10 @@ pub fn default_rig_dispatch_hooks() -> RigDispatchHooks {
     take_grants_write_err: fn() -> Option[String] { None },
     read_under_hook: None,
     write_under_hook: None,
+    open_ro_under_hook: None,
+    pread_ro_hook: None,
+    close_ro_hook: None,
+    unlink_under_hook: None,
   }
 }
 
@@ -2588,7 +2597,7 @@ pub fn dispatch_rig_peer_rpc_ext(
               station_jobs::RemoteTaskState::Stopping => {
                 return Err("wait for the task to finish before downloading artifacts")
               }
-              _ => remote.task_base_dir(rec)
+              _ => remote.session_work_dir(ws, peer, session, now_ms)
             }
           }
           None => return Err("unknown remote task: " + k)
@@ -2606,6 +2615,12 @@ pub fn dispatch_rig_peer_rpc_ext(
         Ok(r) => r
         Err(e) => return Err(e)
       }
+      if total_size > station_jobs::REMOTE_MAX_FILE {
+        return Err("file limit exceeded")
+      }
+      if offset > total_size {
+        return Err("offset past end")
+      }
       let rem = if offset >= total_size { 0L } else { total_size - offset }
       return Ok(PeerDispatchReply::{
         json: base_codec::json_obj([
@@ -2619,6 +2634,7 @@ pub fn dispatch_rig_peer_rpc_ext(
           rel: rel,
           offset: offset,
           size: total_size,
+          ro_file: None,
         }),
       })
     }

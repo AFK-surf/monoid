@@ -380,13 +380,40 @@ pub struct DaemonFileStreamPlan {
   pub rel : String
   pub offset : Int64
   pub size : Int64
+  pub ro_file : Option[station_sys::ReadOnlyFile]
 }
 
 struct PendingFileStream {
   plan : DaemonFileStreamPlan
+  mut ro_file : Option[station_sys::ReadOnlyFile]
   mut cur_offset : Int64
   v2_bytes : Bool
   is_front : Bool
+}
+
+fn close_pending_file_stream(pf : PendingFileStream) -> Unit {
+  match pf.ro_file {
+    Some(rf) => {
+      let _ = rf.close()
+      pf.ro_file = None
+    }
+    None => ()
+  }
+}
+
+fn read_pending_file_chunk(pf : PendingFileStream) -> Option[Bytes] {
+  let rem = pf.plan.size - pf.cur_offset
+  if rem <= 0L {
+    return Some(Bytes::new(0))
+  }
+  let take = if rem > FILE_STREAM_CHUNK_BYTES { FILE_STREAM_CHUNK_BYTES } else { rem }
+  match pf.ro_file {
+    Some(rf) => match rf.pread(pf.cur_offset, take) {
+      Ok(b) => Some(b)
+      Err(_) => None
+    }
+    None => None
+  }
 }
 
 pub struct FrontStreamState {
@@ -1631,10 +1658,18 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
   ) -> Unit {
     match stream_plan {
       Some(plan) => {
+        let ro_opt = match plan.ro_file {
+          Some(rf) => Some(rf)
+          None => match station_sys::file_open_ro_under_nofollow(plan.root, plan.rel) {
+            Ok(rf) => Some(rf)
+            Err(_) => None
+          }
+        }
         pending_file_streams.set(
           sid,
           PendingFileStream::{
             plan: plan,
+            ro_file: ro_opt,
             cur_offset: plan.offset,
             v2_bytes: v2_bytes,
             is_front: is_front,
@@ -3569,28 +3604,35 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                     let sid = tag
                     match builders_core::decode_shell_done(d) {
                       Err(_) => {
+                        match pending_file_streams.get(sid) {
+                          Some(pf) => close_pending_file_stream(pf)
+                          None => ()
+                        }
                         pending_file_streams.remove(sid)
                       }
                       Ok(_) => {
                         match pending_file_streams.get(sid) {
                           Some(pf) => {
                             if pf.cur_offset < pf.plan.size {
-                              match station_sys::read_under_nofollow(pf.plan.root, pf.plan.rel, pf.cur_offset, FILE_STREAM_CHUNK_BYTES) {
-                                Some((chunk, _)) => {
+                              match read_pending_file_chunk(pf) {
+                                Some(chunk) => {
                                   if chunk.length() > 0 {
                                     pf.cur_offset = pf.cur_offset + chunk.length().to_int64()
                                     call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, chunk))
                                   } else {
+                                    close_pending_file_stream(pf)
                                     pending_file_streams.remove(sid)
                                     call_envelope(mux_mesh, 0, MESH_TOK_FINISH, sid, mesh_door::direct_istream_reset(sid, 1))
                                   }
                                 }
                                 None => {
+                                  close_pending_file_stream(pf)
                                   pending_file_streams.remove(sid)
                                   call_envelope(mux_mesh, 0, MESH_TOK_FINISH, sid, mesh_door::direct_istream_reset(sid, 1))
                                 }
                               }
                             } else {
+                              close_pending_file_stream(pf)
                               pending_file_streams.remove(sid)
                               call_envelope(mux_mesh, 0, MESH_TOK_FINISH, sid, mesh_door::direct_istream_finish(sid))
                             }
@@ -5005,6 +5047,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                     let sock_id = tag
                     match builders_core::decode_shell_done(d) {
                       Err(_) => {
+                        match pending_file_streams.get(sock_id) {
+                          Some(pf) => close_pending_file_stream(pf)
+                          None => ()
+                        }
                         pending_file_streams.remove(sock_id)
                         let _ = mux_mesh.call_async_raw(
                           builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sock_id),
@@ -5017,8 +5063,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                         match pending_file_streams.get(sock_id) {
                           Some(pf) => {
                             if pf.cur_offset < pf.plan.size {
-                              match station_sys::read_under_nofollow(pf.plan.root, pf.plan.rel, pf.cur_offset, FILE_STREAM_CHUNK_BYTES) {
-                                Some((chunk, _)) => {
+                              match read_pending_file_chunk(pf) {
+                                Some(chunk) => {
                                   if chunk.length() > 0 {
                                     pf.cur_offset = pf.cur_offset + chunk.length().to_int64()
                                     let framed = front_encode_frames(chunk)
@@ -5029,6 +5075,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                       Some(framed),
                                     )
                                   } else {
+                                    close_pending_file_stream(pf)
                                     pending_file_streams.remove(sock_id)
                                     let _ = mux_mesh.call_async_raw(
                                       builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_WRITE, sock_id),
@@ -5039,6 +5086,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                   }
                                 }
                                 None => {
+                                  close_pending_file_stream(pf)
                                   pending_file_streams.remove(sock_id)
                                   let _ = mux_mesh.call_async_raw(
                                     builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_WRITE, sock_id),
@@ -5049,6 +5097,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                 }
                               }
                             } else {
+                              close_pending_file_stream(pf)
                               pending_file_streams.remove(sock_id)
                               let _ = mux_mesh.call_async_raw(
                                 builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_WRITE, sock_id),
