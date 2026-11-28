@@ -25,12 +25,19 @@ import "station_api"
 /// The status an armed read answers with after recording its job (never sent to anyone).
 pub let OFFLOADED : Int = 599
 
+pub let TAKEN : Int = 1
+pub let REFUSED : Int = 0
+pub let GONE : Int = -1
+
 /// How many times a read refused for something pending is brought on and asked again.
 let OFFLOAD_ATTEMPTS : Int = 4
 
 pub struct ReadOffload {
-  /// Hands `(name, ask_text, on_answer)` to a worker; false when none takes it (no pool, queue full).
-  mut submit : Option[(String, String, (String) -> Unit) -> Bool]
+  /// Hands `(name, ask_text, on_answer)` to a worker: `TAKEN`, `REFUSED` (no pool, queue full: the read runs here) or
+  /// `GONE` (whoever asked went away: the read is dropped).
+  mut submit : Option[(String, String, (String) -> Unit) -> Int]
+  /// Whether the request whose answer is being handled is still waited for (the daemon knows its stream).
+  mut wanted : () -> Bool
   /// Whether the request being handled can be answered later (an admin stream that waits; not `/batch`).
   mut waiting : Bool
   mut armed : Bool
@@ -39,11 +46,16 @@ pub struct ReadOffload {
 }
 
 pub fn ReadOffload::off() -> ReadOffload {
-  ReadOffload::{ submit: None, waiting: false, armed: false, job: None, spoiled: false }
+  ReadOffload::{ submit: None, wanted: fn() -> Bool { true }, waiting: false, armed: false, job: None, spoiled: false }
 }
 
-pub fn ReadOffload::set_submit(self : ReadOffload, submit : (String, String, (String) -> Unit) -> Bool) -> Unit {
+pub fn ReadOffload::set_submit(
+  self : ReadOffload,
+  submit : (String, String, (String) -> Unit) -> Int,
+  wanted : () -> Bool,
+) -> Unit {
   self.submit = Some(submit)
+  self.wanted = wanted
 }
 
 /// No more reads go to workers (the daemon is stopping them).
@@ -212,7 +224,7 @@ pub fn offload_read_later(
       }
       Some(station_api::RouteResult::later(station_api::RouteLater::{
         start: fn(done : (station_api::RouteResult) -> Unit) -> Unit {
-          offload_start(submit, whole_store, name, ask_text, 1, RoStepBudget::new(), done, now)
+          offload_start(submit, offload.wanted, whole_store, name, ask_text, 1, RoStepBudget::new(), done, now)
         },
         now: now,
       }))
@@ -224,7 +236,8 @@ pub fn offload_read_later(
 }
 
 fn offload_start(
-  submit : (String, String, (String) -> Unit) -> Bool,
+  submit : (String, String, (String) -> Unit) -> Int,
+  wanted : () -> Bool,
   whole_store : WholeStore,
   name : String,
   ask_text : String,
@@ -239,6 +252,10 @@ fn offload_start(
     if kind == "o" {
       done(station_api::RouteResult::ok_text(rest))
     } else if kind == "p" {
+      // Nothing is brought on for a request whoever asked has left.
+      if !wanted() {
+        return
+      }
       let st = match whole_store.require_open() {
         Ok(s) => s
         Err(e) => return done(station_api::RouteResult::err(station_api::ApiError::new(503, e)))
@@ -247,7 +264,7 @@ fn offload_start(
         return done(station_api::RouteResult::err(station_api::ApiError::new(503, "readops index preparation did not converge")))
       }
       match ro_settle_pending(st.db, budget, rest) {
-        Ok(true) => offload_start(submit, whole_store, name, ask_text, attempt + 1, budget, done, now)
+        Ok(true) => offload_start(submit, wanted, whole_store, name, ask_text, attempt + 1, budget, done, now)
         Ok(false) => done(station_api::RouteResult::err(station_api::ApiError::new(503, rest)))
         Err(e) => done(station_api::RouteResult::err(e))
       }
@@ -257,7 +274,7 @@ fn offload_start(
       done(station_api::RouteResult::err(station_api::ApiError::new(500, "a read worker gave no answer")))
     }
   })
-  if !took {
+  if took == REFUSED {
     done(now())
   }
 }
@@ -271,7 +288,7 @@ pub struct ReadWorker {
   sep : String
   mut db : Option[sql_db::Db]
   mut gen : Int
-  state : readops_core::ReaderState
+  mut state : readops_core::ReaderState
 }
 
 pub fn ReadWorker::new(db_path : String, data_dir : String, sep : String) -> ReadWorker {
@@ -308,6 +325,8 @@ fn ReadWorker::connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db,
     }
     self.db = Some(db)
     self.gen = opened
+    // A store opened anew may be another database: what the readers cached of the old one goes.
+    self.state = readops_core::ReaderState::new(builders_core::ShellClient::new(), self.sep)
   }
   match self.db {
     Some(d) => Ok(d)
