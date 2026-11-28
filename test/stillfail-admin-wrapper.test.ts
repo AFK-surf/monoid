@@ -377,6 +377,25 @@ test("admin-cli run through a link to it runs, as it does by its own path", { sk
   assert.deepEqual(viaCommand, direct);
 });
 
+test("bin/stillfail does not concatenate partial stdout when readlink -f fails", { skip: skipUnix }, async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "sf-readlink-fail-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const app = join(base, "app");
+  const tools = toolsDir(base);
+  mkdirSync(join(app, "bin"), { recursive: true });
+  copyFileSync(join(root, "bin", "stillfail"), join(app, "bin", "stillfail"));
+  chmodSync(join(app, "bin", "stillfail"), 0o755);
+  symlinkSync(join(root, "bin", "admin-cli.ts"), join(app, "bin", "admin-cli.ts"));
+  // Model macOS BSD `readlink -f` printing a partial path to stdout and exiting 1.
+  rmSync(join(tools, "readlink"));
+  writeFileSync(join(tools, "readlink"), "#!/bin/sh\nprintf '%s\\n' '/nonexistent/.stillfail/app'\nexit 1\n");
+  chmodSync(join(tools, "readlink"), 0o755);
+  const env = { PATH: [tools, dirname(process.execPath)].join(delimiter), HOME: base, STILLFAIL_NODE: process.execPath, STILLFAIL_DATA: base };
+  const r = await run(join(app, "bin", "stillfail"), ["admin", "--help"], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /^Usage: stillfail admin/);
+});
+
 // Windows' command, read for the same order everywhere, and run under every PowerShell there (CI's ui-windows).
 function adminBlock(): string {
   const ps1 = readFileSync(join(root, "bin", "stillfail.ps1"), "utf8");
@@ -408,6 +427,17 @@ test("bin/stillfail.ps1's admin branch takes Node's admin CLI before the reader,
   assert.ok(cmd < rest && rest < refuse && refuse < native && native < nodeOnly && nodeOnly < nodeOrder && nodeOrder < byPath && byPath < built && built < src && src < byNode && byNode < nodeAsked && nodeAsked < byReader);
   assert.equal(block.split("RunNative ").length, 3, "Node and the reader are each called in one place");
   assert.doesNotMatch(block, /-(notin|ne|eq) '(node|moonbit)'/, "the engine is matched by case, as bin/stillfail does");
+});
+
+test("bin/stillfail.ps1 guards every trailing argument slice so short invocations never pass $null", () => {
+  const ps1 = readFileSync(join(root, "bin", "stillfail.ps1"), "utf8");
+  assert.doesNotMatch(ps1, /\$a\[\d+\.\.\(\$a\.Count\)\]/, "no unguarded slice ending at $a.Count");
+  for (const needle of [
+    "if ($a.Count -gt 1) { $a[1..($a.Count - 1)]",
+    "if ($a.Count -gt 2) { $a[2..($a.Count - 1)]",
+  ]) {
+    assert.ok(ps1.includes(needle), `expected guarded slice: ${needle}`);
+  }
 });
 
 const onWindows = process.platform === "win32";

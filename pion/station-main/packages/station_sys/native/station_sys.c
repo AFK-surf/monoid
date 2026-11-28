@@ -66,6 +66,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
@@ -85,7 +86,6 @@
 #include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
-#include <sys/un.h>
 #include <util.h>
 #else
 #include <pty.h>
@@ -611,7 +611,8 @@ enum {
     STS_HK_FLOCK    = 4,
     STS_HK_PTY      = 5,
     STS_HK_UDP      = 6,
-    STS_HK_FILE_RO  = 7
+    STS_HK_FILE_RO  = 7,
+    STS_HK_FILE_RW  = 8
 };
 
 #ifdef _WIN32
@@ -1794,10 +1795,17 @@ int32_t sts_proc_kill(int32_t pid, int32_t sig, int32_t group) {
     }
     if (sig == STS_SIG_PROBE) {
         HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
-        if (h == NULL) return GetLastError() == ERROR_ACCESS_DENIED ? 0 : -1;
-        int alive = (WaitForSingleObject(h, 0) == WAIT_TIMEOUT);
+        if (h == NULL) {
+            DWORD err = GetLastError();
+            if (err == ERROR_ACCESS_DENIED) return 0;
+            if (err == ERROR_INVALID_PARAMETER) return -3;
+            return -1;
+        }
+        DWORD wr = WaitForSingleObject(h, 0);
         CloseHandle(h);
-        return alive ? 0 : -1;
+        if (wr == WAIT_TIMEOUT) return 0;
+        if (wr == WAIT_OBJECT_0) return -3;
+        return -1;
     }
     if (group) {
         wchar_t line[96];
@@ -1852,6 +1860,12 @@ void *sts_proc_cmdline(int32_t pid, int64_t *out_len) {
     return NULL;
 }
 
+int32_t sts_is_child_pgroup_leader(int32_t child_pid, int32_t expected_ppid, int32_t expected_pgid) {
+    (void)child_pid;
+    (void)expected_ppid;
+    (void)expected_pgid;
+    return 0;
+}
 void *sts_boot_id(int64_t *out_len) {
     if (out_len != NULL) *out_len = 0;
     return NULL;
@@ -3133,6 +3147,385 @@ int32_t sts_write_under_nofollow(
     }
     CloseHandle(h);
     return 1;
+}
+
+int64_t sts_open_ro_under_nofollow(const char *root, const char *rel, int64_t *out_size, int32_t *out_err) {
+    if (out_size != NULL) *out_size = 0;
+    if (out_err != NULL) *out_err = -1;
+    if (root == NULL || rel == NULL || root[0] == '\0' || rel[0] == '\0') {
+        if (out_err != NULL) *out_err = -6;
+        return -1;
+    }
+    HANDLE parents[128];
+    size_t n_parents = 0;
+    char *full = sts_win_walk_lock_parents(root, rel, 0, parents, 128, &n_parents);
+    if (full == NULL) {
+        if (out_err != NULL) *out_err = -5;
+        return -1;
+    }
+    wchar_t *w = utf8_to_wide(full);
+    free(full);
+    if (w == NULL) {
+        sts_win_close_handles(parents, n_parents);
+        return -1;
+    }
+    HANDLE h = CreateFileW(
+        w, GENERIC_READ | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD open_err = GetLastError();
+    if (h == INVALID_HANDLE_VALUE) {
+        int32_t mapped = sts_win_map_open_err(w, open_err, -4);
+        free(w);
+        sts_win_close_handles(parents, n_parents);
+        if (out_err != NULL) *out_err = mapped;
+        return -1;
+    }
+    free(w);
+    if (GetFileType(h) != FILE_TYPE_DISK) {
+        CloseHandle(h);
+        sts_win_close_handles(parents, n_parents);
+        if (out_err != NULL) *out_err = -5;
+        return -1;
+    }
+    FILE_ATTRIBUTE_TAG_INFO ati;
+    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &ati, sizeof(ati))) {
+        DWORD e = GetLastError();
+        CloseHandle(h);
+        sts_win_close_handles(parents, n_parents);
+        if (out_err != NULL) *out_err = sts_win_map_err(e);
+        return -1;
+    }
+    if ((ati.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        CloseHandle(h);
+        sts_win_close_handles(parents, n_parents);
+        if (out_err != NULL) *out_err = -4;
+        return -1;
+    }
+    if (sts_win_is_name_surrogate_reparse(&ati) || n_parents == 0 ||
+        !sts_win_verify_leaf_under_parent(h, parents[n_parents - 1])) {
+        CloseHandle(h);
+        sts_win_close_handles(parents, n_parents);
+        if (out_err != NULL) *out_err = -5;
+        return -1;
+    }
+    sts_win_close_handles(parents, n_parents);
+    LARGE_INTEGER li;
+    if (!GetFileSizeEx(h, &li)) {
+        DWORD e = GetLastError();
+        CloseHandle(h);
+        if (out_err != NULL) *out_err = sts_win_map_err(e);
+        return -1;
+    }
+    win_file_ro_t *f = (win_file_ro_t *)malloc(sizeof(*f));
+    if (f == NULL) {
+        CloseHandle(h);
+        return -1;
+    }
+    f->h = h;
+    f->refs = 1;
+    f->closed = 0;
+    int64_t id = ht_insert(STS_HK_FILE_RO, f);
+    if (id < 0) {
+        CloseHandle(h);
+        free(f);
+        return -1;
+    }
+    if (out_size != NULL) *out_size = (int64_t)li.QuadPart;
+    if (out_err != NULL) *out_err = 0;
+    return id;
+}
+
+int64_t sts_create_excl_open_under_nofollow(const char *root, const char *rel, int32_t mode, int32_t *out_err) {
+    (void)mode;
+    if (out_err != NULL) *out_err = -1;
+    if (root == NULL || rel == NULL || root[0] == '\0' || rel[0] == '\0') {
+        if (out_err != NULL) *out_err = -6;
+        return -1;
+    }
+    HANDLE parents[128];
+    size_t n_parents = 0;
+    char *full = sts_win_walk_lock_parents(root, rel, 1, parents, 128, &n_parents);
+    if (full == NULL) {
+        if (out_err != NULL) *out_err = -5;
+        return -1;
+    }
+    wchar_t *w = utf8_to_wide(full);
+    free(full);
+    if (w == NULL) {
+        sts_win_close_handles(parents, n_parents);
+        return -1;
+    }
+    HANDLE h = CreateFileW(
+        w, GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD gle = GetLastError();
+    free(w);
+    sts_win_close_handles(parents, n_parents);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (out_err != NULL) {
+            if (gle == ERROR_FILE_EXISTS || gle == ERROR_ALREADY_EXISTS) *out_err = -7;
+            else *out_err = -1;
+        }
+        return -1;
+    }
+    win_file_ro_t *f = (win_file_ro_t *)malloc(sizeof(*f));
+    if (f == NULL) {
+        CloseHandle(h);
+        return -1;
+    }
+    f->h = h;
+    f->refs = 1;
+    f->closed = 0;
+    int64_t id = ht_insert(STS_HK_FILE_RW, f);
+    if (id < 0) {
+        CloseHandle(h);
+        free(f);
+        return -1;
+    }
+    if (out_err != NULL) *out_err = 0;
+    return id;
+}
+
+int32_t sts_file_pwrite(int64_t handle, const uint8_t *data, int64_t len, int64_t offset) {
+    if (handle <= 0 || len < 0 || offset < 0) return -6;
+    win_file_ro_t *f = NULL;
+    size_t b = (size_t)((uint64_t)handle % STS_HANDLE_BUCKETS);
+    ht_lock();
+    for (sts_hnode_t *cur = g_ht_buckets[b]; cur != NULL; cur = cur->next) {
+        if (cur->id == handle && cur->kind == STS_HK_FILE_RW) {
+            win_file_ro_t *cand = (win_file_ro_t *)cur->ptr;
+            if (!cand->closed) {
+                cand->refs += 1;
+                f = cand;
+            }
+            break;
+        }
+    }
+    ht_unlock();
+    if (f == NULL) return -2;
+    int32_t rc = 0;
+    LARGE_INTEGER li;
+    li.QuadPart = offset;
+    if (!SetFilePointerEx(f->h, li, NULL, FILE_BEGIN)) {
+        rc = -1;
+    } else {
+        int64_t done = 0;
+        while (done < len) {
+            DWORD chunk = (DWORD)((len - done) > 0x7fffffffLL ? 0x7fffffffLL : (len - done));
+            DWORD wrote = 0;
+            if (!WriteFile(f->h, data + done, chunk, &wrote, NULL)) {
+                rc = -1;
+                break;
+            }
+            done += (int64_t)wrote;
+        }
+    }
+    int should_free = 0;
+    ht_lock();
+    f->refs -= 1;
+    if (f->refs == 0) should_free = 1;
+    ht_unlock();
+    if (should_free) {
+        CloseHandle(f->h);
+        free(f);
+    }
+    return rc;
+}
+
+int32_t sts_file_rw_close(int64_t handle) {
+    if (handle <= 0) return 0;
+    win_file_ro_t *f = NULL;
+    int should_free = 0;
+    size_t b = (size_t)((uint64_t)handle % STS_HANDLE_BUCKETS);
+    ht_lock();
+    sts_hnode_t **pp = &g_ht_buckets[b];
+    while (*pp != NULL) {
+        sts_hnode_t *cur = *pp;
+        if (cur->id == handle && cur->kind == STS_HK_FILE_RW) {
+            *pp = cur->next;
+            f = (win_file_ro_t *)cur->ptr;
+            free(cur);
+            f->closed = 1;
+            f->refs -= 1;
+            if (f->refs == 0) should_free = 1;
+            break;
+        }
+        pp = &cur->next;
+    }
+    ht_unlock();
+    if (f == NULL) return 0;
+    if (should_free) {
+        CloseHandle(f->h);
+        free(f);
+    }
+    return 1;
+}
+
+int32_t sts_create_excl_under_nofollow(const char *root, const char *rel, int32_t mode) {
+    (void)mode;
+    if (root == NULL || rel == NULL) return -1;
+    HANDLE parents[128];
+    size_t n_parents = 0;
+    char *full = sts_win_walk_lock_parents(root, rel, 1, parents, 128, &n_parents);
+    if (full == NULL) return -5;
+    wchar_t *w = utf8_to_wide(full);
+    free(full);
+    if (w == NULL) {
+        sts_win_close_handles(parents, n_parents);
+        return -1;
+    }
+    HANDLE h = CreateFileW(
+        w, GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD gle = GetLastError();
+    free(w);
+    sts_win_close_handles(parents, n_parents);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (gle == ERROR_FILE_EXISTS || gle == ERROR_ALREADY_EXISTS) return -7;
+        return -1;
+    }
+    CloseHandle(h);
+    return 0;
+}
+
+int32_t sts_write_at_under_nofollow(
+    const char *root,
+    const char *rel,
+    const uint8_t *data,
+    int64_t len,
+    int64_t offset,
+    int32_t sync) {
+    if (root == NULL || rel == NULL || len < 0 || offset < 0) return -1;
+    HANDLE parents[128];
+    size_t n_parents = 0;
+    char *full = sts_win_walk_lock_parents(root, rel, 0, parents, 128, &n_parents);
+    if (full == NULL) return -5;
+    wchar_t *w = utf8_to_wide(full);
+    free(full);
+    if (w == NULL) {
+        sts_win_close_handles(parents, n_parents);
+        return -1;
+    }
+    HANDLE h = CreateFileW(
+        w, GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        sts_win_close_handles(parents, n_parents);
+        return -2;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    int valid = GetFileInformationByHandle(h, &info)
+        && (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0
+        && n_parents > 0
+        && sts_win_verify_leaf_under_parent(h, parents[n_parents - 1]);
+    sts_win_close_handles(parents, n_parents);
+    if (!valid) {
+        CloseHandle(h);
+        return -5;
+    }
+    LARGE_INTEGER li;
+    li.QuadPart = offset;
+    if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN)) {
+        CloseHandle(h);
+        return -1;
+    }
+    int64_t done = 0;
+    while (done < len) {
+        DWORD chunk = (DWORD)((len - done) > 0x7fffffffLL ? 0x7fffffffLL : (len - done));
+        DWORD wrote = 0;
+        if (!WriteFile(h, data + done, chunk, &wrote, NULL)) {
+            CloseHandle(h);
+            return -1;
+        }
+        done += (int64_t)wrote;
+    }
+    if (sync != 0 && !FlushFileBuffers(h)) {
+        CloseHandle(h);
+        return -1;
+    }
+    CloseHandle(h);
+    return 0;
+}
+
+int32_t sts_publish_noreplace_under_nofollow(
+    const char *root,
+    const char *src_rel,
+    const char *dst_rel) {
+    if (root == NULL || src_rel == NULL || dst_rel == NULL) return -1;
+    HANDLE src_parents[128], dst_parents[128];
+    size_t n_src = 0, n_dst = 0;
+    char *src_full = sts_win_walk_lock_parents(root, src_rel, 0, src_parents, 128, &n_src);
+    if (src_full == NULL) return -5;
+    char *dst_full = sts_win_walk_lock_parents(root, dst_rel, 1, dst_parents, 128, &n_dst);
+    if (dst_full == NULL) {
+        free(src_full);
+        sts_win_close_handles(src_parents, n_src);
+        return -5;
+    }
+    wchar_t *sw = utf8_to_wide(src_full);
+    wchar_t *dw = utf8_to_wide(dst_full);
+    free(src_full);
+    free(dst_full);
+    int32_t rc = -1;
+    if (sw != NULL && dw != NULL) {
+        // Verify source is a regular non-reparse disk file anchored under src_parents before atomic no-replace move.
+        HANDLE sh = CreateFileW(
+            sw, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (sh == INVALID_HANDLE_VALUE) {
+            DWORD gle = GetLastError();
+            if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) rc = -2;
+            else rc = -5;
+        } else {
+            FILE_ATTRIBUTE_TAG_INFO sati;
+            int src_ok = GetFileType(sh) == FILE_TYPE_DISK
+                && GetFileInformationByHandleEx(sh, FileAttributeTagInfo, &sati, sizeof(sati))
+                && (sati.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+                && !sts_win_is_name_surrogate_reparse(&sati)
+                && n_src > 0
+                && sts_win_verify_leaf_under_parent(sh, src_parents[n_src - 1]);
+            CloseHandle(sh);
+            if (!src_ok) {
+                rc = -5;
+            } else if (MoveFileExW(sw, dw, 0)) {
+                // Strictly WITHOUT MOVEFILE_REPLACE_EXISTING: atomically fails if dst exists.
+                rc = 0;
+            } else {
+                DWORD gle = GetLastError();
+                if (gle == ERROR_ALREADY_EXISTS || gle == ERROR_FILE_EXISTS) rc = -7;
+                else if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) rc = -2;
+            }
+        }
+    }
+    if (sw != NULL) free(sw);
+    if (dw != NULL) free(dw);
+    sts_win_close_handles(dst_parents, n_dst);
+    sts_win_close_handles(src_parents, n_src);
+    return rc;
+}
+
+int32_t sts_unlink_under_nofollow(const char *root, const char *rel) {
+    if (root == NULL || rel == NULL) return -1;
+    HANDLE parents[128];
+    size_t n_parents = 0;
+    char *full = sts_win_walk_lock_parents(root, rel, 0, parents, 128, &n_parents);
+    if (full == NULL) return -5;
+    wchar_t *w = utf8_to_wide(full);
+    free(full);
+    int32_t rc = -1;
+    if (w != NULL) {
+        if (DeleteFileW(w)) {
+            rc = 0;
+        } else {
+            DWORD gle = GetLastError();
+            if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) rc = -2;
+        }
+        free(w);
+    }
+    sts_win_close_handles(parents, n_parents);
+    return rc;
 }
 
 int32_t sts_write_file_mode(
@@ -5293,7 +5686,9 @@ typedef struct {
     pid_t pid;
     _Atomic int closing;
     pthread_mutex_t kill_lock;
+    int new_pgid;
     int exited;
+    int reaped;
     int kill_revoked;
 
     int stdin_fd;
@@ -5324,6 +5719,14 @@ static void posix_proc_unref(posix_proc_t *p) {
     int last = (--p->refs == 0);
     pthread_mutex_unlock(&p->ref_lock);
     if (!last) return;
+    if (p->new_pgid && p->exited && !p->reaped) {
+        int st = 0;
+        pid_t wr;
+        do {
+            wr = waitpid(p->pid, &st, WNOHANG);
+        } while (wr < 0 && errno == EINTR);
+        p->reaped = 1;
+    }
     free_chunks(p->stdin_head);
     if (p->stdin_fd >= 0) close(p->stdin_fd);
     if (p->stdout_fd >= 0) close(p->stdout_fd);
@@ -5528,7 +5931,7 @@ static void *posix_stdin_thread(void *arg) {
     return NULL;
 }
 
-static int posix_wait_exited_nowait(pid_t pid) {
+static int posix_wait_exited_nowait(pid_t pid, siginfo_t *out_si) {
     for (;;) {
         siginfo_t si;
         memset(&si, 0, sizeof(si));
@@ -5539,6 +5942,9 @@ static int posix_wait_exited_nowait(pid_t pid) {
         }
         if (si.si_pid == pid &&
             (si.si_code == CLD_EXITED || si.si_code == CLD_KILLED || si.si_code == CLD_DUMPED)) {
+            if (out_si != NULL) {
+                *out_si = si;
+            }
             return 0;
         }
         // macOS XNU wakes waitid(WEXITED | WNOWAIT) on CLD_STOPPED / CLD_CONTINUED
@@ -5554,21 +5960,44 @@ static int posix_wait_exited_nowait(pid_t pid) {
 
 static void *posix_wait_thread(void *arg) {
     posix_proc_t *p = (posix_proc_t *)arg;
-    int wid = posix_wait_exited_nowait(p->pid);
+    siginfo_t si;
+    memset(&si, 0, sizeof(si));
+    int wid = posix_wait_exited_nowait(p->pid, &si);
 
     int status = 0;
     pid_t wr = -1;
-    if (wid == 0) {
+    int deferred_reap = 0;
+    if (wid == 0 && p->new_pgid) {
+        // For new_pgid processes, keep p->pid locked in kernel (unreaped via WNOWAIT) until
+        // sts_proc_close(handle) so kill(-p->pid, sig) remains 100% immune to PID reuse even
+        // after the group leader exits while descendants are still alive.
+        deferred_reap = 1;
+        pthread_mutex_lock(&p->kill_lock);
+        p->exited = 1;
+        if (atomic_load_explicit(&p->closing, memory_order_acquire) && !p->reaped) {
+            do {
+                wr = waitpid(p->pid, &status, WNOHANG);
+            } while (wr < 0 && errno == EINTR);
+            p->reaped = 1;
+        }
+        pthread_mutex_unlock(&p->kill_lock);
+    } else if (wid == 0) {
         pthread_mutex_lock(&p->kill_lock);
         p->exited = 1;
         do {
             wr = waitpid(p->pid, &status, WNOHANG);
         } while (wr < 0 && errno == EINTR);
+        if (wr == p->pid) {
+            p->reaped = 1;
+        }
         pthread_mutex_unlock(&p->kill_lock);
         if (wr == 0) {
             do {
                 wr = waitpid(p->pid, &status, 0);
             } while (wr < 0 && errno == EINTR);
+            pthread_mutex_lock(&p->kill_lock);
+            p->reaped = 1;
+            pthread_mutex_unlock(&p->kill_lock);
         }
     } else {
         // waitid failed (non-EINTR): revoke handle-based kill permission BEFORE reaping
@@ -5581,6 +6010,7 @@ static void *posix_wait_thread(void *arg) {
         } while (wr < 0 && errno == EINTR);
         pthread_mutex_lock(&p->kill_lock);
         p->exited = 1;
+        p->reaped = 1;
         pthread_mutex_unlock(&p->kill_lock);
     }
 
@@ -5590,12 +6020,21 @@ static void *posix_wait_thread(void *arg) {
     wake_pipe_signal(p->stdin_wake[1]);
 
     pthread_mutex_lock(&p->kill_lock);
-    if (wr == p->pid && !atomic_load_explicit(&p->closing, memory_order_acquire)) {
-        if (WIFSIGNALED(status)) {
-            int sig = WTERMSIG(status);
-            push_exit_event(p->event_id, STS_EV_PROC_EXIT, -1, (int32_t)sig, posix_signal_name(sig));
-        } else {
-            push_exit_event(p->event_id, STS_EV_PROC_EXIT, (int32_t)WEXITSTATUS(status), 0, "");
+    if (!atomic_load_explicit(&p->closing, memory_order_acquire)) {
+        if (deferred_reap) {
+            if (si.si_code == CLD_KILLED || si.si_code == CLD_DUMPED) {
+                int sig = si.si_status;
+                push_exit_event(p->event_id, STS_EV_PROC_EXIT, -1, (int32_t)sig, posix_signal_name(sig));
+            } else {
+                push_exit_event(p->event_id, STS_EV_PROC_EXIT, (int32_t)si.si_status, 0, "");
+            }
+        } else if (wr == p->pid) {
+            if (WIFSIGNALED(status)) {
+                int sig = WTERMSIG(status);
+                push_exit_event(p->event_id, STS_EV_PROC_EXIT, -1, (int32_t)sig, posix_signal_name(sig));
+            } else {
+                push_exit_event(p->event_id, STS_EV_PROC_EXIT, (int32_t)WEXITSTATUS(status), 0, "");
+            }
         }
     }
     pthread_mutex_unlock(&p->kill_lock);
@@ -6033,6 +6472,7 @@ int64_t sts_proc_spawn(
     }
     p->event_id = event_id;
     p->pid = pid;
+    p->new_pgid = (flags & STS_PROC_NEW_PGID) ? 1 : 0;
     atomic_store_explicit(&p->closing, 0, memory_order_relaxed);
     p->stdin_fd = in_p[1];
     p->stdout_fd = out_p[0];
@@ -6158,7 +6598,12 @@ int32_t sts_proc_kill_handle(int64_t handle, int32_t sig, int32_t group) {
     if (p == NULL) return -ESRCH;
     pthread_mutex_lock(&p->kill_lock);
     int32_t res;
-    if (p->exited) {
+    if (group && p->new_pgid && !p->reaped && !p->kill_revoked) {
+        // Delayed reap (waitid WNOWAIT) keeps p->pid locked in kernel until sts_proc_close,
+        // so signaling -p->pid after leader exit has zero PID-reuse risk.
+        int rc = kill(-p->pid, posix_signal_of(sig));
+        res = (rc == 0) ? 0 : -errno;
+    } else if (p->exited) {
         res = -ESRCH;
     } else if (p->kill_revoked) {
         res = -ENOTSUP;
@@ -6176,6 +6621,14 @@ int32_t sts_proc_close(int64_t handle) {
     if (p == NULL) return 0;
     pthread_mutex_lock(&p->kill_lock);
     atomic_store_explicit(&p->closing, 1, memory_order_release);
+    if (p->new_pgid && p->exited && !p->reaped) {
+        int st = 0;
+        pid_t wr;
+        do {
+            wr = waitpid(p->pid, &st, WNOHANG);
+        } while (wr < 0 && errno == EINTR);
+        p->reaped = 1;
+    }
     pthread_mutex_unlock(&p->kill_lock);
     pthread_mutex_lock(&p->stdin_lock);
     p->stdin_aborted = 1;
@@ -6315,6 +6768,35 @@ void *sts_proc_cmdline(int32_t pid, int64_t *out_len) {
     copy[n] = '\0';
     if (out_len != NULL) *out_len = (int64_t)n;
     return copy;
+#endif
+}
+
+int32_t sts_is_child_pgroup_leader(int32_t child_pid, int32_t expected_ppid, int32_t expected_pgid) {
+    if (child_pid <= 1 || expected_ppid <= 1 || expected_pgid <= 1 || child_pid != expected_pgid) {
+        return 0;
+    }
+#ifdef __APPLE__
+    struct proc_bsdinfo info;
+    memset(&info, 0, sizeof(info));
+    int got = proc_pidinfo((int)child_pid, PROC_PIDTBSDINFO, 0, &info, (int)sizeof(info));
+    if (got <= 0) return 0;
+    return ((int32_t)info.pbi_ppid == expected_ppid && (int32_t)info.pbi_pgid == expected_pgid) ? 1 : 0;
+#else
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)child_pid);
+    FILE *f = fopen(path, "r");
+    if (f == NULL) return 0;
+    char buf[4096];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0) return 0;
+    buf[n] = '\0';
+    char *rp = strrchr(buf, ')');
+    if (rp == NULL || rp[1] != ' ') return 0;
+    int ppid = 0;
+    int pgrp = 0;
+    if (sscanf(rp + 2, "%*c %d %d", &ppid, &pgrp) != 2) return 0;
+    return (ppid == expected_ppid && pgrp == expected_pgid) ? 1 : 0;
 #endif
 }
 
@@ -6729,7 +7211,8 @@ void *sts_realpath_err(const char *path, int64_t *out_len, int32_t *out_err) {
     if (path == NULL || path[0] == '\0') return NULL;
     char *resolved = realpath(path, NULL);
     if (resolved == NULL) {
-        if (out_err != NULL) *out_err = sts_posix_map_errno(errno);
+        int e = errno;
+        if (out_err != NULL) *out_err = (e == ENOTDIR) ? -1 : sts_posix_map_errno(e);
         return NULL;
     }
     void *res = dup_bytes(resolved, strlen(resolved), out_len);
@@ -7404,6 +7887,298 @@ int32_t sts_write_under_nofollow(
         }
     }
     return close(fd) == 0 ? 1 : 0;
+}
+
+int64_t sts_open_ro_under_nofollow(const char *root, const char *rel, int64_t *out_size, int32_t *out_err) {
+    if (out_size != NULL) *out_size = 0;
+    if (out_err != NULL) *out_err = -1;
+    if (root == NULL || rel == NULL || root[0] == '\0' || rel[0] == '\0') {
+        if (out_err != NULL) *out_err = -6;
+        return -1;
+    }
+    char leaf[512];
+    int dirfd = sts_open_dir_nofollow_walk(root, rel, 0, leaf, sizeof(leaf));
+    if (dirfd < 0) {
+        if (out_err != NULL) *out_err = -5;
+        return -1;
+    }
+    int fd;
+    do {
+        fd = openat(dirfd, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    int saved_err = errno;
+    close(dirfd);
+    if (fd < 0) {
+        if (out_err != NULL) {
+            *out_err = (saved_err == ELOOP) ? -5 : sts_posix_map_errno(saved_err);
+        }
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int e = errno;
+        close(fd);
+        if (out_err != NULL) *out_err = sts_posix_map_errno(e);
+        return -1;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        close(fd);
+        if (out_err != NULL) *out_err = -4;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        if (out_err != NULL) *out_err = -5;
+        return -1;
+    }
+    posix_file_ro_t *f = (posix_file_ro_t *)malloc(sizeof(*f));
+    if (f == NULL) {
+        close(fd);
+        return -1;
+    }
+    f->fd = fd;
+    f->refs = 1;
+    f->closed = 0;
+    int64_t id = ht_insert(STS_HK_FILE_RO, f);
+    if (id < 0) {
+        close(fd);
+        free(f);
+        return -1;
+    }
+    if (out_size != NULL) *out_size = (int64_t)st.st_size;
+    if (out_err != NULL) *out_err = 0;
+    return id;
+}
+
+int64_t sts_create_excl_open_under_nofollow(const char *root, const char *rel, int32_t mode, int32_t *out_err) {
+    if (out_err != NULL) *out_err = -1;
+    if (root == NULL || rel == NULL || root[0] == '\0' || rel[0] == '\0') {
+        if (out_err != NULL) *out_err = -6;
+        return -1;
+    }
+    char leaf[512];
+    int dirfd = sts_open_dir_nofollow_walk(root, rel, 1, leaf, sizeof(leaf));
+    if (dirfd < 0) {
+        if (out_err != NULL) *out_err = -5;
+        return -1;
+    }
+    mode_t m = mode > 0 ? (mode_t)mode : (mode_t)0600;
+    int fd;
+    do {
+        fd = openat(dirfd, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, m);
+    } while (fd < 0 && errno == EINTR);
+    int saved_err = errno;
+    close(dirfd);
+    if (fd < 0) {
+        if (out_err != NULL) {
+            if (saved_err == EEXIST) *out_err = -7;
+            else if (saved_err == ELOOP) *out_err = -5;
+            else if (saved_err == ENOENT) *out_err = -2;
+            else *out_err = -1;
+        }
+        return -1;
+    }
+    posix_file_ro_t *f = (posix_file_ro_t *)malloc(sizeof(*f));
+    if (f == NULL) {
+        close(fd);
+        return -1;
+    }
+    f->fd = fd;
+    f->refs = 1;
+    f->closed = 0;
+    int64_t id = ht_insert(STS_HK_FILE_RW, f);
+    if (id < 0) {
+        close(fd);
+        free(f);
+        return -1;
+    }
+    if (out_err != NULL) *out_err = 0;
+    return id;
+}
+
+int32_t sts_file_pwrite(int64_t handle, const uint8_t *data, int64_t len, int64_t offset) {
+    if (handle <= 0 || len < 0 || offset < 0) return -6;
+    posix_file_ro_t *f = NULL;
+    size_t b = (size_t)((uint64_t)handle % STS_HANDLE_BUCKETS);
+    ht_lock();
+    for (sts_hnode_t *cur = g_ht_buckets[b]; cur != NULL; cur = cur->next) {
+        if (cur->id == handle && cur->kind == STS_HK_FILE_RW) {
+            posix_file_ro_t *cand = (posix_file_ro_t *)cur->ptr;
+            if (!cand->closed) {
+                cand->refs += 1;
+                f = cand;
+            }
+            break;
+        }
+    }
+    ht_unlock();
+    if (f == NULL) return -2;
+    int32_t rc = 0;
+    int64_t done = 0;
+    while (done < len) {
+        ssize_t w = pwrite(f->fd, data + done, (size_t)(len - done), (off_t)(offset + done));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            rc = -1;
+            break;
+        }
+        done += (int64_t)w;
+    }
+    int should_free = 0;
+    ht_lock();
+    f->refs -= 1;
+    if (f->refs == 0) should_free = 1;
+    ht_unlock();
+    if (should_free) {
+        close(f->fd);
+        free(f);
+    }
+    return rc;
+}
+
+int32_t sts_file_rw_close(int64_t handle) {
+    if (handle <= 0) return 0;
+    posix_file_ro_t *f = NULL;
+    int should_free = 0;
+    size_t b = (size_t)((uint64_t)handle % STS_HANDLE_BUCKETS);
+    ht_lock();
+    sts_hnode_t **pp = &g_ht_buckets[b];
+    while (*pp != NULL) {
+        sts_hnode_t *cur = *pp;
+        if (cur->id == handle && cur->kind == STS_HK_FILE_RW) {
+            *pp = cur->next;
+            f = (posix_file_ro_t *)cur->ptr;
+            free(cur);
+            f->closed = 1;
+            f->refs -= 1;
+            if (f->refs == 0) should_free = 1;
+            break;
+        }
+        pp = &cur->next;
+    }
+    ht_unlock();
+    if (f == NULL) return 0;
+    if (should_free) {
+        close(f->fd);
+        free(f);
+    }
+    return 1;
+}
+
+int32_t sts_create_excl_under_nofollow(const char *root, const char *rel, int32_t mode) {
+    if (root == NULL || rel == NULL) return -1;
+    char leaf[512];
+    int dirfd = sts_open_dir_nofollow_walk(root, rel, 1, leaf, sizeof(leaf));
+    if (dirfd < 0) return -5;
+    mode_t m = mode > 0 ? (mode_t)mode : (mode_t)0600;
+    int fd = openat(dirfd, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, m);
+    int saved_err = errno;
+    close(dirfd);
+    if (fd < 0) {
+        if (saved_err == EEXIST) return -7;
+        if (saved_err == ELOOP) return -5;
+        if (saved_err == ENOENT) return -2;
+        return -1;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+int32_t sts_write_at_under_nofollow(
+    const char *root,
+    const char *rel,
+    const uint8_t *data,
+    int64_t len,
+    int64_t offset,
+    int32_t sync) {
+    if (root == NULL || rel == NULL || len < 0 || offset < 0) return -1;
+    char leaf[512];
+    int dirfd = sts_open_dir_nofollow_walk(root, rel, 0, leaf, sizeof(leaf));
+    if (dirfd < 0) return -5;
+    int fd = openat(dirfd, leaf, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int saved_err = errno;
+    close(dirfd);
+    if (fd < 0) {
+        if (saved_err == ELOOP) return -5;
+        if (saved_err == ENOENT) return -2;
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -5;
+    }
+    int64_t done = 0;
+    while (done < len) {
+        ssize_t w = pwrite(fd, data + done, (size_t)(len - done), (off_t)(offset + done));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        done += (int64_t)w;
+    }
+    if (sync != 0) {
+        int frc;
+        do {
+            frc = fsync(fd);
+        } while (frc < 0 && errno == EINTR);
+        if (frc != 0) {
+            close(fd);
+            return -1;
+        }
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+int32_t sts_publish_noreplace_under_nofollow(
+    const char *root,
+    const char *src_rel,
+    const char *dst_rel) {
+    if (root == NULL || src_rel == NULL || dst_rel == NULL) return -1;
+    char src_leaf[512], dst_leaf[512];
+    int src_dirfd = sts_open_dir_nofollow_walk(root, src_rel, 0, src_leaf, sizeof(src_leaf));
+    if (src_dirfd < 0) return -5;
+    int dst_dirfd = sts_open_dir_nofollow_walk(root, dst_rel, 1, dst_leaf, sizeof(dst_leaf));
+    if (dst_dirfd < 0) {
+        close(src_dirfd);
+        return -5;
+    }
+    struct stat st;
+    if (fstatat(src_dirfd, src_leaf, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
+        close(dst_dirfd);
+        close(src_dirfd);
+        return -5;
+    }
+    // Truly atomic no-replace publish: linkat(0) fails with EEXIST if dst_leaf already exists
+    // and never follows symlinks; unlinkat removes the .part name on success.
+    if (linkat(src_dirfd, src_leaf, dst_dirfd, dst_leaf, 0) != 0) {
+        int saved_err = errno;
+        close(dst_dirfd);
+        close(src_dirfd);
+        if (saved_err == EEXIST) return -7;
+        if (saved_err == ENOENT) return -2;
+        if (saved_err == ELOOP) return -5;
+        return -1;
+    }
+    int urc = unlinkat(src_dirfd, src_leaf, 0);
+    close(dst_dirfd);
+    close(src_dirfd);
+    return urc == 0 ? 0 : -1;
+}
+
+int32_t sts_unlink_under_nofollow(const char *root, const char *rel) {
+    if (root == NULL || rel == NULL) return -1;
+    char leaf[512];
+    int dirfd = sts_open_dir_nofollow_walk(root, rel, 0, leaf, sizeof(leaf));
+    if (dirfd < 0) return -5;
+    int rc = unlinkat(dirfd, leaf, 0);
+    int saved_err = errno;
+    close(dirfd);
+    if (rc != 0) {
+        if (saved_err == ENOENT) return -2;
+        return -1;
+    }
+    return 0;
 }
 
 void *sts_read_dir(const char *path, int64_t *out_len) {
@@ -8735,7 +9510,7 @@ static void *posix_pty_read_thread(void *arg) {
 
 static void *posix_pty_wait_thread(void *arg) {
     posix_pty_t *pt = (posix_pty_t *)arg;
-    int wid = posix_wait_exited_nowait(pt->pid);
+    int wid = posix_wait_exited_nowait(pt->pid, NULL);
 
     int status = 0;
     pid_t wr = -1;
@@ -10240,6 +11015,1346 @@ int32_t sts_exec_replace(
     free(argv);
     return 127;
 #endif
+}
+
+#define STS_VS_INIT 0
+#define STS_VS_SUBMITTING 1
+#define STS_VS_CANCELLED 2
+
+typedef struct sts_vs_state {
+    _Atomic int32_t state;
+    _Atomic int32_t any_submitted;
+} sts_vs_state_t;
+
+static inline void sts_vs_init(sts_vs_state_t *s) {
+    atomic_init(&s->state, STS_VS_INIT);
+    atomic_init(&s->any_submitted, 0);
+}
+
+static inline int sts_vs_begin_submit(sts_vs_state_t *s) {
+    int32_t expected = STS_VS_INIT;
+    if (!atomic_compare_exchange_strong_explicit(
+            &s->state, &expected, STS_VS_SUBMITTING, memory_order_acq_rel, memory_order_acquire)) {
+        return 0;
+    }
+    atomic_store_explicit(&s->any_submitted, 1, memory_order_release);
+    return 1;
+}
+
+static inline int sts_vs_is_cancelled(sts_vs_state_t *s) {
+    return atomic_load_explicit(&s->state, memory_order_acquire) == STS_VS_CANCELLED ? 1 : 0;
+}
+
+static inline int32_t sts_vs_cancel_from_caller(sts_vs_state_t *s) {
+    int32_t prev = atomic_exchange_explicit(&s->state, STS_VS_CANCELLED, memory_order_acq_rel);
+    int32_t submitted = atomic_load_explicit(&s->any_submitted, memory_order_acquire);
+    return (prev == STS_VS_SUBMITTING || submitted != 0) ? -3 : -1;
+}
+
+static inline int32_t sts_vs_finish_sync_chunk(sts_vs_state_t *s, int64_t next_off, int64_t total_len) {
+    if (sts_vs_is_cancelled(s)) {
+        return -3;
+    }
+    if (next_off < total_len) {
+        int32_t expected = STS_VS_SUBMITTING;
+        if (!atomic_compare_exchange_strong_explicit(
+                &s->state, &expected, STS_VS_INIT, memory_order_acq_rel, memory_order_acquire)) {
+            return -3;
+        }
+    }
+    return 0;
+}
+
+int32_t sts_selftest_verified_send_cancel(void) {
+    /* 1. Cancel before first CAS (INIT, any_submitted=0) -> -1; worker begin_submit refused. */
+    {
+        sts_vs_state_t vs;
+        sts_vs_init(&vs);
+        if (sts_vs_cancel_from_caller(&vs) != -1) return 1;
+        if (!sts_vs_is_cancelled(&vs)) return 2;
+        if (sts_vs_begin_submit(&vs) != 0) return 3;
+    }
+    /* 2. Cancel after CAS (SUBMITTING), before/during sync WriteFile -> caller -3, sync finish -3 (never 0). */
+    {
+        sts_vs_state_t vs;
+        sts_vs_init(&vs);
+        if (sts_vs_begin_submit(&vs) != 1) return 4;
+        if (sts_vs_cancel_from_caller(&vs) != -3) return 5;
+        if (!sts_vs_is_cancelled(&vs)) return 6;
+        if (sts_vs_finish_sync_chunk(&vs, 64, 64) != -3) return 7;
+        if (sts_vs_finish_sync_chunk(&vs, 64, 128) != -3) return 8;
+    }
+    /* 3. Chunk 1 written & reset SUBMITTING->INIT (any_submitted=1), then cancelled -> -3 (never -1); chunk 2 refused. */
+    {
+        sts_vs_state_t vs;
+        sts_vs_init(&vs);
+        if (sts_vs_begin_submit(&vs) != 1) return 9;
+        if (sts_vs_finish_sync_chunk(&vs, 65536, 131072) != 0) return 10;
+        if (sts_vs_is_cancelled(&vs)) return 11;
+        if (sts_vs_cancel_from_caller(&vs) != -3) return 12;
+        if (sts_vs_begin_submit(&vs) != 0) return 13;
+    }
+    /* 4. Normal 2-chunk completion without cancellation -> 0. */
+    {
+        sts_vs_state_t vs;
+        sts_vs_init(&vs);
+        if (sts_vs_begin_submit(&vs) != 1) return 14;
+        if (sts_vs_finish_sync_chunk(&vs, 65536, 131072) != 0) return 15;
+        if (sts_vs_begin_submit(&vs) != 1) return 16;
+        if (sts_vs_finish_sync_chunk(&vs, 131072, 131072) != 0) return 17;
+        if (sts_vs_is_cancelled(&vs)) return 18;
+    }
+    return 0;
+}
+
+#ifdef _WIN32
+typedef struct win_verified_send_ctx {
+    volatile LONG refs;
+    sts_vs_state_t vs;
+    volatile LONG result;
+    wchar_t *wpath;
+    uint8_t *buf;
+    int64_t len;
+    int32_t expected_pid;
+    ULONGLONG deadline_ms;
+    PVOID volatile h;
+    HANDLE io_ev;
+    HANDLE cancel_ev;
+    HANDLE done_ev;
+    OVERLAPPED ov;
+} win_verified_send_ctx_t;
+
+static void win_verified_send_ctx_release(win_verified_send_ctx_t *ctx) {
+    if (InterlockedDecrement(&ctx->refs) == 0) {
+        HANDLE h = (HANDLE)ctx->h;
+        if (h != NULL && h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+        if (ctx->io_ev != NULL) {
+            CloseHandle(ctx->io_ev);
+        }
+        if (ctx->cancel_ev != NULL) {
+            CloseHandle(ctx->cancel_ev);
+        }
+        if (ctx->done_ev != NULL) {
+            CloseHandle(ctx->done_ev);
+        }
+        free(ctx->wpath);
+        free(ctx->buf);
+        free(ctx);
+    }
+}
+
+static DWORD WINAPI win_verified_send_worker(LPVOID arg) {
+    win_verified_send_ctx_t *ctx = (win_verified_send_ctx_t *)arg;
+    LONG rc = -1;
+    if (sts_vs_is_cancelled(&ctx->vs) || GetTickCount64() >= ctx->deadline_ms) {
+        goto done;
+    }
+    HANDLE h = CreateFileW(
+        ctx->wpath,
+        GENERIC_READ | GENERIC_WRITE,
+        0,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_OVERLAPPED,
+        NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        goto done;
+    }
+    ULONG server_pid = 0;
+    if (!GetNamedPipeServerProcessId(h, &server_pid) || (int32_t)server_pid != ctx->expected_pid) {
+        CloseHandle(h);
+        rc = -2;
+        goto done;
+    }
+    /* Publish handle; owned by refcount and closed only when refs drops to 0. */
+    (void)InterlockedExchangePointer(&ctx->h, (PVOID)h);
+
+    int64_t off = 0;
+    while (off < ctx->len) {
+        if (!sts_vs_begin_submit(&ctx->vs)) {
+            rc = (off > 0) ? -3 : -1;
+            goto done;
+        }
+        ULONGLONG now_ms = GetTickCount64();
+        if (now_ms >= ctx->deadline_ms) {
+            rc = (off > 0) ? -3 : -1;
+            goto done;
+        }
+        ULONGLONG rem64 = ctx->deadline_ms - now_ms;
+        DWORD rem = (rem64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (DWORD)rem64;
+        DWORD chunk = (ctx->len - off > 65536) ? 65536U : (DWORD)(ctx->len - off);
+        (void)ResetEvent(ctx->io_ev);
+        ZeroMemory(&ctx->ov, sizeof(ctx->ov));
+        ctx->ov.hEvent = ctx->io_ev;
+        DWORD written = 0;
+        BOOL ok = WriteFile(h, ctx->buf + off, chunk, &written, &ctx->ov);
+        if (!ok) {
+            if (GetLastError() != ERROR_IO_PENDING) {
+                rc = (off > 0) ? -3 : -1;
+                goto done;
+            }
+            HANDLE waits[2] = { ctx->io_ev, ctx->cancel_ev };
+            DWORD wrc = WaitForMultipleObjects(2, waits, FALSE, rem);
+            if (wrc != WAIT_OBJECT_0 || sts_vs_is_cancelled(&ctx->vs)) {
+                (void)CancelIoEx(h, &ctx->ov);
+                DWORD dummy = 0;
+                (void)GetOverlappedResult(h, &ctx->ov, &dummy, TRUE);
+                rc = -3;
+                goto done;
+            }
+            if (!GetOverlappedResult(h, &ctx->ov, &written, FALSE) || written == 0) {
+                rc = -3;
+                goto done;
+            }
+        } else if (written == 0) {
+            rc = (off > 0) ? -3 : -1;
+            goto done;
+        }
+        off += (int64_t)written;
+        if (sts_vs_finish_sync_chunk(&ctx->vs, off, ctx->len) != 0) {
+            rc = -3;
+            goto done;
+        }
+    }
+    rc = sts_vs_is_cancelled(&ctx->vs) ? -3 : 0;
+
+done:
+    (void)InterlockedExchange(&ctx->result, rc);
+    (void)SetEvent(ctx->done_ev);
+    win_verified_send_ctx_release(ctx);
+    return 0;
+}
+#endif
+
+int32_t sts_runner_sock_send_verified(
+    const char *sock_path,
+    int32_t expected_pid,
+    const uint8_t *data,
+    int64_t len,
+    int32_t timeout_ms) {
+    if (sock_path == NULL || sock_path[0] == '\0' || expected_pid <= 1 || data == NULL || len <= 0) {
+        return -1;
+    }
+    if (timeout_ms <= 0) {
+        timeout_ms = 200;
+    }
+#ifdef _WIN32
+    ULONGLONG start_ms = GetTickCount64();
+    ULONGLONG deadline_ms = start_ms + (ULONGLONG)timeout_ms;
+    wchar_t *wpath = utf8_to_wide(sock_path);
+    if (wpath == NULL) {
+        return -1;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)len);
+    if (buf == NULL) {
+        free(wpath);
+        return -1;
+    }
+    memcpy(buf, data, (size_t)len);
+    win_verified_send_ctx_t *ctx = (win_verified_send_ctx_t *)calloc(1, sizeof(*ctx));
+    if (ctx == NULL) {
+        free(buf);
+        free(wpath);
+        return -1;
+    }
+    ctx->refs = 2; /* 1 for caller, 1 for worker */
+    sts_vs_init(&ctx->vs);
+    ctx->result = -1;
+    ctx->wpath = wpath;
+    ctx->buf = buf;
+    ctx->len = len;
+    ctx->expected_pid = expected_pid;
+    ctx->deadline_ms = deadline_ms;
+    ctx->h = NULL;
+    ctx->io_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ctx->cancel_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ctx->done_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (ctx->io_ev == NULL || ctx->cancel_ev == NULL || ctx->done_ev == NULL) {
+        ctx->refs = 1;
+        win_verified_send_ctx_release(ctx);
+        return -1;
+    }
+    HANDLE th = CreateThread(NULL, 0, win_verified_send_worker, ctx, 0, NULL);
+    if (th == NULL) {
+        ctx->refs = 1;
+        win_verified_send_ctx_release(ctx);
+        return -1;
+    }
+    CloseHandle(th);
+
+    ULONGLONG now_ms = GetTickCount64();
+    DWORD rem = (now_ms >= deadline_ms)
+        ? 0U
+        : (DWORD)((deadline_ms - now_ms > 0xFFFFFFFFULL) ? 0xFFFFFFFFULL : (deadline_ms - now_ms));
+    DWORD wrc = WaitForSingleObject(ctx->done_ev, rem);
+    if (wrc == WAIT_OBJECT_0) {
+        int32_t rc = (int32_t)InterlockedCompareExchange(&ctx->result, 0, 0);
+        win_verified_send_ctx_release(ctx);
+        return rc;
+    }
+    /* Wait-free timeout cancellation: distinguish definite not-submitted (-1) vs in-flight/unknown (-3). */
+    int32_t cancel_rc = sts_vs_cancel_from_caller(&ctx->vs);
+    (void)SetEvent(ctx->cancel_ev);
+    HANDLE ch = (HANDLE)InterlockedCompareExchangePointer(&ctx->h, NULL, NULL);
+    if (ch != NULL && ch != INVALID_HANDLE_VALUE) {
+        (void)CancelIoEx(ch, NULL);
+    }
+    win_verified_send_ctx_release(ctx);
+    return cancel_rc;
+#else
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    size_t plen = strlen(sock_path);
+    if (plen >= sizeof(addr.sun_path)) {
+        return -1;
+    }
+    memcpy(addr.sun_path, sock_path, plen + 1);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        close(fd);
+        return -1;
+    }
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef __APPLE__
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, (socklen_t)sizeof(one));
+#endif
+
+    struct timespec ts_start;
+    memset(&ts_start, 0, sizeof(ts_start));
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts_start);
+    int64_t start_ms = (int64_t)ts_start.tv_sec * 1000LL + (int64_t)(ts_start.tv_nsec / 1000000L);
+    int64_t deadline_ms = start_ms + (int64_t)timeout_ms;
+
+    if (connect(fd, (struct sockaddr *)&addr, (socklen_t)sizeof(addr)) != 0) {
+        if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
+            close(fd);
+            return -1;
+        }
+        for (;;) {
+            struct timespec ts_now;
+            (void)clock_gettime(CLOCK_MONOTONIC, &ts_now);
+            int64_t now_ms = (int64_t)ts_now.tv_sec * 1000LL + (int64_t)(ts_now.tv_nsec / 1000000L);
+            int64_t rem = deadline_ms - now_ms;
+            if (rem <= 0) {
+                close(fd);
+                return -1;
+            }
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int prc = poll(&pfd, 1, (int)(rem > 2147483647LL ? 2147483647LL : rem));
+            if (prc < 0) {
+                if (errno == EINTR) continue;
+                close(fd);
+                return -1;
+            }
+            if (prc == 0) {
+                close(fd);
+                return -1;
+            }
+            int so_err = 0;
+            socklen_t slen = (socklen_t)sizeof(so_err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0 || so_err != 0) {
+                close(fd);
+                return -1;
+            }
+            break;
+        }
+    }
+
+#if defined(__linux__)
+    struct ucred cred;
+    socklen_t clen = (socklen_t)sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0
+        || clen < (socklen_t)sizeof(cred)
+        || (int32_t)cred.pid != expected_pid) {
+        close(fd);
+        return -2;
+    }
+#elif defined(__APPLE__)
+    pid_t peer_pid = 0;
+    socklen_t pidlen = (socklen_t)sizeof(peer_pid);
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer_pid, &pidlen) != 0
+        || pidlen < (socklen_t)sizeof(peer_pid)
+        || (int32_t)peer_pid != expected_pid) {
+        close(fd);
+        return -2;
+    }
+#else
+    close(fd);
+    return -2;
+#endif
+
+    int64_t off = 0;
+    while (off < len) {
+#ifdef MSG_NOSIGNAL
+        ssize_t n = send(fd, data + off, (size_t)(len - off), MSG_NOSIGNAL);
+#else
+        ssize_t n = send(fd, data + off, (size_t)(len - off), 0);
+#endif
+        if (n > 0) {
+            off += (int64_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct timespec ts_now;
+            (void)clock_gettime(CLOCK_MONOTONIC, &ts_now);
+            int64_t now_ms = (int64_t)ts_now.tv_sec * 1000LL + (int64_t)(ts_now.tv_nsec / 1000000L);
+            int64_t rem = deadline_ms - now_ms;
+            if (rem <= 0) {
+                close(fd);
+                return (off > 0) ? -3 : -1;
+            }
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int prc = poll(&pfd, 1, (int)(rem > 2147483647LL ? 2147483647LL : rem));
+            if (prc <= 0) {
+                if (prc < 0 && errno == EINTR) continue;
+                close(fd);
+                return (off > 0) ? -3 : -1;
+            }
+            continue;
+        }
+        close(fd);
+        return (off > 0) ? -3 : -1;
+    }
+    close(fd);
+    return 0;
+#endif
+}
+
+int32_t sts_utimes_now(const char *path) {
+    if (path == NULL || path[0] == '\0') return 0;
+#ifdef _WIN32
+    wchar_t *wp = utf8_to_wide(path);
+    if (wp == NULL) return 0;
+    HANDLE h = CreateFileW(
+        wp,
+        FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
+    free(wp);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FILE_ATTRIBUTE_TAG_INFO ati;
+    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &ati, sizeof(ati))) {
+        // Fail-closed: if we cannot inspect reparse/symlink attributes, refuse to touch timestamps.
+        CloseHandle(h);
+        return 0;
+    }
+    if ((ati.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+        (ati.ReparseTag & 0x20000000u) != 0) {
+        CloseHandle(h);
+        return 0;
+    }
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    BOOL ok = SetFileTime(h, NULL, &ft, &ft);
+    CloseHandle(h);
+    return ok ? 1 : 0;
+#else
+    return utimensat(AT_FDCWD, path, NULL, AT_SYMLINK_NOFOLLOW) == 0 ? 1 : 0;
+#endif
+}
+
+int32_t sts_utimes_dir_children_now(const char *dir_path) {
+    if (dir_path == NULL || dir_path[0] == '\0') return 0;
+#ifdef _WIN32
+    // Windows: verify directory itself is not a reparse point, then touch children + dir.
+    wchar_t *wd = utf8_to_wide(dir_path);
+    if (wd == NULL) return 0;
+    HANDLE dh = CreateFileW(
+        wd,
+        FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
+    free(wd);
+    if (dh == INVALID_HANDLE_VALUE) return 0;
+    FILE_ATTRIBUTE_TAG_INFO dati;
+    if (!GetFileInformationByHandleEx(dh, FileAttributeTagInfo, &dati, sizeof(dati)) ||
+        ((dati.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (dati.ReparseTag & 0x20000000u) != 0)) {
+        CloseHandle(dh);
+        return 0;
+    }
+    size_t dlen = strlen(dir_path);
+    char *pat = (char *)malloc(dlen + 3);
+    if (pat != NULL) {
+        memcpy(pat, dir_path, dlen);
+        pat[dlen] = '\\';
+        pat[dlen + 1] = '*';
+        pat[dlen + 2] = '\0';
+        wchar_t *wpat = utf8_to_wide(pat);
+        free(pat);
+        if (wpat != NULL) {
+            WIN32_FIND_DATAW ffd;
+            HANDLE fh = FindFirstFileW(wpat, &ffd);
+            free(wpat);
+            if (fh != INVALID_HANDLE_VALUE) {
+                do {
+                    if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0) continue;
+                    if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) continue;
+                    char *cname = wide_to_utf8(ffd.cFileName);
+                    if (cname != NULL) {
+                        size_t clen = strlen(cname);
+                        char *full = (char *)malloc(dlen + 1 + clen + 1);
+                        if (full != NULL) {
+                            memcpy(full, dir_path, dlen);
+                            full[dlen] = '\\';
+                            memcpy(full + dlen + 1, cname, clen + 1);
+                            (void)sts_utimes_now(full);
+                            free(full);
+                        }
+                        free(cname);
+                    }
+                } while (FindNextFileW(fh, &ffd));
+                FindClose(fh);
+            }
+        }
+    }
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    BOOL ok = SetFileTime(dh, NULL, &ft, &ft);
+    CloseHandle(dh);
+    return ok ? 1 : 0;
+#else
+    int dfd = open(dir_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return 0;
+    int dup_fd = dup(dfd);
+    if (dup_fd < 0) {
+        close(dfd);
+        return 0;
+    }
+    DIR *dp = fdopendir(dup_fd);
+    if (dp == NULL) {
+        close(dup_fd);
+        close(dfd);
+        return 0;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(dp)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        struct stat st;
+        if (fstatat(dfd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (S_ISLNK(st.st_mode)) continue;
+        (void)utimensat(dfd, ent->d_name, NULL, AT_SYMLINK_NOFOLLOW);
+    }
+    closedir(dp);
+    int rc = futimens(dfd, NULL);
+    close(dfd);
+    return rc == 0 ? 1 : 0;
+#endif
+}
+
+static int sts_is_tar_extract_bin_name(const char *name) {
+    if (name == NULL) return 0;
+    size_t len = strlen(name);
+    const char *pref = "tar-extract-";
+    const char *suf = ".bin";
+    size_t plen = 12;
+    size_t slen = 4;
+    if (len <= plen + slen) return 0;
+    if (memcmp(name, pref, plen) != 0) return 0;
+    if (memcmp(name + len - slen, suf, slen) != 0) return 0;
+    return 1;
+}
+
+int32_t sts_cleanup_stale_tar_extracts_dir(const char *tmp_dir, int64_t now_ms, int64_t min_age_ms) {
+    if (tmp_dir == NULL || tmp_dir[0] == '\0') return 0;
+#ifdef _WIN32
+    wchar_t *wd = utf8_to_wide(tmp_dir);
+    if (wd == NULL) return 0;
+    HANDLE dh = CreateFileW(
+        wd,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
+    free(wd);
+    if (dh == INVALID_HANDLE_VALUE) return 0;
+    FILE_ATTRIBUTE_TAG_INFO dati;
+    if (!GetFileInformationByHandleEx(dh, FileAttributeTagInfo, &dati, sizeof(dati)) ||
+        ((dati.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (dati.ReparseTag & 0x20000000u) != 0)) {
+        CloseHandle(dh);
+        return -1;
+    }
+    CloseHandle(dh);
+    int32_t removed = 0;
+    size_t dlen = strlen(tmp_dir);
+    char *pat = (char *)malloc(dlen + 3);
+    if (pat == NULL) return 0;
+    memcpy(pat, tmp_dir, dlen);
+    pat[dlen] = '\\';
+    pat[dlen + 1] = '*';
+    pat[dlen + 2] = '\0';
+    wchar_t *wpat = utf8_to_wide(pat);
+    free(pat);
+    if (wpat == NULL) return 0;
+    WIN32_FIND_DATAW ffd;
+    HANDLE fh = FindFirstFileW(wpat, &ffd);
+    free(wpat);
+    if (fh == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if ((ffd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) continue;
+        char *cname = wide_to_utf8(ffd.cFileName);
+        if (cname == NULL) continue;
+        if (sts_is_tar_extract_bin_name(cname)) {
+            ULARGE_INTEGER uli;
+            uli.LowPart = ffd.ftLastWriteTime.dwLowDateTime;
+            uli.HighPart = ffd.ftLastWriteTime.dwHighDateTime;
+            int64_t mtime_ms = (int64_t)((uli.QuadPart - 116444736000000000ULL) / 10000ULL);
+            if (min_age_ms <= 0 || now_ms - mtime_ms >= min_age_ms) {
+                size_t clen = strlen(cname);
+                char *full = (char *)malloc(dlen + 1 + clen + 1);
+                if (full != NULL) {
+                    memcpy(full, tmp_dir, dlen);
+                    full[dlen] = '\\';
+                    memcpy(full + dlen + 1, cname, clen + 1);
+                    wchar_t *wfull = utf8_to_wide(full);
+                    free(full);
+                    if (wfull != NULL) {
+                        if (DeleteFileW(wfull)) removed++;
+                        free(wfull);
+                    }
+                }
+            }
+        }
+        free(cname);
+    } while (FindNextFileW(fh, &ffd));
+    FindClose(fh);
+    return removed;
+#else
+    int dfd = open(tmp_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return errno == ENOENT ? 0 : -1;
+    int dup_fd = dup(dfd);
+    if (dup_fd < 0) {
+        close(dfd);
+        return -1;
+    }
+    DIR *dp = fdopendir(dup_fd);
+    if (dp == NULL) {
+        close(dup_fd);
+        close(dfd);
+        return -1;
+    }
+    int32_t removed = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dp)) != NULL) {
+        if (!sts_is_tar_extract_bin_name(ent->d_name)) continue;
+        struct stat st;
+        if (fstatat(dfd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (!S_ISREG(st.st_mode)) continue;
+        int64_t mtime_ms = (int64_t)st.st_mtime * 1000LL;
+        if (min_age_ms <= 0 || now_ms - mtime_ms >= min_age_ms) {
+            if (unlinkat(dfd, ent->d_name, 0) == 0) {
+                removed++;
+            }
+        }
+    }
+    closedir(dp);
+    close(dfd);
+    return removed;
+#endif
+}
+
+static atomic_int g_sts_dns_all_inflight = 0;
+#define STS_DNS_ALL_MAX_INFLIGHT 32
+
+typedef struct {
+    uint64_t event_id;
+    char *host;
+} sts_dns_all_task_t;
+
+static void sts_dns_all_run_task(sts_dns_all_task_t *task) {
+#ifdef _WIN32
+    static atomic_int g_sts_resolve_all_wsa = 0;
+    if (atomic_load(&g_sts_resolve_all_wsa) == 0) {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
+            atomic_store(&g_sts_resolve_all_wsa, 1);
+        }
+    }
+#endif
+    uint8_t payload[5 + 4096];
+    size_t pos = 5;
+    int32_t out_rc = -1;
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(task->host, NULL, &hints, &res) == 0 && res != NULL) {
+        int count = 0;
+        int truncated = 0;
+        for (struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next) {
+            if (ai->ai_addr == NULL) continue;
+            if (count >= 64) {
+                truncated = 1;
+                break;
+            }
+            char buf[INET6_ADDRSTRLEN];
+            buf[0] = '\0';
+            if (ai->ai_family == AF_INET) {
+                const struct sockaddr_in *sin = (const struct sockaddr_in *)ai->ai_addr;
+                if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) == NULL) buf[0] = '\0';
+            } else if (ai->ai_family == AF_INET6) {
+                const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ai->ai_addr;
+                if (inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf)) == NULL) buf[0] = '\0';
+            }
+            if (buf[0] == '\0') continue;
+            size_t blen = strlen(buf);
+            size_t need = blen + (count > 0 ? 1u : 0u);
+            if (pos + need > sizeof(payload)) {
+                truncated = 1;
+                break;
+            }
+            if (count > 0) {
+                payload[pos++] = (uint8_t)'\n';
+            }
+            memcpy(payload + pos, buf, blen);
+            pos += blen;
+            count++;
+        }
+        freeaddrinfo(res);
+        // Fail-closed: if the response had >64 addresses or overflowed buffer, reject (unverifiable).
+        if (count > 0 && !truncated) out_rc = 1;
+    }
+    payload[0] = (uint8_t)STS_EV_DNS_RESOLVED;
+    uint32_t u = (uint32_t)out_rc;
+    payload[1] = (uint8_t)(u & 0xFFu);
+    payload[2] = (uint8_t)((u >> 8) & 0xFFu);
+    payload[3] = (uint8_t)((u >> 16) & 0xFFu);
+    payload[4] = (uint8_t)((u >> 24) & 0xFFu);
+    sth_push_sys(task->event_id, payload, (int64_t)(out_rc == 1 ? pos : 5));
+    free(task->host);
+    free(task);
+    atomic_fetch_sub(&g_sts_dns_all_inflight, 1);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI sts_dns_all_worker_win(LPVOID arg) {
+    sts_dns_all_run_task((sts_dns_all_task_t *)arg);
+    sts_detached_end();
+    return 0;
+}
+#else
+static void *sts_dns_all_worker_posix(void *arg) {
+    sts_dns_all_run_task((sts_dns_all_task_t *)arg);
+    sts_detached_end();
+    return NULL;
+}
+#endif
+
+int32_t sts_resolve_host_all_async(uint64_t event_id, const char *host) {
+    if (host == NULL || host[0] == '\0') return 0;
+    size_t hlen = strlen(host);
+    if (hlen >= 512) return 0;
+    int prev = atomic_fetch_add(&g_sts_dns_all_inflight, 1);
+    if (prev >= STS_DNS_ALL_MAX_INFLIGHT) {
+        atomic_fetch_sub(&g_sts_dns_all_inflight, 1);
+        return 0;
+    }
+    sts_dns_all_task_t *task = (sts_dns_all_task_t *)calloc(1, sizeof(sts_dns_all_task_t));
+    if (task == NULL) {
+        atomic_fetch_sub(&g_sts_dns_all_inflight, 1);
+        return 0;
+    }
+    task->host = (char *)malloc(hlen + 1);
+    if (task->host == NULL) {
+        free(task);
+        atomic_fetch_sub(&g_sts_dns_all_inflight, 1);
+        return 0;
+    }
+    memcpy(task->host, host, hlen + 1);
+    task->event_id = event_id;
+    sts_detached_begin();
+#ifdef _WIN32
+    HANDLE th = CreateThread(NULL, 0, sts_dns_all_worker_win, task, 0, NULL);
+    if (th == NULL) {
+        sts_detached_end();
+        free(task->host);
+        free(task);
+        atomic_fetch_sub(&g_sts_dns_all_inflight, 1);
+        return 0;
+    }
+    CloseHandle(th);
+    return 1;
+#else
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&th, &attr, sts_dns_all_worker_posix, task);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        sts_detached_end();
+        free(task->host);
+        free(task);
+        atomic_fetch_sub(&g_sts_dns_all_inflight, 1);
+        return 0;
+    }
+    return 1;
+#endif
+}
+
+static atomic_int g_sts_fsync_inflight = 0;
+#define STS_FSYNC_MAX_INFLIGHT 32
+
+// 3-state atomic CAS gate: 0=PENDING, 1=COMMITTING, 2=CANCELLED
+#define STS_FSYNC_PENDING    0
+#define STS_FSYNC_COMMITTING 1
+#define STS_FSYNC_CANCELLED  2
+
+typedef struct {
+    uint64_t event_id;
+    atomic_int state;
+    int active;
+} sts_fsync_slot_t;
+
+static sts_fsync_slot_t g_sts_fsync_slots[STS_FSYNC_MAX_INFLIGHT];
+
+static int sts_fsync_slot_alloc(uint64_t event_id) {
+    int idx = -1;
+    ht_lock();
+    for (int i = 0; i < STS_FSYNC_MAX_INFLIGHT; i++) {
+        if (!g_sts_fsync_slots[i].active) {
+            g_sts_fsync_slots[i].active = 1;
+            g_sts_fsync_slots[i].event_id = event_id;
+            atomic_store_explicit(&g_sts_fsync_slots[i].state, STS_FSYNC_PENDING, memory_order_release);
+            idx = i;
+            break;
+        }
+    }
+    ht_unlock();
+    return idx;
+}
+
+static void sts_fsync_slot_release(int idx) {
+    if (idx < 0 || idx >= STS_FSYNC_MAX_INFLIGHT) return;
+    ht_lock();
+    g_sts_fsync_slots[idx].active = 0;
+    g_sts_fsync_slots[idx].event_id = 0;
+    atomic_store_explicit(&g_sts_fsync_slots[idx].state, STS_FSYNC_PENDING, memory_order_release);
+    ht_unlock();
+}
+
+// Atomically transition PENDING -> CANCELLED via CAS.
+// Returns 1 ONLY if cancel won before the worker entered COMMITTING; returns 0 if already committing/absent.
+int32_t sts_fsync_cancel(uint64_t event_id) {
+    if (event_id == 0) return 0;
+    int won = 0;
+    ht_lock();
+    for (int i = 0; i < STS_FSYNC_MAX_INFLIGHT; i++) {
+        if (g_sts_fsync_slots[i].active && g_sts_fsync_slots[i].event_id == event_id) {
+            int expected = STS_FSYNC_PENDING;
+            if (atomic_compare_exchange_strong_explicit(
+                    &g_sts_fsync_slots[i].state,
+                    &expected,
+                    STS_FSYNC_CANCELLED,
+                    memory_order_acq_rel,
+                    memory_order_acquire)) {
+                won = 1;
+            }
+            break;
+        }
+    }
+    ht_unlock();
+    return won;
+}
+
+int32_t sts_fsync_slot_active(uint64_t event_id) {
+    if (event_id == 0) return 0;
+    int active = 0;
+    ht_lock();
+    for (int i = 0; i < STS_FSYNC_MAX_INFLIGHT; i++) {
+        if (g_sts_fsync_slots[i].active && g_sts_fsync_slots[i].event_id == event_id) {
+            active = 1;
+            break;
+        }
+    }
+    ht_unlock();
+    return active;
+}
+
+static int sts_fsync_try_enter_committing(int slot_idx) {
+    if (slot_idx < 0 || slot_idx >= STS_FSYNC_MAX_INFLIGHT) return 1;
+    int expected = STS_FSYNC_PENDING;
+    return atomic_compare_exchange_strong_explicit(
+        &g_sts_fsync_slots[slot_idx].state,
+        &expected,
+        STS_FSYNC_COMMITTING,
+        memory_order_acq_rel,
+        memory_order_acquire) ? 1 : 0;
+}
+
+typedef struct {
+    uint64_t event_id;
+    int slot_idx;
+#ifdef _WIN32
+    win_file_ro_t *f;
+#else
+    posix_file_ro_t *f;
+#endif
+    int do_publish;
+    char *root;
+    char *part_rel;
+    char *dst_rel;
+} sts_fsync_task_t;
+
+static void sts_fsync_run_task(sts_fsync_task_t *task) {
+    int32_t rc = 0;
+    int is_cancelled = (task->slot_idx >= 0 &&
+        atomic_load_explicit(&g_sts_fsync_slots[task->slot_idx].state, memory_order_acquire) == STS_FSYNC_CANCELLED);
+#ifdef _WIN32
+    if (is_cancelled) {
+        if (task->do_publish) {
+            FILE_DISPOSITION_INFO fdi;
+            fdi.DeleteFile = TRUE;
+            (void)SetFileInformationByHandle(task->f->h, FileDispositionInfo, &fdi, sizeof(fdi));
+        }
+        rc = -9;
+    } else if (!FlushFileBuffers(task->f->h)) {
+        rc = -1;
+    } else if (task->do_publish) {
+        HANDLE dst_parents[128];
+        size_t n_dst = 0;
+        char *dst_full = sts_win_walk_lock_parents(task->root, task->dst_rel, 1, dst_parents, 128, &n_dst);
+        if (dst_full == NULL) {
+            rc = -5;
+        } else {
+            wchar_t *wdst = utf8_to_wide(dst_full);
+            free(dst_full);
+            if (wdst == NULL) {
+                rc = -1;
+            } else {
+                size_t wlen = wcslen(wdst);
+                size_t buf_sz = sizeof(FILE_RENAME_INFO) + (wlen + 1) * sizeof(wchar_t);
+                FILE_RENAME_INFO *fri = (FILE_RENAME_INFO *)calloc(1, buf_sz);
+                if (fri == NULL) {
+                    rc = -1;
+                } else {
+                    fri->ReplaceIfExists = FALSE;
+                    fri->RootDirectory = NULL;
+                    fri->FileNameLength = (DWORD)(wlen * sizeof(wchar_t));
+                    memcpy(fri->FileName, wdst, (wlen + 1) * sizeof(wchar_t));
+                    // 3-state CAS(PENDING -> COMMITTING) immediately before handle-bound rename!
+                    if (!sts_fsync_try_enter_committing(task->slot_idx)) {
+                        FILE_DISPOSITION_INFO fdi;
+                        fdi.DeleteFile = TRUE;
+                        (void)SetFileInformationByHandle(task->f->h, FileDispositionInfo, &fdi, sizeof(fdi));
+                        rc = -9;
+                    } else if (!SetFileInformationByHandle(task->f->h, FileRenameInfo, fri, (DWORD)buf_sz)) {
+                        DWORD gle = GetLastError();
+                        if (gle == ERROR_ALREADY_EXISTS || gle == ERROR_FILE_EXISTS) rc = -7;
+                        else if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) rc = -2;
+                        else rc = -1;
+                    }
+                    free(fri);
+                }
+                free(wdst);
+            }
+            sts_win_close_handles(dst_parents, n_dst);
+        }
+    }
+    if (task->do_publish && rc != 0 && rc != -9) {
+        // Worker exclusively owns staging `.part` cleanup on all publish errors (e.g. -7 EEXIST, -1, -2).
+        FILE_DISPOSITION_INFO fdi;
+        fdi.DeleteFile = TRUE;
+        (void)SetFileInformationByHandle(task->f->h, FileDispositionInfo, &fdi, sizeof(fdi));
+    }
+    if (!CloseHandle(task->f->h) && rc == 0) rc = -1;
+    free(task->f);
+#else
+    if (!is_cancelled) {
+        int frc;
+        do {
+            frc = fsync(task->f->fd);
+        } while (frc < 0 && errno == EINTR);
+        if (frc != 0) rc = -1;
+    }
+    if (task->slot_idx >= 0 &&
+        atomic_load_explicit(&g_sts_fsync_slots[task->slot_idx].state, memory_order_acquire) == STS_FSYNC_CANCELLED) {
+        is_cancelled = 1;
+    }
+    if (is_cancelled) {
+        if (task->do_publish) {
+            struct stat fd_st;
+            char src_leaf[512];
+            int src_dirfd = sts_open_dir_nofollow_walk(task->root, task->part_rel, 0, src_leaf, sizeof(src_leaf));
+            if (src_dirfd >= 0) {
+                struct stat path_st;
+                if (fstat(task->f->fd, &fd_st) == 0 &&
+                    fstatat(src_dirfd, src_leaf, &path_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    path_st.st_dev == fd_st.st_dev &&
+                    path_st.st_ino == fd_st.st_ino) {
+                    (void)unlinkat(src_dirfd, src_leaf, 0);
+                }
+                close(src_dirfd);
+            }
+        }
+        rc = -9;
+    } else if (rc == 0 && task->do_publish) {
+        struct stat fd_st;
+        if (fstat(task->f->fd, &fd_st) != 0 || !S_ISREG(fd_st.st_mode)) {
+            rc = -5;
+        } else {
+            char dst_leaf[512];
+            int dst_dirfd = sts_open_dir_nofollow_walk(task->root, task->dst_rel, 1, dst_leaf, sizeof(dst_leaf));
+            if (dst_dirfd < 0) {
+                rc = -5;
+            } else {
+                // Prepare source dirfd before CAS so the CAS->publish window is minimal.
+                char src_leaf[512];
+                int src_dirfd = sts_open_dir_nofollow_walk(task->root, task->part_rel, 0, src_leaf, sizeof(src_leaf));
+                // 3-state CAS(PENDING -> COMMITTING) immediately before publishing!
+                if (!sts_fsync_try_enter_committing(task->slot_idx)) {
+                    if (src_dirfd >= 0) {
+                        struct stat path_st;
+                        if (fstatat(src_dirfd, src_leaf, &path_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                            path_st.st_dev == fd_st.st_dev &&
+                            path_st.st_ino == fd_st.st_ino) {
+                            (void)unlinkat(src_dirfd, src_leaf, 0);
+                        }
+                    }
+                    rc = -9;
+                } else {
+                    int linked = 0;
+                    int already_unlinked = 0;
+#ifdef __linux__
+                    // Linux: directly hard-link the open `fd` via `/proc/self/fd/<fd>` (zero source-path lookup race).
+                    char proc_fd[64];
+                    snprintf(proc_fd, sizeof(proc_fd), "/proc/self/fd/%d", task->f->fd);
+                    if (linkat(AT_FDCWD, proc_fd, dst_dirfd, dst_leaf, AT_SYMLINK_FOLLOW) == 0) {
+                        linked = 1;
+                    } else {
+                        int se = errno;
+                        if (se == EEXIST) rc = -7;
+                        else if (se == ELOOP) rc = -5;
+                    }
+#elif defined(__APPLE__)
+                    // macOS: single-syscall atomic no-replace rename via `renameatx_np(..., RENAME_EXCL)` after inode verify.
+                    if (src_dirfd >= 0) {
+                        struct stat path_st;
+                        if (fstatat(src_dirfd, src_leaf, &path_st, AT_SYMLINK_NOFOLLOW) != 0 ||
+                            !S_ISREG(path_st.st_mode) ||
+                            path_st.st_dev != fd_st.st_dev ||
+                            path_st.st_ino != fd_st.st_ino) {
+                            rc = -5;
+                        } else if (renameatx_np(src_dirfd, src_leaf, dst_dirfd, dst_leaf, RENAME_EXCL) == 0) {
+                            linked = 1;
+                            already_unlinked = 1;
+                        } else {
+                            int se = errno;
+                            if (se == ENOTSUP) {
+                                // SMB/exFAT/FUSE mounts without RENAME_EXCL: fall through to inode-verified linkat+unlinkat.
+                            } else if (se == EEXIST) rc = -7;
+                            else if (se == ENOENT) rc = -2;
+                            else if (se == ELOOP) rc = -5;
+                            else rc = -1;
+                        }
+                    } else {
+                        rc = -5;
+                    }
+#endif
+                    if (!linked && rc == 0) {
+                        if (src_dirfd < 0) {
+                            rc = -5;
+                        } else {
+                            struct stat path_st;
+                            if (fstatat(src_dirfd, src_leaf, &path_st, AT_SYMLINK_NOFOLLOW) != 0 ||
+                                !S_ISREG(path_st.st_mode) ||
+                                path_st.st_dev != fd_st.st_dev ||
+                                path_st.st_ino != fd_st.st_ino) {
+                                rc = -5;
+                            } else if (linkat(src_dirfd, src_leaf, dst_dirfd, dst_leaf, 0) != 0) {
+                                int se = errno;
+                                if (se == EEXIST) rc = -7;
+                                else if (se == ENOENT) rc = -2;
+                                else if (se == ELOOP) rc = -5;
+                                else rc = -1;
+                            } else {
+                                linked = 1;
+                            }
+                        }
+                    }
+                    if (linked && !already_unlinked && rc == 0 && src_dirfd >= 0) {
+                        struct stat after_st;
+                        if (fstatat(src_dirfd, src_leaf, &after_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                            after_st.st_dev == fd_st.st_dev &&
+                            after_st.st_ino == fd_st.st_ino) {
+                            (void)unlinkat(src_dirfd, src_leaf, 0);
+                        }
+                    }
+                    if (!linked && rc != 0 && rc != -9 && src_dirfd >= 0) {
+                        // Worker exclusively owns staging `.part` cleanup on all publish errors (inode-verified).
+                        struct stat err_st;
+                        if (fstatat(src_dirfd, src_leaf, &err_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                            err_st.st_dev == fd_st.st_dev &&
+                            err_st.st_ino == fd_st.st_ino) {
+                            (void)unlinkat(src_dirfd, src_leaf, 0);
+                        }
+                    }
+                }
+                if (src_dirfd >= 0) close(src_dirfd);
+                close(dst_dirfd);
+            }
+        }
+    }
+    if (task->do_publish && rc != 0 && rc != -9) {
+        // Fallback inode-verified `.part` cleanup if fsync or dst_dirfd failed before the inner block.
+        struct stat fd_st;
+        char src_leaf[512];
+        int src_dirfd = sts_open_dir_nofollow_walk(task->root, task->part_rel, 0, src_leaf, sizeof(src_leaf));
+        if (src_dirfd >= 0) {
+            struct stat path_st;
+            if (fstat(task->f->fd, &fd_st) == 0 &&
+                fstatat(src_dirfd, src_leaf, &path_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                path_st.st_dev == fd_st.st_dev &&
+                path_st.st_ino == fd_st.st_ino) {
+                (void)unlinkat(src_dirfd, src_leaf, 0);
+            }
+            close(src_dirfd);
+        }
+    }
+    if (close(task->f->fd) != 0 && rc == 0) rc = -1;
+    free(task->f);
+#endif
+    sts_fsync_slot_release(task->slot_idx);
+    uint8_t payload[5];
+    payload[0] = (uint8_t)STS_EV_FSYNC_DONE;
+    uint32_t u = (uint32_t)rc;
+    payload[1] = (uint8_t)(u & 0xFFu);
+    payload[2] = (uint8_t)((u >> 8) & 0xFFu);
+    payload[3] = (uint8_t)((u >> 16) & 0xFFu);
+    payload[4] = (uint8_t)((u >> 24) & 0xFFu);
+    sth_push_sys(task->event_id, payload, 5);
+    free(task->root);
+    free(task->part_rel);
+    free(task->dst_rel);
+    free(task);
+    atomic_fetch_sub(&g_sts_fsync_inflight, 1);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI sts_fsync_worker_win(LPVOID arg) {
+    sts_fsync_run_task((sts_fsync_task_t *)arg);
+    sts_detached_end();
+    return 0;
+}
+#else
+static void *sts_fsync_worker_posix(void *arg) {
+    sts_fsync_run_task((sts_fsync_task_t *)arg);
+    sts_detached_end();
+    return NULL;
+}
+#endif
+
+static int32_t sts_file_fsync_spawn_impl(
+    uint64_t event_id,
+    int64_t handle,
+    int do_publish,
+    const char *root,
+    const char *part_rel,
+    const char *dst_rel) {
+    if (handle <= 0) return 0;
+    if (do_publish && (root == NULL || part_rel == NULL || dst_rel == NULL ||
+                       root[0] == '\0' || part_rel[0] == '\0' || dst_rel[0] == '\0')) {
+        return 0;
+    }
+    // Atomically remove the RW handle from the table so no further writes/closes can race with the worker.
+#ifdef _WIN32
+    win_file_ro_t *f = (win_file_ro_t *)ht_take(STS_HK_FILE_RW, handle);
+#else
+    posix_file_ro_t *f = (posix_file_ro_t *)ht_take(STS_HK_FILE_RW, handle);
+#endif
+    if (f == NULL) return 0;
+    int prev = atomic_fetch_add(&g_sts_fsync_inflight, 1);
+    if (prev >= STS_FSYNC_MAX_INFLIGHT) {
+        atomic_fetch_sub(&g_sts_fsync_inflight, 1);
+#ifdef _WIN32
+        CloseHandle(f->h);
+#else
+        close(f->fd);
+#endif
+        free(f);
+        return 0;
+    }
+    int slot_idx = sts_fsync_slot_alloc(event_id);
+    if (slot_idx < 0) {
+        atomic_fetch_sub(&g_sts_fsync_inflight, 1);
+#ifdef _WIN32
+        CloseHandle(f->h);
+#else
+        close(f->fd);
+#endif
+        free(f);
+        return 0;
+    }
+    sts_fsync_task_t *task = (sts_fsync_task_t *)calloc(1, sizeof(sts_fsync_task_t));
+    if (task == NULL) {
+        sts_fsync_slot_release(slot_idx);
+        atomic_fetch_sub(&g_sts_fsync_inflight, 1);
+#ifdef _WIN32
+        CloseHandle(f->h);
+#else
+        close(f->fd);
+#endif
+        free(f);
+        return 0;
+    }
+    task->event_id = event_id;
+    task->slot_idx = slot_idx;
+    task->f = f;
+    task->do_publish = do_publish;
+    if (do_publish) {
+        task->root = sts_strdup(root);
+        task->part_rel = sts_strdup(part_rel);
+        task->dst_rel = sts_strdup(dst_rel);
+        if (task->root == NULL || task->part_rel == NULL || task->dst_rel == NULL) {
+            sts_fsync_slot_release(slot_idx);
+            free(task->root);
+            free(task->part_rel);
+            free(task->dst_rel);
+            free(task);
+#ifdef _WIN32
+            CloseHandle(f->h);
+#else
+            close(f->fd);
+#endif
+            free(f);
+            atomic_fetch_sub(&g_sts_fsync_inflight, 1);
+            return 0;
+        }
+    }
+    sts_detached_begin();
+#ifdef _WIN32
+    HANDLE th = CreateThread(NULL, 0, sts_fsync_worker_win, task, 0, NULL);
+    if (th == NULL) {
+        sts_detached_end();
+        sts_fsync_slot_release(slot_idx);
+        CloseHandle(f->h);
+        free(f);
+        free(task->root);
+        free(task->part_rel);
+        free(task->dst_rel);
+        free(task);
+        atomic_fetch_sub(&g_sts_fsync_inflight, 1);
+        return 0;
+    }
+    CloseHandle(th);
+    return 1;
+#else
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&th, &attr, sts_fsync_worker_posix, task);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        sts_detached_end();
+        sts_fsync_slot_release(slot_idx);
+        close(f->fd);
+        free(f);
+        free(task->root);
+        free(task->part_rel);
+        free(task->dst_rel);
+        free(task);
+        atomic_fetch_sub(&g_sts_fsync_inflight, 1);
+        return 0;
+    }
+    return 1;
+#endif
+}
+
+int32_t sts_selftest_fsync_cancel_gate(const char *root) {
+    if (root == NULL || root[0] == '\0') return -1;
+    int32_t err = 0;
+    int64_t h = sts_create_excl_open_under_nofollow(root, "sub/cancel_gate.part", 0600, &err);
+    if (h <= 0 || err != 0) return -2;
+    const uint8_t msg[] = "do-not-publish";
+    if (sts_file_pwrite(h, msg, 14, 0) != 0) {
+        (void)sts_file_rw_close(h);
+        return -3;
+    }
+#ifdef _WIN32
+    win_file_ro_t *f = (win_file_ro_t *)ht_take(STS_HK_FILE_RW, h);
+#else
+    posix_file_ro_t *f = (posix_file_ro_t *)ht_take(STS_HK_FILE_RW, h);
+#endif
+    if (f == NULL) return -4;
+    uint64_t ev_id = 999199ULL;
+    atomic_fetch_add(&g_sts_fsync_inflight, 1);
+    int slot_idx = sts_fsync_slot_alloc(ev_id);
+    if (slot_idx < 0) {
+        atomic_fetch_sub(&g_sts_fsync_inflight, 1);
+#ifdef _WIN32
+        CloseHandle(f->h);
+#else
+        close(f->fd);
+#endif
+        free(f);
+        return -5;
+    }
+    // Cancel via the production `sts_fsync_cancel(ev_id)` BEFORE the worker executes publish!
+    if (sts_fsync_slot_active(ev_id) != 1 || sts_fsync_cancel(ev_id) != 1) {
+        sts_fsync_slot_release(slot_idx);
+        atomic_fetch_sub(&g_sts_fsync_inflight, 1);
+#ifdef _WIN32
+        CloseHandle(f->h);
+#else
+        close(f->fd);
+#endif
+        free(f);
+        return -6;
+    }
+    sts_fsync_task_t *task = (sts_fsync_task_t *)calloc(1, sizeof(sts_fsync_task_t));
+    task->event_id = ev_id;
+    task->slot_idx = slot_idx;
+    task->f = f;
+    task->do_publish = 1;
+    task->root = sts_strdup(root);
+    task->part_rel = sts_strdup("sub/cancel_gate.part");
+    task->dst_rel = sts_strdup("sub/cancel_gate_dst.txt");
+    sts_fsync_run_task(task);
+    // Slot MUST be released, destination MUST NOT exist, and staging `.part` MUST be cleaned up!
+    if (sts_fsync_slot_active(ev_id) != 0) return -9;
+    if (sts_unlink_under_nofollow(root, "sub/cancel_gate_dst.txt") != -2) return -7;
+    if (sts_unlink_under_nofollow(root, "sub/cancel_gate.part") != -2) return -8;
+    return 0;
+}
+
+int32_t sts_file_fsync_close_async(uint64_t event_id, int64_t handle) {
+    return sts_file_fsync_spawn_impl(event_id, handle, 0, NULL, NULL, NULL);
+}
+
+int32_t sts_file_fsync_publish_noreplace_async(
+    uint64_t event_id,
+    int64_t handle,
+    const char *root,
+    const char *part_rel,
+    const char *dst_rel) {
+    return sts_file_fsync_spawn_impl(event_id, handle, 1, root, part_rel, dst_rel);
 }
 
 #include "station_js_lower.h"

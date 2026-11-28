@@ -552,7 +552,9 @@ jobs:
       id-token: write # the branch job can stage its native archives in R2
     steps:
       # (when the job is cut, for the build's own limit on GitHub's runner and the reader's units saved after it)
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - run: |
+          echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
@@ -644,7 +646,9 @@ jobs:
       id-token: write # the branch job can stage its native archives in R2
     steps:
       # (when the job is cut, for the build's own limit on GitHub's runner and the reader's units saved after it)
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - run: |
+          echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
@@ -740,7 +744,9 @@ jobs:
       contents: write # the release native-artifacts' assets, on main only
       id-token: write # the branch job can stage its native archives in R2
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - run: |
+          echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
@@ -804,7 +810,9 @@ jobs:
       contents: write # the release native-artifacts' assets, on main only
       id-token: write # the branch job can stage its native archives in R2
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - run: |
+          echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
@@ -1164,6 +1172,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
     steps:
+      - if: runner.environment != 'self-hosted'
+        run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
         with: { fetch-depth: 0, filter: "${{ (github.ref != 'refs/heads/main' || vars.MINI1 == 'off') && 'blob:none' || '' }}" }
       - if: runner.environment == 'self-hosted'
@@ -1478,6 +1488,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 5
     steps:
+      - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
         with: { fetch-depth: 0, filter: "blob:none" }
       - uses: ./.github/actions/setup
@@ -1829,6 +1840,7 @@ jobs:
     environment: production
     timeout-minutes: 5
     steps:
+      - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
         with: { fetch-depth: 0, filter: "blob:none" } # the release's number is the commits in the history
       - uses: ./.github/actions/setup
@@ -2017,7 +2029,9 @@ jobs:
     env:
       MBUI_FRESH: 1
     steps:
-      - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
+      - run: |
+          sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
@@ -2055,6 +2069,7 @@ jobs:
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
           echo "MBC_STORE=$RUNNER_TEMP/ci-live/mbc-store" >> "$GITHUB_ENV"
           echo "HBC_CACHE=$RUNNER_TEMP/ci-live/hbc" >> "$GITHUB_ENV"
+          sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
@@ -2283,13 +2298,14 @@ jobs:
           key: mbui-mac-icon-beta-${{ hashFiles('apps/mbui/scripts/mac-icon.swift') }}
       - if: github.ref == 'refs/heads/main'
         run: bash scripts/git-history.sh main
-      # Leave 42 s before JOB_END, which already leaves 5 s before the job timeout.
-      # Job 136144444377 took 44 s after the build: bundle 29 s, upload 5 s, cache save 6 s and cleanup 4 s.
-      # GitHub cancelled it during Complete job with the artifact and cache already saved.
+      # Leave 40 s before JOB_END (computed after Set up job, so ~2-3 s before the 5 m job timeout).
+      # Unavoidable post-success tail (bundle + upload + cache-key + post + Complete job) reaches 33-39 s on slow
+      # runners (140884789818, 136144444377); Moon's build now checks `left` before hashing stillfail.c (~2-4 s saved
+      # on tight runs), and STORE_KEY / MOON_KEY saves are guarded below (14 s / 20 s) so a tight success still ships.
       - name: Finish the Mac app build
         id: finish
         run: |
-          reserve=42
+          reserve=40
           bash scripts/with-timeout.sh @$((JOB_END - reserve)) bash .github/mac-release-prebuild.sh wait || {
               status=$?
               echo "::error::the Mac app's build not done $(( $(date +%s) - $(stat -f %m "$RUNNER_TEMP/start") )) s after it started; where it had got to:"
@@ -2379,7 +2395,7 @@ jobs:
             # (the app built, bundled and handed over: its store not saved where too little is left for it, rather
             # than the save carrying the job past its five minutes, its release skipped; a cut build's is always saved)
             left=$(( JOB_END - $(date +%s) ))
-            [ "$left" -ge 10 ] || { echo "the store not saved: ${left} s left"; exit 0; }
+            [ "$left" -ge 14 ] || { echo "the store not saved: ${left} s left"; exit 0; }
           else
             # (where the build was as it was cut: its worker's log is said only as it ends, so a cut said nothing of what
             # it had come to, main 6a896dd6, 202a54dc and 0ff80373 on 2026-11-16)
@@ -2406,6 +2422,10 @@ jobs:
         run: |
           c=apps/mbui/_build/native/release/build/stillfail/stillfail/stillfail.c
           [ -s "$c" ] || { echo "moonc had not made the app's C: moon's build not kept"; exit 0; }
+          # (check remaining time before hashing the ~100 MB C file, saving 2-4 s on tight runs where the save will be
+          # skipped anyway; its save takes ~16 s: 4 to make ready, 8 to upload, post steps 2-4, main 136452385742)
+          left=$(( JOB_END - $(date +%s) ))
+          [ "$left" -ge 20 ] || { echo "moon's build not kept: ${left} s left"; exit 0; }
           # (keyed by whether the app was linked too: a cut build's _build, of that C and no stillfail.exe, matched the
           # key of the whole one after it, which was not saved, and every run after restored the cut one and linked the
           # app again, ~61 s, main 45294094905. The state goes into the hash, not after it: cache-prune's kind_of takes a
@@ -2417,11 +2437,6 @@ jobs:
           # (one the same as restored not saved: said before the .mbc are taken out, 9 s that carried main 45268661113
           # past its five minutes with nothing to save)
           [ "$key" != "${{ steps.moon.outputs.cache-matched-key }}" ] || { echo "moon's build unchanged ($key)"; exit 0; }
-          # (its save takes ~16 s, 4 to make ready, 8 to upload, the post steps 2-4, as preview.yml's ios moon-room: main
-          # 136452385742 began it with 8 s left, its app already handed over, and was cut at 300 s, desktop skipped;
-          # and the .mbc taken out first)
-          left=$(( JOB_END - $(date +%s) ))
-          [ "$left" -ge 20 ] || { echo "moon's build not kept: ${left} s left"; exit 0; }
           find apps/mbui/_build -type d -name '*.mbc' -prune -exec rm -rf {} +
           echo "MOON_KEY=$key" >> "$GITHUB_ENV"
       - if: always() && github.ref == 'refs/heads/main' && env.MOON_KEY != '' && env.MOON_KEY != steps.moon.outputs.cache-matched-key
@@ -2466,7 +2481,9 @@ jobs:
       MBUI_CACHE: ${{ github.workspace }}/.ci/release
       MBUI_MAC_FROM: ${{ github.workspace }}/.ci/mac-unsigned/youdid.wtf.app
     steps:
-      - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
+      - run: |
+          sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh
       # (Node alone: signing, release-desktop.sh --out and release-put.sh through Cloudflare's API install no packages)
@@ -3026,11 +3043,11 @@ jobs:
         name: Put the releases (their files, then their feeds)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HANDED: ${{ needs.station.outputs.hand }} ${{ needs.android.outputs.hand }} ${{ needs.desktop.outputs.hand }}
         run: |
-          sh scripts/release-put.sh "$RUNNER_TEMP/release"
-          # shellcheck disable=SC2086 # names, one word each
-          [ -z "$(echo $HANDED)" ] || sh scripts/release-put.sh --drop $HANDED
+          staged_list="$RUNNER_TEMP/staged-keys"
+          rm -f "$staged_list"
+          echo "STILLFAIL_STAGED_LIST=$staged_list" >> "$GITHUB_ENV"
+          STILLFAIL_STAGED_LIST="$staged_list" sh scripts/release-put.sh "$RUNNER_TEMP/release"
       # monoid's cloud reads its own account's bucket, and answers for still.fail too once CLOUD_MOVED is on: the same
       # changelog put there (before, its /v1/changelog was empty, the apps' 更新日志 with it, 2026-11-13). Both side by
       # side, each with its own account's token. Put before telling the clouds so stations and apps woken by
@@ -3053,6 +3070,21 @@ jobs:
       - name: Tell the clouds the releases are out (their stations and apps read their feeds then)
         if: ${{ !cancelled() && steps.put-releases.outcome == 'success' }}
         run: sh scripts/release-told.sh https://app.still.fail
+      # Drop staged handovers and station archives only once put and every sibling release job succeeded: when a
+      # sibling (e.g. desktop-build) fails on attempt 1, attempt 1's put publishes the other parts without deleting
+      # their staged/hand-*.tar objects, so a `--failed` rerun of HEAD's run does not 404 in `--unhand` (main
+      # 46115801267, 2026-11-28; as .github/AGENTS.md notes, never rerun an already-superseded main run). Unrerun
+      # staged objects are still pruned after 2 days by scripts/release-prune.ts.
+      - name: Drop staged handovers
+        if: ${{ success() && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HANDED: ${{ needs.station.outputs.hand }} ${{ needs.android.outputs.hand }} ${{ needs.desktop.outputs.hand }}
+        run: |
+          keys="$HANDED"
+          [ -z "${STILLFAIL_STAGED_LIST:-}" ] || [ ! -f "$STILLFAIL_STAGED_LIST" ] || keys="$keys $(tr '\n' ' ' < "$STILLFAIL_STAGED_LIST")"
+          # shellcheck disable=SC2086 # names, one word each
+          [ -z "$(echo $keys)" ] || sh scripts/release-put.sh --drop $keys
 
   # Old installers and beta blockmaps deleted (scripts/release-prune.ts says which stay), after put and beside done and
   # station-update, never before them: the release is put and told by then, and an old file Cloudflare's API would not

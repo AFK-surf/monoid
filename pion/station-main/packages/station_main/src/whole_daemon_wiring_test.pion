@@ -476,10 +476,14 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
     panic("revoking sid-owner-1 must keep u-owner chain in GET /vault/boxes via sid-owner-2")
   }
 
-  // Revoking the second (last) session `sid-owner-2` now removes u-owner completely
+  // Revoking the second (last) session `sid-owner-2` now removes u-owner completely, while keeping
+  // a non-null empty `LockState` (1:1 Node `personalVaultLock`: admits nobody, plain vault stays fail-closed).
   revoke_seen_member_session(seen_members, "ws-A", "u-owner", seen_member_session_key("sid-owner-2", 11L))
-  if !(resolve_vault_lock_for_ws(cloud, Some(vs), known_at(t_exact), "ws-A", t_exact, vf) is None) {
-    panic("after all active sessions expired/revoked, personal_vault_lock must be None (no historical fallback)")
+  match resolve_vault_lock_for_ws(cloud, Some(vs), known_at(t_exact), "ws-A", t_exact, vf) {
+    Some(ls) => if ls.members.contains("u-owner") || ls.persons.contains("u-owner") || ls.devices.entries().length() != 0 {
+      panic("after all active sessions expired/revoked, personal_vault_lock must admit nobody (no historical fallback)")
+    }
+    None => panic("joined workspace with empty personal lock sources must still return non-null empty LockState (fail-closed for plain vault)")
   }
   let chains_revoked = resolve_vault_chains_for_ws(cloud, Some(vs), known_at(t_exact), "ws-A", t_exact, vf)
   if !(form::json_field(Some(chains_revoked), "u-owner") is None) {
@@ -509,8 +513,11 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
     }
     None => ()
   }
-  if !(resolve_vault_lock_for_ws(cloud, Some(vs), known_at(t_exact), "ws-A", t_exact, vf) is None) {
-    panic("cloud sid revocation on sid-shared must filter all connections sharing sid-shared")
+  match resolve_vault_lock_for_ws(cloud, Some(vs), known_at(t_exact), "ws-A", t_exact, vf) {
+    Some(ls) => if ls.members.contains("u-owner") || ls.persons.contains("u-owner") {
+      panic("cloud sid revocation on sid-shared must filter all connections sharing sid-shared")
+    }
+    None => panic("joined workspace must still return non-null empty LockState after sid revocation")
   }
   let chains_sid_rev = resolve_vault_chains_for_ws(cloud, Some(vs), known_at(t_exact), "ws-A", t_exact, vf)
   if !(form::json_field(Some(chains_sid_rev), "u-owner") is None) {
@@ -553,6 +560,40 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
   let chains_broken = resolve_vault_chains_for_ws(cloud, None, known_at(t1), "ws-A", t1, vf)
   if !(form::json_field(Some(chains_broken), "u-owner") is None) {
     panic("broken workspace lock must return empty chains {}")
+  }
+
+  // 7. P1-1 regression: moved chain in `waiting` state MUST return a non-null empty `LockState`
+  //    (admitting nobody, NEVER None) so plain-vault decisions stay fail-closed!
+  let moved_state = station_cloud::personal_vault_lock("ws-A", station_cloud::PersonalLockSources::empty(), verify_fn=vf)
+  let moved_waiting = lock::LockState::{
+    ws: "ws-A",
+    seq: moved_state.seq,
+    head: moved_state.head,
+    genesis: "gen-moved",
+    origins: moved_state.origins,
+    rp_id: moved_state.rp_id,
+    cloud_keys: moved_state.cloud_keys,
+    members: moved_state.members,
+    devices: moved_state.devices,
+    sign_keys: moved_state.sign_keys,
+    passkeys: moved_state.passkeys,
+    signed: moved_state.signed,
+    stations: moved_state.stations,
+    gateways: moved_state.gateways,
+    persons: moved_state.persons,
+    disabled: false,
+    moved: Some("root-missing"),
+  }
+  cloud.lock = Some(station_cloud::KeptLock::{
+    entries: [],
+    aside: [],
+    state: Some(moved_waiting),
+  })
+  match resolve_vault_lock_for_ws(cloud, None, known_at(t1), "ws-A", t1, vf) {
+    Some(ls) => if ls.members.entries().length() != 0 || ls.devices.entries().length() != 0 {
+      panic("waiting moved-chain lock must admit nobody")
+    }
+    None => panic("waiting moved-chain lock must return non-null empty LockState (fail-closed for plain vault)")
   }
 }
 
@@ -598,5 +639,237 @@ test "wave17c3b R2: hot handover restart rejects Windows (501) and non-launcher 
       }
     }
     None => panic("missing ws-1 after pruning")
+  }
+}
+
+test "w17d3 R5: feedback signed_post_headers matches independent Cloud Ed25519 + Unix-seconds contract" {
+  // Independent Cloud-side verification matching `cloud/src/tracing.ts:190-196` (does NOT call `signed_post_signature` to self-verify).
+  let seed = Bytes::new(32)
+  for i in 0..<32 {
+    seed[i] = (i + 7).to_byte()
+  }
+  let sk = match station_cloud::StationKey::from_seed(seed) {
+    Ok(k) => k
+    Err(e) => panic("StationKey::from_seed failed: " + e)
+  }
+  let kp = match crypto::Ed25519KeyPair::from_seed(seed) {
+    Ok(p) => p
+    Err(_) => panic("Ed25519KeyPair::from_seed failed")
+  }
+  let origin = "https://api.still.fail"
+  let station_id = sk.id
+  let wall_ms = 1795850000123L
+  let ts_secs = wall_ms / 1000L
+  let body = "{\"thread\":1,\"notice\":\"boom\"}"
+  let hdrs = match station_cloud::signed_post_headers(
+    origin,
+    station_id,
+    "stillfail-station-feedback-v1",
+    body,
+    ts_secs,
+    sk,
+  ) {
+    Ok(h) => h
+    Err(e) => panic("signed_post_headers failed: " + e)
+  }
+  let mut got_ts = ""
+  let mut got_sig = ""
+  let mut got_st = ""
+  for i in 0..<hdrs.length() {
+    if hdrs[i].0 == "x-stillfail-ts" { got_ts = hdrs[i].1 }
+    if hdrs[i].0 == "x-stillfail-signature" { got_sig = hdrs[i].1 }
+    if hdrs[i].0 == "x-stillfail-station" { got_st = hdrs[i].1 }
+  }
+  if got_st != station_id {
+    panic("x-stillfail-station mismatch")
+  }
+  if got_ts != "1795850000" {
+    panic("x-stillfail-ts must be Unix seconds (1795850000), got: " + got_ts)
+  }
+  // Independently reconstruct Cloud's signed message and verify with Ed25519 public key.
+  let body_sha = crypto::sha256_hex(body.to_bytes())
+  let expected_msg = "stillfail-station-feedback-v1:" + origin + ":" + station_id + ":" + got_ts + ":" + body_sha
+  let sig_bytes = match crypto::hex_to_bytes(got_sig) {
+    Some(b) => b
+    None => panic("x-stillfail-signature is not valid hex")
+  }
+  if !crypto::ed25519_verify(kp.public_key(), expected_msg.to_bytes(), sig_bytes) {
+    panic("independent Ed25519 verification of feedback signature failed")
+  }
+}
+
+test "w17e1 R3: all 11 daemon event_id segments (production constants) are pairwise disjoint & env filter preserves approved overrides" {
+  let step : Int64 = 4294967296L // 1 << 32
+  let bases : Array[(String, Int64)] = [
+    ("jobs", 4294967296L),
+    ("browser", 8589934592L),
+    ("terminals", 12884901888L),
+    ("logins", 17179869184L),
+    ("adb", 21474836480L),
+    ("restore", 25769803776L),
+    ("dns", 30064771072L),
+    ("live_runner", LIVE_RUNNER_EV_BASE),
+    ("upkeep", UPKEEP_EVENT_ID_BASE),
+    ("mdns", station_whole::MDNS_EVENT_ID_BASE),
+    ("secret_run", SECRET_RUN_EVENT_BASE),
+  ]
+  if SECRET_RUN_EVENT_BASE == UPKEEP_EVENT_ID_BASE {
+    panic("SECRET_RUN_EVENT_BASE must NOT collide with UPKEEP_EVENT_ID_BASE")
+  }
+  if station_whole::MDNS_EVENT_ID_BASE == LIVE_RUNNER_EV_BASE {
+    panic("MDNS_EVENT_ID_BASE must NOT collide with LIVE_RUNNER_EV_BASE")
+  }
+  if SECRET_RUN_EVENT_END != SECRET_RUN_EVENT_BASE + step {
+    panic("SECRET_RUN_EVENT_END must equal SECRET_RUN_EVENT_BASE + (1 << 32)")
+  }
+  for i in 0..<bases.length() {
+    for j in (i + 1)..<bases.length() {
+      let a = bases[i].1
+      let b = bases[j].1
+      if a == b || (a >= b && a < b + step) || (b >= a && b < a + step) {
+        panic("event_id segment collision between " + bases[i].0 + " and " + bases[j].0)
+      }
+    }
+  }
+  // Verify Node `incoming.ts:28-30` sensitive env prefix filter strips inherited keys
+  // while explicitly approved grant overrides (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) ARE delivered!
+  let base_env = [
+    "PATH=/usr/bin",
+    "STILLFAIL_TOKEN=station-secret",
+    "OPENAI_API_KEY=inherited-station-openai",
+    "ANTHROPIC_API_KEY=inherited-station-anthropic",
+    "CLAUDE_CODE_OAUTH=inherited-claude",
+    "CODEX_HOME=/tmp/codex",
+  ]
+  let child_env = build_child_env_from(base_env, [("OPENAI_API_KEY", "sk-approved-123"), ("STILLFAIL_SECRET", "sk-approved-123")])
+  let mut has_path = false
+  let mut has_approved_openai = false
+  for i in 0..<child_env.length() {
+    let e = child_env[i]
+    if e == "PATH=/usr/bin" { has_path = true }
+    if e == "OPENAI_API_KEY=sk-approved-123" { has_approved_openai = true }
+    if e.starts_with("STILLFAIL_TOKEN=") || e.starts_with("ANTHROPIC_API_KEY=") || e.starts_with("CLAUDE_") || e.starts_with("CODEX_") {
+      panic("inherited sensitive env leaked into child: " + e)
+    }
+    if e == "OPENAI_API_KEY=inherited-station-openai" {
+      panic("inherited OPENAI_API_KEY leaked instead of approved override")
+    }
+  }
+  if !has_path || !has_approved_openai {
+    panic("expected PATH and approved OPENAI_API_KEY override in child env")
+  }
+}
+
+test "w17e1 R4: secret_run NEVER attaches claude/endTurn: true on success, error, or timeout & ssh close scrubs key" {
+  let claude_ended = Some(base_codec::json_obj([("claude/endTurn", base_codec::json_bool(true))]))
+  let ok_rpc = encode_mcp_tool_rpc_result(base_codec::json_int(1), "exit code 0\nok", false, ended_meta=claude_ended)
+  let err_rpc = encode_mcp_tool_rpc_result(base_codec::json_int(2), "refused: browser grant", true, ended_meta=claude_ended)
+  let timeout_rpc = encode_mcp_tool_rpc_result(base_codec::json_int(3), "stopped: it ran too long", false, ended_meta=claude_ended)
+  if ok_rpc.contains("claude/endTurn") {
+    panic("secret_run success reply must NEVER contain claude/endTurn: " + ok_rpc)
+  }
+  if err_rpc.contains("claude/endTurn") {
+    panic("secret_run error reply must NEVER contain claude/endTurn: " + err_rpc)
+  }
+  if timeout_rpc.contains("claude/endTurn") {
+    panic("secret_run timeout reply must NEVER contain claude/endTurn: " + timeout_rpc)
+  }
+  // Verify `SshAgentServer::close` immediately zeroes key seed & blob in memory.
+  let seed = Bytes::new(32)
+  for i in 0..<32 {
+    seed[i] = (i + 7) as Byte
+  }
+  let key = match station_vault::SshEd25519Key::from_seed(seed, "test") {
+    Ok(k) => k
+    Err(e) => panic("from_seed failed: " + e)
+  }
+  let ag = station_vault::SshAgentServer::new("/tmp/sf-r4-test-never-bound.sock", key)
+  let transport = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, _op : String, _json_str : String, _payload : Option[Bytes]) -> Unit {},
+    call_sync: fn(_op : String, _json_str : String) -> String { "{\"value\":{}}" },
+    write_stdout_line: fn(_line : String) -> Bool { true },
+    write_stdout_frame: fn(_fields : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1790000000000L },
+    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let mux = builders_core::ShellMux::new(transport, start_stdin=false)
+  ag.close(mux)
+  if ag.key.seed.length() != 0 || ag.key.blob.length() != 0 {
+    panic("SshAgentServer::close must immediately scrub key.seed and key.blob")
+  }
+}
+
+test "w17e1 R5: SshAgentServer exact inflight_ops + out-of-order LISTEN/ACCEPT drains closing_ssh to 0" {
+  let seed = Bytes::new(32)
+  for i in 0..<32 {
+    seed[i] = (i + 19) as Byte
+  }
+  let key = match station_vault::SshEd25519Key::from_seed(seed, "r5-test") {
+    Ok(k) => k
+    Err(e) => panic("from_seed failed: " + e)
+  }
+  let ops : Array[String] = []
+  let transport = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, op : String, _json_str : String, _payload : Option[Bytes]) -> Unit {
+      ops.push(op)
+    },
+    call_sync: fn(_op : String, _json_str : String) -> String { "{\"value\":{}}" },
+    write_stdout_line: fn(_line : String) -> Bool { true },
+    write_stdout_frame: fn(_fields : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1790000000000L },
+    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let mux = builders_core::ShellMux::new(transport, start_stdin=false)
+  let ag = station_vault::SshAgentServer::new("/tmp/sf-r5-ooo-never-bound.sock", key)
+  ag.run_seq = 77L
+  // 1. start() submits unix.listen -> inflight_ops == 1.
+  let _ = ag.start(mux)
+  if ag.inflight_ops() != 1 {
+    panic("expected inflight_ops == 1 after start, got " + ag.inflight_ops().to_string())
+  }
+  // 2. LISTEN completes with listener id=10 -> arms tcp.accept -> inflight_ops == 1.
+  let ok_listen = host_shim::ShellDone::{ id: 1L, json: "{\"id\":10}", error: "", bytes: None }
+  let _ = ag.on_shell_done(mux, builders_core::MuxToken::Tagged(station_vault::SSH_MUX_TAG_LISTEN, 0, 77L), ok_listen, true)
+  if ag.inflight_ops() != 1 {
+    panic("expected inflight_ops == 1 after listen+arm_accept, got " + ag.inflight_ops().to_string())
+  }
+  // 3. close() submits listen.close + fs.remove -> inflight_ops == 3 (1 accept + 1 close + 1 unlink).
+  ag.close(mux)
+  if ag.inflight_ops() != 3 {
+    panic("expected inflight_ops == 3 after close (accept+close+unlink), got " + ag.inflight_ops().to_string())
+  }
+  // Place in SecretRunManager::closing_ssh and deliver completions OUT OF ORDER:
+  // ACCEPT arrives with late cid=42 -> spawns tcp.close (+1, net 0 -> still 3!),
+  // then UNLINK (-1 -> 2), then listener CLOSE (-1 -> 1), then late conn CLOSE (-1 -> 0 -> removed!).
+  let mgr = SecretRunManager::new("/tmp", "/")
+  mgr.closing_ssh.set(
+    77L,
+    ClosingSshEntry::{
+      agent: ag,
+      dir_path: "",
+      listen_pending: false,
+      expire_ms: 31000L,
+    },
+  )
+  let noop_rm = fn(_p : String) -> Bool { true }
+  let ok_empty = host_shim::ShellDone::{ id: 2L, json: "{}", error: "", bytes: None }
+  let late_accept = host_shim::ShellDone::{ id: 3L, json: "{\"id\":42}", error: "", bytes: None }
+  let _ = mgr.handle_closing_ssh_done(mux, builders_core::MuxToken::Tagged(station_vault::SSH_MUX_TAG_ACCEPT, 10, 77L), late_accept, noop_rm, noop_rm)
+  if mgr.closing_ssh_count() != 1 || ag.inflight_ops() != 3 {
+    panic("closing_ssh must stay alive while late tcp.close + close + unlink are in flight")
+  }
+  let _ = mgr.handle_closing_ssh_done(mux, builders_core::MuxToken::Tagged(station_vault::SSH_MUX_TAG_UNLINK, 0, 77L), ok_empty, noop_rm, noop_rm)
+  if mgr.closing_ssh_count() != 1 || ag.inflight_ops() != 2 {
+    panic("expected inflight_ops == 2 after unlink")
+  }
+  let _ = mgr.handle_closing_ssh_done(mux, builders_core::MuxToken::Tagged(station_vault::SSH_MUX_TAG_CLOSE, 10, 77L), ok_empty, noop_rm, noop_rm)
+  if mgr.closing_ssh_count() != 1 || ag.inflight_ops() != 1 {
+    panic("expected inflight_ops == 1 after listen.close")
+  }
+  let _ = mgr.handle_closing_ssh_done(mux, builders_core::MuxToken::Tagged(station_vault::SSH_MUX_TAG_CLOSE, 42, 77L), ok_empty, noop_rm, noop_rm)
+  if mgr.closing_ssh_count() != 0 || ag.inflight_ops() != 0 {
+    panic("closing_ssh must drain to 0 once all in-flight ops complete")
   }
 }

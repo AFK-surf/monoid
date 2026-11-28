@@ -41,11 +41,19 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_drive_roots_changed : Option[(String, Array[String]) -> Unit]
   pub mut on_mcp_reload : Option[(Option[String]) -> Unit]
   pub mut on_s3_test : Option[(station_replica::NormalizedS3Target) -> Result[Unit, String]]
+  pub mut on_updates_op : Option[(String, base_codec::Json, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut is_update_override_present : Option[() -> Bool]
+  pub mut on_profile_live_op : Option[(String, Array[String], base_codec::Json, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut overview_for : Option[(station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_screens_browser_open : Option[(String, Option[String]) -> Result[String, station_api::ApiError]]
   pub mut drive_for_ws : Option[(String) -> station_screens::Drive]
   pub mut on_session_retry : Option[(String, Int64, Int64) -> Result[Unit, station_api::ApiError]]
   pub mut on_session_compact : Option[(String) -> Result[Unit, station_api::ApiError]]
   pub mut on_project_rename_merge : Option[(String, String, String, String, Option[String]) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_vault_decision_notify : Option[(String, String) -> Unit]
+  pub mut on_vault_box : Option[(lock::LockState, form::Json, Int64) -> Bool]
+  pub mut on_links_preview : Option[(String) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_feedback_report : Option[(station_api::ApiRequest, Int, Int) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut read_only_handover_cell : Array[Bool]
 }
 
@@ -62,11 +70,19 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_drive_roots_changed: None,
     on_mcp_reload: None,
     on_s3_test: None,
+    on_updates_op: None,
+    is_update_override_present: None,
+    on_profile_live_op: None,
+    overview_for: None,
     on_screens_browser_open: None,
     drive_for_ws: None,
     on_session_retry: None,
     on_session_compact: None,
     on_project_rename_merge: None,
+    on_vault_decision_notify: None,
+    on_vault_box: None,
+    on_links_preview: None,
+    on_feedback_report: None,
     read_only_handover_cell: [true],
   }
 }
@@ -125,6 +141,7 @@ pub struct WholeApiRuntimePort {
   pub put_archive_policy : (Option[String], String, String, String, Int64) -> Result[Unit, station_api::ApiError]
   pub vault_plain : VaultPlainStorePort
   pub readops : ReadOpsPort
+  pub vault_decisions : VaultDecisionsPort
 }
 
 pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
@@ -135,6 +152,8 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
   let widgets_mem : Map[String, base_codec::Json] = Map::new()
   let policy_mem : Map[String, String] = Map::new()
   let rng_counter : Array[Int] = [1]
+  let vp = VaultPlainStorePort::in_memory()
+  let vd = VaultDecisionsPort::in_memory(vp)
   WholeApiRuntimePort::{
     os_name: fn() -> String { "linux" },
     random_hex: fn(_n : Int) -> String {
@@ -237,8 +256,9 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
       policy_mem.set(k, policy)
       Ok(())
     },
-    vault_plain: VaultPlainStorePort::in_memory(),
+    vault_plain: vp,
     readops: ReadOpsPort::in_memory(),
+    vault_decisions: vd,
   }
 }
 
@@ -676,6 +696,7 @@ pub fn WholeApiRuntimePort::production(
     },
     vault_plain: VaultPlainStorePort::production(whole_store),
     readops: ReadOpsPort::production(whole_store, agents, home_ws_str, shared_transfers),
+    vault_decisions: VaultDecisionsPort::production(whole_store),
   }
 }
 
@@ -1261,7 +1282,10 @@ fn dispatch_vault_op(
       let _ = events.emit(ev.event, payload, ev_target, now_ms, dedupe)
     }),
     before_write: Some(fn() -> Bool { !hooks.read_only_handover_cell[0] }),
-    boxed: None,
+    boxed: match hooks.on_vault_box {
+      Some(f) => Some(fn(l : lock::LockState, cert_f : form::Json) -> Bool { f(l, cert_f, now_ms) })
+      None => None
+    },
     verify_fn: auth_policy.verify_fn,
   }
   let vviewer = vault_viewer_of(req)
@@ -1373,8 +1397,12 @@ fn dispatch_updates_op(
     return None
   }
   let ops_lang = api_lang_to_ops(req.lang)
-  if op == "updates.check" || op == "updates.wait" || op == "updates.install" {
-    return Some(Err(err_not_implemented(op)))
+  if op == "updates.check" {
+    let ov_present = match hooks.is_update_override_present {
+      Some(f) => f()
+      None => false
+    }
+    return dispatch_live_updates_op(op, req, body, updates, cfg_opt, cfg_open_err, hooks, now_ms, override_present=ov_present)
   }
   if !req.viewer.manages_station() {
     return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can manage station updates")))

@@ -321,6 +321,20 @@ test "SlackConnector: at-least-once ACK, interactive payload ACK, table text, sh
     Ok(ts) => debug_assert(ts == "1700.999", "pure-file post uses real sharedTs")
     Err(e) => debug_assert(false, e)
   }
+
+  // Ordered list with nested bullets emits native rich_text with offset + inline bold/code,
+  // and markdown blocks guard CJK + code-span star boundaries with ZWSP.
+  let nested = "结论：\n\n1. **第一项（`a.ex`，`#1`）**：\n   - 细则\n\n2. **第二项**：\n   - 语音**没给 `voice_item.text`**（测试）\n\n3. **第三项**：\n   - 收尾\n\n<@U1> 确认吗？"
+  let nested_blocks = slack_markdown_blocks(nested)
+  debug_assert(nested_blocks.length() == 3, "intro markdown + rich_text + trailing markdown")
+  let nested_json = base_codec::json_stringify(base_codec::json_arr(nested_blocks))
+  debug_assert(str_contains(nested_json, "\"type\":\"rich_text\""), "emits rich_text block")
+  debug_assert(str_contains(nested_json, "\"offset\":1"), "second ordered item gets offset 1")
+  debug_assert(str_contains(nested_json, "\"offset\":2"), "third ordered item gets offset 2")
+  debug_assert(str_contains(nested_json, "\"text\":\"voice_item.text\",\"style\":{\"bold\":true,\"code\":true}"), "bold+code inline parsed")
+  let cjk_fixed = slack_fix_markdown_emphasis("文件头是 *`#!OPUS_RAW_V1`*：既不是 MP3")
+  debug_assert(str_contains(cjk_fixed, "`\u{200B}*："), "ZWSP inserted before closing star beside CJK")
+  debug_assert(slack_fix_markdown_emphasis("**hello** [x](https://x)") == "**hello** [x](https://x)", "plain ASCII unchanged")
 }
 
 // ---------------------------------------------------------------------------
@@ -1119,4 +1133,52 @@ test "ConnectWorkspace::on_forward_error pins thread and forbids failover when m
     Some(s) => debug_assert(s == "st-1", "ambiguous error must pin thread to attempted station")
     None => debug_assert(false, "expected pinned station")
   }
+}
+
+test "W17C-1 feishu: non-message event resets last_event_create_time_ms to 0" {
+  let f = match FeishuConnector::new("app1", "sec1", FeishuDomain::Feishu, Some("https://feishu.test")) {
+    Ok(c) => c
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  f.bot_open_id = "ou_bot"
+  let mock = MockNet::new(i64(5000))
+  let tr = mock.transport()
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"URL\":\"wss://ws.feishu.test/?service_id=1\"}}"))
+  let _ = f.connect(tr)
+  let msg_ev = "{\"header\":{\"event_type\":\"im.message.receive_v1\",\"event_id\":\"ev1\"},\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}},\"message\":{\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_id\":\"om_1\",\"create_time\":\"1700000123456\",\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"hi\\\"}\"}}}"
+  let f1 = encode_feishu_frame(
+    FeishuFrame::{
+      seq_id: i64(1),
+      log_id: i64(1),
+      service: 1,
+      method: FEISHU_DATA,
+      headers: [("type", "event")],
+      payload_encoding: None,
+      payload_type: None,
+      payload: Some(msg_ev.to_bytes()),
+      log_id_new: None,
+    },
+  )
+  let _ = f.handle_frame(tr, WsFrame::Binary(f1))
+  debug_assert(f.last_event_create_time_ms == 1700000123456L, "message event sets create_time_ms")
+
+  let card_ev = "{\"header\":{\"event_type\":\"card.action.trigger\",\"event_id\":\"ev2\"},\"event\":{\"operator\":{\"open_id\":\"ou_u1\"},\"action\":{\"value\":{\"chat_id\":\"oc_1\",\"thread_ts\":\"om_1\",\"choice\":\"Yes\"}}}}"
+  let f2 = encode_feishu_frame(
+    FeishuFrame::{
+      seq_id: i64(2),
+      log_id: i64(2),
+      service: 1,
+      method: FEISHU_DATA,
+      headers: [("type", "event")],
+      payload_encoding: None,
+      payload_type: None,
+      payload: Some(card_ev.to_bytes()),
+      log_id_new: None,
+    },
+  )
+  let _ = f.handle_frame(tr, WsFrame::Binary(f2))
+  debug_assert(f.last_event_create_time_ms == i64(0), "non-message event must clear last_event_create_time_ms")
 }
