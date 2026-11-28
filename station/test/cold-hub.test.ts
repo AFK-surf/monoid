@@ -808,6 +808,56 @@ test("the runtime sessions a session went on from are packed once untouched long
   await r.close();
 });
 
+test("a left subagent's transcript carried on and still the start of the copy there is let go, not packed", async () => {
+  const [r, cold] = coldRig();
+  const { key } = await idleSession(r);
+  const now = wall.now();
+  const { left, main, sub } = wentOn(r, key, LEFT_PACK_AFTER_MS + 60_000, now);
+  const subs = dirname(sub);
+  const ours = (name: string) => join(dirname(main), "current-runtime-session", "subagents", name);
+  mkdirSync(dirname(ours("agent-a1.jsonl")), { recursive: true });
+  // a1 carried on and gone on there; a2 carried and then not the same; a3 never carried
+  writeFileSync(ours("agent-a1.jsonl"), readFileSync(sub, "utf8") + '{"type":"user","message":{"content":"went on"}}\n');
+  writeFileSync(join(subs, "agent-a2.jsonl"), '{"type":"user","message":{"content":"two"}}\n');
+  writeFileSync(ours("agent-a2.jsonl"), '{"type":"user","message":{"content":"TWO"}}\n');
+  writeFileSync(join(subs, "agent-a3.jsonl"), '{"type":"user","message":{"content":"three"}}\n');
+  const then = (now - LEFT_PACK_AFTER_MS - 60_000) / 1000;
+  for (const name of ["agent-a2.jsonl", "agent-a3.jsonl"]) utimesSync(join(subs, name), then, then);
+  await cold.packLeft(key, left, now);
+  assert.ok(!existsSync(sub) && !existsSync(packed(sub)), "the carried copy's start let go");
+  assert.match(readFileSync(ours("agent-a1.jsonl"), "utf8"), /a subagent.*\n.*went on/s, "all of it kept where it went on");
+  for (const name of ["agent-a2.jsonl", "agent-a3.jsonl"]) assert.ok(!existsSync(join(subs, name)) && existsSync(packed(join(subs, name))), `${name} packed`);
+  assert.ok(!existsSync(main) && existsSync(packed(main)), "its own transcript packed as ever");
+  await r.close();
+});
+
+test("a left subagent's transcript packed before is let go once found the start of where it went on", async () => {
+  const [r, cold] = coldRig();
+  const { key } = await idleSession(r);
+  const now = wall.now();
+  const { left, main, sub } = wentOn(r, key, LEFT_PACK_AFTER_MS + 60_000, now);
+  const other = join(dirname(sub), "agent-a2.jsonl");
+  writeFileSync(other, '{"type":"user","message":{"content":"two"}}\n');
+  const then = (now - LEFT_PACK_AFTER_MS - 60_000) / 1000;
+  utimesSync(other, then, then);
+  r.store.setRuntimeSessionId(key, "elsewhere");
+  // (packed as #9236 packed them, before the copies went on in the current one were looked at)
+  await cold.packLeft(key, left, now);
+  assert.ok(existsSync(packed(sub)) && existsSync(packed(other)) && existsSync(packed(main)));
+  r.store.setRuntimeSessionId(key, "current-runtime-session");
+  const ours = (name: string) => join(dirname(main), "current-runtime-session", "subagents", name);
+  mkdirSync(dirname(ours("agent-a1.jsonl")), { recursive: true });
+  writeFileSync(ours("agent-a1.jsonl"), '{"type":"user","message":{"content":"a subagent"}}\n{"type":"user","message":{"content":"on"}}\n');
+  writeFileSync(ours("agent-a2.jsonl"), '{"type":"user","message":{"content":"not two"}}\n');
+  assert.ok((await cold.packLeft(key, left, now)) > 0);
+  assert.ok(!existsSync(packed(sub)) && !existsSync(sub), "the packed start of the carried copy let go");
+  assert.ok(existsSync(packed(other)), "one that is not the start of its copy stays packed");
+  assert.deepEqual(readdirSync(dirname(sub)).filter((n) => n.includes("comparing")), [], "nothing left aside");
+  assert.equal(await cold.packLeft(key, left, now), 0, "found not the same once: not restored to be checked again");
+  assert.ok(existsSync(packed(main)));
+  await r.close();
+});
+
 test("an archived session shown again unpacks only the runtime session it goes on with", async () => {
   const [r] = coldRig();
   const { m, key } = await idleSession(r);

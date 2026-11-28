@@ -1068,6 +1068,15 @@ test "left runtime sessions are packed only once untouched, not in use and not c
   expect(!of_runtime_session("/d/p/def-2.jsonl", "abc-1"), "another's")
 }
 
+test "a left subagent transcript went on in the same name of the current runtime session's subagents" {
+  let on = carried_on("/d/p", "abc-1", Some("def-2"), "/d/p/abc-1/subagents/agent-x.jsonl")
+  expect(on == Some("/d/p/def-2/subagents/agent-x.jsonl"), "carried to the current one")
+  expect(carried_on("/d/p", "abc-1", Some("def-2"), "/d/p/abc-1.jsonl") == None, "its own transcript is packed")
+  expect(carried_on("/d/p", "abc-1", None, "/d/p/abc-1/subagents/agent-x.jsonl") == None, "no current: packed")
+  expect(carried_on("/d/p", "abc-1", Some("abc-1"), "/d/p/abc-1/subagents/agent-x.jsonl") == None, "itself current")
+  expect(carried_on("/d/p", "abc-1", Some("def-2"), "/d/p/abc-1/subagents/deep/agent-x.jsonl") == None, "only subagents/ itself")
+}
+
 test "a left Claude runtime session's temporary files go only long after it was left" {
   let now = 100000000L
   let left = Some(now - LEFT_TMP_AFTER_MS)
