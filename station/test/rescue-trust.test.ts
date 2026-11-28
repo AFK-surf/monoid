@@ -94,30 +94,40 @@ test("writeTrustSnapshot sets 0700/0600 and only rotates valid previous snapshot
       assert.equal(statSync(rescueTrustPath(dir)).mode & 0o777, 0o600);
     }
 
-    // Second write rotates valid snap1 into .bak.
-    const snap2 = { ...snap1, updatedAt: 2000, workspaces: [] };
+    // Second non-empty write rotates valid snap1 into .bak.
+    const snap2 = {
+      ...snap1,
+      updatedAt: 2000,
+      workspaces: [{ ...snap1.workspaces[0], allowedPeers: ["33".repeat(32)] }],
+    };
     await writeTrustSnapshot(dir, snap2);
     assert.deepEqual(JSON.parse(readFileSync(rescueTrustBakPath(dir), "utf8")), snap1);
     assert.deepEqual(JSON.parse(readFileSync(rescueTrustPath(dir), "utf8")), snap2);
 
-    // Corrupt primary trust.json before a third write: valid .bak (snap1) must NOT be clobbered!
+    // Corrupt primary trust.json before a third non-empty write: valid .bak (snap1) must NOT be clobbered!
     writeFileSync(rescueTrustPath(dir), "{broken-json");
     const snap3 = { ...snap1, updatedAt: 3000 };
     await writeTrustSnapshot(dir, snap3);
     assert.deepEqual(JSON.parse(readFileSync(rescueTrustBakPath(dir), "utf8")), snap1);
     assert.deepEqual(JSON.parse(readFileSync(rescueTrustPath(dir), "utf8")), snap3);
     assert.equal(isValidTrustSnapshot(snap3), true);
+    assert.equal(isValidTrustSnapshot({ ...snap3, stationId: "" }), false, "empty stationId must fail validation");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("buildTrustSnapshot filters self, refuses rig peers, and writes empty on removal", () => {
+test("buildTrustSnapshot filters self, refuses rig peers, skips unloaded state, and keeps valid stationId on removal", async () => {
   const dir = makeTempDir("cloud");
   try {
     const selfId = "11".repeat(32);
     const peerOk = "22".repeat(32);
     const peerRig = "33".repeat(32);
+
+    // Unloaded / unenrolled cloud.state === null && !removed(): must return null (skip write).
+    const emptyCloud = new Cloud(dir, false);
+    assert.equal(buildTrustSnapshot(emptyCloud, selfId, 1000), null);
+
     mkdirSync(join(dir, "mesh"), { recursive: true });
     writeFileSync(
       join(dir, "mesh", "cloud.json"),
@@ -146,7 +156,8 @@ test("buildTrustSnapshot filters self, refuses rig peers, and writes empty on re
     );
 
     const cloud = new Cloud(dir, false);
-    const snap = buildTrustSnapshot(cloud, 12345);
+    const snap = buildTrustSnapshot(cloud, selfId, 12345);
+    assert.ok(snap !== null);
     assert.equal(snap.stationId, selfId);
     assert.equal(snap.workspaces.length, 2);
     const wholeWs = snap.workspaces.find((w) => w.id === "ws-whole")!;
@@ -155,11 +166,25 @@ test("buildTrustSnapshot filters self, refuses rig peers, and writes empty on re
     const rigWs = snap.workspaces.find((w) => w.id === "ws-rig")!;
     assert.equal(rigWs.rig, true);
     assert.deepEqual(rigWs.allowedPeers, []);
+    await writeTrustSnapshot(dir, snap);
 
-    // Simulate removal: snapshot must clear workspaces instead of keeping stale peers.
+    // Simulate removal: primary trust.json MUST remain valid (64-hex stationId) with empty workspaces
+    // so Rust stillfail-rescue never falls back to a pre-revocation .bak, and .bak is also cleared.
     cloud.state!.removed_at = 9999;
-    const removedSnap = buildTrustSnapshot(cloud, 23456);
+    const removedSnap = buildTrustSnapshot(cloud, selfId, 23456);
+    assert.ok(removedSnap !== null);
+    assert.equal(removedSnap.stationId, selfId);
     assert.deepEqual(removedSnap.workspaces, []);
+    assert.equal(isValidTrustSnapshot(removedSnap), true);
+    await writeTrustSnapshot(dir, removedSnap);
+
+    const diskPrimary = JSON.parse(readFileSync(rescueTrustPath(dir), "utf8"));
+    const diskBak = JSON.parse(readFileSync(rescueTrustBakPath(dir), "utf8"));
+    assert.equal(isValidTrustSnapshot(diskPrimary), true, "removed primary must pass Rust-equivalent validation");
+    assert.equal(diskPrimary.stationId, selfId);
+    assert.deepEqual(diskPrimary.workspaces, []);
+    assert.equal(isValidTrustSnapshot(diskBak), true, "removed .bak must also pass validation and admit zero peers");
+    assert.deepEqual(diskBak.workspaces, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

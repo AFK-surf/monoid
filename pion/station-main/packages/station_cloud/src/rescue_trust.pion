@@ -176,28 +176,33 @@ fn rescue_dedupe_strings(items : Array[String]) -> Array[String] {
 }
 
 /// Build the offline `trust.json` snapshot matching `station/native/rescue/src/trust.rs`.
-/// Always returns a snapshot (with `workspaces: []` on removal or empty state, and `allowed_peers: []`
-/// for rig workspaces) so revocations and downgrades overwrite stale snapshots on disk.
+/// Returns `None` when `cloud.state` is not loaded yet and `!cloud.removed()` (or `self_station_id`
+/// is invalid) so callers preserve any existing valid `trust.json` on disk.
+/// On `cloud.removed()`, returns a valid `v: 1` snapshot with `station_id: self_station_id` and
+/// `workspaces: []` so `stillfail-rescue` accepts primary `trust.json` and never falls back to `.bak`.
 pub fn build_rescue_trust_snapshot(
   cloud : CloudStore,
+  self_station_id : String,
   now_secs : Double,
   now_ms : Int64,
   ws_relays_fn : (String) -> Array[String],
   ws_off_relays_fn : (String) -> Array[String],
   ours_off : Bool,
-) -> RescueTrustSnapshot {
-  let station_id = match cloud.state {
-    Some(s) => s.station
-    None => ""
+) -> Option[RescueTrustSnapshot] {
+  if !is_valid_rescue_node_id(self_station_id) {
+    return None
   }
-  if cloud.state is None || cloud.removed() || !is_valid_rescue_node_id(station_id) {
-    return RescueTrustSnapshot::{
+  if cloud.removed() {
+    return Some(RescueTrustSnapshot::{
       v: RESCUE_TRUST_VERSION,
       updated_at: now_ms,
-      station_id: station_id,
+      station_id: self_station_id,
       workspaces: [],
       ours_off: false,
-    }
+    })
+  }
+  if cloud.state is None {
+    return None
   }
   let workspaces : Array[RescueWorkspaceTrust] = []
   let ms = cloud.memberships(now_secs)
@@ -222,7 +227,7 @@ pub fn build_rescue_trust_snapshot(
                 }
               }
             }
-            if protected && is_valid_rescue_node_id(pid) && pid != station_id && !seen_p.contains(pid) {
+            if protected && is_valid_rescue_node_id(pid) && pid != self_station_id && !seen_p.contains(pid) {
               seen_p.set(pid, true)
               allowed.push(pid)
             }
@@ -240,13 +245,13 @@ pub fn build_rescue_trust_snapshot(
       disabled_relays: rescue_dedupe_strings(ws_off_relays_fn(m.workspace)),
     })
   }
-  RescueTrustSnapshot::{
+  Some(RescueTrustSnapshot::{
     v: RESCUE_TRUST_VERSION,
     updated_at: now_ms,
-    station_id: station_id,
+    station_id: self_station_id,
     workspaces: workspaces,
     ours_off: ours_off,
-  }
+  })
 }
 
 fn rescue_str_array_json(arr : Array[String]) -> base_codec::Json {
@@ -295,7 +300,7 @@ pub fn is_valid_rescue_trust_json(raw : String) -> Bool {
     _ => return false
   }
   match base_codec::json_get(v, "stationId") {
-    Some(base_codec::Json::Str(_)) => ()
+    Some(base_codec::Json::Str(sid)) => if !is_valid_rescue_node_id(sid) { return false }
     _ => return false
   }
   match base_codec::json_get(v, "oursOff") {
@@ -308,10 +313,22 @@ pub fn is_valid_rescue_trust_json(raw : String) -> Bool {
   }
   for i in 0..<wss.length() {
     let w = wss[i]
-    let ok_id = match base_codec::json_get(w, "id") { Some(base_codec::Json::Str(_)) => true, _ => false }
+    let ok_id = match base_codec::json_get(w, "id") { Some(base_codec::Json::Str(s)) => s.length() > 0, _ => false }
     let ok_rig = match base_codec::json_get(w, "rig") { Some(base_codec::Json::Bool(_)) => true, _ => false }
     let ok_sm = match base_codec::json_get(w, "safeMode") { Some(base_codec::Json::Bool(_)) => true, _ => false }
-    let ok_ap = match base_codec::json_get(w, "allowedPeers") { Some(base_codec::Json::Arr(_)) => true, _ => false }
+    let ok_ap = match base_codec::json_get(w, "allowedPeers") {
+      Some(base_codec::Json::Arr(ps)) => {
+        let mut all_valid = true
+        for pi in 0..<ps.length() {
+          match ps[pi] {
+            base_codec::Json::Str(pid) => if !is_valid_rescue_node_id(pid) { all_valid = false }
+            _ => all_valid = false
+          }
+        }
+        all_valid
+      }
+      _ => false
+    }
     let ok_r = match base_codec::json_get(w, "relays") { Some(base_codec::Json::Arr(_)) => true, _ => false }
     let ok_dr = match base_codec::json_get(w, "disabledRelays") { Some(base_codec::Json::Arr(_)) => true, _ => false }
     if !(ok_id && ok_rig && ok_sm && ok_ap && ok_r && ok_dr) {
@@ -379,7 +396,14 @@ pub fn RescuePeerCache::record_from_describe(
   if !verify_rescue_binding(station_id, rescue_id, rescue_sig) {
     return false
   }
-  let eff_name = if name.length() > 0 { name } else { station_id }
+  let eff_name = if name.length() > 0 {
+    name
+  } else {
+    match base_codec::json_get(described, "name") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { station_id }
+      _ => station_id
+    }
+  }
   let dedup_relays = rescue_dedupe_strings(relays)
   let dedup_disabled = rescue_dedupe_strings(disabled_relays)
   let unchanged = match self.entries.get(station_id) {

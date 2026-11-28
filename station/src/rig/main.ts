@@ -315,7 +315,7 @@ export const RigMeshLive = Layer.effectDiscard(
       // Keep <data>/rescue/trust.json synced even on pure rigs (rig: true, allowedPeers: []) so stale snapshots never admit peers.
       yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const sync = new RescueTrustSync(data, cloud);
+          const sync = new RescueTrustSync(data, cloud, key.id);
           sync.start();
           return sync;
         }),

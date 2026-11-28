@@ -1777,7 +1777,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     let w_ms = host_shim::wall_ms()
     let w_s = (w_ms / 1000L).to_double()
     let (roster, eff_ways, _fallback) = current_effective_ways(w_s)
-    let _ = rescue_sync_trust_now(data, sep, cloud, roster, eff_ways, w_s, w_ms)
+    let _ = rescue_sync_trust_now(data, sep, cloud, station_key.id, roster, eff_ways, w_s, w_ms)
   }
   let schedule_rescue_trust_sync = fn() -> Unit {
     // timer: debounce rescue trust.json writes on bursty cloud/ways changes
@@ -1786,11 +1786,37 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let record_rescue_describe = fn(peer_id : String, name : String, ws : String, described : base_codec::Json) -> Unit {
     let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
     let addr = current_peer_dial_addr(peer_id, ws_opt)
-    if rescue_peer_cache.record_from_describe(peer_id, name, described, addr.relays, addr.disabled_relays, host_shim::wall_ms()) {
+    let w_ms = host_shim::wall_ms()
+    let mut resolved_name = name
+    if resolved_name.length() == 0 {
+      let ms = cloud.memberships((w_ms / 1000L).to_double())
+      for mi in 0..<ms.length() {
+        let peers = ms[mi].peers
+        for pi in 0..<peers.length() {
+          match base_codec::json_get(peers[pi], "id") {
+            Some(base_codec::Json::Str(pid)) => {
+              if pid == peer_id {
+                match base_codec::json_get(peers[pi], "name") {
+                  Some(base_codec::Json::Str(pn)) => if pn.length() > 0 { resolved_name = pn }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        if resolved_name.length() > 0 {
+          break
+        }
+      }
+    }
+    if rescue_peer_cache.record_from_describe(peer_id, resolved_name, described, addr.relays, addr.disabled_relays, w_ms) {
       let _ = rescue_save_peer_cache(data, sep, rescue_peer_cache)
     }
   }
-  sync_rescue_trust_now()
+  if handover_done {
+    sync_rescue_trust_now()
+  }
 
   // Optional shared mesh front (`STILLFAIL_MESH_FRONT`) state.
   let front_sock_opt : Option[String] = match station_sys::env_get("STILLFAIL_MESH_FRONT") {
@@ -1899,6 +1925,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     }
     let (to_insert, to_remove) = diff_relay_sets(bound_relays, next)
     bound_relays = next
+    schedule_rescue_trust_sync()
     match mesh_ep_id {
       Some(ep) => {
         for i in 0..<to_insert.length() {
@@ -3332,6 +3359,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
               stopping = true
               continue
             }
+            sync_rescue_trust_now()
           }
           station_ops::PreviousStatus::GoneTimedOut => {
             if !handover_warned {
@@ -5872,7 +5900,11 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                             peer_ips = extract_peer_ips(cloud, w_s.to_double())
                           }
                           sync_mesh_relays()
-                          schedule_rescue_trust_sync()
+                          if cloud.removed() {
+                            sync_rescue_trust_now()
+                          } else {
+                            schedule_rescue_trust_sync()
+                          }
                           for oi in 0..<res.outbound.length() {
                             let _ = ws_client.send_text_async(owner_id, base_codec::json_stringify(res.outbound[oi]))
                           }

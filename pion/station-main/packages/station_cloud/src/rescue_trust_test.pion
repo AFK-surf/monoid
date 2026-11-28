@@ -74,8 +74,26 @@ test "rescue trust snapshot validates schema and rejects corrupt json" {
   if is_valid_rescue_trust_json("{broken") {
     panic("corrupt json must fail validation")
   }
-  if is_valid_rescue_trust_json("{\"v\":2,\"updatedAt\":1,\"stationId\":\"\",\"workspaces\":[],\"oursOff\":false}") {
+  if is_valid_rescue_trust_json("{\"v\":2,\"updatedAt\":1,\"stationId\":\"" + rescue_test_hex64("1") + "\",\"workspaces\":[],\"oursOff\":false}") {
     panic("wrong version must fail validation")
+  }
+  if is_valid_rescue_trust_json("{\"v\":1,\"updatedAt\":1,\"stationId\":\"\",\"workspaces\":[],\"oursOff\":false}") {
+    panic("empty stationId must fail validation (matches Rust TrustSnapshot::validate)")
+  }
+  // Unloaded cloud.state (None) with !removed must return None (skip write, preserve existing trust.json).
+  let mem_fs = MemCloudFs::new()
+  let unloaded = CloudStore::open("/mem", mem_fs.as_fs())
+  match build_rescue_trust_snapshot(
+    unloaded,
+    rescue_test_hex64("1"),
+    1000.0,
+    1000000L,
+    fn(_ws : String) -> Array[String] { [] },
+    fn(_ws : String) -> Array[String] { [] },
+    false,
+  ) {
+    None => ()
+    Some(_) => panic("unloaded cloud state must skip writing trust.json")
   }
 }
 
@@ -102,19 +120,20 @@ test "rescue peer cache verifies signatures on record and reload" {
     panic("spoofed peer must not be cached")
   }
 
-  // Valid signature is accepted and survives JSON roundtrip.
+  // Valid signature is accepted, picks up described.name when caller name is empty, and survives JSON roundtrip.
   let ok_desc = base_codec::json_obj([
+    ("name", base_codec::json_str("peer-from-desc")),
     ("rescueId", base_codec::json_str(rid)),
     ("rescueBindSig", base_codec::json_str(sig)),
   ])
-  if !cache.record_from_describe(k.id, "peer-1", ok_desc, ["https://r.example"], ["https://off.example"], 2000L) {
+  if !cache.record_from_describe(k.id, "", ok_desc, ["https://r.example"], ["https://off.example"], 2000L) {
     panic("valid signature must be accepted")
   }
   let dumped = base_codec::json_stringify(cache.to_json())
   let reloaded = RescuePeerCache::from_json(dumped)
   match reloaded.get(k.id) {
     Some(e) => {
-      if e.rescue_id != rid || e.relays.length() != 1 || e.disabled_relays.length() != 1 {
+      if e.rescue_id != rid || e.name != "peer-from-desc" || e.relays.length() != 1 || e.disabled_relays.length() != 1 {
         panic("reloaded peer entry mismatch")
       }
     }

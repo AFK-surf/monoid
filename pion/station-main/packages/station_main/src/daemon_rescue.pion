@@ -102,6 +102,8 @@ pub fn rescue_attach_describe_binding(
 
 /// Pure testable core of `rescue_write_trust_snapshot`: rotates the existing primary file to `.bak`
 /// ONLY when it is a valid `v: 1` snapshot (never clobbers a valid `.bak` with corrupt primary data).
+/// When `snap.workspaces` is empty (station removed/revoked), overwrites BOTH `primary` and `bak`
+/// with the valid empty snapshot so `.bak` can never resurrect pre-revocation peers.
 pub fn rescue_write_trust_with(
   ensure_dir : () -> Bool,
   read_prev : () -> Option[Bytes],
@@ -113,6 +115,13 @@ pub fn rescue_write_trust_with(
   if !ensure_dir() {
     return false
   }
+  let body = base_codec::json_stringify(station_cloud::rescue_trust_to_json(snap)) + "\n"
+  let next_bytes = body.to_bytes()
+  if snap.workspaces.length() == 0 {
+    let ok_p = write_atomic(primary, next_bytes)
+    let _ = write_atomic(bak, next_bytes)
+    return ok_p
+  }
   match read_prev() {
     Some(prev_bytes) => {
       if station_cloud::is_valid_rescue_trust_json(prev_bytes.to_string()) {
@@ -121,8 +130,7 @@ pub fn rescue_write_trust_with(
     }
     None => ()
   }
-  let body = base_codec::json_stringify(station_cloud::rescue_trust_to_json(snap)) + "\n"
-  write_atomic(primary, body.to_bytes())
+  write_atomic(primary, next_bytes)
 }
 
 /// Atomically writes `<data>/rescue/trust.json` (`0600`) inside `<data>/rescue/` (`0700`).
@@ -150,25 +158,30 @@ pub fn rescue_write_trust_snapshot(
   )
 }
 
-/// Build and write `<data>/rescue/trust.json` from the live `CloudStore`, `CloudRoster`, and `WaysStore`.
+/// Build and write `<data>/rescue/trust.json` from the live `CloudStore`, `StationKey`, `CloudRoster`, and `WaysStore`.
+/// Skips writing when `cloud.state` is not loaded yet and `!cloud.removed()`.
 pub fn rescue_sync_trust_now(
   data : String,
   sep : String,
   cloud : station_cloud::CloudStore,
+  self_station_id : String,
   roster : station_mesh::CloudRoster,
   eff_ways : station_mesh::WaysStore,
   now_secs : Double,
   now_ms : Int64,
 ) -> Bool {
-  let snap = station_cloud::build_rescue_trust_snapshot(
+  match station_cloud::build_rescue_trust_snapshot(
     cloud,
+    self_station_id,
     now_secs,
     now_ms,
     fn(ws : String) -> Array[String] { eff_ways.workspace_relays(ws) },
     fn(ws : String) -> Array[String] { eff_ways.off_relays(ws) },
     station_mesh::ours_off(roster, eff_ways),
-  )
-  rescue_write_trust_snapshot(data, sep, snap)
+  ) {
+    Some(snap) => rescue_write_trust_snapshot(data, sep, snap)
+    None => true
+  }
 }
 
 pub fn rescue_load_peer_cache(data : String, sep : String) -> station_cloud::RescuePeerCache {

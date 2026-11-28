@@ -189,7 +189,7 @@ export const MeshLive = Layer.effectDiscard(
       // Offline rescue trust snapshot (<data>/rescue/trust.json + .bak), debounced on cloud/ways/lock changes.
       yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const sync = new RescueTrustSync(data, cloud.state);
+          const sync = new RescueTrustSync(data, cloud.state, key.id);
           sync.start();
           return sync;
         }),

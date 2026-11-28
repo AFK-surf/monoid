@@ -120,20 +120,29 @@ function dedupeUrls(urls: string[]): string[] {
 }
 
 /// Computes the offline trust snapshot matching `station/native/rescue/src/trust.rs`.
-/// Always returns a snapshot even when the station is removed or all workspaces are rigs
-/// (`workspaces: []` or `allowedPeers: []`) so revocations/downgrades overwrite any stale file.
-export function buildTrustSnapshot(cloud: Cloud, nowMs: number, ways: Ways = waysOf(cloud)): RescueTrustSnapshot {
-  const st = cloud.state;
-  const stationId = st?.station ?? "";
-  if (st === null || cloud.removed() || !isValidRescueNodeId(stationId)) {
+/// Returns `null` when `cloud.state === null` and `!cloud.removed()` (e.g. startup before
+/// `cloud.json` is loaded) or `selfStationId` is not a valid 64-hex key, so callers skip writing
+/// instead of replacing a valid snapshot with an empty one.
+/// On `cloud.removed()`, returns a valid `v: 1` snapshot carrying `selfStationId` and
+/// `workspaces: []` so `stillfail-rescue` accepts primary `trust.json` and never falls back to `.bak`.
+export function buildTrustSnapshot(
+  cloud: Cloud,
+  selfStationId: string,
+  nowMs: number,
+  ways: Ways = waysOf(cloud),
+): RescueTrustSnapshot | null {
+  if (!isValidRescueNodeId(selfStationId)) return null;
+  if (cloud.removed()) {
     return {
       v: RESCUE_TRUST_VERSION,
       updatedAt: nowMs,
-      stationId,
+      stationId: selfStationId,
       workspaces: [],
       oursOff: false,
     };
   }
+  const st = cloud.state;
+  if (st === null) return null;
   const workspaces: RescueWorkspaceTrust[] = [];
   for (const m of cloud.memberships()) {
     const rig = cloud.rigIn(m.workspace) !== null;
@@ -145,7 +154,7 @@ export function buildTrustSnapshot(cloud: Cloud, nowMs: number, ways: Ways = way
     if (!rig) {
       for (const p of m.peers ?? []) {
         const pid = typeof p?.id === "string" ? p.id : "";
-        if (isValidRescueNodeId(pid) && pid !== stationId && !unprotected.has(pid) && !allowedPeers.includes(pid)) {
+        if (isValidRescueNodeId(pid) && pid !== selfStationId && !unprotected.has(pid) && !allowedPeers.includes(pid)) {
           allowedPeers.push(pid);
         }
       }
@@ -164,7 +173,7 @@ export function buildTrustSnapshot(cloud: Cloud, nowMs: number, ways: Ways = way
   return {
     v: RESCUE_TRUST_VERSION,
     updatedAt: nowMs,
-    stationId,
+    stationId: selfStationId,
     workspaces,
     oursOff: oursOff(cloud, ways),
   };
@@ -175,14 +184,17 @@ export function isValidTrustSnapshot(raw: unknown): raw is RescueTrustSnapshot {
   const o = raw as Record<string, unknown>;
   if (o.v !== RESCUE_TRUST_VERSION) return false;
   if (typeof o.updatedAt !== "number" || !Number.isFinite(o.updatedAt)) return false;
-  if (typeof o.stationId !== "string") return false;
+  if (!isValidRescueNodeId(o.stationId)) return false;
   if (!Array.isArray(o.workspaces)) return false;
   if (typeof o.oursOff !== "boolean") return false;
   for (const ws of o.workspaces) {
     if (ws === null || typeof ws !== "object" || Array.isArray(ws)) return false;
     const w = ws as Record<string, unknown>;
-    if (typeof w.id !== "string" || typeof w.rig !== "boolean" || typeof w.safeMode !== "boolean") return false;
+    if (typeof w.id !== "string" || w.id.length === 0 || typeof w.rig !== "boolean" || typeof w.safeMode !== "boolean") return false;
     if (!Array.isArray(w.allowedPeers) || !Array.isArray(w.relays) || !Array.isArray(w.disabledRelays)) return false;
+    for (const p of w.allowedPeers) {
+      if (!isValidRescueNodeId(p)) return false;
+    }
   }
   return true;
 }
@@ -211,6 +223,8 @@ async function writeAtomicPrivate(path: string, bytes: Buffer): Promise<void> {
 /// Atomically writes `<data>/rescue/trust.json` (`0600`) inside `<data>/rescue/` (`0700`).
 /// Rotates the previous `trust.json` to `trust.json.bak` ONLY if the previous file is a
 /// non-symlink containing a valid `v: 1` snapshot (never overwrites a valid `.bak` with corrupt data).
+/// When `snap.workspaces` is empty (station removed/revoked), writes `snap` to BOTH `trust.json`
+/// and `trust.json.bak` so a subsequent corruption of primary cannot resurrect revoked peers from `.bak`.
 export async function writeTrustSnapshot(data: string, snap: RescueTrustSnapshot): Promise<void> {
   const dir = rescueDir(data);
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -218,6 +232,14 @@ export async function writeTrustSnapshot(data: string, snap: RescueTrustSnapshot
 
   const primary = rescueTrustPath(data);
   const bak = rescueTrustBakPath(data);
+  const nextBytes = Buffer.from(`${JSON.stringify(snap, null, 2)}\n`, "utf8");
+
+  if (snap.workspaces.length === 0) {
+    await writeAtomicPrivate(primary, nextBytes);
+    await writeAtomicPrivate(bak, nextBytes);
+    return;
+  }
+
   try {
     const st = await lstat(primary);
     if (st.isFile() && !st.isSymbolicLink() && st.size <= 4 * 1024 * 1024) {
@@ -231,7 +253,6 @@ export async function writeTrustSnapshot(data: string, snap: RescueTrustSnapshot
     // Missing or unreadable/corrupt primary: intentionally do not overwrite `.bak`.
   }
 
-  const nextBytes = Buffer.from(`${JSON.stringify(snap, null, 2)}\n`, "utf8");
   await writeAtomicPrivate(primary, nextBytes);
 }
 
@@ -239,6 +260,7 @@ export async function writeTrustSnapshot(data: string, snap: RescueTrustSnapshot
 export class RescueTrustSync {
   private readonly data: string;
   private readonly cloud: Cloud;
+  private readonly selfStationId: string;
   private readonly debounceMs: number;
   private stopListening: (() => void) | null = null;
   private cancelTimer: (() => void) | null = null;
@@ -246,9 +268,10 @@ export class RescueTrustSync {
   private pending = false;
   private closed = false;
 
-  constructor(data: string, cloud: Cloud, debounceMs = RESCUE_TRUST_DEBOUNCE_MS) {
+  constructor(data: string, cloud: Cloud, selfStationId: string, debounceMs = RESCUE_TRUST_DEBOUNCE_MS) {
     this.data = data;
     this.cloud = cloud;
+    this.selfStationId = selfStationId;
     this.debounceMs = debounceMs;
   }
 
@@ -290,7 +313,8 @@ export class RescueTrustSync {
     const task = (async () => {
       do {
         this.pending = false;
-        const snap = buildTrustSnapshot(this.cloud, wall.now());
+        const snap = buildTrustSnapshot(this.cloud, this.selfStationId, wall.now());
+        if (snap === null) continue;
         try {
           await writeTrustSnapshot(this.data, snap);
         } catch (err) {
