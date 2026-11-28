@@ -4,12 +4,20 @@
 // to its message, its words in the text's ink under the pointer, a tip saying so, a press going there.
 
 ///|
+/// Whether a quote carries a page/image pin badge rather than a plain text quote.
+pub fn is_quote_pin(author : String, role : String) -> Bool {
+  pin_of(author, role) != ""
+}
+
+///|
 /// One quote of a message (quote_card's) in `parent`, as what it is given says as that changes: `author`'s `words`
 /// (`role` a page's or an image's mark: its pin), what is said about it (`comment`, "" none). Where it `jumps` (where it
 /// leads and the message it quotes is said), pressed it does `jump`, its tip says so and its words take the text's ink
 /// under the pointer; a pin's that does not, its tip its words whole. Its picture, where it `pictured`, made by
 /// `picture` in its foot's corners (quote_picture's room). Its words are none of what is picked where what holds it has
-/// its words picked (lent a picker that picks none: the old card's were not of what is picked). The card's node.
+/// its words picked (lent a picker that picks none: the old card's were not of what is picked). When `embedded` is true,
+/// renders as a compact recessed slot inside a message bubble (concentric 12pt radius, inline quote mark,
+/// no nested glass). The card's node.
 #callsite(autofill(loc))
 pub fn quote_card_node(
   parent : @view.View,
@@ -22,9 +30,23 @@ pub fn quote_card_node(
   jump : () -> Unit,
   pictured? : () -> Bool = fn() { false },
   picture? : (@view.View) -> Unit = fn(_) {  },
+  embedded? : Bool = false,
   loc~ : SourceLoc,
 ) -> @view.View {
   let pin = fn() { pin_of(author(), role()) }
+  if embedded {
+    return parent.box(made_for=loc, fn(card) {
+      style_node(card, fn() { quote_box_embedded })
+      card.ground(By(fn() { if @glass.is_dark() { embedded_ground_dark } else { embedded_ground_light } })) |> ignore
+      // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
+      card.lends(@view.runs_picker, fn(_) { Is((0, 0)) }) |> ignore
+      quote_source_node(card, tips, author, words, pin, jumps, jump, fn() { quote_source_embedded })
+      card.show(fn() { comment() != "" }, fn(b) {
+        style_node(b, fn() { quote_embedded_comment })
+        words_node(b, comment, fn() { quote_said }) |> ignore
+      })
+    })
+  }
   parent.box(made_for=loc, fn(card) {
     style_node(card, fn() { quote_box_message.then(@ui.style(clip=true)) })
     // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)

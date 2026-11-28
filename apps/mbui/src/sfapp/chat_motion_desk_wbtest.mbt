@@ -693,8 +693,18 @@ test "words sent fly out of the field with their ground coming in round them as 
       let (cx, cy) = (wd.0 + wd.2 / 2.0, wd.1 + 4.0)
       let mut seen = 0.0
       for d in tr.drawn() {
-        if (d.ground & 0xFFL) > 0L && d.w < 0.6 * w && d.h < 200.0 && d.x <= cx && d.x + d.w >= cx && d.y <= cy && d.y + d.h >= cy {
-          seen = @cmp.maximum(seen, (d.ground & 0xFFL).to_double() / 255.0 * d.alpha)
+        if d.w < 0.6 * w && d.h < 200.0 && d.x <= cx && d.x + d.w >= cx && d.y <= cy && d.y + d.h >= cy {
+          let g_alpha = if (d.ground & 0xFFL) > 0L {
+            (d.ground & 0xFFL).to_double() / 255.0
+          } else {
+            match d.glass {
+              Some(gl) => (gl.tint & 0xFFL).to_double() / 255.0
+              None => 0.0
+            }
+          }
+          if g_alpha > 0.0 {
+            seen = @cmp.maximum(seen, g_alpha * d.alpha)
+          }
         }
       }
       seen

@@ -89,8 +89,19 @@ fn upload_meta(o : Outgoing, size : Int, sent : Int) -> String {
 /// images are among its files already), each a card (outbox_row's file_card's, as nodes) in `v` at the column's end, in
 /// the order they were picked: its name over how far it has gone up, or, not sent, why in red. Nothing once it is the
 /// chat's (the core's message has them among its files).
-fn outbox_uploads_node(v : @view.View, here : MessageNodeHere, out : () -> Outgoing?) -> Unit {
-  let ups = fn() { out().map(fn(o) { o.uploads }).unwrap_or([]) }
+fn outbox_uploads_node(
+  v : @view.View,
+  here : MessageNodeHere,
+  out : () -> Outgoing?,
+  skip_embedded? : () -> Bool = fn() { false },
+) -> Unit {
+  let ups = fn() {
+    if skip_embedded() {
+      []
+    } else {
+      out().map(fn(o) { o.uploads }).unwrap_or([])
+    }
+  }
   v.show(fn() { ups().length() > 0 }, fn(s) {
     @sf.style_node(s, fn() { outbox_uploads })
     let keys = fn() { ups().mapi(fn(i, u) { i.to_string() + "\u{1}" + u.0 }) }
