@@ -223,7 +223,7 @@ export const TOPICS = {
   usageWorkload: { scope: S, days: ["u32", "skip"], day: ["string", "skip"], station: ["string", "skip"] },
   agentRates: { scope: S },
   fleet: { scope: S },
-  railCard: { scope: S, place: S },
+  railCard: { scope: S, place: S, mine: ["bool", "skipFalse"] },
   // The workspace's stations whose newer release waits for this person (views/station-updates.ts).
   stationUpdates: { scope: S },
   settings: { scope: S },

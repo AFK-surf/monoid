@@ -508,6 +508,20 @@ test "Batch 3: fleet, usage, agentRates, railCard, chatJobs, longJobs" {
   }
   assert(j_bool(rc_usage, "share"))
 
+  let rc_mine = match project_rail_card(db, "ws-1", "usage", briefs, 2, marks, now_ms, mine=true, viewer_email="Alice@still.fail") {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => panic("railCard usage mine failed")
+  }
+  assert(j_bool(rc_mine, "share"))
+  assert(base_codec::json_stringify(rc_mine).contains("个人近 7 天折合 $12.50"))
+
+  let rc_other = match project_rail_card(db, "ws-1", "usage", briefs, 2, marks, now_ms, mine=true, viewer_email="bob@still.fail") {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => panic("railCard usage other failed")
+  }
+  assert(!j_bool(rc_other, "share"))
+  assert(base_codec::json_stringify(rc_other).contains("个人近 7 天没有用量"))
+
   let cj = match project_chat_jobs(db, "ws-1/st-1", 7, open_jobs, now_ms) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("chatJobs failed")

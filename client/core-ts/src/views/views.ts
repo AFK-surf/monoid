@@ -2607,7 +2607,8 @@ export class Views implements Owner {
             const stations = this.#stationsOr(scope);
             if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
             const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
-            return { ok: usageCard(usageView(sources, 7, now, offset, this.me(scope), arr(get(this.ok({ topic: "workspace", workspace: scope }), "members")))) };
+            const mine = view.mine === true;
+            return { ok: usageCard(usageView(sources, 7, now, offset, this.me(scope), arr(get(this.ok({ topic: "workspace", workspace: scope }), "members")), mine ? { mine: true } : {}), mine) };
           }
         }
         return undefined;

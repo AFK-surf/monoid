@@ -7,24 +7,154 @@
 
 ///|
 /// Place `place`'s card of the workspace `ws` says (chats, usage) as nodes in `parent`, as its core says it now: its
-/// line, its figures side by side, the last 7 days as bars, its lines, 分享卡片 where the core offers it. A figure the
-/// core says opens a place (`go`: 对话's, the chats it counts) is pressed for it: `go` given that place.
+/// line (on 用量's, with the choice between the workspace's usage and this person's own at its end, kept on this device
+/// as `railUsage`), its figures side by side, the last 7 days as bars, its lines, 分享卡片 where the core offers it. A
+/// figure the core says opens a place (`go`: 对话's, the chats it counts) is pressed for it: `go` given that place.
 pub fn rail_card_node(
   parent : @view.View,
   src : Source,
   ws : () -> Workspace?,
   place : String,
+  tips? : @sf.TipLayer,
   go? : (String) -> Unit = fn(_) {  },
 ) -> Unit {
+  let is_usage = place == "usage"
+  let pref_mine = fn() {
+    if is_usage {
+      text(src.topic("prefs", {}).get().value, "railUsage") == "mine"
+    } else {
+      false
+    }
+  }
+  let shown_mine : @signals.Signal[Bool] = @signals.signal(@signals.untracked(pref_mine), same=fn(a, b) { a == b })
+  let pressed : @signals.Signal[Bool?] = @signals.signal(None, same=fn(a, b) { a == b })
+  let waiting : Ref[@sfbase.PressWait?] = Ref(None)
+  let shown_at = "rail-card/usage"
+  let ask_of = fn(w_id : String, m : Bool) -> (String, Map[String, Json]) {
+    let p : Map[String, Json] = { "scope": Json::string(w_id), "place": Json::string(place) }
+    if m {
+      p["mine"] = Json::boolean(true)
+    }
+    ("railCard", p)
+  }
+  if is_usage {
+    parent.reacts(pref_mine, fn(m) {
+      if waiting.val is None && pressed.untracked() is None {
+        shown_mine.set(m)
+      }
+    })
+    parent.owns(fn() {
+      match waiting.val {
+        Some(w) => {
+          waiting.val = None
+          w.give_up()
+        }
+        None => ()
+      }
+    })
+    |> ignore
+  }
+  let set_mine = fn(m : Bool) {
+    @signals.untracked(fn() {
+      match waiting.val {
+        Some(w) => {
+          waiting.val = None
+          w.give_up()
+        }
+        None => ()
+      }
+      let patch : Json = if m { Json::string("mine") } else { Json::null() }
+      (src.call)("prefs.set", { "railUsage": patch }, @sfbase.answer_unread)
+      if m == shown_mine.get() {
+        pressed.set(None)
+        return
+      }
+      guard ws() is Some(w) else {
+        shown_mine.set(m)
+        pressed.set(None)
+        return
+      }
+      pressed.set(Some(m))
+      let wait = @sfbase.switch_answered(
+        src,
+        [ask_of(w.id, m)],
+        shown_at,
+        fn() {
+          waiting.val = None
+          shown_mine.set(m)
+          pressed.set(None)
+        },
+        let_go=fn() {
+          waiting.val = None
+          if pressed.untracked() == Some(m) {
+            pressed.set(None)
+          }
+        },
+      )
+      if wait.waiting() {
+        waiting.val = Some(wait)
+      }
+    })
+  }
+  let chosen_mine = fn() {
+    match pressed.get() {
+      Some(m) => m
+      None => shown_mine.get()
+    }
+  }
   let card = fn() {
     match ws() {
-      Some(w) => src.topic("railCard", { "scope": Json::string(w.id), "place": Json::string(place) }).get().value
+      Some(w) =>
+        if is_usage {
+          let ask = ask_of(w.id, shown_mine.get())
+          let r = src.topic(ask.0, ask.1).get()
+          @sfbase.shown_read(shown_at)
+          r.value
+        } else {
+          src.topic("railCard", { "scope": Json::string(w.id), "place": Json::string(place) }).get().value
+        }
       None => None
     }
   }
   parent.box(fn(b) {
     @sf.style_node(b, fn() { rc_box })
-    @sf.words_node(b, fn() { text(card(), "head") }, fn() { rc_head }) |> ignore
+    if is_usage {
+      b.box(fn(head) {
+        let head_line = fn() {
+          @ui.tree_theme().leading(L5).unwrap_or(20.0) * head.words_scale()
+        }
+        @sf.style_node(head, fn() { rc_usage_head })
+        head.margin(Is((0.0, rc_scope_in, 0.0, 0.0))) |> ignore
+        head.box(fn(title) {
+          @sf.style_node(title, fn() { rc_name_room }, in_row=true)
+          title
+          .padding(By(fn() { (0.0, dmax(0.0, (@sf.icon_button_side - head_line()) / 2.0), 0.0, 0.0) }))
+          |> ignore
+          @sf.words_node(title, fn() { text(card(), "head") }, fn() { rc_usage_title }) |> ignore
+        })
+        |> ignore
+        head.box(fn(slot) {
+          slot
+          .shrink(Is(0.0))
+          .margin(Is((0.0, 0.0, rc_scope_in, 0.0)))
+          .padding(By(fn() { (0.0, dmax(0.0, (head_line() - @sf.icon_button_side) / 2.0), 0.0, 0.0) }))
+          |> ignore
+          @sf.seg_icons_node(
+            slot,
+            rc_usage_ways,
+            fn() { if chosen_mine() { "mine" } else { "workspace" } },
+            fn(k) { set_mine(k == "mine") },
+            said=@sf.t("web-main.rail.usage.label"),
+            tips?,
+          )
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    } else {
+      @sf.words_node(b, fn() { text(card(), "head") }, fn() { rc_head }) |> ignore
+    }
     b.show(fn() { items(card(), "stats").length() > 0 }, fn(row) {
       @sf.style_node(row, fn() {
         if items(card(), "stats").iter().any(fn(s) { text(Some(s), "go") != "" }) {
@@ -137,6 +267,27 @@ let rc_box : @ui.Style = @ui.css("w=Full gap=S2_5")
 ///|
 // kept across runs: a value (no field of it changes)
 let rc_head : @ui.TextStyle = @ui.text_style(size=Ui, weight=Semibold, color=Fg, wrap=false, w=Cut)
+
+///|
+/// 用量's head: its line and the choice of whose usage it shows (`seg_icons_node`, 32 high), reaching into the card's top
+/// end corner as far from both edges as makes the capsule concentric with it (`capsule_in`).
+// kept across runs: a value (no field of it changes)
+let rc_usage_head : @ui.Style = @ui.css("row w=Full gap=S2 align=AStart")
+
+///|
+let rc_scope_in : Double = @ui.capsule_in(@sf.r_menu, @sf.icon_button_side) - @sf.panel_pad - hover_words_in
+
+///|
+// kept across runs: a value (no field of it changes)
+let rc_usage_title : @ui.TextStyle = @ui.text_style(size=Ui, weight=Semibold, color=Fg)
+
+///|
+fn rc_usage_ways() -> Array[(String, String, String)] {
+  [
+    ("workspace", "users", @sf.t("web-main.rail.usage.workspace")),
+    ("mine", "user", @sf.t("web-main.rail.usage.mine")),
+  ]
+}
 
 ///|
 /// The figures side by side, each as wide.

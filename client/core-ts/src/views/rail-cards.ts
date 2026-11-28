@@ -49,12 +49,12 @@ export function chatsCard(running: number, mark: J, archived: number[], now: num
   };
 }
 
-/// The 用量 place's, of the usage view of the last 7 days: what they cost (its line), today's of it, the input tokens;
-/// each day's cost a bar (today's said); the models that cost most, each with its cost and share; 分享卡片 (`share`).
-/// Nothing spent: its line says so, alone, nothing to share.
-export function usageCard(usage: J): J {
+/// The 用量 place's, of the usage view of the last 7 days (all of the workspace's, or `mine`, the viewer's own): what
+/// they cost (its line), today's of it, the input tokens; each day's cost a bar (today's said); the models that cost
+/// most, each with its cost and share; 分享卡片 (`share`). Nothing spent: its line says so, alone, nothing to share.
+export function usageCard(usage: J, mine = false): J {
   if (get(usage, "detailsPreparing") === true) return { head: t("core-logic.looks.reading"), stats: [], rows: [] };
-  if (get(usage, "empty") === true) return { head: t("core-logic.rail.usage.none"), stats: [], rows: [] };
+  if (get(usage, "empty") === true) return { head: t(mine ? "core-logic.rail.usage.mineNone" : "core-logic.rail.usage.none"), stats: [], rows: [] };
   const tiles = arr(get(usage, "tiles"));
   const daily = arr(get(usage, "daily"));
   const today = daily.find((d) => d.today === true) ?? null;
@@ -62,7 +62,7 @@ export function usageCard(usage: J): J {
   const models = arr(arr(get(usage, "lists")).find((l) => get(l, "key") === "models")?.items).slice(0, 3);
   const value = (x: J) => str(get(x, "value")) ?? "";
   return {
-    head: t("core-logic.rail.usage.head", { cost: value(tiles[0]) }),
+    head: t(mine ? "core-logic.rail.usage.mineHead" : "core-logic.rail.usage.head", { cost: value(tiles[0]) }),
     stats: [
       stat(str(get(today, "costText")) ?? "", t("core-logic.rail.usage.today")),
       stat(value(tiles[2]), str(get(tiles[2], "label")) ?? ""),

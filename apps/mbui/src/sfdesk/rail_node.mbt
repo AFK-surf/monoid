@@ -675,7 +675,7 @@ fn rail_card_node(anchor : @view.View, src : Source, tips : @sf.TipLayer, place 
       k.box(fn(w) {
         @sf.style_node(w, fn() { rail_card_words })
         // (a figure pressed: the chats it counts, the card gone)
-        @sfpages.rail_card_node(w, src, fn() { @sfbase.workspace_in_view(src).0 }, place, go=fn(to) {
+        @sfpages.rail_card_node(w, src, fn() { @sfbase.workspace_in_view(src).0 }, place, tips~, go=fn(to) {
           stop()
           open.set(false)
           guard @sfbase.workspace_in_view(src).0 is Some(ws) else { return }
