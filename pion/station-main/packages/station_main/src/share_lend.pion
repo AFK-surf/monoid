@@ -19,6 +19,7 @@ pub let SHARE_CLAUDE_MIN_MS : Int64 = 300000L
 pub let SHARE_KEEP_LENT_MS : Int64 = 3600000L
 pub let SHARE_CLAUDE_KEEP_MS : Int64 = 300000L
 pub let SHARE_KEEP_AGY_MS : Int64 = 600000L
+pub let SHARE_LEND_TIMEOUT_MS : Int64 = 30000L
 
 pub let SHARE_NOT_FOR_IT : String = "that share is not for this station"
 pub let SHARE_NOT_THERE : String = "that share is not for this station's workspaces"
@@ -26,17 +27,47 @@ pub let SHARE_STATIONS_UNKNOWN : String = "this station does not know its worksp
 pub let SHARE_NOT_SHARED : String = "this station does not share that"
 pub let SHARE_AUTO_UNKNOWN : String = "this station has not heard yet whether the asking one is on the workspace's whitelist"
 pub let SHARE_LOGIN_OVER : String = "the host's login has expired: "
+pub let SHARE_MOVING : String = "the login is being moved to another station"
 pub let SHARE_COPILOT_USE_LEASE : String = "Update the borrowing station to request a Copilot API credential"
 
 pub struct LentClaudeToken {
   pub token : String
   pub expires_at_ms : Int64
   pub share_id : String
+  pub host : String
 }
 
 pub struct ShareLendTarget {
   pub host : String
   pub share_id : String
+}
+
+/// Encode a Claude Code `control_response` for an `oauth_token_refresh` `control_request`
+/// (1:1 with Node `station/src/agents/claude.ts::renewToken`).
+pub fn encode_claude_oauth_refresh_response(
+  request_id : String,
+  access_token : Option[String],
+) -> String {
+  let inner = match access_token {
+    Some(tok) => base_codec::json_obj([("accessToken", base_codec::json_str(tok))])
+    None => base_codec::json_obj([
+      ("accessToken", base_codec::json_null()),
+      ("reason", base_codec::json_str("refresh_failed")),
+    ])
+  }
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("type", base_codec::json_str("control_response")),
+      (
+        "response",
+        base_codec::json_obj([
+          ("subtype", base_codec::json_str("success")),
+          ("request_id", base_codec::json_str(request_id)),
+          ("response", inner),
+        ]),
+      ),
+    ]),
+  ) + "\n"
 }
 
 pub fn is_share_login_over(err : String) -> Bool {
@@ -227,14 +258,13 @@ pub fn agy_lent_file_json(got : base_codec::Json) -> Result[String, String] {
   Ok(base_codec::json_stringify(base_codec::json_obj(out)))
 }
 
-/// Resolve `(host, share_id)` for a borrowed subscription profile, checking both `profile.share`
-/// and `<data_dir>/share/state.json` `borrowed[id]`.
+/// Resolve `(host, share_id)` for a borrowed subscription profile.
+/// Security (P2-3 & P2-5): Strictly trusts `profile.share_host` from `config.json` (never lets
+/// `share/state.json` redirect credential requests to another station) and only triggers for
+/// `AccessKind::Subscription` (1:1 with Node `borrowedSubscription` / `hostOf`).
 pub fn resolve_share_lend_target(
   profile : station_drivers::Profile,
   rt_kind : station_drivers::RuntimeKind,
-  data_dir : String,
-  sep : String,
-  read_file : (String) -> Option[String],
 ) -> Option[ShareLendTarget] {
   if !profile.borrowed {
     return None
@@ -246,36 +276,18 @@ pub fn resolve_share_lend_target(
     | station_drivers::RuntimeKind::Agy => ()
     _ => return None
   }
-  // Subscription profile (or borrowed profile without explicit access kind).
+  // Strictly subscription profiles (1:1 with Node `borrowedSubscription`).
   match profile.access_kind {
-    station_drivers::AccessKind::Subscription | station_drivers::AccessKind::Env => ()
+    station_drivers::AccessKind::Subscription => ()
     _ => return None
   }
   let share_id = match profile.share_id {
     Some(id) => if id.length() > 0 { id } else { return None }
     None => return None
   }
-  let mut host = match profile.share_host {
-    Some(h) => h
-    None => ""
-  }
-  // Consult `<data_dir>/share/state.json` `borrowed[share_id]` for updated host (e.g. after move)
-  // or when `config.json` omitted `share.host`.
-  let state = copilot_json_file(read_file, nodepath::join(sep, [data_dir, "share", "state.json"]))
-  match base_codec::json_get(state, "borrowed") {
-    Some(borrowed_obj) => match base_codec::json_get(borrowed_obj, share_id) {
-      Some(had) => {
-        let state_host = json_str_field(had, "host")
-        if state_host.length() > 0 {
-          host = state_host
-        }
-      }
-      None => ()
-    }
-    None => ()
-  }
-  if host.length() == 0 {
-    return None
+  let host = match profile.share_host {
+    Some(h) => if h.length() > 0 { h } else { return None }
+    None => return None
   }
   Some(ShareLendTarget::{ host: host, share_id: share_id })
 }
@@ -315,6 +327,14 @@ pub fn share_lend_authorize_host(
     // Never onward-lend a borrowed profile or a disabled profile.
     if json_bool_field(share, "borrowed") || !json_bool_field(p, "enabled", true) {
       return Err(SHARE_NOT_SHARED)
+    }
+    // P2-6: Refuse lending while the profile is being moved to another station (`share/state.json` `moved[id]`).
+    let share_state = copilot_json_file(fs.read_file, nodepath::join(fs.sep, [dir, "share", "state.json"]))
+    match base_codec::json_get(share_state, "moved") {
+      Some(moved_obj) => if base_codec::json_get(moved_obj, id).is_some() {
+        return Err(SHARE_MOVING)
+      }
+      None => ()
     }
     // Check `allow` / `allowAuto` (1:1 with Node `mayUse` / `autoAllow`).
     let allow = base_codec::json_get(share, "allow")
@@ -395,7 +415,7 @@ pub fn share_lend_read_host_credential(
     } else if rt == "codex" {
       nodepath::join(fs.sep, [homedir, ".codex"])
     } else {
-      homedir
+      nodepath::join(fs.sep, [dir, "homes", local_id])
     }
   } else {
     nodepath::join(fs.sep, [dir, "homes", local_id])
@@ -420,11 +440,14 @@ pub fn share_lend_read_host_credential(
       return Err(SHARE_LOGIN_OVER + "no Claude credentials found")
     }
     let expires_at = json_int64_field(oauth, "expiresAt")
+    // P1-4: Never emit `LOGIN_OVER` when the host's token is merely rejected or nearing expiry
+    // (that would permanently mark the borrowed profile expired on Node borrowers via `overThere`);
+    // return a transient refusal so borrowers retry or degrade cleanly.
     if rejected.length() > 0 && rejected == token {
-      return Err(SHARE_LOGIN_OVER + "the Claude login here was rejected")
+      return Err("the Claude login here was rejected and has not been renewed yet")
     }
     if expires_at > 0L && expires_at - now_ms < SHARE_CLAUDE_MIN_MS {
-      return Err(SHARE_LOGIN_OVER + "the Claude login here has expired")
+      return Err("the Claude login here runs out soon and cannot be renewed now")
     }
     return Ok(base_codec::json_obj([
       ("runtime", base_codec::json_str("claude")),
@@ -530,6 +553,45 @@ pub fn share_lend_read_host_credential(
   Err("only a subscription is lent")
 }
 
+/// Pure roster-aware host authorization for `share.lend` (testable without live daemon state).
+pub fn share_lend_host_authorize_with_roster(
+  roster : station_mesh::CloudRoster,
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  home_ws : String,
+  auto_peers : Map[String, Bool],
+  peer : String,
+  ws : String,
+  id : String,
+) -> Result[base_codec::Json, String] {
+  if !roster.peers_current {
+    return Err(SHARE_STATIONS_UNKNOWN)
+  }
+  let tried : Array[String] = [ws]
+  let full = roster.full_memberships()
+  for i in 0..<full.length() {
+    if full[i].workspace != ws {
+      tried.push(full[i].workspace)
+    }
+  }
+  let mut refusal = SHARE_NOT_THERE
+  for i in 0..<tried.length() {
+    let w = tried[i]
+    match roster.membership(w) {
+      Some(m) => if m.is_rig_here || !station_mesh::CloudRoster::has_peer(m, peer) { continue }
+      None => continue
+    }
+    match share_lend_authorize_host(fs, data_dir, home_ws, auto_peers, peer, w, id) {
+      Ok(p) => return Ok(p)
+      Err(e) => if e != SHARE_NOT_THERE {
+        refusal = e
+        break
+      }
+    }
+  }
+  Err(refusal)
+}
+
 /// Live inbound `share.lend` peer RPC handler wired in `whole_daemon.pion`.
 fn share_lend_host_handle(
   ctx : DaemonCtx,
@@ -546,46 +608,20 @@ fn share_lend_host_handle(
     ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(SHARE_NOT_SHARED, v2), None, v2, front)
     return
   }
-  if !roster.peers_current {
-    ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(SHARE_STATIONS_UNKNOWN, v2), None, v2, front)
-    return
-  }
   let id = json_str_field(auth.env.request, "id")
   let rejected = json_str_field(auth.env.request, "rejected")
-  let peer = auth.remote_id
-  let ws = auth.env.workspace
-  let tried : Array[String] = [ws]
-  let full = roster.full_memberships()
-  for i in 0..<full.length() {
-    if full[i].workspace != ws {
-      tried.push(full[i].workspace)
-    }
-  }
-  let mut refusal = SHARE_NOT_THERE
-  let mut matched_profile : Option[base_codec::Json] = None
-  for i in 0..<tried.length() {
-    let w = tried[i]
-    match roster.membership(w) {
-      Some(m) => if m.is_rig_here || !station_mesh::CloudRoster::has_peer(m, peer) { continue }
-      None => continue
-    }
-    match share_lend_authorize_host(core.agents.jobs.fs, core.config.data_dir, core.config.home_workspace, st.copilot.auto_peers, peer, w, id) {
-      Ok(p) => {
-        matched_profile = Some(p)
-        break
-      }
-      Err(e) => {
-        // Specific refusals (`NOT_FOR_IT`, `NOT_SHARED`, `AUTO_UNKNOWN`, non-subscription) take precedence over `NOT_THERE`.
-        if e != SHARE_NOT_THERE {
-          refusal = e
-          break
-        }
-      }
-    }
-  }
-  let reply_res : Result[base_codec::Json, String] = match matched_profile {
-    Some(p) => share_lend_read_host_credential(core.agents.jobs.fs, core.config.data_dir, station_sys::homedir(), p, rejected, now_w)
-    None => Err(refusal)
+  let reply_res : Result[base_codec::Json, String] = match share_lend_host_authorize_with_roster(
+    roster,
+    core.agents.jobs.fs,
+    core.config.data_dir,
+    core.config.home_workspace,
+    st.copilot.auto_peers,
+    auth.remote_id,
+    auth.env.workspace,
+    id,
+  ) {
+    Ok(p) => share_lend_read_host_credential(core.agents.jobs.fs, core.config.data_dir, station_sys::homedir(), p, rejected, now_w)
+    Err(e) => Err(e)
   }
   let bytes = match reply_res {
     Ok(v) => station_mesh::encode_peer_answer_ok(v, false, v2)
@@ -614,7 +650,8 @@ pub fn share_lend_local_reusable(
     station_drivers::RuntimeKind::Claude => match lent_claude.get(profile.id) {
       Some(c) => {
         let not_rej = rejected.length() == 0 || c.token != rejected
-        let fresh = c.expires_at_ms == 0L || c.expires_at_ms - now_ms >= SHARE_CLAUDE_KEEP_MS
+        // P1-1: `expires_at_ms == 0L` is ALWAYS treated as expired (never cached indefinitely).
+        let fresh = c.expires_at_ms > 0L && c.expires_at_ms - now_ms >= SHARE_CLAUDE_KEEP_MS
         if c.token.length() > 0 && not_rej && fresh {
           Some(Some(c.token))
         } else {
@@ -666,6 +703,7 @@ pub fn apply_share_lend_reply(
   sep : String,
   now_ms : Int64,
   rejected : String = "",
+  host : String = "",
 ) -> Result[Option[String], String] {
   match answer {
     Ok(got) => match rt_kind {
@@ -675,7 +713,15 @@ pub fn apply_share_lend_reply(
           return Err("the host lent no Claude token")
         }
         let exp = json_int64_field(got, "expiresAt")
-        lent_claude.set(profile.id, LentClaudeToken::{ token: tok, expires_at_ms: exp, share_id: share_id })
+        let eff_host = if host.length() > 0 {
+          host
+        } else {
+          match profile.share_host {
+            Some(h) => h
+            None => ""
+          }
+        }
+        lent_claude.set(profile.id, LentClaudeToken::{ token: tok, expires_at_ms: exp, share_id: share_id, host: eff_host })
         Ok(Some(tok))
       }
       station_drivers::RuntimeKind::Codex => {

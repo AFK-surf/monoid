@@ -995,6 +995,7 @@ pub enum ParsedAgentEvent {
   CodexTurnStarted(String)
   CodexCompactAck(String)
   CodexCompactError(String, String)
+  ClaudeOAuthRefresh(String)
   TurnCompleted(Option[String], Option[ParsedUsage])
   TurnFailed(String, Option[ParsedUsage])
   TurnAborted
@@ -1359,6 +1360,23 @@ pub fn parse_agent_stdout_line(
       None => ()
     }
     return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "control_request" {
+    let req_id = match base_codec::json_get(j, "request_id") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let sub = match base_codec::json_get(j, "request") {
+      Some(req_obj) => match base_codec::json_get(req_obj, "subtype") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      None => ""
+    }
+    if sub == "oauth_token_refresh" && req_id.length() > 0 {
+      return ParsedAgentEvent::ClaudeOAuthRefresh(req_id)
+    }
+    return ParsedAgentEvent::Ignore
   }
   if ev_type == "stream_event" {
     return ParsedAgentEvent::LiveActivity
@@ -1952,6 +1970,22 @@ struct LiveRunnerSession {
   mut prompt_write_pending : Bool
   mut pending_end_turn : Option[PendingEndTurn]
   mut adopted_db_out : Int64
+  mut last_oauth_token : Option[String]
+}
+
+/// Active in-flight `share.lend` RPC gate tracked per session so `stop_session`, archive,
+/// `prepare_handover` / `detach_all_for_handover`, and `stop_all_on_shutdown` can cancel the
+/// outbound peer RPC cleanly and carry the unsent prompt across handover without loss.
+pub struct PendingShareLend {
+  pub mut ask_id : Int64
+  pub session_key : String
+  pub runtime_str : String
+  pub prompt_text : String
+  pub is_internal : Bool
+  pub turn_kind : String
+  pub handed : Array[(Int64, Int64, Bool)]
+  pub mut cancelled : Bool
+  pub fail_fn : (String) -> Unit
 }
 
 /// Queued prompt carried across a `SIGUSR2` hot handover when an in-flight compaction is
@@ -1998,7 +2032,7 @@ pub struct LiveRunnerManager {
   draining_stopping_ids : Map[String, Bool]
   draining_stop_sessions : Map[String, String]
   lent_claude : Map[String, LentClaudeToken]
-  pending_lends : Map[String, Bool]
+  pending_lends : Map[String, PendingShareLend]
   mut handover_state_path : Option[String]
   mut handover_state_dirty : Bool
   reprompt_restarts : Map[String, Int]
@@ -2035,18 +2069,120 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
   }
 }
 
-pub fn LiveRunnerManager::forget_lent_claude_by_share(self : LiveRunnerManager, share_id : String) -> Unit {
-  if share_id.length() == 0 {
+/// P2-4: Evict cached borrowed Claude tokens ONLY when `host == auth.remote_id` and `share_id` match.
+pub fn LiveRunnerManager::forget_lent_claude_by_share(
+  self : LiveRunnerManager,
+  host : String,
+  share_id : String,
+) -> Unit {
+  if host.length() == 0 || share_id.length() == 0 {
     return
   }
   let keys = self.lent_claude.keys()
   for i in 0..<keys.length() {
     let k = keys[i]
     match self.lent_claude.get(k) {
-      Some(tok) => if tok.share_id == share_id { self.lent_claude.remove(k) }
+      Some(tok) => if tok.host == host && tok.share_id == share_id {
+        self.lent_claude.remove(k)
+      }
       None => ()
     }
   }
+}
+
+/// P2-1: Effective concurrent runner slot count including in-flight `share.lend` gates.
+pub fn LiveRunnerManager::effective_active_count(self : LiveRunnerManager) -> Int {
+  self.active_count() + self.pending_lends.length()
+}
+
+/// P1-3: Cancel a session's in-flight `share.lend` RPC via `cancel_rpc_fn`.
+/// Returns `true` if an in-flight lend was present and cancelled.
+pub fn LiveRunnerManager::cancel_pending_lend_with(
+  self : LiveRunnerManager,
+  session_key : String,
+  reason : String,
+  invoke_fail : Bool,
+  cancel_rpc_fn : (Int64) -> Bool,
+) -> Bool {
+  match self.pending_lends.get(session_key) {
+    Some(pl) => {
+      pl.cancelled = true
+      self.pending_lends.remove(session_key)
+      let _ = cancel_rpc_fn(pl.ask_id)
+      if invoke_fail {
+        (pl.fail_fn)(reason)
+      }
+      true
+    }
+    None => false
+  }
+}
+
+pub fn LiveRunnerManager::cancel_pending_lend(
+  self : LiveRunnerManager,
+  ctx : DaemonCtx,
+  session_key : String,
+  reason : String,
+  invoke_fail : Bool,
+) -> Bool {
+  self.cancel_pending_lend_with(session_key, reason, invoke_fail, fn(aid : Int64) -> Bool {
+    ctx.cancel_peer_rpc(aid)
+  })
+}
+
+/// P1-3 + P2-2: Carry all in-flight `pending_lends` prompts into `self.pending_prompts` for
+/// `SIGUSR2` hot handover and cancel their outbound peer RPCs without failing the turn.
+pub fn LiveRunnerManager::carry_pending_lends_for_handover_with(
+  self : LiveRunnerManager,
+  cancel_rpc_fn : (Int64) -> Bool,
+  nonce : String,
+) -> Int {
+  let keys = self.pending_lends.keys()
+  let mut carried = 0
+  for i in 0..<keys.length() {
+    let skey = keys[i]
+    match self.pending_lends.get(skey) {
+      Some(pl) => {
+        pl.cancelled = true
+        self.pending_lends.remove(skey)
+        let _ = cancel_rpc_fn(pl.ask_id)
+        if pl.prompt_text.length() > 0 {
+          let cid = skey + ":lend:" + nonce + ":" + self.next_prompt_carry_seq.to_string()
+          self.next_prompt_carry_seq = self.next_prompt_carry_seq + 1
+          self.pending_prompts.push(CarriedHandoverPrompt::{
+            id: cid,
+            session_key: skey,
+            runtime: pl.runtime_str,
+            text: pl.prompt_text,
+            is_internal: pl.is_internal,
+            kind: pl.turn_kind,
+            handed: pl.handed,
+          })
+          self.handover_state_dirty = true
+          carried = carried + 1
+        }
+      }
+      None => ()
+    }
+  }
+  carried
+}
+
+/// P1-3: Cancel all in-flight `pending_lends` on full shutdown.
+pub fn LiveRunnerManager::cancel_all_pending_lends_with(
+  self : LiveRunnerManager,
+  reason : String,
+  invoke_fail : Bool,
+  cancel_rpc_fn : (Int64) -> Bool,
+) -> Int {
+  let keys = self.pending_lends.keys()
+  let mut count = 0
+  for i in 0..<keys.length() {
+    if self.cancel_pending_lend_with(keys[i], reason, invoke_fail, cancel_rpc_fn) {
+      count = count + 1
+    }
+  }
+  count
 }
 
 pub fn LiveRunnerManager::set_handover_state_path(self : LiveRunnerManager, path : String) -> Unit {
@@ -4872,6 +5008,9 @@ fn live_runner_handle_agent_line(
             sess.runtime_session_id = Some(sid)
             live_runner_record_runtime_session_id(core, sess.session_key, sess.runtime_str, sid, wall_ms)
           }
+          ParsedAgentEvent::ClaudeOAuthRefresh(req_id) => {
+            live_runner_handle_claude_oauth_refresh(mgr, ctx, core, sess, req_id)
+          }
           _ => ()
         }
         return
@@ -4896,6 +5035,9 @@ fn live_runner_handle_agent_line(
     ParsedAgentEvent::LiveActivity => ()
     ParsedAgentEvent::CodexCompactAck(_) => ()
     ParsedAgentEvent::CodexCompactError(_, _) => ()
+    ParsedAgentEvent::ClaudeOAuthRefresh(req_id) => {
+      live_runner_handle_claude_oauth_refresh(mgr, ctx, core, sess, req_id)
+    }
     ParsedAgentEvent::SessionId(sid) => {
       sess.runtime_session_id = Some(sid)
       live_runner_record_runtime_session_id(core, sess.session_key, sess.runtime_str, sid, wall_ms)
@@ -5544,6 +5686,7 @@ pub fn LiveRunnerManager::adopt_live_runner_outcome(
     prompt_write_pending: false,
     pending_end_turn: None,
     adopted_db_out: 0L,
+    last_oauth_token: None,
   }
   let outcome = self.register_adopted_runner_with(ctx.mux_role, rinfo, sess, unauthorized_stop)
   match outcome {
@@ -5582,6 +5725,105 @@ pub fn LiveRunnerManager::adopt_live_runner(
 
 /// Pumps `actor.started_prompts` and active `ActorWork::Steer` items across all Hub actors,
 /// spawning `stillfail-runner` processes on demand and writing prompt/steer frames.
+/// P1-1: Handle an in-flight Claude Code `oauth_token_refresh` `control_request` by requesting a
+/// fresh token via `share.lend` with `rejected = sess.last_oauth_token` (30s bounded timeout)
+/// and writing the `control_response` frame back to the running Claude process.
+fn live_runner_handle_claude_oauth_refresh(
+  mgr : LiveRunnerManager,
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  sess : LiveRunnerSession,
+  req_id : String,
+) -> Unit {
+  let send_reply = fn(tok_opt : Option[String]) -> Unit {
+    if sess.stopping || sess.detached_for_handover || sess.runner_exited {
+      return
+    }
+    let sock_id = live_runner_sock_of(sess.phase)
+    if sock_id < 0L {
+      return
+    }
+    let frame = encode_claude_oauth_refresh_response(req_id, tok_opt)
+    let _ = live_runner_send_sess(ctx, sess, sock_id, station_drivers::encode_runner_write(frame))
+  }
+  let live_cfg = live_config_raw(core, ctx.cfg_raw)
+  let wall_now = host_shim::wall_ms()
+  let prof = match resolve_authorized_profile(
+    live_cfg,
+    sess.profile_id,
+    station_drivers::RuntimeKind::Claude,
+    sess.ws,
+    core.config.home_workspace,
+    ctx.data,
+    ctx.sep,
+    model=sess.model_opt,
+    now_ms=wall_now,
+  ) {
+    Ok(p) => p
+    Err(_) => {
+      send_reply(None)
+      return
+    }
+  }
+  let target = match resolve_share_lend_target(prof, station_drivers::RuntimeKind::Claude) {
+    Some(t) => t
+    None => {
+      send_reply(None)
+      return
+    }
+  }
+  let prev_tok = match sess.last_oauth_token {
+    Some(t) => t
+    None => match mgr.lent_claude.get(prof.id) {
+      Some(c) => c.token
+      None => ""
+    }
+  }
+  let req_fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("share.lend")),
+    ("id", base_codec::json_str(target.share_id)),
+  ]
+  if prev_tok.length() > 0 {
+    req_fields.push(("rejected", base_codec::json_str(prev_tok)))
+  }
+  let lend_req = base_codec::json_obj(req_fields)
+  let write_priv = fn(p : String, data : Bytes) -> Bool {
+    station_sys::write_file_atomic(p, data, mode=384)
+  }
+  let _ = ctx.ask_peer_rpc_cancellable(
+    target.host,
+    sess.ws,
+    lend_req,
+    fn(answer : Result[base_codec::Json, String]) -> Unit {
+      if !core.ready || core.shut_down || sess.stopping || sess.detached_for_handover || sess.runner_exited {
+        return
+      }
+      let now_reply = host_shim::wall_ms()
+      match apply_share_lend_reply(
+        prof,
+        station_drivers::RuntimeKind::Claude,
+        target.share_id,
+        answer,
+        mgr.lent_claude,
+        core.agents.jobs.fs.read_file,
+        station_sys::mkdir_p,
+        write_priv,
+        ctx.sep,
+        now_reply,
+        rejected=prev_tok,
+        host=target.host,
+      ) {
+        Ok(Some(new_tok)) if new_tok.length() > 0 && new_tok != prev_tok => {
+          sess.last_oauth_token = Some(new_tok)
+          send_reply(Some(new_tok))
+        }
+        _ => send_reply(None)
+      }
+    },
+    SHARE_LEND_TIMEOUT_MS,
+  )
+}
+
 pub fn LiveRunnerManager::pump(
   self : LiveRunnerManager,
   ctx : DaemonCtx,
@@ -5600,7 +5842,11 @@ pub fn LiveRunnerManager::pump(
       Some(a) => a
       None => continue
     }
-    if actor.archived || actor.compacting || actor.pending_compaction is Some(_) {
+    if actor.archived {
+      let _ = self.cancel_pending_lend(ctx, key, "session archived while waiting for borrowed credential", false)
+      continue
+    }
+    if actor.compacting || actor.pending_compaction is Some(_) {
       continue
     }
     // R6/R7/R17 Invariant 2: NEVER spawn or pump a new instance while an old instance of `key` is still draining,
@@ -6023,70 +6269,194 @@ fn LiveRunnerManager::dispatch_prompt(
         actor.pump_next_prompt()
         return
       } else {
-        existing.adopted_passive_only = false
-        match live_runner_info_of(existing.phase) {
-          Some(info) => core.agents.mark_runner_launch_reused(station_whole::WholeAgents::runner_instance_id(info.id, info.runner_pid, info.started_at))
-          None => ()
+        let deliver_to_existing = fn() -> Unit {
+          existing.adopted_passive_only = false
+          match live_runner_info_of(existing.phase) {
+            Some(info) => core.agents.mark_runner_launch_reused(station_whole::WholeAgents::runner_instance_id(info.id, info.runner_pid, info.started_at))
+            None => ()
+          }
+          match existing.phase {
+            LiveRunnerPhase::Ready(_, sock_id) => {
+              // R6 Invariant 3: `turn_start` SQLite failure MUST abort (no running SSE, no prompt write!).
+              match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
+                Err(e) => {
+                  fail_before_spawn(e)
+                  return
+                }
+                Ok(_) => ()
+              }
+              live_runner_emit_session_event(core, sess_ws, session_key, true, None, wall_ms)
+              existing.current_turn_id = Some(turn_id)
+              existing.turn_started_at = wall_ms
+              existing.turn_start_out_offset = existing.acked_out
+              existing.pending_prompt = Some(enveloped_prompt)
+              existing.pending_prompt_meta = Some(WriteCommitMeta::from_delivery_meta(delivery_meta))
+              actor.has_process = true
+              if !live_runner_flush_ready(self, ctx, core, live_cfg, existing, sock_id, now_ms) {
+                if !existing.stopping {
+                  live_runner_close_sock(ctx, existing.conn_id, sock_id)
+                  existing.phase = LiveRunnerPhase::Exited
+                  self.by_conn_id.remove(existing.conn_id)
+                }
+                actor.has_process = false
+                let reason = if existing.stopping { "live policy revoked or drifted before prompt" } else { "runner write queue overflow" }
+                live_runner_finish_turn(self, ctx, core, existing, "failed", Some(reason), now_ms, wall_ms)
+              }
+              return
+            }
+            LiveRunnerPhase::Spawning(_, _, _, _, _)
+            | LiveRunnerPhase::Connecting(_)
+            | LiveRunnerPhase::AcpInit(_, _)
+            | LiveRunnerPhase::AcpOpening(_, _)
+            | LiveRunnerPhase::CodexInit(_, _)
+            | LiveRunnerPhase::CodexOpening(_, _) => {
+              match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
+                Err(e) => {
+                  fail_before_spawn(e)
+                  return
+                }
+                Ok(_) => ()
+              }
+              live_runner_emit_session_event(core, sess_ws, session_key, true, None, wall_ms)
+              existing.current_turn_id = Some(turn_id)
+              existing.turn_started_at = wall_ms
+              existing.turn_start_out_offset = existing.acked_out
+              existing.pending_prompt = Some(enveloped_prompt)
+              existing.pending_prompt_meta = Some(WriteCommitMeta::from_delivery_meta(delivery_meta))
+              return
+            }
+            LiveRunnerPhase::Stopping(_, _, _, _)
+            | LiveRunnerPhase::Exited => ()
+          }
         }
-        match existing.phase {
-          LiveRunnerPhase::Ready(_, sock_id) => {
-            // R6 Invariant 3: `turn_start` SQLite failure MUST abort (no running SSE, no prompt write!).
-            match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
-              Err(e) => {
-                fail_before_spawn(e)
-                return
-              }
-              Ok(_) => ()
+        // P1-5: When reusing a warm Codex or Agy runner on a borrowed subscription whose on-disk
+        // credential is nearing expiry (< KEEP_LENT_MS / KEEP_AGY_MS), renew via `share.lend`
+        // (0600 atomic write) BEFORE dispatching the next turn (1:1 with Node `codex.ts renewLent`).
+        let needs_warm_renew = match rt_kind {
+          station_drivers::RuntimeKind::Codex | station_drivers::RuntimeKind::Agy => match resolve_share_lend_target(profile, rt_kind) {
+            Some(target) => match share_lend_local_reusable(profile, rt_kind, self.lent_claude, core.agents.jobs.fs.read_file, ctx.sep, wall_ms) {
+              Some(_) => None
+              None => Some(target)
             }
-            live_runner_emit_session_event(core, sess_ws, session_key, true, None, wall_ms)
-            existing.current_turn_id = Some(turn_id)
-            existing.turn_started_at = wall_ms
-            existing.turn_start_out_offset = existing.acked_out
-            existing.pending_prompt = Some(enveloped_prompt)
-            existing.pending_prompt_meta = Some(WriteCommitMeta::from_delivery_meta(delivery_meta))
-            actor.has_process = true
-            if !live_runner_flush_ready(self, ctx, core, live_cfg, existing, sock_id, now_ms) {
-              if !existing.stopping {
-                live_runner_close_sock(ctx, existing.conn_id, sock_id)
-                existing.phase = LiveRunnerPhase::Exited
-                self.by_conn_id.remove(existing.conn_id)
-              }
-              actor.has_process = false
-              let reason = if existing.stopping { "refused: live policy revoked or drifted before prompt" } else { "runner write queue overflow" }
-              live_runner_finish_turn(self, ctx, core, existing, "failed", Some(reason), now_ms, wall_ms)
+            None => None
+          }
+          _ => None
+        }
+        match needs_warm_renew {
+          None => {
+            deliver_to_existing()
+            if !(existing.phase is LiveRunnerPhase::Stopping(_, _, _, _)) && !(existing.phase is LiveRunnerPhase::Exited) {
+              return
             }
+          }
+          Some(target) => {
+            let lend_req = base_codec::json_obj([
+              ("method", base_codec::json_str("share.lend")),
+              ("id", base_codec::json_str(target.share_id)),
+            ])
+            let write_priv = fn(p : String, data : Bytes) -> Bool {
+              station_sys::write_file_atomic(p, data, mode=384)
+            }
+            let pend = PendingShareLend::{
+              ask_id: 0L,
+              session_key: session_key,
+              runtime_str: row.runtime,
+              prompt_text: prompt_text,
+              is_internal: is_internal_prompt,
+              turn_kind: turn_kind,
+              handed: delivery_meta.handed,
+              cancelled: false,
+              fail_fn: fail_before_spawn,
+            }
+            let ask_id = ctx.ask_peer_rpc_cancellable(
+              target.host,
+              sess_ws,
+              lend_req,
+              fn(answer : Result[base_codec::Json, String]) -> Unit {
+                if pend.cancelled {
+                  return
+                }
+                self.pending_lends.remove(session_key)
+                if !core.ready || core.shut_down || actor.archived {
+                  return
+                }
+                let now_reply = host_shim::wall_ms()
+                // P1-3: Re-verify live policy before delivering after async `share.lend` roundtrip!
+                let cur_row = match st.get_session(session_key) {
+                  Ok(Some(r)) if r.archived_at is None => r
+                  _ => {
+                    fail_before_spawn("session removed or archived during share.lend")
+                    return
+                  }
+                }
+                let cur_cfg = live_config_raw(core, cfg_raw)
+                let fresh_pol = match resolve_session_launch_policy(
+                  cur_cfg,
+                  sys_realpath_checked,
+                  cur_row,
+                  rt_kind,
+                  core.config.home_workspace,
+                  ctx.data,
+                  ctx.sep,
+                  env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
+                  verified_legacy_ws=legacy_ws,
+                ) {
+                  Ok(fp) => fp
+                  Err(e) => {
+                    fail_before_spawn(e)
+                    return
+                  }
+                }
+                if fresh_pol.profile.id != profile.id || fresh_pol.cwd != cwd || cur_row.runtime != row.runtime {
+                  fail_before_spawn("live launch policy changed during share.lend")
+                  return
+                }
+                match apply_share_lend_reply(
+                  fresh_pol.profile,
+                  rt_kind,
+                  target.share_id,
+                  answer,
+                  self.lent_claude,
+                  core.agents.jobs.fs.read_file,
+                  station_sys::mkdir_p,
+                  write_priv,
+                  ctx.sep,
+                  now_reply,
+                  host=target.host,
+                ) {
+                  Ok(_) => {
+                    if !existing.stopping && !(existing.phase is LiveRunnerPhase::Stopping(_, _, _, _)) && !(existing.phase is LiveRunnerPhase::Exited) {
+                      deliver_to_existing()
+                    } else {
+                      // Runner exited while renewing: re-queue prompt so `pump()` spawns a fresh runner with the renewed file!
+                      if turn_kind == "resume" {
+                        actor.push_queue_with_meta(station_sessions::ActorWork::Resume(prompt_text), delivery_meta)
+                      } else if is_internal_prompt {
+                        actor.push_queue_with_meta(station_sessions::ActorWork::InternalPrompt(prompt_text), delivery_meta)
+                      } else {
+                        actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(prompt_text), delivery_meta)
+                      }
+                      actor.phase = station_sessions::ActorPhase::Idle
+                      actor.pump_next_prompt()
+                    }
+                  }
+                  Err(err_msg) => fail_before_spawn(err_msg)
+                }
+              },
+              SHARE_LEND_TIMEOUT_MS,
+            )
+            pend.ask_id = ask_id
+            self.pending_lends.set(session_key, pend)
             return
           }
-          LiveRunnerPhase::Spawning(_, _, _, _, _)
-          | LiveRunnerPhase::Connecting(_)
-          | LiveRunnerPhase::AcpInit(_, _)
-          | LiveRunnerPhase::AcpOpening(_, _)
-          | LiveRunnerPhase::CodexInit(_, _)
-          | LiveRunnerPhase::CodexOpening(_, _) => {
-            match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
-              Err(e) => {
-                fail_before_spawn(e)
-                return
-              }
-              Ok(_) => ()
-            }
-            live_runner_emit_session_event(core, sess_ws, session_key, true, None, wall_ms)
-            existing.current_turn_id = Some(turn_id)
-            existing.turn_started_at = wall_ms
-            existing.turn_start_out_offset = existing.acked_out
-            existing.pending_prompt = Some(enveloped_prompt)
-            existing.pending_prompt_meta = Some(WriteCommitMeta::from_delivery_meta(delivery_meta))
-            return
-          }
-          LiveRunnerPhase::Stopping(_, _, _, _)
-          | LiveRunnerPhase::Exited => ()
         }
       }
     }
     None => ()
   }
 
-  if self.active_count() >= LIVE_RUNNER_MAX_CONCURRENT {
+  // P2-1: Count in-flight `pending_lends` toward `LIVE_RUNNER_MAX_CONCURRENT`.
+  if self.effective_active_count() >= LIVE_RUNNER_MAX_CONCURRENT {
     fail_before_spawn("max concurrent live runners reached")
     return
   }
@@ -6306,6 +6676,7 @@ fn LiveRunnerManager::dispatch_prompt(
           prompt_write_pending: false,
           pending_end_turn: None,
           adopted_db_out: 0L,
+          last_oauth_token: external_token,
         }
         self.sessions.set(session_key, sess)
         self.by_conn_id.set(cid, session_key)
@@ -6317,13 +6688,12 @@ fn LiveRunnerManager::dispatch_prompt(
   }
 
   // Wave 17H: Borrowed subscription credential gate (`share.lend`) before spawning Claude/Codex/Agy runners.
-  match resolve_share_lend_target(profile, rt_kind, ctx.data, ctx.sep, core.agents.jobs.fs.read_file) {
+  match resolve_share_lend_target(profile, rt_kind) {
     None => spawn_runner(None)
     Some(target) => {
       match share_lend_local_reusable(profile, rt_kind, self.lent_claude, core.agents.jobs.fs.read_file, ctx.sep, wall_ms) {
         Some(ext_tok) => spawn_runner(ext_tok)
         None => {
-          self.pending_lends.set(session_key, true)
           let lend_req = base_codec::json_obj([
             ("method", base_codec::json_str("share.lend")),
             ("id", base_codec::json_str(target.share_id)),
@@ -6331,28 +6701,82 @@ fn LiveRunnerManager::dispatch_prompt(
           let write_priv = fn(p : String, data : Bytes) -> Bool {
             station_sys::write_file_atomic(p, data, mode=384)
           }
-          ctx.ask_peer_rpc(target.host, sess_ws, lend_req, fn(answer : Result[base_codec::Json, String]) -> Unit {
-            self.pending_lends.remove(session_key)
-            if !core.ready || core.shut_down || actor.archived {
-              return
-            }
-            let now_reply = host_shim::wall_ms()
-            match apply_share_lend_reply(
-              profile,
-              rt_kind,
-              target.share_id,
-              answer,
-              self.lent_claude,
-              core.agents.jobs.fs.read_file,
-              station_sys::mkdir_p,
-              write_priv,
-              ctx.sep,
-              now_reply,
-            ) {
-              Ok(ext_tok) => spawn_runner(ext_tok)
-              Err(err_msg) => fail_before_spawn(err_msg)
-            }
-          })
+          let pend = PendingShareLend::{
+            ask_id: 0L,
+            session_key: session_key,
+            runtime_str: row.runtime,
+            prompt_text: prompt_text,
+            is_internal: is_internal_prompt,
+            turn_kind: turn_kind,
+            handed: delivery_meta.handed,
+            cancelled: false,
+            fail_fn: fail_before_spawn,
+          }
+          // P1-2: Bounded 30s cancellable peer RPC (`SHARE_LEND_TIMEOUT_MS`, aligned with Node `ANSWER_MS`).
+          let ask_id = ctx.ask_peer_rpc_cancellable(
+            target.host,
+            sess_ws,
+            lend_req,
+            fn(answer : Result[base_codec::Json, String]) -> Unit {
+              if pend.cancelled {
+                return
+              }
+              self.pending_lends.remove(session_key)
+              if !core.ready || core.shut_down || actor.archived {
+                return
+              }
+              // P1-3: Re-verify live launch policy against latest `config.json` & SQLite row before spawning!
+              let cur_row = match st.get_session(session_key) {
+                Ok(Some(r)) if r.archived_at is None => r
+                _ => {
+                  fail_before_spawn("session removed or archived during share.lend")
+                  return
+                }
+              }
+              let cur_cfg = live_config_raw(core, cfg_raw)
+              let fresh_pol = match resolve_session_launch_policy(
+                cur_cfg,
+                sys_realpath_checked,
+                cur_row,
+                rt_kind,
+                core.config.home_workspace,
+                ctx.data,
+                ctx.sep,
+                env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
+                verified_legacy_ws=legacy_ws,
+              ) {
+                Ok(fp) => fp
+                Err(e) => {
+                  fail_before_spawn(e)
+                  return
+                }
+              }
+              if fresh_pol.profile.id != profile.id || fresh_pol.cwd != cwd || cur_row.runtime != row.runtime {
+                fail_before_spawn("live launch policy changed during share.lend")
+                return
+              }
+              let now_reply = host_shim::wall_ms()
+              match apply_share_lend_reply(
+                fresh_pol.profile,
+                rt_kind,
+                target.share_id,
+                answer,
+                self.lent_claude,
+                core.agents.jobs.fs.read_file,
+                station_sys::mkdir_p,
+                write_priv,
+                ctx.sep,
+                now_reply,
+                host=target.host,
+              ) {
+                Ok(ext_tok) => spawn_runner(ext_tok)
+                Err(err_msg) => fail_before_spawn(err_msg)
+              }
+            },
+            SHARE_LEND_TIMEOUT_MS,
+          )
+          pend.ask_id = ask_id
+          self.pending_lends.set(session_key, pend)
         }
       }
     }
@@ -7337,6 +7761,10 @@ pub fn LiveRunnerManager::stop_session(
   session_key : String,
   now_ms : Int64,
 ) -> Bool {
+  // P1-3: Cancel any in-flight `share.lend` gate before runner spawn.
+  if self.cancel_pending_lend(ctx, session_key, "stopped while borrowing subscription credential", true) {
+    return true
+  }
   let sess = match self.sessions.get(session_key) {
     Some(s) => s
     None => return false
@@ -7853,7 +8281,7 @@ pub fn LiveRunnerManager::compact_session(
   }
   let instr = build_session_launch_instructions(ctx, core, policy, row, session_key, sess_ws, row.created_by)
   let compact_ext_tok : Option[String] = match self.lent_claude.get(policy.profile.id) {
-    Some(c) => if c.token.length() > 0 && (c.expires_at_ms == 0L || c.expires_at_ms - wall_ms >= SHARE_CLAUDE_KEEP_MS) { Some(c.token) } else { None }
+    Some(c) => if c.token.length() > 0 && c.expires_at_ms > 0L && c.expires_at_ms - wall_ms >= SHARE_CLAUDE_KEEP_MS { Some(c.token) } else { None }
     None => None
   }
   let spec = match core.agents.build_driver_launch_spec(
@@ -7977,6 +8405,7 @@ pub fn LiveRunnerManager::compact_session(
         prompt_write_pending: false,
         pending_end_turn: None,
         adopted_db_out: 0L,
+        last_oauth_token: None,
       }
       self.sessions.set(session_key, sess)
       self.by_conn_id.set(cid, session_key)
@@ -9054,6 +9483,8 @@ pub fn LiveRunnerManager::prepare_handover(
     }
     Err(_) => ctx.self_pid.to_string()
   }
+  // P1-3 + P2-2: Carry all in-flight `pending_lends` prompts across handover and cancel their RPCs!
+  let _ = self.carry_pending_lends_for_handover_with(fn(aid : Int64) -> Bool { ctx.cancel_peer_rpc(aid) }, ho_nonce)
   match self.carry_compacting_actors_two_phase(
     compacting,
     fn(akey : String, actor : station_sessions::SessionActor) -> Result[Unit, String] {
@@ -9266,6 +9697,7 @@ pub fn LiveRunnerManager::detach_all_for_handover(
   _core : station_whole::WholeCore,
   _wall_ms : Int64,
 ) -> Unit {
+  let _ = self.carry_pending_lends_for_handover_with(fn(aid : Int64) -> Bool { ctx.cancel_peer_rpc(aid) }, ctx.self_pid.to_string())
   let keys = self.sessions.keys()
   for i in 0..<keys.length() {
     let skey = keys[i]
@@ -10018,6 +10450,10 @@ pub fn LiveRunnerManager::stop_all_on_shutdown(
   core : station_whole::WholeCore,
   wall_ms : Int64,
 ) -> Bool {
+  // P1-3: Cancel any in-flight `share.lend` RPCs before tearing down runners.
+  let _ = self.cancel_all_pending_lends_with("station shutting down", true, fn(aid : Int64) -> Bool {
+    ctx.cancel_peer_rpc(aid)
+  })
   let commit_turn_fn = fn(sess : LiveRunnerSession) -> Bool {
     match sess.pending_end_turn {
       Some(pend) => {

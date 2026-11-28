@@ -9329,7 +9329,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
             let changed_id = json_str_field(req, "id")
             st.copilot.forget(auth.remote_id, changed_id)
-            st.live_runners.forget_lent_claude_by_share(changed_id)
+            st.live_runners.forget_lent_claude_by_share(auth.remote_id, changed_id)
           }
           if method == "share.autoChats" || method == "share.copilotInvalidate" {
             if method == "share.autoChats" {

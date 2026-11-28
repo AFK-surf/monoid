@@ -114,10 +114,27 @@ test "W17H: share.lend host credential reading for claude, codex, agy, copilot" 
     }
     Err(e) => panic("claude lend failed: " + e)
   }
-  // Rejected token -> LOGIN_OVER
+  // P1-4: Rejected token & expiring token return transient error (NOT LOGIN_OVER!)
   match share_lend_read_host_credential(fs, "/d", "/home/u", p_cl, "sk-ant-oat01-live", now_ms) {
-    Err(e) => assert_true(is_share_login_over(e), "rejected claude token returns LOGIN_OVER: " + e)
+    Err(e) => assert_true(!is_share_login_over(e), "rejected claude token must NOT return LOGIN_OVER: " + e)
     Ok(_) => panic("rejected token must fail")
+  }
+  files.set(
+    "/d/homes/p-cl-exp/.credentials.json",
+    "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-soon\",\"expiresAt\":" +
+    (now_ms + 60000L).to_string() +
+    "}}",
+  )
+  let p_cl_exp = parse("{\"id\":\"p-cl-exp\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")
+  match share_lend_read_host_credential(fs, "/d", "/home/u", p_cl_exp, "", now_ms) {
+    Err(e) => assert_true(!is_share_login_over(e), "expiring claude token must NOT return LOGIN_OVER: " + e)
+    Ok(_) => panic("expiring token must fail")
+  }
+  // Missing credentials file DOES return LOGIN_OVER
+  let p_cl_miss = parse("{\"id\":\"p-cl-miss\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")
+  match share_lend_read_host_credential(fs, "/d", "/home/u", p_cl_miss, "", now_ms) {
+    Err(e) => assert_true(is_share_login_over(e), "missing claude credentials returns LOGIN_OVER: " + e)
+    Ok(_) => panic("missing credentials must fail")
   }
 
   // 2. Codex (strips refresh_token)
@@ -276,11 +293,137 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
   assert_true(written_acct.contains("\"email\":\"u@corp.io\""), "agy account.json has email")
   assert_true(share_lend_local_reusable(p_agy, station_drivers::RuntimeKind::Agy, lent_claude, read_fn, "/", now_ms).is_some(), "agy token reused when fresh")
 
-  // share/state.json host override
-  disk.set("/b/share/state.json", "{\"borrowed\":{\"sh-cl\":{\"host\":\"host-moved\"}}}")
-  match resolve_share_lend_target(p_cl, station_drivers::RuntimeKind::Claude, "/b", "/", read_fn) {
-    Some(t) => assert_str_eq(t.host, "host-moved")
-    None => panic("expected target")
+  // P2-3: resolve_share_lend_target strictly trusts config.json profile.share_host (ignores share/state.json host override)
+  disk.set("/b/share/state.json", "{\"borrowed\":{\"sh-cl\":{\"host\":\"evil-host\"}}}")
+  match resolve_share_lend_target(p_cl, station_drivers::RuntimeKind::Claude) {
+    Some(t) => assert_str_eq(t.host, "host-1")
+    None => panic("expected target from config.json")
+  }
+  // P2-5: resolve_share_lend_target refuses AccessKind::Env (only Subscription is lent)
+  let p_env = station_drivers::Profile::{ ..p_cl, access_kind: station_drivers::AccessKind::Env }
+  assert_true(resolve_share_lend_target(p_env, station_drivers::RuntimeKind::Claude).is_none(), "non-subscription Env profile must not trigger share.lend")
+
+  // P1-1: expires_at_ms == 0L is ALWAYS treated as expired (never reusable)
+  lent_claude.set("sh-cl", LentClaudeToken::{ token: "sk-zero", expires_at_ms: 0L, share_id: "sh-cl", host: "host-1" })
+  assert_true(
+    share_lend_local_reusable(p_cl, station_drivers::RuntimeKind::Claude, lent_claude, read_fn, "/", now_ms).is_none(),
+    "expires_at_ms == 0 must be treated as expired",
+  )
+}
+
+test "W17H R2: oauth_token_refresh framing, host-bound cache eviction, moving guard, roster authz, and async pending_lends lifecycle" {
+  // 1. P1-1: parse_agent_stdout_line recognizes control_request oauth_token_refresh & encode_claude_oauth_refresh_response formats control_response
+  match parse_agent_stdout_line(
+    station_drivers::RuntimeKind::Claude,
+    "{\"type\":\"control_request\",\"request_id\":\"req-42\",\"request\":{\"subtype\":\"oauth_token_refresh\"}}",
+  ) {
+    ParsedAgentEvent::ClaudeOAuthRefresh(rid) => assert_str_eq(rid, "req-42")
+    _ => panic("expected ClaudeOAuthRefresh")
+  }
+  let ok_resp = encode_claude_oauth_refresh_response("req-42", Some("sk-ant-new"))
+  assert_true(ok_resp.contains("\"type\":\"control_response\"") && ok_resp.contains("\"request_id\":\"req-42\"") && ok_resp.contains("\"accessToken\":\"sk-ant-new\""), "oauth refresh ok response")
+  let fail_resp = encode_claude_oauth_refresh_response("req-42", None)
+  assert_true(fail_resp.contains("\"accessToken\":null") && fail_resp.contains("\"reason\":\"refresh_failed\""), "oauth refresh fail response")
+
+  // 2. P1-2: timeout constant aligned with Node ANSWER_MS = 30_000
+  assert_true(SHARE_LEND_TIMEOUT_MS == 30000L, "SHARE_LEND_TIMEOUT_MS must be 30s")
+
+  // 3. P2-4: forget_lent_claude_by_share verifies host == auth.remote_id
+  let mgr = LiveRunnerManager::new()
+  mgr.lent_claude.set("sh-cl", LentClaudeToken::{ token: "tok-1", expires_at_ms: 9999999999999L, share_id: "sh-cl", host: "host-real" })
+  mgr.forget_lent_claude_by_share("evil-peer", "sh-cl")
+  assert_true(mgr.lent_claude.get("sh-cl").is_some(), "unrelated peer MUST NOT evict another host's cached Claude token")
+  mgr.forget_lent_claude_by_share("host-real", "sh-cl")
+  assert_true(mgr.lent_claude.get("sh-cl").is_none(), "owning host share.changed evicts cached Claude token")
+
+  // 4. P2-1 + P1-3 + P2-2: pending_lends concurrency count, stop cancellation, and handover prompt carry
+  let cancelled_ids : Array[Int64] = []
+  let failed_reasons : Array[String] = []
+  let pl1 = PendingShareLend::{
+    ask_id: 101L,
+    session_key: "s-1",
+    runtime_str: "claude",
+    prompt_text: "hello 1",
+    is_internal: false,
+    turn_kind: "prompt",
+    handed: [(1L, 1L, false)],
+    cancelled: false,
+    fail_fn: fn(r : String) -> Unit { failed_reasons.push(r) },
+  }
+  mgr.pending_lends.set("s-1", pl1)
+  assert_true(mgr.effective_active_count() == 1, "pending_lends counted in effective_active_count")
+  assert_true(
+    mgr.cancel_pending_lend_with("s-1", "stopped", true, fn(aid : Int64) -> Bool { cancelled_ids.push(aid); true }),
+    "cancel_pending_lend_with returns true",
+  )
+  assert_true(pl1.cancelled, "pending lend marked cancelled")
+  assert_true(cancelled_ids.length() == 1 && cancelled_ids[0] == 101L, "cancel_peer_rpc invoked with ask_id")
+  assert_true(failed_reasons.length() == 1 && failed_reasons[0] == "stopped", "fail_fn invoked on stop")
+  assert_true(mgr.effective_active_count() == 0, "effective_active_count returns to 0")
+
+  // Handover carries pending_lends into pending_prompts without failing the turn
+  let pl2 = PendingShareLend::{
+    ask_id: 202L,
+    session_key: "s-2",
+    runtime_str: "codex",
+    prompt_text: "carry me",
+    is_internal: false,
+    turn_kind: "prompt",
+    handed: [(2L, 5L, false)],
+    cancelled: false,
+    fail_fn: fn(r : String) -> Unit { failed_reasons.push(r) },
+  }
+  mgr.pending_lends.set("s-2", pl2)
+  let carried = mgr.carry_pending_lends_for_handover_with(fn(aid : Int64) -> Bool { cancelled_ids.push(aid); true }, "n1")
+  assert_true(carried == 1, "handover carried 1 pending lend")
+  assert_true(pl2.cancelled, "carried pending lend marked cancelled")
+  assert_true(mgr.pending_prompts.length() == 1 && mgr.pending_prompts[0].text == "carry me", "prompt preserved in pending_prompts")
+  assert_true(failed_reasons.length() == 1, "handover MUST NOT fail the carried turn")
+  assert_true(cancelled_ids.length() == 2 && cancelled_ids[1] == 202L, "handover cancelled ask_id 202")
+
+  // 5. P2-6 & P2-8: moving guard + share_lend_host_authorize_with_roster
+  let files : Map[String, String] = Map::new()
+  files.set(
+    "/d/config.json",
+    "{\"profiles\":[{\"id\":\"p-cl\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-cl\",\"allow\":[\"peer-a\"]}}]}",
+  )
+  files.set("/d/share/state.json", "{\"moved\":{\"sh-cl\":{\"to\":\"peer-b\",\"tell\":[]}}}")
+  let fs = make_mem_fs_for_lend(files)
+  let auto_peers : Map[String, Bool] = Map::new()
+  match share_lend_authorize_host(fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-cl") {
+    Err(e) => assert_str_eq(e, SHARE_MOVING)
+    Ok(_) => panic("moving profile must be refused")
+  }
+  // Remove moved marker -> test roster peers_current false vs true
+  files.set("/d/share/state.json", "{}")
+  let stale_roster = station_mesh::CloudRoster::empty()
+  match share_lend_host_authorize_with_roster(stale_roster, fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-cl") {
+    Err(e) => assert_str_eq(e, SHARE_STATIONS_UNKNOWN)
+    Ok(_) => panic("stale roster must return STATIONS_UNKNOWN")
+  }
+  let m_home = station_mesh::WorkspaceMembership::{
+    workspace: "ws-home",
+    name: "Home",
+    home: true,
+    is_rig_here: false,
+    waiting: false,
+    peers: [station_mesh::PeerInfo::{ id: "peer-a", name: "Peer A" }],
+    unprotected: [],
+    rigs: [],
+    rigs_named: [],
+  }
+  let ok_roster = station_mesh::CloudRoster::{
+    ..station_mesh::CloudRoster::empty(),
+    peers_current: true,
+    memberships: [m_home],
+  }
+  assert_true(
+    share_lend_host_authorize_with_roster(ok_roster, fs, "/d", "ws-home", auto_peers, "peer-a", "ws-home", "sh-cl").is_ok(),
+    "roster with peer-a in ws-home authorizes share.lend",
+  )
+  match share_lend_host_authorize_with_roster(ok_roster, fs, "/d", "ws-home", auto_peers, "peer-unknown", "ws-home", "sh-cl") {
+    Err(e) => assert_str_eq(e, SHARE_NOT_THERE)
+    Ok(_) => panic("peer absent from roster must be refused with NOT_THERE")
   }
 }
 
