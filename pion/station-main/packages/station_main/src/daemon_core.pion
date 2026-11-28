@@ -251,6 +251,22 @@ pub fn parse_daemon_run_args(
   Ok(DaemonRunArgs::{ app: app, data: data, port: port, launcher: launcher })
 }
 
+fn parse_sockets_json(v : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match v {
+    base_codec::Json::Arr(items) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Str(s) => if s.length() > 0 { out.push(s) }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
 pub struct ActivePeerConn {
   pub id : Int64
   pub remote_id : String
@@ -275,6 +291,7 @@ pub struct ActivePeerStream {
 pub struct ActivePeerHttpStream {
   pub stream_id : Int64
   pub conn_id : Int64
+  pub stream_index : Option[Int64]
   pub remote_id : String
   pub alpn : String
   pub is_front : Bool
@@ -428,6 +445,7 @@ pub struct FrontStreamState {
   pub mut header_done : Bool
   pub mut conn_id : Int64
   pub mut stream_id : Int64
+  pub mut stream_index : Option[Int64]
   pub mut kind : Int
   pub mut head_buf : Bytes
   pub mut frame_left : Int
@@ -867,6 +885,7 @@ pub fn authorize_peer_http_conn(
 /// collide with core mesh tokens.
 pub struct DaemonCtx {
   pub role_name : String
+  pub station_version : String
   pub args : DaemonRunArgs
   pub data : String
   pub run_dir : String
@@ -904,6 +923,8 @@ pub struct DaemonCtx {
   finish_peer_http_fn : (Int64) -> Unit
   close_peer_http_fn : (Int64) -> Unit
   stream_conn_id_fn : (Int64) -> Int64
+  stream_index_fn : (Int64) -> Option[Int64]
+  mesh_sockets_fn : () -> Array[String]
   peer_http_write_queued_bytes_fn : (Int64) -> Int
   set_stream_idle_exempt_fn : (Int64, Bool) -> Unit
   set_peer_http_read_paused_fn : (Int64, Bool) -> Unit
@@ -980,6 +1001,17 @@ pub fn DaemonCtx::set_stream_idle_exempt(self : DaemonCtx, sid : Int64, exempt :
 /// Return the parent mesh connection ID for an active full-duplex stream (or -1 if unknown).
 pub fn DaemonCtx::stream_conn_id(self : DaemonCtx, sid : Int64) -> Int64 {
   (self.stream_conn_id_fn)(sid)
+}
+
+/// Return the QUIC open index on its parent connection when provided by `front.sock` (`kbyte == 2`),
+/// where `Some(0L)` is guaranteed to be the first bidirectional stream (control stream).
+pub fn DaemonCtx::stream_index(self : DaemonCtx, sid : Int64) -> Option[Int64] {
+  (self.stream_index_fn)(sid)
+}
+
+/// Return the bound local mesh socket addresses (e.g. `["0.0.0.0:45123"]`).
+pub fn DaemonCtx::mesh_sockets(self : DaemonCtx) -> Array[String] {
+  (self.mesh_sockets_fn)()
 }
 
 /// Return the number of bytes currently queued for writing on a full-duplex stream.
@@ -1472,7 +1504,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
   cloud.peers_current = !has_origin_init || (!cloud.removed() && cloud.state is Some(_))
 
   // Mesh / front / outbound state.
+  let version_args : Array[String] = match parsed.app {
+    Some(a) => ["--app", a]
+    None => []
+  }
+  let station_version = station_ops::resolve_version(ops_fs, version_args, "", sep=sep)
   let mut mesh_ep_id : Option[Int64] = None
+  let mut mesh_sockets : Array[String] = []
   let active_conns : Map[Int64, ActivePeerConn] = Map::new()
   let active_streams : Map[Int64, ActivePeerStream] = Map::new()
   let active_peer_http_streams : Map[Int64, ActivePeerHttpStream] = Map::new()
@@ -2036,6 +2074,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     remote_id : String,
     alpn : String,
     is_front : Bool,
+    stream_index : Option[Int64],
   ) -> Bool {
     if active_peer_http_streams.contains(sid) {
       return true
@@ -2094,6 +2133,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     let st = ActivePeerHttpStream::{
       stream_id: sid,
       conn_id: conn_id,
+      stream_index: stream_index,
       remote_id: remote_id,
       alpn: alpn,
       is_front: is_front,
@@ -2339,6 +2379,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
 
   let ctx = DaemonCtx::{
     role_name: hooks.role_name,
+    station_version: station_version,
     args: parsed,
     data: data,
     run_dir: run_dir,
@@ -2401,6 +2442,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
         None => -1L
       }
     },
+    stream_index_fn: fn(sid : Int64) -> Option[Int64] {
+      match active_peer_http_streams.get(sid) {
+        Some(st) => st.stream_index
+        None => None
+      }
+    },
+    mesh_sockets_fn: fn() -> Array[String] { mesh_sockets },
     peer_http_write_queued_bytes_fn: fn(sid : Int64) -> Int {
       match active_peer_http_streams.get(sid) {
         Some(st) => st.write_queue_bytes
@@ -2435,7 +2483,16 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       }
     },
     close_mesh_conn_fn: fn(conn_id : Int64, is_front : Bool, code : Int, reason : String) -> Unit {
+      let mut was_admin = false
       if is_front {
+        match front_conns.get(conn_id) {
+          Some(fc) => {
+            if fc.alpn == station_mesh::ALPN {
+              was_admin = true
+            }
+          }
+          None => ()
+        }
         front_conns.remove(conn_id)
         match front_ctrl_id {
           Some(cid) => {
@@ -2462,8 +2519,22 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
           None => ()
         }
       } else {
+        match active_conns.get(conn_id) {
+          Some(ac) => {
+            if ac.alpn == station_mesh::ALPN {
+              was_admin = true
+            }
+          }
+          None => ()
+        }
         active_conns.remove(conn_id)
         call_envelope(mux_mesh, 0, MESH_TOK_CONN_CLOSE, conn_id, mesh_door::direct_conn_close(conn_id, code, reason))
+      }
+      if was_admin {
+        match ctx_opt {
+          Some(c) => (hooks.on_admin_conn_close)(c, conn_id)
+          None => ()
+        }
       }
     },
   }
@@ -3040,7 +3111,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       let _ = control.serving("admin", port)
       if !ready_sent {
         ready_sent = true
-        let _ = control.ready("0.1.0")
+        let _ = control.ready(station_version)
       }
       log("loopback listening on 127.0.0.1:" + port.to_string())
     }
@@ -3161,7 +3232,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     }
     if has_origin && ws_handle is None && !ws_connecting && now >= next_ws_connect_ms {
       let now_s = wall / 1000L
-      match presence.prepare_connect("0.1.0", now_s, now) {
+      match presence.prepare_connect(station_version, now_s, now) {
         Ok((ws_url, ws_headers, _prov)) => {
           ws_connecting = true
           let ws_opts = station_http::WsOpenOptions::{
@@ -3530,7 +3601,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                         let id_arg = base_codec::json_obj([("id", base_codec::json_int64(ep))])
                         // sync: read bound local iroh sockets once after bind
                         let sockets_str = match shell_client.shell_sync_json("iroh.sockets", id_arg) {
-                          Ok(sv) => base_codec::json_stringify(sv)
+                          Ok(sv) => {
+                            mesh_sockets = parse_sockets_json(sv)
+                            base_codec::json_stringify(sv)
+                          }
                           Err(_) => "[]"
                         }
                         log("mesh listening " + hooks.role_name + "=" + station_key.id + " sockets=" + sockets_str)
@@ -3664,7 +3738,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                             }
                             if sid >= 0L {
                               if conn.alpn == station_mesh::PEER_HTTP_ALPN || conn.alpn == station_mesh::ALPN {
-                                if open_peer_http_stream(sid, cid, conn.remote_id, conn.alpn, false) {
+                                if open_peer_http_stream(sid, cid, conn.remote_id, conn.alpn, false, None) {
                                   call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
                                 }
                                 return
@@ -4367,7 +4441,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                   mesh_binding = false
                                   mesh_bound = true
                                   let sockets_str = match base_codec::json_get(ok_val, "sockets") {
-                                    Some(sv) => base_codec::json_stringify(sv)
+                                    Some(sv) => {
+                                      mesh_sockets = parse_sockets_json(sv)
+                                      base_codec::json_stringify(sv)
+                                    }
                                     None => "[]"
                                   }
                                   log("mesh listening " + hooks.role_name + "=" + station_key.id + " sockets=" + sockets_str + " via=front")
@@ -4463,7 +4540,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                                     Some(pfs) => {
                                                       pfs.awaiting_accept = false
                                                       pfs.last_activity_ms = host_shim::now_ms()
-                                                      if open_peer_http_stream(psock, fconn, remote_id, alpn, true) {
+                                                      if open_peer_http_stream(psock, fconn, remote_id, alpn, true, pfs.stream_index) {
                                                         let mut still_ok = true
                                                         if pfs.payload_buf.length() > 0 {
                                                           let initial = pfs.payload_buf
@@ -4843,6 +4920,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                               header_done: false,
                               conn_id: -1L,
                               stream_id: -1L,
+                              stream_index: None,
                               kind: 0,
                               head_buf: Bytes::new(0),
                               frame_left: 0,
@@ -4916,6 +4994,11 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                               }
                               fs.conn_id = read_u64_be(fs.head_buf, 0)
                               fs.stream_id = read_u64_be(fs.head_buf, 8)
+                              fs.stream_index = if kbyte == 2 || kbyte == 3 {
+                                Some(read_u64_be(fs.head_buf, 17))
+                              } else {
+                                None
+                              }
                               fs.kind = kbyte
                               fs.header_done = true
                               data = slice_bytes_local(fs.head_buf, need_hdr, fs.head_buf.length())
@@ -4958,7 +5041,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                               match front_conns.get(fs.conn_id) {
                                 Some(c) => {
                                   if c.alpn == station_mesh::PEER_HTTP_ALPN || c.alpn == station_mesh::ALPN {
-                                    if !open_peer_http_stream(sock_id, fs.conn_id, c.remote_id, c.alpn, true) {
+                                    if !open_peer_http_stream(sock_id, fs.conn_id, c.remote_id, c.alpn, true, fs.stream_index) {
                                       return
                                     }
                                   }
