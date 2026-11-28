@@ -133,6 +133,7 @@ export function carriedOn(parent: string, id: string, current: string | null, fi
 }
 /// Packed left subagent transcripts restored aside to be checked against where they went on, at most, a `packLeft`.
 export const LEFT_UNPACK_CHECKED_PER_CALL = 4;
+const NOT_CARRIED_MOST = 4096;
 const isFile = (path: string) => lstat(path).then((s) => s.isFile(), () => false);
 
 /// Whether `path`, one of a session's transcript files, is of runtime session `id` (its own file, or a subagent's in
@@ -629,7 +630,7 @@ export class ColdRooms implements ColdStorage {
       if (st === null) {
         // (packed before a copy went on was let go instead, `carriedOn`: a few a call, each one checked once)
         const whole = carriedOn(parent, id, current, file);
-        if (whole !== null && !this.notCarried.has(`${file}\0${whole}`) && (await there(archive.packed(file)))) packedCarried.push(file);
+        if (whole !== null && !this.notCarried.has(`${file}\0${whole}`) && (await isFile(whole)) && (await there(archive.packed(file)))) packedCarried.push(file);
         continue;
       }
       // (one written since: the whole of it waits for a later round)
@@ -637,11 +638,14 @@ export class ColdRooms implements ColdStorage {
       files.push(file);
       sizes.push(st.size);
     }
+    // Deleting, not packing: also while no archived session still names it, and while the session goes on with the same
+    // runtime session it was found carried to.
+    const droppable = () => left() && !hub.store.transcriptReferenced(source.runtime, id, key) && hub.store.getSession(key)?.runtimeSessionId === current;
     let freed = 0;
     for (const [i, file] of files.entries()) {
       const whole = carriedOn(parent, id, current, file);
       if (whole !== null && (await isFile(whole))) {
-        const dropped = await archive.dropIfStartOf(file, whole, left, { program: this.packed });
+        const { dropped } = await archive.dropIfStartOf(file, whole, droppable, { program: this.packed });
         if (dropped > 0) {
           freed += dropped;
           continue;
@@ -653,9 +657,12 @@ export class ColdRooms implements ColdStorage {
     }
     for (const file of packedCarried.slice(0, LEFT_UNPACK_CHECKED_PER_CALL)) {
       const whole = carriedOn(parent, id, current, file)!;
-      const dropped = (await isFile(whole)) ? await archive.dropIfStartOf(file, whole, left, { program: this.packed }) : 0;
-      if (dropped > 0) freed += dropped;
-      else this.notCarried.add(`${file}\0${whole}`);
+      const { dropped, differs } = await archive.dropIfStartOf(file, whole, droppable, { program: this.packed });
+      freed += dropped;
+      if (differs) {
+        this.notCarried.add(`${file}\0${whole}`);
+        if (this.notCarried.size > NOT_CARRIED_MOST) this.notCarried.delete(this.notCarried.values().next().value!);
+      }
     }
     return Math.max(0, freed);
   }

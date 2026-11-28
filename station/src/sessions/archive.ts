@@ -212,20 +212,28 @@ export async function packFileIf(path: string, ready: () => boolean, opts?: Arch
 /// transcript `whole`, which holds all of it still and more: a subagent's that was carried on to the runtime session a
 /// session went on with (afresh.ts `carrySubagents`) and went on there. Packing each such copy apart instead kept one
 /// whole copy per account a chat ran through (cloned, they had shared their blocks), 1 GB for one subagent carried
-/// through 30. Checked whole, a packed copy restored aside for it; let go only while `ready`. Its bytes, or 0.
-export async function dropIfStartOf(path: string, whole: string, ready: () => boolean, opts?: ArchiveProgramOpts): Promise<number> {
+/// through 30. Checked whole, a packed copy restored aside for it; let go only while `ready`. Its bytes let go (0 when
+/// it was not), and whether it was found not to be the start of `whole`.
+export async function dropIfStartOf(
+  path: string,
+  whole: string,
+  ready: () => boolean,
+  opts?: ArchiveProgramOpts,
+): Promise<{ dropped: number; differs: boolean }> {
   const release = await fileLock(withExtension(path, "jsonl.archive-lock"));
   try {
     const raw = (await lstatOrNull(path))?.isFile() === true;
     const kept = raw ? path : packed(path);
     const size = (await lstatOrNull(kept))?.size;
-    if (size === undefined) return 0;
+    if (size === undefined) return { dropped: 0, differs: false };
     const temp = withExtension(path, "jsonl.comparing");
     try {
       if (!raw) await (opts?.program ?? packedProgram()).ask("restore", { source: kept, temp });
-      if (!(await startsWith(whole, raw ? path : temp)) || !ready()) return 0;
+      const starts = await startsWith(whole, raw ? path : temp);
+      if (starts === null) return { dropped: 0, differs: false };
+      if (!starts || !ready()) return { dropped: 0, differs: !starts };
       await unlink(kept);
-      return size;
+      return { dropped: size, differs: false };
     } finally {
       await rm(temp, { force: true });
     }
@@ -234,9 +242,14 @@ export async function dropIfStartOf(path: string, whole: string, ready: () => bo
   }
 }
 
-/// Whether file `whole` begins with all of file `start`'s bytes (read a piece at a time).
-async function startsWith(whole: string, start: string): Promise<boolean> {
-  const a = await open(whole, "r");
+/// Whether file `whole` begins with all of file `start`'s bytes (read a piece at a time); null when `whole` is gone (packed
+/// meanwhile, as archiving does).
+async function startsWith(whole: string, start: string): Promise<boolean | null> {
+  const a = await open(whole, "r").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (a === null) return null;
   try {
     const b = await open(start, "r");
     try {

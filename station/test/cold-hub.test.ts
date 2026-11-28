@@ -831,6 +831,22 @@ test("a left subagent's transcript carried on and still the start of the copy th
   await r.close();
 });
 
+test("a left subagent's transcript an archived session still names is packed, not let go", async () => {
+  const [r, cold] = coldRig();
+  const { key } = await idleSession(r);
+  const now = wall.now();
+  const { left, main, sub } = wentOn(r, key, LEFT_PACK_AFTER_MS + 60_000, now);
+  const ours = join(dirname(main), "current-runtime-session", "subagents", "agent-a1.jsonl");
+  mkdirSync(dirname(ours), { recursive: true });
+  writeFileSync(ours, readFileSync(sub, "utf8") + '{"type":"user","message":{"content":"went on"}}\n');
+  const other = await idleSession(r);
+  r.store.setRuntimeSessionId(other.key, left);
+  r.store.setArchived(other.key, true, MANUAL);
+  await cold.packLeft(key, left, now);
+  assert.ok(!existsSync(sub) && existsSync(packed(sub)), "packed, as the archived one may still read it");
+  await r.close();
+});
+
 test("a left subagent's transcript packed before is let go once found the start of where it went on", async () => {
   const [r, cold] = coldRig();
   const { key } = await idleSession(r);
