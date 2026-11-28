@@ -1,5 +1,5 @@
 // The bar every file opened shows across the window's top on a desktop:
-// a picture's, a PDF's or code's preview (the app's FilePreview), a text read (reader.mbt), a film played (player.mbt). Always there, along the window's top, 45 high: the way back on the left (where to, by name), the
+// a picture's, a PDF's or code's preview (the app's FilePreview), a text read (reader.mbt), a film played (player.mbt). Always there, along the window's top, 45 high: the icon-only circular way back on the left (destination in its accessible label and tooltip), the
 // file's name and a line about it in the middle, its tools on the right as icons, download last. Its ground is the
 // file's (the paper under a text) at 82% over a 20 blur, saturated, a line of its own under it at 70%; it drags the
 // window, clear of the window's buttons where they are in the app's top row. Gone up out of the way (a picture left
