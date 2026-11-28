@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e144b0647](https://github.com/AFK-surf/monoid/commit/e144b0647c85456c411336f65692397e87e4426a) fix(pion-station): adopt Node mirror manifests and | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
 | [5e4c0c8cf](https://github.com/AFK-surf/monoid/commit/5e4c0c8cfb37328155d85b6f9e5d67637ec759ac) fix(ui): render viewer_bar_node back button as an  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
 | [ad6a38b31](https://github.com/AFK-surf/monoid/commit/ad6a38b3190718d67b32a3650d9451dbe7e43f03) fix(mbui): cancel sent-unseen probe and clear pend | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
 | [71f89c31b](https://github.com/AFK-surf/monoid/commit/71f89c31bb4767b7aef7643efe29ad25f277cce9) feat(mbui,core): reveal downloaded files in folder | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.88 | 69.36 | 105.37 | 131.89 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [269c4cba6](https://github.com/AFK-surf/monoid/commit/269c4cba638fbfdaa84cbe18f129aaccf48c7265) fix(ci): strip blank-line Co-authored-by footer in | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [ea56d045a](https://github.com/AFK-surf/monoid/commit/ea56d045a4bcdd8950b5a445dc17d3d004dd2e24) perf(core): batch existing thread reads in Session | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 | [4ee46737d](https://github.com/AFK-surf/monoid/commit/4ee46737d0e6135701ee52deb16676ca6d5d7a37) fix(station): clone carried subagent transcripts i | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
-| [96aa3efa5](https://github.com/AFK-surf/monoid/commit/96aa3efa50a270159dde58e467fc564fd3e1ab46) refactor(mbui): annotate closure param in stillfai | 2.75 | 3.72 | 15.44 | 38.53 | 59.59 | 33.77 | 69.06 | 103.65 | 129.04 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e144b0647](https://github.com/AFK-surf/monoid/commit/e144b0647c85456c411336f65692397e87e4426a) fix(pion-station): adopt Node mirror manifests and | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.07 |
 | [5e4c0c8cf](https://github.com/AFK-surf/monoid/commit/5e4c0c8cfb37328155d85b6f9e5d67637ec759ac) fix(ui): render viewer_bar_node back button as an  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.75 |
 | [ad6a38b31](https://github.com/AFK-surf/monoid/commit/ad6a38b3190718d67b32a3650d9451dbe7e43f03) fix(mbui): cancel sent-unseen probe and clear pend | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.13 |
 | [71f89c31b](https://github.com/AFK-surf/monoid/commit/71f89c31bb4767b7aef7643efe29ad25f277cce9) feat(mbui,core): reveal downloaded files in folder | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.67 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [269c4cba6](https://github.com/AFK-surf/monoid/commit/269c4cba638fbfdaa84cbe18f129aaccf48c7265) fix(ci): strip blank-line Co-authored-by footer in | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.49 |
 | [ea56d045a](https://github.com/AFK-surf/monoid/commit/ea56d045a4bcdd8950b5a445dc17d3d004dd2e24) perf(core): batch existing thread reads in Session | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.49 |
 | [4ee46737d](https://github.com/AFK-surf/monoid/commit/4ee46737d0e6135701ee52deb16676ca6d5d7a37) fix(station): clone carried subagent transcripts i | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.62 |
-| [96aa3efa5](https://github.com/AFK-surf/monoid/commit/96aa3efa50a270159dde58e467fc564fd3e1ab46) refactor(mbui): annotate closure param in stillfai | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.89 |
