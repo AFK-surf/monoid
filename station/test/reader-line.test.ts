@@ -319,3 +319,30 @@ test("changed sharedChats is interactive while legacy changed chats, sessions an
   }
   assert.equal(Atomics.load(state, 0), 7);
 });
+
+test("the mesh's scope directory is read beside a slow statistics read, before a bulk read waiting", { timeout: 30_000 }, async () => {
+  const { readers, state, args, started, open } = gated(2);
+  // Another station's statistics read holds one reader, a usage read waits for the one left.
+  const asked = [readers.read("outflowUsage", args(true), "en"), readers.read("usage", args(true), "en")];
+  try {
+    await started(1);
+    assert.equal(await readers.read("internalMeshControl", args(false), "en"), "{}");
+    assert.equal(Atomics.load(state, 0), 2, "the usage read waiting still waits");
+  } finally {
+    const settled = await open(asked);
+    assert.ok(settled.every((s) => s.status === "fulfilled"));
+  }
+});
+
+test("this station's statistics read for its Comma connect, in the background, leaves a reader for a bulk read", { timeout: 30_000 }, async () => {
+  const { readers, state, args, started, open } = gated(2);
+  const asked = [readers.read("outflowUsage", args(true), "en", { background: true })];
+  try {
+    await started(1);
+    assert.equal(await readers.read("usage", args(false), "en"), "{}");
+    assert.equal(Atomics.load(state, 0), 2, "the usage read ran beside the statistics read");
+  } finally {
+    const settled = await open(asked);
+    assert.ok(settled.every((s) => s.status === "fulfilled"));
+  }
+});
