@@ -26,6 +26,7 @@ pub fn confirm_node(
   warning? : String = "",
   facts? : Array[(String, String)] = [],
   body? : (@view.View) -> Unit,
+  disabled? : () -> Bool = fn() { false },
   shown? : () -> Unit = fn() {  },
   gone? : () -> Unit = fn() {  },
   dims? : () -> Bool = fn() { true },
@@ -33,7 +34,7 @@ pub fn confirm_node(
 ) -> Unit {
   // (a press outside an alert does not close it: confirm_dialog's outside=false)
   dialog_layer_node(parent, open, cancel, shown~, gone~, dims~, covered~, fn(across, layer, look, veil) {
-    confirm_panel(across, layer, look, veil, title, words, warning, facts, body, action, danger, cancel, confirm) |> ignore
+    confirm_panel(across, layer, look, veil, title, words, warning, facts, body, action, danger, cancel, confirm, disabled) |> ignore
     // (the focus on its own ground as it opens, as confirm_dialog's (an overlay that traps it, with no stop of its own:
     // the layer's own), Space doing nothing there, Enter its default's: its action unless `danger`; back to what had it
     // as it goes)
@@ -239,6 +240,7 @@ fn confirm_panel(
   danger : Bool,
   cancel : () -> Unit,
   confirm : () -> Unit,
+  disabled : () -> Bool,
   loc~ : SourceLoc,
 ) -> @view.View {
   let theme : () -> @ui.Theme = fn() { @ui.tree_theme() }
@@ -337,10 +339,10 @@ fn confirm_panel(
       let no = button_node(f, fn() { t("common.cancel") }, cancel, tone=Ghost)
       // (its action the default where it can be undone: Enter that nothing with the focus takes does it; one that cannot
       // be undone none, so that Enter never does it: the owner, 2026-11-16, after Apple's)
-      button_node(f, action, confirm, tone=if danger { DangerSolid } else { Primary }, default_on?=if danger {
+      button_node(f, action, confirm, tone=if danger { DangerSolid } else { Primary }, disabled~, default_on?=if danger {
         None
       } else {
-        Some(fn() { true })
+        Some(fn() { !disabled() })
       })
       |> ignore
       cancel_at.val = Some(no)
@@ -472,6 +474,38 @@ pub fn dialog_facts_card_node(
       card.min_height(Is(Some(dialog_card_corner * 2.0))) |> ignore
     }
     dialog_facts_rows_node(loc~, card, shown)
+  })
+  |> ignore
+}
+
+///|
+/// A quiet concentric row group card (`panel_card_group` + `panel_card_rows` + `dialog_card_corner` + `on_card_lent`)
+/// for interactive rows inside a confirm dialog or sheet `body` (e.g. `choice_row_node`), matching
+/// `dialog_facts_card_node` horizontally (`inset_out=false` inside `confirm`'s `body` wrapper) and preserving
+/// concentric row hover corners on both phone sheets and desktop dialogs.
+#callsite(autofill(loc))
+pub fn dialog_group_node(
+  parent : @view.View,
+  rows : (@view.View) -> Unit,
+  inset_out? : Bool = true,
+  loc~ : SourceLoc,
+) -> Unit {
+  let at = part_of(parent)
+  parent.box(made_for=loc, fn(k) {
+    style_node(k, fn() {
+      if inset_out {
+        panel_card_group.then(panel_card_rows).then(panel_card_out_node(k))
+      } else {
+        panel_card_group.then(panel_card_rows)
+      }
+    })
+    k
+    .lends(on_card_lent, true)
+    .lends(part_at, { ..at, list: at.look is Wide, card: false })
+    .lends(panel_in_lent, { ..panel_in_of(k), small: false, sides: panel_card_in, words: 0.0 })
+    |> ignore
+    corner_card_node(k, fn() { dialog_card_corner }, inset=fn() { corner_inset })
+    rows(k)
   })
   |> ignore
 }

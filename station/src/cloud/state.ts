@@ -14,8 +14,9 @@ import { createHash } from "node:crypto";
 import { type Entry, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, lockChain, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
-import { PersonChains } from "../mesh/person-chains.ts";
+import { PersonChains, subOf as personSubOf } from "../mesh/person-chains.ts";
 import { SeenDevices } from "../mesh/seen-devices.ts";
+import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
 import { type VaultsHeld, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
 import { type Provider, providerOf } from "./provider.ts";
 
@@ -175,6 +176,13 @@ export function personChainsOf(cloud: Cloud): PersonChains {
   let c = personChains.get(cloud);
   if (c === undefined) {
     personChains.set(cloud, (c = new PersonChains(cloud.data === undefined ? null : join(meshDir(cloud.data), "person-chains.json"))));
+    c.watch((genesis) => {
+      const kept = c!.kept(genesis);
+      const sub = kept ? personSubOf(kept) : null;
+      if (sub !== null) void deviceKeysOf(cloud).clearSub(sub).catch((error) => {
+        log.warn("lock", "could not clear TOFU device keys after personal lock was recorded", { sub, error: String(error) });
+      });
+    });
     if (cloud instanceof Cloud) cloud.heardPersons(c);
   }
   return c;
@@ -187,6 +195,27 @@ export function seenDevicesOf(cloud: Cloud): SeenDevices {
   let s = seens.get(cloud);
   if (s === undefined) seens.set(cloud, (s = new SeenDevices(cloud.data === undefined ? null : join(meshDir(cloud.data), "seen-devices.json"))));
   return s;
+}
+
+/// Pre-registered device key descriptors for first-time personal vault setup TOFU (mesh/device-keys.ts), stored apart
+/// from `SeenDevices` and keyed by `(ws, sub, base)`.
+const preRegKeys = new WeakMap<object, PreRegDeviceKeys>();
+export function deviceKeysOf(cloud: Cloud): PreRegDeviceKeys {
+  let d = preRegKeys.get(cloud);
+  if (d === undefined) {
+    preRegKeys.set(cloud, (d = new PreRegDeviceKeys(cloud.data === undefined ? null : join(meshDir(cloud.data), "device-keys.json"))));
+    const subs = new Set<string>();
+    for (const [, chain] of personChainsOf(cloud).every()) {
+      const sub = personSubOf(chain);
+      if (sub !== null) subs.add(sub);
+    }
+    for (const sub of subs) {
+      void d.clearSub(sub).catch((error) => {
+        log.warn("lock", "could not reconcile TOFU device keys with persisted personal lock", { sub, error: String(error) });
+      });
+    }
+  }
+  return d;
 }
 
 /// A workspace's state where its chain moved, as made last (Cloud `forceOf`): of which kept lock, which logs and

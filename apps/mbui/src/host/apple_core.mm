@@ -507,16 +507,35 @@ static NSData *kept_get(NSString *key, BOOL user, NSString **error) {
   return old;
 }
 
-// Both values under `key`, whichever there is.
-static void kept_delete(NSString *key) {
+// Both values under `key`, whichever there is. Missing entries are idempotent; real deletion failures propagate.
+static BOOL kept_delete(NSString *key, NSString **error) {
+  BOOL ok = YES;
   for (BOOL user : {NO, YES}) {
-    if (keys_in_files()) [[NSFileManager defaultManager] removeItemAtPath:secure_path(key, user) error:nil];
-    else {
-      SecItemDelete((__bridge CFDictionaryRef)keychain_query(key, user));
+    if (keys_in_files()) {
+      NSError *fe = nil;
+      if (![[NSFileManager defaultManager] removeItemAtPath:secure_path(key, user) error:&fe]) {
+        if (!([fe.domain isEqualToString:NSCocoaErrorDomain] && fe.code == NSFileNoSuchFileError)) {
+          if (error && !*error) *error = [NSString stringWithFormat:@"secure.delete: %@", fe.localizedDescription ?: @"remove failed"];
+          ok = NO;
+        }
+      }
+    } else {
+      OSStatus st = SecItemDelete((__bridge CFDictionaryRef)keychain_query(key, user));
+      if (st != errSecSuccess && st != errSecItemNotFound) {
+        if (error && !*error) *error = [NSString stringWithFormat:@"secure.delete: Keychain %d", (int)st];
+        ok = NO;
+      }
       // and those kept before, else a get would bring one back
-      for (NSString *a in past_accounts(key, user)) SecItemDelete((__bridge CFDictionaryRef)keychain_item(a));
+      for (NSString *a in past_accounts(key, user)) {
+        OSStatus pst = SecItemDelete((__bridge CFDictionaryRef)keychain_item(a));
+        if (pst != errSecSuccess && pst != errSecItemNotFound) {
+          if (error && !*error) *error = [NSString stringWithFormat:@"secure.delete: Keychain %d", (int)pst];
+          ok = NO;
+        }
+      }
     }
   }
+  return ok;
 }
 
 // What LocalAuthentication said, as the core's hosts say it (host.ts `secureGet`): the person turned it down (or failed
@@ -644,8 +663,7 @@ static void secure_do(NSString *op, NSDictionary *a, NSData *bytes, NSData **jso
     *json_out = [NSJSONSerialization dataWithJSONObject:@{@"sizes" : sizes} options:0 error:nil];
     *bytes_out = all;
   } else if ([op isEqualToString:@"secure.delete"]) {
-    kept_delete(key);
-    *json_out = const_json("{}");
+    if (kept_delete(key, error)) *json_out = const_json("{}");
   } else {
     *error = @"unsupported";
   }

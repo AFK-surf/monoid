@@ -67,4 +67,7 @@
   from before reads such a removal as nothing: a core says one only where every station the list names says
   `rootout` in its `serves`. `open` and `off` follow the person: bound by a real admit, the newest of them in force on
   that log counts where it says any (its settings likewise), else the root's; so they turn safe mode off and on again
-  from their devices now, and nobody else does. `rules/protocol/lock.spthy` is unchanged: nothing new is signed.
+  from their devices now, and nobody else does. `rules/protocol/lock.spthy` is unchanged: nothing new is signed;
+  `rules/protocol/person.spthy` also models first-time personal-vault TOFU pre-registration, batch genesis approval,
+  and Device B root-code comparison (`a_tofu_flow_can_complete`, `tofu_tuple_is_bases`, `pinned_compared_is_begun`)
+  with corresponding planted negative checks in `rules/protocol/check.sh`.

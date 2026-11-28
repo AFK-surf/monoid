@@ -46,7 +46,7 @@ export interface Entry {
 const PARTS: [RegExp, Part[]][] = [
   // Shared modules used by multiple parts.
   [/^shared\/(lock|log-keep)\.ts$/, ["station", "cloud"]],
-  [/^shared\/(release-keys|moved-from)\.ts$/, ["station", "web", "android", "desktop"]],
+  [/^shared\/(release-keys|moved-from|tofu-form)\.ts$/, ["station", "web", "android", "desktop"]],
   [/^shared\//, ["station"]],
   // The station: station/ (src/, assets/, and its native parts; not its tests), and mesh/ in the history before it (the Rust one).
   [/^station\/(src|native|assets)\/|^mesh\//, ["station"]],

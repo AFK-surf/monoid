@@ -204,7 +204,7 @@ export function joinDismissOk(
 }
 export type Vault = {
   v: 1; ws: string; id: string; seq: number; owner: string; name: string; members: string[]; epoch: number;
-  keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; at: number; sig: Sig;
+  keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; recoveryPub?: string; recoveryEpoch?: number; at: number; sig: Sig;
   /// Absent or personal: personal vault; `workspace`: shared workspace vault managed by workspace owners/admins.
   scope?: "workspace";
   /// The longest grant its items are given for, where an item's listing says none (absent: any).

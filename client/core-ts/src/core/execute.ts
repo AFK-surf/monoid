@@ -46,6 +46,10 @@ export const hooks: {
   added?: (inner: Inner, sub: string, workspace: string, role: string, answer: unknown) => Effect.Effect<unknown, CoreError>;
   /// A new device's connection, met face to face (views/pair.ts).
   lockPair?: (inner: Inner, connection: import("../iroh.ts").IrohConnection) => void;
+  /// Non-blocking sign-out barrier + local unclaimed pre-reg cleanup + background station DELETE.
+  signOutPreReg?: (inner: Inner, sub: string) => void;
+  /// Block new pre-reg publishes before `DELETE /v1/me` and return a release callback if deletion fails.
+  beforeDeleteAccountPreReg?: (inner: Inner, sub: string) => () => void;
 } = {};
 
 /// What a write to still.fail cloud changes of a workspace's roster, as its lock has one: a member out, a member's
@@ -190,10 +194,28 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
       case "clientSyncAuth":
         return Effect.succeed(null);
       case "signOut":
-        return Effect.as(inner.accounts.signOut(call.account), null);
+        return Effect.as(
+          Effect.andThen(
+            Effect.sync(() => void hooks.signOutPreReg?.(inner, call.account)),
+            inner.accounts.signOut(call.account),
+          ),
+          null,
+        );
       // The account deleted in the cloud (DELETE /v1/me), then forgotten here as signing out does.
+      // Barrier stops concurrent pre-reg PUTs before the cloud call; on cloud failure the barrier is released so
+      // unclaimed keys remain retryable; on success local slot is cleared immediately and station DELETEs are forked.
       case "deleteAccount":
-        return Effect.as(Effect.andThen(inner.provider.request(call.account, "DELETE", "/v1/me", null), inner.accounts.signOut(call.account)), null);
+        return Effect.gen(function* () {
+          const release = hooks.beforeDeleteAccountPreReg?.(inner, call.account);
+          const del = yield* Effect.result(inner.provider.request(call.account, "DELETE", "/v1/me", null));
+          if (del._tag === "Failure") {
+            release?.();
+            return yield* Effect.fail(del.failure);
+          }
+          hooks.signOutPreReg?.(inner, call.account);
+          yield* inner.accounts.signOut(call.account);
+          return null;
+        });
       case "pushKey":
         return inner.provider.pushKey();
       case "op":

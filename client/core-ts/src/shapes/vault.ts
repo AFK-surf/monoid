@@ -150,6 +150,16 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["name", "String", { said: true }],
     ["code", "String", { doc: "Why it holds no vault: `vault_needs_lock` (it has not pinned the lock), `http_404` (too old)." }],
   ], { doc: "A station of the workspace that holds no vault." }),
+  VaultTofuCandidate: struct([
+    ["genesis", "String"],
+    ["head", "String"],
+    ["initiatorBase", "String"],
+    ["initiatorLabel", "String", { said: true }],
+    ["lockCode", "String"],
+    ["lockCodeDigest", "String"],
+    ["allStationsAnswered", "bool"],
+    ["multipleCandidates", "bool"],
+  ], { doc: "Pending first-time TOFU personal lock candidate awaiting explicit user confirmation on this device." }),
   VaultsView: struct([
     ["available", "bool", { doc: "An app keeping keys in the system's secure storage (a web page is not)." }],
     ["locked", "bool", { doc: "The workspace's lock is on and checks out: the vault needs it." }],
@@ -169,6 +179,11 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["availableWorkspaceVaults", opt(vec("DiscoverableVaultRow")), { doc: "Active shared workspace vaults in this workspace that the viewer has not joined yet (capped at 4)." }],
     ["thisDeviceCode", opt("String"), { doc: "Deterministic 6-char verification code (`XXX-XXX`) for this device." }],
     ["thisDeviceText", opt("String"), { said: true, doc: "Human-readable name of this device." }],
+    ["thisDeviceTofuCode", opt("String"), { doc: "80-bit TOFU device verification code (`XXXX-XXXX-XXXX-XXXX`) shown before personal vault setup so the initiating device can verify this device." }],
+    ["thisLockCode", opt("String"), { doc: "80-bit TOFU lock root verification code (`XXXX-XXXX-XXXX-XXXX`) shown after personal vault setup so pre-registered devices can verify the root before confirming." }],
+    ["tofuCandidate", opt("VaultTofuCandidate"), { doc: "Pending first-time TOFU personal lock candidate waiting for explicit user confirmation on this device." }],
+    ["setupPending", opt("String"), { doc: "In-progress TOFU setup or pending recovery state for this account: `resume` (unfinished in this workspace), `other_workspace` (unfinished in another workspace), `confirm_recovery` (vault committed, recovery words awaiting explicit save confirmation), or `confirm_recovery_unverified` (planned vault interrupted by lock change; delivery unconfirmed, words available to back up or clear)." }],
+    ["recoveryLost", opt("bool"), { doc: "True when an active personal vault of this person currently has no recovery key wrap (e.g. a device was revoked and rekeyed before the creator published its recovery cert)." }],
   ], { doc: "The workspace's vaults as the viewer sees them (the `vaults` topic; client/core-ts/src/views/vault.ts)." }),
   VaultKeyAsk: struct([
     ["workspace", "String"],

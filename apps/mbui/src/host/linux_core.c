@@ -217,7 +217,8 @@ static char *secure_path(const char *key, int user) {
 
 // 1 and the bytes, 0 none, -1 failed (why in `why`).
 static int secure_get(const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
-  if (keyring()) {
+  int use_keyring = keyring();
+  if (use_keyring) {
     GError *e = NULL;
     SecretValue *v = secret_password_lookup_binary_sync(schema(), NULL, &e, "key", key, "user", user ? TRUE : FALSE, NULL);
     if (e) {
@@ -225,16 +226,35 @@ static int secure_get(const char *key, int user, uint8_t **out, size_t *len, cha
       g_error_free(e);
       return -1;
     }
-    if (!v) return 0;
-    gsize n = 0;
-    const gchar *p = secret_value_get(v, &n);
-    *out = malloc(n ? n : 1);
-    memcpy(*out, p, n);
-    *len = n;
-    secret_value_unref(v);
-    return 1;
+    if (v) {
+      gsize n = 0;
+      const gchar *p = secret_value_get(v, &n);
+      *out = malloc(n ? n : 1);
+      memcpy(*out, p, n);
+      *len = n;
+      secret_value_unref(v);
+      return 1;
+    }
+    // Not in Secret Service: fall through to check whether a prior session without Secret Service wrote a
+    // local fallback file so switching backends never misreports an existing readable secret as missing.
   }
   char *path = secure_path(key, user);
+  if (!use_keyring) {
+    char *kr = g_strdup_printf("%s.kr", path);
+    if (access(kr, F_OK) == 0) {
+      snprintf(why, wl, "secure.get: Secret Service unavailable");
+      g_free(kr);
+      g_free(path);
+      return -1;
+    }
+    if (errno != ENOENT) {
+      snprintf(why, wl, "secure.get: %s", strerror(errno));
+      g_free(kr);
+      g_free(path);
+      return -1;
+    }
+    g_free(kr);
+  }
   gchar *d = NULL;
   gsize n = 0;
   GError *e = NULL;
@@ -256,6 +276,61 @@ static int secure_get(const char *key, int user, uint8_t **out, size_t *len, cha
 
 static int secure_set(const char *key, int user, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
   if (keyring()) {
+    // Persist the `.kr` intent marker (and sync the parent directory entry of `W.secure_dir` unconditionally so a
+    // retry after an earlier parent-dir fsync failure can never bypass durability) BEFORE storing into Secret Service.
+    if (g_mkdir_with_parents(W.secure_dir, 0700) != 0) {
+      snprintf(why, wl, "secure.set: marker dir (%s)", strerror(errno));
+      return 0;
+    }
+    {
+      char *parent = g_path_get_dirname(W.secure_dir);
+      int pfd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      int pok = pfd >= 0;
+      int saved_err = pok ? 0 : errno;
+      if (pfd >= 0) {
+        int psync = fsync(pfd) == 0;
+        if (!psync) saved_err = errno;
+        int pclose = close(pfd) == 0;
+        if (psync && !pclose) saved_err = errno;
+        pok = psync && pclose;
+      }
+      g_free(parent);
+      if (!pok) {
+        snprintf(why, wl, "secure.set: parent dir sync (%s)", strerror(saved_err));
+        return 0;
+      }
+    }
+    char *path = secure_path(key, user);
+    char *kr = g_strdup_printf("%s.kr", path);
+    int kr_existed = access(kr, F_OK) == 0;
+    int fd = open(kr, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int mark_ok = fd >= 0;
+    if (fd >= 0) {
+      int sync_ok = fsync(fd) == 0;
+      int close_ok = close(fd) == 0;
+      mark_ok = sync_ok && close_ok;
+    }
+    if (!mark_ok) {
+      if (!kr_existed) remove(kr);
+      snprintf(why, wl, "secure.set: marker (%s)", strerror(errno));
+      g_free(kr);
+      g_free(path);
+      return 0;
+    }
+    int dir_fd = open(W.secure_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int dir_ok = dir_fd >= 0;
+    if (dir_fd >= 0) {
+      int dsync_ok = fsync(dir_fd) == 0;
+      int dclose_ok = close(dir_fd) == 0;
+      dir_ok = dsync_ok && dclose_ok;
+    }
+    if (!dir_ok) {
+      if (!kr_existed) remove(kr);
+      snprintf(why, wl, "secure.set: marker dir sync (%s)", strerror(errno));
+      g_free(kr);
+      g_free(path);
+      return 0;
+    }
     GError *e = NULL;
     SecretValue *v = secret_value_new((const gchar *)bytes, (gssize)blen, "application/octet-stream");
     // (its product's name: MBUI_PRODUCT, monoid's apps; else still.fail)
@@ -265,8 +340,14 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
                                                "user", user ? TRUE : FALSE, NULL);
     g_free(label);
     secret_value_unref(v);
-    if (!ok) snprintf(why, wl, "secure.set: %s", e ? e->message : "not stored");
+    if (!ok) {
+      if (!kr_existed) remove(kr);
+      snprintf(why, wl, "secure.set: %s", e ? e->message : "not stored");
+    }
     if (e) g_error_free(e);
+    if (ok) remove(path);
+    g_free(kr);
+    g_free(path);
     return ok;
   }
   g_mkdir_with_parents(W.secure_dir, 0700);
@@ -287,17 +368,39 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
   return ok;
 }
 
-// Both values under `key`, whichever there is.
-static void secure_delete(const char *key) {
+// Both values under `key`, whichever there is. Missing entries are idempotent; real deletion failures or an
+// unavailable Secret Service when a `.kr` marker records a keyring-stored value propagate as errors.
+static int secure_delete(const char *key, char *why, size_t wl) {
+  int ok = 1;
   for (int user = 0; user < 2; user++) {
-    if (keyring()) {
-      secret_password_clear_sync(schema(), NULL, NULL, "key", key, "user", user ? TRUE : FALSE, NULL);
-    } else {
-      char *path = secure_path(key, user);
-      remove(path);
-      g_free(path);
+    char *path = secure_path(key, user);
+    char *kr = g_strdup_printf("%s.kr", path);
+    if (remove(path) != 0 && errno != ENOENT) {
+      if (ok && why && wl) snprintf(why, wl, "secure.delete: %s", strerror(errno));
+      ok = 0;
     }
+    if (keyring()) {
+      GError *err = NULL;
+      secret_password_clear_sync(schema(), NULL, &err, "key", key, "user", user ? TRUE : FALSE, NULL);
+      if (err) {
+        if (ok && why && wl) snprintf(why, wl, "secure.delete: %s", err->message ? err->message : "keyring error");
+        g_error_free(err);
+        ok = 0;
+      } else if (remove(kr) != 0 && errno != ENOENT) {
+        if (ok && why && wl) snprintf(why, wl, "secure.delete: %s", strerror(errno));
+        ok = 0;
+      }
+    } else if (access(kr, F_OK) == 0) {
+      if (ok && why && wl) snprintf(why, wl, "secure.delete: Secret Service unavailable");
+      ok = 0;
+    } else if (errno != ENOENT) {
+      if (ok && why && wl) snprintf(why, wl, "secure.delete: %s", strerror(errno));
+      ok = 0;
+    }
+    g_free(kr);
+    g_free(path);
   }
+  return ok;
 }
 
 typedef struct {
@@ -448,8 +551,8 @@ static gpointer secure_run(gpointer arg) {
         answer(id, "{}", NULL, NULL, 0);
       else answer(id, NULL, why, NULL, 0);
     } else if (strcmp(op, "secure.delete") == 0) {
-      secure_delete(key);
-      answer(id, "{}", NULL, NULL, 0);
+      if (secure_delete(key, why, sizeof why)) answer(id, "{}", NULL, NULL, 0);
+      else answer(id, NULL, why, NULL, 0);
     } else {
       answer(id, NULL, "unsupported", NULL, 0);
     }
@@ -491,8 +594,8 @@ static void secure_test(void) {
   int apart = secure_get("mbui-secure-test", 1, &out, &len, why, sizeof why) == 0;
   free(out);
   out = NULL;
-  secure_delete("mbui-secure-test");
-  int gone = secure_get("mbui-secure-test", 0, &out, &len, why, sizeof why) == 0;
+  int del_ok = secure_delete("mbui-secure-test", why, sizeof why);
+  int gone = del_ok && secure_get("mbui-secure-test", 0, &out, &len, why, sizeof why) == 0;
   free(out);
   fprintf(stderr, "SECURE_TEST %s (set %d, read back %d, apart %d, deleted %d, in %s)%s%s\n",
           set && same && apart && gone ? "ok" : "FAILED", set, same, apart, gone, keyring() ? "the Secret Service" : "files",

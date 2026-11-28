@@ -15,16 +15,22 @@
 // the window's tree (vault_node, vault_items_node), their requests their chats' cards (the settings'
 // vault_request_node).
 
+// Exact `recoveryId` (`localRecoveryPub`) bound to the words currently shown in `recovery_words[ws]`, so clicking
+// "我已保存" sends that exact record id to `vault.confirmRecovery` and can never delete another record in `ws`.
+let recovery_ids : Map[String, String] = Map([])
+
 ///|
 fn clear_vault_ui_secrets(ws : String, vault : String) -> Unit {
   @settings.clear_opened_secrets(ws~, vault~)
   clear_vault_editors_for(ws, vault)
   if ws == "" && vault == "" {
+    recovery_ids.clear()
     if !recovery_words.is_empty() {
       recovery_words.clear()
       recovery_words_changed()
     }
   } else if vault == "" && recovery_words.contains(ws) {
+    recovery_ids.remove(ws)
     recovery_words.remove(ws)
     recovery_words_changed()
   }
@@ -153,10 +159,61 @@ fn vault_member_subs(rv : Json?) -> Array[String] {
 /// to 全部密钥 on a card of its own ("all"); a workspace vault creation card ("workspace-create") or workspace vault
 /// section ("workspace-vault/<vault>"); how personal secrets are kept, on another ("kept"); deleting manageable vaults
 /// in red ("delete"); the stations that refused it ("refused/<n>").
+fn vault_has_pending_recovery(v : Json?) -> Bool {
+  let sp = text(v, "setupPending")
+  sp == "confirm_recovery" || sp == "confirm_recovery_unverified"
+}
+
+fn vault_pending_recovery_node(b : @view.View, core : Core, ws : () -> String, v : () -> Json?) -> Unit {
+  @sf.page_card_node(b, footed=true, fn(k) {
+    @sf.card_lines_node(
+      k,
+      fn() { @sf.t("web-pages.vault.words.pendingTitle") },
+      words=fn() {
+        if text(v(), "setupPending") == "confirm_recovery_unverified" {
+          @sf.t("web-pages.vault.words.pendingUnverifiedBody")
+        } else {
+          @sf.t("web-pages.vault.words.pendingBody")
+        }
+      },
+    )
+    @sf.card_foot_node(k, fn(f) {
+      @sf.button_node(
+        f,
+        fn() { @sf.t("web-pages.vault.words.pendingAction") },
+        fn() {
+          let w = @signals.untracked(ws)
+          vault_act(core, w, "revealPendingRecovery", [], @sf.t("web-pages.vault.words.pendingAction"), then=fn(said) {
+            if opt_text(Some(said), "words") is Some(words) {
+              if opt_text(Some(said), "recoveryId") is Some(rid) && rid != "" {
+                recovery_ids[w] = rid
+              } else {
+                recovery_ids.remove(w)
+              }
+              recovery_words[w] = words.trim(chars=" \n").to_owned().split(" ").map(fn(s) { s.to_owned() }).filter(fn(s) { s != "" }).collect()
+              recovery_words_changed()
+            }
+          })
+        },
+        tone=Primary,
+        busy=fn() { is_doing(core, ["vault.revealPendingRecovery"], [("workspace", ws())]) },
+        card_words=true,
+      )
+      |> ignore
+    })
+  })
+}
+
 fn vault_library_keys(v : Json?) -> Array[String] {
   let plain = flag(v, "plain")
   let vaults = items(v, "vaults")
   let out : Array[String] = []
+  if !plain && vault_has_pending_recovery(v) {
+    out.push("pending-recovery")
+  }
+  if !plain && flag(v, "recoveryLost") {
+    out.push("recovery-lost")
+  }
   if items(v, "requests").length() > 0 {
     out.push("requests")
   }
@@ -219,6 +276,8 @@ fn vault_library_block(
   let ws = fn() { here().workspace }
   let vault_of = fn(id : String) { fn() { vaults.get(id) } }
   match key {
+    "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
+    "recovery-lost" => @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { @sf.t("web-pages.vault.recoveryLost") }) })
     "requests" => {
       let requests = fn() { items(v(), "requests") }
       // (how many beside its title: sec_section's, 待批准 · 1 narrow, the accent's count beside it wide)
@@ -246,7 +305,12 @@ fn vault_library_block(
             fn() {
               let v_now = @signals.untracked(v)
               let h_now = @signals.untracked(here)
-              vault_setup_confirm(core, h_now, v_now, create_only=flag(v_now, "hasRecovery"))
+              vault_setup_confirm(
+                core,
+                h_now,
+                v_now,
+                create_only=flag(v_now, "hasRecovery") && text(v_now, "setupPending") != "resume",
+              )
             },
             tone=Primary,
             busy=fn() { is_doing(core, ["vault.create", "vault.setup"], [("workspace", ws())]) },
@@ -590,6 +654,23 @@ fn vault_kept_node(b : @view.View, core : Core, here : () -> Here, v : () -> Jso
         personal().length() > 1
       })
     })
+    g.show(fn() { !plain() && text(v(), "thisLockCode") != "" }, fn(lc) {
+      @sf.link_row_node(
+        lc,
+        fn() { @sf.t("web-pages.vault.lockCodeTitle") },
+        fn() {
+          let code = text(@signals.untracked(v), "thisLockCode")
+          if code != "" {
+            @ui.clipboard_set(code)
+            @ui.haptic(KeyboardTap)
+            (core.say)(@sf.t("web-pages.vault.lockCodeCopied"))
+          }
+        },
+        note=fn() { @sf.t("web-pages.vault.lockCodeNote") },
+        value=fn() { text(v(), "thisLockCode") },
+        chevron=false,
+      )
+    })
   })
 }
 
@@ -812,27 +893,257 @@ fn vault_confirm_facts(here : Here, v : Json?) -> Array[(String, String)] {
 }
 
 ///|
-/// Confirm before turning on Secrets (`vault.setup`) or creating the personal vault (`vault.create`), warning that
-/// other devices will need online approval and explaining what the 24 recovery words cover.
-fn vault_setup_confirm(core : Core, here : Here, v : Json?, create_only~ : Bool) -> Unit {
-  let has_recovery = create_only || flag(v, "hasRecovery")
+/// Confirm before turning on Secrets (`vault.setup`) or creating the personal vault (`vault.create`).
+/// For first-time personal vault setup without safe mode, queries `vault.setupPreview` on demand and shows a
+/// default-checked, deselectable list of other pre-registered devices of the same account with 16-char device codes.
+pub fn vault_setup_confirm(core : Core, here : Here, v : Json?, create_only~ : Bool) -> Unit {
+  let setup_pending = text(v, "setupPending")
+  let resuming = setup_pending == "resume"
+  let create_only_eff = create_only && !resuming
+  let has_recovery = create_only_eff || flag(v, "hasRecovery")
+  let is_first_personal = !resuming && !create_only_eff && !has_recovery && !flag(v, "locked")
+  if !is_first_personal {
+    @sf.confirm(
+      @sf.t("web-pages.vault.setupConfirm.title"),
+      @sf.t(if has_recovery && !resuming { "web-pages.vault.setupConfirm.bodyExisting" } else { "web-pages.vault.setupConfirm.body" }),
+      @sf.t("web-pages.vault.setupConfirm.action"),
+      warning=@sf.t(if has_recovery && !resuming { "web-pages.vault.setupConfirm.warningExisting" } else { "web-pages.vault.setupConfirm.warning" }),
+      facts=vault_confirm_facts(here, v),
+      fn() {
+        if create_only_eff {
+          @settings.act(
+            core,
+            @sf.t("web-pages.vault.createWhat"),
+            "vault.create",
+            obj([("workspace", str(here.workspace)), ("name", str(@sf.t("web-pages.vault.personal")))]),
+          )
+        } else {
+          vault_setup(core, here.workspace)
+        }
+      },
+    )
+    return
+  }
+  let loading = @signals.signal(true)
+  let preview_error = @signals.signal(false)
+  let pending_reason = @signals.signal(if setup_pending == "other_workspace" { "other_workspace" } else { "" })
+  let snapshot_id = @signals.signal("")
+  let all_answered = @signals.signal(true)
+  let preview_devices : @signals.Signal[Array[Json]] = @signals.signal([])
+  let selected : @signals.Signal[Map[String, Bool]] = @signals.signal(Map([]))
+  let load_preview = fn() {
+    loading.set(true)
+    preview_error.set(false)
+    (core.call)(
+      "vault.setupPreview",
+      obj([("workspace", str(here.workspace))]),
+      fn(res) {
+        match res {
+          Ok(j) => {
+            let reason = text(Some(j), "pendingReason")
+            pending_reason.set(reason)
+            let list = items(Some(j), "devices")
+            let sel : Map[String, Bool] = Map([])
+            for d in list {
+              let dv = Some(d)
+              if text(dv, "status") == "ready" {
+                sel[text(dv, "base")] = flag(dv, "defaultChecked")
+              }
+            }
+            snapshot_id.set(text(Some(j), "snapshotId"))
+            all_answered.set(flag(Some(j), "allStationsAnswered"))
+            preview_devices.set(list)
+            selected.set(sel)
+            preview_error.set(false)
+          }
+          Err(_) => {
+            snapshot_id.set("")
+            preview_devices.set([])
+            selected.set(Map([]))
+            preview_error.set(true)
+          }
+        }
+        loading.set(false)
+      },
+    )
+  }
+  load_preview()
+  let selected_count = fn() {
+    let sel = selected.get()
+    let mut n = 0
+    for d in preview_devices.get() {
+      let dv = Some(d)
+      if text(dv, "status") == "ready" && sel.get(text(dv, "base")).unwrap_or(false) {
+        n += 1
+      }
+    }
+    n
+  }
+  let facts = vault_confirm_facts(here, v)
   @sf.confirm(
     @sf.t("web-pages.vault.setupConfirm.title"),
-    @sf.t(if has_recovery { "web-pages.vault.setupConfirm.bodyExisting" } else { "web-pages.vault.setupConfirm.body" }),
+    "",
     @sf.t("web-pages.vault.setupConfirm.action"),
-    warning=@sf.t(if has_recovery { "web-pages.vault.setupConfirm.warningExisting" } else { "web-pages.vault.setupConfirm.warning" }),
-    facts=vault_confirm_facts(here, v),
-    fn() {
-      if create_only {
-        @settings.act(
-          core,
-          @sf.t("web-pages.vault.createWhat"),
-          "vault.create",
-          obj([("workspace", str(here.workspace)), ("name", str(@sf.t("web-pages.vault.personal")))]),
+    warning=@sf.t("web-pages.vault.setupConfirm.warning"),
+    facts~,
+    disabled=fn() { loading.get() || pending_reason.get() == "other_workspace" },
+    body=fn(b) {
+      @sf.style_node(b, fn() { vt_tofu_body })
+      @sf.dialog_facts_card_node(b, facts, inset_out=false)
+      b.pick(
+        fn() {
+          if loading.get() {
+            "loading"
+          } else if pending_reason.get() == "other_workspace" {
+            "other_workspace"
+          } else if preview_error.get() {
+            "error"
+          } else if preview_devices.get().length() > 0 {
+            "devices"
+          } else {
+            "empty"
+          }
+        },
+        fn(p, state) {
+          match state {
+            "loading" =>
+              p.box(fn(box) {
+                @sf.style_node(box, fn() { vt_tofu_prose })
+                @sf.words_node(box, fn() { @sf.t("web-pages.vault.setupConfirm.tofuLoading") }, fn() {
+                  @sf.meta.then(@sf.full_words)
+                })
+                |> ignore
+              })
+              |> ignore
+            "other_workspace" =>
+              p.box(fn(box) {
+                @sf.style_node(box, fn() { vt_tofu_prose })
+                @sf.words_node(box, fn() { @sf.t("web-pages.vault.setupConfirm.tofuOtherWorkspace") }, fn() {
+                  vt_warn_words
+                })
+                |> ignore
+              })
+              |> ignore
+            "error" => {
+              @sf.style_node(p, fn() { vt_tofu_sec })
+              p.box(fn(box) {
+                @sf.style_node(box, fn() { vt_tofu_prose })
+                @sf.words_node(box, fn() { @sf.t("web-pages.vault.setupConfirm.tofuPreviewError") }, fn() {
+                  vt_warn_words
+                })
+                |> ignore
+              })
+              |> ignore
+              @sf.button_node(
+                p,
+                fn() { @sf.t("web-pages.vault.setupConfirm.tofuRetry") },
+                fn() { load_preview() },
+                tone=Ghost,
+              )
+              |> ignore
+            }
+            "devices" => {
+              @sf.style_node(p, fn() { vt_tofu_sec })
+              p.box(fn(box) {
+                @sf.style_node(box, fn() { vt_tofu_prose })
+                @sf.words_node(box, fn() { @sf.t("web-pages.vault.setupConfirm.tofuHeading") }, fn() {
+                  @sf.meta.then(@sf.strong).then(@sf.full_words)
+                })
+                |> ignore
+              })
+              |> ignore
+              p.show(fn() { !all_answered.get() }, fn(w) {
+                @sf.style_node(w, fn() { vt_tofu_prose })
+                @sf.words_node(w, fn() { @sf.t("web-pages.vault.setupConfirm.tofuPartialOffline") }, fn() {
+                  vt_warn_words
+                })
+                |> ignore
+              })
+              @sf.dialog_group_node(p, inset_out=false, fn(card) {
+                card.each(fn() { preview_devices.get() }, fn(d) { text(Some(d), "base") }, fn(row, d) {
+                  let dv = fn() { Some(d.get()) }
+                  let base = @signals.untracked(fn() { text(dv(), "base") })
+                  let status = @signals.untracked(fn() { text(dv(), "status") })
+                  let ready = status == "ready"
+                  let is_on = fn() { ready && selected.get().get(base).unwrap_or(false) }
+                  let note = fn() {
+                    if ready {
+                      if flag(dv(), "ambiguous") {
+                        [text(dv(), "atText"), @sf.t("web-pages.vault.setupConfirm.tofuStatusAmbiguous")]
+                        .filter(fn(s) { s != "" })
+                        .join(" · ")
+                      } else {
+                        text(dv(), "atText")
+                      }
+                    } else if status == "conflict" {
+                      @sf.t("web-pages.vault.setupConfirm.tofuStatusConflict")
+                    } else if status == "web" {
+                      @sf.t("web-pages.vault.setupConfirm.tofuStatusWeb")
+                    } else {
+                      @sf.t("web-pages.vault.setupConfirm.tofuStatusOld")
+                    }
+                  }
+                  @sf.choice_row_node(
+                    row,
+                    fn() { text(dv(), "label") },
+                    fn() { false },
+                    press=fn() {
+                      if ready {
+                        let next = Map::from_iter(@signals.untracked(fn() { selected.get() }).iter())
+                        next[base] = !next.get(base).unwrap_or(false)
+                        selected.set(next)
+                      }
+                    },
+                    note~,
+                    disabled=fn() { !ready },
+                    lead=fn(l) { @sf.check_mark_node(l, is_on, dimmed=fn() { !ready }) },
+                  )
+                })
+              })
+            }
+            _ => ()
+          }
+        },
+      )
+      b.box(fn(box) {
+        @sf.style_node(box, fn() { vt_tofu_prose })
+        @sf.words_node(
+          box,
+          fn() {
+            let n = selected_count()
+            if n > 0 {
+              @sf.t("web-pages.vault.setupConfirm.tofuSelectedWarning", args=[("n", n.to_string())])
+            } else {
+              @sf.t("web-pages.vault.setupConfirm.body")
+            }
+          },
+          fn() {
+            if selected_count() > 0 {
+              vt_warn_words
+            } else {
+              @sf.meta.then(@sf.full_words)
+            }
+          },
         )
-      } else {
-        vault_setup(core, here.workspace)
+        |> ignore
+      })
+      |> ignore
+    },
+    fn() {
+      if @signals.untracked(fn() { loading.get() || pending_reason.get() == "other_workspace" }) {
+        return
       }
+      let snap = @signals.untracked(fn() { snapshot_id.get() })
+      let sel = @signals.untracked(fn() { selected.get() })
+      let trust : Array[Json] = []
+      for d in @signals.untracked(fn() { preview_devices.get() }) {
+        let dv = Some(d)
+        let base = text(dv, "base")
+        if text(dv, "status") == "ready" && sel.get(base).unwrap_or(false) {
+          trust.push(obj([("base", str(base)), ("digest", str(text(dv, "digest")))]))
+        }
+      }
+      vault_setup(core, here.workspace, snapshot_id=snap, trust_devices=trust)
     },
   )
 }
@@ -866,11 +1177,25 @@ fn vault_workspace_create_confirm(core : Core, here : Here, v : Json?) -> Unit {
 ///|
 /// This device set up (`vault.setup`, which makes the person's own vault when they have none): the first time the
 /// recovery words come back, to be saved.
-fn vault_setup(core : Core, ws : String) -> Unit {
-  vault_act(core, ws, "setup", [], @sf.t("android-settings.vault.turnOn"), then=fn(said) {
+fn vault_setup(core : Core, ws : String, snapshot_id? : String = "", trust_devices? : Array[Json] = []) -> Unit {
+  let args : Array[(String, Json)] = []
+  if snapshot_id != "" {
+    args.push(("snapshotId", str(snapshot_id)))
+  }
+  if !trust_devices.is_empty() {
+    args.push(("trustDevices", Json::array(trust_devices)))
+  }
+  vault_act(core, ws, "setup", args, @sf.t("android-settings.vault.turnOn"), then=fn(said) {
     if opt_text(Some(said), "words") is Some(words) {
+      if opt_text(Some(said), "recoveryId") is Some(rid) && rid != "" {
+        recovery_ids[ws] = rid
+      } else {
+        recovery_ids.remove(ws)
+      }
       recovery_words[ws] = words.trim(chars=" \n").to_owned().split(" ").map(fn(w) { w.to_owned() }).filter(fn(w) { w != "" }).collect()
       recovery_words_changed()
+    } else if flag(Some(said), "recoveryLost") {
+      @sfbase.toast_later(@sf.t("web-pages.vault.recoveryLost"))
     }
   })
 }
@@ -939,6 +1264,28 @@ pub let vt_actions : @ui.Style = @ui.css("row w=Full gap=S2 pt=S1 align=ACenter"
 /// Full-width wrapper for the device verification code line on the no-key card.
 // kept across runs: a value (no field of it changes)
 let vt_code_box : @ui.Style = @ui.css("w=Full")
+
+///|
+/// TOFU device checklist section & concentric card styles inside the first-time personal vault setup confirmation dialog.
+// kept across runs: a value (no field of it changes)
+let vt_tofu_body : @ui.Style = @ui.css("w=Full gap=S2")
+
+///|
+// kept across runs: a value (no field of it changes)
+let vt_tofu_sec : @ui.Style = @ui.css("w=Full gap=S2 pt=S1")
+
+///|
+// kept across runs: a value (no field of it changes)
+let vt_tofu_prose : @ui.Style = @ui.css("w=Full px=S2")
+
+///|
+/// Warning and danger metadata text styles for TOFU setup and Device B confirmation notes.
+// kept across runs: a value (no field of it changes)
+let vt_warn_words : @ui.TextStyle = @sf.meta.then(@sf.full_words).then(@ui.text_style(color=WarnInk))
+
+///|
+// kept across runs: a value (no field of it changes)
+let vt_danger_words : @ui.TextStyle = @sf.meta.then(@sf.full_words).then(@ui.text_style(color=Danger))
 
 ///|
 /// 全部密钥's field: over its list, as wide as its card, 10 above it.
@@ -1043,22 +1390,26 @@ pub fn vault_items_node(
 fn vault_first_keys(ws : String, v : Json?, include_discover? : Bool = false) -> Array[String]? {
   // (the words as they are now: read, so that what reads this follows them as they come or go)
   recovery_words_turned.get() |> ignore
+  let with_pending = fn(keys : Array[String]) -> Array[String] {
+    if vault_has_pending_recovery(v) { ["pending-recovery"] + keys } else { keys }
+  }
   match v {
     _ if recovery_words.get(ws) is Some(_) => Some(["words"])
     None => Some(["waiting"])
     Some(_) if flag(v, "plain") => None
     Some(_) if !flag(v, "available") => Some(["read-only"] + items(v, "vaults").map(fn(r) { "named/" + text(Some(r), "id") }))
-    Some(_) if !flag(v, "canSign") && text(v, "confirmText") != "" => Some(["confirm-signer"])
-    Some(_) if !flag(v, "canSign") && text(v, "stateText") != "" => Some(["lock-waiting"])
-    // (no safe mode: this device to be approved by another trusted device of theirs, here on the page, the vault being
-    // theirs whatever the workspace; in safe mode, 安全 is where a device is approved)
-    Some(_) if !flag(v, "canSign") && !flag(v, "locked") => Some(["personal-lock"])
-    Some(_) if !flag(v, "canSign") => Some(["not-signer"])
+    Some(_) if !flag(v, "canSign") && text(v, "confirmText") != "" => Some(with_pending(["confirm-signer"]))
+    Some(_) if !flag(v, "canSign") && text(v, "stateText") != "" => Some(with_pending(["lock-waiting"]))
+    // (no safe mode: first check whether another device pre-authorized this one via first-time TOFU, otherwise
+    // show face-to-face personal-lock approval; in safe mode, 安全 is where a device is approved)
+    Some(_) if !flag(v, "canSign") && !flag(v, "locked") && field(v, "tofuCandidate") is Some(_) => Some(with_pending(["tofu-confirm"]))
+    Some(_) if !flag(v, "canSign") && !flag(v, "locked") => Some(with_pending(["personal-lock"]))
+    Some(_) if !flag(v, "canSign") => Some(with_pending(["not-signer"]))
     // (not set up here — or only silently prepared a recovery-less BoxCert for a pending workspace join — while the
     // person has no vaults yet: keep showing 开启 so applying to join never flips the personal section into 暂无密钥 /
     // 全部密钥 / 已加密; on 密钥, discoverable workspace vaults appear below 开启 so unjoined members can apply or cancel)
     Some(_) if (!flag(v, "setUp") || (has(v, "hasRecovery") && !flag(v, "hasRecovery"))) && items(v, "vaults").is_empty() => {
-      let out = ["off"]
+      let out = with_pending(["off"])
       if include_discover {
         for row in items(v, "availableWorkspaceVaults") {
           let id = text(Some(row), "id")
@@ -1089,6 +1440,7 @@ fn vault_first_node(
   let ws = fn() { here().workspace }
   match key {
     "words" => vault_words_node(b, core, ws)
+    "pending-recovery" => vault_pending_recovery_node(b, core, ws, fn() { view().value })
     "waiting" =>
       @sf.waiting_node(b, fn(s) { shown(s, core.quiet(), Some(vaults_sample())) }, error=fn() {
         match view().error {
@@ -1098,6 +1450,7 @@ fn vault_first_node(
       })
     "read-only" => @sf.page_note_node(b, fn() { @sf.t("android-settings.vault.readOnly") })
     "not-signer" => vault_gate_node(b, core, "web-pages.vault.notSigner", "web-pages.vault.notSignerWhy")
+    "tofu-confirm" => vault_tofu_confirm_node(b, core, here, view)
     "personal-lock" => vault_personal_node(b, core, here)
     "confirm-signer" => vault_confirm_node(b, core, ws, view)
     // (what it waits for, in the core's words, nothing to press: it comes by itself)
@@ -1157,6 +1510,116 @@ fn vault_confirm_node(b : @view.View, core : Core, ws : () -> String, view : () 
         fn() { lock_call(core, @signals.untracked(ws), "confirmSigner", @signals.untracked(label), []) },
         tone=Primary,
         busy=fn() { is_doing(core, ["lock.confirmSigner"], [("workspace", ws())]) },
+        card_words=true,
+      )
+      |> ignore
+    })
+  })
+}
+
+///|
+/// Device B confirmation card when a first-time personal vault setup pre-authorized this device via TOFU:
+/// shows the initiator device name and 16-char lock root code (honest about manual comparison vs unverified
+/// acceptance), blocks acceptance when multiple competing candidates exist, and lets the user confirm or reject.
+fn vault_tofu_confirm_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read) -> Unit {
+  let ws = fn() { here().workspace }
+  let cand = fn() { field(view().value, "tofuCandidate") }
+  let initiator = fn() { text(cand(), "initiatorLabel") }
+  let lock_code = fn() { text(cand(), "lockCode") }
+  let multi = fn() { flag(cand(), "multipleCandidates") }
+  let partial = fn() { !flag(cand(), "allStationsAnswered") }
+  @sf.page_card_node(b, footed=true, fn(k) {
+    @sf.card_lines_node(
+      k,
+      fn() { @sf.t("web-pages.vault.tofuConfirm.title") },
+      words=fn() {
+        let dev = initiator()
+        if dev != "" {
+          @sf.t("web-pages.vault.tofuConfirm.words", args=[("device", dev)])
+        } else {
+          @sf.t("web-pages.vault.tofuConfirm.wordsUnnamed")
+        }
+      },
+      note=fn() { @sf.t("web-pages.vault.tofuConfirm.note") },
+    )
+    k.show(fn() { lock_code() != "" }, fn(c) {
+      @sf.style_node(c, fn() { vt_code_box })
+      c
+      .words_runs(
+        By(fn() {
+          [
+            @ui.span(@sf.t("web-pages.vault.tofuConfirm.codeLabel"), color=@sf.theme().p.muted),
+            @ui.span(lock_code(), mono=true, bold=true, color=@sf.theme().p.text),
+          ]
+        }),
+        look=@ui.style_words(@sf.meta.then(@sf.full_words)),
+      )
+      |> ignore
+    })
+    k.show(multi, fn(w) {
+      @sf.words_node(
+        w,
+        fn() { @sf.t("web-pages.vault.tofuConfirm.multipleWarning") },
+        fn() { vt_danger_words },
+      )
+      |> ignore
+    })
+    k.show(fn() { !multi() && partial() }, fn(w) {
+      @sf.words_node(
+        w,
+        fn() { @sf.t("web-pages.vault.tofuConfirm.partialOffline") },
+        fn() { vt_warn_words },
+      )
+      |> ignore
+    })
+    @sf.card_foot_node(k, fn(f) {
+      @sf.button_node(
+        f,
+        fn() { @sf.t("web-pages.vault.tofuConfirm.accept") },
+        fn() {
+          let c = @signals.untracked(cand)
+          let genesis = text(c, "genesis")
+          let head = text(c, "head")
+          let lock_code_digest = text(c, "lockCodeDigest")
+          if genesis != "" && head != "" && lock_code_digest != "" {
+            vault_act(
+              core,
+              @signals.untracked(ws),
+              "acceptTofu",
+              [("genesis", str(genesis)), ("head", str(head)), ("lockCodeDigest", str(lock_code_digest))],
+              @sf.t("web-pages.vault.tofuConfirm.acceptWhat"),
+              done=@sf.t("web-pages.vault.tofuConfirm.accepted"),
+            )
+          }
+        },
+        tone=Primary,
+        disabled=fn() {
+          let c = cand()
+          multi() || text(c, "genesis") == "" || text(c, "head") == "" || text(c, "lockCodeDigest") == ""
+        },
+        busy=fn() { is_doing(core, ["vault.acceptTofu"], [("workspace", ws())]) },
+        card_words=true,
+      )
+      |> ignore
+      @sf.button_node(
+        f,
+        fn() { @sf.t("web-pages.vault.tofuConfirm.reject") },
+        fn() {
+          let c = @signals.untracked(cand)
+          let genesis = text(c, "genesis")
+          if genesis != "" {
+            vault_act(
+              core,
+              @signals.untracked(ws),
+              "rejectTofu",
+              [("genesis", str(genesis))],
+              @sf.t("web-pages.vault.tofuConfirm.rejectWhat"),
+              done=@sf.t("web-pages.vault.tofuConfirm.rejected"),
+            )
+          }
+        },
+        tone=Plain,
+        busy=fn() { is_doing(core, ["vault.rejectTofu"], [("workspace", ws())]) },
         card_words=true,
       )
       |> ignore
@@ -1275,8 +1738,19 @@ fn vault_words_node(b : @view.View, core : Core, ws : () -> String) -> Unit {
             @sf.t("web-pages.vault.words.confirmAction"),
             warning=@sf.t("web-pages.vault.words.confirmWarning"),
             fn() {
-              recovery_words.remove(w)
-              recovery_words_changed()
+              match recovery_ids.get(w) {
+                Some(rid) if rid != "" =>
+                  vault_act(core, w, "confirmRecovery", [("recoveryId", str(rid))], @sf.t("android-settings.vault.wordsDone"), then=fn(_) {
+                    recovery_ids.remove(w)
+                    recovery_words.remove(w)
+                    recovery_words_changed()
+                  })
+                _ => {
+                  recovery_ids.remove(w)
+                  recovery_words.remove(w)
+                  recovery_words_changed()
+                }
+              }
             },
           )
         },
@@ -1303,6 +1777,7 @@ let vault_accounts_open : @signals.Signal[Bool] = @signals.signal(false)
 fn vault_reset() -> Unit {
   vault_find.set("")
   vault_accounts_open.set(false)
+  recovery_ids.clear()
 }
 
 ///|
