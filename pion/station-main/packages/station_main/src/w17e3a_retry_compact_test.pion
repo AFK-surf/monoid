@@ -711,20 +711,26 @@ test "w17e3a-r3: Codex turn/started compaction correlation, PendingCompaction li
     nonce="eeee9999",
   )
   let cancel_outcome = resolve_handover_start_outcome(cancel_res)
-  if cancel_outcome.should_stop || cancel_outcome.handover_stopping || cancel_outcome.carry_failed_msg is None {
-    panic("Phase 0 failure must cancel handover without setting stopping=true or handover_stopping=true")
+  if !cancel_outcome.should_stop
+  || cancel_outcome.handover_stopping
+  || !cancel_outcome.handover_failed
+  || cancel_outcome.carry_failed_msg is None {
+    panic("Phase 0 failure must set should_stop=true, handover_failed=true, handover_stopping=false, and carry_failed_msg=Some")
   }
-  // Predecessor remains alive: when compaction finishes, queued input dispatches normally!
+  // Intact actor queue remains undamaged when Phase 0 aborts before SQLite commit!
   actor_cancel.compacting = false
   actor_cancel.pump_next_prompt()
   if actor_cancel.started_prompts.length() != 1
   || actor_cancel.started_prompts[0] != "queued-survives-cancel"
   || actor_cancel.started_entries[0].meta.handed[0] != (909L, 1L, false) {
-    panic("after cancelled handover, predecessor must still dispatch intact actor queue")
+    panic("Phase 0 failure must keep actor queue intact")
   }
   let ok_outcome = resolve_handover_start_outcome(Ok(()))
-  if !ok_outcome.should_stop || !ok_outcome.handover_stopping || ok_outcome.carry_failed_msg is Some(_) {
-    panic("successful handover start must set should_stop=true and handover_stopping=true")
+  if !ok_outcome.should_stop
+  || !ok_outcome.handover_stopping
+  || ok_outcome.handover_failed
+  || ok_outcome.carry_failed_msg is Some(_) {
+    panic("successful handover start must set should_stop=true, handover_stopping=true, handover_failed=false")
   }
 
   // R9 Hardening 1: SQLite already confirmed `delivered_at IS NOT NULL` while stale snapshot was NOT

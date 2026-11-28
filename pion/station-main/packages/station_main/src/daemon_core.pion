@@ -2175,6 +2175,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       }
       None => ()
     }
+    if outcome.handover_failed {
+      handover_failed = true
+    }
     if outcome.handover_stopping {
       handover_stopping = true
     }

@@ -3013,14 +3013,15 @@ pub fn LiveRunnerManager::confirm_carried_prompt_ids(
   removed
 }
 
-/// R8 P1-1: Outcome of `control.on("handover")` based on `on_handover_start`.
-/// When `on_handover_start` returns `Err(msg)` (e.g., Phase 0 snapshot write failure before
-/// any SQLite commit or runner stop), handover is cancelled cleanly: launcher is notified
-/// with `handoverFailed`, while `should_stop` and `handover_stopping` stay `false` so the
-/// predecessor keeps serving and dispatching its intact actor queues.
+/// R8/R9: Outcome of `control.on("handover")` based on `on_handover_start`.
+/// - `Ok(_)`: normal handover shutdown (`should_stop: true`, `handover_stopping: true`, `handover_failed: false`).
+/// - `Err(msg)`: notify launcher `handoverFailed` + `control.failed`, exit with code 1
+///   (`should_stop: true`, `handover_failed: true`) while keeping `handover_stopping: false` so the
+///   normal shutdown path marks in-flight turns `cut off by restart` with retryable notices (1:1 with Node `main.ts:471-474`).
 pub struct HandoverControlOutcome {
   pub should_stop : Bool
   pub handover_stopping : Bool
+  pub handover_failed : Bool
   pub carry_failed_msg : Option[String]
 }
 
@@ -3029,11 +3030,13 @@ pub fn resolve_handover_start_outcome(res : Result[Unit, String]) -> HandoverCon
     Ok(_) => HandoverControlOutcome::{
       should_stop: true,
       handover_stopping: true,
+      handover_failed: false,
       carry_failed_msg: None,
     }
     Err(msg) => HandoverControlOutcome::{
-      should_stop: false,
+      should_stop: true,
       handover_stopping: false,
+      handover_failed: true,
       carry_failed_msg: Some(msg),
     }
   }
