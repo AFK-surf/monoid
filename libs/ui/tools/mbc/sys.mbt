@@ -182,19 +182,9 @@ extern "C" fn c_hash(t : Bytes, s : Int, e : Int) -> Int = "mbc_hash"
 extern "C" fn c_ident_end(t : Bytes, i : Int, end : Int) -> Int = "mbc_ident_end"
 
 ///|
-/// k[ks:ks + n] is t[s:s + n]
-#borrow(k, t)
-extern "C" fn c_same(k : FixedArray[Byte], ks : Int, t : Bytes, s : Int, n : Int) -> Bool = "mbc_same"
-
-///|
 /// clen of t[s:e]
 #borrow(t)
 extern "C" fn c_clen(t : Bytes, s : Int, e : Int) -> Int = "mbc_clen"
-
-///|
-/// line_starts of t into out (empty: only counted), how many
-#borrow(t, out)
-extern "C" fn c_line_starts(t : Bytes, out : FixedArray[Int]) -> Int = "mbc_line_starts"
 
 ///|
 /// blank of t[start:start + n], into out
@@ -367,3 +357,203 @@ extern "C" fn c_file_sha1(path : Bytes) -> Bytes = "mbc_file_sha1"
 /// `#include`/`#import` targets of `path` streamed in 64 KiB chunks, encoded as `<'1'|'0'><name>\0` records
 #borrow(path)
 extern "C" fn c_file_includes(path : Bytes) -> Bytes = "mbc_file_includes"
+
+///|
+#borrow(a, b)
+extern "C" fn c_bcmp(
+  a : Bytes,
+  ao : Int,
+  alen : Int,
+  b : Bytes,
+  bo : Int,
+  blen : Int,
+) -> Int = "mbc_bcmp"
+
+///|
+#borrow(bytes, key_at)
+extern "C" fn c_sort_key_indices(
+  bytes : FixedArray[Byte],
+  key_at : FixedArray[Int],
+  n : Int,
+) -> FixedArray[Int] = "mbc_sort_key_indices"
+
+///|
+#borrow(t)
+extern "C" fn c_line_starts_arr(t : Bytes) -> FixedArray[Int] = "mbc_line_starts_arr"
+
+///|
+#borrow(src, ls)
+extern "C" fn c_items_of(
+  src : Bytes,
+  ls : FixedArray[Int],
+  lo : Int,
+  hi : Int,
+  lnbase : Int,
+) -> FixedArray[Int] = "mbc_items_of"
+
+///|
+#borrow(t)
+extern "C" fn c_classify(t : Bytes, start : Int, len : Int) -> FixedArray[Int] = "mbc_classify"
+
+///|
+#borrow(t)
+extern "C" fn c_needs_blank(t : Bytes, off : Int, len : Int) -> Int = "mbc_needs_blank"
+
+///|
+#borrow(t)
+extern "C" fn c_find_str_lits(t : Bytes, start : Int, len : Int) -> FixedArray[Int] = "mbc_find_str_lits"
+
+///|
+#borrow(t)
+extern "C" fn c_func_name_span(t : Bytes, start : Int, len : Int) -> FixedArray[Int] = "mbc_func_name_span"
+
+///|
+#borrow(slots, hashes, key_at, bytes, t)
+extern "C" fn c_btab_find(
+  slots : FixedArray[Int],
+  hashes : FixedArray[Int],
+  key_at : FixedArray[Int],
+  bytes : FixedArray[Byte],
+  t : Bytes,
+  off : Int,
+  len : Int,
+  h : Int,
+) -> Int = "mbc_btab_find"
+
+///|
+#borrow(t)
+extern "C" fn c_flatten(t : Bytes, start : Int, len : Int) -> Bytes = "mbc_flatten"
+
+///|
+#borrow(t)
+extern "C" fn c_layout_matches(t : Bytes, start : Int, len : Int) -> FixedArray[Int] = "mbc_layout_matches"
+
+///|
+#borrow(t)
+extern "C" fn c_tag_findall(t : Bytes, start : Int, len : Int) -> FixedArray[Int] = "mbc_tag_findall"
+
+///|
+#borrow(t)
+extern "C" fn c_by_value_all(t : Bytes, start : Int, len : Int) -> FixedArray[Int] = "mbc_by_value_all"
+
+///|
+#borrow(t)
+extern "C" fn c_decl_vars(t : Bytes, start : Int, len : Int) -> FixedArray[Int] = "mbc_decl_vars"
+
+///|
+extern "C" fn c_used_begin() -> Unit = "mbc_used_begin"
+
+///|
+extern "C" fn c_used_finish() -> Bytes = "mbc_used_finish"
+
+///|
+extern "C" fn c_file_ids_begin() -> Unit = "mbc_file_ids_begin"
+
+///|
+#borrow(b)
+extern "C" fn c_file_ids_add_bytes(b : Bytes, off : Int, len : Int, h : Int) -> Unit = "mbc_file_ids_add_bytes"
+
+///|
+extern "C" fn c_file_ids_finish() -> Bytes = "mbc_file_ids_finish"
+
+///|
+#borrow(tv, n_slots, n_hashes, n_key_at, n_bytes, n_vals, n_text, n_out_at, n_out_hash, ok_slots, ok_hashes, ok_key_at, ok_bytes, pl_slots, pl_hashes, pl_key_at, pl_bytes)
+extern "C" fn c_rename_text(
+  tv : Bytes,
+  start : Int,
+  len : Int,
+  n_slots : FixedArray[Int],
+  n_hashes : FixedArray[Int],
+  n_key_at : FixedArray[Int],
+  n_bytes : FixedArray[Byte],
+  n_vals : FixedArray[Int],
+  n_text : Bytes,
+  n_out_at : FixedArray[Int],
+  n_out_hash : FixedArray[Int],
+  ok_slots : FixedArray[Int],
+  ok_hashes : FixedArray[Int],
+  ok_key_at : FixedArray[Int],
+  ok_bytes : FixedArray[Byte],
+  pl_slots : FixedArray[Int],
+  pl_hashes : FixedArray[Int],
+  pl_key_at : FixedArray[Int],
+  pl_bytes : FixedArray[Byte],
+  mode : Int,
+) -> Bytes = "mbc_rename_text"
+
+///|
+#borrow(packed, excl, s_slots, s_hashes, s_key_at, s_bytes, s_vals)
+extern "C" fn c_ids_of_packed(
+  packed : Bytes,
+  off : Int,
+  plen : Int,
+  excl : Bytes,
+  excl_off : Int,
+  excl_len : Int,
+  s_slots : FixedArray[Int],
+  s_hashes : FixedArray[Int],
+  s_key_at : FixedArray[Int],
+  s_bytes : FixedArray[Byte],
+  s_vals : FixedArray[Int],
+) -> FixedArray[Int] = "mbc_ids_of_packed"
+
+///|
+#borrow(t)
+extern "C" fn c_scan_locals(t : Bytes, start : Int, len : Int) -> FixedArray[Int] = "mbc_scan_locals"
+
+///|
+extern "C" fn c_dn_begin() -> Unit = "mbc_dn_begin"
+
+///|
+extern "C" fn c_dn_finish() -> Bytes = "mbc_dn_finish"
+
+///|
+#borrow(tv, tp_slots, tp_hashes, tp_key_at, tp_bytes, g_slots, g_hashes, g_key_at, g_bytes, g_tid, g_ptrs, f_at, f_hash, f_noff, f_nlen, f_nbytes, f_tid, f_ptrs)
+extern "C" fn c_dn_func(
+  tv : Bytes,
+  start : Int,
+  len : Int,
+  tp_slots : FixedArray[Int],
+  tp_hashes : FixedArray[Int],
+  tp_key_at : FixedArray[Int],
+  tp_bytes : FixedArray[Byte],
+  g_slots : FixedArray[Int],
+  g_hashes : FixedArray[Int],
+  g_key_at : FixedArray[Int],
+  g_bytes : FixedArray[Byte],
+  g_tid : FixedArray[Int],
+  g_ptrs : FixedArray[Int],
+  f_at : FixedArray[Int],
+  f_hash : FixedArray[Int],
+  f_noff : FixedArray[Int],
+  f_nlen : FixedArray[Int],
+  f_nbytes : FixedArray[Byte],
+  f_tid : FixedArray[Int],
+  f_ptrs : FixedArray[Int],
+) -> Int = "mbc_dn_func"
+
+///|
+#borrow(k_text, k_at, d_text, d_at)
+extern "C" fn c_rank_pairs(
+  k_text : Bytes,
+  k_at : FixedArray[Int],
+  d_text : Bytes,
+  d_at : FixedArray[Int],
+  n : Int,
+) -> FixedArray[Int] = "mbc_rank_pairs"
+
+///|
+#borrow(e_text, e_at)
+extern "C" fn c_rank_single(
+  e_text : Bytes,
+  e_at : FixedArray[Int],
+  n : Int,
+) -> FixedArray[Int] = "mbc_rank_single"
+
+///|
+#borrow(d)
+extern "C" fn c_decl_own_scan(d : Bytes) -> FixedArray[Int] = "mbc_decl_own_scan"
+
+///|
+#borrow(e)
+extern "C" fn c_extern_scan(e : Bytes) -> FixedArray[Int] = "mbc_extern_scan"

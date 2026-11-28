@@ -2,29 +2,6 @@
 // comments) matched: the same matches, so the same files.
 
 ///|
-/// The end of a literal opened at t[p] ("…" or '…'), on one line (`.` not a newline: a backslash before one ends
-/// it; the rest of the line may be in it), -1 when it does not end: "(?:\\.|[^"\\])*"
-fn lit_end_line(t : BytesView, p : Int, e : Int) -> Int {
-  let q = t[p]
-  let mut k = p + 1
-  while k < e {
-    let c = t[k]
-    if c == b'\\' {
-      if k + 1 < e && t[k + 1] != b'\n' {
-        k += 2
-        continue
-      }
-      return -1
-    }
-    if c == q {
-      return k + 1
-    }
-    k += 1
-  }
-  -1
-}
-
-///|
 /// The same with re.S, where a plain character is not a newline: "(?:\\.|[^"\\\n])*"
 fn lit_end(t : BytesView, p : Int) -> Int {
   let n = t.length()
@@ -68,46 +45,6 @@ fn made_text(out : FixedArray[Byte]) -> Bytes {
 }
 
 ///|
-/// Whether something blank replaces may start at p: blank_end is asked only there
-fn may_blank(t : BytesView, p : Int) -> Bool {
-  let c = t[p]
-  c == b'/' || c == b'"' || c == b'\'' || p == 0 || t[p - 1] == b'\n'
-}
-
-///|
-/// Where what blank replaces at p ends (a comment, a literal: its quotes kept, a directive's line), or -1 when
-/// nothing starts there (blank itself is io.c's mbc_blank, the same a byte at a time: csplit_wbtest's blank_ref)
-fn blank_end(t : BytesView, p : Int) -> Int {
-  let n = t.length()
-  let c = t[p]
-  if c == b'/' && p + 1 < n && t[p + 1] == b'*' {
-    let e = find(t, b"*/", p + 2)
-    if e >= 0 {
-      return e + 2
-    }
-  }
-  if c == b'/' && p + 1 < n && t[p + 1] == b'/' {
-    return eol(t, p)
-  }
-  if c == b'"' || c == b'\'' {
-    let q = lit_end(t, p)
-    if q >= 0 {
-      return q
-    }
-  }
-  if p == 0 || t[p - 1] == b'\n' {
-    let mut q = p
-    while q < n && (t[q] == b' ' || t[q] == b'\t') {
-      q += 1
-    }
-    if q < n && t[q] == b'#' {
-      return eol(t, q)
-    }
-  }
-  -1
-}
-
-///|
 /// `text` with its comments, directives and what is inside its literals replaced by spaces (positions kept):
 /// /\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|^[ \t]*#[^\n]* (re.S, re.M)
 fn blank(t : BytesView) -> Bytes {
@@ -117,61 +54,9 @@ fn blank(t : BytesView) -> Bytes {
 }
 
 ///|
-/// Where top_level(t) keeps its first `=` (outside comments, literals, directives and any brackets), or -1: found
-/// without making it
-fn top_eq(t : BytesView) -> Int {
-  let n = t.length()
-  let mut depth = 0
-  let mut p = 0
-  while p < n {
-    let me = if may_blank(t, p) { blank_end(t, p) } else { -1 }
-    if me >= 0 {
-      p = me
-      continue
-    }
-    let c = t[p]
-    if c == b'{' || c == b'(' || c == b'[' {
-      depth += 1
-    } else if c == b'}' || c == b')' || c == b']' {
-      depth -= 1
-    } else if c == b'=' && depth == 0 {
-      return p
-    }
-    p += 1
-  }
-  -1
-}
-
-///|
-/// `text` with its comments, literals' insides and what is inside braces, parentheses and brackets replaced by
-/// spaces (positions kept).
-fn top_level(t : BytesView) -> Bytes {
-  let b = blank(t)
-  let n = b.length()
-  let out : FixedArray[Byte] = FixedArray::make(n, b'\x00')
-  let mut depth = 0
-  for i in 0..<n {
-    let c = b[i]
-    if c == b'{' || c == b'(' || c == b'[' {
-      depth += 1
-      out[i] = if depth == 1 { c } else { b' ' }
-    } else if c == b'}' || c == b')' || c == b']' {
-      out[i] = if depth == 1 { c } else { b' ' }
-      depth -= 1
-    } else {
-      out[i] = if depth == 0 { c } else { b' ' }
-    }
-  }
-  made_text(out)
-}
-
-///|
 /// Where each line starts (str.splitlines(keepends=True)'s line breaks), and the text's end last
-fn line_starts(t : Bytes) -> Array[Int] {
-  // (io.c's mbc_line_starts, counted, then written)
-  let all : FixedArray[Int] = FixedArray::make(c_line_starts(t, []), 0)
-  let _ = c_line_starts(t, all)
-  Array::makei(all.length(), fn(i) { all[i] })
+fn line_starts(t : Bytes) -> FixedArray[Int] {
+  c_line_starts_arr(t)
 }
 
 ///|
@@ -259,9 +144,6 @@ fn tag_kw(t : BytesView, i : Int, kws : Array[Bytes]) -> Int {
 let kw_sue : Array[Bytes] = [b"struct", b"union", b"enum"]
 
 ///|
-let kw_su : Array[Bytes] = [b"struct", b"union"]
-
-///|
 /// A comment or literal at p as SCAN sees them: its end, or -1
 fn skip_comment_lit(t : BytesView, p : Int) -> Int {
   let c = t[p]
@@ -302,40 +184,6 @@ fn scan(t : BytesView, f : (Int, Int, Int) -> Unit) -> Unit {
       let mut e = p + 1
       while e < n && (is_ident(t[e]) || t[e] == b'.') && t[e] != b'$' {
         e += 1
-      }
-      p = e
-    } else {
-      p += 1
-    }
-  }
-}
-
-///|
-/// A function's scan (split_stable's body_scan): only moonc's names (_…), what ends in a number, and `plain`:
-/// …|(?<![A-Za-z0-9_$])(_[A-Za-z0-9_$]*|[A-Za-z$][A-Za-z0-9_$]*\d|plain…)(?![A-Za-z0-9_$])
-/// `f` gets each one's start, end and hash_range.
-fn scan_body(t : BytesView, plain : BSet, f : (Int, Int, Int) -> Unit) -> Unit {
-  let n = t.length()
-  let mut p = 0
-  while p < n {
-    let c = t[p]
-    if c == b'/' || c == b'"' || c == b'\'' {
-      let e = skip_comment_lit(t, p)
-      p = if e >= 0 { e } else { p + 1 }
-    } else if is_ident(c) {
-      let e = ident_end(t, p)
-      if p > 0 && is_ident(t[p - 1]) {
-        // (inside a run that a comment's end left: never, but as the lookbehind says)
-        p = e
-        continue
-      }
-      if c == b'_' || (is_start(c) && e - p >= 2 && is_digit(t[e - 1])) {
-        f(p, e, hash_range(t, p, e))
-      } else {
-        let h = hash_range(t, p, e)
-        if plain.t.find_hashed(t, p, e, h) >= 0 {
-          f(p, e, h)
-        }
       }
       p = e
     } else {
@@ -393,86 +241,87 @@ fn is_local(t : BytesView) -> Bool {
 /// writes of them it reads there, not from objects of its parent's)
 struct Renames {
   tab : BTab[Int] // a name: its new name's index
+  vals : FixedArray[Int] // flat copy of tab.vals for zero-copy C access
   text : Bytes // the new names one after another
-  at : Array[Int] // where each starts in `text`, and where the last ends
-  hash : Array[Int] // each one's hash_range
+  at : FixedArray[Int] // where each starts in `text`, and where the last ends
+  hash : FixedArray[Int] // each one's hash_range
 }
 
 ///|
-fn Renames::new(names : Map[Bytes, Bytes]) -> Renames {
-  let tab : BTab[Int] = BTab::new()
-  let news = []
-  for k, v in names {
-    tab.set(k, news.length())
-    news.push(v)
+fn Renames::new(names : BTab[Bytes]) -> Renames {
+  let n = names.length()
+  let tab : BTab[Int] = BTab::with_capacity(n)
+  let vals = FixedArray::make(n, 0)
+  let at = FixedArray::make(n + 1, 0)
+  let hash = FixedArray::make(n, 0)
+  for i in 0..<n {
+    let k = names.keys[i]
+    let v = names.vals[i]
+    tab.put_new(k, names.hashes[i], i)
+    vals[i] = i
+    at[i + 1] = at[i] + v.length()
+    hash[i] = hash_range(v, 0, v.length())
   }
-  let at = [0]
-  let hash = []
-  for v in news {
-    at.push(at[at.length() - 1] + v.length())
-    hash.push(hash_range(v, 0, v.length()))
-  }
-  { tab, text: concat(news.map(fn(v) { v[:] })), at, hash }
+  { tab, vals, text: concat(names.vals.map(fn(v) { v[:] })), at, hash }
 }
 
 ///|
-/// rename: `text` with `names` renamed; with local_ok (the identifiers that are not locals), its locals too, by the
-/// order they first come in it; with `plain`, scanned as a function's body. Returns the text and the identifiers in
-/// it (those the scan looks at), added to `used` when it is given.
-fn rename(
+let empty_fa_int : FixedArray[Int] = []
+
+///|
+let empty_fa_byte : FixedArray[Byte] = []
+
+///|
+/// Fast C rename: `mode` bit 0 accumulates into C `g_used` (0 resets per call), bit 1 also adds to C `g_file_ids`.
+fn rename_c(
   t : BytesView,
   names : Renames,
   local_ok? : BSet? = None,
   plain? : BSet? = None,
-  used? : BSet = BSet::new(),
-) -> (Bytes, BSet) {
-  let locals : BTab[Bytes] = BTab::new()
-  let buf = Buffer(capacity=t.length())
-  let mut last = 0
-  let one = fn(s : Int, e : Int, h : Int) {
-    buf.write_bytesview(t[last:s])
-    last = e
-    let at = names.tab.find_hashed(t, s, e, h)
-    if at >= 0 {
-      let i = names.tab.vals[at]
-      let a = names.at[i]
-      let z = names.at[i + 1]
-      used.add_hashed(names.text, a, z, names.hash[i])
-      buf.write_bytesview(names.text[a:z])
-      return
-    }
-    match local_ok {
-      Some(ok) =>
-        if ok.t.find_hashed(t, s, e, h) < 0 && is_local(t[s:e]) {
-          // (a struct's member after . or -> is not a local)
-          let mut i = s - 1
-          while i >= 0 && (t[i] == b' ' || t[i] == b'\t') {
-            i -= 1
-          }
-          if !(i >= 0 &&
-            (t[i] == b'.' || (t[i] == b'>' && i > 0 && t[i - 1] == b'-'))) {
-            let li = locals.find_hashed(t, s, e, h)
-            let o = if li >= 0 {
-              locals.vals[li]
-            } else {
-              let l = cat([b"_Ml", bint(locals.length())])
-              locals.put_new(t[s:e].to_owned(), h, l)
-              l
-            }
-            used.add(o)
-            buf.write_bytesview(o)
-            return
-          }
-        }
-      None => ()
-    }
-    used.add_hashed(t, s, e, h)
-    buf.write_bytesview(t[s:e])
+  mode? : Int = 0,
+) -> Bytes {
+  let (ok_slots, ok_hashes, ok_key_at, ok_bytes) = match local_ok {
+    Some(ok) => (ok.t.slots, ok.t.hashes, ok.t.key_at, ok.t.bytes)
+    None => (empty_fa_int, empty_fa_int, empty_fa_int, empty_fa_byte)
   }
-  match plain {
-    Some(p) => scan_body(t, p, one)
-    None => scan(t, one)
+  let (pl_slots, pl_hashes, pl_key_at, pl_bytes) = match plain {
+    Some(p) => (p.t.slots, p.t.hashes, p.t.key_at, p.t.bytes)
+    None => (empty_fa_int, empty_fa_int, empty_fa_int, empty_fa_byte)
   }
-  buf.write_bytesview(t[last:])
-  (buf.to_bytes(), used)
+  c_rename_text(
+    t.data(),
+    t.start_offset(),
+    t.length(),
+    names.tab.slots,
+    names.tab.hashes,
+    names.tab.key_at,
+    names.tab.bytes,
+    names.vals,
+    names.text,
+    names.at,
+    names.hash,
+    ok_slots,
+    ok_hashes,
+    ok_key_at,
+    ok_bytes,
+    pl_slots,
+    pl_hashes,
+    pl_key_at,
+    pl_bytes,
+    mode,
+  )
+}
+
+///|
+/// rename returning (renamed text, packed used identifiers).
+fn rename_packed(
+  t : BytesView,
+  names : Renames,
+  local_ok? : BSet? = None,
+  plain? : BSet? = None,
+  add_file_ids? : Bool = false,
+) -> (Bytes, Bytes) {
+  let mode = if add_file_ids { 2 } else { 0 }
+  let out = rename_c(t, names, local_ok~, plain~, mode~)
+  (out, c_used_finish())
 }

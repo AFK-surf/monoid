@@ -32,212 +32,62 @@ fn repr(t : BytesView, n : Int) -> String {
 struct Item {
   kind : Int
   text : BytesView // (of the C file: copied once, as what the split keeps of it is made)
-  line : Int
 }
 
 ///|
-/// The next token in t[j:e] as items_of's scan sees it (TOKEN at file scope, else BODY_TOKEN): (what, start, end);
-/// what: 0 none, 1 //, 2 /*, 3 a literal, 4 a lone quote, 5 {, 6 }, 7 ( or [, 8 ) or ], 9 ;
-fn next_token(t : Bytes, j : Int, e : Int, top : Bool) -> (Int, Int, Int) {
-  let mut p = j
-  while p < e {
-    let c = t[p]
-    if c == b'/' {
-      if p + 1 < e && t[p + 1] == b'/' {
-        return (1, p, p + 2)
-      }
-      if p + 1 < e && t[p + 1] == b'*' {
-        return (2, p, p + 2)
-      }
-    } else if c == b'"' || c == b'\'' {
-      let q = lit_end_line(t, p, e)
-      return if q < 0 { (4, p, p + 1) } else { (3, p, q) }
-    } else if c == b'{' {
-      return (5, p, p + 1)
-    } else if c == b'}' {
-      return (6, p, p + 1)
-    } else if top {
-      if c == b'(' || c == b'[' {
-        return (7, p, p + 1)
-      }
-      if c == b')' || c == b']' {
-        return (8, p, p + 1)
-      }
-      if c == b';' {
-        return (9, p, p + 1)
-      }
+/// C-accelerated items_of returning flat [kind, start, end, line, ...]
+fn items_of_raw(
+  src : Bytes,
+  ls : FixedArray[Int],
+  lo : Int,
+  hi : Int,
+  lnbase : Int,
+) -> FixedArray[Int] raise SplitError {
+  let raw = c_items_of(src, ls, lo, hi, lnbase)
+  if raw.length() >= 4 && raw[0] < 0 {
+    let code = -raw[0]
+    let line = raw[1]
+    if code == 1 {
+      raise SplitError("line \{line}: a literal that does not end on its line")
+    } else if code == 2 {
+      raise SplitError("line \{line}: an unmatched }")
+    } else if code == 3 {
+      raise SplitError("line \{line}: an unmatched \{str(src[raw[2]:raw[3]])}")
+    } else if code == 4 {
+      raise SplitError(
+        "line \{line}: an item that does not end its line (\{repr(src[raw[2]:raw[3]], 40)} after it)",
+      )
+    } else if code == 5 {
+      raise SplitError("line \{line}: the file ends inside an item")
+    } else {
+      raise SplitError("the file ends inside a comment")
     }
-    p += 1
   }
-  (0, e, e)
+  raw
 }
 
 ///|
 /// moonc's file-scope items in lines [lo, hi) (`ls`: line_starts); a line's number is its index + 1 - lnbase
 fn items_of(
   src : Bytes,
-  ls : Array[Int],
+  ls : FixedArray[Int],
   lo : Int,
   hi : Int,
   lnbase : Int,
 ) -> Array[Item] raise SplitError {
+  let raw = items_of_raw(src, ls, lo, hi, lnbase)
   let out : Array[Item] = []
-  let mut buf_start = -1 // where the item being read starts (-1: none)
-  let mut first = 0
-  let mut depth = 0 // braces
-  let mut paren = 0 // parentheses and brackets
-  let mut in_comment = false
-  let mut head_end = -1 // the text before an item's first file-scope `{`: src[buf_start:head_end]
-  let mut i = lo
-  while i < hi {
-    let a = ls[i]
-    let e = ls[i + 1]
-    let s = {
-      let mut k = a
-      while k < e && is_space(src[k]) {
-        k += 1
-      }
-      k
-    }
-    if buf_start < 0 && !in_comment {
-      if s == e {
-        i += 1
-        continue
-      }
-      if src[s] == b'#' {
-        let mut te = e
-        while i + 1 < hi {
-          let mut k = te
-          while k > a && src[k - 1] == b'\n' {
-            k -= 1
-          }
-          if !(k > a && src[k - 1] == b'\\') {
-            break
-          }
-          i += 1
-          te = ls[i + 1]
-        }
-        out.push({ kind: 0, text: src[a:te], line: i + 1 - lnbase })
-        i += 1
-        continue
-      }
-    }
-    if buf_start < 0 {
-      buf_start = a
-      first = i + 1 - lnbase
-      head_end = -1
-    }
-    if s < e && src[s] == b'#' && !in_comment {
-      // a directive inside an item (moonc's #line in function bodies): no braces of the program in it
-      i += 1
-      continue
-    }
-    if depth > 0 && !in_comment {
-      let mut plain = true
-      let mut opens = 0
-      let mut closes = 0
-      for k in a..<e {
-        let c = src[k]
-        if c == b'"' || c == b'\'' || c == b'/' {
-          plain = false
-          break
-        }
-        if c == b'{' {
-          opens += 1
-        } else if c == b'}' {
-          closes += 1
-        }
-      }
-      if plain && depth - closes > 0 {
-        depth += opens - closes
-        i += 1
-        continue
-      }
-    }
-    let mut j = a
-    let mut ended_kind = -1
-    let mut ended_pos = 0
-    while true {
-      if in_comment {
-        let k = find(src[0:e], b"*/", j)
-        if k < 0 {
-          break
-        }
-        in_comment = false
-        j = k + 2
-        continue
-      }
-      let (tk, ts, tend) = next_token(src, j, e, depth == 0)
-      if tk == 0 {
-        break
-      }
-      j = tend
-      if tk == 1 {
-        break
-      }
-      if tk == 2 {
-        in_comment = true
-      } else if tk == 4 {
-        raise SplitError(
-          "line \{i + 1 - lnbase}: a literal that does not end on its line",
-        )
-      } else if tk == 5 {
-        if depth == 0 && paren == 0 && head_end < 0 {
-          head_end = ts
-        }
-        depth += 1
-      } else if tk == 6 {
-        depth -= 1
-        if depth < 0 {
-          raise SplitError("line \{i + 1 - lnbase}: an unmatched }")
-        }
-        if depth == 0 &&
-          paren == 0 &&
-          head_end >= 0 &&
-          ends(src[buf_start:imax(buf_start, rskip(src[0:head_end], head_end))], b")") {
-          ended_kind = 1
-          ended_pos = ts
-          break
-        }
-      } else if tk == 7 {
-        paren += 1
-      } else if tk == 8 {
-        paren -= 1
-        if paren < 0 {
-          raise SplitError(
-            "line \{i + 1 - lnbase}: an unmatched \{str(src[ts:tend])}",
-          )
-        }
-      } else if tk == 9 && depth == 0 && paren == 0 {
-        ended_kind = 2
-        ended_pos = ts
-        break
-      }
-    }
-    if ended_kind >= 0 {
-      let rest = strip(sub(src, ended_pos + 1, e))
-      if rest.length() > 0 && !starts(rest, b"//") {
-        raise SplitError(
-          "line \{i + 1 - lnbase}: an item that does not end its line (\{repr(rest, 40)} after it)",
-        )
-      }
-      out.push({ kind: ended_kind, text: src[buf_start:e], line: first })
-      buf_start = -1
-    }
-    i += 1
-  }
-  if buf_start >= 0 && strip(sub(src, buf_start, ls[hi])).length() > 0 {
-    raise SplitError("line \{first}: the file ends inside an item")
-  }
-  if in_comment {
-    raise SplitError("the file ends inside a comment")
+  let mut i = 0
+  while i < raw.length() {
+    out.push({ kind: raw[i], text: src[raw[i + 1]:raw[i + 2]] })
+    i += 4
   }
   out
 }
 
 ///|
-/// `text` without its leading `static`/`inline` (`mark` in their place), and whether it had them.
-fn strip_static(text : BytesView, mark : Bytes) -> (Bytes, Bool) {
+/// Span of leading `static`/`inline` in `text`: (first non-space `a`, end of stripped keywords `i`, changed).
+fn strip_static_span(text : BytesView) -> (Int, Int, Bool) {
   let a = lskip(text, 0)
   let mut i = a
   let mut changed = false
@@ -252,6 +102,13 @@ fn strip_static(text : BytesView, mark : Bytes) -> (Bytes, Bool) {
     i = lskip(text, e)
     changed = true
   }
+  (a, i, changed)
+}
+
+///|
+/// `text` without its leading `static`/`inline` (`mark` in their place), and whether it had them.
+fn strip_static(text : BytesView, mark : Bytes) -> (Bytes, Bool) {
+  let (a, i, changed) = strip_static_span(text)
   if !changed {
     return (text.to_owned(), false)
   }
@@ -268,19 +125,17 @@ fn strip_static(text : BytesView, mark : Bytes) -> (Bytes, Bool) {
 let internal : Bytes = b"#if defined(__GNUC__) || defined(__clang__)\n#define CSPLIT_INTERNAL __attribute__((visibility(\"hidden\")))\n#else\n#define CSPLIT_INTERNAL\n#endif\n"
 
 ///|
-fn func_name(text : Bytes, line : Int) -> Bytes raise SplitError {
+fn func_name(text : BytesView, line : Int) -> Bytes raise SplitError {
+  let sp = c_func_name_span(text.data(), text.start_offset(), text.length())
+  if sp[0] >= 0 {
+    return text[sp[0]:sp[1]].to_owned()
+  }
   let k = find_byte(text, b'{', 0)
-  let head = if k >= 0 { sub(text, 0, k) } else { text }
-  let flat = top_level(head)
-  let p = find_byte(flat, b'(', 0)
-  if p < 0 {
+  let head = if k >= 0 { text[0:k] } else { text }
+  if sp[0] == -1 {
     raise SplitError("line \{line}: no parameter list in \{repr(head, 60)}")
   }
-  let (s, e) = last_ident(head, p, 0)
-  if s < 0 {
-    raise SplitError("line \{line}: no function name in \{repr(head, 60)}")
-  }
-  sub(head, s, e)
+  raise SplitError("line \{line}: no function name in \{repr(head, 60)}")
 }
 
 ///|
@@ -289,30 +144,6 @@ enum Decl {
   Type
   Proto(Bytes)
   Data(Bytes, Bytes) // its name, its extern declaration
-}
-
-///|
-/// (struct|union|enum)\s+IDENT\s*(\{\s*\}\s*)?;$
-fn tag_decl_only(flat : Bytes) -> Bool {
-  let n = flat.length()
-  let i = tag_kw(flat, 0, kw_sue)
-  if i < 0 {
-    return false
-  }
-  let e = ident_at(flat, i)
-  if e < 0 {
-    return false
-  }
-  let mut k = lskip(flat, e)
-  if k < n && flat[k] == b'{' {
-    let k2 = lskip(flat, k + 1)
-    if k2 < n && flat[k2] == b'}' {
-      k = lskip(flat, k2 + 1)
-    }
-  }
-  k < n &&
-  flat[k] == b';' &&
-  (k + 1 == n || (k + 2 == n && flat[k + 1] == b'\n'))
 }
 
 ///|
@@ -333,65 +164,33 @@ fn libc_declared(name : Bytes, text : Bytes) -> Bytes {
 
 ///|
 fn classify(text : Bytes, line : Int) -> Decl raise SplitError {
-  // (the text stripped, as a view of it: a global's initialiser, megabytes of it, is not copied)
-  let a = lskip(text, 0)
-  let t = text[a:imax(a, rskip(text, text.length()))]
-  if word_at(t, 0, b"typedef") >= 0 {
+  let r = c_classify(text, 0, text.length())
+  let kind = r[0]
+  if kind == 0 {
     return Type
   }
-  // the first `=` at file scope: the declarator's end. Only what is before it is looked at, as top_level made of
-  // it is top_level(t) there (a `=` outside any comment, literal or directive is in none). With one, what
-  // tag_decl_only matches is not: its `;` is the last, nothing but the tag's braces before it
-  let eq = top_eq(t)
-  let (decl, flat_decl) = if eq >= 0 {
-    let decl = t[0:eq].to_owned()
-    (decl, top_level(decl))
-  } else {
-    let flat = top_level(t)
-    // struct/union/enum declarations and definitions without a declarator
-    if tag_decl_only(flat) {
-      return Type
-    }
-    (pyslice(t.to_owned(), 0, -1), pyslice(flat, 0, -1))
+  if kind == 1 {
+    return Proto(sub(text, r[1], r[2]))
   }
-  if has_byte(flat_decl, b',') {
+  if kind == 2 {
+    return Data(
+      sub(text, r[1], r[2]),
+      concat([b"extern "[:], text[r[3]:r[4]], b";\n"[:]]),
+    )
+  }
+  let a = lskip(text, 0)
+  let t = text[a:imax(a, rskip(text, text.length()))]
+  if kind == -1 {
     raise SplitError(
       "line \{line}: more than one declarator in \{repr(t, 80)}",
     )
   }
-  if eq < 0 && has_byte(flat_decl, b'(') && ends(rstrip(flat_decl), b")") {
-    let p = find_byte(flat_decl, b'(', 0)
-    let (s, e) = last_ident(decl, p, 0)
-    if s < 0 {
-      raise SplitError(
-        "line \{line}: a prototype without a name: \{repr(t, 80)}",
-      )
-    }
-    return Proto(sub(decl, s, e))
+  if kind == -2 {
+    raise SplitError(
+      "line \{line}: a prototype without a name: \{repr(t, 80)}",
+    )
   }
-  // a global: its name is the last identifier at file scope of the declarator (before any [size])
-  let mut d = rstrip(flat_decl)
-  while ends(d, b"]") {
-    let k = rfind_byte(d, b'[')
-    if k < 0 {
-      raise SplitError("line \{line}: a global without a name: \{repr(t, 80)}")
-    }
-    d = rstrip(sub(d, 0, k))
-  }
-  let (s, e) = last_ident(d, d.length(), 0)
-  // (re.search(IDENT + '$'): no space before the end)
-  if s < 0 || e != rskip(d, d.length()) || e < d.length() - 1 {
-    raise SplitError("line \{line}: a global without a name: \{repr(t, 80)}")
-  }
-  let name = sub(d, s, e)
-  if name == b"const" || name == b"volatile" {
-    raise SplitError("line \{line}: a global without a name: \{repr(t, 80)}")
-  }
-  let (ext, _) = strip_static(rstrip(decl), b"")
-  if word_at(ext, lskip(ext, 0), b"extern") >= 0 {
-    return Proto(name) // a declaration already
-  }
-  Data(name, cat([b"extern ", lstrip(ext), b";\n"]))
+  raise SplitError("line \{line}: a global without a name: \{repr(t, 80)}")
 }
 
 ///|
@@ -617,28 +416,39 @@ fn split(src : Bytes, outdir : Bytes, unit_bytes? : Int = 0) -> Split raise Spli
   }
   let (prelude, prelude_defs) = prelude_definitions(prelude0)
   tick("read, prelude")
-  let items = items_of(src, ls, start, nl, 0)
+  let raw_items = items_of_raw(src, ls, start, nl, 0)
+  let nitems = raw_items.length() / 4
   tick("items")
   let decls : Array[Bytes] = []
   let externs : Array[Bytes] = []
   let data : Array[Bytes] = []
-  let funcs : Array[Func] = []
+  // (function spans into src, copied once into `whole` below without intermediate 300 MB strip_static copies)
+  let func_spans : Array[(Bytes, Int, Int, Int, Int, Bool)] = []
   // (for the stable split: what each declaration is (0 pp, 1 type, 2 proto: its name), each global's name, what
   // moonc made static by name)
   let decl_kinds : Array[(Int, Bytes)] = []
   let data_names : Array[Bytes] = []
-  let static_names = BSet::new()
-  let seen : Map[Bytes, Int] = Map([]) // 1 proto, 2 func, 3 data
-  let protos = BSet::new()
+  let static_names = BSet::with_capacity(imax(16, nitems))
+  let seen : BTab[Int] = BTab::with_capacity(imax(16, nitems)) // 1 proto, 2 func, 3 data
+  let protos = BSet::with_capacity(imax(16, nitems / 4))
   let mut statics_dropped = 0
   let mut npp = 0
   let mut ntypes = 0
   let mut nprotos = 0
   let mut first_func = -1
   let mut pp_open = 0
-  for it in items {
-    if it.kind == 0 {
-      let d = strip(it.text.to_owned())
+  let mark = b"CSPLIT_INTERNAL "
+  let mut whole_len = 0
+  let mut ri = 0
+  while ri < raw_items.length() {
+    let it_kind = raw_items[ri]
+    let it_start = raw_items[ri + 1]
+    let it_end = raw_items[ri + 2]
+    let it_line = raw_items[ri + 3]
+    ri += 4
+    let it_text = src[it_start:it_end]
+    if it_kind == 0 {
+      let d = strip(it_text.to_owned())
       if directive_is(d, [b"if", b"ifdef", b"ifndef"]) {
         pp_open += 1
       } else if directive_is(d, [b"endif"]) {
@@ -646,45 +456,54 @@ fn split(src : Bytes, outdir : Bytes, unit_bytes? : Int = 0) -> Split raise Spli
       } else if !directive_is(d, [b"define", b"undef", b"line", b"pragma"]) &&
         !directive_is(d, [b"else"]) {
         raise SplitError(
-          "line \{it.line}: a directive the split does not know: \{repr(d, 60)}",
+          "line \{it_line}: a directive the split does not know: \{repr(d, 60)}",
         )
       }
       if first_func >= 0 {
         raise SplitError(
-          "line \{it.line}: \{repr(d, 60)} after the first function definition (line \{first_func}): it would move before code that came before it",
+          "line \{it_line}: \{repr(d, 60)} after the first function definition (line \{first_func}): it would move before code that came before it",
         )
       }
-      decls.push(it.text.to_owned())
+      decls.push(it_text.to_owned())
       decl_kinds.push((0, b""))
       npp += 1
       continue
     }
     if pp_open != 0 {
       // only `#ifndef X / #define X Y / #endif` guards are allowed among moonc's items
-      raise SplitError("line \{it.line}: an item inside a #if")
+      raise SplitError("line \{it_line}: an item inside a #if")
     }
-    let (text, dropped) = strip_static(it.text, b"CSPLIT_INTERNAL ")
-    if dropped {
-      statics_dropped += 1
-    }
-    if it.kind == 1 {
-      let name = func_name(text, it.line)
+    if it_kind == 1 {
+      let (a, si, dropped) = strip_static_span(it_text)
+      if dropped {
+        statics_dropped += 1
+      }
+      let name = func_name(if dropped { it_text[si:] } else { it_text }, it_line)
       match seen.get(name) {
         Some(w) if w != 1 =>
-          raise SplitError("line \{it.line}: \{str(name)} defined twice")
+          raise SplitError("line \{it_line}: \{str(name)} defined twice")
         _ => ()
       }
-      seen[name] = 2
+      seen.set(name, 2)
       if dropped {
         static_names.add(name)
       }
-      funcs.push({ name, text: text[:] })
+      func_spans.push((name, it_start, a, si, it_end, dropped))
+      whole_len += if dropped {
+        a + mark.length() + (it_end - it_start - si)
+      } else {
+        it_end - it_start
+      }
       if first_func < 0 {
-        first_func = it.line
+        first_func = it_line
       }
       continue
     }
-    match classify(text, it.line) {
+    let (text, dropped) = strip_static(it_text, mark)
+    if dropped {
+      statics_dropped += 1
+    }
+    match classify(text, it_line) {
       Type => {
         decls.push(text)
         decl_kinds.push((1, b""))
@@ -697,7 +516,7 @@ fn split(src : Bytes, outdir : Bytes, unit_bytes? : Int = 0) -> Split raise Spli
           static_names.add(info)
         }
         if !seen.contains(info) {
-          seen[info] = 1
+          seen.set(info, 1)
         }
         protos.add(info)
         nprotos += 1
@@ -705,10 +524,10 @@ fn split(src : Bytes, outdir : Bytes, unit_bytes? : Int = 0) -> Split raise Spli
       Data(name, ext) => {
         match seen.get(name) {
           Some(w) if w == 3 || w == 2 =>
-            raise SplitError("line \{it.line}: \{str(name)} defined twice")
+            raise SplitError("line \{it_line}: \{str(name)} defined twice")
           _ => ()
         }
-        seen[name] = 3
+        seen.set(name, 3)
         if dropped {
           static_names.add(name)
         }
@@ -721,9 +540,43 @@ fn split(src : Bytes, outdir : Bytes, unit_bytes? : Int = 0) -> Split raise Spli
   if pp_open != 0 {
     raise SplitError("moonc's items end inside a #if")
   }
-  if funcs.length() == 0 {
+  if func_spans.length() == 0 {
     raise SplitError("no function definitions")
   }
+  // the functions' texts in one: a process a job runs in shares its parent's memory till it writes to it, and
+  // reading an object of its own (a text) counts a reference to it, a write: 100,000 texts were 100,000 pages copied
+  // into each of them (J4 on a 483 MB program: 18 s of the system's against J1's 6)
+  let whole_buf : FixedArray[Byte] = FixedArray::make(whole_len, b'\x00')
+  let mut wpos = 0
+  let func_ranges : Array[(Bytes, Int, Int)] = []
+  for fs in func_spans {
+    let (name, it_start, a, si, it_end, dropped) = fs
+    let w0 = wpos
+    if dropped {
+      if a > 0 {
+        whole_buf.blit_from_bytes(wpos, src, it_start, a)
+        wpos += a
+      }
+      whole_buf.blit_from_bytes(wpos, mark, 0, mark.length())
+      wpos += mark.length()
+      let tail = it_end - it_start - si
+      if tail > 0 {
+        whole_buf.blit_from_bytes(wpos, src, it_start + si, tail)
+        wpos += tail
+      }
+    } else {
+      let n = it_end - it_start
+      if n > 0 {
+        whole_buf.blit_from_bytes(wpos, src, it_start, n)
+        wpos += n
+      }
+    }
+    func_ranges.push((name, w0, wpos))
+  }
+  let whole = made_text(whole_buf)
+  let funcs : Array[Func] = func_ranges.map(fn(r) {
+    { name: r.0, text: whole[r.1:r.2] }
+  })
   // a function moonc defined before its callers without a prototype: one from its definition, for the other units
   let mut synth = 0
   for f in funcs {
@@ -742,16 +595,6 @@ fn split(src : Bytes, outdir : Bytes, unit_bytes? : Int = 0) -> Split raise Spli
   if !funcs.iter().any(fn(f) { f.name == b"main" }) {
     raise SplitError("no main")
   }
-  // the functions' texts in one: a process a job runs in shares its parent's memory till it writes to it, and
-  // reading an object of its own (a text) counts a reference to it, a write: 100,000 texts were 100,000 pages copied
-  // into each of them (J4 on a 483 MB program: 18 s of the system's against J1's 6)
-  let whole = concat(funcs.map(fn(f) { f.text }))
-  let mut at = 0
-  let funcs = funcs.map(fn(f) {
-    let n = f.text.length()
-    at += n
-    { name: f.name, text: whole[at - n:at] }
-  })
   let inits = funcs.filter(fn(f) { f.name == b"moonbit_init" })
   let rest = funcs.filter(fn(f) { f.name != b"moonbit_init" })
   let stats : Array[(String, Int)] = [
@@ -776,7 +619,7 @@ fn split(src : Bytes, outdir : Bytes, unit_bytes? : Int = 0) -> Split raise Spli
     rest,
     static_names,
     stats,
-    items.length(),
+    nitems,
     unit_bytes,
     outdir,
   )

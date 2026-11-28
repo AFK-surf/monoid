@@ -1107,6 +1107,43 @@ test "function types the same are one type, a new one beside them renaming none"
 }
 
 ///|
+fn may_blank(t : BytesView, p : Int) -> Bool {
+  let c = t[p]
+  c == b'/' || c == b'"' || c == b'\'' || p == 0 || t[p - 1] == b'\n'
+}
+
+///|
+fn blank_end(t : BytesView, p : Int) -> Int {
+  let n = t.length()
+  let c = t[p]
+  if c == b'/' && p + 1 < n && t[p + 1] == b'*' {
+    let e = find(t, b"*/", p + 2)
+    if e >= 0 {
+      return e + 2
+    }
+  }
+  if c == b'/' && p + 1 < n && t[p + 1] == b'/' {
+    return eol(t, p)
+  }
+  if c == b'"' || c == b'\'' {
+    let q = lit_end(t, p)
+    if q >= 0 {
+      return q
+    }
+  }
+  if p == 0 || t[p - 1] == b'\n' {
+    let mut q = p
+    while q < n && (t[q] == b' ' || t[q] == b'\t') {
+      q += 1
+    }
+    if q < n && t[q] == b'#' {
+      return eol(t, q)
+    }
+  }
+  -1
+}
+
+///|
 /// blank as it was written in MoonBit, a byte at a time: io.c's mbc_blank is held to it
 fn blank_ref(t : BytesView) -> Bytes {
   let n = t.length()
@@ -1221,13 +1258,23 @@ test "line_starts in C is line_starts_ref" {
     b"no break at its end",
   ]
   for b in texts {
-    assert_eq(line_starts(b), line_starts_ref(b))
+    let got = line_starts(b)
+    assert_eq(Array::makei(got.length(), fn(i) { got[i] }), line_starts_ref(b))
   }
 }
 
 ///|
 test "clen in C is the characters" {
-  for t in ["", "abc", "\u{e9}t\u{e9}", "\u{1F600}x", "\u{4E2D}\u{6587}"] {
+  let samples = [
+    "",
+    "abc",
+    "\u{e9}t\u{e9}",
+    "\u{1F600}x",
+    "\u{4E2D}\u{6587}",
+    "01234567\u{e9}89abcdef0123456\u{1F600}7890123456789\u{4E2D}end",
+    "pure_ascii_longer_than_sixteen_bytes_0123456789",
+  ]
+  for t in samples {
     let b = utf8(t)
     assert_eq(clen(b), t.length() - (t.iter().filter(fn(c) { c.to_int() > 0xFFFF }).count()))
     for k in 0..<b.length() {
@@ -1240,4 +1287,190 @@ test "clen in C is the characters" {
       assert_eq(clen(b[k:]), n)
     }
   }
+}
+
+///|
+test "C accelerators: needs_blank, classify, func_name, flatten, layout_matches, str_lits" {
+  // needs_blank: if 0, blank(b) must be byte-identical to b
+  for s in [
+    "struct _M0TP1a1T {\n  int32_t x;\n};\n",
+    "extern const int32_t _M0G1;\n",
+    "int a; /* comment */",
+    "int a; // comment\n",
+    "const char *s = \"hi\";",
+    "char c = 'a';",
+    "  #define X 1\n",
+    "",
+  ] {
+    let b = utf8(s)
+    if c_needs_blank(b, 0, b.length()) == 0 {
+      assert_eq(blank(b), b)
+    }
+  }
+
+  // classify: Type, Proto, Data, extern-as-Proto, errors
+  assert_true(classify(b"typedef int32_t MyInt;\n", 1) is Type)
+  assert_true(classify(b"struct _M0T1 { int x; };\n", 1) is Type)
+  assert_true(classify(b"enum _M0E1;\n", 1) is Type)
+  match classify(b"int32_t _M0F1(int32_t a, int32_t b);\n", 1) {
+    Proto(n) => assert_eq(n, b"_M0F1")
+    _ => fail("expected Proto")
+  }
+  match classify(b"extern int32_t _M0Ext;\n", 1) {
+    Proto(n) => assert_eq(n, b"_M0Ext")
+    _ => fail("expected extern Proto")
+  }
+  match classify(b"static inline const int32_t _M0Arr[2][3] = { {1,2,3}, {4,5,6} };\n", 1) {
+    Data(n, ext) => {
+      assert_eq(n, b"_M0Arr")
+      assert_eq(ext, b"extern const int32_t _M0Arr[2][3];\n")
+    }
+    _ => fail("expected Data")
+  }
+  let mut err_multi = false
+  try {
+    let _ = classify(b"int a, b;\n", 7)
+  } catch {
+    SplitError(msg) => err_multi = msg.contains("more than one declarator")
+  }
+  assert_true(err_multi)
+  let mut err_proto = false
+  try {
+    let _ = classify(b"(void);\n", 8)
+  } catch {
+    SplitError(msg) => err_proto = msg.contains("prototype without a name")
+  }
+  assert_true(err_proto)
+  let mut err_glob = false
+  try {
+    let _ = classify(b"const;\n", 9)
+  } catch {
+    SplitError(msg) => err_glob = msg.contains("global without a name")
+  }
+  assert_true(err_glob)
+
+  // func_name: normal, comment before '(', error cases
+  assert_eq(func_name(b"static int32_t /* c */ _M0F9(int x) { return x; }", 1), b"_M0F9")
+  let mut err_noparen = false
+  try {
+    let _ = func_name(b"int x { }", 2)
+  } catch {
+    SplitError(msg) => err_noparen = msg.contains("no parameter list")
+  }
+  assert_true(err_noparen)
+
+  // flatten: joins non-directive lines, respects //, \, and #line
+  assert_eq(
+    flatten(b"  int a = 1;\n  int b = 2; // comment\n  int c = 3; \\\n  int d = 4;\n#line 5 \"f.mbt\"\n  return a;\n"),
+    b"int a = 1; int b = 2; // comment\nint c = 3; \\\nint d = 4;\n#line 5 \"f.mbt\"\nreturn a;\n",
+  )
+
+  // layout_matches: handles 'j' decoys and real headers
+  let lt = b"int obj = j; Moonbit_make_regular_object_header(MOONBIT_REGULAR_LAYOUT_CLASS_INDEXED, 42, 0); Moonbit_make_regular_object_header(OTHER, 1, 0); Moonbit_make_regular_object_header( MOONBIT_REGULAR_LAYOUT_CLASS_INDEXED , 107 , 1);"
+  let lm = layout_matches(lt)
+  assert_eq(lm.length(), 2)
+  assert_eq(lt[lm[0].0:lm[0].1].to_owned(), b"42")
+  assert_eq(lt[lm[1].0:lm[1].1].to_owned(), b"107")
+
+  // find_str_lits: handles 'g' decoys, views, and short inputs
+  let st = b"padding_g_moonbit_string_literal_12 + g + moonbit_string_literal_99_x;"
+  let sl = c_find_str_lits(st, 10, st.length() - 10)
+  assert_eq(sl.length(), 4)
+  assert_eq(st[10 + sl[0]:10 + sl[1]].to_owned(), b"moonbit_string_literal_12")
+  assert_eq(st[10 + sl[2]:10 + sl[3]].to_owned(), b"moonbit_string_literal_99_x")
+  assert_eq(c_find_str_lits(b"short_g", 0, 7).length(), 0)
+}
+
+///|
+test "C accelerators: rename, decl_own_scan, extern_scan, ranks, defined_needed" {
+  // rename_packed & rename_c: global rename, local _Ml0 renaming, member . / -> preservation, plain mode
+  let rmap : BTab[Bytes] = BTab::new()
+  rmap.set(b"_M0G1", b"_Mz0_G")
+  let rt = Renames::new(rmap)
+  let ok = BSet::of([b"keep_1"])
+  let plain = BSet::of([b"plain_sym"])
+  let src = b"int f(int x_1, int keep_1) { return _M0G1 + x_1 + p->x_1 + s . x_1 + plain_sym; /* x_1 */ }"
+  let (out, used_p) = rename_packed(src, rt, local_ok=Some(ok), plain=Some(plain))
+  assert_eq(
+    out,
+    b"int f(int _Ml0, int keep_1) { return _Mz0_G + _Ml0 + p->x_1 + s . x_1 + plain_sym; /* x_1 */ }",
+  )
+  let used_s = BSet::new()
+  packed_add_to(used_p[:], b"", used_s)
+  assert_true(used_s.has(b"_Mz0_G"))
+  assert_true(used_s.has(b"_Ml0"))
+  assert_true(used_s.has(b"keep_1"))
+  assert_true(used_s.has(b"plain_sym"))
+
+  // decl_own_scan: fn_type_def + struct tag + typedef + #define skipped
+  let d1 = b"struct _M0TW12 { struct _M0T1 *p; };\n"
+  let r1 = c_decl_own_scan(d1)
+  assert_true(r1.length() == 6)
+  assert_eq(d1[r1[0]:r1[1]].to_owned(), b"_M0TW12")
+  assert_eq(d1[r1[2]:r1[3]].to_owned(), b"_M0TW12")
+  assert_eq(d1[r1[4]:r1[5]].to_owned(), b"_M0T1")
+  let d2 = b"typedef int32_t _M0TD1;\n"
+  let r2 = c_decl_own_scan(d2)
+  assert_eq(r2.length(), 4)
+  assert_eq(r2[0], -1)
+  assert_eq(d2[r2[2]:r2[3]].to_owned(), b"_M0TD1")
+  assert_eq(c_decl_own_scan(b"#define _M0MAC struct _M0T2\n").length(), 0)
+
+  // extern_scan: by_value + decl_vars (with and without comments)
+  let e1 = b"extern struct _M0S1 _M0G1;\n"
+  let er1 = c_extern_scan(e1)
+  assert_eq(er1[0], 1)
+  assert_eq(e1[er1[1]:er1[2]].to_owned(), b"_M0S1")
+  assert_eq(e1[er1[3]:er1[4]].to_owned(), b"_M0G1")
+  assert_eq(e1[er1[5]:er1[6]].to_owned(), b"_M0S1")
+  assert_eq(er1[7], 0)
+  let e2 = b"extern struct _M0S2 /* c */ *_M0P2;\n"
+  let er2 = c_extern_scan(e2)
+  assert_eq(er2[0], 0)
+  assert_eq(e2[er2[1]:er2[2]].to_owned(), b"_M0P2")
+  assert_eq(e2[er2[3]:er2[4]].to_owned(), b"_M0S2")
+  assert_eq(er2[5], 1)
+
+  // rank_pairs & rank_single: ordering + tie-breaking stability
+  let k_text = b"bbba"
+  let k_at : FixedArray[Int] = [0, 1, 2, 3, 4]
+  let d_text = b"yxz"
+  let d_at : FixedArray[Int] = [0, 1, 2, 2, 3]
+  // items: 0=("b","y"), 1=("b","x"), 2=("b",""), 3=("a","z") -> sorted order: 3, 2, 1, 0
+  let rp = c_rank_pairs(k_text, k_at, d_text, d_at, 4)
+  assert_eq([rp[0], rp[1], rp[2], rp[3]], [3, 2, 1, 0])
+  let rs = c_rank_single(b"baba", [0, 1, 2, 3, 4], 4)
+  // items: 0="b", 1="a", 2="b", 3="a" -> sorted order: 1, 3, 0, 2
+  assert_eq([rs[0], rs[1], rs[2], rs[3]], [2, 0, 3, 1])
+
+  // defined_needed_packed: local/global chained access, sizeof, and bailout on ')->'
+  let gtab : BTab[(Bytes, Int)] = BTab::new()
+  gtab.set(b"g_box", (b"Box", 1))
+  let ftab : BTab[BTab[(Bytes, Int)]] = BTab::new()
+  let box_fields : BTab[(Bytes, Int)] = BTab::new()
+  box_fields.set(b"inner", (b"Inner", 0))
+  ftab.set(b"Box", box_fields)
+  let fdn = FlatDN::build(gtab, ftab)
+  let dn1 = defined_needed_packed(
+    [b"void f(void) { int z = sizeof(struct Sz) + g_box->inner.val; }"[:]],
+    fdn,
+  ).unwrap()
+  let dn_set = BSet::new()
+  packed_add_to(dn1[:], b"", dn_set)
+  assert_true(dn_set.has(b"Sz"))
+  assert_true(dn_set.has(b"Box"))
+  assert_true(dn_set.has(b"Inner"))
+  let dn_cast = defined_needed_packed(
+    [b"void f(void *p) { int z = ((struct CastT*)p)->x; }"[:]],
+    fdn,
+  ).unwrap()
+  let dn_cast_set = BSet::new()
+  packed_add_to(dn_cast[:], b"", dn_cast_set)
+  assert_true(dn_cast_set.has(b"CastT"))
+  assert_true(
+    defined_needed_packed([b"void f(void) { int z = foo()->inner; }"[:]], fdn) is None,
+  )
+  assert_true(
+    defined_needed_packed([b"void f(void) { int z = arr[0].inner; }"[:]], fdn) is None,
+  )
 }
