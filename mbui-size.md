@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5794ed056](https://github.com/AFK-surf/monoid/commit/5794ed0569afa34e98e04e57ef42f7670ebd8f60) fix(mbui): prevent negative left-drag coordinates  | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.56 | 131.04 |
 | [efa29e31b](https://github.com/AFK-surf/monoid/commit/efa29e31b07456323e8e4e8a9f1771499b2e2f6e) fix(station): ask a rig's reads again once when it | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.56 | 131.04 |
 | [0d504789e](https://github.com/AFK-surf/monoid/commit/0d504789e311bab731bfe956136296bd7980d2dd) refactor(mbui): annotate board_rail_default closur | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.56 | 131.04 |
 | [1a791d516](https://github.com/AFK-surf/monoid/commit/1a791d51619dbc30ebff68c78cd08978abf94ae2) refactor(mbui): simplify iterators and hoist invar | 2.74 | 3.72 | 15.43 | 38.52 | 59.56 | 33.77 | 69.06 | 103.56 | 131.04 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [23c599a29](https://github.com/AFK-surf/monoid/commit/23c599a293d3ef84bd3c3a34f272d1dbfd2a4606) fix(mesh): filter benchmarking IPs from lookup and | 2.74 | 3.71 | 15.38 | 38.5 | 59.52 | 33.75 | 69.03 | 103.88 | 134.72 |
 | [9c79d355d](https://github.com/AFK-surf/monoid/commit/9c79d355d73ecce1dbbef8d649c8aaaa4700430b) chore(mbui): replace 5 cross-pkg iter().any/search | 2.74 | 3.71 | 15.38 | 38.5 | 59.52 | 33.75 | 69.01 | 104.06 | 138.98 |
 | [b1ff26ba8](https://github.com/AFK-surf/monoid/commit/b1ff26ba84e7b3c2b2f8922a7d0d9949062d2af8) ci(station): eliminate SQLite fsync storms in 13 t | 2.74 | 3.71 | 15.38 | 38.5 | 59.52 | 33.75 | 69.01 | 103.89 | 133.3 |
-| [527dadfe2](https://github.com/AFK-surf/monoid/commit/527dadfe2b7f452c3f6cd04c4a8891ebb3362ada) refactor(ui): drop defer and inferred closure type | 2.74 | 3.71 | 15.38 | 38.5 | 59.52 | 33.75 | 69.01 | 103.89 | 133.3 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5794ed056](https://github.com/AFK-surf/monoid/commit/5794ed0569afa34e98e04e57ef42f7670ebd8f60) fix(mbui): prevent negative left-drag coordinates  | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.77 |
 | [efa29e31b](https://github.com/AFK-surf/monoid/commit/efa29e31b07456323e8e4e8a9f1771499b2e2f6e) fix(station): ask a rig's reads again once when it | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.72 |
 | [0d504789e](https://github.com/AFK-surf/monoid/commit/0d504789e311bab731bfe956136296bd7980d2dd) refactor(mbui): annotate board_rail_default closur | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.51 |
 | [1a791d516](https://github.com/AFK-surf/monoid/commit/1a791d51619dbc30ebff68c78cd08978abf94ae2) refactor(mbui): simplify iterators and hoist invar | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.46 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [23c599a29](https://github.com/AFK-surf/monoid/commit/23c599a293d3ef84bd3c3a34f272d1dbfd2a4606) fix(mesh): filter benchmarking IPs from lookup and | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.9 |
 | [9c79d355d](https://github.com/AFK-surf/monoid/commit/9c79d355d73ecce1dbbef8d649c8aaaa4700430b) chore(mbui): replace 5 cross-pkg iter().any/search | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.67 |
 | [b1ff26ba8](https://github.com/AFK-surf/monoid/commit/b1ff26ba84e7b3c2b2f8922a7d0d9949062d2af8) ci(station): eliminate SQLite fsync storms in 13 t | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.75 |
-| [527dadfe2](https://github.com/AFK-surf/monoid/commit/527dadfe2b7f452c3f6cd04c4a8891ebb3362ada) refactor(ui): drop defer and inferred closure type | 0.59 | 0.78 | 3.03 | 4.06 | 7.54 | 2.23 | 6.31 | 57.87 |
