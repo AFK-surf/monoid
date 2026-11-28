@@ -3397,6 +3397,18 @@ exit 0
   assert.equal(cfgAfterRb.autoUpdateAfter, "0.1.50000", "rollback must persist autoUpdateAfter");
   await until("rollback update.started cleared", () => !existsSync(join(data, "run", "update.started")));
 
+  // 3b. `POST /updates/auto` with `{ enabled: false }` clears `autoUpdateAfter` (1:1 Node `updates.ts:865`)
+  const autoOff = await adminCall(
+    conn,
+    "POST",
+    "/updates/auto",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ enabled: false })),
+  );
+  assert.equal(autoOff.status, 200, `POST /updates/auto failed: ${autoOff.body.toString()}`);
+  const cfgAfterAutoOff = JSON.parse(readFileSync(cfgPath, "utf8"));
+  assert.equal(cfgAfterAutoOff.autoUpdateAfter, undefined, "updates.auto(false) must clear autoUpdateAfter");
+
   // 4. `updates.wait` roundtrip
   const waitSet = await adminCall(
     conn,
@@ -3407,6 +3419,16 @@ exit 0
   );
   assert.equal(waitSet.status, 200, `POST /updates/wait failed: ${waitSet.body.toString()}`);
   assert.ok(waitSet.body.toString().includes("#9200"), `updates.wait view missing #9200: ${waitSet.body.toString()}`);
+
+  // 4b. Remote peer keeper `copies.restore` (`from.station != self`) MUST synchronously return honest 501 (never 202 + fake offline)
+  const peerRest = await adminCall(
+    conn,
+    "POST",
+    "/copies/restore",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ station: lostOrigin, gen, from: { station: "b".repeat(64) } })),
+  );
+  assert.equal(peerRest.status, 501, `remote peer keeper restore must return synchronous 501, got ${peerRest.status}: ${peerRest.body.toString()}`);
 
   // 5. `copies.restore`: immediate 202 + non-blocking concurrent GET /status 200 + `GET /overview` projects `copies.restoring` + atomic `0600` `ready.json`
   const t0 = Date.now();

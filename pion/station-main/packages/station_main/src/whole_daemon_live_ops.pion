@@ -935,11 +935,10 @@ fn complete_async_admin_op(
               base_codec::JsonParseResult::Ok(feed_j) => {
                 match station_cli::verify_feed(feed_j, live_trusted_release_keys(), verify_fn=st.core.api.auth_policy.verify_fn) {
                   Ok(rel) => {
-                    let base_u = match w17e4d_release_base_url(station_sys::env_get("STILLFAIL_RELEASE_URL"), ctx.cloud.state) {
-                      Some(b) => b
-                      None => ""
+                    match w17e4d_release_base_url(station_sys::env_get("STILLFAIL_RELEASE_URL"), ctx.cloud.state) {
+                      Some(base_u) => w17e4d_reconcile_wait_and_auto(ctx, st, Some((req_ch, base_u, rel)))
+                      None => w17e4d_reconcile_wait_and_auto(ctx, st, None)
                     }
-                    w17e4d_reconcile_wait_and_auto(ctx, st, Some((req_ch, base_u, rel)))
                   }
                   Err(_) => ()
                 }

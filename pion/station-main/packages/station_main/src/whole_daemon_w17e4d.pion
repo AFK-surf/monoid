@@ -60,8 +60,16 @@ pub let W17E4D_TOK_WAIT_FEED_READ : Int = 5339
 
 pub let W17E4D_ARCHIVE_STALL_MS : Int64 = 60000L
 pub let W17E4D_RESTORE_OBJ_STALL_MS : Int64 = 60000L
-pub let W17E4D_RESTORE_MAX_OBJ_BYTES : Int = 67108864
+pub let W17E4D_RESTORE_SMALL_JSON_CAP : Int = 16777216
+pub let W17E4D_TELL_RESTORE_MS : Int64 = 1000L
+pub let W17E4D_KEPT_CHUNK_BYTES : Int64 = 262144L
+pub let W17E4D_KEPT_TICK_BYTE_BUDGET : Int64 = 2097152L
+pub let W17E4D_KEPT_TICK_ITEM_CAP : Int = 8
 pub let W17E4D_STATION_FOLLOW_LIMIT_MS : Int64 = 900000L
+pub let W17E4D_FOLLOW_POLL_MS : Int64 = 500L
+pub let W17E4D_UPDATE_POLL_INTERVAL_MS : Int64 = 300000L
+pub let W17E4D_XSHARE_RETRY_BASE_MS : Int64 = 2000L
+pub let W17E4D_XSHARE_RETRY_MAX_MS : Int64 = 60000L
 
 // ---------------------------------------------------------------------------
 // Pure helpers (shared by live daemon & unit tests)
@@ -771,7 +779,6 @@ pub enum RestoreFetchItem {
 pub enum RestoreSourceKind {
   S3(station_replica::NormalizedS3Target, Bytes, String, String)
   LocalKept(String)
-  PeerKeeper(String)
 }
 
 pub struct CopiesRestoreJob {
@@ -780,6 +787,9 @@ pub struct CopiesRestoreJob {
   pub origin : String
   pub gen : String
   pub from_label : String
+  pub target_kind : String
+  pub target_id : String
+  pub target_name : String
   pub source : RestoreSourceKind
   pub stage_dir : String
   pub manifest_budget : station_replica::ManifestBudget
@@ -795,7 +805,20 @@ pub struct CopiesRestoreJob {
   pub mut chunks : Array[Bytes]
   pub mut total_bytes : Int
   pub mut stall_deadline_ms : Int64
-  pub mut peer_inflight : Bool
+  pub mut last_progress_push_ms : Int64
+  // Streaming S3 decryption state (zero whole-object RAM buffering / no 64 MiB cap)
+  pub mut s3_streaming : Bool
+  pub mut s3_opener : Option[station_replica::Sfb1StreamOpener]
+  pub mut s3_part_path : Option[String]
+  pub mut s3_final_path : Option[String]
+  pub mut s3_write_offset : Int64
+  pub mut s3_hasher : Option[crypto::Sha256]
+  // Chunked LocalKept copy cursor (bounded per-tick I/O)
+  pub mut kept_src_path : Option[String]
+  pub mut kept_part_path : Option[String]
+  pub mut kept_final_path : Option[String]
+  pub mut kept_offset : Int64
+  pub mut kept_hasher : Option[crypto::Sha256]
 }
 
 pub struct W17e4dRuntime {
@@ -805,8 +828,12 @@ pub struct W17e4dRuntime {
   pub mut launcher_wrapper_ev_id : Int64
   pub mut launcher_wrapper_proc : Option[station_sys::ChildProcess]
   pub mut following_update_at : Option[Int64]
-  pub mut last_release : Option[station_cli::SignedRelease]
-  pub mut last_included : Option[ReleaseIncluded]
+  pub mut last_follow_poll_ms : Int64
+  pub mut next_update_poll_ms : Int64
+  /// Snapshot bound to `(channel, base_url, release)` to prevent cross-channel offer mixing.
+  pub mut last_release : Option[(String, String, station_cli::SignedRelease)]
+  /// Snapshot bound to `(channel, version, included)` to prevent cross-version/channel mixing.
+  pub mut last_included : Option[(String, String, ReleaseIncluded)]
   pub mut last_tried_version : Option[String]
   pub mut included_job : Option[IncludedFetchJob]
   pub mut wait_feed_job : Option[WaitFeedFetchJob]
@@ -814,6 +841,9 @@ pub struct W17e4dRuntime {
   pub mut restoring_view : Option[RestoringView]
   pub xshare_listed : Map[String, Bool]
   pub mut xshare_reconcile_count : Int64
+  pub xshare_retry_queue : Array[(String, String, String)]
+  pub mut xshare_retry_at_ms : Int64
+  pub mut xshare_retry_backoff_ms : Int64
 }
 
 pub fn W17e4dRuntime::new() -> W17e4dRuntime {
@@ -824,6 +854,8 @@ pub fn W17e4dRuntime::new() -> W17e4dRuntime {
     launcher_wrapper_ev_id: 0L,
     launcher_wrapper_proc: None,
     following_update_at: None,
+    last_follow_poll_ms: 0L,
+    next_update_poll_ms: 0L,
     last_release: None,
     last_included: None,
     last_tried_version: None,
@@ -833,6 +865,9 @@ pub fn W17e4dRuntime::new() -> W17e4dRuntime {
     restoring_view: None,
     xshare_listed: Map::new(),
     xshare_reconcile_count: 0L,
+    xshare_retry_queue: [],
+    xshare_retry_at_ms: 0L,
+    xshare_retry_backoff_ms: W17E4D_XSHARE_RETRY_BASE_MS,
   }
 }
 
@@ -981,10 +1016,27 @@ pub fn w17e4d_launch_detached_installer(
   )
   let ev_id = w17e4d_alloc_ev_id(st.w17e4d)
   let shell_cmd = "( sh \"$1\"; echo $? > \"$2/update.exit\" ) > \"$2/update.log\" 2>&1 < /dev/null &"
+  let win_ps_cmd = if ctx.sep == "\\" {
+    let q = fn(s : String) -> String {
+      let sb = StringBuilder::new()
+      sb.write_string("'")
+      for i in 0..<s.length() {
+        let ch = s.slice(i, i + 1)
+        if ch == "'" { sb.write_string("''") } else { sb.write_string(ch) }
+      }
+      sb.write_string("'")
+      sb.to_string()
+    }
+    let log_p = nodepath::join(ctx.sep, [run_dir, "update.log"])
+    let exit_p = nodepath::join(ctx.sep, [run_dir, "update.exit"])
+    "$code = 0; try { & " + q(copy_path) + " *>> " + q(log_p) + "; if ($null -ne $LASTEXITCODE) { $code = [int]$LASTEXITCODE } } catch { $_ | Out-File -Append -FilePath " + q(log_p) + "; $code = 1 }; Set-Content -Path " + q(exit_p) + " -Value $code"
+  } else {
+    ""
+  }
   let opts = station_sys::SpawnOptions::{
-    program: if ctx.sep == "\\" { "powershell" } else { "/bin/sh" },
+    program: if ctx.sep == "\\" { "powershell.exe" } else { "/bin/sh" },
     args: if ctx.sep == "\\" {
-      ["-NoProfile", "-File", copy_path]
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", win_ps_cmd]
     } else {
       ["-c", shell_cmd, "sh", copy_path, run_dir]
     },
@@ -1014,7 +1066,8 @@ pub fn w17e4d_launch_detached_installer(
   }
 }
 
-/// Start following any update started before this process (`on_start`, 1:1 with `updates.ts:1671` `followStarted`).
+/// Start following any update started before this process (`on_start`, 1:1 with `updates.ts:1671` `followStarted`),
+/// and arm the periodic `updates.wait` / auto-update coordinator.
 pub fn w17e4d_follow_started_on_boot(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   let started_path = nodepath::join(ctx.sep, [ctx.data, "run", "update.started"])
   match ctx.ops_fs.read_text(started_path) {
@@ -1036,14 +1089,21 @@ pub fn w17e4d_follow_started_on_boot(ctx : DaemonCtx, st : WholeRuntimeState) ->
     }
     Err(_) => ()
   }
+  // Reconcile any settled override wait immediately and arm periodic feed evaluation on boot.
+  w17e4d_reconcile_wait_and_auto(ctx, st, None)
+  st.w17e4d.next_update_poll_ms = host_shim::now_ms() + 5000L
 }
 
-/// Poll `run/update.exit` & `run/update.log` while following a detached installer (`on_tick`).
-fn w17e4d_poll_update_follow(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+/// Poll `run/update.exit` & `run/update.log` while following a detached installer (`on_tick`, throttled to 500ms).
+fn w17e4d_poll_update_follow(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
   let started_at = match st.w17e4d.following_update_at {
     Some(at) => at
     None => return
   }
+  if st.w17e4d.last_follow_poll_ms > 0L && now_ms - st.w17e4d.last_follow_poll_ms < W17E4D_FOLLOW_POLL_MS {
+    return
+  }
+  st.w17e4d.last_follow_poll_ms = now_ms
   let run_dir = nodepath::join(ctx.sep, [ctx.data, "run"])
   let exit_path = nodepath::join(ctx.sep, [run_dir, "update.exit"])
   let started_path = nodepath::join(ctx.sep, [run_dir, "update.started"])
@@ -1110,10 +1170,7 @@ pub fn start_rollback_archive_job(
     Ok(h) => h
     Err(e) => return Err("CSPRNG failed: " + e)
   }
-  let tmp_root = match station_sys::env_get("TMPDIR") {
-    Some(t) if t.trim().length() > 0 => t.trim()
-    _ => "/tmp"
-  }
+  let tmp_root = station_sys::tmpdir()
   let (stage_dir, final_path) = w17e4d_handed_archive_paths(tmp_root, suffix, ctx.sep)
   match station_sys::mkdir_mode(stage_dir, mode=448) {
     station_sys::MkdirModeResult::Ok => ()
@@ -1255,15 +1312,20 @@ pub fn w17e4d_trigger_wait_feed_check(ctx : DaemonCtx, st : WholeRuntimeState, c
 
 /// Reconcile `autoUpdateWhen` & `autoUpdateAfter`, fetch signed `included` manifest if needed,
 /// and start a detached station update when conditions are met (`updates.ts:979-1063`).
+/// Snapshots are strictly bound to `(channel, version)` so switching channels or seeing a new
+/// release can never mix an old channel's release or an old version's `included` manifest.
 pub fn w17e4d_reconcile_wait_and_auto(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
   fresh_rel : Option[(String, String, station_cli::SignedRelease)],
 ) -> Unit {
   match fresh_rel {
-    Some((_, _, rel)) => {
-      st.w17e4d.last_release = Some(rel)
-      st.w17e4d.last_included = None
+    Some((rel_ch, rel_base, rel)) => {
+      st.w17e4d.last_release = Some((rel_ch, rel_base, rel))
+      match st.w17e4d.last_included {
+        Some((inc_ch, inc_ver, _)) if inc_ch == rel_ch && inc_ver == rel.version => ()
+        _ => st.w17e4d.last_included = None
+      }
     }
     None => ()
   }
@@ -1272,10 +1334,23 @@ pub fn w17e4d_reconcile_wait_and_auto(
     None => None
   }
   let raw_cfg = ctx.config_file.raw()
+  let cur_ch = resolve_station_update_channel(raw_cfg, ctx.ops_fs, ctx.args.app, ctx.sep)
+  let bound_rel : Option[(String, station_cli::SignedRelease)] = match st.w17e4d.last_release {
+    Some((rch, rbase, r)) if rch == cur_ch => Some((rbase, r))
+    _ => None
+  }
+  let bound_rel_only : Option[station_cli::SignedRelease] = match bound_rel {
+    Some((_, r)) => Some(r)
+    None => None
+  }
+  let bound_inc : Option[ReleaseIncluded] = match (bound_rel_only, st.w17e4d.last_included) {
+    (Some(r), Some((ich, iver, inc))) if ich == cur_ch && iver == r.version => Some(inc)
+    _ => None
+  }
   // 1. `reconcileOverrideWait`: clear `autoUpdateWhen` & restore `autoUpdate` once official release settles it.
   match station_cli::parse_auto_update_when(raw_cfg) {
     Some(when) => {
-      if w17e4d_should_settle_wait(when, st.core.updates.station.version, ov_meta.is_some(), st.w17e4d.last_release, st.w17e4d.last_included) {
+      if w17e4d_should_settle_wait(when, st.core.updates.station.version, ov_meta.is_some(), bound_rel_only, bound_inc) {
         let _ = ctx.config_file.try_update(fn(r : base_codec::Json) -> Result[base_codec::Json, String] {
           let out_fs : Array[(String, base_codec::Json)] = []
           match r {
@@ -1300,7 +1375,7 @@ pub fn w17e4d_reconcile_wait_and_auto(
   }
   // 2. `resumeAuto`: re-enable `autoUpdate` once channel's latest is newer than `autoUpdateAfter`.
   let raw_cfg2 = ctx.config_file.raw()
-  match (live_json_str_f(raw_cfg2, "autoUpdateAfter"), st.w17e4d.last_release) {
+  match (live_json_str_f(raw_cfg2, "autoUpdateAfter"), bound_rel_only) {
     (Some(after_v), Some(rel)) => {
       match station_cli::version_build(Some(after_v)) {
         Some(left_b) if rel.build > left_b => {
@@ -1328,17 +1403,21 @@ pub fn w17e4d_reconcile_wait_and_auto(
   }
   // 3. Check if we need to fetch signed `included` manifest for `autoUpdateWhen` (`pr:`/`fix:`/`commit:`).
   let raw_cfg3 = ctx.config_file.raw()
-  let rel = match st.w17e4d.last_release { Some(r) => r, None => return }
+  let (snap_base, rel) = match bound_rel { Some(pair) => pair, None => return }
   let ch = resolve_station_update_channel(raw_cfg3, ctx.ops_fs, ctx.args.app, ctx.sep)
-  let base_url = match fresh_rel {
-    Some((_, b, _)) => b
-    None => match w17e4d_release_base_url(station_sys::env_get("STILLFAIL_RELEASE_URL"), ctx.cloud.state) {
+  if ch != cur_ch {
+    return
+  }
+  let base_url = if snap_base.length() > 0 {
+    snap_base
+  } else {
+    match w17e4d_release_base_url(station_sys::env_get("STILLFAIL_RELEASE_URL"), ctx.cloud.state) {
       Some(b) => b
       None => return
     }
   }
   match station_cli::parse_auto_update_when(raw_cfg3) {
-    Some(when) if w17e4d_needs_included(when.wait) && st.w17e4d.last_included.is_none() => {
+    Some(when) if w17e4d_needs_included(when.wait) && bound_inc.is_none() => {
       match rel.included {
         Some(inc_ref) if st.w17e4d.included_job.is_none() => {
           let inc_url = base_url + "/releases/" + inc_ref.file
@@ -1396,9 +1475,9 @@ pub fn w17e4d_reconcile_wait_and_auto(
         let cur_b = station_cli::version_build(st.core.updates.station.version)
         let ov_b = match ov_meta { Some(ov) => ov.base_build, None => None }
         station_cli::release_allowed(rel, cur_b, ch, installed_ch, override_base_build=ov_b)
-        && w17e4d_conditions_met(when.wait, rel, st.w17e4d.last_included)
+        && w17e4d_conditions_met(when.wait, rel, bound_inc)
       } else {
-        is_newer && w17e4d_conditions_met(when.wait, rel, st.w17e4d.last_included)
+        is_newer && w17e4d_conditions_met(when.wait, rel, bound_inc)
       }
     }
     None => ov_meta.is_none() && live_json_bool_f(raw_cfg3, "autoUpdate") == Some(true) && is_newer
@@ -1468,6 +1547,83 @@ fn w17e4d_next_restore_item(job : CopiesRestoreJob) -> Option[RestoreFetchItem] 
   None
 }
 
+/// Append a restore error entry to `<data>/replica/history.json` (1:1 with Node `copies.ts:1755-1768`).
+fn w17e4d_record_restore_history(
+  ctx : DaemonCtx,
+  ws : String,
+  target_kind : String,
+  target : String,
+  target_name : String,
+  reason : String,
+  error : String,
+) -> Unit {
+  let rep_dir = nodepath::join(ctx.sep, [ctx.data, "replica"])
+  let _ = station_sys::mkdir_p(rep_dir)
+  let hist_path = nodepath::join(ctx.sep, [rep_dir, "history.json"])
+  let existing : Map[String, Array[base_codec::Json]] = Map::new()
+  match ctx.ops_fs.read_text(hist_path) {
+    Ok(txt) => match base_codec::json_parse(txt) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+        for i in 0..<fs.length() {
+          match fs[i].1 {
+            base_codec::Json::Arr(xs) => existing.set(fs[i].0, xs)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  let list = match existing.get(ws) {
+    Some(xs) => xs
+    None => []
+  }
+  let entry = base_codec::json_obj([
+    ("at", base_codec::json_int64(host_shim::wall_ms())),
+    ("kind", base_codec::json_str("restore")),
+    ("targetKind", base_codec::json_str(target_kind)),
+    ("target", base_codec::json_str(target)),
+    ("targetName", base_codec::json_str(target_name)),
+    ("status", base_codec::json_str("error")),
+    ("chats", base_codec::json_int(0)),
+    ("messages", base_codec::json_int(0)),
+    ("batches", base_codec::json_int(0)),
+    ("bytes", base_codec::json_int(0)),
+    ("reason", base_codec::json_str(reason)),
+    ("error", base_codec::json_str(error)),
+  ])
+  let next_list : Array[base_codec::Json] = [entry]
+  let cap = if list.length() > 49 { 49 } else { list.length() }
+  for i in 0..<cap {
+    next_list.push(list[i])
+  }
+  existing.set(ws, next_list)
+  let out_fs : Array[(String, base_codec::Json)] = []
+  let ks = existing.keys()
+  for i in 0..<ks.length() {
+    match existing.get(ks[i]) {
+      Some(xs) => out_fs.push((ks[i], base_codec::json_arr(xs)))
+      None => ()
+    }
+  }
+  let _ = station_sys::write_file_atomic(hist_path, (base_codec::json_stringify(base_codec::json_obj(out_fs)) + "\n").to_bytes(), mode=384)
+}
+
+fn w17e4d_bump_restore_done(st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
+  match st.w17e4d.restoring_view {
+    Some(rv) => {
+      rv.done = rv.done + 1
+      let now_m = host_shim::now_ms()
+      if now_m - job.last_progress_push_ms >= W17E4D_TELL_RESTORE_MS {
+        job.last_progress_push_ms = now_m
+        st.core.api.events.overview_changed("copies")
+      }
+    }
+    None => ()
+  }
+}
+
 fn fail_copies_restore_job(ctx : DaemonCtx, st : WholeRuntimeState, msg : String, reason : String) -> Unit {
   match st.w17e4d.restore_job {
     Some(job) => {
@@ -1478,6 +1634,15 @@ fn fail_copies_restore_job(ctx : DaemonCtx, st : WholeRuntimeState, msg : String
         }
         None => ()
       }
+      match job.s3_part_path {
+        Some(p) => { let _ = station_sys::unlink(p); job.s3_part_path = None }
+        None => ()
+      }
+      match job.kept_part_path {
+        Some(p) => { let _ = station_sys::unlink(p); job.kept_part_path = None }
+        None => ()
+      }
+      w17e4d_record_restore_history(ctx, job.ws, job.target_kind, job.target_id, job.target_name, reason, msg)
       w17e4d_remove_tree(job.stage_dir)
       st.w17e4d.restore_job = None
     }
@@ -1692,10 +1857,7 @@ fn w17e4d_handle_restore_item_bytes(
     }
   }
   let bump_done = fn() -> Unit {
-    match st.w17e4d.restoring_view {
-      Some(rv) => rv.done = rv.done + 1
-      None => ()
-    }
+    w17e4d_bump_restore_done(st, job)
   }
   match item {
     RestoreFetchItem::Head => {
@@ -1850,17 +2012,199 @@ fn w17e4d_handle_restore_item_bytes(
   }
 }
 
+/// Determine whether an S3 restore item is streamed directly to disk via `Sfb1StreamOpener` + `write_at`
+/// (true for batches, chat attachments, and transcripts — zero 64 MiB cap / zero whole-object RAM buffer)
+/// vs. small JSON metadata (`Head`, `ManifestRoot`, `ManifestLeaf`).
+fn w17e4d_s3_item_stream_spec(
+  sep : String,
+  stage_dir : String,
+  gen : String,
+  item : RestoreFetchItem,
+) -> Option[(String, String, Option[String])] {
+  match item {
+    RestoreFetchItem::Batch(b) =>
+    Some(("log/" + gen + "/" + b, nodepath::join(sep, [stage_dir, gen, "log", b]), None))
+    RestoreFetchItem::ChatFile(h) =>
+    Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), Some(h)))
+    RestoreFetchItem::TranscriptFile(h) =>
+    Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), None))
+    _ => None
+  }
+}
+
+/// Reset per-item streaming/chunked cursors on `CopiesRestoreJob`.
+fn w17e4d_clear_restore_item_cursors(job : CopiesRestoreJob) -> Unit {
+  job.chunks = []
+  job.total_bytes = 0
+  job.status = 0
+  job.s3_streaming = false
+  job.s3_opener = None
+  job.s3_part_path = None
+  job.s3_final_path = None
+  job.s3_write_offset = 0L
+  job.s3_hasher = None
+  job.kept_src_path = None
+  job.kept_part_path = None
+  job.kept_final_path = None
+  job.kept_offset = 0L
+  job.kept_hasher = None
+}
+
 /// Drive the next item of `CopiesRestoreJob`:
-/// - S3: non-blocking `stream.open` (`5334`) with per-object 60s stall timeout.
-/// - LocalKept: yields to `on_tick` (1 item per tick, never blocking the HTTP handler).
-/// - PeerKeeper: non-blocking `ctx.ask_peer_rpc` (`replica.held` / `replica.get`) over the mesh.
+/// - S3: non-blocking `stream.open` (`5334`) with per-object 60s stall timeout and streaming decryption to `.part`.
+/// - LocalKept: yields to `on_tick` (bounded 256 KiB chunked copy, <= 2 MiB / 8 items per tick).
 fn w17e4d_pump_restore_job(ctx : DaemonCtx, st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
-  // For `LocalKept`, leave advancement to `w17e4d_tick` so every tick processes at most 1 item!
   match job.source {
     RestoreSourceKind::LocalKept(_) => return
     _ => ()
   }
   w17e4d_step_restore_once(ctx, st, job)
+}
+
+/// Advance `LocalKept` restore within a bounded per-tick I/O budget (256 KiB chunks, <= 2 MiB & 8 items/tick),
+/// so small transcript files finish quickly while large files never stall the event loop.
+fn w17e4d_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
+  let kept_base = match job.source {
+    RestoreSourceKind::LocalKept(b) => b
+    _ => return
+  }
+  let mut bytes_done : Int64 = 0L
+  let mut items_done = 0
+  while bytes_done < W17E4D_KEPT_TICK_BYTE_BUDGET && items_done < W17E4D_KEPT_TICK_ITEM_CAP {
+    // 1. Continue an in-progress chunked file copy if one is active.
+    match (job.current_item, job.kept_src_path, job.kept_part_path, job.kept_final_path) {
+      (Some(it), Some(src_p), Some(part_p), Some(final_p)) => {
+        match station_sys::read_range_meta(src_p, job.kept_offset, W17E4D_KEPT_CHUNK_BYTES) {
+          Err(-2) => {
+            let _ = station_sys::unlink(part_p)
+            w17e4d_clear_restore_item_cursors(job)
+            job.current_item = None
+            match it {
+              RestoreFetchItem::TranscriptFile(_) => {
+                w17e4d_bump_restore_done(st, job)
+                items_done = items_done + 1
+                continue
+              }
+              _ => { fail_copies_restore_job(ctx, st, "kept restore file vanished: " + src_p, "gone"); return }
+            }
+          }
+          Err(code) => {
+            let _ = station_sys::unlink(part_p)
+            fail_copies_restore_job(ctx, st, "kept restore read failed (errno " + code.to_string() + ")", "error")
+            return
+          }
+          Ok((chunk, total_sz, _)) => {
+            if chunk.length() > 0 {
+              match station_sys::write_at(part_p, job.kept_offset, chunk, job.kept_offset == 0L, None, None, false) {
+                Err(code) => {
+                  let _ = station_sys::unlink(part_p)
+                  fail_copies_restore_job(ctx, st, "kept restore write failed (errno " + code.to_string() + ")", "error")
+                  return
+                }
+                Ok(_) => ()
+              }
+              match job.kept_hasher {
+                Some(h) => h.update(chunk)
+                None => ()
+              }
+              job.kept_offset = job.kept_offset + chunk.length().to_int64()
+              bytes_done = bytes_done + chunk.length().to_int64()
+            } else if job.kept_offset == 0L {
+              // Empty 0-byte file: create empty `.part`.
+              match station_sys::write_at(part_p, 0L, Bytes::new(0), true, None, Some(0L), false) {
+                Err(code) => {
+                  let _ = station_sys::unlink(part_p)
+                  fail_copies_restore_job(ctx, st, "kept restore empty write failed (errno " + code.to_string() + ")", "error")
+                  return
+                }
+                Ok(_) => ()
+              }
+            }
+            if job.kept_offset >= total_sz || chunk.length() == 0 {
+              match (it, job.kept_hasher) {
+                (RestoreFetchItem::ChatFile(expected_h), Some(h)) => {
+                  if h.finalize_hex() != expected_h {
+                    let _ = station_sys::unlink(part_p)
+                    fail_copies_restore_job(ctx, st, "kept restore sha256 mismatch for " + expected_h, "error")
+                    return
+                  }
+                }
+                _ => ()
+              }
+              match station_sys::sync_file(part_p) {
+                Err(_) => {
+                  let _ = station_sys::unlink(part_p)
+                  fail_copies_restore_job(ctx, st, "kept restore fsync failed", "error")
+                  return
+                }
+                Ok(_) => ()
+              }
+              if !station_sys::rename(part_p, final_p) {
+                let _ = station_sys::unlink(part_p)
+                fail_copies_restore_job(ctx, st, "kept restore rename failed", "error")
+                return
+              }
+              w17e4d_clear_restore_item_cursors(job)
+              job.current_item = None
+              w17e4d_bump_restore_done(st, job)
+              items_done = items_done + 1
+            }
+            continue
+          }
+        }
+      }
+      _ => ()
+    }
+    // 2. Otherwise dequeue next item.
+    let item = match w17e4d_next_restore_item(job) {
+      Some(it) => it
+      None => {
+        w17e4d_commit_restore_and_restart(ctx, st, job)
+        return
+      }
+    }
+    let rel_sub = match item {
+      RestoreFetchItem::Head => job.gen + "/head.json"
+      RestoreFetchItem::ManifestRoot(h) => "files/" + h
+      RestoreFetchItem::ManifestLeaf(_, h) => "files/" + h
+      RestoreFetchItem::Batch(b) => job.gen + "/log/" + b
+      RestoreFetchItem::ChatFile(h) => "files/" + h
+      RestoreFetchItem::TranscriptFile(h) => "files/" + h
+    }
+    match w17e4d_check_no_symlink(kept_base, rel_sub) {
+      Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+      Ok(_) => ()
+    }
+    let full_p = nodepath::join(ctx.sep, [kept_base, rel_sub])
+    match w17e4d_s3_item_stream_spec(ctx.sep, job.stage_dir, job.gen, item) {
+      Some((_, dst_p, expected_hash_opt)) => {
+        // Chunked file copy (batches / attachments / transcripts)
+        job.current_item = Some(item)
+        job.kept_src_path = Some(full_p)
+        job.kept_part_path = Some(dst_p + ".part")
+        job.kept_final_path = Some(dst_p)
+        job.kept_offset = 0L
+        job.kept_hasher = match expected_hash_opt { Some(_) => Some(crypto::Sha256::new()), None => None }
+      }
+      None => {
+        // Small JSON metadata (`Head`, `ManifestRoot`, `ManifestLeaf`)
+        match station_whole::rep_read_binary_file(full_p) {
+          Ok(b) => {
+            bytes_done = bytes_done + b.length().to_int64()
+            w17e4d_handle_restore_item_bytes(ctx, st, job, item, 200, b, false)
+            if st.w17e4d.restore_job.is_none() {
+              return
+            }
+            items_done = items_done + 1
+          }
+          Err(_) => {
+            w17e4d_handle_restore_item_bytes(ctx, st, job, item, 404, Bytes::new(0), false)
+            return
+          }
+        }
+      }
+    }
+  }
 }
 
 fn w17e4d_step_restore_once(ctx : DaemonCtx, st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
@@ -1871,10 +2215,8 @@ fn w17e4d_step_restore_once(ctx : DaemonCtx, st : WholeRuntimeState, job : Copie
       return
     }
   }
+  w17e4d_clear_restore_item_cursors(job)
   job.current_item = Some(item)
-  job.chunks = []
-  job.total_bytes = 0
-  job.status = 0
   job.stall_deadline_ms = host_shim::now_ms() + W17E4D_RESTORE_OBJ_STALL_MS
 
   match job.source {
@@ -1904,113 +2246,27 @@ fn w17e4d_step_restore_once(ctx : DaemonCtx, st : WholeRuntimeState, job : Copie
         None,
       )
     }
+    RestoreSourceKind::LocalKept(_) => ()
+  }
+}
 
-    RestoreSourceKind::LocalKept(kept_base) => {
-      let rel_sub = match item {
-        RestoreFetchItem::Head => job.gen + "/head.json"
-        RestoreFetchItem::ManifestRoot(h) => "files/" + h
-        RestoreFetchItem::ManifestLeaf(_, h) => "files/" + h
-        RestoreFetchItem::Batch(b) => job.gen + "/log/" + b
-        RestoreFetchItem::ChatFile(h) => "files/" + h
-        RestoreFetchItem::TranscriptFile(h) => "files/" + h
-      }
-      match w17e4d_check_no_symlink(kept_base, rel_sub) {
-        Err(e) => {
-          fail_copies_restore_job(ctx, st, e, "error")
-          return
+/// Sweep stale `<data>/restore/.staging-*` directories left by a previous crash.
+fn w17e4d_sweep_stale_restore_staging(restore_root : String, sep : String) -> Unit {
+  match station_sys::read_dir(restore_root) {
+    Some(entries) => {
+      for i in 0..<entries.length() {
+        if entries[i].starts_with(".staging-") {
+          w17e4d_remove_tree(nodepath::join(sep, [restore_root, entries[i]]))
         }
-        Ok(_) => ()
-      }
-      let full_p = nodepath::join(ctx.sep, [kept_base, rel_sub])
-      job.current_item = None
-      match station_whole::rep_read_binary_file(full_p) {
-        Ok(b) => w17e4d_handle_restore_item_bytes(ctx, st, job, item, 200, b, false)
-        Err(_) => w17e4d_handle_restore_item_bytes(ctx, st, job, item, 404, Bytes::new(0), false)
       }
     }
-
-    RestoreSourceKind::PeerKeeper(peer_id) => {
-      job.peer_inflight = true
-      let rpc_req = match item {
-        RestoreFetchItem::Head => base_codec::json_obj([
-          ("method", base_codec::json_str("replica.held")),
-          ("workspace", base_codec::json_str(job.ws)),
-          ("origin", base_codec::json_str(job.origin)),
-          ("whole", base_codec::json_bool(true)),
-        ])
-        RestoreFetchItem::Batch(b) => base_codec::json_obj([
-          ("method", base_codec::json_str("replica.get")),
-          ("workspace", base_codec::json_str(job.ws)),
-          ("origin", base_codec::json_str(job.origin)),
-          ("gen", base_codec::json_str(job.gen)),
-          ("name", base_codec::json_str(b)),
-          ("whole", base_codec::json_bool(true)),
-        ])
-        RestoreFetchItem::ManifestRoot(h)
-        | RestoreFetchItem::ManifestLeaf(_, h)
-        | RestoreFetchItem::ChatFile(h)
-        | RestoreFetchItem::TranscriptFile(h) => base_codec::json_obj([
-          ("method", base_codec::json_str("replica.get")),
-          ("workspace", base_codec::json_str(job.ws)),
-          ("origin", base_codec::json_str(job.origin)),
-          ("gen", base_codec::json_null()),
-          ("name", base_codec::json_str(h)),
-          ("whole", base_codec::json_bool(true)),
-        ])
-      }
-      let jid = job.job_id
-      ctx.ask_peer_rpc(peer_id, job.ws, rpc_req, fn(res : Result[base_codec::Json, String]) -> Unit {
-        match st.w17e4d.restore_job {
-          Some(cur_job) if cur_job.job_id == jid => {
-            cur_job.peer_inflight = false
-            cur_job.current_item = None
-            match res {
-              Err(e) => {
-                let is_missing = e.contains("not kept here")
-                match item {
-                  RestoreFetchItem::TranscriptFile(_) if is_missing => {
-                    w17e4d_handle_restore_item_bytes(ctx, st, cur_job, item, 404, Bytes::new(0), false)
-                  }
-                  _ => fail_copies_restore_job(ctx, st, e, if is_missing { "gone" } else { "offline" })
-                }
-              }
-              Ok(ans) => match item {
-                RestoreFetchItem::Head => {
-                  // Extract matching generation head from `replica.held` response `{ gens: [{ gen, head }] }`.
-                  let mut found_head : Option[base_codec::Json] = None
-                  match base_codec::json_get(ans, "gens") {
-                    Some(base_codec::Json::Arr(gs)) => {
-                      for i in 0..<gs.length() {
-                        if live_json_str_f(gs[i], "gen") == Some(cur_job.gen) {
-                          found_head = base_codec::json_get(gs[i], "head")
-                          break
-                        }
-                      }
-                    }
-                    _ => ()
-                  }
-                  match found_head {
-                    Some(hj) => w17e4d_handle_restore_item_bytes(ctx, st, cur_job, item, 200, base_codec::json_stringify(hj).to_bytes(), false)
-                    None => fail_copies_restore_job(ctx, st, "that copy is not kept there", "gone")
-                  }
-                }
-                _ => {
-                  match live_json_str_f(ans, "data") {
-                    Some(s) => w17e4d_handle_restore_item_bytes(ctx, st, cur_job, item, 200, s.to_bytes(), false)
-                    None => fail_copies_restore_job(ctx, st, "keeper sent no payload for requested object", "error")
-                  }
-                }
-              }
-            }
-          }
-          _ => ()
-        }
-      })
-    }
+    None => ()
   }
 }
 
 /// Start a non-blocking `copies.restore` job (returns `Ok({"restoring": true})` immediately for HTTP 202).
+/// Non-self `from.station` (remote peer keeper) returns an explicit synchronous `501` because outbound
+/// `PEER_BYTES_ALPN` streaming is not yet implemented in `daemon_core` (never returns 202 + fake `offline`/`gone`).
 pub fn start_copies_restore_job(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -2031,6 +2287,16 @@ pub fn start_copies_restore_job(
     }
     _ => ()
   }
+  // Honest synchronous 501 for remote peer keeper (before touching `restoring_view` or returning 202).
+  let self_id = match ctx.cloud.state { Some(cs) => cs.station, None => ctx.station_key.id }
+  if from_kind != "s3" && from_id != self_id {
+    return Err(
+      station_api::ApiError::new(
+        501,
+        "restoring from a remote keeper station requires PEER_BYTES_ALPN streaming (not yet implemented in Pion station)",
+      ),
+    )
+  }
   let from_label = if from_kind == "s3" { "s3:" + from_id } else { from_id }
   let rv = RestoringView::{
     origin: origin,
@@ -2046,6 +2312,7 @@ pub fn start_copies_restore_job(
   }
   st.w17e4d.restoring_view = Some(rv)
 
+  let mut target_name = from_id
   let source_res : Result[RestoreSourceKind, (String, String)] = if from_kind == "s3" {
     let saved = station_replica::read_backup_config(ctx.config_file.raw()).s3
     let mut target_opt : Option[station_replica::NormalizedS3Target] = None
@@ -2057,26 +2324,26 @@ pub fn start_copies_restore_job(
     }
     match target_opt {
       None => Err(("S3 target " + from_id + " is not configured", "gone"))
-      Some(t) => match w17e4d_hex_to_bytes32(t.encryption_key) {
-        Some(k) => Ok(RestoreSourceKind::S3(t, k, station_replica::s3_ws_tag(k, ws), station_replica::s3_origin_tag(k, origin)))
-        None => Err(("S3 target encryptionKey is invalid", "error"))
+      Some(t) => {
+        if t.name.length() > 0 { target_name = t.name }
+        match w17e4d_hex_to_bytes32(t.encryption_key) {
+          Some(k) => Ok(RestoreSourceKind::S3(t, k, station_replica::s3_ws_tag(k, ws), station_replica::s3_origin_tag(k, origin)))
+          None => Err(("S3 target encryptionKey is invalid", "error"))
+        }
       }
     }
   } else {
-    let self_id = match ctx.cloud.state { Some(cs) => cs.station, None => "" }
-    if from_id == self_id {
-      let kept_base = nodepath::join(ctx.sep, [ctx.data, "replica", "kept", ws, origin])
-      Ok(RestoreSourceKind::LocalKept(kept_base))
-    } else {
-      Ok(RestoreSourceKind::PeerKeeper(from_id))
-    }
+    let kept_base = nodepath::join(ctx.sep, [ctx.data, "replica", "kept", ws, origin])
+    Ok(RestoreSourceKind::LocalKept(kept_base))
   }
+  let target_kind = if from_kind == "s3" { "s3" } else { "station" }
   let source = match source_res {
     Ok(s) => s
     Err((msg, reason)) => {
-      // 1:1 with Node `copies.ts:1751-1770`: 202 accepted, then fails asynchronously into `restoring` + SSE!
+      // 1:1 with Node `copies.ts:1751-1770`: 202 accepted, then fails asynchronously into `restoring` + history + SSE!
       rv.error = Some(msg)
       rv.reason = Some(reason)
+      w17e4d_record_restore_history(ctx, ws, target_kind, from_id, target_name, reason, msg)
       st.core.api.events.overview_changed("copies")
       return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
     }
@@ -2086,6 +2353,7 @@ pub fn start_copies_restore_job(
     Err(e) => {
       rv.error = Some(e)
       rv.reason = Some("error")
+      w17e4d_record_restore_history(ctx, ws, target_kind, from_id, target_name, "error", e)
       st.core.api.events.overview_changed("copies")
       return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
     }
@@ -2094,14 +2362,17 @@ pub fn start_copies_restore_job(
   if !station_sys::mkdir_p(restore_root) {
     rv.error = Some("failed to create restore directory")
     rv.reason = Some("error")
+    w17e4d_record_restore_history(ctx, ws, target_kind, from_id, target_name, "error", "failed to create restore directory")
     st.core.api.events.overview_changed("copies")
     return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
   }
+  w17e4d_sweep_stale_restore_staging(restore_root, ctx.sep)
   let suffix = match station_sys::random_hex(8) {
     Ok(h) => h
     Err(e) => {
       rv.error = Some("CSPRNG failed: " + e)
       rv.reason = Some("error")
+      w17e4d_record_restore_history(ctx, ws, target_kind, from_id, target_name, "error", "CSPRNG failed: " + e)
       st.core.api.events.overview_changed("copies")
       return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
     }
@@ -2112,16 +2383,21 @@ pub fn start_copies_restore_job(
     w17e4d_remove_tree(stage_dir)
     rv.error = Some("failed to create restore staging directory")
     rv.reason = Some("error")
+    w17e4d_record_restore_history(ctx, ws, target_kind, from_id, target_name, "error", "failed to create restore staging directory")
     st.core.api.events.overview_changed("copies")
     return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
   }
   let jid = w17e4d_alloc_job_id(st.w17e4d)
+  let now_m = host_shim::now_ms()
   let job = CopiesRestoreJob::{
     job_id: jid,
     ws: ws,
     origin: origin,
     gen: gen,
     from_label: from_label,
+    target_kind: target_kind,
+    target_id: from_id,
+    target_name: target_name,
     source: source,
     stage_dir: stage_dir,
     manifest_budget: station_replica::ManifestBudget::new(),
@@ -2136,8 +2412,19 @@ pub fn start_copies_restore_job(
     status: 0,
     chunks: [],
     total_bytes: 0,
-    stall_deadline_ms: host_shim::now_ms() + W17E4D_RESTORE_OBJ_STALL_MS,
-    peer_inflight: false,
+    stall_deadline_ms: now_m + W17E4D_RESTORE_OBJ_STALL_MS,
+    last_progress_push_ms: now_m,
+    s3_streaming: false,
+    s3_opener: None,
+    s3_part_path: None,
+    s3_final_path: None,
+    s3_write_offset: 0L,
+    s3_hasher: None,
+    kept_src_path: None,
+    kept_part_path: None,
+    kept_final_path: None,
+    kept_offset: 0L,
+    kept_hasher: None,
   }
   st.w17e4d.restore_job = Some(job)
   st.core.api.events.overview_changed("copies")
@@ -2146,12 +2433,254 @@ pub fn start_copies_restore_job(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Real XShare Reconciler (`listed` invalidation + non-blocking `xshare.list` peer RPC)
+// 4. Real XShare Reconciler (`xshare.list` + `xshare.roster` + Backoff + Inbound RPC)
 // ---------------------------------------------------------------------------
 
-/// Trigger real xshare reconciliation for a newly trusted host (`station/src/xshare/index.ts:703-705`):
-/// invalidates `xshare_listed["<as>/<station>"]` and issues a non-blocking `xshare.list` peer RPC
-/// over the mesh, merging returned chats into `borrowed` in `<data>/xshare/state.json` (atomic `0600`).
+/// Unwrap the `{"result": ...}` peer RPC answer envelope returned by `parse_ask_reply`.
+pub fn w17e4d_unwrap_peer_result(raw : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_get(raw, "result") {
+    Some(inner) => inner
+    None => raw
+  }
+}
+
+fn w17e4d_is_xshare_refusal(err_msg : String) -> Bool {
+  let low = w17e4d_ascii_lower(err_msg)
+  low.contains("shares no chat")
+  || low.contains("not open to other workspaces")
+  || low.contains("refused")
+  || low.contains("denied")
+}
+
+/// Pure, testable `xshare.list` reply merger (1:1 with Node `xshare/index.ts:448-524`):
+/// - Unwraps `{"result": { fromName, chats }}`.
+/// - Performs WHOLE replacement of all previous `borrowed` entries belonging to `(own_ws, host_station)`
+///   (including clearing them when `chats` is empty OR when the host refuses).
+/// - Returns `(next_state, has_borrowed_for_host, should_retry)`.
+pub fn w17e4d_apply_xshare_list_reply(
+  existing_state : base_codec::Json,
+  own_ws : String,
+  home_ws : String,
+  host_station : String,
+  target_ws : String,
+  reply_res : Result[base_codec::Json, String],
+) -> (base_codec::Json, Bool, Bool) {
+  let is_entry_of_host = fn(b : base_codec::Json) -> Bool {
+    let st = match live_json_str_f(b, "station") { Some(s) => s, None => "" }
+    let b_as = match live_json_str_f(b, "as") { Some(s) if s.length() > 0 => s, _ => home_ws }
+    st == host_station && b_as == own_ws
+  }
+  let existing_borrowed = match base_codec::json_get(existing_state, "borrowed") {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => []
+  }
+  let kept_borrowed : Array[(String, base_codec::Json)] = []
+  for i in 0..<existing_borrowed.length() {
+    if !is_entry_of_host(existing_borrowed[i].1) {
+      kept_borrowed.push(existing_borrowed[i])
+    }
+  }
+  match reply_res {
+    Err(msg) => {
+      if w17e4d_is_xshare_refusal(msg) {
+        // Host shares nothing with this workspace (any more): clear all old borrowed entries for it, no retry.
+        let out_fs : Array[(String, base_codec::Json)] = []
+        match existing_state {
+          base_codec::Json::Obj(efs) => {
+            for i in 0..<efs.length() {
+              if efs[i].0 != "borrowed" { out_fs.push(efs[i]) }
+            }
+          }
+          _ => ()
+        }
+        out_fs.push(("borrowed", base_codec::json_obj(kept_borrowed)))
+        return (base_codec::json_obj(out_fs), false, false)
+      }
+      // Transient offline/network error: keep existing borrowed entries and schedule backoff retry.
+      return (existing_state, false, true)
+    }
+    Ok(raw_env) => {
+      let got = w17e4d_unwrap_peer_result(raw_env)
+      let from_name = match live_json_str_f(got, "fromName") {
+        Some(s) if s.trim().length() > 0 => station_whole::xshare_trim_max_codepoints(s, 80)
+        _ => target_ws
+      }
+      let mut added = 0
+      let seen_keys : Map[String, Bool] = Map::new()
+      match base_codec::json_get(got, "chats") {
+        Some(base_codec::Json::Arr(chats)) => {
+          for i in 0..<chats.length() {
+            let c = chats[i]
+            let chat = match live_json_str_f(c, "chat") { Some(s) => station_whole::xshare_trim_max_codepoints(s, 200), None => "" }
+            let link = match live_json_str_f(c, "link") { Some(s) => station_whole::xshare_trim_max_codepoints(s, 1000), None => "" }
+            if chat.length() == 0 || !link.contains("/o/" + target_ws + "/" + host_station + "/") {
+              continue
+            }
+            let title_raw = match live_json_str_f(c, "title") { Some(s) => station_whole::xshare_trim_max_codepoints(s, 200), None => "" }
+            let title = if title_raw.length() > 0 { title_raw } else { chat }
+            let wr = live_json_bool_f(c, "write") == Some(true)
+            let ver = match w17e4d_json_i64(base_codec::json_get(c, "version")) { Some(n) => n, None => 0L }
+            let bkey = own_ws + "/" + host_station + "/" + chat
+            if seen_keys.contains(bkey) {
+              continue
+            }
+            seen_keys.set(bkey, true)
+            let bval = base_codec::json_obj([
+              ("workspace", base_codec::json_str(target_ws)),
+              ("workspaceName", base_codec::json_str(from_name)),
+              ("station", base_codec::json_str(host_station)),
+              ("chat", base_codec::json_str(chat)),
+              ("title", base_codec::json_str(title)),
+              ("link", base_codec::json_str(link)),
+              ("write", base_codec::json_bool(wr)),
+              ("version", base_codec::json_int64(ver)),
+              ("as", base_codec::json_str(own_ws)),
+            ])
+            kept_borrowed.push((bkey, bval))
+            added = added + 1
+          }
+        }
+        _ => ()
+      }
+      let out_fs : Array[(String, base_codec::Json)] = []
+      match existing_state {
+        base_codec::Json::Obj(efs) => {
+          for i in 0..<efs.length() {
+            if efs[i].0 != "borrowed" { out_fs.push(efs[i]) }
+          }
+        }
+        _ => ()
+      }
+      out_fs.push(("borrowed", base_codec::json_obj(kept_borrowed)))
+      (base_codec::json_obj(out_fs), added > 0, false)
+    }
+  }
+}
+
+/// Anchored read of `<data>/xshare/state.json`: distinguishes ENOENT (`-2` -> empty object)
+/// from symlink (`-5`), non-regular file, permission/IO errors, or corrupt JSON (all fail-closed!).
+fn w17e4d_read_xshare_state_anchored(data_dir : String, sep : String) -> Result[base_codec::Json, String] {
+  let xdir = nodepath::join(sep, [data_dir, "xshare"])
+  match station_sys::lstat_raw_err(xdir) {
+    Err(-2) => return Ok(base_codec::json_obj([]))
+    Err(code) => return Err("failed to stat xshare directory (errno " + code.to_string() + ")")
+    Ok(raw) => {
+      if raw.starts_with("symlink|") { return Err("symlink xshare directory rejected") }
+      if !raw.starts_with("dir|") { return Err("xshare path is not a directory") }
+    }
+  }
+  let state_path = nodepath::join(sep, [xdir, "state.json"])
+  match station_sys::lstat_raw_err(state_path) {
+    Err(-2) => return Ok(base_codec::json_obj([]))
+    Err(code) => return Err("failed to stat xshare/state.json (errno " + code.to_string() + ")")
+    Ok(raw) => {
+      if raw.starts_with("symlink|") { return Err("symlink xshare/state.json rejected") }
+      if !raw.starts_with("file|") { return Err("xshare/state.json is not a regular file") }
+    }
+  }
+  let raw_bytes = match station_whole::rep_read_binary_file(state_path) {
+    Ok(b) => b
+    Err(e) => return Err("failed to read xshare/state.json: " + e)
+  }
+  match base_codec::json_parse(raw_bytes.to_string()) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => Ok(base_codec::Json::Obj(fs))
+    _ => Err("xshare/state.json is corrupt")
+  }
+}
+
+fn w17e4d_write_xshare_state_anchored(data_dir : String, sep : String, state_j : base_codec::Json) -> Result[Unit, String] {
+  let xdir = nodepath::join(sep, [data_dir, "xshare"])
+  match station_sys::lstat_raw_err(xdir) {
+    Err(-2) => if !station_sys::mkdir_p(xdir) { return Err("failed to create xshare directory") }
+    Err(code) => return Err("failed to stat xshare directory (errno " + code.to_string() + ")")
+    Ok(raw) => {
+      if raw.starts_with("symlink|") { return Err("symlink xshare directory rejected") }
+      if !raw.starts_with("dir|") { return Err("xshare path is not a directory") }
+    }
+  }
+  let state_path = nodepath::join(sep, [xdir, "state.json"])
+  match station_sys::lstat_raw_err(state_path) {
+    Err(-2) => ()
+    Err(code) => return Err("failed to stat xshare/state.json (errno " + code.to_string() + ")")
+    Ok(raw) => {
+      if raw.starts_with("symlink|") { return Err("symlink xshare/state.json rejected") }
+      if !raw.starts_with("file|") { return Err("xshare/state.json is not a regular file") }
+    }
+  }
+  if !station_sys::write_file_atomic(state_path, (base_codec::json_stringify(state_j) + "\n").to_bytes(), mode=384) {
+    return Err("failed to atomically write xshare/state.json")
+  }
+  Ok(())
+}
+
+fn w17e4d_schedule_xshare_retry(st : WholeRuntimeState, own_ws : String, host_station : String, target_ws : String) -> Unit {
+  let mut dup = false
+  for i in 0..<st.w17e4d.xshare_retry_queue.length() {
+    let q = st.w17e4d.xshare_retry_queue[i]
+    if q.0 == own_ws && q.1 == host_station && q.2 == target_ws {
+      dup = true
+      break
+    }
+  }
+  if !dup {
+    st.w17e4d.xshare_retry_queue.push((own_ws, host_station, target_ws))
+  }
+  if st.w17e4d.xshare_retry_at_ms == 0L {
+    st.w17e4d.xshare_retry_at_ms = host_shim::now_ms() + st.w17e4d.xshare_retry_backoff_ms
+    let next_b = st.w17e4d.xshare_retry_backoff_ms * 2L
+    st.w17e4d.xshare_retry_backoff_ms = if next_b > W17E4D_XSHARE_RETRY_MAX_MS { W17E4D_XSHARE_RETRY_MAX_MS } else { next_b }
+  }
+}
+
+fn w17e4d_workspace_roster_for_xshare(ctx : DaemonCtx, own_ws : String) -> Option[(Array[base_codec::Json], String)] {
+  if !ctx.cloud.peers_current {
+    return None
+  }
+  let cs = match ctx.cloud.state { Some(c) => c, None => return None }
+  let peers : Array[base_codec::Json] = if cs.workspace == own_ws {
+    cs.peers
+  } else {
+    let mut found : Option[Array[base_codec::Json]] = None
+    for i in 0..<cs.joined.length() {
+      if cs.joined[i].workspace == own_ws {
+        found = Some(cs.joined[i].peers)
+        break
+      }
+    }
+    match found { Some(ps) => ps, None => return None }
+  }
+  if peers.length() == 0 {
+    return None
+  }
+  let ids : Array[String] = []
+  let stations : Array[base_codec::Json] = []
+  for i in 0..<peers.length() {
+    let p = peers[i]
+    let pid = match live_json_str_f(p, "id") { Some(s) => s, None => "" }
+    if station_whole::is_valid_xshare_id(pid) {
+      ids.push(pid)
+      let pname = match live_json_str_f(p, "name") { Some(s) => station_whole::xshare_trim_max_codepoints(s, 80), None => "" }
+      let nm = if pname.length() > 0 { pname } else if pid.length() > 8 { pid.slice(0, 8) } else { pid }
+      stations.push(base_codec::json_obj([("id", base_codec::json_str(pid)), ("name", base_codec::json_str(nm))]))
+    }
+  }
+  if stations.length() == 0 {
+    return None
+  }
+  let sorted = station_replica::sort_strings(ids)
+  let sorted_j : Array[base_codec::Json] = []
+  for i in 0..<sorted.length() {
+    sorted_j.push(base_codec::json_str(sorted[i]))
+  }
+  let h = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr(sorted_j)).to_bytes())
+  Some((stations, h))
+}
+
+/// Trigger real xshare reconciliation for a trusted host (`station/src/xshare/index.ts:448-524`):
+/// - Invalidates `xshare_listed["<as>/<station>"]` and sends non-blocking `xshare.list` peer RPC.
+/// - Unwraps `{"result": ...}`, performs whole replacement of `borrowed` (clearing stale entries on
+///   empty list or refusal), pushes `xshare.roster` when roster hash changes, and retries with
+///   exponential backoff on transient errors.
 pub fn w17e4d_reconcile_xshare_host(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -2163,86 +2692,256 @@ pub fn w17e4d_reconcile_xshare_host(
   st.w17e4d.xshare_listed.remove(list_key)
   st.w17e4d.xshare_reconcile_count = st.w17e4d.xshare_reconcile_count + 1L
   st.core.api.events.overview_changed("xshare")
+  let home_ws = st.core.config.home_workspace
   let req = base_codec::json_obj([
     ("method", base_codec::json_str("xshare.list")),
     ("workspace", base_codec::json_str(target_ws)),
     ("as", base_codec::json_str(own_ws)),
   ])
   ctx.ask_peer_rpc(host_station, target_ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
-    match res {
-      Err(_) => ()
-      Ok(got) => {
-        st.w17e4d.xshare_listed.set(list_key, true)
-        let from_name = match live_json_str_f(got, "fromName") {
-          Some(s) if s.trim().length() > 0 => station_whole::xshare_trim_max_codepoints(s, 80)
-          _ => target_ws
-        }
-        let state_path = nodepath::join(ctx.sep, [ctx.data, "xshare", "state.json"])
-        let existing = match ctx.ops_fs.read_text(state_path) {
-          Ok(txt) => match base_codec::json_parse(txt) {
-            base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
-            _ => return
+    let existing = match w17e4d_read_xshare_state_anchored(ctx.data, ctx.sep) {
+      Ok(j) => j
+      Err(_) => return
+    }
+    let (next_state, has_borrowed, should_retry) = w17e4d_apply_xshare_list_reply(
+      existing,
+      own_ws,
+      home_ws,
+      host_station,
+      target_ws,
+      res,
+    )
+    if should_retry {
+      w17e4d_schedule_xshare_retry(st, own_ws, host_station, target_ws)
+      return
+    }
+    st.w17e4d.xshare_listed.set(list_key, true)
+    st.w17e4d.xshare_retry_backoff_ms = W17E4D_XSHARE_RETRY_BASE_MS
+    let _ = w17e4d_write_xshare_state_anchored(ctx.data, ctx.sep, next_state)
+    st.core.api.events.overview_changed("xshare")
+    // Push `xshare.roster` so the host knows our workspace stations for `xshare.changed` pushes.
+    if has_borrowed {
+      match w17e4d_workspace_roster_for_xshare(ctx, own_ws) {
+        Some((stations_j, r_hash)) => {
+          let prev_hash = match base_codec::json_get(next_state, "roster") {
+            Some(r_obj) => live_json_str_f(r_obj, list_key)
+            None => None
           }
-          Err(_) => return
-        }
-        let mut borrowed = match base_codec::json_get(existing, "borrowed") {
-          Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
-          _ => base_codec::json_obj([])
-        }
-        match base_codec::json_get(got, "chats") {
-          Some(base_codec::Json::Arr(chats)) => {
-            for i in 0..<chats.length() {
-              let c = chats[i]
-              let chat = match live_json_str_f(c, "chat") { Some(s) => s.trim(), None => "" }
-              let link = match live_json_str_f(c, "link") { Some(s) => s.trim(), None => "" }
-              if chat.length() == 0 || !link.contains("/o/" + target_ws + "/" + host_station + "/") {
-                continue
-              }
-              let title = match live_json_str_f(c, "title") { Some(s) if s.trim().length() > 0 => s.trim(), _ => chat }
-              let wr = live_json_bool_f(c, "write") == Some(true)
-              let ver = match w17e4d_json_i64(base_codec::json_get(c, "version")) { Some(n) => n, None => 0L }
-              let bval = base_codec::json_obj([
-                ("workspace", base_codec::json_str(target_ws)),
-                ("workspaceName", base_codec::json_str(from_name)),
-                ("station", base_codec::json_str(host_station)),
-                ("chat", base_codec::json_str(chat)),
-                ("title", base_codec::json_str(title)),
-                ("link", base_codec::json_str(link)),
-                ("write", base_codec::json_bool(wr)),
-                ("version", base_codec::json_int64(ver)),
-                ("as", base_codec::json_str(own_ws)),
-              ])
-              let bkey = own_ws + "/" + host_station + "/" + chat
-              let next_fs : Array[(String, base_codec::Json)] = []
-              match borrowed {
-                base_codec::Json::Obj(bfs) => {
-                  for j in 0..<bfs.length() {
-                    if bfs[j].0 != bkey { next_fs.push(bfs[j]) }
-                  }
+          if prev_hash != Some(r_hash) {
+            let roster_req = base_codec::json_obj([
+              ("method", base_codec::json_str("xshare.roster")),
+              ("workspace", base_codec::json_str(target_ws)),
+              ("stations", base_codec::json_arr(stations_j)),
+              ("as", base_codec::json_str(own_ws)),
+            ])
+            ctx.ask_peer_rpc(host_station, target_ws, roster_req, fn(r_res : Result[base_codec::Json, String]) -> Unit {
+              match r_res {
+                Err(e) => if !w17e4d_is_xshare_refusal(e) {
+                  w17e4d_schedule_xshare_retry(st, own_ws, host_station, target_ws)
                 }
-                _ => ()
+                Ok(_) => match w17e4d_read_xshare_state_anchored(ctx.data, ctx.sep) {
+                  Ok(cur_st) => {
+                    let cur_r = match base_codec::json_get(cur_st, "roster") {
+                      Some(base_codec::Json::Obj(fs)) => fs
+                      _ => []
+                    }
+                    let next_r : Array[(String, base_codec::Json)] = []
+                    for i in 0..<cur_r.length() {
+                      if cur_r[i].0 != list_key { next_r.push(cur_r[i]) }
+                    }
+                    next_r.push((list_key, base_codec::json_str(r_hash)))
+                    let out_fs : Array[(String, base_codec::Json)] = []
+                    match cur_st {
+                      base_codec::Json::Obj(efs) => {
+                        for i in 0..<efs.length() {
+                          if efs[i].0 != "roster" { out_fs.push(efs[i]) }
+                        }
+                      }
+                      _ => ()
+                    }
+                    out_fs.push(("roster", base_codec::json_obj(next_r)))
+                    let _ = w17e4d_write_xshare_state_anchored(ctx.data, ctx.sep, base_codec::json_obj(out_fs))
+                  }
+                  Err(_) => ()
+                }
               }
-              next_fs.push((bkey, bval))
-              borrowed = base_codec::json_obj(next_fs)
-            }
+            })
           }
-          _ => ()
         }
-        let out_fs : Array[(String, base_codec::Json)] = []
-        match existing {
-          base_codec::Json::Obj(efs) => {
-            for i in 0..<efs.length() {
-              if efs[i].0 != "borrowed" { out_fs.push(efs[i]) }
-            }
-          }
-          _ => ()
-        }
-        out_fs.push(("borrowed", borrowed))
-        let _ = (ctx.ops_fs.write_bytes)(state_path, (base_codec::json_stringify(base_codec::json_obj(out_fs)) + "\n").to_bytes(), 384)
-        st.core.api.events.overview_changed("xshare")
+        None => ()
       }
     }
   })
+}
+
+/// Pure, testable inbound `xshare.*` / outside `describe` peer RPC handler (1:1 with Node `xshare/index.ts:546-630`).
+/// Returns `Ok((reply_json, optional_updated_state, optional_reconcile_host))` or `Err(msg)`.
+pub fn w17e4d_handle_xshare_peer_rpc_pure(
+  existing_state : base_codec::Json,
+  peer_id : String,
+  ws : String,
+  home_ws : String,
+  req : base_codec::Json,
+  is_outside : Bool,
+) -> Result[(base_codec::Json, Option[base_codec::Json], Option[(String, String, String)]), String] {
+  let method = match live_json_str_f(req, "method") { Some(s) => s, None => "" }
+  let here = if ws.length() > 0 { ws } else { home_ws }
+  if !is_outside && method == "xshare.trusts" {
+    let target_st = match live_json_str_f(req, "station") { Some(s) => s, None => "" }
+    let hosts = match base_codec::json_get(existing_state, "hosts") {
+      Some(base_codec::Json::Obj(fs)) => fs
+      _ => []
+    }
+    let key = here + "/" + target_st
+    for i in 0..<hosts.length() {
+      let (hk, hv) = hosts[i]
+      let h_as = match live_json_str_f(hv, "as") { Some(s) if s.length() > 0 => s, _ => home_ws }
+      if hk == key || (hk == target_st && h_as == here) {
+        return Ok((
+          base_codec::json_obj([
+            ("trusted", base_codec::json_bool(true)),
+            ("workspace", base_codec::json_str(match live_json_str_f(hv, "workspace") { Some(s) => s, None => "" })),
+            ("name", base_codec::json_str(match live_json_str_f(hv, "name") { Some(s) => s, None => "" })),
+            ("stationName", base_codec::json_str(match live_json_str_f(hv, "stationName") { Some(s) => s, None => "" })),
+          ]),
+          None,
+          None,
+        ))
+      }
+    }
+    return Ok((base_codec::json_obj([("trusted", base_codec::json_bool(false))]), None, None))
+  }
+  if method == "xshare.changed" {
+    let from_ws = match live_json_str_f(req, "from") { Some(s) => s, None => "" }
+    if station_whole::is_valid_xshare_id(from_ws) {
+      return Ok((base_codec::json_obj([("ok", base_codec::json_bool(true))]), None, Some((here, peer_id, from_ws))))
+    }
+    return Ok((base_codec::json_obj([("ok", base_codec::json_bool(true))]), None, None))
+  }
+  // Check guest membership for `describe` (outside), `xshare.list`, `xshare.roster`.
+  let ask_as = live_json_str_f(req, "as")
+  let guests_obj = match base_codec::json_get(existing_state, "guests") {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => []
+  }
+  let matched_guests : Array[String] = []
+  for i in 0..<guests_obj.length() {
+    let g_ws = guests_obj[i].0
+    let g_val = guests_obj[i].1
+    match ask_as {
+      Some(a) if a.length() > 0 && a != g_ws => continue
+      _ => ()
+    }
+    match base_codec::json_get(g_val, "stations") {
+      Some(st_obj) if base_codec::json_get(st_obj, peer_id).is_some() => matched_guests.push(g_ws)
+      _ => ()
+    }
+  }
+  if matched_guests.length() == 0 {
+    return Err("this station shares no chat with your workspace")
+  }
+  if method == "describe" {
+    return Ok((
+      base_codec::json_obj([
+        ("protocol", base_codec::json_int(1)),
+        ("outside", base_codec::json_bool(true)),
+        ("reads", base_codec::json_bool(true)),
+        ("messages", base_codec::json_bool(true)),
+        ("files", base_codec::json_bool(true)),
+      ]),
+      None,
+      None,
+    ))
+  }
+  if method == "xshare.list" {
+    return Ok((
+      base_codec::json_obj([
+        ("from", base_codec::json_str(here)),
+        ("fromName", base_codec::json_str(here)),
+        ("chats", base_codec::json_arr([])),
+      ]),
+      None,
+      None,
+    ))
+  }
+  if method == "xshare.roster" {
+    let st_entries : Array[(String, base_codec::Json)] = []
+    let mut includes_peer = false
+    match base_codec::json_get(req, "stations") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          let sid = match live_json_str_f(xs[i], "id") { Some(s) => s, None => "" }
+          if !station_whole::is_valid_xshare_id(sid) { continue }
+          if sid == peer_id { includes_peer = true }
+          let sn_raw = match live_json_str_f(xs[i], "name") { Some(s) => station_whole::xshare_trim_max_codepoints(s, 80), None => "" }
+          let sn = if sn_raw.length() > 0 { sn_raw } else { sid }
+          st_entries.push((sid, base_codec::json_str(sn)))
+        }
+      }
+      _ => ()
+    }
+    if !includes_peer {
+      return Err("the stations given must include the one giving them")
+    }
+    let g_ws = matched_guests[0]
+    let next_guests : Array[(String, base_codec::Json)] = []
+    let mut g_name = g_ws
+    for i in 0..<guests_obj.length() {
+      if guests_obj[i].0 == g_ws {
+        match live_json_str_f(guests_obj[i].1, "name") {
+          Some(n) if n.length() > 0 => g_name = n
+          _ => ()
+        }
+      } else {
+        next_guests.push(guests_obj[i])
+      }
+    }
+    next_guests.push((g_ws, base_codec::json_obj([("name", base_codec::json_str(g_name)), ("stations", base_codec::json_obj(st_entries))])))
+    let out_fs : Array[(String, base_codec::Json)] = []
+    match existing_state {
+      base_codec::Json::Obj(efs) => {
+        for i in 0..<efs.length() {
+          if efs[i].0 != "guests" { out_fs.push(efs[i]) }
+        }
+      }
+      _ => ()
+    }
+    out_fs.push(("guests", base_codec::json_obj(next_guests)))
+    return Ok((base_codec::json_obj([("ok", base_codec::json_bool(true))]), Some(base_codec::json_obj(out_fs)), None))
+  }
+  Err(method + " is not open to other workspaces: only reading and writing in the chats shared with them")
+}
+
+/// Live inbound `xshare.*` / outside `describe` peer RPC handler wired into `whole_daemon.pion::on_peer_rpc`.
+pub fn w17e4d_handle_xshare_peer_rpc(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  peer_id : String,
+  ws : String,
+  req : base_codec::Json,
+  is_outside : Bool,
+) -> Result[base_codec::Json, String] {
+  let existing = match w17e4d_read_xshare_state_anchored(ctx.data, ctx.sep) {
+    Ok(j) => j
+    Err(e) => return Err(e)
+  }
+  match w17e4d_handle_xshare_peer_rpc_pure(existing, peer_id, ws, st.core.config.home_workspace, req, is_outside) {
+    Err(e) => Err(e)
+    Ok((reply, updated_opt, reconcile_opt)) => {
+      match updated_opt {
+        Some(next_st) => match w17e4d_write_xshare_state_anchored(ctx.data, ctx.sep, next_st) {
+          Ok(_) => st.core.api.events.overview_changed("xshare")
+          Err(e) => return Err(e)
+        }
+        None => ()
+      }
+      match reconcile_opt {
+        Some((own_ws, host_st, target_ws)) => w17e4d_reconcile_xshare_host(ctx, st, own_ws, host_st, target_ws)
+        None => ()
+      }
+      Ok(reply)
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2381,6 +3080,40 @@ pub fn w17e4d_handle_role_done(
               job.stream_id = Some(head.id)
               job.status = head.status
               job.stall_deadline_ms = host_shim::now_ms() + W17E4D_RESTORE_OBJ_STALL_MS
+              // For batches, chat attachments, and transcripts on HTTP 2xx, stream-decrypt directly
+              // to `<dst>.part` via `Sfb1StreamOpener::push` + `write_at` (zero 64 MiB memory cap!).
+              if head.status >= 200 && head.status < 300 {
+                match (job.current_item, job.source) {
+                  (Some(it), RestoreSourceKind::S3(_, enc_key, _, _)) => {
+                    match w17e4d_s3_item_stream_spec(ctx.sep, job.stage_dir, job.gen, it) {
+                      Some((logical_path, final_p, expected_hash_opt)) => {
+                        match station_replica::Sfb1StreamOpener::new(
+                          enc_key,
+                          station_replica::Sfb1Context::{ ws: job.ws, origin: job.origin, logical_path: logical_path },
+                        ) {
+                          Err(e) => {
+                            fail_copies_restore_job(ctx, st, "sfb1 init failed: " + e, "error")
+                            return true
+                          }
+                          Ok(opener) => {
+                            job.s3_streaming = true
+                            job.s3_opener = Some(opener)
+                            job.s3_part_path = Some(final_p + ".part")
+                            job.s3_final_path = Some(final_p)
+                            job.s3_write_offset = 0L
+                            job.s3_hasher = match expected_hash_opt {
+                              Some(_) => Some(crypto::Sha256::new())
+                              None => None
+                            }
+                          }
+                        }
+                      }
+                      None => ()
+                    }
+                  }
+                  _ => ()
+                }
+              }
               let read_args = base_codec::json_stringify(base_codec::json_obj([
                 ("id", base_codec::json_int(head.id)),
                 ("stallMs", base_codec::json_int(W17E4D_RESTORE_OBJ_STALL_MS.to_int())),
@@ -2409,6 +3142,56 @@ pub fn w17e4d_handle_role_done(
                 }
                 None => ()
               }
+              if job.s3_streaming {
+                let it = match job.current_item {
+                  Some(x) => x
+                  None => { fail_copies_restore_job(ctx, st, "restore state machine missing current item", "error"); return true }
+                }
+                let opener = match job.s3_opener {
+                  Some(o) => o
+                  None => { fail_copies_restore_job(ctx, st, "missing sfb1 opener on stream end", "error"); return true }
+                }
+                let part_p = match job.s3_part_path {
+                  Some(p) => p
+                  None => { fail_copies_restore_job(ctx, st, "missing s3 part path", "error"); return true }
+                }
+                let final_p = match job.s3_final_path {
+                  Some(p) => p
+                  None => { fail_copies_restore_job(ctx, st, "missing s3 final path", "error"); return true }
+                }
+                match opener.finish() {
+                  Err(e) => { fail_copies_restore_job(ctx, st, "sfb1 auth tag failed: " + e, "error"); return true }
+                  Ok(_) => ()
+                }
+                if job.s3_write_offset == 0L {
+                  match station_sys::write_at(part_p, 0L, Bytes::new(0), true, None, Some(0L), false) {
+                    Err(code) => { fail_copies_restore_job(ctx, st, "s3 restore empty write failed (errno " + code.to_string() + ")", "error"); return true }
+                    Ok(_) => ()
+                  }
+                }
+                match (it, job.s3_hasher) {
+                  (RestoreFetchItem::ChatFile(expected_h), Some(h)) => {
+                    if h.finalize_hex() != expected_h {
+                      fail_copies_restore_job(ctx, st, "restored file sha256 mismatch for " + expected_h, "error")
+                      return true
+                    }
+                  }
+                  _ => ()
+                }
+                match station_sys::sync_file(part_p) {
+                  Err(_) => { fail_copies_restore_job(ctx, st, "s3 restore fsync failed", "error"); return true }
+                  Ok(_) => ()
+                }
+                if !station_sys::rename(part_p, final_p) {
+                  fail_copies_restore_job(ctx, st, "s3 restore rename failed", "error")
+                  return true
+                }
+                w17e4d_clear_restore_item_cursors(job)
+                job.current_item = None
+                w17e4d_bump_restore_done(st, job)
+                w17e4d_pump_restore_job(ctx, st, job)
+                return true
+              }
               let full = live_concat_chunks(job.chunks, job.total_bytes)
               match job.current_item {
                 Some(it) => {
@@ -2421,12 +3204,40 @@ pub fn w17e4d_handle_role_done(
             }
             station_http::StreamChunk::Data(data) => {
               if data.length() > 0 {
-                if job.total_bytes + data.length() > W17E4D_RESTORE_MAX_OBJ_BYTES {
-                  fail_copies_restore_job(ctx, st, "S3 restore object exceeded size cap", "error")
-                  return true
+                if job.s3_streaming {
+                  let opener = match job.s3_opener {
+                    Some(o) => o
+                    None => { fail_copies_restore_job(ctx, st, "missing sfb1 opener", "error"); return true }
+                  }
+                  let part_p = match job.s3_part_path {
+                    Some(p) => p
+                    None => { fail_copies_restore_job(ctx, st, "missing s3 part path", "error"); return true }
+                  }
+                  let plain_parts = match opener.push(data) {
+                    Ok(ps) => ps
+                    Err(e) => { fail_copies_restore_job(ctx, st, "sfb1 decrypt failed: " + e, "error"); return true }
+                  }
+                  for pi in 0..<plain_parts.length() {
+                    let pt = plain_parts[pi]
+                    if pt.length() == 0 { continue }
+                    match station_sys::write_at(part_p, job.s3_write_offset, pt, job.s3_write_offset == 0L, None, None, false) {
+                      Err(code) => { fail_copies_restore_job(ctx, st, "s3 restore write_at failed (errno " + code.to_string() + ")", "error"); return true }
+                      Ok(_) => ()
+                    }
+                    match job.s3_hasher {
+                      Some(h) => h.update(pt)
+                      None => ()
+                    }
+                    job.s3_write_offset = job.s3_write_offset + pt.length().to_int64()
+                  }
+                } else {
+                  if job.total_bytes + data.length() > W17E4D_RESTORE_SMALL_JSON_CAP {
+                    fail_copies_restore_job(ctx, st, "S3 restore metadata JSON exceeded 16 MiB cap", "error")
+                    return true
+                  }
+                  job.chunks.push(data)
+                  job.total_bytes = job.total_bytes + data.length()
                 }
-                job.chunks.push(data)
-                job.total_bytes = job.total_bytes + data.length()
               }
               job.stall_deadline_ms = host_shim::now_ms() + W17E4D_RESTORE_OBJ_STALL_MS
               let stream_id = match job.stream_id {
@@ -2508,8 +3319,13 @@ pub fn w17e4d_handle_role_done(
               if full.length().to_int64() == job.expected_size && crypto::sha256_hex(full) == job.expected_sha256 {
                 match base_codec::json_parse(full.to_string()) {
                   base_codec::JsonParseResult::Ok(j) => {
-                    st.w17e4d.last_included = w17e4d_parse_release_included(j)
-                    w17e4d_reconcile_wait_and_auto(ctx, st, None)
+                    match w17e4d_parse_release_included(j) {
+                      Some(inc) => {
+                        st.w17e4d.last_included = Some((job.req_ch, job.release.version, inc))
+                        w17e4d_reconcile_wait_and_auto(ctx, st, None)
+                      }
+                      None => ()
+                    }
                   }
                   _ => ()
                 }
@@ -2685,11 +3501,34 @@ pub fn w17e4d_handle_sys_event(
 }
 
 /// Periodic tick:
-/// - Poll `run/update.exit` while following a detached installer (NEVER kill the detached installer!).
+/// - Poll `run/update.exit` while following a detached installer (throttled 500ms, NEVER kill detached installer!).
+/// - Periodically drive `updates.wait` / auto-update coordinator when configured (`W17E4D_UPDATE_POLL_INTERVAL_MS`).
 /// - Enforce per-object stall deadlines on rollback download, S3 restore, included/wait fetches.
-/// - Step incremental `LocalKept` restore (1 item per tick, zero main-loop burst).
+/// - Step chunked `LocalKept` restore within bounded per-tick I/O budget.
+/// - Drive exponential-backoff retries for transient `xshare` reconcile failures.
 pub fn w17e4d_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
-  w17e4d_poll_update_follow(ctx, st)
+  w17e4d_poll_update_follow(ctx, st, now_ms)
+  if st.w17e4d.next_update_poll_ms > 0L && now_ms >= st.w17e4d.next_update_poll_ms {
+    st.w17e4d.next_update_poll_ms = now_ms + W17E4D_UPDATE_POLL_INTERVAL_MS
+    let raw_cfg = ctx.config_file.raw()
+    let wants_poll = station_cli::parse_auto_update_when(raw_cfg).is_some()
+    || live_json_bool_f(raw_cfg, "autoUpdate") == Some(true)
+    || live_json_str_f(raw_cfg, "autoUpdateAfter").is_some()
+    if wants_poll {
+      w17e4d_trigger_wait_feed_check(ctx, st, true)
+    }
+  }
+  if st.w17e4d.xshare_retry_at_ms > 0L && now_ms >= st.w17e4d.xshare_retry_at_ms {
+    st.w17e4d.xshare_retry_at_ms = 0L
+    let pending : Array[(String, String, String)] = []
+    for i in 0..<st.w17e4d.xshare_retry_queue.length() {
+      pending.push(st.w17e4d.xshare_retry_queue[i])
+    }
+    st.w17e4d.xshare_retry_queue.clear()
+    for i in 0..<pending.length() {
+      w17e4d_reconcile_xshare_host(ctx, st, pending[i].0, pending[i].1, pending[i].2)
+    }
+  }
   match st.w17e4d.rollback_job {
     Some(job) if now_ms >= job.stall_deadline_ms => {
       fail_rollback_download_job(ctx, st, "rollback archive download stalled")
@@ -2719,7 +3558,7 @@ pub fn w17e4d_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> U
   match st.w17e4d.restore_job {
     Some(job) => match job.source {
       RestoreSourceKind::LocalKept(_) => {
-        w17e4d_step_restore_once(ctx, st, job)
+        w17e4d_step_local_kept_tick(ctx, st, job)
       }
       _ => {
         if now_ms >= job.stall_deadline_ms {

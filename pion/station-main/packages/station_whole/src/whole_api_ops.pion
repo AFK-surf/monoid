@@ -1423,6 +1423,10 @@ fn dispatch_updates_op(
     match update_config_key(cfg_opt, cfg_open_err, "updateChannel", Some(base_codec::json_str(ch))) {
       Ok(_) => {
         hooks_notify_overview(hooks, "updates")
+        match hooks.on_updates_wait_changed {
+          Some(f) => f(true)
+          None => ()
+        }
         return Some(Ok(base_codec::json_obj([("channel", base_codec::json_str(ch))])))
       }
       Err(e) => return Some(Err(e))
@@ -1444,6 +1448,10 @@ fn dispatch_updates_op(
     }
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let mut next = json_obj_set(raw, "autoUpdate", Some(base_codec::json_bool(enabled)))
+      if !enabled {
+        // 1:1 with Node `updates.ts:865`: turning auto-update off clears any rollback hold (`autoUpdateAfter`).
+        next = json_obj_set(next, "autoUpdateAfter", None)
+      }
       if enabled && !ov_present {
         next = json_obj_set(next, "autoUpdateWhen", None)
       } else if !enabled && ov_present {

@@ -1241,12 +1241,21 @@ pub fn apply_xshare_hosts_put_with_fs(
   }
   let xdir = nodepath::join(sep, [data_dir, "xshare"])
   match (fs.lstat)(xdir) {
-    Ok(meta) if meta.is_link => return Err("symlink xshare directory rejected")
-    _ => ()
-  }
-  match (fs.mkdir_p)(xdir) {
-    Ok(_) => ()
-    Err(_) => return Err("failed to create xshare directory")
+    Ok(meta) => {
+      if meta.is_link {
+        return Err("symlink xshare directory rejected")
+      }
+      if !meta.is_dir {
+        return Err("xshare path is not a directory")
+      }
+    }
+    Err(station_ops::FsErr::NotFound) => {
+      match (fs.mkdir_p)(xdir) {
+        Ok(_) => ()
+        Err(_) => return Err("failed to create xshare directory")
+      }
+    }
+    Err(e) => return Err("failed to stat xshare directory: " + station_ops::fs_err_msg(e))
   }
   let state_path = nodepath::join(sep, [xdir, "state.json"])
   let mut state_exists = false
@@ -1255,9 +1264,13 @@ pub fn apply_xshare_hosts_put_with_fs(
       if meta.is_link {
         return Err("symlink xshare/state.json rejected")
       }
+      if !meta.is_file {
+        return Err("xshare/state.json is not a regular file")
+      }
       state_exists = true
     }
-    Err(_) => ()
+    Err(station_ops::FsErr::NotFound) => ()
+    Err(e) => return Err("failed to stat xshare/state.json: " + station_ops::fs_err_msg(e))
   }
   let existing = if state_exists {
     let raw_txt = match fs.read_text(state_path) {
