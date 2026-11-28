@@ -1266,6 +1266,8 @@ pub fn build_real_seen_store(whole_store : WholeStore) -> station_api::SeenStore
 /// Real full-station API gateway aggregating `AdminApi`, `Drive`, `ThumbPort`, `ScreenHub`,
 /// `EventsHub`, and `station_rules_bridge` cryptographic verification.
 pub struct WholeApi {
+  /// Reads handed to the daemon's read workers once it sets `submit` (none: every read runs on the main thread).
+  pub read_offload : ReadOffload
   pub auth_policy : PeerAuthPolicy
   pub admin : station_api::AdminApi
   pub drive : station_screens::Drive
@@ -1309,6 +1311,7 @@ pub fn WholeApi::new_with_ports(
   let ws_drives : Map[String, station_screens::Drive] = Map::new()
   ws_drives.set(auth_policy.home_workspace, drive)
   WholeApi::{
+    read_offload: ReadOffload::off(),
     auth_policy: auth_policy,
     admin: admin,
     drive: drive,
@@ -1394,11 +1397,13 @@ pub fn WholeApi::new(
       Err(_) => Bytes::new(n)
     }
   })
+  let read_offload = ReadOffload::off()
   let runtime_port = WholeApiRuntimePort::production(
     whole_store,
     agents,
     fn() -> String { auth_policy.home_workspace },
     shared_transfers,
+    offload=read_offload,
   )
   let effective_fs = match drive_fs {
     Some(f) => f
@@ -2218,6 +2223,9 @@ pub fn WholeApi::new(
 
   let api_host = station_api::ApiHost::{
     read_op: read_op,
+    read_later: fn(op : String, req : station_api::ApiRequest, args : base_codec::Json) -> Option[station_api::RouteResult] {
+      offload_read_later(read_offload, whole_store, read_op, op, req, args)
+    },
     call: call_op,
     overview: overview_fn,
     host_sample: host_sample_fn,
@@ -2232,6 +2240,7 @@ pub fn WholeApi::new(
   let ws_drives : Map[String, station_screens::Drive] = Map::new()
   ws_drives.set(auth_policy.home_workspace, drive)
   let api = WholeApi::{
+    read_offload: read_offload,
     auth_policy: auth_policy,
     admin: admin,
     drive: drive,
@@ -2488,6 +2497,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   body : Bytes,
   now_ms : Int64,
   status_snapshot : (station_api::Viewer) -> (Array[station_api::RunningSessionInfo], Array[(String, String)]),
+  later_to : Option[(station_http::HttpResponse) -> Unit] = None,
 ) -> station_http::HandlerAction {
   self.request_now_cell[0] = now_ms
   let viewer = match self.authenticate_peer(peer) {
@@ -2718,7 +2728,11 @@ pub fn WholeApi::handle_authenticated_api_with_status(
     peer: "",
     raw_head: Bytes::new(0),
   }
-  self.admin.handle_http(admin_req, viewer, now_ms)
+  // A `/batch` read answers all its parts at once, here: none of them waits for a read worker.
+  self.read_offload.set_waiting(later_to.is_some() && norm_path != "/batch")
+  let action = self.admin.handle_http(admin_req, viewer, now_ms, later_to=later_to)
+  self.read_offload.set_waiting(false)
+  action
 }
 
 /// Handle a peer-authenticated HTTP API request against live SQLite + SessionHub + Drive.
@@ -2732,6 +2746,7 @@ pub fn WholeApi::handle_authenticated_api(
   headers : Array[http1::Header],
   body : Bytes,
   now_ms : Int64,
+  later_to : Option[(station_http::HttpResponse) -> Unit] = None,
 ) -> station_http::HandlerAction {
   let home_ws_str = self.auth_policy.home_workspace
   self.handle_authenticated_api_with_status(
@@ -2773,5 +2788,6 @@ pub fn WholeApi::handle_authenticated_api(
       }
       (running, processes)
     },
+    later_to=later_to,
   )
 }

@@ -1245,9 +1245,10 @@ pub fn WholeCore::handle_peer_http(
   headers : Array[http1::Header],
   body : Bytes,
   now_ms : Int64,
+  later_to : Option[(station_http::HttpResponse) -> Unit] = None,
 ) -> station_http::HandlerAction {
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
-  self.api.handle_authenticated_api(self.store, self.agents, peer, method, path, headers, body, eff_now)
+  self.api.handle_authenticated_api(self.store, self.agents, peer, method, path, headers, body, eff_now, later_to=later_to)
 }
 
 /// Pure DI `/mcp` HTTP dispatcher with unified `ready` / `shut_down` 503 gate (no SQLite FFI).

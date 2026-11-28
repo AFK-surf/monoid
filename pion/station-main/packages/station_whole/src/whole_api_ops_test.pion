@@ -129,6 +129,7 @@ fn make_mem_whole_api_fixture_full(
   hooks.read_only_handover_cell[0] = false
   let port = WholeApiRuntimePort::in_memory()
   let di_host = station_api::ApiHost::{
+    read_later: fn(_op : String, _r : station_api::ApiRequest, _a : base_codec::Json) -> Option[station_api::RouteResult] { None },
     read_op: fn(op : String, req : station_api::ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       match dispatch_extra_read_op(op, req, args, agents, seen_store, port) {
         Some(res) => res

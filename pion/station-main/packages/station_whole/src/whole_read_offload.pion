@@ -1,0 +1,338 @@
+// Reads run off the main thread (the station's read workers, `station_pool` in the daemon).
+//
+// The main thread still does everything around a read: the workspace checks, the index preparation, and the
+// snapshot of what only it knows (`names`, `processes`, `clientKeys`) that goes into the read's `ask`. Only the last
+// step, `readops_*(db, …, ask)`, goes to a worker as a name and the `ask`'s JSON text. A worker runs it on its own
+// read-only connection and answers an envelope:
+//   `o<json>`  the read's answer, sent as it is;
+//   `p<msg>`   refused until something is brought on (`card posts pending:` …): the main thread brings it on with
+//              the writer's connection and asks again, as `ro_run_with_pending` does, at most four times;
+//   `e<json>`  an error `{status, message, noCache, raw?}`.
+//
+// `ReadOffload` is armed only while a request that can wait is dispatched (`WholeApi::read_later`): the port's read
+// then records its job and answers `OFFLOADED` instead of reading. A request that makes two reads, or turns the
+// read's error into something else, is run again here and now with the offload disarmed.
+
+import "base_codec"
+import "builders_core"
+import "readops_chats"
+import "readops_core"
+import "readops_local"
+import "readops_views"
+import "sql_db"
+import "station_api"
+
+/// The status an armed read answers with after recording its job (never sent to anyone).
+pub let OFFLOADED : Int = 599
+
+/// How many times a read refused for something pending is brought on and asked again.
+let OFFLOAD_ATTEMPTS : Int = 4
+
+pub struct ReadOffload {
+  /// Hands `(name, ask_text, on_answer)` to a worker; false when none takes it (no pool, queue full).
+  mut submit : Option[(String, String, (String) -> Unit) -> Bool]
+  /// Whether the request being handled can be answered later (an admin stream that waits; not `/batch`).
+  mut waiting : Bool
+  mut armed : Bool
+  mut job : Option[(String, String)]
+  mut spoiled : Bool
+}
+
+pub fn ReadOffload::off() -> ReadOffload {
+  ReadOffload::{ submit: None, waiting: false, armed: false, job: None, spoiled: false }
+}
+
+pub fn ReadOffload::set_submit(self : ReadOffload, submit : (String, String, (String) -> Unit) -> Bool) -> Unit {
+  self.submit = Some(submit)
+}
+
+/// No more reads go to workers (the daemon is stopping them).
+pub fn ReadOffload::clear_submit(self : ReadOffload) -> Unit {
+  self.submit = None
+}
+
+/// Whether the request about to be handled can be answered later.
+pub fn ReadOffload::set_waiting(self : ReadOffload, waiting : Bool) -> Unit {
+  self.waiting = waiting
+}
+
+fn ReadOffload::arm(self : ReadOffload) -> Unit {
+  self.armed = true
+  self.job = None
+  self.spoiled = false
+}
+
+fn ReadOffload::disarm(self : ReadOffload) -> Unit {
+  self.armed = false
+}
+
+/// The port's last step of a read: recorded for a worker when armed, else run here.
+fn ro_read_or_offload(
+  offload : ReadOffload,
+  name : String,
+  db : sql_db::Db,
+  budget : RoStepBudget,
+  ask : base_codec::Json,
+  run : () -> Result[base_codec::Json, readops_core::ReadError],
+) -> Result[base_codec::Json, station_api::ApiError] {
+  if offload.armed && offload.submit.is_some() {
+    match offload.job {
+      Some(_) => offload.spoiled = true
+      None => offload.job = Some((name, base_codec::json_stringify(ask)))
+    }
+    return Err(station_api::ApiError::new(OFFLOADED, "answered by a read worker"))
+  }
+  if name == "timeline" {
+    return match run() {
+      Ok(j) => Ok(j)
+      Err(e) => Err(read_error_to_api(e))
+    }
+  }
+  ro_run_with_pending(db, budget, run)
+}
+
+/// A worker's read: `name` with `ask_text` on the worker's own connection and state. Never writes.
+pub fn run_offloaded_read(
+  db : sql_db::Db,
+  state : readops_core::ReaderState,
+  data_dir : String,
+  sep : String,
+  name : String,
+  ask_text : String,
+) -> String {
+  let ask = match base_codec::json_parse(ask_text) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return offload_error(station_api::ApiError::new(500, "a read's ask did not parse"))
+  }
+  let client = state.client
+  let run = fn() -> Result[base_codec::Json, readops_core::ReadError] {
+    if name == "timeline" {
+      readops_local::timeline(db, state, data_dir, ask)
+    } else if name == "chat_marks" {
+      readops_views::chat_marks(db, client, data_dir, sep, ask)
+    } else if name == "shared_chats" {
+      readops_chats::shared_chats(db, client, data_dir, sep, ask)
+    } else if name == "viewer_chat_rows" {
+      readops_chats::viewer_chat_rows(db, client, data_dir, sep, ask)
+    } else if name == "viewer_chat_list" {
+      readops_chats::viewer_chat_list(db, client, data_dir, sep, ask)
+    } else if name == "thread_entries" {
+      readops_views::thread_entries(db, client, data_dir, sep, ask)
+    } else if name == "thread_letters" {
+      readops_views::thread_letters(db, client, data_dir, sep, ask)
+    } else if name == "session_list" {
+      readops_views::session_list(db, client, data_dir, sep, ask)
+    } else if name == "thread_list_of" {
+      readops_views::thread_list_of(db, client, data_dir, sep, ask)
+    } else if name == "thread_of" {
+      readops_views::thread_of(db, client, data_dir, sep, ask)
+    } else if name == "open_jobs" {
+      readops_views::open_jobs(db, client, data_dir, sep, readops_core::ReadSignals::new(), ask)
+    } else {
+      Err(readops_core::ReadError::App("no such offloaded read: " + name))
+    }
+  }
+  let res = if name == "timeline" { run() } else { db.read_snapshot_err(readops_core::map_sql_err, run) }
+  match res {
+    Ok(j) => "o" + base_codec::json_stringify(j)
+    Err(readops_core::ReadError::Refused(503, msg)) => "p" + msg
+    Err(e) => offload_error(read_error_to_api(e))
+  }
+}
+
+fn offload_error(e : station_api::ApiError) -> String {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("status", base_codec::json_int(e.status)),
+    ("message", base_codec::json_str(e.message)),
+    ("noCache", base_codec::json_bool(e.no_cache)),
+  ]
+  match e.raw_body {
+    Some(b) => fields.push(("raw", b))
+    None => ()
+  }
+  "e" + base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn offload_decode_error(text : String) -> station_api::ApiError {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(v) => {
+      let status = match base_codec::json_get(v, "status") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => 500
+      }
+      let message = match base_codec::json_get(v, "message") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => "read failed"
+      }
+      let no_cache = match base_codec::json_get(v, "noCache") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      match base_codec::json_get(v, "raw") {
+        Some(raw) => station_api::ApiError::json(status, raw, no_cache=no_cache)
+        None => station_api::ApiError::{ status: status, message: message, no_cache: no_cache, raw_body: None }
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => station_api::ApiError::new(500, "a read worker's answer did not parse")
+  }
+}
+
+/// Dispatches `op` with the offload armed. When its read was recorded for a worker, answers later; when it was not
+/// (the op reads nothing offloadable), answers with what it computed. None when no worker can take reads.
+pub fn offload_read_later(
+  offload : ReadOffload,
+  whole_store : WholeStore,
+  read_op : (String, station_api::ApiRequest, base_codec::Json) -> Result[base_codec::Json, station_api::ApiError],
+  op : String,
+  req : station_api::ApiRequest,
+  args : base_codec::Json,
+) -> Option[station_api::RouteResult] {
+  if !offload.waiting {
+    return None
+  }
+  let submit = match offload.submit {
+    Some(f) => f
+    None => return None
+  }
+  offload.arm()
+  let res = read_op(op, req, args)
+  offload.disarm()
+  let job = offload.job
+  offload.job = None
+  let now = fn() -> station_api::RouteResult {
+    match read_op(op, req, args) {
+      Ok(v) => station_api::RouteResult::ok(v)
+      Err(e) => station_api::RouteResult::err(e)
+    }
+  }
+  match (job, res) {
+    (Some((name, ask_text)), Err(e)) => {
+      if e.status != OFFLOADED || offload.spoiled {
+        return Some(now())
+      }
+      Some(station_api::RouteResult::later(station_api::RouteLater::{
+        start: fn(done : (station_api::RouteResult) -> Unit) -> Unit {
+          offload_start(submit, whole_store, name, ask_text, 1, RoStepBudget::new(), done, now)
+        },
+        now: now,
+      }))
+    }
+    (Some(_), Ok(_)) => Some(now())
+    (None, Ok(v)) => Some(station_api::RouteResult::ok(v))
+    (None, Err(e)) => Some(station_api::RouteResult::err(e))
+  }
+}
+
+fn offload_start(
+  submit : (String, String, (String) -> Unit) -> Bool,
+  whole_store : WholeStore,
+  name : String,
+  ask_text : String,
+  attempt : Int,
+  budget : RoStepBudget,
+  done : (station_api::RouteResult) -> Unit,
+  now : () -> station_api::RouteResult,
+) -> Unit {
+  let took = submit(name, ask_text, fn(answer : String) -> Unit {
+    let kind = if answer.length() > 0 { answer.slice(0, 1) } else { "" }
+    let rest = if answer.length() > 0 { answer.slice(1, answer.length()) } else { "" }
+    if kind == "o" {
+      done(station_api::RouteResult::ok_text(rest))
+    } else if kind == "p" {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return done(station_api::RouteResult::err(station_api::ApiError::new(503, e)))
+      }
+      if attempt >= OFFLOAD_ATTEMPTS {
+        return done(station_api::RouteResult::err(station_api::ApiError::new(503, "readops index preparation did not converge")))
+      }
+      match ro_settle_pending(st.db, budget, rest) {
+        Ok(true) => offload_start(submit, whole_store, name, ask_text, attempt + 1, budget, done, now)
+        Ok(false) => done(station_api::RouteResult::err(station_api::ApiError::new(503, rest)))
+        Err(e) => done(station_api::RouteResult::err(e))
+      }
+    } else if kind == "e" {
+      done(station_api::RouteResult::err(offload_decode_error(rest)))
+    } else {
+      done(station_api::RouteResult::err(station_api::ApiError::new(500, "a read worker gave no answer")))
+    }
+  })
+  if !took {
+    done(now())
+  }
+}
+
+/// A read worker's own state, made and used on its thread only: its read-only connection to `stillfail.db` and its
+/// readers' caches. The connection opens once the primary store is open (`opened` above 0) and opens again whenever
+/// `opened` moves on (the database was replaced).
+pub struct ReadWorker {
+  db_path : String
+  data_dir : String
+  sep : String
+  mut db : Option[sql_db::Db]
+  mut gen : Int
+  state : readops_core::ReaderState
+}
+
+pub fn ReadWorker::new(db_path : String, data_dir : String, sep : String) -> ReadWorker {
+  ReadWorker::{
+    db_path: db_path,
+    data_dir: data_dir,
+    sep: sep,
+    db: None,
+    gen: 0,
+    state: readops_core::ReaderState::new(builders_core::ShellClient::new(), sep),
+  }
+}
+
+fn ReadWorker::connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db, String] {
+  if opened <= 0 {
+    return Err("the station's store is not open yet")
+  }
+  if self.gen != opened {
+    match self.db {
+      Some(old) => old.close()
+      None => ()
+    }
+    self.db = None
+    let db = match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => return Err("a read worker could not open the store: " + e.message)
+    }
+    match db.exec("PRAGMA query_only = ON") {
+      Ok(_) => ()
+      Err(e) => {
+        db.close()
+        return Err("a read worker could not make its connection read-only: " + e.message)
+      }
+    }
+    self.db = Some(db)
+    self.gen = opened
+  }
+  match self.db {
+    Some(d) => Ok(d)
+    None => Err("the station's store is not open yet")
+  }
+}
+
+/// Runs one offloaded read (`name`, `ask_text`) and answers its envelope (`o…`, `p…`, `e…`).
+pub fn ReadWorker::run(self : ReadWorker, opened : Int, name : String, ask_text : String) -> String {
+  match self.connection(opened) {
+    Ok(db) => run_offloaded_read(db, self.state, self.data_dir, self.sep, name, ask_text)
+    Err(msg) => offload_error(station_api::ApiError::new(503, msg))
+  }
+}
+
+/// Closes the worker's connection (its thread is ending).
+pub fn ReadWorker::close(self : ReadWorker) -> Unit {
+  match self.db {
+    Some(d) => d.close()
+    None => ()
+  }
+  self.db = None
+}
+
+/// What a worker answers for a job it did not run (`cancelled`, `timed out`), as an envelope.
+pub fn offload_not_run(why : String) -> String {
+  offload_error(station_api::ApiError::new(503, "the read was " + why))
+}

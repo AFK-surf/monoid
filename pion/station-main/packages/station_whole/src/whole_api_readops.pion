@@ -1144,6 +1144,68 @@ fn ro_ensure_cc_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   }
 }
 
+/// Brings on what a read refused for (`card posts pending:` / `copy destination sessions pending:`), on the writer's
+/// connection: Ok(true) when the read may be asked again, Ok(false) when the refusal is not one of those.
+fn ro_settle_pending(db : sql_db::Db, budget : RoStepBudget, msg : String) -> Result[Bool, station_api::ApiError] {
+  if msg.starts_with("card posts pending:") {
+    let raw = msg.slice(19, msg.length())
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(tids)) => {
+        for i in 0..<tids.length() {
+          match tids[i] {
+            base_codec::Json::Num(n, _) => {
+              let tid = n.to_int64()
+              while true {
+                if budget.remaining <= 0 {
+                  return Err(station_api::ApiError::new(503, msg))
+                }
+                budget.remaining = budget.remaining - 1
+                match builders_core::card_posts_step(db, tid, limit=256) {
+                  Ok(true) => break
+                  Ok(false) => ()
+                  Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        return Ok(true)
+      }
+      _ => return Err(station_api::ApiError::new(503, msg))
+    }
+  }
+  if msg.starts_with("copy destination sessions pending:") {
+    let raw = msg.slice(34, msg.length())
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(skeys)) => {
+        let cc = builders_requested::Cc::new()
+        for i in 0..<skeys.length() {
+          match skeys[i] {
+            base_codec::Json::Str(sk) => {
+              while true {
+                if budget.remaining <= 0 {
+                  return Err(station_api::ApiError::new(503, msg))
+                }
+                budget.remaining = budget.remaining - 1
+                match cc.step(db, sk, existing=true, limit=256) {
+                  Ok(true) => break
+                  Ok(false) => ()
+                  Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        return Ok(true)
+      }
+      _ => return Err(station_api::ApiError::new(503, msg))
+    }
+  }
+  Ok(false)
+}
+
 fn ro_run_with_pending(
   db : sql_db::Db,
   budget : RoStepBudget,
@@ -1155,65 +1217,14 @@ fn ro_run_with_pending(
     match res {
       Ok(v) => return Ok(v)
       Err(readops_core::ReadError::Refused(503, msg)) => {
-        if msg.starts_with("card posts pending:") {
-          let raw = msg.slice(19, msg.length())
-          match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(base_codec::Json::Arr(tids)) => {
-              for i in 0..<tids.length() {
-                match tids[i] {
-                  base_codec::Json::Num(n, _) => {
-                    let tid = n.to_int64()
-                    while true {
-                      if budget.remaining <= 0 {
-                        return Err(station_api::ApiError::new(503, msg))
-                      }
-                      budget.remaining = budget.remaining - 1
-                      match builders_core::card_posts_step(db, tid, limit=256) {
-                        Ok(true) => break
-                        Ok(false) => ()
-                        Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
-                      }
-                    }
-                  }
-                  _ => ()
-                }
-              }
-              attempt = attempt + 1
-              continue
-            }
-            _ => return Err(station_api::ApiError::new(503, msg))
+        match ro_settle_pending(db, budget, msg) {
+          Ok(true) => {
+            attempt = attempt + 1
+            continue
           }
+          Ok(false) => return Err(station_api::ApiError::new(503, msg))
+          Err(e) => return Err(e)
         }
-        if msg.starts_with("copy destination sessions pending:") {
-          let raw = msg.slice(34, msg.length())
-          match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(base_codec::Json::Arr(skeys)) => {
-              let cc = builders_requested::Cc::new()
-              for i in 0..<skeys.length() {
-                match skeys[i] {
-                  base_codec::Json::Str(sk) => {
-                    while true {
-                      if budget.remaining <= 0 {
-                        return Err(station_api::ApiError::new(503, msg))
-                      }
-                      budget.remaining = budget.remaining - 1
-                      match cc.step(db, sk, existing=true, limit=256) {
-                        Ok(true) => break
-                        Ok(false) => ()
-                        Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
-                      }
-                    }
-                  }
-                  _ => ()
-                }
-              }
-              attempt = attempt + 1
-              continue
-            }
-            _ => return Err(station_api::ApiError::new(503, msg))
-          }
-        }
-        return Err(station_api::ApiError::new(503, msg))
       }
       Err(e) => return Err(read_error_to_api(e))
     }
@@ -1244,6 +1255,7 @@ pub fn ReadOpsPort::production(
   agents : WholeAgents,
   get_home_ws : () -> String,
   shared_transfers : station_screens::TransfersManager,
+  offload : ReadOffload = ReadOffload::off(),
 ) -> ReadOpsPort {
   let sep = agents.jobs.fs.sep
   let data_dir = agents.config.data_dir
@@ -1510,10 +1522,9 @@ pub fn ReadOpsPort::production(
       match req.param("brief") { Some(v) => af.push(("brief", base_codec::json_str(v))), None => () }
       match req.param("after") { Some(v) => af.push(("after", base_codec::json_str(v))), None => () }
       let ask = base_codec::json_obj([("args", base_codec::json_obj(af))])
-      match readops_local::timeline(st.db, reader_state, data_dir, ask) {
-        Ok(j) => Ok(j)
-        Err(e) => Err(read_error_to_api(e))
-      }
+      ro_read_or_offload(offload, "timeline", st.db, RoStepBudget::new(), ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_local::timeline(st.db, reader_state, data_dir, ask)
+      })
     },
     resolve_session_place: fn(req : station_api::ApiRequest, key : String, path : String) -> Result[SessionPlaceInfo, station_api::ApiError] {
       let st = match whole_store.require_open() {
@@ -1810,7 +1821,7 @@ pub fn ReadOpsPort::production(
           ("scope", scope_j),
           ("own", base_codec::json_bool(req.param("own") == Some("1"))),
         ])
-        return ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        return ro_read_or_offload(offload, "chat_marks", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
           readops_views::chat_marks(st.db, reader_state.client, data_dir, sep, ask)
         })
       }
@@ -1829,7 +1840,7 @@ pub fn ReadOpsPort::production(
           ]
         }
         let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
-        return ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        return ro_read_or_offload(offload, "shared_chats", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
           readops_chats::shared_chats(st.db, reader_state.client, data_dir, sep, ask)
         })
       }
@@ -1840,7 +1851,7 @@ pub fn ReadOpsPort::production(
           ("threads", base_codec::json_arr(t_arr)),
           ("words", base_codec::json_obj([])),
         ])
-        return ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        return ro_read_or_offload(offload, "viewer_chat_rows", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
           readops_chats::viewer_chat_rows(st.db, reader_state.client, data_dir, sep, ask)
         })
       }
@@ -1854,7 +1865,7 @@ pub fn ReadOpsPort::production(
         None => ()
       }
       let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
-      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_read_or_offload(offload, "viewer_chat_list", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_chats::viewer_chat_list(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1873,7 +1884,7 @@ pub fn ReadOpsPort::production(
         ("thread", tid),
         ("params", ro_query_pairs_json(req)),
       ])
-      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_read_or_offload(offload, "thread_entries", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::thread_entries(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1892,7 +1903,7 @@ pub fn ReadOpsPort::production(
         ("thread", tid),
         ("params", ro_query_pairs_json(req)),
       ])
-      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_read_or_offload(offload, "thread_letters", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::thread_letters(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1917,7 +1928,7 @@ pub fn ReadOpsPort::production(
         ("viewer", viewer_to_readops_json(req.viewer)),
       ]
       let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
-      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_read_or_offload(offload, "session_list", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::session_list(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1972,7 +1983,7 @@ pub fn ReadOpsPort::production(
         ("session", match req.param("session") { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }),
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
       ])
-      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_read_or_offload(offload, "thread_list_of", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::thread_list_of(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -1991,7 +2002,7 @@ pub fn ReadOpsPort::production(
         ("viewer", viewer_to_readops_json(req.viewer)),
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
       ])
-      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_read_or_offload(offload, "thread_of", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::thread_of(st.db, reader_state.client, data_dir, sep, ask)
       })
     },
@@ -2012,7 +2023,7 @@ pub fn ReadOpsPort::production(
         ("words", base_codec::json_obj([])),
       ])
       let signals = readops_core::ReadSignals::new()
-      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      ro_read_or_offload(offload, "open_jobs", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
         readops_views::open_jobs(st.db, reader_state.client, data_dir, sep, signals, ask)
       })
     },

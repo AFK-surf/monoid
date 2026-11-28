@@ -912,6 +912,15 @@ test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation
     const chatsList = JSON.parse(chatsResp.body.toString("utf8"));
     assert.ok(Array.isArray(chatsList) && chatsList.length >= 1, `expected non-empty chats array, got: ${chatsResp.body.toString("utf8")}`);
 
+    // A read made right after a write sees it, also when it is answered by a read worker on its own connection.
+    const entriesResp = await adminCall(adminConn, "GET", `/threads/${threadId}/entries`);
+    assert.equal(entriesResp.status, 200, entriesResp.body.toString("utf8"));
+    const entriesText = entriesResp.body.toString("utf8");
+    assert.ok(entriesText.includes("only mİx here"), `entries read after the post: ${entriesText.slice(0, 400)}`);
+    if (process.env.STILLFAIL_READ_THREADS !== "0") {
+      assert.ok(logs.includes("read workers took their first read"), `reads go to the read workers; logs:\n${logs.slice(-2000)}`);
+    }
+
     const searchHit = await adminCall(adminConn, "GET", `/search?q=${encodeURIComponent("άννα 300k")}`);
     assert.equal(searchHit.status, 200);
     const msgGroup = (JSON.parse(searchHit.body.toString("utf8")).groups ?? []).find((g: any) => g.kind === "message");

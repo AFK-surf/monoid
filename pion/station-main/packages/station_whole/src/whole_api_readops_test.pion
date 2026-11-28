@@ -107,6 +107,7 @@ fn make_w17c3a_r2_fixture(
   }
   let port = WholeApiRuntimePort::{ ..base_port, readops: ro }
   let di_host = station_api::ApiHost::{
+    read_later: fn(_op : String, _r : station_api::ApiRequest, _a : base_codec::Json) -> Option[station_api::RouteResult] { None },
     read_op: fn(op : String, req : station_api::ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       match dispatch_extra_read_op(op, req, args, agents, seen, port) {
         Some(res) => res

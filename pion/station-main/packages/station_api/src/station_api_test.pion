@@ -132,6 +132,7 @@ test "idempotency_replay_conflict_and_handover" {
   let stub = ApiHost::stub()
   let host = ApiHost::{
     read_op: stub.read_op,
+    read_later: stub.read_later,
     call: fn(op : String, _r : ApiRequest, _params : Array[String], _body : base_codec::Json) -> Result[base_codec::Json, ApiError] {
       call_count = call_count + 1
       Ok(base_codec::json_obj([("op", base_codec::json_str(op)), ("n", base_codec::json_int(call_count))]))
@@ -418,6 +419,7 @@ test "all_key_routes_dispatch_and_status_codes" {
   let stub = ApiHost::stub()
   let host = ApiHost::{
     read_op: stub.read_op,
+    read_later: stub.read_later,
     call: stub.call,
     overview: stub.overview,
     host_sample: stub.host_sample,
