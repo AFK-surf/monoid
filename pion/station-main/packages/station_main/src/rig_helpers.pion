@@ -1183,6 +1183,7 @@ fn json_to_sorted_entries(v : base_codec::Json) -> Array[base_codec::Json] {
 
 /// Returns cached sorted `[path, hash, mode]` entries for `(sync_dir, sid, kind)`, populating
 /// `RemoteManager`'s bounded LRU cache on a miss (e.g. after handover or cache eviction).
+/// Transient disk-read or JSON-parse failures return `[]` WITHOUT poisoning the cache.
 fn load_sync_entries_cached(
   remote : station_jobs::RemoteManager,
   sync_dir : String,
@@ -1194,15 +1195,17 @@ fn load_sync_entries_cached(
     Some(cached) => return cached
     None => ()
   }
-  let all_entries : Array[base_codec::Json] = match (remote.fs.read_file)(src_path) {
+  match (remote.fs.read_file)(src_path) {
     Some(raw) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => json_to_sorted_entries(j)
+      base_codec::JsonParseResult::Ok(j) => {
+        let all_entries = json_to_sorted_entries(j)
+        remote.put_sync_entries_cache(sync_dir, sid, kind, all_entries)
+        all_entries
+      }
       _ => []
     }
     None => []
   }
-  remote.put_sync_entries_cache(sync_dir, sid, kind, all_entries)
-  all_entries
 }
 
 fn entry_hash_mode(opt : Option[base_codec::Json]) -> Option[(String, String)] {

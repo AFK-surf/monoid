@@ -3438,3 +3438,363 @@ test "w17l: sync.manifest/base LRU cache (zero redundant reads), handover miss r
     panic("expected newest entry retained in LRU cache")
   }
 }
+
+test "w17l hardening: transient read miss not cached, total-entries budget, negative lstat memo, and post-set symlink remove guard" {
+  // 1. `json_to_sorted_entries`: duplicate keys (last wins) + non-array values skipped.
+  let h1 = "1111111111111111111111111111111111111111"
+  let h2 = "2222222222222222222222222222222222222222"
+  let dup_obj = base_codec::json_obj([
+    ("a.txt", base_codec::json_arr([base_codec::json_str(h1), base_codec::json_str("100644")])),
+    ("a.txt", base_codec::json_arr([base_codec::json_str(h2), base_codec::json_str("100755")])),
+    ("bad", base_codec::json_str("not-an-array")),
+    ("b.txt", base_codec::json_arr([base_codec::json_str(h1), base_codec::json_str("100644")])),
+  ])
+  let dup_out = json_to_sorted_entries(dup_obj)
+  if dup_out.length() != 2 {
+    panic("expected 2 valid entries from duplicate+non-array fallback, got " + dup_out.length().to_string())
+  }
+  if !base_codec::json_stringify(dup_out[0]).contains(h2) {
+    panic("expected duplicate key last-wins h2")
+  }
+
+  // 2. Negative `safe_mirror_leaf_path_cached` memoization (`-1` symlink, `-2` non-dir, `0` absent)
+  //    reuses cached negative results on second path with zero extra `lstat` calls.
+  let now_ref = [910000L]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let symlinks : Map[String, String] = Map::new()
+  let lstat_count = [0]
+  let sym_fs = station_jobs::FsPort::{
+    ..base_fs,
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      lstat_count[0] = lstat_count[0] + 1
+      match symlinks.get(p) {
+        Some(t) => Some(station_jobs::FsStat::{
+          kind: "link",
+          size: t.length().to_int64(),
+          mtime_ms: now_ref[0],
+          mode: 41471,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => (base_fs.lstat)(p)
+      }
+    },
+    readlink: fn(p : String) -> Option[String] {
+      symlinks.get(p)
+    },
+  }
+  let _ = (base_fs.mkdir_p)("/mroot")
+  let _ = (base_fs.write_file_mode)("/mroot/fparent", "x".to_bytes(), 420, false)
+  symlinks.set("/mroot/sparent", "other")
+  let vd : Map[String, Int] = Map::new()
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "sparent/a.txt", vd) {
+    Err(e) if e.contains("symbolic link") => ()
+    _ => panic("expected symlink parent rejection 1")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "fparent/a.txt", vd) {
+    Err(e) if e.contains("not a directory") => ()
+    _ => panic("expected non-dir parent rejection 1")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "absent_dir/a.txt", vd) {
+    Ok(p) if p == "/mroot/absent_dir/a.txt" => ()
+    _ => panic("expected absent parent ok 1")
+  }
+  let before_second = lstat_count[0]
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "sparent/b.txt", vd) {
+    Err(e) if e.contains("symbolic link") => ()
+    _ => panic("expected symlink parent rejection 2")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "fparent/b.txt", vd) {
+    Err(e) if e.contains("not a directory") => ()
+    _ => panic("expected non-dir parent rejection 2")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "absent_dir/b.txt", vd) {
+    Ok(p) if p == "/mroot/absent_dir/b.txt" => ()
+    _ => panic("expected absent parent ok 2")
+  }
+  if lstat_count[0] != before_second {
+    panic("expected 0 extra lstat calls on cached -1/-2/0 parent hits, got " + (lstat_count[0] - before_second).to_string())
+  }
+
+  // 3. Transient `actual.json` read failure MUST NOT poison cache, AND post-`set` symlink
+  //    replacement (`set d -> symlink("e")` + `remove d/x`) MUST NOT follow symlink to delete `e/x`!
+  let fail_actual_once = [false]
+  let hooks = default_rig_dispatch_hooks()
+  let mut_symlinks : Map[String, String] = Map::new()
+  let base_fs2 = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let guard_fs = station_jobs::FsPort::{
+    ..base_fs2,
+    read_file: fn(p : String) -> Option[String] {
+      if fail_actual_once[0] && p.ends_with("/actual.json") {
+        fail_actual_once[0] = false
+        return None
+      }
+      (base_fs2.read_file)(p)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match mut_symlinks.get(p) {
+        Some(t) => Some(station_jobs::FsStat::{
+          kind: "link",
+          size: t.length().to_int64(),
+          mtime_ms: now_ref[0],
+          mode: 41471,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => {
+          // Simulate OS symlink resolution if `.../d/x` is accessed after `.../d` became symlink -> `e`!
+          if p.ends_with("/d/x") {
+            let parent = nodepath::dirname("/", p)
+            if mut_symlinks.contains(parent) {
+              let resolved = nodepath::join("/", [nodepath::dirname("/", parent), "e", "x"])
+              return (base_fs2.lstat)(resolved)
+            }
+          }
+          (base_fs2.lstat)(p)
+        }
+      }
+    },
+    remove_file: fn(p : String) -> Bool {
+      if p.ends_with("/d/x") {
+        let parent = nodepath::dirname("/", p)
+        if mut_symlinks.contains(parent) {
+          // If code blindly followed symlink `d -> e`, this would delete `e/x`!
+          let resolved = nodepath::join("/", [nodepath::dirname("/", parent), "e", "x"])
+          return (base_fs2.remove_file)(resolved)
+        }
+      }
+      if mut_symlinks.contains(p) {
+        mut_symlinks.remove(p)
+        return true
+      }
+      (base_fs2.remove_file)(p)
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      match mut_symlinks.get(from) {
+        Some(t) => {
+          mut_symlinks.remove(from)
+          mut_symlinks.set(to, t)
+          true
+        }
+        None => (base_fs2.rename)(from, to)
+      }
+    },
+    readlink: fn(p : String) -> Option[String] {
+      mut_symlinks.get(p)
+    },
+  }
+  let symlink_fn = Some(fn(target : String, link_path : String) -> Bool {
+    mut_symlinks.set(link_path, target)
+    true
+  })
+  let core = w17f1_daemon_test_core(now_ref, guard_fs, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("guard")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-guard")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    910000L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare failed: " + e)
+  }
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-guard", "k-guard") {
+    Some(r) => r
+    None => panic("missing rec")
+  }
+  let mirror_dir = core.remote.task_base_dir(rec)
+  let room_dir = nodepath::join("/", [core.remote.root, "sessions", rec.room_id])
+  let manifest_path = nodepath::join("/", [room_dir, "mirrors", "repo-guard.json"])
+  let sync_dir = core.remote.mirror_sync_dir(rec.room_id, "repo-guard")
+  let ex_bytes = "precious-e-x\n".to_bytes()
+  let ex_hash = w17f1_git_blob_sha1(ex_bytes)
+  let ex_abs = nodepath::join("/", [mirror_dir, "e/x"])
+  let _ = (base_fs2.write_file_mode)(ex_abs, ex_bytes, 420, false)
+  let ex_st = match (base_fs2.lstat)(ex_abs) { Some(s) => s; None => panic("missing e/x") }
+  // Manifest tracks BOTH `d/x` (already gone on disk) and `e/x` (present on disk).
+  let init_files : Map[String, base_codec::Json] = Map::new()
+  init_files.set("d/x", base_codec::json_arr([base_codec::json_str(ex_hash), base_codec::json_str("100644"), base_codec::json_int64(13L), base_codec::json_int64(1L), base_codec::json_int64(0L), base_codec::json_int64(1L)]))
+  init_files.set("e/x", base_codec::json_arr([base_codec::json_str(ex_hash), base_codec::json_str("100644"), base_codec::json_int64(ex_st.size), base_codec::json_int64(ex_st.mtime_ms), base_codec::json_int64(ex_st.ino), base_codec::json_int64(ex_st.mtime_ms)]))
+  let _ = (base_fs2.write_file_mode)(
+    manifest_path,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-guard")),
+      ("name", base_codec::json_str("repo-guard")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(init_files)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+    ]),
+    None,
+    true,
+    hooks,
+    910010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin failed: " + e)
+  }
+  let sid = json_str_field(b_rep.json, "id")
+  // Evict cache and inject a 1-shot read failure on `actual.json`.
+  core.remote.evict_sync_entries_cache(sync_dir)
+  fail_actual_once[0] = true
+  let m_miss = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.manifest")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+    ]),
+    None,
+    true,
+    hooks,
+    910011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.manifest transient miss failed: " + e)
+  }
+  match base_codec::json_get(m_miss.json, "entries") {
+    Some(base_codec::Json::Arr(a)) if a.length() == 0 => ()
+    _ => panic("expected empty entries on transient read failure")
+  }
+  // Immediate retry MUST recover and read the real 1 entry (`e/x`) because failure was NOT cached!
+  let m_ok = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.manifest")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+    ]),
+    None,
+    true,
+    hooks,
+    910012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.manifest recovery failed: " + e)
+  }
+  match base_codec::json_get(m_ok.json, "entries") {
+    Some(base_codec::Json::Arr(a)) if a.length() == 1 => ()
+    _ => panic("expected transient failure NOT to poison cache; retry must return 1 entry")
+  }
+
+  // Send symlink blob `e` for `d`, then commit `set d -> symlink("e")` + `remove d/x`.
+  let sym_bytes = "e".to_bytes()
+  let sym_hash = w17f1_git_blob_sha1(sym_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(sym_hash),
+          base_codec::json_int(sym_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(sym_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(sym_bytes),
+    true,
+    hooks,
+    910015L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.put symlink failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("d"),
+          base_codec::json_str(sym_hash),
+          base_codec::json_str("120000"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([base_codec::json_str("d/x")])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    910020L,
+    symlink_fn=symlink_fn,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.commit symlink+remove failed: " + e)
+  }
+  // `e/x` MUST still exist on disk untouched!
+  match (base_fs2.read_file)(ex_abs) {
+    Some(s) if s == "precious-e-x\n" => ()
+    _ => panic("P2-5 regression: remove d/x followed newly-created symlink d -> e and deleted e/x!")
+  }
+  // Manifest MUST drop `d/x` and retain `d` and `e/x`!
+  let final_m = match (base_fs2.read_file)(manifest_path) { Some(s) => s; None => "" }
+  if final_m.contains("\"d/x\"") || !final_m.contains("\"e/x\"") {
+    panic("expected manifest to drop d/x and keep e/x, got: " + final_m)
+  }
+
+  // 4. Total-entries budget (`SYNC_ENTRIES_CACHE_MAX_TOTAL = 200_000`) & prefix eviction:
+  let big_a : Array[base_codec::Json] = []
+  let big_b : Array[base_codec::Json] = []
+  for i in 0..<120000 {
+    big_a.push(base_codec::json_int(i))
+    big_b.push(base_codec::json_int(i))
+  }
+  core.remote.put_sync_entries_cache("/room1/sync/m1", "sid-a", "actual", big_a)
+  if core.remote.get_sync_entries_cache("/room1/sync/m1", "sid-a", "actual") is None {
+    panic("expected 120k entry table to fit within 200k budget")
+  }
+  core.remote.put_sync_entries_cache("/room1/sync/m2", "sid-b", "actual", big_b)
+  if core.remote.get_sync_entries_cache("/room1/sync/m1", "sid-a", "actual") is Some(_) {
+    panic("expected oldest 120k entry table evicted when total exceeds 200k budget")
+  }
+  if core.remote.get_sync_entries_cache("/room1/sync/m2", "sid-b", "actual") is None {
+    panic("expected newer 120k entry table retained within 200k budget")
+  }
+  core.remote.evict_sync_entries_cache_prefix("/room1")
+  if core.remote.get_sync_entries_cache("/room1/sync/m2", "sid-b", "actual") is Some(_) {
+    panic("expected prefix eviction to remove /room1/sync/m2")
+  }
+}

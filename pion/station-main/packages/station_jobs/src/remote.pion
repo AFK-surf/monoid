@@ -237,6 +237,7 @@ pub struct RemoteSweepReport {
 }
 
 let SYNC_ENTRIES_CACHE_MAX : Int = 8
+let SYNC_ENTRIES_CACHE_MAX_TOTAL : Int = 200000
 
 struct SyncEntriesCacheItem {
   sync_dir : String
@@ -347,7 +348,8 @@ pub fn RemoteManager::new(
   }
 }
 
-/// Caches sorted `[[path, hash, mode], ...]` sync entries for `(sync_dir, sid, kind)` with a bounded LRU cap.
+/// Caches sorted `[[path, hash, mode], ...]` sync entries for `(sync_dir, sid, kind)` with bounded
+/// slot (`SYNC_ENTRIES_CACHE_MAX`) and total-entry (`SYNC_ENTRIES_CACHE_MAX_TOTAL`) LRU caps.
 pub fn RemoteManager::put_sync_entries_cache(
   self : RemoteManager,
   sync_dir : String,
@@ -356,24 +358,31 @@ pub fn RemoteManager::put_sync_entries_cache(
   entries : Array[base_codec::Json],
 ) -> Unit {
   let kept : Array[SyncEntriesCacheItem] = []
+  let mut kept_total = 0
   for i in 0..<self.sync_entries_cache.length() {
     let it = self.sync_entries_cache[i]
     if !(it.sync_dir == sync_dir && it.kind == kind) {
       kept.push(it)
+      kept_total = kept_total + it.entries.length()
     }
   }
-  while kept.length() >= SYNC_ENTRIES_CACHE_MAX {
-    let trimmed : Array[SyncEntriesCacheItem] = []
-    for i in 1..<kept.length() {
-      trimmed.push(kept[i])
-    }
-    kept.clear()
-    for i in 0..<trimmed.length() {
-      kept.push(trimmed[i])
-    }
+  let incoming = entries.length()
+  if incoming > SYNC_ENTRIES_CACHE_MAX_TOTAL {
+    self.sync_entries_cache = kept
+    return
   }
-  kept.push(SyncEntriesCacheItem::{ sync_dir: sync_dir, sid: sid, kind: kind, entries: entries })
-  self.sync_entries_cache = kept
+  let mut drop_n = 0
+  while drop_n < kept.length()
+  && (kept.length() - drop_n >= SYNC_ENTRIES_CACHE_MAX || kept_total + incoming > SYNC_ENTRIES_CACHE_MAX_TOTAL) {
+    kept_total = kept_total - kept[drop_n].entries.length()
+    drop_n = drop_n + 1
+  }
+  let next : Array[SyncEntriesCacheItem] = []
+  for i in drop_n..<kept.length() {
+    next.push(kept[i])
+  }
+  next.push(SyncEntriesCacheItem::{ sync_dir: sync_dir, sid: sid, kind: kind, entries: entries })
+  self.sync_entries_cache = next
 }
 
 /// Looks up cached sorted sync entries for `(sync_dir, sid, kind)` and refreshes LRU position on hit.
@@ -1830,7 +1839,9 @@ fn RemoteManager::remove_mirror_metadata(
 ) -> Unit {
   let manifest_path = nodepath::join(self.fs.sep, [self.root, "sessions", room_id, "mirrors", mirror_name + ".json"])
   let _ = (self.fs.remove_file)(manifest_path)
-  let _ = (self.fs.remove_dir_all)(self.mirror_sync_dir(room_id, mirror_name))
+  let sdir = self.mirror_sync_dir(room_id, mirror_name)
+  self.evict_sync_entries_cache(sdir)
+  let _ = (self.fs.remove_dir_all)(sdir)
 }
 
 fn RemoteManager::reset_mirror_tasks_synced(
@@ -2183,11 +2194,13 @@ pub fn RemoteManager::step_sweep(
             let room_dir = nodepath::join(self.fs.sep, [self.root, "sessions", rid])
             match self.tombstone_dir(room_dir, cur.now_ms) {
               TombstoneOutcome::Renamed(tomb) => {
+                self.evict_sync_entries_cache_prefix(room_dir)
                 r.closed = true
                 cur.rooms_removed.push(rid)
                 cur.rm_cursor = Some(RemoveTreeCursor::new(self.fs, tomb))
               }
               TombstoneOutcome::Missing => {
+                self.evict_sync_entries_cache_prefix(room_dir)
                 r.closed = true
                 cur.rooms_removed.push(rid)
               }
@@ -2341,12 +2354,14 @@ pub fn RemoteManager::step_sweep(
               let room_dir = nodepath::join(self.fs.sep, [self.root, "sessions", u.room_id])
               match self.tombstone_dir(room_dir, cur.now_ms) {
                 TombstoneOutcome::Renamed(tomb) => {
+                  self.evict_sync_entries_cache_prefix(room_dir)
                   r.closed = true
                   cur.budget_evicted_rooms.push(u.room_id)
                   cur.pending_evict_bytes = u.bytes
                   cur.rm_cursor = Some(RemoveTreeCursor::new(self.fs, tomb))
                 }
                 TombstoneOutcome::Missing => {
+                  self.evict_sync_entries_cache_prefix(room_dir)
                   r.closed = true
                   cur.budget_evicted_rooms.push(u.room_id)
                   cur.total_bytes = cur.total_bytes - u.bytes

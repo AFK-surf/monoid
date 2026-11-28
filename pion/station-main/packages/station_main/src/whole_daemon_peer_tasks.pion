@@ -2140,7 +2140,15 @@ pub fn dispatch_whole_peer_task_rpc(
         if set_paths.contains(rel) {
           continue
         }
-        let abs = nodepath::join(remote.fs.sep, [mirror_dir, rel])
+        // Re-validate ancestor directories uncached AFTER the `set` phase so a newly-created
+        // symlink (e.g. `set d -> symlink e` + `remove d/x`) can never be followed into `e/x`.
+        let abs = match safe_mirror_leaf_path(remote.fs, mirror_dir, rel, false) {
+          Ok(p) => p
+          Err(_) => {
+            applied_removes.push(rel)
+            continue
+          }
+        }
         if (remote.fs.lstat)(abs) is Some(_) {
           if (remote.fs.remove_file)(abs) {
             removed = removed + 1
@@ -2148,6 +2156,8 @@ pub fn dispatch_whole_peer_task_rpc(
           } else {
             return fail_after_partial("failed to remove " + rel)
           }
+        } else {
+          applied_removes.push(rel)
         }
       }
       let new_ver = prev_ver + 1
