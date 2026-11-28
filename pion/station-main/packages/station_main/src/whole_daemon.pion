@@ -880,22 +880,23 @@ fn emit_thread_sse_event(
   author : String,
   text : String,
   now_ms : Int64,
+  ts~ : Option[String] = None,
 ) -> Unit {
+  let entry_fields : Array[(String, base_codec::Json)] = [
+    ("n", base_codec::json_int64(n)),
+    ("kind", base_codec::json_str(kind)),
+    ("authorKind", base_codec::json_str(author_kind)),
+    ("author", base_codec::json_str(author)),
+    ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(now_ms)),
+  ]
+  match ts {
+    Some(ts_val) => if ts_val.length() > 0 { entry_fields.push(("ts", base_codec::json_str(ts_val))) }
+    None => ()
+  }
   let ev_payload = base_codec::json_obj([
     ("id", base_codec::json_int64(tid)),
-    (
-      "entries",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("n", base_codec::json_int64(n)),
-          ("kind", base_codec::json_str(kind)),
-          ("authorKind", base_codec::json_str(author_kind)),
-          ("author", base_codec::json_str(author)),
-          ("text", base_codec::json_str(text)),
-          ("at", base_codec::json_int64(now_ms)),
-        ]),
-      ]),
-    ),
+    ("entries", base_codec::json_arr([base_codec::json_obj(entry_fields)])),
   ])
   let ev_target = station_api::EventTarget::{
     lang: None,
@@ -1285,7 +1286,7 @@ fn handle_connect_inbound_event_local(
               }
               for si in 0..<active_sessions.length() {
                 let actor = core.agents.hub.ensure_actor(active_sessions[si], meta.runtime)
-                let _ = actor.submit_input(m.text)
+                let _ = actor.submit_input(m.text, handed=[(tid, n, false)])
               }
               emit_thread_sse_event(core, meta.ws, tid, n, "message", "person", m.user, m.text, now_ms)
             }
@@ -1853,6 +1854,8 @@ struct WholeRuntimeState {
   mut replica_before_store_ok : Bool
   mcp_srv : station_http::HttpServer
   mcp_cb : station_http::ServerCallbacks
+  mcp_pending : station_whole::McpPendingTable
+  remote_outbox : station_whole::RemoteTaskOutbox
   serve : station_mesh::ServeEndpoint
   admin_conns : Map[Int64, AdminConnState]
   seen_members : Map[String, Map[String, Map[String, SeenMember]]]
@@ -7330,7 +7333,13 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
 
       // Bind inherited `mcp_fd` (or `127.0.0.1:0` when `< 0`) BEFORE handover completes so `/mcp`
       // immediately answers `503` (zero internal info leaked) until `open_after_predecessor_gone` succeeds.
+      let mcp_pending = station_whole::McpPendingTable::new()
+      let remote_outbox = station_whole::RemoteTaskOutbox::new(ctx.data, core.agents.jobs.fs)
+      let mcp_defer_capture = station_whole::DeferredMcpCapture::new()
       let mcp_srv = station_http::HttpServer::with_defaults(ctx.mux_door)
+      mcp_srv.set_conn_closed_hook(
+        Some(fn(cid : Int) -> Unit { on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid) }),
+      )
       let secret_runs = SecretRunManager::new(ctx.data, ctx.sep)
       secret_runs.attach_store(core.store)
       let mcp_cb_cell : Array[Option[station_http::ServerCallbacks]] = [None]
@@ -7550,11 +7559,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               None => ()
             }
           }
-          // Unified `/mcp` gate (Wave 17E-1 R2): EVERY request (including `secret_run` and
-          // `station_tool` forwarding `secret_run`) goes through `WholeCore::handle_mcp_http_or_defer`
-          // -> `McpServer::handle_or_defer`, guaranteeing identical HTTP method/path,
-          // `check_local_origin`, Bearer auth, notification 202 (no `id` -> no exec, no grant spend),
-          // `bump_heard`, `station_tool` unwrap, schema coercion, and `outward` `UNBOUND_REFUSAL`!
+          // Unified `/mcp` gate (Wave 17E-1 + Wave 17E-2A): EVERY request (including `secret_run`,
+          // remote/system deferred calls, and `station_tool` forwarding) goes through
+          // `WholeCore::handle_mcp_http_or_defer` -> `McpServer::handle_or_defer`, guaranteeing identical
+          // HTTP method/path, `check_local_origin`, Bearer auth, notification 202 (no `id` -> no exec,
+          // no grant spend), `bump_heard`, `station_tool` unwrap, schema coercion, and `UNBOUND_REFUSAL`!
+          mcp_defer_capture.reset_for_request(req.conn_id, extract_mcp_rpc_id(req_body))
           let this_station_name = match ctx.cloud.state {
             Some(cs) => cs.name.trim()
             None => ""
@@ -7598,7 +7608,15 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 }
               }
             }
-            station_whole::McpHttpOrDefer::Immediate(r) => mresp_opt = Some(r)
+            station_whole::McpHttpOrDefer::Immediate(r) => {
+              match mcp_defer_capture.take_pending() {
+                Some(intent) => {
+                  mcp_pending.enqueue_start(intent)
+                  return station_http::HandlerAction::Defer
+                }
+                None => mresp_opt = Some(r)
+              }
+            }
           }
           let mresp = match mresp_opt {
             Some(r) => r
@@ -7869,7 +7887,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       mcp_cb_cell[0] = Some(mcp_cb)
       let now0 = host_shim::now_ms()
       let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
-      let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, browser, seen_members)
+      let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, browser, seen_members, live_runners=Some(live_runners))
+      let ways_store = build_daemon_ways_store(ctx)
+      let move_sched = build_daemon_move_scheduler(core)
+      wire_daemon_mcp_remote_system(ctx, core, logins, ways_store, move_sched, mcp_defer_capture, remote_outbox)
       let upkeep = AsyncUpkeepRunner::new(ctx.data, ctx.sep, core.agents.jobs.fs, host_shim::now_ms())
       state_opt = Some(WholeRuntimeState::{
         core: core,
@@ -7890,6 +7911,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         replica_before_store_ok: false,
         mcp_srv: mcp_srv,
         mcp_cb: mcp_cb,
+        mcp_pending: mcp_pending,
+        remote_outbox: remote_outbox,
         serve: station_mesh::ServeEndpoint::new(),
         admin_conns: Map::new(),
         seen_members: seen_members,
@@ -8115,6 +8138,20 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
               recover_pending_workspace_join(ctx, st)
               run_pending_project_rename_continuations(ctx, st)
+              // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
+              st.remote_outbox.load_pending_closes(
+                host_shim::now_ms(),
+                now_wall_ms=host_shim::wall_ms(),
+                is_session_archived=Some(fn(sk : String) -> Bool {
+                  match st.core.store.require_open() {
+                    Ok(sdb) => match sdb.get_session(sk) {
+                      Ok(Some(r)) => r.archived_at is Some(_)
+                      _ => false
+                    }
+                    Err(_) => false
+                  }
+                }),
+              )
               // Load persisted cross-station `remote-connects.json` and start all enabled local external
               // connects (Slack / Feishu / Comma / Group) directly onto `WholeCore` `Hub`!
               load_remote_connects_file(
@@ -8197,6 +8234,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                   }
                 }
               }
+              // P1-5: Settle any open turns whose runner could NOT be adopted (e.g. crash or host restart)
+              // with `aborted` + `other: cut off by restart` + bound station notice (aligned with actor_run.mbt:724-749).
+              let _ = st.live_runners.recover_orphan_open_turns_on_startup(ctx, st.core, adopt_wall_ms)
+              // R4 Item 2: Re-submit any queued inputs carried across `SIGUSR2` handover from interrupted compactions!
+              st.live_runners.restore_carried_pending_prompts(ctx, st.core, adopt_cfg, adopt_now_ms, adopt_wall_ms)
               // R14 Invariant 2: Do NOT single-scan prune `draining_stopping_ids` at startup;
               // `LiveRunnerManager::tick()` safely sweeps dead exact `instance_id`s via OS liveness
               // checks and expires `Spawning` `"rid:<id>@<before_ms>"` markers after 30s while
@@ -8592,6 +8634,14 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               st.connects.comma_on_fresh_event(cid)
               let _ = st.connects.comma_on_build_result(cid, 0, false, now_w)
             }
+            let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
+            return
+          }
+
+          // Remote `station_task` completion push (`task.changed`): fetch status and notify originating session.
+          if method == "task.changed" {
+            let _ = handle_inbound_task_changed(ctx, st.core, st.remote_outbox, auth.remote_id, ws, req, now_w)
             let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
             ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
             return
@@ -9177,6 +9227,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             return
           }
           match sev {
+            station_sys::SysEvent::FsyncDone(rc) => {
+              if on_mcp_fsync_done(st.mcp_srv, st.mcp_cb, st.mcp_pending, st.core.agents.jobs.fs, ev_id, rc) {
+                return
+              }
+            }
             station_sys::SysEvent::DnsResolved(rc, ip) => {
               match st.dns_streams.get(ev_id) {
                 Some(sid) => {
@@ -9320,6 +9375,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             DaemonExtraEvent::SysEvent(_, _) => ()
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
+              flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox)
             }
             DaemonExtraEvent::RoleDone(tok, d) => {
               handle_proxy_role_done(ctx, st, tok, d)
@@ -9407,6 +9463,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           let _ = st.devices.adb_runner.tick(now)
           let _ = st.terminals.tick(now)
           let _ = st.logins.tick(now)
+          flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox)
+          sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
+          dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
+          dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, now)
           let _ = st.browser.tick(now)
           let _ = st.dsb.tick(st.core.store, st.core.agents, st.core.api.events, st.core.api.hooks, wall)
           let _ = st.connects.tick(now)
@@ -9670,31 +9730,40 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             return Ok(())
           }
           let ho_wall_ms = host_shim::wall_ms()
+          let lr_ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_LIVE_RUNNERS_HANDOVER_FILE])
+          st.live_runners.set_handover_state_path(lr_ho_path)
           // R11 P1-1: Freeze `pre_delivery` prompts immediately, best-effort commit all pending
           // end-turns/draining entries, and hand over any uncommitted entries + in-flight
           // `draining_stopping_ids` to the successor via `carry` + private handover file.
-          st.live_runners.prepare_handover(ctx, st.core, ho_wall_ms)
+          match st.live_runners.prepare_handover(ctx, st.core, ho_wall_ms) {
+            Ok(_) => ()
+            Err(e) => {
+              ctx.log("[whole-daemon] prepare_handover failed: " + e)
+              return Err(e)
+            }
+          }
           match st.core.export_handover(ho_wall_ms) {
             Ok(snap) => {
               let ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_HANDOVER_FILE])
               let body = base_codec::json_stringify(snap.to_json())
               match station_ops::write_private(ctx.ops_fs, ho_path, body.to_bytes(), ctx.self_pid, 1, sep=ctx.sep) {
                 Ok(_) => {
+                  if st.live_runners.has_handover_carry_state() {
+                    match st.live_runners.sync_handover_state_file(ctx.ops_fs, ctx.self_pid, ctx.sep, log_fn=fn(m) { ctx.log(m) }) {
+                      Ok(_) => ()
+                      Err(e) => return Err(e)
+                    }
+                    let lr_j = st.live_runners.export_handover_state_json()
+                    ctx.carry(base_codec::json_obj([("liveRunnerHandover", lr_j)]))
+                  }
+                  // R9: Clear carried compacting actor queues ONLY after both whole-handover
+                  // and live-runner snapshots have been atomically persisted to disk!
+                  st.live_runners.finalize_handover_actor_queues(st.core.agents.hub)
                   if st.core.store.vault_boxes.keys().length() > 0 ||
                   st.core.store.vault_grants.len() > 0 ||
                   st.core.store.vault_unsaved.keys().length() > 0 {
                     let vj = st.core.store.export_vault_carried_json()
                     ctx.carry(base_codec::json_obj([("vault", vj)]))
-                  }
-                  if st.live_runners.has_handover_carry_state() {
-                    let lr_j = st.live_runners.export_handover_state_json()
-                    ctx.carry(base_codec::json_obj([("liveRunnerHandover", lr_j)]))
-                    let lr_ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_LIVE_RUNNERS_HANDOVER_FILE])
-                    st.live_runners.set_handover_state_path(lr_ho_path)
-                    match st.live_runners.sync_handover_state_file(ctx.ops_fs, ctx.self_pid, ctx.sep, log_fn=fn(m) { ctx.log(m) }) {
-                      Ok(_) => ()
-                      Err(e) => return Err(e)
-                    }
                   }
                   st.connects.stop()
                   if st.replica.kept_log.entries.length() > 0 {
@@ -9798,6 +9867,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           let _ = st.browser.drain_kills_with_hub(max_ms=500L)
           st.terminals.stop_all()
           let _ = st.terminals.drain_kills_with_hub(ctx.edge_hub, max_ms=500L)
+          shutdown_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_pending)
           st.logins.stop_all(host_shim::now_ms())
           let _ = st.logins.drain_kills_with_hub(ctx.edge_hub, max_ms=500L)
           let _ = st.devices.drain_kills_with_hub(ctx.edge_hub, max_ms=500L)

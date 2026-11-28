@@ -296,7 +296,7 @@ pub struct ActivePeerHttpStream {
 }
 
 pub struct OutboundTell {
-  pub rpc_id : Int64
+  pub ask_id : Int64
   pub peer : String
   pub method : String
   pub ref_id : String
@@ -304,13 +304,12 @@ pub struct OutboundTell {
   pub attempts : Int
   pub next_at_ms : Int64
   pub created_at_ms : Int64
-  pub max_retry_ms : Int64
   pub on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit]
 }
 
 pub struct ActiveOutbound {
   pub id : Int64
-  pub rpc_id : Int64
+  pub ask_id : Int64
   pub peer : String
   pub method : String
   pub ref_id : String
@@ -318,12 +317,12 @@ pub struct ActiveOutbound {
   pub attempts : Int
   pub created_at_ms : Int64
   pub started_at_ms : Int64
-  pub max_retry_ms : Int64
   pub mut conn_id : Option[Int64]
   pub mut stream_id : Option[Int64]
   pub mut sock_id : Option[Int64]
   pub mut reply_buf : Bytes
   pub mut sent : Bool
+  pub mut cancelled : Bool
   pub on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit]
 }
 
@@ -824,9 +823,8 @@ pub struct DaemonCtx {
   shown_loopback_port_fn : () -> Int
   announce_mcp_port_fn : (Int) -> Unit
   enqueue_tell_fn : (String, String, base_codec::Json) -> Unit
-  ask_peer_rpc_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit
-  ask_peer_rpc_cancellable_fn : (String, String, base_codec::Json, Int64, (Result[base_codec::Json, String]) -> Unit) -> Int64
-  cancel_peer_rpc_fn : (Int64) -> Unit
+  ask_peer_rpc_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Int64
+  cancel_peer_rpc_fn : (Int64) -> Bool
   reply_peer_rpc_fn : (Int64, Bytes, Option[DaemonFileStreamPlan], Bool, Bool) -> Unit
   unpack_zstd_fn : (Int64, Bytes, Int, (Result[Bytes, String]) -> Unit) -> Unit
   write_peer_http_chunk_fn : (Int64, Bytes) -> Unit
@@ -934,7 +932,7 @@ pub fn DaemonCtx::enqueue_tell(
 }
 
 /// Send an outbound peer RPC (`ask`) over direct iroh or `front.sock` and invoke `on_done` with
-/// the parsed `{ ok }` result or explicit error (never silently drops failures).
+/// the parsed `{ result }` (or legacy `{ ok }`) payload or explicit error (never silently drops failures).
 pub fn DaemonCtx::ask_peer_rpc(
   self : DaemonCtx,
   peer : String,
@@ -942,25 +940,50 @@ pub fn DaemonCtx::ask_peer_rpc(
   request : base_codec::Json,
   on_done : (Result[base_codec::Json, String]) -> Unit,
 ) -> Unit {
-  (self.ask_peer_rpc_fn)(peer, ws, request, on_done)
+  let _ = (self.ask_peer_rpc_fn)(peer, ws, request, on_done)
 }
 
-/// Send a bounded, cancellable outbound peer RPC (`ask`). Returns a positive `rpc_id` that can be
-/// passed to `cancel_peer_rpc` to abort queued retries or in-flight connections immediately.
+/// Send a cancellable outbound peer RPC (`ask`) returning a non-zero `ask_id` that can be
+/// cancelled via `cancel_peer_rpc` on client disconnect, timeout, or shutdown.
 pub fn DaemonCtx::ask_peer_rpc_cancellable(
   self : DaemonCtx,
   peer : String,
   ws : String,
   request : base_codec::Json,
-  timeout_ms : Int64,
   on_done : (Result[base_codec::Json, String]) -> Unit,
 ) -> Int64 {
-  (self.ask_peer_rpc_cancellable_fn)(peer, ws, request, timeout_ms, on_done)
+  (self.ask_peer_rpc_fn)(peer, ws, request, on_done)
 }
 
-/// Cancel a previously started cancellable peer RPC (removes from retry queue and closes active transport).
-pub fn DaemonCtx::cancel_peer_rpc(self : DaemonCtx, rpc_id : Int64) -> Unit {
-  (self.cancel_peer_rpc_fn)(rpc_id)
+/// Cancel an in-flight or queued peer RPC by `ask_id`, stopping mesh retries and suppressing callbacks.
+pub fn DaemonCtx::cancel_peer_rpc(self : DaemonCtx, ask_id : Int64) -> Bool {
+  (self.cancel_peer_rpc_fn)(ask_id)
+}
+
+/// Parse a peer RPC reply line per Node `station/src/mesh/peer.ts:499-509` and Pion
+/// `station_mesh/src/peer.pion:231-244`: unpack `"result"` first (falling back to `"ok"` if present),
+/// and return `Err(msg)` whenever `"error"` is a non-empty string.
+pub fn parse_peer_ask_reply(reply_str : String) -> Result[base_codec::Json, String] {
+  let trimmed = reply_str.trim()
+  if trimmed.length() == 0 {
+    return Err("empty peer RPC reply")
+  }
+  match base_codec::json_parse(trimmed) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "error") {
+        Some(base_codec::Json::Str(e)) => if e.length() > 0 { return Err(e) }
+        _ => ()
+      }
+      match base_codec::json_get(j, "result") {
+        Some(v) => Ok(v)
+        None => match base_codec::json_get(j, "ok") {
+          Some(v) => Ok(v)
+          None => Ok(j)
+        }
+      }
+    }
+    base_codec::JsonParseResult::Err(e) => Err("invalid peer RPC reply JSON: " + e)
+  }
 }
 
 /// Write a reply (and optional streaming file download plan) back to an inbound peer RPC stream.
@@ -1357,7 +1380,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
   let pending_front_by_conn : Map[Int64, Array[Int64]] = Map::new()
   let front_out_by_stream : Map[Int64, Int64] = Map::new()
   let front_out_by_sock : Map[Int64, Int64] = Map::new()
-  let front_early_out_socks : Map[Int64, Int64] = Map::new()
+  let front_early_out_socks : Map[Int64, (Int64, Int64)] = Map::new()
+  let front_cancelled_out_streams : Map[Int64, Int64] = Map::new()
 
   // Single process-wide `EdgeMuxHub` owning `host_shim::wait`, driving all four non-overlapping
   // tagged `ShellMux` instances via `edge_hub.as_mux_transport()` with zero `HostEvent::Sys` loss.
@@ -1373,33 +1397,15 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
   let mux_role = make_tagged_mux_on(hub_transport, MUX_TAG_ROLE, slot_role)
 
   let parse_ask_reply = fn(reply_str : String) -> Result[base_codec::Json, String] {
-    let trimmed = reply_str.trim()
-    if trimmed.length() == 0 {
-      return Err("empty peer RPC reply")
-    }
-    match base_codec::json_parse(trimmed) {
-      base_codec::JsonParseResult::Ok(j) => {
-        match base_codec::json_get(j, "error") {
-          Some(base_codec::Json::Str(e)) => if e.length() > 0 { return Err(e) }
-          _ => ()
-        }
-        match base_codec::json_get(j, "ok") {
-          Some(v) => Ok(v)
-          None => Ok(j)
-        }
-      }
-      base_codec::JsonParseResult::Err(e) => Err("invalid peer RPC reply JSON: " + e)
-    }
+    parse_peer_ask_reply(reply_str)
   }
 
-  let mut next_peer_rpc_id = 1L
-  let mut front_send_ask_cell : Option[(String, Array[(String, base_codec::Json)], String, Int64) -> Unit] = None
+  let mut next_ask_id : Int64 = 1L
 
   let enqueue_outbound_inner = fn(
     peer : String,
     ws : String,
     request : base_codec::Json,
-    max_retry_ms : Int64,
     on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit],
   ) -> Int64 {
     if peer.length() == 0 || peer == station_key.id {
@@ -1416,6 +1422,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       }
       return 0L
     }
+    let ask_id = if on_ask_done is Some(_) {
+      let aid = next_ask_id
+      next_ask_id = aid + 1L
+      aid
+    } else {
+      0L
+    }
     let method = match base_codec::json_get(request, "method") {
       Some(base_codec::Json::Str(m)) => m
       _ => ""
@@ -1430,15 +1443,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     ])
     let payload = (base_codec::json_stringify(env) + "\n").to_bytes()
     let now_t = host_shim::now_ms()
-    let rpc_id = if on_ask_done.is_some() {
-      let id = next_peer_rpc_id
-      next_peer_rpc_id = next_peer_rpc_id + 1L
-      id
-    } else {
-      0L
-    }
     outbound_queue.push(OutboundTell::{
-      rpc_id: rpc_id,
+      ask_id: ask_id,
       peer: peer,
       method: method,
       ref_id: ref_id,
@@ -1446,14 +1452,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       attempts: 0,
       next_at_ms: now_t,
       created_at_ms: now_t,
-      max_retry_ms: max_retry_ms,
       on_ask_done: on_ask_done,
     })
-    rpc_id
+    ask_id
   }
 
   let enqueue_tell = fn(peer : String, ws : String, request : base_codec::Json) -> Unit {
-    let _ = enqueue_outbound_inner(peer, ws, request, 0L, None)
+    let _ = enqueue_outbound_inner(peer, ws, request, None)
   }
 
   let ask_peer_rpc = fn(
@@ -1461,104 +1466,51 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     ws : String,
     request : base_codec::Json,
     on_done : (Result[base_codec::Json, String]) -> Unit,
-  ) -> Unit {
-    let _ = enqueue_outbound_inner(peer, ws, request, 0L, Some(on_done))
-  }
-
-  let ask_peer_rpc_cancellable = fn(
-    peer : String,
-    ws : String,
-    request : base_codec::Json,
-    timeout_ms : Int64,
-    on_done : (Result[base_codec::Json, String]) -> Unit,
   ) -> Int64 {
-    let cap = if timeout_ms > 0L { timeout_ms } else { 15000L }
-    enqueue_outbound_inner(peer, ws, request, cap, Some(on_done))
+    enqueue_outbound_inner(peer, ws, request, Some(on_done))
   }
 
-  let cancel_peer_rpc = fn(rpc_id : Int64) -> Unit {
-    if rpc_id <= 0L {
-      return
+  let cancel_peer_rpc = fn(ask_id : Int64) -> Bool {
+    if ask_id <= 0L {
+      return false
     }
-    let cancelled_cbs : Array[(Result[base_codec::Json, String]) -> Unit] = []
-    let keep_q : Array[OutboundTell] = []
-    for qi in 0..<outbound_queue.length() {
-      if outbound_queue[qi].rpc_id != rpc_id {
-        keep_q.push(outbound_queue[qi])
+    let mut found = false
+    let keep : Array[OutboundTell] = []
+    for i in 0..<outbound_queue.length() {
+      if outbound_queue[i].ask_id == ask_id {
+        found = true
       } else {
-        match outbound_queue[qi].on_ask_done {
-          Some(cb) => cancelled_cbs.push(cb)
-          None => ()
-        }
+        keep.push(outbound_queue[i])
       }
     }
-    outbound_queue.clear()
-    for qi in 0..<keep_q.length() {
-      outbound_queue.push(keep_q[qi])
-    }
-    let ob_ks = active_outbounds.keys()
-    for oi in 0..<ob_ks.length() {
-      let oid = ob_ks[oi]
-      match active_outbounds.get(oid) {
-        Some(ob) if ob.rpc_id == rpc_id => {
-          active_outbounds.remove(oid)
-          match ob.on_ask_done {
-            Some(cb) => cancelled_cbs.push(cb)
-            None => ()
-          }
-          match ob.conn_id {
-            Some(cid) => {
-              if mesh_ep_id is Some(_) {
-                call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, oid, mesh_door::direct_conn_close(cid, 0, ""))
-              } else {
-                match front_send_ask_cell {
-                  Some(send_ask) => {
-                    send_ask(
-                      "conn.close",
-                      [("conn", base_codec::json_int64(cid)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("cancelled"))],
-                      "out_close",
-                      0L,
-                    )
-                  }
-                  None => ()
-                }
-              }
-            }
-            None => ()
-          }
-          match ob.stream_id {
-            Some(fsid) => {
-              front_out_by_stream.remove(fsid)
-              front_early_out_socks.remove(fsid)
-            }
-            None => ()
-          }
-          match ob.sock_id {
-            Some(sid) => {
-              front_out_by_sock.remove(sid)
-              front_streams.remove(sid)
-              let _ = mux_mesh.call_async_raw(
-                builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sid),
-                "tcp.close",
-                base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
-                None,
-              )
-            }
-            None => ()
-          }
-        }
-        _ => ()
+    if found {
+      outbound_queue.clear()
+      for i in 0..<keep.length() {
+        outbound_queue.push(keep[i])
       }
     }
-    for ci in 0..<cancelled_cbs.length() {
-      (cancelled_cbs[ci])(Err("peer RPC cancelled"))
+    let akeys = active_outbounds.keys()
+    for i in 0..<akeys.length() {
+      match active_outbounds.get(akeys[i]) {
+        Some(ob) => {
+          if ob.ask_id == ask_id {
+            ob.cancelled = true
+            found = true
+          }
+        }
+        None => ()
+      }
     }
+    found
   }
 
   let requeue_outbound = fn(ob : ActiveOutbound) -> Unit {
-    // PR #9132: never auto-retry outbound `connect.call` RPCs after payload has been written (prevents duplicate posts),
-    // while still allowing pre-send connection/dial failures to retry.
-    if ob.method == "connect.call" && ob.sent {
+    if ob.cancelled {
+      return
+    }
+    // PR #9132 / #9184: never auto-retry outbound `connect.call` or `login.call` RPCs after payload has been written
+    // (prevents duplicate chat posts or duplicate login processes on the target), while still allowing pre-send failures to retry.
+    if (ob.method == "connect.call" || ob.method == "login.call") && ob.sent {
       match ob.on_ask_done {
         Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after send (no auto-retry)"))
         None => ()
@@ -1566,24 +1518,16 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       return
     }
     let now_t = host_shim::now_ms()
-    let retry_cap = if ob.max_retry_ms > 0L { ob.max_retry_ms } else { TELL_RETRY_MAX_MS }
-    if now_t - ob.created_at_ms >= retry_cap || outbound_queue.length() >= MAX_OUTBOUND_TELLS {
+    if now_t - ob.created_at_ms >= TELL_RETRY_MAX_MS || outbound_queue.length() >= MAX_OUTBOUND_TELLS {
       match ob.on_ask_done {
-        Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " timed out"))
+        Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after retries"))
         None => ()
       }
       return
     }
     let delay = tell_backoff_ms(ob.attempts)
-    if ob.max_retry_ms > 0L && (now_t + delay) - ob.created_at_ms >= retry_cap {
-      match ob.on_ask_done {
-        Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " timed out"))
-        None => ()
-      }
-      return
-    }
     outbound_queue.push(OutboundTell::{
-      rpc_id: ob.rpc_id,
+      ask_id: ob.ask_id,
       peer: ob.peer,
       method: ob.method,
       ref_id: ob.ref_id,
@@ -1591,7 +1535,6 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       attempts: ob.attempts + 1,
       next_at_ms: now_t + delay,
       created_at_ms: ob.created_at_ms,
-      max_retry_ms: ob.max_retry_ms,
       on_ask_done: ob.on_ask_done,
     })
   }
@@ -2130,7 +2073,6 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     },
     enqueue_tell_fn: enqueue_tell,
     ask_peer_rpc_fn: ask_peer_rpc,
-    ask_peer_rpc_cancellable_fn: ask_peer_rpc_cancellable,
     cancel_peer_rpc_fn: cancel_peer_rpc,
     reply_peer_rpc_fn: write_peer_reply_to_stream,
     unpack_zstd_fn: unpack_zstd_async,
@@ -2306,17 +2248,24 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     (hooks.on_carried)(ctx, v)
   })
   control.on("handover", fn() -> Unit {
-    handover_stopping = true
-    match (hooks.on_handover_start)(ctx) {
-      Ok(_) => ()
-      Err(msg) => {
+    let outcome = resolve_handover_start_outcome((hooks.on_handover_start)(ctx))
+    match outcome.carry_failed_msg {
+      Some(msg) => {
         log("handover start failed: " + msg)
-        handover_failed = true
         let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
         let _ = control.failed("handover start failed: " + msg)
       }
+      None => ()
     }
-    stopping = true
+    if outcome.handover_failed {
+      handover_failed = true
+    }
+    if outcome.handover_stopping {
+      handover_stopping = true
+    }
+    if outcome.should_stop {
+      stopping = true
+    }
   })
   control.on("hup", fn() -> Unit {
     log("received hup")
@@ -2529,7 +2478,69 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
       None => ()
     }
   }
-  front_send_ask_cell = Some(front_send_ask)
+
+  let front_close_sock = fn(sock_id : Int64) -> Unit {
+    let _ = mux_mesh.call_async_raw(
+      builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sock_id),
+      "tcp.close",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sock_id))])),
+      None,
+    )
+  }
+
+  let front_close_cancelled_outbound = fn(
+    oid : Int64,
+    ob : ActiveOutbound,
+    fsid_opt : Option[Int64],
+    sock_opt : Option[Int64],
+  ) -> Unit {
+    match sock_opt {
+      Some(s) => {
+        front_out_by_sock.remove(s)
+        front_close_sock(s)
+      }
+      None => ()
+    }
+    match fsid_opt {
+      Some(fsid) => {
+        front_out_by_stream.remove(fsid)
+        match front_early_out_socks.get(fsid) {
+          Some((early_sock, _)) => {
+            front_early_out_socks.remove(fsid)
+            front_close_sock(early_sock)
+          }
+          None => if sock_opt is None { front_cancelled_out_streams.set(fsid, host_shim::now_ms()) }
+        }
+      }
+      None => ()
+    }
+    match ob.conn_id {
+      Some(fconn) => {
+        if fconn >= 0L {
+          front_send_ask("conn.close", [("conn", base_codec::json_int64(fconn))], "out_close", 0L)
+        }
+      }
+      None => ()
+    }
+    active_outbounds.remove(oid)
+  }
+
+  let front_send_or_cancel_outbound = fn(oid : Int64, ob : ActiveOutbound, fsid : Int64, sock_id : Int64) -> Unit {
+    if ob.cancelled {
+      front_close_cancelled_outbound(oid, ob, Some(fsid), Some(sock_id))
+      return
+    }
+    front_out_by_sock.set(sock_id, oid)
+    ob.sock_id = Some(sock_id)
+    ob.sent = true
+    let framed = concat_bytes_local(front_encode_frames(ob.payload), front_encode_end_frame())
+    let _ = mux_mesh.call_async_raw(
+      builders_core::MuxToken::Tagged(0, FRONT_TOK_OUT_WRITE, oid),
+      "tcp.write",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sock_id))])),
+      Some(framed),
+    )
+  }
 
   let dispatch_peer_rpc_stream = fn(
     sid : Int64,
@@ -2624,6 +2635,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     let eos = front_early_out_socks.keys()
     for i in 0..<eos.length() {
       front_early_out_socks.remove(eos[i])
+    }
+    let fcs = front_cancelled_out_streams.keys()
+    for i in 0..<fcs.length() {
+      front_cancelled_out_streams.remove(fcs[i])
     }
     let fos = front_out_by_stream.keys()
     for i in 0..<fos.length() {
@@ -2759,7 +2774,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
             oid,
             ActiveOutbound::{
               id: oid,
-              rpc_id: tell.rpc_id,
+              ask_id: tell.ask_id,
               peer: tell.peer,
               method: tell.method,
               ref_id: tell.ref_id,
@@ -2767,12 +2782,12 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
               attempts: tell.attempts,
               created_at_ms: tell.created_at_ms,
               started_at_ms: now,
-              max_retry_ms: tell.max_retry_ms,
               conn_id: None,
               stream_id: None,
               sock_id: None,
               reply_buf: Bytes::new(0),
               sent: false,
+              cancelled: false,
               on_ask_done: tell.on_ask_done,
             },
           )
@@ -2867,78 +2882,54 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
     if now >= next_tick_ms {
       (hooks.on_tick)(ctx, now, wall)
 
-      // Expire queued cancellable peer RPCs past their deadline even when mesh/front is unavailable.
-      if outbound_queue.length() > 0 {
-        let keep_q : Array[OutboundTell] = []
-        let expired_cbs : Array[(String, String, (Result[base_codec::Json, String]) -> Unit)] = []
-        for qi in 0..<outbound_queue.length() {
-          let t = outbound_queue[qi]
-          if t.max_retry_ms > 0L && now - t.created_at_ms >= t.max_retry_ms {
-            match t.on_ask_done {
-              Some(cb) => expired_cbs.push((t.method, t.peer, cb))
-              None => ()
-            }
-          } else {
-            keep_q.push(t)
-          }
-        }
-        if expired_cbs.length() > 0 {
-          outbound_queue.clear()
-          for qi in 0..<keep_q.length() {
-            outbound_queue.push(keep_q[qi])
-          }
-          for ei in 0..<expired_cbs.length() {
-            let (m, p, cb) = expired_cbs[ei]
-            cb(Err("peer RPC " + m + " to " + p + " timed out"))
-          }
-        }
-      }
-
       // Enforce 15s timeout on in-flight outbound tell slots so silent peers cannot permanently occupy slots.
       let ob_keys = active_outbounds.keys()
       for oi in 0..<ob_keys.length() {
         let oid = ob_keys[oi]
         match active_outbounds.get(oid) {
           Some(ob) => {
-            let timed_out = now - ob.started_at_ms >= TELL_SLOT_TIMEOUT_MS || (ob.max_retry_ms > 0L && now - ob.created_at_ms >= ob.max_retry_ms)
-            if timed_out {
-              active_outbounds.remove(oid)
-              match ob.conn_id {
-                Some(cid) => {
-                  if mesh_ep_id is Some(_) {
-                    call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, oid, mesh_door::direct_conn_close(cid, 0, ""))
-                  } else if front_ctrl_id is Some(_) {
-                    front_send_ask(
-                      "conn.close",
-                      [("conn", base_codec::json_int64(cid)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("timeout"))],
-                      "out_close",
-                      0L,
-                    )
-                  }
+            if now - ob.started_at_ms >= TELL_SLOT_TIMEOUT_MS {
+              if mesh_ep_id is Some(_) {
+                active_outbounds.remove(oid)
+                match ob.conn_id {
+                  Some(cid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, oid, mesh_door::direct_conn_close(cid, 0, ""))
+                  None => ()
                 }
-                None => ()
-              }
-              match ob.stream_id {
-                Some(fsid) => {
-                  front_out_by_stream.remove(fsid)
-                  front_early_out_socks.remove(fsid)
+              } else if front_ctrl_id is Some(_) {
+                // Share the exact same front cancel/timeout cleanup path (closes sock, conn.close, tracks late stream).
+                match ob.sock_id {
+                  Some(sid) => front_streams.remove(sid)
+                  None => ()
                 }
-                None => ()
-              }
-              match ob.sock_id {
-                Some(sid) => {
-                  front_out_by_sock.remove(sid)
-                  front_streams.remove(sid)
-                  let _ = mux_mesh.call_async_raw(
-                    builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sid),
-                    "tcp.close",
-                    base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
-                    None,
-                  )
-                }
-                None => ()
+                front_close_cancelled_outbound(oid, ob, ob.stream_id, ob.sock_id)
+              } else {
+                active_outbounds.remove(oid)
               }
               requeue_outbound(ob)
+            }
+          }
+          None => ()
+        }
+      }
+
+      // Bounded 30s sweep for late-cancelled front streams and orphan early outbound sockets.
+      let fcs_ks = front_cancelled_out_streams.keys()
+      for fi in 0..<fcs_ks.length() {
+        let fsid = fcs_ks[fi]
+        match front_cancelled_out_streams.get(fsid) {
+          Some(ts) => if now - ts >= 30000L { front_cancelled_out_streams.remove(fsid) }
+          None => ()
+        }
+      }
+      let eos_ks = front_early_out_socks.keys()
+      for ei in 0..<eos_ks.length() {
+        let fsid = eos_ks[ei]
+        match front_early_out_socks.get(fsid) {
+          Some((esock, ts)) => {
+            if now - ts >= 30000L {
+              front_early_out_socks.remove(fsid)
+              front_streams.remove(esock)
+              front_close_sock(esock)
             }
           }
           None => ()
@@ -3577,8 +3568,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                               }
                             }
                             if cid >= 0L {
-                              ob.conn_id = Some(cid)
-                              call_envelope(mux_mesh, 0, MESH_TOK_OUT_OPEN_BI, oid, mesh_door::direct_conn_open_bi(cid))
+                              if ob.cancelled {
+                                call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, oid, mesh_door::direct_conn_close(cid, 0, ""))
+                                active_outbounds.remove(oid)
+                              } else {
+                                ob.conn_id = Some(cid)
+                                call_envelope(mux_mesh, 0, MESH_TOK_OUT_OPEN_BI, oid, mesh_door::direct_conn_open_bi(cid))
+                              }
                             } else {
                               active_outbounds.remove(oid)
                               requeue_outbound(ob)
@@ -3591,7 +3587,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                         }
                       }
                       None => {
-                        // Timed out or cancelled before connect completed: close any late-arriving connection so it never leaks!
+                        // Direct connect completed after timeout/removal: close any late-arriving connection so it never leaks!
                         match builders_core::decode_shell_done(d) {
                           Ok((Some(v), _)) => {
                             let cid = match v {
@@ -3623,9 +3619,18 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                               }
                             }
                             if sid >= 0L {
-                              ob.stream_id = Some(sid)
-                              ob.sent = true
-                              call_envelope(mux_mesh, 0, MESH_TOK_OUT_WRITE, oid, mesh_door::direct_istream_write(sid, ob.payload))
+                              if ob.cancelled {
+                                call_envelope(mux_mesh, 0, MESH_TOK_OUT_FINISH, oid, mesh_door::direct_istream_finish(sid))
+                                match ob.conn_id {
+                                  Some(cid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, oid, mesh_door::direct_conn_close(cid, 0, ""))
+                                  None => ()
+                                }
+                                active_outbounds.remove(oid)
+                              } else {
+                                ob.stream_id = Some(sid)
+                                ob.sent = true
+                                call_envelope(mux_mesh, 0, MESH_TOK_OUT_WRITE, oid, mesh_door::direct_istream_write(sid, ob.payload))
+                              }
                             } else {
                               match ob.conn_id {
                                 Some(cid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, oid, mesh_door::direct_conn_close(cid, 0, ""))
@@ -4147,31 +4152,31 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                         _ => -1L
                                       }
                                       if fconn >= 0L {
-                                        ob.conn_id = Some(fconn)
-                                        front_send_ask(
-                                          "openBi",
-                                          [("conn", base_codec::json_int64(fconn))],
-                                          "out_open",
-                                          oid,
-                                        )
+                                        if ob.cancelled {
+                                          front_send_ask("conn.close", [("conn", base_codec::json_int64(fconn))], "out_close", 0L)
+                                          active_outbounds.remove(oid)
+                                        } else {
+                                          ob.conn_id = Some(fconn)
+                                          front_send_ask(
+                                            "openBi",
+                                            [("conn", base_codec::json_int64(fconn))],
+                                            "out_open",
+                                            oid,
+                                          )
+                                        }
                                       } else {
                                         active_outbounds.remove(oid)
                                         requeue_outbound(ob)
                                       }
                                     }
                                     None => {
-                                      // Front `out_connect` completed after timeout/cancel: close the late connection immediately so it never leaks!
+                                      // Late `out_connect` success after 15s timeout evicted `oid`: close connection immediately!
                                       let fconn = match base_codec::json_get(ok_val, "conn") {
                                         Some(base_codec::Json::Num(n, _)) => n.to_int64()
                                         _ => -1L
                                       }
                                       if fconn >= 0L {
-                                        front_send_ask(
-                                          "conn.close",
-                                          [("conn", base_codec::json_int64(fconn)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("late_connect"))],
-                                          "out_close",
-                                          0L,
-                                        )
+                                        front_send_ask("conn.close", [("conn", base_codec::json_int64(fconn))], "out_close", 0L)
                                       }
                                     }
                                   }
@@ -4189,22 +4194,17 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                         }
                                       }
                                       if fsid >= 0L {
-                                        ob.stream_id = Some(fsid)
-                                        match front_early_out_socks.get(fsid) {
-                                          Some(early_sock) => {
-                                            front_early_out_socks.remove(fsid)
-                                            front_out_by_sock.set(early_sock, oid)
-                                            ob.sock_id = Some(early_sock)
-                                            ob.sent = true
-                                            let framed = concat_bytes_local(front_encode_frames(ob.payload), front_encode_end_frame())
-                                            let _ = mux_mesh.call_async_raw(
-                                              builders_core::MuxToken::Tagged(0, FRONT_TOK_OUT_WRITE, oid),
-                                              "tcp.write",
-                                              base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(early_sock))])),
-                                              Some(framed),
-                                            )
+                                        if ob.cancelled {
+                                          front_close_cancelled_outbound(oid, ob, Some(fsid), None)
+                                        } else {
+                                          ob.stream_id = Some(fsid)
+                                          match front_early_out_socks.get(fsid) {
+                                            Some((early_sock, _)) => {
+                                              front_early_out_socks.remove(fsid)
+                                              front_send_or_cancel_outbound(oid, ob, fsid, early_sock)
+                                            }
+                                            None => front_out_by_stream.set(fsid, oid)
                                           }
-                                          None => front_out_by_stream.set(fsid, oid)
                                         }
                                       } else {
                                         active_outbounds.remove(oid)
@@ -4392,26 +4392,24 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks) -> Int {
                                 return
                               }
                               if fs.kind == 1 {
+                                if front_cancelled_out_streams.contains(fs.stream_id) {
+                                  front_cancelled_out_streams.remove(fs.stream_id)
+                                  front_streams.remove(sock_id)
+                                  front_close_sock(sock_id)
+                                  return
+                                }
                                 match front_out_by_stream.get(fs.stream_id) {
                                   Some(oid) => {
                                     front_out_by_stream.remove(fs.stream_id)
-                                    front_out_by_sock.set(sock_id, oid)
                                     match active_outbounds.get(oid) {
-                                      Some(ob) => {
-                                        ob.sock_id = Some(sock_id)
-                                        ob.sent = true
-                                        let framed = concat_bytes_local(front_encode_frames(ob.payload), front_encode_end_frame())
-                                        let _ = mux_mesh.call_async_raw(
-                                          builders_core::MuxToken::Tagged(0, FRONT_TOK_OUT_WRITE, oid),
-                                          "tcp.write",
-                                          base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sock_id))])),
-                                          Some(framed),
-                                        )
+                                      Some(ob) => front_send_or_cancel_outbound(oid, ob, fs.stream_id, sock_id)
+                                      None => {
+                                        front_streams.remove(sock_id)
+                                        front_close_sock(sock_id)
                                       }
-                                      None => ()
                                     }
                                   }
-                                  None => front_early_out_socks.set(fs.stream_id, sock_id)
+                                  None => front_early_out_socks.set(fs.stream_id, (sock_id, host_shim::now_ms()))
                                 }
                               }
                             }
