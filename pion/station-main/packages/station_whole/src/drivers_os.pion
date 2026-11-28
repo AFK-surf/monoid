@@ -117,6 +117,7 @@ pub fn open_options_with_deps(
   model : Option[String] = None,
   effort : Option[String] = None,
   sdk_dir : Option[String] = None,
+  external_token : Option[String] = None,
   copilot_token : Option[String] = None,
 ) -> station_drivers::OpenOptions {
   let sep = if os == "win32" { "\\" } else { "/" }
@@ -164,7 +165,7 @@ pub fn open_options_with_deps(
     data_dir: data_dir,
     stub_dir: stub_dir,
     sdk_dir: sdk_dir,
-    external_token: base.external_token,
+    external_token: external_token,
     copilot_token: copilot_token,
     cursor_key: base.cursor_key,
     home_dir: base.home_dir,
@@ -191,6 +192,7 @@ pub fn os_open_options(
   model : Option[String] = None,
   effort : Option[String] = None,
   sdk_dir : Option[String] = None,
+  external_token : Option[String] = None,
   copilot_token : Option[String] = None,
   node_exec_override : Option[String] = None,
 ) -> station_drivers::OpenOptions {
@@ -221,6 +223,7 @@ pub fn os_open_options(
     model=model,
     effort=effort,
     sdk_dir=sdk_dir,
+    external_token=external_token,
     copilot_token=copilot_token,
   )
 }

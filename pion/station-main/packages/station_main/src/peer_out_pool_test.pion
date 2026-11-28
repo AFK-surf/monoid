@@ -327,3 +327,129 @@ test "peer_out_pool: outbound PEER_ALPN, 6 bind ALPNs, ways.json + cloud waysSai
   let kargs_s = base_codec::json_stringify(base_codec::json_obj(build_front_keep_args(["https://r2.still.fail", "https://custom.relay.example"])))
   assert_str_eq(kargs_s, "{\"args\":{\"urls\":[\"https://r2.still.fail\",\"https://custom.relay.example\"]}}")
 }
+
+fn make_test_outbound(
+  ask_id : Int64,
+  peer : String,
+  method : String,
+  ref_id : String,
+  payload_str : String,
+  next_at_ms : Int64,
+  created_at_ms : Int64,
+  interactive : Bool,
+) -> OutboundTell {
+  let cb : Option[(Result[base_codec::Json, String]) -> Unit] = if interactive {
+    Some(fn(_r : Result[base_codec::Json, String]) -> Unit { () })
+  } else {
+    None
+  }
+  OutboundTell::{
+    ask_id: ask_id,
+    peer: peer,
+    ws: Some("ws-1"),
+    method: method,
+    ref_id: ref_id,
+    payload: payload_str.to_bytes(),
+    attempts: 0,
+    next_at_ms: next_at_ms,
+    created_at_ms: created_at_ms,
+    max_retry_ms: TELL_RETRY_MAX_MS,
+    on_ask_done: cb,
+  }
+}
+
+test "W17H R4: outbound_queue anti-starvation (caps, dedup, per-peer eviction, interactive priority)" {
+  // 1. Constants raised: MAX_OUTBOUND_TELLS = 512, MAX_ACTIVE_OUTBOUNDS = 32, MAX_QUEUED_TELLS_PER_PEER = 32.
+  assert_true(MAX_OUTBOUND_TELLS == 512, "MAX_OUTBOUND_TELLS raised to 512")
+  assert_true(MAX_ACTIVE_OUTBOUNDS == 32, "MAX_ACTIVE_OUTBOUNDS raised to 32")
+  assert_true(MAX_QUEUED_TELLS_PER_PEER == 32, "MAX_QUEUED_TELLS_PER_PEER is 32")
+
+  // 2. Background tell_peer deduplicates/coalesces in place by (peer, method, ref_id) when ref_id is non-empty.
+  let q1 : Array[OutboundTell] = []
+  assert_true(
+    enqueue_outbound_tell(q1, make_test_outbound(0L, "dead-peer", "sync.push", "doc-1", "v1", 1000L, 1000L, false)),
+    "first bg tell enqueued",
+  )
+  assert_true(
+    enqueue_outbound_tell(q1, make_test_outbound(0L, "dead-peer", "sync.push", "doc-1", "v2", 2500L, 2500L, false)),
+    "duplicate (peer, method, ref_id) coalesces in place",
+  )
+  assert_true(q1.length() == 1, "queue length stays 1 after dedup")
+  assert_str_eq(q1[0].payload.to_string(), "v2")
+  assert_true(q1[0].next_at_ms == 2500L, "next_at_ms updated in place")
+  assert_true(q1[0].created_at_ms == 1000L, "created_at_ms preserved to bound retry lifetime")
+
+  // Empty ref_id does NOT coalesce.
+  assert_true(
+    enqueue_outbound_tell(q1, make_test_outbound(0L, "dead-peer", "sync.push", "", "e1", 1000L, 1000L, false)),
+    "empty ref_id 1 enqueued",
+  )
+  assert_true(
+    enqueue_outbound_tell(q1, make_test_outbound(0L, "dead-peer", "sync.push", "", "e2", 1100L, 1100L, false)),
+    "empty ref_id 2 enqueued without dedup",
+  )
+  assert_true(q1.length() == 3, "empty ref_id entries are kept distinct")
+
+  // 3. Per-peer background cap (MAX_QUEUED_TELLS_PER_PEER = 32) evicts oldest bg tell for that peer.
+  let q2 : Array[OutboundTell] = []
+  for i in 0..<40 {
+    let t = 1000L + i.to_int64() * 10L
+    assert_true(
+      enqueue_outbound_tell(q2, make_test_outbound(0L, "offline-1", "connect.event", "ev-" + i.to_string(), "p" + i.to_string(), t, t, false)),
+      "bg tell enqueued under per-peer eviction",
+    )
+  }
+  assert_true(q2.length() == MAX_QUEUED_TELLS_PER_PEER, "single peer capped at 32 bg tells")
+  assert_str_eq(q2[0].ref_id, "ev-8")
+  assert_str_eq(q2[31].ref_id, "ev-39")
+
+  // 4. Interactive ask_peer_rpc evicts oldest background tell when queue is at MAX_OUTBOUND_TELLS;
+  //    fails ONLY when all slots are interactive asks.
+  let q3 : Array[OutboundTell] = []
+  // Fill 512 slots using 16 offline peers x 32 bg tells each.
+  for p in 0..<16 {
+    let pname = "dead-" + p.to_string()
+    for j in 0..<32 {
+      let ts = 10000L + (p * 32 + j).to_int64()
+      assert_true(
+        enqueue_outbound_tell(q3, make_test_outbound(0L, pname, "sync.note", "n-" + j.to_string(), "bg", ts, ts, false)),
+        "fill bg slot",
+      )
+    }
+  }
+  assert_true(q3.length() == MAX_OUTBOUND_TELLS, "queue filled to 512 with bg tells")
+  // Another bg tell to a 17th peer is rejected when full.
+  assert_true(
+    !enqueue_outbound_tell(q3, make_test_outbound(0L, "dead-16", "sync.note", "n-0", "bg", 99999L, 99999L, false)),
+    "bg tell rejected when total queue is full",
+  )
+  // Interactive share.lend MUST succeed by evicting the oldest bg tell (dead-0 / n-0 at ts=10000).
+  assert_true(
+    enqueue_outbound_tell(q3, make_test_outbound(42L, "host-a", "share.lend", "sh-1", "lend", 50000L, 50000L, true)),
+    "interactive ask evicts oldest bg tell instead of failing queue full",
+  )
+  assert_true(q3.length() == MAX_OUTBOUND_TELLS, "queue stays at 512 after 1-for-1 eviction")
+  assert_true(q3[0].peer == "dead-0" && q3[0].ref_id == "n-1", "oldest bg tell (n-0) was evicted")
+
+  // When ALL slots are interactive asks (small max_total=3), a 4th interactive ask returns false.
+  let q4 : Array[OutboundTell] = []
+  assert_true(enqueue_outbound_tell(q4, make_test_outbound(1L, "p1", "share.lend", "s1", "a", 100L, 100L, true), max_total=3), "ask 1")
+  assert_true(enqueue_outbound_tell(q4, make_test_outbound(2L, "p2", "share.lend", "s2", "b", 100L, 100L, true), max_total=3), "ask 2")
+  assert_true(enqueue_outbound_tell(q4, make_test_outbound(3L, "p3", "share.lend", "s3", "c", 100L, 100L, true), max_total=3), "ask 3")
+  assert_true(!enqueue_outbound_tell(q4, make_test_outbound(4L, "p4", "share.lend", "s4", "d", 100L, 100L, true), max_total=3), "4th interactive ask fails when all slots are interactive")
+
+  // 5. pop_due_outbound_tells prioritizes interactive asks ahead of background tells (no head-of-line blocking).
+  let q5 : Array[OutboundTell] = []
+  let _ = enqueue_outbound_tell(q5, make_test_outbound(0L, "dead-1", "sync", "b1", "bg1", 100L, 100L, false))
+  let _ = enqueue_outbound_tell(q5, make_test_outbound(0L, "dead-2", "sync", "b2", "bg2", 100L, 100L, false))
+  let _ = enqueue_outbound_tell(q5, make_test_outbound(0L, "dead-3", "sync", "b3", "bg3", 100L, 100L, false))
+  let _ = enqueue_outbound_tell(q5, make_test_outbound(101L, "host-1", "share.lend", "s1", "ask1", 100L, 100L, true))
+  let _ = enqueue_outbound_tell(q5, make_test_outbound(102L, "host-2", "session.create", "s2", "ask2", 500L, 100L, true)) // not due yet at 200
+  let _ = enqueue_outbound_tell(q5, make_test_outbound(103L, "host-3", "task.run", "s3", "ask3", 150L, 100L, true))
+  let popped = pop_due_outbound_tells(q5, 200L, 3)
+  assert_true(popped.length() == 3, "popped 3 due entries")
+  assert_true(popped[0].ask_id == 101L, "first popped is interactive ask 101")
+  assert_true(popped[1].ask_id == 103L, "second popped is interactive ask 103 (skipping not-due 102)")
+  assert_true(popped[2].ask_id == 0L && popped[2].ref_id == "b1", "third slot goes to oldest due bg tell b1")
+  assert_true(q5.length() == 3, "3 entries remain in queue (b2, b3, not-due ask 102)")
+}

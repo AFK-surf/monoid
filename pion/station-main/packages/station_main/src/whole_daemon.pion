@@ -9327,7 +9327,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           if method == "share.changed" {
             // The share protocol retains responsibility for accepting moves and updating profiles.
             // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
-            st.copilot.forget(auth.remote_id, json_str_field(req, "id"))
+            let changed_id = json_str_field(req, "id")
+            st.copilot.forget(auth.remote_id, changed_id)
+            st.live_runners.forget_lent_claude_by_share(auth.remote_id, changed_id)
           }
           if method == "share.autoChats" || method == "share.copilotInvalidate" {
             if method == "share.autoChats" {
@@ -9340,6 +9342,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           if method == "share.copilotLease" {
             copilot_host_lease(ctx, st, auth, sid, v2_bytes, is_front)
+            return
+          }
+          if method == "share.lend" {
+            share_lend_host_handle(ctx, st, auth, sid, v2_bytes, is_front)
             return
           }
 

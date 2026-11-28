@@ -13,6 +13,7 @@
 
 import "base_codec"
 import "crypto"
+import "nodepath"
 import "sql_db"
 import "station_api"
 import "station_drivers"
@@ -329,6 +330,7 @@ pub struct WholeAgents {
   pub active_adopted_instances : Map[String, Bool]
   pub codex_active_turns : Map[String, String]
   pub mut disabled_runtimes : Array[String]
+  pub mut config_file : Option[station_ops::ConfigFile]
   pub mut remote_system_port : Option[McpRemoteSystemPort]
   pub mut on_session_archived : Option[(String) -> Unit]
   mut adopted_db : Option[sql_db::Db]
@@ -398,6 +400,7 @@ pub fn WholeAgents::new_with_deps(
     active_adopted_instances: Map::new(),
     codex_active_turns: Map::new(),
     disabled_runtimes: [],
+    config_file: None,
     remote_system_port: None,
     on_session_archived: None,
     adopted_db: None,
@@ -752,6 +755,420 @@ pub fn server_session_workspace_dir(
   nodepath::join(sep, [data_dir, "sessions", sb.to_string(), "workspace"])
 }
 
+fn model_dedup_key(m : String) -> String {
+  let trimmed = m.trim()
+  let mut slash = -1
+  let bs = trimmed.to_bytes()
+  for i in 0..<bs.length() {
+    if (bs[i].to_int() & 0xFF) == 47 {
+      slash = i
+    }
+  }
+  let base = if slash >= 0 && slash + 1 < trimmed.length() {
+    trimmed.slice(slash + 1, trimmed.length())
+  } else {
+    trimmed
+  }
+  let out = StringBuilder::new()
+  let b2 = base.to_bytes()
+  for i in 0..<b2.length() {
+    let c = b2[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      out.write_byte((c + 32).to_byte())
+    } else {
+      out.write_byte(b2[i])
+    }
+  }
+  out.to_string()
+}
+
+/// Read discovered model lists per profile from SQLite `profile_status.check_json.models`
+/// (1:1 with Node `station/src/sessions/config.ts:135-139`). Safely returns an empty map when
+/// `profile_status` does not exist or cannot be queried.
+pub fn read_profile_status_models_from_db(db : sql_db::Db) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
+    Ok(r) => r
+    Err(_) => return out
+  }
+  for i in 0..<rows.length() {
+    let row = rows[i]
+    let pid = match row.get("profile") {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+    let cj = match row.get("check_json") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if pid.length() == 0 || cj.length() == 0 {
+      continue
+    }
+    let parsed = match base_codec::json_parse(cj) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => continue
+    }
+    match base_codec::json_get(parsed, "models") {
+      Some(base_codec::Json::Arr(arr)) => {
+        let ms : Array[String] = []
+        for mi in 0..<arr.length() {
+          match arr[mi] {
+            base_codec::Json::Str(m) => {
+              let t = m.trim()
+              if t.length() > 0 {
+                ms.push(t)
+              }
+            }
+            _ => ()
+          }
+        }
+        if ms.length() > 0 {
+          out.set(pid, ms)
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// Parse all configured `profiles` entries from raw `config.json` into `station_drivers::Profile`,
+/// merging discovered `profile_status.check_json.models` (deduplicated by model key).
+pub fn parse_profiles_from_config(
+  cfg_raw : base_codec::Json,
+  data_dir : String,
+  sep : String,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
+) -> Array[station_drivers::Profile] {
+  let out : Array[station_drivers::Profile] = []
+  let arr = match base_codec::json_get(cfg_raw, "profiles") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return out
+  }
+  for i in 0..<arr.length() {
+    let p = arr[i]
+    let pid = match base_codec::json_get(p, "id") {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+    if pid.length() == 0 {
+      continue
+    }
+    let mut enabled = match base_codec::json_get(p, "enabled") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => true
+    }
+    let machine = match base_codec::json_get(p, "machine") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let mut borrowed = false
+    let mut share_id : Option[String] = None
+    let mut share_host : Option[String] = None
+    let share_ws : Array[String] = []
+    match base_codec::json_get(p, "share") {
+      Some(sh) => {
+        match base_codec::json_get(sh, "borrowed") {
+          Some(base_codec::Json::Bool(b)) => borrowed = b
+          _ => ()
+        }
+        match base_codec::json_get(sh, "id") {
+          Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_id = Some(s.trim()) }
+          _ => ()
+        }
+        match base_codec::json_get(sh, "host") {
+          Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { share_host = Some(s.trim()) }
+          _ => ()
+        }
+        match base_codec::json_get(sh, "paused") {
+          Some(base_codec::Json::Bool(true)) => enabled = false
+          _ => ()
+        }
+        match base_codec::json_get(sh, "hostOff") {
+          Some(base_codec::Json::Bool(true)) => enabled = false
+          _ => ()
+        }
+        match base_codec::json_get(sh, "workspaces") {
+          Some(base_codec::Json::Arr(ws_arr)) => {
+            for wi in 0..<ws_arr.length() {
+              match ws_arr[wi] {
+                base_codec::Json::Str(w) => if w.length() > 0 { share_ws.push(w) }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+    let withheld : Array[String] = []
+    match base_codec::json_get(p, "withheld") {
+      Some(base_codec::Json::Arr(wh_arr)) => {
+        for wi in 0..<wh_arr.length() {
+          match wh_arr[wi] {
+            base_codec::Json::Str(w) => if w.length() > 0 { withheld.push(w) }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let prof_rt : Option[station_drivers::RuntimeKind] = match base_codec::json_get(p, "runtime") {
+      Some(base_codec::Json::Str(rs)) => station_drivers::runtime_kind_from_str(rs)
+      _ => None
+    }
+    let home_raw = match base_codec::json_get(p, "home") {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+    let home = if home_raw.length() > 0 {
+      if nodepath::is_absolute(sep, home_raw) {
+        home_raw
+      } else {
+        nodepath::join(sep, [data_dir, home_raw])
+      }
+    } else if machine {
+      ""
+    } else {
+      nodepath::join(sep, [data_dir, "homes", pid])
+    }
+    let model = match base_codec::json_get(p, "model") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+    let models : Array[String] = []
+    let seen_models : Map[String, Bool] = Map::new()
+    match base_codec::json_get(p, "models") {
+      Some(base_codec::Json::Arr(marr)) => {
+        for mi in 0..<marr.length() {
+          match marr[mi] {
+            base_codec::Json::Str(ms) => if ms.length() > 0 {
+              let mk = model_dedup_key(ms)
+              if seen_models.get(mk) is None {
+                seen_models.set(mk, true)
+                models.push(ms)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    match discovered_models.get(pid) {
+      Some(found) => {
+        for fi in 0..<found.length() {
+          let fm = found[fi]
+          if fm.length() > 0 {
+            let mk = model_dedup_key(fm)
+            if seen_models.get(mk) is None {
+              seen_models.set(mk, true)
+              models.push(fm)
+            }
+          }
+        }
+      }
+      None => ()
+    }
+    let fast = match base_codec::json_get(p, "fast") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let max_conc : Option[Int] = match base_codec::json_get(p, "maxConcurrentSessions") {
+      Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { Some(n.to_int()) } else { None }
+      _ => None
+    }
+    let direct_quota = match base_codec::json_get(p, "directQuota") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let mut access_kind = station_drivers::AccessKind::Env
+    let mut access_key = ""
+    let mut access_provider : Option[String] = None
+    let mut access_endpoint : Option[String] = None
+    let mut access_protocol : Option[String] = None
+    let mut access_service : Option[String] = None
+    let mut access_login = false
+    match base_codec::json_get(p, "access") {
+      Some(acc) => {
+        match base_codec::json_get(acc, "kind") {
+          Some(base_codec::Json::Str(ks)) => access_kind = station_drivers::access_kind_from_str(ks)
+          _ => ()
+        }
+        match base_codec::json_get(acc, "key") {
+          Some(base_codec::Json::Str(s)) => access_key = s
+          _ => ()
+        }
+        match base_codec::json_get(acc, "provider") {
+          Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_provider = Some(s) }
+          _ => ()
+        }
+        match base_codec::json_get(acc, "endpoint") {
+          Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_endpoint = Some(s) }
+          _ => ()
+        }
+        match base_codec::json_get(acc, "protocol") {
+          Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_protocol = Some(s) }
+          _ => ()
+        }
+        match base_codec::json_get(acc, "service") {
+          Some(base_codec::Json::Str(s)) => if s.length() > 0 { access_service = Some(s) }
+          _ => ()
+        }
+        match base_codec::json_get(acc, "login") {
+          Some(base_codec::Json::Bool(b)) => access_login = b
+          _ => ()
+        }
+      }
+      None => ()
+    }
+    let env_pairs : Array[(String, String)] = []
+    match base_codec::json_get(p, "env") {
+      Some(base_codec::Json::Obj(entries)) => {
+        for ei in 0..<entries.length() {
+          let (ek, ev) = entries[ei]
+          match ev {
+            base_codec::Json::Str(vs) => env_pairs.push((ek, vs))
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let base_p = station_drivers::Profile::default(pid, prof_rt, home)
+    out.push(station_drivers::Profile::{
+      ..base_p,
+      enabled: enabled,
+      machine: machine,
+      fast: fast,
+      model: model,
+      models: models,
+      access_kind: access_kind,
+      access_key: access_key,
+      access_provider: access_provider,
+      access_endpoint: access_endpoint,
+      access_protocol: access_protocol,
+      access_service: access_service,
+      access_login: access_login,
+      env: env_pairs,
+      borrowed: borrowed,
+      share_id: share_id,
+      share_host: share_host,
+      share_workspaces: share_ws,
+      withheld: withheld,
+      max_concurrent_sessions: max_conc,
+      direct_quota: direct_quota,
+    })
+  }
+  out
+}
+
+/// Resolve an effective profile ID for session creation:
+/// - If `config.json` has no `profiles`, keeps `"default"` fallback for minimal test configs.
+/// - If caller specified an explicit profile ID (or `"default"` when a `"default"` profile exists), keeps it.
+/// - Otherwise picks an enabled, workspace-authorized profile via `station_drivers::pick_profile_for_workspace_checked`.
+pub fn pick_profile_id_from_config(
+  cfg_raw : base_codec::Json,
+  requested_profile : String,
+  runtime : String,
+  disabled_runtimes : Array[String],
+  ws : Option[String],
+  home_ws : Option[String],
+  model : Option[String],
+  data_dir : String,
+  sep : String,
+  now_ms : Int64,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
+  strict~ : Bool = false,
+) -> Result[String, String] {
+  let req = requested_profile.trim()
+  let profiles = parse_profiles_from_config(cfg_raw, data_dir, sep, discovered_models=discovered_models)
+  if profiles.length() == 0 {
+    return Ok(if req.length() > 0 { req } else { "default" })
+  }
+  if req.length() > 0 && req != "default" {
+    return Ok(req)
+  }
+  if req == "default" {
+    for i in 0..<profiles.length() {
+      if profiles[i].id == "default" {
+        return Ok("default")
+      }
+    }
+  }
+  let rt_kind = match station_drivers::runtime_kind_from_str(runtime) {
+    Some(k) => k
+    None => return Err("unknown runtime: " + runtime)
+  }
+  let eff_disabled = if disabled_runtimes.length() > 0 {
+    disabled_runtimes
+  } else {
+    disabled_runtimes_from_json(cfg_raw)
+  }
+  let signals = station_drivers::PoolSignals::{
+    now_ms: now_ms,
+    health_fn: fn(_id : String) -> station_drivers::ProfileHealth { station_drivers::ProfileHealth::ok([]) },
+    load_fn: fn(_id : String) -> Int { 0 },
+    local_active_fn: fn(_id : String) -> Int { 0 },
+    remote_active_fn: fn(_id : String) -> Int { 0 },
+    last_picked_fn: fn(_id : String) -> Int64 { 0L },
+    max_sessions_fn: fn(_id : String) -> Option[Int] { None },
+  }
+  match station_drivers::pick_profile_for_workspace_checked(profiles, rt_kind, eff_disabled, ws, home_ws, model, signals, strict) {
+    Ok(picked) => Ok(picked.id)
+    Err(e) => Err(e)
+  }
+}
+
+pub fn WholeAgents::read_live_config_raw(self : WholeAgents) -> base_codec::Json {
+  match self.config_file {
+    Some(cf) => cf.raw()
+    None => {
+      let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
+      let path = nodepath::join(sep, [self.config.data_dir, "config.json"])
+      match (self.job_fs.read_file)(path) {
+        Some(text) => match base_codec::json_parse(text) {
+          base_codec::JsonParseResult::Ok(j) => j
+          _ => base_codec::json_obj([])
+        }
+        None => base_codec::json_obj([])
+      }
+    }
+  }
+}
+
+pub fn WholeAgents::resolve_profile_for_create(
+  self : WholeAgents,
+  requested_profile : String,
+  runtime : String,
+  ws : Option[String],
+  model : Option[String],
+  now_ms : Int64,
+  discovered_models~ : Map[String, Array[String]] = Map::new(),
+) -> Result[String, String] {
+  let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
+  let home_opt = if self.config.home_ws.length() > 0 { Some(self.config.home_ws) } else { None }
+  let ws_opt = match ws {
+    Some(w) => if w.length() > 0 { Some(w) } else { home_opt }
+    None => home_opt
+  }
+  let cfg_raw = self.read_live_config_raw()
+  pick_profile_id_from_config(
+    cfg_raw,
+    requested_profile,
+    runtime,
+    self.disabled_runtimes,
+    ws_opt,
+    home_opt,
+    model,
+    self.config.data_dir,
+    sep,
+    now_ms,
+    discovered_models=discovered_models,
+  )
+}
+
 /// Atomically create a session + default thread + membership + initial CSPRNG token (+ optional
 /// initial message) inside ONE SQLite transaction (`Store::tx`), updating in-memory token/actor
 /// tables ONLY after commit. Returns `(mcp_token, thread_id)`.
@@ -770,6 +1187,7 @@ pub fn WholeAgents::create_session(
   now_ms : Int64,
   initial_msg : Option[(String, String)] = None,
   thread_ts : Option[String] = None,
+  skip_profile_resolve : Bool = false,
 ) -> Result[(String, Int64), String] {
   let st = match whole_store.require_open() {
     Ok(s) => s
@@ -779,13 +1197,22 @@ pub fn WholeAgents::create_session(
     Ok(_) => ()
     Err(msg) => return Err(msg)
   }
-  let token = match self.generate_token_hex() {
-    Ok(t) => t
-    Err(e) => return Err(e)
-  }
   let effective_ws : Option[String] = match ws {
     Some(w) => if w.length() > 0 { Some(w) } else { Some(self.config.home_ws) }
     None => Some(self.config.home_ws)
+  }
+  let resolved_profile = if skip_profile_resolve {
+    profile
+  } else {
+    let discovered_models = read_profile_status_models_from_db(st.db)
+    match self.resolve_profile_for_create(profile, runtime, effective_ws, model, now_ms, discovered_models=discovered_models) {
+      Ok(p) => p
+      Err(e) => return Err(e)
+    }
+  }
+  let token = match self.generate_token_hex() {
+    Ok(t) => t
+    Err(e) => return Err(e)
   }
   // R6/R7 Invariant 1: `sessions.workspace` is ALWAYS server-owned & collision-free by `(data_dir, ws, key)`.
   // Any caller-supplied `workspace` path goes ONLY into `sessions.cwd` for live policy validation!
@@ -811,7 +1238,7 @@ pub fn WholeAgents::create_session(
         opt_str_json_param(title),
         opt_str_json_param(created_by),
         base_codec::json_str(runtime),
-        base_codec::json_str(profile),
+        base_codec::json_str(resolved_profile),
         opt_str_json_param(model),
         base_codec::json_str(eff_workspace),
         opt_str_json_param(eff_cwd),
@@ -873,10 +1300,12 @@ pub fn WholeAgents::create_session(
     match initial_msg {
       Some((author, text)) => {
         if text.length() > 0 {
+          let init_ts = station_store::format_message_ts(now_ms, 1L)
           match t.run(
-            "INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (?1, 1, 'message', 'agent', ?2, ?3, ?4)",
+            "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (?1, 1, 'message', ?2, 'agent', ?3, ?4, ?5)",
             [
               sql_db::int64_to_json(thread_id),
+              base_codec::json_str(init_ts),
               base_codec::json_str(author),
               base_codec::json_str(text),
               sql_db::int64_to_json(now_ms),
@@ -2026,6 +2455,7 @@ pub fn WholeAgents::build_driver_launch_spec(
   resume : Option[String] = None,
   model : Option[String] = None,
   effort : Option[String] = None,
+  external_token : Option[String] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   let mut sdk : Option[String] = None
   if profile.borrowed {
@@ -2055,6 +2485,7 @@ pub fn WholeAgents::build_driver_launch_spec(
     self.config.assets_dir,
     self.config.runner_bin,
     sdk_dir=sdk,
+    external_token=external_token,
     instructions=instructions,
     resume=resume,
     model=model,
@@ -2389,10 +2820,12 @@ fn WholeAgents::build_domain_handlers(
               }
               None => false
             }
+            let posted_ts = station_store::format_message_ts(now_ms, n)
             let payload = base_codec::json_stringify(
               base_codec::json_obj([
                 ("thread", base_codec::json_int64(tid)),
                 ("n", base_codec::json_int64(n)),
+                ("ts", base_codec::json_str(posted_ts)),
                 ("session", base_codec::json_str(session)),
               ]),
             )
@@ -3086,8 +3519,8 @@ fn WholeAgents::build_domain_handlers(
         None => "claude"
       }
       let profile = match mcp_arg_str(args, "profile") {
-        Some(p) => if p.length() > 0 { p } else { "default" }
-        None => "default"
+        Some(p) => p.trim()
+        None => ""
       }
       let ws_dir = match mcp_arg_str(args, "cwd") {
         Some(c) => if c.length() > 0 { c } else { self.config.data_dir }

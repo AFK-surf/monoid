@@ -2303,6 +2303,7 @@ test "W17C-1 R14 handover_state_dirty retries on OpsFs unlink failure & finish_d
     prompt_write_pending: false,
     pending_end_turn: None,
     adopted_db_out: 0L,
+    last_oauth_token: None,
   }
   mgr2.draining.set(99, dummy_sess)
   // R16 P1-2: While `inst` is in `draining`, `has_live_session_instance` MUST return true so
@@ -2425,6 +2426,7 @@ test "W17C-1 R24: ProcStdoutEof without OS exit preserves spawn marker, timeout 
       reprompt_reminder: None,
     }),
     adopted_db_out: 0L,
+    last_oauth_token: None,
   }
   mgr_eof.draining.set(201, eof_sess)
   // Simulate stdout EOF without OS exit: `confirmed_exited = false`, `runner_exited` stays `false`,
@@ -2552,6 +2554,7 @@ test "W17C-1 R25/R26: real EdgeMuxHub stop_all_on_shutdown_with (Spawning+Connec
       prompt_write_pending: false,
       pending_end_turn: None,
       adopted_db_out: 0L,
+      last_oauth_token: None,
     }
   }
 
