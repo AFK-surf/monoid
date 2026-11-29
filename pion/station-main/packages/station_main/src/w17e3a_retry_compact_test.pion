@@ -853,3 +853,374 @@ test "w17e3a-failed-detail-normalization: runner start/socket failures become re
     panic("FailureReason::Auth with inner model: text must stay non-retryable")
   }
 }
+
+test "w17e3a-read-beats-write-delivery-commit: agent turn result settles in-flight turn prompt commit before endTurn without committing queued prompts or steers" {
+  let make_test_sess = fn(key : String) -> LiveRunnerSession {
+    LiveRunnerSession::{
+      session_key: key,
+      ws: "ws-race",
+      profile_id: "default",
+      model_opt: None,
+      person_opt: None,
+      thread_id_opt: Some(705L),
+      runtime_kind: station_drivers::RuntimeKind::Claude,
+      runtime_str: "claude",
+      conn_id: 1,
+      runner_id: "r-race",
+      spawn_pid: 1234,
+      spawn_os_start_ms: 1000L,
+      spawn_boot_id: None,
+      spawn_start_ticks: None,
+      is_acp: false,
+      is_codex: false,
+      is_adopted: false,
+      adopted_instance_id: None,
+      adopted_db_initialized: false,
+      phase: LiveRunnerPhase::Exited,
+      pending_prompt: None,
+      pending_prompt_meta: None,
+      pending_steers: [],
+      pending_steer_metas: [],
+      runtime_session_id: None,
+      current_turn_id: Some("turn-1"),
+      turn_started_at: 1000L,
+      turn_start_out_offset: 0L,
+      pending_ack_out: 0L,
+      last_turn_ended_at: 0L,
+      stop_guard: station_drivers::OwnProcessStopGuard::new(station_drivers::RuntimeKind::Claude),
+      acp_guard: station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Claude),
+      agy_tracker: station_drivers::AgyStateTracker::new("", None),
+      claude_turn: parse_claude::Turn::new(),
+      codex_live: parse_codex::Live::new(),
+      mcp_config_json: None,
+      codex_thread_params_json: None,
+      cwd: "/tmp",
+      rx_chunks: [],
+      rx_total_bytes: 0,
+      out_line_buf: Bytes::new(0),
+      err_line_buf: Bytes::new(0),
+      acked_out: 0L,
+      acked_err: 0L,
+      out_at: 0L,
+      err_at: 0L,
+      prompt_seq: 1,
+      kill_escalate_at: None,
+      detached_for_handover: false,
+      close_after_write: false,
+      attached: true,
+      write_inflight: false,
+      write_inflight_bytes: 0,
+      write_inflight_commit: WriteCommitMeta::empty(),
+      write_inflight_prompt_commit: None,
+      write_queue: [],
+      write_queue_commits: [],
+      write_queue_prompt_commit: None,
+      write_queue_bytes: 0,
+      codex_active_turn_id: None,
+      dropping_oversized_out_line: false,
+      stopping: false,
+      spawn_proc_exited: false,
+      runner_exited: false,
+      identity_verified: true,
+      adopted_passive_only: false,
+      prompt_write_pending: false,
+      pending_end_turn: None,
+      adopted_db_out: 0L,
+      last_oauth_token: None,
+    }
+  }
+  let make_noop_mux = fn() -> builders_core::ShellMux {
+    builders_core::ShellMux::new(builders_core::MuxTransport::{
+      wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+      call_async: fn(_id : Int64, _op : String, _json_str : String, _payload : Option[Bytes]) -> Unit { () },
+      call_sync: fn(_op : String, _json : String) -> String { "{\"ok\":true}" },
+      write_stdout_line: fn(_s : String) -> Bool { true },
+      write_stdout_frame: fn(_h : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+      now_ms: fn() -> Int64 { 1000L },
+      wall_ms: fn() -> Int64 { 1000L },
+    })
+  }
+
+  // Case 1: UNIX_READ agent TurnFailed arrives BEFORE UNIX_WRITE completion -> in-flight turn prompt
+  // commit MUST settle immediately, and the subsequent UNIX_WRITE completion MUST NOT double-commit.
+  let mgr1 = LiveRunnerManager::new()
+  let mux1 = make_noop_mux()
+  let s1 = make_test_sess("chat:race-1")
+  let prompt_meta1 = WriteCommitMeta::{ handed: [(705L, 1L, false)], carried_ids: ["c-1"] }
+  let ok1 = live_runner_send_sess_mux(
+    mux1,
+    fn(_m) { () },
+    s1,
+    10L,
+    "{\"op\":\"write\"}\n",
+    commit=Some(prompt_meta1),
+    is_turn_prompt=true,
+  )
+  if !ok1 || !s1.write_inflight || !(s1.write_inflight_prompt_commit is Some(_)) {
+    panic("expected turn prompt to be bound to inflight write batch")
+  }
+  s1.prompt_write_pending = true
+  let mut mark_calls1 = 0
+  let settled1 = live_runner_settle_inflight_turn_prompt_with(
+    mgr1,
+    s1,
+    2000L,
+    fn(_sk, h, _w) {
+      mark_calls1 = mark_calls1 + 1
+      if h.length() != 1 || h[0].0 != 705L || h[0].1 != 1L {
+        return Err("unexpected handed batch")
+      }
+      Ok(())
+    },
+    fn() { () },
+  )
+  if !settled1 || mark_calls1 != 1 || s1.prompt_write_pending || s1.write_inflight_prompt_commit is Some(_) {
+    panic("expected in-flight turn prompt commit to settle on agent turn result")
+  }
+  let mut late_nonempty1 = false
+  live_runner_on_write_done_with(
+    mgr1,
+    mux1,
+    s1,
+    10L,
+    fn(c) {
+      if !c.is_empty() {
+        late_nonempty1 = true
+      }
+    },
+    fn(_cid) { () },
+  )
+  if late_nonempty1 || s1.write_inflight {
+    panic("late UNIX_WRITE after early prompt settle must not re-commit")
+  }
+
+  // Case 2: Turn prompt is STILL in write_queue behind an in-flight attach write (NOT handed to
+  // kernel tcp.write yet) -> agent event MUST NOT mark the queued prompt delivered!
+  let mgr2 = LiveRunnerManager::new()
+  let mux2 = make_noop_mux()
+  let s2 = make_test_sess("chat:race-2")
+  let _ = live_runner_send_sess_mux(mux2, fn(_m) { () }, s2, 11L, "{\"op\":\"attach\"}\n")
+  let prompt_meta2 = WriteCommitMeta::{ handed: [(706L, 2L, false)], carried_ids: [] }
+  let _ = live_runner_send_sess_mux(
+    mux2,
+    fn(_m) { () },
+    s2,
+    11L,
+    "{\"op\":\"write\"}\n",
+    commit=Some(prompt_meta2),
+    is_turn_prompt=true,
+  )
+  s2.prompt_write_pending = true
+  let mut mark_calls2 = 0
+  let settled2_early = live_runner_settle_inflight_turn_prompt_with(
+    mgr2,
+    s2,
+    2100L,
+    fn(_sk, _h, _w) {
+      mark_calls2 = mark_calls2 + 1
+      Ok(())
+    },
+    fn() { () },
+  )
+  if settled2_early || mark_calls2 != 0 || !(s2.write_queue_prompt_commit is Some(_)) || !s2.prompt_write_pending {
+    panic("queued prompt not yet passed to tcp.write must NOT settle on agent event")
+  }
+  // Once attach finishes and drains write_queue into write_inflight, write_inflight_prompt_commit is promoted.
+  live_runner_on_write_done_with(mgr2, mux2, s2, 11L, fn(_c) { () }, fn(_cid) { () })
+  if !(s2.write_inflight_prompt_commit is Some(_)) || s2.write_queue_prompt_commit is Some(_) {
+    panic("draining queued turn prompt must promote write_inflight_prompt_commit")
+  }
+  let settled2_inflight = live_runner_settle_inflight_turn_prompt_with(
+    mgr2,
+    s2,
+    2200L,
+    fn(_sk, _h, _w) {
+      mark_calls2 = mark_calls2 + 1
+      Ok(())
+    },
+    fn() { () },
+  )
+  if !settled2_inflight || mark_calls2 != 1 {
+    panic("promoted in-flight turn prompt must settle on agent result")
+  }
+
+  // Case 3 (P2-2): Steer coalesced into the same write batch as the turn prompt -> agent result
+  // settles ONLY the turn prompt's handed tokens and subtracts them from write_inflight_commit, so
+  // late UNIX_WRITE commits ONLY the steer (1 token, zero duplicates, zero overlapping pending_db_acks).
+  let mgr3 = LiveRunnerManager::new()
+  let mux3 = make_noop_mux()
+  let s3 = make_test_sess("chat:race-3")
+  let _ = live_runner_send_sess_mux(mux3, fn(_m) { () }, s3, 12L, "{\"op\":\"attach\"}\n")
+  let prompt_meta3 = WriteCommitMeta::{ handed: [(707L, 1L, false)], carried_ids: ["c-p3"] }
+  let steer_meta3 = WriteCommitMeta::{ handed: [(707L, 2L, false)], carried_ids: ["c-s3"] }
+  let _ = live_runner_send_sess_mux(
+    mux3,
+    fn(_m) { () },
+    s3,
+    12L,
+    "prompt\n",
+    commit=Some(prompt_meta3),
+    is_turn_prompt=true,
+  )
+  let _ = live_runner_send_sess_mux(mux3, fn(_m) { () }, s3, 12L, "steer\n", commit=Some(steer_meta3))
+  live_runner_on_write_done_with(mgr3, mux3, s3, 12L, fn(_c) { () }, fn(_cid) { () })
+  let mut settled3_tokens : Array[(Int64, Int64, Bool)] = []
+  let settled3 = live_runner_settle_inflight_turn_prompt_with(
+    mgr3,
+    s3,
+    2300L,
+    fn(_sk, h, _w) {
+      settled3_tokens = h
+      Ok(())
+    },
+    fn() { () },
+  )
+  if !settled3 || settled3_tokens.length() != 1 || settled3_tokens[0].1 != 1L {
+    panic("coalesced batch must settle ONLY the turn prompt token on agent result")
+  }
+  if s3.write_inflight_commit.handed.length() != 1
+  || s3.write_inflight_commit.handed[0].1 != 2L
+  || s3.write_inflight_commit.carried_ids.length() != 1
+  || s3.write_inflight_commit.carried_ids[0] != "c-s3" {
+    panic("subtracting prompt must leave ONLY coalesced steer in write_inflight_commit")
+  }
+  // Now late UNIX_WRITE completes -> commits ONLY steer (1 token), zero duplicate prompt token!
+  let mut late3_tokens : Array[(Int64, Int64, Bool)] = []
+  live_runner_on_write_done_with(
+    mgr3,
+    mux3,
+    s3,
+    12L,
+    fn(c) {
+      let _ = mgr3.commit_written_delivery_with(
+        s3.session_key,
+        c,
+        2310L,
+        fn(_sk, h, _w) {
+          late3_tokens = h
+          Ok(())
+        },
+        fn() { () },
+      )
+    },
+    fn(_cid) { () },
+  )
+  if late3_tokens.length() != 1 || late3_tokens[0].1 != 2L {
+    panic("late UNIX_WRITE after coalesced prompt settle must commit ONLY the steer token once")
+  }
+
+  // Case 4 (P1-A): Empty-meta turn 1 (e.g. retry/InternalPrompt) hits READ-before-WRITE, then
+  // real-meta turn 2 is queued behind turn 1's still-in-flight write. Turn 1's UNIX_WRITE arriving
+  // MUST NOT wipe turn 2's queued prompt commit; turn 2 promotes and settles cleanly!
+  let mgr4 = LiveRunnerManager::new()
+  let mux4 = make_noop_mux()
+  let s4 = make_test_sess("chat:race-4")
+  let _ = live_runner_send_sess_mux(mux4, fn(_m) { () }, s4, 13L, "resume-turn1\n", commit=None, is_turn_prompt=true)
+  s4.prompt_write_pending = true
+  // Turn 1 READ result beats WRITE: empty-meta slot is consumed & cleared (returns false).
+  let r4_1 = live_runner_settle_inflight_turn_prompt_with(mgr4, s4, 2400L, fn(_sk, _h, _w) { Ok(()) }, fn() { () })
+  if r4_1 || s4.write_inflight_prompt_commit is Some(_) || s4.prompt_write_pending {
+    panic("empty-meta turn 1 settle must clear inflight slot and prompt_write_pending")
+  }
+  // Turn 2 real prompt queued while turn 1 write is still inflight.
+  let p4_2 = WriteCommitMeta::{ handed: [(708L, 1L, false)], carried_ids: [] }
+  let _ = live_runner_send_sess_mux(mux4, fn(_m) { () }, s4, 13L, "real-turn2\n", commit=Some(p4_2), is_turn_prompt=true)
+  s4.prompt_write_pending = true
+  // Case 4b (P1-B): Extra terminal event arrives BEFORE turn 1's WRITE finishes -> MUST NOT settle queued turn 2!
+  let mut marks4 = 0
+  let r4_extra = live_runner_settle_inflight_turn_prompt_with(
+    mgr4,
+    s4,
+    2405L,
+    fn(_sk, _h, _w) {
+      marks4 = marks4 + 1
+      Ok(())
+    },
+    fn() { () },
+  )
+  if r4_extra || marks4 != 0 || !(s4.write_queue_prompt_commit is Some(_)) || s4.write_queue.length() != 1 {
+    panic("extra terminal event while turn 2 is queued MUST NOT settle turn 2")
+  }
+  // Turn 1's UNIX_WRITE completes -> promotes turn 2 cleanly WITHOUT losing turn 2's commit!
+  live_runner_on_write_done_with(mgr4, mux4, s4, 13L, fn(_c) { () }, fn(_cid) { () })
+  if !(s4.write_inflight_prompt_commit is Some(_)) || s4.write_queue_prompt_commit is Some(_) {
+    panic("turn 1 UNIX_WRITE completion must promote turn 2 prompt commit intact")
+  }
+  let r4_2 = live_runner_settle_inflight_turn_prompt_with(
+    mgr4,
+    s4,
+    2410L,
+    fn(_sk, h, _w) {
+      marks4 = marks4 + 1
+      if h.length() != 1 || h[0].0 != 708L {
+        return Err("wrong token")
+      }
+      Ok(())
+    },
+    fn() { () },
+  )
+  if !r4_2 || marks4 != 1 {
+    panic("turn 2 promoted to inflight must settle cleanly on agent result")
+  }
+
+  // Case 5 (P2-4): Transient SQLite Err during early settle defers to pending_db_acks ONCE;
+  // late UNIX_WRITE does NOT double-enqueue; retry_pending_db_acks_with settles cleanly.
+  let mgr5 = LiveRunnerManager::new()
+  let mux5 = make_noop_mux()
+  let s5 = make_test_sess("chat:race-5")
+  let p5 = WriteCommitMeta::{ handed: [(709L, 3L, false)], carried_ids: [] }
+  let _ = live_runner_send_sess_mux(mux5, fn(_m) { () }, s5, 14L, "prompt5\n", commit=Some(p5), is_turn_prompt=true)
+  let settled5 = live_runner_settle_inflight_turn_prompt_with(
+    mgr5,
+    s5,
+    2500L,
+    fn(_sk, _h, _w) { Err("SQLITE_BUSY") },
+    fn() { () },
+  )
+  if !settled5 || mgr5.pending_db_acks.length() != 1 {
+    panic("transient DB error during early settle must enqueue exactly 1 pending_db_ack")
+  }
+  // Late UNIX_WRITE also hits SQLITE_BUSY -> must NOT push a duplicate pending_db_ack!
+  live_runner_on_write_done_with(
+    mgr5,
+    mux5,
+    s5,
+    14L,
+    fn(c) {
+      let _ = mgr5.commit_written_delivery_with(
+        s5.session_key,
+        c,
+        2510L,
+        fn(_sk, _h, _w) { Err("SQLITE_BUSY") },
+        fn() { () },
+      )
+    },
+    fn(_cid) { () },
+  )
+  if mgr5.pending_db_acks.length() != 1 {
+    panic("late UNIX_WRITE must not duplicate pending_db_acks after early settle")
+  }
+  let mut retry_marks5 = 0
+  let retried5 = mgr5.retry_pending_db_acks_with(
+    fn(_sk, h, _w) {
+      retry_marks5 = retry_marks5 + h.length()
+      Ok(())
+    },
+    fn() { () },
+  )
+  if retried5 != 1 || retry_marks5 != 1 || mgr5.pending_db_acks.length() != 0 {
+    panic("retry_pending_db_acks_with must settle deferred early-settle ack cleanly")
+  }
+
+  // Case 6 (P2-4): WriteCommitMeta::subtract handles multi-element and empty inputs precisely.
+  let full = WriteCommitMeta::{ handed: [(1L, 1L, false), (1L, 2L, false), (1L, 1L, false)], carried_ids: ["a", "b"] }
+  let sub = WriteCommitMeta::{ handed: [(1L, 1L, false)], carried_ids: ["a"] }
+  let diff = full.subtract(sub)
+  if diff.handed.length() != 2
+  || diff.handed[0].1 != 2L
+  || diff.handed[1].1 != 1L
+  || diff.carried_ids.length() != 1
+  || diff.carried_ids[0] != "b" {
+    panic("WriteCommitMeta::subtract must remove 1-for-1 matching entries only")
+  }
+}

@@ -4030,7 +4030,9 @@ exit 1
 test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary notice + cutOffByRestart + cap_paused message/letter + auth 409) & compact gates", { skip: process.platform === "win32" }, async () => {
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const base = mkdtempSync(join(tmpdir(), "stillfail-w17e3a-e2e-"));
+  // Keep temp prefix short so `<data>/run/runners/<runnerId>.sock` stays well below macOS SUN_LEN (104 bytes)
+  // even under `setup-env.mjs`'s `/tmp/sft-XXXXXX` TMPDIR.
+  const base = mkdtempSync(join(tmpdir(), "w17e3a-"));
   dirs.push(base);
   const data = join(base, "data");
   const drive = join(base, "drive");
@@ -4336,6 +4338,7 @@ done
     return r && r.about_n != null ? r : null;
   }, 10_000);
   assert.equal(failedTurn.outcome, "failed", JSON.stringify(failedTurn));
+  assert.ok(String(failedTurn.detail ?? "").includes("synthetic transient 502"), JSON.stringify(failedTurn));
   const pendingAfterFail = db3.prepare(`SELECT COUNT(*) AS c FROM deliveries WHERE session = ? AND delivered_at IS NULL`).get(flowKey) as any;
   assert.equal(pendingAfterFail.c, 0, "R5 P1-2: deliveries up to turn watermark MUST be marked delivered once prompt is written to runner");
 
