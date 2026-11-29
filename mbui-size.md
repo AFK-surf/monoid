@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4cbbfc0dd](https://github.com/AFK-surf/monoid/commit/4cbbfc0dd1aa37cd4e6653ba4350766bb2f4a4e7) feat(website): render monoid.build's device showca | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 114.77 | 139.59 |
 | [c2745a1fb](https://github.com/AFK-surf/monoid/commit/c2745a1fbf5a1dc4b6b4a822dec025d1448c9952) feat(peek): optimize archived chat hover preview a | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.76 | 139.59 |
 | [477821142](https://github.com/AFK-surf/monoid/commit/477821142770ab3f1e62ebbf6bd21a7de4501365) fix(launcher): abandon unkillable nodes after SIGK | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.76 | 139.59 |
 | [d442c351b](https://github.com/AFK-surf/monoid/commit/d442c351bc5be39c4914898edd7ac2f58d63df3a) feat(website): refresh still.fail and youdid.wtf U | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.76 | 139.59 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c25c7a04a](https://github.com/AFK-surf/monoid/commit/c25c7a04ad6aa5f66526678038c54fc4866bae5d) fix(ui): keep iOS field focus when keyboard hides  | 2.77 | 3.76 | 15.6 | 38.89 | 60.17 | 34.06 | 69.56 | 105.94 | 127.52 |
 | [74d2b1903](https://github.com/AFK-surf/monoid/commit/74d2b1903d01aa6b59f540355772266b1bb63437) perf(ui): avoid CoreText caret-table builds in App | 2.77 | 3.76 | 15.6 | 38.89 | 60.17 | 34.06 | 69.56 | 105.71 | 135.56 |
 | [e96d9e77f](https://github.com/AFK-surf/monoid/commit/e96d9e77f16b6b94270fd697206c0f69140c96e1) fix(pion-station): defer MCP door bind and announc | 2.77 | 3.76 | 15.6 | 38.89 | 60.17 | 34.06 | 69.56 | 105.76 | 128.45 |
-| [4c41ba265](https://github.com/AFK-surf/monoid/commit/4c41ba265510bcc80871c89bc1e7378124272167) fix(test): return unique Slack ts per chat.postMes | 2.77 | 3.76 | 15.6 | 38.89 | 60.17 | 34.06 | 69.56 | 105.76 | 128.45 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4cbbfc0dd](https://github.com/AFK-surf/monoid/commit/4cbbfc0dd1aa37cd4e6653ba4350766bb2f4a4e7) feat(website): render monoid.build's device showca | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.21 |
 | [c2745a1fb](https://github.com/AFK-surf/monoid/commit/c2745a1fbf5a1dc4b6b4a822dec025d1448c9952) feat(peek): optimize archived chat hover preview a | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.11 |
 | [477821142](https://github.com/AFK-surf/monoid/commit/477821142770ab3f1e62ebbf6bd21a7de4501365) fix(launcher): abandon unkillable nodes after SIGK | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 68.95 |
 | [d442c351b](https://github.com/AFK-surf/monoid/commit/d442c351bc5be39c4914898edd7ac2f58d63df3a) feat(website): refresh still.fail and youdid.wtf U | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c25c7a04a](https://github.com/AFK-surf/monoid/commit/c25c7a04ad6aa5f66526678038c54fc4866bae5d) fix(ui): keep iOS field focus when keyboard hides  | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 59 |
 | [74d2b1903](https://github.com/AFK-surf/monoid/commit/74d2b1903d01aa6b59f540355772266b1bb63437) perf(ui): avoid CoreText caret-table builds in App | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.77 |
 | [e96d9e77f](https://github.com/AFK-surf/monoid/commit/e96d9e77f16b6b94270fd697206c0f69140c96e1) fix(pion-station): defer MCP door bind and announc | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.87 |
-| [4c41ba265](https://github.com/AFK-surf/monoid/commit/4c41ba265510bcc80871c89bc1e7378124272167) fix(test): return unique Slack ts per chat.postMes | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.57 |
