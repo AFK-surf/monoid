@@ -503,9 +503,11 @@ pub fn Replay::skip_where(self : Replay, which : (String, Json) -> Bool) -> Unit
 ///|
 /// The run's asks whose message holds `text`, and what came for them, left out: an ask the run's timing made (a list
 /// off its end for a frame: `client.focus` with `"end":false`) that a test's frames need not make again. How many.
-/// A watch let go of or an ask cancelled names it by its id, and nothing came for that: what came for the watch stays.
+/// A watch let go of or an ask cancelled names it by its id, and nothing came for that: what came for the watch stays
+/// (except the core's last word `v` of a watch let go of keeping its value, which came only of that letting go).
 pub fn Replay::drop(self : Replay, text : String) -> Int {
   let gone : Array[Int] = []
+  let gone_v : Array[Int] = []
   let mut n = 0
   for e in self.evs {
     if e.out && !e.done && !is_step(e.msg) && e.msg.stringify().contains(text) {
@@ -514,7 +516,11 @@ pub fn Replay::drop(self : Replay, text : String) -> Int {
       match e.msg {
         Object(m) =>
           match id_of(m) {
-            Some(id) if !(kind_of(m) == "unsubscribe" || kind_of(m) == "cancel") => gone.push(id)
+            Some(id) if kind_of(m) == "unsubscribe" =>
+              if m.get("keep") is Some(True) {
+                gone_v.push(id)
+              }
+            Some(id) if kind_of(m) != "cancel" => gone.push(id)
             _ => ()
           }
         _ => ()
@@ -522,8 +528,10 @@ pub fn Replay::drop(self : Replay, text : String) -> Int {
     }
   }
   for e in self.evs {
-    if !e.out && !e.done && e.msg is Object(m) && id_of(m) is Some(id) && gone.contains(id) {
-      e.done = true
+    if !e.out && !e.done && e.msg is Object(m) && id_of(m) is Some(id) {
+      if gone.contains(id) || (gone_v.contains(id) && m.contains("v")) {
+        e.done = true
+      }
     }
   }
   self.advance()
