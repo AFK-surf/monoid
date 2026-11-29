@@ -125,6 +125,6 @@ fn fill_named(
 pub fn said(key : String, args : Array[(String, String)]) -> String? {
   match localized(key, args~) {
     Some(s) => Some(s)
-    None => zh.get(key)
+    None => lookup_in(zh, key, args)
   }
 }
