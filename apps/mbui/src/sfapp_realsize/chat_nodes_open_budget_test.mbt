@@ -133,7 +133,8 @@ let chat_nodes_open_budget : Map[String, (Int, Int, Int, Int, Int)] = {
   // (10 bindings more on a phone, 2026-11-28..29: the bottom bar's overflow menu morph, single-element lens/indicator
   // and per-slot lens zoom bindings on Home when a chat opens over it (+8), plus +2 from main's merged chat bubble
   // changes; made/let_go/laid/measured all within prior bar; before it 183)
-  "phone again": (4, 3, 62, 0, 193),
+  // (+3 bindings, 2026-11-29: ask_card_node hairline border + unified semantic icon on vault ask cards; before it 193)
+  "phone again": (4, 3, 62, 0, 196),
   // (+4 made, +8 laid, +8 bindings, 2026-11-20: #7607's new chat choreography and #7608's hover grounds on the page
   // made as nodes)
   // (+5 made, +44 laid, +4 bindings, -19 measured, 2026-11-20: #7833's desktop side tab strip (sf.tab_strip_node) holds
@@ -172,14 +173,16 @@ let chat_nodes_open_budget : Map[String, (Int, Int, Int, Int, Int)] = {
   // 121, 14, 307), its bar (174, 325, 184, 23, 332))
   // (+1 binding, 2026-11-22: the composer-top capsule's segment padding by its neighbours (sfdesk chat_bar_wide_node);
   // before it (149, 309, 119, 14, 306))
-  "wide again": (149, 309, 119, 14, 307),
+  // (+2 bindings, 2026-11-29: ask_card_node hairline border + unified semantic icon on vault ask cards; before it 307)
+  "wide again": (149, 309, 119, 14, 309),
   "phone up": (543, 354, 606, 87, 0),
   // (wide up 2 made and 1 laid more, 2026-11-18: a quote's source that leads somewhere is mbui's headless button, read
   // out and pressed as one (sf button_while_node), the pick that makes it a button only then and the button's own box
   // where a bare box was pressed by hand; before it 724 and 914)
   "wide up": (716, 367, 906, 114, 0),
-  "phone up frame": (137, 99, 123, 28, 0),
-  "wide up frame": (159, 102, 152, 28, 0),
+  // (+1 let_go, 2026-11-29: unified semantic icon on vault ask cards (+1 node/card); before it 99 and 102)
+  "phone up frame": (137, 100, 123, 28, 0),
+  "wide up frame": (159, 103, 152, 28, 0),
 }
 
 ///|

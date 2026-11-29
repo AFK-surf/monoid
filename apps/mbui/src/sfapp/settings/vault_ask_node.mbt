@@ -1061,45 +1061,39 @@ fn open_once_details_sheet(a : Asked) -> Unit {
 }
 
 ///|
-/// Unified header row for standard (non-OAuth, non-once) vault cards: 18pt semantic icon aligned on
-/// the first line + clean weighted title.
+/// Unified header row for standard (non-OAuth, non-once) vault cards: 17pt semantic icon aligned on
+/// the first line + clean weighted title, laid directly on the caller's `show` box (only +1 node).
 fn vault_std_head_node(v : @view.View, ask : () -> Asked) -> Unit {
-  v.box(fn(r) {
-    @sf.style_node(r, fn() { vault_head_row }, in_row=true)
-    let icon_kind = fn() -> (String, Bool, Bool) {
-      let a = ask()
-      if a.remove {
-        ("trash", true, false)
-      } else if a.describe {
-        ("edit", false, true)
-      } else if a.browse {
-        ("shield-check", false, false)
-      } else {
-        ("key", false, false)
-      }
+  @sf.style_node(v, fn() { vault_head_row }, in_row=true)
+  let icon_kind = fn() -> (String, Bool, Bool) {
+    let a = ask()
+    if a.remove {
+      ("trash", true, false)
+    } else if a.describe {
+      ("edit", false, true)
+    } else if a.browse {
+      ("shield-check", false, false)
+    } else {
+      ("key", false, false)
     }
-    r.box(fn(i) {
-      @sf.style_node(i, fn() { vault_oauth_give_icon })
-      @sf.icon_node(
-        i,
-        "",
-        17.0,
-        By(fn() {
-          let (_, warn, muted) = icon_kind()
-          let p = @sf.theme().p
-          if warn { p.warn_ink } else if muted { p.muted } else { p.accent }
-        }),
-        name_now=fn() { icon_kind().0 },
-      )
-      |> ignore
-    })
-    |> ignore
-    vault_runs_node(r, fn() { vault_title_runs(ask()) }, @sf.ask_title)
-    .grow(Is(1.0))
-    .shrink(Is(1.0))
-    .min_width(Is(Some(0.0)))
-    |> ignore
-  })
+  }
+  @sf.icon_node(
+    v,
+    "",
+    17.0,
+    By(fn() {
+      let (_, warn, muted) = icon_kind()
+      let p = @sf.theme().p
+      if warn { p.warn_ink } else if muted { p.muted } else { p.accent }
+    }),
+    name_now=fn() { icon_kind().0 },
+  )
+  .margin(Is((0.0, 1.5, 0.0, 0.0)))
+  |> ignore
+  vault_runs_node(v, fn() { vault_title_runs(ask()) }, @sf.ask_title)
+  .grow(Is(1.0))
+  .shrink(Is(1.0))
+  .min_width(Is(Some(0.0)))
   |> ignore
 }
 
