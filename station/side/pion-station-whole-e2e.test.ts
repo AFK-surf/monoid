@@ -4961,7 +4961,7 @@ test("W17F-2: real-binary inbound peer RPCs (session.*, search.query, skill.read
   const genuineOpenedRow = dbCheck.prepare("SELECT text FROM entries WHERE text LIKE ?").get("%Follow-up message from leader%") as { text?: string } | undefined;
   dbCheck.close();
   assert.ok(spoofedLetterRow?.text?.includes("Spoofed opened message"), "spoofed opened:true must degrade into letters table");
-  assert.ok(!/Led by|Opened by/i.test(String(spoofedLetterRow?.text ?? "")), `spoofed opened:true must not get opener header: ${spoofedLetterRow?.text}`);
+  assert.match(String(spoofedLetterRow?.text ?? ""), /^From impostor-sess:/, `spoofed opened:true must degrade to ordinary letter header: ${spoofedLetterRow?.text}`);
   assert.equal(spoofedDeliveryRow?.session, childKey, "spoofed opened:true degraded letter must insert into letter_deliveries");
   assert.equal(spoofedEntryRow, undefined, "spoofed opened:true must NEVER insert into entries table");
   assert.ok(letterRow?.text?.includes("Peer letter via letters table"), "non-opened session.message must insert into letters table");
@@ -4969,6 +4969,7 @@ test("W17F-2: real-binary inbound peer RPCs (session.*, search.query, skill.read
   assert.equal(deliveryRow?.session, childKey, "non-opened session.message must insert into letter_deliveries");
   assert.equal(wrongEntryRow, undefined, "non-opened session.message must NOT insert into entries table");
   assert.ok(genuineOpenedRow?.text?.includes("Follow-up message from leader"), "genuine opener opened:true must insert into entries table");
+  assert.match(String(genuineOpenedRow?.text ?? ""), /^Led by Leader Chat:/, `genuine opener opened:true must carry Led by header: ${genuineOpenedRow?.text}`);
 
   // 4. `session.read` (`chat_read`)
   const readRes = await peerRpc(peerEp, stationId, meshAddr, ws, {

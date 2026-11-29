@@ -1795,6 +1795,28 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
+  // Passive mock `claude` CLI: consumes delivered turns without invoking a host `claude` binary
+  // or posting on its own, keeping external-connect scenarios hermetic on Linux & macOS.
+  function writePassiveMockClaude(binDir: string): string {
+    mkdirSync(binDir, { recursive: true });
+    const scriptPath = join(binDir, "claude");
+    writeFileSync(
+      scriptPath,
+      `#!${process.execPath}
+const readline = require("node:readline");
+process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "mock-b5-1" }) + "\\n");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", () => {});
+rl.on("close", () => process.exit(0));
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 60000);
+`,
+      { mode: 0o755 },
+    );
+    chmodSync(scriptPath, 0o755);
+    return binDir;
+  }
+
   async function peerRpc(
     ep: Endpoint,
     stationId: string,
@@ -1893,25 +1915,7 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
     const dir = freshDir("b5");
     const appDir = join(dir, "app");
     const dataDir = join(dir, "data");
-    const mockBinDir = join(dir, "mock-bin");
-    mkdirSync(mockBinDir, { recursive: true });
-    // Passive mock `claude` CLI: consumes delivered turns without calling real Claude or posting,
-    // so `deliveries` drain deterministically on Linux & macOS before the test drives `/mcp` directly.
-    const passiveClaudePath = join(mockBinDir, "claude");
-    writeFileSync(
-      passiveClaudePath,
-      `#!${process.execPath}
-const readline = require("node:readline");
-process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "mock-b5-1" }) + "\\n");
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on("line", () => {});
-rl.on("close", () => process.exit(0));
-process.on("SIGTERM", () => process.exit(0));
-setInterval(() => {}, 60000);
-`,
-      { mode: 0o755 },
-    );
-    chmodSync(passiveClaudePath, 0o755);
+    const mockBinDir = writePassiveMockClaude(join(dir, "mock-bin"));
     // withRealNodeMain = false: main.js exits 99 -> PROVES 100% pure Pion!
     installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
@@ -2081,6 +2085,11 @@ setInterval(() => {}, 60000);
     const cardNoTextBody = JSON.parse(cardNoTextRes.body);
     assert.equal(cardNoTextBody.result?.isError, true, `card without text should be rejected: ${cardNoTextRes.body}`);
     assert.match(String(cardNoTextBody.result?.content?.[0]?.text ?? ""), /text is required with a card/);
+    assert.equal(
+      slackPosted.some((b) => b.includes("ApproveCard")),
+      false,
+      "rejected card-without-text must not post to Slack",
+    );
 
     const cardPostRes = await httpCall(
       mcpPort,
@@ -2164,9 +2173,10 @@ setInterval(() => {}, 60000);
 
   // --- Scenario 2: Pure Pion cross-station connect.event + remote-connects.json + comma.read_file (zero Node!) ---
   {
-    const dir = freshDir("w17b5-remote-connects");
+    const dir = freshDir("b5-rem");
     const appDir = join(dir, "app");
     const dataDir = join(dir, "data");
+    const mockBinDir = writePassiveMockClaude(join(dir, "mock-bin"));
     installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
@@ -2208,7 +2218,14 @@ setInterval(() => {}, 60000);
 
     const udpPort = await pickFreeUdpPort();
     const launcher = spawn(launcherBin, ["run", "--app", appDir, "--data", dataDir, "--port", "0"], {
-      env: { ...process.env, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}` },
+      env: {
+        ...process.env,
+        PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
+        STILLFAIL_RUNNER: runnerBin,
+        STILLFAIL_NO_DISCOVERY: "1",
+        STILLFAIL_NO_DHT: "1",
+        STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}`,
+      },
       stdio: "ignore",
     });
     children.push(launcher);
@@ -2416,9 +2433,10 @@ setInterval(() => {}, 60000);
 
     // (b) Wave 17C-1: Clean Pion whole station WITHOUT any test env flag accepts
     // runtime `connect.event` natively and persists the remote connect + session + entry.
-    const dir = freshDir("w17c1-native-connect-event");
+    const dir = freshDir("b5-ev");
     const appDir = join(dir, "app");
     const dataDir = join(dir, "data");
+    const mockBinDir = writePassiveMockClaude(join(dir, "mock-bin"));
     installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
@@ -2442,7 +2460,14 @@ setInterval(() => {}, 60000);
     );
     const udpPort = await pickFreeUdpPort();
     const launcher = spawn(launcherBin, ["run", "--app", appDir, "--data", dataDir, "--port", "0"], {
-      env: { ...process.env, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}` },
+      env: {
+        ...process.env,
+        PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
+        STILLFAIL_RUNNER: runnerBin,
+        STILLFAIL_NO_DISCOVERY: "1",
+        STILLFAIL_NO_DHT: "1",
+        STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}`,
+      },
       stdio: "ignore",
     });
     children.push(launcher);
