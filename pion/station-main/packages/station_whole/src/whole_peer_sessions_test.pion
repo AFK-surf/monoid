@@ -430,3 +430,66 @@ test "w17f2: URL percent encoding, profile share/withheld filter, monotonic ts, 
   let (ot3, l3) = ps_parse_opened_meta(base_codec::json_obj([("led", base_codec::json_bool(true)), ("for", base_codec::json_str("person"))]))
   wps_assert(ot3.is_none() && l3 == Some(true), "explicit led takes precedence over for")
 }
+
+fn wps_codex_cfg(id : String, kind : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str("codex")),
+    ("home", base_codec::json_str("homes/" + id)),
+    ("enabled", base_codec::json_bool(true)),
+    ("model", base_codec::json_str("gpt-6.2-astra")),
+    ("models", base_codec::json_arr([base_codec::json_str("gpt-6.1-terra"), base_codec::json_str("gpt-6.2-astra")])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str(kind)), ("key", base_codec::json_str("k"))])),
+  ])
+}
+
+test "tier models: a Free subscription naming a Pro model is not picked for it; a key or an unchecked one still is" {
+  let free_check = "{\"state\":\"ok\",\"plan\":\"free\",\"models\":[\"gpt-5.6-luna\",\"gpt-5.6-terra\",\"gpt-6-luna\"]}"
+  let pro_check = "{\"state\":\"ok\",\"plan\":\"pro\",\"models\":[\"gpt-6.1-terra\",\"gpt-6.2-astra\"]}"
+  let listed : Map[String, Array[String]] = Map::new()
+  listed.set("free-cx", ps_extract_check_json_models(free_check))
+  listed.set("pro-cx", ps_extract_check_json_models(pro_check))
+  let free = ps_parse_driver_profile(
+    wps_codex_cfg("free-cx", "subscription"),
+    "/data",
+    None,
+    extra_models=ps_extract_check_json_models(free_check),
+  )
+  wps_assert(free.models.length() == 3 && !free.models.contains("gpt-6.2-astra"), "Free runs its tier's models only")
+  wps_assert(free.model.is_none(), "Free drops its Pro default")
+  match ps_pick_profile_for_session_create(
+    [wps_codex_cfg("free-cx", "subscription"), wps_codex_cfg("pro-cx", "subscription")],
+    None,
+    "codex",
+    [],
+    "ws-home",
+    "ws-home",
+    Some("gpt-6.2-astra"),
+    "/data",
+    1000L,
+    status_models=listed,
+  ) {
+    Ok((pid, _, _)) => wps_assert(pid == "pro-cx", "gpt-6.2-astra goes to the Pro account, not " + pid)
+    Err(e) => panic("expected pro-cx for gpt-6.2-astra: " + e)
+  }
+  match ps_pick_profile_for_session_create(
+    [wps_codex_cfg("free-cx", "subscription")],
+    None,
+    "codex",
+    [],
+    "ws-home",
+    "ws-home",
+    Some("gpt-6.2-astra"),
+    "/data",
+    1000L,
+    status_models=listed,
+  ) {
+    Ok((pid, _, _)) => panic("a Free account alone must not be picked for gpt-6.2-astra, got " + pid)
+    Err(e) => wps_assert(e.contains("gpt-6.2-astra"), "refused naming the model: " + e)
+  }
+  // An API key's list says nothing of what it leaves out; a subscription not checked yet keeps what it names.
+  let key = ps_parse_driver_profile(wps_codex_cfg("key-cx", "api-provider"), "/data", None, extra_models=["gpt-6.2-sol"])
+  wps_assert(key.models.contains("gpt-6.2-astra") && key.model == Some("gpt-6.2-astra"), "API key keeps the models it names")
+  let unchecked = ps_parse_driver_profile(wps_codex_cfg("new-cx", "subscription"), "/data", None)
+  wps_assert(unchecked.models.length() == 2 && unchecked.model == Some("gpt-6.2-astra"), "unchecked subscription keeps the models it names")
+}

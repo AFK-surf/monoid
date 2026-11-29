@@ -1526,8 +1526,8 @@ pub fn ps_extract_check_json_models(check_json : String) -> Array[String] {
   out
 }
 
-/// Deduplicate & merge `config.json` `models` with `profile_status.check_json.models`
-/// 1:1 with Node `station/src/sessions/config.ts:139-147`.
+/// Deduplicate & merge `config.json` `models` (already `station_sessions::tier_named_models`-filtered) with
+/// `profile_status.check_json.models`, 1:1 with Node `station/src/sessions/config.ts` `hubConfig` `runs`.
 pub fn ps_merge_profile_models(cfg_models : Array[String], status_models : Array[String]) -> Array[String] {
   let out : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
@@ -1548,6 +1548,32 @@ pub fn ps_merge_profile_models(cfg_models : Array[String], status_models : Array
       seen.set(k, true)
       out.push(m)
     }
+  }
+  out
+}
+
+/// Each profile's `station_sessions::check_allowed_models` (what its check lets `config.json` name), for those listing any.
+fn ps_load_profile_status_allowed(st : station_store::Store) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let pid = ps_row_str(rows[i], "profile")
+        let cj = ps_row_str(rows[i], "check_json")
+        if pid.length() > 0 && cj.length() > 0 {
+          match base_codec::json_parse(cj) {
+            base_codec::JsonParseResult::Ok(j) => {
+              let ms = station_sessions::check_allowed_models(j)
+              if ms.length() > 0 {
+                out.set(pid, ms)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    Err(_) => ()
   }
   out
 }
@@ -1606,6 +1632,7 @@ pub fn ps_parse_driver_profile(
   data_dir : String,
   target_rt : Option[station_drivers::RuntimeKind],
   extra_models : Array[String] = [],
+  allowed_models : Array[String] = [],
 ) -> station_drivers::Profile {
   let id = match ps_str(prof, "id") { Some(s) => s, None => "" }
   let explicit_rt = match ps_str(prof, "runtime") {
@@ -1667,8 +1694,16 @@ pub fn ps_parse_driver_profile(
     None => ()
   }
   let withheld = ps_str_array(prof, "withheld")
-  let models = ps_merge_profile_models(ps_str_array(prof, "models"), extra_models)
-  let def_model = ps_trim_nonempty(prof, "model")
+  // A subscription runs only what its tier's check lists of the models it names (`hubConfig` 1:1).
+  let tier = station_sessions::tier_named_models(
+    station_drivers::access_kind_to_str(access_kind) == "subscription",
+    ps_str_array(prof, "models"),
+    ps_trim_nonempty(prof, "model"),
+    extra_models,
+    allowed_models,
+  )
+  let models = ps_merge_profile_models(tier.named, extra_models)
+  let def_model = tier.model
   let max_conc : Option[Int] = match ps_i64(prof, "maxConcurrentSessions") {
     Some(v) if v > 0L => Some(v.to_int())
     _ => None
@@ -1714,6 +1749,7 @@ pub fn ps_pick_profile_for_session_create(
   data_dir : String,
   now_ms : Int64,
   status_models : Map[String, Array[String]] = Map::new(),
+  status_allowed : Map[String, Array[String]] = Map::new(),
 ) -> Result[(String, Bool, Option[String]), String] {
   let rt_kind = match station_drivers::runtime_kind_from_str(runtime) {
     Some(rk) => rk
@@ -1734,7 +1770,8 @@ pub fn ps_pick_profile_for_session_create(
     let pj = profiles_json[i]
     let pid = match ps_str(pj, "id") { Some(s) => s, None => "" }
     let extra = match status_models.get(pid) { Some(ms) => ms, None => [] }
-    parsed.push(ps_parse_driver_profile(pj, data_dir, Some(rt_kind), extra_models=extra))
+    let allowed = match status_allowed.get(pid) { Some(ms) => ms, None => [] }
+    parsed.push(ps_parse_driver_profile(pj, data_dir, Some(rt_kind), extra_models=extra, allowed_models=allowed))
   }
   let ws_opt = if ws.length() > 0 { Some(ws) } else { None }
   let home_opt = if home_ws.length() > 0 { Some(home_ws) } else { None }
@@ -1884,6 +1921,7 @@ fn handle_session_create(
     None => []
   }
   let status_models = ps_load_profile_status_models(st)
+  let status_allowed = ps_load_profile_status_allowed(st)
   let (chosen_profile, profile_pinned, eff_model) = match ps_pick_profile_for_session_create(
     profiles_arr,
     req_profile,
@@ -1895,6 +1933,7 @@ fn handle_session_create(
     core.config.data_dir,
     now_ms,
     status_models=status_models,
+    status_allowed=status_allowed,
   ) {
     Ok(res) => res
     Err(e) => return PeerSessionRpcOutcome::Err(e)

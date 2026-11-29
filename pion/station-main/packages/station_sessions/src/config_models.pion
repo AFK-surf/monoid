@@ -448,6 +448,186 @@ pub fn few_models(
   out
 }
 
+// ── Subscription tier models (`station/src/sessions/config.ts` `hubConfig`, `accounts/index.ts` `allowedModels` 1:1) ──
+
+/// A model's base key without its context (`accounts/models.ts` `baseModelKey`: `claude-opus-5-5[1m]` is `claude-opus-5-5`).
+pub fn base_model_key(model : String) -> String {
+  let k = model_key(model)
+  for i in 0..<k.length() {
+    if k.code_unit_at(i) == 91 {
+      return k.slice(0, i)
+    }
+  }
+  k
+}
+
+fn index_of_from(hay : String, needle : String, from : Int) -> Int {
+  let n = needle.length()
+  let mut i = from
+  while i + n <= hay.length() {
+    if hay.slice(i, i + n) == needle {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+/// A Fusion lead as `devin.ts` `expandDevinFusion` names it: `splitDevinFusion("fusion-<raw>-sidekick-x").lead`, else `raw`.
+fn fusion_lead(raw_lead : String) -> String {
+  let s = ascii_lower_str(js_json::trim_js("fusion-" + raw_lead + "-sidekick-x"))
+  let at = index_of_from(s, "-sidekick-", 7)
+  if at < 0 {
+    return raw_lead
+  }
+  let raw = s.slice(7, at)
+  if raw.length() == 0 || s.length() - (at + 10) == 0 {
+    return raw_lead
+  }
+  let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+  for i in 0..<levels.length() {
+    let l = levels[i]
+    if raw.ends_with("-" + l) && raw.length() > l.length() + 1 {
+      return raw.slice(0, raw.length() - l.length() - 1)
+    }
+  }
+  raw
+}
+
+/// The models a profile's check (`profile_status.check_json`, parsed) found, trimmed and once each; empty when none listed.
+pub fn check_listed_models(check : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  match base_codec::json_get(check, "models") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => {
+            let t = js_json::trim_js(s)
+            if t.length() > 0 && !seen.contains(t) {
+              seen.set(t, true)
+              out.push(t)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The Devin Fusion pairs a check offers to tick (`devin.ts` `expandDevinFusion` over the check's `fusion`).
+pub fn expand_devin_fusion(check : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  let fusion = match base_codec::json_get(check, "fusion") {
+    Some(base_codec::Json::Obj(f)) => base_codec::Json::Obj(f)
+    _ => return out
+  }
+  let sides : Array[String] = []
+  match base_codec::json_get(fusion, "sides") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => sides.push(s)
+          _ => sides.push("")
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(fusion, "leads") {
+    Some(base_codec::Json::Obj(fields)) => {
+      for i in 0..<fields.length() {
+        let (raw_lead, idxs) = fields[i]
+        let lead = fusion_lead(raw_lead)
+        match idxs {
+          base_codec::Json::Arr(ns) => {
+            for j in 0..<ns.length() {
+              match ns[j] {
+                base_codec::Json::Num(d, _) => {
+                  let n = d.to_int()
+                  if n >= 0 && n < sides.length() && n.to_double() == d && sides[n].length() > 0 {
+                    let m = "fusion-" + lead + "-sidekick-" + sides[n]
+                    let mut has = false
+                    for k in 0..<out.length() {
+                      if out[k] == m {
+                        has = true
+                        break
+                      }
+                    }
+                    if !has {
+                      out.push(m)
+                    }
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The models a check lets `config.json` name (`allowedModels`): those it found, then the Fusion pairs it offers;
+/// empty when it listed none.
+pub fn check_allowed_models(check : base_codec::Json) -> Array[String] {
+  let listed = check_listed_models(check)
+  if listed.length() == 0 {
+    return listed
+  }
+  let fusion = expand_devin_fusion(check)
+  for i in 0..<fusion.length() {
+    listed.push(fusion[i])
+  }
+  listed
+}
+
+/// What a profile names in `config.json` that it runs, and its own default.
+pub struct TierNamed {
+  pub named : Array[String]
+  pub model : Option[String]
+}
+
+/// A subscription's check lists what its account's tier runs now (Free or Pro): a model `config.json` names that the
+/// tier does not run (named before a downgrade), and a default naming one, are left out, or the pool picks the account
+/// for it and its start fails. Only a subscription whose check listed models (`listed` not empty) is filtered: an API
+/// key's or gateway's list, or none yet (not checked, or the check failed), says nothing of what it leaves out.
+/// `allowed`: `check_allowed_models` (the listed ones and opt-in Fusion pairs), kept when named.
+pub fn tier_named_models(
+  subscription : Bool,
+  named : Array[String],
+  model : Option[String],
+  listed : Array[String],
+  allowed : Array[String],
+) -> TierNamed {
+  if !subscription || listed.length() == 0 {
+    return TierNamed::{ named: named, model: model }
+  }
+  let offered : Map[String, Bool] = Map::new()
+  let src = if allowed.length() > 0 { allowed } else { listed }
+  for i in 0..<src.length() {
+    offered.set(base_model_key(src[i]), true)
+  }
+  let kept : Array[String] = []
+  for i in 0..<named.length() {
+    if offered.contains(base_model_key(named[i])) {
+      kept.push(named[i])
+    }
+  }
+  let own = match model {
+    Some(m) => if offered.contains(base_model_key(m)) { Some(m) } else { None }
+    None => None
+  }
+  TierNamed::{ named: kept, model: own }
+}
+
 // ── Selection intent parsing (`station/src/sessions/selection-intent.ts` 1:1) ──
 
 pub struct SelectionIntentAnswer {

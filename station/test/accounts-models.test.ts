@@ -2,7 +2,7 @@
 // unchecked once.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lineOf, newerOf, seesImages, VISION, uncheckOutdated } from "../src/accounts/models.ts";
+import { baseModelKey, lineOf, newerOf, seesImages, VISION, uncheckOutdated } from "../src/accounts/models.ts";
 import { modelKey } from "./reference/usage.ts";
 
 test("a model that reads images is known however it is spelled; one that was not checked is not", () => {
@@ -95,4 +95,10 @@ test("outdated models are unchecked once, each replaced by the newest of its lin
   assert.equal(raw.profiles[0].model, "claude-fable-5-2");
   assert.deepEqual(raw.connects.map((c: any) => c.bind.model), ["claude-fable-5-2", "gpt-5.6-terra"]);
   assert.deepEqual([...unchecked].sort(), ["claude-fable-5-1", "claude-haiku-4-5", "claude-opus-4-6", "gpt-5.6-terra", "gpt-6-sol"]);
+});
+
+test("a model's base key leaves out its context, however it is spelled", () => {
+  assert.equal(baseModelKey("claude-opus-5-5[1m]"), "claude-opus-5-5");
+  assert.equal(baseModelKey("anthropic/claude-opus-5.5"), "claude-opus-5-5");
+  assert.equal(baseModelKey("gpt-6.2-astra"), "gpt-6.2-astra");
 });

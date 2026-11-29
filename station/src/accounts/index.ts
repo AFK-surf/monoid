@@ -478,7 +478,7 @@ export class Accounts {
     const raw = this.deps.config.raw();
     const made = this.settingsMade;
     if (made !== null && made.raw === raw && made.checks === this.checksChanged) return made.settings;
-    const settings = hubConfig(raw, this.deps.data, this.found);
+    const settings = hubConfig(raw, this.deps.data, this.found, this.allowedModels);
     this.settingsMade = { raw, checks: this.checksChanged, settings };
     return settings;
   }
@@ -488,11 +488,18 @@ export class Accounts {
   profiles(): Profile[] {
     return this.settings().profiles;
   }
-  /// Counts the changes of `checks` (what `found` reads), for `profiles`.
+  /// Counts the changes of `checks` (what `found` and `allowedModels` read), for `profiles`.
   private checksChanged = 0;
 
   /// The models profile `id`'s last check found (null: none listed), which it runs besides those config.json names.
   readonly found = (id: string): readonly string[] | null => this.checks.get(id)?.models ?? null;
+
+  /// The models profile `id`'s last check lets config.json name (null: none listed): those it found and the Devin Fusion
+  /// combinations it offers to tick, which are not run unless named.
+  readonly allowedModels = (id: string): readonly string[] | null => {
+    const c = this.checks.get(id);
+    return c?.models ? [...c.models, ...expandDevinFusion(c.fusion)] : null;
+  };
 
   private profile(id: string): Profile | undefined {
     return this.profiles().find((p) => p.id === id);
@@ -1385,13 +1392,9 @@ export class Accounts {
   /// (`outdatedUnchecked`), so one checked again by hand stays. Worked out at the start and again as a check finds other
   /// models (a newer one offered, an old one gone).
   private async uncheckOutdated(): Promise<void> {
-    const found = (id: string) => {
-      const c = this.checks.get(id);
-      return c?.models ? [...c.models, ...expandDevinFusion(c.fusion)] : null;
-    };
     const unchecked = (raw: Json) => {
       const done = new Set<string>(Array.isArray(raw?.outdatedUnchecked) ? raw.outdatedUnchecked.filter((k: unknown) => typeof k === "string") : []);
-      const { changes, unchecked } = uncheckOutdated(raw, found, done);
+      const { changes, unchecked } = uncheckOutdated(raw, this.allowedModels, done);
       return { changes, now: [...new Set([...done, ...unchecked])].sort() };
     };
     // Worked out on a copy first: config.json is written only when something changes.
@@ -1464,10 +1467,12 @@ export class Accounts {
     if (check.state === "login" && before?.state !== "login") this.lost(id, before, forced);
     else if (check.state === "ok" && before?.state !== "ok") this.deps.loginBack?.(id);
     const foundBefore = this.found(id);
+    const allowedBefore = this.allowedModels(id);
     this.checks.set(id, check);
-    // The hub's config takes only the models a check found (`found`): a check that found the same keeps it, as one
-    // stamped anew on every round made every profile's config again for each overview and pick (0.1.11070).
-    if (!sameModels(foundBefore, this.found(id))) this.checksChanged++;
+    // The hub's config takes only the models a check found (`found`) and lets it name (`allowedModels`): a check that
+    // found the same keeps it, as one stamped anew on every round made every profile's config again for each overview
+    // and pick (0.1.11070).
+    if (!sameModels(foundBefore, this.found(id)) || !sameModels(allowedBefore, this.allowedModels(id))) this.checksChanged++;
     this.deps.store.setProfileCheck(id, check);
     // Other models found: one may now replace one the profile names.
     if (
@@ -1977,10 +1982,18 @@ export class Accounts {
     this.#keepQuota(id, read);
     if (before?.state === "blocked" && read.state === "ok") this.deps.loginBack?.(id);
     this.changed();
+    // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
+    // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`).
+    const planChanged = accessKind(profile) === "subscription" && read.state === "ok" && tierChanged(read.plan, before?.plan ?? this.checks.get(id)?.plan);
     // Its login found over: its check says so, and the pool passes it over (as a Console or Kimi sign-in refused).
     if (profile.runtime === "codex" && accessKind(profile) === "subscription") {
       if (refused) this.codexLogin(id, true);
-      else if (read.state === "ok") this.codexLogin(id, false);
+      else if (read.state === "ok") {
+        this.codexLogin(id, false);
+        if (planChanged) this.background.spawn(() => this.check(id).catch(() => undefined));
+      }
+    } else if (planChanged && !signedOut) {
+      this.background.spawn(() => this.check(id).catch(() => undefined));
     } else if (signedOut && this.checks.get(id)?.state !== "login") {
       // Checked before this answers (asked again with its login renewed), so a host lending it says it signed out with
       // the allowance that found it so, never `ok` from before (share/index.ts `share.status`).
@@ -2843,6 +2856,13 @@ export function checkLabel(d: Json, lang: Lang): string {
 
 /// The id of the option a check picked, null when it failed.
 const pickedOf = (d: Json): string | null => (typeof d?.result?.selected === "string" ? d.result.selected : null);
+
+/// Whether an allowance's plan names another tier than the one known before (case and spaces aside); none known on
+/// either side is no change.
+function tierChanged(now: string | undefined, was: string | undefined): boolean {
+  const norm = (plan: string | undefined) => (typeof plan === "string" ? plan.trim().toLowerCase() : "");
+  return norm(now) !== "" && norm(was) !== "" && norm(now) !== norm(was);
+}
 
 /// Whether two lists of found models are the same, in order (`Accounts.found`).
 function sameModels(a: readonly string[] | null, b: readonly string[] | null): boolean {

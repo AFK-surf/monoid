@@ -1095,3 +1095,71 @@ test "a left Claude runtime session's temporary files go only long after it was 
   expect(!left_tmp_droppable("claude", false, false, true, false, left, now), "current kept")
   expect(!left_tmp_droppable("claude", false, false, false, true, left, now), "in use elsewhere kept")
 }
+
+fn tier_join(xs : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<xs.length() {
+    if i > 0 {
+      sb.write_string("|")
+    }
+    sb.write_string(xs[i])
+  }
+  sb.to_string()
+}
+
+fn tier_opt(o : Option[String]) -> String {
+  match o {
+    Some(s) => "Some(" + s + ")"
+    None => "None"
+  }
+}
+
+fn tier_check(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad check json: " + e)
+  }
+}
+
+test "tier models: a Free subscription drops Pro models it names and its default, keeping context variants" {
+  let free = ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-6-luna"]
+  let t = tier_named_models(true, ["gpt-6.1-terra", "gpt-6.2-astra"], Some("gpt-6.2-astra"), free, free)
+  expect(t.named.length() == 0, "Free drops the Pro models it names")
+  expect(tier_opt(t.model) == "None", "Free drops its Pro default")
+  let pro = ["gpt-6.1-terra", "gpt-6.2-astra"]
+  let p = tier_named_models(true, ["gpt-6.2-astra"], Some("gpt-6.2-astra"), pro, pro)
+  expect(tier_join(p.named) == tier_join(["gpt-6.2-astra"]), "p.named")
+  expect(tier_opt(p.model) == tier_opt(Some("gpt-6.2-astra")), "p.model")
+  let claude = ["claude-opus-5-5", "claude-sonnet-5-5"]
+  let c = tier_named_models(true, ["claude-opus-5-5[1m]", "claude-fable-5-2"], None, claude, claude)
+  expect(tier_join(c.named) == tier_join(["claude-opus-5-5[1m]"]), "c.named")
+  expect(base_model_key("anthropic/claude-opus-5.5[1m]") == "claude-opus-5-5", "base_model_key(anthropic/claude-opus-5.")
+}
+
+test "tier models: an API key, a gateway, or a subscription not yet checked keeps every model it names" {
+  let named = ["gpt-6.2-astra", "custom-preview-model"]
+  let key = tier_named_models(false, named, Some("custom-preview-model"), ["gpt-6.2-sol"], ["gpt-6.2-sol"])
+  expect(tier_join(key.named) == tier_join(named), "key.named")
+  expect(tier_opt(key.model) == tier_opt(Some("custom-preview-model")), "key.model")
+  let unchecked = tier_named_models(true, named, Some("gpt-6.2-astra"), [], [])
+  expect(tier_join(unchecked.named) == tier_join(named), "unchecked.named")
+  expect(tier_opt(unchecked.model) == tier_opt(Some("gpt-6.2-astra")), "unchecked.model")
+}
+
+test "tier models: Devin Fusion pairs a check offers stay when named, not otherwise" {
+  let check = tier_check(
+    "{\"models\":[\"gpt-6-sol\"],\"fusion\":{\"leads\":{\"gpt-6-sol-high\":[0,0],\"claude-opus-5-5\":[1,7,0.5]},\"sides\":[\"swe-2-medium\",\"swe-2-high\"]}}",
+  )
+  expect(tier_join(expand_devin_fusion(check)) == tier_join(["fusion-gpt-6-sol-sidekick-swe-2-medium", "fusion-claude-opus-5-5-sidekick-swe-2-high"]), "expand_devin_fusion(check)")
+  let allowed = check_allowed_models(check)
+  expect(allowed.length() == 3, "allowed is listed plus fusion pairs")
+  let t = tier_named_models(
+    true,
+    ["fusion-gpt-6-sol-sidekick-swe-2-medium", "fusion-removed-combo"],
+    None,
+    check_listed_models(check),
+    allowed,
+  )
+  expect(tier_join(t.named) == tier_join(["fusion-gpt-6-sol-sidekick-swe-2-medium"]), "t.named")
+  expect(check_allowed_models(tier_check("{\"models\":null,\"fusion\":{\"leads\":{\"a\":[0]},\"sides\":[\"b\"]}}")).length() == 0, "no listed models allows nothing")
+}

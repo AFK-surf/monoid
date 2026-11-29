@@ -1799,6 +1799,60 @@ test("Claude askQuota strips recheck, triggers check once when ok, and recovers 
   }
 });
 
+test("a subscription's plan going Pro to Free and back is checked again, its tier's models followed without editing config.json", async () => {
+  const data = temp("plan-tier");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "cx", runtime: "codex", home: "homes/cx", access: { kind: "subscription" }, model: "gpt-6.2-astra", models: ["gpt-6.1-terra", "gpt-6.2-astra"] }],
+    connects: [],
+  }));
+  let tier: "pro" | "free" = "pro";
+  let checks = 0;
+  const t = await rig({
+    data,
+    // (a sign-in's file can say "pro" a while after the account went Free: the model list is what tells)
+    check: async () => {
+      checks++;
+      return tier === "pro"
+        ? { state: "ok", detail: "pro", plan: "pro", models: ["gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-luna"], checkedAt: 1 }
+        : { state: "ok", detail: "free", plan: "pro", models: ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-6-luna"], checkedAt: 2 };
+    },
+    readQuota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0, plan: tier }),
+  });
+  try {
+    await t.accounts.check("cx");
+    await until(() => t.accounts.health("cx").quota?.plan === "pro", "the first allowance read");
+    await settle();
+    assert.equal(checks, 1);
+    assert.deepEqual(t.profile("cx")?.models, ["gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-luna"]);
+    assert.equal(t.profile("cx")?.model, "gpt-6.2-astra");
+
+    tier = "free";
+    await t.accounts.refreshQuota("cx");
+    await until(() => checks === 2, "the plan's change checks it again");
+    await settle();
+    assert.deepEqual(t.profile("cx")?.models, ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-6-luna"]);
+    assert.deepEqual(t.profile("cx")?.named, []);
+    assert.equal(t.profile("cx")?.model, undefined);
+    // config.json keeps what was named, for the tier to come back to.
+    await t.config.written();
+    assert.deepEqual(JSON.parse(readFileSync(t.path, "utf8")).profiles[0].models, ["gpt-6.1-terra", "gpt-6.2-astra"]);
+
+    // The same plan again checks nothing.
+    await t.accounts.refreshQuota("cx");
+    await settle();
+    assert.equal(checks, 2);
+
+    tier = "pro";
+    await t.accounts.refreshQuota("cx");
+    await until(() => checks === 3, "back to Pro checks it again");
+    await settle();
+    assert.deepEqual(t.profile("cx")?.named, ["gpt-6.1-terra", "gpt-6.2-astra"]);
+    assert.equal(t.profile("cx")?.model, "gpt-6.2-astra");
+  } finally {
+    await t.close();
+  }
+});
+
 test("the profiles are made once until the config or a profile's check changes", async () => {
   let models: string[] = [];
   const r = await rig({ check: async () => ({ state: "ok", detail: "fake", models, checkedAt: Date.now() }) });

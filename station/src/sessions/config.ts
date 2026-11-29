@@ -8,6 +8,7 @@ import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
 import { runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
 import { profileRuntimes, profileService, type Runtime } from "../agents/profiles.ts";
+import { baseModelKey } from "../accounts/models.ts";
 import { modelKey } from "../read/usage.ts";
 import { tr, type Lang } from "../ops/i18n.ts";
 
@@ -117,15 +118,21 @@ const machineName = (name: string | undefined) => name?.replace(/（本机）$| 
 /// config.json (parsed) as the hub reads it: parse_config's defaults and derivations, without its checks (the config
 /// module refuses a config that does not pass them before anything reads it). `found`: the models a profile's last check
 /// found (accounts/index.ts), which it runs besides those config.json names; none for one that runs no runtime (a
-/// provider of the automatic decisions alone: its models are not chat models).
-export function hubConfig(raw: any, dataDir: string, found: (id: string) => readonly string[] | null = () => null): HubConfig {
+/// provider of the automatic decisions alone: its models are not chat models). `allowed`: the models that check lets
+/// config.json name (`found` and opt-in ones such as Devin Fusion combinations, accounts/index.ts `allowedModels`).
+export function hubConfig(
+  raw: any,
+  dataDir: string,
+  found: (id: string) => readonly string[] | null = () => null,
+  allowed: (id: string) => readonly string[] | null = found,
+): HubConfig {
   const disabledRuntimes: Runtime[] = Array.isArray(raw?.disabledRuntimes)
     ? [...new Set<Runtime>(raw.disabledRuntimes.map((r: unknown) => runtimeKind(r)).filter((r: Runtime | undefined): r is Runtime => r !== undefined))]
     : [];
   const disabledSet = new Set<Runtime>(disabledRuntimes);
   const profiles: Profile[] = (Array.isArray(raw?.profiles) ? raw.profiles : []).map((p: any): Profile => {
     const seen = new Set<string>();
-    const models = (Array.isArray(p.models) ? p.models : [])
+    const models: string[] = (Array.isArray(p.models) ? p.models : [])
       .map((m: unknown) => String(m).trim())
       .filter((m: string) => m !== "" && !seen.has(m) && (seen.add(m), true));
     const base: RuntimeProfile = { ...p, home: under(dataDir, String(p.home ?? "")) };
@@ -143,10 +150,22 @@ export function hubConfig(raw: any, dataDir: string, found: (id: string) => read
     const runtimes = allRuntimes.filter((r) => !disabledSet.has(r));
     const service = profileService(base);
     if (allRuntimes[0] === undefined) delete base.runtime;
-    const runs = [...models];
+    const listed = allRuntimes.length > 0 ? found(String(p.id)) : null;
+    // A subscription's check lists what its account's tier runs now (Free or Pro): a model config.json names that the
+    // tier does not run (named before a downgrade) is left out, or the pool picks the account for it and its start
+    // fails. Only a check that listed models says so: an API key's or gateway's list, or none yet (not checked, or the
+    // check failed), says nothing of what it leaves out, so those still run every model named.
+    const subscription = p.access !== null && typeof p.access === "object" && p.access.kind === "subscription";
+    const offered =
+      subscription && listed !== null && listed.length > 0 ? new Set((allowed(String(p.id)) ?? listed).map(baseModelKey)) : null;
+    const named = offered === null ? models : models.filter((m) => offered.has(baseModelKey(m)));
+    // Its own default too: a session started without a model would otherwise ask the tier for it.
+    const model = nonEmpty(p.model);
+    const ownModel = model !== undefined && offered !== null && !offered.has(baseModelKey(model)) ? undefined : model;
+    const runs = [...named];
     if (allRuntimes.length > 0) {
-      const has = new Set(models.map(modelKey));
-      for (const m of found(String(p.id)) ?? []) {
+      const has = new Set(named.map(modelKey));
+      for (const m of listed ?? []) {
         if (m === "" || has.has(modelKey(m))) continue;
         has.add(modelKey(m));
         runs.push(m);
@@ -160,8 +179,8 @@ export function hubConfig(raw: any, dataDir: string, found: (id: string) => read
       ...(service !== undefined ? { service } : {}),
       runtimes,
       models: runs,
-      named: models,
-      model: nonEmpty(p.model),
+      named,
+      model: ownModel,
       backgroundOnMessage: p.backgroundOnMessage !== false,
       enabled: p.enabled !== false,
       ...(Array.isArray(p.withheld) ? { withheld: p.withheld.filter((w: unknown): w is string => typeof w === "string" && w !== "") } : {}),

@@ -15,6 +15,9 @@ function split(model: string): [string, string] {
   return at >= 0 ? [k.slice(0, at), k.slice(at)] : [k, ""];
 }
 
+/// A model's base key without its context suffix (`claude-opus-5-5[1m]` is `claude-opus-5-5`).
+export const baseModelKey = (model: string): string => split(model)[0];
+
 /// A model's line and its version in it, from its key: the words of its name without their numbers, and those numbers
 /// (claude-fable-5-1 is claude-fable 5.1, claude-3-5-sonnet claude-sonnet 3.5, gpt-6.1-sol gpt-sol 6.1, kimi-k3 kimi-k
 /// 3). A snapshot's stamp at its end (deepseek-v4-flash-0731; read/usage.ts modelKey takes off a full date) is neither,
