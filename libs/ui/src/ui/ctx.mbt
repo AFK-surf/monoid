@@ -327,6 +327,8 @@ pub struct Ctx {
   mut dt : Double
   mut last_now : Double
   mut frame_no : Int
+  /// pixels decoded on the UI thread for animated GIF catch-up during this frame (gif.mbt)
+  mut gif_pixels_spent : Int
   /// how much smaller words are drawn where they are now (Ctx::words_smaller: 1 none), times the system's size
   mut words_k : Double
   /// the build's number (frame_body's passes, over every frame, counted over the program: app.mbt builds_made): what is
@@ -749,6 +751,7 @@ fn Ctx::new() -> Ctx {
     dt: 16.0,
     last_now: -1.0,
     frame_no: 0,
+    gif_pixels_spent: 0,
     words_k: 1.0,
     build_no: 0,
     sideways_depth: 0,

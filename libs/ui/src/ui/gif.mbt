@@ -42,6 +42,16 @@ let gif_moving_budget : Ref[Int] = Ref(gif_moving_most)
 let gif_streaming_frame_most : Int = 4_000_000
 
 ///|
+/// Per-frame UI-thread pixel decode budget for animated GIF catch-up (pixels decoded per frame across all GIFs drawn
+/// that frame). Keeps large GIFs from stalling a frame when jumping mid-loop or resuming after eviction while
+/// guaranteeing at least one non-skipped frame decodes per paint. Bypassed during deterministic snapshots (`shooting`).
+let gif_frame_pixel_budget_most : Int = 2_000_000
+
+///|
+/// gif_frame_pixel_budget_most, but where a test says less (<= 0 disables the cap).
+let gif_frame_pixel_budget : Ref[Int] = Ref(gif_frame_pixel_budget_most)
+
+///|
 /// Whether `data` is a GIF (its signature).
 pub fn is_gif(data : Bytes) -> Bool {
   data.length() >= 6 &&
@@ -170,16 +180,87 @@ fn gif_delays(data : Bytes, start : Int) -> Array[Double] {
 }
 
 ///|
-/// A GIF's frames decoded one at a time, in order, onto its canvas: after `next`, the canvas is the frame it decoded as
-/// the screen shows it (RGBA, premultiplied = straight since GIF alpha is binary 0/255, rows from the top). What a
-/// frame leaves once shown (its disposal) is done as the next one is decoded. Its tables and buffers are made once and
-/// kept from frame to frame.
+/// Scans every frame of GIF `data` from `start` without LZW decoding: delays (ms), each image descriptor's byte offset,
+/// its disposal method, its transparent index (-1: none), and whether its disposal unconditionally clears the entire
+/// `w` × `h` canvas (`disposal == 2 && fx == 0 && fy == 0 && fw >= w && fh >= h`).
+fn gif_scan_frames(
+  data : Bytes,
+  start : Int,
+  w : Int,
+  h : Int,
+) -> (Array[Double], Array[Int], Array[Byte], Array[Int], Array[Bool]) {
+  let delays : Array[Double] = []
+  let img_at : Array[Int] = []
+  let disposals : Array[Byte] = []
+  let transparents : Array[Int] = []
+  let clears_canvas : Array[Bool] = []
+  let mut delay = 0.0
+  let mut disposal = 0
+  let mut transparent = -1
+  gif_blocks(
+    data,
+    start,
+    fn(at) {
+      if gif_u8(data, at) == 0xF9 && gif_u8(data, at + 1) >= 4 {
+        let f = gif_u8(data, at + 2)
+        disposal = (f >> 2) & 7
+        delay = (gif_u8(data, at + 3) | (gif_u8(data, at + 4) << 8)).to_double() * 10.0
+        transparent = if (f & 1) != 0 { gif_u8(data, at + 5) } else { -1 }
+      }
+    },
+    fn(at) {
+      let fx = gif_u8(data, at + 1) | (gif_u8(data, at + 2) << 8)
+      let fy = gif_u8(data, at + 3) | (gif_u8(data, at + 4) << 8)
+      let fw = gif_u8(data, at + 5) | (gif_u8(data, at + 6) << 8)
+      let fh = gif_u8(data, at + 7) | (gif_u8(data, at + 8) << 8)
+      delays.push(if delay < 20.0 { gif_least_ms } else { delay })
+      img_at.push(at)
+      disposals.push(disposal.to_byte())
+      transparents.push(transparent)
+      clears_canvas.push(disposal == 2 && fx == 0 && fy == 0 && fw >= w && fh >= h)
+      delay = 0.0
+      disposal = 0
+      transparent = -1
+    },
+  )
+  (delays, img_at, disposals, transparents, clears_canvas)
+}
+
+///|
+/// Writes the 16-byte `MBRAWPRE` header (`"MBRAWPRE"` + LE u32 `w` + LE u32 `h`) into bytes `0..16` of `buf`.
+fn gif_write_raw_header(buf : FixedArray[Byte], w : Int, h : Int) -> Unit {
+  buf[0] = b'M'
+  buf[1] = b'B'
+  buf[2] = b'R'
+  buf[3] = b'A'
+  buf[4] = b'W'
+  buf[5] = b'P'
+  buf[6] = b'R'
+  buf[7] = b'E'
+  buf[8] = (w & 0xFF).to_byte()
+  buf[9] = ((w >> 8) & 0xFF).to_byte()
+  buf[10] = ((w >> 16) & 0xFF).to_byte()
+  buf[11] = ((w >> 24) & 0xFF).to_byte()
+  buf[12] = (h & 0xFF).to_byte()
+  buf[13] = ((h >> 8) & 0xFF).to_byte()
+  buf[14] = ((h >> 16) & 0xFF).to_byte()
+  buf[15] = ((h >> 24) & 0xFF).to_byte()
+}
+
+///|
+/// A GIF's frames decoded one at a time, in order, onto its canvas: after `next` or `decode_frame`, the canvas (starting
+/// at `header_off`) is the frame it decoded as the screen shows it (RGBA, premultiplied = straight since GIF alpha is
+/// binary 0/255, rows from the top). When `header_off == 16`, bytes `0..16` hold the `MBRAWPRE` wire header so frame
+/// packing is a single `canvas.copy()` with no redundant zero-fill. What a frame leaves once shown (its disposal) is
+/// done as the next one is decoded. Its tables and buffers are made once and kept from frame to frame.
 priv struct GifDecoder {
   data : Bytes
   w : Int
   h : Int
   /// where its blocks start (past its global colour table)
   start : Int
+  /// byte offset of pixel 0 in `canvas` (16 when carrying an in-place `MBRAWPRE` header, else 0)
+  header_off : Int
   /// its global colour table, pre-split into R/G/B byte channels (length 256, `global_len` valid entries)
   global_r : FixedArray[Byte]
   global_g : FixedArray[Byte]
@@ -216,7 +297,7 @@ priv struct GifDecoder {
 
 ///|
 /// A decoder of GIF `data`, whose screen is `w` by `h` and blocks start at `start` (gif_screen's), at its first frame.
-fn GifDecoder::new(data : Bytes, w : Int, h : Int, start : Int) -> GifDecoder {
+fn GifDecoder::new(data : Bytes, w : Int, h : Int, start : Int, raw_header? : Bool = false) -> GifDecoder {
   let global_len = (start - 13) / 3
   let global_r = FixedArray::make(256, b'\x00')
   let global_g = FixedArray::make(256, b'\x00')
@@ -226,11 +307,17 @@ fn GifDecoder::new(data : Bytes, w : Int, h : Int, start : Int) -> GifDecoder {
     global_g[k] = gif_u8(data, 13 + 3 * k + 1).to_byte()
     global_b[k] = gif_u8(data, 13 + 3 * k + 2).to_byte()
   }
+  let header_off = if raw_header && w <= 16384 && h <= 16384 { 16 } else { 0 }
+  let canvas = FixedArray::make(header_off + w * h * 4, b'\x00')
+  if header_off == 16 {
+    gif_write_raw_header(canvas, w, h)
+  }
   {
     data,
     w,
     h,
     start,
+    header_off,
     global_r,
     global_g,
     global_b,
@@ -238,7 +325,7 @@ fn GifDecoder::new(data : Bytes, w : Int, h : Int, start : Int) -> GifDecoder {
     local_r: FixedArray::make(256, b'\x00'),
     local_g: FixedArray::make(256, b'\x00'),
     local_b: FixedArray::make(256, b'\x00'),
-    canvas: FixedArray::make(w * h * 4, b'\x00'),
+    canvas,
     was: FixedArray::make(0, b'\x00'),
     at: start,
     decoded: 0,
@@ -257,9 +344,18 @@ fn GifDecoder::new(data : Bytes, w : Int, h : Int, start : Int) -> GifDecoder {
 }
 
 ///|
+/// Clears every pixel of `self.canvas` to zero while preserving its in-place `MBRAWPRE` header when present.
+fn GifDecoder::clear_canvas(self : GifDecoder) -> Unit {
+  self.canvas.fill(b'\x00')
+  if self.header_off == 16 {
+    gif_write_raw_header(self.canvas, self.w, self.h)
+  }
+}
+
+///|
 /// Back at the first frame, the canvas empty: to decode a frame before the one it is at.
 fn GifDecoder::restart(self : GifDecoder) -> Unit {
-  self.canvas.fill(b'\x00')
+  self.clear_canvas()
   self.at = self.start
   self.decoded = 0
   self.transparent = -1
@@ -268,20 +364,20 @@ fn GifDecoder::restart(self : GifDecoder) -> Unit {
 }
 
 ///|
-/// The next frame decoded onto the canvas, after what the one before it leaves is done; false where there is none (its
-/// trailer, a block it does not know, or its end: as many as gif_frame_count, by the same walk).
-fn GifDecoder::next(self : GifDecoder) -> Bool {
+/// Applies whatever disposal the previously decoded frame left pending (`leaves == 2` or `3`) and clears `leaves`.
+fn GifDecoder::apply_leaves(self : GifDecoder) -> Unit {
   let w = self.w
   if self.leaves == 2 {
     let y_end = imin(self.ly + self.lh, self.h)
     let x_end = imin(self.lx + self.lw, w)
     if self.lx < x_end && self.ly < y_end {
       if self.lx == 0 && x_end == w && self.ly == 0 && y_end == self.h {
-        self.canvas.fill(b'\x00')
+        self.clear_canvas()
       } else {
         let span = (x_end - self.lx) * 4
+        let header_off = self.header_off
         for y in self.ly..<y_end {
-          let base = (y * w + self.lx) * 4
+          let base = header_off + (y * w + self.lx) * 4
           for i in 0..<span {
             self.canvas.unsafe_set(base + i, b'\x00')
           }
@@ -292,6 +388,25 @@ fn GifDecoder::next(self : GifDecoder) -> Bool {
     self.was.blit_to(self.canvas, len=self.canvas.length())
   }
   self.leaves = 0
+}
+
+///|
+/// Decodes the image descriptor at byte offset `at` directly using its pre-scanned `disposal` and `transparent` index.
+fn GifDecoder::decode_frame(self : GifDecoder, at : Int, disposal : Int, transparent : Int) -> Unit {
+  self.apply_leaves()
+  self.disposal = disposal
+  self.transparent = transparent
+  self.draw(at)
+  self.decoded = self.decoded + 1
+  self.transparent = -1
+  self.disposal = 0
+}
+
+///|
+/// The next frame decoded onto the canvas, after what the one before it leaves is done; false where there is none (its
+/// trailer, a block it does not know, or its end: as many as gif_frame_count, by the same walk).
+fn GifDecoder::next(self : GifDecoder) -> Bool {
+  self.apply_leaves()
   let data = self.data
   while self.at < data.length() {
     let p = self.at
@@ -398,7 +513,7 @@ fn GifDecoder::lzw_draw(
   if min_code < 2 || min_code > 11 || fw <= 0 || fh <= 0 {
     return
   }
-  let (w, h, canvas, transparent) = (self.w, self.h, self.canvas, self.transparent)
+  let (w, h, canvas, transparent, header_off) = (self.w, self.h, self.canvas, self.transparent, self.header_off)
   let (prefix, suffix, first, stack) = (self.prefix, self.suffix, self.first, self.stack)
   let clear = 1 << min_code
   let end = clear + 1
@@ -413,7 +528,7 @@ fn GifDecoder::lzw_draw(
   let mut next = end + 1
   let mut prev = -1
   let mut bits = 0
-  let mut acc = 0
+  let mut acc : UInt64 = 0UL
   // where its data is read: the next byte, and how many are left of the sub-block it is in
   let mut q = p + 1
   let mut left = 0
@@ -424,13 +539,24 @@ fn GifDecoder::lzw_draw(
   let mut x = 0
   let across = if fx < w { imin(fw, w - fx) } else { 0 }
   let mut o = if !interlaced {
-    if fy < h { (fy * w + fx) * 4 } else { -1 }
+    if fy < h { header_off + (fy * w + fx) * 4 } else { -1 }
   } else {
     let y = fy + rows[0]
-    if y < h { (y * w + fx) * 4 } else { -1 }
+    if y < h { header_off + (y * w + fx) * 4 } else { -1 }
   }
   while r < fh {
     while bits < size {
+      if left >= 4 && q + 4 <= n && bits <= 32 {
+        let b0 = data.unsafe_get(q).to_uint64()
+        let b1 = data.unsafe_get(q + 1).to_uint64()
+        let b2 = data.unsafe_get(q + 2).to_uint64()
+        let b3 = data.unsafe_get(q + 3).to_uint64()
+        acc = acc | ((b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) << bits)
+        q = q + 4
+        left = left - 4
+        bits = bits + 32
+        break
+      }
       if left == 0 {
         if q >= n || data.unsafe_get(q) == b'\x00' {
           return
@@ -441,15 +567,46 @@ fn GifDecoder::lzw_draw(
       if q >= n {
         return
       }
-      acc = acc | (data.unsafe_get(q).to_int() << bits)
+      acc = acc | (data.unsafe_get(q).to_uint64() << bits)
       q = q + 1
       left = left - 1
       bits = bits + 8
     }
     while bits >= size && r < fh {
-      let code = acc & mask
+      let code = acc.to_int() & mask
       acc = acc >> size
       bits = bits - size
+      if code < clear {
+        if o >= 0 && x < across && code != transparent && code < colours {
+          let k = o + x * 4
+          canvas.unsafe_set(k, tr.unsafe_get(code))
+          canvas.unsafe_set(k + 1, tg.unsafe_get(code))
+          canvas.unsafe_set(k + 2, tb.unsafe_get(code))
+          canvas.unsafe_set(k + 3, b'\xFF')
+        }
+        x = x + 1
+        if x == fw {
+          x = 0
+          r = r + 1
+          if r < fh {
+            let y = if !interlaced { fy + r } else { fy + rows[r] }
+            o = if y < h { header_off + (y * w + fx) * 4 } else { -1 }
+          }
+        }
+        if prev >= 0 && next < 4096 {
+          prefix.unsafe_set(next, prev)
+          suffix.unsafe_set(next, code)
+          first.unsafe_set(next, first.unsafe_get(prev))
+          next = next + 1
+          if next == max_next && size < 12 {
+            size = size + 1
+            mask = (1 << size) - 1
+            max_next = 1 << size
+          }
+        }
+        prev = code
+        continue
+      }
       if code == clear {
         size = min_code + 1
         mask = (1 << size) - 1
@@ -519,7 +676,7 @@ fn GifDecoder::lzw_draw(
           r = r + 1
           if r < fh {
             let y = if !interlaced { fy + r } else { fy + rows[r] }
-            o = if y < h { (y * w + fx) * 4 } else { -1 }
+            o = if y < h { header_off + (y * w + fx) * 4 } else { -1 }
           }
         }
       }
@@ -575,6 +732,13 @@ priv struct GifCycle {
   w : Int
   h : Int
   start : Int
+  /// whether each frame packs directly into `MBRAWPRE` via an in-place 16-byte header on `decoder.canvas`
+  raw_header : Bool
+  /// pre-scanned per-frame image descriptor offsets and GCE metadata for O(1) disposal-2/3 skipping during jumps
+  frame_img_at : FixedArray[Int]
+  frame_disposal : FixedArray[Byte]
+  frame_transparent : FixedArray[Int]
+  frame_clears_canvas : FixedArray[Bool]
   /// the frame of the window it was last drawn in (Ctx::moving_key)
   mut last_used : Int
   /// the bytes of each frame made (`MBRAWPRE` or fallback PNG), 0 where it is not: those past the first counted in
@@ -605,12 +769,17 @@ let gif_frames_budget_most : Int = 64 * 1024 * 1024
 let gif_frames_budget : Ref[Int] = Ref(gif_frames_budget_most)
 
 ///|
+/// Next-frame wake delay (ms) when per-frame GIF decode budgeting defers catch-up or next-frame prefetching.
+let gif_budget_wake_ms : Double = 1.0
+
+///|
 /// Every GIF that moves let go of, and what is counted of them (Tester's reset).
 fn moving_reset() -> Unit {
   moving_images.clear()
   gif_expanded_bytes.val = 0
   gif_frames_budget.val = gif_frames_budget_most
   gif_moving_budget.val = gif_moving_most
+  gif_frame_pixel_budget.val = gif_frame_pixel_budget_most
 }
 
 ///|
@@ -699,7 +868,7 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
 /// it is.
 fn add_gif(key : String, data : Bytes) -> Bool {
   guard gif_screen(data) is Some((w, h, start)) else { return false }
-  let delays = gif_delays(data, start)
+  let (delays, img_at, disposals, transparents, clears_canvas) = gif_scan_frames(data, start, w, h)
   let count = delays.length()
   if count < 2 {
     return false
@@ -717,16 +886,22 @@ fn add_gif(key : String, data : Bytes) -> Bool {
     t = t + d
     ends.push(t)
   }
+  let raw_header = w <= 16384 && h <= 16384
   let m : GifCycle = {
     keys,
     ends,
     made: FixedArray::make(count, false),
     unmade: count,
-    decoder: Some(GifDecoder::new(data, w, h, start)),
+    decoder: Some(GifDecoder::new(data, w, h, start, raw_header~)),
     data,
     w,
     h,
     start,
+    raw_header,
+    frame_img_at: FixedArray::from_array(img_at),
+    frame_disposal: FixedArray::from_array(disposals),
+    frame_transparent: FixedArray::from_array(transparents),
+    frame_clears_canvas: FixedArray::from_array(clears_canvas),
     last_used: -1,
     frame_bytes: FixedArray::make(count, 0),
     streaming,
@@ -739,20 +914,26 @@ fn add_gif(key : String, data : Bytes) -> Bool {
 }
 
 ///|
-/// Frame `k` made, where it is not yet: its decoder taken on to it (the frames on the way decoded onto its canvas, not
-/// made; begun again from the first where it is past it, or made again from its GIF where it was let go of:
-/// trim_gif_frames), its pixels packed as `MBRAWPRE` premultiplied RGBA8888 (GIF alpha is binary 0/255 so straight ==
-/// premultiplied, avoiding UI-thread PNG checksums and host PNG decoding; falls back to `png_of` if either side exceeds
-/// 16384), put in image_data, and said to be here. The decoder let go once every frame is made.
-fn GifCycle::make(self : GifCycle, k : Int) -> Unit {
+/// Advances `self`'s decoder toward frame `k`, skipping intermediate frames whose disposal makes them bit-identically
+/// invisible to `k` (`disposal == 2` full-canvas clear and `disposal == 3` restore-previous) and capping non-skipped
+/// decode work to `budget` pixels per frame when `!unbounded && budget > 0` (always decoding at least one non-skipped
+/// frame when `spent.val == 0` for guaranteed forward progress). Returns true once frame `k` is packed and published in
+/// `image_data`, or false if catch-up paused at the budget boundary to resume on the next frame.
+fn GifCycle::make_budgeted(
+  self : GifCycle,
+  k : Int,
+  spent : Ref[Int],
+  budget : Int,
+  unbounded : Bool,
+) -> Bool {
   if self.made[k] {
-    return
+    return true
   }
   let t0 = @hostapi.work_began()
   let d = match self.decoder {
     Some(d) => d
     None => {
-      let d = GifDecoder::new(self.data, self.w, self.h, self.start)
+      let d = GifDecoder::new(self.data, self.w, self.h, self.start, raw_header=self.raw_header)
       self.decoder = Some(d)
       d
     }
@@ -760,12 +941,48 @@ fn GifCycle::make(self : GifCycle, k : Int) -> Unit {
   if d.decoded > k + 1 {
     d.restart()
   }
-  while d.decoded < k + 1 && d.next() {
-    ()
+  // Bit-exact jump past the last intermediate frame that unconditionally clears the entire canvas after itself.
+  if d.decoded < k {
+    let mut c = k - 1
+    while c >= d.decoded {
+      if self.frame_clears_canvas[c] {
+        d.clear_canvas()
+        d.leaves = 0
+        d.decoded = c + 1
+        break
+      }
+      c = c - 1
+    }
   }
-  let encoded = match raw_premul_of(d.w, d.h, d.canvas) {
-    Some(raw) => raw
-    None => png_of(d.w, d.h, d.canvas)
+  let count = self.frame_img_at.length()
+  let frame_px = self.w * self.h
+  let mut completed = true
+  while d.decoded < k + 1 && d.decoded < count {
+    let j = d.decoded
+    // Bit-exact skip of intermediate disposal-3 frames: after applying any pending disposal from j - 1, decoding j
+    // and restoring `was` leaves the canvas unchanged even for truncated or invalid LZW streams.
+    if j < k && self.frame_disposal[j] == b'\x03' {
+      d.apply_leaves()
+      d.decoded = j + 1
+      continue
+    }
+    if !unbounded && budget > 0 && spent.val > 0 && spent.val + frame_px > budget {
+      completed = false
+      break
+    }
+    d.decode_frame(self.frame_img_at[j], self.frame_disposal[j].to_int(), self.frame_transparent[j])
+    spent.val = spent.val + frame_px
+  }
+  if !completed {
+    if t0 >= 0.0 {
+      @hostapi.work_took("gif frame", @hostapi.work_began() - t0)
+    }
+    return false
+  }
+  let encoded = if d.header_off == 16 {
+    d.canvas.copy().unsafe_reinterpret_as_bytes()
+  } else {
+    png_of(d.w, d.h, d.canvas)
   }
   if t0 >= 0.0 {
     @hostapi.work_took("gif frame", @hostapi.work_began() - t0)
@@ -781,6 +998,17 @@ fn GifCycle::make(self : GifCycle, k : Int) -> Unit {
     self.decoder = None
   }
   image_bytes_here(self.keys[k])
+  true
+}
+
+///|
+/// Frame `k` made, where it is not yet: its decoder taken on to it (the frames on the way decoded onto its canvas, not
+/// made; begun again from the first where it is past it, or made again from its GIF where it was let go of:
+/// trim_gif_frames), its pixels packed as `MBRAWPRE` premultiplied RGBA8888 (GIF alpha is binary 0/255 so straight ==
+/// premultiplied, avoiding UI-thread PNG checksums and host PNG decoding; falls back to `png_of` if either side exceeds
+/// 16384), put in image_data, and said to be here. The decoder let go once every frame is made.
+fn GifCycle::make(self : GifCycle, k : Int) -> Unit {
+  ignore(self.make_budgeted(k, Ref(0), 0, true))
 }
 
 ///|

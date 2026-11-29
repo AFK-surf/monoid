@@ -145,17 +145,7 @@ let image_info_out : FixedArray[Double] = FixedArray::make(4, 0.0)
 /// Hands over an encoded image (JPEG, PNG, HEIC, WebP…) to show as `key`.
 pub fn Ctx::image_bytes(self : Ctx, key : String, data : Bytes) -> Unit {
   ignore(self)
-  let changed = image_bytes_changed(key, data)
-  image_vector_drawers.remove(key)
-  // (a GIF handed over as it before: its frames let go of, gif.mbt)
-  moving_forget(key)
-  if !add_gif(key, data) {
-    image_data[key] = data
-  }
-  image_bytes_here(key)
-  if changed {
-    image_cache_renew(key)
-  }
+  add_image(key, data)
 }
 
 ///|
@@ -163,6 +153,10 @@ pub fn Ctx::image_bytes(self : Ctx, key : String, data : Bytes) -> Unit {
 /// core call's answer). Keys starting `mem:` show nothing until given.
 pub fn add_image(key : String, data : Bytes) -> Unit {
   let changed = image_bytes_changed(key, data)
+  if !changed && (moving_images.contains(key) || image_data.contains(key)) {
+    image_bytes_here(key)
+    return
+  }
   image_vector_drawers.remove(key)
   // (a GIF handed over as it before: its frames let go of)
   moving_forget(key)
@@ -599,8 +593,60 @@ fn Ctx::image_for(self : Ctx, src : String, px : Double) -> ImageEntry? {
 /// decode it starts done as of `at` where the host has it done at once (the moment it was asked: a build's clock, a
 /// node's moment).
 fn image_entry_for(src : String, px : Double, used : Int, at : Double) -> ImageEntry? {
+  image_entry_for_opts(src, px, used, at, track=true)
+}
+
+///|
+/// Starts or refreshes a decode of `src` at `px` without subscribing to its decode signal (used to pre-decode the next
+/// animated GIF frame so its background completion does not trigger a spurious mid-turn repaint).
+fn Ctx::image_prefetch(self : Ctx, src : String, px : Double) -> Unit {
+  image_entry_for_opts(src, px, self.frame_no, self.clock, track=false) |> ignore
+}
+
+///|
+/// Read-only check for an already-ready decode of `src` in `image_cache`: never starts a host decode and never
+/// subscribes to `image_decodes_read`, touching `e.used` only when a ready stand-in entry is found.
+fn Ctx::image_ready_cached(self : Ctx, src : String, px : Double) -> Bool {
+  match image_cache.get(src) {
+    Some(list) => {
+      let want = bucket(px)
+      let mut good : ImageEntry? = None
+      let mut bigger : ImageEntry? = None
+      let mut smaller : ImageEntry? = None
+      for e in list {
+        if e.state == 1 {
+          if e.px == want {
+            good = Some(e)
+            break
+          } else if e.px > want {
+            if bigger is None {
+              bigger = Some(e)
+            }
+          } else {
+            smaller = Some(e)
+          }
+        }
+      }
+      let r = if good is Some(_) { good } else if bigger is Some(_) { bigger } else { smaller }
+      match r {
+        Some(e) => {
+          e.used = self.frame_no
+          built_used(fn() { e.used = g().frame_no })
+          true
+        }
+        None => false
+      }
+    }
+    None => false
+  }
+}
+
+///|
+fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, track~ : Bool) -> ImageEntry? {
   // (followed: which of its decodes is ready changes as the host says one is, or failed)
-  image_decodes_read(src)
+  if track {
+    image_decodes_read(src)
+  }
   // bytes still on their way: nothing to load yet
   if src.has_prefix("mem:") && !image_data.contains(src) {
     return None
@@ -952,27 +998,60 @@ fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit
       let length = m.ends[m.ends.length() - 1]
       let want = moving_frame(m, self.loop_at(length, m.ends) / length)
       let next = (want + 1) % m.keys.length()
-      // (made as it is painted: what it makes is bytes in image_data, read by nothing built; their being here said as
-      // a decode's being done is, image_done, while a frame is painted)
-      m.make(want)
-      m.make(next)
-      if m.streaming {
-        m.frame_used[want] = self.frame_no
-        m.frame_used[next] = self.frame_no
-      }
-      let mut best = -1
-      for i in 0..<m.keys.length() {
-        if m.made[i] && self.image_ready(m.keys[i], px) && i <= want {
-          best = i
+      // (made as it is painted, bounded by the per-frame pixel decode budget so large GIF catch-up never stalls the UI
+      // thread; deterministic snapshots bypass the cap)
+      let unbounded = shooting.val
+      let budget = gif_frame_pixel_budget.val
+      let spent = Ref(self.gif_pixels_spent)
+      let want_made = m.make_budgeted(want, spent, budget, unbounded)
+      if want_made {
+        if next != want && !m.made[next] {
+          let frame_px = m.w * m.h
+          if unbounded || budget <= 0 || spent.val == 0 || spent.val + frame_px <= budget {
+            let _ = m.make_budgeted(next, spent, budget, unbounded)
+          } else {
+            self.wake_in(gif_budget_wake_ms, later=true)
+          }
         }
-      }
-      if best >= 0 {
-        if m.streaming {
-          m.frame_used[best] = self.frame_no
-        }
-        m.keys[best]
       } else {
-        src
+        self.wake_in(gif_budget_wake_ms, later=true)
+      }
+      self.gif_pixels_spent = spent.val
+      if m.streaming {
+        if want_made {
+          m.frame_used[want] = self.frame_no
+        }
+        if m.made[next] {
+          m.frame_used[next] = self.frame_no
+        }
+      }
+      // Request host decode only for `want` (tracked) and `next` (prefetch); never storm host decodes for all N frames.
+      let want_ready = if m.made[want] {
+        self.image_ready(m.keys[want], px)
+      } else {
+        false
+      }
+      if next != want && m.made[next] {
+        self.image_prefetch(m.keys[next], px)
+      }
+      if want_ready {
+        m.keys[want]
+      } else {
+        let mut best = -1
+        for i = want - 1; i >= 0; i = i - 1 {
+          if m.made[i] && self.image_ready_cached(m.keys[i], px) {
+            best = i
+            break
+          }
+        }
+        if best >= 0 {
+          if m.streaming {
+            m.frame_used[best] = self.frame_no
+          }
+          m.keys[best]
+        } else {
+          src
+        }
       }
     }
     None => src
