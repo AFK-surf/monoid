@@ -256,6 +256,13 @@ pub fn build_daemon_station_peers(
   }
   let running_jobs = core.agents.jobs.list().length()
   let self_ver = if core.config.station_build.length() > 0 { Some(core.config.station_build) } else { None }
+  let self_relay_ping_ms : Option[Int] = match ctx.relay_load() {
+    Some(rl) => match rl.ping {
+      Some(p) => Some(p.ms)
+      None => None
+    }
+    None => None
+  }
   out.push(
     station_whole::McpStationPeer::{
       id: ctx.station_key.id,
@@ -277,7 +284,7 @@ pub fn build_daemon_station_peers(
       free_mem_bytes: self_free_mem,
       free_disk_bytes: self_free_disk,
       running_jobs: running_jobs,
-      relay_ping_ms: None,
+      relay_ping_ms: self_relay_ping_ms,
     },
   )
   match mem_opt {

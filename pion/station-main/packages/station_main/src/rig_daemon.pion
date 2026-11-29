@@ -869,7 +869,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
 
       let load_probe = station_jobs::live_sys_load_probe(
         fn() -> station_jobs::RunningCounts { job_mgr.running_counts() },
-        fn() -> Option[station_jobs::RelayLoad] { None },
+        fn() -> Option[station_jobs::RelayLoad] { ctx.relay_load() },
       )
       let load_json_fn = fn() -> base_codec::Json {
         let (ld, _) = station_jobs::measure(load_probe, data, None)

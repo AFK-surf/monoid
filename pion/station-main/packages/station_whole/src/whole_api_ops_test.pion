@@ -493,4 +493,34 @@ test "wave17c2 redaction (agentEnv, copies.settings), workspace drive.roots.put,
   if k1 == k2 || k1 == "c-1700000000000" {
     panic("hub.thread.create must generate unique random keys, got: " + k1 + ", " + k2)
   }
+
+  // 7. GET /status reflects live `health_status_fn` instead of hardcoded `health: None`.
+  api.health_status_fn = Some(fn() -> station_api::HealthStatus {
+    station_api::HealthStatus::{ front: "ok", presence_online: false }
+  })
+  let st_peer = PeerIdentity::AuthenticatedMember(
+    home_owner,
+    "ed25519:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  )
+  let st_headers = [http1::Header::{ name: "x-stillfail-core", value: api.admin.oldest_core.to_string() }]
+  match api.handle_authenticated_api_with_status(
+    st_peer,
+    "GET",
+    "/status",
+    st_headers,
+    Bytes::new(0),
+    1700000000000L,
+    fn(_v : station_api::Viewer) -> (Array[station_api::RunningSessionInfo], Array[(String, String)]) { ([], []) },
+  ) {
+    station_http::HandlerAction::Respond(resp) => {
+      if resp.status != 200 {
+        panic("GET /status expected 200, got " + resp.status.to_string())
+      }
+      let txt = resp.body.to_string()
+      if !txt.contains("\"front\":\"ok\"") || !txt.contains("\"presenceOnline\":false") || !txt.contains("\"reached\":false") {
+        panic("GET /status must include live health and reached, got: " + txt)
+      }
+    }
+    _ => panic("GET /status expected Respond")
+  }
 }

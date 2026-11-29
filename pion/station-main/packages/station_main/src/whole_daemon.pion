@@ -9353,7 +9353,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         verify_fn=verify_fn,
         config_file_override=Some(ctx.config_file),
       )
-      core.load_sampler = Some(station_whole::CachedLoadSampler::new_live(ctx.data))
+      core.load_sampler = Some(
+        station_whole::CachedLoadSampler::new_live(
+          ctx.data,
+          relay_fn=Some(fn() -> Option[station_jobs::RelayLoad] { ctx.relay_load() }),
+        ),
+      )
+      core.api.health_status_fn = Some(fn() -> station_api::HealthStatus {
+        let h = ctx.current_health()
+        station_api::HealthStatus::{
+          front: station_ops::front_link_str(h.front),
+          presence_online: h.presence_online,
+        }
+      })
       wire_whole_remote_callbacks(ctx, core)
       // Watch `config.json` directory so external edits hot-reload `disabledRuntimes` via `ConfigFile::listen`.
       match core.config_file {
@@ -10311,13 +10323,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       let no_browser_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-browser"])
       let accounts_logins = station_whole::AccountsLoginManager::production(no_browser_dir=Some(no_browser_dir))
       if station_sys::os_name() == "darwin" {
-        let nk_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-keychain"])
-        if station_sys::mkdir_p(nk_dir) {
-          let sec_path = nodepath::join(ctx.sep, [nk_dir, "security"])
-          if station_sys::write_file_mode(sec_path, station_drivers::NO_KEYCHAIN_STUB.to_bytes(), mode=493) {
-            accounts_logins.file_creds_stub_dir = Some(nk_dir)
-          }
-        }
+        let (acct_nk_opt, _session_nk_ok) = ensure_darwin_no_keychain_stubs(
+          ctx.data,
+          station_sys::tmpdir(),
+          ctx.sep,
+          station_sys::os_name(),
+          station_sys::getuid(),
+        )
+        accounts_logins.file_creds_stub_dir = acct_nk_opt
       }
       let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp), live_runners=Some(live_runners))
       let move_sched = build_daemon_move_scheduler(core)
@@ -10572,10 +10585,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                       true
                     })
                     // timer: bounded replica restore helper deadline (120s)
-                    let deadline = host_shim::now_ms() + 120000L
+                    let restore_start_ms = host_shim::now_ms()
+                    let deadline = restore_start_ms + 120000L
+                    // timer: periodic launcher taking renewal during restore (25s < 90s take_by)
+                    let mut next_taking_ms = restore_start_ms + 25000L
                     while exit_code is None && host_shim::now_ms() < deadline {
                       let _ = ctx.edge_hub.pump_one(50L)
+                      let now_r = host_shim::now_ms()
+                      if now_r >= next_taking_ms {
+                        ctx.emit_taking()
+                        // timer: periodic launcher taking renewal during restore (25s)
+                        next_taking_ms = now_r + 25000L
+                      }
                     }
+                    ctx.emit_taking()
                     ctx.edge_hub.restore_sys_router(prev_router)
                     match exit_code {
                       Some(0) => {
@@ -10729,12 +10752,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 if rinfo.socket.length() > 0 {
                   match st.core.agents.adopted_session_by_runner_id.get(rinfo.id) {
                     Some(skey) => {
+                      ctx.emit_taking()
                       let _ = st.live_runners.adopt_live_runner(ctx, st.core, adopt_cfg, rinfo, skey, adopt_now_ms, adopt_wall_ms)
                     }
                     None => ()
                   }
                 }
               }
+              ctx.emit_taking()
               // P1-5: Settle any open turns whose runner could NOT be adopted (e.g. crash or host restart)
               // with `aborted` + `other: cut off by restart` + bound station notice (aligned with actor_run.mbt:724-749).
               let _ = st.live_runners.recover_orphan_open_turns_on_startup(ctx, st.core, adopt_wall_ms)
@@ -13792,4 +13817,56 @@ test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handov
   }
   let reconciled = reconcile_device_keys_with_person_chains(cloud, dk_cow, ok_fs, "/d3/mesh/device-keys.json", 42, "/")
   test_wd_assert(reconciled && dk_cow.of(ws, "alice", now).length() == 0, "reconcile_device_keys_with_person_chains must COW-clear stale records once disk is writable")
+}
+
+/// Pure dependency-injected helper for writing executable macOS `no-keychain` `security` stubs
+/// (`mode=493`) to BOTH:
+/// 1. `<data>/run/no-keychain/security` (used by `AccountsLoginManager::file_creds_stub_dir`), and
+/// 2. `station_whole::resolve_stub_dir(tmpdir, sep, os, uid)/security` (used by all session `PATH`s).
+/// Returns `(accounts_stub_dir_opt, session_stub_ok)`.
+pub fn ensure_darwin_no_keychain_stubs_with(
+  data_dir : String,
+  tmpdir : String,
+  sep : String,
+  os : String,
+  uid : Int,
+  mkdir_p : (String) -> Bool,
+  write_file_mode : (String, Bytes, Int) -> Bool,
+) -> (Option[String], Bool) {
+  let stub_bytes = station_drivers::NO_KEYCHAIN_STUB.to_bytes()
+  let mut acct_dir_opt : Option[String] = None
+  let nk_dir = nodepath::join(sep, [data_dir, "run", "no-keychain"])
+  if mkdir_p(nk_dir) {
+    let sec_path = nodepath::join(sep, [nk_dir, "security"])
+    if write_file_mode(sec_path, stub_bytes, 493) {
+      acct_dir_opt = Some(nk_dir)
+    }
+  }
+  let mut session_ok = false
+  let session_stub_dir = station_whole::resolve_stub_dir(tmpdir, sep, os, uid)
+  if mkdir_p(session_stub_dir) {
+    let session_sec_path = nodepath::join(sep, [session_stub_dir, "security"])
+    if write_file_mode(session_sec_path, stub_bytes, 493) {
+      session_ok = true
+    }
+  }
+  (acct_dir_opt, session_ok)
+}
+
+pub fn ensure_darwin_no_keychain_stubs(
+  data_dir : String,
+  tmpdir : String,
+  sep : String,
+  os : String,
+  uid : Int,
+) -> (Option[String], Bool) {
+  ensure_darwin_no_keychain_stubs_with(
+    data_dir,
+    tmpdir,
+    sep,
+    os,
+    uid,
+    station_sys::mkdir_p,
+    fn(p : String, b : Bytes, m : Int) -> Bool { station_sys::write_file_mode(p, b, mode=m) },
+  )
 }
