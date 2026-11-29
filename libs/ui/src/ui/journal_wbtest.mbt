@@ -1252,6 +1252,8 @@ test "paint_frame and looks_frame reset probe_msgs_ms so journal_frame never rep
     })
     |> ignore
   })
+  // Disable looks_check so looks_looked does not run a reference frame_body_drawn and overwrite probe_msgs_ms before journal_frame reads it.
+  t.check_looks(false)
   t.draw()
   // Settle initial frame so subsequent clock_frame without changes takes looks_frame.
   t.clock_frame()
