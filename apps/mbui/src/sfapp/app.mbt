@@ -1875,8 +1875,9 @@ let first_splash_grace_ms : Double = 200.0
 let first_splash_suppressed : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
 
 ///|
-/// How long the first-page splash dissolves out as Home enters (brand mark blooms 1.0 -> 1.24 while fading to 0).
-pub let splash_leave_ms : Double = 240.0
+/// How long the first-page splash dissolves out as Home enters (brand mark blooms 1.0 -> 1.24 while fading quadratically
+/// to 0 so it clears before Home rises to full opacity).
+pub let splash_leave_ms : Double = 120.0
 
 ///|
 /// The splash over the first page while it is built and waits for what it shows (sfbase's first_page_waits, told by
@@ -1916,13 +1917,17 @@ fn first_splash_node(v : @view.View) -> Unit {
           from=1.0,
           carries=true,
         )
-        s.alpha(By(fn() { u() })) |> ignore
+        // Quadratic fade clears the mark rapidly (~50ms to <=0.1) so it never leaves a grey ghost over crisp Home text.
+        s.alpha(By(fn() {
+          let p = u()
+          p * p
+        }))
+        |> ignore
         splash_of_tree(
           s,
           fn() { Some(first_words.get()) },
           fn() { false },
           show_details=fn() {
-            !s.leaving() &&
             !first_splash_suppressed.get() &&
             !(splash_from.val >= 0.0 &&
               first_due.val >= 0.0 &&

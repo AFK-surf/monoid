@@ -713,7 +713,7 @@ test "D2: home_cold_opens releases without longJobs while workspace-switch home_
 }
 
 ///|
-test "D5: cold-start entrance choreography (splash mark bloom-out, list rise+scale, top/bottom bar framing) and skeleton-to-days settle cleanly while sync start stays static" {
+test "D5: cold-start entrance choreography (splash mark clears before Home rises, layered spring convergence) and skeleton-to-days pure fade while sync start stays static" {
   // 1) Sync start: no wait -> alpha is 1.0 immediately on frame 0 with zero motion
   new_run()
   let sync_src = fixture("home")
@@ -721,7 +721,8 @@ test "D5: cold-start entrance choreography (splash mark bloom-out, list rise+sca
   let sync_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
   assert_eq(sync_row.alpha, 1.0, msg="sync first frame must not animate alpha")
 
-  // 2) Cold start waiting on splash -> reveals with coordinated alpha + spatial rise + top bar glide, then settles to rest
+  // 2) Cold start waiting on splash -> brand mark blooms & clears before Home crosses 0.5 alpha,
+  //    while Home list rises and top bar glides down into rest
   new_run()
   let slow = @signals.signal(true)
   let t_ref : Ref[@ui.Tester?] = Ref(None)
@@ -730,11 +731,44 @@ test "D5: cold-start entrance choreography (splash mark bloom-out, list rise+sca
   t_ref.val = Some(t)
   t.run_for(first_slow_ms)
   assert_true(@sfbase.first_page_waits.get())
+  let mark_id = @ui.view_tree()
+    .unwrap()
+    .drawn()
+    .iter()
+    .find_first(fn(d) { d.w >= 55.0 && d.w <= 57.0 && d.x >= 165.0 && d.x <= 169.0 })
+    .unwrap()
+    .id
   slow.set(false)
   t.frame()
   let mid_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
   let mid_ws = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "星火工作室" }).unwrap()
   assert_true(mid_row.alpha > 0.0 && mid_row.alpha < 1.0, msg="first reveal must show mid-fade alpha: \{mid_row.alpha}")
+  let mut saw_mark_fading = false
+  let step = splash_leave_ms / 6.0
+  let mut elapsed = 0.0
+  while elapsed <= splash_leave_ms {
+    let drawn = @ui.view_tree().unwrap().drawn()
+    let row_now = drawn.iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+    match drawn.iter().find_first(fn(d) { d.id == mark_id }) {
+      Some(m) => {
+        if m.alpha > 0.0 && m.alpha < 1.0 {
+          saw_mark_fading = true
+        }
+        if m.alpha > 0.1 {
+          assert_true(
+            row_now.alpha <= 0.5,
+            msg="brand mark (alpha=\{m.alpha}) must clear <=0.1 before Home exceeds 0.5 (row=\{row_now.alpha} at \{elapsed}ms)",
+          )
+        }
+      }
+      None => ()
+    }
+    t.run_for(step)
+    elapsed += step
+  }
+  assert_true(saw_mark_fading, msg="brand mark must visibly fade out while leaving")
+  let mark_after = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id })
+  assert_true(mark_after is None, msg="brand mark must unmount cleanly after splash_leave_ms")
   t.run_for(first_reveal_fade_ms)
   let end_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
   let end_ws = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "星火工作室" }).unwrap()
@@ -742,7 +776,7 @@ test "D5: cold-start entrance choreography (splash mark bloom-out, list rise+sca
   assert_true(mid_row.y > end_row.y, msg="chat list must rise upward into place (mid=\{mid_row.y}, end=\{end_row.y})")
   assert_true(mid_ws.y < end_ws.y, msg="top bar must glide downward into place (mid=\{mid_ws.y}, end=\{end_ws.y})")
 
-  // 3) Skeleton wait (past first_page_ms) -> real days arrive -> mid-fade + rise, then 1.0 at rest
+  // 3) Skeleton wait (past first_page_ms) -> real days arrive -> pure alpha fade with zero vertical displacement
   new_run()
   let skel = @signals.signal(true)
   let t2_ref : Ref[@ui.Tester?] = Ref(None)
@@ -755,8 +789,8 @@ test "D5: cold-start entrance choreography (splash mark bloom-out, list rise+sca
   t2.frame()
   let skel_mid = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
   assert_true(skel_mid.alpha > 0.0 && skel_mid.alpha < 1.0, msg="skeleton->days must show mid-fade alpha: \{skel_mid.alpha}")
-  t2.run_for(@sf.enter_ms + 20.0)
+  t2.run_for(@motion.presence_in_ms + 20.0)
   let skel_end = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
-  assert_eq(skel_end.alpha, 1.0, msg="skeleton->days must reach 1.0 after enter_ms")
-  assert_true(skel_mid.y > skel_end.y, msg="skeleton->days list must glide up into place")
+  assert_eq(skel_end.alpha, 1.0, msg="skeleton->days must reach 1.0 after presence_in_ms")
+  assert_eq(skel_mid.y, skel_end.y, msg="skeleton->days must have zero vertical displacement")
 }

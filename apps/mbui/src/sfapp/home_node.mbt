@@ -28,14 +28,17 @@ fn first_reveal_progress_node(v : @view.View) -> () -> Double {
 }
 
 ///|
-/// Opacity ramp from normalized reveal progress `p` (reaches crisp 1.0 at p=0.58 while spatial settle completes smoothly).
+/// Opacity ramp from normalized reveal progress `p`: stays softly low (0.02) until `p=0.45` while the splash brand mark
+/// clears to <=0.1, then ramps smoothly to 1.0 by `p=0.92` so Home text never collides with a translucent brand mark.
 fn reveal_alpha(p : Double) -> Double {
   if p <= 0.0 {
     0.0
-  } else if p >= 0.58 {
+  } else if p <= 0.45 {
+    0.02
+  } else if p >= 0.92 {
     1.0
   } else {
-    p / 0.58
+    0.02 + 0.98 * ((p - 0.45) / 0.47)
   }
 }
 
@@ -123,8 +126,8 @@ fn home_node(
   // (a search the app starts with open: sfpages' search.mbt)
   @sfpages.search_start_now()
   // (while the app's first page waits for what it shows: drawn at none, the splash in its place, as the old views are;
-  // once revealed after waiting at least one frame, coordinates a critically damped entrance: list rises 18pt and scales
-  // 0.965 -> 1.0 from recessed depth while the top liquid-glass bar glides down 12pt into place)
+  // once revealed after waiting at least one frame, coordinates a critically damped entrance: list rises 16pt on an
+  // integer-sharp scale while the top liquid-glass bar glides down 12pt into place)
   let home_reveal = first_reveal_progress_node(v)
   v
   .grow(Is(1.0))
@@ -138,8 +141,7 @@ fn home_node(
   v.box(fn(lists) {
     lists
     .over(Is(true))
-    .offset(By(fn() { (0.0, 18.0 * (1.0 - home_reveal())) }))
-    .scale(By(fn() { 0.965 + 0.035 * home_reveal() }), about=At(0.5, 0.35))
+    .offset(By(fn() { (0.0, 16.0 * (1.0 - home_reveal())) }))
     |> ignore
     if serial != 0 {
       tab_body_comes_in(lists, serial)
