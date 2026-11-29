@@ -871,7 +871,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
   assert.equal(frontPid2, frontPid0, "Pion Front PID must be preserved across Pion -> Pion SIGUSR2 handover");
   await verifyMeshStage("pion2", "req-front-pion2", "k-front-pion2");
 
-  // 3b. Concurrency race gate (Opus P1): 2 rounds x 32 concurrent fresh-connection `task.list` calls via REAL MB front -> 0 failures!
+  // 3b. Concurrency race gate (Opus P1): 2 rounds x 32 concurrent fresh-connection `task.list` calls via REAL Pion front -> 0 failures!
   for (let round = 0; round < 2; round++) {
     const batch = await Promise.all(
       Array.from({ length: 32 }, () =>
@@ -884,7 +884,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     }
   }
 
-  // 3c. Streaming large `file.put` via REAL MB front (>327,680 B: 327,681 B and 524,288 B) -> exact byte-for-byte SHA-256 + `task.start`!
+  // 3c. Streaming large `file.put` via REAL Pion front (>327,680 B: 327,681 B and 524,288 B) -> exact byte-for-byte SHA-256 + `task.start`!
   const big1 = randomBytes(327_681);
   const big2 = randomBytes(524_288);
   await peerRpc(peerL, rigId, frontAddr, wsL, {

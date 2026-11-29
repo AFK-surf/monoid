@@ -13,6 +13,7 @@
 // - Drive protects station private paths (`<data>`, config) and enforces workspace-scoped roots.
 
 import "base_codec"
+import "crypto"
 import "form"
 import "host_shim"
 import "http1"
@@ -153,8 +154,22 @@ pub fn handle_hub_session_create_with(
   discovered_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let key = match json_field_str(body, "key") {
-    Some(k) => if k.length() > 0 { k } else { "c-" + now_ms.to_string() }
-    None => "c-" + now_ms.to_string()
+    Some(k) => if k.length() > 0 {
+      k
+    } else {
+      let raw_id = match (agents.random_bytes_fn)(5) {
+        Ok(b) => crypto::bytes_to_hex(b)
+        Err(e) => return Err(station_api::ApiError::new(500, "CSPRNG failed: " + e))
+      }
+      ps_format_chat_session_key(raw_id)
+    }
+    None => {
+      let raw_id = match (agents.random_bytes_fn)(5) {
+        Ok(b) => crypto::bytes_to_hex(b)
+        Err(e) => return Err(station_api::ApiError::new(500, "CSPRNG failed: " + e))
+      }
+      ps_format_chat_session_key(raw_id)
+    }
   }
   let connect = match json_field_str(body, "connect") {
     Some(c) => if c.length() > 0 { c } else { "chat" }

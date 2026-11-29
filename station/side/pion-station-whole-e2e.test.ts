@@ -5690,11 +5690,11 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
   assert.equal(roRen.status, 403, `read-only member must be rejected with 403, got ${roRen.status}`);
   await connRo.close(0, "done");
 
-  const create1 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ key: "sess-w17e4b-alpha", prompt: "hello alpha" })));
+  const create1 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ prompt: "hello alpha" })));
   assert.equal(create1.status, 200, `POST /sessions 1 failed: ${create1.body.toString()}`);
   const tid1 = JSON.parse(create1.body.toString("utf8")).thread as number;
 
-  const create2 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ key: "sess-w17e4b-target", prompt: "hello target" })));
+  const create2 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ prompt: "hello target" })));
   assert.equal(create2.status, 200, `POST /sessions 2 failed: ${create2.body.toString()}`);
   const tid2 = JSON.parse(create2.body.toString("utf8")).thread as number;
 

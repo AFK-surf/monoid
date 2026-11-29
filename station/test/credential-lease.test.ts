@@ -156,8 +156,9 @@ describe("DriverCapabilities contract", () => {
       const hasOutlived = /^\s*outlived\s*\(\s*\)/m.test(src);
       const hasSignInExpired = /^\s*signInExpired\s*\(\s*\)/m.test(src);
       const hasSetModel = /^\s*retune\s*\(/m.test(src);
-      // ACP protocol `_meta` attached on session open/load: either `meta:` in `AcpStart` (grok.ts) or `_meta:` in opening builder (agy.ts).
-      const hasOpenMeta = /\bstarting\s*\([^)]*\)[\s\S]*?(?:\bmeta\s*:|\bopening\s*:\s*agyOpening\b)/m.test(src);
+      // ACP protocol `_meta` attached on session open/load: scoped strictly to `starting(...)`'s return object.
+      const startingBlock = /^\s*protected\s+async\s+starting\s*\([\s\S]*?^\s{2}\}/m.exec(src)?.[0] ?? "";
+      const hasOpenMeta = /return\s*\{[^\n]*(?:\bmeta\s*:|\bopening\s*:\s*agyOpening\b)/.test(startingBlock);
       const hasNoticeFailure = /^export\s+function\s+noticeFailure\s*\(/m.test(src);
 
       assert.equal(caps.outlived, hasOutlived, `${kind}: outlived capability drifted from ${driverFiles[kind]}`);
