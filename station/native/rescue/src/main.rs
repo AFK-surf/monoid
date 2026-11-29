@@ -119,8 +119,11 @@ fn main() {
             let lock_file = match lock_res {
                 Ok(Some(f)) => f,
                 Ok(None) => {
-                    eprintln!("stillfail-rescue: another instance holds {}", identity::lock_path(&data).display());
-                    std::process::exit(3);
+                    // Exit 0 when another instance already holds rescue.lock: this is expected after
+                    // a Windows detached upgrade handover when Task Scheduler checks the task again,
+                    // and exiting non-zero would trigger RestartCount retries every minute.
+                    eprintln!("stillfail-rescue: another instance already holds {}; exiting 0", identity::lock_path(&data).display());
+                    std::process::exit(0);
                 }
                 Err(e) => {
                     eprintln!("stillfail-rescue: lock failed: {e}");
@@ -184,11 +187,20 @@ fn main() {
                     VERSION,
                     Some(tx.clone()),
                 ));
+                #[cfg(debug_assertions)]
+                let test_no_relays = std::env::var("STILLFAIL_RESCUE_TEST_NO_RELAYS").as_deref() == Ok("1");
+                #[cfg(not(debug_assertions))]
+                let test_no_relays = false;
+                let bind_addr = if test_no_relays {
+                    Some("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
+                } else {
+                    None
+                };
                 let (endpoint, relay_state) = match mesh::bind_endpoint(
                     mesh::MeshConfig {
                         secret_key,
-                        bind_addr: None,
-                        disable_relays: false,
+                        bind_addr,
+                        disable_relays: test_no_relays,
                     },
                     &trust,
                 )
@@ -200,6 +212,26 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
+                #[cfg(debug_assertions)]
+                if let Ok(addr_file) = std::env::var("STILLFAIL_RESCUE_TEST_ADDR_FILE") {
+                    if !addr_file.is_empty() {
+                        let addrs: Vec<String> = endpoint
+                            .addr()
+                            .ip_addrs()
+                            .map(|a| a.to_string())
+                            .collect();
+                        let payload = serde_json::json!({
+                            "id": rescue_id,
+                            "pid": std::process::id(),
+                            "installedVersion": installed_version,
+                            "addrs": addrs,
+                        });
+                        let tmp = format!("{addr_file}.tmp.{}", std::process::id());
+                        if std::fs::write(&tmp, payload.to_string()).is_ok() {
+                            let _ = std::fs::rename(&tmp, &addr_file);
+                        }
+                    }
+                }
                 eprintln!("stillfail-rescue {installed_version} listening on mesh id={rescue_id}");
                 tokio::spawn(async move {
                     let _ = wait_shutdown().await;
@@ -215,11 +247,28 @@ fn main() {
                 relaunch_binary(&target_bin, &args);
             }
             drop(lock_file);
+            let exit_code = exit_code_for_shutdown(final_mode);
+            if exit_code != 0 {
+                eprintln!(
+                    "stillfail-rescue: mesh serve ended unexpectedly without shutdown signal (mode={final_mode:?}); exiting {exit_code} so supervisor restarts"
+                );
+                std::process::exit(exit_code);
+            }
         }
         _ => {
             print_usage();
             std::process::exit(2);
         }
+    }
+}
+
+fn exit_code_for_shutdown(mode: mesh::ShutdownMode) -> i32 {
+    match mode {
+        mesh::ShutdownMode::Exit => 0,
+        // Unexpected exit (e.g. iroh endpoint closed internally without SIGTERM/SIGINT):
+        // MUST exit non-zero so systemd RestartPreventExitStatus=0, launchd SuccessfulExit=false,
+        // and Windows Task Scheduler immediately restart stillfail-rescue.
+        mesh::ShutdownMode::Running | mesh::ShutdownMode::ExecUpgrade => 1,
     }
 }
 
@@ -284,5 +333,66 @@ async fn wait_shutdown() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unexpected_endpoint_close_exits_nonzero_while_graceful_shutdown_exits_zero() {
+        let mut r = [0u8; 6];
+        let _ = getrandom::fill(&mut r);
+        let data = std::env::temp_dir().join(format!(
+            "sf-rescue-exit-{}-{}",
+            std::process::id(),
+            hex::encode(r)
+        ));
+        std::fs::create_dir_all(data.join("rescue")).unwrap();
+
+        let (sk, rescue_id) = identity::load_or_create_identity(&data).unwrap();
+        let trust = Arc::new(trust::TrustStore::new(&data));
+        let audit = Arc::new(audit::AuditLog::new(&data));
+        let ops = Arc::new(ops::OpsContext::new(data.clone(), rescue_id.clone(), VERSION));
+
+        // 1. Unexpected internal endpoint close without ShutdownMode::Exit -> returns Running -> exit code 1.
+        let (ep1, rs1) = mesh::bind_endpoint(
+            mesh::MeshConfig {
+                secret_key: sk.clone(),
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                disable_relays: true,
+            },
+            &trust,
+        )
+        .await
+        .unwrap();
+        let ep1_handle = ep1.clone();
+        let (_tx1, rx1) = watch::channel(mesh::ShutdownMode::Running);
+        let t1 = tokio::spawn(mesh::serve(ep1, rs1, trust.clone(), audit.clone(), ops.clone(), rx1));
+        ep1_handle.close().await;
+        let mode1 = t1.await.unwrap();
+        assert_eq!(mode1, mesh::ShutdownMode::Running);
+        assert_ne!(exit_code_for_shutdown(mode1), 0);
+
+        // 2. Graceful shutdown signal (ShutdownMode::Exit) -> returns Exit -> exit code 0.
+        let (ep2, rs2) = mesh::bind_endpoint(
+            mesh::MeshConfig {
+                secret_key: sk,
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                disable_relays: true,
+            },
+            &trust,
+        )
+        .await
+        .unwrap();
+        let (tx2, rx2) = watch::channel(mesh::ShutdownMode::Running);
+        let t2 = tokio::spawn(mesh::serve(ep2, rs2, trust, audit, ops, rx2));
+        let _ = tx2.send(mesh::ShutdownMode::Exit);
+        let mode2 = t2.await.unwrap();
+        assert_eq!(mode2, mesh::ShutdownMode::Exit);
+        assert_eq!(exit_code_for_shutdown(mode2), 0);
+
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

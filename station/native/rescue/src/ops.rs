@@ -41,6 +41,7 @@ pub struct OpsContext {
 }
 
 impl OpsContext {
+    #[cfg(test)]
     pub fn new(data_dir: PathBuf, rescue_id: String, version: &'static str) -> Self {
         Self::with_shutdown(data_dir, rescue_id, version, None)
     }
@@ -98,6 +99,7 @@ pub async fn dispatch(ctx: &OpsContext, req: RequestHead, body: Vec<u8>) -> OpOu
         "ping" => OpOutcome::ok(
             json!({
                 "version": ctx.version,
+                "installedVersion": ctx.installed_version(),
                 "rescueId": ctx.rescue_id,
                 "uptimeSec": ctx.started_at.elapsed().as_secs(),
                 "os": std::env::consts::OS,

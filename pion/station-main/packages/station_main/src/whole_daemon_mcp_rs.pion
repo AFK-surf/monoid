@@ -10,6 +10,7 @@ import "base64"
 import "base_codec"
 import "crypto"
 import "host_shim"
+import "station_cli"
 import "station_cloud"
 import "station_devices"
 import "station_http"
@@ -1293,6 +1294,13 @@ fn start_rescue_upgrade_flow(
                 req_gen,
                 station_tools::error_reply("invalid JSON in " + feed_url + ": " + e),
               )
+              return
+            }
+          }
+          match station_cli::verify_rescue_feed(manifest, live_trusted_release_keys()) {
+            Ok(_) => ()
+            Err(e) => {
+              complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
               return
             }
           }
