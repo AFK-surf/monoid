@@ -1789,6 +1789,11 @@ pub fn ps_pick_profile_for_session_create(
         if !station_drivers::allowed_in(p, ws_opt, home_opt) {
           return Err("profile " + want_id + " is not allowed in workspace " + ws)
         }
+        // It runs the model asked for (`lifecycle.ts` `station.profile.modelOff`): a Free tier not a Pro model.
+        match model {
+          Some(m) if m.length() > 0 && !profile_runs_model(p, runtime, m) => return Err("\u{201c}" + want_id + "\u{201d} can't run " + m)
+          _ => ()
+        }
         let eff_model = match model { Some(m) => Some(m), None => p.model }
         return Ok((p.id, true, eff_model))
       }

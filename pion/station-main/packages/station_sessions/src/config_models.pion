@@ -272,7 +272,67 @@ pub fn model_key(id : String) -> String {
   is_all_digits(parts[n - 1]) {
     m = join_with_dash(parts, n - 3)
   }
+  // A Devin Fusion pair named with its lead's level is the pair (`model.ts` `key`: `splitDevinFusion(m).model`).
+  match fusion_key_split(m) {
+    Some((lead, side)) => m = "fusion-" + lead + "-sidekick-" + side
+    None => ()
+  }
   m + context
+}
+
+/// `client/core-ts/src/shapes/model.ts` `splitDevinFusion` (without trimming): its lead without a Devin level, and its
+/// sidekick.
+fn fusion_key_split(m : String) -> Option[(String, String)] {
+  if !m.starts_with("fusion-") {
+    return None
+  }
+  let at = index_of_from(m, "-sidekick-", 7)
+  if at <= 7 || at + 10 >= m.length() {
+    return None
+  }
+  let raw = m.slice(7, at)
+  let side = m.slice(at + 10, m.length())
+  let levels = ["low", "medium", "high", "xhigh", "max"]
+  for i in 0..<levels.length() {
+    let l = levels[i]
+    if raw.ends_with("-" + l) && raw.length() > l.length() + 1 {
+      return Some((raw.slice(0, raw.length() - l.length() - 1), side))
+    }
+  }
+  Some((raw, side))
+}
+
+/// `station/src/agents/devin.ts` `splitDevinFusion`: a Fusion pair's lead (without its level) and sidekick.
+pub fn split_devin_fusion(id : String) -> Option[(String, String)] {
+  let s = ascii_lower_str(js_json::trim_js(id))
+  if !s.starts_with("fusion-") {
+    return None
+  }
+  let at = index_of_from(s, "-sidekick-", 7)
+  if at < 0 {
+    return None
+  }
+  let raw = s.slice(7, at)
+  let side = s.slice(at + 10, s.length())
+  if raw.length() == 0 || side.length() == 0 {
+    return None
+  }
+  let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+  for i in 0..<levels.length() {
+    let l = levels[i]
+    if raw.ends_with("-" + l) && raw.length() > l.length() + 1 {
+      return Some((raw.slice(0, raw.length() - l.length() - 1), side))
+    }
+  }
+  Some((raw, side))
+}
+
+/// `devin.ts` `devinFusionBase(id).model`: the pair without its lead's level, else `id`.
+pub fn devin_fusion_base(id : String) -> String {
+  match split_devin_fusion(id) {
+    Some((lead, side)) => "fusion-" + lead + "-sidekick-" + side
+    None => id
+  }
 }
 
 /// Returns true iff two model spellings refer to the same model (`config.ts` `sameModel` 1:1).
@@ -475,23 +535,10 @@ fn index_of_from(hay : String, needle : String, from : Int) -> Int {
 
 /// A Fusion lead as `devin.ts` `expandDevinFusion` names it: `splitDevinFusion("fusion-<raw>-sidekick-x").lead`, else `raw`.
 fn fusion_lead(raw_lead : String) -> String {
-  let s = ascii_lower_str(js_json::trim_js("fusion-" + raw_lead + "-sidekick-x"))
-  let at = index_of_from(s, "-sidekick-", 7)
-  if at < 0 {
-    return raw_lead
+  match split_devin_fusion("fusion-" + raw_lead + "-sidekick-x") {
+    Some((lead, _)) => lead
+    None => raw_lead
   }
-  let raw = s.slice(7, at)
-  if raw.length() == 0 || s.length() - (at + 10) == 0 {
-    return raw_lead
-  }
-  let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-  for i in 0..<levels.length() {
-    let l = levels[i]
-    if raw.ends_with("-" + l) && raw.length() > l.length() + 1 {
-      return raw.slice(0, raw.length() - l.length() - 1)
-    }
-  }
-  raw
 }
 
 /// The models a profile's check (`profile_status.check_json`, parsed) found, trimmed and once each; empty when none listed.

@@ -1163,3 +1163,15 @@ test "tier models: Devin Fusion pairs a check offers stay when named, not otherw
   expect(tier_join(t.named) == tier_join(["fusion-gpt-6-sol-sidekick-swe-2-medium"]), "t.named")
   expect(check_allowed_models(tier_check("{\"models\":null,\"fusion\":{\"leads\":{\"a\":[0]},\"sides\":[\"b\"]}}")).length() == 0, "no listed models allows nothing")
 }
+
+test "tier models: an old Devin Fusion name with its lead's level is the pair" {
+  expect(
+    base_model_key("fusion-gpt-6-sol-max-sidekick-swe-2-medium") == "fusion-gpt-6-sol-sidekick-swe-2-medium",
+    "a lead's level is dropped",
+  )
+  expect(same_model("fusion-gpt-6-sol-max-sidekick-swe-2-medium", "fusion-gpt-6-sol-sidekick-swe-2-medium"), "one model")
+  let allowed = ["gpt-6-sol", "fusion-gpt-6-sol-sidekick-swe-2-medium"]
+  let t = tier_named_models(true, ["fusion-gpt-6-sol-max-sidekick-swe-2-medium"], None, ["gpt-6-sol"], allowed)
+  expect(t.named.length() == 1, "a named old Fusion spelling the check offers stays")
+  expect(devin_fusion_base("fusion-gpt-6-sol-high-sidekick-swe-2-medium") == "fusion-gpt-6-sol-sidekick-swe-2-medium", "base")
+}

@@ -278,6 +278,13 @@ export class Accounts {
   /// The profiles whose allowance was last asked without an answer while the one read before stood: what was said of
   /// it (told to a person who asks it again: askedQuota) and when (it is not asked again before the next round).
   private quotaUnanswered = new Map<string, { detail: string; at: number }>();
+  /// Each subscription's last plan an allowance named (an empty one passed over), so a plan read after an empty one
+  /// is still held to the one before.
+  private tierSeen = new Map<string, string>();
+  /// Subscriptions whose plan changed and whose models were not checked again since: each allowance read checks them
+  /// until a check started after the change answers `ok` (its number, so an older check does not count).
+  private tierUnchecked = new Map<string, number>();
+  private tierChanges = 0;
   /// A host on an older version may know the reset count but not the cards' expiries. Try the borrowed login at most
   /// once a round for the same count, including when the provider cannot supply all of the details.
   private resetDetailsAsked = new Map<string, { at: number; count: number }>();
@@ -1983,17 +1990,18 @@ export class Accounts {
     if (before?.state === "blocked" && read.state === "ok") this.deps.loginBack?.(id);
     this.changed();
     // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
-    // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`).
-    const planChanged = accessKind(profile) === "subscription" && read.state === "ok" && tierChanged(read.plan, before?.plan ?? this.checks.get(id)?.plan);
+    // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`). Asked
+    // again on each allowance read until such a check answers.
+    const planChanged = accessKind(profile) === "subscription" && read.state === "ok" && this.tierRead(id, read.plan);
     // Its login found over: its check says so, and the pool passes it over (as a Console or Kimi sign-in refused).
     if (profile.runtime === "codex" && accessKind(profile) === "subscription") {
       if (refused) this.codexLogin(id, true);
       else if (read.state === "ok") {
         this.codexLogin(id, false);
-        if (planChanged) this.background.spawn(() => this.check(id).catch(() => undefined));
+        if (planChanged) this.checkTier(id);
       }
     } else if (planChanged && !signedOut) {
-      this.background.spawn(() => this.check(id).catch(() => undefined));
+      this.checkTier(id);
     } else if (signedOut && this.checks.get(id)?.state !== "login") {
       // Checked before this answers (asked again with its login renewed), so a host lending it says it signed out with
       // the allowance that found it so, never `ok` from before (share/index.ts `share.status`).
@@ -2009,6 +2017,27 @@ export class Accounts {
       this.background.spawn(() => this.check(id).catch(() => undefined));
     }
     return read;
+  }
+
+  /// Whether subscription `id`'s models are to be checked for its tier, from the plan an allowance read now names:
+  /// another than the last one named (else than its check's), or one changed before and not checked since.
+  private tierRead(id: string, plan: string | undefined): boolean {
+    const now = tierOf(plan);
+    if (now !== "") {
+      const was = this.tierSeen.get(id) ?? tierOf(this.checks.get(id)?.plan);
+      this.tierSeen.set(id, now);
+      if (was !== "" && was !== now) this.tierUnchecked.set(id, ++this.tierChanges);
+    }
+    return this.tierUnchecked.has(id);
+  }
+
+  /// Checks subscription `id` again for its tier's models; one answering `ok` ends the asking (`tierRead`).
+  private checkTier(id: string) {
+    const change = this.tierUnchecked.get(id);
+    this.background.spawn(async () => {
+      const check = await this.check(id).catch(() => null);
+      if (check?.state === "ok" && this.tierUnchecked.get(id) === change) this.tierUnchecked.delete(id);
+    });
   }
 
   /// Asks again every profile's allowance older than a round (all of them, `all`).
@@ -2857,12 +2886,8 @@ export function checkLabel(d: Json, lang: Lang): string {
 /// The id of the option a check picked, null when it failed.
 const pickedOf = (d: Json): string | null => (typeof d?.result?.selected === "string" ? d.result.selected : null);
 
-/// Whether an allowance's plan names another tier than the one known before (case and spaces aside); none known on
-/// either side is no change.
-function tierChanged(now: string | undefined, was: string | undefined): boolean {
-  const norm = (plan: string | undefined) => (typeof plan === "string" ? plan.trim().toLowerCase() : "");
-  return norm(now) !== "" && norm(was) !== "" && norm(now) !== norm(was);
-}
+/// A plan as tiers are told apart (case and spaces aside); "" for none.
+const tierOf = (plan: unknown): string => (typeof plan === "string" ? plan.trim().toLowerCase() : "");
 
 /// Whether two lists of found models are the same, in order (`Accounts.found`).
 function sameModels(a: readonly string[] | null, b: readonly string[] | null): boolean {

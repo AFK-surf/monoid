@@ -86,9 +86,9 @@ const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof 
 /// Unchecks, in config.json as parsed (`raw`, changed in place), the models a profile names that are outdated there, each
 /// once: those its keys are not in `done` (unchecked here before: one checked again by hand stays). One a newer model of
 /// its line replaces (newerOf), among those the profile's check found (`found`) and those it names, gives its place to
-/// it; one a subscription's check found the account no longer runs is unchecked, unless the profile would be left with
-/// no model, serving no chat. A key's list (an API key's provider, capped by some) does not say that of what it leaves
-/// out. The profile's own default (`model`) and a connect's (`bind.model`) naming one unchecked follow it to what
+/// it. One a subscription's check does not list is left named: the check lists what the account's tier runs now
+/// (sessions/config.ts `hubConfig` leaves the others out of what it runs), and a plan back to Pro runs them again, as
+/// the person ticked them. The profile's own default (`model`) and a connect's (`bind.model`) naming one unchecked follow it to what
 /// replaced it. Gives what changed and the keys unchecked. Copies of other stations' profiles are theirs to change.
 export function uncheckOutdated(raw: Json, found: (id: string) => readonly string[] | null, done: ReadonlySet<string>): { changes: Unchecked[]; unchecked: Set<string> } {
   const changes: Unchecked[] = [];
@@ -100,8 +100,6 @@ export function uncheckOutdated(raw: Json, found: (id: string) => readonly strin
     const models: string[] = p.models.filter((m: unknown): m is string => typeof m === "string");
     const listed = found(String(p.id));
     const offered = [...(listed ?? []), ...models];
-    const listedKeys = new Set((listed ?? []).map((m) => split(m)[0]));
-    const subscription = isObject(p.access) && p.access.kind === "subscription";
     let next = [...models];
     const removed: string[] = [];
     const added: string[] = [];
@@ -118,12 +116,11 @@ export function uncheckOutdated(raw: Json, found: (id: string) => readonly strin
           : devinBase !== null && devinBase !== m && offered.includes(devinBase)
             ? devinBase
             : newerOf(m, offered);
-      if (newer !== null) {
-        if (!next.some((o) => o !== m && modelKey(o) === modelKey(newer))) {
-          next.push(newer);
-          added.push(newer);
-        }
-      } else if (!(subscription && listed !== null && listed.length > 0 && !listedKeys.has(key))) continue;
+      if (newer === null) continue;
+      if (!next.some((o) => o !== m && modelKey(o) === modelKey(newer))) {
+        next.push(newer);
+        added.push(newer);
+      }
       next = next.filter((o) => o !== m);
       removed.push(m);
       keys.push(key);

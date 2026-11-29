@@ -151,6 +151,7 @@ pub fn handle_hub_session_create_with(
   now_ms : Int64,
   create_fn : (String, String, Option[String], String, String, Option[String], String) -> Result[(String, Int64), String],
   discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let key = match json_field_str(body, "key") {
     Some(k) => if k.length() > 0 { k } else { "c-" + now_ms.to_string() }
@@ -178,7 +179,15 @@ pub fn handle_hub_session_create_with(
     Ok(_) => ()
     Err(msg) => return Err(station_api::ApiError::new(400, msg))
   }
-  let profile = match agents.resolve_profile_for_create(requested_profile, runtime, Some(req.viewer.workspace), model, now_ms, discovered_models=discovered_models) {
+  let profile = match agents.resolve_profile_for_create(
+    requested_profile,
+    runtime,
+    Some(req.viewer.workspace),
+    model,
+    now_ms,
+    discovered_models=discovered_models,
+    allowed_models=allowed_models,
+  ) {
     Ok(p) => p
     Err(msg) => return Err(station_api::ApiError::new(400, msg))
   }
@@ -513,7 +522,8 @@ pub fn build_overview_with_counts(
       }
       _ => ()
     }
-    // A subscription runs only what its tier's check lists of the models it names (`hubConfig` 1:1).
+    // A subscription runs only what its tier's check lists of the models it names; each model once in any spelling
+    // (`hubConfig` 1:1).
     let tier = station_sessions::tier_named_models(
       acc_kind == "subscription",
       cfg_models,
@@ -524,8 +534,8 @@ pub fn build_overview_with_counts(
     let pmodel = tier.model
     for xi in 0..<tier.named.length() {
       let trimmed = tier.named[xi].trim()
-      if trimmed.length() > 0 && !seen_models.contains(trimmed) {
-        seen_models.set(trimmed, true)
+      if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
+        seen_models.set(station_sessions::model_key(trimmed), true)
         pmodels.push(trimmed)
       }
     }
@@ -533,23 +543,26 @@ pub fn build_overview_with_counts(
       Some(xs) => {
         for xi in 0..<xs.length() {
           let trimmed = xs[xi].trim()
-          if trimmed.length() > 0 && !seen_models.contains(trimmed) {
-            seen_models.set(trimmed, true)
+          if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
+            seen_models.set(station_sessions::model_key(trimmed), true)
             pmodels.push(trimmed)
           }
         }
       }
       None => ()
     }
-    match profile_quotas.get(pid) {
+    // An allowance's models of before say nothing of a tier its check listed (`hubConfig` runs named and found alone).
+    let tier_listed = acc_kind == "subscription" &&
+    (match profile_checked_models.get(pid) { Some(xs) => xs.length() > 0, None => false })
+    match (if tier_listed { None } else { profile_quotas.get(pid) }) {
       Some(qj) => match base_codec::json_get(qj, "models") {
         Some(base_codec::Json::Arr(xs)) => {
           for xi in 0..<xs.length() {
             match xs[xi] {
               base_codec::Json::Str(s) => {
                 let trimmed = s.trim()
-                if trimmed.length() > 0 && !seen_models.contains(trimmed) {
-                  seen_models.set(trimmed, true)
+                if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
+                  seen_models.set(station_sessions::model_key(trimmed), true)
                   pmodels.push(trimmed)
                 }
               }
@@ -2184,6 +2197,10 @@ pub fn WholeApi::new(
         Ok(st_db) => read_profile_status_models_from_db(st_db.db)
         Err(_) => Map::new()
       }
+      let allowed_models : Map[String, Array[String]] = match whole_store.require_open() {
+        Ok(st_db) => read_profile_status_allowed_from_db(st_db.db)
+        Err(_) => Map::new()
+      }
       let created = handle_hub_session_create_with(
         agents,
         body,
@@ -2213,6 +2230,7 @@ pub fn WholeApi::new(
           )
         },
         discovered_models=disc_models,
+        allowed_models=allowed_models,
       )
       match created {
         Ok(j) => {
