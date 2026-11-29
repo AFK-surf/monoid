@@ -1522,6 +1522,7 @@ pub fn RemoteHost::handle_peer_request(
   request : base_codec::Json,
   incoming_bytes : Option[Bytes],
   on_done : (Result[HandleResult, RpcError]) -> Unit,
+  recheck_peer_auth~ : Option[(String, String, String, base_codec::Json) -> Result[Unit, String]] = None,
 ) -> Unit {
   if self.closed {
     on_done(Err(RpcError::actor_closed()))
@@ -1598,6 +1599,19 @@ pub fn RemoteHost::handle_peer_request(
                   (self.ports.unlink_landed_async)(landed_path, fn() -> Unit { () })
                   on_done(Err(RpcError::actor_closed()))
                   return
+                }
+                match recheck_peer_auth {
+                  Some(recheck) => {
+                    match recheck(workspace, peer, method, asked) {
+                      Err(auth_err) => {
+                        (self.ports.unlink_landed_async)(landed_path, fn() -> Unit { () })
+                        on_done(Err(RpcError::simple(auth_err)))
+                        return
+                      }
+                      Ok(_) => ()
+                    }
+                  }
+                  None => ()
                 }
                 self.active_landed.set(counter, landed_path)
                 let with_landed = json_obj_set_key(asked, "landed", base_codec::json_str(landed_path))

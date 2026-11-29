@@ -3970,7 +3970,6 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     },
     begin_async_handover_fn: fn() -> Unit {
       async_handover_pending = true
-      handover_stopping = true
     },
     finish_async_handover_fn: fn(res : Result[Unit, String]) -> Unit {
       async_handover_pending = false
@@ -3983,12 +3982,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         }
         None => ()
       }
-      if outcome.handover_failed {
-        handover_failed = true
-      }
-      if outcome.handover_stopping {
-        handover_stopping = true
-      }
+      handover_failed = outcome.handover_failed
+      handover_stopping = outcome.handover_stopping
       if outcome.should_stop {
         stopping = true
       }

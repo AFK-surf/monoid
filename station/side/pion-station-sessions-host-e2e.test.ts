@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -406,6 +406,24 @@ after(async () => {
   }
 });
 
+function resolveRunnerBinary(): string | null {
+  const fromEnv = process.env.STILLFAIL_RUNNER?.trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const local = join(root, "station/native/runner/target/release/stillfail-runner");
+  if (existsSync(local)) return local;
+  const home = process.env.HOME ?? "";
+  if (home) {
+    const cacheDir = join(home, ".cache/stillfail-native/runner");
+    if (existsSync(cacheDir)) {
+      for (const entry of readdirSync(cacheDir)) {
+        const cand = join(cacheDir, entry, "stillfail-runner");
+        if (existsSync(cand)) return cand;
+      }
+    }
+  }
+  return null;
+}
+
 test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed loop, handover, and fail-stop exit 70", { skip: process.platform === "win32" }, async () => {
   const t0 = Date.now();
   const stationBin = resolveStationPionBinary();
@@ -450,17 +468,91 @@ test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed l
     }),
     { mode: 0o600 },
   );
+  const runnerBin = resolveRunnerBinary();
+  const mockBinDir = freshDir("mock-bin");
+  const mockClaudePath = join(mockBinDir, "claude");
+  // Deterministic mock Claude CLI wrapped by real `stillfail-runner`:
+  // reads the `encode_runtime_prompt` JSON line on stdin, extracts `thread="..."` from the
+  // `node.pendingAndFormat` `<message>` envelope, posts reply via `/mcp` `chat_post`, emits
+  // standard Claude stream-json `assistant` + `result`, and exits cleanly!
+  writeFileSync(
+    mockClaudePath,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const readline = require("node:readline");
+const http = require("node:http");
+const dbg = ${JSON.stringify(join(data, "mock-claude.log"))};
+const log = (s) => { try { fs.appendFileSync(dbg, s + "\\n"); } catch {} };
+log("start argv=" + JSON.stringify(process.argv));
+const rl = readline.createInterface({ input: process.stdin });
+let mcpUrl = process.env.STILLFAIL_MCP_URL || "";
+const mcpIdx = process.argv.indexOf("--mcp-config");
+if (!mcpUrl && mcpIdx >= 0 && process.argv[mcpIdx + 1]) {
+  try {
+    const cfg = JSON.parse(process.argv[mcpIdx + 1]);
+    mcpUrl = cfg?.mcpServers?.stillfail?.url || "";
+  } catch (e) { log("mcp parse err=" + e.message); }
+}
+const mcpToken = process.env.STILLFAIL_MCP_TOKEN || "";
+log("mcpUrl=" + mcpUrl + " hasTok=" + (mcpToken.length > 0));
+function postMcp(name, args) {
+  if (!mcpUrl || !mcpToken) return Promise.resolve();
+  return new Promise((resolve) => {
+    const u = new URL(mcpUrl);
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    const req = http.request({
+      hostname: u.hostname, port: Number(u.port), path: u.pathname, method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + mcpToken, host: u.host, "content-length": Buffer.byteLength(body) },
+    }, (res) => {
+      let resp = "";
+      res.on("data", (c) => resp += c);
+      res.on("end", () => { log("mcp " + name + " status=" + res.statusCode + " body=" + resp); resolve(); });
+    });
+    req.on("error", (e) => { log("mcp err=" + e.message); resolve(); });
+    req.end(body);
+  });
+}
+rl.on("line", async (line) => {
+  log("stdin=" + line);
+  try {
+    const msg = JSON.parse(line);
+    const text = msg?.message?.content?.[0]?.text || msg?.message?.content || "";
+    const m = /thread="([^"]+)"/.exec(String(text));
+    const to = m ? m[1] : "";
+    log("parsed to=" + to);
+    if (to) {
+      await postMcp("chat_post", { to, text: "hello from real runner turn", kind: "all_done", done: "replied in mock claude turn" });
+    }
+    process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "done" }] } }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", session_id: "mock-rt-sid" }) + "\\n");
+  } catch (e) { log("line err=" + e.message); }
+  process.exit(0);
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockClaudePath, 0o755);
+
+  const profileHome = join(data, "profiles", "p-e2e-claude");
+  mkdirSync(profileHome, { recursive: true });
   writeFileSync(
     join(data, "config.json"),
     JSON.stringify({
       engine: "pion",
       driveRoots: [driveRoot],
+      profiles: [
+        { id: "p-e2e-claude", runtime: "claude", enabled: true, home: profileHome },
+      ],
       sandboxes: [{ name: "local-docker", kind: "docker" }],
     }) + "\n",
   );
 
   // 1. Start station #1 with STILLFAIL_PION_SESSIONS_HOST=1 (pure async startup, zero nested pump_one!).
-  const s1 = startStation(stationBin, data, pionReaderBin);
+  const runnerEnv: Record<string, string> = {
+    PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
+    ...(runnerBin ? { STILLFAIL_RUNNER: runnerBin } : {}),
+  };
+  const s1 = startStation(stationBin, data, pionReaderBin, runnerEnv);
   await until("s1 ready", () => s1.messages.some((m) => m.ready === true));
   const addr1 = await until("s1 mesh addr", () => s1.meshAddr());
   const mcpPort1 = await until("s1 mcp port", () => s1.mcpPort());
@@ -511,34 +603,57 @@ test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed l
     assert.equal(k1After, k1Before + 1, `expected session 1 kicked once (${k1Before} -> ${k1After})`);
     assert.equal(k2After, k2Before, `unrelated session 2 MUST NOT be woken (${k2Before} -> ${k2After})`);
 
-    // 3. `/mcp` real wiring: `chat_list`, `chat_state` (ActorsHost Invariant 6), and `#jobs` start/log/list/stop!
+    // If `stillfail-runner` is available, verify the REAL agent turn closed loop:
+    // `--sessions` -> `node.pendingAndFormat` -> `node.open` -> real `stillfail-runner` -> mock `claude`
+    // -> `/mcp` `chat_post` -> assistant reply persisted in SQLite `entries` for thread 1 ONLY!
+    if (runnerBin) {
+      step = "realRunnerTurnClosedLoop";
+      await until("real runner turn posted assistant reply into entries", () => {
+        const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+        try {
+          const row = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%hello from real runner turn%' LIMIT 1").get(threadId1) as { text: string } | undefined;
+          return !!row;
+        } finally {
+          dbTurn.close();
+        }
+      }, 6_000);
+      const afterTurnStatus = JSON.parse((await adminCall(adminConn1, "GET", "/status")).body);
+      assert.equal(afterTurnStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey2] ?? 0, k2Before, "unrelated session 2 must still never be woken");
+    }
+
+    // 3. `/mcp` real wiring: `chat_list`, `chat_state` (refuses when no active turn!), `#jobs` start/log/list/stop,
+    //    and cross-workspace `job_log`/`job_stop` authorization denial!
     step = "mcpTools";
     const db1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     const tokRow = db1.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey1) as { token: string } | undefined;
+    const tokRow2 = db1.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey2) as { token: string } | undefined;
     db1.close();
-    assert.ok(tokRow?.token, "expected Bearer token for created session");
+    assert.ok(tokRow?.token, "expected Bearer token for created session 1");
+    assert.ok(tokRow2?.token, "expected Bearer token for created session 2");
 
-    const mcpCall = async (port: number, name: string, args: Record<string, unknown>) =>
+    const mcpCallWithToken = async (port: number, token: string, name: string, args: Record<string, unknown>) =>
       httpCall(
         port,
         "POST",
         "/mcp",
         {
           "content-type": "application/json",
-          authorization: `Bearer ${tokRow!.token}`,
+          authorization: `Bearer ${token}`,
           host: `127.0.0.1:${port}`,
         },
         JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
       );
+    const mcpCall = (port: number, name: string, args: Record<string, unknown>) =>
+      mcpCallWithToken(port, tokRow!.token, name, args);
 
     const mcpList = await mcpCall(mcpPort1, "chat_list", {});
     assert.equal(mcpList.status, 200, mcpList.body);
     assert.ok(mcpList.body.includes("Sessions Host E2E Chat 1"), mcpList.body);
 
-    // Exercise `/mcp` `chat_state` routed through `ActorsHost::actor_state_for_turn` (Invariant 6).
-    const mcpState = await mcpCall(mcpPort1, "chat_state", { kind: "waiting", for: "e2e verify", seconds: 60 });
-    assert.equal(mcpState.status, 200, mcpState.body);
-    assert.ok(!mcpState.body.includes('"isError":true'), `chat_state error: ${mcpState.body}`);
+    // `/mcp` `chat_state` on idle session (no active turn) MUST return error — never fabricate turn or fake Recorded state!
+    const idleState = await mcpCallWithToken(mcpPort1, tokRow2!.token, "chat_state", { kind: "waiting", for: "idle test", seconds: 60 });
+    assert.equal(idleState.status, 200, idleState.body);
+    assert.ok(idleState.body.includes('"isError":true'), `expected chat_state without active turn to fail, got: ${idleState.body}`);
 
     const jobStart1 = await mcpCall(mcpPort1, "job_start", { command: "echo hello-from-sessions-jobs && sleep 30", name: "e2e-survivor" });
     assert.equal(jobStart1.status, 200, jobStart1.body);
@@ -555,6 +670,19 @@ test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed l
     assert.ok(stopRow && stopRow.pgid > 1, "expected live stop-me job pgid");
     liveExtraPids.add(survivorRow!.pgid);
     liveExtraPids.add(stopRow!.pgid);
+
+    // Cross-workspace authorization: move session 2 to `ws-other`, verify session 2 CANNOT `job_log` or `job_stop` session 1's job!
+    step = "crossWorkspaceJobAuth";
+    const dbWs = new DatabaseSync(join(data, "stillfail.db"));
+    dbWs.prepare("UPDATE sessions SET ws = 'ws-other' WHERE key = ?").run(sessionKey2);
+    dbWs.close();
+    const xwsLog = await mcpCallWithToken(mcpPort1, tokRow2!.token, "job_log", { id: survivorRow!.id, lines: 10 });
+    assert.equal(xwsLog.status, 200, xwsLog.body);
+    assert.ok(xwsLog.body.includes('"isError":true') && xwsLog.body.includes("another workspace"), `expected cross-ws job_log refusal: ${xwsLog.body}`);
+    const xwsStop = await mcpCallWithToken(mcpPort1, tokRow2!.token, "job_stop", { id: survivorRow!.id });
+    assert.equal(xwsStop.status, 200, xwsStop.body);
+    assert.ok(xwsStop.body.includes('"isError":true') && xwsStop.body.includes("another workspace"), `expected cross-ws job_stop refusal: ${xwsStop.body}`);
+    assert.equal(isAlive(survivorRow!.pgid), true, "cross-ws job_stop must not have killed survivor job");
 
     // Wait for `#jobs` stdout to flush to the job log file and verify via `/mcp` `job_log`!
     step = "jobLogAndStop";
@@ -588,7 +716,10 @@ test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed l
     );
     assert.ok(typeof nonColabResp.error === "string" && nonColabResp.error.includes("cannot be called from another station"), `expected non-Colab sandbox refusal, got: ${JSON.stringify(nonColabResp)}`);
 
-    const landingPidDir = join(data, "run", "landing", String(s1.child.pid));
+    const landingRootDir = join(data, "run", "landing");
+    assert.equal(existsSync(landingRootDir), true, "expected <data>/run/landing to exist");
+    assert.equal(statSync(landingRootDir).mode & 0o777, 0o700, "expected <data>/run/landing mode 0700");
+    const landingPidDir = join(landingRootDir, String(s1.child.pid));
     if (existsSync(landingPidDir)) {
       assert.equal(readdirSync(landingPidDir).length, 0, "landing dir must have zero leftover files");
     }
@@ -649,7 +780,9 @@ test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed l
     const elapsedMs = Date.now() - t0;
     console.log(`[W3-A1 G3 E2E] passed in ${elapsedMs} ms (worker1=${workerPid1}, worker2=${workerPid2}, survivorJob=${survivorRow!.pgid})`);
   } catch (err) {
-    console.error(`[W3-A1 G3 E2E] failed at step=${step}; s1.stderr:\n${s1.stderr()}`);
+    const mockLogPath = join(data, "mock-claude.log");
+    const mockLog = existsSync(mockLogPath) ? readFileSync(mockLogPath, "utf8") : "(no mock-claude.log)";
+    console.error(`[W3-A1 G3 E2E] failed at step=${step}; mockLog:\n${mockLog}\ns1.stderr:\n${s1.stderr()}`);
     throw err;
   }
 });

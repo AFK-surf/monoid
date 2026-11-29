@@ -231,37 +231,40 @@ test "sessions_host: extract_thread_messages_id, sanitize_peer_landing_error, ws
       "profiles",
       base_codec::json_arr([
         base_codec::json_obj([
-          ("id", base_codec::json_str("p-ws1-cred")),
-          ("kind", base_codec::json_str("colab")),
-          ("workspace", base_codec::json_str("ws-1")),
+          ("id", base_codec::json_str("p-colab-ok")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("service")), ("service", base_codec::json_str("colab"))])),
+          ("withheld", base_codec::json_arr([base_codec::json_str("ws-3")])),
         ]),
         base_codec::json_obj([
-          ("id", base_codec::json_str("p-ws1-nocred")),
-          ("kind", base_codec::json_str("colab")),
-          ("workspace", base_codec::json_str("ws-1")),
+          ("id", base_codec::json_str("p-colab-disabled")),
+          ("enabled", base_codec::json_bool(false)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("service")), ("service", base_codec::json_str("colab"))])),
         ]),
         base_codec::json_obj([
-          ("id", base_codec::json_str("p-ws2-cred")),
-          ("kind", base_codec::json_str("colab")),
-          ("workspace", base_codec::json_str("ws-2")),
+          ("id", base_codec::json_str("p-colab-noauth")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("service")), ("service", base_codec::json_str("colab"))])),
         ]),
       ]),
     ),
     (
       "sandboxes",
       base_codec::json_arr([
-        base_codec::json_obj([("name", base_codec::json_str("colab-g4")), ("kind", base_codec::json_str("colab"))]),
-        base_codec::json_obj([("name", base_codec::json_str("local-box")), ("kind", base_codec::json_str("docker"))]),
+        base_codec::json_obj([("name", base_codec::json_str("colab-g4")), ("kind", base_codec::json_str("colab")), ("gpu", base_codec::json_str("G4"))]),
+        base_codec::json_obj([("name", base_codec::json_str("local-box")), ("kind", base_codec::json_str("l4es"))]),
       ]),
     ),
   ])
-  let has_cred = fn(pid : String) -> Bool { pid == "p-ws1-cred" || pid == "p-ws2-cred" }
-  let sbs_ws1 = resolve_ws_sandboxes_from_config(cfg, "ws-1", has_cred)
+  let has_auth_file = fn(path : String) -> Bool {
+    path.contains("p-colab-ok") && path.ends_with("colab-auth.json")
+  }
+  let sbs_ws1 = resolve_ws_sandboxes_from_config(cfg, "ws-1", "ws-home", "/data", "/", has_auth_file)
   sh_t_assert(sbs_ws1.length() == 2, "expected 2 sandboxes for ws-1")
-  sh_t_assert(sbs_ws1[0].is_colab && sbs_ws1[0].accounts == 1, "ws-1 must see exactly 1 credentialed Colab account")
+  sh_t_assert(sbs_ws1[0].is_colab && sbs_ws1[0].accounts == 1, "ws-1 must see exactly 1 enabled+credentialed Colab account")
   sh_t_assert(!sbs_ws1[1].is_colab && sbs_ws1[1].accounts == 0, "non-Colab sandbox must have 0 accounts")
-  let sbs_ws3 = resolve_ws_sandboxes_from_config(cfg, "ws-3", has_cred)
-  sh_t_assert(sbs_ws3[0].is_colab && sbs_ws3[0].accounts == 0, "ws-3 with no Colab creds must have 0 accounts (never default 1!)")
+  let sbs_ws3 = resolve_ws_sandboxes_from_config(cfg, "ws-3", "ws-home", "/data", "/", has_auth_file)
+  sh_t_assert(sbs_ws3[0].is_colab && sbs_ws3[0].accounts == 0, "ws-3 withheld Colab account must have 0 accounts (never default 1!)")
 
   // Control characters (0x01..0x1F, 0x7F) must be rejected in bringBack paths.
   let ctrl_plan = validate_bring_back_paths_plan(

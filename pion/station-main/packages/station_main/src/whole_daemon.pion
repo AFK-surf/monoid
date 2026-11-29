@@ -1509,6 +1509,7 @@ fn handle_connect_inbound_event(
   on_login_code : (String, String) -> Unit = fn(_lid : String, _code : String) -> Unit { () },
   on_done : Option[(Bool) -> Unit] = None,
   on_moved_to : Option[(String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit] = None,
+  on_thread_delivered : Option[(Int64) -> Unit] = None,
 ) -> Bool {
   let finish = fn(ok : Bool) -> Bool {
     match on_done {
@@ -1596,6 +1597,7 @@ fn handle_connect_inbound_event(
     existing_tid,
     on_stop_session,
     on_login_code,
+    on_thread_delivered=on_thread_delivered,
   )
   finish(ok)
 }
@@ -1612,6 +1614,7 @@ fn handle_connect_inbound_event_local(
   existing_tid : Option[Int64],
   on_stop_session : (String) -> Unit,
   on_login_code : (String, String) -> Unit,
+  on_thread_delivered : Option[(Int64) -> Unit] = None,
 ) -> Bool {
   match decide_connect_inbound(meta.single, meta.require_mention, routed_elsewhere, existing_tid is Some(_), ev) {
     ConnectInboundDecision::IgnoreAndAck => true
@@ -1883,6 +1886,10 @@ fn handle_connect_inbound_event_local(
                 let _ = actor.submit_input(m.text, handed=[(tid, n, false)])
               }
               emit_thread_sse_event(core, meta.ws, tid, n, "message", "person", m.user, m.text, now_ms, ts=Some(m.ts))
+              match on_thread_delivered {
+                Some(cb) => cb(tid)
+                None => ()
+              }
             }
             true
           }
@@ -6264,9 +6271,13 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                   astream.mode = AdminStreamMode::Done
                   return
                 }
-                let stopped = if st.sessions_host.is_active() {
+                let stopped = if st.sessions_host.enabled {
+                  if !st.sessions_host.is_active() {
+                    send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(503, "sessions host not ready or handing over"))
+                    astream.mode = AdminStreamMode::Done
+                    return
+                  }
                   st.sessions_host.stop_session(ctx, st, stop_skey)
-                  true
                 } else {
                   st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
                 }
@@ -6786,11 +6797,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         if resp.status >= 200 && resp.status < 300 {
           match extract_session_stop_key(head.method, head.path) {
             Some(stop_skey) => {
-              let _ = st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
-              st.sessions_host.stop_session(ctx, st, stop_skey)
+              if st.sessions_host.enabled {
+                let _ = st.sessions_host.stop_session(ctx, st, stop_skey)
+              } else {
+                let _ = st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
+              }
             }
             None => {
-              if st.sessions_host.is_active() {
+              if st.sessions_host.enabled {
                 st.sessions_host.on_admin_http_success(ctx, st, head.method, head.path, resp.body)
               }
             }
@@ -9589,6 +9603,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 },
                 on_done=Some(on_done),
                 on_moved_to=Some(make_local_moved_fwd(connect_id)),
+                on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+                  match state_opt {
+                    Some(st) if st.sessions_host.enabled => st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                    _ => ()
+                  }
+                }),
               )
             }
             None => on_done(false)
@@ -10142,6 +10162,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           let mut rpc_id_opt : Option[base_codec::Json] = None
           let mut is_chat_post = false
           let mut is_chat_state = false
+          let mut is_chat_create = false
           let mut post_to_raw = ""
           match base_codec::json_parse(req_body) {
             base_codec::JsonParseResult::Ok(j) => {
@@ -10156,6 +10177,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                     let tname = match base_codec::json_get(p, "name") {
                       Some(base_codec::Json::Str(s)) => s
                       _ => ""
+                    }
+                    if tname == "chat_create" {
+                      is_chat_create = true
                     }
                     if tname == "chat_post" || tname == "chat_state" {
                       is_chat_post = tname == "chat_post"
@@ -10345,7 +10369,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           let mut mresp_opt : Option[station_whole::McpHttpResponse] = None
           let deferred_mcp_tools = match state_opt {
-            Some(st) if st.sessions_host.is_active() => [
+            Some(st) if st.sessions_host.enabled => [
               "secret_run",
               "chat_state",
               "job_start",
@@ -10371,7 +10395,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             station_whole::McpHttpOrDefer::DeferredCall(sr_sess, sr_tool, sr_args, sr_rpc_id, ended_meta) => {
               if sr_tool != "secret_run" {
                 match state_opt {
-                  Some(st) if st.sessions_host.is_active() => {
+                  Some(st) if st.sessions_host.enabled => {
+                    if !st.sessions_host.is_active() {
+                      return station_http::HandlerAction::Respond(
+                        station_http::HttpResponse::json(503, "{\"error\":\"sessions host not ready or handing over\"}"),
+                      )
+                    }
                     return st.sessions_host.handle_deferred_mcp_tool(
                       ctx,
                       st,
@@ -10500,6 +10529,61 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                   }
                 }
               }
+            }
+          }
+          // Notify sessions-host on successful `/mcp` `chat_post` or `chat_create`.
+          if (is_chat_post || is_chat_create) && mresp.status == 200 {
+            match state_opt {
+              Some(st) if st.sessions_host.enabled => {
+                match base_codec::json_parse(mresp.body) {
+                  base_codec::JsonParseResult::Ok(rj) => {
+                    let is_err = match base_codec::json_get(rj, "result") {
+                      Some(res_obj) => match base_codec::json_get(res_obj, "isError") {
+                        Some(base_codec::Json::Bool(true)) => true
+                        _ => false
+                      }
+                      None => true
+                    }
+                    if !is_err {
+                      match base_codec::json_get(rj, "result") {
+                        Some(res_obj) => match base_codec::json_get(res_obj, "content") {
+                          Some(base_codec::Json::Arr(carr)) if carr.length() > 0 => {
+                            let ctxt = match base_codec::json_get(carr[0], "text") {
+                              Some(base_codec::Json::Str(s)) => s
+                              _ => ""
+                            }
+                            match base_codec::json_parse(ctxt) {
+                              base_codec::JsonParseResult::Ok(pj) => {
+                                let tid = match base_codec::json_get(pj, "thread") {
+                                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                                  _ => 0L
+                                }
+                                if tid > 0L {
+                                  st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                                }
+                                if is_chat_create {
+                                  let skey = match base_codec::json_get(pj, "key") {
+                                    Some(base_codec::Json::Str(s)) => s
+                                    _ => ""
+                                  }
+                                  if skey.length() > 0 {
+                                    st.sessions_host.notify_session_message(ctx, st, skey)
+                                  }
+                                }
+                              }
+                              _ => ()
+                            }
+                          }
+                          _ => ()
+                        }
+                        None => ()
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+              }
+              _ => ()
             }
           }
           // Apply `#9052` Feishu status-card gating on successful `chat_post` / `chat_state`
@@ -11566,11 +11650,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                       chat_ev,
                       now_w,
                       on_stop_session=fn(skey : String) -> Unit {
-                        let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+                        if st.sessions_host.enabled {
+                          let _ = st.sessions_host.stop_session(ctx, st, skey)
+                        } else {
+                          let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+                        }
                       },
                       on_login_code=fn(lid : String, code : String) -> Unit {
                         let _ = st.logins.send_input(lid, Some(code), None)
                       },
+                      on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+                        if st.sessions_host.enabled {
+                          st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                        }
+                      }),
                     )
                     if ok {
                       let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
@@ -11669,11 +11762,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                       chat_ev,
                       now_w,
                       on_stop_session=fn(skey : String) -> Unit {
-                        let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+                        if st.sessions_host.enabled {
+                          let _ = st.sessions_host.stop_session(ctx, st, skey)
+                        } else {
+                          let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+                        }
                       },
                       on_login_code=fn(lid : String, code : String) -> Unit {
                         let _ = st.logins.send_input(lid, Some(code), None)
                       },
+                      on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+                        if st.sessions_host.enabled {
+                          st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                        }
+                      }),
                     )
                     if ok {
                       let rec = RemoteConnectRecord::{ station: auth.remote_id, described: desc }
@@ -11784,18 +11886,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
 
           // Wave 17F-1: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
           if is_whole_peer_task_method(method) {
-            if st.sessions_host.handle_authorized_peer_remote_rpc(
-              ctx,
-              st,
-              sid,
-              ws,
-              auth.remote_id,
-              method,
-              req,
-              bin_opt,
-              v2_bytes,
-              is_front,
-            ) {
+            if st.sessions_host.enabled {
+              let _ = st.sessions_host.handle_authorized_peer_remote_rpc(
+                ctx,
+                st,
+                sid,
+                ws,
+                auth.remote_id,
+                method,
+                req,
+                bin_opt,
+                v2_bytes,
+                is_front,
+              )
               return
             }
             handle_whole_peer_task_rpc_request(ctx, st.core, sid, line, bin_opt, auth, v2_bytes, is_front)
