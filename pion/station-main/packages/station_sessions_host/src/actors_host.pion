@@ -1,0 +1,1979 @@
+// `ActorsHost` (`ActorsProgram` equivalent) + `ActorShell` (`MbActor` equivalent) + `ProgramShell`,
+// implementing Contract §2–§4, Invariants 4/5/6, all 10 Actors `post`s, 38 Actor `call`s,
+// `Mirror` sync, `handleOwners`, `stateWriteOwners`, `provisionalDeliveries` (3-arg strip + strict undo),
+// `CLEANUP_AFTER_FORGET_RPCS`, 30s `/mcp` pre-commit deadline + `StateWriteBusy` retry,
+// full dispatch tables (27 `store.*`, 20 `deps.*`, 13 `agent.*`, 24 `node.*`+`"t"`, 27 `node.words`, 7 `tell`),
+// `changes` SSE bridge, `after`/`cancel`/`due` timer bridge, `db` epoch switch, and `quiet` detection.
+
+import "base_codec"
+
+/// Pre-commit `/mcp` `stateForTurn` / `node.stateWrite` deadline (Contract Invariant 6).
+pub let MCP_STATE_WRITE_DEADLINE_MS : Int64 = 30000.to_int64()
+
+/// Initial and maximum backoff for `StateWriteBusy` (`SQLITE_BUSY`/`SQLITE_LOCKED` = 5/6) retries.
+pub let STATE_WRITE_BUSY_INITIAL_MS : Int64 = 10.to_int64()
+pub let STATE_WRITE_BUSY_MAX_MS : Int64 = 250.to_int64()
+
+/// Maximum idle retired actors retained for post-forget cleanup RPCs (`mb-actor.ts:310`).
+pub let MAX_IDLE_RETIRED_ACTORS : Int = 512
+
+// ---------------------------------------------------------------------------
+// Structured RPC Error
+// ---------------------------------------------------------------------------
+
+pub struct RpcError {
+  pub message : String
+  pub said : Bool
+  pub missing : Bool
+  pub kind : String
+  pub timed_out : Bool
+  pub actor_closed : Bool
+  pub busy : Bool
+  pub open_abort : Option[String]
+  pub auth : Bool
+  pub auth_profile : Option[String]
+}
+
+pub fn RpcError::simple(message : String) -> RpcError {
+  RpcError::{
+    message: message,
+    said: false,
+    missing: false,
+    kind: "Error",
+    timed_out: false,
+    actor_closed: false,
+    busy: false,
+    open_abort: None,
+    auth: false,
+    auth_profile: None,
+  }
+}
+
+pub fn RpcError::actor_closed() -> RpcError {
+  RpcError::{
+    message: "actor closed",
+    said: false,
+    missing: false,
+    kind: "Error",
+    timed_out: false,
+    actor_closed: true,
+    busy: false,
+    open_abort: None,
+    auth: false,
+    auth_profile: None,
+  }
+}
+
+pub fn RpcError::state_write_timed_out() -> RpcError {
+  RpcError::{
+    message: "stateWrite timed out",
+    said: false,
+    missing: false,
+    kind: "Error",
+    timed_out: true,
+    actor_closed: false,
+    busy: false,
+    open_abort: None,
+    auth: false,
+    auth_profile: None,
+  }
+}
+
+pub fn RpcError::state_write_busy(message : String = "SQLITE_BUSY") -> RpcError {
+  RpcError::{
+    message: message,
+    said: false,
+    missing: false,
+    kind: "StateWriteBusy",
+    timed_out: false,
+    actor_closed: false,
+    busy: true,
+    open_abort: None,
+    auth: false,
+    auth_profile: None,
+  }
+}
+
+pub fn RpcError::to_json(self : RpcError, id : Int, runtime : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_int(id)),
+    ("message", base_codec::json_str(self.message)),
+    ("said", base_codec::json_bool(self.said)),
+    ("missing", base_codec::json_bool(self.missing)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("kind", base_codec::json_str(self.kind)),
+  ]
+  if self.timed_out {
+    fields.push(("timedOut", base_codec::json_bool(true)))
+  }
+  if self.actor_closed {
+    fields.push(("actorClosed", base_codec::json_bool(true)))
+  }
+  match self.open_abort {
+    Some(why) => fields.push(("openAbort", base_codec::json_str(why)))
+    None => ()
+  }
+  if self.auth {
+    fields.push(("auth", base_codec::json_bool(true)))
+    match self.auth_profile {
+      Some(pid) => fields.push(("authProfile", base_codec::json_str(pid)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+// ---------------------------------------------------------------------------
+// Mirror State (`mb-actor.ts:34-52`)
+// ---------------------------------------------------------------------------
+
+pub struct MirrorIdentity {
+  pub model : Option[String]
+  pub effort : Option[String]
+  pub runtime : String
+}
+
+pub struct UnreadEntry {
+  pub thread : Int
+  pub seq : Int
+  pub ts : String
+}
+
+pub struct Mirror {
+  pub queued : Int
+  pub seen : Int
+  pub turn : Option[String]
+  pub warm : Bool
+  pub deferred_end : Bool
+  pub codex_update : Bool
+  pub agent : Option[Int]
+  pub idle_since : Int64
+  pub notices : Int
+  pub waiting : Bool
+  pub refill : Bool
+  pub tools_retry : Bool
+  pub start_failed : Bool
+  pub unread : Array[UnreadEntry]
+  pub identity : Option[MirrorIdentity]
+  pub runtime : String
+  pub closed : Bool
+}
+
+pub fn Mirror::initial(runtime : String, now_ms : Int64) -> Mirror {
+  Mirror::{
+    queued: 0,
+    seen: 0,
+    turn: None,
+    warm: false,
+    deferred_end: false,
+    codex_update: false,
+    agent: None,
+    idle_since: now_ms,
+    notices: 0,
+    waiting: false,
+    refill: false,
+    tools_retry: false,
+    start_failed: false,
+    unread: [],
+    identity: None,
+    runtime: runtime,
+    closed: false,
+  }
+}
+
+fn j_int(obj : base_codec::Json, key : String, def : Int) -> Int {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => def
+  }
+}
+
+fn j_i64(obj : base_codec::Json, key : String, def : Int64) -> Int64 {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => def
+  }
+}
+
+fn j_bool(obj : base_codec::Json, key : String, def : Bool) -> Bool {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => def
+  }
+}
+
+fn j_opt_str(obj : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn j_opt_int(obj : base_codec::Json, key : String) -> Option[Int] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+}
+
+pub fn mirror_from_json(j : base_codec::Json, fallback_runtime : String, now_ms : Int64) -> Mirror {
+  let unread : Array[UnreadEntry] = []
+  match base_codec::json_get(j, "unread") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Arr(triple) => {
+            if triple.length() >= 3 {
+              let t = match triple[0] {
+                base_codec::Json::Num(n, _) => n.to_int()
+                _ => 0
+              }
+              let seq = match triple[1] {
+                base_codec::Json::Num(n, _) => n.to_int()
+                _ => 0
+              }
+              let ts = match triple[2] {
+                base_codec::Json::Str(s) => s
+                _ => ""
+              }
+              unread.push(UnreadEntry::{ thread: t, seq: seq, ts: ts })
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let rt = match j_opt_str(j, "runtime") {
+    Some(s) => s
+    None => fallback_runtime
+  }
+  let identity = match base_codec::json_get(j, "identity") {
+    Some(id_obj) => {
+      match id_obj {
+        base_codec::Json::Obj(_) => {
+          Some(MirrorIdentity::{
+            model: j_opt_str(id_obj, "model"),
+            effort: j_opt_str(id_obj, "effort"),
+            runtime: match j_opt_str(id_obj, "runtime") {
+              Some(s) => s
+              None => rt
+            },
+          })
+        }
+        _ => None
+      }
+    }
+    None => None
+  }
+  Mirror::{
+    queued: j_int(j, "queued", 0),
+    seen: j_int(j, "seen", 0),
+    turn: j_opt_str(j, "turn"),
+    warm: j_bool(j, "warm", false),
+    deferred_end: j_bool(j, "deferredEnd", false),
+    codex_update: j_bool(j, "codexUpdate", false),
+    agent: j_opt_int(j, "agent"),
+    idle_since: j_i64(j, "idleSince", now_ms),
+    notices: j_int(j, "notices", 0),
+    waiting: j_bool(j, "waiting", false),
+    refill: j_bool(j, "refill", false),
+    tools_retry: j_bool(j, "toolsRetry", false),
+    start_failed: j_bool(j, "startFailed", false),
+    unread: unread,
+    identity: identity,
+    runtime: rt,
+    closed: j_bool(j, "closed", false),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ProgramShell (for `#live`, `#jobs`, `#remote`) & Actor Dispatch Ports
+// ---------------------------------------------------------------------------
+
+pub struct ProgramShell {
+  pub key : String
+  pub runtime : String
+  pub uncounted : Bool
+  pub asked : (String, Array[base_codec::Json]) -> Result[base_codec::Json, RpcError]
+  pub told : (String, Array[base_codec::Json]) -> Unit
+}
+
+/// Runtime `AgentSession` handle registered with an actor (`agent.*` 13 RPCs: 6 host cases + 7 methods).
+pub struct AgentSessionHandle {
+  pub busy : () -> Bool
+  pub background : () -> Array[base_codec::Json]
+  pub mcp_url : () -> Option[String]
+  pub can_compact : () -> Bool
+  pub dispose : () -> Result[Unit, RpcError]
+  /// Handles the 7 `AgentSession` methods: `abort`, `backgroundTools`, `compact`,
+  /// `lentExpired`, `prompt`, `signInExpired`, `steer`.
+  pub call_method : (String, Array[base_codec::Json]) -> Result[base_codec::Json, RpcError]
+}
+
+pub fn AgentSessionHandle::stub() -> AgentSessionHandle {
+  AgentSessionHandle::{
+    busy: fn() -> Bool { false },
+    background: fn() -> Array[base_codec::Json] { [] },
+    mcp_url: fn() -> Option[String] { None },
+    can_compact: fn() -> Bool { false },
+    dispose: fn() -> Result[Unit, RpcError] { Ok(()) },
+    call_method: fn(_m : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, RpcError] {
+      Ok(base_codec::json_null())
+    },
+  }
+}
+
+/// Dispatch ports for a Session Actor covering ALL 27 `store.*`, 20 `deps.*`, 24 `node.*`+`"t"`,
+/// 27 `node.words`, and 7 `tell` ops.
+pub struct ActorDispatchPorts {
+  pub store_call : (String, Array[base_codec::Json]) -> Result[base_codec::Json, RpcError]
+  /// Optional dep handler; returns `None` if optional dep is absent (host applies Contract §3.1 default:
+  /// `canAuthRetry` -> `true`, all other 19 -> `null`).
+  pub deps_call : (String, Array[base_codec::Json]) -> Option[Result[base_codec::Json, RpcError]]
+  /// Handles `node.<name>` (23 ops) and bare `"t"` (1 op).
+  pub node_call : (String, Array[base_codec::Json]) -> Result[base_codec::Json, RpcError]
+  /// Handles all 27 frozen `node.words` sub-keys.
+  pub words_call : (String, Array[base_codec::Json]) -> Result[base_codec::Json, RpcError]
+  /// Handles all 7 actor `tell` ops.
+  pub on_tell : (String, Array[base_codec::Json]) -> Unit
+}
+
+pub fn ActorDispatchPorts::noop() -> ActorDispatchPorts {
+  ActorDispatchPorts::{
+    store_call: fn(_op : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, RpcError] {
+      Ok(base_codec::json_null())
+    },
+    deps_call: fn(_op : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, RpcError]] {
+      None
+    },
+    node_call: fn(_op : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, RpcError] {
+      Ok(base_codec::json_null())
+    },
+    words_call: fn(key : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, RpcError] {
+      Ok(base_codec::json_str(key))
+    },
+    on_tell: fn(_op : String, _args : Array[base_codec::Json]) -> Unit { () },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Timer Bridge (`after` / `cancel` / `due`) & `/mcp` StateWrite Records
+// ---------------------------------------------------------------------------
+
+pub struct PendingTimer {
+  pub id : Int
+  pub fire_at_ms : Int64
+  pub on_key : Option[String]
+}
+
+/// Tracks an in-flight `/mcp` `stateForTurn` -> `node.stateWrite` transaction (Invariant 6).
+pub struct StateWriteRecord {
+  pub token : Int
+  pub actor_id : Int
+  pub turn_id : String
+  pub state : base_codec::Json
+  pub created_at_ms : Int64
+  pub deadline_ms : Int64
+  pub mut committed : Bool
+  pub mut expired : Bool
+  pub mut disconnected : Bool
+  /// 0 = pending, 200 = committed OK, 503 = pre-commit timeout / disconnect / worker exit.
+  pub mut http_status : Int
+  pub mut retry_count : Int
+  pub mut next_backoff_ms : Int64
+  pub commit_fn : (String, base_codec::Json) -> Result[Unit, RpcError]
+}
+
+pub struct PendingCall {
+  pub id : Int
+  pub owner_id : Option[Int]
+  pub on_done : (Result[base_codec::Json, String]) -> Unit
+}
+
+// ---------------------------------------------------------------------------
+// ActorShell & ActorsHost
+// ---------------------------------------------------------------------------
+
+enum TargetKind {
+  SessionActor(ActorShell)
+  Shell(ProgramShell)
+}
+
+pub struct ActorShell {
+  pub instance_id : Int
+  pub key : String
+  pub mut runtime : String
+  pub ports : ActorDispatchPorts
+  pub mut mirror : Mirror
+  pub mut sent : Int
+  pub mut read_at : Int
+  pub mut closed : Bool
+  pub agents : Map[Int, AgentSessionHandle]
+  pub mut on_state_change : Option[() -> Unit]
+}
+
+pub fn ActorShell::process_state(self : ActorShell) -> String {
+  let busy = match self.mirror.agent {
+    Some(h) => {
+      match self.agents.get(h) {
+        Some(sess) => (sess.busy)()
+        None => false
+      }
+    }
+    None => false
+  }
+  let has_turn = match self.mirror.turn {
+    Some(_) => true
+    None => false
+  }
+  if has_turn || self.mirror.warm || self.mirror.deferred_end || self.mirror.codex_update || busy {
+    return "running"
+  }
+  match self.mirror.agent {
+    Some(_) => "warm"
+    None => "cold"
+  }
+}
+
+pub fn ActorShell::settled(self : ActorShell) -> Bool {
+  self.sent == self.mirror.seen && self.mirror.queued == 0
+}
+
+pub fn ActorShell::start_failed(self : ActorShell) -> Bool {
+  self.mirror.start_failed && self.process_state() != "running"
+}
+
+pub fn ActorShell::holds_state(self : ActorShell) -> Bool {
+  self.mirror.codex_update ||
+  self.mirror.notices > 0 ||
+  self.mirror.waiting ||
+  self.mirror.refill ||
+  self.mirror.tools_retry ||
+  self.mirror.warm ||
+  self.mirror.deferred_end
+}
+
+pub fn ActorShell::has_unread(self : ActorShell) -> Bool {
+  self.mirror.unread.length() > 0
+}
+
+pub fn ActorShell::current_turn_id(self : ActorShell) -> Option[String] {
+  self.mirror.turn
+}
+
+pub fn ActorShell::idle_ms(self : ActorShell, now_ms : Int64) -> Option[Int64] {
+  let sess = match self.mirror.agent {
+    Some(h) => self.agents.get(h)
+    None => None
+  }
+  match sess {
+    Some(s) => {
+      let no_turn = match self.mirror.turn {
+        None => true
+        Some(_) => false
+      }
+      if !(s.busy)() && no_turn && !self.mirror.warm && !self.mirror.deferred_end {
+        Some(now_ms - self.mirror.idle_since)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+pub struct ActorsHost {
+  transport : WorkerTransport
+  now_fn : () -> Int64
+  pub mut ready : Bool
+  pub mut closed : Bool
+  pub mut sent : Int
+  pub mut seen : Int
+  pub mut active : Int
+  pub mut answering : Int
+  pub mut quiet_count : Int
+  pub mut db_epoch : Int
+  mut next_call_id : Int
+  mut next_instance_id : Int
+  mut next_handle : Int
+  mut next_state_write : Int
+  mut next_error_id : Int
+  active_by_key : Map[String, Int]
+  targets : Map[Int, TargetKind]
+  retired_by_key : Map[String, Array[Int]]
+  retired_idle_order : Array[Int]
+  retired_retain_if_idle : Map[Int, Bool]
+  pub handle_owners : Map[Int, Int]
+  pub state_write_owners : Map[Int, Int]
+  pub state_write_records : Map[Int, StateWriteRecord]
+  pub provisional_deliveries : Map[Int, Int]
+  provisional_by_actor : Map[Int, Array[Int]]
+  pending_calls : Map[Int, PendingCall]
+  pending_calls_by_actor : Map[Int, Int]
+  answering_by_actor : Map[Int, Int]
+  pub timers : Map[Int, PendingTimer]
+  pub posted_counts : Map[String, Int]
+  pub mut on_changes : Option[(Array[base_codec::Json]) -> Unit]
+  pub mut on_close_db : Option[() -> Unit]
+  pub mut on_fail_stop : Option[(Int) -> Unit]
+  pub mut on_agent_frame : Option[(SaidFrame) -> Unit]
+}
+
+pub fn ActorsHost::new(transport : WorkerTransport, now_fn : () -> Int64) -> ActorsHost {
+  ActorsHost::{
+    transport: transport,
+    now_fn: now_fn,
+    ready: false,
+    closed: false,
+    sent: 0,
+    seen: 0,
+    active: 0,
+    answering: 0,
+    quiet_count: 0,
+    db_epoch: 0,
+    next_call_id: 0,
+    next_instance_id: 0,
+    next_handle: 0,
+    next_state_write: 0,
+    next_error_id: 0,
+    active_by_key: Map::new(),
+    targets: Map::new(),
+    retired_by_key: Map::new(),
+    retired_idle_order: [],
+    retired_retain_if_idle: Map::new(),
+    handle_owners: Map::new(),
+    state_write_owners: Map::new(),
+    state_write_records: Map::new(),
+    provisional_deliveries: Map::new(),
+    provisional_by_actor: Map::new(),
+    pending_calls: Map::new(),
+    pending_calls_by_actor: Map::new(),
+    answering_by_actor: Map::new(),
+    timers: Map::new(),
+    posted_counts: Map::new(),
+    on_changes: None,
+    on_close_db: None,
+    on_fail_stop: None,
+    on_agent_frame: None,
+  }
+}
+
+/// Wire this `ActorsHost` onto its `WorkerTransport` (`on_frame` demux + `on_exit` fail-stop).
+pub fn ActorsHost::attach_transport(self : ActorsHost) -> Unit {
+  (self.transport.set_on_frame)(fn(frame : SaidFrame) -> Unit {
+    self.on_transport_frame(frame)
+  })
+  (self.transport.set_on_exit)(fn(code : Int) -> Unit {
+    self.on_worker_exited(code)
+  })
+}
+
+pub fn ActorsHost::now(self : ActorsHost) -> Int64 {
+  (self.now_fn)()
+}
+
+pub fn ActorsHost::is_busy(self : ActorsHost) -> Bool {
+  self.sent > self.seen || self.active > 0 || self.answering > 0
+}
+
+pub fn ActorsHost::is_quiet(self : ActorsHost) -> Bool {
+  !self.is_busy()
+}
+
+pub fn ActorsHost::alloc_handle(self : ActorsHost, actor : ActorShell, sess : AgentSessionHandle) -> Int {
+  self.next_handle = self.next_handle + 1
+  let h = self.next_handle
+  self.handle_owners.set(h, actor.instance_id)
+  actor.agents.set(h, sess)
+  h
+}
+
+pub fn ActorsHost::unregister_handle(self : ActorsHost, handle : Int, actor_id : Int) -> Unit {
+  match self.handle_owners.get(handle) {
+    Some(owner) => {
+      if owner == actor_id {
+        let _ = self.handle_owners.remove(handle)
+      }
+    }
+    None => ()
+  }
+}
+
+pub fn ActorsHost::alloc_state_write(self : ActorsHost, actor_id : Int) -> Int {
+  self.next_state_write = self.next_state_write + 1
+  let token = self.next_state_write
+  self.state_write_owners.set(token, actor_id)
+  token
+}
+
+pub fn ActorsHost::unregister_state_write(self : ActorsHost, token : Int, actor_id : Int) -> Unit {
+  match self.state_write_owners.get(token) {
+    Some(owner) => {
+      if owner == actor_id {
+        let _ = self.state_write_owners.remove(token)
+      }
+    }
+    None => ()
+  }
+}
+
+/// Register a pseudo-actor `ProgramShell` (e.g. `#live` with `uncounted: true`, `#jobs`, `#remote`).
+pub fn ActorsHost::register_shell(self : ActorsHost, shell : ProgramShell) -> Int {
+  self.next_instance_id = self.next_instance_id + 1
+  let id = self.next_instance_id
+  self.targets.set(id, TargetKind::Shell(shell))
+  self.active_by_key.set(shell.key, id)
+  id
+}
+
+/// Create and register a Session Actor (`ActorShell`), immediately sending `{"runtime": ..., "actor": key}`.
+pub fn ActorsHost::create_actor(
+  self : ActorsHost,
+  key : String,
+  runtime : String,
+  ports : ActorDispatchPorts,
+) -> ActorShell {
+  self.next_instance_id = self.next_instance_id + 1
+  let id = self.next_instance_id
+  let actor = ActorShell::{
+    instance_id: id,
+    key: key,
+    runtime: runtime,
+    ports: ports,
+    mirror: Mirror::initial(runtime, self.now()),
+    sent: 0,
+    read_at: 0,
+    closed: false,
+    agents: Map::new(),
+    on_state_change: None,
+  }
+  self.targets.set(id, TargetKind::SessionActor(actor))
+  self.active_by_key.set(key, id)
+  actor.sent = actor.sent + 1
+  let _ = self.post_runtime(key, runtime)
+  actor
+}
+
+// ---------------------------------------------------------------------------
+// All 10 Actors-Routed Top-Level `post` Methods (First-Key Routing + `"now"`)
+// ---------------------------------------------------------------------------
+
+fn ActorsHost::post_actors(
+  self : ActorsHost,
+  first_key : String,
+  first_val : base_codec::Json,
+  rest : Array[(String, base_codec::Json)],
+) -> Bool {
+  if self.closed {
+    return false
+  }
+  if first_key == "db" {
+    self.db_epoch = self.db_epoch + 1
+    // Clear provisional deliveries on epoch rotation and prune retired actors (`mb-actor.ts:225-230`).
+    let owners_to_prune = self.provisional_by_actor.keys()
+    self.provisional_deliveries.clear()
+    self.provisional_by_actor.clear()
+    for i in 0..<owners_to_prune.length() {
+      self.maybe_prune_retired(owners_to_prune[i])
+    }
+  }
+  self.sent = self.sent + 1
+  let prev = match self.posted_counts.get(first_key) {
+    Some(n) => n
+    None => 0
+  }
+  self.posted_counts.set(first_key, prev + 1)
+  let fields : Array[(String, base_codec::Json)] = [(first_key, first_val)]
+  for i in 0..<rest.length() {
+    fields.push(rest[i])
+  }
+  fields.push(("now", base_codec::json_int64(self.now())))
+  let line = base_codec::json_stringify(base_codec::json_obj(fields))
+  (self.transport.post_line)(line)
+}
+
+/// 1. `{"db": path|null, "now": ms}` — epoch rotation / SQLite attachment (Invariant 5).
+pub fn ActorsHost::post_db(self : ActorsHost, path : Option[String]) -> Bool {
+  let v = match path {
+    Some(p) => base_codec::json_str(p)
+    None => base_codec::json_null()
+  }
+  self.post_actors("db", v, [])
+}
+
+/// 2. `{"maxConcurrentTurns": limit, "now": ms}`
+pub fn ActorsHost::post_max_concurrent_turns(self : ActorsHost, limit : Int) -> Bool {
+  let v = if limit > 0 { limit } else { 0 }
+  self.post_actors("maxConcurrentTurns", base_codec::json_int(v), [])
+}
+
+/// 3. `{"drainCapQueue": true, "now": ms}`
+pub fn ActorsHost::post_drain_cap_queue(self : ActorsHost) -> Bool {
+  self.post_actors("drainCapQueue", base_codec::json_bool(true), [])
+}
+
+/// 4. `{"due": id, "now": ms}`
+pub fn ActorsHost::post_due(self : ActorsHost, timer_id : Int) -> Bool {
+  self.post_actors("due", base_codec::json_int(timer_id), [])
+}
+
+/// 5. `{"runtime": runtime, "actor": key, "now": ms}`
+pub fn ActorsHost::post_runtime(self : ActorsHost, actor_key : String, runtime : String) -> Bool {
+  self.post_actors("runtime", base_codec::json_str(runtime), [("actor", base_codec::json_str(actor_key))])
+}
+
+/// 6. `{"event": ev, "generation": gen, ["read": read_id,] "actor": key, "now": ms}`
+pub fn ActorsHost::post_event(
+  self : ActorsHost,
+  actor_key : String,
+  event : base_codec::Json,
+  generation : Int,
+  read_id : Option[Int] = None,
+) -> Bool {
+  let rest : Array[(String, base_codec::Json)] = [
+    ("generation", base_codec::json_int(generation)),
+    ("actor", base_codec::json_str(actor_key)),
+  ]
+  match read_id {
+    Some(r) => rest.push(("read", base_codec::json_int(r)))
+    None => ()
+  }
+  self.post_actors("event", event, rest)
+}
+
+/// 7. `{"routed": proc_n, "batch": batch, "generation": gen, ["outcome": ...,] "actor": key, "now": ms}`
+pub fn ActorsHost::post_routed(
+  self : ActorsHost,
+  actor_key : String,
+  proc_n : Int,
+  batch : Int,
+  generation : Int,
+  outcome : Option[base_codec::Json] = None,
+) -> Bool {
+  let rest : Array[(String, base_codec::Json)] = [
+    ("batch", base_codec::json_int(batch)),
+    ("generation", base_codec::json_int(generation)),
+    ("actor", base_codec::json_str(actor_key)),
+  ]
+  match outcome {
+    Some(o) => rest.push(("outcome", o))
+    None => ()
+  }
+  self.post_actors("routed", base_codec::json_int(proc_n), rest)
+}
+
+/// 8. `{"codexUpdated": id, ["why": msg,] "actor": key, "now": ms}`
+pub fn ActorsHost::post_codex_updated(
+  self : ActorsHost,
+  actor_key : String,
+  id : Int,
+  why : Option[String] = None,
+) -> Bool {
+  let rest : Array[(String, base_codec::Json)] = [("actor", base_codec::json_str(actor_key))]
+  match why {
+    Some(w) => rest.push(("why", base_codec::json_str(w)))
+    None => ()
+  }
+  self.post_actors("codexUpdated", base_codec::json_int(id), rest)
+}
+
+/// 9. `{"answer": rpc_id, "value": val, "now": ms}` / `{"answer": rpc_id, "error": err, "now": ms}`
+pub fn ActorsHost::post_answer_value(self : ActorsHost, rpc_id : Int, value : base_codec::Json) -> Bool {
+  self.post_actors("answer", base_codec::json_int(rpc_id), [("value", value)])
+}
+
+pub fn ActorsHost::post_answer_error(self : ActorsHost, rpc_id : Int, err : base_codec::Json) -> Bool {
+  self.post_actors("answer", base_codec::json_int(rpc_id), [("error", err)])
+}
+
+/// 10. `{"call": id, "actor": key, "method": method, "args": args, "now": ms}`
+pub fn ActorsHost::call_raw(
+  self : ActorsHost,
+  key : String,
+  method : String,
+  args : Array[base_codec::Json],
+  owner_id : Option[Int],
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Int {
+  self.next_call_id = self.next_call_id + 1
+  let id = self.next_call_id
+  let resolved_owner = match owner_id {
+    Some(oid) => Some(oid)
+    None => self.active_by_key.get(key)
+  }
+  self.pending_calls.set(id, PendingCall::{ id: id, owner_id: resolved_owner, on_done: on_done })
+  match resolved_owner {
+    Some(oid) => {
+      let n = match self.pending_calls_by_actor.get(oid) {
+        Some(c) => c
+        None => 0
+      }
+      self.pending_calls_by_actor.set(oid, n + 1)
+      remove_int_first(self.retired_idle_order, oid)
+    }
+    None => ()
+  }
+  let ok = self.post_actors(
+    "call",
+    base_codec::json_int(id),
+    [
+      ("actor", base_codec::json_str(key)),
+      ("method", base_codec::json_str(method)),
+      ("args", base_codec::json_arr(args)),
+    ],
+  )
+  if !ok {
+    let _ = self.pending_calls.remove(id)
+    match resolved_owner {
+      Some(oid) => {
+        self.dec_pending_call(oid)
+        self.maybe_prune_retired(oid)
+      }
+      None => ()
+    }
+    on_done(Ok(base_codec::json_null()))
+  }
+  id
+}
+
+// ---------------------------------------------------------------------------
+// All 38 Session Actor `call` Methods (`ActorShell` facade via `ActorsHost`)
+// ---------------------------------------------------------------------------
+
+pub fn ActorsHost::call_actor(
+  self : ActorsHost,
+  actor : ActorShell,
+  method : String,
+  args : Array[base_codec::Json],
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Int {
+  if actor.closed {
+    on_done(Ok(base_codec::json_null()))
+    return 0
+  }
+  actor.sent = actor.sent + 1
+  self.call_raw(actor.key, method, args, Some(actor.instance_id), on_done)
+}
+
+pub fn ActorsHost::actor_about(self : ActorsHost, a : ActorShell, about : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "about", [about], on_done)
+}
+pub fn ActorsHost::actor_adopt(self : ActorsHost, a : ActorShell, snap : base_codec::Json, taken : base_codec::Json, profile : String, sess_row : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "adopt", [snap, taken, base_codec::json_str(profile), sess_row], on_done)
+}
+pub fn ActorsHost::actor_allowance_reset(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "allowanceReset", [], on_done)
+}
+pub fn ActorsHost::actor_cancel_retry(self : ActorsHost, a : ActorShell, thread : Int, seq : Int, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "cancelRetry", [base_codec::json_int(thread), base_codec::json_int(seq)], on_done)
+}
+pub fn ActorsHost::actor_changed(self : ActorsHost, a : ActorShell, restart : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "changed", [base_codec::json_bool(restart)], on_done)
+}
+pub fn ActorsHost::actor_clean_archive(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "cleanArchive", [], on_done)
+}
+pub fn ActorsHost::actor_clear(self : ActorsHost, a : ActorShell, say : Bool, read_back : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "clear", [base_codec::json_bool(say), base_codec::json_bool(read_back)], on_done)
+}
+pub fn ActorsHost::actor_close(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  let cid = self.call_actor(a, "close", [], on_done)
+  a.closed = true
+  self.forget(a.key, a.instance_id, true)
+  cid
+}
+pub fn ActorsHost::actor_compact(self : ActorsHost, a : ActorShell, say : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "compact", [base_codec::json_bool(say)], on_done)
+}
+pub fn ActorsHost::actor_compact_to_cap(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "compactToCap", [], on_done)
+}
+pub fn ActorsHost::actor_cut_off_by_restart(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "cutOffByRestart", [], on_done)
+}
+pub fn ActorsHost::actor_declare(self : ActorsHost, a : ActorShell, state : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "declare", [state], on_done)
+}
+pub fn ActorsHost::actor_dispose(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  let cid = self.call_actor(a, "dispose", [], on_done)
+  a.closed = true
+  self.forget(a.key, a.instance_id, true)
+  cid
+}
+pub fn ActorsHost::actor_evict(self : ActorsHost, a : ActorShell, force : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "evict", [base_codec::json_bool(force)], on_done)
+}
+pub fn ActorsHost::actor_flushed(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "flushed", [], on_done)
+}
+pub fn ActorsHost::actor_go_on(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "goOn", [], on_done)
+}
+pub fn ActorsHost::actor_goes_on(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "goesOn", [], on_done)
+}
+pub fn ActorsHost::actor_kick(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "kick", [], on_done)
+}
+pub fn ActorsHost::actor_need(self : ActorsHost, a : ActorShell, what : String, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "need", [base_codec::json_str(what)], on_done)
+}
+pub fn ActorsHost::actor_notify(self : ActorsHost, a : ActorShell, text : String, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "notify", [base_codec::json_str(text)], on_done)
+}
+pub fn ActorsHost::actor_posted_for_turn(self : ActorsHost, a : ActorShell, turn_id : String, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "postedForTurn", [base_codec::json_str(turn_id)], on_done)
+}
+pub fn ActorsHost::actor_posted_now(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "postedNow", [], on_done)
+}
+pub fn ActorsHost::actor_put_away(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "putAway", [], on_done)
+}
+pub fn ActorsHost::actor_reassign(self : ActorsHost, a : ActorShell, thread : Int, seq : Int, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "reassign", [base_codec::json_int(thread), base_codec::json_int(seq)], on_done)
+}
+pub fn ActorsHost::actor_recover(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "recover", [], on_done)
+}
+pub fn ActorsHost::actor_release(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "release", [], on_done)
+}
+pub fn ActorsHost::actor_retry_failed(self : ActorsHost, a : ActorShell, thread : Int, seq : Int, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "retryFailed", [base_codec::json_int(thread), base_codec::json_int(seq)], on_done)
+}
+pub fn ActorsHost::actor_run_changed(self : ActorsHost, a : ActorShell, words : String, change : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "runChanged", [base_codec::json_str(words), change], on_done)
+}
+pub fn ActorsHost::actor_snapshot(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "snapshot", [], on_done)
+}
+pub fn ActorsHost::actor_stop(self : ActorsHost, a : ActorShell, handed : Array[base_codec::Json], on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  let args = if handed.length() > 0 { [base_codec::json_arr(handed)] } else { [] }
+  self.call_actor(a, "stop", args, on_done)
+}
+pub fn ActorsHost::actor_stop_from_slack(self : ActorsHost, a : ActorShell, connect : String, channel : String, thread_ts : String, ts : String, local_at : Option[Int64], on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  let args : Array[base_codec::Json] = [
+    base_codec::json_str(connect),
+    base_codec::json_str(channel),
+    base_codec::json_str(thread_ts),
+    base_codec::json_str(ts),
+  ]
+  match local_at {
+    Some(lat) => args.push(base_codec::json_int64(lat))
+    None => ()
+  }
+  self.call_actor(a, "stopFromSlack", args, on_done)
+}
+pub fn ActorsHost::actor_suspend(self : ActorsHost, a : ActorShell, why : String, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "suspend", [base_codec::json_str(why)], on_done)
+}
+pub fn ActorsHost::actor_take_refill(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "takeRefill", [], on_done)
+}
+pub fn ActorsHost::actor_take_wait(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "takeWait", [], on_done)
+}
+pub fn ActorsHost::actor_tools_at(self : ActorsHost, a : ActorShell, url : String, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "toolsAt", [base_codec::json_str(url)], on_done)
+}
+pub fn ActorsHost::actor_wait_for(self : ActorsHost, a : ActorShell, what : String, watch : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "waitFor", [base_codec::json_str(what), base_codec::json_bool(watch)], on_done)
+}
+pub fn ActorsHost::actor_warm(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "warm", [], on_done)
+}
+
+/// 38th Actor `call`: `stateForTurn(turnId, state, token)` with 30s pre-commit deadline &
+/// commit-boundary idempotency (Contract Invariant 6).
+/// Returns `(call_id, state_write_token)`.
+pub fn ActorsHost::actor_state_for_turn(
+  self : ActorsHost,
+  a : ActorShell,
+  turn_id : String,
+  state : base_codec::Json,
+  commit_fn : (String, base_codec::Json) -> Result[Unit, RpcError],
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> (Int, Int) {
+  let token = self.alloc_state_write(a.instance_id)
+  let now = self.now()
+  let rec = StateWriteRecord::{
+    token: token,
+    actor_id: a.instance_id,
+    turn_id: turn_id,
+    state: state,
+    created_at_ms: now,
+    deadline_ms: now + MCP_STATE_WRITE_DEADLINE_MS,
+    committed: false,
+    expired: false,
+    disconnected: false,
+    http_status: 0,
+    retry_count: 0,
+    next_backoff_ms: STATE_WRITE_BUSY_INITIAL_MS,
+    commit_fn: commit_fn,
+  }
+  self.state_write_records.set(token, rec)
+  let cid = self.call_actor(
+    a,
+    "stateForTurn",
+    [base_codec::json_str(turn_id), state, base_codec::json_int(token)],
+    on_done,
+  )
+  (cid, token)
+}
+
+/// Expire any uncommitted `/mcp` `stateWrite` records whose 30s deadline has elapsed (Invariant 6).
+/// Committed records are NEVER downgraded to 503.
+pub fn ActorsHost::check_state_write_deadlines(self : ActorsHost, now_ms : Int64) -> Array[Int] {
+  let expired_tokens : Array[Int] = []
+  let tokens = self.state_write_records.keys()
+  for i in 0..<tokens.length() {
+    let token = tokens[i]
+    match self.state_write_records.get(token) {
+      Some(rec) => {
+        if !rec.committed && !rec.expired && now_ms >= rec.deadline_ms {
+          rec.expired = true
+          rec.http_status = 503
+          self.unregister_state_write(token, rec.actor_id)
+          expired_tokens.push(token)
+        }
+      }
+      None => ()
+    }
+  }
+  expired_tokens
+}
+
+/// Handle HTTP client disconnect on `/mcp` before `node.stateWrite` commits (Invariant 6).
+/// If already committed, preserves `http_status = 200` and does NOT mark disconnected.
+pub fn ActorsHost::on_mcp_disconnect(self : ActorsHost, token : Int) -> Int {
+  match self.state_write_records.get(token) {
+    Some(rec) => {
+      if rec.committed {
+        return 200
+      }
+      rec.disconnected = true
+      rec.http_status = 503
+      self.unregister_state_write(token, rec.actor_id)
+      503
+    }
+    None => 503
+  }
+}
+
+/// Execute `node.stateWrite` with commit-boundary idempotency and `StateWriteBusy` retry
+/// up to the 30s pre-commit deadline (Invariant 6).
+fn ActorsHost::execute_state_write(
+  self : ActorsHost,
+  token : Int,
+  turn_id : String,
+  state : base_codec::Json,
+) -> Result[base_codec::Json, RpcError] {
+  let rec = match self.state_write_records.get(token) {
+    Some(r) => r
+    None => return Err(RpcError::state_write_timed_out())
+  }
+  if rec.committed {
+    return Ok(base_codec::json_null())
+  }
+  if rec.expired || rec.disconnected || self.now() >= rec.deadline_ms {
+    rec.expired = true
+    rec.http_status = 503
+    self.unregister_state_write(token, rec.actor_id)
+    return Err(RpcError::state_write_timed_out())
+  }
+  // Retry loop on `StateWriteBusy` (`10ms -> 250ms` exponential backoff) while pre-commit deadline holds.
+  let mut simulated_wait : Int64 = 0.to_int64()
+  let mut tries = 0
+  while tries < 1024 {
+    tries = tries + 1
+    match (rec.commit_fn)(turn_id, state) {
+      Ok(_) => {
+        // COMMIT succeeded: MUST answer success and HTTP 200 OK, NEVER 503!
+        rec.committed = true
+        rec.http_status = 200
+        self.unregister_state_write(token, rec.actor_id)
+        return Ok(base_codec::json_null())
+      }
+      Err(err) => {
+        if !err.busy {
+          self.unregister_state_write(token, rec.actor_id)
+          return Err(err)
+        }
+        rec.retry_count = rec.retry_count + 1
+        let step = rec.next_backoff_ms
+        simulated_wait = simulated_wait + step
+        let next = step * 2.to_int64()
+        rec.next_backoff_ms = if next > STATE_WRITE_BUSY_MAX_MS { STATE_WRITE_BUSY_MAX_MS } else { next }
+        if self.now() + simulated_wait >= rec.deadline_ms {
+          rec.expired = true
+          rec.http_status = 503
+          self.unregister_state_write(token, rec.actor_id)
+          return Err(RpcError::state_write_timed_out())
+        }
+      }
+    }
+  }
+  rec.expired = true
+  rec.http_status = 503
+  self.unregister_state_write(token, rec.actor_id)
+  Err(RpcError::state_write_timed_out())
+}
+
+// ---------------------------------------------------------------------------
+// Timer Bridge Firing
+// ---------------------------------------------------------------------------
+
+/// Fire all pending `after` timers whose `fire_at_ms <= now_ms`, posting `{"due": id}` for each.
+pub fn ActorsHost::fire_due_timers(self : ActorsHost, now_ms : Int64) -> Int {
+  let due_ids : Array[Int] = []
+  let ids = self.timers.keys()
+  for i in 0..<ids.length() {
+    let id = ids[i]
+    match self.timers.get(id) {
+      Some(t) => {
+        if t.fire_at_ms <= now_ms {
+          due_ids.push(id)
+        }
+      }
+      None => ()
+    }
+  }
+  for i in 0..<due_ids.length() {
+    let id = due_ids[i]
+    let _ = self.timers.remove(id)
+    let _ = self.post_due(id)
+  }
+  due_ids.length()
+}
+
+// ---------------------------------------------------------------------------
+// Inbound Frame Demultiplexing & Handling (`ActorsProgram.#said` / `#hear`)
+// ---------------------------------------------------------------------------
+
+pub fn ActorsHost::on_transport_frame(self : ActorsHost, frame : SaidFrame) -> Unit {
+  // 1. Startup readiness signal (NEVER carries `active`/`seen`).
+  match base_codec::json_get(frame.head, "ready") {
+    Some(base_codec::Json::Bool(true)) => {
+      self.ready = true
+      return
+    }
+    _ => ()
+  }
+  // 2. Demux: `"active"` in head -> Actors/Jobs/Live/Remote channel; else Agents channel (`mb-program.ts:247`).
+  match base_codec::json_get(frame.head, "active") {
+    Some(_) => self.handle_actors_frame(frame.head)
+    None => {
+      match self.on_agent_frame {
+        Some(cb) => cb(frame)
+        None => ()
+      }
+    }
+  }
+}
+
+fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -> Unit {
+  match j_opt_int(said, "seen") {
+    Some(s) => self.seen = s
+    None => ()
+  }
+  match j_opt_int(said, "active") {
+    Some(a) => self.active = a
+    None => ()
+  }
+  // `{"quiet":true,"active":0,"seen":S}`
+  match base_codec::json_get(said, "quiet") {
+    Some(base_codec::Json::Bool(true)) => {
+      self.quiet_count = self.quiet_count + 1
+      return
+    }
+    _ => ()
+  }
+  // `{"changes":[...]}` SSE bridge
+  match base_codec::json_get(said, "changes") {
+    Some(base_codec::Json::Arr(changes)) => {
+      match self.on_changes {
+        Some(cb) => cb(changes)
+        None => ()
+      }
+      return
+    }
+    _ => ()
+  }
+  // `{"after":id,"ms":ms[,"on":key]}` timer bridge
+  match j_opt_int(said, "after") {
+    Some(tid) => {
+      let ms = j_i64(said, "ms", 0.to_int64())
+      let on_key = j_opt_str(said, "on")
+      self.timers.set(tid, PendingTimer::{
+        id: tid,
+        fire_at_ms: self.now() + ms,
+        on_key: on_key,
+      })
+      return
+    }
+    None => ()
+  }
+  // `{"cancel":id}` timer cancellation
+  match j_opt_int(said, "cancel") {
+    Some(tid) => {
+      let _ = self.timers.remove(tid)
+      return
+    }
+    None => ()
+  }
+  // `tell("store.deliverySettled", [batchId])` clears provisional delivery registration
+  match j_opt_str(said, "tell") {
+    Some(tell_name) => {
+      if tell_name == "store.deliverySettled" {
+        match base_codec::json_get(said, "args") {
+          Some(base_codec::Json::Arr(args)) => {
+            if args.length() >= 1 {
+              match args[0] {
+                base_codec::Json::Num(n, _) => {
+                  self.clear_provisional_delivery(n.to_int())
+                  return
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  // `{"returned": call_id, "value": ... | "error": ...}`
+  match j_opt_int(said, "returned") {
+    Some(cid) => {
+      match self.pending_calls.get(cid) {
+        Some(call) => {
+          let _ = self.pending_calls.remove(cid)
+          match call.owner_id {
+            Some(oid) => {
+              self.dec_pending_call(oid)
+              self.maybe_prune_retired(oid)
+            }
+            None => ()
+          }
+          match j_opt_str(said, "error") {
+            Some(err_msg) => (call.on_done)(Err(err_msg))
+            None => {
+              let result_v = match base_codec::json_get(said, "value") {
+                Some(v) => v
+                None => base_codec::json_null()
+              }
+              (call.on_done)(Ok(result_v))
+            }
+          }
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+  // `{"mirror": key, "state": {...}}`
+  match j_opt_str(said, "mirror") {
+    Some(mkey) => {
+      match self.active_by_key.get(mkey) {
+        Some(oid) => {
+          match self.targets.get(oid) {
+            Some(TargetKind::SessionActor(actor)) => {
+              match base_codec::json_get(said, "state") {
+                Some(st) => {
+                  let prev_ps = actor.process_state()
+                  let prev_settled = actor.settled()
+                  let mut next = mirror_from_json(st, actor.runtime, self.now())
+                  if next.seen < actor.read_at {
+                    next = Mirror::{ ..next, unread: [] }
+                  }
+                  actor.mirror = next
+                  actor.runtime = next.runtime
+                  if actor.process_state() != prev_ps || actor.settled() != prev_settled {
+                    match actor.on_state_change {
+                      Some(cb) => cb()
+                      None => ()
+                    }
+                  }
+                }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+  // `{"rpc": id, "actor": key, "fn": fn_name, "args": [...]}`
+  match j_opt_int(said, "rpc") {
+    Some(rpc_id) => {
+      self.handle_rpc(rpc_id, said)
+      return
+    }
+    None => ()
+  }
+  // `{"tell": op, "actor": key, "args": [...]}`
+  match j_opt_str(said, "tell") {
+    Some(tell_op) => {
+      let actor_key = match j_opt_str(said, "actor") {
+        Some(k) => k
+        None => return
+      }
+      let args = match base_codec::json_get(said, "args") {
+        Some(base_codec::Json::Arr(a)) => a
+        _ => []
+      }
+      match self.active_by_key.get(actor_key) {
+        Some(oid) => {
+          match self.targets.get(oid) {
+            Some(TargetKind::SessionActor(actor)) => (actor.ports.on_tell)(tell_op, args)
+            Some(TargetKind::Shell(shell)) => (shell.told)(tell_op, args)
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+fn ActorsHost::handle_rpc(self : ActorsHost, rpc_id : Int, said : base_codec::Json) -> Unit {
+  let fn_name = match j_opt_str(said, "fn") {
+    Some(f) => f
+    None => {
+      let _ = self.post_answer_error(rpc_id, RpcError::simple("missing rpc fn").to_json(self.alloc_err_id(), "claude"))
+      return
+    }
+  }
+  let actor_key = match j_opt_str(said, "actor") {
+    Some(k) => k
+    None => ""
+  }
+  let args = match base_codec::json_get(said, "args") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => []
+  }
+
+  // Strict 3-arg provisional delivery undo check (`mb-actor.ts:422-444`).
+  let strict_provisional_undo = fn_name == "store.markUndelivered" &&
+  args.length() >= 3 &&
+  match args[2] {
+    base_codec::Json::Num(_, _) => true
+    _ => false
+  }
+
+  let mut target_id : Option[Int] = if actor_key.length() > 0 {
+    self.active_by_key.get(actor_key)
+  } else {
+    None
+  }
+
+  if (fn_name == "agent.dispose" || fn_name == "agent.steer") && args.length() >= 1 {
+    match args[0] {
+      base_codec::Json::Num(h, _) => {
+        match self.handle_owners.get(h.to_int()) {
+          Some(owner_id) => target_id = Some(owner_id)
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  } else if fn_name == "node.stateWrite" && args.length() >= 3 {
+    match args[2] {
+      base_codec::Json::Num(tok, _) => {
+        match self.state_write_owners.get(tok.to_int()) {
+          Some(owner_id) => target_id = Some(owner_id)
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  } else if strict_provisional_undo {
+    let batch_id = match args[2] {
+      base_codec::Json::Num(n, _) => n.to_int()
+      _ => -1
+    }
+    // MUST hit recorded owner strictly; NEVER fall back to replacement actor or latestRetired!
+    target_id = self.provisional_deliveries.get(batch_id)
+  }
+
+  let no_target = match target_id {
+    None => true
+    Some(_) => false
+  }
+  if !strict_provisional_undo && no_target && actor_key.length() > 0 && is_cleanup_after_forget_rpc(fn_name) {
+    target_id = self.latest_retired(actor_key)
+  }
+
+  let oid = match target_id {
+    Some(id) => id
+    None => {
+      if fn_name == "node.stateWrite" && args.length() >= 3 {
+        // Late `node.stateWrite` for an expired/disconnected token gets timedOut error.
+        match args[2] {
+          base_codec::Json::Num(tok, _) => {
+            match self.state_write_records.get(tok.to_int()) {
+              Some(rec) => {
+                if rec.expired || rec.disconnected {
+                  let _ = self.post_answer_error(rpc_id, RpcError::state_write_timed_out().to_json(self.alloc_err_id(), "claude"))
+                  return
+                }
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      let _ = self.post_answer_error(rpc_id, RpcError::actor_closed().to_json(self.alloc_err_id(), "claude"))
+      return
+    }
+  }
+
+  let target = match self.targets.get(oid) {
+    Some(t) => t
+    None => {
+      let _ = self.post_answer_error(rpc_id, RpcError::actor_closed().to_json(self.alloc_err_id(), "claude"))
+      return
+    }
+  }
+
+  let counted = match target {
+    TargetKind::Shell(sh) => if sh.uncounted { 0 } else { 1 }
+    TargetKind::SessionActor(_) => 1
+  }
+  self.answering = self.answering + counted
+  let cur_ans = match self.answering_by_actor.get(oid) {
+    Some(c) => c
+    None => 0
+  }
+  self.answering_by_actor.set(oid, cur_ans + 1)
+  remove_int_first(self.retired_idle_order, oid)
+
+  // Register provisional delivery on 3-arg `store.markDelivered(key, nonEmptyIds, batchId)`.
+  if fn_name == "store.markDelivered" && args.length() >= 3 {
+    let non_empty_ids = match args[1] {
+      base_codec::Json::Arr(ids) => ids.length() > 0
+      _ => false
+    }
+    if non_empty_ids {
+      match args[2] {
+        base_codec::Json::Num(n, _) => self.register_provisional_delivery(n.to_int(), oid)
+        _ => ()
+      }
+    }
+  }
+
+  let runtime = match target {
+    TargetKind::SessionActor(a) => a.runtime
+    TargetKind::Shell(sh) => sh.runtime
+  }
+
+  let res = match target {
+    TargetKind::Shell(sh) => (sh.asked)(fn_name, args)
+    TargetKind::SessionActor(actor) => self.dispatch_actor_rpc(actor, fn_name, args)
+  }
+
+  // Cleanup provisional delivery on `store.markUndelivered` completion or `store.markDelivered` error.
+  match res {
+    Ok(result_v) => {
+      if strict_provisional_undo {
+        match args[2] {
+          base_codec::Json::Num(n, _) => self.clear_provisional_delivery(n.to_int())
+          _ => ()
+        }
+      }
+      self.finish_answering(oid, counted)
+      let _ = self.post_answer_value(rpc_id, result_v)
+    }
+    Err(err) => {
+      if (fn_name == "store.markDelivered" || fn_name == "store.markUndelivered") && args.length() >= 3 {
+        match args[2] {
+          base_codec::Json::Num(n, _) => self.clear_provisional_delivery(n.to_int())
+          _ => ()
+        }
+      }
+      self.finish_answering(oid, counted)
+      let _ = self.post_answer_error(rpc_id, err.to_json(self.alloc_err_id(), runtime))
+    }
+  }
+}
+
+fn ActorsHost::dispatch_actor_rpc(
+  self : ActorsHost,
+  actor : ActorShell,
+  fn_name : String,
+  args : Array[base_codec::Json],
+) -> Result[base_codec::Json, RpcError] {
+  // Channel 4 special bare `"t"` op
+  if fn_name == "t" {
+    return (actor.ports.node_call)("t", args)
+  }
+  let dot = fn_name.index_of(".")
+  if dot < 0 {
+    return Err(RpcError::simple("unknown actor rpc: " + fn_name))
+  }
+  let part = slice_str_bytes(fn_name, 0, dot)
+  let name = slice_str_bytes(fn_name, dot + 1, fn_name.length() - dot - 1)
+
+  // Channel 1: `store.*` (27 ops)
+  if part == "store" {
+    if !is_actor_store_rpc(name) {
+      return Err(RpcError::simple("unknown store rpc: " + name))
+    }
+    // Strip 3rd arg (`batchId`) for `store.markDelivered` and `store.markUndelivered` (Contract §3.1).
+    if (name == "markDelivered" || name == "markUndelivered") && args.length() >= 2 {
+      return (actor.ports.store_call)(name, [args[0], args[1]])
+    }
+    return (actor.ports.store_call)(name, args)
+  }
+
+  // Channel 2: `deps.*` (20 ops)
+  if part == "deps" {
+    if !is_actor_deps_rpc(name) {
+      return Err(RpcError::simple("unknown deps rpc: " + name))
+    }
+    match (actor.ports.deps_call)(name, args) {
+      Some(r) => return r
+      None => {
+        if name == "canAuthRetry" {
+          return Ok(base_codec::json_bool(true))
+        }
+        return Ok(base_codec::json_null())
+      }
+    }
+  }
+
+  // Channel 3: `agent.*` (13 ops: 6 host cases + 7 AgentSession methods)
+  if part == "agent" {
+    if !is_actor_agent_rpc(name) {
+      return Err(RpcError::simple("unknown agent rpc: " + name))
+    }
+    if args.length() < 1 {
+      return Err(RpcError::simple("agent rpc missing handle"))
+    }
+    let handle = match args[0] {
+      base_codec::Json::Num(n, _) => n.to_int()
+      _ => return Err(RpcError::simple("agent rpc invalid handle"))
+    }
+    let sess = match actor.agents.get(handle) {
+      Some(s) => s
+      None => return Err(RpcError::simple("no runtime session " + handle.to_string()))
+    }
+    if name == "busy" {
+      return Ok(base_codec::json_bool((sess.busy)()))
+    }
+    if name == "holding" {
+      return Ok(base_codec::json_bool((sess.background)().length() > 0))
+    }
+    if name == "background" {
+      return Ok(base_codec::json_arr((sess.background)()))
+    }
+    if name == "mcpUrl" {
+      return match (sess.mcp_url)() {
+        Some(u) => Ok(base_codec::json_str(u))
+        None => Ok(base_codec::json_null())
+      }
+    }
+    if name == "canCompact" {
+      return Ok(base_codec::json_bool((sess.can_compact)()))
+    }
+    if name == "dispose" {
+      let _ = actor.agents.remove(handle)
+      self.unregister_handle(handle, actor.instance_id)
+      match (sess.dispose)() {
+        Ok(_) => return Ok(base_codec::json_null())
+        Err(e) => return Err(e)
+      }
+    }
+    let rest : Array[base_codec::Json] = []
+    for i in 1..<args.length() {
+      rest.push(args[i])
+    }
+    return (sess.call_method)(name, rest)
+  }
+
+  // Channel 4: `node.*` (23 ops, incl. `node.stateWrite` & `node.words` 27 keys)
+  if part == "node" {
+    if !is_actor_node_rpc(fn_name) {
+      return Err(RpcError::simple("unknown node rpc: " + fn_name))
+    }
+    if name == "stateWrite" && args.length() >= 3 {
+      let turn_id = match args[0] {
+        base_codec::Json::Str(s) => s
+        _ => ""
+      }
+      let tok = match args[2] {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => -1
+      }
+      return self.execute_state_write(tok, turn_id, args[1])
+    }
+    if name == "words" {
+      if args.length() < 1 {
+        return Err(RpcError::simple("node.words missing key"))
+      }
+      let wkey = match args[0] {
+        base_codec::Json::Str(s) => s
+        _ => return Err(RpcError::simple("node.words invalid key"))
+      }
+      if !is_actor_words_key(wkey) {
+        return Err(RpcError::simple("no words named " + wkey))
+      }
+      let rest : Array[base_codec::Json] = []
+      for i in 1..<args.length() {
+        rest.push(args[i])
+      }
+      return (actor.ports.words_call)(wkey, rest)
+    }
+    return (actor.ports.node_call)(fn_name, args)
+  }
+
+  Err(RpcError::simple("unknown actor rpc: " + fn_name))
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle: `forget`, Retired LRU Pruning, Provisional Deliveries, Fail-Stop
+// ---------------------------------------------------------------------------
+
+pub fn ActorsHost::forget(self : ActorsHost, key : String, instance_id : Int, retain_if_idle : Bool = true) -> Unit {
+  match self.active_by_key.get(key) {
+    Some(cur) => {
+      if cur != instance_id {
+        return
+      }
+      let _ = self.active_by_key.remove(key)
+    }
+    None => return
+  }
+  let has_obligation = self.has_obligation(instance_id)
+  if !has_obligation && !retain_if_idle {
+    let _ = self.retired_retain_if_idle.remove(instance_id)
+    let _ = self.targets.remove(instance_id)
+    return
+  }
+  if retain_if_idle {
+    self.retired_retain_if_idle.set(instance_id, true)
+  } else {
+    let _ = self.retired_retain_if_idle.remove(instance_id)
+  }
+  let list = match self.retired_by_key.get(key) {
+    Some(arr) => arr
+    None => {
+      let arr : Array[Int] = []
+      self.retired_by_key.set(key, arr)
+      arr
+    }
+  }
+  remove_int_first(list, instance_id)
+  list.push(instance_id)
+  if !has_obligation {
+    remove_int_first(self.retired_idle_order, instance_id)
+    self.retired_idle_order.push(instance_id)
+    self.evict_idle_retired()
+  }
+}
+
+/// Unexpected worker exit teardown (Contract Invariant 4):
+/// 1. Reject all in-flight `call` waiters with `"sessions worker exited"`.
+/// 2. Fail all pending uncommitted `/mcp` `stateForTurn` requests with HTTP `503`.
+/// 3. Invoke `on_close_db` cleanly.
+/// 4. Trigger `on_fail_stop(70)` (NEVER killing live `stillfail-runner` processes).
+pub fn ActorsHost::on_worker_exited(self : ActorsHost, _code : Int) -> Unit {
+  let unexpected = !self.closed
+  self.closed = true
+  self.timers.clear()
+  // 1. Reject in-flight calls
+  let calls : Array[PendingCall] = []
+  let call_ids = self.pending_calls.keys()
+  for i in 0..<call_ids.length() {
+    match self.pending_calls.get(call_ids[i]) {
+      Some(c) => calls.push(c)
+      None => ()
+    }
+  }
+  self.pending_calls.clear()
+  for i in 0..<calls.length() {
+    if unexpected {
+      (calls[i].on_done)(Err("sessions worker exited"))
+    } else {
+      (calls[i].on_done)(Ok(base_codec::json_null()))
+    }
+  }
+  // 2. Fail pending uncommitted `/mcp` stateWrite requests with 503
+  let sw_tokens = self.state_write_records.keys()
+  for i in 0..<sw_tokens.length() {
+    match self.state_write_records.get(sw_tokens[i]) {
+      Some(rec) => {
+        if !rec.committed {
+          rec.expired = true
+          rec.http_status = 503
+        }
+      }
+      None => ()
+    }
+  }
+  self.handle_owners.clear()
+  self.state_write_owners.clear()
+  self.provisional_deliveries.clear()
+  self.provisional_by_actor.clear()
+  self.pending_calls_by_actor.clear()
+  self.answering_by_actor.clear()
+  if unexpected {
+    // 3. Close host SQLite handle cleanly
+    match self.on_close_db {
+      Some(cb) => cb()
+      None => ()
+    }
+    // 4. Fail-stop exit(70)
+    match self.on_fail_stop {
+      Some(cb) => cb(WORKER_FAIL_STOP_EXIT_CODE)
+      None => ()
+    }
+  }
+}
+
+pub fn ActorsHost::close(self : ActorsHost) -> Unit {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  self.timers.clear()
+  let calls : Array[PendingCall] = []
+  let call_ids = self.pending_calls.keys()
+  for i in 0..<call_ids.length() {
+    match self.pending_calls.get(call_ids[i]) {
+      Some(c) => calls.push(c)
+      None => ()
+    }
+  }
+  self.pending_calls.clear()
+  for i in 0..<calls.length() {
+    (calls[i].on_done)(Ok(base_codec::json_null()))
+  }
+  (self.transport.close)()
+}
+
+// ---------------------------------------------------------------------------
+// Internal Helpers
+// ---------------------------------------------------------------------------
+
+fn ActorsHost::alloc_err_id(self : ActorsHost) -> Int {
+  self.next_error_id = self.next_error_id + 1
+  self.next_error_id
+}
+
+fn ActorsHost::dec_pending_call(self : ActorsHost, oid : Int) -> Unit {
+  match self.pending_calls_by_actor.get(oid) {
+    Some(n) => {
+      if n <= 1 {
+        let _ = self.pending_calls_by_actor.remove(oid)
+      } else {
+        self.pending_calls_by_actor.set(oid, n - 1)
+      }
+    }
+    None => ()
+  }
+}
+
+fn ActorsHost::finish_answering(self : ActorsHost, oid : Int, counted : Int) -> Unit {
+  self.answering = self.answering - counted
+  match self.answering_by_actor.get(oid) {
+    Some(n) => {
+      if n <= 1 {
+        let _ = self.answering_by_actor.remove(oid)
+      } else {
+        self.answering_by_actor.set(oid, n - 1)
+      }
+    }
+    None => ()
+  }
+  self.maybe_prune_retired(oid)
+}
+
+fn ActorsHost::register_provisional_delivery(self : ActorsHost, batch_id : Int, owner_id : Int) -> Unit {
+  match self.provisional_deliveries.get(batch_id) {
+    Some(prev) => {
+      if prev != owner_id {
+        self.clear_provisional_delivery(batch_id)
+      }
+    }
+    None => ()
+  }
+  self.provisional_deliveries.set(batch_id, owner_id)
+  let arr = match self.provisional_by_actor.get(owner_id) {
+    Some(a) => a
+    None => {
+      let a : Array[Int] = []
+      self.provisional_by_actor.set(owner_id, a)
+      a
+    }
+  }
+  if !int_list_contains(arr, batch_id) {
+    arr.push(batch_id)
+  }
+  remove_int_first(self.retired_idle_order, owner_id)
+}
+
+fn ActorsHost::clear_provisional_delivery(self : ActorsHost, batch_id : Int) -> Unit {
+  let owner_id = match self.provisional_deliveries.get(batch_id) {
+    Some(o) => o
+    None => return
+  }
+  let _ = self.provisional_deliveries.remove(batch_id)
+  match self.provisional_by_actor.get(owner_id) {
+    Some(arr) => {
+      remove_int_first(arr, batch_id)
+      if arr.length() == 0 {
+        let _ = self.provisional_by_actor.remove(owner_id)
+      }
+    }
+    None => ()
+  }
+  self.maybe_prune_retired(owner_id)
+}
+
+fn ActorsHost::has_obligation(self : ActorsHost, oid : Int) -> Bool {
+  let p = match self.pending_calls_by_actor.get(oid) {
+    Some(n) => n > 0
+    None => false
+  }
+  let a = match self.answering_by_actor.get(oid) {
+    Some(n) => n > 0
+    None => false
+  }
+  let prov = match self.provisional_by_actor.get(oid) {
+    Some(arr) => arr.length() > 0
+    None => false
+  }
+  p || a || prov
+}
+
+fn ActorsHost::latest_retired(self : ActorsHost, key : String) -> Option[Int] {
+  match self.retired_by_key.get(key) {
+    Some(arr) => {
+      if arr.length() == 0 { None } else { Some(arr[arr.length() - 1]) }
+    }
+    None => None
+  }
+}
+
+fn ActorsHost::remove_retired(self : ActorsHost, oid : Int) -> Unit {
+  remove_int_first(self.retired_idle_order, oid)
+  let _ = self.retired_retain_if_idle.remove(oid)
+  let key_opt = match self.targets.get(oid) {
+    Some(TargetKind::SessionActor(a)) => Some(a.key)
+    Some(TargetKind::Shell(sh)) => Some(sh.key)
+    None => None
+  }
+  match key_opt {
+    Some(k) => {
+      match self.retired_by_key.get(k) {
+        Some(arr) => {
+          remove_int_first(arr, oid)
+          if arr.length() == 0 {
+            let _ = self.retired_by_key.remove(k)
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let _ = self.targets.remove(oid)
+}
+
+fn ActorsHost::evict_idle_retired(self : ActorsHost) -> Unit {
+  while self.retired_idle_order.length() > MAX_IDLE_RETIRED_ACTORS {
+    let oldest = self.retired_idle_order[0]
+    self.remove_retired(oldest)
+  }
+}
+
+fn ActorsHost::maybe_prune_retired(self : ActorsHost, oid : Int) -> Unit {
+  let key_opt = match self.targets.get(oid) {
+    Some(TargetKind::SessionActor(a)) => Some(a.key)
+    Some(TargetKind::Shell(sh)) => Some(sh.key)
+    None => None
+  }
+  match key_opt {
+    Some(k) => {
+      match self.active_by_key.get(k) {
+        Some(cur) => {
+          if cur == oid {
+            return
+          }
+        }
+        None => ()
+      }
+    }
+    None => return
+  }
+  if self.has_obligation(oid) {
+    return
+  }
+  let retain = match self.retired_retain_if_idle.get(oid) {
+    Some(b) => b
+    None => false
+  }
+  if !retain {
+    self.remove_retired(oid)
+    return
+  }
+  remove_int_first(self.retired_idle_order, oid)
+  self.retired_idle_order.push(oid)
+  self.evict_idle_retired()
+}
+
+fn remove_int_first(arr : Array[Int], target : Int) -> Unit {
+  let n = arr.length()
+  let mut idx = -1
+  for i in 0..<n {
+    if arr[i] == target {
+      idx = i
+      break
+    }
+  }
+  if idx < 0 {
+    return
+  }
+  let mut j = idx
+  while j + 1 < n {
+    arr[j] = arr[j + 1]
+    j = j + 1
+  }
+  let _ = arr.pop()
+}
+
+fn int_list_contains(arr : Array[Int], target : Int) -> Bool {
+  for i in 0..<arr.length() {
+    if arr[i] == target {
+      return true
+    }
+  }
+  false
+}
+
+fn slice_str_bytes(s : String, start : Int, len : Int) -> String {
+  if len <= 0 {
+    return ""
+  }
+  let b = s.to_bytes()
+  if start < 0 || start + len > b.length() {
+    return ""
+  }
+  let out = Bytes::new(len)
+  for i in 0..<len {
+    out[i] = b[start + i]
+  }
+  out.to_string()
+}

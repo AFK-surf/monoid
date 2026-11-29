@@ -1,0 +1,665 @@
+// `AgentsHost` + `HostedProcess` (`station/src/agents/mb-agents.ts` equivalent),
+// covering all 24 Agents-routed `post`s, all 8 outbound frames (including `at`-sliced binary
+// `lines` payloads), Windows `detach` `leave: true`, and direct `routed` batch handoff to `ActorsHost`.
+
+import "base_codec"
+
+/// A single raw line slice reconstructed from a `lines` frame's binary `body` via `at: [[from, to, byteLen], ...]`.
+pub struct LineSlice {
+  pub text : String
+  pub from : Int64
+  pub to : Int64
+}
+
+/// Decoded `lines` frame payload handed to a `HostedProcess` listener.
+pub struct HeardBatch {
+  pub events : Array[base_codec::Json]
+  pub turn : base_codec::Json
+  pub to : Int64
+  pub lines : Array[LineSlice]
+  pub marks : Array[base_codec::Json]
+  pub threads : Array[base_codec::Json]
+  pub batch : Option[Int]
+  pub routed : Bool
+}
+
+/// Route handle connecting a `HostedProcess` to its `ActorsHost` session actor for direct batch handoff.
+pub struct BatchRouter {
+  pub actor_key : String
+  pub generation : Int
+  pub took : (Int, Int) -> Bool
+}
+
+pub struct HostedProcessCallbacks {
+  pub on_heard : (HeardBatch) -> Bool
+  pub on_exit : (Option[Int], Option[String], String) -> Unit
+  pub on_closed : (String) -> Unit
+  pub on_left : () -> Unit
+  pub on_ended : () -> Unit
+}
+
+pub fn HostedProcessCallbacks::noop() -> HostedProcessCallbacks {
+  HostedProcessCallbacks::{
+    on_heard: fn(_b : HeardBatch) -> Bool { false },
+    on_exit: fn(_code : Option[Int], _sig : Option[String], _stderr : String) -> Unit { () },
+    on_closed: fn(_stderr : String) -> Unit { () },
+    on_left: fn() -> Unit { () },
+    on_ended: fn() -> Unit { () },
+  }
+}
+
+pub struct HostedProcess {
+  pub n : Int
+  pub socket : String
+  pub kind : String
+  pub flavor : Option[String]
+  pub kept : Bool
+  pub mut orphans : Bool
+  pub mut turn : base_codec::Json
+  pub mut live : base_codec::Json
+  pub mut frozen : Bool
+  pub mut gone : Bool
+  pub mut detaching : Bool
+  pub mut router : Option[BatchRouter]
+  pub callbacks : HostedProcessCallbacks
+}
+
+pub struct AgentsHost {
+  transport : WorkerTransport
+  pub os : String
+  mut next_id : Int
+  pub sessions : Map[Int, HostedProcess]
+  freezes : Map[Int, (base_codec::Json) -> Unit]
+  replays : Map[Int, (base_codec::Json) -> Unit]
+  own_replays : Map[Int, (base_codec::Json) -> Unit]
+  pub posted_counts : Map[String, Int]
+  pub mut closed : Bool
+}
+
+pub fn AgentsHost::new(transport : WorkerTransport, os : String = "linux") -> AgentsHost {
+  AgentsHost::{
+    transport: transport,
+    os: os,
+    next_id: 0,
+    sessions: Map::new(),
+    freezes: Map::new(),
+    replays: Map::new(),
+    own_replays: Map::new(),
+    posted_counts: Map::new(),
+    closed: false,
+  }
+}
+
+/// Wire `AgentsHost` onto `ActorsHost`'s demultiplexer so non-`"active"` stdout frames arrive here.
+pub fn AgentsHost::attach_to_actors_host(self : AgentsHost, actors : ActorsHost) -> Unit {
+  actors.on_agent_frame = Some(fn(frame : SaidFrame) -> Unit {
+    self.on_frame(frame)
+  })
+}
+
+pub fn AgentsHost::next_agent_id(self : AgentsHost) -> Int {
+  self.next_id = self.next_id + 1
+  self.next_id
+}
+
+/// Build a `BatchRouter` that directly posts `{"routed": proc_n, "batch": batch, "generation": gen, "actor": key}`
+/// to `actors` when a `lines` frame carries `batch`.
+pub fn make_actors_batch_router(
+  actors : ActorsHost,
+  actor_key : String,
+  generation : Int,
+) -> BatchRouter {
+  BatchRouter::{
+    actor_key: actor_key,
+    generation: generation,
+    took: fn(batch : Int, proc_n : Int) -> Bool {
+      actors.post_routed(actor_key, proc_n, batch, generation)
+    },
+  }
+}
+
+fn AgentsHost::post_agent(
+  self : AgentsHost,
+  first_key : String,
+  first_val : base_codec::Json,
+  rest : Array[(String, base_codec::Json)],
+) -> Bool {
+  if self.closed {
+    return false
+  }
+  let prev = match self.posted_counts.get(first_key) {
+    Some(c) => c
+    None => 0
+  }
+  self.posted_counts.set(first_key, prev + 1)
+  let fields : Array[(String, base_codec::Json)] = [(first_key, first_val)]
+  for i in 0..<rest.length() {
+    fields.push(rest[i])
+  }
+  let line = base_codec::json_stringify(base_codec::json_obj(fields))
+  (self.transport.post_line)(line)
+}
+
+// ---------------------------------------------------------------------------
+// All 6 Global / Control Agents `post`s
+// ---------------------------------------------------------------------------
+
+/// 1. `{"wall": ms}`
+pub fn AgentsHost::post_wall(self : AgentsHost, wall_ms : Int64) -> Bool {
+  self.post_agent("wall", base_codec::json_int64(wall_ms), [])
+}
+
+/// 2. `{"attach": n, "socket": ..., "turn": ..., "live": ..., "kind": ..., ...}`
+pub fn AgentsHost::attach(self : AgentsHost, p : HostedProcess) -> Bool {
+  self.sessions.set(p.n, p)
+  let rest : Array[(String, base_codec::Json)] = [
+    ("socket", base_codec::json_str(p.socket)),
+    ("turn", p.turn),
+    ("live", p.live),
+    ("kind", base_codec::json_str(p.kind)),
+  ]
+  match p.flavor {
+    Some(fl) => {
+      rest.push(("flavor", base_codec::json_str(fl)))
+      rest.push(("kept", base_codec::json_bool(p.kept)))
+    }
+    None => ()
+  }
+  if p.orphans {
+    rest.push(("orphans", base_codec::json_bool(true)))
+  }
+  match p.router {
+    Some(_) => rest.push(("routed", base_codec::json_bool(true)))
+    None => ()
+  }
+  self.post_agent("attach", base_codec::json_int(p.n), rest)
+}
+
+/// 3. `{"freeze": id, "only": [...]}`
+pub fn AgentsHost::freeze(
+  self : AgentsHost,
+  only : Array[Int],
+  on_frozen : (base_codec::Json) -> Unit,
+) -> Int {
+  let id = self.next_agent_id()
+  self.freezes.set(id, on_frozen)
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<only.length() {
+    arr.push(base_codec::json_int(only[i]))
+  }
+  let _ = self.post_agent("freeze", base_codec::json_int(id), [("only", base_codec::json_arr(arr))])
+  id
+}
+
+/// 4. `{"codexReplay": id, "notices": [...]}`
+pub fn AgentsHost::post_codex_replay(
+  self : AgentsHost,
+  replay_id : Int,
+  notices : Array[base_codec::Json],
+) -> Bool {
+  self.post_agent("codexReplay", base_codec::json_int(replay_id), [("notices", base_codec::json_arr(notices))])
+}
+
+/// 5. `{"codexReplayed": id}`
+pub fn AgentsHost::finish_codex_replay(
+  self : AgentsHost,
+  replay_id : Int,
+  on_replayed : (base_codec::Json) -> Unit,
+) -> Bool {
+  self.replays.set(replay_id, on_replayed)
+  self.post_agent("codexReplayed", base_codec::json_int(replay_id), [])
+}
+
+/// 6. `{"ownReplay": id, "kind": ..., "path": ..., "at": ...}`
+pub fn AgentsHost::own_replay(
+  self : AgentsHost,
+  kind : String,
+  path : String,
+  at : Int64,
+  extra : Array[(String, base_codec::Json)],
+  on_done : (base_codec::Json) -> Unit,
+) -> Int {
+  let id = self.next_agent_id()
+  self.own_replays.set(id, on_done)
+  let rest : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str(kind)),
+    ("path", base_codec::json_str(path)),
+    ("at", base_codec::json_int64(at)),
+  ]
+  for i in 0..<extra.length() {
+    rest.push(extra[i])
+  }
+  let _ = self.post_agent("ownReplay", base_codec::json_int(id), rest)
+  id
+}
+
+// ---------------------------------------------------------------------------
+// All 18 Per-Session Agents `post`s
+// ---------------------------------------------------------------------------
+
+/// 7. `{"aborting": n}`
+pub fn AgentsHost::post_aborting(self : AgentsHost, n : Int) -> Bool {
+  self.post_agent("aborting", base_codec::json_int(n), [])
+}
+
+/// 8. `{"ack": n, "to": to}`
+pub fn AgentsHost::post_ack(self : AgentsHost, n : Int, to : Int64) -> Bool {
+  self.post_agent("ack", base_codec::json_int(n), [("to", base_codec::json_int64(to))])
+}
+
+/// 9. `{"acpInject": n, ...fields}`
+pub fn AgentsHost::post_acp_inject(self : AgentsHost, n : Int, fields : Array[(String, base_codec::Json)]) -> Bool {
+  self.post_agent("acpInject", base_codec::json_int(n), fields)
+}
+
+/// 10. `{"acpOpened": n, ...fields}`
+pub fn AgentsHost::post_acp_opened(self : AgentsHost, n : Int, fields : Array[(String, base_codec::Json)]) -> Bool {
+  self.post_agent("acpOpened", base_codec::json_int(n), fields)
+}
+
+/// 11. `{"acpPrompt": n, ...fields}`
+pub fn AgentsHost::post_acp_prompt(self : AgentsHost, n : Int, fields : Array[(String, base_codec::Json)]) -> Bool {
+  self.post_agent("acpPrompt", base_codec::json_int(n), fields)
+}
+
+/// 12. `{"acpSession": n, ...fields}`
+pub fn AgentsHost::post_acp_session(self : AgentsHost, n : Int, fields : Array[(String, base_codec::Json)]) -> Bool {
+  self.post_agent("acpSession", base_codec::json_int(n), fields)
+}
+
+/// 13. `{"begin": n, ["compact": true]}`
+pub fn AgentsHost::post_begin(self : AgentsHost, n : Int, compact : Bool = false) -> Bool {
+  let rest : Array[(String, base_codec::Json)] = if compact {
+    [("compact", base_codec::json_bool(true))]
+  } else {
+    []
+  }
+  self.post_agent(WIRE_OP_BEGIN, base_codec::json_int(n), rest)
+}
+
+/// 14. `{"codexDrop": n, "id": thread}`
+pub fn AgentsHost::post_codex_drop(self : AgentsHost, n : Int, thread : String) -> Bool {
+  self.post_agent("codexDrop", base_codec::json_int(n), [("id", base_codec::json_str(thread))])
+}
+
+/// 15. `{"codexThread": n, "id": thread, "live": live, ["routed": true]}`
+pub fn AgentsHost::post_codex_thread(
+  self : AgentsHost,
+  n : Int,
+  thread : String,
+  live : base_codec::Json,
+  routed : Bool = false,
+) -> Bool {
+  let rest : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(thread)),
+    ("live", live),
+  ]
+  if routed {
+    rest.push(("routed", base_codec::json_bool(true)))
+  }
+  self.post_agent("codexThread", base_codec::json_int(n), rest)
+}
+
+/// 16. `{"detach": n[, "leave": true]}` (`leave: true` on Windows, Invariant 7).
+pub fn AgentsHost::post_detach(self : AgentsHost, n : Int) -> Bool {
+  let rest : Array[(String, base_codec::Json)] = if runner_says_leave(self.os) {
+    [("leave", base_codec::json_bool(true))]
+  } else {
+    []
+  }
+  self.post_agent("detach", base_codec::json_int(n), rest)
+}
+
+/// 17. `{"done": n}`
+pub fn AgentsHost::post_done(self : AgentsHost, n : Int) -> Bool {
+  self.post_agent("done", base_codec::json_int(n), [])
+}
+
+/// 18. `{"keep": n, "at": at}`
+pub fn AgentsHost::post_keep(self : AgentsHost, n : Int, at : Int64) -> Bool {
+  self.post_agent("keep", base_codec::json_int(n), [("at", base_codec::json_int64(at))])
+}
+
+/// 19. `{"orphans": n, "on": on}`
+pub fn AgentsHost::post_orphans(self : AgentsHost, n : Int, on : Bool) -> Bool {
+  self.post_agent("orphans", base_codec::json_int(n), [("on", base_codec::json_bool(on))])
+}
+
+/// 20. `{"renewed": n}`
+pub fn AgentsHost::post_renewed(self : AgentsHost, n : Int) -> Bool {
+  self.post_agent("renewed", base_codec::json_int(n), [])
+}
+
+/// 21. `{"route": n, "on": on[, "thread": thread]}`
+pub fn AgentsHost::post_route(
+  self : AgentsHost,
+  n : Int,
+  on : Bool,
+  thread : Option[String] = None,
+) -> Bool {
+  let rest : Array[(String, base_codec::Json)] = [("on", base_codec::json_bool(on))]
+  match thread {
+    Some(t) => rest.push(("thread", base_codec::json_str(t)))
+    None => ()
+  }
+  self.post_agent("route", base_codec::json_int(n), rest)
+}
+
+/// 22. `{"signal": n, "name": name}`
+pub fn AgentsHost::post_signal(self : AgentsHost, n : Int, name : String) -> Bool {
+  self.post_agent("signal", base_codec::json_int(n), [("name", base_codec::json_str(name))])
+}
+
+/// 23. `{"thaw": n}`
+pub fn AgentsHost::post_thaw(self : AgentsHost, n : Int) -> Bool {
+  self.post_agent("thaw", base_codec::json_int(n), [])
+}
+
+/// 24. `{"write": n, "line": line}`
+pub fn AgentsHost::post_write(self : AgentsHost, n : Int, line : String) -> Bool {
+  self.post_agent("write", base_codec::json_int(n), [("line", base_codec::json_str(line))])
+}
+
+// ---------------------------------------------------------------------------
+// HostedProcess Convenience Methods
+// ---------------------------------------------------------------------------
+
+pub fn AgentsHost::new_process(
+  self : AgentsHost,
+  socket : String,
+  kind : String,
+  callbacks : HostedProcessCallbacks,
+  router : Option[BatchRouter] = None,
+  flavor : Option[String] = None,
+  kept : Bool = false,
+  orphans : Bool = false,
+) -> HostedProcess {
+  let n = self.next_agent_id()
+  HostedProcess::{
+    n: n,
+    socket: socket,
+    kind: kind,
+    flavor: flavor,
+    kept: kept,
+    orphans: orphans,
+    turn: base_codec::json_null(),
+    live: base_codec::json_null(),
+    frozen: false,
+    gone: false,
+    detaching: false,
+    router: router,
+    callbacks: callbacks,
+  }
+}
+
+pub fn AgentsHost::forget(self : AgentsHost, n : Int) -> Unit {
+  let _ = self.sessions.remove(n)
+}
+
+pub fn AgentsHost::set_route(self : AgentsHost, p : HostedProcess, router : Option[BatchRouter]) -> Unit {
+  let was = match p.router {
+    Some(_) => true
+    None => false
+  }
+  let now = match router {
+    Some(_) => true
+    None => false
+  }
+  p.router = router
+  if now != was {
+    let _ = self.post_route(p.n, now)
+  }
+}
+
+pub fn AgentsHost::detach_process(self : AgentsHost, p : HostedProcess) -> Unit {
+  p.frozen = true
+  if p.gone || p.detaching {
+    return
+  }
+  p.detaching = true
+  p.gone = true
+  let _ = self.post_detach(p.n)
+}
+
+// ---------------------------------------------------------------------------
+// All 8 Outbound Agents Frames (`lines`, `exit`, `closed`, `left`, `ended`, `frozen`, `replayed`, `ownReplayed`)
+// ---------------------------------------------------------------------------
+
+/// Slice binary `body` according to `at: [[from, to, byteLen], ...]` into UTF-8 `LineSlice`s.
+pub fn decode_at_lines(at_val : base_codec::Json, body : Bytes) -> Array[LineSlice] {
+  let out : Array[LineSlice] = []
+  match at_val {
+    base_codec::Json::Arr(specs) => {
+      let mut cursor = 0
+      let total = body.length()
+      for i in 0..<specs.length() {
+        match specs[i] {
+          base_codec::Json::Arr(triple) => {
+            if triple.length() >= 3 {
+              let from = match triple[0] {
+                base_codec::Json::Num(n, _) => n.to_int64()
+                _ => 0.to_int64()
+              }
+              let to = match triple[1] {
+                base_codec::Json::Num(n, _) => n.to_int64()
+                _ => 0.to_int64()
+              }
+              let byte_len = match triple[2] {
+                base_codec::Json::Num(n, _) => n.to_int()
+                _ => 0
+              }
+              let safe_len = if byte_len < 0 {
+                0
+              } else if cursor + byte_len > total {
+                if total > cursor { total - cursor } else { 0 }
+              } else {
+                byte_len
+              }
+              let slice = Bytes::new(safe_len)
+              for j in 0..<safe_len {
+                slice[j] = body[cursor + j]
+              }
+              cursor = cursor + safe_len
+              out.push(LineSlice::{ text: slice.to_string(), from: from, to: to })
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
+  let said = frame.head
+  // 1. `ownReplayed`
+  match j_opt_int(said, "ownReplayed") {
+    Some(id) => {
+      match self.own_replays.get(id) {
+        Some(cb) => {
+          let _ = self.own_replays.remove(id)
+          cb(said)
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+  // 2. `replayed`
+  match j_opt_int(said, "replayed") {
+    Some(id) => {
+      match self.replays.get(id) {
+        Some(cb) => {
+          let _ = self.replays.remove(id)
+          let live = match base_codec::json_get(said, "live") {
+            Some(v) => v
+            None => base_codec::json_obj([])
+          }
+          cb(live)
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+  // 3. `frozen`
+  match j_opt_int(said, "frozen") {
+    Some(id) => {
+      match self.freezes.get(id) {
+        Some(cb) => {
+          let _ = self.freezes.remove(id)
+          let states = match base_codec::json_get(said, "states") {
+            Some(v) => v
+            None => base_codec::json_obj([])
+          }
+          cb(states)
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+
+  // Per-session frames: `lines`, `exit`, `closed`, `left`, `ended`
+  // 4. `lines`
+  match j_opt_int(said, "lines") {
+    Some(n) => {
+      let p = match self.sessions.get(n) {
+        Some(proc) => proc
+        None => return
+      }
+      if p.gone || p.frozen {
+        return
+      }
+      let events = match base_codec::json_get(said, "events") {
+        Some(base_codec::Json::Arr(a)) => a
+        _ => []
+      }
+      let turn = match base_codec::json_get(said, "turn") {
+        Some(v) => {
+          p.turn = v
+          v
+        }
+        None => p.turn
+      }
+      let to = j_i64(said, "to", 0.to_int64())
+      let lines = match base_codec::json_get(said, "at") {
+        Some(at_val) => {
+          let body = match frame.body {
+            Some(b) => b
+            None => Bytes::new(0)
+          }
+          decode_at_lines(at_val, body)
+        }
+        None => []
+      }
+      let marks = match base_codec::json_get(said, "marks") {
+        Some(base_codec::Json::Arr(a)) => a
+        _ => []
+      }
+      let threads = match base_codec::json_get(said, "threads") {
+        Some(base_codec::Json::Arr(a)) => a
+        _ => []
+      }
+      let batch_opt = j_opt_int(said, "batch")
+      let has_router = match (batch_opt, p.router) {
+        (Some(_), Some(_)) => true
+        _ => false
+      }
+      let heard = HeardBatch::{
+        events: events,
+        turn: turn,
+        to: to,
+        lines: lines,
+        marks: marks,
+        threads: threads,
+        batch: batch_opt,
+        routed: has_router,
+      }
+      let already_handled = (p.callbacks.on_heard)(heard)
+      if !already_handled && !p.gone {
+        let mut routed_ok = false
+        match (batch_opt, p.router) {
+          (Some(b), Some(r)) => {
+            routed_ok = (r.took)(b, p.n)
+          }
+          _ => ()
+        }
+        if !routed_ok {
+          let _ = self.post_ack(p.n, to)
+        }
+      }
+      return
+    }
+    None => ()
+  }
+  // 5. `exit`
+  match j_opt_int(said, "exit") {
+    Some(n) => {
+      match self.sessions.get(n) {
+        Some(p) => {
+          let code = j_opt_int(said, "code")
+          let sig = j_opt_str(said, "signal")
+          let stderr = match j_opt_str(said, "stderr") {
+            Some(s) => s
+            None => ""
+          }
+          (p.callbacks.on_exit)(code, sig, stderr)
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+  // 6. `closed`
+  match j_opt_int(said, "closed") {
+    Some(n) => {
+      match self.sessions.get(n) {
+        Some(p) => {
+          let stderr = match j_opt_str(said, "stderr") {
+            Some(s) => s
+            None => ""
+          }
+          (p.callbacks.on_closed)(stderr)
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+  // 7. `ended`
+  match j_opt_int(said, "ended") {
+    Some(n) => {
+      match self.sessions.get(n) {
+        Some(p) => {
+          (p.callbacks.on_ended)()
+          self.forget(n)
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+  // 8. `left`
+  match j_opt_int(said, "left") {
+    Some(n) => {
+      match self.sessions.get(n) {
+        Some(p) => {
+          (p.callbacks.on_left)()
+          self.forget(n)
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+}
