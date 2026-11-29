@@ -637,9 +637,9 @@ static int takes_no_room(unichar c) {
 
 static int is_han(unichar c) { return c >= 0x3400 && c <= 0x9FFF; }
 
-// Fullwidth CJK clause/sentence punctuation whose ink sits on the left half of its cell: adjacent to Han or ASCII
-// space (never another CJK mark or bracket), Core Text's CJK faces do not apply contextual half-width compression,
-// so the caret boundary equals glyph_x[next_i] directly.
+// Non-opening fullwidth CJK clause/sentence punctuation: adjacent to Han or ASCII space (never another CJK mark or
+// bracket), Core Text's CJK faces do not apply contextual half-width compression across these boundaries, so the caret
+// offset matches glyph_x[next_i] directly.
 static int is_cjk_trailing_punct(unichar c) {
   return c == 0xFF0C || c == 0x3002 || c == 0x3001 || c == 0xFF1B || c == 0xFF1A || c == 0xFF01 || c == 0xFF1F;
 }
@@ -779,6 +779,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   int mono = (style & 2) != 0 && face_id(style) == 0;
   const double *nom = (units && !mono) ? bmp_ascii_nom(bk, f) : NULL;
   int any_rtl = 0;
+  int any_nonpos = 0;
   int runs_contig = 1;
   CFIndex expect_loc = 0;
   double prev_run_end = 0.0;
@@ -816,15 +817,18 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     for (CFIndex g = 0; g < gc; g++) {
       CFIndex ci = idx[g];
       if (run_1to1 && ci != rr.location + g) run_1to1 = 0;
+      if (run_1to1 && g > 0 && pos[g].x <= pos[g - 1].x) any_nonpos = 1;
       if (ci < 0 || ci >= len) continue;
       from[ci] = 1;
       if (isnan(glyph_x[ci]) || pos[g].x < glyph_x[ci]) glyph_x[ci] = pos[g].x;
     }
     if (run_1to1 && rr.location >= 0 && rr.location + rr.length <= len) {
       int run_shifted = (r > 0 && (!runs_contig || isnan(prev_run_end) || fabs(pos[0].x - prev_run_end) > 1e-5));
+      if (r > 0 && !isnan(prev_run_end) && pos[0].x < prev_run_end - 1e-5) any_nonpos = 1;
       if (units && !any_rtl) {
         CGSize last_adv;
         CTRunGetAdvances(run, CFRangeMake(gc - 1, 1), &last_adv);
+        if (last_adv.width < 0.0 || (r + 1 < n_runs && last_adv.width == 0.0)) any_nonpos = 1;
         double re = pos[gc - 1].x + last_adv.width;
         run_end_x[rr.location + rr.length - 1] = re;
         prev_run_end = re;
@@ -910,8 +914,10 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     // lazily construct the whole line's caret table. Run boundaries use run_end_x (preserving macOS 27 autospace dx on
     // the following run), line end uses run_end_x / CTLineGetTypographicBounds, CJK Han/punct/space and monospaced
     // ASCII use glyph_x[next_i], and proportional primary-font ASCII pairs use unkerned glyph_x[next_i] or the font's
-    // probed kerning caret rule (half-kern split vs next_x).
-    if (units && !any_rtl) {
+    // probed kerning caret rule (half-kern split vs next_x). Lines with any non-positive glyph step (e.g. negative
+    // kerning exceeding a glyph's width or embedded '\n' before kerned letters) fall back to Core Text so both caret
+    // offsets and kern_mode probing stay exact.
+    if (units && !any_rtl && !any_nonpos) {
       if (next_i == (NSUInteger)len) {
         if (runs_contig && !isnan(run_end_x[r.location])) {
           x1 = run_end_x[r.location];
