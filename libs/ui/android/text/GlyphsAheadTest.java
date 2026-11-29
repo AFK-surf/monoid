@@ -468,6 +468,96 @@ public final class GlyphsAheadTest {
         check(ga.aheadCount == 0, "slotGen=4 all 4 phases consumed, aheadCount=0");
     }
 
+    /** 10. Active paint lookahead breaks FIFO lockstep without starving visible glyphs, pauses askedRest, and flushes moved phases at frame end. */
+    static void activePaintLookaheadAndDeferredFlush() {
+        GlyphsAhead<TestSlot, FakeDrawn> ga = new GlyphsAhead<>(FakeDrawn::release, 64);
+        List<TestSlot> entries = new ArrayList<>();
+        for (int i = 0; i < 32; i++) entries.add(new TestSlot(i));
+
+        // Enqueue 20 first-phase glyphs [0..19] plus 1 rest-phase glyph (entry 20 phases 0..3 -> 1..3 in askedRest).
+        int[] batch = new int[20];
+        for (int i = 0; i < 20; i++) batch[i] = key(i, 0);
+        check(ga.ahead(entries, batch, 20, 2f, 1, 0), "enqueued 20 first phases");
+        check(ga.ahead(entries, new int[] {key(20, 0), key(20, 1)}, 2, 2f, 1, 0), "enqueued entry 20 with rest phases");
+        check(!ga.inPaint, "inPaint starts false");
+
+        // Foreground miss on entry 0 cancels entry 0 and flips inPaint=true.
+        check(ga.takeDrawn(entries.get(0), 0, 2f, 1) == null, "entry 0 miss");
+        check(ga.inPaint, "inPaint enabled on foreground miss with queued work");
+
+        // Next live items in askedFirst are [1, 2, 3, 4, 5, 6, 7, 8, ...]; PAINT_LOOKAHEAD=8 must pick entry 8!
+        GlyphsAhead.Claim<TestSlot> c1 = claim(ga);
+        check(c1 != null && c1.slot.id == 8 && c1.bit == 1,
+                "inPaint lookahead picked 8th live item (id=8), got " + (c1 == null ? "null" : c1.slot.id));
+        ga.finish(c1, new FakeDrawn("e8"));
+
+        // Cancel entries 1, 2, 3 (dead head tombstones); remaining live front is [4,5,6,7,9,10,11,12,...] -> 8th live is 12.
+        check(ga.takeDrawn(entries.get(1), 0, 2f, 1) == null, "cancel 1");
+        check(ga.takeDrawn(entries.get(2), 0, 2f, 1) == null, "cancel 2");
+        check(ga.takeDrawn(entries.get(3), 0, 2f, 1) == null, "cancel 3");
+        GlyphsAhead.Claim<TestSlot> c2 = claim(ga);
+        check(c2 != null && c2.slot.id == 12 && c2.bit == 1,
+                "inPaint trimmed dead heads and picked 8th live item (id=12), got " + (c2 == null ? "null" : c2.slot.id));
+        ga.finish(c2, new FakeDrawn("e12"));
+
+        // Drain all remaining askedFirst items while inPaint=true (including short-tail < PAINT_LOOKAHEAD fallback).
+        int drained = 0;
+        while (true) {
+            GlyphsAhead.Claim<TestSlot> c = claim(ga);
+            if (c == null) break;
+            drained++;
+            ga.finish(c, new FakeDrawn("d" + c.slot.id));
+        }
+        // Remaining live askedFirst were: 4,5,6,7,9,10,11,13..19 (14 items) + entry 20 phase 0 & 1 (2 firsts) = 16 claims.
+        check(drained == 16, "drained all 16 remaining askedFirst items during paint, got " + drained);
+        // askedRest (entry 20 phases 2 & 3) MUST remain paused while inPaint=true!
+        check(claim(ga) == null, "askedRest paused during active paint");
+
+        // Record a deferred moved glyph (entry 21 painted at phase 0 then phase 1, leaving phases 2 & 3).
+        TestSlot moved = entries.get(21);
+        moved.queuedScale = 2f;
+        moved.queuedFaces = 1;
+        moved.queuedGen = 0;
+        moved.queuedSlotGen = 0;
+        moved.subsQueued = (1 << 0) | (1 << 1);
+        // Also add a stale slot whose queuedGen mismatches (must be skipped by flushPending).
+        TestSlot stale = entries.get(22);
+        stale.queuedScale = 2f;
+        stale.queuedFaces = 1;
+        stale.queuedGen = 99;
+        stale.queuedSlotGen = 0;
+        stale.subsQueued = (1 << 0) | (1 << 1);
+
+        List<TestSlot> pending = new ArrayList<>();
+        pending.add(moved);
+        pending.add(moved); // duplicate in same frame must be idempotent
+        pending.add(stale);
+        check(ga.flushPending(pending, 2f, 1, 0), "flushPending wakes paused askedRest and enqueues moved rest phases");
+        check(!ga.inPaint, "flushPending cleared inPaint");
+        check(!ga.asked(stale), "stale entry skipped by flushPending");
+
+        // Now workers resume and claim entry 20 phases 2 & 3 + entry 21 phases 2 & 3!
+        int restClaims = 0;
+        int e20Bits = 0, e21Bits = 0;
+        while (true) {
+            GlyphsAhead.Claim<TestSlot> c = claim(ga);
+            if (c == null) break;
+            restClaims++;
+            if (c.slot.id == 20) e20Bits |= c.bit;
+            if (c.slot.id == 21) e21Bits |= c.bit;
+            ga.finish(c, new FakeDrawn("r" + c.slot.id));
+        }
+        check(restClaims == 4 && e20Bits == ((1 << 2) | (1 << 3)) && e21Bits == ((1 << 2) | (1 << 3)),
+                "resumed askedRest + flushed moved phases 2 & 3: count=" + restClaims);
+
+        // forget() clears inPaint cleanly.
+        ga.ahead(entries, new int[] {key(23, 0)}, 1, 2f, 1, 0);
+        ga.takeDrawn(entries.get(24), 0, 2f, 1);
+        check(ga.inPaint, "inPaint set before forget");
+        ga.forget(entries);
+        check(!ga.inPaint, "forget cleared inPaint");
+    }
+
     public static void main(String[] args) {
         evictionReenqueue();
         movedExpandsRemainingPhases();
@@ -478,6 +568,7 @@ public final class GlyphsAheadTest {
         twoWorkersSameEntryConcurrent();
         fullCapacityDoesNotSkipAskedOrStale();
         slotGenInvalidationAndDeferredHandoff();
+        activePaintLookaheadAndDeferredFlush();
         if (failed > 0) {
             System.err.println("GlyphsAheadTest: " + failed + " failed");
             System.exit(1);

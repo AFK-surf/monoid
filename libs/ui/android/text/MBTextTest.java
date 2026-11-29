@@ -59,6 +59,10 @@ public final class MBTextTest extends Instrumentation {
             "Apple 的性能测试 foo 中 bar 字 baz 中文测试字 end",
             "pure ASCII line without any Han or tabs 0123456789 AV To fi fl",
             "pure ASCII\twith\ttabs\tand\nnewlines",
+            "中! 中,中.中:中;中?中-中(中)中abc! 中,abc 中.abc 中:abc 中->abc 中==abc 中，! \n! \t! \n, \t,",
+            "if (a != b && c <= d || e >= f && g == h) return a -> b => c; // PR #9330 0.1.12150",
+            "\"Hello\" 'World' (foo) [bar] {baz} a--b a---b a...b T A V W Y f i l \u3000end",
+            "中\u0301a \u0301 end 中文\uFE0Fa \u200D字",
             "# flex fi\n## 中文漢字仮名\n\tTo AV Markdown\n".repeat(48),
             "文字版面布局測試包含中文日本語支援漢字的長篇測量".repeat(64)
         };
@@ -110,7 +114,7 @@ public final class MBTextTest extends Instrumentation {
     static void raster() {
         MBText.Scratch scratch = new MBText.Scratch();
         MBTextBefore.Scratch before = new MBTextBefore.Scratch();
-        for (float size : new float[]{21.5f, 112f, 13f}) {
+        for (float size : new float[]{13f, 21.5f, 34f, 112f}) {
             for (String text : new String[]{"中", "j", "f", "W", "fi", "♥", "👩🏽‍💻", "café", "→", "≤", "✓", "✗", "─", " "}) {
                 MBText.Entry e = new MBText.Entry(text, size, 700, 1);
                 MBTextBefore.Entry old = new MBTextBefore.Entry(text, size, 700, 1);
@@ -120,16 +124,20 @@ public final class MBTextTest extends Instrumentation {
                         MBText.Drawn got = MBText.draw(e, scale, dx, MBText.paint(size * scale, 700, 1),
                             MBText.faces, MBText.faceGen[(e.style >>> 8) & 31], scratch);
                         MBTextBefore.Drawn want = MBTextBefore.draw(old, scale, dx,
-                            MBTextBefore.paint(size * scale, 700, 1), MBTextBefore.faces, before);
+                            MBTextBefore.paint(size * scale, 700, 1), MBTextBefore.faces,
+                            MBTextBefore.faceGen[(old.style >>> 8) & 31], before);
                         String where = text + " at " + size + " x " + scale + ", phase " + phase;
-                        check((got.bytes == null && got.bmp == null) == (want.bmp == null), "empty " + where);
-                        if (want.bmp == null) continue;
-                        check(got.w == want.bmp.getWidth() && got.h == want.bmp.getHeight(), "size " + where);
+                        boolean gotEmpty = got.bytes == null && got.bmp == null;
+                        boolean wantEmpty = want.bytes == null && want.bmp == null;
+                        check(gotEmpty == wantEmpty, "empty " + where);
+                        if (wantEmpty) continue;
+                        check(got.w == want.w && got.h == want.h, "size " + where);
                         check(got.x0 == want.x0 && got.y0 == want.y0 && got.color == want.color, "ink " + where);
-                        byte[] bytes = got.bytes != null ? got.bytes : pixels(got.bmp, got.w, got.h);
-                        check(Arrays.equals(bytes, pixels(want.bmp, got.w, got.h)), "pixels " + where);
+                        byte[] gotBytes = got.bytes != null ? got.bytes : pixels(got.bmp, got.w, got.h);
+                        byte[] wantBytes = want.bytes != null ? want.bytes : pixels(want.bmp, want.w, want.h);
+                        check(Arrays.equals(gotBytes, wantBytes), "pixels " + where);
                         got.release();
-                        want.bmp.recycle();
+                        want.release();
                     }
                 }
             }
