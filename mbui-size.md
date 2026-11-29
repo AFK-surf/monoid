@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7b85d1d3f](https://github.com/AFK-surf/monoid/commit/7b85d1d3f12bd948cf95b7c32f0ad1a63e1109f2) fix(ui,sync-invar): stage --packages dep closure/A | 2.76 | 3.74 | 15.54 | 38.67 | 59.94 | 33.89 | 69.39 | 105.19 | 108.39 |
 | [12535a33a](https://github.com/AFK-surf/monoid/commit/12535a33a3947bbaf1ae9f84888374cefa230145) feat(comma): support Comma-managed memory takeover | 2.76 | 3.74 | 15.54 | 38.66 | 59.94 | 33.89 | 69.39 | 104.92 | 127.66 |
 | [5ade6a680](https://github.com/AFK-surf/monoid/commit/5ade6a680b207f27e1a683a77e22af0cfd47a031) fix(rescue): open no console window on Windows (#9 | 2.76 | 3.74 | 15.54 | 38.66 | 59.94 | 33.89 | 69.39 | 104.92 | 127.66 |
 | [31e3ab6e8](https://github.com/AFK-surf/monoid/commit/31e3ab6e87246c0e9537abf173ff4445451467a1) feat(rescue): live-binary chaos E2E tests and R3 f | 2.76 | 3.74 | 15.54 | 38.66 | 59.94 | 33.89 | 69.39 | 104.92 | 127.66 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b88664a92](https://github.com/AFK-surf/monoid/commit/b88664a92832a540fb9674d808c024ab89afc996) fix(pion-station): pool outbound peer connections, | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.8 | 69.13 | 103.86 | 135.39 |
 | [dbcfd4d30](https://github.com/AFK-surf/monoid/commit/dbcfd4d304257f487743e999f28895c8eb7d4b6c) fix(pion-station): buffer 0-RTT stillfail/admin/1  | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.77 | 69.08 | 103.74 | 133.7 |
 | [44e7dbe88](https://github.com/AFK-surf/monoid/commit/44e7dbe88c780011d420c672861f59bbb6708871) feat(mbui): add vault setup confirmations and reco | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.77 | 69.08 | 103.74 | 133.7 |
-| [363fc8432](https://github.com/AFK-surf/monoid/commit/363fc84324e0f25d0bc1af2da1aed149db96563f) feat(profiles): add API key priority ordering and  | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.77 | 69.08 | 103.74 | 133.7 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7b85d1d3f](https://github.com/AFK-surf/monoid/commit/7b85d1d3f12bd948cf95b7c32f0ad1a63e1109f2) fix(ui,sync-invar): stage --packages dep closure/A | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.8 |
 | [12535a33a](https://github.com/AFK-surf/monoid/commit/12535a33a3947bbaf1ae9f84888374cefa230145) feat(comma): support Comma-managed memory takeover | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.93 |
 | [5ade6a680](https://github.com/AFK-surf/monoid/commit/5ade6a680b207f27e1a683a77e22af0cfd47a031) fix(rescue): open no console window on Windows (#9 | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 59.11 |
 | [31e3ab6e8](https://github.com/AFK-surf/monoid/commit/31e3ab6e87246c0e9537abf173ff4445451467a1) feat(rescue): live-binary chaos E2E tests and R3 f | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.95 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b88664a92](https://github.com/AFK-surf/monoid/commit/b88664a92832a540fb9674d808c024ab89afc996) fix(pion-station): pool outbound peer connections, | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.89 |
 | [dbcfd4d30](https://github.com/AFK-surf/monoid/commit/dbcfd4d304257f487743e999f28895c8eb7d4b6c) fix(pion-station): buffer 0-RTT stillfail/admin/1  | 0.59 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.8 |
 | [44e7dbe88](https://github.com/AFK-surf/monoid/commit/44e7dbe88c780011d420c672861f59bbb6708871) feat(mbui): add vault setup confirmations and reco | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.54 |
-| [363fc8432](https://github.com/AFK-surf/monoid/commit/363fc84324e0f25d0bc1af2da1aed149db96563f) feat(profiles): add API key priority ordering and  | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.67 |
