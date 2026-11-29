@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5dc35971c](https://github.com/AFK-surf/monoid/commit/5dc35971c61f6dba332d755f1dda79e128f1192c) fix(mbui): remove opaque band scrim and badge halo | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.84 | 71.28 | 113.43 | 137.26 |
 | [591763268](https://github.com/AFK-surf/monoid/commit/591763268eb444e50e178c900a5790d7d06f8462) feat(pion-station): wire replica backup runner and | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.43 | 140.27 |
 | [d42211e9a](https://github.com/AFK-surf/monoid/commit/d42211e9a85ff0148dde83f7b02ba1d9e8e2cf3c) fix(mbui,ui): remove sidebar-switch animations exc | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.43 | 140.27 |
 | [7c47fb337](https://github.com/AFK-surf/monoid/commit/7c47fb337e4f63b8650b1d33dff72ee6c9763abc) feat(station-pion): implement cursor, copilot, dsh | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.43 | 140.27 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [dfc1dd4cd](https://github.com/AFK-surf/monoid/commit/dfc1dd4cd971acf93ca9027374760ca7b6d4039f) fix(shell): hold no buffer for idle carried stream | 2.76 | 3.74 | 15.54 | 38.72 | 59.95 | 33.89 | 69.39 | 105.02 | 110.97 |
 | [1378631ec](https://github.com/AFK-surf/monoid/commit/1378631ecc7cf44b63ef2d971b0a97bdbb40ef21) ci(test): add weighted longest-first check-core sl | 2.76 | 3.74 | 15.54 | 38.66 | 59.95 | 33.9 | 69.39 | 105.1 | 122.19 |
 | [b3308b43a](https://github.com/AFK-surf/monoid/commit/b3308b43a20331aff2d14bf3946422a01120b0b2) fix(mbui): move Duo fullscreen tab actions into na | 2.76 | 3.74 | 15.54 | 38.66 | 59.95 | 33.9 | 69.39 | 105.1 | 122.19 |
-| [ff3678aac](https://github.com/AFK-surf/monoid/commit/ff3678aac9ee8b4605b7ba59d826825f5c0e470c) ci(pion): align Pion workflows to 3m timeout cap,  | 2.76 | 3.74 | 15.54 | 38.67 | 59.94 | 33.89 | 69.39 | 105.19 | 108.39 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5dc35971c](https://github.com/AFK-surf/monoid/commit/5dc35971c61f6dba332d755f1dda79e128f1192c) fix(mbui): remove opaque band scrim and badge halo | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.9 |
 | [591763268](https://github.com/AFK-surf/monoid/commit/591763268eb444e50e178c900a5790d7d06f8462) feat(pion-station): wire replica backup runner and | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.79 |
 | [d42211e9a](https://github.com/AFK-surf/monoid/commit/d42211e9a85ff0148dde83f7b02ba1d9e8e2cf3c) fix(mbui,ui): remove sidebar-switch animations exc | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.8 |
 | [7c47fb337](https://github.com/AFK-surf/monoid/commit/7c47fb337e4f63b8650b1d33dff72ee6c9763abc) feat(station-pion): implement cursor, copilot, dsh | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.8 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [dfc1dd4cd](https://github.com/AFK-surf/monoid/commit/dfc1dd4cd971acf93ca9027374760ca7b6d4039f) fix(shell): hold no buffer for idle carried stream | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.92 |
 | [1378631ec](https://github.com/AFK-surf/monoid/commit/1378631ecc7cf44b63ef2d971b0a97bdbb40ef21) ci(test): add weighted longest-first check-core sl | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.87 |
 | [b3308b43a](https://github.com/AFK-surf/monoid/commit/b3308b43a20331aff2d14bf3946422a01120b0b2) fix(mbui): move Duo fullscreen tab actions into na | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.61 |
-| [ff3678aac](https://github.com/AFK-surf/monoid/commit/ff3678aac9ee8b4605b7ba59d826825f5c0e470c) ci(pion): align Pion workflows to 3m timeout cap,  | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.89 |
