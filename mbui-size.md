@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4d00f60e0](https://github.com/AFK-surf/monoid/commit/4d00f60e033dc1e14e241efee2b0bba1b2a4680b) fix(station): create deferred_files upload_name in | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
 | [3d9f97c76](https://github.com/AFK-surf/monoid/commit/3d9f97c76a1b29f22b97020af94f8d591a122fac) fix(pion-station): wire whole-daemon peer sync rou | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
 | [8c957b8c0](https://github.com/AFK-surf/monoid/commit/8c957b8c01437bd0ff6ca459a8334c29951d1a5e) fix(station): serve cached thumbnails, posters and | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
 | [d4a50f17e](https://github.com/AFK-surf/monoid/commit/d4a50f17ea0163a1d84dff4e0a9dd6aea6580851) fix(pion-station): support outbound and inbound at | 2.77 | 3.75 | 15.56 | 38.73 | 60.03 | 33.92 | 69.46 | 105.12 | 113.51 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [07f9aad5e](https://github.com/AFK-surf/monoid/commit/07f9aad5e0d91532ef24d0c19aa45b7a74d5b10c) perf(mbc): accelerate csplit hot paths in C (1.7-2 | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [7e278e37d](https://github.com/AFK-surf/monoid/commit/7e278e37d1bcb8ce5bb932a1dff5a23457a71c26) feat(pion-station): add a worker pool for blocking | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [85079502c](https://github.com/AFK-surf/monoid/commit/85079502c52d67543affa50ab1593cbaab799a89) feat(station): default every target to Pion on bet | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
-| [e144b0647](https://github.com/AFK-surf/monoid/commit/e144b0647c85456c411336f65692397e87e4426a) fix(pion-station): adopt Node mirror manifests and | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4d00f60e0](https://github.com/AFK-surf/monoid/commit/4d00f60e033dc1e14e241efee2b0bba1b2a4680b) fix(station): create deferred_files upload_name in | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.75 |
 | [3d9f97c76](https://github.com/AFK-surf/monoid/commit/3d9f97c76a1b29f22b97020af94f8d591a122fac) fix(pion-station): wire whole-daemon peer sync rou | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.85 |
 | [8c957b8c0](https://github.com/AFK-surf/monoid/commit/8c957b8c01437bd0ff6ca459a8334c29951d1a5e) fix(station): serve cached thumbnails, posters and | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.82 |
 | [d4a50f17e](https://github.com/AFK-surf/monoid/commit/d4a50f17ea0163a1d84dff4e0a9dd6aea6580851) fix(pion-station): support outbound and inbound at | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.7 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [07f9aad5e](https://github.com/AFK-surf/monoid/commit/07f9aad5e0d91532ef24d0c19aa45b7a74d5b10c) perf(mbc): accelerate csplit hot paths in C (1.7-2 | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.84 |
 | [7e278e37d](https://github.com/AFK-surf/monoid/commit/7e278e37d1bcb8ce5bb932a1dff5a23457a71c26) feat(pion-station): add a worker pool for blocking | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.89 |
 | [85079502c](https://github.com/AFK-surf/monoid/commit/85079502c52d67543affa50ab1593cbaab799a89) feat(station): default every target to Pion on bet | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.7 |
-| [e144b0647](https://github.com/AFK-surf/monoid/commit/e144b0647c85456c411336f65692397e87e4426a) fix(pion-station): adopt Node mirror manifests and | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.07 |
