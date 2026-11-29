@@ -180,50 +180,75 @@ fn gif_delays(data : Bytes, start : Int) -> Array[Double] {
 }
 
 ///|
-/// Scans every frame of GIF `data` from `start` without LZW decoding: delays (ms), each image descriptor's byte offset,
-/// its disposal method, its transparent index (-1: none), and whether its disposal unconditionally clears the entire
-/// `w` × `h` canvas (`disposal == 2 && fx == 0 && fy == 0 && fw >= w && fh >= h`).
+/// Pre-scanned per-frame descriptor metadata collected without LZW decoding.
+priv struct GifFrameMeta {
+  img_at : Int
+  next_at : Int
+  disposal : Byte
+  transparent : Int
+  clears_canvas : Bool
+  cost_px : Int
+}
+
+///|
+/// Scans every frame of GIF `data` from `start` without LZW decoding: delays (ms) and per-frame metadata (image
+/// descriptor byte offset, next block offset, disposal, transparent index, whether its disposal unconditionally clears
+/// the entire `w` × `h` canvas, and estimated pixel decode cost).
 fn gif_scan_frames(
   data : Bytes,
   start : Int,
   w : Int,
   h : Int,
-) -> (Array[Double], Array[Int], Array[Byte], Array[Int], Array[Bool]) {
+) -> (Array[Double], FixedArray[GifFrameMeta]) {
   let delays : Array[Double] = []
-  let img_at : Array[Int] = []
-  let disposals : Array[Byte] = []
-  let transparents : Array[Int] = []
-  let clears_canvas : Array[Bool] = []
+  let metas : Array[GifFrameMeta] = []
   let mut delay = 0.0
   let mut disposal = 0
   let mut transparent = -1
-  gif_blocks(
-    data,
-    start,
-    fn(at) {
+  let canvas_cost = if w > 16_000_000 / h { 16_000_000 } else { w * h }
+  let mut p = start
+  while p < data.length() {
+    let end = gif_block_end(data, p)
+    if end < 0 {
+      break
+    }
+    if data[p] == b'\x21' {
+      let at = p + 1
       if gif_u8(data, at) == 0xF9 && gif_u8(data, at + 1) >= 4 {
         let f = gif_u8(data, at + 2)
         disposal = (f >> 2) & 7
         delay = (gif_u8(data, at + 3) | (gif_u8(data, at + 4) << 8)).to_double() * 10.0
         transparent = if (f & 1) != 0 { gif_u8(data, at + 5) } else { -1 }
       }
-    },
-    fn(at) {
-      let fx = gif_u8(data, at + 1) | (gif_u8(data, at + 2) << 8)
-      let fy = gif_u8(data, at + 3) | (gif_u8(data, at + 4) << 8)
-      let fw = gif_u8(data, at + 5) | (gif_u8(data, at + 6) << 8)
-      let fh = gif_u8(data, at + 7) | (gif_u8(data, at + 8) << 8)
+    } else {
+      let fx = gif_u8(data, p + 1) | (gif_u8(data, p + 2) << 8)
+      let fy = gif_u8(data, p + 3) | (gif_u8(data, p + 4) << 8)
+      let fw = gif_u8(data, p + 5) | (gif_u8(data, p + 6) << 8)
+      let fh = gif_u8(data, p + 7) | (gif_u8(data, p + 8) << 8)
+      let cw = imax(0, imin(fx + fw, w) - fx)
+      let ch = imax(0, imin(fy + fh, h) - fy)
+      let area = if cw > 0 && ch > 0 {
+        if cw > 16_000_000 / ch { 16_000_000 } else { cw * ch }
+      } else {
+        1
+      }
+      let cost_px = area + (if disposal == 3 { canvas_cost } else { 0 })
       delays.push(if delay < 20.0 { gif_least_ms } else { delay })
-      img_at.push(at)
-      disposals.push(disposal.to_byte())
-      transparents.push(transparent)
-      clears_canvas.push(disposal == 2 && fx == 0 && fy == 0 && fw >= w && fh >= h)
+      metas.push({
+        img_at: p,
+        next_at: end,
+        disposal: disposal.to_byte(),
+        transparent,
+        clears_canvas: disposal == 2 && fx == 0 && fy == 0 && fw >= w && fh >= h,
+        cost_px,
+      })
       delay = 0.0
       disposal = 0
       transparent = -1
-    },
-  )
-  (delays, img_at, disposals, transparents, clears_canvas)
+    }
+    p = end
+  }
+  (delays, FixedArray::from_array(metas))
 }
 
 ///|
@@ -391,9 +416,17 @@ fn GifDecoder::apply_leaves(self : GifDecoder) -> Unit {
 }
 
 ///|
-/// Decodes the image descriptor at byte offset `at` directly using its pre-scanned `disposal` and `transparent` index.
-fn GifDecoder::decode_frame(self : GifDecoder, at : Int, disposal : Int, transparent : Int) -> Unit {
+/// Decodes the image descriptor at byte offset `at` directly using its pre-scanned metadata and keeps `self.at`
+/// synchronized with `next_at` so `GifDecoder::next` remains consistent if ever interleaved.
+fn GifDecoder::decode_frame(
+  self : GifDecoder,
+  at : Int,
+  next_at : Int,
+  disposal : Int,
+  transparent : Int,
+) -> Unit {
   self.apply_leaves()
+  self.at = next_at
   self.disposal = disposal
   self.transparent = transparent
   self.draw(at)
@@ -734,11 +767,8 @@ priv struct GifCycle {
   start : Int
   /// whether each frame packs directly into `MBRAWPRE` via an in-place 16-byte header on `decoder.canvas`
   raw_header : Bool
-  /// pre-scanned per-frame image descriptor offsets and GCE metadata for O(1) disposal-2/3 skipping during jumps
-  frame_img_at : FixedArray[Int]
-  frame_disposal : FixedArray[Byte]
-  frame_transparent : FixedArray[Int]
-  frame_clears_canvas : FixedArray[Bool]
+  /// pre-scanned per-frame image descriptor offsets, GCE metadata, and decode cost for O(1) disposal-2/3 skipping
+  frame_meta : FixedArray[GifFrameMeta]
   /// the frame of the window it was last drawn in (Ctx::moving_key)
   mut last_used : Int
   /// the bytes of each frame made (`MBRAWPRE` or fallback PNG), 0 where it is not: those past the first counted in
@@ -868,7 +898,7 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
 /// it is.
 fn add_gif(key : String, data : Bytes) -> Bool {
   guard gif_screen(data) is Some((w, h, start)) else { return false }
-  let (delays, img_at, disposals, transparents, clears_canvas) = gif_scan_frames(data, start, w, h)
+  let (delays, frame_meta) = gif_scan_frames(data, start, w, h)
   let count = delays.length()
   if count < 2 {
     return false
@@ -898,10 +928,7 @@ fn add_gif(key : String, data : Bytes) -> Bool {
     h,
     start,
     raw_header,
-    frame_img_at: FixedArray::from_array(img_at),
-    frame_disposal: FixedArray::from_array(disposals),
-    frame_transparent: FixedArray::from_array(transparents),
-    frame_clears_canvas: FixedArray::from_array(clears_canvas),
+    frame_meta,
     last_used: -1,
     frame_bytes: FixedArray::make(count, 0),
     streaming,
@@ -914,20 +941,50 @@ fn add_gif(key : String, data : Bytes) -> Bool {
 }
 
 ///|
+/// Packs `d.canvas` (`MBRAWPRE` when `d.header_off == 16`, else fallback PNG) and publishes frame `idx` into
+/// `image_data`, updating `made`/`unmade`/`gif_expanded_bytes` and releasing `self.decoder` once all frames are made.
+fn GifCycle::publish_frame(self : GifCycle, idx : Int, d : GifDecoder) -> Unit {
+  if self.made[idx] {
+    return
+  }
+  let encoded = if d.header_off == 16 {
+    d.canvas.copy().unsafe_reinterpret_as_bytes()
+  } else {
+    png_of(d.w, d.h, d.canvas)
+  }
+  image_data[self.keys[idx]] = encoded
+  self.frame_bytes[idx] = encoded.length()
+  if idx > 0 {
+    gif_expanded_bytes.val = gif_expanded_bytes.val + encoded.length()
+  }
+  self.made[idx] = true
+  self.unmade = self.unmade - 1
+  if self.unmade == 0 {
+    self.decoder = None
+  }
+  image_bytes_here(self.keys[idx])
+}
+
+///|
 /// Advances `self`'s decoder toward frame `k`, skipping intermediate frames whose disposal makes them bit-identically
-/// invisible to `k` (`disposal == 2` full-canvas clear and `disposal == 3` restore-previous) and capping non-skipped
-/// decode work to `budget` pixels per frame when `!unbounded && budget > 0` (always decoding at least one non-skipped
-/// frame when `spent.val == 0` for guaranteed forward progress). Returns true once frame `k` is packed and published in
-/// `image_data`, or false if catch-up paused at the budget boundary to resume on the next frame.
+/// invisible to `k` (`disposal == 2` full-canvas clear and `disposal == 3` restore-previous) and capping extra catch-up
+/// work to `budget` pixels per frame when `!unbounded && budget > 0`:
+/// - Every call is guaranteed at least one non-skipped frame (`local_decoded == 0`) so multiple visible GIFs never
+///   starve each other even when an earlier GIF exhausts the shared frame budget.
+/// - When catch-up pauses at the budget boundary, the furthest rendered intermediate frame (`last_rendered`) is
+///   published into `image_data` (fail-open slow-motion progress so decode-slower-than-playback GIFs never freeze on
+///   frame 0 and non-streaming GIFs converge without restarting).
+/// Returns `k` when target frame `k` is made, `last_rendered` (`0 <= got < k`) when paused after publishing an
+/// intermediate frame, or `-1` if paused without publishing a new frame.
 fn GifCycle::make_budgeted(
   self : GifCycle,
   k : Int,
   spent : Ref[Int],
   budget : Int,
   unbounded : Bool,
-) -> Bool {
+) -> Int {
   if self.made[k] {
-    return true
+    return k
   }
   let t0 = @hostapi.work_began()
   let d = match self.decoder {
@@ -945,60 +1002,65 @@ fn GifCycle::make_budgeted(
   if d.decoded < k {
     let mut c = k - 1
     while c >= d.decoded {
-      if self.frame_clears_canvas[c] {
+      if self.frame_meta[c].clears_canvas {
         d.clear_canvas()
         d.leaves = 0
+        d.at = self.frame_meta[c].next_at
         d.decoded = c + 1
         break
       }
       c = c - 1
     }
   }
-  let count = self.frame_img_at.length()
-  let frame_px = self.w * self.h
+  let count = self.frame_meta.length()
+  let bounded = !unbounded && budget > 0
+  let mut local_decoded = 0
+  let mut last_rendered = -1
   let mut completed = true
   while d.decoded < k + 1 && d.decoded < count {
-    let j = d.decoded
-    // Bit-exact skip of intermediate disposal-3 frames: after applying any pending disposal from j - 1, decoding j
-    // and restoring `was` leaves the canvas unchanged even for truncated or invalid LZW streams.
-    if j < k && self.frame_disposal[j] == b'\x03' {
-      d.apply_leaves()
-      d.decoded = j + 1
-      continue
-    }
-    if !unbounded && budget > 0 && spent.val > 0 && spent.val + frame_px > budget {
+    // Stop before clobbering `d.canvas` via a disposal-3 skip if this GIF already used its guaranteed frame and the
+    // shared frame budget is full, keeping `last_rendered` intact for fail-open intermediate publishing.
+    if bounded && local_decoded > 0 && spent.val >= budget {
       completed = false
       break
     }
-    d.decode_frame(self.frame_img_at[j], self.frame_disposal[j].to_int(), self.frame_transparent[j])
-    spent.val = spent.val + frame_px
+    let j = d.decoded
+    let fm = self.frame_meta[j]
+    // Bit-exact skip of intermediate disposal-3 frames: after applying any pending disposal from j - 1, decoding j
+    // and restoring `was` leaves the canvas unchanged even for truncated or invalid LZW streams.
+    if j < k && fm.disposal == b'\x03' {
+      d.apply_leaves()
+      d.at = fm.next_at
+      d.decoded = j + 1
+      last_rendered = -1
+      continue
+    }
+    let cost = fm.cost_px
+    if bounded && local_decoded > 0 && cost > budget - spent.val {
+      completed = false
+      break
+    }
+    d.decode_frame(fm.img_at, fm.next_at, fm.disposal.to_int(), fm.transparent)
+    last_rendered = j
+    local_decoded = local_decoded + 1
+    if bounded {
+      spent.val = if cost > budget - spent.val { budget } else { spent.val + cost }
+    }
   }
   if !completed {
+    if last_rendered >= 0 && !self.made[last_rendered] {
+      self.publish_frame(last_rendered, d)
+    }
     if t0 >= 0.0 {
       @hostapi.work_took("gif frame", @hostapi.work_began() - t0)
     }
-    return false
+    return last_rendered
   }
-  let encoded = if d.header_off == 16 {
-    d.canvas.copy().unsafe_reinterpret_as_bytes()
-  } else {
-    png_of(d.w, d.h, d.canvas)
-  }
+  self.publish_frame(k, d)
   if t0 >= 0.0 {
     @hostapi.work_took("gif frame", @hostapi.work_began() - t0)
   }
-  image_data[self.keys[k]] = encoded
-  self.frame_bytes[k] = encoded.length()
-  if k > 0 {
-    gif_expanded_bytes.val = gif_expanded_bytes.val + encoded.length()
-  }
-  self.made[k] = true
-  self.unmade = self.unmade - 1
-  if self.unmade == 0 {
-    self.decoder = None
-  }
-  image_bytes_here(self.keys[k])
-  true
+  k
 }
 
 ///|

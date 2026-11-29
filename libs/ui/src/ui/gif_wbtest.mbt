@@ -1059,7 +1059,34 @@ test "moving_key bucket change requests host decodes only for want and next (no 
 }
 
 ///|
-test "GifCycle::make_budgeted disposal-2 full-canvas jump and disposal-3 skip are bit-exact and skip redundant LZW" {
+/// A GIF of `w` by `h` with `count` full-canvas frames (100 ms each, disposal 1) so each frame has `cost_px = w * h`.
+fn full_rect_frames_gif(w : Int, h : Int, count : Int) -> Bytes {
+  let out : Array[Byte] = [
+    b'G', b'I', b'F', b'8', b'9', b'a',
+    (w & 0xFF).to_byte(), ((w >> 8) & 0xFF).to_byte(),
+    (h & 0xFF).to_byte(), ((h >> 8) & 0xFF).to_byte(),
+    b'\x80', b'\x00', b'\x00',
+    b'\xFF', b'\x00', b'\x00', b'\x00', b'\x00', b'\xFF',
+  ]
+  for k in 0..<count {
+    let idx = Array::makei(w * h, fn(i) { (i + k) & 1 })
+    for b in [
+      b'\x21', b'\xF9', b'\x04', b'\x04', b'\x0A', b'\x00', b'\x00', b'\x00',
+      b'\x2C', b'\x00', b'\x00', b'\x00', b'\x00',
+      (w & 0xFF).to_byte(), ((w >> 8) & 0xFF).to_byte(),
+      (h & 0xFF).to_byte(), ((h >> 8) & 0xFF).to_byte(),
+      b'\x00', b'\x02',
+    ] {
+      out.push(b)
+    }
+    lzw_coded(idx, 2, out)
+  }
+  out.push(b'\x3B')
+  Bytes::from_array(out)
+}
+
+///|
+test "GifCycle::make_budgeted disposal-2 full-canvas jump (incl oversized rect + prior leaves==3) and disposal-3 skip are bit-exact" {
   let (w, h) = (64, 48)
   let data = rich_lzw_gif(w, h)
   let eager = gif_frames(data).unwrap()
@@ -1070,7 +1097,7 @@ test "GifCycle::make_budgeted disposal-2 full-canvas jump and disposal-3 skip ar
     assert_true(add_gif("mem:jump", data))
     let m = moving_images.get("mem:jump").unwrap()
     let spent = Ref(0)
-    assert_true(m.make_budgeted(target, spent, 0, true))
+    assert_eq(m.make_budgeted(target, spent, 1_000_000, false), target)
     assert_eq(
       image_data.get(m.keys[target]),
       Some(gif_frame_encoded(eager.w, eager.h, eager.frames[target])),
@@ -1079,22 +1106,76 @@ test "GifCycle::make_budgeted disposal-2 full-canvas jump and disposal-3 skip ar
     // In rich_lzw_gif: frame 2 is disposal 3 (skipped when target > 2) and frame 3 is disposal 2 full-canvas clear
     // (so jumping to target 4 or 5 jumps directly to frame 4, skipping frames 1, 2, 3!).
     if target == 3 {
-      // Skips frame 2 (disposal 3): only frames 1 and 3 decoded (2 frames = 2 * w * h)
-      assert_eq(spent.val, 2 * w * h, msg="expected disposal-3 frame 2 to be skipped")
+      // Skips frame 2 (disposal 3): only frames 1 and 3 decoded
+      assert_eq(
+        spent.val,
+        m.frame_meta[1].cost_px + m.frame_meta[3].cost_px,
+        msg="expected disposal-3 frame 2 to be skipped",
+      )
     } else if target == 4 {
-      // Jumps directly past disposal-2 full-canvas frame 3: only frame 4 decoded (1 frame = w * h)
-      assert_eq(spent.val, w * h, msg="expected disposal-2 full-canvas jump past frame 3")
+      // Jumps directly past disposal-2 full-canvas frame 3: only frame 4 decoded
+      assert_eq(spent.val, m.frame_meta[4].cost_px, msg="expected disposal-2 full-canvas jump past frame 3")
     } else if target == 5 {
-      // Jumps directly past frame 3: only frames 4 and 5 decoded (2 frames = 2 * w * h)
-      assert_eq(spent.val, 2 * w * h, msg="expected disposal-2 full-canvas jump to frame 4..5")
+      // Jumps directly past frame 3: only frames 4 and 5 decoded
+      assert_eq(
+        spent.val,
+        m.frame_meta[4].cost_px + m.frame_meta[5].cost_px,
+        msg="expected disposal-2 full-canvas jump to frame 4..5",
+      )
+    }
+    // Verify decoder `at` stays synchronized with `next_at` after direct decode / skip / jump
+    match m.decoder {
+      Some(d) => assert_eq(d.at, m.frame_meta[target].next_at)
+      None => ()
     }
     forget_image("mem:jump")
   }
+  // Edge case: frame 0 leaves==3, frame 1 has oversized disposal-2 rect (fw > w, fh > h), jump straight to frame 2.
+  let out : Array[Byte] = [
+    b'G', b'I', b'F', b'8', b'9', b'a',
+    b'\x04', b'\x00', b'\x04', b'\x00',
+    b'\x80', b'\x00', b'\x00',
+    b'\xFF', b'\x00', b'\x00', b'\x00', b'\xFF', b'\x00',
+  ]
+  let emit = fn(fx : Int, fy : Int, fw : Int, fh : Int, disp : Int, fill : Int) {
+    for b in [
+      b'\x21', b'\xF9', b'\x04', ((disp & 7) << 2).to_byte(), b'\x0A', b'\x00', b'\x00', b'\x00',
+      b'\x2C',
+      (fx & 0xFF).to_byte(), ((fx >> 8) & 0xFF).to_byte(),
+      (fy & 0xFF).to_byte(), ((fy >> 8) & 0xFF).to_byte(),
+      (fw & 0xFF).to_byte(), ((fw >> 8) & 0xFF).to_byte(),
+      (fh & 0xFF).to_byte(), ((fh >> 8) & 0xFF).to_byte(),
+      b'\x00', b'\x02',
+    ] {
+      out.push(b)
+    }
+    lzw_coded(Array::make(fw * fh, fill), 2, out)
+  }
+  emit(0, 0, 4, 4, 3, 0) // frame 0: disposal 3 (sets leaves == 3)
+  emit(0, 0, 6, 7, 2, 1) // frame 1: oversized disposal 2 (fw=6 > w=4, fh=7 > h=4) -> clears_canvas == true
+  emit(1, 1, 2, 2, 1, 1) // frame 2: small rect over cleared canvas
+  out.push(b'\x3B')
+  let edge_data = Bytes::from_array(out)
+  let edge_eager = gif_frames_before(edge_data).unwrap()
+  assert_true(add_gif("mem:jump-edge", edge_data))
+  let me = moving_images.get("mem:jump-edge").unwrap()
+  assert_true(me.frame_meta[1].clears_canvas)
+  let edge_spent = Ref(0)
+  assert_eq(me.make_budgeted(2, edge_spent, 1_000_000, false), 2)
+  assert_eq(edge_spent.val, 4) // only 2x2 frame 2 decoded, skipped frame 1 despite prior leaves == 3
+  assert_eq(image_data.get(me.keys[2]), Some(gif_frame_encoded(edge_eager.w, edge_eager.h, edge_eager.frames[2])))
+  forget_image("mem:jump-edge")
 }
 
 ///|
-test "per-frame GIF decode pixel budget spreads large catch-up across frames" {
-  let data = many_frames_gif(8, 8, 12)
+test "per-frame GIF decode pixel budget spreads catch-up, publishes intermediate frame fail-open, and prices sub-rects" {
+  // Small 1x1 sub-rect GIF on 8x8 canvas is priced by clipped rect area (1 px), not full canvas (64 px)
+  let sub_data = many_frames_gif(8, 8, 4)
+  assert_true(add_gif("mem:sub-cost", sub_data))
+  assert_eq(moving_images.get("mem:sub-cost").unwrap().frame_meta[1].cost_px, 1)
+  forget_image("mem:sub-cost")
+
+  let data = full_rect_frames_gif(8, 8, 12)
   let eager = gif_frames(data).unwrap()
   let playing = Ref(false)
   let t = Tester::new(
@@ -1115,10 +1196,14 @@ test "per-frame GIF decode pixel budget spreads large catch-up across frames" {
   let frame_before = t.ctx().frame_no
   playing.val = true
   t.draw()
-  // First draw runs 1 frame, decodes only 2 frames (1 -> 3), schedules next-frame wake, and leaves frame 9 unmade.
-  assert_eq(t.ctx().frame_no - frame_before, 1)
+  // Each drawn frame decodes only 2 frames (budget=128 / 64 px), publishes its intermediate frame fail-open, and
+  // leaves frame 9 unmade while scheduling the next catch-up wake.
+  let frames_drawn = t.ctx().frame_no - frame_before
+  assert_true(frames_drawn >= 1 && frames_drawn <= 3)
   assert_true(!m.made[9])
-  assert_eq(m.decoder.unwrap().decoded, 3)
+  assert_true(m.made[2])
+  assert_eq(image_data.get(m.keys[2]), Some(gif_frame_encoded(eager.w, eager.h, eager.frames[2])))
+  assert_eq(m.decoder.unwrap().decoded, 1 + 2 * frames_drawn)
   assert_true(t.ctx().wake_at > t.time())
   // Subsequent frames finish catching up and render exact bytes of frame 9
   for _ in 0..<8 {
@@ -1132,8 +1217,8 @@ test "per-frame GIF decode pixel budget spreads large catch-up across frames" {
 }
 
 ///|
-test "per-frame GIF budget guarantees forward progress on single frame > budget without wake spin and yields to shooting" {
-  let data = many_frames_gif(8, 8, 6)
+test "per-frame GIF budget guarantees forward progress on single frame > budget without wake spin and yields to shooting through moving_key" {
+  let data = full_rect_frames_gif(8, 8, 6)
   let shown = Ref(false)
   let t = Tester::new(
     fn(c) {
@@ -1162,11 +1247,135 @@ test "per-frame GIF budget guarantees forward progress on single frame > budget 
   // Once want and next are made, wake_at must match the frame turn end (not a 1ms catch-up spin)
   t.draw()
   assert_true(t.ctx().wake_at - t.time() > 2.0, msg="unexpected catch-up wake spin after want+next made")
-  // Deterministic snapshot (`shooting`) bypasses the pixel budget cap
-  let data3 = many_frames_gif(8, 8, 12)
+  // Deterministic snapshot (`shooting.val = true`) through `moving_key` bypasses budget without polluting `gif_pixels_spent`
+  let data3 = full_rect_frames_gif(8, 8, 12)
+  let shoot_shown = Ref(false)
+  let t3 = Tester::new(
+    fn(c) {
+      if shoot_shown.val {
+        c.image("mem:shoot-budget", w=Px(16.0), h=Px(16.0), fade=false) |> ignore
+      }
+    },
+    w=100.0,
+    h=100.0,
+  )
   add_image("mem:shoot-budget", data3)
+  t3.draw()
   let m3 = moving_images.get("mem:shoot-budget").unwrap()
-  let spent3 = Ref(0)
-  assert_true(m3.make_budgeted(10, spent3, 32, true))
-  assert_true(m3.made[10])
+  gif_frame_pixel_budget.val = 32
+  run_to_frame(t3, m3, 10, a_moment_short)
+  shoot_shown.val = true
+  shooting.val = true
+  t3.draw()
+  shooting.val = false
+  assert_true(m3.made[10], msg="shooting through moving_key must bypass budget cap")
+  assert_eq(t3.ctx().gif_pixels_spent, 0, msg="shooting must not pollute ctx.gif_pixels_spent")
+}
+
+///|
+test "decode slower than playback advances displayed frame fail-open without freezing and converges across wrap-around" {
+  let data = full_rect_frames_gif(8, 8, 10)
+  let eager = gif_frames(data).unwrap()
+  let playing = Ref(false)
+  let t = Tester::new(
+    fn(c) {
+      c.image("mem:slow-cpu", w=Px(16.0), h=Px(16.0), fade=false, still=!playing.val) |> ignore
+    },
+    w=100.0,
+    h=100.0,
+  )
+  add_image("mem:slow-cpu", data)
+  t.draw()
+  let m = moving_images.get("mem:slow-cpu").unwrap()
+  // Budget = 64 px (strictly 1 frame per paint). Playback steps 150ms (> 100ms frame delay) every paint so want
+  // advances faster than decode: fail-open publishing must keep advancing displayed frames instead of freezing on 0.
+  gif_frame_pixel_budget.val = 64
+  run_to_frame(t, m, 6, a_moment_short)
+  playing.val = true
+  let slow_step_ms = m.ends[0] * 1.5
+  let mut max_made_past_zero = 0
+  let mut saw_intermediate_published = false
+  for _ in 0..<12 {
+    t.draw()
+    for k in 1..<10 {
+      if m.made[k] && k > max_made_past_zero {
+        max_made_past_zero = k
+      }
+    }
+    if m.made[1] && !m.made[6] {
+      saw_intermediate_published = true
+    }
+    t.run_for(slow_step_ms)
+  }
+  assert_true(saw_intermediate_published, msg="paused catch-up must publish intermediate frame fail-open")
+  assert_true(max_made_past_zero >= 8, msg="slow-decode GIF froze instead of progressing: max_made=\{max_made_past_zero}")
+  // Every published frame matches eager decode bit-for-bit
+  for k in 0..<10 {
+    if m.made[k] {
+      assert_eq(image_data.get(m.keys[k]), Some(gif_frame_encoded(eager.w, eager.h, eager.frames[k])))
+    }
+  }
+}
+
+///|
+test "multiple animated GIFs sharing frame budget never starve later GIFs" {
+  let data_a = full_rect_frames_gif(8, 8, 10)
+  let data_b = full_rect_frames_gif(8, 8, 10)
+  let playing = Ref(false)
+  let t = Tester::new(
+    fn(c) {
+      c.image("mem:fair-a", w=Px(16.0), h=Px(16.0), fade=false, still=!playing.val) |> ignore
+      c.image("mem:fair-b", w=Px(16.0), h=Px(16.0), fade=false, still=!playing.val) |> ignore
+    },
+    w=100.0,
+    h=100.0,
+  )
+  add_image("mem:fair-a", data_a)
+  add_image("mem:fair-b", data_b)
+  t.draw()
+  let ma = moving_images.get("mem:fair-a").unwrap()
+  let mb = moving_images.get("mem:fair-b").unwrap()
+  // Tight 64 px budget (1 frame total): GIF A exhausts budget on every paint, yet GIF B must still decode 1 frame/paint.
+  gif_frame_pixel_budget.val = 64
+  run_to_frame(t, ma, 8, a_moment_short)
+  let frame_before = t.ctx().frame_no
+  playing.val = true
+  t.draw()
+  let frames_drawn = t.ctx().frame_no - frame_before
+  assert_true(frames_drawn >= 1 && frames_drawn <= 3)
+  assert_eq(ma.decoder.unwrap().decoded, 1 + frames_drawn)
+  assert_eq(mb.decoder.unwrap().decoded, 1 + frames_drawn)
+  assert_true(ma.made[1], msg="GIF A must publish its guaranteed frame")
+  assert_true(mb.made[1], msg="GIF B must not be starved by GIF A exhausting the shared budget")
+}
+
+///|
+test "GifCycle::make_budgeted matches gif_frames_before byte-for-byte across all truncation lengths" {
+  let data = many_ways_gif()
+  for l in 0..=data.length() {
+    let cut = Bytes::from_array(Array::makei(l, fn(i) { data[i] }))
+    let before = gif_frames_before(cut)
+    forget_image("mem:trunc")
+    let added = add_gif("mem:trunc", cut)
+    match before {
+      None => assert_true(!added, msg="trunc \{l}: expected non-GIF / <2 frames")
+      Some(b) =>
+        if b.frames.length() < 2 {
+          assert_true(!added, msg="trunc \{l}: <2 frames should not register GifCycle")
+        } else {
+          assert_true(added, msg="trunc \{l}: expected GifCycle")
+          let m = moving_images.get("mem:trunc").unwrap()
+          assert_eq(m.keys.length(), b.frames.length(), msg="trunc \{l}: frame count mismatch")
+          let last = b.frames.length() - 1
+          let spent = Ref(0)
+          assert_eq(m.make_budgeted(last, spent, 1_000_000, false), last, msg="trunc \{l}: make_budgeted")
+          assert_eq(
+            image_data.get(m.keys[last]),
+            Some(gif_frame_encoded(b.w, b.h, b.frames[last])),
+            msg="trunc \{l}: last frame pixel mismatch",
+          )
+        }
+    }
+    forget_image("mem:trunc")
+  }
 }

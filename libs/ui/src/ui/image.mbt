@@ -153,6 +153,8 @@ pub fn Ctx::image_bytes(self : Ctx, key : String, data : Bytes) -> Unit {
 /// core call's answer). Keys starting `mem:` show nothing until given.
 pub fn add_image(key : String, data : Bytes) -> Unit {
   let changed = image_bytes_changed(key, data)
+  // Fast path: identical bytes already registered under `key` (SVG drawers set `changed = true`, `forget_image` clears
+  // both maps; only test-only global budget tweaks between identical `add_image` calls would skip reclassification).
   if !changed && (moving_images.contains(key) || image_data.contains(key)) {
     image_bytes_here(key)
     return
@@ -999,24 +1001,52 @@ fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit
       let want = moving_frame(m, self.loop_at(length, m.ends) / length)
       let next = (want + 1) % m.keys.length()
       // (made as it is painted, bounded by the per-frame pixel decode budget so large GIF catch-up never stalls the UI
-      // thread; deterministic snapshots bypass the cap)
+      // thread; every visible GIF is guaranteed >=1 frame per paint for fairness, paused catch-up publishes its furthest
+      // rendered frame fail-open so slow CPUs never freeze, and deterministic `shooting` snapshots bypass the cap without
+      // polluting `gif_pixels_spent`)
       let unbounded = shooting.val
       let budget = gif_frame_pixel_budget.val
       let spent = Ref(self.gif_pixels_spent)
-      let want_made = m.make_budgeted(want, spent, budget, unbounded)
+      let want_was_made = m.made[want]
+      let got = if want_was_made {
+        want
+      } else {
+        m.make_budgeted(want, spent, budget, unbounded)
+      }
+      let want_made = got == want
       if want_made {
         if next != want && !m.made[next] {
-          let frame_px = m.w * m.h
-          if unbounded || budget <= 0 || spent.val == 0 || spent.val + frame_px <= budget {
-            let _ = m.make_budgeted(next, spent, budget, unbounded)
+          let next_cost = m.frame_meta[next].cost_px
+          // When `want` was already cached (zero work spent on this GIF this paint), allow `next` to take this GIF's
+          // guaranteed frame even on oversized frames or tight shared budgets; otherwise prefetch `next` only if budget
+          // remains, deferring to the next paint when full.
+          if unbounded || budget <= 0 || want_was_made || (spent.val < budget && next_cost <= budget - spent.val) {
+            let next_got = m.make_budgeted(next, spent, budget, unbounded)
+            if next_got != next {
+              if next_got >= 0 && m.made[next_got] {
+                if m.streaming {
+                  m.frame_used[next_got] = self.frame_no
+                }
+                self.image_prefetch(m.keys[next_got], px)
+              }
+              self.wake_in(gif_budget_wake_ms, later=true)
+            }
           } else {
             self.wake_in(gif_budget_wake_ms, later=true)
           }
         }
       } else {
+        if got >= 0 && m.made[got] {
+          if m.streaming {
+            m.frame_used[got] = self.frame_no
+          }
+          self.image_prefetch(m.keys[got], px)
+        }
         self.wake_in(gif_budget_wake_ms, later=true)
       }
-      self.gif_pixels_spent = spent.val
+      if !unbounded {
+        self.gif_pixels_spent = spent.val
+      }
       if m.streaming {
         if want_made {
           m.frame_used[want] = self.frame_no
