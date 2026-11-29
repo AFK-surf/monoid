@@ -5095,14 +5095,17 @@ void mb_render_trim(void) {
 // drawableSize so SpringBoard keeps the last valid full-size App Switcher snapshot.
 void mb_render_background(void) {
   if (atomic_exchange(&render_bg, 1)) return;
+  __attribute__((objc_precise_lifetime)) MBFrame *dropped[MB_WINS] = {nil};
   os_unfair_lock_lock(&present_mu);
   for (int i = 0; i < MB_WINS; i++) {
     if (render_wins[i].pending) {
+      dropped[i] = render_wins[i].pending;
       render_wins[i].pending = nil;
       atomic_store(&render_wins[i].missed, 1);
     }
   }
   os_unfair_lock_unlock(&present_mu);
+  for (int i = 0; i < MB_WINS; i++) dropped[i] = nil;
   present_drain();
   for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
   for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
@@ -5360,7 +5363,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
     keep_last(count, r, g, b);
     shown_ok = 1;
     MBRenderWin *w = rw;
-    MBFrame *was;
+    __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
     int merged = -1, lat = fr->lat;
     os_unfair_lock_lock(&present_mu);
     was = w->pending;
@@ -5378,6 +5381,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
     int go = !w->queued;
     w->queued = 1;
     os_unfair_lock_unlock(&present_mu);
+    was = nil;
     if (merged >= 0) mb_latency_merged(merged, lat);
     if (go) dispatch_async(present_q, ^{
       present_job(w);
@@ -5450,13 +5454,15 @@ int mb_render_adaptive_step(int wid) {
   fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
   if (n > 0) memcpy(fr->inst, w->inst, n);
   fr->texs = frame_texs(w->inst, w->count);
+  __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
   os_unfair_lock_lock(&present_mu);
-  MBFrame *was = w->pending;
+  was = w->pending;
   if (was) dirty_join(&fr->parts, &was->parts);
   w->pending = fr;
   int go = !w->queued;
   w->queued = 1;
   os_unfair_lock_unlock(&present_mu);
+  was = nil;
   if (go) dispatch_async(present_q, ^{
     present_job(w);
   });
