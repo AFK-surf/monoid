@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [774921c64](https://github.com/AFK-surf/monoid/commit/774921c64ed4d9846cb87148d636bede9764ba46) feat(mbui,ui): port Comma GlassTabBar overflow men | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 105.1 | 137.19 |
 | [dfc1dd4cd](https://github.com/AFK-surf/monoid/commit/dfc1dd4cd971acf93ca9027374760ca7b6d4039f) fix(shell): hold no buffer for idle carried stream | 2.76 | 3.74 | 15.54 | 38.72 | 59.95 | 33.89 | 69.39 | 105.02 | 110.97 |
 | [1378631ec](https://github.com/AFK-surf/monoid/commit/1378631ecc7cf44b63ef2d971b0a97bdbb40ef21) ci(test): add weighted longest-first check-core sl | 2.76 | 3.74 | 15.54 | 38.66 | 59.95 | 33.9 | 69.39 | 105.1 | 122.19 |
 | [b3308b43a](https://github.com/AFK-surf/monoid/commit/b3308b43a20331aff2d14bf3946422a01120b0b2) fix(mbui): move Duo fullscreen tab actions into na | 2.76 | 3.74 | 15.54 | 38.66 | 59.95 | 33.9 | 69.39 | 105.1 | 122.19 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [77b735672](https://github.com/AFK-surf/monoid/commit/77b73567245d4554b6100035fc9b31e0c2700cb3) [Wave 17H] Implement share.lend and eliminate defa | 2.75 | 3.73 | 15.48 | 38.59 | 59.74 | 33.82 | 69.24 | 104.78 | 131.49 |
 | [df641787c](https://github.com/AFK-surf/monoid/commit/df641787cef5213b627b09cce6a26535e7589ad4) feat(ui,mbui): add liquid glass chat bubble with c | 2.75 | 3.73 | 15.48 | 38.59 | 59.74 | 33.82 | 69.24 | 104.78 | 131.49 |
 | [ee517d01d](https://github.com/AFK-surf/monoid/commit/ee517d01d5c267046e898c2b7ef86f0a1be1491b) feat(pion/station-main): implement Accounts quota, | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.86 | 132.28 |
-| [2961ca8fb](https://github.com/AFK-surf/monoid/commit/2961ca8fb81ec357c67736f9d590b9696b3c66d9) feat(station): add Pion inbound peer RPCs for sess | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.86 | 132.28 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [774921c64](https://github.com/AFK-surf/monoid/commit/774921c64ed4d9846cb87148d636bede9764ba46) feat(mbui,ui): port Comma GlassTabBar overflow men | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.77 |
 | [dfc1dd4cd](https://github.com/AFK-surf/monoid/commit/dfc1dd4cd971acf93ca9027374760ca7b6d4039f) fix(shell): hold no buffer for idle carried stream | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.92 |
 | [1378631ec](https://github.com/AFK-surf/monoid/commit/1378631ecc7cf44b63ef2d971b0a97bdbb40ef21) ci(test): add weighted longest-first check-core sl | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.87 |
 | [b3308b43a](https://github.com/AFK-surf/monoid/commit/b3308b43a20331aff2d14bf3946422a01120b0b2) fix(mbui): move Duo fullscreen tab actions into na | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.61 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [77b735672](https://github.com/AFK-surf/monoid/commit/77b73567245d4554b6100035fc9b31e0c2700cb3) [Wave 17H] Implement share.lend and eliminate defa | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.66 |
 | [df641787c](https://github.com/AFK-surf/monoid/commit/df641787cef5213b627b09cce6a26535e7589ad4) feat(ui,mbui): add liquid glass chat bubble with c | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.84 |
 | [ee517d01d](https://github.com/AFK-surf/monoid/commit/ee517d01d5c267046e898c2b7ef86f0a1be1491b) feat(pion/station-main): implement Accounts quota, | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.61 |
-| [2961ca8fb](https://github.com/AFK-surf/monoid/commit/2961ca8fb81ec357c67736f9d590b9696b3c66d9) feat(station): add Pion inbound peer RPCs for sess | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.95 |
