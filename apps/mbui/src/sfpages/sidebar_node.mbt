@@ -944,9 +944,7 @@ fn chats_pane_node(
         saw_wait.val = true
       } else if saw_wait.val && !waiting && has_days && !first_waits {
         saw_wait.val = false
-        if !@ui.reduced_motion() {
-          list_fade.go_from(v, 0.05, 1.0, @motion.tween(@motion.presence_in_ms, ease=Out))
-        }
+        list_fade.go_from(v, 0.05, 1.0, @motion.tween(@motion.presence_in_ms, ease=Out))
       }
     },
     at_start=false,

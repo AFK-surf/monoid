@@ -1492,25 +1492,23 @@ fn splash_of_tree(
     s.box(fn(g) { g.grow(Is(1.0)).basis(Is(Some(0.0))) |> ignore }) |> ignore
     s.box(fn(anchor) { anchor.height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) })) |> ignore }) |> ignore
     s.box(fn(foot) {
-      foot
-      .grow(Is(1.0))
-      .basis(Is(Some(0.0)))
-      .padding(Is((0.0, 16.0, 0.0, 0.0)))
-      .gap(Is(16.0))
-      .lines_up(Is(Some(Middle)))
+      foot.grow(Is(1.0)).basis(Is(Some(0.0))).min_height(Is(Some(0.0))).lines_up(Is(Some(Middle))) |> ignore
+      foot.box(fn(body) {
+        body.padding(Is((0.0, 16.0, 0.0, 0.0))).gap(Is(16.0)).lines_up(Is(Some(Middle))) |> ignore
+        body.show(fn() { show_detail() && !now() }, fn(b) {
+          b.width(Is(Some(splash_bar_w))) |> ignore
+          @sf.progress_node(b, fn() { None }, fn() { @ui.tree_theme().line }, fn() { @sf.theme().p.accent }) |> ignore
+        })
+        body.show(fn() { show_detail() && label() is Some(_) }, fn(w) {
+          w
+          .words(By(fn() { label().unwrap_or("") }))
+          .words_look(By(fn() { { size: @sf.theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 } }))
+          .ink(By(fn() { @sf.theme().p.muted }))
+          .words_centered(Is(true))
+          |> ignore
+        })
+      })
       |> ignore
-      foot.show(fn() { show_detail() && !now() }, fn(b) {
-        b.width(Is(Some(splash_bar_w))) |> ignore
-        @sf.progress_node(b, fn() { None }, fn() { @ui.tree_theme().line }, fn() { @sf.theme().p.accent }) |> ignore
-      })
-      foot.show(fn() { show_detail() && label() is Some(_) }, fn(w) {
-        w
-        .words(By(fn() { label().unwrap_or("") }))
-        .words_look(By(fn() { { size: @sf.theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 } }))
-        .ink(By(fn() { @sf.theme().p.muted }))
-        .words_centered(Is(true))
-        |> ignore
-      })
     })
     |> ignore
   })
@@ -1945,6 +1943,8 @@ let first_shown : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) {
 
 ///|
 /// Moment (ms) when `first_shown` became true (-1 before reveal), used to bound Home's cold-start sync grace window.
+/// On same-process sign-out and sign-in, `first_shown` stays true while `first_shown_at` stays `-1.0`, so post-relogin
+/// syncs use the normal `later_ms` delay without re-enabling the cold-start grace window.
 // kept across runs: reset in reset()
 let first_shown_at : Ref[Double] = Ref(-1.0)
 

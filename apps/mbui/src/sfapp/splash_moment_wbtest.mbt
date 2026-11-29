@@ -229,14 +229,17 @@ test "D4: Android splash mark stays pinned at exact 56x56 center across <1s, >1s
   let m_early = mark_box().unwrap()
   assert_eq((m_early.x, m_early.y, m_early.w, m_early.h), (cx, cy, 56.0, 56.0), msg="early mark must be centered 56x56")
 
-  // 2) Past 1s (splash_waited=true): progress bar & label appear below mark with 0.0 shift to mark y
+  // 2) Past 1s (splash_waited=true): progress bar & label appear 16pt below mark with 0.0 shift to mark y
   t_and.run_for(splash_label_ms)
   assert_true(splash_waited.get())
   assert_true(reads_workspaces(t_and), msg="label shown after splash_label_ms")
   let m_late = mark_box().unwrap()
   assert_eq((m_late.x, m_late.y, m_late.w, m_late.h), (cx, cy, 56.0, 56.0), msg="mark must not shift vertically when progress/label appear")
+  let bar_box = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.w == splash_bar_w }).unwrap()
+  let bar_gap = bar_box.y - (m_late.y + m_late.h)
+  assert_true((bar_gap - 16.0).abs() <= 0.5, msg="progress bar top must sit 16pt below mark bottom, got \{bar_gap}")
 
-  // 3) Failed frame 0: error text appears below mark with 0.0 shift to mark y
+  // 3) Failed frame 0: error text appears >=16pt below mark with 0.0 shift to mark y
   new_run()
   let base = fixture("home")
   let src_fail : Source = { ..base, fatal: fn() { Some("still.fail's core stopped") } }
@@ -245,6 +248,9 @@ test "D4: Android splash mark stays pinned at exact 56x56 center across <1s, >1s
   assert_true(t_fail.find("still.fail's core stopped") is Some(_))
   let m_fail = mark_box().unwrap()
   assert_eq((m_fail.x, m_fail.y, m_fail.w, m_fail.h), (cx, cy, 56.0, 56.0), msg="mark must stay centered 56x56 on Failed frame 0")
+  let fail_label = t_fail.words().iter().find_first(fn(w) { w.0.contains("still.fail's core stopped") }).unwrap()
+  let fail_gap = fail_label.2 - (m_fail.y + m_fail.h)
+  assert_true(fail_gap >= 16.0, msg="Failed text top must sit >=16pt below mark bottom, got \{fail_gap}")
 
   // 4) Desktop (platform=0): unchanged — ground alone before splash_label_ms
   new_run()
