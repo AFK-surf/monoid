@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b94d922b3](https://github.com/AFK-surf/monoid/commit/b94d922b3f40447efa5e505a1577e4bc47e43326) fix(ui): pair quotes past apostrophes, bound width | 2.99 | 4.1 | 17.42 | 39.71 | 62.06 | 34.89 | 71.44 | 113.85 | 137.68 |
 | [a8b619bf4](https://github.com/AFK-surf/monoid/commit/a8b619bf4c581ab07e77a842fe6f2efff3538184) fix(ci): accept newly added // Budget-raise commen | 3 | 4.1 | 17.42 | 39.71 | 62.06 | 34.89 | 71.43 | 114.43 | 122.4 |
 | [4e74812f0](https://github.com/AFK-surf/monoid/commit/4e74812f00849cb4eb0d9930fd7ed5aebe51683e) feat(ui): default small-screen bottom bar slots 2- | 3 | 4.1 | 17.42 | 39.71 | 62.06 | 34.89 | 71.43 | 113.76 | 131.82 |
 | [c44c16e58](https://github.com/AFK-surf/monoid/commit/c44c16e58f3cd96bd48fe6bf0e10f621198e76b5) feat(launcher): add G6 Pion crash-loop circuit bre | 2.99 | 4.1 | 17.42 | 39.71 | 62.07 | 34.89 | 71.44 | 114 | 139.15 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6348c4b79](https://github.com/AFK-surf/monoid/commit/6348c4b790613b048b039db48f63226aad842a8c) feat(core,mbui,station): drop Report and offer Con | 2.99 | 4.09 | 17.39 | 39.68 | 61.97 | 34.86 | 71.36 | 113.2 | 135.83 |
 | [d9ecc53e7](https://github.com/AFK-surf/monoid/commit/d9ecc53e7b8553d3c7c1e986d23bb17dedac730f) ci(station): weight 4-worker lock/rules tests by c | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.48 | 132.89 |
 | [75a477a22](https://github.com/AFK-surf/monoid/commit/75a477a220da648769bcf98d60c3ec334e54fb58) fix(ui): let wide Markdown tables scroll to align  | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.48 | 132.89 |
-| [ec301a157](https://github.com/AFK-surf/monoid/commit/ec301a1572f0d5ae63186e6513acffa82803ab2b) fix(ui): release dropped MBFrame outside present_m | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.48 | 132.89 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b94d922b3](https://github.com/AFK-surf/monoid/commit/b94d922b3f40447efa5e505a1577e4bc47e43326) fix(ui): pair quotes past apostrophes, bound width | 0.6 | 0.79 | 3.07 | 4.09 | 7.62 | 2.26 | 6.39 | 58.92 |
 | [a8b619bf4](https://github.com/AFK-surf/monoid/commit/a8b619bf4c581ab07e77a842fe6f2efff3538184) fix(ci): accept newly added // Budget-raise commen | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.16 |
 | [4e74812f0](https://github.com/AFK-surf/monoid/commit/4e74812f00849cb4eb0d9930fd7ed5aebe51683e) feat(ui): default small-screen bottom bar slots 2- | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.92 |
 | [c44c16e58](https://github.com/AFK-surf/monoid/commit/c44c16e58f3cd96bd48fe6bf0e10f621198e76b5) feat(launcher): add G6 Pion crash-loop circuit bre | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.08 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6348c4b79](https://github.com/AFK-surf/monoid/commit/6348c4b790613b048b039db48f63226aad842a8c) feat(core,mbui,station): drop Report and offer Con | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.92 |
 | [d9ecc53e7](https://github.com/AFK-surf/monoid/commit/d9ecc53e7b8553d3c7c1e986d23bb17dedac730f) ci(station): weight 4-worker lock/rules tests by c | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.98 |
 | [75a477a22](https://github.com/AFK-surf/monoid/commit/75a477a220da648769bcf98d60c3ec334e54fb58) fix(ui): let wide Markdown tables scroll to align  | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.08 |
-| [ec301a157](https://github.com/AFK-surf/monoid/commit/ec301a1572f0d5ae63186e6513acffa82803ab2b) fix(ui): release dropped MBFrame outside present_m | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.75 |
