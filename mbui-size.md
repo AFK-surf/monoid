@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ec301a157](https://github.com/AFK-surf/monoid/commit/ec301a1572f0d5ae63186e6513acffa82803ab2b) fix(ui): release dropped MBFrame outside present_m | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.48 | 132.89 |
 | [40ac9e84d](https://github.com/AFK-surf/monoid/commit/40ac9e84da6d981aa80e892ba0d9918b887c3aa0) feat(station-pion): complete Comma protocol, cross | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.66 | 137.25 |
 | [1c39e461d](https://github.com/AFK-surf/monoid/commit/1c39e461d8e0f4d1ad6226164bfd52ff1272f0f4) fix(pion-station): send conn.close instead of endp | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.66 | 137.25 |
 | [2647defc2](https://github.com/AFK-surf/monoid/commit/2647defc2ad2560f7fef193708d816cec5aead3e) fix(station): align Pion side E2E tests with post- | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.66 | 137.25 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d4a50f17e](https://github.com/AFK-surf/monoid/commit/d4a50f17ea0163a1d84dff4e0a9dd6aea6580851) fix(pion-station): support outbound and inbound at | 2.77 | 3.75 | 15.56 | 38.73 | 60.03 | 33.92 | 69.46 | 105.12 | 113.51 |
 | [3246b61eb](https://github.com/AFK-surf/monoid/commit/3246b61eb9bd5821da35fa38a11e1f4e99f128cd) perf(ui): eliminate GIF moving_key decode storm, b | 2.77 | 3.75 | 15.56 | 38.73 | 60.03 | 33.92 | 69.46 | 105.12 | 113.51 |
 | [f4415f49d](https://github.com/AFK-surf/monoid/commit/f4415f49dba0b003e8679d12d456a94d68a6edde) fix(ci): prevent preview windows 5m timeout on bra | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 104.91 | 130.89 |
-| [8d67574bd](https://github.com/AFK-surf/monoid/commit/8d67574bd497ba67ef679c1cef1e1646fa03c463) fix(pion-station): persist queued remote tasks and | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 104.91 | 130.89 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ec301a157](https://github.com/AFK-surf/monoid/commit/ec301a1572f0d5ae63186e6513acffa82803ab2b) fix(ui): release dropped MBFrame outside present_m | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.75 |
 | [40ac9e84d](https://github.com/AFK-surf/monoid/commit/40ac9e84da6d981aa80e892ba0d9918b887c3aa0) feat(station-pion): complete Comma protocol, cross | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.75 |
 | [1c39e461d](https://github.com/AFK-surf/monoid/commit/1c39e461d8e0f4d1ad6226164bfd52ff1272f0f4) fix(pion-station): send conn.close instead of endp | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.82 |
 | [2647defc2](https://github.com/AFK-surf/monoid/commit/2647defc2ad2560f7fef193708d816cec5aead3e) fix(station): align Pion side E2E tests with post- | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.62 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d4a50f17e](https://github.com/AFK-surf/monoid/commit/d4a50f17ea0163a1d84dff4e0a9dd6aea6580851) fix(pion-station): support outbound and inbound at | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.7 |
 | [3246b61eb](https://github.com/AFK-surf/monoid/commit/3246b61eb9bd5821da35fa38a11e1f4e99f128cd) perf(ui): eliminate GIF moving_key decode storm, b | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.95 |
 | [f4415f49d](https://github.com/AFK-surf/monoid/commit/f4415f49dba0b003e8679d12d456a94d68a6edde) fix(ci): prevent preview windows 5m timeout on bra | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 59.05 |
-| [8d67574bd](https://github.com/AFK-surf/monoid/commit/8d67574bd497ba67ef679c1cef1e1646fa03c463) fix(pion-station): persist queued remote tasks and | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.93 |
