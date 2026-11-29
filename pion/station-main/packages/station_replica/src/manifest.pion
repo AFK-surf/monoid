@@ -629,11 +629,22 @@ pub fn parse_leaf_manifest(
   Ok(ParsedLeafManifest::{ v: 1, files: files })
 }
 
+fn manifest_is_cancelled(is_cancelled : Option[() -> Bool]) -> Bool {
+  match is_cancelled {
+    Some(f) => f()
+    None => false
+  }
+}
+
 /// Loads and strictly verifies a full 2-level manifest (root + all bucket leaves).
 pub fn load_transcript_manifest(
   root_hash : String,
   read_object : (String, Int) -> Result[Option[Bytes], String],
+  is_cancelled : Option[() -> Bool] = None,
 ) -> Result[ResolvedManifest, String] {
+  if manifest_is_cancelled(is_cancelled) {
+    return Err("cancelled")
+  }
   let budget = ManifestBudget::new()
   let root_bytes = match read_object(root_hash, manifest_max_bytes) {
     Ok(Some(b)) => b
@@ -648,6 +659,9 @@ pub fn load_transcript_manifest(
   let leaf_hashes : Array[String] = []
   let bkeys = sort_strings(root.buckets.keys())
   for i in 0..<bkeys.length() {
+    if manifest_is_cancelled(is_cancelled) {
+      return Err("cancelled")
+    }
     let bucket = bkeys[i]
     let leaf_hash = match root.buckets.get(bucket) {
       Some(s) => s
@@ -669,6 +683,9 @@ pub fn load_transcript_manifest(
     }
     let lkeys = leaf.files.keys()
     for k in 0..<lkeys.length() {
+      if (k & 255) == 0 && manifest_is_cancelled(is_cancelled) {
+        return Err("cancelled")
+      }
       let h = lkeys[k]
       match leaf.files.get(h) {
         Some(sz) => files.set(h, sz)
