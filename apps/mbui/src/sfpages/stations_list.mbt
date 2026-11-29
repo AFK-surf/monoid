@@ -635,7 +635,43 @@ fn sl_station_row_node(
 /// loses; the CPU's icon alone, held full, its figure saying nothing a person acts on), grey while all is well, in its
 /// level's ink once it is not.
 fn sl_signals_line_node(r : @view.View, meters : () -> Array[Json], net : () -> Json?) -> Unit {
-  @sf.style_node(r, fn() { sl_sub_row })
+  station_signals_row_node(
+    r,
+    meters,
+    net,
+    row_gap=@ui.Space::S2.px(),
+    under_mark_w=@ui.Space::S5.px(),
+    cpu_extra_right=0.0,
+    icon_side=sl_signal_icon,
+    col_min_w=fn() { sl_signal_least[1] },
+    net_min_w=Some(sl_signal_net_least),
+    fits_narrow=false,
+  )
+}
+
+///|
+/// Shared aligned CPU / Memory / Disk / Network signals line for both the stations page (`stations_list.mbt`) and the
+/// wide stations sidebar (`station_facts.mbt`): CPU icon centered under the row's station mark (`under_mark_w`),
+/// Memory starting flush under the station name, fixed-width Memory and Disk columns (`col_min_w`), and Network
+/// latency/loss + signal icon flush right (`net_min_w`: fixed minimum width on full page, `None` with `grow(1.0)` in
+/// the narrowable sidebar). When `fits_narrow` is true, healthy lower-priority columns step off via
+/// `View::fits`/`drops` at extreme narrow sidebar widths (`side_min = 180pt`) or 1.3x font scale instead of clipping.
+fn station_signals_row_node(
+  r : @view.View,
+  meters : () -> Array[Json],
+  net : () -> Json?,
+  row_gap~ : Double,
+  under_mark_w~ : Double,
+  cpu_extra_right~ : Double,
+  icon_side~ : Double,
+  col_min_w~ : () -> Double,
+  net_min_w~ : Double?,
+  fits_narrow~ : Bool,
+) -> Unit {
+  r.row(Is(true)).width_share(Is(1.0)).gap(Is(row_gap)).lines_up(Is(Some(Middle))) |> ignore
+  if fits_narrow {
+    r.fits(Is(true)) |> ignore
+  }
   let ink = fn(level : String) {
     match level {
       "red" => @sf.theme().p.red
@@ -658,10 +694,31 @@ fn sl_signals_line_node(r : @view.View, meters : () -> Array[Json], net : () -> 
       // (the CPU's icon under the station's mark, in a box as wide as the mark's; memory's beginning where the name
       // does, the line as far apart as the name's line is)
       if kind == 0 {
-        @sf.style_node(slot, fn() { sl_signal_under_mark })
+        slot
+        .row(Is(true))
+        .width(Is(Some(under_mark_w)))
+        .lines_up(Is(Some(Middle)))
+        .lies_along(Is(Middle))
+        |> ignore
+        if cpu_extra_right > 0.0 {
+          slot.margin(Is((0.0, 0.0, cpu_extra_right, 0.0))) |> ignore
+        }
       } else {
-        @sf.style_node(slot, fn() { sl_signal })
-        slot.min_width(Is(Some(sl_signal_least[kind]))) |> ignore
+        slot.row(Is(true)).gap(Is(@ui.Space::S1.px())).lines_up(Is(Some(Middle))) |> ignore
+        slot.min_width(By(fn() { Some(col_min_w()) })) |> ignore
+        if fits_narrow {
+          // Drop healthy disk first (1), then healthy memory (3); warnings stay ahead of healthy columns.
+          slot.drops(By(fn() {
+            if kind == 2 {
+              if off() { 4 } else { 1 }
+            } else if off() {
+              6
+            } else {
+              3
+            }
+          }))
+          |> ignore
+        }
       }
       slot.shrink(Is(0.0)) |> ignore
       // (read out as the core says it: CPU 空闲 72%, 内存剩 5.8 G)
@@ -677,7 +734,7 @@ fn sl_signals_line_node(r : @view.View, meters : () -> Array[Json], net : () -> 
         1 => "memory"
         _ => "disk"
       }
-      @sf.icon_node(slot, icon, sl_signal_icon, By(fn() { ink(level()) })) |> ignore
+      @sf.icon_node(slot, icon, icon_side, By(fn() { ink(level()) })) |> ignore
       if kind != 0 {
         @sf.words_node(slot, fn() { sl_issue_figure(m()) }, fn() {
           if off() { @sfbase.level_figure_style(level(), sl_meta_fig) } else { sl_meta_muted }
@@ -687,7 +744,9 @@ fn sl_signals_line_node(r : @view.View, meters : () -> Array[Json], net : () -> 
     })
     |> ignore
   }
-  r.box(fn(sp) { sp.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore }) |> ignore
+  if !fits_narrow {
+    r.box(fn(sp) { sp.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore }) |> ignore
+  }
   // (its network at the right end: how much it loses, else how slow it is, its words before its icon, flush right)
   let loss = fn() { field(net(), "loss") }
   let rtt = fn() { field(net(), "rtt") }
@@ -698,8 +757,22 @@ fn sl_signals_line_node(r : @view.View, meters : () -> Array[Json], net : () -> 
     }
   }
   r.box(fn(x) {
-    @sf.style_node(x, fn() { sl_signal_end })
-    x.min_width(Is(Some(sl_signal_net_least))).shrink(Is(0.0)) |> ignore
+    match net_min_w {
+      None =>
+        x
+        .row(Is(true))
+        .gap(Is(@ui.Space::S1.px()))
+        .lines_up(Is(Some(Middle)))
+        .lies_along(Is(End))
+        .grow(Is(1.0))
+        .shrink(Is(0.0))
+        .drops(By(fn() { if net_level() is ("amber" | "red") { 5 } else { 2 } }))
+        |> ignore
+      Some(mw) => {
+        @sf.style_node(x, fn() { sl_signal_end })
+        x.min_width(Is(Some(mw))).shrink(Is(0.0)) |> ignore
+      }
+    }
     // (read out whole, its way too: 香港中继 459 ms)
     x.says(By(fn() {
       match net() {
@@ -723,7 +796,7 @@ fn sl_signals_line_node(r : @view.View, meters : () -> Array[Json], net : () -> 
         @sf.waiting_node(w, fn(b) { @sf.words_node(b, fn() { @sf.sample_words(3) }, fn() { sl_meta_muted }) |> ignore })
       }
     })
-    @sf.icon_node(x, "signal", sl_signal_icon, By(fn() { ink(net_level()) })) |> ignore
+    @sf.icon_node(x, "signal", icon_side, By(fn() { ink(net_level()) })) |> ignore
   })
   |> ignore
 }
@@ -757,24 +830,13 @@ fn sl_issue_figure(m : Json?) -> String {
 }
 
 ///|
-/// One of a station's signals: its icon and, while it is off, its words, 4 apart.
-// kept across runs: a value (no field of it changes)
-let sl_signal : @ui.Style = @ui.css("row gap=S1 align=ACenter")
-
-///|
 let sl_signal_icon : Double = 15.0
 
 ///|
 /// Memory's and disk's places: each as wide in every row, so their icons stand in columns down the list, with room for
-/// what is left beside each (the CPU's, its icon alone, is as wide as the mark's box: sl_signal_under_mark).
+/// what is left beside each (the CPU's, its icon alone, is as wide as the mark's box: `under_mark_w`).
 // kept across runs: a table, never written
 let sl_signal_least : Array[Double] = [0.0, 68.0, 68.0]
-
-///|
-/// The CPU's place: as wide as the station's mark's box (sl_mark_box) over it, its icon in its middle, no higher than
-/// the line's words, so an online row is as high as an offline one.
-// kept across runs: a value (no field of it changes)
-let sl_signal_under_mark : @ui.Style = @ui.css("row w=S5 align=ACenter justify=JCenter")
 
 ///|
 /// The network's place at the right end: as wide in every row, what it says flush right against its icon.
