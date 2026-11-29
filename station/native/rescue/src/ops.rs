@@ -712,7 +712,7 @@ fn verify_front_cmdline(data_dir: &Path, exe: Option<&str>, argv: &[String]) -> 
     Ok(())
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn verify_station_cmdline(data_dir: &Path, exe: Option<&str>, argv: &[String]) -> Result<(), String> {
     let pion_ok = exe
         .into_iter()
@@ -976,37 +976,40 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
         }));
     }
 
-    // Fallback (container/headless): inspect or SIGTERM station PID from run/station.json.
-    let pid = read_json_bounded(&ctx.data_dir.join("run/station.json"), 64 * 1024)
-        .and_then(|v| v.get("pid").and_then(Value::as_i64))
-        .map(|p| p as i32);
-    if action == "status" {
-        return Ok(json!({
-            "backend": "pid",
-            "action": action,
-            "pid": pid,
-            "alive": pid.map(pid_alive),
-        }));
-    }
-    if matches!(action, "stop" | "restart") {
-        #[cfg(unix)]
-        if let Some(p) = pid {
-            if p > 0 && p as u32 != std::process::id() && pid_alive(p) {
-                read_pid_identity(p)
-                    .and_then(|(exe, argv)| verify_station_cmdline(&ctx.data_dir, exe.as_deref(), &argv))
-                    .map_err(|reason| format!("refusing to signal station pid {p}: {reason}"))?;
-                unsafe {
-                    libc::kill(p, libc::SIGTERM);
+    #[cfg(not(target_os = "macos"))]
+    {
+        // Fallback (container/headless): inspect or SIGTERM station PID from run/station.json.
+        let pid = read_json_bounded(&ctx.data_dir.join("run/station.json"), 64 * 1024)
+            .and_then(|v| v.get("pid").and_then(Value::as_i64))
+            .map(|p| p as i32);
+        if action == "status" {
+            return Ok(json!({
+                "backend": "pid",
+                "action": action,
+                "pid": pid,
+                "alive": pid.map(pid_alive),
+            }));
+        }
+        if matches!(action, "stop" | "restart") {
+            #[cfg(unix)]
+            if let Some(p) = pid {
+                if p > 0 && p as u32 != std::process::id() && pid_alive(p) {
+                    read_pid_identity(p)
+                        .and_then(|(exe, argv)| verify_station_cmdline(&ctx.data_dir, exe.as_deref(), &argv))
+                        .map_err(|reason| format!("refusing to signal station pid {p}: {reason}"))?;
+                    unsafe {
+                        libc::kill(p, libc::SIGTERM);
+                    }
+                    return Ok(json!({
+                        "backend": "pid",
+                        "action": action,
+                        "signaledPid": p,
+                    }));
                 }
-                return Ok(json!({
-                    "backend": "pid",
-                    "action": action,
-                    "signaledPid": p,
-                }));
             }
         }
+        Err("no OS service manager available for this action".to_string())
     }
-    Err("no OS service manager available for this action".to_string())
 }
 
 async fn handle_service(ctx: &OpsContext, args: &Value) -> OpOutcome {
