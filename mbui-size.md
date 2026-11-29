@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e164ba9d8](https://github.com/AFK-surf/monoid/commit/e164ba9d8ac05ad73a760efd57b80b55ce80783b) fix(station): retry synchronous private writes pas | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 | [d9775ec75](https://github.com/AFK-surf/monoid/commit/d9775ec75e4aedb2d3c1964c5572563a6df7453d) feat(pion-station): wire health.json, presence/clo | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 | [c343932c9](https://github.com/AFK-surf/monoid/commit/c343932c9a95314b31aa3a6197e304ebbf4e1502) fix(ui): restore iOS 27 45pt lifted lens overhang  | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 | [f093e1991](https://github.com/AFK-surf/monoid/commit/f093e1991848c8a4caa7f96267df580a657a317c) feat(mbui,core): remove chats and usage hover card | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 106.01 | 134.62 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9c9da56e2](https://github.com/AFK-surf/monoid/commit/9c9da56e29dbdff213c7a3c8f038c166f5ee7bee) feat(station): add station_rescue MCP tool and res | 2.76 | 3.74 | 15.53 | 38.66 | 59.94 | 33.89 | 69.39 | 104.91 | 128.45 |
 | [be480edcf](https://github.com/AFK-surf/monoid/commit/be480edcf7c8415db7c5d992b27ab3ba4eba2ac8) fix(mbui): move live output rates card to the bott | 2.76 | 3.74 | 15.53 | 38.66 | 59.93 | 33.89 | 69.38 | 105.07 | 118.3 |
 | [96b514d7e](https://github.com/AFK-surf/monoid/commit/96b514d7ea0d8c05740f70cc2fcc0a94ea7cf3ac) perf(ui): cut view tree walk/build/origin_x and fl | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
-| [2b44856f8](https://github.com/AFK-surf/monoid/commit/2b44856f8230555c9a3b7d7120020896a1e75f9a) feat(mbui): add libs/ui to AFK-surf/invar sync pip | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e164ba9d8](https://github.com/AFK-surf/monoid/commit/e164ba9d8ac05ad73a760efd57b80b55ce80783b) fix(station): retry synchronous private writes pas | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 59.08 |
 | [d9775ec75](https://github.com/AFK-surf/monoid/commit/d9775ec75e4aedb2d3c1964c5572563a6df7453d) feat(pion-station): wire health.json, presence/clo | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.67 |
 | [c343932c9](https://github.com/AFK-surf/monoid/commit/c343932c9a95314b31aa3a6197e304ebbf4e1502) fix(ui): restore iOS 27 45pt lifted lens overhang  | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.87 |
 | [f093e1991](https://github.com/AFK-surf/monoid/commit/f093e1991848c8a4caa7f96267df580a657a317c) feat(mbui,core): remove chats and usage hover card | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 59.02 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9c9da56e2](https://github.com/AFK-surf/monoid/commit/9c9da56e29dbdff213c7a3c8f038c166f5ee7bee) feat(station): add station_rescue MCP tool and res | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.89 |
 | [be480edcf](https://github.com/AFK-surf/monoid/commit/be480edcf7c8415db7c5d992b27ab3ba4eba2ac8) fix(mbui): move live output rates card to the bott | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.11 |
 | [96b514d7e](https://github.com/AFK-surf/monoid/commit/96b514d7ea0d8c05740f70cc2fcc0a94ea7cf3ac) perf(ui): cut view tree walk/build/origin_x and fl | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.98 |
-| [2b44856f8](https://github.com/AFK-surf/monoid/commit/2b44856f8230555c9a3b7d7120020896a1e75f9a) feat(mbui): add libs/ui to AFK-surf/invar sync pip | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.64 |
