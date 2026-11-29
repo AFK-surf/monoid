@@ -87,20 +87,20 @@ let handoff_lift : Double = 0.05
 // ── the places: slots and rows ─────────────────────────────────────────────
 
 ///|
-/// How high the bar's glass is as a menu of `rows` rows (TabBarGeometry.kt menuHeight).
-fn bar_menu_h(rows : Int) -> Double {
+/// How high the bar's glass is as a menu of `rows` rows on a bar of height `track` (TabBarGeometry.kt menuHeight).
+fn bar_menu_h(rows : Int, track : Double) -> Double {
   if rows <= 0 {
-    bar_track
+    track
   } else {
-    dmax(bar_track, rows.to_double() * @sf.bar_menu_row_h + 2.0 * @sf.bar_menu_pad)
+    dmax(track, rows.to_double() * @sf.bar_menu_row_h + 2.0 * @sf.bar_menu_pad)
   }
 }
 
 ///|
 /// The row of a menu of `rows` rows `cw` long under (`x`, `y`), `y` from the menu's top, or -1 off the menu: a finger a
 /// little to either side still picks (TabBarGeometry.kt rowAt).
-fn bar_row_at(x : Double, y : Double, cw : Double, rows : Int) -> Int {
-  if rows <= 0 || x < -row_slack || x > cw + row_slack || y < 0.0 || y > bar_menu_h(rows) {
+fn bar_row_at(x : Double, y : Double, cw : Double, rows : Int, track : Double) -> Int {
+  if rows <= 0 || x < -row_slack || x > cw + row_slack || y < 0.0 || y > bar_menu_h(rows, track) {
     return -1
   }
   dclamp(((y - @sf.bar_menu_pad) / @sf.bar_menu_row_h).floor(), 0.0, (rows - 1).to_double()).to_int()
@@ -201,8 +201,8 @@ fn Anchored::of(rect : (Double, Double, Double, Double), from_bottom : Bool, hei
 
 ///|
 /// One given in the bar's own track (`y` down from the track's top), kept from the glass's bottom.
-fn Anchored::on_track(l : Double, y : Double, r : Double, h : Double) -> Anchored {
-  { l, r, top: bar_track - y, h, from_bottom: true }
+fn Anchored::on_track(l : Double, y : Double, r : Double, h : Double, track : Double) -> Anchored {
+  { l, r, top: track - y, h, from_bottom: true }
 }
 
 ///|
@@ -265,9 +265,10 @@ priv struct BarMenu {
   h : @motion.Way
   /// how much shorter along the bar the glass is, as a share of the bar's length
   pinch : @motion.Way
-  /// how many rows the menu has, and which the place shown is (-1 none of them), as the bar was last told
+  /// how many rows the menu has, which the place shown is (-1 none of them), and the bar's track height as last told
   mut rows : Int
   mut active_row : Int
+  mut track : Double
   /// the finger that opened the menu, or came down on it, is still down and picks a row by where it is
   mut tracking : Bool
   /// where down the finger was when it opened the menu: rows answer only once it has moved up off it
@@ -318,6 +319,7 @@ let bar_menu : BarMenu = {
   pinch: @motion.Way::new(0.0),
   rows: 0,
   active_row: -1,
+  track: bar_track,
   tracking: false,
   open_y: None,
   in_rows: false,
@@ -349,6 +351,7 @@ let bar_menu : BarMenu = {
 fn BarMenu::reset(self : BarMenu) -> Unit {
   self.dwell.off()
   self.open.set(false)
+  self.track = bar_track
   self.h.put(bar_track)
   self.pinch.put(0.0)
   self.rows = 0
@@ -393,15 +396,15 @@ fn BarMenu::major_at(self : BarMenu, t : Double) -> Double {
 ///|
 /// How high the menu is.
 fn BarMenu::full(self : BarMenu) -> Double {
-  bar_menu_h(self.rows)
+  bar_menu_h(self.rows, self.track)
 }
 
 ///|
 /// How far the glass has grown from the bar to the menu at `t`, 0 to 1 (TabMenuMorph.kt progress).
 fn BarMenu::progress_at(self : BarMenu, t : Double) -> Double {
-  let span = self.full() - bar_track
+  let span = self.full() - self.track
   if span > 0.0 {
-    dclamp((self.height_at(t) - bar_track) / span, 0.0, 1.0)
+    dclamp((self.height_at(t) - self.track) / span, 0.0, 1.0)
   } else {
     0.0
   }
@@ -492,13 +495,13 @@ fn BarMenu::morph_close(self : BarMenu, t : Double) -> Unit {
     at=t,
     velocity=dmax(v, pinch_close * omega * 2.718281828459045 * headroom),
   )
-  self.h.go(bar_track, @motion.tab_menu_close_spring, at=t)
+  self.h.go(self.track, @motion.tab_menu_close_spring, at=t)
 }
 
 ///|
 /// The glass the bar's again at once, nothing moving (TabMenuMorph.kt rest).
 fn BarMenu::morph_rest(self : BarMenu) -> Unit {
-  self.h.put(bar_track)
+  self.h.put(self.track)
   self.pinch.put(0.0)
 }
 

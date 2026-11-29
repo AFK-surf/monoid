@@ -323,9 +323,10 @@ test "bar ios27: reduced_motion suppresses tap droplet/held lift, and glass_soli
   let iw = bar_item_w(laid.w, a.k, laid.items.length())
   let pw = iw + 2.0 * (tab_edge - pill_inset)
   let (_, _, sw, sh) = bar_ball_frame(a, laid)
+  let expected_pill_h = bar_pill_h(bar_track)
   assert_true(
-    (sw - pw).abs() <= 0.01 && (sh - pill_h).abs() <= 0.01,
-    msg="glass_solid pill inflated during hold: got (\{sw}, \{sh}), expected (\{pw}, \{pill_h})",
+    (sw - pw).abs() <= 0.01 && (sh - expected_pill_h).abs() <= 0.01,
+    msg="glass_solid pill inflated during hold: got (\{sw}, \{sh}), expected (\{pw}, \{expected_pill_h})",
   )
   let saw_lens = ts.drawn_instances().iter().any(fn(inst) { inst[5] == 6.0 && inst[7] <= -63.99 && inst[7] >= -64.5 })
   assert_false(saw_lens, msg="glass_solid must not emit clear lens glass instance")
@@ -744,9 +745,10 @@ fn assert_tab0_concentric_at_rest(t : @ui.Tester, label : String) -> Unit raise 
     (top - pill_inset).abs() <= 0.01,
     msg="\{label}: top inset \{top} != \{pill_inset}",
   )
+  let expected_r = bar_rad(bar_track) - pill_inset
   assert_true(
-    (r_inner - (rad - pill_inset)).abs() <= 0.01,
-    msg="\{label}: inner radius \{r_inner} != \{rad - pill_inset}",
+    (r_inner - expected_r).abs() <= 0.01,
+    msg="\{label}: inner radius \{r_inner} != \{expected_r}",
   )
 }
 

@@ -7526,6 +7526,78 @@ int main(void) {
     printf("gles_render: p62 lookahead + direct-slot-blur + vbo-trim + seg-slice ok\n");
   }
 
+  // Content lens (kind == 8) 2-level downsample pyramid + 256px aligned pool + tight defocus bounds:
+  // verifies large-blur pyramid output stays centered, blurred, feedback-free, and avoids per-frame FBO churn.
+  {
+    glass_free();
+    lens_levels_rebuilt = 0;
+    double frames[8 * MB_INST];
+    // Sweep blur from 2.0 -> 7.1 pt (at 2x scale: sp = 4..14.2 px -> lk = 1..2): aligned pool allocates once.
+    for (int step = 0; step < 6; step++) {
+      double blur = 2.0 + step * 1.02;
+      int n = 0;
+      rect_at(frames + n * MB_INST, 0, 0, W, H, 0, 0.95, 0.95, 0.95, 0); n++;
+      rect_at(frames + n * MB_INST, 4, 16, 92, 48, 8, 1.0, 1.0, 1.0, 0);
+      frames[n * MB_INST + 4] = 16.0;
+      frames[n * MB_INST + 7] = blur;
+      frames[n * MB_INST + 11] = 1.0;
+      frames[n * MB_INST + 12] = 1.0;
+      frames[n * MB_INST + 13] = 0.0;
+      frames[n * MB_INST + 14] = 0.0;
+      frames[n * MB_INST + 15] = 1.0;
+      n++;
+      // Small dark square icon centered at x=30, y=38 (remaining right side is empty air)
+      rect_at(frames + n * MB_INST, 20, 28, 20, 20, 0, 0.05, 0.05, 0.05, 0); n++;
+      gl_present(frames, n, 0.95, 0.95, 0.95);
+    }
+    CHECK(lens_levels_rebuilt == 1);
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+    unsigned char *pix = pixels_of_fb(target_fb);
+    // Center of icon (30, 38) darkened; left/right halos mirrored across x = 30.0 pt (pixel centers 28.5 and 91.5,
+    // both 11.5 px outside [40, 80)) must be symmetric (catches any sub-pixel pyramid UV shift at lk = 2);
+    // far right empty area (84, 38) stays clean background.
+    int cx = 30 * S, cy = (H - 38) * S;
+    int hlx = 14 * S, hrx = 46 * S - 1, rx = 84 * S;
+    int c_r = pix[(cy * fb_w + cx) * 4];
+    int hl_r = pix[(cy * fb_w + hlx) * 4];
+    int hr_r = pix[(cy * fb_w + hrx) * 4];
+    int r_r = pix[(cy * fb_w + rx) * 4];
+    CHECK(c_r < 200);
+    CHECK(hr_r < r_r - 3 && hr_r > c_r);
+    CHECK(hl_r < r_r - 3 && hl_r > c_r);
+    CHECK(abs(hl_r - hr_r) <= 2);
+    CHECK(r_r >= 240);
+    free(pix);
+    // Odd-dimension child at lk = 2 (odd pw/ph after 1/2 & 1/4 ceiling halving) must also stay symmetric and clean.
+    {
+      int n = 0;
+      rect_at(frames + n * MB_INST, 0, 0, W, H, 0, 0.95, 0.95, 0.95, 0); n++;
+      rect_at(frames + n * MB_INST, 4, 15, 91, 49, 8, 1.0, 1.0, 1.0, 0);
+      frames[n * MB_INST + 4] = 16.0;
+      frames[n * MB_INST + 7] = 6.5;
+      frames[n * MB_INST + 11] = 1.0;
+      frames[n * MB_INST + 12] = 1.0;
+      frames[n * MB_INST + 13] = 0.0;
+      frames[n * MB_INST + 14] = 0.0;
+      frames[n * MB_INST + 15] = 1.0;
+      n++;
+      rect_at(frames + n * MB_INST, 20.5, 27.5, 19.0, 19.0, 0, 0.05, 0.05, 0.05, 0); n++;
+      gl_present(frames, n, 0.95, 0.95, 0.95);
+      CHECK(lens_levels_rebuilt == 1);
+      CHECK(feedback_loops == 0);
+      CHECK(glGetError() == GL_NO_ERROR);
+      unsigned char *opix = pixels_of_fb(target_fb);
+      int ocy = (H - 37) * S;
+      int ohl = opix[(ocy * fb_w + 15 * S) * 4];
+      int ohr = opix[(ocy * fb_w + (45 * S - 1)) * 4];
+      CHECK(ohl < 238 && ohr < 238 && abs(ohl - ohr) <= 2);
+      free(opix);
+    }
+    printf("gles_render: content_lens pyramid + aligned pool ok (center=%d haloL=%d haloR=%d bg=%d rebuilds=%d)\n",
+           c_r, hl_r, hr_r, r_r, lens_levels_rebuilt);
+  }
+
   if (!failed) printf("gles_render: ok\n");
   return failed;
 }
