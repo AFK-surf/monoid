@@ -42,10 +42,10 @@ pub fn branded_products() -> Array[ProductZones] {
 }
 
 pub let CATALOG_ZH_COUNT : Int = 921
-pub let CATALOG_ZH_TW_COUNT : Int = 915
+pub let CATALOG_ZH_TW_COUNT : Int = 921
 pub let CATALOG_EN_COUNT : Int = 921
-pub let CATALOG_JA_COUNT : Int = 915
-pub let CATALOG_KO_COUNT : Int = 915
+pub let CATALOG_JA_COUNT : Int = 921
+pub let CATALOG_KO_COUNT : Int = 921
 
 pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
   match key {
@@ -1889,6 +1889,12 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.updates.withDesktop" => Some(CatalogEntry::Plain("隨 still.fail 桌面版一起更新"))
     "station.usage.notKept" => Some(CatalogEntry::Plain("此 station 不記錄用量"))
     "station.usage.priceNote" => Some(CatalogEntry::Plain("美元 / 100 萬 token · 各類 token × 單價後相加；Claude fast ×2。GPT 依標準短上下文價格估算，僅記錄輸入、快取讀取與輸出。"))
+    "station.vault.once.fetchEmpty" => Some(CatalogEntry::Plain("取值指令未輸出金鑰，請檢查參數或改用手動填入"))
+    "station.vault.once.fetchExit" => Some(CatalogEntry::Plain("取值指令結束代碼 {code}：{detail}"))
+    "station.vault.once.fetchExitNoDetail" => Some(CatalogEntry::Plain("取值指令結束代碼 {code}"))
+    "station.vault.once.fetchSpawnFailed" => Some(CatalogEntry::Plain("無法啟動取值指令：{error}"))
+    "station.vault.once.fetchTimeout" => Some(CatalogEntry::Plain("取值指令逾時（30 秒），請檢查密碼管理工具是否已解鎖，或改用手動填入"))
+    "station.vault.once.fetchTooLarge" => Some(CatalogEntry::Plain("取值指令輸出超過 64 KiB 上限"))
     "station.wait.credits" => Some(CatalogEntry::Plain("API Key 餘額恢復"))
     "station.wait.overloaded" => Some(CatalogEntry::Plain("模型恢復可用"))
     _ => None
@@ -3737,6 +3743,12 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.updates.withDesktop" => Some(CatalogEntry::Plain("still.fail デスクトップアプリと一緒に更新されます"))
     "station.usage.notKept" => Some(CatalogEntry::Plain("この station は使用量を記録しません"))
     "station.usage.priceNote" => Some(CatalogEntry::Plain("100 万トークンあたり米ドル・各種トークン数 × 単価の合計（Claude fast は ×2）。GPT は標準の短コンテキスト料金で概算し、入力・キャッシュ読み取り・出力のみを記録します。"))
+    "station.vault.once.fetchEmpty" => Some(CatalogEntry::Plain("取得コマンドからシークレットが出力されませんでした。コマンドを確認するか、手動で入力してください"))
+    "station.vault.once.fetchExit" => Some(CatalogEntry::Plain("取得コマンドが終了コード {code} で終了しました：{detail}"))
+    "station.vault.once.fetchExitNoDetail" => Some(CatalogEntry::Plain("取得コマンドが終了コード {code} で終了しました"))
+    "station.vault.once.fetchSpawnFailed" => Some(CatalogEntry::Plain("取得コマンドを起動できませんでした：{error}"))
+    "station.vault.once.fetchTimeout" => Some(CatalogEntry::Plain("取得コマンドがタイムアウトしました（30 秒）。パスワードマネージャーがロック解除されているか確認するか、手動で入力してください"))
+    "station.vault.once.fetchTooLarge" => Some(CatalogEntry::Plain("取得コマンドの出力が 64 KiB の上限を超えました"))
     "station.wait.credits" => Some(CatalogEntry::Plain("API キー残高の回復"))
     "station.wait.overloaded" => Some(CatalogEntry::Plain("モデルの空き"))
     _ => None
@@ -4658,6 +4670,12 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.updates.withDesktop" => Some(CatalogEntry::Plain("still.fail 데스크톱 앱과 함께 업데이트됨"))
     "station.usage.notKept" => Some(CatalogEntry::Plain("이 station은 사용량을 기록하지 않습니다"))
     "station.usage.priceNote" => Some(CatalogEntry::Plain("100만 토큰당 USD · 토큰 종류별 수량 × 단가의 합계이며, Claude fast는 ×2입니다. GPT는 표준 짧은 컨텍스트 단가로 추정하며 입력, 캐시 읽기, 출력만 기록합니다."))
+    "station.vault.once.fetchEmpty" => Some(CatalogEntry::Plain("가져오기 명령에서 시크릿이 출력되지 않았습니다. 명령을 확인하거나 시크릿을 직접 입력하세요"))
+    "station.vault.once.fetchExit" => Some(CatalogEntry::Plain("가져오기 명령이 종료 코드 {code}(으)로 종료되었습니다: {detail}"))
+    "station.vault.once.fetchExitNoDetail" => Some(CatalogEntry::Plain("가져오기 명령이 종료 코드 {code}(으)로 종료되었습니다"))
+    "station.vault.once.fetchSpawnFailed" => Some(CatalogEntry::Plain("가져오기 명령을 시작하지 못했습니다: {error}"))
+    "station.vault.once.fetchTimeout" => Some(CatalogEntry::Plain("가져오기 명령 시간이 초과되었습니다 (30초). 비밀번호 관리자가 잠금 해제되어 있는지 확인하거나 시크릿을 직접 입력하세요"))
+    "station.vault.once.fetchTooLarge" => Some(CatalogEntry::Plain("가져오기 명령 출력이 64 KiB 한도를 초과했습니다"))
     "station.wait.credits" => Some(CatalogEntry::Plain("API 키 잔액 회복"))
     "station.wait.overloaded" => Some(CatalogEntry::Plain("모델 여유 확보"))
     _ => None

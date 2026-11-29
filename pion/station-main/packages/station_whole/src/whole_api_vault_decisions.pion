@@ -1101,10 +1101,7 @@ fn vd_format_once_fetch_error(
   fetch_env : Map[String, String],
   lang : station_api::Lang,
 ) -> String {
-  let ops_lang = match lang {
-    station_api::Lang::Zh => station_ops::Lang::Zh
-    station_api::Lang::En => station_ops::Lang::En
-  }
+  let ops_lang = api_lang_to_ops(lang)
   if timed_out {
     return station_ops::tr(ops_lang, "station.vault.once.fetchTimeout")
   }
@@ -1138,10 +1135,7 @@ fn vd_format_once_fetch_error(
 /// Merges ephemeral `fetch_env` (e.g. `BW_SESSION`) into the child's environment without persisting or logging values.
 /// Stdout is returned in memory only; stderr is scrubbed of stdout and all `fetch_env` values.
 fn vd_capture_once_cmd(cmd : String, cwd : String, fetch_env : Map[String, String], lang : station_api::Lang) -> Result[String, String] {
-  let ops_lang = match lang {
-    station_api::Lang::Zh => station_ops::Lang::Zh
-    station_api::Lang::En => station_ops::Lang::En
-  }
+  let ops_lang = api_lang_to_ops(lang)
   let ev_id : Int64 = 51539607550L
   let shell = if station_sys::os_name() == "win32" { "sh" } else { "/bin/sh" }
   let scrub_vals : Array[String] = []
