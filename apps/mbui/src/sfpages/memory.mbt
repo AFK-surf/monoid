@@ -19,6 +19,440 @@ fn memory_station(stations : Array[Json]) -> String {
 }
 
 ///|
+/// One parsed diff line of a memory row's recent change, computed once when the `memory` topic arrives so recycled diff
+/// rows update their lines in place without re-scanning JSON or rebuilding boxes.
+#derive(Eq)
+priv struct MemoryDiffLine {
+  index : Int
+  mark : String
+  line : String
+  is_first : Bool
+  is_last : Bool
+}
+
+///|
+fn parse_memory_diff(raw : Array[Json]) -> Array[MemoryDiffLine] {
+  let pairs : Array[(String, String)] = []
+  for r in raw {
+    match r {
+      Array([String(mark), String(line)]) => pairs.push((mark, line))
+      _ => ()
+    }
+  }
+  let n = pairs.length()
+  pairs.mapi(fn(i, pair) { { index: i, mark: pair.0, line: pair.1, is_first: i == 0, is_last: i + 1 == n } })
+}
+
+///|
+/// One virtualized row on 记忆 (global section, project skill, other skill, or unfolded built-in skill), compared by
+/// value so unchanged rows skip downstream bindings when the `memory` topic refreshes or built-ins fold/unfold.
+#derive(Eq)
+priv struct MemoryRow {
+  title : String
+  sub : String
+  value : String
+  changed : String
+  diff : Array[MemoryDiffLine]
+  skill : String
+  section_idx : Int
+  piece : @sf.CardPiece
+}
+
+///|
+fn empty_memory_row() -> MemoryRow {
+  {
+    title: "",
+    sub: "",
+    value: "",
+    changed: "",
+    diff: [],
+    skill: "",
+    section_idx: 0,
+    piece: @sf.CardWhole,
+  }
+}
+
+///|
+/// Single-pass parsed memory sections and skill buckets, independent of `builtin_open` so toggling the built-in fold
+/// does not re-parse JSON or rebuild unrelated sections.
+#derive(Eq)
+priv struct MemoryParsed {
+  loaded : Bool
+  global_size : String
+  global_rows : Array[(String, MemoryRow)]
+  project_rows : Array[(String, MemoryRow)]
+  other_skills : Array[(String, MemoryRow)]
+  builtin_skills : Array[(String, MemoryRow)]
+  builtin_names : Array[String]
+}
+
+///|
+/// Active block keys and O(1) row lookup for 记忆's virtualized list, updated when `MemoryParsed` or `builtin_open`
+/// changes.
+#derive(Eq)
+priv struct MemoryPageModel {
+  keys : Array[String]
+  rows : Map[String, MemoryRow]
+  builtin_fold_piece : @sf.CardPiece
+}
+
+///|
+fn memory_skill_row(k : Json) -> (String, MemoryRow) {
+  let kv = Some(k)
+  let name = text(kv, "name")
+  let diff = parse_memory_diff(items(kv, "diff"))
+  (
+    name,
+    {
+      title: name,
+      sub: if diff.length() > 0 { "" } else { text(kv, "line") },
+      value: text(kv, "size"),
+      changed: text(kv, "whenChanged"),
+      diff,
+      skill: name,
+      section_idx: 0,
+      piece: @sf.CardWhole,
+    },
+  )
+}
+
+///|
+fn parse_memory_value(m : Json?) -> MemoryParsed {
+  match m {
+    None =>
+      {
+        loaded: false,
+        global_size: "",
+        global_rows: [],
+        project_rows: [],
+        other_skills: [],
+        builtin_skills: [],
+        builtin_names: [],
+      }
+    Some(_) => {
+      let global = field(m, "global")
+      let global_size = text(global, "size")
+      let global_sections = items(global, "sections")
+      let g_total = global_sections.length()
+      let global_rows : Array[(String, MemoryRow)] = []
+      for i, sec in global_sections {
+        let sec_json = Some(sec)
+        let d = items(sec_json, "diff")
+        let diff = parse_memory_diff(
+          if d.length() > 0 {
+            d
+          } else if i == 0 {
+            items(global, "diff")
+          } else {
+            []
+          },
+        )
+        let c = text(sec_json, "whenChanged")
+        let changed = if c != "" {
+          c
+        } else if i == 0 {
+          text(global, "whenChanged")
+        } else {
+          ""
+        }
+        let words = text(sec_json, "text")
+        let g_prefix = if diff.is_empty() { "g/" } else { "gd/" }
+        global_rows.push(
+          (
+            g_prefix + i.to_string(),
+            {
+              title: text(sec_json, "title"),
+              sub: if diff.length() > 0 { "" } else { section_line(words) },
+              value: text(sec_json, "note"),
+              changed,
+              diff,
+              skill: "",
+              section_idx: i,
+              piece: @sf.card_piece_of(i, g_total),
+            },
+          ),
+        )
+      }
+      let proj_raw : Array[(String, MemoryRow)] = []
+      let other_raw : Array[(String, MemoryRow)] = []
+      let builtin_raw : Array[(String, MemoryRow)] = []
+      let builtin_names : Array[String] = []
+      let seen_p : Map[String, Bool] = Map([])
+      let seen_s : Map[String, Bool] = Map([])
+      let seen_b : Map[String, Bool] = Map([])
+      let unique_key = fn(seen : Map[String, Bool], prefix : String, name : String) -> String {
+        let base = prefix + name
+        if seen.get(base) is None {
+          seen[base] = true
+          return base
+        }
+        let mut n = 1
+        while true {
+          let cand = base + "#" + n.to_string()
+          if seen.get(cand) is None {
+            seen[cand] = true
+            return cand
+          }
+          n += 1
+        }
+        base
+      }
+      for k in items(m, "skills") {
+        let grp = text(Some(k), "group")
+        if grp == "project" {
+          let (name, row) = memory_skill_row(k)
+          proj_raw.push((unique_key(seen_p, if row.diff.is_empty() { "p/" } else { "pd/" }, name), row))
+        } else if grp == "skill" {
+          let (name, row) = memory_skill_row(k)
+          other_raw.push((unique_key(seen_s, if row.diff.is_empty() { "s/" } else { "sd/" }, name), row))
+        } else if grp == "builtin" {
+          let (name, row) = memory_skill_row(k)
+          builtin_names.push(name)
+          builtin_raw.push((unique_key(seen_b, if row.diff.is_empty() { "b/" } else { "bd/" }, name), row))
+        }
+      }
+      let p_total = proj_raw.length()
+      let project_rows : Array[(String, MemoryRow)] = []
+      for i, item in proj_raw {
+        project_rows.push((item.0, { ..item.1, piece: @sf.card_piece_of(i, p_total) }))
+      }
+      {
+        loaded: true,
+        global_size,
+        global_rows,
+        project_rows,
+        other_skills: other_raw,
+        builtin_skills: builtin_raw,
+        builtin_names,
+      }
+    }
+  }
+}
+
+///|
+fn build_memory_page_model(p : MemoryParsed, builtin_open : Bool) -> MemoryPageModel {
+  if !p.loaded {
+    return { keys: ["waiting"], rows: Map([]), builtin_fold_piece: @sf.CardWhole }
+  }
+  let keys : Array[String] = []
+  let rows : Map[String, MemoryRow] = Map([])
+  if p.global_rows.is_empty() {
+    keys.push("global_empty")
+  } else {
+    keys.push("global_head")
+    for item in p.global_rows {
+      keys.push(item.0)
+      rows[item.0] = item.1
+    }
+  }
+  if p.project_rows.is_empty() {
+    keys.push("projects_empty")
+  } else {
+    keys.push("projects_head")
+    for item in p.project_rows {
+      keys.push(item.0)
+      rows[item.0] = item.1
+    }
+  }
+  let n_other = p.other_skills.length()
+  let n_builtin = p.builtin_skills.length()
+  let mut builtin_fold_piece = @sf.CardWhole
+  if n_other + n_builtin > 0 {
+    keys.push("others_head")
+    let total = n_other + (if n_builtin > 0 { 1 } else { 0 }) + (if builtin_open { n_builtin } else { 0 })
+    let mut pos = 0
+    for item in p.other_skills {
+      let row = { ..item.1, piece: @sf.card_piece_of(pos, total) }
+      keys.push(item.0)
+      rows[item.0] = row
+      pos += 1
+    }
+    if n_builtin > 0 {
+      builtin_fold_piece = @sf.card_piece_of(pos, total)
+      keys.push("builtin_fold")
+      pos += 1
+    }
+    if builtin_open {
+      for item in p.builtin_skills {
+        let row = { ..item.1, piece: @sf.card_piece_of(pos, total) }
+        keys.push(item.0)
+        rows[item.0] = row
+        pos += 1
+      }
+    }
+  }
+  { keys, rows, builtin_fold_piece }
+}
+
+///|
+fn memory_is_reused_row(key : String) -> Int? {
+  if key.has_prefix("g/") || key.has_prefix("p/") || key.has_prefix("s/") || key.has_prefix("b/") {
+    Some(0)
+  } else if key.has_prefix("gd/") || key.has_prefix("pd/") || key.has_prefix("sd/") || key.has_prefix("bd/") {
+    Some(1)
+  } else {
+    None
+  }
+}
+
+///|
+/// One virtualized memory row block (reused across global sections, project skills, other skills, and unfolded
+/// built-in skills): reads `key()` reactively so off-screen rows recycle cleanly without rebuilding nodes.
+/// Plain rows (`has_diff == false`, reuse kind 0) omit the `below` diff container and its bindings entirely.
+fn memory_virtual_row_node(
+  b : @view.View,
+  core : Core,
+  address : () -> String,
+  model : @signals.Computed[MemoryPageModel],
+  key : () -> String,
+  has_diff : Bool,
+) -> Unit {
+  let row = @signals.computed(fn(prev : MemoryRow?) {
+    match model.get().rows.get(key()) {
+      Some(r) => r
+      None => prev.unwrap_or_else(empty_memory_row)
+    }
+  })
+  b.grow(Is(1.0)) |> ignore
+  let press = fn() {
+    let r = @signals.untracked(fn() { row.get() })
+    (core.push)(MemoryDoc(@signals.untracked(address), r.skill, r.section_idx))
+  }
+  @sf.card_piece_node(b, fn() { row.get().piece }, wide_group=true, fn(card) {
+    if has_diff {
+      memory_row_node(
+        card,
+        fn() { row.get().title },
+        fn() { "" },
+        fn() { row.get().value },
+        changed=fn() { row.get().changed },
+        diff=fn() { row.get().diff },
+        press,
+      )
+    } else {
+      memory_row_node(
+        card,
+        fn() { row.get().title },
+        fn() { row.get().sub },
+        fn() { row.get().value },
+        changed=fn() { row.get().changed },
+        press,
+      )
+    }
+  })
+}
+
+///|
+/// Shared virtualized page implementation for `memories_node` and `memory_node`: one block per section heading or card
+/// row (`@sf.card_piece_node`), with off-screen row block reuse (`reused` / `make_reused`) so workspaces with dozens
+/// of skills and inline diffs open in O(viewport) time instead of laying out every skill synchronously.
+fn memory_page_node(
+  v : @view.View,
+  core : Core,
+  title : () -> String,
+  address : () -> String,
+  read : () -> @settings.MemoryRead,
+  error : () -> String,
+  on_back~ : () -> Unit,
+  frame~ : () -> PageFrame,
+  lead? : () -> String,
+  about? : () -> String,
+  said? : (@sf.PageSaid) -> Unit,
+  width? : () -> Double,
+  tips? : @sf.TipLayer,
+) -> Unit {
+  let parsed = @signals.computed(fn(_) { parse_memory_value(read().value) })
+  let model = @signals.computed(fn(_) {
+    let p = parsed.get()
+    let open = if p.loaded && !p.builtin_skills.is_empty() {
+      @settings.builtin_open_of(address())
+    } else {
+      false
+    }
+    build_memory_page_model(p, open)
+  })
+  @sf.page_node(
+    v,
+    title,
+    on_back~,
+    frame~,
+    lead?,
+    about?,
+    said?,
+    width?,
+    tips?,
+    fn() { model.get().keys },
+    fn(b, key) {
+      match key {
+        "waiting" =>
+          @sf.waiting_node(
+            b,
+            fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { Some(memory_sample()) }) },
+            error~,
+          )
+        "global_empty" =>
+          @sf.section_node(
+            b,
+            fn() { @sf.t("web-main.memory.global") },
+            note=fn() { join([@sf.t("web-main.memory.global.when"), parsed.get().global_size], " · ") },
+            fn(s) { @sf.section_none_node(s, fn() { @sf.t("web-main.memory.empty") }) },
+          )
+        "global_head" =>
+          @sf.section_heading_node(
+            b,
+            fn() { @sf.t("web-main.memory.global") },
+            note=fn() { join([@sf.t("web-main.memory.global.when"), parsed.get().global_size], " · ") },
+          )
+        "projects_empty" =>
+          @sf.section_node(
+            b,
+            fn() { @sf.t("web-main.memory.projects") },
+            note=fn() { @sf.t("web-main.memory.projects.when") },
+            fn(s) { @sf.section_none_node(s, fn() { @sf.t("web-main.memory.projects.none") }) },
+          )
+        "projects_head" =>
+          @sf.section_heading_node(
+            b,
+            fn() { @sf.t("web-main.memory.projects") },
+            note=fn() { @sf.t("web-main.memory.projects.when") },
+          )
+        "others_head" =>
+          @sf.section_heading_node(
+            b,
+            fn() { @sf.t("web-main.memory.others") },
+            note=fn() { @sf.t("web-main.memory.others.when") },
+          )
+        "builtin_fold" => {
+          let open = fn() { @settings.builtin_open_of(address()) }
+          b.grow(Is(1.0)) |> ignore
+          @sf.card_piece_node(b, fn() { model.get().builtin_fold_piece }, wide_group=true, fn(card) {
+            memory_row_node(
+              card,
+              fn() { @sf.t("web-main.memory.builtin") },
+              fn() {
+                if open() {
+                  ""
+                } else {
+                  join(parsed.get().builtin_names, @sf.t("web-main.list.separator"))
+                }
+              },
+              fn() {
+                @sf.t("web-main.memory.count", args=[("n", parsed.get().builtin_skills.length().to_string())])
+              },
+              folds=open,
+              fn() { @settings.builtin_turn(@signals.untracked(address)) },
+            )
+          })
+        }
+        _ => memory_virtual_row_node(b, core, address, model, fn() { key }, memory_is_reused_row(key) == Some(1))
+      }
+    },
+    reused=memory_is_reused_row,
+    make_reused=fn(b, kind, key) { memory_virtual_row_node(b, core, address, model, key, kind == 1) },
+  )
+}
+
+///|
 /// 记忆 made once as nodes (page_node, laid out by the `width` its frame gives it, narrow where none is given) in node
 /// `v`: the workspace's shared memory (its global memory by its parts, its projects', the other skills with the
 /// built-in ones folded in a row), each row opening its page.
@@ -47,38 +481,28 @@ pub fn memories_node(
       memory_of(core, a)
     }
   }
-  @sf.page_node(
+  memory_page_node(
     v,
+    core,
     fn() { @sf.t("web-pages.settings.memory.title") },
+    address,
+    read,
+    fn() {
+      let e = read().error
+      if e != "" {
+        @sf.t("web-main.memory.failed", args=[("error", e)])
+      } else {
+        match topic().error {
+          Some(te) => error_text(te)
+          None => ""
+        }
+      }
+    },
     on_back~,
     frame~,
+    lead=fn() { @sf.t("android-misc.memory.note") },
     said?,
     width?,
-    lead=fn() { @sf.t("android-misc.memory.note") },
-    fn() { ["memory"] },
-    fn(b, _) {
-      b.pick(fn() { read().value is None }, fn(p, reading) {
-        if reading {
-          @sf.waiting_node(
-            p,
-            fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { Some(memory_sample()) }) },
-            error=fn() {
-              let e = read().error
-              if e != "" {
-                @sf.t("web-main.memory.failed", args=[("error", e)])
-              } else {
-                match topic().error {
-                  Some(te) => error_text(te)
-                  None => ""
-                }
-              }
-            },
-          )
-        } else {
-          memory_body_node(p, core, address, fn() { read().value })
-        }
-      })
-    },
   )
 }
 
@@ -111,42 +535,31 @@ pub fn memory_node(
     }
     @sf.t("web-pages.settings.memory.title")
   }
-  @sf.page_node(
+  memory_page_node(
     v,
+    core,
     title,
+    fn() { address },
+    read,
+    fn() {
+      let e = read().error
+      if e == "" {
+        ""
+      } else {
+        @sf.t("web-main.memory.failed", args=[("error", e)])
+      }
+    },
     on_back~,
     frame~,
+    about=fn() { @sf.t("web-pages.settings.memory.lead") },
     said?,
     width?,
     tips?,
-    about=fn() { @sf.t("web-pages.settings.memory.lead") },
-    fn() { ["memory"] },
-    fn(b, _) {
-      b.pick(fn() { read().value is None }, fn(p, reading) {
-        if reading {
-          @sf.waiting_node(
-            p,
-            fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { Some(memory_sample()) }) },
-            error=fn() {
-              let e = read().error
-              if e == "" {
-                ""
-              } else {
-                @sf.t("web-main.memory.failed", args=[("error", e)])
-              }
-            },
-          )
-        } else {
-          memory_body_node(p, core, fn() { address }, fn() { read().value })
-        }
-      })
-    },
   )
 }
 
 ///|
-/// The workspace's memory (`m`, as the core reads it, as it changes) as nodes: its global memory (with its recent diff
-/// inline), its projects', the other skills with its built-in ones folded in a row, each row opening its page.
+/// The waiting-skeleton body for `waiting_node` (renders `memory_sample()` in its bones: no diffs or live changes).
 fn memory_body_node(
   v : @view.View,
   core : Core,
@@ -157,111 +570,44 @@ fn memory_body_node(
   let skill_rows = fn(g : @view.View, group : () -> Array[Json]) {
     g.each(group, fn(k) { text(Some(k), "name") }, fn(row, k) {
       let kv = fn() { Some(k.get()) }
-      let diff = fn() { items(kv(), "diff") }
-      let changed = fn() { text(kv(), "whenChanged") }
       memory_row_node(
         row,
         fn() { text(kv(), "name") },
-        fn() { if diff().length() > 0 { "" } else { text(kv(), "line") } },
+        fn() { text(kv(), "line") },
         fn() { text(kv(), "size") },
-        changed~,
-        diff~,
         fn() { (core.push)(MemoryDoc(@signals.untracked(address), text(kv(), "name"), 0)) },
       )
     })
   }
   let global = fn() { field(m(), "global") }
-  let global_sections = fn() { items(global(), "sections") }
   @sf.section_node(
     v,
     fn() { @sf.t("web-main.memory.global") },
     note=fn() { join([@sf.t("web-main.memory.global.when"), text(global(), "size")], " · ") },
     fn(s) {
-      s.pick(fn() { sections_of(m()).length() == 0 }, fn(p, empty) {
-        if empty {
-          @sf.section_none_node(p, fn() { @sf.t("web-main.memory.empty") })
-        } else {
-          @sf.group_node(p, fn(g) {
-            g.each(fn() { sections_of(m()).mapi(fn(i, x) { (i, x) }) }, fn(x) { x.0.to_string() }, fn(row, x) {
-              let i = @signals.untracked(fn() { x.get().0 })
-              let sec_json = fn() -> Json? {
-                let all = global_sections()
-                if i >= 0 && i < all.length() { Some(all[i]) } else { None }
-              }
-              let diff = fn() {
-                let d = items(sec_json(), "diff")
-                if d.length() > 0 {
-                  d
-                } else if i == 0 {
-                  items(global(), "diff")
-                } else {
-                  []
-                }
-              }
-              let changed = fn() {
-                let c = text(sec_json(), "whenChanged")
-                if c != "" {
-                  c
-                } else if i == 0 {
-                  text(global(), "whenChanged")
-                } else {
-                  ""
-                }
-              }
-              memory_row_node(
-                row,
-                fn() { x.get().1.0 },
-                fn() { if diff().length() > 0 { "" } else { section_line(x.get().1.1) } },
-                fn() { x.get().1.2 },
-                changed~,
-                diff~,
-                fn() { (core.push)(MemoryDoc(@signals.untracked(address), "", i)) },
-              )
-            })
-          })
-        }
+      @sf.group_node(s, fn(g) {
+        g.each(fn() { sections_of(m()).mapi(fn(i, x) { (i, x) }) }, fn(x) { x.0.to_string() }, fn(row, x) {
+          let i = @signals.untracked(fn() { x.get().0 })
+          memory_row_node(
+            row,
+            fn() { x.get().1.0 },
+            fn() { section_line(x.get().1.1) },
+            fn() { x.get().1.2 },
+            fn() { (core.push)(MemoryDoc(@signals.untracked(address), "", i)) },
+          )
+        })
       })
     },
   )
   @sf.section_node(v, fn() { @sf.t("web-main.memory.projects") }, note=fn() { @sf.t("web-main.memory.projects.when") }, fn(
     s,
   ) {
-    s.pick(fn() { skills("project").length() == 0 }, fn(p, empty) {
-      if empty {
-        @sf.section_none_node(p, fn() { @sf.t("web-main.memory.projects.none") })
-      } else {
-        @sf.group_node(p, fn(g) { skill_rows(g, fn() { skills("project") }) })
-      }
-    })
+    @sf.group_node(s, fn(g) { skill_rows(g, fn() { skills("project") }) })
   })
-  v.show(fn() { skills("skill").length() + skills("builtin").length() > 0 }, fn(o) {
-    @sf.section_node(o, fn() { @sf.t("web-main.memory.others") }, note=fn() { @sf.t("web-main.memory.others.when") }, fn(
-      s,
-    ) {
-      @sf.group_node(s, fn(g) {
-        skill_rows(g, fn() { skills("skill") })
-        // (the station's own, folded in a row: open as it was left, @settings.builtin_open_of)
-        g.show(fn() { skills("builtin").length() > 0 }, fn(f) {
-          let open = fn() { @settings.builtin_open_of(address()) }
-          memory_row_node(
-            f,
-            fn() { @sf.t("web-main.memory.builtin") },
-            fn() {
-              if open() {
-                ""
-              } else {
-                join(skills("builtin").map(fn(k) { text(Some(k), "name") }), @sf.t("web-main.list.separator"))
-              }
-            },
-            fn() { @sf.t("web-main.memory.count", args=[("n", skills("builtin").length().to_string())]) },
-            folds=open,
-            fn() { @settings.builtin_turn(@signals.untracked(address)) },
-          )
-        })
-        // (each a row of the list's own while open, the list's gap between them: no box round them)
-        skill_rows(g, fn() { if @settings.builtin_open_of(address()) { skills("builtin") } else { [] } })
-      })
-    })
+  @sf.section_node(v, fn() { @sf.t("web-main.memory.others") }, note=fn() { @sf.t("web-main.memory.others.when") }, fn(
+    s,
+  ) {
+    @sf.group_node(s, fn(g) { skill_rows(g, fn() { skills("skill") }) })
   })
 }
 
@@ -284,7 +630,7 @@ fn section_line(words : String) -> String {
 /// Renders a recent diff block inside a memory row's `below` slot, standing `corner_inset` (8) in from the row's
 /// sides and foot so its `small_corner` (10) is concentric with the row's `row_corner` (18) and the card's `22`, while
 /// its 8px inner padding aligns its gutter mark with the row's title at `text_in` (16).
-fn memory_diff_below_node(parent : @view.View, diff : () -> Array[Json]) -> Unit {
+fn memory_diff_below_node(parent : @view.View, diff : () -> Array[MemoryDiffLine]) -> Unit {
   parent.box(fn(col) {
     col
     .grow(Is(1.0))
@@ -292,11 +638,7 @@ fn memory_diff_below_node(parent : @view.View, diff : () -> Array[Json]) -> Unit
     .min_width(Is(Some(0.0)))
     .margin(Is(@sf.row_below_inset(parent)))
     |> ignore
-    col.pick(diff, fn(d, rows) {
-      if rows.length() > 0 {
-        memory_diff_node(d, rows)
-      }
-    })
+    memory_diff_node(col, diff)
   })
   |> ignore
 }
@@ -318,51 +660,66 @@ let memory_diff_out : @ui.Style = memory_diff_line.then(@ui.css("bg=DangerBg"))
 let memory_diff_head : @ui.Style = memory_diff_line.then(@ui.css("pt=S1"))
 
 ///|
-/// Renders the diff lines of a memory row's recent change in `v`.
-fn memory_diff_node(v : @view.View, diff_rows : Array[Json]) -> Unit {
-  let n = diff_rows.length()
+/// Renders the diff lines of a memory row's recent change in `v`, keyed by line index so recycled diff rows update
+/// their lines in place without tearing down and rebuilding boxes.
+fn memory_diff_node(v : @view.View, diff : () -> Array[MemoryDiffLine]) -> Unit {
+  let mark_w = @sf.diff_line_in.px() - @sf.diff_mark_in.px()
   steps_box_node(v, memory_diff_box, fn(d) {
-    for i, r in diff_rows {
-      match r {
-        Array([String(mark), String(line)]) =>
-          d.box(fn(l) {
-            l.margin(Is((-8.0, 0.0, -8.0, 0.0))) |> ignore
-            let is_first = i == 0
-            let is_last = i + 1 == n
-            @sf.style_node(l, fn() {
-              let base = match mark {
-                "-" => memory_diff_out
-                "+" => memory_diff_line.then(@ui.style(bg=Data(@sf.theme().p.green_bg)))
-                "@" => memory_diff_head
-                _ => memory_diff_line
-              }
-              let with_top = if is_first { base.then(tool_diff_row_top) } else { base }
-              if is_last { with_top.then(tool_diff_row_bot) } else { with_top }
-            })
-            let ink = fn() {
-              match mark {
-                "-" => @sf.theme().p.red
-                "+" => @sf.theme().p.green_ink
-                _ => @sf.theme().p.subtle
-              }
+    d.each(diff, fn(x) { x.index }, fn(l, entry) {
+      l.margin(Is((-8.0, 0.0, -8.0, 0.0))) |> ignore
+      @sf.style_node(l, fn() {
+        let e = entry.get()
+        let base = match e.mark {
+          "-" => memory_diff_out
+          "+" => memory_diff_line.then(@ui.style(bg=Data(@sf.theme().p.green_bg)))
+          "@" => memory_diff_head
+          _ => memory_diff_line
+        }
+        let with_top = if e.is_first { base.then(tool_diff_row_top) } else { base }
+        if e.is_last { with_top.then(tool_diff_row_bot) } else { with_top }
+      })
+      l.box(fn(m) {
+        m
+        .width(Is(Some(mark_w)))
+        .words_runs(
+          By(fn() {
+            let mk = entry.get().mark
+            if mk == "-" {
+              [@ui.span(mk, mono=true, color=@sf.theme().p.red)]
+            } else if mk == "+" {
+              [@ui.span(mk, mono=true, color=@sf.theme().p.green_ink)]
+            } else {
+              []
             }
-            steps_box_node(l, tool_diff_mark, fn(m) {
-              if mark == "-" || mark == "+" {
-                steps_run(m, fn() { mark }, tool_mono, mono=true, ink~)
-              }
-            })
-            steps_box_node(l, tool_diff_words, fn(w) {
-              steps_run(w, fn() { if line == "" { " " } else { line } }, match mark {
-                "@" => tool_mono_head
-                " " => tool_mono_muted
-                _ => tool_mono
-              }, mono=true)
-            }, in_row=true)
-          })
-          |> ignore
-        _ => ()
-      }
-    }
+          }),
+        )
+        .words_look(By(fn() { @ui.style_words(tool_mono) }))
+        |> ignore
+      })
+      |> ignore
+      l.box(fn(w) {
+        let style = fn() {
+          match entry.get().mark {
+            "@" => tool_mono_head
+            " " => tool_mono_muted
+            _ => tool_mono
+          }
+        }
+        w
+        .grow(Is(1.0))
+        .basis(Is(Some(0.0)))
+        .min_width(Is(Some(0.0)))
+        .words_runs(
+          By(fn() {
+            let line = entry.get().line
+            [@ui.span(if line == "" { " " } else { line }, mono=true, color=@ui.style_ink(style()))]
+          }),
+        )
+        .words_look(By(fn() { @ui.style_words(style()) }))
+        |> ignore
+      })
+      |> ignore
+    })
   })
 }
 
@@ -375,7 +732,7 @@ fn memory_row_node(
   sub : () -> String,
   value : () -> String,
   changed? : () -> String,
-  diff? : () -> Array[Json],
+  diff? : () -> Array[MemoryDiffLine],
   folds? : () -> Bool,
   press : () -> Unit,
 ) -> Unit {
@@ -392,6 +749,18 @@ fn memory_row_node(
         title_after_shown=fn() { ch() != "" },
         below=fn(b) { memory_diff_below_node(b, df) },
         below_open=fn() { if df().length() > 0 { 1.0 } else { 0.0 } },
+        folds?,
+      )
+    (Some(ch), None) =>
+      @sf.link_row_node(
+        parent,
+        title,
+        press,
+        value~,
+        note=sub,
+        note_cut=true,
+        title_after=fn(a) { @sf.row_tag_node(a, ch) },
+        title_after_shown=fn() { ch() != "" },
         folds?,
       )
     _ =>

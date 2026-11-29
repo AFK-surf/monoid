@@ -5378,11 +5378,6 @@ let tool_diff_row_bot : @ui.Style = @ui.css("pb=S1_5")
 let tool_diff_mark : @ui.Style = @ui.style(w=Fixed(@sf.diff_line_in.px() - @sf.diff_mark_in.px()))
 
 ///|
-/// A line's words: what the gutter leaves.
-// kept across runs: a value (no field of it changes)
-let tool_diff_words : @ui.Style = @ui.style(w=@sf.grow, min_w=S0)
-
-///|
 /// A plan (plan): 2 apart, 2 in, 12; its marks in a 16 column; done struck and muted, under way in 600.
 // kept across runs: a value (no field of it changes)
 let tool_plan : @ui.Style = @ui.css("w=Full px=S0_5 gap=S0_5")

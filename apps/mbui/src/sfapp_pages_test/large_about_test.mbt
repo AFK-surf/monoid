@@ -448,8 +448,19 @@ test "大屏 一台 station 的记忆 made once, wide, with keyboard and mouse a
     assert_true(app.nav.top() == Setting(@settings.Route::Memory("ws1/st1")), msg="\{Repr(case)}")
     assert_true(instances_sorted(made).length() > 0)
     let own = tree_words_drawn()
-    for w in [@sf.t("web-main.memory.global"), "习惯", "发布流程", "周报", "pdf、xlsx"] {
-      assert_true(own.iter().any(fn(o) { o.contains(w) }), msg="\{w} not the tree's own at \{Repr(case)}: \{Repr(own)}")
+    let initial = if scale <= 1.0 {
+      [@sf.t("web-main.memory.global"), "习惯", "发布流程", "周报", "pdf、xlsx"]
+    } else {
+      [@sf.t("web-main.memory.global"), "习惯", "发布流程", "周报"]
+    }
+    for word in initial {
+      assert_true(own.iter().any(fn(o) { o.contains(word) }), msg="\{word} not the tree's own at \{Repr(case)}: \{Repr(own)}")
+    }
+    if scale > 1.0 {
+      made.wheel(w * 0.65, 450.0, 600.0)
+      made.run_for(@ui.move_most_ms)
+      let after = tree_words_drawn()
+      assert_true(after.iter().any(fn(o) { o.contains("pdf、xlsx") }), msg="pdf、xlsx not the tree's own after scroll at \{Repr(case)}: \{Repr(after)}")
     }
   }
 }
