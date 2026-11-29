@@ -148,6 +148,8 @@ struct System {
     probed: (Sender<(u64, bool)>, Receiver<(u64, bool)>),
     /// Engine label recorded when `spawn()` last resolved `station_of` (avoids re-invoking `station_of` in logs).
     last_engine: Cell<&'static str>,
+    /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to Node.
+    breaker_tripped: Cell<bool>,
 }
 
 impl System {
@@ -226,8 +228,12 @@ impl Os for System {
         self.end_front_not_in_release();
         let app = &self.options.app;
         let (ours, theirs) = socketpair()?;
-        let resolved = crate::station_of(app, &self.options.data, crate::Invocation::Run)
-            .map_err(Error::other)?;
+        let resolved = if self.breaker_tripped.get() {
+            crate::station(app)
+        } else {
+            crate::station_of(app, &self.options.data, crate::Invocation::Run)
+                .map_err(Error::other)?
+        };
         self.last_engine.set(resolved.engine_label());
         let mut command = resolved.command();
         command
@@ -294,6 +300,18 @@ impl Os for System {
 
     fn engine_label(&self) -> &'static str {
         self.last_engine.get()
+    }
+
+    fn pion_identity(&self) -> Option<data::PionIdentity> {
+        crate::pion_identity(&self.options.app, &self.options.data)
+    }
+
+    fn on_pion_breaker_tripped(&mut self, _record: &data::EngineCircuitBreakerRecord) {
+        self.breaker_tripped.set(true);
+    }
+
+    fn on_pion_breaker_reset(&mut self) {
+        self.breaker_tripped.set(false);
     }
 
     fn has_front(&self) -> bool {
@@ -396,7 +414,7 @@ impl Os for System {
             "parent": self.parent,
             "front": self.front.as_ref().map(|f| f.state()),
             "linkedFront": linked_front,
-            "node": {"pid": serving.pid, "control": serving.control.as_raw_fd(), "pending": serving.pending, "outgoing": *serving.outgoing.borrow(), "version": version, "served": served, "heartbeats": heartbeats},
+            "node": {"pid": serving.pid, "control": serving.control.as_raw_fd(), "pending": serving.pending, "outgoing": *serving.outgoing.borrow(), "version": version, "served": served, "heartbeats": heartbeats, "engine": self.last_engine.get()},
         });
         let mut args = vec![release.as_os_str().to_owned()];
         args.extend(resumed_args(std::env::args_os().skip(1)));
@@ -446,6 +464,8 @@ struct Resumed {
     served: Vec<(String, u16)>,
     /// It says it is alive (none said: a launcher from before heard none, or did not say).
     heartbeats: bool,
+    /// Engine label of the adopted station process (`"Node"`, `"Pion"`, `"MoonBit"`).
+    engine: &'static str,
 }
 
 impl Resumed {
@@ -465,6 +485,11 @@ impl Resumed {
         let served: Vec<(String, u16)> = serde_json::from_value(node["served"].clone()).ok()?;
         let version = node["version"].as_str()?.to_string();
         let heartbeats = node["heartbeats"].as_bool().unwrap_or(false);
+        let engine = match node["engine"].as_str() {
+            Some("Pion") => "Pion",
+            Some("MoonBit") => "MoonBit",
+            _ => "Node",
+        };
         let parent = state["parent"].as_i64().and_then(|n| i32::try_from(n).ok())?;
         // (none from a launcher from before it, or where none ran)
         let front = crate::front::Front::resumed(&state["front"]);
@@ -472,7 +497,7 @@ impl Resumed {
         inheritable(&[lock, mcp, admin, control], false);
         // SAFETY: the descriptors the launcher before handed on, owned by this one from here.
         let (lock, mcp, admin, control) = unsafe { (File::from_raw_fd(lock), OwnedFd::from_raw_fd(mcp), OwnedFd::from_raw_fd(admin), OwnedFd::from_raw_fd(control)) };
-        Some(Resumed { lock, mcp, admin, parent, front, linked_front, node: Node { pid, control, pending, outgoing: RefCell::new(outgoing), open: true }, version, served, heartbeats })
+        Some(Resumed { lock, mcp, admin, parent, front, linked_front, node: Node { pid, control, pending, outgoing: RefCell::new(outgoing), open: true }, version, served, heartbeats, engine })
     }
 }
 
@@ -719,7 +744,7 @@ pub fn run(mut options: Options) -> i32 {
     let own = std::env::current_exe().ok().and_then(|exe| hash_of(&exe));
     let front = crate::front::Front::start(&options.app, &options.data);
     let wanted = front.is_none() && crate::front::Front::requested_program_available(&options.app, &options.data);
-    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, front, probed: channel(), last_engine: Cell::new("Node") }, Times::of_env(), run, with_parent);
+    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, front, probed: channel(), last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) }, Times::of_env(), run, with_parent);
     // One the release has that did not start: tried again later (no Node is linked to it, so none hands over for it).
     if wanted {
         station.schedule_front_retry();
@@ -750,7 +775,7 @@ fn resume(options: Options, run: PathBuf, state: &str) -> i32 {
     let with_parent = options.with_parent;
     // This launcher is the release's (it was run from there).
     let own = hash_of(&options.app.join(LAUNCHER_IN_APP));
-    let Resumed { lock, mcp, admin, parent, front, linked_front, node, version, served, heartbeats } = resumed;
+    let Resumed { lock, mcp, admin, parent, front, linked_front, node, version, served, heartbeats, engine } = resumed;
     // None handed on (a launcher from before the front, or one whose front would not run), or one handing streams as
     // a release before this one: one started here, before the Node the handover starts, so a station that only ever
     // updates comes to have one without being started again.
@@ -765,7 +790,7 @@ fn resume(options: Options, run: PathBuf, state: &str) -> i32 {
         crate::front::clean_orphans(&options.data, Some(kept.pid));
     }
     let wanted = front.is_none() && crate::front::Front::requested_program_available(&options.app, &options.data);
-    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, front, probed: channel(), last_engine: Cell::new("Node") }, Times::of_env(), run, with_parent);
+    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, front, probed: channel(), last_engine: Cell::new(engine), breaker_tripped: Cell::new(false) }, Times::of_env(), run, with_parent);
     station.adopt(node, version, served, heartbeats);
     if linked_front && !station.os.has_front() {
         station.mark_front_gone_from_resume();
