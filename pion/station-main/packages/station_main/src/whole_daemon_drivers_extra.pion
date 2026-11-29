@@ -1,0 +1,535 @@
+// Wave B2b (PR B2b / P0-G6): Native wire-protocol drivers for `cursor`, `copilot`, `dsh`, and `pi`
+// in `station_main`, 1:1 aligned with `station/src/agents/{cursor,copilot,dsh,pi}.ts` and their
+// repo-native parsers `parse_cursor`, `parse_dsh`, and `parse_pi`.
+
+import "base_codec"
+import "nodepath"
+import "parse_cursor"
+import "parse_dsh"
+import "parse_pi"
+import "station_drivers"
+import "station_sys"
+
+fn default_cursor_live() -> parse_cursor::Session {
+  parse_cursor::Session::new(parse_cursor::Turn::{ busy: false, aborting: false }, parse_cursor::Live::new())
+}
+
+fn default_dsh_live() -> parse_dsh::Session {
+  parse_dsh::Session::new(parse_dsh::Turn::{ busy: false, prompted: false, aborting: false }, parse_dsh::Live::new())
+}
+
+fn default_pi_live() -> parse_pi::Session {
+  parse_pi::Session::new(parse_pi::Turn::new(), parse_pi::Live::new())
+}
+
+/// Whether `kind` uses one of the 4 bridge/RPC own-process protocols (`cursor`, `copilot`, `dsh`, `pi`).
+pub fn is_bridge_runtime(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Cursor
+    | station_drivers::RuntimeKind::Copilot
+    | station_drivers::RuntimeKind::Dsh
+    | station_drivers::RuntimeKind::Pi => true
+    _ => false
+  }
+}
+
+/// Whether `kind` speaks Cursor's bridge line protocol (`cursor` and `copilot`).
+pub fn is_cursor_like_runtime(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Cursor | station_drivers::RuntimeKind::Copilot => true
+    _ => false
+  }
+}
+
+/// Whether `kind` is DeepSeek Harness (`dsh`).
+pub fn is_dsh_runtime(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Dsh => true
+    _ => false
+  }
+}
+
+/// Whether `kind` is Pi (`pi`).
+pub fn is_pi_runtime(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Pi => true
+    _ => false
+  }
+}
+
+fn json_i64_any(u : base_codec::Json, keys : Array[String]) -> Int64 {
+  for i in 0..<keys.length() {
+    match base_codec::json_get(u, keys[i]) {
+      Some(base_codec::Json::Num(n, _)) => return n.to_int64()
+      _ => ()
+    }
+  }
+  0L
+}
+
+/// Parses a `usage` object across all runtime shapes:
+/// - Claude snake_case (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`)
+/// - Cursor/Copilot camelCase (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`)
+/// - Pi/DSH short form (`input`, `output`, `cacheRead`, `cacheWrite`)
+pub fn parse_bridge_usage_obj(j : base_codec::Json) -> Option[ParsedUsage] {
+  match base_codec::json_get(j, "usage") {
+    Some(u) => {
+      let inp = json_i64_any(u, ["input_tokens", "inputTokens", "input"])
+      let out = json_i64_any(u, ["output_tokens", "outputTokens", "output"])
+      let cr = json_i64_any(u, ["cache_read_input_tokens", "cacheReadTokens", "cacheRead"])
+      let cw = json_i64_any(u, ["cache_creation_input_tokens", "cacheWriteTokens", "cacheWrite"])
+      if inp > 0L || out > 0L || cr > 0L || cw > 0L {
+        Some(ParsedUsage::{ input: inp, output: out, cache_read: cr, cache_write: cw })
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+fn str_field_or_empty(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+/// Extracts the pre-generated Pi `sessionId` from `DriverLaunchSpec.opening_meta_json`.
+pub fn extract_pi_opening_session_id(opening_meta_json : Option[String]) -> Option[String] {
+  match opening_meta_json {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let sid = str_field_or_empty(j, "sessionId")
+        if sid.length() > 0 { Some(sid) } else { None }
+      }
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// Encodes the initial open/handshake frame for `cursor`, `copilot`, `dsh`, or `pi`.
+pub fn encode_bridge_open_for_runtime(
+  kind : station_drivers::RuntimeKind,
+  setup_json : Option[String],
+) -> String {
+  let raw_setup = match setup_json {
+    Some(s) => s
+    None => "{}"
+  }
+  match kind {
+    station_drivers::RuntimeKind::Cursor => station_drivers::encode_cursor_open(raw_setup)
+    station_drivers::RuntimeKind::Copilot => station_drivers::encode_copilot_open(raw_setup)
+    station_drivers::RuntimeKind::Dsh => station_drivers::encode_dsh_open(raw_setup)
+    station_drivers::RuntimeKind::Pi => station_drivers::encode_pi_open()
+    _ => ""
+  }
+}
+
+/// Parses a single stdout JSON object for Cursor and Copilot (`cursor-bridge.mjs` / `copilot-bridge.mjs`).
+pub fn parse_cursor_like_stdout_line(j : base_codec::Json) -> ParsedAgentEvent {
+  let ev = str_field_or_empty(j, "ev")
+  if ev == "message" {
+    match base_codec::json_get(j, "message") {
+      Some(msg) => {
+        let mtype = str_field_or_empty(msg, "type")
+        if mtype == "tool_call" {
+          let call_id = str_field_or_empty(msg, "call_id")
+          let status = str_field_or_empty(msg, "status")
+          if call_id.length() > 0 {
+            if status == "running" {
+              return ParsedAgentEvent::ToolStart(call_id)
+            } else {
+              return ParsedAgentEvent::ToolEnd(call_id)
+            }
+          }
+        }
+      }
+      None => ()
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev == "e" + "nd" {
+    let usage = parse_bridge_usage_obj(j)
+    match station_drivers::cursor_outcome_from_end(j) {
+      station_drivers::TurnOutcome::Completed => return ParsedAgentEvent::TurnCompleted(None, usage)
+      station_drivers::TurnOutcome::Aborted => return ParsedAgentEvent::TurnAborted
+      station_drivers::TurnOutcome::Failed(reason, msg) => {
+        return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, msg), usage)
+      }
+    }
+  }
+  if str_field_or_empty(j, "note") == "compacted" {
+    return ParsedAgentEvent::CompactedNote
+  }
+  let id_str = str_field_or_empty(j, "id")
+  let err_str = str_field_or_empty(j, "error")
+  let code_str = str_field_or_empty(j, "code")
+  if id_str == "open" {
+    if err_str.length() > 0 {
+      let reason = station_drivers::cursor_classify_failure(code_str, err_str)
+      return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, err_str), None)
+    }
+    let sid = str_field_or_empty(j, "session")
+    if sid.length() > 0 {
+      return ParsedAgentEvent::BridgeSessionOpened(sid)
+    }
+    return ParsedAgentEvent::TurnFailed("other: bridge named no session", None)
+  }
+  if (id_str.starts_with("prompt:") || id_str.starts_with("compact:")) && err_str.length() > 0 {
+    let reason = station_drivers::cursor_classify_failure(code_str, err_str)
+    return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, err_str), None)
+  }
+  if id_str.length() > 0 {
+    return ParsedAgentEvent::LiveActivity
+  }
+  ParsedAgentEvent::Ignore
+}
+
+/// Parses a single stdout JSON object for DeepSeek Harness (`dsh-bridge.mjs`).
+pub fn parse_dsh_stdout_line(j : base_codec::Json) -> ParsedAgentEvent {
+  let ev = str_field_or_empty(j, "ev")
+  if ev == "stream" {
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev == "event" {
+    let etype = str_field_or_empty(j, "type")
+    let data_opt = base_codec::json_get(j, "data")
+    if etype == "tool/call" {
+      match data_opt {
+        Some(data) => {
+          let cid = str_field_or_empty(data, "callId")
+          if cid.length() > 0 {
+            return ParsedAgentEvent::ToolStart(cid)
+          }
+        }
+        None => ()
+      }
+      return ParsedAgentEvent::LiveActivity
+    }
+    if etype == "tool/result" {
+      match data_opt {
+        Some(data) => match base_codec::json_get(data, "message") {
+          Some(msg) => {
+            let cid = str_field_or_empty(msg, "toolCallId")
+            if cid.length() > 0 {
+              return ParsedAgentEvent::ToolEnd(cid)
+            }
+          }
+          None => ()
+        }
+        None => ()
+      }
+      return ParsedAgentEvent::LiveActivity
+    }
+    if etype == "turn/end" {
+      let usage = match data_opt {
+        Some(data) => parse_bridge_usage_obj(data)
+        None => None
+      }
+      let reason_v = match data_opt {
+        Some(data) => match base_codec::json_get(data, "reason") {
+          Some(r) => r
+          None => base_codec::json_obj([])
+        }
+        None => base_codec::json_obj([])
+      }
+      match station_drivers::dsh_outcome_from_reason(reason_v) {
+        station_drivers::TurnOutcome::Completed => return ParsedAgentEvent::TurnCompleted(None, usage)
+        station_drivers::TurnOutcome::Aborted => return ParsedAgentEvent::TurnAborted
+        station_drivers::TurnOutcome::Failed(reason, msg) => {
+          return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, msg), usage)
+        }
+      }
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  let id_str = str_field_or_empty(j, "id")
+  let err_str = str_field_or_empty(j, "error")
+  if id_str == "open" {
+    if err_str.length() > 0 {
+      if str_field_or_empty(j, "lacks") == "tools" {
+        return ParsedAgentEvent::TurnFailed("other: dsh could not mount station tools: " + err_str, None)
+      }
+      let reason = station_drivers::dsh_classify_failure("", err_str)
+      return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, err_str), None)
+    }
+    let sid = str_field_or_empty(j, "session")
+    if sid.length() > 0 {
+      return ParsedAgentEvent::BridgeSessionOpened(sid)
+    }
+    return ParsedAgentEvent::TurnFailed("other: dsh named no session", None)
+  }
+  if id_str.starts_with("prompt:") && err_str.length() > 0 {
+    return ParsedAgentEvent::TurnFailed("other: " + err_str, None)
+  }
+  if id_str.length() > 0 {
+    return ParsedAgentEvent::LiveActivity
+  }
+  ParsedAgentEvent::Ignore
+}
+
+/// Parses a single stdout JSON object for Pi (`pi --mode rpc` + `pi-bridge.mjs`).
+pub fn parse_pi_stdout_line(j : base_codec::Json) -> ParsedAgentEvent {
+  let ev_type = str_field_or_empty(j, "type")
+  if ev_type == "response" {
+    let id_str = str_field_or_empty(j, "id")
+    let cmd = str_field_or_empty(j, "command")
+    let failed = match base_codec::json_get(j, "success") {
+      Some(base_codec::Json::Bool(false)) => true
+      _ => false
+    }
+    let err_str = str_field_or_empty(j, "error")
+    if id_str == "open" {
+      if failed {
+        let msg = if err_str.length() > 0 { err_str } else { "pi get_state refused" }
+        let reason = station_drivers::pi_classify_failure(msg)
+        return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, msg), None)
+      }
+      // `get_state` response may carry `data.sessionId` or empty (caller fills pre-generated sessionId).
+      let sid = match base_codec::json_get(j, "data") {
+        Some(d) => str_field_or_empty(d, "sessionId")
+        None => ""
+      }
+      return ParsedAgentEvent::BridgeSessionOpened(sid)
+    }
+    if cmd == "prompt" && failed {
+      let msg = if err_str.length() > 0 { err_str } else { "Pi refused the prompt" }
+      return ParsedAgentEvent::TurnFailed("other: " + msg, None)
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "extension_ui_request" {
+    match base_codec::json_get(j, "id") {
+      Some(raw_id) => {
+        let method = str_field_or_empty(j, "method")
+        return ParsedAgentEvent::PiExtensionUiRequest(raw_id, station_drivers::is_pi_dialog_method(method))
+      }
+      None => return ParsedAgentEvent::Ignore
+    }
+  }
+  if ev_type == "agent_start" {
+    // Clear any stale assistant error from an earlier turn.
+    return ParsedAgentEvent::PiAssistantMessageEnd(None, true, None)
+  }
+  if ev_type == "message_end" {
+    match base_codec::json_get(j, "message") {
+      Some(msg) => {
+        if str_field_or_empty(msg, "role") == "assistant" {
+          let usage = parse_bridge_usage_obj(msg)
+          let stop_reason = str_field_or_empty(msg, "stopReason")
+          if stop_reason == "error" {
+            let em = str_field_or_empty(msg, "errorMessage")
+            let err_msg = if em.length() > 0 { em } else { "the model's answer failed" }
+            return ParsedAgentEvent::PiAssistantMessageEnd(Some(err_msg), false, usage)
+          }
+          if stop_reason == "aborted" {
+            return ParsedAgentEvent::PiAssistantMessageEnd(None, false, usage)
+          }
+          if stop_reason.length() > 0 {
+            return ParsedAgentEvent::PiAssistantMessageEnd(None, true, usage)
+          }
+          if usage is Some(_) {
+            return ParsedAgentEvent::PiAssistantMessageEnd(None, false, usage)
+          }
+        }
+      }
+      None => ()
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "tool_execution_start" {
+    let cid = str_field_or_empty(j, "toolCallId")
+    if cid.length() > 0 {
+      return ParsedAgentEvent::ToolStart(cid)
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "tool_execution_end" {
+    let cid = str_field_or_empty(j, "toolCallId")
+    if cid.length() > 0 {
+      return ParsedAgentEvent::ToolEnd(cid)
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "compaction_end" {
+    let has_res = match base_codec::json_get(j, "result") {
+      Some(base_codec::Json::Obj(_)) => true
+      _ => false
+    }
+    let was_aborted = match base_codec::json_get(j, "aborted") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    if has_res && !was_aborted {
+      return ParsedAgentEvent::CompactedNote
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "agent_settled" {
+    let aborted = match base_codec::json_get(j, "aborted") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    return ParsedAgentEvent::PiSettled(aborted)
+  }
+  if ev_type == "message_start"
+  || ev_type == "message_update"
+  || ev_type == "auto_retry_start"
+  || ev_type == "compaction_start" {
+    return ParsedAgentEvent::LiveActivity
+  }
+  ParsedAgentEvent::Ignore
+}
+
+fn is_safe_resume_id(id : String) -> Bool {
+  if id.length() == 0 || id == "." || id == ".." {
+    return false
+  }
+  if path_has_parent_traversal(id) {
+    return false
+  }
+  !id.contains("/") && !id.contains("\\")
+}
+
+/// Pure dependency-injected pre-spawn filesystem preparation for `cursor`, `copilot`, `dsh`, `pi`.
+/// Testable without C FFI (`station_sys`) and wired to real `station_sys` by `prepare_bridge_runtime_files`.
+pub fn prepare_bridge_runtime_files_with(
+  rt_kind : station_drivers::RuntimeKind,
+  profile : station_drivers::Profile,
+  session_key : String,
+  resume : Option[String],
+  instructions : String,
+  spec : station_drivers::DriverLaunchSpec,
+  sep : String,
+  mkdir_p_fn : (String) -> Bool,
+  exists_fn : (String) -> Bool,
+  write_atomic_0600_fn : (String, Bytes) -> Bool,
+  unlink_fn : (String) -> Bool,
+) -> Result[Unit, String] {
+  match rt_kind {
+    station_drivers::RuntimeKind::Cursor => {
+      let sessions_dir = nodepath::join(sep, [profile.home, "cursor", "sessions"])
+      let _ = mkdir_p_fn(sessions_dir)
+      match resume {
+        Some(r) => if r.length() > 0 {
+          if !is_safe_resume_id(r) {
+            return Err("invalid Cursor session id: " + r)
+          }
+          let f = station_drivers::cursor_session_file(profile.home, r, sep)
+          if !exists_fn(f) {
+            return Err("no Cursor session " + r)
+          }
+        }
+        None => ()
+      }
+      let plan = station_drivers::plan_cursor_rules_folder(profile.home, session_key, instructions, None, sep)
+      let _ = mkdir_p_fn(plan.rules_dir)
+      if !write_atomic_0600_fn(plan.rule_file_path, plan.rule_text.to_bytes()) {
+        return Err("failed to write Cursor rules file: " + plan.rule_file_path)
+      }
+      let _ = unlink_fn(plan.remove_agents_md_path)
+      Ok(())
+    }
+    station_drivers::RuntimeKind::Copilot => {
+      let sessions_dir = nodepath::join(sep, [profile.home, "copilot", "sessions"])
+      let _ = mkdir_p_fn(sessions_dir)
+      match resume {
+        Some(r) => if r.length() > 0 {
+          if !is_safe_resume_id(r) {
+            return Err("invalid Copilot session id: " + r)
+          }
+          let f = station_drivers::copilot_session_file(profile.home, r, sep)
+          if !exists_fn(f) {
+            return Err("no Copilot session " + r)
+          }
+        }
+        None => ()
+      }
+      Ok(())
+    }
+    station_drivers::RuntimeKind::Dsh => {
+      let _ = mkdir_p_fn(profile.home)
+      let _ = mkdir_p_fn(station_drivers::dsh_sessions_root(profile.home, sep))
+      let patch_path = station_drivers::dsh_patch_file_path(profile.home, session_key, sep)
+      let patch_dir = nodepath::join(sep, [profile.home, "stillfail"])
+      let _ = mkdir_p_fn(patch_dir)
+      match spec.patch_yaml {
+        Some(yaml) => {
+          if !write_atomic_0600_fn(patch_path, yaml.to_bytes()) {
+            return Err("failed to write DSH patch file: " + patch_path)
+          }
+        }
+        None => return Err("dsh launch spec missing patch_yaml")
+      }
+      Ok(())
+    }
+    station_drivers::RuntimeKind::Pi => {
+      let sessions_dir = nodepath::join(sep, [profile.home, "pi", "sessions"])
+      let _ = mkdir_p_fn(sessions_dir)
+      match resume {
+        Some(r) => if r.length() > 0 {
+          if !is_safe_resume_id(r) {
+            return Err("invalid Pi session id: " + r)
+          }
+          let f = station_drivers::pi_session_file(profile.home, r, sep)
+          if !exists_fn(f) {
+            return Err("no Pi session " + r)
+          }
+        }
+        None => ()
+      }
+      if instructions.length() > 0 {
+        let inst_dir = nodepath::join(sep, [profile.home, "pi", "stillfail"])
+        let _ = mkdir_p_fn(inst_dir)
+        let inst_path = station_drivers::pi_instructions_file_path(profile.home, session_key, sep)
+        if !write_atomic_0600_fn(inst_path, instructions.to_bytes()) {
+          return Err("failed to write Pi instructions file: " + inst_path)
+        }
+      }
+      Ok(())
+    }
+    _ => Ok(())
+  }
+}
+
+/// Production OS wrapper for `prepare_bridge_runtime_files_with` using `station_sys`.
+pub fn prepare_bridge_runtime_files(
+  rt_kind : station_drivers::RuntimeKind,
+  profile : station_drivers::Profile,
+  session_key : String,
+  resume : Option[String],
+  instructions : String,
+  spec : station_drivers::DriverLaunchSpec,
+  sep : String,
+) -> Result[Unit, String] {
+  prepare_bridge_runtime_files_with(
+    rt_kind,
+    profile,
+    session_key,
+    resume,
+    instructions,
+    spec,
+    sep,
+    fn(p : String) -> Bool { station_sys::mkdir_p(p) },
+    fn(p : String) -> Bool { station_sys::lstat_raw(p) is Some(_) },
+    fn(p : String, data : Bytes) -> Bool { station_sys::write_file_atomic(p, data, mode=384) },
+    fn(p : String) -> Bool { station_sys::unlink(p) },
+  )
+}
+
+/// Sends the initial open/handshake frame (`open` for cursor/copilot/dsh, `get_state` for pi)
+/// and transitions `sess.phase` to `LiveRunnerPhase::BridgeOpening`.
+fn live_runner_start_bridge_open(
+  ctx : DaemonCtx,
+  sess : LiveRunnerSession,
+  info : station_drivers::RunnerInfo,
+  sock_id : Int64,
+) -> Unit {
+  sess.phase = LiveRunnerPhase::BridgeOpening(info, sock_id)
+  let frame = encode_bridge_open_for_runtime(sess.runtime_kind, sess.setup_json)
+  if frame.length() > 0 {
+    let _ = live_runner_send_sess(ctx, sess, sock_id, station_drivers::encode_runner_write(frame))
+  }
+}

@@ -1,0 +1,275 @@
+// Wave B2b (PR B2b / P0-G6) unit tests:
+// - Stdin protocol encoding (prompt/steer/cancel/compact) for cursor, copilot, dsh, pi
+// - Full wire-protocol stdout replay for all 4 runtimes (open, thinking/text, tool start/end,
+//   usage, session_id, overloaded/auth/quota errors, abort, Pi dialog auto-cancel, malformed lines)
+// - Negative regression: none of cursor/copilot/dsh/pi ever fall back to Claude stream-json
+// - Pre-spawn filesystem preparation & path-traversal rejection
+
+import "station_drivers"
+
+fn b2b_m_fail(msg : String) -> Unit {
+  panic(msg)
+}
+
+fn b2b_m_true(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn b2b_m_eq_str(actual : String, expected : String, msg : String) -> Unit {
+  if actual != expected {
+    panic(msg + " (actual=" + actual + ", expected=" + expected + ")")
+  }
+}
+
+fn b2b_m_eq_i64(actual : Int64, expected : Int64, msg : String) -> Unit {
+  if actual != expected {
+    panic(msg + " (actual=" + actual.to_string() + ", expected=" + expected.to_string() + ")")
+  }
+}
+
+fn b2b_m_eq_bool(actual : Bool, expected : Bool, msg : String) -> Unit {
+  if actual != expected {
+    panic(msg)
+  }
+}
+
+test "b2b station_main: encode_runtime_* never falls back to Claude for cursor/copilot/dsh/pi" {
+  let runtimes = [
+    station_drivers::RuntimeKind::Cursor,
+    station_drivers::RuntimeKind::Copilot,
+    station_drivers::RuntimeKind::Dsh,
+    station_drivers::RuntimeKind::Pi,
+  ]
+  for i in 0..<runtimes.length() {
+    let rt = runtimes[i]
+    let p = encode_runtime_prompt(rt, "hello", "sid-1", 1, model=Some("m1"))
+    let s = encode_runtime_steer(rt, "steer-msg", "sid-1", 2)
+    let c = encode_runtime_cancel(rt, "sid-1", 3)
+    b2b_m_true(p.length() > 0, "prompt non-empty")
+    b2b_m_true(s.length() > 0, "steer non-empty")
+    b2b_m_true(c.length() > 0, "cancel non-empty")
+    // Must NEVER emit Claude stream-json frames!
+    b2b_m_true(!p.contains("\"type\":\"user\""), "prompt must not be Claude userMessage")
+    b2b_m_true(!s.contains("\"type\":\"user\""), "steer must not be Claude userMessage")
+    b2b_m_true(!c.contains("\"control_request\""), "cancel must not be Claude control_request")
+  }
+  // Pi uses "message" field and "abort" cancel
+  let pi_p = encode_runtime_prompt(station_drivers::RuntimeKind::Pi, "hi pi", "sid-pi", 7)
+  b2b_m_true(pi_p.contains("\"type\":\"prompt\""), "pi prompt type")
+  b2b_m_true(pi_p.contains("\"message\":\"hi pi\""), "pi prompt message")
+  let pi_c = encode_runtime_cancel(station_drivers::RuntimeKind::Pi, "sid-pi", 8)
+  b2b_m_true(pi_c.contains("\"type\":\"abort\""), "pi abort")
+  // Copilot supports compact
+  match encode_runtime_compact(station_drivers::RuntimeKind::Copilot, "sid-cp", "compact:9") {
+    Some(f) => {
+      b2b_m_true(f.contains("\"op\":\"compact\""), "copilot compact op")
+      b2b_m_true(f.contains("\"id\":\"compact:9\""), "copilot compact id")
+    }
+    None => b2b_m_fail("copilot should support compact")
+  }
+  match validate_compact_candidate(false, false, false, "copilot", "sid-cp", false) {
+    Ok(station_drivers::RuntimeKind::Copilot) => ()
+    _ => b2b_m_fail("validate_compact_candidate should allow copilot")
+  }
+}
+
+test "b2b station_main: cursor & copilot stdout wire replay and error classification" {
+  // Open session
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Cursor, "{\"id\":\"open\",\"session\":\"cur-abc\"}") {
+    ParsedAgentEvent::BridgeSessionOpened(sid) => b2b_m_eq_str(sid, "cur-abc", "cursor session id")
+    _ => b2b_m_fail("expected BridgeSessionOpened")
+  }
+  // Thinking + assistant text -> LiveActivity
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Cursor, "{\"ev\":\"message\",\"message\":{\"type\":\"thinking\",\"text\":\"hmm\"}}") {
+    ParsedAgentEvent::LiveActivity => ()
+    _ => b2b_m_fail("expected LiveActivity for thinking")
+  }
+  // Tool start & end
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Cursor, "{\"ev\":\"message\",\"message\":{\"type\":\"tool_call\",\"call_id\":\"c1\",\"status\":\"running\",\"name\":\"bash\"}}") {
+    ParsedAgentEvent::ToolStart(cid) => b2b_m_eq_str(cid, "c1", "cursor tool start")
+    _ => b2b_m_fail("expected ToolStart")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Cursor, "{\"ev\":\"message\",\"message\":{\"type\":\"tool_call\",\"call_id\":\"c1\",\"status\":\"completed\",\"result\":\"ok\"}}") {
+    ParsedAgentEvent::ToolEnd(cid) => b2b_m_eq_str(cid, "c1", "cursor tool end")
+    _ => b2b_m_fail("expected ToolEnd")
+  }
+  // End finished with camelCase usage
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Cursor, "{\"ev\":\"end\",\"status\":\"finished\",\"usage\":{\"inputTokens\":120,\"outputTokens\":45,\"cacheReadTokens\":10,\"cacheWriteTokens\":5}}") {
+    ParsedAgentEvent::TurnCompleted(_, Some(u)) => {
+      b2b_m_eq_i64(u.input, 120L, "cursor input")
+      b2b_m_eq_i64(u.output, 45L, "cursor output")
+      b2b_m_eq_i64(u.cache_read, 10L, "cursor cache_read")
+      b2b_m_eq_i64(u.cache_write, 5L, "cursor cache_write")
+    }
+    _ => b2b_m_fail("expected TurnCompleted with usage")
+  }
+  // End cancelled -> TurnAborted
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Copilot, "{\"ev\":\"end\",\"status\":\"cancelled\"}") {
+    ParsedAgentEvent::TurnAborted => ()
+    _ => b2b_m_fail("expected TurnAborted")
+  }
+  // End error (rate limit)
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Copilot, "{\"ev\":\"end\",\"status\":\"error\",\"error\":{\"code\":\"429\",\"message\":\"rate limit exceeded\"}}") {
+    ParsedAgentEvent::TurnFailed(msg, _) => b2b_m_true(msg.starts_with("rate_limit:"), "copilot rate_limit")
+    _ => b2b_m_fail("expected TurnFailed rate_limit")
+  }
+  // Copilot compacted note
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Copilot, "{\"note\":\"compacted\"}") {
+    ParsedAgentEvent::CompactedNote => ()
+    _ => b2b_m_fail("expected CompactedNote")
+  }
+  // Prompt refused error
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Cursor, "{\"id\":\"prompt:1\",\"error\":\"401 unauthorized\"}") {
+    ParsedAgentEvent::TurnFailed(msg, _) => b2b_m_true(msg.starts_with("auth:"), "cursor auth")
+    _ => b2b_m_fail("expected TurnFailed auth on refused prompt")
+  }
+  // Must NOT parse Claude stream-json result lines!
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Cursor, "{\"type\":\"result\",\"session_id\":\"s1\",\"is_error\":false}") {
+    ParsedAgentEvent::Ignore => ()
+    _ => b2b_m_fail("cursor must not fall back to Claude stream-json parser")
+  }
+}
+
+test "b2b station_main: dsh stdout wire replay, tools-lacks error, and failure classification" {
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Dsh, "{\"id\":\"open\",\"session\":\"dsh-42\"}") {
+    ParsedAgentEvent::BridgeSessionOpened(sid) => b2b_m_eq_str(sid, "dsh-42", "dsh session id")
+    _ => b2b_m_fail("expected BridgeSessionOpened for dsh")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Dsh, "{\"id\":\"open\",\"error\":\"ECONNREFUSED\",\"lacks\":\"tools\"}") {
+    ParsedAgentEvent::TurnFailed(msg, _) => b2b_m_true(msg.contains("mount station tools"), "dsh lacks tools")
+    _ => b2b_m_fail("expected TurnFailed for dsh lacks tools")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Dsh, "{\"ev\":\"stream\",\"frame\":{\"type\":\"chunk\",\"chunk\":{\"type\":\"text-delta\",\"text\":\"hi\"}}}") {
+    ParsedAgentEvent::LiveActivity => ()
+    _ => b2b_m_fail("expected LiveActivity for dsh stream")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Dsh, "{\"ev\":\"event\",\"type\":\"tool/call\",\"data\":{\"callId\":\"tc-9\",\"name\":\"read\"}}") {
+    ParsedAgentEvent::ToolStart(cid) => b2b_m_eq_str(cid, "tc-9", "dsh tool start")
+    _ => b2b_m_fail("expected ToolStart for dsh tool/call")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Dsh, "{\"ev\":\"event\",\"type\":\"tool/result\",\"data\":{\"message\":{\"toolCallId\":\"tc-9\",\"content\":[]}}}") {
+    ParsedAgentEvent::ToolEnd(cid) => b2b_m_eq_str(cid, "tc-9", "dsh tool end")
+    _ => b2b_m_fail("expected ToolEnd for dsh tool/result")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Dsh, "{\"ev\":\"event\",\"type\":\"turn/end\",\"data\":{\"reason\":{\"kind\":\"completed\"}}}") {
+    ParsedAgentEvent::TurnCompleted(_, _) => ()
+    _ => b2b_m_fail("expected TurnCompleted for dsh turn/end")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Dsh, "{\"ev\":\"event\",\"type\":\"turn/end\",\"data\":{\"reason\":{\"kind\":\"aborted\"}}}") {
+    ParsedAgentEvent::TurnAborted => ()
+    _ => b2b_m_fail("expected TurnAborted for dsh turn/end aborted")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Dsh, "{\"ev\":\"event\",\"type\":\"turn/end\",\"data\":{\"reason\":{\"kind\":\"error\",\"error\":{\"code\":\"QUOTA\",\"message\":\"insufficient balance\"}}}}") {
+    ParsedAgentEvent::TurnFailed(msg, _) => b2b_m_true(msg.starts_with("rate_limit:"), "dsh quota")
+    _ => b2b_m_fail("expected TurnFailed rate_limit for dsh insufficient balance")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Dsh, "{\"type\":\"result\",\"session_id\":\"s1\",\"is_error\":false}") {
+    ParsedAgentEvent::Ignore => ()
+    _ => b2b_m_fail("dsh must not fall back to Claude stream-json parser")
+  }
+}
+
+test "b2b station_main: pi stdout wire replay, extension_ui_request, error/retry, and settled" {
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"response\",\"id\":\"open\",\"command\":\"get_state\",\"success\":true}") {
+    ParsedAgentEvent::BridgeSessionOpened(_) => ()
+    _ => b2b_m_fail("expected BridgeSessionOpened for pi get_state")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"response\",\"id\":\"open\",\"command\":\"get_state\",\"success\":false,\"error\":\"bad extension\"}") {
+    ParsedAgentEvent::TurnFailed(msg, _) => b2b_m_true(msg.contains("bad extension"), "pi failed get_state")
+    _ => b2b_m_fail("expected TurnFailed for pi failed get_state")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"extension_ui_request\",\"id\":\"u1\",\"method\":\"confirm\"}") {
+    ParsedAgentEvent::PiExtensionUiRequest(_, is_dlg) => b2b_m_eq_bool(is_dlg, true, "confirm is dialog")
+    _ => b2b_m_fail("expected PiExtensionUiRequest dialog=true")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"extension_ui_request\",\"id\":\"u2\",\"method\":\"notify\"}") {
+    ParsedAgentEvent::PiExtensionUiRequest(_, is_dlg) => b2b_m_eq_bool(is_dlg, false, "notify is not dialog")
+    _ => b2b_m_fail("expected PiExtensionUiRequest dialog=false")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"tool_execution_start\",\"toolCallId\":\"p-tc1\",\"toolName\":\"bash\"}") {
+    ParsedAgentEvent::ToolStart(cid) => b2b_m_eq_str(cid, "p-tc1", "pi tool start")
+    _ => b2b_m_fail("expected ToolStart for pi")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"tool_execution_end\",\"toolCallId\":\"p-tc1\"}") {
+    ParsedAgentEvent::ToolEnd(cid) => b2b_m_eq_str(cid, "p-tc1", "pi tool end")
+    _ => b2b_m_fail("expected ToolEnd for pi")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"error\",\"errorMessage\":\"529 overloaded\",\"usage\":{\"input\":50,\"output\":10}}}") {
+    ParsedAgentEvent::PiAssistantMessageEnd(Some(em), clear, Some(u)) => {
+      b2b_m_eq_str(em, "529 overloaded", "pi err msg")
+      b2b_m_eq_bool(clear, false, "pi clear false")
+      b2b_m_eq_i64(u.input, 50L, "pi input")
+      b2b_m_eq_i64(u.output, 10L, "pi output")
+    }
+    _ => b2b_m_fail("expected PiAssistantMessageEnd error+usage")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\"}}") {
+    ParsedAgentEvent::PiAssistantMessageEnd(None, clear, _) => b2b_m_eq_bool(clear, true, "pi clear true")
+    _ => b2b_m_fail("expected PiAssistantMessageEnd clear=true")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"compaction_end\",\"result\":{\"summary\":\"ok\"},\"aborted\":false}") {
+    ParsedAgentEvent::CompactedNote => ()
+    _ => b2b_m_fail("expected CompactedNote for pi compaction_end")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"agent_settled\",\"aborted\":true}") {
+    ParsedAgentEvent::PiSettled(true) => ()
+    _ => b2b_m_fail("expected PiSettled(true)")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"result\",\"session_id\":\"s1\",\"is_error\":false}") {
+    ParsedAgentEvent::Ignore => ()
+    _ => b2b_m_fail("pi must not fall back to Claude stream-json parser")
+  }
+}
+
+test "b2b station_main: malformed/truncated stdout lines and resume path-traversal guard" {
+  let runtimes = [
+    station_drivers::RuntimeKind::Cursor,
+    station_drivers::RuntimeKind::Copilot,
+    station_drivers::RuntimeKind::Dsh,
+    station_drivers::RuntimeKind::Pi,
+  ]
+  let bad_lines = ["", "   ", "not json", "{\"ev\":\"end\"", "{broken", "[]", "12345"]
+  for i in 0..<runtimes.length() {
+    for j in 0..<bad_lines.length() {
+      match parse_agent_stdout_line(runtimes[i], bad_lines[j]) {
+        ParsedAgentEvent::Ignore => ()
+        _ => b2b_m_fail("malformed line should be ignored")
+      }
+    }
+  }
+  // Path-traversal in resume ID must be rejected; missing resume rejected; valid files written
+  let prof = station_drivers::Profile::default("p-trav", Some(station_drivers::RuntimeKind::Cursor), "/virtual/home")
+  let dummy_spec = station_drivers::DriverLaunchSpec::{
+    runtime: station_drivers::RuntimeKind::Cursor,
+    program: "node",
+    args: [],
+    env: [],
+    cwd: "/tmp",
+    bridge_script: None,
+    mcp_config_json: None,
+    settings_json: None,
+    setup_json: None,
+    patch_yaml: Some("[{\"id\":\"acp\",\"disabled\":true}]\n"),
+    opening_meta_json: None,
+    rules_dir: None,
+    silent_subagents_enabled: false,
+    pty_mode: false,
+  }
+  let written : Array[String] = []
+  let mk = fn(_p : String) -> Bool { true }
+  let no_exist = fn(_p : String) -> Bool { false }
+  let wr = fn(p : String, _b : Bytes) -> Bool {
+    written.push(p)
+    true
+  }
+  let unl = fn(_p : String) -> Bool { true }
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Cursor, prof, "k1", Some("../etc/passwd"), "", dummy_spec, "/", mk, no_exist, wr, unl) is Err(_), "cursor traversal rejected")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Copilot, prof, "k1", Some("a/b"), "", dummy_spec, "/", mk, no_exist, wr, unl) is Err(_), "copilot traversal rejected")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Pi, prof, "k1", Some(".."), "", dummy_spec, "/", mk, no_exist, wr, unl) is Err(_), "pi traversal rejected")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Cursor, prof, "k1", Some("missing-id"), "", dummy_spec, "/", mk, no_exist, wr, unl) is Err(_), "cursor missing resume rejected")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Dsh, prof, "k1", None, "inst", dummy_spec, "/", mk, no_exist, wr, unl) is Ok(_), "dsh patch written")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Pi, prof, "k1", None, "inst", dummy_spec, "/", mk, no_exist, wr, unl) is Ok(_), "pi instructions written")
+  b2b_m_true(written.length() == 2, "expected 2 files written (dsh patch + pi instructions)")
+}
