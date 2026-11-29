@@ -602,7 +602,17 @@ test(
       try {
         proc.tell("begin");
         proc.write("go\n");
-        await doneMark;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            doneMark,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error("timeout waiting for pi HostedProcess sentinel mark")), 10_000);
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       } finally {
         await proc.kill(1000);
       }

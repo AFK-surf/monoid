@@ -1,7 +1,8 @@
-// G4 Scale Latency Budget Harness: 20,000 transcriptManifest chunks + 5,000 dirsync files.
+// G4 Scale Latency Budget Harness: 20,000 transcriptManifest chunks + 5,000-file host-I/O tree.
 // Spawns real Rust Launcher + Node station (`engine: "node"`) and Pion station (`engine: "pion"`),
 // seeds a deterministic 20k-chunk replica manifest (real sha256(content) == chunk hash) + 5k-file
-// workspace tree, probes `/mcp` (`tools/list`, `chat_state`, and workspace `search`) and `/healthz`
+// workspace tree (providing concurrent host disk-I/O contention; station-side `#remote` 5k dirsync
+// scale gating lands with W2-B2), probes `/mcp` (`tools/list` and `chat_state`) and `/healthz`
 // heartbeat concurrently every 100ms, and reports:
 //   - max_tick_ms
 //   - mcp_p99_ms
@@ -389,8 +390,9 @@ function populateReplicaChunkFiles(dataDir: string, chunks: ScaleChunkSpec[]): v
   }
 }
 
-/// Deterministic 5,000-file dirsync tree generator (50 subdirs x 100 files) placed inside the
-/// station's own workspace so the station (not the test process event loop) scans/serves it.
+/// Deterministic 5,000-file tree generator (50 subdirs x 100 files) used for concurrent host
+/// disk-I/O contention in an isolated child process during the probe window (station-side
+/// `#remote` 5k dirsync scale gating lands with W2-B2).
 export function generateDirsyncTree(targetDir: string, fileCount: number): { treeDir: string; count: number } {
   const treeDir = join(targetDir, "dirsync-tree");
   mkdirSync(treeDir, { recursive: true });
@@ -563,7 +565,7 @@ async function until<T>(what: string, fn: () => T | null | undefined | false | P
 export interface ScaleMetrics {
   engine: "node" | "pion";
   chunks: number;
-  dirsync_files: number;
+  host_io_tree_files: number;
   probes_total: number;
   mcp_ok: number;
   mcp_errors: number;
@@ -643,8 +645,9 @@ async function runEngineScaleBaseline(
   };
   writeFileSync(join(dataDir, "config.json"), JSON.stringify(baseConfig) + "\n");
 
-  // Seed 1 synthetic session + thread + 5,000-file dirsync tree inside the station's own workspace
-  // (fixture generation happens strictly BEFORE the 100ms probe window so it never pollutes probes).
+  // Seed 1 synthetic session + thread + 5,000-file tree for concurrent host disk-I/O contention
+  // (generated strictly BEFORE the 100ms probe window; station-side `#remote` 5k dirsync scale
+  // gating lands with W2-B2).
   const syntheticToken = sha256Hex(`synthetic-mcp-token-${engine}`);
   const sessWs = join(dataDir, "sessions/chat/scale-probe-01/workspace");
   mkdirSync(sessWs, { recursive: true });
@@ -751,9 +754,10 @@ async function runEngineScaleBaseline(
     );
     assert.equal(createRes.ok, true, `${engine}: chat_create trigger must return HTTP 200 + JSON-RPC result`);
 
-    // Spawn the 5,000-file dirsync tree walk in a separate child process (strictly isolated from
-    // this test process's 100ms probe event loop!) while probing `/mcp` (`tools/list` & `chat_state`)
-    // and `/healthz` heartbeat every 100ms.
+    // Spawn the 5,000-file host disk-I/O tree walk in a separate child process (strictly isolated
+    // from this test process's 100ms probe event loop; station-side `#remote` 5k dirsync scale
+    // gating lands with W2-B2) while probing `/mcp` (`tools/list` & `chat_state`) and `/healthz`
+    // heartbeat every 100ms.
     const dirsyncWorker = spawn(
       process.execPath,
       [
@@ -851,7 +855,7 @@ async function runEngineScaleBaseline(
     return {
       engine,
       chunks: SCALE_CHUNKS,
-      dirsync_files: SCALE_DIRSYNC_FILES,
+      host_io_tree_files: SCALE_DIRSYNC_FILES,
       probes_total: probesTotal,
       mcp_ok: mcpOk,
       mcp_errors: mcpErrors,
@@ -875,7 +879,7 @@ async function runEngineScaleBaseline(
 }
 
 test(
-  "G4 scale latency budget: 20k transcriptManifest chunks + 5k dirsync files (Node baseline vs Pion)",
+  "G4 scale latency budget: 20k transcriptManifest chunks + 5k host-I/O tree (Node baseline vs Pion)",
   { skip: process.platform === "win32" ? "Unix-only scale harness" : false, timeout: 120_000 },
   async () => {
     const pionBin = resolvePionBinary();
