@@ -3981,3 +3981,54 @@ test "should_retry_connect_event_on_peer_stopped_predicate" {
   assert_true(!should_retry_connect_event_on_peer_stopped(login_ev, "station stopping"), "loginCode never retries")
   assert_true(!should_retry_connect_event_on_peer_stopped(msg_ev, "peer request timed out"), "timeout does not retry")
 }
+
+test "overage notice helpers deduplicate within window and reset after account switch or new window" {
+  let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cx-overage\",\"name\":\"jiachen@cue.surf\"}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("json_parse failed: " + e)
+  }
+  assert_str_eq(profile_display_name_from_config(cfg, "cx-overage"), "jiachen@cue.surf")
+  assert_str_eq(profile_display_name_from_config(cfg, "unknown-id"), "unknown-id")
+
+  let mk_turn = fn(pid : String, started_at : Int64) -> Map[String, base_codec::Json] {
+    let m : Map[String, base_codec::Json] = Map::new()
+    m.set("profile", base_codec::json_str(pid))
+    m.set("started_at", sql_db::int64_to_json(started_at))
+    m
+  }
+  let mk_entry = fn(ak : String, pid : String, txt : String, change : String) -> Map[String, base_codec::Json] {
+    let m : Map[String, base_codec::Json] = Map::new()
+    m.set("author_kind", base_codec::json_str(ak))
+    if pid.length() > 0 {
+      m.set("profile", base_codec::json_str(pid))
+    }
+    m.set("text", base_codec::json_str(txt))
+    if change.length() > 0 {
+      m.set("change", base_codec::json_str(change))
+    }
+    m
+  }
+
+  assert_true(!overage_notice_found_in_entries([], ["cx-overage"]), "initially false")
+  let notice_entry = mk_entry("ember", "cx-overage", "账号「jiachen@cue.surf」已开始使用积分，当前剩余 60,822.81 积分", "")
+  assert_true(overage_notice_found_in_entries([notice_entry], ["cx-overage"]), "true within same overage window")
+
+  // Failure notice starting with ⚠️ does NOT count as overage notice.
+  let fail_entry = mk_entry("ember", "cx-overage", "⚠️ 账号额度已用尽", "")
+  assert_true(!overage_notice_found_in_entries([fail_entry], ["cx-overage"]), "warning notice ignored")
+
+  // Intervening RunChange onto/off another profile (newest first) resets suppression.
+  let switch_back = mk_entry(
+    "ember",
+    "",
+    "已切换账号：haowen@cue.surf → jiachen@cue.surf",
+    "{\"was\":{\"profile\":\"cx-other\"},\"now\":{\"profile\":\"cx-overage\"}}",
+  )
+  assert_true(!overage_notice_found_in_entries([switch_back, notice_entry], ["cx-overage"]), "RunChange from another profile resets suppression")
+
+  // Intervening turn on another profile advances cutoff past that turn's started_at, while capping at a same-ms failover turn.
+  let turns = [mk_turn("cx-overage", 3000L), mk_turn("cx-other", 2500L), mk_turn("cx-overage", 1500L)]
+  assert_true(overage_notice_cutoff_ms(turns, ["cx-overage"], 1000L) == 2501L, "cutoff advances to 2501L after other profile turn")
+  assert_true(overage_notice_cutoff_ms([mk_turn("cx-overage", 2500L), mk_turn("cx-other", 2500L)], ["cx-overage"], 1000L) == 2500L, "same-ms failover caps cutoff at 2500L")
+  assert_true(overage_notice_cutoff_ms(turns, ["cx-overage"], 4000L) == 4000L, "new window since_ms > turn keeps since_ms")
+}

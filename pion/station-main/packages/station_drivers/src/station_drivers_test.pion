@@ -1887,4 +1887,20 @@ test "subscription overage credits keep 100% window usable after included subscr
     Ok(picked) => expect(picked.id == "cx-overage", "overage subscription beats API key when other subscription is spent")
     Err(e) => panic(e)
   }
+
+  expect(format_credits_decimal("60822.8163200000") == "60,822.81", "format_credits_decimal truncates to 2 decimals with commas")
+  expect(format_credits_decimal("59100.5000") == "59,100.5", "format_credits_decimal strips trailing zero")
+  expect(format_credits_decimal("2500.00") == "2,500", "format_credits_decimal strips .00")
+  expect(extract_cu_amount("2500 CU") == Some("2500"), "extract_cu_amount parses CU suffix")
+  expect(extract_cu_amount("60822.82") == None, "extract_cu_amount ignores plain numbers")
+
+  let stored_q = parse_stored_profile_quota("{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":1796558113000,\"minutes\":10080}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"60822.81632\"},\"checkedAt\":1795953688349}")
+  match overage_window_since_ms(stored_q, 1795954000000L) {
+    Some((ek, since, cred)) => {
+      expect(ek == "1796558113000", "epoch key matches resetsAt ms")
+      expect(since == 1795953313000L, "since_ms equals resetsAt - 7d")
+      expect(cred.balance == Some("60822.81632"), "credits balance preserved")
+    }
+    None => panic("expected active overage window")
+  }
 }

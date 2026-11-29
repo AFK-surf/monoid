@@ -336,6 +336,67 @@ export function isExternalFailure(words: string, profileAction?: string | null):
   return false;
 }
 
+const OVERAGE_NOTICES: { match: RegExp; words: (m: RegExpExecArray) => string; short: (m: RegExpExecArray) => string }[] = [
+  {
+    match: /^账号「(.+)」已开始使用积分，当前剩余 (.+)$/u,
+    words: (m) => `「${m[1]!}」已开始使用积分 · 剩余 ${m[2]!}`,
+    short: (m) => `已开始使用积分 · 剩余 ${m[2]!}`,
+  },
+  {
+    match: /^账号「(.+)」已开始使用积分（不限额）$/u,
+    words: (m) => `「${m[1]!}」已开始使用积分（不限额）`,
+    short: () => "已开始使用积分（不限额）",
+  },
+  {
+    match: /^帳號「(.+)」已開始使用點數，目前剩餘 (.+)$/u,
+    words: (m) => `「${m[1]!}」已開始使用點數 · 剩餘 ${m[2]!}`,
+    short: (m) => `已開始使用點數 · 剩餘 ${m[2]!}`,
+  },
+  {
+    match: /^帳號「(.+)」已開始使用點數（不限額）$/u,
+    words: (m) => `「${m[1]!}」已開始使用點數（不限額）`,
+    short: () => "已開始使用點數（不限額）",
+  },
+  {
+    match: /^Account “(.+)” is now using credits \((.+) remaining\)$/u,
+    words: (m) => `“${m[1]!}” · using credits (${m[2]!.replace(/\s+credits$/u, "")} left)`,
+    short: (m) => `Using credits (${m[2]!.replace(/\s+credits$/u, "")} left)`,
+  },
+  {
+    match: /^Account “(.+)” is now using credits \(unlimited\)$/u,
+    words: (m) => `“${m[1]!}” · using credits (unlimited)`,
+    short: () => "Using credits (unlimited)",
+  },
+  {
+    match: /^アカウント「(.+)」でクレジットの使用を開始しました（残り (.+)）$/u,
+    words: (m) => `「${m[1]!}」クレジット使用開始 · 残り ${m[2]!}`,
+    short: (m) => `クレジット使用開始 · 残り ${m[2]!}`,
+  },
+  {
+    match: /^アカウント「(.+)」でクレジットの使用を開始しました（無制限）$/u,
+    words: (m) => `「${m[1]!}」クレジット使用開始（無制限）`,
+    short: () => "クレジット使用開始（無制限）",
+  },
+  {
+    match: /^계정 "(.+)"에서 크레딧 사용을 시작했습니다 \(잔액 (.+)\)$/u,
+    words: (m) => `"${m[1]!}" 크레딧 사용 시작 · 잔액 ${m[2]!}`,
+    short: (m) => `크레딧 사용 시작 · 잔액 ${m[2]!}`,
+  },
+  {
+    match: /^계정 "(.+)"에서 크레딧 사용을 시작했습니다 \(무제한\)$/u,
+    words: (m) => `"${m[1]!}" 크레딧 사용 시작 (무제한)`,
+    short: () => "크레딧 사용 시작 (무제한)",
+  },
+];
+
+function overageNoticeOf(words: string): { words: string; short: string; lines: string[] } | null {
+  for (const entry of OVERAGE_NOTICES) {
+    const m = entry.match.exec(words);
+    if (m !== null) return { words: entry.words(m), short: entry.short(m), lines: [words] };
+  }
+  return null;
+}
+
 /** still.fail's notice as a chat shows it: a line of the UI, not prose. The station begins its failures with ⚠️ (Slack
  * shows it so): `failed`, the mark left out of `words`; no 。 at its end (stations before 2026-09-30 wrote them as
  * sentences). One about a profile (`profiled`): one the station says what to do of (PROFILE_ACTIONS) says what went
@@ -343,14 +404,19 @@ export function isExternalFailure(words: string, profileAction?: string | null):
  * page; another, where what went wrong begins in `words`, after its ： (or ": "), which links to that page. A failure
  * the station says what failed said of under it (a code block after its first paragraph, 2026-11-03): that apart, as
  * `detail`, shown when the notice is opened. */
-export function noticeOf(text: string, profiled: boolean, profileName?: string | null): { failed: boolean; words: string; linkAt?: number; profileAction?: string; detail?: string } {
+export function noticeOf(text: string, profiled: boolean, profileName?: string | null): { failed: boolean; words: string; short?: string; lines?: string[]; linkAt?: number; profileAction?: string; detail?: string } {
   const mark = /^⚠️\s*/u.exec(text);
   const all = mark ? text.slice(mark[0].length) : text;
   const block = /\n\n```\n([\s\S]*?)\n?```\s*$/u.exec(all);
   const words = (block ? all.slice(0, block.index) : all).replace(/。\s*$/u, "");
-  const out: { failed: boolean; words: string; linkAt?: number; profileAction?: string; detail?: string } = { failed: mark !== null, words };
-  const known = profiled ? PROFILE_ACTIONS.find((a) => a.said.includes(words)) : undefined;
-  if (known !== undefined) {
+  const out: { failed: boolean; words: string; short?: string; lines?: string[]; linkAt?: number; profileAction?: string; detail?: string } = { failed: mark !== null, words };
+  const overage = !out.failed ? overageNoticeOf(words) : null;
+  const known = profiled && overage === null ? PROFILE_ACTIONS.find((a) => a.said.includes(words)) : undefined;
+  if (overage !== null) {
+    out.words = overage.words;
+    out.short = overage.short;
+    out.lines = overage.lines;
+  } else if (known !== undefined) {
     out.words = known.words(profileName ? profileName : null);
     out.profileAction = known.action;
   } else if (profiled) {

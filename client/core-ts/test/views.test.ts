@@ -4624,6 +4624,24 @@ test("still.fail's notice is shown as a line: a failure's mark taken off, no clo
   assert.deepEqual(noticeOf("已切换模型", false), { failed: false, words: "已切换模型" });
   assert.deepEqual(noticeOf("⚠️ 登录 Work 失败：令牌过期。 ", true), { failed: true, words: "登录 Work 失败：令牌过期", linkAt: 11 });
   assert.deepEqual(noticeOf("登录失败", true), { failed: false, words: "登录失败" });
+  assert.deepEqual(
+    noticeOf("账号「jiachen@cue.surf」已开始使用积分，当前剩余 60,822.81 积分", true, "jiachen@cue.surf"),
+    {
+      failed: false,
+      words: "「jiachen@cue.surf」已开始使用积分 · 剩余 60,822.81 积分",
+      short: "已开始使用积分 · 剩余 60,822.81 积分",
+      lines: ["账号「jiachen@cue.surf」已开始使用积分，当前剩余 60,822.81 积分"],
+    },
+  );
+  assert.deepEqual(
+    noticeOf("Account “jiachen@cue.surf” is now using credits (60,822.81 credits remaining)", true, "jiachen@cue.surf"),
+    {
+      failed: false,
+      words: "“jiachen@cue.surf” · using credits (60,822.81 left)",
+      short: "Using credits (60,822.81 left)",
+      lines: ["Account “jiachen@cue.surf” is now using credits (60,822.81 credits remaining)"],
+    },
+  );
   // What failed said, under what it means: apart, shown when opened.
   assert.deepEqual(noticeOf("⚠️ 模型服务拒绝了请求（403），未说明原因\n\n```\nunexpected status 403 Forbidden: Unknown error\n```", false), { failed: true, words: "模型服务拒绝了请求（403），未说明原因", detail: "unexpected status 403 Forbidden: Unknown error" });
   // English ones link after their ": " too.
