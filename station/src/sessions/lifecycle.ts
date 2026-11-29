@@ -6,8 +6,9 @@ import { modelSpeed, type ModelSpeed } from "../../../client/core-ts/src/model-s
 import { latest as latestNote } from "../agents/migrations.ts";
 import { COPY as PRESET_COPY_FILE, NoPreset, type PresetCopy, keepCopy, presetRefusal } from "./presets.ts";
 import { createHash } from "node:crypto";
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { cloneFile } from "../ops/clone.ts";
 import { DISK_LOW_BYTES } from "../ops/disk.ts";
 import { PlaceRefused } from "../ops/places.ts";
 import { log } from "../ops/log.ts";
@@ -1548,7 +1549,7 @@ async function copyTranscript(roots: Roots, session: MachineSession, shared: str
     const to = join(shared, under(from));
     await mkdir(dirname(to), { recursive: true });
     const partial = to.replace(/\.jsonl$/, "") + ".jsonl.part";
-    await copyFile(from, partial);
+    await cloneFile(from, partial);
     await rename(partial, to);
   }
   return join(shared, under(session.path));

@@ -31,6 +31,7 @@ fn test_noop_fs() -> station_jobs::FsPort {
     readlink: fn(_p : String) -> Option[String] { None },
     realpath: fn(_p : String) -> Option[String] { None },
     chmod: fn(_p : String, _m : Int) -> Bool { true },
+    clone_file: None,
     exists: fn(_p : String) -> Bool { false },
     now_ms: fn() -> Int64 { 1700000000000L },
   }

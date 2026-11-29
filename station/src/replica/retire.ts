@@ -39,8 +39,9 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { copyFile, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { cloneFile } from "../ops/clone.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { stopBytes } from "../mesh/files.ts";
 import type { Fibers } from "../ops/fibers.ts";
@@ -1833,7 +1834,7 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
     } catch (e) {
       failed++;
       // (its commits no remote has stay beside it, as a bundle git takes back: `git fetch <it>`)
-      if (g.bundle !== null) await copyFile(join(from, g.bundle), `${dir}.carried.bundle`).catch(() => {});
+      if (g.bundle !== null) await cloneFile(join(from, g.bundle), `${dir}.carried.bundle`).catch(() => {});
       log.warn("retire", "a checkout not made again by git: its files are there", { dir, error: (e as Error).message });
     }
   }

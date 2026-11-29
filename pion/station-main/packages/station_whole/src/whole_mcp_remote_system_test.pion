@@ -181,6 +181,7 @@ fn rs_test_fs_with_symlink(now_ms : () -> Int64) -> (station_jobs::FsPort, Map[S
     readlink: fn(_p : String) -> Option[String] { None },
     realpath: fn(p : String) -> Option[String] { Some(p) },
     chmod: fn(_p : String, _m : Int) -> Bool { true },
+    clone_file: None,
     exists: fn(p : String) -> Bool { files.contains(p) || kinds.contains(p) },
     now_ms: now_ms,
   }

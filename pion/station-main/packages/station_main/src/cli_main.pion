@@ -899,6 +899,12 @@ fn build_production_cli_ports(
   let same_vol_fn = Some(fn(a : String, b : String) -> Bool {
     station_sys::same_cloneable_volume(a, b)
   })
+  let clone_file_fn = Some(fn(src : String, dst : String, excl : Bool) -> Result[Unit, String] {
+    match station_sys::clone_file(src, dst, excl) {
+      Ok(_) => Ok(())
+      Err(rc) => Err("clone_file failed: rc=" + rc.to_string())
+    }
+  })
   let clone_tree_fn = Some(fn(src : String, dst : String) -> Result[Unit, String] {
     match station_sys::clone_tree(src, dst) {
       Ok(_) => Ok(())
@@ -939,6 +945,7 @@ fn build_production_cli_ports(
     caller_cwd: caller_cwd,
     run_git: run_git_fn,
     same_cloneable_volume: same_vol_fn,
+    clone_file: clone_file_fn,
     clone_tree: clone_tree_fn,
     is_executable: Some(station_sys::is_executable),
   }

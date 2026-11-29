@@ -71,6 +71,7 @@ pub struct FsPort {
   pub readlink : (String) -> Option[String]
   pub realpath : (String) -> Option[String]
   pub chmod : (String, Int) -> Bool
+  pub clone_file : Option[(String, String, Bool) -> Result[Bool, Int]]
   pub exists : (String) -> Bool
   pub now_ms : () -> Int64
 }
@@ -483,6 +484,7 @@ pub fn sys_fs(sep : String = "/") -> FsPort {
     chmod: fn(p : String, mode : Int) -> Bool {
       station_sys::chmod(p, mode)
     },
+    clone_file: Some(station_sys::clone_file),
     exists: fn(p : String) -> Bool {
       match stat_fn(p) {
         Some(_) => true
@@ -526,6 +528,7 @@ pub fn world_fs(world : World, sep : String = "/") -> FsPort {
     },
     realpath: base.realpath,
     chmod: base.chmod,
+    clone_file: base.clone_file,
     exists: base.exists,
     now_ms: fn() -> Int64 {
       clock_now_ms(world)

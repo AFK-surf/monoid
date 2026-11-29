@@ -104,6 +104,7 @@ pub struct CliPorts {
   pub caller_cwd : String
   pub run_git : Option[(String, Array[String], Option[Map[String, String]], Option[Bytes]) -> Result[GitExecResult, String]]
   pub same_cloneable_volume : Option[(String, String) -> Bool]
+  pub clone_file : Option[(String, String, Bool) -> Result[Unit, String]]
   pub clone_tree : Option[(String, String) -> Result[Unit, String]]
   pub is_executable : Option[(String) -> Bool]
 }

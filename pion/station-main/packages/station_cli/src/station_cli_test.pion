@@ -129,6 +129,7 @@ fn make_test_ports(
     caller_cwd: "/work",
     run_git: None,
     same_cloneable_volume: None,
+    clone_file: None,
     clone_tree: None,
     is_executable: None,
   }
@@ -1301,11 +1302,34 @@ test "worktree: parse_worktree_args handles -C, single worktree token, flags, an
     }
     None => panic("expected fast_path for -Bfeat/y")
   }
-  // Mutually exclusive flags, empty branch name, option-like commitish, 0-flag DWIM, and unknown flags bypass CoW.
+  // 0-flag `worktree add <path> [<commit-ish>]` enters `Checkout` mode; mutually exclusive, empty branch, option-like commitish, and unknown flags bypass CoW.
   assert_true(parse_worktree_args(["worktree", "add", "--detach", "-b", "feat/x", "wt"], "/caller", env).fast_path is None)
   assert_true(parse_worktree_args(["worktree", "add", "-b", "", "wt"], "/caller", env).fast_path is None)
   assert_true(parse_worktree_args(["worktree", "add", "-b", "feat/x", "wt", "-bad"], "/caller", env).fast_path is None)
-  assert_true(parse_worktree_args(["worktree", "add", "wt-dwim"], "/caller", env).fast_path is None)
+  match parse_worktree_args(["worktree", "add", "wt-dwim"], "/caller", env).fast_path {
+    Some(fp_co) => {
+      assert_eq(fp_co.abs_path, "/caller/wt-dwim")
+      assert_eq(fp_co.commitish, "HEAD")
+      assert_true(!fp_co.explicit_commitish)
+      match fp_co.mode {
+        WorktreeAddMode::Checkout => ()
+        _ => panic("expected Checkout mode for 1-arg worktree add")
+      }
+    }
+    None => panic("expected fast_path for 1-arg worktree add")
+  }
+  match parse_worktree_args(["worktree", "add", "wt-co", "feat/existing"], "/caller", env).fast_path {
+    Some(fp_co2) => {
+      assert_eq(fp_co2.abs_path, "/caller/wt-co")
+      assert_eq(fp_co2.commitish, "feat/existing")
+      assert_true(fp_co2.explicit_commitish)
+      match fp_co2.mode {
+        WorktreeAddMode::Checkout => ()
+        _ => panic("expected Checkout mode for 2-arg worktree add")
+      }
+    }
+    None => panic("expected fast_path for 2-arg worktree add")
+  }
   assert_true(parse_worktree_args(["worktree", "add", "--orphan", "feat/o", "wt"], "/caller", env).fast_path is None)
   let p_list = parse_worktree_args(["worktree", "list"], "/caller", env)
   assert_true(p_list.fast_path is None)
@@ -1799,4 +1823,118 @@ test "worktree: -b/-B CoW normalization, Step A original commitish, TOCTOU fallb
   }
   assert_true(saw_drift_wt_rm && !deleted_drift_ref)
   fail_checkout[0] = false
+
+  // 4) 0-flag `Checkout` mode + `clone_file` on `.git/index`:
+  //    a) Existing local branch checks out via CoW and NEVER runs `update-ref -d` if Step C fails!
+  let cloned_files : Array[(String, String, Bool)] = []
+  let sym_head_ref : Array[Option[String]] = [Some("refs/heads/feat/pre-existing")]
+  let dwim_oid : Array[Option[String]] = [None]
+  let co_ports = CliPorts::{
+    ..ports,
+    clone_file: Some(fn(src : String, dst : String, excl : Bool) -> Result[Unit, String] {
+      cloned_files.push((src, dst, excl))
+      match (base_ports.fs.read_bytes)(src) {
+        Ok(b) => match (base_ports.fs.write_bytes)(dst, b, 420) {
+          Ok(_) => Ok(())
+          Err(e) => Err(station_ops::fs_err_msg(e))
+        }
+        Err(e) => Err(station_ops::fs_err_msg(e))
+      }
+    }),
+    run_git: Some(
+      fn(
+        _cwd : String,
+        args : Array[String],
+        _extra : Option[Map[String, String]],
+        _stdin : Option[Bytes],
+      ) -> Result[GitExecResult, String] {
+        let joined = cli_join(args, " ")
+        seen_cmds.push(joined)
+        if joined.contains("--git-common-dir") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("symbolic-ref -q HEAD") {
+          return match sym_head_ref[0] {
+            Some(sr) => Ok(GitExecResult::{ exit_code: 0, stdout: (sr + "\n").to_bytes(), stderr: Bytes::new(0) })
+            None => Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+          }
+        }
+        if joined.contains("for-each-ref") {
+          return match dwim_oid[0] {
+            Some(ro) => Ok(GitExecResult::{
+              exit_code: 0,
+              stdout: ("refs/remotes/origin/feat/rem\t" + ro + "\n").to_bytes(),
+              stderr: Bytes::new(0),
+            })
+            None => Ok(GitExecResult::{ exit_code: 0, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+          }
+        }
+        if joined.contains("refs/remotes/origin/feat/rem^{commit}") {
+          return match dwim_oid[0] {
+            Some(ro) => Ok(GitExecResult::{ exit_code: 0, stdout: (ro + "\n").to_bytes(), stderr: Bytes::new(0) })
+            None => Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+          }
+        }
+        if joined.contains("refs/heads/feat/pre-existing^{commit}") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: (oid1 + "\n").to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("refs/heads/") && joined.contains("--verify") {
+          return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+        }
+        if joined.contains("feat/rem^{commit}") {
+          return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+        }
+        if joined.contains("--verify") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: (oid1 + "\n").to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("config --type=bool --get worktree.guessRemote") || joined.contains("config --get") || joined.contains("config --get-regexp") {
+          return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+        }
+        if joined.contains("var GIT_ATTR_") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("--absolute-git-dir") {
+          return Ok(GitExecResult::{ exit_code: 0, stdout: "/repo/.git/worktrees/wt1\n".to_bytes(), stderr: Bytes::new(0) })
+        }
+        if joined.contains("reset --hard -q") && fail_reset[0] {
+          return Ok(GitExecResult::{ exit_code: 128, stdout: Bytes::new(0), stderr: "reset failed\n".to_bytes() })
+        }
+        Ok(GitExecResult::{ exit_code: 0, stdout: Bytes::new(0), stderr: Bytes::new(0) })
+      },
+    ),
+  }
+
+  seen_cmds.clear()
+  let o_co_ok = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "wt_co1", "feat/pre-existing"], empty_env(), co_ports)
+  assert_eq(o_co_ok.result.exit_code, 0)
+  assert_true(o_co_ok.used_cow)
+  assert_true(cloned_files.length() >= 1)
+
+  // Reset failure on pre-existing branch MUST NOT delete `refs/heads/feat/pre-existing`!
+  seen_cmds.clear()
+  fail_reset[0] = true
+  let o_co_ex_fail = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "wt_co_ex_fail", "feat/pre-existing"], empty_env(), co_ports)
+  assert_eq(o_co_ex_fail.result.exit_code, 128)
+  let mut deleted_pre_existing = false
+  for i in 0..<seen_cmds.length() {
+    if seen_cmds[i].contains("update-ref -d") {
+      deleted_pre_existing = true
+    }
+  }
+  assert_true(!deleted_pre_existing)
+
+  // Reset failure on newly DWIM-created `feat/rem` DOES roll back `refs/heads/feat/rem`!
+  seen_cmds.clear()
+  dwim_oid[0] = Some(oid1)
+  sym_head_ref[0] = Some("refs/heads/feat/rem")
+  let o_co_dwim_fail = run_worktree_cow_detailed(["-C", "/repo", "worktree", "add", "wt_co_dwim_fail", "feat/rem"], empty_env(), co_ports)
+  assert_eq(o_co_dwim_fail.result.exit_code, 128)
+  let mut deleted_dwim_new = false
+  for i in 0..<seen_cmds.length() {
+    if seen_cmds[i].contains("update-ref -d refs/heads/feat/rem " + oid1) {
+      deleted_dwim_new = true
+    }
+  }
+  assert_true(deleted_dwim_new)
+  fail_reset[0] = false
 }

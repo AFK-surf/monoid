@@ -301,6 +301,7 @@ test "wave17c2 AsyncUpkeepRunner discovers multi-level shared clone repos, enfor
     realpath: fn(p : String) -> Option[String] { Some(p) },
     readlink: fn(_p : String) -> Option[String] { None },
     chmod: fn(_p : String, _m : Int) -> Bool { true },
+    clone_file: None,
     exists: fn(p : String) -> Bool { dir_paths.contains(p) },
     now_ms: fn() -> Int64 { 1000L },
   }
