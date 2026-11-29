@@ -185,6 +185,8 @@ struct System {
     admin: Entrance,
     /// Engine label recorded when `spawn()` last resolved `station_of` (avoids re-invoking `station_of` in logs).
     last_engine: Cell<&'static str>,
+    /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to Node.
+    breaker_tripped: Cell<bool>,
 }
 
 impl Os for System {
@@ -199,8 +201,12 @@ impl Os for System {
         let name = format!(r"\\.\pipe\stillfail-launcher-{}-{}", std::process::id(), self.next);
         let pipe = Pipe::create(&name, &self.security).map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?;
         let app = &self.options.app;
-        let resolved = crate::station_of(app, &self.options.data, crate::Invocation::Run)
-            .map_err(io::Error::other)?;
+        let resolved = if self.breaker_tripped.get() {
+            crate::station(app)
+        } else {
+            crate::station_of(app, &self.options.data, crate::Invocation::Run)
+                .map_err(io::Error::other)?
+        };
         self.last_engine.set(resolved.engine_label());
         let mut command = resolved.command();
         // Node listens where it may (127.0.0.1, any port) and says where once it serves; the launcher's ports, which
@@ -247,6 +253,18 @@ impl Os for System {
 
     fn engine_label(&self) -> &'static str {
         self.last_engine.get()
+    }
+
+    fn pion_status(&self) -> data::PionStatus {
+        crate::pion_status(&self.options.app, &self.options.data)
+    }
+
+    fn on_pion_breaker_tripped(&mut self, _record: &data::EngineCircuitBreakerRecord) {
+        self.breaker_tripped.set(true);
+    }
+
+    fn on_pion_breaker_reset(&mut self) {
+        self.breaker_tripped.set(false);
     }
 
     fn route(&mut self, name: &str, port: Option<u16>) {
@@ -520,7 +538,7 @@ pub fn run(mut options: Options) -> i32 {
     // (a renewed-to left by a launcher before this start names none of this one's)
     let _ = std::fs::remove_file(run.join(RENEWED_TO));
     let own = hash_of(&options.app.join(LAUNCHER_IN_APP));
-    let system = System { options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node") };
+    let system = System { options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.start();
     serve(&mut station)
@@ -592,7 +610,7 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
     let Taken { from, ports, mcp, admin, node, said, version, served, heartbeats } = taken;
     log::info(&format!("this launcher takes the place of launcher {from}"));
     let pid = node.pid;
-    let system = System { options, security, tx, rx, deferred: VecDeque::new(), lock, own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node") };
+    let system = System { options, security, tx, rx, deferred: VecDeque::new(), lock, own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.renewed_from(from);
     station.adopt(node, version, served, heartbeats);

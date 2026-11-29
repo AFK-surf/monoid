@@ -68,11 +68,18 @@ pub fn lock(path: &Path) -> Result<Option<File>> {
     }
 }
 
-/// Writes `text` to `path` whole (a reader never sees half of it).
+/// Writes `text` to `path` whole (a reader never sees half of it). Cleans up the temporary file on error.
 pub fn write_whole(path: &Path, text: &str) -> Result<()> {
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    if let Err(err) = std::fs::write(&tmp, text) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// run/station.json's line, its fields in the Rust station's order (the installer reads it with sed). `handoff` stays 1:
@@ -219,6 +226,19 @@ pub const ENGINE_BREAKER_FILE: &str = "engine-circuit-breaker.json";
 pub struct PionIdentity {
     pub version: String,
     pub stamp: Option<String>,
+}
+
+/// Three-state status of `stillfail-station-pion` for G6 circuit breaker reconciliation.
+/// Distinguishes an explicit non-Pion configuration from a transient config read or binary probe failure
+/// so transient errors never clear a persisted circuit breaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PionStatus {
+    /// Configured engine is `"pion"` and the binary was probed successfully.
+    Pion(PionIdentity),
+    /// Configured engine is explicitly non-`"pion"` (`"node"`, `"moonbit"`, or `"engine"` omitted).
+    ConfiguredNonPion,
+    /// Config could not be read cleanly or the Pion binary could not be probed right now; never clears breaker.
+    Unavailable,
 }
 
 /// One abnormal Pion crash recorded in the circuit breaker's sliding window.
@@ -474,6 +494,21 @@ mod tests {
         assert!(clear_engine_circuit_breaker(&dir));
         assert!(!clear_engine_circuit_breaker(&dir));
         assert_eq!(read_engine_circuit_breaker(&dir), None);
+
+        // Corrupt or incomplete JSON is ignored gracefully (returns None).
+        std::fs::write(dir.join(ENGINE_BREAKER_FILE), "{not valid json").unwrap();
+        assert_eq!(read_engine_circuit_breaker(&dir), None);
+        std::fs::write(dir.join(ENGINE_BREAKER_FILE), r#"{"trippedAtMs":1}"#).unwrap();
+        assert_eq!(read_engine_circuit_breaker(&dir), None);
+        let _ = clear_engine_circuit_breaker(&dir);
+
+        // write_whole failure cleans up its tmp-<pid> file.
+        let blocked = dir.join(ENGINE_BREAKER_FILE);
+        std::fs::create_dir_all(&blocked).unwrap();
+        assert!(write_engine_circuit_breaker(&dir, &record).is_err());
+        let tmp = blocked.with_extension(format!("tmp-{}", std::process::id()));
+        assert!(!tmp.exists(), "write_whole must clean up tmp file on failure");
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

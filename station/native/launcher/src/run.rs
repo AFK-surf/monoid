@@ -302,8 +302,8 @@ impl Os for System {
         self.last_engine.get()
     }
 
-    fn pion_identity(&self) -> Option<data::PionIdentity> {
-        crate::pion_identity(&self.options.app, &self.options.data)
+    fn pion_status(&self) -> data::PionStatus {
+        crate::pion_status(&self.options.app, &self.options.data)
     }
 
     fn on_pion_breaker_tripped(&mut self, _record: &data::EngineCircuitBreakerRecord) {

@@ -417,13 +417,13 @@ pub fn station_of(app: &Path, data: &Path, invocation: Invocation<'_>) -> Result
     )
 }
 
-/// Returns the active `stillfail-station-pion` identity (`--version` + file stamp) when the configured engine
-/// is `"pion"` and the binary is usable; returns `None` when configured for `"node"` or when probing fails.
-#[cfg_attr(windows, allow(dead_code))]
-pub fn pion_identity(app: &Path, data: &Path) -> Option<data::PionIdentity> {
+/// Returns the three-state status of `stillfail-station-pion` (`Pion(id)` / `ConfiguredNonPion` / `Unavailable`)
+/// for G6 circuit breaker reconciliation. Transient config read errors or probe failures return `Unavailable`
+/// so an already-tripped breaker is never cleared accidentally.
+pub fn pion_status(app: &Path, data: &Path) -> data::PionStatus {
     let env_engine = std::env::var_os(STATION_ENGINE_VAR);
     let env_pion = std::env::var_os(STATION_PION_VAR);
-    pion_identity_with_now(
+    pion_status_with_now(
         app,
         data,
         env_engine.as_deref(),
@@ -434,8 +434,7 @@ pub fn pion_identity(app: &Path, data: &Path) -> Option<data::PionIdentity> {
     )
 }
 
-#[cfg_attr(windows, allow(dead_code))]
-fn pion_identity_with_now(
+fn pion_status_with_now(
     app: &Path,
     data: &Path,
     env_engine: Option<&OsStr>,
@@ -443,7 +442,7 @@ fn pion_identity_with_now(
     probe_within: Duration,
     timeout_cooldown: Duration,
     now: Instant,
-) -> Option<data::PionIdentity> {
+) -> data::PionStatus {
     let env_choice = env_engine
         .and_then(OsStr::to_str)
         .map(|s| s.trim().to_ascii_lowercase())
@@ -451,17 +450,26 @@ fn pion_identity_with_now(
     let requested = if let Some(engine) = env_choice {
         engine
     } else {
-        data::read_engine(data).ok().flatten().unwrap_or_else(|| "node".to_string())
+        match data::read_engine(data) {
+            Ok(Some(engine)) => engine,
+            Ok(None) => return data::PionStatus::ConfiguredNonPion,
+            Err(_) => return data::PionStatus::Unavailable,
+        }
     };
     if requested != "pion" {
-        return None;
+        return data::PionStatus::ConfiguredNonPion;
     }
     let pion_path = env_pion
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| app.join(PION_STATION_IN_APP));
-    let (caps, stamp_key) = probe_station_pion_caps_at(&pion_path, probe_within, timeout_cooldown, now).ok()?;
-    Some(data::PionIdentity { version: caps.version, stamp: Some(stamp_key) })
+    match probe_station_pion_caps_at(&pion_path, probe_within, timeout_cooldown, now) {
+        Ok((caps, stamp_key)) => data::PionStatus::Pion(data::PionIdentity {
+            version: caps.version,
+            stamp: Some(stamp_key),
+        }),
+        Err(_) => data::PionStatus::Unavailable,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -481,23 +489,27 @@ fn station_of_with_now(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
 
-    let requested = if let Some(engine) = env_choice {
-        engine
+    let (requested, explicit_non_pion) = if let Some(engine) = env_choice {
+        let is_non_pion = engine != "pion";
+        (engine, is_non_pion)
     } else {
         match data::read_engine(data) {
-            Ok(Some(engine)) => engine,
-            Ok(None) => "node".to_string(),
+            Ok(Some(engine)) => {
+                let is_non_pion = engine != "pion";
+                (engine, is_non_pion)
+            }
+            Ok(None) => ("node".to_string(), true),
             Err(err) => {
                 if strict {
                     return Err(format!("could not read engine from config.json: {err}"));
                 }
                 log::warn(&format!("could not read engine from config.json ({err}); falling back to Node"));
-                "node".to_string()
+                ("node".to_string(), false)
             }
         }
     };
 
-    if matches!(invocation, Invocation::Run) && requested != "pion" {
+    if matches!(invocation, Invocation::Run) && explicit_non_pion {
         let run = data.join("run");
         if run.join(data::ENGINE_BREAKER_FILE).exists() && data::clear_engine_circuit_breaker(&run) {
             log::info(&format!("station engine configured as '{requested}'; cleared persisted pion circuit breaker"));
@@ -1089,7 +1101,10 @@ pub(crate) mod tests {
 
         let pion = dir.join(PION_STATION_IN_APP);
         write_fake_pion(&pion, "stillfail-station-pion 0.1.0 roles:whole commands:status");
-        let id = pion_identity_with_now(&dir, &data, None, None, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()).unwrap();
+        let id = match pion_status_with_now(&dir, &data, None, None, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()) {
+            data::PionStatus::Pion(id) => id,
+            other => panic!("expected PionStatus::Pion, got {other:?}"),
+        };
         assert_eq!(id.version, "0.1.0");
         assert!(id.stamp.is_some());
 
@@ -1108,6 +1123,17 @@ pub(crate) mod tests {
         };
         data::write_engine_circuit_breaker(&run, &record).unwrap();
 
+        // Corrupt config.json returns Unavailable and MUST NOT clear the persisted breaker.
+        std::fs::write(data.join("config.json"), "{broken json").unwrap();
+        assert_eq!(
+            pion_status_with_now(&dir, &data, None, None, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()),
+            data::PionStatus::Unavailable
+        );
+        let st = station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.engine_label(), "Node");
+        assert!(data::read_engine_circuit_breaker(&run).is_some(), "corrupt config.json must not clear persisted breaker");
+        std::fs::write(data.join("config.json"), r#"{"engine":"pion"}"#).unwrap();
+
         // While tripped on same version+stamp, Invocation::Run stays on Node.
         let st = station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();
         assert_eq!(st.engine_label(), "Node");
@@ -1120,7 +1146,10 @@ pub(crate) mod tests {
         assert_eq!(data::read_engine_circuit_breaker(&run), None, "upgrade must clear persisted breaker");
 
         // Re-trip on 0.2.0, then reconfigure config.json back to "node" -> clears persisted breaker.
-        let id2 = pion_identity_with_now(&dir, &data, None, None, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()).unwrap();
+        let id2 = match pion_status_with_now(&dir, &data, None, None, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()) {
+            data::PionStatus::Pion(id) => id,
+            other => panic!("expected PionStatus::Pion, got {other:?}"),
+        };
         let mut record2 = record;
         record2.pion_version = id2.version;
         record2.pion_stamp = id2.stamp;
