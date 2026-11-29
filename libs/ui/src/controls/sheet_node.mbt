@@ -960,11 +960,8 @@ fn sheet_node(
             let fb = foot_back(layer.drawn_at(), own)
             if float_t <= 0.001 {
               if is_ground {
-                let dh = if @signals.untracked(covered_by) is Some(_) {
-                  -reach.get()
-                } else {
-                  -(reach.get() - sheet_under) + dmax(0.0, -fb)
-                }
+                let cover = recede.shown(layer)
+                let dh = -(reach.get() - sheet_under * (1.0 - cover)) + dmax(0.0, -fb) * (1.0 - cover)
                 return { dx: 0.0, dy: 0.0, dw: 0.0, dh, corners: None }
               } else {
                 return @view.ground_as_laid

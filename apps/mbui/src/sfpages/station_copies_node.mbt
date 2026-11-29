@@ -24,10 +24,6 @@ let copies_key_words : @ui.TextStyle = @ui.text_style(size=Body, color=Fg, w=Ful
 let copies_test_ok : @ui.TextStyle = @ui.text_style(size=Meta, leading=L6, color=AccentText, w=Full)
 
 ///|
-// kept across runs: a value (no field of it changes)
-let copies_apply_bar : @ui.Style = @ui.css("w=Full gap=S2 pt=S2 align=AStart")
-
-///|
 /// Concise restore/status section shown on a station's 设置 tab when an empty station has restorable offers.
 fn station_copies_node(
   b : @view.View,
@@ -207,8 +203,86 @@ fn copies_s3_note(sv : Json?) -> String {
 }
 
 ///|
-/// Top-level 备份 page (`Route::Backup`): workspace-wide unified backup configuration (applying to all online stations
-/// with a shared generated recovery key) plus per-station rows leading to `Route::StationBackup(address)`.
+/// Format the note lines for an R2 / S3 target row on the workspace Backup page (bucket, station coverage, key fingerprint).
+fn copies_s3_workspace_note(sv : Json?, count : Int, total : Int, holder_names : Array[String]) -> String {
+  let lines : Array[String] = []
+  let bucket = text(sv, "bucket")
+  if bucket != "" {
+    lines.push(bucket)
+  }
+  if total >= 2 {
+    if count >= total {
+      lines.push(@sf.t("web-pages.backup.s3.allCovered", args=[("n", total.to_string())]))
+    } else if holder_names.length() > 0 && holder_names.length() <= 2 {
+      lines.push(
+        @sf.t(
+          "web-pages.backup.s3.partialNames",
+          args=[("names", holder_names.join(" · ")), ("count", count.to_string()), ("n", total.to_string())],
+        ),
+      )
+    } else {
+      lines.push(
+        @sf.t("web-pages.backup.s3.partialCount", args=[("count", count.to_string()), ("n", total.to_string())]),
+      )
+    }
+  }
+  let fp = text(sv, "keyFingerprint")
+  if fp != "" {
+    lines.push(@sf.t("web-pages.stations.copies.s3KeyFp", args=[("fp", fp)]))
+  }
+  lines.join("\n")
+}
+
+///|
+/// Stable deduplication key for an R2 / S3 target entry across stations.
+fn copies_s3_key(item : Json) -> String {
+  let id = text(Some(item), "id")
+  if id != "" {
+    id
+  } else {
+    text(Some(item), "name") + "/" + text(Some(item), "bucket") + "/" + text(Some(item), "endpoint")
+  }
+}
+
+///|
+/// Generate a shared client-side S3 target id matching `/^[a-z0-9_-]{1,32}$/` that does not collide with any
+/// existing target id across online stations (and varies across re-adds via wall clock + nonce), so multi-station
+/// adds with a user-supplied encryptionKey share one id without colliding with deleted targets on offline stations.
+fn copies_s3_new_id(entry : Json, existing_ids : Array[String], nonce : String) -> String {
+  let hex = "0123456789abcdef"
+  let seed = text(Some(entry), "name") +
+    "|" +
+    text(Some(entry), "endpoint") +
+    "|" +
+    text(Some(entry), "bucket") +
+    "|" +
+    text(Some(entry), "prefix") +
+    "|" +
+    nonce
+  let mut h : UInt = 2166136261U
+  for ch in seed {
+    h = (h ^ ch.to_uint()) * 16777619U
+  }
+  for attempt = 0; attempt < 256; attempt = attempt + 1 {
+    let mut v = h ^ (attempt.reinterpret_as_uint() * 2654435761U)
+    let buf = StringBuilder()
+    buf.write_string("s3_")
+    for _ in 0..<8 {
+      let nibble = (v & 15U).reinterpret_as_int()
+      buf.write_char(hex.get_char(nibble).unwrap())
+      v = v >> 4
+    }
+    let cand = buf.to_string()
+    if !existing_ids.contains(cand) {
+      return cand
+    }
+  }
+  "s3_" + existing_ids.length().to_string()
+}
+
+///|
+/// Top-level 备份 page (`Route::Backup`): status-first per-station rows (`各 Station`, with an explicit `批量设置`
+/// modal for multi-station policy changes) followed by the workspace `R2 / S3 对象存储` cloud backup section.
 pub fn backup_node(
   v : @view.View,
   core : Core,
@@ -231,438 +305,470 @@ pub fn backup_node(
     r == "owner" || r == "admin"
   }
   let station_copies = fn(address : String) -> Json? { @settings.station_part(core, here(), address, "copies") }
-  let online_targets = fn() -> Array[(String, String)] {
-    let out : Array[(String, String)] = []
+  let online_targets = fn() -> Array[(String, String, String, Json?)] {
+    let out : Array[(String, String, String, Json?)] = []
     for s in stations_list() {
       if flag(Some(s), "online") {
         let addr = text(Some(s), "station")
         let id = text(Some(s), "id")
-        if field(station_copies(addr), "backup") is Some(Object(_)) {
-          out.push((addr, if id != "" { id } else { addr }))
+        let name = text(Some(s), "name")
+        match field(station_copies(addr), "backup") {
+          Some(Object(_)) as bk => out.push((addr, if id != "" { id } else { addr }, if name != "" { name } else { addr }, bk))
+          _ => ()
         }
       }
     }
     out
   }
-  let first_backup = fn() -> Json? {
-    for s in stations_list() {
-      if flag(Some(s), "online") {
-        let addr = text(Some(s), "station")
-        match field(station_copies(addr), "backup") {
-          Some(Object(_)) as b => return b
-          _ => ()
+  let applying : @signals.Signal[Bool] = @signals.signal(false)
+  let s3_add_seq = Ref(0)
+  let any_has_upload = fn() -> Bool {
+    for t in online_targets() {
+      if copies_upload_of(t.3) is Some(_) {
+        return true
+      }
+    }
+    false
+  }
+  let unified_s3_items = fn() -> Array[(Json, Int, String, Array[String])] {
+    let out : Array[(Json, Int, String, Array[String])] = []
+    let idx_by_key : Map[String, Int] = Map([])
+    for t in online_targets() {
+      let seen_here : Map[String, Bool] = Map([])
+      for item in items(t.3, "s3") {
+        let k = copies_s3_key(item)
+        if seen_here.contains(k) {
+          continue
+        }
+        seen_here[k] = true
+        match idx_by_key.get(k) {
+          Some(i) => {
+            let names = out[i].3.copy()
+            names.push(t.2)
+            out[i] = (out[i].0, out[i].1 + 1, out[i].2, names)
+          }
+          None => {
+            idx_by_key[k] = out.length()
+            out.push((item, 1, t.0, [t.2]))
+          }
         }
       }
     }
-    None
+    out
   }
-  let init_backup = @signals.untracked(first_backup)
-  let seeded = @signals.signal(init_backup is Some(Object(_)))
-  let draft_mode = @signals.signal(
-    match init_backup {
-      Some(Object(_)) as b => copies_mode_of(b, false)
-      _ => "auto"
-    },
-  )
-  let draft_stations : @signals.Signal[Array[String]] = @signals.signal(
-    match init_backup {
-      Some(Object(_)) as b => copies_selected_ids(b)
-      _ => []
-    },
-  )
-  let draft_s3 : @signals.Signal[Array[Json]] = @signals.signal(
-    match init_backup {
-      Some(Object(_)) as b => items(b, "s3")
-      _ => []
-    },
-  )
-  let draft_upload = @signals.signal(
-    match copies_upload_of(init_backup) {
-      Some(n) => n
-      None => copies_upload_default
-    },
-  )
-  let applying : @signals.Signal[Bool] = @signals.signal(false)
-  let s3_dirty : @signals.Signal[Bool] = @signals.signal(false)
-  let next_draft_seq = Ref(1)
-  @sf.page_node(v, fn() { @sf.t("web-pages.backup.title") }, on_back~, frame~, said?, width?, fn() { ["about", "unified", "stations"] }, fn(b, key) {
-    match key {
-      "about" => @sf.page_note_node(b, fn() { @sf.t("web-pages.backup.description") })
-      "unified" =>
-        @sf.section_node(b, fn() { @sf.t("web-pages.backup.unified.title") }, fn(sec) {
-          sec.reacts(first_backup, fn(fb) {
-            if !seeded.untracked() {
-              match fb {
-                Some(Object(_)) as bk => {
-                  seeded.set(true)
-                  draft_mode.set(copies_mode_of(bk, false))
-                  draft_stations.set(copies_selected_ids(bk))
-                  draft_s3.set(items(bk, "s3"))
-                  match copies_upload_of(bk) {
-                    Some(n) => draft_upload.set(n)
-                    None => ()
-                  }
-                }
+  let apply_fields = fn(
+    targets : Array[(String, String, String, Json?)],
+    build_params : (String, String, Json?) -> Array[(String, Json)],
+  ) -> Unit {
+    if targets.is_empty() || applying.untracked() {
+      return
+    }
+    let total = @signals.untracked(stations_list).length()
+    let capable = @signals.untracked(online_targets).length()
+    let skipped = if total > capable { total - capable } else { 0 }
+    applying.set(true)
+    let ok_count = Ref(0)
+    let fail_count = Ref(0)
+    let first_err = Ref("")
+    fn run_step(idx : Int) -> Unit {
+      if idx >= targets.length() {
+        applying.set(false)
+        if fail_count.val > 0 {
+          (core.say)(
+            @sf.t(
+              "web-pages.backup.unified.failed",
+              args=[("n", fail_count.val.to_string()), ("error", first_err.val)],
+            ),
+          )
+        } else if skipped > 0 {
+          (core.say)(
+            @sf.t(
+              "web-pages.backup.unified.appliedPartial",
+              args=[("ok", ok_count.val.to_string()), ("skipped", skipped.to_string())],
+            ),
+          )
+        } else {
+          (core.say)(@sf.t("web-pages.backup.unified.applied", args=[("n", ok_count.val.to_string())]))
+        }
+        return
+      }
+      let (addr, self_id, _, bk) = targets[idx]
+      let params = build_params(addr, self_id, bk)
+      (core.call)("copies.setSettings", obj(params), fn(r) {
+        match r {
+          Ok(_) => ok_count.val = ok_count.val + 1
+          Err(e) => {
+            fail_count.val = fail_count.val + 1
+            if first_err.val == "" {
+              first_err.val = @settings.error_text(e)
+            }
+          }
+        }
+        run_step(idx + 1)
+      })
+    }
+    run_step(0)
+  }
+  let apply_s3_upsert = fn(entry : Json, is_edit : Bool, edit_key : String, shut : () -> Unit) -> Unit {
+    let all_targets = @signals.untracked(online_targets)
+    let has_creds = text(Some(entry), "accessKeyId") != "" && text(Some(entry), "secretAccessKey") != ""
+    let has_enc_key = text(Some(entry), "encryptionKey") != ""
+    // Only fan out an edited target to stations that do not yet have it when both credentials and encryptionKey are
+    // supplied; otherwise stations without the target would mint a divergent encryption key.
+    let targets = if is_edit && !(has_creds && has_enc_key) {
+      all_targets.filter(fn(t) { items(t.3, "s3").iter().any(fn(it) { copies_s3_key(it) == edit_key }) })
+    } else {
+      all_targets
+    }
+    if targets.is_empty() || applying.untracked() {
+      shut()
+      return
+    }
+    shut()
+    let total = @signals.untracked(stations_list).length()
+    let skipped = if total > all_targets.length() { total - all_targets.length() } else { 0 }
+    applying.set(true)
+    let initial_wire = copies_s3_draft_wire(entry)
+    let wire_entry : Ref[Json] = Ref(
+      if !is_edit && text(Some(initial_wire), "id") == "" {
+        let existing_ids : Array[String] = []
+        for t in all_targets {
+          for it in items(t.3, "s3") {
+            let eid = text(Some(it), "id")
+            if eid != "" && !existing_ids.contains(eid) {
+              existing_ids.push(eid)
+            }
+          }
+        }
+        s3_add_seq.val = s3_add_seq.val + 1
+        let nonce = v.logic_at().to_int64().to_string() +
+          ":" +
+          s3_add_seq.val.to_string() +
+          ":" +
+          text(Some(entry), "accessKeyId")
+        let shared_id = copies_s3_new_id(entry, existing_ids, nonce)
+        match initial_wire {
+          Object(fields) => {
+            let copy : Map[String, Json] = Map([])
+            fields.each(fn(fk, fv) { copy[fk] = fv })
+            copy["id"] = str(shared_id)
+            Json::object(copy)
+          }
+          _ => initial_wire
+        }
+      } else {
+        initial_wire
+      },
+    )
+    let generated_pairs : Array[(String, String)] = []
+    let generated_captured = Ref(false)
+    let ok_count = Ref(0)
+    let fail_count = Ref(0)
+    let first_err = Ref("")
+    fn run_step(idx : Int) -> Unit {
+      if idx >= targets.length() {
+        applying.set(false)
+        if fail_count.val > 0 {
+          (core.say)(
+            @sf.t(
+              "web-pages.backup.unified.failed",
+              args=[("n", fail_count.val.to_string()), ("error", first_err.val)],
+            ),
+          )
+        } else if skipped > 0 {
+          (core.say)(
+            @sf.t(
+              "web-pages.backup.unified.appliedPartial",
+              args=[("ok", ok_count.val.to_string()), ("skipped", skipped.to_string())],
+            ),
+          )
+        } else {
+          (core.say)(@sf.t("web-pages.backup.unified.applied", args=[("n", ok_count.val.to_string())]))
+        }
+        if generated_pairs.length() > 0 {
+          copies_generated_key_dialog(core, generated_pairs)
+        }
+        return
+      }
+      let (addr, _, _, bk) = targets[idx]
+      let next_s3 : Array[Json] = []
+      let mut replaced = false
+      for existing in items(bk, "s3") {
+        if is_edit && edit_key != "" && copies_s3_key(existing) == edit_key {
+          next_s3.push(wire_entry.val)
+          replaced = true
+        } else {
+          next_s3.push(copies_s3_wire_item(Some(existing)))
+        }
+      }
+      if !replaced {
+        next_s3.push(wire_entry.val)
+      }
+      (core.call)("copies.setSettings", obj([("station", str(addr)), ("s3", Json::array(next_s3))]), fn(r) {
+        match r {
+          Ok(val) => {
+            ok_count.val = ok_count.val + 1
+            if !generated_captured.val {
+              match field(Some(val), "generatedKeys") {
+                Some(Object(m)) =>
+                  m.each(fn(k, gv) {
+                    match gv {
+                      String(s) if s != "" => generated_pairs.push((k, s))
+                      _ => ()
+                    }
+                  })
                 _ => ()
               }
+              if generated_pairs.length() > 0 {
+                generated_captured.val = true
+                // Share the generated id and recovery key from the first succeeding station with the rest
+                let (gk, ek) = generated_pairs[0]
+                match wire_entry.val {
+                  Object(fields) => {
+                    let copy : Map[String, Json] = Map([])
+                    fields.each(fn(fk, fv) { copy[fk] = fv })
+                    copy["id"] = str(gk)
+                    copy["encryptionKey"] = str(ek)
+                    wire_entry.val = Json::object(copy)
+                  }
+                  _ => ()
+                }
+              }
             }
-          })
-          sec.pick(manager, fn(u, is_mgr) {
-            if !is_mgr {
-              @sf.page_note_node(u, fn() { @sf.t("web-pages.backup.unified.adminOnly") })
-              return
+          }
+          Err(e) => {
+            fail_count.val = fail_count.val + 1
+            if first_err.val == "" {
+              first_err.val = @settings.error_text(e)
             }
-            @sf.group_node(u, fn(g) {
-              @sf.setting_node(
-                g,
-                fn() { @sf.t("web-pages.stations.copies.modeLabel") },
-                note=fn() { @sf.t("web-pages.stations.copies.modeNote") },
-                in_card=true,
-                fn(c) {
-                  @sf.select_node(
-                    c,
-                    fn() { draft_mode.get() },
-                    fn() {
-                      [
-                        ("auto", @sf.t("web-pages.stations.copies.modeAuto")),
-                        ("manual", @sf.t("web-pages.stations.copies.modeManual")),
-                        ("off", @sf.t("web-pages.stations.copies.modeOff")),
-                      ]
-                    },
-                    fn(chosen) { draft_mode.set(chosen) },
-                    label=fn() { @sf.t("web-pages.stations.copies.modeLabel") },
-                    disabled=fn() { applying.get() },
-                    whole=true,
-                  )
-                },
-              )
-              g.show(fn() { draft_mode.get() == "manual" }, fn(pm) {
-                pm.show(fn() { stations_list().is_empty() }, fn(empty_row) {
+          }
+        }
+        run_step(idx + 1)
+      })
+    }
+    run_step(0)
+  }
+  let open_batch_dialog = fn() {
+    let snap = @signals.untracked(online_targets)
+    if snap.is_empty() {
+      return
+    }
+    let show_upload = @signals.untracked(any_has_upload)
+    let batch_mode : @signals.Signal[String] = @signals.signal("keep")
+    let batch_peers : @signals.Signal[Array[String]] = @signals.signal([])
+    let batch_upload : @signals.Signal[String] = @signals.signal("keep")
+    let batch_accept : @signals.Signal[String] = @signals.signal("keep")
+    let manual_covers_all = fn(peers : Array[String]) -> Bool {
+      if peers.is_empty() {
+        return false
+      }
+      for t in online_targets() {
+        if !peers.iter().any(fn(id) { id != t.1 && id != t.0 }) {
+          return false
+        }
+      }
+      true
+    }
+    let can_apply = fn() -> Bool {
+      let m = batch_mode.get()
+      let peers = batch_peers.get()
+      let mode_ready = m == "auto" || m == "off" || (m == "manual" && manual_covers_all(peers))
+      let mode_blocked = m == "manual" && !manual_covers_all(peers)
+      !applying.get() && !mode_blocked && (mode_ready || batch_upload.get() != "keep" || batch_accept.get() != "keep")
+    }
+    let desc = if snap.length() <= 3 {
+      let names = snap.map(fn(t) { t.2 }).join(" · ")
+      @sf.t(
+        "web-pages.backup.batch.descriptionNamed",
+        args=[("n", snap.length().to_string()), ("names", names)],
+      )
+    } else {
+      @sf.t("web-pages.backup.batch.description", args=[("n", snap.length().to_string())])
+    }
+    open_dialog_nodes(
+      @sf.t("web-pages.backup.batch.title"),
+      description=desc,
+      fn(dv, _) {
+        @sf.field_node(
+          dv,
+          fn() { @sf.t("web-pages.stations.copies.modeLabel") },
+          hint=fn() { @sf.t("web-pages.stations.copies.modeNote") },
+          fn(f) {
+            @sf.select_node(
+              f,
+              fn() { batch_mode.get() },
+              fn() {
+                [
+                  ("keep", @sf.t("web-pages.backup.batch.keep")),
+                  ("auto", @sf.t("web-pages.stations.copies.modeAuto")),
+                  ("manual", @sf.t("web-pages.stations.copies.modeManual")),
+                  ("off", @sf.t("web-pages.stations.copies.modeOff")),
+                ]
+              },
+              fn(chosen) { batch_mode.set(chosen) },
+              label=fn() { @sf.t("web-pages.stations.copies.modeLabel") },
+              whole=true,
+            )
+          },
+        )
+        dv.show(fn() { batch_mode.get() == "manual" }, fn(pm) {
+          @sf.field_node(
+            pm,
+            fn() { @sf.t("web-pages.backup.stations.title") },
+            hint=fn() { @sf.t("web-pages.backup.batch.manualSelfNote") },
+            fn(pf) {
+              @sf.group_node(pf, fn(pg) {
+                pg.show(fn() { stations_list().is_empty() }, fn(empty_row) {
                   said_row_node(empty_row, fn() { @sf.t("web-pages.stations.copies.noPeers") })
                 })
-                pm.each(stations_list, fn(s) { text(Some(s), "station") }, fn(row, s) {
+                pg.each(stations_list, fn(s) { text(Some(s), "station") }, fn(row, s) {
                   let sv = fn() { Some(s.get()) }
                   let addr = text(@signals.untracked(sv), "station")
                   let id_raw = text(@signals.untracked(sv), "id")
                   let sid = if id_raw != "" { id_raw } else { addr }
+                  let declined = fn() {
+                    match field(station_copies(addr), "backup") {
+                      Some(Object(_)) as bk => !flag(bk, "acceptOthers")
+                      _ => false
+                    }
+                  }
                   @sf.switch_row_node(
                     row,
                     fn() { text(sv(), "name") },
-                    fn() { draft_stations.get().contains(sid) },
+                    fn() { batch_peers.get().contains(sid) },
                     fn(checked) {
-                      let next = draft_stations.untracked().filter(fn(x) { x != sid })
+                      let next = batch_peers.untracked().filter(fn(x) { x != sid })
                       if checked {
                         next.push(sid)
                       }
-                      draft_stations.set(next)
+                      batch_peers.set(next)
                     },
                     note=fn() {
-                      if !flag(sv(), "online") {
+                      if declined() {
+                        @sf.t("web-pages.stations.copies.peerDeclined")
+                      } else if !flag(sv(), "online") {
                         @sf.t("web-pages.stations.copies.peerOffline")
                       } else {
                         ""
                       }
                     },
-                    busy=fn() { applying.get() },
+                    disabled=fn() { declined() && !batch_peers.get().contains(sid) },
                   )
                 })
               })
-              @sf.setting_node(
-                g,
-                fn() { @sf.t("web-pages.stations.copies.uploadLabel") },
-                note=fn() { @sf.t("web-pages.stations.copies.uploadNote") },
-                in_card=true,
-                fn(c) {
-                  @sf.select_node(
-                    c,
-                    fn() { copies_upload_key(draft_upload.get()) },
-                    fn() { copies_upload_choices(draft_upload.get()) },
-                    fn(chosen) {
-                      match copies_upload_chosen(chosen, draft_upload.untracked()) {
-                        Some(n) => draft_upload.set(n)
-                        None => ()
-                      }
-                    },
-                    label=fn() { @sf.t("web-pages.stations.copies.uploadLabel") },
-                    disabled=fn() { applying.get() },
-                    whole=true,
-                  )
-                },
-              )
-            })
-            st_section_node(
-              u,
-              fn() { @sf.t("web-pages.stations.copies.s3Heading") },
-              ends=(fn() { true }, fn(e) {
-                @sf.action_node(e, fn() { @sf.t("web-pages.stations.copies.s3Add") }, fn() {
-                  let test_addr = match @signals.untracked(online_targets).get(0) {
-                    Some((a, _)) => a
-                    None => ""
-                  }
-                  copies_s3_form_dialog(
-                    core,
-                    test_addr,
-                    None,
-                    None,
-                    on_save=Some(fn(entry, shut) {
-                      let next = draft_s3.untracked().copy()
-                      let with_id = match entry {
-                        Object(fields) => {
-                          let copy : Map[String, Json] = Map([])
-                          fields.each(fn(fk, fv) { copy[fk] = fv })
-                          if text(Some(entry), "id") == "" {
-                            let seq = next_draft_seq.val
-                            next_draft_seq.val = seq + 1
-                            copy["id"] = str("s3-draft-" + seq.to_string())
-                          }
-                          Json::object(copy)
-                        }
-                        _ => entry
-                      }
-                      next.push(with_id)
-                      draft_s3.set(next)
-                      s3_dirty.set(true)
-                      shut()
-                    }),
-                  )
-                }, disabled=fn() { applying.get() })
-              }),
-              fn(s3_sec) {
-                @sf.group_node(s3_sec, fn(g) {
-                  g.show(fn() { draft_s3.get().is_empty() }, fn(r) {
-                    said_row_node(r, fn() { @sf.t("web-pages.stations.copies.s3Empty") })
-                  })
-                  g.each(fn() { draft_s3.get() }, fn(x) {
-                    let id = text(Some(x), "id")
-                    if id != "" { id } else { text(Some(x), "name") + "/" + text(Some(x), "bucket") }
-                  }, fn(row, x) {
-                    let sv = fn() { Some(x.get()) }
-                    let sid = text(@signals.untracked(sv), "id")
-                    @sf.row_box_node(row, fn() { text(sv(), "name") }, fn(s) {
-                      s.note(fn() { copies_s3_note(sv()) })
-                      s.tail(fn(c) {
-                        c.box(fn(btns) {
-                          @sf.style_node(btns, fn() { copies_s3_actions })
-                          @sf.button_node(btns, fn() { @sf.t("web-pages.stations.copies.s3Edit") }, fn() {
-                            let test_addr = match @signals.untracked(online_targets).get(0) {
-                              Some((a, _)) => a
-                              None => ""
-                            }
-                            let cur_item = @signals.untracked(fn() { x.get() })
-                            copies_s3_form_dialog(
-                              core,
-                              test_addr,
-                              None,
-                              Some(cur_item),
-                              on_save=Some(fn(entry, shut) {
-                                let next : Array[Json] = []
-                                for item in draft_s3.untracked() {
-                                  if text(Some(item), "id") == sid {
-                                    next.push(entry)
-                                  } else {
-                                    next.push(item)
-                                  }
-                                }
-                                draft_s3.set(next)
-                                s3_dirty.set(true)
-                                shut()
-                              }),
-                            )
-                          }, tone=Ghost, disabled=fn() { applying.get() })
-                          |> ignore
-                          @sf.button_node(btns, fn() { @sf.t("web-pages.stations.copies.s3Delete") }, fn() {
-                            let sname = @signals.untracked(fn() { text(sv(), "name") })
-                            @sf.confirm(
-                              @sf.t("web-pages.stations.copies.s3DeleteTitle"),
-                              @sf.t("web-pages.stations.copies.s3DeleteBody"),
-                              @sf.t("web-pages.stations.copies.s3Delete"),
-                              fn() {
-                                let kept = draft_s3.untracked().filter(fn(item) { text(Some(item), "id") != sid })
-                                draft_s3.set(kept)
-                                s3_dirty.set(true)
-                              },
-                              danger=true,
-                              facts=[(@sf.t("common.confirmFact.backupTarget"), sname)],
-                            )
-                          }, tone=Ghost, disabled=fn() { applying.get() })
-                          |> ignore
-                        })
-                        |> ignore
-                      })
-                    })
-                  })
-                })
-              },
-            )
-            u.box(fn(bar) {
-              @sf.style_node(bar, fn() { copies_apply_bar })
-              bar.show(fn() { online_targets().is_empty() }, fn(n) {
-                @sf.page_note_node(n, fn() { @sf.t("web-pages.backup.unified.noOnline") })
-              })
-              @sf.button_node(
-                bar,
-                fn() {
-                  if applying.get() {
-                    @sf.t("web-pages.backup.unified.applying")
-                  } else {
-                    @sf.t("web-pages.backup.unified.apply")
-                  }
-                },
-                fn() {
-                  let targets : Array[(String, String)] = @signals.untracked(online_targets)
-                  let total = @signals.untracked(stations_list).length()
-                  let skipped = if total > targets.length() { total - targets.length() } else { 0 }
-                  if targets.is_empty() {
-                    return
-                  }
-                  applying.set(true)
-                  let mode : String = draft_mode.untracked()
-                  let sel = draft_stations.untracked()
-                  let send_s3 : Bool = s3_dirty.untracked()
-                  let upload : Double = draft_upload.untracked()
-                  let current_s3 : Ref[Array[Json]] = Ref(draft_s3.untracked().map(copies_s3_draft_wire))
-                  let generated_pairs : Array[(String, String)] = []
-                  let generated_captured = Ref(false)
-                  let ok_count = Ref(0)
-                  let fail_count = Ref(0)
-                  let first_err = Ref("")
-                  fn run_step(idx : Int) -> Unit {
-                    if idx >= targets.length() {
-                      applying.set(false)
-                      if fail_count.val > 0 {
-                        (core.say)(
-                          @sf.t(
-                            "web-pages.backup.unified.failed",
-                            args=[("n", fail_count.val.to_string()), ("error", first_err.val)],
-                          ),
-                        )
-                      } else {
-                        if send_s3 {
-                          s3_dirty.set(false)
-                        }
-                        if skipped > 0 {
-                          (core.say)(
-                            @sf.t(
-                              "web-pages.backup.unified.appliedPartial",
-                              args=[("ok", ok_count.val.to_string()), ("skipped", skipped.to_string())],
-                            ),
-                          )
-                        } else {
-                          (core.say)(@sf.t("web-pages.backup.unified.applied", args=[("n", ok_count.val.to_string())]))
-                        }
-                      }
-                      if generated_pairs.length() > 0 {
-                        copies_generated_key_dialog(core, generated_pairs)
-                      }
-                      return
-                    }
-                    let (addr, self_id) = targets[idx]
-                    let params : Array[(String, Json)] = [("station", str(addr))]
-                    match mode {
-                      "auto" => params.push(("mode", str("auto")))
-                      "off" => {
-                        params.push(("mode", str("manual")))
-                        params.push(("stations", Json::array([])))
-                      }
-                      _ => {
-                        let peers_for_this = sel.filter(fn(id) { id != self_id && id != addr })
-                        params.push(("mode", str("manual")))
-                        params.push(("stations", Json::array(peers_for_this.map(str))))
-                      }
-                    }
-                    params.push(("uploadMbps", Json::number(upload)))
-                    if send_s3 {
-                      params.push(("s3", Json::array(current_s3.val)))
-                    }
-                    (core.call)("copies.setSettings", obj(params), fn(r) {
-                      match r {
-                        Ok(val) => {
-                          ok_count.val = ok_count.val + 1
-                          if send_s3 && !generated_captured.val {
-                            let gen_map : Map[String, String] = Map([])
-                            match field(Some(val), "generatedKeys") {
-                              Some(Object(m)) =>
-                                m.each(fn(k, gv) {
-                                  match gv {
-                                    String(s) if s != "" => {
-                                      generated_pairs.push((k, s))
-                                      gen_map[k] = s
-                                    }
-                                    _ => ()
-                                  }
-                                })
-                              _ => ()
-                            }
-                            if gen_map.length() > 0 {
-                              generated_captured.val = true
-                              // Share the generated id and recovery key from the first succeeding station with the rest
-                              let used : Map[String, Bool] = Map([])
-                              let updated : Array[Json] = []
-                              for item in current_s3.val {
-                                let id = text(Some(item), "id")
-                                let has_ek = text(Some(item), "encryptionKey") != ""
-                                if !has_ek {
-                                  let matched : (String, String)? = match gen_map.get(id) {
-                                    Some(k) => {
-                                      used[id] = true
-                                      Some((id, k))
-                                    }
-                                    None if id == "" => {
-                                      let mut fallback : (String, String)? = None
-                                      gen_map.each(fn(gk, gv) {
-                                        if fallback is None && !used.contains(gk) {
-                                          used[gk] = true
-                                          fallback = Some((gk, gv))
-                                        }
-                                      })
-                                      fallback
-                                    }
-                                    None => None
-                                  }
-                                  match (item, matched) {
-                                    (Object(fields), Some((gk, ek))) => {
-                                      let copy : Map[String, Json] = Map([])
-                                      fields.each(fn(fk, fv) { copy[fk] = fv })
-                                      copy["id"] = str(gk)
-                                      copy["encryptionKey"] = str(ek)
-                                      updated.push(Json::object(copy))
-                                    }
-                                    _ => updated.push(item)
-                                  }
-                                } else {
-                                  updated.push(item)
-                                }
-                              }
-                              current_s3.val = updated
-                            }
-                          }
-                        }
-                        Err(e) => {
-                          fail_count.val = fail_count.val + 1
-                          if first_err.val == "" {
-                            first_err.val = @settings.error_text(e)
-                          }
-                        }
-                      }
-                      run_step(idx + 1)
-                    })
-                  }
-                  run_step(0)
-                },
-                tone=Primary,
-                busy=fn() { applying.get() },
-                disabled=fn() { applying.get() || online_targets().is_empty() },
-              )
-              |> ignore
-            })
-            |> ignore
-          })
+            },
+          )
         })
-      _ =>
+        if show_upload {
+          @sf.field_node(
+            dv,
+            fn() { @sf.t("web-pages.stations.copies.uploadLabel") },
+            hint=fn() { @sf.t("web-pages.stations.copies.uploadNote") },
+            fn(f) {
+              @sf.select_node(
+                f,
+                fn() { batch_upload.get() },
+                fn() {
+                  let out : Array[(String, String)] = [("keep", @sf.t("web-pages.backup.batch.keep"))]
+                  for item in copies_upload_choices(copies_upload_default) {
+                    out.push(item)
+                  }
+                  out
+                },
+                fn(chosen) { batch_upload.set(chosen) },
+                label=fn() { @sf.t("web-pages.stations.copies.uploadLabel") },
+                whole=true,
+              )
+            },
+          )
+        }
+        @sf.field_node(
+          dv,
+          fn() { @sf.t("web-pages.stations.copies.acceptOthers") },
+          hint=fn() { @sf.t("web-pages.stations.copies.acceptOthersNote") },
+          fn(f) {
+            @sf.select_node(
+              f,
+              fn() { batch_accept.get() },
+              fn() {
+                [
+                  ("keep", @sf.t("web-pages.backup.batch.keep")),
+                  ("on", @sf.t("web-pages.backup.batch.acceptOn")),
+                  ("off", @sf.t("web-pages.backup.batch.acceptOff")),
+                ]
+              },
+              fn(chosen) { batch_accept.set(chosen) },
+              label=fn() { @sf.t("web-pages.stations.copies.acceptOthers") },
+              whole=true,
+            )
+          },
+        )
+      },
+      fn(fv, shut) {
+        @sf.button_node(fv, fn() { @sf.t("common.cancel") }, shut, tone=Ghost) |> ignore
+        @sf.button_node(
+          fv,
+          fn() { @sf.t("web-pages.backup.batch.apply") },
+          fn() {
+            let m = batch_mode.untracked()
+            let peers = batch_peers.untracked()
+            let up = batch_upload.untracked()
+            let acc = batch_accept.untracked()
+            let up_val = if up == "keep" { None } else { copies_upload_chosen(up, copies_upload_default) }
+            let targets = @signals.untracked(online_targets)
+            shut()
+            apply_fields(targets, fn(addr, self_id, _) {
+              let params : Array[(String, Json)] = [("station", str(addr))]
+              match m {
+                "auto" => params.push(("mode", str("auto")))
+                "off" => {
+                  params.push(("mode", str("manual")))
+                  params.push(("stations", Json::array([])))
+                }
+                "manual" => {
+                  let filtered = peers.filter(fn(id) { id != self_id && id != addr })
+                  params.push(("mode", str("manual")))
+                  params.push(("stations", Json::array(filtered.map(str))))
+                }
+                _ => ()
+              }
+              match up_val {
+                Some(n) => params.push(("uploadMbps", Json::number(n)))
+                None => ()
+              }
+              match acc {
+                "on" => params.push(("acceptOthers", Json::boolean(true)))
+                "off" => params.push(("acceptOthers", Json::boolean(false)))
+                _ => ()
+              }
+              params
+            })
+          },
+          tone=Primary,
+          disabled=fn() { !can_apply() },
+        )
+        |> ignore
+      },
+    )
+  }
+  @sf.page_node(v, fn() { @sf.t("web-pages.backup.title") }, on_back~, frame~, said?, width?, fn() { ["about", "stations", "s3"] }, fn(b, key) {
+    match key {
+      "about" => @sf.page_note_node(b, fn() { @sf.t("web-pages.backup.description") })
+      "stations" =>
         @sf.section_node(
           b,
           fn() { @sf.t("web-pages.backup.stations.title") },
           about=fn() { @sf.t("web-pages.backup.stations.description") },
+          ends=fn(e) {
+            e.show(fn() { manager() && online_targets().length() >= 2 }, fn(slot) {
+              @sf.action_node(
+                slot,
+                fn() { @sf.t("web-pages.backup.batch.open") },
+                open_batch_dialog,
+                disabled=fn() { applying.get() },
+              )
+            })
+          },
           fn(sec) {
             sec.pick(fn() { read() is None }, fn(p, reading) {
               if reading {
@@ -694,6 +800,102 @@ pub fn backup_node(
             })
           },
         )
+      _ => {
+        let controls_disabled = fn() { applying.get() || online_targets().is_empty() }
+        @sf.section_node(
+          b,
+          fn() { @sf.t("web-pages.stations.copies.s3Heading") },
+          note=fn() {
+            if !manager() {
+              @sf.t("web-pages.backup.unified.adminOnly")
+            } else {
+              let n = online_targets().length()
+              if n == 0 {
+                @sf.t("web-pages.backup.unified.noOnline")
+              } else {
+                @sf.t("web-pages.backup.s3.about", args=[("n", n.to_string())])
+              }
+            }
+          },
+          ends=fn(e) {
+            e.show(manager, fn(slot) {
+              @sf.action_node(
+                slot,
+                fn() { @sf.t("web-pages.stations.copies.s3Add") },
+                fn() {
+                  let test_addr = match @signals.untracked(online_targets).get(0) {
+                    Some((a, _, _, _)) => a
+                    None => ""
+                  }
+                  copies_s3_form_dialog(
+                    core,
+                    test_addr,
+                    None,
+                    None,
+                    on_save=Some(fn(entry, shut) { apply_s3_upsert(entry, false, "", shut) }),
+                  )
+                },
+                disabled=controls_disabled,
+              )
+            })
+          },
+          fn(sec) {
+            @sf.group_node(sec, fn(g) {
+              g.show(fn() { unified_s3_items().is_empty() }, fn(r) {
+                said_row_node(r, fn() { @sf.t("web-pages.stations.copies.s3Empty") })
+              })
+              g.each(unified_s3_items, fn(x) { copies_s3_key(x.0) }, fn(row, x) {
+                let sv = fn() { Some(x.get().0) }
+                let item_key = copies_s3_key(@signals.untracked(fn() { x.get().0 }))
+                @sf.row_box_node(row, fn() { text(sv(), "name") }, fn(s) {
+                  s.note(fn() { copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3) })
+                  s.tail(fn(c) {
+                    c.show(manager, fn(btns) {
+                      @sf.style_node(btns, fn() { copies_s3_actions })
+                      @sf.button_node(btns, fn() { @sf.t("web-pages.stations.copies.s3Edit") }, fn() {
+                        let cur = @signals.untracked(fn() { x.get() })
+                        copies_s3_form_dialog(
+                          core,
+                          cur.2,
+                          None,
+                          Some(cur.0),
+                          on_save=Some(fn(entry, shut) { apply_s3_upsert(entry, true, item_key, shut) }),
+                        )
+                      }, tone=Ghost, disabled=controls_disabled)
+                      |> ignore
+                      @sf.button_node(btns, fn() { @sf.t("web-pages.stations.copies.s3Delete") }, fn() {
+                        let sname = @signals.untracked(fn() { text(sv(), "name") })
+                        @sf.confirm(
+                          @sf.t("web-pages.stations.copies.s3DeleteTitle"),
+                          @sf.t("web-pages.stations.copies.s3DeleteBody"),
+                          @sf.t("web-pages.stations.copies.s3Delete"),
+                          fn() {
+                            let targets = @signals.untracked(online_targets).filter(fn(t) {
+                              items(t.3, "s3").iter().any(fn(it) { copies_s3_key(it) == item_key })
+                            })
+                            apply_fields(targets, fn(addr, _, bk) {
+                              let kept : Array[Json] = []
+                              for it in items(bk, "s3") {
+                                if copies_s3_key(it) != item_key {
+                                  kept.push(copies_s3_wire_item(Some(it)))
+                                }
+                              }
+                              [("station", str(addr)), ("s3", Json::array(kept))]
+                            })
+                          },
+                          danger=true,
+                          facts=[(@sf.t("common.confirmFact.backupTarget"), sname)],
+                        )
+                      }, tone=Ghost, disabled=controls_disabled)
+                      |> ignore
+                    })
+                  })
+                })
+              })
+            })
+          },
+        )
+      }
     }
   })
 }
@@ -755,12 +957,12 @@ fn backup_row_node(v : @view.View, core : Core, stint : () -> Int, s : () -> Jso
         cfg
       } else {
         let st = status_line()
-        if cfg != "" && st != "" {
-          cfg + "\n" + st
-        } else if cfg != "" {
-          cfg
-        } else {
+        if st != "" && cfg != "" {
+          st + "\n" + cfg
+        } else if st != "" {
           st
+        } else {
+          cfg
         }
       }
     },

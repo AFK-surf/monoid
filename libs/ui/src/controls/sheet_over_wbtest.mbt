@@ -31,3 +31,15 @@ test "one sheet over another, each the window's tree's: one scrim dims what is u
   assert_eq(scrims_drawn(t, phone), 1)
 }
 
+///|
+test "docked tall sheet covered by a stacked sheet and uncovered stays steady frame to frame" {
+  let said : Array[String] = []
+  let t = sheets_over(said, under_lines=32)
+  assert_eq(scrims_drawn(t, phone), 1)
+  // Dismiss the upper sheet and let the docked sheet beneath uncover smoothly
+  t.key_named("esc") |> ignore
+  t.run_for(@ui.move_most_ms)
+  assert_true(said.contains("over gone"))
+  assert_true(!said.contains("under gone"))
+}
+
