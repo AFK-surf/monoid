@@ -1029,6 +1029,18 @@ fn GifCycle::make_budgeted(
     // Bit-exact skip of intermediate disposal-3 frames: after applying any pending disposal from j - 1, decoding j
     // and restoring `was` leaves the canvas unchanged even for truncated or invalid LZW streams.
     if j < k && fm.disposal == b'\x03' {
+      // Look ahead past consecutive disposal-3 skips before mutating `d.canvas` via `apply_leaves()`: if the next
+      // non-skipped frame will not fit in the remaining budget, break now so `last_rendered` stays intact to publish.
+      if bounded && local_decoded > 0 {
+        let mut next_j = j + 1
+        while next_j < k && next_j < count && self.frame_meta[next_j].disposal == b'\x03' {
+          next_j = next_j + 1
+        }
+        if next_j < count && self.frame_meta[next_j].cost_px > budget - spent.val {
+          completed = false
+          break
+        }
+      }
       d.apply_leaves()
       d.at = fm.next_at
       d.decoded = j + 1

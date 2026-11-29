@@ -1379,3 +1379,50 @@ test "GifCycle::make_budgeted matches gif_frames_before byte-for-byte across all
     forget_image("mem:trunc")
   }
 }
+
+///|
+test "alternating normal and disposal-3 frames with 1.5x frame budget still publish intermediate frames fail-open" {
+  // 8x8 full-canvas frames (64 px each): odd frames disposal 1, even frames (>0) disposal 3; budget = 96 (1.5 frames).
+  let (w, h) = (8, 8)
+  let out : Array[Byte] = [
+    b'G', b'I', b'F', b'8', b'9', b'a',
+    w.to_byte(), b'\x00', h.to_byte(), b'\x00',
+    b'\x80', b'\x00', b'\x00',
+    b'\xFF', b'\x00', b'\x00', b'\x00', b'\x00', b'\xFF',
+  ]
+  for k in 0..<8 {
+    let disp = if k > 0 && k % 2 == 0 { 3 } else { 1 }
+    let idx = Array::makei(w * h, fn(i) { (i + k) & 1 })
+    for b in [
+      b'\x21', b'\xF9', b'\x04', ((disp & 7) << 2).to_byte(), b'\x0A', b'\x00', b'\x00', b'\x00',
+      b'\x2C', b'\x00', b'\x00', b'\x00', b'\x00',
+      w.to_byte(), b'\x00', h.to_byte(), b'\x00',
+      b'\x00', b'\x02',
+    ] {
+      out.push(b)
+    }
+    lzw_coded(idx, 2, out)
+  }
+  out.push(b'\x3B')
+  let data = Bytes::from_array(out)
+  let eager = gif_frames_before(data).unwrap()
+  assert_true(add_gif("mem:alt-disp3", data))
+  let m = moving_images.get("mem:alt-disp3").unwrap()
+  // Paint 1: decodes frame 1 (64 px <= 96), looks ahead past disposal-3 frame 2 to frame 3 (64 > remaining 32),
+  // breaks BEFORE apply_leaves(), and publishes frame 1 bit-exact!
+  let got1 = m.make_budgeted(7, Ref(0), 96, false)
+  assert_eq(got1, 1)
+  assert_true(m.made[1])
+  assert_eq(image_data.get(m.keys[1]), Some(gif_frame_encoded(w, h, eager.frames[1])))
+  // Paint 2: skips disposal-3 frame 2, decodes frame 3, publishes frame 3 bit-exact!
+  let got2 = m.make_budgeted(7, Ref(0), 96, false)
+  assert_eq(got2, 3)
+  assert_true(m.made[3])
+  assert_eq(image_data.get(m.keys[3]), Some(gif_frame_encoded(w, h, eager.frames[3])))
+  // Paint 3 & 4: reaches frame 5 then target frame 7 bit-exact!
+  assert_eq(m.make_budgeted(7, Ref(0), 96, false), 5)
+  assert_eq(m.make_budgeted(7, Ref(0), 96, false), 7)
+  assert_true(m.made[7])
+  assert_eq(image_data.get(m.keys[7]), Some(gif_frame_encoded(w, h, eager.frames[7])))
+  forget_image("mem:alt-disp3")
+}
