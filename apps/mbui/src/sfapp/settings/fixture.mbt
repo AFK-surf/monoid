@@ -4944,7 +4944,6 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             ("status", str("granted")),
             ("at", Json::number(1795950000.0)),
             ("decidedAt", Json::number(1795950015.0)),
-            ("timeText", str("10:42")),
             ("provider", str("bitwarden")),
             ("matchedName", str("GitHub Deploy Token")),
             (
@@ -4970,7 +4969,6 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             ("status", str("denied")),
             ("at", Json::number(1795948000.0)),
             ("decidedAt", Json::number(1795948010.0)),
-            ("timeText", str("10:08")),
             ("uses", Json::array([])),
           ]),
           obj([
@@ -4985,7 +4983,6 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             ("status", str("granted")),
             ("at", Json::number(1795950500.0)),
             ("decidedAt", Json::number(1795950510.0)),
-            ("timeText", str("10:50")),
             ("provider", str("typed")),
             ("matchedName", str("NPM Publish Token")),
             (
@@ -5016,7 +5013,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ("connected", Json::boolean(connected)),
           ("unlocked", Json::boolean(unlocked)),
           ("pinLockedOut", Json::boolean(pin_locked_out)),
-          ("autoLockAt", str(if unlocked { "10:57" } else { "" })),
+          ("autoLockAt", Json::number(if unlocked { 1795950900.0 } else { 0.0 })),
           ("onePasswordStatus", str(op_status)),
           ("showConnectForm", Json::boolean(show_form)),
           ("challengeKind", str(if is_2fa { "twoFactor" } else { "" })),

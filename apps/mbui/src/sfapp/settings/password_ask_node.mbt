@@ -5,8 +5,12 @@
 // - Fixed short title ("密码管理器授权") + reason as lead line
 // - Same 5 labelled rows in every state: 请求条目 / 匹配条目 (with source) / 方式 / 允许主机 / 命令 (monospaced, wrapped)
 // - Base path: "这次手动填入（不保存）" is always available (token / login / ssh_key masked input with paste, cleared once sent)
-// - Core-resident Bitwarden and desktop app-resident 1Password (`op`) both approve through the same `password.approve` path
-// - Concentric card foot buttons via `@sf.ask_buttons_node` (zero corner faults)
+// - Desktop 1Password (`@hostapi.passwords()`): offers "用 1Password 查找"; only on press runs `op item list`,
+//   matches via `op_match_items`, shows candidates (picker when >1), then `允许（来自 1Password）` runs `op item get`
+//   and forwards through `password.approve(provider="1password")`. Never runs `op` before press.
+// - Android Autofill (`@hostapi.autofill()`): offers "从密码管理器填入" when request has a host; calls `autofill_ask(host)`,
+//   takes login via `autofill_take`, calls `autofill_end`, fills typed fields, approves with `provider="typed"`.
+// - Concentric card foot buttons via `@sf.ask_buttons_node` (zero corner faults).
 
 ///|
 #derive(Eq)
@@ -39,6 +43,7 @@ let pw_typed_open : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
 pub fn password_ask_reset() -> Unit {
   pw_pending.clear()
   pw_typed_open.clear()
+  @hostapi.autofill_forget()
 }
 
 ///|
@@ -184,8 +189,33 @@ pub fn password_card_node(
   let typed_user_field = @ui.Field::new()
   let typed_pass_field = @ui.Field::new()
   let typed_ssh_field = @ui.Field::new()
-  let op_run_ref : Ref[@hostapi.OpRun?] = Ref(None)
-  let op_run_ver : @signals.Signal[Int] = @signals.signal(0)
+
+  let same_s = fn(a : String, b : String) { a == b }
+  // On-demand 1Password `op item list` -> candidate selection -> `op item get` state
+  let op_step = @signals.signal("", same=same_s) // "", "listing", "candidates", "empty", "notSignedIn", "notInstalled"
+  let op_candidates_ref : Ref[Array[OpMatchedItem]] = Ref([])
+  let op_candidates_ver : @signals.Signal[Int] = @signals.signal(0)
+  let op_picked_id = @signals.signal("", same=same_s)
+  let op_list_ref : Ref[@hostapi.OpRun?] = Ref(None)
+  let op_list_ver : @signals.Signal[Int] = @signals.signal(0)
+  let op_get_ref : Ref[@hostapi.OpRun?] = Ref(None)
+  let op_get_ver : @signals.Signal[Int] = @signals.signal(0)
+  let op_get_title_ref : Ref[String] = Ref("")
+
+  // Android system autofill state (`@hostapi.autofill()`)
+  let af_asking = @signals.signal(false)
+  let af_host_ref : Ref[String] = Ref("")
+
+  let selected_op_item = fn() -> OpMatchedItem? {
+    let _ = op_candidates_ver.get()
+    let pid = op_picked_id.get()
+    for it in op_candidates_ref.val {
+      if it.id == pid {
+        return Some(it)
+      }
+    }
+    op_candidates_ref.val.get(0)
+  }
 
   let clear_typed = fn() {
     typed_value_field.set("")
@@ -194,7 +224,50 @@ pub fn password_card_node(
     typed_ssh_field.set("")
   }
 
+  let stop_autofill = fn() {
+    if af_asking.untracked() {
+      af_asking.set(false)
+      af_host_ref.val = ""
+      @hostapi.autofill_end()
+    }
+  }
+
+  let start_op_lookup = fn() {
+    let a = @signals.untracked(ask)
+    if a.request == "" || op_step.untracked() == "listing" {
+      return
+    }
+    match op_list_ref.val {
+      Some(prev) => {
+        prev.end()
+        op_list_ref.val = None
+      }
+      None => ()
+    }
+    match op_start_list() {
+      Some(run) => {
+        op_step.set("listing")
+        op_list_ref.val = Some(run)
+        op_list_ver.set(op_list_ver.untracked() + 1)
+      }
+      None => op_step.set("notInstalled")
+    }
+  }
+
+  let start_android_autofill = fn() {
+    let a = @signals.untracked(ask)
+    let host = op_target_host(a.uri, a.hosts)
+    if host == "" {
+      return
+    }
+    if @hostapi.autofill_ask(host) {
+      af_host_ref.val = host
+      af_asking.set(true)
+    }
+  }
+
   let deny_call = fn() {
+    stop_autofill()
     let a = @signals.untracked(ask)
     if a.request == "" || pw_pending.contains(a.request) {
       return
@@ -223,38 +296,112 @@ pub fn password_card_node(
     }
   }
 
+  let can_op = fn() { @hostapi.passwords() || ask().answer == "op_ready" }
+  let can_autofill = fn() {
+    (!@hostapi.passwords() && @hostapi.autofill() && op_target_host(ask().uri, ask().hosts) != "") ||
+    ask().answer == "autofill"
+  }
+
   @sf.ask_card_node(v, fn(c) {
-    // Watch any in-flight 1Password `op item get` run and forward the read secret to `password.approve`
+    // 0. Fixture preview for multi-candidate 1Password state (`chat-passwords-op-candidates`)
+    c.reacts(
+      fn() { ask().answer == "op_candidates" },
+      fn(is_fixture_candidates) {
+        if is_fixture_candidates && op_step.untracked() == "" {
+          op_candidates_ref.val = [
+            { id: "op-item-9", title: "NPM Publish Token", vault: "Work", category: "API_CREDENTIAL" },
+            { id: "op-item-10", title: "NPM Staging Token", vault: "Infra", category: "API_CREDENTIAL" },
+          ]
+          op_candidates_ver.set(op_candidates_ver.untracked() + 1)
+          op_picked_id.set("op-item-9")
+          op_step.set("candidates")
+        }
+      },
+    )
+
+    // 1. Watch on-demand `op item list` completion
     c.reacts(
       fn() {
-        let _ = op_run_ver.get()
-        match op_run_ref.val {
+        let _ = op_list_ver.get()
+        match op_list_ref.val {
           Some(r) => r.done()
           None => None
         }
       },
       fn(done_opt) {
         guard done_opt is Some(d) else { return }
-        match op_run_ref.val {
+        match op_list_ref.val {
           Some(r) => {
             r.end()
-            op_run_ref.val = None
-            op_run_ver.set(op_run_ver.untracked() + 1)
+            op_list_ref.val = None
+            op_list_ver.set(op_list_ver.untracked() + 1)
+          }
+          None => ()
+        }
+        if d.code != 0 {
+          if d.code == -1 || d.err.contains("not found") {
+            op_step.set("notInstalled")
+          } else {
+            op_step.set("notSignedIn")
+          }
+          return
+        }
+        let a = @signals.untracked(ask)
+        let matches = op_match_items(d.out, a.query, a.uri, a.hosts)
+        op_candidates_ref.val = matches
+        op_candidates_ver.set(op_candidates_ver.untracked() + 1)
+        if matches.is_empty() {
+          op_picked_id.set("")
+          op_step.set("empty")
+        } else {
+          op_picked_id.set(matches[0].id)
+          op_step.set("candidates")
+        }
+      },
+    )
+
+    // 2. Watch `op item get` completion and forward extracted secret to `password.approve`
+    c.reacts(
+      fn() {
+        let _ = op_get_ver.get()
+        match op_get_ref.val {
+          Some(r) => r.done()
+          None => None
+        }
+      },
+      fn(done_opt) {
+        guard done_opt is Some(d) else { return }
+        match op_get_ref.val {
+          Some(r) => {
+            r.end()
+            op_get_ref.val = None
+            op_get_ver.set(op_get_ver.untracked() + 1)
           }
           None => ()
         }
         let a = @signals.untracked(ask)
         if d.code != 0 {
           pw_pending.remove(a.request)
-          (core.say)(tr("web-pages.passwords.opNotSignedInGuide"))
+          if d.code == -1 || d.err.contains("not found") {
+            op_step.set("notInstalled")
+          } else {
+            op_step.set("notSignedIn")
+          }
           return
         }
         let (val, user, pass, pk) = op_extract_secret(d.out, a.kind)
+        let chosen_name = if op_get_title_ref.val != "" {
+          op_get_title_ref.val
+        } else if a.matched_item_name != "" {
+          a.matched_item_name
+        } else {
+          a.query
+        }
         let params : Array[(String, Json)] = [
           ("workspace", str(@signals.untracked(ws))),
           ("request", str(a.request)),
           ("provider", str("1password")),
-          ("matchedName", str(if a.matched_item_name != "" { a.matched_item_name } else { a.query })),
+          ("matchedName", str(chosen_name)),
         ]
         if pk != "" {
           params.push(("privateKey", str(pk)))
@@ -276,7 +423,38 @@ pub fn password_card_node(
       },
     )
 
+    // 3. Watch Android system autofill (`@hostapi.autofill_take`) and populate typed fields
+    c.reacts(
+      fn() {
+        if af_asking.get() {
+          match @hostapi.autofill_take() {
+            Some((host, username, password)) if host == af_host_ref.val => Some((username, password))
+            _ => None
+          }
+        } else {
+          None
+        }
+      },
+      fn(got) {
+        guard got is Some((username, password)) else { return }
+        @signals.untracked(fn() {
+          stop_autofill()
+          let a = ask()
+          if a.kind == "login" {
+            typed_user_field.set(username)
+            typed_pass_field.set(password)
+          } else {
+            typed_value_field.set(password)
+          }
+          if a.request != "" {
+            pw_typed_open[a.request] = true
+          }
+        })
+      },
+    )
+
     password_ask_details_node(c, ask)
+
     c.pick(
       fn() {
         if !mine() {
@@ -285,15 +463,19 @@ pub fn password_card_node(
           let a = ask()
           if a.answer == "typed" || pw_typed_open.get(a.request).unwrap_or(false) {
             "typed"
+          } else if op_step.get() == "candidates" {
+            "op_candidates"
           } else if a.answer == "" {
             "approve"
+          } else if a.answer == "op_ready" || a.answer == "autofill" {
+            "disconnected"
           } else {
             a.answer
           }
         }
       },
       fn(p, mode) {
-        let busy = fn() { pw_pending.contains(ask().request) }
+        let busy = fn() { pw_pending.contains(ask().request) || op_step.get() == "listing" }
         match mode {
           "typed" => {
             @sf.style_node(p, fn() { pw_card_foot_col })
@@ -399,6 +581,85 @@ pub fn password_card_node(
             })
             |> ignore
           }
+          "op_candidates" => {
+            @sf.style_node(p, fn() { pw_card_foot_col })
+            vault_runs_node(
+              p,
+              fn() {
+                match selected_op_item() {
+                  Some(it) => {
+                    let suffix = if it.vault != "" { "（1Password · " + it.vault + "）" } else { "（1Password）" }
+                    pw_labelled_runs(tr("web-pages.passwords.card.labelMatched"), it.title + suffix, emphasis=true)
+                  }
+                  None => []
+                }
+              },
+              pw_detail_strong,
+            )
+            |> ignore
+            p.show(
+              fn() {
+                let _ = op_candidates_ver.get()
+                op_candidates_ref.val.length() > 1
+              },
+              fn(ps) {
+                @sf.field_node(ps, fn() { tr("web-pages.passwords.card.opPick") }, fn(f) {
+                  @sf.select_node(
+                    f,
+                    fn() { op_picked_id.get() },
+                    fn() {
+                      let _ = op_candidates_ver.get()
+                      op_candidates_ref.val.map(fn(it) {
+                        let lbl = if it.vault != "" { it.title + " · " + it.vault } else { it.title }
+                        (it.id, lbl)
+                      })
+                    },
+                    fn(id) { op_picked_id.set(id) },
+                    label=fn() { tr("web-pages.passwords.card.opPick") },
+                  )
+                })
+              },
+            )
+            @sf.ask_buttons_node(p, fn(row) {
+              @sf.button_node(
+                row,
+                fn() { fill("web-pages.passwords.card.approveFrom", [("provider", tr("web-pages.passwords.provider1Password"))]) },
+                fn() {
+                  let a = @signals.untracked(ask)
+                  guard @signals.untracked(selected_op_item) is Some(it) else { return }
+                  if a.request == "" || pw_pending.contains(a.request) {
+                    return
+                  }
+                  pw_pending[a.request] = true
+                  op_get_title_ref.val = it.title
+                  match op_start_get(it.id, it.vault) {
+                    Some(run) => {
+                      op_get_ref.val = Some(run)
+                      op_get_ver.set(op_get_ver.untracked() + 1)
+                    }
+                    None => {
+                      pw_pending.remove(a.request)
+                      op_step.set("notInstalled")
+                    }
+                  }
+                },
+                tone=Primary,
+                disabled=busy,
+                card_words=true,
+              )
+              |> ignore
+              @sf.button_node(
+                row,
+                fn() { tr("web-pages.passwords.card.deny") },
+                deny_call,
+                tone=Ghost,
+                disabled=busy,
+                card_words=true,
+              )
+              |> ignore
+            })
+            |> ignore
+          }
           "approve" =>
             @sf.ask_buttons_node(p, fn(row) {
               @sf.button_node(
@@ -411,14 +672,15 @@ pub fn password_card_node(
                   }
                   pw_pending[a.request] = true
                   if a.provider == "1password" && a.matched_id != "" {
+                    op_get_title_ref.val = a.matched_item_name
                     match op_start_get(a.matched_id, "") {
                       Some(run) => {
-                        op_run_ref.val = Some(run)
-                        op_run_ver.set(op_run_ver.untracked() + 1)
+                        op_get_ref.val = Some(run)
+                        op_get_ver.set(op_get_ver.untracked() + 1)
                       }
                       None => {
                         pw_pending.remove(a.request)
-                        (core.say)(tr("web-pages.passwords.opNotInstalledGuide"))
+                        op_step.set("notInstalled")
                       }
                     }
                     return
@@ -456,24 +718,65 @@ pub fn password_card_node(
             |> ignore
           "disconnected" => {
             @sf.style_node(p, fn() { pw_card_foot_col })
-            @sf.words_node(p, fn() { tr("web-pages.passwords.card.disconnectedGuide") }, fn() { pw_detail_muted }) |> ignore
+            @sf.words_node(
+              p,
+              fn() {
+                if af_asking.get() {
+                  tr("web-pages.passwords.card.autofillWaiting")
+                } else {
+                  match op_step.get() {
+                    "listing" => tr("web-pages.passwords.card.finding1Password")
+                    "empty" => tr("web-pages.passwords.card.opNoMatch")
+                    "notSignedIn" => tr("web-pages.passwords.opNotSignedInGuide")
+                    "notInstalled" => tr("web-pages.passwords.opNotInstalledGuide")
+                    _ => tr("web-pages.passwords.card.disconnectedGuide")
+                  }
+                }
+              },
+              fn() { pw_detail_muted },
+            )
+            |> ignore
             @sf.ask_buttons_node(p, fn(row) {
+              row.show(can_op, fn(s) {
+                @sf.button_node(
+                  s,
+                  fn() { tr("web-pages.passwords.card.find1Password") },
+                  start_op_lookup,
+                  tone=Primary,
+                  disabled=busy,
+                  card_words=true,
+                )
+                |> ignore
+              })
+              row.show(can_autofill, fn(s) {
+                @sf.button_node(
+                  s,
+                  fn() { tr("web-pages.passwords.card.autofillAndroid") },
+                  start_android_autofill,
+                  tone=Primary,
+                  disabled=busy,
+                  card_words=true,
+                )
+                |> ignore
+              })
               @sf.button_node(
                 row,
                 fn() { tr("web-pages.passwords.card.fillOnce") },
                 open_typed,
-                tone=Primary,
+                tone=if !@signals.untracked(can_op) && !@signals.untracked(can_autofill) { Primary } else { Ghost },
                 card_words=true,
               )
               |> ignore
-              @sf.button_node(
-                row,
-                fn() { tr("web-pages.passwords.card.goConnect") },
-                fn() { (core.push)(Route::Passwords) },
-                tone=Ghost,
-                card_words=true,
-              )
-              |> ignore
+              row.show(fn() { !can_op() && !can_autofill() }, fn(s) {
+                @sf.button_node(
+                  s,
+                  fn() { tr("web-pages.passwords.card.goConnect") },
+                  fn() { (core.push)(Route::Passwords) },
+                  tone=Ghost,
+                  card_words=true,
+                )
+                |> ignore
+              })
               @sf.button_node(
                 row,
                 fn() { tr("web-pages.passwords.card.deny") },
@@ -488,7 +791,20 @@ pub fn password_card_node(
           }
           "locked" => {
             @sf.style_node(p, fn() { pw_card_foot_col })
-            @sf.words_node(p, fn() { tr("web-pages.passwords.card.lockedGuide") }, fn() { pw_detail_muted }) |> ignore
+            @sf.words_node(
+              p,
+              fn() {
+                match op_step.get() {
+                  "listing" => tr("web-pages.passwords.card.finding1Password")
+                  "empty" => tr("web-pages.passwords.card.opNoMatch")
+                  "notSignedIn" => tr("web-pages.passwords.opNotSignedInGuide")
+                  "notInstalled" => tr("web-pages.passwords.opNotInstalledGuide")
+                  _ => tr("web-pages.passwords.card.lockedGuide")
+                }
+              },
+              fn() { pw_detail_muted },
+            )
+            |> ignore
             @sf.ask_buttons_node(p, fn(row) {
               @sf.button_node(
                 row,
@@ -498,6 +814,28 @@ pub fn password_card_node(
                 card_words=true,
               )
               |> ignore
+              row.show(can_op, fn(s) {
+                @sf.button_node(
+                  s,
+                  fn() { tr("web-pages.passwords.card.find1Password") },
+                  start_op_lookup,
+                  tone=Ghost,
+                  disabled=busy,
+                  card_words=true,
+                )
+                |> ignore
+              })
+              row.show(can_autofill, fn(s) {
+                @sf.button_node(
+                  s,
+                  fn() { tr("web-pages.passwords.card.autofillAndroid") },
+                  start_android_autofill,
+                  tone=Ghost,
+                  disabled=busy,
+                  card_words=true,
+                )
+                |> ignore
+              })
               @sf.button_node(
                 row,
                 fn() { tr("web-pages.passwords.card.fillOnce") },
@@ -520,7 +858,20 @@ pub fn password_card_node(
           }
           "notFound" => {
             @sf.style_node(p, fn() { pw_card_foot_col })
-            @sf.words_node(p, fn() { tr("web-pages.passwords.card.notFoundGuide") }, fn() { pw_detail_muted }) |> ignore
+            @sf.words_node(
+              p,
+              fn() {
+                match op_step.get() {
+                  "listing" => tr("web-pages.passwords.card.finding1Password")
+                  "empty" => tr("web-pages.passwords.card.opNoMatch")
+                  "notSignedIn" => tr("web-pages.passwords.opNotSignedInGuide")
+                  "notInstalled" => tr("web-pages.passwords.opNotInstalledGuide")
+                  _ => tr("web-pages.passwords.card.notFoundGuide")
+                }
+              },
+              fn() { pw_detail_muted },
+            )
+            |> ignore
             @sf.ask_buttons_node(p, fn(row) {
               @sf.button_node(
                 row,
@@ -548,6 +899,28 @@ pub fn password_card_node(
                 card_words=true,
               )
               |> ignore
+              row.show(can_op, fn(s) {
+                @sf.button_node(
+                  s,
+                  fn() { tr("web-pages.passwords.card.find1Password") },
+                  start_op_lookup,
+                  tone=Ghost,
+                  disabled=busy,
+                  card_words=true,
+                )
+                |> ignore
+              })
+              row.show(can_autofill, fn(s) {
+                @sf.button_node(
+                  s,
+                  fn() { tr("web-pages.passwords.card.autofillAndroid") },
+                  start_android_autofill,
+                  tone=Ghost,
+                  disabled=busy,
+                  card_words=true,
+                )
+                |> ignore
+              })
               @sf.button_node(
                 row,
                 fn() { tr("web-pages.passwords.card.fillOnce") },

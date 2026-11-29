@@ -45,6 +45,20 @@ fn pw_history_provider_label(p : String) -> String {
 }
 
 ///|
+fn pw_format_hm(secs : Double) -> String {
+  if secs <= 0.0 {
+    return ""
+  }
+  let ms = secs * 1000.0
+  let day_ms = 86400000.0
+  let local_ms = ms + @ui.utc_offset_min(ms).to_double() * 60000.0
+  let days = (local_ms / day_ms).floor()
+  let minutes = ((local_ms - days * day_ms) / 60000.0).floor().to_int()
+  let two = fn(n : Int) { if n < 10 { "0" + n.to_string() } else { n.to_string() } }
+  "\{two(minutes / 60)}:\{two(minutes % 60)}"
+}
+
+///|
 fn pw_onepassword_card_node(p : @view.View, status : () -> String) -> Unit {
   p.show(fn() { status() != "" }, fn(s) {
     @sf.ask_card_node(s, fn(c) {
@@ -435,7 +449,7 @@ pub fn passwords_node(
                       fn() {
                         let s = state()
                         if flag(s, "unlocked") {
-                          let lock_at = text(s, "autoLockAt")
+                          let lock_at = pw_format_hm(number(s, "autoLockAt"))
                           if lock_at != "" {
                             @sf.t("web-pages.passwords.statusUnlockedUntil", args=[("time", lock_at)])
                           } else {
@@ -724,7 +738,9 @@ pub fn passwords_node(
                             if prov != "" {
                               parts.push(prov)
                             }
-                            let tm = text(Some(cur), "timeText")
+                            let dec = number(Some(cur), "decidedAt")
+                            let ts = if dec > 0.0 { dec } else { number(Some(cur), "at") }
+                            let tm = pw_format_hm(ts)
                             if tm != "" {
                               parts.push(tm)
                             }

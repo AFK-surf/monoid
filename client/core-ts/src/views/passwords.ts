@@ -565,14 +565,6 @@ export function passwordCardAnswer(
   };
 }
 
-function formatHHMM(epochMs: number): string {
-  if (!Number.isFinite(epochMs) || epochMs <= 0) return "";
-  const d = new Date(epochMs);
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
-}
-
 /// View payload for topic `passwords { workspace }`.
 export function passwordsView(inner: Inner, ws: string): Record<string, unknown> {
   const m = mem(inner);
@@ -606,20 +598,14 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
     : [];
   const hmap = m.history.get(ws);
   const history = hmap
-    ? [...hmap.values()]
-        .sort((a, b) => b.at - a.at)
-        .slice(0, 50)
-        .map((h) => ({
-          ...h,
-          timeText: formatHHMM((h.decidedAt ?? h.at) * 1000),
-        }))
+    ? [...hmap.values()].sort((a, b) => b.at - a.at).slice(0, 50)
     : [];
   return {
     available,
     connected: m.config !== null,
     unlocked: m.unlocked,
     pinLockedOut: m.pinLockedOut,
-    autoLockAt: m.unlocked && m.unlockUntil > 0 ? formatHHMM(m.unlockUntil) : "",
+    autoLockAt: m.unlocked && m.unlockUntil > 0 ? Math.floor(m.unlockUntil / 1000) : 0,
     provider: m.config?.provider ?? "",
     serverUrl: m.config?.serverUrl ?? "https://vault.bitwarden.com",
     email: m.config?.email ?? "",
@@ -993,7 +979,10 @@ function buildSuppliedSecret(
         if (reqProvider === "typed" || reqProvider === "1password") {
           const supplied = buildSuppliedSecret(p, r, reqProvider);
           if (!supplied) {
-            return yield* fail("password_invalid", t("core-views.passwords.noMatch"));
+            return yield* fail(
+              "password_invalid",
+              reqProvider === "typed" ? t("core-views.passwords.valueRequired") : t("core-views.passwords.noMatch"),
+            );
           }
           matchedName = supplied.matchedName;
           secret = supplied.secret;

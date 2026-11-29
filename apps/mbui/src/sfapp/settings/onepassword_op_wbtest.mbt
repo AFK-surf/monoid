@@ -1,20 +1,19 @@
-// Unit tests for 1Password `op` item matching and secret extraction.
+// Unit tests for 1Password `op` item matching, ranking, and secret extraction.
 
 ///|
-test "op_match_items ranks exact title first and matches URL host and allowed hosts" {
+test "op_match_items ranks exact title > host match > title-contains-query and rejects short-title false positives" {
   let listed =
-    #|[{"id":"i1","title":"GitHub Personal","category":"LOGIN","vault":{"id":"v1"},"urls":[{"href":"https://github.com/login"}]},
-    #| {"id":"i2","title":"Stripe Prod Key","category":"API_CREDENTIAL","vault":{"id":"v2"},"urls":[{"href":"https://api.stripe.com"}]},
-    #| {"id":"i3","title":"Stripe Prod Key Backup","category":"API_CREDENTIAL","vault":{"id":"v2"},"urls":[]}]
-  let m1 = op_match_items(listed, "Stripe Prod Key", "https://api.stripe.com", ["api.stripe.com"])
-  assert_eq(m1.length(), 2)
-  assert_eq(m1[0].id, "i2")
-  assert_eq(m1[0].vault, "v2")
-  assert_eq(m1[1].id, "i3")
-
-  let m2 = op_match_items(listed, "unrelated", "", ["api.github.com"])
-  assert_eq(m2.length(), 1)
-  assert_eq(m2[0].id, "i1")
+    #|[{"id":"short","title":"Git","category":"LOGIN","vault":{"id":"v0","name":"Personal"},"urls":[]},
+    #| {"id":"loose","title":"GitHub Deploy Token Staging","category":"API_CREDENTIAL","vault":{"id":"v1","name":"Work"},"urls":[]},
+    #| {"id":"host","title":"CI Bot Cred","category":"LOGIN","vault":{"id":"v2","name":"Ops"},"urls":[{"href":"https://api.github.com"}]},
+    #| {"id":"exact","title":"GitHub Deploy Token","category":"API_CREDENTIAL","vault":{"id":"v3","name":"Deploy"},"urls":[]}]
+  let m = op_match_items(listed, "GitHub Deploy Token", "https://api.github.com", ["api.github.com"])
+  // "Git" (short title contained in query) MUST NOT match!
+  assert_eq(m.length(), 3)
+  assert_eq(m[0].id, "exact")
+  assert_eq(m[0].vault, "Deploy")
+  assert_eq(m[1].id, "host")
+  assert_eq(m[2].id, "loose")
 }
 
 ///|

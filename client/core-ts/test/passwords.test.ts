@@ -593,6 +593,14 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
     status: "pending",
   });
   await host.settle();
+  const emptyTyped = await askCall(host, core, ui, 170, "password.approve", {
+    workspace: "ws",
+    request: "pw-req-typed",
+    provider: "typed",
+    value: "",
+  });
+  assert.equal(emptyTyped.error?.code, "password_invalid");
+  assert.match(emptyTyped.error?.message ?? "", /请填入要使用的值|Enter the value to use/);
   const typedRes = await askCall(host, core, ui, 18, "password.approve", {
     workspace: "ws",
     request: "pw-req-typed",

@@ -1,9 +1,10 @@
 // App-resident 1Password integration via existing `@hostapi.passwords()` / `@hostapi.op_run`
 // (macOS `apple_passwords.m` and Windows `win_passwords.c`; false on iOS, Android, Linux).
 //
-// Matches items from `op item list --format json` by title and URL host against `uri`/hosts,
-// reads the chosen item via `op item get <id> --reveal --format json`, and feeds the extracted
-// secret into the core's unified `password.approve` path with `provider: "1password"`.
+// Matches items from `op item list --format json` by exact title, URL host against `uri`/hosts,
+// or title-contains-query (never short-title-in-query). Reads the chosen item via
+// `op item get <id> --reveal --format json` and feeds it into the core's unified `password.approve`
+// path with `provider: "1password"`.
 
 ///|
 #derive(Eq, Debug)
@@ -32,8 +33,25 @@ fn op_extract_host(uri : String) -> String {
 }
 
 ///|
+/// First usable host from `uri` or `hosts` (for Android `autofill_ask(host)` and 1Password matching).
+pub fn op_target_host(uri : String, hosts : Array[String]) -> String {
+  let u = op_extract_host(uri)
+  if u != "" {
+    return u
+  }
+  for h in hosts {
+    let lh = op_extract_host(h)
+    if lh != "" && !lh.has_prefix("*.") {
+      return lh
+    }
+  }
+  ""
+}
+
+///|
 /// Match items from `op item list --format json` against `query`, `uri`, and `hosts`.
-/// Exact title matches rank first, followed by substring title matches and URL host matches.
+/// Ranking: (1) exact title match, (2) URL host match, (3) title contains query.
+/// Short titles (like "Git") never match a longer query (like "GitHub Deploy Token").
 pub fn op_match_items(
   listed_json : String,
   query : String,
@@ -55,7 +73,8 @@ pub fn op_match_items(
     }
   }
   let exact : Array[OpMatchedItem] = []
-  let partial : Array[OpMatchedItem] = []
+  let by_host : Array[OpMatchedItem] = []
+  let by_title : Array[OpMatchedItem] = []
   for it in items {
     guard it is Object(o) else { continue }
     let str = fn(k : String) {
@@ -71,16 +90,20 @@ pub fn op_match_items(
     }
     let vault = match o.get("vault") {
       Some(Object(vo)) =>
-        match vo.get("id") {
-          Some(String(s)) => s
-          _ => ""
+        match vo.get("name") {
+          Some(String(s)) if s != "" => s
+          _ =>
+            match vo.get("id") {
+              Some(String(s)) => s
+              _ => ""
+            }
         }
       _ => ""
     }
     let category = str("category")
     let lt = title.to_lower()
     let is_exact = q != "" && lt == q
-    let is_sub = q != "" && (lt.contains(q) || q.contains(lt))
+    let is_title_contains = q != "" && lt.contains(q)
     let mut host_hit = false
     if !target_hosts.is_empty() {
       match o.get("urls") {
@@ -103,13 +126,19 @@ pub fn op_match_items(
         _ => ()
       }
     }
+    let item : OpMatchedItem = { id, title, vault, category }
     if is_exact {
-      exact.push({ id, title, vault, category })
-    } else if is_sub || host_hit {
-      partial.push({ id, title, vault, category })
+      exact.push(item)
+    } else if host_hit {
+      by_host.push(item)
+    } else if is_title_contains {
+      by_title.push(item)
     }
   }
-  for m in partial {
+  for m in by_host {
+    exact.push(m)
+  }
+  for m in by_title {
     exact.push(m)
   }
   exact
