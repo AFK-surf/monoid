@@ -1316,3 +1316,103 @@ test "wave17b3 P1-A: unreadable config.json fails closed without overwriting dis
 
   core.shutdown_pre_handover()
 }
+
+test "whole_core_on_tick_defers_port_service_restart_until_mcp_port_is_ready" {
+  let rng = DetRng::new()
+  let clock = TestClock::{ now_ms: 1700000000000L }
+  let clock_fn = fn() -> Int64 { clock.now_ms }
+  let mem_fs = station_screens::MemDriveFs::new()
+  let data_dir = "/mem/w15-tick-restart/data"
+  let drive_dir = "/mem/w15-tick-restart/drive"
+  mem_fs.put_dir(data_dir)
+  mem_fs.put_dir(drive_dir)
+
+  let spawn_envs : Array[Array[String]] = []
+  let spy_backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      let env_arr = match opts.env {
+        Some(e) => e
+        None => []
+      }
+      spawn_envs.push(env_arr)
+      Err("spy captured spawn")
+    },
+    kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int { 0 },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { 0 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { None },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("unit-test-job-token-0123456789abcdef") },
+  }
+  let cfg = WholeCoreConfig::{
+    station_id: "st-tick-restart",
+    station_build: "0.1.0-test",
+    data_dir: data_dir,
+    drive_roots: [drive_dir],
+    drive_protected: [data_dir],
+    assets_dir: data_dir + "/assets",
+    runner_bin: data_dir + "/runner",
+    mcp_port: 0,
+    home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"],
+    rig_workspaces: [],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "lock-owner-1",
+  }
+  let core = WholeCore::init_pre_handover_with_deps(
+    cfg,
+    mem_fs.fs(),
+    None,
+    mem_job_fs_port(clock_fn),
+    spy_backend,
+    fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) },
+    None,
+    clock_fn,
+    held_rig=false,
+  )
+  let rec = station_jobs::JobRecord::{
+    id: "job_port_svc_1",
+    session: "sess-1",
+    name: "web-preview",
+    command: "echo hi",
+    cwd: drive_dir,
+    port: Some(8080),
+    token: "tok-port-svc-1",
+    state: station_jobs::JobState::Exited,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: Some(1),
+    started_at: clock.now_ms - 5000L,
+    ended_at: Some(clock.now_ms - 1000L),
+    restarts: 0,
+    log_path: data_dir + "/jobs/logs/job_port_svc_1.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  wc_assert(core.agents.jobs.adopt_from_store(rec, clock.now_ms), "adopt_from_store must schedule restart for exited port service")
+
+  // While `mcp_port == 0`, `on_tick` MUST NOT spawn the due port service.
+  core.on_tick(clock.now_ms)
+  wc_assert(spawn_envs.length() == 0, "due port service must not restart while mcp_port == 0")
+
+  // Once `mcp_port` and `notify_url` are populated, the next `on_tick` spawns it with the real URL.
+  core.agents.config.mcp_port = 4321
+  core.agents.jobs.notify_url = "http://127.0.0.1:4321/job-notify"
+  core.on_tick(clock.now_ms)
+  wc_assert(spawn_envs.length() == 1, "due port service must restart once mcp_port > 0, got " + spawn_envs.length().to_string())
+  let mut saw_real_notify = false
+  for i in 0..<spawn_envs[0].length() {
+    if spawn_envs[0][i] == "STILLFAIL_JOB_NOTIFY=http://127.0.0.1:4321/job-notify" {
+      saw_real_notify = true
+    }
+  }
+  wc_assert(saw_real_notify, "restarted port service must receive real STILLFAIL_JOB_NOTIFY URL")
+  core.shutdown_pre_handover()
+}

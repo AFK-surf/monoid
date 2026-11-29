@@ -792,6 +792,13 @@ test("W16B.2b: Queued stillfail/http/1 targeting inherited mcpFd port during han
   assert.ok(knownMcpPort > 0 && mcpFd >= 0 && lbFd >= 0);
 
   let child: ChildProcess | null = null;
+  let parentClosed = false;
+  const closeParents = async () => {
+    if (parentClosed) return;
+    parentClosed = true;
+    await new Promise<void>((r) => mcpSrv.close(() => r()));
+    await new Promise<void>((r) => lbSrv.close(() => r()));
+  };
   try {
     child = spawn(
       bin,
@@ -807,6 +814,8 @@ test("W16B.2b: Queued stillfail/http/1 targeting inherited mcpFd port during han
       },
     );
     children.push(child);
+    // Child owns duplicated fds 3 and 4; close parent's handles so parent never accepts on them.
+    await closeParents();
     const ctrl = (child.stdio as unknown[])[5] as Duplex;
     const messages: Record<string, unknown>[] = [];
     let ctrlBuf = "";
@@ -853,7 +862,10 @@ test("W16B.2b: Queued stillfail/http/1 targeting inherited mcpFd port during han
     prev.kill("SIGKILL");
     await new Promise<void>((r) => prev.once("exit", () => r()));
 
-    const head = await replyPromise;
+    const head = await Promise.race([
+      replyPromise,
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout waiting for replayed stillfail/http/1 ownPorts 403")), 10_000)),
+    ]);
     await httpConn.close(0, "done");
     assert.equal(head.status, 403, `replayed stillfail/http/1 to inherited mcpFd port ${knownMcpPort} must be refused 403, got ${JSON.stringify(head)}`);
 
@@ -863,8 +875,7 @@ test("W16B.2b: Queued stillfail/http/1 targeting inherited mcpFd port during han
     ctrl.write(JSON.stringify({ op: "stop" }) + "\n");
     assert.equal(await exitPromise, 0, errText);
   } finally {
-    await new Promise<void>((r) => mcpSrv.close(() => r()));
-    await new Promise<void>((r) => lbSrv.close(() => r()));
+    await closeParents();
   }
 });
 
