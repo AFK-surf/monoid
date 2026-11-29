@@ -918,12 +918,14 @@ jobs:
       # (when the job is cut, as the Linux and iOS jobs say it: the installer's put gives its deltas only what leaves it
       # time to go out, apps/mbui/scripts/beta.sh deltas_deadline; main 44efbac9's, 43981921907, spent its last 24 s on
       # them. The job's first step: after Defender's, pwsh's start put it 8 s past the job's real end, main bd0f01ab's,
-      # 43990130513, and its put, all done, was cancelled at that end; less the 3-5 s of "Set up job" before it, 43998071944)
+      # 43990130513, and its put, all done, was cancelled at that end; less 8 s for "Set up job" and Git Bash start, as
+      # iOS: less 5, feat/vault-setup-tofu 46225904965's JOB_END was 303 s after job start and the job was cancelled at
+      # 304 s after Complete job)
       # (and a branch's app at /Od where main's store has not its /O2 units, as the Linux job's: MBC_LIGHT_TESTS for the
       # whole job, the app built in the background and the beta's build after it one build to mbc)
       - name: The job's end
         run: |
-          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 8 ))" >> "$GITHUB_ENV"
           [ "$GITHUB_REF" = refs/heads/main ] || echo "MBC_LIGHT_TESTS=stillfail/stillfail" >> "$GITHUB_ENV"
       # Defender's real-time scan kept off what the job writes and runs: each new file and each program's first start was
       # scanned, MoonBit's 114 MB (206 MB of programs) put in in 12-25 s against 2 s for as much of the build's, 2026-10-30
@@ -1268,22 +1270,31 @@ jobs:
           [ ! -d .ci/hbc ] || echo "HBC_KEY=mbui-win-hbc-$(ls .ci/hbc | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
       - name: Build (APP=stillfail)
         id: build
+        env:
+          WIN_BUILD: ${{ needs.what.outputs.win_build }}
         run: |
           B=$RUNNER_TEMP/build E=$RUNNER_TEMP/e2e; mkdir -p "$E"
           # (the e2e flow told the app is not coming, else it would wait its 10 minutes)
           trap '[ -s "$E/app" ] || echo failed > "$E/app"' EXIT
           # the installer's own program made while the app compiles (win.sh setup takes it), not beside the e2e flow
           bash apps/mbui/scripts/win.sh setup-bare
-          # (a push's till what follows a build done still fits before the job's end (JOB_END): a branch's put, checks,
-          # store and reuse of its objects, 48 s (43998071944, done 37 s before the end and cancelled at it with 45 s
-          # left to them); main's put, build cache, checks, stores and installer's publish, 65 s (43990130513). Cut,
-          # the stop, the key and the save take ~10 s of that. Waited 420 s, a push's build that had much to compile
-          # was cut at the job's 5 minutes and kept none of it, the next push as far behind; a fixed 115 s, it was cut
-          # with 39-64 s of the job unused, main 6c66e773, 21ec95ea and eb3f3a3a in a row, 2026-11-17: 43989080704,
-          # 43989906170, 43992166607)
+          # (a push's till what follows a build done still fits before the job's end (JOB_END): a branch's put, setup,
+          # checks, store, and Post Run take ~35-43 s, plus ~7-11 s for beta object reuse when win_build=yes (46225904965
+          # took 58 s after wait and was cancelled at 304 s); main's put, build cache, checks, stores and installer's
+          # publish take ~65 s (43990130513). Cut, the stop, the key and the save take ~10 s of that. Waited 420 s, a
+          # push's build that had much to compile was cut at the job's 5 minutes and kept none of it, the next push as
+          # far behind; a fixed 115 s, it was cut with 39-64 s of the job unused, main 6c66e773, 21ec95ea and eb3f3a3a
+          # in a row, 2026-11-17: 43989080704, 43989906170, 43992166607)
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            # (main's 55 since the build cache's save runs beside the installer's put, not before it)
-            reserve=$([ "$GITHUB_REF" = refs/heads/main ] && echo 55 || echo 60)
+            # (main's 55 since the build cache's save runs beside the installer's put, not before it;
+            # a branch with win_build=yes reserves 65 for the extra beta object-reuse step at the end)
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              reserve=55
+            elif [ "${WIN_BUILD:-}" = yes ]; then
+              reserve=65
+            else
+              reserve=55
+            fi
             wait=$(( JOB_END - $(date +%s) - reserve ))
             [ "$wait" -ge 30 ] || wait=30
           else
@@ -1306,17 +1317,25 @@ jobs:
               sleep 1
             done
             echo "(waited $((SECONDS - t1)) s for the core after the app)"
-            cat "$H/log"
-            [ "$(cat "$H/status")" = 0 ] || { echo "::error::the core's packages or bytecode failed"; exit 1; }
+            if [ "$(cat "$H/status")" = 0 ]; then
+              # (skip hermesc's 100 KB minified JS source-context lines on success; keep all warning headers and summaries)
+              awk 'length($0) <= 500' "$H/log"
+            else
+              cat "$H/log"
+              echo "::error::the core's packages or bytecode failed"
+              exit 1
+            fi
             [ ! -d .ci/hbc ] || echo "HBC_CACHE: $(ls .ci/hbc | wc -l) files, $(du -sm .ci/hbc | cut -f1) MB"
             [ ! -d .ci/hbc ] || echo "HBC_KEY=mbui-win-hbc-$(ls .ci/hbc | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
           fi
           bash apps/mbui/scripts/win.sh put
           echo ok > "$E/app"
-          # the cache's key: the app's C by its content (a C as the restored one was is not saved again)
-          d=$(sh apps/mbui/scripts/mbui.sh)
-          c=$(sha256sum "$d/out/win/app/_build/native/release/build/stillfail/stillfail/stillfail.c" | cut -c1-16)
-          echo "BUILD_KEY=mbui-win-build-mono-$c" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            # the cache's key: the app's C by its content (only main saves the build cache; hashing ~450 MB on branches is unused)
+            d=$(sh apps/mbui/scripts/mbui.sh)
+            c=$(sha256sum "$d/out/win/app/_build/native/release/build/stillfail/stillfail/stillfail.c" | cut -c1-16)
+            echo "BUILD_KEY=mbui-win-build-mono-$c" >> "$GITHUB_ENV"
+          fi
           # the installer (apps/mbui/windows/setup.c) made of the app as built (out/setup, made anew: rm -rf), here, so
           # that the release's signing (beta.sh win, which only reads it) starts as soon as the app is built; its raw
           # form as --pack writes it beside it, which e2e/win/setup.sh holds to the bytes --raw makes (the release's)
@@ -1477,6 +1496,7 @@ jobs:
         run: bash apps/mbui/e2e/win/handoff.sh
       - if: always()
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: mbui-windows-${{ github.sha }}
           # (not the core's files: a sign-in, though the local cloud's)
