@@ -72,7 +72,7 @@ test "a subscription's sign-in card offers a pasted token beside the manual comm
   assert_true(t.find("claude setup-token") is Some(_))
   assert_true(t.find(token_placeholder) is Some(_))
   assert_true(t.find("令牌约一年有效，到期后再运行一次命令，粘贴新的令牌。用令牌登录的账号无法显示额度，也不能重置额度；改用浏览器登录可查看额度。") is Some(_))
-  assert_true(t.find("如果同一个 Claude 账号还用普通方式登录添加过，这两个 Profile 的额度和并发会分别计算。") is Some(_))
+  assert_true(t.find("如果同一个 Claude 账号也用浏览器登录添加过，两者共用这个账号的订阅额度，只是并发上限各算各的。") is Some(_))
   assert_eq(t.audit().filter(fn(f) { !before.map(aw_plain).contains(aw_plain(f)) }), [])
   t.tap_text(token_placeholder)
   t.type_text("abc123")
