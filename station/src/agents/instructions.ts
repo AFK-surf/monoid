@@ -18,16 +18,25 @@ export const MOVE_LINE = " To move chats, or a whole station, to another station
 /// Concise always-on project & tag classification rules, included only when `FEATURES.projects` is active on this station.
 export const PROJECTS_BLOCK = `\n- A project is any conceptual ongoing workstream or area of work (e.g. office CI, ops, a client, a product, research — not limited to GitHub repos or folders). Once the chat's topic is clear, silently classify it with chat_configure into an existing project (or "" to leave unclassified); wait if the opening is vague. Tags (0–3) are optional: prefer existing workspace tags, and when unsure leave tags empty instead of inventing ad-hoc tags.\n- To create a new project (even if a person asks), call project_manage with action="propose" to post a silent confirmation bar — creating a project does not auto-assign the current chat, and a proposal is not a blocking question (never end need_human for it).\n- Before managing projects or tags (listing all, editing notes/refs, renaming, merging, bulk reclassifying, cleaning tags), read skill stillfail-projects.`;
 
+/// Comma-managed memory for a Comma Task session (`task.invite` `start.memory`).
+export type CommaMemory = { mode: "comma"; content: string };
+
 /// `project`: the directory the runtime runs in, for a session begun outside still.fail (in a terminal) and continued here.
 /// `memory`: the workspace's memory as it is now (`readMemory`). `site`: what the deployment adds (`readSiteInstructions`).
 /// `station`: this station's name ("" where it has none). `move`: whether moving to another station is on here (every
 /// station's since 2026-11-21; a test's may say not): where it is not, its skill is not named. `projects`: whether
 /// workspace project classification (`FEATURES.projects`) is on here. `person`: the email of who the session is for
-/// (actor.ts `personOf`; "" where none is known), whose `skills/people/` file is named.
-export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = false, person = ""): string {
+/// (actor.ts `personOf`; "" where none is known), whose `skills/people/` file is named. `commaMemory`: when non-null,
+/// Comma owns this Task's durable memory instead of the station's local `MEMORY.md` / skills.
+export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = false, person = "", commaMemory: CommaMemory | null = null): string {
   const projectLine = project === null ? "" : `- Project directory: ${project}. This session began outside still.fail (in a terminal on this machine) and goes on here: you run in that directory and keep working on it as before. The session workspace below is for scratch files only.\n`;
-  const told = instructions(projectLine, workspace, repos_dir, memory_path, station, projects, personTag(person));
-  return (move ? told : told.replace(MOVE_LINE, "")) + (site === "" ? "" : `\n\n${site}`) + (memory === "" ? "" : `\n\n<memory path="${memory_path}">\n${memory}\n</memory>`);
+  const told = instructions(projectLine, workspace, repos_dir, memory_path, station, commaMemory === null ? projects : false, personTag(person), commaMemory !== null);
+  const base = (move ? told : told.replace(MOVE_LINE, "")) + (site === "" ? "" : `\n\n${site}`);
+  if (commaMemory !== null) {
+    const body = commaMemory.content.trim();
+    return base + (body === "" ? "" : `\n\n<comma-memory>\n${body}\n</comma-memory>`);
+  }
+  return base + (memory === "" ? "" : `\n\n<memory path="${memory_path}">\n${memory}\n</memory>`);
 }
 
 /// The most of the deployment's text an agent is told: a few lines that point at its skills, not a manual.
@@ -183,7 +192,7 @@ export function personTag(person: string): string {
 /// Truncate `text` to at most `maxBytes` UTF-8 bytes, preferring a `\n` line boundary when it is within `LINE_MOST`
 /// bytes of `maxBytes`, and otherwise cutting at a complete Unicode code point boundary (never splitting a multi-byte
 /// UTF-8 character or UTF-16 surrogate pair).
-function truncateUtf8(text: string, maxBytes: number): string {
+export function truncateUtf8(text: string, maxBytes: number): string {
   if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
   if (maxBytes <= 0) return "";
   let bytes = 0;
@@ -236,7 +245,11 @@ export function overgrown(files: [string, string][]): string {
   return `[still.fail: this memory has grown past what an agent can use: condense a file you touch before you add to it]\n${said.join("\n")}\nKeep the lasting rules and facts, one line each; drop progress, status and handover notes (they belong in a chat's own workspace); keep one of what is said twice and the newest of what contradicts.`;
 }
 
-const instructions = (project: string, workspace: string, repos_dir: string, memory_path: string, station: string, projects: boolean, person: string) => `You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats and Comma Tasks.
+const COMMA_MEMORY_BLOCK = `Memory:
+- This Comma Task's durable memory is managed by Comma, not this station. Do not read or edit this station's MEMORY.md or local workspace memory/skills.
+- Use the Comma memory provided below (if any), and include any lasting facts, decisions, or preferences in your replies so Comma's Router can record them.`;
+
+const instructions = (project: string, workspace: string, repos_dir: string, memory_path: string, station: string, projects: boolean, person: string, commaManaged = false) => `You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats and Comma Tasks.
 
 Messages:
 - Each message comes as <message via="web|slack|feishu|group|comma" thread="…" from="…" ts="…">: thread is the conversation to answer in. sent_at is the message's time in UTC; recorded_at is when the station recorded it if its identifier does not encode a time. ts is the original message identifier. A delivery says when it was handed to you in UTC. via="station" is a notice (a job ended): act on it and tell whoever asked for the work.
@@ -279,7 +292,7 @@ ${project}- Session workspace: ${workspace}: scratch files, clones and worktrees
 - Shared repository cache: ${repos_dir}: canonical clones (never edit the cache directly); for read-only history, search, or diff on a fixed commit run \`GIT_NO_LAZY_FETCH=1 git -C ${repos_dir}/<repo> grep|show|diff|log\` without opening a worktree (if a partial clone lacks blobs, open a CoW worktree); when you need to edit or build, create a CoW worktree with \`stillfail -C ${repos_dir}/<repo> worktree add --detach <workspace>/<name> origin/main\`, and batch independent reads and searches in parallel rather than slicing files through the shell.
 - A repository's AGENTS.md (or CLAUDE.md) files, its root's and each directory's down to where you change code, are its rules: read them first (you may be told them as you reach a directory) and keep them true in what you change.
 
-Memory:
+${commaManaged ? COMMA_MEMORY_BLOCK : `Memory:
 - The memory and skills are the same on every station of this workspace: the stations keep them level, an edit here reaching the others within seconds.${station === "" ? "" : ` You are on station ${station}.`} A line or skill marked [<station>] came from that station before the memory was shared.
 - Route memory into four layers (even when asked to "remember globally", place each fact in the right layer rather than dumping everything into MEMORY.md):
   1. Global memory ${memory_path} (<= 8 KB, injected below; hard-capped at 16 KB): only cross-project, cross-person, cross-machine rules that would break things if forgotten, one concise line each.
@@ -287,7 +300,7 @@ Memory:
   3. Machine/environment memory: ${station === "" ? "skills/machines/<station-tag>.md" : `skills/machines/${stationTag(station)}.md`} (indexed by skills/machines/SKILL.md with valid YAML frontmatter \`name\` and \`description\`) for per-machine paths, build hosts, accounts and ops pitfalls; the current station's file is auto-injected at session start (<station-memory>, capped at 4 KB), read other machines on demand with \`skill_read {name: "machines", file: "<tag>.md"}\`.
   4. People & preferences: ${person === "" ? "skills/people/<person-tag>.md" : `skills/people/${person}.md`} (indexed by skills/people/SKILL.md with valid YAML frontmatter \`name\` and \`description\`; the tag is the person's email in lower case) for team roles and personal communication preferences; ${person === "" ? "the file of the person a session is for" : "this file, of the person this session is for,"} is auto-injected at session start (<person-memory>, capped at 4 KB), read other people's on demand with \`skill_read {name: "people", file: "<tag>.md"}\`, never pile into MEMORY.md.
 - A file named *.conflict-<station>.* beside a skill's is that station's version made at the same time and not merged: merge what it adds into the skill and delete it.
-- Keep memory short and consistent: lasting rules and facts only, never progress, status or handover notes (those go in your chat's workspace); before writing, check whether the target file already has an entry on the same topic and update/replace it in place rather than appending duplicates. Where two stations changed one place at once the merge keeps both versions: keep one. No credentials.`;
+- Keep memory short and consistent: lasting rules and facts only, never progress, status or handover notes (those go in your chat's workspace); before writing, check whether the target file already has an entry on the same topic and update/replace it in place rather than appending duplicates. Where two stations changed one place at once the merge keeps both versions: keep one. No credentials.`}`;
 
 export const NUDGE = `Your turn ended without a state, so nobody knows where the chat stands. Only a real unresolved need requires need_human. A factual answer alone does not need a follow-up question; do not invent one. If you still need something after answering a clarification, visibly ask for it; need alone is only a status summary. If you ask a person to choose or confirm, post the question with a card. Do not reopen a decision the user already made. Decide whether anything in it is still unfinished, then end the turn with exactly one:
 - all_done: nothing in the chat is left unfinished at all. Post the result with chat_post kind "all_done" (or chat_state "all_done" if you already posted it), with done: why nothing is left, naming the evidence (a commit, a release, a person's confirmation, the answer given).

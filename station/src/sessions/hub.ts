@@ -63,6 +63,7 @@ export type SlotCoordinator = {
   /// Local active sessions changed for these accounts (`Accounts.accountKeyOf`), or for any when none are given.
   localActiveChanged(accountKeys?: Iterable<string>): void;
 };
+import type { CommaMemory } from "../agents/instructions.ts";
 import { type Actor, type SessionDeps, type Snapshot, linkSkills, openOptions, personOf, postNotice } from "./actor.ts";
 import { ActorsProgram } from "./mb-actor.ts";
 import { Places } from "../ops/places.ts";
@@ -399,6 +400,27 @@ export class Hub {
   /// Last time a full low-disk reclamation pass completed (`lifecycle.ts` `relieveLowDiskFull`), persisted in
   /// `<data>/upkeep-state.json`.
   lastFullRelieveAt: number | null = null;
+
+  private taskMemoryReader: ((key: string) => CommaMemory | null) | null = null;
+
+  /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
+  setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
+    this.taskMemoryReader = reader;
+  }
+
+  /// Comma-managed memory for session `key` (`task.invite` `start.memory`), or null when the station owns memory.
+  commaMemory(key: string): CommaMemory | null {
+    const persisted = this.taskMemoryReader?.(key) ?? null;
+    if (persisted !== null) return persisted;
+    // Comma Task session keys use "<connect>:TASK:<threadTs>" (avoid importing the comma/ part from sessions/).
+    const marker = ":TASK:";
+    const idx = key.indexOf(marker);
+    if (idx <= 0) return null;
+    const connect = key.slice(0, idx);
+    const threadTs = key.slice(idx + marker.length);
+    if (threadTs === "") return null;
+    return this.chatOf(connect)?.taskMemory?.(threadTs) ?? null;
+  }
 
   /// Drops a session's cached idle-rebuildable measurement (called on archive or delete).
   forgetIdleMeasured(key: string): void {
@@ -2808,6 +2830,7 @@ export class Hub {
         return me === null ? "" : (this.options.stationName?.(me) ?? "");
       },
       memoryPath: (key) => agentHomePaths(workspaceAgentHomePath(this.config().agentHome, this.wsOf(key), this.workspaces()[0] ?? null))[0],
+      commaMemory: (key) => this.commaMemory(key),
       maxNudges: () => this.config().maxNudges,
       untitled: (key) => (this.config().askToName ? untitledChat(this, key) : null),
       backgroundOnMessage: (key) => {

@@ -13,6 +13,7 @@ pub let COMMA_FILE_PART_BYTES : Int = 262144
 pub let COMMA_READ_FILE_MAX_BYTES : Int64 = 52428800.to_int64()
 pub let COMMA_POST_FILES_MAX : Int = 20
 pub let COMMA_TASKS_VERSION : Int = 2
+pub let COMMA_MEMORY_MAX_BYTES : Int = 16384
 pub let COMMA_ASK_DEFAULT_TIMEOUT_MS : Int64 = 30000.to_int64()
 pub let COMMA_FAST_SETTLE_MS : Int64 = 1000.to_int64()
 pub let COMMA_UNREAD_RETRY_MS : Int64 = 5000.to_int64()
@@ -204,6 +205,7 @@ pub struct CommaTaskState {
   pub task : String
   pub thread_ts : String
   pub requester : String
+  pub mut comma_memory : Option[String]
   pub mut fetched : Int64
   pub mut answered : Int64
   pub mut left : Bool
@@ -211,6 +213,52 @@ pub struct CommaTaskState {
   pub mut pending : Int
   pub mut for_ms : Option[Int64]
   pub mut last_failure : Option[String]
+}
+
+fn comma_truncate_utf8(s : String, max_bytes : Int) -> String {
+  let raw = s.to_bytes()
+  if raw.length() <= max_bytes {
+    return s
+  }
+  if max_bytes <= 0 {
+    return ""
+  }
+  let mut i = 0
+  let mut end = 0
+  let n = raw.length()
+  while i < n {
+    let b = raw[i].to_int() & 0xFF
+    let step = if b < 0x80 {
+      1
+    } else if (b & 0xE0) == 0xC0 {
+      2
+    } else if (b & 0xF0) == 0xE0 {
+      3
+    } else if (b & 0xF8) == 0xF0 {
+      4
+    } else {
+      1
+    }
+    if i + step > max_bytes || i + step > n {
+      break
+    }
+    i = i + step
+    end = i
+  }
+  str_slice(s, 0, end)
+}
+
+/// Validates `start.memory` from Comma `task.invite`: `{ mode: "comma", content?: string }`.
+pub fn comma_parse_task_memory(start : base_codec::Json) -> Option[String] {
+  let mem = match base_codec::json_get(start, "memory") {
+    Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
+    _ => return None
+  }
+  if json_str_field(mem, "mode") != "comma" {
+    return None
+  }
+  let content = str_trim(json_str_field(mem, "content"))
+  Some(comma_truncate_utf8(content, COMMA_MEMORY_MAX_BYTES))
 }
 
 struct PostedEntry {
@@ -334,6 +382,16 @@ pub fn CommaConnector::task_by_thread(
 ) -> Option[CommaTaskState] {
   match self.by_thread.get(thread_ts) {
     Some(task) => self.tasks.get(task)
+    None => None
+  }
+}
+
+pub fn CommaConnector::task_memory(
+  self : CommaConnector,
+  thread_ts : String,
+) -> Option[String] {
+  match self.task_by_thread(thread_ts) {
+    Some(t) => t.comma_memory
     None => None
   }
 }
@@ -613,6 +671,7 @@ pub fn CommaConnector::handle_frame(
           return CommaStep::NoOp
         }
         let requester = json_str_field(start, "requester")
+        let parsed_memory = comma_parse_task_memory(start)
         let answered = match json_safe_count_field(params, "answered") {
           Some(v) => v
           None => 0.to_int64()
@@ -627,6 +686,10 @@ pub fn CommaConnector::handle_frame(
                 existing.answered = answered
               }
             }
+            match parsed_memory {
+              Some(m) => existing.comma_memory = Some(m)
+              None => ()
+            }
             existing.thread_ts
           }
           None => {
@@ -635,6 +698,7 @@ pub fn CommaConnector::handle_frame(
               task: task,
               thread_ts: computed,
               requester: requester,
+              comma_memory: parsed_memory,
               fetched: 0.to_int64(),
               answered: answered,
               left: false,

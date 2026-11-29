@@ -14,7 +14,7 @@ import { sessionTmpDir } from "./footprint.ts";
 import { Clock } from "effect";
 import type { MbActor } from "./mb-actor.ts";
 import type { AgentDriver, AgentSession, BackgroundTask, FailureReason, LiveEvent, OpenOptions, Profile, RuntimeEvent, TurnOutcome } from "../agents/runtime.ts";
-import { afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
+import { type CommaMemory, afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
 import { hasUntold, latest as latestNote, nextTold, untold } from "../agents/migrations.ts";
 import { unreadableDirAsync, unreadableDirMessage } from "../ops/files.ts";
 import { Places } from "../ops/places.ts";
@@ -196,6 +196,8 @@ export type SessionDeps = {
   reposDir(): string;
   /// Session `key`'s MEMORY.md: its workspace's (agent-home.ts `workspaceAgentHome`).
   memoryPath(key: string): string;
+  /// Comma-managed memory for session `key` (`task.invite` `start.memory`), or null when the station owns memory.
+  commaMemory?(key: string): CommaMemory | null;
   /// What the deployment adds to every session's instructions (instructions.ts `readSiteInstructions`); none by default.
   siteInstructions?(): string;
   /// This station's name (what its agents are told they run on); "" where it has none.
@@ -479,7 +481,8 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     // Its context cleared by hand (clear): no runtime session now, those before on record. A new one, told so; one
     // continued from a terminal is given still.fail's instructions as a new session is (no cache of its own to keep).
     const wasCleared = row.runtimeSessionId === null && (store.runtimeSessions?.(key).length ?? 0) > 0;
-    if (wasCleared && row.cwd) base.instructions = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person);
+    const cm = deps.commaMemory?.(key) ?? null;
+    if (wasCleared && row.cwd) base.instructions = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm);
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
     // on a session continued in ~/Documents): told as it is instead. A directory someone named (one continued from a
     // terminal) is looked at as ops/places.ts does, never on this thread in a folder macOS protects (still.fail Helper
@@ -571,8 +574,9 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   // (who it is for looked up once, only where instructions are written out)
   let personAsked: Promise<string> | null = null;
   const person = () => (personAsked ??= row ? personOf(row, deps) : Promise.resolve(""));
+  const cm = deps.commaMemory?.(key) ?? null;
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, await person())) : null;
+  const continued = row && row.cwd && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, await person(), cm)) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -590,7 +594,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
       try {
         const preset = row.cwd ? null : await presetCopyOf(row.workspace);
         const memory = await deps.linkSkills(row, await person());
-        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person()) + (preset ? presetInstructions(preset) : ""));
+        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm) + (preset ? presetInstructions(preset) : ""));
       } catch {}
     }
     store.setToldNotes(key, nextTold(told, { projectsOn }));
@@ -700,7 +704,8 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
 /// was sent then, so it has not heard: store.ts closeCard), and what marks those told once it has been handed.
 export async function handedWithChoices(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {
   const store = deps.store;
-  const projects = deps.projectsOn?.() === true && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
+  const commaManaged = (deps.commaMemory?.(key) ?? null) !== null;
+  const projects = !commaManaged && deps.projectsOn?.() === true && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
   const withProjects = (rest: string, told: () => void): [string, () => void] => {
     if (projects === null) return [rest, told];
     return [rest === "" ? projects.text : `${projects.text}\n\n${rest}`, () => (told(), projects.markTold())];
@@ -756,11 +761,12 @@ function agentName(deps: SessionDeps, key: string, thread: number): string {
 /// it runs (agent-home.ts), kept up with each time it is opened or retuned (a session continued from a terminal runs in
 /// the person's own project, given none), and its workspace's memory as it is now, which it gives back, with `person`'s
 /// own (`personOf`).
-export async function linkSkills(row: any, deps: Pick<SessionDeps, "memoryPath" | "ownName">, person = ""): Promise<string> {
-  const memory = readMemory(deps.memoryPath(row.key), deps.ownName?.() ?? "", person);
+export async function linkSkills(row: any, deps: Pick<SessionDeps, "memoryPath" | "ownName" | "commaMemory">, person = ""): Promise<string> {
+  const commaManaged = (deps.commaMemory?.(row.key) ?? null) !== null;
+  const memory = commaManaged ? Promise.resolve("") : readMemory(deps.memoryPath(row.key), deps.ownName?.() ?? "", person);
   if (!row.cwd) {
     try {
-      await sessionSkills(row.workspace, join(dirname(deps.memoryPath(row.key)), "skills"));
+      await sessionSkills(row.workspace, join(dirname(deps.memoryPath(row.key)), "skills"), commaManaged ? { onlyBuiltin: true } : undefined);
     } catch (error) {
       log.warn("session", "its workspace's skills not linked where it runs", { session: row.key, error: (error as Error).message });
     }
@@ -783,8 +789,9 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
 }
 
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "ownName" | "moveOn" | "projectsOn">, memory: string, person = ""): Promise<OpenOptions> {
-  const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "ownName" | "moveOn" | "projectsOn" | "commaMemory">, memory: string, person = ""): Promise<OpenOptions> {
+  const cm = deps.commaMemory?.(row.key) ?? null;
+  const skills = row.cwd ? undefined : cm !== null ? join(row.workspace, ".agents", "skills") : join(dirname(deps.memoryPath(row.key)), "skills");
   // The model as this profile spells it (openai/gpt-6-astra on a router for gpt-6-astra).
   const model = row.model ? (profile.spelling?.(row.model) ?? row.model) : undefined;
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
@@ -800,7 +807,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     ...(row.tui ? { tui: true } : {}),
     ...(typeof row.fast === "boolean" ? { fast: row.fast } : {}),
     // A session continued from a terminal keeps the system prompt it began with (its cache holds).
-    instructions: row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person) + (preset ? presetInstructions(preset) : ""),
+    instructions: row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm) + (preset ? presetInstructions(preset) : ""),
     ...(skills !== undefined ? { skills } : {}),
     ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,

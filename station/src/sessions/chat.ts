@@ -137,6 +137,8 @@ export interface ChatSurface {
   /// How a new session's link is said as it starts (null: it is not said: Feishu's status card has it); absent: Slack's
   /// `<url|label>`.
   sessionLink?(url: string, label: string): string | null;
+  /// Comma-managed memory for a Comma Task thread on this surface, or null when not managed by Comma.
+  taskMemory?(threadTs: string): { mode: "comma"; content: string } | null;
   /// A shared file's bytes, as the bot may read them; throws where it may not (a Slack app without files:read).
   download?(file: InboundFile): Promise<Uint8Array>;
   /// The files of an `api` answer.

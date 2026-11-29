@@ -68,6 +68,7 @@ export const SearchLive = Layer.effectDiscard(
           const home = cloud.home();
           return { workspace: row.ws ?? home ?? "", home: row.ws === null || row.ws === home };
         },
+        commaMemoryManaged: (session) => hub.commaMemory(session) !== null,
         link,
         stations: async (workspace) => {
           const roster = await bus.ask("", { method: "peers", workspace });

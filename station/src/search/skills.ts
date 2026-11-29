@@ -3,6 +3,7 @@
 // (mb/src/readops `memory`), never read on the station's thread.
 import type { Tool } from "../tools/mcp.ts";
 import { wall } from "../ops/fibers.ts";
+import { isBuiltinSkill } from "../sessions/agent-home.ts";
 import type { SearchDeps } from "./tool.ts";
 
 export const SKILL_READ = "skill.read";
@@ -52,6 +53,9 @@ export function skillTools(deps: SearchDeps): Tool[] {
       const { name, file } = selection(args);
       const place = deps.workspaceOf(session);
       if (!place) throw new Error("unknown session");
+      if (deps.commaMemoryManaged?.(session) === true && !isBuiltinSkill(name)) {
+        throw new Error(`Skill ${JSON.stringify(name)} is unavailable in this Comma Task because Comma manages memory for this Task`);
+      }
       const only = typeof args.station === "string" ? args.station.trim().toLowerCase() : "";
       if (!only || only === "this station") return deps.readSkill(place.home ? undefined : place.workspace, name, file);
       const stations = await deps.stations(place.workspace);

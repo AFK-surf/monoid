@@ -531,6 +531,34 @@ test "CommaConnector: origin URL, explicit commit_put, seq sorting, task mismatc
     WsFrame::Text(s) => debug_assert(str_contains(s, "no such post"), "task mismatch rejected")
     _ => debug_assert(false, "expected missing response")
   }
+
+  // `task.invite` with `start.memory` (`mode: "comma"`) persists Comma-managed memory on the task
+  let mem_inv = "{\"id\":\"i2\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/mem\",\"start\":{\"requester\":\"u1\",\"memory\":{\"mode\":\"comma\",\"content\":\"  Comma user note  \"}}}}"
+  let mut mem_tts = ""
+  match conn.handle_frame(tr, WsFrame::Text(mem_inv)) {
+    CommaStep::TaskInvited(_, addr) => mem_tts = str_slice(addr, 5, addr.to_bytes().length())
+    _ => debug_assert(false, "expected TaskInvited for t/mem")
+  }
+  match conn.task_memory(mem_tts) {
+    Some(m) => debug_assert(m == "Comma user note", "comma memory trimmed and stored")
+    None => debug_assert(false, "expected Some comma memory")
+  }
+  // Empty content with mode:"comma" still marks Comma-managed memory as Some("")
+  let empty_inv = "{\"id\":\"i3\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/mem-empty\",\"start\":{\"requester\":\"u1\",\"memory\":{\"mode\":\"comma\"}}}}"
+  let mut empty_tts = ""
+  match conn.handle_frame(tr, WsFrame::Text(empty_inv)) {
+    CommaStep::TaskInvited(_, addr) => empty_tts = str_slice(addr, 5, addr.to_bytes().length())
+    _ => debug_assert(false, "expected TaskInvited for t/mem-empty")
+  }
+  match conn.task_memory(empty_tts) {
+    Some(m) => debug_assert(m == "", "empty comma memory stays Some(\"\")")
+    None => debug_assert(false, "expected Some(\"\")")
+  }
+  // Non-comma mode ignored -> None
+  match conn.task_memory(tts) {
+    None => ()
+    Some(_) => debug_assert(false, "legacy invite without memory must be None")
+  }
 }
 
 // ---------------------------------------------------------------------------

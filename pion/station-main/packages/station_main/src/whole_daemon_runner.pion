@@ -2050,6 +2050,7 @@ pub struct LiveRunnerManager {
   mut handover_state_path : Option[String]
   mut handover_state_dirty : Bool
   reprompt_restarts : Map[String, Int]
+  mut comma_memory_lookup : Option[(String) -> Option[String]]
   mut next_conn_id : Int
   mut next_ev_id : Int64
   mut next_turn_seq : Int
@@ -2077,6 +2078,7 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     handover_state_path: None,
     handover_state_dirty: false,
     reprompt_restarts: Map::new(),
+    comma_memory_lookup: None,
     next_conn_id: 1,
     next_ev_id: LIVE_RUNNER_EV_BASE,
     next_turn_seq: 1,
@@ -2200,6 +2202,22 @@ pub fn LiveRunnerManager::cancel_all_pending_lends_with(
   count
 }
 
+pub fn LiveRunnerManager::set_comma_memory_lookup(
+  self : LiveRunnerManager,
+  lookup : Option[(String) -> Option[String]],
+) -> Unit {
+  self.comma_memory_lookup = lookup
+}
+
+fn LiveRunnerManager::lookup_comma_memory(
+  self : LiveRunnerManager,
+  session_key : String,
+) -> Option[String] {
+  match self.comma_memory_lookup {
+    Some(f) => f(session_key)
+    None => None
+  }
+}
 pub fn LiveRunnerManager::set_handover_state_path(self : LiveRunnerManager, path : String) -> Unit {
   if path.length() > 0 {
     self.handover_state_path = Some(path)
@@ -6407,6 +6425,7 @@ fn build_session_launch_instructions(
   session_key : String,
   sess_ws : String,
   eff_person : Option[String],
+  comma_memory~ : Option[String] = None,
 ) -> String {
   let person_str = match eff_person {
     Some(p) => p
@@ -6415,28 +6434,33 @@ fn build_session_launch_instructions(
   // Abstraction 1 (P0): Workspace-isolated agent home (`<data>/agent` for home ws,
   // `<data>/agent/workspaces/<ws>` for joined ws) — NEVER leak home ws memory to joined ws!
   let memory_path = nodepath::join(ctx.sep, [policy.agent_home, "MEMORY.md"])
-  let raw_mem = match (ctx.ops_fs.read_bytes)(memory_path) {
-    Ok(b) => b.to_string()
-    Err(_) => ""
+  let memory_text = match comma_memory {
+    Some(_) => ""
+    None => {
+      let raw_mem = match (ctx.ops_fs.read_bytes)(memory_path) {
+        Ok(b) => b.to_string()
+        Err(_) => ""
+      }
+      let st_mem_path = nodepath::join(ctx.sep, [policy.agent_home, "skills", "machines", station_drivers::station_tag(core.config.station_id) + ".md"])
+      let st_mem_entry = read_memory_entry_for_runner(ctx.ops_fs, st_mem_path)
+      let ptag = station_drivers::person_tag(person_str)
+      let p_mem_entry = if ptag.length() > 0 {
+        read_memory_entry_for_runner(ctx.ops_fs, nodepath::join(ctx.sep, [policy.agent_home, "skills", "people", ptag + ".md"]))
+      } else {
+        None
+      }
+      station_drivers::read_memory(
+        memory_path,
+        raw_mem,
+        [],
+        core.config.station_id,
+        st_mem_entry,
+        person_str,
+        p_mem_entry,
+        ctx.sep,
+      )
+    }
   }
-  let st_mem_path = nodepath::join(ctx.sep, [policy.agent_home, "skills", "machines", station_drivers::station_tag(core.config.station_id) + ".md"])
-  let st_mem_entry = read_memory_entry_for_runner(ctx.ops_fs, st_mem_path)
-  let ptag = station_drivers::person_tag(person_str)
-  let p_mem_entry = if ptag.length() > 0 {
-    read_memory_entry_for_runner(ctx.ops_fs, nodepath::join(ctx.sep, [policy.agent_home, "skills", "people", ptag + ".md"]))
-  } else {
-    None
-  }
-  let memory_text = station_drivers::read_memory(
-    memory_path,
-    raw_mem,
-    [],
-    core.config.station_id,
-    st_mem_entry,
-    person_str,
-    p_mem_entry,
-    ctx.sep,
-  )
   let site_path = nodepath::join(ctx.sep, [policy.agent_home, "INSTRUCTIONS.md"])
   let site_text = match (ctx.ops_fs.read_bytes)(site_path) {
     Ok(b) => station_drivers::read_site_instructions(b.to_string())
@@ -6455,6 +6479,7 @@ fn build_session_launch_instructions(
     true,
     projects_on,
     person_str,
+    comma_memory=comma_memory,
   )
 }
 
@@ -6880,7 +6905,7 @@ fn LiveRunnerManager::dispatch_prompt(
 
   let rt_sid_opt = query_persisted_runtime_session_id(st, session_key)
   let projects_on = true
-  let instr = build_session_launch_instructions(ctx, core, policy, row, session_key, sess_ws, eff_person)
+  let instr = build_session_launch_instructions(ctx, core, policy, row, session_key, sess_ws, eff_person, comma_memory=self.lookup_comma_memory(session_key))
   // Deliver any untold migration notes once and advance `sessions.told_notes`.
   let mut final_prompt = enveloped_prompt
   let cur_told = match st.db.first("SELECT told_notes FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session_key)]) {
@@ -8704,7 +8729,7 @@ pub fn LiveRunnerManager::compact_session(
     }
     _ => None
   }
-  let instr = build_session_launch_instructions(ctx, core, policy, row, session_key, sess_ws, row.created_by)
+  let instr = build_session_launch_instructions(ctx, core, policy, row, session_key, sess_ws, row.created_by, comma_memory=self.lookup_comma_memory(session_key))
   let compact_ext_tok : Option[String] = match self.lent_claude.get(policy.profile.id) {
     Some(c) => if c.token.length() > 0 && c.expires_at_ms > 0L && c.expires_at_ms - wall_ms >= SHARE_CLAUDE_KEEP_MS { Some(c.token) } else { None }
     None => None

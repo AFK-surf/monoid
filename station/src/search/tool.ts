@@ -22,6 +22,8 @@ export type SearchDeps = {
   readSkill(workspace: string | undefined, name: string, file: string): Promise<string> | string;
   /// The workspace a session's chat is in (null: the station's home one) and whether that is the station's home one.
   workspaceOf(session: string): { workspace: string; home: boolean } | null;
+  /// Whether `session` uses Comma-managed memory (`task.invite` `start.memory`), hiding Monoid local memory & team skills.
+  commaMemoryManaged?(session: string): boolean;
   /// A chat's link (`…/o/<workspace>/<station>/<key>`), the one to give people.
   link(session: string): string | undefined;
   /// The other stations of the workspace, by id and name.
@@ -98,7 +100,12 @@ export function searchTools(deps: SearchDeps): Tool[] {
         if (query === "") throw new Error("query is required");
         if (query.length > 200) throw new Error("a search is at most 200 characters");
         const asked = Array.isArray(args.kinds) ? args.kinds.filter((k): k is string => typeof k === "string") : [];
-        const kinds = asked.length > 0 ? asked : KINDS;
+        const rawKinds = asked.length > 0 ? asked : KINDS;
+        const commaManaged = deps.commaMemoryManaged?.(session) === true;
+        const kinds = commaManaged ? rawKinds.filter((k) => k !== "memory" && k !== "skill") : rawKinds;
+        if (commaManaged && kinds.length === 0) {
+          return "This Comma Task uses Comma memory; local workspace memory and skills are not searched.";
+        }
         const limit = Math.max(1, Math.min(typeof args.limit === "number" ? Math.floor(args.limit) : SHOWN, 50));
         const place = deps.workspaceOf(session);
         if (place === null) throw new Error("unknown session");

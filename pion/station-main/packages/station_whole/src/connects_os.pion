@@ -1595,6 +1595,66 @@ pub fn ConnectsOsRuntime::register_comma(
   self.statuses.set(connect_id, station_connects::ConnectStatus::Disabled)
 }
 
+fn conn_find_substring(haystack : String, needle : String) -> Int {
+  let hb = haystack.to_bytes()
+  let nb = needle.to_bytes()
+  let hlen = hb.length()
+  let nlen = nb.length()
+  if nlen == 0 || nlen > hlen {
+    return -1
+  }
+  let limit = hlen - nlen + 1
+  for i in 0..<limit {
+    let mut matched = true
+    for j in 0..<nlen {
+      if hb[i + j] != nb[j] {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      return i
+    }
+  }
+  -1
+}
+
+/// Looks up Comma-managed memory for a Comma Task session key (`<connect>:TASK:<threadTs>` or `<connect>:TASK/<threadTs>`).
+pub fn ConnectsOsRuntime::comma_task_memory(
+  self : ConnectsOsRuntime,
+  session_key : String,
+) -> Option[String] {
+  let colon_marker = ":" + station_connects::COMMA_TASK_CHANNEL + ":"
+  let slash_marker = ":" + station_connects::COMMA_TASK_CHANNEL + "/"
+  let kb = session_key.to_bytes()
+  let klen = kb.length()
+  let colon_idx = conn_find_substring(session_key, colon_marker)
+  let (connect_id, thread_ts) = if colon_idx > 0 {
+    let mlen = colon_marker.to_bytes().length()
+    (
+      kb.slice(0, colon_idx).to_string(),
+      kb.slice(colon_idx + mlen, klen).to_string(),
+    )
+  } else {
+    let slash_idx = conn_find_substring(session_key, slash_marker)
+    if slash_idx <= 0 {
+      return None
+    }
+    let mlen = slash_marker.to_bytes().length()
+    (
+      kb.slice(0, slash_idx).to_string(),
+      kb.slice(slash_idx + mlen, klen).to_string(),
+    )
+  }
+  if thread_ts == "" {
+    return None
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => c.task_memory(thread_ts)
+    _ => None
+  }
+}
+
 pub fn ConnectsOsRuntime::register_group(
   self : ConnectsOsRuntime,
   connect_id : String,

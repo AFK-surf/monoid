@@ -298,6 +298,8 @@ export type CollectSkillsOptions = {
   fallbackAgyHomes?: readonly string[];
   cwd?: string | null;
   workspaceSkillsDir?: string | null;
+  /// When true (Comma-managed memory), include only built-in station skills from `workspaceSkillsDir`.
+  onlyBuiltinWorkspaceSkills?: boolean;
   presetDirs?: readonly PresetDir[];
   siteSkillsDir?: string | null;
   homeDir?: string;
@@ -415,6 +417,11 @@ export async function collectSkills(opts: CollectSkillsOptions): Promise<Resolve
         return "workspace";
       },
     });
+    if (opts.onlyBuiltinWorkspaceSkills === true) {
+      for (const [k, v] of c.byKey) {
+        if (v.source === "workspace" || v.source === "project") c.byKey.delete(k);
+      }
+    }
   }
 
   return [...c.byKey.values()].sort(
@@ -459,6 +466,7 @@ export async function skillsForSession(hub: Hub, key: string): Promise<ListedSki
     fallbackAgyHomes,
     cwd,
     workspaceSkillsDir,
+    onlyBuiltinWorkspaceSkills: hub.commaMemory(key) !== null,
     presetDirs: presetCopy?.dirs,
   });
   const place = presetCopy?.name || hub.store.recentSessionThreads(key, 1).threads[0]?.thread.project || (row.cwd ? basename(row.cwd) : "");

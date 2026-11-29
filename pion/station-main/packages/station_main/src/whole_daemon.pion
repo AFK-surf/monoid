@@ -8917,6 +8917,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       }
 
       let live_runners = LiveRunnerManager::new()
+      live_runners.set_comma_memory_lookup(
+        Some(fn(skey : String) -> Option[String] {
+          match connects_cell[0] {
+            Some(rt) => rt.comma_task_memory(skey)
+            None => None
+          }
+        }),
+      )
       live_runners_cell[0] = Some(live_runners)
       mcp_cb_cell[0] = Some(mcp_cb)
       let now0 = host_shim::now_ms()
