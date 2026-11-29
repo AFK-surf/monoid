@@ -1,0 +1,1666 @@
+// Wave B3b (P0-G9 + connects): Daemon-level Comma protocol, full cross-station
+// `connect.call` actions, and `comma/tools/1` + `stillfail/mesh-enrollment/1` ALPN dispatch.
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "sql_db"
+import "station_cloud"
+import "station_connects"
+import "station_mesh"
+import "station_sys"
+import "station_tools"
+import "station_whole"
+
+fn wdc_str(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn wdc_opt_str(j : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+}
+
+fn wdc_i64(j : base_codec::Json, key : String, fallback : Int64) -> Int64 {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => fallback
+  }
+}
+
+fn wdc_safe_basename(raw : String) -> String {
+  let trimmed = raw.trim()
+  if trimmed.length() == 0 {
+    return "file"
+  }
+  let mut start = 0
+  let bs = trimmed.to_bytes()
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if c == 47 || c == 92 {
+      start = i + 1
+    }
+  }
+  let base = trimmed.slice(start, trimmed.length())
+  if base == "" || base == "." || base == ".." || base.contains("\u{0000}") {
+    "file"
+  } else {
+    base
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Workspace membership & Comma metadata / index sync
+// ---------------------------------------------------------------------------
+
+/// Checks whether `peer` is an authorized full-workspace peer of `ws` via `CloudStore::full_memberships`.
+pub fn comma_peer_in_full_membership(
+  cloud : station_cloud::CloudStore,
+  self_station_id : String,
+  peer : String,
+  ws : String,
+  now_ms : Int64,
+) -> Bool {
+  if ws.length() == 0 || peer.length() == 0 {
+    return false
+  }
+  let now_secs = now_ms.to_double() / 1000.0
+  let ms = cloud.full_memberships(now_secs)
+  for i in 0..<ms.length() {
+    let m = ms[i]
+    if m.workspace != ws {
+      continue
+    }
+    if peer == self_station_id {
+      return true
+    }
+    for j in 0..<m.peers.length() {
+      if wdc_str(m.peers[j], "id") == peer {
+        return true
+      }
+    }
+  }
+  false
+}
+
+/// Builds `CommaWorkspaceMeta` for `ws` from `CloudStore::full_memberships`.
+pub fn comma_workspace_meta_for(
+  cloud : station_cloud::CloudStore,
+  self_station_id : String,
+  ws : String,
+  now_ms : Int64,
+) -> Option[station_connects::CommaWorkspaceMeta] {
+  let now_secs = now_ms.to_double() / 1000.0
+  let ms = cloud.full_memberships(now_secs)
+  for i in 0..<ms.length() {
+    let m = ms[i]
+    if m.workspace != ws {
+      continue
+    }
+    let self_name = if m.name.length() > 0 { m.name } else { self_station_id }
+    let stations : Array[station_connects::CommaWorkspaceStation] = []
+    let seen : Map[String, Bool] = Map::new()
+    for j in 0..<m.peers.length() {
+      let p = m.peers[j]
+      let pid = wdc_str(p, "id")
+      if pid.length() == 0 || seen.contains(pid) {
+        continue
+      }
+      seen.set(pid, true)
+      let pnm = wdc_str(p, "name")
+      let pname = if pnm.length() > 0 { pnm } else { pid }
+      stations.push(station_connects::CommaWorkspaceStation::{ id: pid, name: pname })
+    }
+    if self_station_id.length() > 0 && !seen.contains(self_station_id) {
+      stations.push(station_connects::CommaWorkspaceStation::{ id: self_station_id, name: self_name })
+    }
+    return Some(
+      station_connects::CommaWorkspaceMeta::{
+        id: m.workspace,
+        name: m.workspace_name,
+        station: self_name,
+        emoji: None,
+        icon: None,
+        stations: stations,
+      },
+    )
+  }
+  None
+}
+
+fn comma_get_or_init_index_state(
+  st : WholeRuntimeState,
+  connect_id : String,
+  kind : String,
+  station_id : String,
+) -> station_connects::CommaIndexSyncState {
+  let state_key = connect_id + ":" + kind
+  match st.comma_index_states.get(state_key) {
+    Some(s) => s
+    None => {
+      let (method, epoch) = if kind == "stats" {
+        ("stats.index", station_id + ".keys1.gc1")
+      } else {
+        ("task.index", station_id + ".gc1")
+      }
+      let fresh = station_connects::CommaIndexSyncState::new(method, epoch, 0L)
+      st.comma_index_states.set(state_key, fresh)
+      fresh
+    }
+  }
+}
+
+fn comma_rebuild_index_snapshot(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  connect_id : String,
+  ws : String,
+  kind : String,
+  now_ms : Int64,
+) -> Option[station_connects::CommaIndexSyncState] {
+  let sync_st = comma_get_or_init_index_state(st, connect_id, kind, ctx.station_key.id)
+  if kind == "task" {
+    let from_ms = now_ms - 31L * 86400000L
+    match station_whole::build_comma_task_index_rows(st.core, ws, from_ms, now_ms, station_id=None) {
+      Ok(raw_rows) => {
+        let _ = sync_st.apply_snapshot(raw_rows)
+        Some(sync_st)
+      }
+      Err(_) => None
+    }
+  } else if kind == "stats" {
+    let from_day = station_whole::comma_utc_day_string(now_ms - 31L * 86400000L)
+    let to_day = station_whole::comma_utc_day_string(now_ms)
+    match station_whole::build_comma_stats_index_rows(st.core, ws, from_day, to_day, station_id=None) {
+      Ok(raw_rows) => {
+        let _ = sync_st.apply_snapshot(raw_rows)
+        Some(sync_st)
+      }
+      Err(_) => None
+    }
+  } else {
+    None
+  }
+}
+
+fn comma_send_next_index_page_from_cache(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  connect_id : String,
+  kind : String,
+  sync_st : station_connects::CommaIndexSyncState,
+) -> Unit {
+  if st.connects.read_only_handover || st.core.api.read_only_handover || sync_st.inflight {
+    return
+  }
+  let held = match sync_st.last_held {
+    Some(h) => h
+    None => station_connects::CommaIndexHeld::{ epoch: None, through: 0L }
+  }
+  if kind == "task" {
+    let wire = fn(r : station_connects::CommaIndexRow) -> Option[base_codec::Json] {
+      station_connects::comma_task_wire(r, connect_id=Some(connect_id), station_id=Some(ctx.station_key.id))
+    }
+    match station_connects::comma_build_next_index_page(sync_st.epoch, sync_st.rev, sync_st.reset_floor, held, sync_st.cached_rows, wire) {
+      Some(page) => {
+        match st.connects.comma_send_index_page(connect_id, "task.index", page) {
+          Ok(_) => sync_st.inflight = true
+          Err(_) => ()
+        }
+      }
+      None => ()
+    }
+  } else if kind == "stats" {
+    match station_connects::comma_build_next_index_page(sync_st.epoch, sync_st.rev, sync_st.reset_floor, held, sync_st.cached_rows, station_connects::comma_stats_wire) {
+      Some(page) => {
+        match st.connects.comma_send_index_page(connect_id, "stats.index", page) {
+          Ok(_) => sync_st.inflight = true
+          Err(_) => ()
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn comma_push_next_index_page(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  connect_id : String,
+  ws : String,
+  kind : String,
+  now_ms : Int64,
+) -> Unit {
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    return
+  }
+  let sync_st = comma_get_or_init_index_state(st, connect_id, kind, ctx.station_key.id)
+  if sync_st.dirty || sync_st.cached_rows.length() == 0 {
+    match comma_rebuild_index_snapshot(ctx, st, connect_id, ws, kind, now_ms) {
+      Some(updated) => comma_send_next_index_page_from_cache(ctx, st, connect_id, kind, updated)
+      None => ()
+    }
+  } else {
+    comma_send_next_index_page_from_cache(ctx, st, connect_id, kind, sync_st)
+  }
+}
+
+/// Marks all Comma index sync states dirty when local threads/messages/stats change (P1-2).
+pub fn comma_mark_index_dirty(st : WholeRuntimeState) -> Unit {
+  let keys = st.comma_index_states.keys()
+  for i in 0..<keys.length() {
+    match st.comma_index_states.get(keys[i]) {
+      Some(s) => s.mark_dirty()
+      None => ()
+    }
+  }
+}
+
+/// Periodic tick hook driving `rate_limited` retries and dirty incremental index sync (P1-2).
+pub fn comma_index_on_tick(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  now_ms : Int64,
+) -> Unit {
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    return
+  }
+  let keys = st.connect_meta.keys()
+  for i in 0..<keys.length() {
+    let cid = keys[i]
+    let meta = match st.connect_meta.get(cid) {
+      Some(m) => m
+      None => continue
+    }
+    if !meta.config_surface.starts_with("comma:") {
+      continue
+    }
+    let kinds = ["task", "stats"]
+    for ki in 0..<kinds.length() {
+      let kind = kinds[ki]
+      match st.comma_index_states.get(cid + ":" + kind) {
+        Some(sync_st) => {
+          if sync_st.inflight {
+            continue
+          }
+          if sync_st.is_rate_limit_ready(now_ms) {
+            sync_st.clear_rate_limit()
+            comma_push_next_index_page(ctx, st, cid, meta.ws, kind, now_ms)
+          } else if sync_st.dirty && sync_st.rate_limit_until_ms == 0L {
+            comma_push_next_index_page(ctx, st, cid, meta.ws, kind, now_ms)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+/// Handles `task.index` / `stats.index` server replies using cached snapshot rows (no 31-day
+/// SQLite rescan per page) to advance multi-page cursors and schedule `rate_limited` backoff.
+pub fn comma_on_index_reply(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  connect_id : String,
+  method : String,
+  res : Result[base_codec::Json, String],
+  now_ms : Int64,
+) -> Unit {
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    return
+  }
+  match st.connect_meta.get(connect_id) {
+    Some(_) => ()
+    None => return
+  }
+  let kind = if method == "task.index" {
+    "task"
+  } else if method == "stats.index" {
+    "stats"
+  } else {
+    return
+  }
+  let sync_st = match st.comma_index_states.get(connect_id + ":" + kind) {
+    Some(s) => s
+    None => return
+  }
+  match res {
+    Err(err_msg) => {
+      let _ = sync_st.on_error(err_msg, now_ms)
+    }
+    Ok(ans) => {
+      if kind == "task" {
+        let wire = fn(r : station_connects::CommaIndexRow) -> Option[base_codec::Json] {
+          station_connects::comma_task_wire(r, connect_id=Some(connect_id), station_id=Some(ctx.station_key.id))
+        }
+        match sync_st.on_answer(ans, sync_st.cached_rows, wire) {
+          station_connects::CommaIndexSyncAction::SendPage(page) => {
+            match st.connects.comma_send_index_page(connect_id, "task.index", page) {
+              Ok(_) => sync_st.inflight = true
+              Err(_) => ()
+            }
+          }
+          _ => ()
+        }
+      } else {
+        match sync_st.on_answer(ans, sync_st.cached_rows, station_connects::comma_stats_wire) {
+          station_connects::CommaIndexSyncAction::SendPage(page) => {
+            match st.connects.comma_send_index_page(connect_id, "stats.index", page) {
+              Ok(_) => sync_st.inflight = true
+              Err(_) => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+}
+
+/// Updates Comma capabilities/metadata on connect and pushes initial `stats.index` / `task.index` pages.
+/// Strictly gated by `read_only_handover` (previous process must have exited before publishing).
+pub fn comma_on_connected_sync(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  connect_id : String,
+  now_ms : Int64,
+) -> Unit {
+  // P0-1: Never push metadata or index before predecessor handover completes.
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    return
+  }
+  // P1-8: Fail closed when connect metadata is missing (never silently fall back to home_workspace).
+  let cmeta = match st.connect_meta.get(connect_id) {
+    Some(m) => m
+    None => return
+  }
+  let ws = cmeta.ws
+  let meta = comma_workspace_meta_for(ctx.cloud, ctx.station_key.id, ws, now_ms)
+  let in_scope = meta.is_some() || ws == st.core.config.home_workspace
+  // P1-4: Read owner_email from the connect's own `createdBy.id` (1:1 with TS `comma/index.ts:37`).
+  let owner_email = cmeta.owner_email
+  let owner_active_at = st.comma_owner_activity.merged_latest_at
+  let task_models = station_whole::build_comma_task_models_from_config(
+    live_config_raw(st.core, ctx.cfg_raw),
+    preferred_runtime=cmeta.runtime,
+  )
+  let caps = station_whole::build_comma_capabilities_for_core(
+    task_models,
+    meta,
+    owner_email,
+    owner_active_at,
+    in_scope,
+    stats_enabled=true,
+    read_file_enabled=true,
+    os=station_sys::os_name(),
+    arch=station_sys::arch_name(),
+  )
+  let _ = st.connects.comma_set_capabilities(connect_id, caps, push_if_connected=true)
+  st.connects.comma_on_fresh_event(connect_id)
+  if in_scope {
+    let t_st = comma_get_or_init_index_state(st, connect_id, "task", ctx.station_key.id)
+    t_st.inflight = false
+    t_st.mark_dirty()
+    let s_st = comma_get_or_init_index_state(st, connect_id, "stats", ctx.station_key.id)
+    s_st.inflight = false
+    s_st.mark_dirty()
+    comma_push_next_index_page(ctx, st, connect_id, ws, "task", now_ms)
+    comma_push_next_index_page(ctx, st, connect_id, ws, "stats", now_ms)
+  }
+  let _ = st.connects.comma_on_build_result(connect_id, 0, false, now_ms)
+}
+
+/// Flushes Comma metadata and index pages for all Comma connects once `read_only_handover` clears.
+pub fn comma_flush_after_handover(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  now_ms : Int64,
+) -> Unit {
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    return
+  }
+  let keys = st.connect_meta.keys()
+  for i in 0..<keys.length() {
+    let cid = keys[i]
+    match st.connect_meta.get(cid) {
+      Some(meta) => if meta.config_surface.starts_with("comma:") { comma_on_connected_sync(ctx, st, cid, now_ms) }
+      None => ()
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Non-blocking Comma WS request dispatch (`task.read`, `task.say`, `task.read_file`)
+// ---------------------------------------------------------------------------
+
+pub fn dispatch_comma_task_read(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  cid : String,
+  req : station_connects::CommaReadReq,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  let ws = match st.connect_meta.get(cid) {
+    Some(m) => m.ws
+    None => {
+      on_done(Err("unknown connect workspace"))
+      return
+    }
+  }
+  let now_ms = host_shim::wall_ms()
+  match station_connects::comma_chat_of(req.task) {
+    None => on_done(Err("no such chat"))
+    Some(cref) => match cref.station {
+      None => on_done(station_whole::handle_comma_task_read_local(st.core, ws, cref.thread, req.after, req.limit))
+      Some(remote_st) => {
+        if remote_st == ctx.station_key.id {
+          on_done(station_whole::handle_comma_task_read_local(st.core, ws, cref.thread, req.after, req.limit))
+          return
+        }
+        if !comma_peer_in_full_membership(ctx.cloud, ctx.station_key.id, remote_st, ws, now_ms) {
+          on_done(Err("no such chat of the workspace"))
+          return
+        }
+        let rpc_req = base_codec::json_obj([
+          ("method", base_codec::json_str(station_connects::COMMA_PEER_READ)),
+          ("workspace", base_codec::json_str(ws)),
+          ("op", base_codec::json_str("outflowMessages")),
+          ("whole", base_codec::json_bool(true)),
+          (
+            "args",
+            base_codec::json_obj([
+              ("thread", sql_db::int64_to_json(cref.thread)),
+              ("after", sql_db::int64_to_json(req.after)),
+              ("limit", base_codec::json_int(req.limit)),
+              ("messagesOnly", base_codec::json_bool(true)),
+            ]),
+          ),
+        ])
+        // P0-A: `outflow.read` returns v2 bytes payload — MUST dial `PEER_BYTES_ALPN` (v2).
+        let _ = ctx.ask_peer_rpc_v2(remote_st, ws, rpc_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+          match res {
+            Err(e) => on_done(Err(e))
+            Ok(got) => {
+              match station_connects::comma_validate_outflow_messages_page(got, req.after, req.limit) {
+                Err(ve) => {
+                  on_done(Err(ve))
+                  return
+                }
+                Ok((msgs_arr, last_seq, _more)) => {
+                  let msgs_out : Array[base_codec::Json] = []
+                  for i in 0..<msgs_arr.length() {
+                    let m = msgs_arr[i]
+                    msgs_out.push(
+                      base_codec::json_obj([
+                        ("seq", match base_codec::json_get(m, "n") { Some(v) => v, None => base_codec::json_int(0) }),
+                        ("author_kind", base_codec::json_str(wdc_str(m, "authorKind"))),
+                        ("author", base_codec::json_str(wdc_str(m, "author"))),
+                        ("text", base_codec::json_str(wdc_str(m, "text"))),
+                        ("at", match base_codec::json_get(m, "at") { Some(v) => v, None => base_codec::json_int(0) }),
+                      ]),
+                    )
+                  }
+                  let title_str = wdc_str(got, "title")
+                  on_done(
+                    Ok(
+                      base_codec::json_obj([
+                        ("title", base_codec::json_str(title_str)),
+                        ("messages", base_codec::json_arr(msgs_out)),
+                        ("through", sql_db::int64_to_json(last_seq)),
+                      ]),
+                    ),
+                  )
+                }
+              }
+            }
+          }
+        })
+      }
+    }
+  }
+}
+
+pub fn dispatch_comma_task_say(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  cid : String,
+  req : station_connects::CommaSayReq,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    on_done(Err("the previous station is still handing over; retry the write"))
+    return
+  }
+  let ws = match st.connect_meta.get(cid) {
+    Some(m) => m.ws
+    None => {
+      on_done(Err("unknown connect workspace"))
+      return
+    }
+  }
+  let now_ms = host_shim::wall_ms()
+  match station_connects::comma_chat_of(req.task) {
+    None => on_done(Err("no such chat"))
+    Some(cref) => match cref.station {
+      None => on_done(station_whole::handle_comma_task_say_local(st.core, ctx.station_key.id, ws, cid, cref.thread, req, now_ms))
+      Some(remote_st) => {
+        if remote_st == ctx.station_key.id {
+          on_done(station_whole::handle_comma_task_say_local(st.core, ctx.station_key.id, ws, cid, cref.thread, req, now_ms))
+          return
+        }
+        if !comma_peer_in_full_membership(ctx.cloud, ctx.station_key.id, remote_st, ws, now_ms) {
+          on_done(Err("no such chat of the workspace"))
+          return
+        }
+        let scoped_key = if req.key.length() > 0 { cid + ":" + req.key } else { "" }
+        let say_fields : Array[(String, base_codec::Json)] = [
+          ("thread", sql_db::int64_to_json(cref.thread)),
+          ("text", base_codec::json_str(req.text)),
+          ("key", base_codec::json_str(scoped_key)),
+          ("requester", base_codec::json_str(req.requester)),
+          ("connect", base_codec::json_str(cid)),
+        ]
+        match req.requester_email {
+          Some(em) => say_fields.push(("requesterEmail", base_codec::json_str(em)))
+          None => ()
+        }
+        if req.close_card {
+          say_fields.push(("closeCard", base_codec::json_bool(true)))
+        }
+        match req.expected_card_seq {
+          Some(ecs) => say_fields.push(("expectedCardSeq", sql_db::int64_to_json(ecs)))
+          None => ()
+        }
+        let rpc_req = base_codec::json_obj([
+          ("method", base_codec::json_str(station_connects::COMMA_PEER_SAY)),
+          ("workspace", base_codec::json_str(ws)),
+          ("say", base_codec::json_obj(say_fields)),
+        ])
+        ctx.ask_peer_rpc(remote_st, ws, rpc_req, on_done)
+      }
+    }
+  }
+}
+
+pub fn dispatch_comma_task_read_file(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  cid : String,
+  req : station_connects::CommaReadFileReq,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  let ws = match st.connect_meta.get(cid) {
+    Some(m) => m.ws
+    None => {
+      on_done(Err("unknown connect workspace"))
+      return
+    }
+  }
+  let now_ms = host_shim::wall_ms()
+  match station_connects::comma_chat_of(req.task) {
+    None => on_done(Err("no such chat"))
+    Some(cref) => match cref.station {
+      None => on_done(station_whole::handle_comma_read_file_local(st.core, ws, cref.thread, req.seq, req.file, req.offset))
+      Some(remote_st) => {
+        if remote_st == ctx.station_key.id {
+          on_done(station_whole::handle_comma_read_file_local(st.core, ws, cref.thread, req.seq, req.file, req.offset))
+          return
+        }
+        if !comma_peer_in_full_membership(ctx.cloud, ctx.station_key.id, remote_st, ws, now_ms) {
+          on_done(Err("no such chat of the workspace"))
+          return
+        }
+        let fwd = base_codec::json_obj([
+          ("method", base_codec::json_str(station_connects::COMMA_PEER_READ_FILE)),
+          ("workspace", base_codec::json_str(ws)),
+          (
+            "readFile",
+            base_codec::json_obj([
+              ("thread", sql_db::int64_to_json(cref.thread)),
+              ("seq", sql_db::int64_to_json(req.seq)),
+              ("file", base_codec::json_str(req.file)),
+              ("offset", sql_db::int64_to_json(req.offset)),
+            ]),
+          ),
+        ])
+        ctx.ask_peer_rpc(remote_st, ws, fwd, on_done)
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Full Cross-Station `connect.call` Inbound & Outbound Actions
+// ---------------------------------------------------------------------------
+
+pub fn build_connect_call_request(
+  ws : String,
+  raw_id : String,
+  raw_origin : String,
+  op : String,
+  args : Array[base_codec::Json],
+) -> base_codec::Json {
+  base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")),
+    ("workspace", base_codec::json_str(ws)),
+    (
+      "connect",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(raw_id)),
+        ("origin", base_codec::json_str(raw_origin)),
+      ]),
+    ),
+    ("op", base_codec::json_str(op)),
+    ("args", base_codec::json_arr(args)),
+  ])
+}
+
+pub fn build_connect_call_upload_request(
+  ws : String,
+  raw_id : String,
+  raw_origin : String,
+  name : String,
+  size : Int64,
+) -> base_codec::Json {
+  build_connect_call_request(
+    ws,
+    raw_id,
+    raw_origin,
+    "upload",
+    [base_codec::json_obj([("name", base_codec::json_str(name)), ("size", sql_db::int64_to_json(size))])],
+  )
+}
+
+pub fn build_connect_call_post_with_files_request(
+  ws : String,
+  raw_id : String,
+  raw_origin : String,
+  ch : String,
+  tts : String,
+  reply_to : Option[String],
+  text : String,
+  files : Array[base_codec::Json],
+  card : Option[base_codec::Json],
+) -> base_codec::Json {
+  let thread_fields : Array[(String, base_codec::Json)] = [
+    ("channel", base_codec::json_str(ch)),
+    ("threadTs", base_codec::json_str(tts)),
+  ]
+  match reply_to {
+    Some(r) => if r.length() > 0 { thread_fields.push(("replyTo", base_codec::json_str(r))) }
+    None => ()
+  }
+  build_connect_call_request(
+    ws,
+    raw_id,
+    raw_origin,
+    "post",
+    [
+      base_codec::json_obj(thread_fields),
+      base_codec::json_str(text),
+      base_codec::json_arr(files),
+      match card { Some(c) => c, None => base_codec::json_null() },
+    ],
+  )
+}
+
+pub fn build_connect_call_edit_request(
+  ws : String,
+  raw_id : String,
+  raw_origin : String,
+  ch : String,
+  tts : String,
+  ts : String,
+  message : String,
+) -> base_codec::Json {
+  build_connect_call_request(
+    ws,
+    raw_id,
+    raw_origin,
+    "edit",
+    [
+      base_codec::json_obj([("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))]),
+      base_codec::json_str(ts),
+      base_codec::json_str(message),
+    ],
+  )
+}
+
+pub fn build_connect_call_card_ended_request(
+  ws : String,
+  raw_id : String,
+  raw_origin : String,
+  ch : String,
+  tts : String,
+  ts : String,
+  text : String,
+  card : base_codec::Json,
+  end_obj : base_codec::Json,
+) -> base_codec::Json {
+  build_connect_call_request(
+    ws,
+    raw_id,
+    raw_origin,
+    "cardEnded",
+    [
+      base_codec::json_obj([("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))]),
+      base_codec::json_str(ts),
+      base_codec::json_str(text),
+      card,
+      end_obj,
+    ],
+  )
+}
+
+pub fn build_connect_call_download_request(
+  ws : String,
+  raw_id : String,
+  raw_origin : String,
+  file : base_codec::Json,
+) -> base_codec::Json {
+  base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")),
+    ("workspace", base_codec::json_str(ws)),
+    (
+      "connect",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(raw_id)),
+        ("origin", base_codec::json_str(raw_origin)),
+      ]),
+    ),
+    ("op", base_codec::json_str("download")),
+    ("args", base_codec::json_arr([file])),
+    ("whole", base_codec::json_bool(true)),
+  ])
+}
+
+fn wdc_purge_upload_dir(root : String, sep : String) -> Unit {
+  match station_sys::read_dir(root) {
+    None => ()
+    Some(entries) => {
+      for i in 0..<entries.length() {
+        let name = entries[i]
+        if name == "." || name == ".." {
+          continue
+        }
+        let sub = nodepath::join(sep, [root, name])
+        match station_sys::read_dir(sub) {
+          Some(children) => {
+            for j in 0..<children.length() {
+              let cn = children[j]
+              if cn != "." && cn != ".." {
+                let _ = station_sys::unlink(nodepath::join(sep, [sub, cn]))
+              }
+            }
+            let _ = station_sys::rmdir(sub)
+          }
+          None => {
+            let _ = station_sys::unlink(sub)
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Removes orphaned staged attachment files/dirs under `<data>/run/connect-uploads/` (and legacy
+/// `<data>/connect-uploads/`) on daemon startup (P2-1).
+pub fn purge_stale_connect_uploads(data_dir : String, sep : String) -> Unit {
+  wdc_purge_upload_dir(nodepath::join(sep, [data_dir, "run", "connect-uploads"]), sep)
+  wdc_purge_upload_dir(nodepath::join(sep, [data_dir, "connect-uploads"]), sep)
+}
+
+fn wdc_cleanup_staged_files(remove_file : (String) -> Bool, paths : Array[String], sep : String) -> Unit {
+  for ci in 0..<paths.length() {
+    let p = paths[ci]
+    let _ = remove_file(p)
+    let parent = nodepath::dirname(sep, p)
+    if parent.length() > 0 {
+      let _ = station_sys::rmdir(parent)
+    }
+  }
+}
+
+/// Full inbound `connect.call` handler (`upload`, `post` with `replyTo`/`attachments`/`card`,
+/// `edit`, `cardEnded`, `download`, `working`, `standsAt`, `api`, `person`, `channel`).
+pub fn handle_connect_call_full(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ws : String,
+  req : base_codec::Json,
+  bin_opt : Option[Bytes],
+  v2_bytes : Bool,
+  now_ms : Int64,
+) -> Result[(base_codec::Json, Option[Bytes]), String] {
+  let here = ctx.station_key.id
+  let (_, _, local_id) = match pi_parse_known_connect(req, here) {
+    Some(k) => k
+    None => return Err("no such connect")
+  }
+  if !st.connects.has_connect(local_id) {
+    return Err("connect " + local_id + " does not run on this station")
+  }
+  match st.connect_meta.get(local_id) {
+    Some(m) => if m.ws != ws { return Err("connect workspace mismatch") }
+    None => return Err("connect workspace mismatch")
+  }
+  let op = wdc_str(req, "op")
+  let args = match base_codec::json_get(req, "args") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => []
+  }
+  let uploads_root = nodepath::join(ctx.sep, [ctx.data, "run", "connect-uploads"])
+
+  // Read-only handover barrier: forbid all external-platform mutating calls before takeover completes.
+  if (st.connects.read_only_handover || st.core.api.read_only_handover)
+  && op != "download"
+  && op != "person"
+  && op != "channel"
+  && op != "userName"
+  && op != "channelName"
+  {
+    return Err("read-only handover active: external platform writes forbidden")
+  }
+
+  if op == "upload" {
+    let raw_bytes = match bin_opt {
+      Some(b) => b
+      None => return Err("no file came")
+    }
+    if raw_bytes.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
+      return Err("attachment exceeds 50 MiB limit")
+    }
+    let raw_name = if args.length() >= 1 { wdc_str(args[0], "name") } else { "file" }
+    let fname = wdc_safe_basename(raw_name)
+    let nonce = match station_sys::random_bytes(16) {
+      Ok(rb) => base_codec::hex_encode(rb)
+      Err(e) => return Err("failed to generate upload nonce: " + e)
+    }
+    let dir = nodepath::join(ctx.sep, [uploads_root, nonce])
+    let _ = station_sys::mkdir_p(dir)
+    let path = nodepath::join(ctx.sep, [dir, fname])
+    if station_sys::write_file_atomic(path, raw_bytes) {
+      return Ok((base_codec::json_obj([("result", base_codec::json_obj([("path", base_codec::json_str(path))]))]), None))
+    } else {
+      let _ = station_sys::rmdir(dir)
+      return Err("failed to save uploaded file")
+    }
+  }
+
+  if op == "post" {
+    if args.length() < 2 {
+      return Err("connect.call post requires thread and text")
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let reply_to_opt = wdc_opt_str(args[0], "replyTo")
+    if ch.length() == 0 {
+      return Err("channel is required")
+    }
+    let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+    let outbound_files : Array[station_connects::OutboundFile] = []
+    let cleanup_paths : Array[String] = []
+    if args.length() >= 3 {
+      match args[2] {
+        base_codec::Json::Null => ()
+        base_codec::Json::Arr(att_arr) => {
+          if att_arr.length() > 20 {
+            return Err("too many attachments")
+          }
+          let real_root = match station_sys::realpath(uploads_root) {
+            Some(r) => r
+            None => uploads_root
+          }
+          for i in 0..<att_arr.length() {
+            let a = att_arr[i]
+            let apath = wdc_str(a, "path")
+            let aname = wdc_safe_basename(wdc_str(a, "name"))
+            if apath.length() == 0 {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+              return Err("that file did not come here")
+            }
+            // Reject symlinks & paths outside `<data>/connect-uploads/`.
+            match station_sys::lstat_raw(apath) {
+              Some(ls) => {
+                let parts = ls.split("|")
+                if parts.length() == 0 || parts[0] != "file" {
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                  return Err("that file did not come here")
+                }
+              }
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                return Err("that file did not come here")
+              }
+            }
+            let norm = match station_sys::realpath(apath) {
+              Some(rp) => rp
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                return Err("that file did not come here")
+              }
+            }
+            if !station_whole::comma_path_strictly_within(norm, real_root, ctx.sep) {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+              return Err("that file did not come here")
+            }
+            match (st.core.agents.jobs.fs.read_bytes)(norm) {
+              Some(b) => {
+                if b.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
+                  cleanup_paths.push(norm)
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                  return Err("attachment exceeds 50 MiB limit")
+                }
+                outbound_files.push(
+                  station_connects::OutboundFile::{
+                    name: aname,
+                    mime: station_whole::guess_mime_for_filename(aname),
+                    bytes: b,
+                  },
+                )
+                cleanup_paths.push(norm)
+              }
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                return Err("failed to read staged attachment: " + aname)
+              }
+            }
+          }
+        }
+        _ => return Err("invalid attachments argument")
+      }
+    }
+    let card_opt : Option[base_codec::Json] = if args.length() >= 4 {
+      match args[3] {
+        base_codec::Json::Null => None
+        c => Some(c)
+      }
+    } else {
+      None
+    }
+    let tref = station_connects::ThreadRef::new(ch, tts, reply_to=reply_to_opt)
+    let send_res = st.connects.send_message(local_id, tref, text, files=outbound_files, card=card_opt, await_comma_post=true)
+    wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+    let real_ts = match send_res {
+      Ok(ts_out) => {
+        if ts_out.length() == 0 {
+          return Err("connect " + local_id + " returned empty platform ts")
+        }
+        ts_out
+      }
+      Err(e) => return Err("connect " + local_id + " failed to send message: " + e)
+    }
+    // P0-3: Return `result` as string `ts` directly (1:1 with Node `remote.ts:257`: `String(await this.call("post", ...))`).
+    return Ok(
+      (
+        base_codec::json_obj([
+          ("result", base_codec::json_str(real_ts)),
+          (
+            "thread",
+            base_codec::json_obj([
+              ("channel", base_codec::json_str(ch)),
+              ("threadTs", base_codec::json_str(if tts.length() > 0 { tts } else { real_ts })),
+            ]),
+          ),
+        ]),
+        None,
+      ),
+    )
+  }
+
+  if op == "edit" {
+    if args.length() < 3 {
+      return Err("connect.call edit requires thread, ts, and message")
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let ts = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+    let msg = match args[2] { base_codec::Json::Str(s) => s, _ => "" }
+    if ch.length() == 0 || ts.length() == 0 {
+      return Err("channel and ts are required")
+    }
+    match st.connects.edit_message(local_id, station_connects::ThreadRef::new(ch, tts), ts, msg) {
+      Ok(ok_b) => return Ok((base_codec::json_obj([("result", base_codec::json_bool(ok_b))]), None))
+      Err(e) => return Err(e)
+    }
+  }
+
+  if op == "cardEnded" {
+    if args.length() < 5 {
+      return Err("connect.call cardEnded requires thread, ts, text, card, and end")
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let ts = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+    let text = match args[2] { base_codec::Json::Str(s) => s, _ => "" }
+    let why = wdc_str(args[4], "why")
+    let end_words = if why == "withdrawn" {
+      "Withdrawn"
+    } else if why == "message" {
+      "Answered in thread"
+    } else {
+      "Closed"
+    }
+    match st.connects.close_card(local_id, station_connects::ThreadRef::new(ch, tts), ts, text, end_words) {
+      Ok(()) => return Ok((base_codec::json_obj([("result", base_codec::json_bool(true))]), None))
+      Err(e) => return Err(e)
+    }
+  }
+
+  if op == "download" {
+    if args.length() < 1 {
+      return Err("connect.call download requires file")
+    }
+    let fobj = args[0]
+    let file = station_connects::InboundFile::{
+      id: wdc_str(fobj, "id"),
+      name: wdc_str(fobj, "name"),
+      size: wdc_i64(fobj, "size", 0L),
+      url: wdc_opt_str(fobj, "url"),
+      thumb_url: wdc_opt_str(fobj, "thumbUrl"),
+      width: None,
+      height: None,
+    }
+    match st.connects.download_file(local_id, file) {
+      Ok(raw_bytes) => {
+        if v2_bytes {
+          return Ok((base_codec::json_obj([("size", base_codec::json_int(raw_bytes.length()))]), Some(raw_bytes)))
+        }
+        return Ok(
+          (
+            base_codec::json_obj([
+              ("result", base_codec::json_obj([("data", base_codec::json_str(base_codec::base64_encode(raw_bytes)))])),
+            ]),
+            None,
+          ),
+        )
+      }
+      Err(e) => return Err(e)
+    }
+  }
+
+  if op == "working" {
+    if args.length() < 3 {
+      return Err("connect.call working requires thread, messageTs, and status")
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let msg_ts = match args[1] { base_codec::Json::Str(s) => if s.length() > 0 { Some(s) } else { None }, _ => None }
+    let status = match args[2] { base_codec::Json::Str(s) => s, _ => "" }
+    let page_url = if args.length() >= 4 {
+      match args[3] { base_codec::Json::Str(s) => if s.length() > 0 { Some(s) } else { None }, _ => None }
+    } else {
+      None
+    }
+    match st.connects.update_working(local_id, station_connects::ThreadRef::new(ch, tts), msg_ts, status, page_url, now_ms) {
+      Ok(()) => return Ok((base_codec::json_obj([("result", base_codec::json_bool(true))]), None))
+      Err(e) => return Err(e)
+    }
+  }
+
+  if op == "standsAt" {
+    if args.length() < 2 {
+      return Err("connect.call standsAt requires thread and stands")
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let (kind_opt, words_opt) : (Option[String], Option[String]) = match args[1] {
+      base_codec::Json::Null => (None, None)
+      st_obj => {
+        let kind = wdc_str(st_obj, "kind")
+        let words = wdc_opt_str(st_obj, "words")
+        if kind.length() > 0 { (Some(kind), words) } else { (None, None) }
+      }
+    }
+    let default_lang = {
+      let live_cfg = live_config_raw(st.core, ctx.cfg_raw)
+      let l1 = wdc_str(live_cfg, "lang")
+      if l1.length() > 0 {
+        l1
+      } else {
+        let l2 = wdc_str(live_cfg, "language")
+        if l2.length() > 0 { l2 } else { "en" }
+      }
+    }
+    let lang = if args.length() >= 3 {
+      match args[2] { base_codec::Json::Str(s) => if s.length() > 0 { s } else { default_lang }, _ => default_lang }
+    } else {
+      default_lang
+    }
+    match st.connects.update_stands_at(local_id, station_connects::ThreadRef::new(ch, tts), kind_opt, words_opt, lang=lang) {
+      Ok(()) => return Ok((base_codec::json_obj([("result", base_codec::json_bool(true))]), None))
+      Err(e) => return Err(e)
+    }
+  }
+
+  if op == "api" {
+    if args.length() < 2 {
+      return Err("connect.call api requires method and params")
+    }
+    let m_str = match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    let params = args[1]
+    if m_str.starts_with("GET ") || m_str.starts_with("POST ") || m_str.starts_with("PUT ") || m_str.starts_with("PATCH ") || m_str.starts_with("DELETE ") {
+      let sp = m_str.split(" ")
+      let verb = if sp.length() >= 1 { sp[0] } else { "GET" }
+      let path = if sp.length() >= 2 { sp[1] } else { "" }
+      match st.connects.call_feishu_api([local_id], Some(local_id), verb, path, "", params) {
+        Ok(ans) => return Ok((base_codec::json_obj([("result", base_codec::json_obj([("answer", ans)]))]), None))
+        Err(e) => return Err(e)
+      }
+    }
+    match st.connects.call_slack_api(local_id, m_str, params) {
+      Ok(ans) => return Ok((base_codec::json_obj([("result", base_codec::json_obj([("answer", ans)]))]), None))
+      Err(e) => return Err(e)
+    }
+  }
+
+  // P1-3: `person` returns `{ name, email }` (1:1 with TS `remote.ts:431-437`), supporting Slack & Feishu.
+  if op == "person" {
+    let uid = if args.length() >= 1 {
+      match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    } else {
+      ""
+    }
+    let person_j = match st.connects.lookup_person(local_id, uid) {
+      Ok(Some((name, email))) => base_codec::json_obj([
+        ("name", base_codec::json_str(name)),
+        ("email", base_codec::json_str(email)),
+      ])
+      Ok(None) => base_codec::json_null()
+      Err(e) => return Err(e)
+    }
+    return Ok((base_codec::json_obj([("result", person_j)]), None))
+  }
+
+  if op == "userName" {
+    let uid = if args.length() >= 1 {
+      match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    } else {
+      ""
+    }
+    let name_j = match st.connects.lookup_user_name(local_id, uid) {
+      Ok(Some(n)) => base_codec::json_str(n)
+      Ok(None) => base_codec::json_null()
+      Err(e) => return Err(e)
+    }
+    return Ok((base_codec::json_obj([("result", name_j)]), None))
+  }
+
+  if op == "channel" || op == "channelName" {
+    let ch_id = if args.length() >= 1 {
+      match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    } else {
+      ""
+    }
+    let name_j = match st.connects.lookup_channel_name(local_id, ch_id) {
+      Ok(Some(n)) => base_codec::json_str(n)
+      Ok(None) => base_codec::json_null()
+      Err(e) => return Err(e)
+    }
+    return Ok((base_codec::json_obj([("result", name_j)]), None))
+  }
+
+  Err("unsupported connect.call op: " + op)
+}
+
+// ---------------------------------------------------------------------------
+// 4. ALPN `comma/tools/1` (`TOOLS_ALPN`) & `stillfail/mesh-enrollment/1` (`ENROLLMENT_ALPN`)
+// ---------------------------------------------------------------------------
+
+fn wdc_tools_err(code : String, msg : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("ok", base_codec::json_bool(false)),
+    (
+      "error",
+      base_codec::json_obj([
+        ("code", base_codec::json_str(code)),
+        ("message", base_codec::json_str(msg)),
+      ]),
+    ),
+  ])
+}
+
+/// Reads `tools.access` from config JSON (1:1 with `station/src/device/tools.ts:27-30`).
+/// Defaults to `"off"` when unset or unrecognized.
+pub fn comma_tools_access_of(cfg_raw : base_codec::Json) -> String {
+  match base_codec::json_get(cfg_raw, "tools") {
+    Some(tools_obj) => {
+      let said = wdc_str(tools_obj, "access")
+      if said == "off" || said == "read" || said == "full" {
+        said
+      } else {
+        "off"
+      }
+    }
+    None => "off"
+  }
+}
+
+/// Known `comma/tools/1` device tool ops (1:1 with `station/src/device/tools.ts:36-40`).
+pub fn comma_tools_op_known(op : String) -> Bool {
+  op == "exec"
+  || op == "fs.read"
+  || op == "fs.write"
+  || op == "fs.list"
+  || op == "fs.stat"
+  || op == "process.start"
+  || op == "process.write"
+  || op == "process.tail"
+  || op == "process.stop"
+  || op == "process.list"
+  || op == "runtime.probe"
+  || op == "session.start"
+  || op == "session.say"
+  || op == "session.status"
+}
+
+/// Checks whether `op` is permitted under `access` (1:1 with `station/src/device/tools.ts:34-44`).
+pub fn comma_tools_op_permitted(access : String, op : String) -> Bool {
+  if access == "full" {
+    return true
+  }
+  if access == "read" {
+    return op == "fs.read"
+    || op == "fs.list"
+    || op == "fs.stat"
+    || op == "runtime.probe"
+    || op == "process.list"
+    || op == "process.tail"
+    || op == "session.status"
+  }
+  false
+}
+
+/// Validates `comma/tools/1` (`TOOLS_ALPN`) admission (gateway key, not removed, valid op,
+/// workspace match, `tools.access` policy).
+pub fn validate_tools_alpn_admission(
+  cloud : station_cloud::CloudStore,
+  cfg_raw : base_codec::Json,
+  remote_id : String,
+  line : String,
+) -> Result[(String, String, base_codec::Json), base_codec::Json] {
+  let cs = match cloud.state {
+    Some(s) => s
+    None => return Err(wdc_tools_err("forbidden", "this station takes no device tools"))
+  }
+  if cloud.removed() {
+    return Err(wdc_tools_err("forbidden", "station removed"))
+  }
+  let mut is_gateway = false
+  match cs.gateway_keys {
+    Some(gws) => {
+      for i in 0..<gws.length() {
+        if gws[i] == remote_id {
+          is_gateway = true
+          break
+        }
+      }
+    }
+    None => ()
+  }
+  if !is_gateway {
+    return Err(wdc_tools_err("forbidden", "not a gateway of this station's control plane"))
+  }
+  let head = match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => return Err(wdc_tools_err("invalid_request", "invalid json: " + e))
+  }
+  let op = wdc_str(head, "op")
+  if op.length() == 0 {
+    return Err(wdc_tools_err("invalid_request", "a request names its op"))
+  }
+  let ctx_obj = match base_codec::json_get(head, "context") {
+    Some(c) => c
+    None => base_codec::json_obj([])
+  }
+  let req_ws = wdc_str(ctx_obj, "workspace")
+  if req_ws != cs.workspace || req_ws.length() == 0 {
+    return Err(wdc_tools_err("forbidden", "the request is for another workspace than this station's"))
+  }
+  if !comma_tools_op_known(op) {
+    return Err(wdc_tools_err("unknown_op", "unknown op " + op))
+  }
+  let access = comma_tools_access_of(cfg_raw)
+  if !comma_tools_op_permitted(access, op) {
+    let msg = if access == "off" {
+      "device tools are turned off on this station"
+    } else {
+      op + " needs full access; this station allows " + access
+    }
+    return Err(wdc_tools_err("forbidden", msg))
+  }
+  let args = match base_codec::json_get(head, "args") {
+    Some(a) => a
+    None => base_codec::json_obj([])
+  }
+  Ok((op, req_ws, args))
+}
+
+/// Pure, testable `comma/tools/1` (`TOOLS_ALPN`) request handler (1:1 with `station/src/mesh/tools.ts`).
+pub fn handle_tools_alpn_request(
+  cloud : station_cloud::CloudStore,
+  core : station_whole::WholeCore,
+  cfg_raw : base_codec::Json,
+  remote_id : String,
+  line : String,
+) -> base_codec::Json {
+  let (op, req_ws, args) = match validate_tools_alpn_admission(cloud, cfg_raw, remote_id, line) {
+    Ok(v) => v
+    Err(err_j) => return err_j
+  }
+  if op == "session.status" {
+    let thread_raw = wdc_str(args, "thread")
+    let tid = match base_codec::parse_int64_str(thread_raw) {
+      Some(v) => v
+      None => wdc_i64(args, "thread", 0L)
+    }
+    if tid <= 0L {
+      return wdc_tools_err("not_found", "unknown thread")
+    }
+    let st = match core.store.require_open() {
+      Ok(s) => s
+      Err(e) => return wdc_tools_err("failed", e)
+    }
+    match station_whole::thread_visible_in_ws(st, tid, req_ws, core.config.home_workspace) {
+      Ok(true) => ()
+      _ => return wdc_tools_err("not_found", "unknown thread")
+    }
+    let mut state_str = "idle"
+    let mut summary_str = ""
+    match st.db.all(
+      "SELECT t.ended_at, t.declared, t.ending, t.detail FROM turns t JOIN thread_sessions m ON m.session = t.session WHERE m.thread = ?1 ORDER BY t.started_at DESC LIMIT 8",
+      [sql_db::int64_to_json(tid)],
+    ) {
+      Ok(rows) => {
+        for i in 0..<rows.length() {
+          match rows[i].get("ended_at") {
+            None | Some(base_codec::Json::Null) => {
+              state_str = "running"
+              break
+            }
+            _ => ()
+          }
+        }
+        if state_str != "running" && rows.length() > 0 {
+          let decl = match rows[0].get("declared") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let ending = match rows[0].get("ending") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let detail = match rows[0].get("detail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let said = if decl.length() > 0 { decl } else { ending }
+          if said == "all_done" || said == "final" {
+            state_str = "all_done"
+          } else if said == "need_help" || said == "need_human" || said == "block" || said == "need_decision" {
+            state_str = "need_human"
+          } else if said == "waiting" {
+            state_str = "waiting"
+          }
+          summary_str = detail.trim()
+        }
+      }
+      Err(_) => ()
+    }
+    let res_fields : Array[(String, base_codec::Json)] = [
+      ("state", base_codec::json_str(state_str)),
+    ]
+    if summary_str.length() > 0 {
+      res_fields.push(("summary", base_codec::json_str(summary_str)))
+    }
+    return base_codec::json_obj([
+      ("ok", base_codec::json_bool(true)),
+      ("result", base_codec::json_obj(res_fields)),
+    ])
+  }
+  wdc_tools_err("unknown_op", "unknown op " + op)
+}
+
+/// Pure, testable `stillfail/mesh-enrollment/1` (`ENROLLMENT_ALPN`) request handler
+/// (1:1 with `station/src/mesh/enrollment-door.ts`).
+/// Returns unified `relay_scope_unavailable` when enrollment is not enabled/registered
+/// so callers cannot probe whether a workspace scope exists on this station.
+pub fn handle_enrollment_alpn_request(
+  cloud : station_cloud::CloudStore,
+  remote_id : String,
+  line : String,
+  now_ms : Int64,
+) -> base_codec::Json {
+  let req = match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => {
+      return base_codec::json_obj([
+        ("error", base_codec::json_str("invalid json: " + e)),
+        ("code", base_codec::json_str("invalid_request")),
+      ])
+    }
+  }
+  let op = wdc_str(req, "op")
+  let req_scope = wdc_str(req, "scope")
+  let token = wdc_str(req, "token")
+  let _ = cloud
+  let _ = remote_id
+  let _ = now_ms
+  if (op != "enroll" && op != "resume") || req_scope.length() == 0 || (op == "enroll" && token.length() == 0) {
+    return base_codec::json_obj([
+      ("error", base_codec::json_str("relay enrollment is not available for this scope")),
+      ("code", base_codec::json_str("relay_scope_unavailable")),
+    ])
+  }
+  base_codec::json_obj([
+    ("error", base_codec::json_str("relay enrollment is not available for this scope")),
+    ("code", base_codec::json_str("relay_scope_unavailable")),
+  ])
+}
+
+/// Daemon entrypoint for `TOOLS_ALPN` and `ENROLLMENT_ALPN` single-line request streams.
+pub fn handle_daemon_alpn_line_rpc(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  sid : Int64,
+  remote_id : String,
+  alpn : String,
+  line : String,
+  is_front : Bool,
+) -> Unit {
+  let reply_j = if alpn == station_mesh::TOOLS_ALPN {
+    handle_tools_alpn_request(ctx.cloud, st.core, live_config_raw(st.core, ctx.cfg_raw), remote_id, line)
+  } else if alpn == station_mesh::ENROLLMENT_ALPN {
+    handle_enrollment_alpn_request(ctx.cloud, remote_id, line, host_shim::wall_ms())
+  } else {
+    wdc_tools_err("forbidden", "unsupported alpn: " + alpn)
+  }
+  let wire = (base_codec::json_stringify(reply_j) + "\n").to_bytes()
+  ctx.reply_peer_rpc(sid, wire, None, false, is_front)
+}
+
+/// Pure, testable dispatcher for deferred cross-station `chat_post` over `PEER_BYTES_ALPN` (v2).
+/// Guarantees synchronous failures (missing/oversized attachment OR synchronous `ask_peer_rpc`
+/// errors like `invalid peer station id` / `outbound peer queue full`) are captured in
+/// `capture.custom_immediate_body` instead of calling `send_async_http` before `HandlerAction::Defer`,
+/// preventing `/mcp` hangs while preserving attachment order and cancelling remaining uploads on error.
+pub fn dispatch_remote_external_post_deferred(
+  capture : station_whole::DeferredMcpCapture,
+  req : station_whole::ExternalPostRequest,
+  target_station : String,
+  ws_for : String,
+  raw_id : String,
+  raw_origin : String,
+  read_bytes_fn : (String) -> Option[Bytes],
+  ask_post_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+  ask_upload_fn : (String, String, base_codec::Json, Bytes, (Result[base_codec::Json, String]) -> Unit) -> Int64,
+  cancel_rpc_fn : (Int64) -> Bool,
+  send_async_http_fn : (Int, String) -> Unit,
+  finalize_cb : (Result[Option[String], String]) -> station_tools::ToolReply,
+) -> Bool {
+  let conn_id = capture.cur_conn_id
+  if conn_id < 0 {
+    return false
+  }
+  let rpc_id = match capture.cur_rpc_id {
+    Some(id) => id
+    None => base_codec::json_null()
+  }
+  let format_reply_body = fn(res : Result[Option[String], String]) -> String {
+    let reply = finalize_cb(res)
+    let mut text_out = ""
+    if reply.content.length() > 0 {
+      match reply.content[0] {
+        station_tools::ContentItem::Text(s) => text_out = s
+        _ => ()
+      }
+    }
+    let ended_meta : Option[base_codec::Json] = if reply.ends_turn {
+      Some(base_codec::json_obj([("claude/endTurn", base_codec::json_bool(true))]))
+    } else {
+      None
+    }
+    encode_mcp_tool_rpc_result(rpc_id, text_out, reply.is_error, ended_meta=ended_meta)
+  }
+
+  // Scheme 1: Validate & read all local attachments BEFORE marking deferred.
+  let local_blobs : Array[(String, Bytes)] = []
+  for fi in 0..<req.files.length() {
+    let att = req.files[fi]
+    let raw = match read_bytes_fn(att.path) {
+      Some(b) => b
+      None => {
+        capture.set_custom_immediate_body(format_reply_body(Err("failed to read attachment: " + att.name)))
+        return true
+      }
+    }
+    if raw.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
+      capture.set_custom_immediate_body(format_reply_body(Err("attachment exceeds 50 MiB limit: " + att.name)))
+      return true
+    }
+    local_blobs.push((att.name, raw))
+  }
+
+  // Scheme 2: Guard `in_handler` so any synchronous callback from `ask_post_fn`/`ask_upload_fn`
+  // (e.g. `invalid peer station id` or `outbound peer queue full`) stores `custom_immediate_body`
+  // instead of attempting `respond_with_callbacks` before `HandlerAction::Defer`.
+  let in_handler : Array[Bool] = [true]
+  let send_deferred_reply = fn(res : Result[Option[String], String]) -> Unit {
+    let body = format_reply_body(res)
+    if in_handler[0] {
+      capture.set_custom_immediate_body(body)
+    } else {
+      send_async_http_fn(conn_id, body)
+    }
+  }
+
+  let dispatch_remote_post = fn(staged : Array[base_codec::Json]) -> Unit {
+    let post_req = build_connect_call_post_with_files_request(
+      ws_for,
+      raw_id,
+      raw_origin,
+      req.channel,
+      req.thread_ts,
+      req.reply_to,
+      req.text,
+      staged,
+      req.card,
+    )
+    ask_post_fn(
+      target_station,
+      ws_for,
+      post_req,
+      fn(post_res : Result[base_codec::Json, String]) -> Unit {
+        match post_res {
+          Ok(base_codec::Json::Str(ts_s)) => send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
+          Ok(j) => {
+            let ts_s = match base_codec::json_get(j, "ts") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
+          }
+          Err(e) => send_deferred_reply(Err("remote connect.call post failed: " + e))
+        }
+      },
+    )
+  }
+
+  if local_blobs.length() == 0 {
+    capture.mark_custom_deferred()
+    dispatch_remote_post([])
+    in_handler[0] = false
+    return true
+  }
+
+  capture.mark_custom_deferred()
+  let n_files = local_blobs.length()
+  let staged_slots : Array[Option[base_codec::Json]] = []
+  for _ in 0..<n_files {
+    staged_slots.push(None)
+  }
+  let upload_failed : Array[Bool] = [false]
+  let remaining : Array[Int] = [n_files]
+  let ask_ids : Array[Int64] = []
+  for fi in 0..<n_files {
+    // P2: Stop issuing further uploads if an earlier upload failed synchronously.
+    if upload_failed[0] {
+      break
+    }
+    let slot_idx = fi
+    let (fname, fbytes) = local_blobs[fi]
+    let up_req = build_connect_call_upload_request(ws_for, raw_id, raw_origin, fname, fbytes.length().to_int64())
+    let aid = ask_upload_fn(
+      target_station,
+      ws_for,
+      up_req,
+      fbytes,
+      fn(up_res : Result[base_codec::Json, String]) -> Unit {
+        if upload_failed[0] {
+          return
+        }
+        match up_res {
+          Err(err_msg) => {
+            upload_failed[0] = true
+            for ci in 0..<ask_ids.length() {
+              let _ = cancel_rpc_fn(ask_ids[ci])
+            }
+            send_deferred_reply(Err("remote connect.call upload failed for " + fname + ": " + err_msg))
+          }
+          Ok(up_j) => {
+            let spath = match base_codec::json_get(up_j, "path") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            if spath.length() == 0 {
+              upload_failed[0] = true
+              for ci in 0..<ask_ids.length() {
+                let _ = cancel_rpc_fn(ask_ids[ci])
+              }
+              send_deferred_reply(Err("remote connect.call upload returned empty staged path for " + fname))
+              return
+            }
+            staged_slots[slot_idx] = Some(
+              base_codec::json_obj([
+                ("path", base_codec::json_str(spath)),
+                ("name", base_codec::json_str(fname)),
+              ]),
+            )
+            remaining[0] = remaining[0] - 1
+            if remaining[0] == 0 {
+              let ordered : Array[base_codec::Json] = []
+              for oi in 0..<n_files {
+                match staged_slots[oi] {
+                  Some(item) => ordered.push(item)
+                  None => ()
+                }
+              }
+              dispatch_remote_post(ordered)
+            }
+          }
+        }
+      },
+    )
+    if aid > 0L {
+      ask_ids.push(aid)
+    }
+  }
+  in_handler[0] = false
+  true
+}

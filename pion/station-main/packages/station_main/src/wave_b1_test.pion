@@ -1,0 +1,641 @@
+// Wave B1 R3 deep behavioral, wire-format parity & security-boundary tests:
+// 1. Disjoint `event_id` & `MuxToken` ranges (N1 & N2).
+// 2. Outbound dirsync state machine: `describe` sync capability, `sync.begin(safe: 1)` guard,
+//    MoonBit/TS wire-compatible `sync.put` (`blobs` + zstd payload, 16 MiB + `max_pieces=2000`),
+//    `compute_dirsync_plan` (`remote_base` preservation of remote task artifacts + `reuse_key`),
+//    `!same(f)` on-disk re-hash (`find_indexed_to_rehash`), byte-budgeted `sync.commit` pagination,
+//    `submodules: [[path, commit_id, url]]` resolution + relative URL resolution (N5),
+//    truncated-file EOF error preventing livelock, and non-Git `ignored_dirs` + `link_inside`.
+// 3. `back` artifact pull & `sync.changes`: real tuple `task.files` (`[[path, size|null]]`) +
+//    missing refuses `task.collected` (N3); real `{key, base, changes, more}` -> unified
+//    `changes.patch` + `more: true`/binary `notInPatch` refuses `task.collected` (N4);
+//    `file.get` explicit `eof` & no-progress error; 1 GiB caps; atomic no-overwrite.
+// 4. `/preview/<port>/<path>`: read-only member 403 (WS & non-GET/HEAD), CR/LF filtering, SSRF.
+// 5. Inbound `thread.classify`: REAL production `dispatch_peer_thread_classify_with` +
+//    `peer_classify_single_with` (`projectsOn`, `is_rig`, `is_quiet`, `assertKnownProject`,
+//    cross-ws refusal, `project_locked`, batch).
+// 6. `storage_upkeep` WAL checkpoint single-flight + 60s timeout guard & `deferred_files` cancel.
+
+import "base64"
+import "base_codec"
+import "http1"
+import "station_jobs"
+import "station_whole"
+
+extern "C" fn system(cmd : Ptr) -> Int
+
+fn wb1_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wave_b1_test: " + msg)
+  }
+}
+
+fn wb1_mem_fs() -> (station_jobs::FsPort, Map[String, Bytes], Map[String, String]) {
+  let files : Map[String, Bytes] = Map::new()
+  let dirs : Map[String, Bool] = Map::new()
+  let links : Map[String, String] = Map::new()
+  let lstat_fn = fn(p : String) -> Option[station_jobs::FsStat] {
+    match links.get(p) {
+      Some(t) => Some(station_jobs::FsStat::{ kind: "link", size: t.length().to_int64(), executable: false, mode: 0x1FF, mtime_ms: 1000L, dev: 1L, ino: 1L })
+      None => match files.get(p) {
+        Some(b) => Some(station_jobs::FsStat::{ kind: "file", size: b.length().to_int64(), executable: false, mode: 0x1A4, mtime_ms: 1000L, dev: 1L, ino: 2L })
+        None => if dirs.contains(p) {
+          Some(station_jobs::FsStat::{ kind: "dir", size: 0L, executable: true, mode: 0x1ED, mtime_ms: 1000L, dev: 1L, ino: 3L })
+        } else {
+          None
+        }
+      }
+    }
+  }
+  let fs = station_jobs::FsPort::{
+    sep: "/",
+    stat: lstat_fn,
+    lstat: lstat_fn,
+    lstat_err: Some(fn(p : String) -> Result[station_jobs::FsStat, Int] {
+      match lstat_fn(p) { Some(s) => Ok(s), None => Err(-2) }
+    }),
+    read_dir: fn(_p : String) -> Option[Array[String]] { Some([]) },
+    read_file: fn(p : String) -> Option[String] {
+      match files.get(p) { Some(b) => Some(b.to_string()), None => None }
+    },
+    read_bytes: fn(p : String) -> Option[Bytes] { files.get(p) },
+    read_range: fn(p : String, off : Int64, len : Int64) -> Option[Bytes] {
+      match files.get(p) {
+        Some(b) => {
+          let s = off.to_int()
+          if s >= b.length() { return Some(Bytes::new(0)) }
+          let mut e = s + len.to_int()
+          if e > b.length() { e = b.length() }
+          let out = Bytes::new(e - s)
+          for i in s..<e { out[i - s] = b[i] }
+          Some(out)
+        }
+        None => None
+      }
+    },
+    write_file: fn(p : String, s : String) -> Bool { files.set(p, s.to_bytes()); true },
+    write_bytes: fn(p : String, b : Bytes) -> Bool { files.set(p, b); true },
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, _o : Bool) -> Bool { files.set(p, b); true },
+    append_file: fn(p : String, s : String) -> Bool { files.set(p, s.to_bytes()); true },
+    truncate_in_place: fn(_p : String) -> Bool { true },
+    mkdir_p: fn(p : String) -> Bool { dirs.set(p, true); true },
+    remove_file: fn(p : String) -> Bool { files.remove(p); true },
+    rmdir: fn(p : String) -> Bool { dirs.remove(p); true },
+    remove_dir_all: fn(p : String) -> Bool { files.remove(p); dirs.remove(p); true },
+    rename: fn(a : String, b : String) -> Bool {
+      match files.get(a) {
+        Some(v) => { files.remove(a); files.set(b, v); true }
+        None => false
+      }
+    },
+    clone_file: None,
+    chmod: fn(_p : String, _m : Int) -> Bool { true },
+    readlink: fn(p : String) -> Option[String] { links.get(p) },
+    realpath: fn(p : String) -> Option[String] { Some(p) },
+    exists: fn(p : String) -> Bool { lstat_fn(p).is_some() },
+    now_ms: fn() -> Int64 { 1000L },
+  }
+  (fs, files, links)
+}
+
+test "wave_b1_r3 disjoint event_id ranges and MuxToken IDs (N1 & N2)" {
+  wb1_assert(DIRSYNC_GIT_EV_BASE == (21L << 32), "DIRSYNC_GIT_EV_BASE must be 21 << 32")
+  wb1_assert(DIRSYNC_GIT_EV_END == (22L << 32), "DIRSYNC_GIT_EV_END must be 22 << 32")
+  wb1_assert(DIRSYNC_FSYNC_EV_BASE == (22L << 32), "DIRSYNC_FSYNC_EV_BASE must be 22 << 32")
+  wb1_assert(DIRSYNC_FSYNC_EV_END == (23L << 32), "DIRSYNC_FSYNC_EV_END must be 23 << 32")
+  // Disjoint from PEER_VAULT_EV_BASE (18<<32..19<<32) and POOL_EVENTS_FROM..TO (20<<32..21<<32).
+  wb1_assert(DIRSYNC_GIT_EV_BASE >= PEER_VAULT_EV_END, "DIRSYNC_GIT_EV_BASE clear of PEER_VAULT_EV_END")
+  wb1_assert(DIRSYNC_GIT_EV_BASE >= POOL_EVENTS_TO, "DIRSYNC_GIT_EV_BASE clear of POOL_EVENTS_TO")
+  wb1_assert(DIRSYNC_FSYNC_EV_BASE >= DIRSYNC_GIT_EV_END, "DIRSYNC_FSYNC_EV_BASE clear of DIRSYNC_GIT_EV_END")
+  // Disjoint MuxToken ID from LIVE_OP_TOK_HTTP_OPEN/READ (5210/5211) and DEFERRED_DL_TOK_* (5205/5206).
+  wb1_assert(DIRSYNC_TOK_SHELL == 5220, "DIRSYNC_TOK_SHELL must be 5220")
+  wb1_assert(DIRSYNC_TOK_SHELL != LIVE_OP_TOK_HTTP_OPEN, "DIRSYNC_TOK_SHELL != LIVE_OP_TOK_HTTP_OPEN")
+  wb1_assert(DIRSYNC_TOK_SHELL != LIVE_OP_TOK_HTTP_READ, "DIRSYNC_TOK_SHELL != LIVE_OP_TOK_HTTP_READ")
+  wb1_assert(DIRSYNC_TOK_SHELL != DEFERRED_DL_TOK_OPEN, "DIRSYNC_TOK_SHELL != DEFERRED_DL_TOK_OPEN")
+  wb1_assert(DIRSYNC_TOK_SHELL != DEFERRED_DL_TOK_READ, "DIRSYNC_TOK_SHELL != DEFERRED_DL_TOK_READ")
+}
+
+test "wave_b1_r3 dirsync protocol: safe:1, describe, blobs+zstd, max_pieces=2000, base-diff, rehash, submodules, page_bytes" {
+  // 1. `describe` sync capability probe & `sync.begin` `safe: 1`.
+  wb1_assert(describe_supports_sync(base_codec::json_obj([("sync", base_codec::json_bool(true))])), "describe sync:true")
+  wb1_assert(describe_supports_sync(base_codec::json_obj([("sync", base_codec::json_int(1))])), "describe sync:1")
+  wb1_assert(!describe_supports_sync(base_codec::json_obj([("version", base_codec::json_str("0.1"))])), "describe without sync false")
+  match validate_sync_begin_reply(base_codec::json_obj([("id", base_codec::json_str("s1"))])) {
+    Err(e) => wb1_assert(e.contains("cannot protect remote results"), "missing safe:1 refused")
+    Ok(_) => panic("sync.begin without safe:1 must fail")
+  }
+  match validate_sync_begin_reply(base_codec::json_obj([("id", base_codec::json_str("s1")), ("safe", base_codec::json_int(1))])) {
+    Ok(Some(id)) => wb1_assert(id == "s1", "sync.begin safe:1 returns id")
+    _ => panic("sync.begin safe:1 should succeed")
+  }
+
+  // 2. `compute_dirsync_plan` compares against `remote_base` + `reuse_key` + `find_indexed_to_rehash` (P1-1 & P1-2).
+  let h_orig = station_jobs::dirsync_blob_id("orig".to_bytes())
+  let h_remote_art = station_jobs::dirsync_blob_id("remote-artifact".to_bytes())
+  let h_new = station_jobs::dirsync_blob_id("new-local".to_bytes())
+  let h_shared = station_jobs::dirsync_blob_id("shared-content".to_bytes())
+  let locals : Array[DirsyncLocalFile] = [
+    DirsyncLocalFile::{ rel: "out.txt", abs_path: "/repo/out.txt", hash: h_orig, mode: "100644", size: -1L, is_link: false, indexed: true },
+    DirsyncLocalFile::{ rel: "changed.txt", abs_path: "/repo/changed.txt", hash: h_new, mode: "100644", size: -1L, is_link: false, indexed: true },
+    DirsyncLocalFile::{ rel: "sym", abs_path: "/repo/sym", hash: h_shared, mode: "120000", size: 14L, is_link: true, indexed: false },
+  ]
+  let remote_actual : Map[String, DirsyncRemoteEntry] = Map::new()
+  remote_actual.set("out.txt", DirsyncRemoteEntry::{ hash: h_remote_art, mode: "100644", size: 15L })
+  remote_actual.set("regular.txt", DirsyncRemoteEntry::{ hash: h_shared, mode: "100644", size: 14L })
+  remote_actual.set("remote-only.log", DirsyncRemoteEntry::{ hash: h_remote_art, mode: "100644", size: 15L })
+  let remote_base : Map[String, DirsyncRemoteEntry] = Map::new()
+  remote_base.set("out.txt", DirsyncRemoteEntry::{ hash: h_orig, mode: "100644", size: 4L })
+  remote_base.set("deleted.txt", DirsyncRemoteEntry::{ hash: h_orig, mode: "100644", size: 4L })
+
+  // P1-2: ONLY `changed.txt` is indexed && !same(f) -> needs on-disk re-hash; `out.txt` matches base!
+  let to_rehash = find_indexed_to_rehash(locals, remote_base)
+  wb1_assert(to_rehash.length() == 1 && to_rehash[0] == "changed.txt", "only !same indexed files re-hashed")
+
+  let plan = compute_dirsync_plan(locals, remote_actual, remote_base)
+  wb1_assert(plan.sets.length() == 2, "out.txt unchanged vs remote_base must NOT be overwritten")
+  wb1_assert(plan.needed_blobs.length() == 2, "symlink reuse_key distinct from regular file")
+  wb1_assert(plan.removes.length() == 1 && plan.removes[0] == "deleted.txt", "only deleted.txt removed")
+
+  // 3. `sync.put` wire format (`blobs` + zstd) & `max_pieces = 2000` batching (P0-1 & P1-1).
+  let fake_zst = Bytes::new(4)
+  fake_zst[0] = 0x28.to_byte()
+  fake_zst[1] = 0xb5.to_byte()
+  fake_zst[2] = 0x2f.to_byte()
+  fake_zst[3] = 0xfd.to_byte()
+  let pieces = expand_blobs_to_pieces(plan.needed_blobs, DIRSYNC_MAX_RAW)
+  let put_s = base_codec::json_stringify(build_sync_put_request("ws-1", "sess-1", "k1", "sync-9", pieces, fake_zst))
+  wb1_assert(put_s.contains("\"blobs\":[") && !put_s.contains("\"pieces\":"), "sync.put emits blobs not pieces")
+
+  let many_pieces : Array[DirsyncPutPiece] = []
+  for i in 0..<2500 {
+    many_pieces.push(DirsyncPutPiece::{
+      rel: "f" + i.to_string(), abs_path: "/repo/f" + i.to_string(), hash: h_orig,
+      size: 4L, offset: 0L, length: 4, is_link: false,
+    })
+  }
+  let batches = batch_dirsync_pieces(many_pieces, DIRSYNC_MAX_RAW, DIRSYNC_MAX_PIECES)
+  wb1_assert(batches.length() == 2 && batches[0].length() == 2000 && batches[1].length() == 500, "max_pieces=2000 splits 2500 into 2000+500")
+
+  // 4. Truncated-file EOF check prevents livelock (P1-2).
+  match validate_sync_put_chunk("big.bin", 4096L, 8192L, 0) {
+    Err(e) => wb1_assert(e == "big.bin changed while syncing; start again", "0 bytes before EOF fails")
+    Ok(_) => panic("truncated file must not loop")
+  }
+
+  // 5. Submodules `[[path, commit_id, url]]` resolution & byte-budgeted `sync.commit` paging (N5 & P1-3).
+  wb1_assert(
+    dirsync_submodule_url("../sub.git", "https://github.com/AFK-surf/monoid.git") == "https://github.com/AFK-surf/sub.git",
+    "relative submodule URL resolved against origin",
+  )
+  let ls_s = "100644 " + h_orig + " 0\tsrc/a.pion\u{0000}160000 " + h_new + " 0\tvendor/sub\u{0000}160000 " + h_orig + " 0\tvendor/no-url\u{0000}"
+  let (entries, sub_links) = parse_git_ls_files_s(ls_s)
+  wb1_assert(entries.length() == 1 && sub_links.length() == 2, "parse_git_ls_files_s extracts (path, commit_id) gitlinks")
+  let cfg_z = "submodule.sub.path\nvendor/sub\u{0000}submodule.sub.url\n../sub.git\u{0000}"
+  let listed = parse_git_config_z(cfg_z)
+  let (resolved_subs, skipped_subs) = resolve_dirsync_submodules("", sub_links, listed, Map::new(), "https://github.com/AFK-surf/monoid.git")
+  wb1_assert(resolved_subs.length() == 1 && resolved_subs[0].0 == "vendor/sub" && resolved_subs[0].1 == h_new && resolved_subs[0].2 == "https://github.com/AFK-surf/sub.git", "submodule resolved to (path, commit_id, url)")
+  wb1_assert(skipped_subs.length() == 1 && skipped_subs[0].0 == "vendor/no-url", "submodule without URL skipped")
+
+  // Byte-budgeted `sync.commit` pagination with 3-tuple `submodules` on final page (P1-3 + N5).
+  let long_sets : Array[(String, String, String)] = []
+  for i in 0..<10 {
+    long_sets.push(("very/long/nested/directory/path/component/file_" + i.to_string() + ".pion", h_orig, "100644"))
+  }
+  let pages = plan_sync_commit_pages("ws-1", "sess-1", "k1", "s1", long_sets, ["old.txt"], resolved_subs, 550)
+  wb1_assert(pages.length() >= 3, "byte budget splits long paths into multiple commit pages")
+  let first_s = base_codec::json_stringify(pages[0])
+  let last_s = base_codec::json_stringify(pages[pages.length() - 1])
+  wb1_assert(first_s.contains("\"final\":false") && !first_s.contains("\"submodules\""), "non-final page has final:false and no submodules")
+  wb1_assert(last_s.contains("\"final\":true"), "last page has final:true")
+  wb1_assert(
+    last_s.contains("\"submodules\":[[\"vendor/sub\",\"" + h_new + "\",\"https://github.com/AFK-surf/sub.git\"]]"),
+    "submodules serialized as [[path, commit_id, url]] matching dirsync.mbt:744-760",
+  )
+
+  // 6. Non-Git ignored_dirs & `link_inside`.
+  wb1_assert(dirsync_is_ignored_dir("node_modules") && dirsync_is_ignored_file(".DS_Store"), "non-Git ignores")
+  wb1_assert(dirsync_link_inside("a/b/link", "../c.txt") && !dirsync_link_inside("a/link", "../../escape"), "link_inside")
+}
+
+test "wave_b1_r3 real wire parity: task.files tuples (N3) & sync.changes patch + task.collected guard (N4)" {
+  // 1. N3: Real target `task.files` wire format `[[path, size | null], ...]`.
+  let tf_reply = base_codec::json_obj([
+    ("base", base_codec::json_str("mirror-abc")),
+    (
+      "files",
+      base_codec::json_arr([
+        base_codec::json_arr([base_codec::json_str("out/a.txt"), base_codec::json_int(12)]),
+        base_codec::json_arr([base_codec::json_str("out/missing.txt"), base_codec::json_null()]),
+      ]),
+    ),
+  ])
+  match parse_task_files_reply(tf_reply) {
+    Ok((bp, present, missing)) => {
+      wb1_assert(bp == "mirror-abc", "base prefix extracted")
+      wb1_assert(present.length() == 1 && present[0].0 == "out/a.txt" && present[0].1 == 12L, "present tuple parsed")
+      wb1_assert(missing.length() == 1 && missing[0] == "out/missing.txt: not there", "null size recorded as missing")
+      wb1_assert(!should_send_task_collected(false, 2, missing.length(), false, 0), "missing back file MUST block task.collected")
+    }
+    Err(e) => panic("real tuple task.files failed: " + e)
+  }
+  // Reject non-tuple format (fail-closed).
+  match parse_task_files_reply(base_codec::json_obj([("base", base_codec::json_str("m")), ("files", base_codec::json_arr([base_codec::json_str("bad")]))])) {
+    Err(_) => ()
+    Ok(_) => panic("non-tuple task.files must fail")
+  }
+
+  // 2. N4: Real target `sync.changes` wire format `{key, base, changes: [{path, old, mode, hash, newMode}], more}`.
+  let sc_reply = base_codec::json_obj([
+    ("key", base_codec::json_str("k1")),
+    ("base", base_codec::json_str("mirror-abc")),
+    (
+      "changes",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("path", base_codec::json_str("src/a.txt")),
+          ("old", base_codec::json_str("1111111111111111111111111111111111111111")),
+          ("mode", base_codec::json_str("100644")),
+          ("hash", base_codec::json_str("2222222222222222222222222222222222222222")),
+          ("newMode", base_codec::json_str("100644")),
+        ]),
+      ]),
+    ),
+    ("more", base_codec::json_bool(true)),
+  ])
+  match parse_sync_changes_reply(sc_reply) {
+    Ok(parsed) => {
+      wb1_assert(parsed.base == "mirror-abc" && parsed.more && parsed.changes.length() == 1, "real sync.changes parsed")
+      wb1_assert(parsed.changes[0].path == "src/a.txt", "change path extracted")
+      wb1_assert(!should_send_task_collected(true, 0, 0, parsed.more, 0), "more:true MUST block task.collected")
+    }
+    Err(e) => panic("parse_sync_changes_reply failed: " + e)
+  }
+
+  // 3. P1-1 / P1-2 / P1-3: `git` fail-closed (NEVER falls back to non-Git walk on ls-files failure),
+  //    1h `DIRSYNC_GIT_TIMEOUT_MS`, `GIT_OPTIONAL_LOCKS=0`, and `git diff --binary` args with `--show-prefix`.
+  wb1_assert(DIRSYNC_GIT_TIMEOUT_MS == 3600000L, "DIRSYNC_GIT_TIMEOUT_MS must be 1 hour (3600000ms)")
+  match dirsync_git_extra_env().get("GIT_OPTIONAL_LOCKS") {
+    Some("0") => ()
+    _ => panic("GIT_OPTIONAL_LOCKS=0 must be set for all dirsync git subprocesses")
+  }
+  match classify_git_rev_parse_result(0, "true\nsub/\n") {
+    Ok(Some("sub/")) => ()
+    _ => panic("rev-parse true + prefix must classify as Git worktree")
+  }
+  match classify_git_rev_parse_result(128, "") {
+    Ok(None) => ()
+    _ => panic("rev-parse exit 128 must classify as non-Git dir")
+  }
+  match classify_git_rev_parse_result(-1, "") {
+    Err(e) => wb1_assert(e.contains("refusing to fall back"), "timeout/spawn error must fail closed")
+    Ok(_) => panic("rev-parse timeout/spawn error must NEVER fall back to non-Git walk")
+  }
+  match check_git_ls_files_exit("ls-files -z -s", 1) {
+    Err(e) => wb1_assert(e.contains("refusing to fall back"), "git ls-files non-zero exit must fail closed")
+    Ok(()) => panic("git ls-files failure must NEVER fall back to non-Git walk")
+  }
+  match check_git_ls_files_exit("ls-files -z -m", -1) {
+    Err(e) => wb1_assert(e.contains("refusing to fall back"), "git ls-files timeout must fail closed")
+    Ok(()) => panic("git ls-files timeout must NEVER fall back to non-Git walk")
+  }
+  let diff_args = dirsync_git_diff_args("sub/")
+  let mut saw_binary = false
+  let mut saw_src_prefix = false
+  let mut saw_dst_prefix = false
+  for di in 0..<diff_args.length() {
+    if diff_args[di] == "--binary" { saw_binary = true }
+    if diff_args[di] == "--src-prefix=a/sub/" { saw_src_prefix = true }
+    if diff_args[di] == "--dst-prefix=b/sub/" { saw_dst_prefix = true }
+  }
+  wb1_assert(saw_binary && saw_src_prefix && saw_dst_prefix, "git diff must pass --binary and --src/dst-prefix=a/b/<prefix>")
+  wb1_assert(!should_send_task_collected(true, 0, 0, false, 1), "notInPatch MUST block task.collected")
+  wb1_assert(should_send_task_collected(true, 0, 0, false, 0), "clean dir pull with no missing/more/notInPatch allows task.collected")
+
+  // 4. `file.get` explicit `eof` & no-progress error + destination safety.
+  match validate_back_chunk_reply(base_codec::json_obj([("data", base_codec::json_str(""))]), 0L, 0L) {
+    Err(e) => wb1_assert(e == "file transfer made no progress", "empty chunk without eof fails")
+    Ok(_) => panic("empty chunk without eof must fail")
+  }
+  let (fs, files, links) = wb1_mem_fs()
+  files.set("/ws/station-back/build1/existing.txt", "keep".to_bytes())
+  links.set("/ws/station-back/build1/sym", "/etc/passwd")
+  match validate_back_artifact_dest(fs, "/ws", "build1", "existing.txt") {
+    Err(e) => wb1_assert(e.starts_with("already exists:"), "existing file never overwritten")
+    Ok(_) => panic("existing file must be refused")
+  }
+  match validate_back_artifact_dest(fs, "/ws", "build1", "sym/pwn") {
+    Err(e) => wb1_assert(e.contains("symbolic link"), "symlink refused")
+    Ok(_) => panic("symlink must be refused")
+  }
+}
+
+test "wave_b1_r3 preview proxy: read-only member 403, CRLF injection, workspace & own-port SSRF" {
+  match preview_member_allowed(true, true, "GET") {
+    Err((code, _)) => wb1_assert(code == 403, "read-only member WS must return 403")
+    Ok(()) => panic("read-only member WS must be refused")
+  }
+  match preview_member_allowed(true, false, "POST") {
+    Err((code, _)) => wb1_assert(code == 403, "read-only member POST must return 403")
+    Ok(()) => panic("read-only member POST must be refused")
+  }
+  match preview_member_allowed(true, false, "GET") {
+    Ok(()) => ()
+    Err(_) => panic("read-only member GET allowed")
+  }
+  match validate_preview_target_path("/index.html\r\nX-Evil: 1") {
+    Err(_) => ()
+    Ok(_) => panic("CRLF in preview path rejected")
+  }
+  let req_hdrs = filter_preview_http_req_headers([
+    http1::Header::{ name: "Authorization", value: "Bearer secret" },
+    http1::Header::{ name: "X-Inject", value: "ok\r\nEvil: 1" },
+    http1::Header::{ name: "X-Custom", value: "safe" },
+  ])
+  let mut saw_custom = false
+  for i in 0..<req_hdrs.length() {
+    wb1_assert(req_hdrs[i].0 != "authorization" && req_hdrs[i].0 != "x-inject", "auth and CRLF stripped")
+    if req_hdrs[i].0 == "x-custom" { saw_custom = true }
+  }
+  wb1_assert(saw_custom, "safe custom header preserved")
+}
+
+test "wave_b1_r3 thread.classify production path, WAL checkpoint timeout & deferred_files single-flight" {
+  // 1. `thread.classify` guards & real production dispatcher.
+  match check_peer_classify_guards(false, false, false, false) {
+    Err(e) => wb1_assert(e == "unknown peer method thread.classify", "projectsOn=false refused")
+    Ok(()) => panic("projectsOn=false must fail")
+  }
+  match check_peer_classify_guards(true, false, true, false) {
+    Err(e) => wb1_assert(e.contains("retiring"), "quietIn refused")
+    Ok(()) => panic("quietIn must fail")
+  }
+  let db_proj : Map[Int64, Option[String]] = Map::new()
+  let db_locked : Map[Int64, Bool] = Map::new()
+  let db_tags : Map[Int64, Array[String]] = Map::new()
+  db_proj.set(1L, None)
+  db_locked.set(1L, false)
+  db_tags.set(1L, ["t0"])
+  db_proj.set(2L, Some("Monoid"))
+  db_locked.set(2L, true)
+  db_tags.set(2L, ["safe-mode"])
+  let known : Map[String, Bool] = Map::new()
+  known.set("Monoid", true)
+  known.set("Pion", true)
+  let run_single = fn(item : base_codec::Json) -> Result[(Bool, Int64, base_codec::Json), String] {
+    peer_classify_single_with(
+      item,
+      fn(chat : String) -> Result[Int64, String] {
+        if chat == "c-ok" { Ok(1L) } else if chat == "c-locked" { Ok(2L) } else { Err("access denied: target thread belongs to another workspace") }
+      },
+      fn(p : String) -> Bool { known.contains(p) },
+      fn(tid : Int64, trans : (Option[String], Bool, Array[String]) -> Result[(Bool, Option[String], Array[String]), String]) -> Result[(Bool, Option[String], Bool, Array[String]), String] {
+        let cp = match db_proj.get(tid) { Some(v) => v, None => None }
+        let cl = match db_locked.get(tid) { Some(v) => v, None => false }
+        let ct = match db_tags.get(tid) { Some(v) => v, None => [] }
+        match trans(cp, cl, ct) {
+          Err(e) => Err(e)
+          Ok((changed, np, nt)) => {
+            if changed { db_proj.set(tid, np); db_tags.set(tid, nt) }
+            Ok((changed, np, cl, nt))
+          }
+        }
+      },
+    )
+  }
+  let batch_req = base_codec::json_obj([
+    (
+      "batch",
+      base_codec::json_arr([
+        base_codec::json_obj([("chat", base_codec::json_str("c-ok")), ("project", base_codec::json_str("Pion"))]),
+        base_codec::json_obj([("chat", base_codec::json_str("c-ok")), ("project", base_codec::json_str("Unproposed"))]),
+        base_codec::json_obj([("chat", base_codec::json_str("c-locked")), ("project", base_codec::json_str("Pion"))]),
+      ]),
+    ),
+  ])
+  match dispatch_peer_thread_classify_with(batch_req, true, false, false, false, run_single, fn(_ : Int64) -> Unit { () }, fn() -> Unit { () }) {
+    Ok(ans) => match base_codec::json_get(ans, "results") {
+      Some(base_codec::Json::Arr(rs)) => {
+        wb1_assert(rs.length() == 3, "3 batch results")
+        wb1_assert(base_codec::json_stringify(rs[0]).contains("\"ok\":true"), "known project ok")
+        wb1_assert(base_codec::json_stringify(rs[1]).contains("unknown project"), "unknown project refused")
+        wb1_assert(base_codec::json_stringify(rs[2]).contains("locked"), "locked refused")
+      }
+      _ => panic("missing results")
+    }
+    Err(e) => panic("batch failed: " + e)
+  }
+
+  // 2. WAL checkpoint single-flight + 60s timeout guard & `deferred_files` cancel.
+  wb1_assert(station_whole::wal_ckpt_can_start(false, 0L, 1000L, 60000L), "idle checkpoint can start")
+  wb1_assert(!station_whole::wal_ckpt_can_start(true, 1000L, 30000L, 60000L), "inflight within 60s blocked")
+  wb1_assert(station_whole::wal_ckpt_can_start(true, 1000L, 61000L, 60000L), "inflight past 60s recovers")
+  wb1_assert(!deferred_should_abort_on_cancel([10L, 20L], 10L, fn(s : Int64) -> Bool { s == 20L }), "1 of 2 cancelled keeps flight")
+  wb1_assert(deferred_should_abort_on_cancel([10L, 20L], 20L, fn(s : Int64) -> Bool { s == 20L }), "last waiter cancelled aborts flight")
+}
+
+test "wave_b1_r5 sync.changes adversarial security: path traversal, .git hijack, and symlink escape refused" {
+  // 1. `parse_sync_changes_reply` MUST reject `../escape`, `/abs/path`, `.git/config`, `sub/.git/hooks/pre-commit`, `a\b`.
+  let bad_paths = ["../escape", "/abs/path", ".git/config", ".git", "sub/.git/hooks/pre-commit", "a\\b", "./ok"]
+  for i in 0..<bad_paths.length() {
+    let bp = bad_paths[i]
+    let reply = base_codec::json_obj([
+      ("key", base_codec::json_str("k1")),
+      ("base", base_codec::json_str("m-1")),
+      (
+        "changes",
+        base_codec::json_arr([
+          base_codec::json_obj([
+            ("path", base_codec::json_str(bp)),
+            ("old", base_codec::json_str("1111111111111111111111111111111111111111")),
+            ("mode", base_codec::json_str("100644")),
+            ("hash", base_codec::json_str("2222222222222222222222222222222222222222")),
+            ("newMode", base_codec::json_str("100644")),
+          ]),
+        ]),
+      ),
+      ("more", base_codec::json_bool(false)),
+    ])
+    match parse_sync_changes_reply(reply) {
+      Err(_) => ()
+      Ok(_) => panic("parse_sync_changes_reply MUST reject adversarial path: " + bp)
+    }
+  }
+
+  // 2. Symlink escape attack in `stage_scratch_entry_checked`:
+  //    First stage symlink `a -> /outside`, then attempt to write AND delete `a/pwn.txt`.
+  //    `/outside/pwn.txt` MUST NEVER be written or deleted!
+  let (fs, files, links) = wb1_mem_fs()
+  files.set("/outside/pwn.txt", "precious-outside-data".to_bytes())
+  let unlink_nf = fn(root : String, rel : String) -> Bool {
+    let p = root + "/" + rel
+    files.remove(p)
+    links.remove(p)
+    true
+  }
+  let write_excl_nf = fn(root : String, rel : String, data : Bytes, _perm : Int) -> Bool {
+    let p = root + "/" + rel
+    if files.contains(p) || links.contains(p) {
+      return false
+    }
+    files.set(p, data)
+    true
+  }
+  let make_sym = fn(target : String, link_path : String) -> Bool {
+    links.set(link_path, target)
+    true
+  }
+  // Stage symlink `a -> /outside` inside `/scratch`.
+  match stage_scratch_entry_checked(fs, "/scratch", "a", Some("/outside".to_bytes()), station_jobs::DIRSYNC_LINK_MODE, unlink_nf, write_excl_nf, make_sym) {
+    Ok(()) => ()
+    Err(e) => panic("staging leaf symlink a -> /outside failed: " + e)
+  }
+  // Attempt write through symlink parent `a/pwn.txt` -> MUST be refused!
+  match stage_scratch_entry_checked(fs, "/scratch", "a/pwn.txt", Some("OWNED".to_bytes()), "100644", unlink_nf, write_excl_nf, make_sym) {
+    Err(e) => wb1_assert(e.contains("symbolic link"), "write through symlink parent refused: " + e)
+    Ok(()) => panic("write through symlink parent a/pwn.txt MUST be refused")
+  }
+  // Attempt delete through symlink parent `a/pwn.txt` -> MUST be refused!
+  match stage_scratch_entry_checked(fs, "/scratch", "a/pwn.txt", None, "100644", unlink_nf, write_excl_nf, make_sym) {
+    Err(e) => wb1_assert(e.contains("symbolic link"), "delete through symlink parent refused: " + e)
+    Ok(()) => panic("delete through symlink parent a/pwn.txt MUST be refused")
+  }
+  // Verify `/outside/pwn.txt` is completely untouched!
+  match files.get("/outside/pwn.txt") {
+    Some(b) => wb1_assert(b.to_string() == "precious-outside-data", "/outside/pwn.txt MUST remain untouched")
+    None => panic("/outside/pwn.txt was deleted!")
+  }
+}
+
+test "wave_b1_r5 real git diff --binary + git apply --check (no trailing newline, empty file, 0644->0755, sub/ prefix)" {
+  let diff_args = dirsync_git_diff_args("sub/")
+  let sb = StringBuilder::new()
+  for i in 0..<diff_args.length() {
+    if i > 0 { sb.write_string(" ") }
+    sb.write_string(diff_args[i])
+  }
+  let cmd =
+  "set -eu; TD=$(mktemp -d); trap 'rm -rf \"$TD\"' EXIT; " +
+  "mkdir -p \"$TD/scratch\" \"$TD/target/sub\"; " +
+  "printf 'line1' > \"$TD/scratch/no_nl.txt\"; cp \"$TD/scratch/no_nl.txt\" \"$TD/target/sub/no_nl.txt\"; " +
+  ": > \"$TD/scratch/empty.txt\"; cp \"$TD/scratch/empty.txt\" \"$TD/target/sub/empty.txt\"; " +
+  "printf '#!/bin/sh\\necho hi\\n' > \"$TD/scratch/run.sh\"; chmod 644 \"$TD/scratch/run.sh\"; " +
+  "cp \"$TD/scratch/run.sh\" \"$TD/target/sub/run.sh\"; chmod 644 \"$TD/target/sub/run.sh\"; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" -c core.autocrlf=false -c core.symlinks=true -c core.filemode=true init -q; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" -c core.autocrlf=false -c core.symlinks=true -c core.filemode=true add -A; " +
+  "printf 'line1-edited' > \"$TD/scratch/no_nl.txt\"; " +
+  "printf 'now-populated' > \"$TD/scratch/empty.txt\"; " +
+  "chmod 755 \"$TD/scratch/run.sh\"; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" " + sb.to_string() + " > \"$TD/changes.patch\"; " +
+  "grep -q 'No newline at end of file' \"$TD/changes.patch\"; " +
+  "grep -q 'new mode 100755' \"$TD/changes.patch\"; " +
+  "git -C \"$TD/target\" init -q; " +
+  "git -C \"$TD/target\" apply --check \"$TD/changes.patch\""
+  let rc = system(cmd.as_cstr())
+  let _ = cmd.length()
+  wb1_assert(rc == 0, "real git diff --binary + git apply --check must succeed (rc=" + rc.to_string() + ")")
+}
+
+fn wb1_join_args(args : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<args.length() {
+    if i > 0 { sb.write_string(" ") }
+    sb.write_string(args[i])
+  }
+  sb.to_string()
+}
+
+test "wave_b1_r6 separated meta/tree scratch gitdir blocks case-insensitive .GIT RCE & filters cross-platform variants" {
+  // 1. Cross-platform `.git` variant filtering (case-insensitive APFS/NTFS, trailing dot/space, 8.3 short names, invisible UTF-8).
+  let bad_variants = [
+    ".GIT/config",
+    ".Git/hooks/pre-commit",
+    "sub/.GiT/HEAD",
+    "GIT~1/config",
+    "git~2/HEAD",
+    "sub/GIT~12/config",
+    ".git./config",
+    ".git /config",
+    ".git. . /config",
+    ".\u{200c}git/config",
+    ".\u{200b}git/hooks/x",
+    "\u{feff}.git/config",
+    ".\u{202e}git/config",
+    ".\u{2060}git/config",
+  ]
+  for i in 0..<bad_variants.length() {
+    let bp = bad_variants[i]
+    match validate_sync_change_path(bp) {
+      Err(_) => ()
+      Ok(_) => panic("validate_sync_change_path MUST reject variant: " + bp)
+    }
+    let reply = base_codec::json_obj([
+      ("key", base_codec::json_str("k1")),
+      ("base", base_codec::json_str("m-1")),
+      (
+        "changes",
+        base_codec::json_arr([
+          base_codec::json_obj([
+            ("path", base_codec::json_str(bp)),
+            ("old", base_codec::json_str("1111111111111111111111111111111111111111")),
+            ("mode", base_codec::json_str("100644")),
+            ("hash", base_codec::json_str("2222222222222222222222222222222222222222")),
+            ("newMode", base_codec::json_str("100644")),
+          ]),
+        ]),
+      ),
+      ("more", base_codec::json_bool(false)),
+    ])
+    match parse_sync_changes_reply(reply) {
+      Err(_) => ()
+      Ok(_) => panic("parse_sync_changes_reply MUST reject variant: " + bp)
+    }
+  }
+  // Legitimate dot-git* filenames remain allowed.
+  let ok_paths = [".gitignore", ".gitmodules", ".github/workflows/ci.yml", "src/git~notnum/a.txt"]
+  for i in 0..<ok_paths.length() {
+    match validate_sync_change_path(ok_paths[i]) {
+      Ok(p) => wb1_assert(p == ok_paths[i], "allowed path preserved: " + ok_paths[i])
+      Err(e) => panic("legitimate path rejected (" + ok_paths[i] + "): " + e)
+    }
+  }
+  // 2. Hardened git env includes GIT_CONFIG_NOSYSTEM=1.
+  let env = dirsync_git_extra_env()
+  wb1_assert(env.get("GIT_CONFIG_NOSYSTEM") == Some("1"), "GIT_CONFIG_NOSYSTEM=1 set")
+  wb1_assert(env.get("GIT_OPTIONAL_LOCKS") == Some("0"), "GIT_OPTIONAL_LOCKS=0 set")
+  wb1_assert(env.get("GIT_TERMINAL_PROMPT") == Some("0"), "GIT_TERMINAL_PROMPT=0 set")
+
+  // 3. Real git separated `<TD>/meta` (bare gitdir) + `<TD>/tree` (work-tree):
+  //    even if an attacker plants `<TD>/tree/.GIT/config` with `[diff] external = touch $TD/pwned`,
+  //    `<TD>/tree/.git` does not exist, `<TD>/meta/config` is untouched, `$TD/pwned` is NEVER created,
+  //    and `git diff --binary` + `git apply --check` still succeed cleanly.
+  let init_s = wb1_join_args(dirsync_scratch_git_init_args("\"$TD/meta\""))
+  let add_s = wb1_join_args(dirsync_scratch_git_add_args("\"$TD/meta\"", "\"$TD/tree\""))
+  let diff_s = wb1_join_args(dirsync_scratch_git_diff_args("\"$TD/meta\"", "\"$TD/tree\"", "sub/"))
+  let cmd =
+  "set -eu; TD=$(mktemp -d); trap 'rm -rf \"$TD\"' EXIT; " +
+  "mkdir -p \"$TD/meta\" \"$TD/tree\" \"$TD/target/sub\"; " +
+  "printf 'line1' > \"$TD/tree/no_nl.txt\"; cp \"$TD/tree/no_nl.txt\" \"$TD/target/sub/no_nl.txt\"; " +
+  ": > \"$TD/tree/empty.txt\"; cp \"$TD/tree/empty.txt\" \"$TD/target/sub/empty.txt\"; " +
+  "printf '#!/bin/sh\\necho hi\\n' > \"$TD/tree/run.sh\"; chmod 644 \"$TD/tree/run.sh\"; " +
+  "cp \"$TD/tree/run.sh\" \"$TD/target/sub/run.sh\"; chmod 644 \"$TD/target/sub/run.sh\"; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD\" " + init_s + "; " +
+  "cp \"$TD/meta/config\" \"$TD/meta_config.orig\"; " +
+  "test ! -e \"$TD/tree/.git\"; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/tree\" " + add_s + "; " +
+  "mkdir -p \"$TD/tree/.GIT\"; " +
+  "printf '[diff]\\n\\texternal = touch %s/pwned\\n' \"$TD\" > \"$TD/tree/.GIT/config\"; " +
+  "printf 'line1-edited' > \"$TD/tree/no_nl.txt\"; " +
+  "printf 'now-populated' > \"$TD/tree/empty.txt\"; " +
+  "chmod 755 \"$TD/tree/run.sh\"; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/tree\" " + diff_s + " > \"$TD/changes.patch\"; " +
+  "test ! -e \"$TD/tree/.git\"; " +
+  "test ! -e \"$TD/pwned\"; " +
+  "cmp -s \"$TD/meta/config\" \"$TD/meta_config.orig\"; " +
+  "grep -q 'No newline at end of file' \"$TD/changes.patch\"; " +
+  "grep -q 'new mode 100755' \"$TD/changes.patch\"; " +
+  "git -C \"$TD/target\" init -q; " +
+  "git -C \"$TD/target\" apply --check \"$TD/changes.patch\""
+  let rc = system(cmd.as_cstr())
+  let _ = cmd.length()
+  wb1_assert(rc == 0, "separated meta/tree real git diff + RCE defense + git apply --check must succeed (rc=" + rc.to_string() + ")")
+}

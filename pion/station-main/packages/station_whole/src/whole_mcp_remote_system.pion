@@ -97,12 +97,53 @@ pub struct McpRelaysView {
   pub mesh : Option[Array[base_codec::Json]]
 }
 
+/// Validates a `station_task` `key` used as a single path component under `station-back/<key>/`.
+pub fn validate_back_key(key : String) -> Result[String, String] {
+  let k = key.trim()
+  if k.length() == 0 || k == "." || k == ".." || k.contains("/") || k.contains("\\") || k.contains("..") {
+    return Err("task key must be a single safe path component")
+  }
+  let bs = k.to_bytes()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if b < 32 || b == 127 {
+      return Err("task key contains control characters")
+    }
+  }
+  Ok(k)
+}
+
+/// Validates a `station_task prepare` `dir` path: must be an absolute path to an existing non-symlink directory.
+pub fn validate_dir_sync_path(fs : station_jobs::FsPort, raw_dir : String) -> Result[String, String] {
+  let d = raw_dir.trim()
+  if d.length() == 0 {
+    return Err("dir must be a non-empty absolute path")
+  }
+  if !nodepath::is_absolute(fs.sep, d) {
+    return Err("dir must be an absolute path")
+  }
+  match (fs.lstat)(d) {
+    None => Err("dir does not exist: " + d)
+    Some(st) => {
+      if st.is_symlink() {
+        return Err("dir must not be a symbolic link")
+      }
+      if !st.is_dir() {
+        return Err("dir must be a directory: " + d)
+      }
+      Ok(d)
+    }
+  }
+}
+
 pub struct PreparedTaskSpec {
   pub key : String
   pub name : String
   pub command : String
   pub screen : Bool
   pub small : Bool
+  pub dir : Option[String]
+  pub back : Array[String]
 }
 
 pub struct DeferredMcpIntent {
@@ -134,10 +175,12 @@ pub struct DeferredMcpCapture {
   pub mut cur_conn_id : Int
   pub mut cur_rpc_id : Option[base_codec::Json]
   pub mut pending : Option[DeferredMcpIntent]
+  pub mut custom_deferred : Bool
+  pub mut custom_immediate_body : Option[String]
 }
 
 pub fn DeferredMcpCapture::new() -> DeferredMcpCapture {
-  DeferredMcpCapture::{ cur_conn_id: -1, cur_rpc_id: None, pending: None }
+  DeferredMcpCapture::{ cur_conn_id: -1, cur_rpc_id: None, pending: None, custom_deferred: false, custom_immediate_body: None }
 }
 
 pub fn DeferredMcpCapture::reset_for_request(
@@ -148,6 +191,28 @@ pub fn DeferredMcpCapture::reset_for_request(
   self.cur_conn_id = conn_id
   self.cur_rpc_id = rpc_id
   self.pending = None
+  self.custom_deferred = false
+  self.custom_immediate_body = None
+}
+
+pub fn DeferredMcpCapture::mark_custom_deferred(self : DeferredMcpCapture) -> Unit {
+  self.custom_deferred = true
+}
+
+pub fn DeferredMcpCapture::take_custom_deferred(self : DeferredMcpCapture) -> Bool {
+  let out = self.custom_deferred
+  self.custom_deferred = false
+  out
+}
+
+pub fn DeferredMcpCapture::set_custom_immediate_body(self : DeferredMcpCapture, body : String) -> Unit {
+  self.custom_immediate_body = Some(body)
+}
+
+pub fn DeferredMcpCapture::take_custom_immediate_body(self : DeferredMcpCapture) -> Option[String] {
+  let out = self.custom_immediate_body
+  self.custom_immediate_body = None
+  out
 }
 
 pub fn DeferredMcpCapture::take_pending(self : DeferredMcpCapture) -> Option[DeferredMcpIntent] {
@@ -320,6 +385,7 @@ pub struct PendingFsyncEntry {
   pub local_rel : String
   pub local_path : String
   pub total_bytes : Int64
+  pub on_done : Option[(Int) -> Unit]
 }
 
 pub struct McpPendingReq {
@@ -332,6 +398,7 @@ pub struct McpPendingReq {
   pub created_at_mono_ms : Int64
   pub mut deadline_mono_ms : Int64
   pub mut ask_id : Int64
+  pub ask_ids : Array[Int64]
   pub mut rescue_dial_id : Int64
   pub mut rescue_fetch_id : Int64
   pub mut fsync_ev_id : Int64
@@ -340,6 +407,7 @@ pub struct McpPendingReq {
   pub mut part_root : Option[String]
   pub mut part_rel : Option[String]
   pub mut part_path : Option[String]
+  pub mut detach_on_abort : Bool
 }
 
 pub struct McpPendingTable {
@@ -425,6 +493,7 @@ pub fn McpPendingTable::register(
       created_at_mono_ms: now_mono_ms,
       deadline_mono_ms: now_mono_ms + eff_timeout,
       ask_id: 0L,
+      ask_ids: [],
       rescue_dial_id: 0L,
       rescue_fetch_id: 0L,
       fsync_ev_id: 0L,
@@ -433,9 +502,22 @@ pub fn McpPendingTable::register(
       part_root: None,
       part_rel: None,
       part_path: None,
+      detach_on_abort: false,
     },
   )
   g
+}
+
+pub fn McpPendingTable::set_detach_on_abort(
+  self : McpPendingTable,
+  conn_id : Int,
+  req_gen : Int64,
+  detach : Bool,
+) -> Unit {
+  match self.by_conn.get(conn_id) {
+    Some(r) => if r.req_gen == req_gen { r.detach_on_abort = detach }
+    None => ()
+  }
 }
 
 pub fn McpPendingTable::touch(
@@ -503,6 +585,16 @@ pub fn McpPendingTable::take_part_fd(self : McpPendingTable, conn_id : Int, req_
 pub fn McpPendingTable::set_ask_id(self : McpPendingTable, conn_id : Int, req_gen : Int64, ask_id : Int64) -> Unit {
   match self.by_conn.get(conn_id) {
     Some(r) => if r.req_gen == req_gen { r.ask_id = ask_id }
+    None => ()
+  }
+}
+
+pub fn McpPendingTable::add_ask_id(self : McpPendingTable, conn_id : Int, req_gen : Int64, ask_id : Int64) -> Unit {
+  if ask_id <= 0L {
+    return
+  }
+  match self.by_conn.get(conn_id) {
+    Some(r) => if r.req_gen == req_gen { r.ask_ids.push(ask_id) }
     None => ()
   }
 }
@@ -1311,21 +1403,7 @@ pub fn handle_remote_domain_tool(
             Err(e) => return station_tools::error_reply(e)
           }
         }
-        // Reject unported `dir` / `back` on remote peers honestly rather than leaking local paths.
-        if !peer.is_self && (action == "prepare" || action == "start") {
-          let has_dir = rs_arg_trim(args, "dir").length() > 0
-          let has_back = match base_codec::json_get(args, "back") {
-            Some(base_codec::Json::Arr(xs)) => xs.length() > 0
-            _ => false
-          }
-          if has_dir || has_back {
-            return station_tools::error_reply(
-              "station_task dir/back mirror sync is not yet wired on the Pion engine; use station_file for explicit file upload/download",
-            )
-          }
-        }
-        // Remote `prepare` records the task spec locally AND sends real `task.prepare` RPC to the target
-        // so `prepare -> upload -> start` works against clean Node/Pion rig targets.
+        // Validate and record `prepare` spec (including `dir` mirror source and `back` relative paths).
         if !peer.is_self && action == "prepare" {
           let cmd = rs_arg_trim(args, "command")
           let name = rs_arg_trim(args, "name")
@@ -1337,7 +1415,46 @@ pub fn handle_remote_domain_tool(
             Some(true) => true
             _ => false
           }
-          let spec = PreparedTaskSpec::{ key: key, name: name, command: cmd, screen: screen, small: small }
+          let dir_raw = rs_arg_trim(args, "dir")
+          let dir_opt : Option[String] = if dir_raw.length() > 0 {
+            match validate_dir_sync_path(port.fs, dir_raw) {
+              Ok(valid_dir) => Some(valid_dir)
+              Err(e) => return station_tools::error_reply(e)
+            }
+          } else {
+            None
+          }
+          let back_arr : Array[String] = []
+          match base_codec::json_get(args, "back") {
+            None | Some(base_codec::Json::Null) => ()
+            Some(base_codec::Json::Arr(xs)) => {
+              if xs.length() > 0 {
+                match validate_back_key(key) {
+                  Ok(_) => ()
+                  Err(e) => return station_tools::error_reply(e)
+                }
+              }
+              for bi in 0..<xs.length() {
+                match xs[bi] {
+                  base_codec::Json::Str(raw_b) => match validate_remote_file_path(raw_b) {
+                    Ok(clean_b) => back_arr.push(clean_b)
+                    Err(e) => return station_tools::error_reply("invalid back path: " + e)
+                  }
+                  _ => return station_tools::error_reply("back entries must be relative path strings")
+                }
+              }
+            }
+            _ => return station_tools::error_reply("back must be an array of relative path strings")
+          }
+          let spec = PreparedTaskSpec::{
+            key: key,
+            name: name,
+            command: cmd,
+            screen: screen,
+            small: small,
+            dir: dir_opt,
+            back: back_arr,
+          }
           port.prepared_tasks.set(prepared_task_map_key(caller_ws, session, peer.id, key), spec)
         }
         // If targeting another station and daemon deferred capture is active, capture intent for async RPC!
@@ -1359,6 +1476,7 @@ pub fn handle_remote_domain_tool(
                     None
                   }
                   let starter_email = (store_port.session_starter)(session)
+                  let session_ws_dir = (store_port.session_workspace)(session)
                   cap.pending = Some(
                     DeferredMcpIntent::{
                       conn_id: cap.cur_conn_id,
@@ -1370,7 +1488,7 @@ pub fn handle_remote_domain_tool(
                       peer_name: peer.name,
                       action: action,
                       args: args,
-                      ws_root: "",
+                      ws_root: session_ws_dir,
                       local_rel: "",
                       local_path: "",
                       file_size: 0L,
@@ -2920,6 +3038,9 @@ pub struct RemoteTaskOutbox {
   data_dir : String
   fs : station_jobs::FsPort
   outgoing : Map[String, RemoteOutgoingTask]
+  /// Optional `back` relative paths and local session workspace root for each outgoing `push_ref`.
+  outgoing_back : Map[String, (Array[String], String)]
+  outgoing_dir : Map[String, String]
   /// Presence = in-flight `task.get`; value `true` = dirty (another `task.changed` arrived while in-flight).
   inflight_gets : Map[String, Bool]
   /// Due timestamp (`next_retry_mono_ms`) for scheduled `task.get` retries.
@@ -2937,6 +3058,8 @@ pub fn RemoteTaskOutbox::new(data_dir : String, fs : station_jobs::FsPort) -> Re
     data_dir: data_dir,
     fs: fs,
     outgoing: Map::new(),
+    outgoing_back: Map::new(),
+    outgoing_dir: Map::new(),
     inflight_gets: Map::new(),
     retry_gets: Map::new(),
     retry_attempts: Map::new(),
@@ -3160,6 +3283,99 @@ pub fn RemoteTaskOutbox::due_task_get_retries(
   out
 }
 
+pub fn RemoteTaskOutbox::set_outgoing_dir(
+  self : RemoteTaskOutbox,
+  push_ref : String,
+  dir_path : String,
+) -> Unit {
+  if push_ref.length() == 0 {
+    return
+  }
+  if dir_path.length() > 0 {
+    self.outgoing_dir.set(push_ref, dir_path)
+  } else {
+    let _ = self.outgoing_dir.remove(push_ref)
+  }
+}
+
+pub fn RemoteTaskOutbox::get_outgoing_dir(
+  self : RemoteTaskOutbox,
+  push_ref : String,
+) -> Option[String] {
+  match self.outgoing_dir.get(push_ref) {
+    Some(d) if d.length() > 0 => return Some(d)
+    _ => ()
+  }
+  if self.data_dir.length() > 0 && station_jobs::is_hex64(push_ref) {
+    match (self.fs.read_bytes)(outbox_outgoing_path(self, push_ref)) {
+      Some(raw) => match base_codec::json_parse(raw.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "dir") {
+          Some(base_codec::Json::Str(d)) if d.length() > 0 => return Some(d)
+          _ => ()
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+pub fn RemoteTaskOutbox::has_outgoing_dir(
+  self : RemoteTaskOutbox,
+  push_ref : String,
+) -> Bool {
+  self.get_outgoing_dir(push_ref).is_some()
+}
+
+pub fn RemoteTaskOutbox::set_outgoing_back(
+  self : RemoteTaskOutbox,
+  push_ref : String,
+  back_paths : Array[String],
+  ws_root : String,
+) -> Unit {
+  if push_ref.length() == 0 {
+    return
+  }
+  if back_paths.length() > 0 {
+    self.outgoing_back.set(push_ref, (back_paths, ws_root))
+  } else {
+    let _ = self.outgoing_back.remove(push_ref)
+  }
+}
+
+pub fn RemoteTaskOutbox::get_outgoing_back(
+  self : RemoteTaskOutbox,
+  push_ref : String,
+) -> (Array[String], String) {
+  match self.outgoing_back.get(push_ref) {
+    Some(pair) => return pair
+    None => ()
+  }
+  if self.data_dir.length() > 0 && station_jobs::is_hex64(push_ref) {
+    match (self.fs.read_bytes)(outbox_outgoing_path(self, push_ref)) {
+      Some(raw) => match base_codec::json_parse(raw.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "back") {
+          Some(base_codec::Json::Arr(xs)) => {
+            let paths : Array[String] = []
+            for i in 0..<xs.length() {
+              match xs[i] {
+                base_codec::Json::Str(s) if s.length() > 0 => paths.push(s)
+                _ => ()
+              }
+            }
+            return (paths, "")
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  ([], "")
+}
+
 pub fn RemoteTaskOutbox::record_outgoing(
   self : RemoteTaskOutbox,
   rec : RemoteOutgoingTask,
@@ -3192,17 +3408,30 @@ pub fn RemoteTaskOutbox::record_outgoing(
     }
     let dir = nodepath::join(self.fs.sep, [self.data_dir, "remote", "outgoing"])
     let _ = (self.fs.mkdir_p)(dir)
-    // 1:1 Node `remote_source.mbt` outgoing schema: { workspace, session, station, key, delivered, since }.
-    let body = base_codec::json_stringify(
-      base_codec::json_obj([
-        ("workspace", base_codec::json_str(rec.workspace)),
-        ("session", base_codec::json_str(rec.session)),
-        ("station", base_codec::json_str(rec.peer_id)),
-        ("key", base_codec::json_str(rec.key)),
-        ("delivered", base_codec::json_bool(false)),
-        ("since", base_codec::json_int64(since_wall_ms)),
-      ]),
-    )
+    // 1:1 Node `remote_source.mbt` outgoing schema: { workspace, session, station, key, delivered, since, back? }.
+    let out_fields : Array[(String, base_codec::Json)] = [
+      ("workspace", base_codec::json_str(rec.workspace)),
+      ("session", base_codec::json_str(rec.session)),
+      ("station", base_codec::json_str(rec.peer_id)),
+      ("key", base_codec::json_str(rec.key)),
+      ("delivered", base_codec::json_bool(false)),
+      ("since", base_codec::json_int64(since_wall_ms)),
+    ]
+    match self.outgoing_back.get(rec.push_ref) {
+      Some((bpaths, _)) if bpaths.length() > 0 => {
+        let barr : Array[base_codec::Json] = []
+        for bi in 0..<bpaths.length() {
+          barr.push(base_codec::json_str(bpaths[bi]))
+        }
+        out_fields.push(("back", base_codec::json_arr(barr)))
+      }
+      _ => ()
+    }
+    match self.outgoing_dir.get(rec.push_ref) {
+      Some(d) if d.length() > 0 => out_fields.push(("dir", base_codec::json_str(d)))
+      _ => ()
+    }
+    let body = base_codec::json_stringify(base_codec::json_obj(out_fields))
     let tmp_path = final_path + ".tmp"
     if (self.fs.write_bytes)(tmp_path, body.to_bytes()) {
       if !(self.fs.rename)(tmp_path, final_path) {

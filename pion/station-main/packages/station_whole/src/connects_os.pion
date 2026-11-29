@@ -1304,9 +1304,16 @@ pub struct ConnectsOsRuntime {
   feishu_status_lines : Map[String, station_connects::StatusLineState]
   mut feishu_threads_dir : Option[String]
   mut on_comma_read_file : Option[(String, station_connects::CommaReadFileReq) -> Result[base_codec::Json, String]]
+  mut on_comma_read_file_async : Option[(String, station_connects::CommaReadFileReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
+  mut on_comma_task_read : Option[(String, station_connects::CommaReadReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
+  mut on_comma_task_say : Option[(String, station_connects::CommaSayReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_connected : Option[(String) -> Unit]
+  mut on_comma_index_reply : Option[(String, String, Result[base_codec::Json, String]) -> Unit]
   comma_inflight_asks : Map[String, String]
+  comma_index_asks : Map[String, String]
   comma_ask_results : Map[String, Result[base_codec::Json, String]]
+  download_flights : Map[String, Bool]
+  pub mut read_only_handover : Bool
   mut stopped : Bool
 }
 
@@ -1337,9 +1344,16 @@ pub fn ConnectsOsRuntime::new(
     feishu_status_lines: Map::new(),
     feishu_threads_dir: None,
     on_comma_read_file: None,
+    on_comma_read_file_async: None,
+    on_comma_task_read: None,
+    on_comma_task_say: None,
     on_comma_connected: None,
+    on_comma_index_reply: None,
     comma_inflight_asks: Map::new(),
+    comma_index_asks: Map::new(),
     comma_ask_results: Map::new(),
+    download_flights: Map::new(),
+    read_only_handover: false,
     stopped: false,
   }
   bridge.hub.set_router(
@@ -1350,11 +1364,89 @@ pub fn ConnectsOsRuntime::new(
   rt
 }
 
+pub fn ConnectsOsRuntime::set_read_only_handover(
+  self : ConnectsOsRuntime,
+  enabled : Bool,
+) -> Unit {
+  self.read_only_handover = enabled
+}
+
 pub fn ConnectsOsRuntime::set_on_comma_read_file(
   self : ConnectsOsRuntime,
   cb : (String, station_connects::CommaReadFileReq) -> Result[base_codec::Json, String],
 ) -> Unit {
   self.on_comma_read_file = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::set_on_comma_read_file_async(
+  self : ConnectsOsRuntime,
+  cb : (String, station_connects::CommaReadFileReq, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.on_comma_read_file_async = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::set_on_comma_task_read(
+  self : ConnectsOsRuntime,
+  cb : (String, station_connects::CommaReadReq, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.on_comma_task_read = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::set_on_comma_task_say(
+  self : ConnectsOsRuntime,
+  cb : (String, station_connects::CommaSayReq, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.on_comma_task_say = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::comma_set_capabilities(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  cfg : station_connects::CommaCapabilitiesConfig,
+  push_if_connected : Bool = true,
+) -> Bool {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => {
+      c.set_capabilities_config(cfg)
+      if push_if_connected && !self.read_only_handover {
+        c.send_metadata(self.bridge.transport(async_ws_writes=true), force=false)
+      } else {
+        false
+      }
+    }
+    _ => false
+  }
+}
+
+pub fn ConnectsOsRuntime::set_on_comma_index_reply(
+  self : ConnectsOsRuntime,
+  cb : (String, String, Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  self.on_comma_index_reply = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::comma_send_index_page(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  method : String,
+  page : station_connects::CommaIndexPage,
+) -> Result[String, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if self.read_only_handover {
+    return Err("read-only handover active: external platform writes forbidden")
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => match c.send_index_page(self.bridge.transport(async_ws_writes=true), method, page) {
+      Ok(req_id) => {
+        self.comma_index_asks.set(connect_id + "\u{0000}" + req_id, method)
+        Ok(req_id)
+      }
+      Err(e) => Err(e)
+    }
+    _ => Err("unknown Comma connect_id: " + connect_id)
+  }
 }
 
 pub fn ConnectsOsRuntime::set_on_comma_connected(
@@ -1970,13 +2062,18 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
       }
       station_connects::SlackStep::Interactive(eid, payload) => {
         if self.is_connect_running(connect_id) {
+          // `block_actions` was already fast-ACKed inside `SlackConnector::handle_frame`.
+          let already_acked = match base_codec::json_get(payload, "type") {
+            Some(base_codec::Json::Str(t)) => t == "block_actions"
+            _ => false
+          }
           let settled : Array[Bool] = [false]
           (self.callbacks.on_interactive)(connect_id, eid, payload, fn(ok : Bool) -> Unit {
             if settled[0] {
               return
             }
             settled[0] = true
-            if ok && self.is_connect_running(connect_id) {
+            if ok && !already_acked && self.is_connect_running(connect_id) {
               let _ = s.ack(self.bridge.transport(async_ws_writes=true), eid)
             }
           })
@@ -1985,15 +2082,13 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
       }
       station_connects::SlackStep::SlashCommand(eid, payload) => {
         if self.is_connect_running(connect_id) {
+          // Slash commands (`/sf`) were already fast-ACKed inside `SlackConnector::handle_frame`.
           let settled : Array[Bool] = [false]
-          (self.callbacks.on_interactive)(connect_id, eid, payload, fn(ok : Bool) -> Unit {
+          (self.callbacks.on_interactive)(connect_id, eid, payload, fn(_ok : Bool) -> Unit {
             if settled[0] {
               return
             }
             settled[0] = true
-            if ok && self.is_connect_running(connect_id) {
-              let _ = s.ack(self.bridge.transport(async_ws_writes=true), eid)
-            }
           })
         }
         true
@@ -2153,13 +2248,67 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
         }
         true
       }
-      station_connects::CommaStep::TaskReadFile(req) => {
-        match self.on_comma_read_file {
-          Some(cb) => match cb(connect_id, req) {
-            Ok(res) => c.respond_read_file(tr, req.req_id, res)
-            Err(err) => c.respond_error(tr, req.req_id, err)
+      station_connects::CommaStep::TaskRead(req) => {
+        match self.on_comma_task_read {
+          Some(cb) => {
+            cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+              if !self.is_connect_running(connect_id) {
+                return
+              }
+              let wtr = self.bridge.transport(async_ws_writes=true)
+              match res {
+                Ok(ans) => c.respond_result(wtr, req.req_id, ans)
+                Err(err) => c.respond_error(wtr, req.req_id, err)
+              }
+            })
           }
-          None => c.respond_error(tr, req.req_id, "task.read_file is not something this station does in this workspace")
+          None => c.respond_error(tr, req.req_id, "task.read is not something this station does in this workspace")
+        }
+        true
+      }
+      station_connects::CommaStep::TaskSay(req) => {
+        if self.read_only_handover {
+          c.respond_error(tr, req.req_id, "the previous station is still handing over; retry the write")
+          return true
+        }
+        match self.on_comma_task_say {
+          Some(cb) => {
+            cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+              if !self.is_connect_running(connect_id) {
+                return
+              }
+              let wtr = self.bridge.transport(async_ws_writes=true)
+              match res {
+                Ok(ans) => c.respond_result(wtr, req.req_id, ans)
+                Err(err) => c.respond_error(wtr, req.req_id, err)
+              }
+            })
+          }
+          None => c.respond_error(tr, req.req_id, "task.say is not something this station does in this workspace")
+        }
+        true
+      }
+      station_connects::CommaStep::TaskReadFile(req) => {
+        match self.on_comma_read_file_async {
+          Some(cb) => {
+            cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+              if !self.is_connect_running(connect_id) {
+                return
+              }
+              let wtr = self.bridge.transport(async_ws_writes=true)
+              match res {
+                Ok(ans) => c.respond_read_file(wtr, req.req_id, ans)
+                Err(err) => c.respond_error(wtr, req.req_id, err)
+              }
+            })
+          }
+          None => match self.on_comma_read_file {
+            Some(cb) => match cb(connect_id, req) {
+              Ok(res) => c.respond_read_file(tr, req.req_id, res)
+              Err(err) => c.respond_error(tr, req.req_id, err)
+            }
+            None => c.respond_error(tr, req.req_id, "task.read_file is not something this station does in this workspace")
+          }
         }
         true
       }
@@ -2169,6 +2318,16 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
           self.comma_inflight_asks.remove(k)
           self.comma_ask_results.set(k, Ok(res))
         }
+        match self.comma_index_asks.get(k) {
+          Some(method) => {
+            self.comma_index_asks.remove(k)
+            match self.on_comma_index_reply {
+              Some(cb) => cb(connect_id, method, Ok(res))
+              None => ()
+            }
+          }
+          None => ()
+        }
         true
       }
       station_connects::CommaStep::ErrorResponse(req_id, err) => {
@@ -2176,6 +2335,16 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
         if self.comma_inflight_asks.contains(k) {
           self.comma_inflight_asks.remove(k)
           self.comma_ask_results.set(k, Err(err))
+        }
+        match self.comma_index_asks.get(k) {
+          Some(method) => {
+            self.comma_index_asks.remove(k)
+            match self.on_comma_index_reply {
+              Some(cb) => cb(connect_id, method, Err(err))
+              None => ()
+            }
+          }
+          None => ()
         }
         true
       }
@@ -2760,6 +2929,9 @@ pub fn ConnectsOsRuntime::send_message(
   if self.stopped {
     return Err("connects runtime is stopped")
   }
+  if self.read_only_handover {
+    return Err("read-only handover active: external platform writes forbidden")
+  }
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
     None => return Err("unknown connect_id: " + connect_id)
@@ -2767,7 +2939,10 @@ pub fn ConnectsOsRuntime::send_message(
   let tr = self.bridge.transport(async_ws_writes=true)
   match entry {
     ConnectorEntry::Slack(s) => s.post_message(tr, thread, markdown, files=files, card=card)
-    ConnectorEntry::Feishu(f) => f.post_thread_text(tr, thread, markdown, card=card, files=files)
+    ConnectorEntry::Feishu(f) => {
+      f.mark_status_spoke(thread)
+      f.post_thread_text(tr, thread, markdown, card=card, files=files)
+    }
     ConnectorEntry::Comma(c) => {
       let pk = if post_key.length() > 0 { post_key } else { thread.channel + "/" + thread.thread_ts }
       match c.send_post(tr, thread, markdown, pk, files=files, card=card) {
@@ -2799,6 +2974,320 @@ pub fn ConnectsOsRuntime::send_message(
   }
 }
 
+pub struct AsyncDownloadPlan {
+  pub url : String
+  pub headers : Array[(String, String)]
+  pub allow_redirect_auth_base : Option[(String, String)]
+  pub is_feishu : Bool
+}
+
+/// Builds a non-blocking HTTP download plan (`url` + auth headers) for `connect_id` without performing any blocking I/O.
+pub fn ConnectsOsRuntime::prepare_async_download(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  file : station_connects::InboundFile,
+  now_ms : Int64,
+) -> Result[AsyncDownloadPlan, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if file.size > CONNECTS_MAX_ATTACHMENT_BYTES.to_int64() {
+    return Err("over 50 MB")
+  }
+  let entry = match self.connectors.get(connect_id) {
+    Some(e) => e
+    None => return Err("unknown connect_id: " + connect_id)
+  }
+  match entry {
+    ConnectorEntry::Slack(s) => {
+      let initial_url = match file.url {
+        Some(u) => if u.trim().length() > 0 { u.trim() } else { return Err("Slack does not give its contents") }
+        None => return Err("Slack does not give its contents")
+      }
+      match station_connects::slack_url_allowed_for_download(initial_url, s.base_url) {
+        Ok(()) => Ok(AsyncDownloadPlan::{
+          url: initial_url,
+          headers: [("authorization", "Bearer " + s.bot_token)],
+          allow_redirect_auth_base: Some((s.base_url, s.bot_token)),
+          is_feishu: false,
+        })
+        Err(e) => Err(e)
+      }
+    }
+    ConnectorEntry::Feishu(f) => {
+      let res = match file.url {
+        Some(u) => match station_connects::feishu_parse_resource_url(u) {
+          Some(r) => r
+          None => return Err("Feishu does not give its contents")
+        }
+        None => return Err("Feishu does not give its contents")
+      }
+      let tok = match f.tokens.cached(now_ms) {
+        Some(t) => t
+        None => return Err("feishu tenant token not cached yet")
+      }
+      let url = f.tokens.base_url
+      + "/open-apis/im/v1/messages/"
+      + station_connects::url_encode_component(res.message_id)
+      + "/resources/"
+      + station_connects::url_encode_component(res.key)
+      + "?type="
+      + station_connects::url_encode_component(res.kind)
+      Ok(AsyncDownloadPlan::{
+        url: url,
+        headers: [("authorization", "Bearer " + tok)],
+        allow_redirect_auth_base: None,
+        is_feishu: true,
+      })
+    }
+    ConnectorEntry::Group(g) => {
+      let raw_url = match file.url {
+        Some(u) => u
+        None => return Err("the anchor does not give its contents")
+      }
+      let slash = raw_url.index_of("/")
+      if slash <= 0 {
+        return Err("the anchor does not give its contents")
+      }
+      let space = raw_url.slice(0, slash)
+      let sha = raw_url.slice(slash + 1, raw_url.length())
+      if space.length() == 0 || sha.length() == 0 {
+        return Err("the anchor does not give its contents")
+      }
+      let url = g.anchor_url
+      + "/spaces/"
+      + station_connects::url_encode_component(space)
+      + "/files/"
+      + station_connects::url_encode_component(sha)
+      Ok(AsyncDownloadPlan::{
+        url: url,
+        headers: [],
+        allow_redirect_auth_base: None,
+        is_feishu: false,
+      })
+    }
+    ConnectorEntry::Comma(_) => Err("comma deferred download requires task socket")
+  }
+}
+
+pub fn ConnectsOsRuntime::edit_message(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  ts : String,
+  markdown : String,
+) -> Result[Bool, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if self.read_only_handover {
+    return Err("read-only handover active: external platform writes forbidden")
+  }
+  let entry = match self.connectors.get(connect_id) {
+    Some(e) => e
+    None => return Err("unknown connect_id: " + connect_id)
+  }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match entry {
+    ConnectorEntry::Slack(s) => s.edit_message(tr, thread, ts, markdown)
+    ConnectorEntry::Feishu(f) => f.edit_message(tr, ts, markdown)
+    _ => Err("edit is not supported for connect " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::close_card(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  ts : String,
+  text : String,
+  end_words : String,
+) -> Result[Unit, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if self.read_only_handover {
+    return Err("read-only handover active: external platform writes forbidden")
+  }
+  let entry = match self.connectors.get(connect_id) {
+    Some(e) => e
+    None => return Err("unknown connect_id: " + connect_id)
+  }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match entry {
+    ConnectorEntry::Slack(s) => s.close_card(tr, thread.channel, ts, text, end_words)
+    ConnectorEntry::Feishu(f) => f.close_card(tr, ts, text, end_words)
+    _ => Ok(())
+  }
+}
+
+pub fn ConnectsOsRuntime::update_working(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  message_ts : Option[String],
+  status : String,
+  page_url : Option[String],
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if self.read_only_handover {
+    return Err("read-only handover active: external platform writes forbidden")
+  }
+  let entry = match self.connectors.get(connect_id) {
+    Some(e) => e
+    None => return Err("unknown connect_id: " + connect_id)
+  }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match entry {
+    ConnectorEntry::Feishu(f) => {
+      let extra_idle = [
+        station_ops::tr(station_ops::Lang::En, "station.status.thinking"),
+        station_ops::tr(station_ops::Lang::Zh, "station.status.thinking"),
+        station_ops::tr(station_ops::Lang::En, "station.status.readingChat"),
+        station_ops::tr(station_ops::Lang::Zh, "station.status.readingChat"),
+      ]
+      f.update_status_card(tr, thread, message_ts, status, page_url, now_ms, extra_idle=extra_idle)
+    }
+    ConnectorEntry::Slack(_) => Ok(())
+    _ => Ok(())
+  }
+}
+
+pub fn ConnectsOsRuntime::update_stands_at(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  kind : Option[String],
+  words : Option[String],
+  lang : String = "en",
+) -> Result[Unit, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if self.read_only_handover {
+    return Err("read-only handover active: external platform writes forbidden")
+  }
+  let entry = match self.connectors.get(connect_id) {
+    Some(e) => e
+    None => return Err("unknown connect_id: " + connect_id)
+  }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match entry {
+    ConnectorEntry::Slack(s) => s.update_stands_at(tr, thread, kind, words, lang=lang)
+    _ => Ok(())
+  }
+}
+
+pub fn ConnectsOsRuntime::lookup_person(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  user_id : String,
+) -> Result[Option[(String, String)], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => s.lookup_person(self.bridge.transport(async_ws_writes=true), user_id)
+    Some(ConnectorEntry::Feishu(f)) => f.lookup_person(self.bridge.transport(async_ws_writes=true), user_id)
+    Some(_) => Err("person lookup not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::lookup_user_name(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  user_id : String,
+) -> Result[Option[String], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => s.lookup_user_name(self.bridge.transport(async_ws_writes=true), user_id)
+    Some(ConnectorEntry::Feishu(f)) => f.lookup_user_name(self.bridge.transport(async_ws_writes=true), user_id)
+    Some(_) => Err("userName lookup not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::lookup_channel_name(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  channel_id : String,
+) -> Result[Option[String], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => s.lookup_channel_name(self.bridge.transport(async_ws_writes=true), channel_id)
+    Some(_) => Err("channelName lookup not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::is_download_in_flight(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  file_id : String,
+) -> Bool {
+  self.download_flights.contains(connect_id + "\u{0000}" + file_id)
+}
+
+pub fn ConnectsOsRuntime::comma_index_asks_count(self : ConnectsOsRuntime) -> Int {
+  self.comma_index_asks.length()
+}
+
+fn ConnectsOsRuntime::download_file_inner(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  entry : ConnectorEntry,
+  file : station_connects::InboundFile,
+) -> Result[Bytes, String] {
+  match entry {
+    ConnectorEntry::Comma(c) => {
+      let loc = match file.url {
+        Some(u) => match station_connects::comma_parse_file_url(u) {
+          Some(l) => l
+          None => return Err("no such file of the Task")
+        }
+        None => return Err("no such file of the Task")
+      }
+      if file.size < 0L {
+        return Err("invalid file size")
+      }
+      if file.size == 0L {
+        return Ok(Bytes::new(0))
+      }
+      let tr = self.bridge.transport(async_ws_writes=true)
+      let parts : Array[Bytes] = []
+      let mut have = 0L
+      while have < file.size {
+        let req_id = match c.send_file_chunk_req(tr, loc, have) {
+          Ok(rid) => rid
+          Err(e) => return Err(e)
+        }
+        let res = match self.comma_await_ask(connect_id, req_id, station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        let chunk = match station_connects::comma_parse_file_chunk_response(res, have, file.name, file.size) {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
+        parts.push(chunk)
+        have = have + chunk.length().to_int64()
+      }
+      Ok(conn_concat_bytes(parts))
+    }
+    ConnectorEntry::Slack(s) => s.download_file(self.bridge.transport_for_download(), file)
+    ConnectorEntry::Feishu(f) => f.download_file(self.bridge.transport_for_download(), file)
+    ConnectorEntry::Group(g) => g.download_file(self.bridge.transport_for_download(), file)
+  }
+}
+
 pub fn ConnectsOsRuntime::download_file(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -2814,46 +3303,17 @@ pub fn ConnectsOsRuntime::download_file(
     Some(e) => e
     None => return Err("unknown connect_id: " + connect_id)
   }
-  let bytes_res = match entry {
-    ConnectorEntry::Comma(c) => {
-      let loc = match file.url {
-        Some(u) => match station_connects::comma_parse_file_url(u) {
-          Some(l) => l
-          None => return Err("no such file of the Task")
-        }
-        None => return Err("no such file of the Task")
-      }
-      if file.size < 0L {
-        return Err("invalid file size")
-      }
-      if file.size == 0L {
-        Ok(Bytes::new(0))
-      } else {
-        let tr = self.bridge.transport(async_ws_writes=true)
-        let parts : Array[Bytes] = []
-        let mut have = 0L
-        while have < file.size {
-          let req_id = match c.send_file_chunk_req(tr, loc, have) {
-            Ok(rid) => rid
-            Err(e) => return Err(e)
-          }
-          let res = match self.comma_await_ask(connect_id, req_id, station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS) {
-            Ok(v) => v
-            Err(e) => return Err(e)
-          }
-          let chunk = match station_connects::comma_parse_file_chunk_response(res, have, file.name, file.size) {
-            Ok(b) => b
-            Err(e) => return Err(e)
-          }
-          parts.push(chunk)
-          have = have + chunk.length().to_int64()
-        }
-        Ok(conn_concat_bytes(parts))
-      }
-    }
-    ConnectorEntry::Slack(s) => s.download_file(self.bridge.transport_for_download(), file)
-    ConnectorEntry::Feishu(f) => f.download_file(self.bridge.transport_for_download(), file)
-    ConnectorEntry::Group(g) => g.download_file(self.bridge.transport_for_download(), file)
+  let flight_key = connect_id + "\u{0000}" + file.id
+  if file.id.length() > 0 && self.download_flights.contains(flight_key) {
+    return Err("download already in flight for " + file.id)
+  }
+  if file.id.length() > 0 {
+    self.download_flights.set(flight_key, true)
+  }
+  // P1-1: Single exit guarantees `download_flights` is ALWAYS released on Ok or any Err path.
+  let bytes_res = self.download_file_inner(connect_id, entry, file)
+  if file.id.length() > 0 {
+    self.download_flights.remove(flight_key)
   }
   match bytes_res {
     Ok(b) => if b.length() > CONNECTS_MAX_ATTACHMENT_BYTES { Err("over 50 MB") } else { Ok(b) }
@@ -3001,6 +3461,16 @@ pub fn ConnectsOsRuntime::tick(self : ConnectsOsRuntime, now_ms : Int64) -> Arra
           if self.comma_inflight_asks.contains(k) {
             self.comma_inflight_asks.remove(k)
             self.comma_ask_results.set(k, Err(emsg))
+          }
+          match self.comma_index_asks.get(k) {
+            Some(method) => {
+              self.comma_index_asks.remove(k)
+              match self.on_comma_index_reply {
+                Some(cb) => cb(cid, method, Err(emsg))
+                None => ()
+              }
+            }
+            None => ()
           }
         }
         match c.machine.tick(now_ms) {

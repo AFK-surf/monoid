@@ -45,6 +45,8 @@ pub fn chats_lists_node(
   tips : @sf.TipLayer,
   stint : () -> Int,
   keep_rows? : () -> Bool = fn() { false },
+  clip_inset? : () -> (Double, Double),
+  sticky_docked? : @signals.Signal[(Bool, Bool)],
 ) -> Unit {
   // (as large as what holds it gives it: over all of it, its frame's)
   v.clips(Is(true)) |> ignore
@@ -85,6 +87,13 @@ pub fn chats_lists_node(
     let rest : @signals.Signal[Int] = @signals.signal(@signals.untracked(frame.shown))
     let due = Ref(fn() {  })
     p.reacts(frame.shown, fn(k) {
+      if @view.answering_now() {
+        (due.val)()
+        due.val = fn() {  }
+        at.put(k.to_double())
+        rest.set(k)
+        return
+      }
       let (_, _, w, _) = p.laid_window_now()
       at.go(p, k.to_double(), @sf.theme().chat_list.slide.per_unit(w))
       (due.val)()
@@ -102,6 +111,15 @@ pub fn chats_lists_node(
     .alpha(By(fn() { dmax(0.0, 1.0 - 2.0 * away()) }))
     .offset(By(fn() { (0.0, -search_list_rise * away()) }))
     |> ignore
+    match clip_inset {
+      Some(ins) =>
+        p.margin(By(fn() {
+          let (top_cut, foot_cut) = ins()
+          (0.0, -top_cut, 0.0, -foot_cut)
+        }))
+        |> ignore
+      None => ()
+    }
     let all = list_filters.length() + frame.others.length()
     // (which of the lists have been shown in this workspace: what is made of them is kept from then)
     let shown_once : Array[@signals.Signal[Bool]] = Array::makei(all, fn(i) {
@@ -161,6 +179,27 @@ pub fn chats_lists_node(
         (i, k)
       })
     })
+    let lane_docked : Array[@signals.Signal[(Bool, Bool)]] = match sticky_docked {
+      Some(sd) => {
+        let arr = Array::makei(list_filters.length(), fn(_) {
+          @signals.signal((false, false), same=fn(a, b) { a == b })
+        })
+        p.reacts(
+          fn() {
+            let k = (frame.shown)()
+            if k >= 0 && k < arr.length() {
+              arr[k].get()
+            } else {
+              (false, false)
+            }
+          },
+          fn(d) { sd.set(d) },
+        )
+        p.owns(fn() { sd.set((false, false)) }) |> ignore
+        arr
+      }
+      None => []
+    }
     p.each(at_once=true, fn() { lane_items.get() }, fn(item) { item.1 }, fn(lane, item_sig) {
       let (i, key) = item_sig.untracked()
       lane
@@ -187,7 +226,8 @@ pub fn chats_lists_node(
       lane.show(fn() { shown_once[i].get() }, at_once=true, fn(l) {
         l.grow(Is(1.0)).min_height(Is(Some(0.0))) |> ignore
         if i < list_filters.length() {
-          chats_pane_node(l, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows)
+          let lane_sd = if i < lane_docked.length() { Some(lane_docked[i]) } else { None }
+          chats_pane_node(l, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows, sticky_docked?=lane_sd)
         } else {
           (frame.others[i - list_filters.length()])(l)
         }
@@ -281,6 +321,7 @@ fn chats_pane_node(
   tips : @sf.TipLayer,
   stint : () -> Int,
   keep_rows : () -> Bool,
+  sticky_docked? : @signals.Signal[(Bool, Bool)],
 ) -> Unit {
   let query = fn() { @sfbase.pane_list_query(src, id, filter) }
   let pane_grouped = @signals.untracked(fn() { query().group_by == "project" })
@@ -998,6 +1039,7 @@ fn chats_pane_node(
           top_push_by,
           bot_push_key,
           bot_push_by,
+          sticky_docked?,
         )
       },
     )
@@ -1591,22 +1633,29 @@ fn section_chrome_node(
   top_push_by : @signals.Signal[Double],
   bot_push_key : @signals.Signal[String?],
   bot_push_by : @signals.Signal[Double],
+  sticky_docked? : @signals.Signal[(Bool, Bool)],
 ) -> Unit {
   match frame.at {
     Side | Tape => {
       host.reacts(
         fn() {
           if !is_grouped() {
-            (None, None, None, None)
+            (None, None, None, None, false, false)
           } else {
             let c = read_chrome()
-            (c.top_edge_key, c.bot_edge_key, c.top_push, c.bot_push)
+            let td = c.top_edge > 0.0 && (c.top_stack_h > 0.0 || c.active is Some(_))
+            let bd = c.bottom_edge > 0.0 && c.bot_stack_h > 0.0
+            (c.top_edge_key, c.bot_edge_key, c.top_push, c.bot_push, td, bd)
           }
         },
         fn(state) {
-          let (te_k, be_k, tp, bp) = state
+          let (te_k, be_k, tp, bp, td, bd) = state
           top_edge_key.set(te_k)
           bot_edge_key.set(be_k)
+          match sticky_docked {
+            Some(sd) => sd.set((td, bd))
+            None => ()
+          }
           // Write `by` before `key` on `Some` (and clear `key` before resetting `by` on `None`) so a newly pushed
           // heading never briefly evaluates with the previous heading's `by`.
           match tp {
@@ -1631,8 +1680,14 @@ fn section_chrome_node(
           }
         },
       )
+      match sticky_docked {
+        Some(sd) => host.owns(fn() { sd.set((false, false)) }) |> ignore
+        None => ()
+      }
       // Mask the soft-fade region [0, top_edge] behind the top band once any section reaches or docks at top_edge
       // (+1pt into the heading's 14pt solid top padding so fractional DPI/zoom/Tape insets never open a 1px crack).
+      // On the translucent peeking glass drawer, the outer `lists` clip cuts `[0, top_inset]` so `cap` paints only
+      // `[top_inset, top_edge + 1]` in `frame.ground` (drawer glass surface tone) at 100% alpha (via `sticky_docked`).
       host.box(fn(cap) {
         cap
         .over(Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), None))

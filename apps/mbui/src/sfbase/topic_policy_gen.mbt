@@ -317,6 +317,11 @@ pub fn topic_policy_keep_by(name : String, params : Json, views : Bool, policy :
     "drivePlace" => if views && !topic_policy_typed(params) { 24 } else { 0 }
     "releases" => if views && policy && !topic_policy_typed(params) { 4 } else { 0 }
     "fonts" => if views && policy && !topic_policy_typed(params) { 4 } else { 0 }
+    "stationMove" =>
+      match topic_policy_param_str(params, "to") {
+        Some("") => if views && policy && !topic_policy_typed(params) { 8 } else { 0 }
+        _ => 0
+      }
     "stationPart" =>
       match topic_policy_param_str(params, "part") {
         Some("profiles") | Some("updates") | Some("copies") => if views && !topic_policy_typed(params) { 24 } else { 0 }
@@ -359,6 +364,11 @@ pub fn topic_policy_show_kept_by(name : String, params : Json, views : Bool, pol
     | "usageWorkload"
     | "releases"
     | "fonts" => policy
+    "stationMove" =>
+      match topic_policy_param_str(params, "to") {
+        Some("") => policy
+        _ => false
+      }
     "stationPart" =>
       match topic_policy_param_str(params, "part") {
         Some("profiles") | Some("updates") | Some("copies") => true

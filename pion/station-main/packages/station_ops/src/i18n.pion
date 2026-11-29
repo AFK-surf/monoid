@@ -3,13 +3,19 @@
 
 pub enum Lang {
   Zh
+  ZhTw
   En
+  Ja
+  Ko
 }
 
 pub fn lang_eq(a : Lang, b : Lang) -> Bool {
   match (a, b) {
     (Lang::Zh, Lang::Zh) => true
+    (Lang::ZhTw, Lang::ZhTw) => true
     (Lang::En, Lang::En) => true
+    (Lang::Ja, Lang::Ja) => true
+    (Lang::Ko, Lang::Ko) => true
     _ => false
   }
 }
@@ -17,8 +23,33 @@ pub fn lang_eq(a : Lang, b : Lang) -> Bool {
 pub fn lang_code(lang : Lang) -> String {
   match lang {
     Lang::Zh => "zh"
+    Lang::ZhTw => "zh-TW"
     Lang::En => "en"
+    Lang::Ja => "ja"
+    Lang::Ko => "ko"
   }
+}
+
+pub fn installer_lang_code(lang : Lang) -> String {
+  match lang {
+    Lang::Zh | Lang::ZhTw => "zh"
+    Lang::En | Lang::Ja | Lang::Ko => "en"
+  }
+}
+
+fn ascii_lower_hyphen(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32) as Byte)
+    } else if c == 95 {
+      sb.write_byte(45 as Byte)
+    } else {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sb.to_string()
 }
 
 fn ascii_lower(s : String) -> String {
@@ -57,14 +88,30 @@ fn ascii_trim(s : String) -> String {
   ops_slice_str(s, start, end)
 }
 
-/// Chinese for Chinese, English for any other; Chinese when nothing is said.
+/// Traditional Chinese for zh-Hant/TW/HK/MO, Simplified Chinese for other Chinese or empty, Japanese for ja, Korean for ko, English for any other.
 pub fn lang_of(locale : Option[String]) -> Lang {
   match locale {
     None => Lang::Zh
     Some(s) => {
-      let l = ascii_lower(ascii_trim(s))
-      if l == "" || l.starts_with("zh") {
+      let l = ascii_lower_hyphen(ascii_trim(s))
+      if l == "" {
         Lang::Zh
+      } else if l.starts_with("zh-hans") {
+        Lang::Zh
+      } else if l.starts_with("zh-hant") ||
+      l == "zh-tw" ||
+      l == "zh-hk" ||
+      l == "zh-mo" ||
+      l.starts_with("zh-tw-") ||
+      l.starts_with("zh-hk-") ||
+      l.starts_with("zh-mo-") {
+        Lang::ZhTw
+      } else if l.starts_with("zh") {
+        Lang::Zh
+      } else if l == "ja" || l.starts_with("ja-") {
+        Lang::Ja
+      } else if l == "ko" || l.starts_with("ko-") {
+        Lang::Ko
       } else {
         Lang::En
       }
@@ -317,23 +364,20 @@ pub fn fill_template(text : String, args : Array[(String, String)]) -> String {
 }
 
 struct LangCell {
-  pub mut is_en : Bool
+  pub mut current : Lang
 }
 
-let g_station_lang : LangCell = LangCell::{ is_en: false }
+let g_station_lang : LangCell = LangCell::{ current: Lang::Zh }
 
 /// Current process-wide station language (updated by `I18nState::set_station_lang`
 /// and `set_station_lang`).
 pub fn station_lang() -> Lang {
-  if g_station_lang.is_en { Lang::En } else { Lang::Zh }
+  g_station_lang.current
 }
 
 pub fn set_station_lang(language : Option[String]) -> Lang {
   let l = lang_of(language)
-  g_station_lang.is_en = match l {
-    Lang::En => true
-    Lang::Zh => false
-  }
+  g_station_lang.current = l
   l
 }
 
@@ -370,11 +414,29 @@ pub fn tr_with_product(
   args : Array[(String, String)] = [],
 ) -> String {
   let entry = match lang {
+    Lang::Zh => catalog_zh(key)
+    Lang::ZhTw => match catalog_zh_tw(key) {
+      Some(e) => Some(e)
+      None => catalog_zh(key)
+    }
     Lang::En => match catalog_en(key) {
       Some(e) => Some(e)
       None => catalog_zh(key)
     }
-    Lang::Zh => catalog_zh(key)
+    Lang::Ja => match catalog_ja(key) {
+      Some(e) => Some(e)
+      None => match catalog_en(key) {
+        Some(e) => Some(e)
+        None => catalog_zh(key)
+      }
+    }
+    Lang::Ko => match catalog_ko(key) {
+      Some(e) => Some(e)
+      None => match catalog_en(key) {
+        Some(e) => Some(e)
+        None => catalog_zh(key)
+      }
+    }
   }
   let text = match entry {
     Some(CatalogEntry::Plain(s)) => s

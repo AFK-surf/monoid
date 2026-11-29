@@ -73,7 +73,7 @@ for (const id of ids) {
 }
 
 // 4. Each experimental one's words in both catalogs, none of one gone.
-for (const lang of ["zh", "en"]) {
+for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
   const file = `client/i18n/catalog/${lang}/web-pages.json`;
   const words = JSON.parse(read(file)) as Record<string, string>;
   for (const id of ids.filter((i) => registry[i]!.stage === "experimental")) {

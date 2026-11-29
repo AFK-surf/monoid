@@ -1060,7 +1060,9 @@ fn View::scrolls_window_ids(
     }
     // (the last gone, said to leave its room, at its foot, as laid out once: fading, or gone at once where one came in
     // its place)
-    let can_fade = !flips || (self.tree.transition_gate(self.at) && !answering_now())
+    let can_fade = !answering_now() &&
+      !self.tree.answer_holds(self.at) &&
+      (!flips || self.tree.transition_gate(self.at))
     if fading.val is None && !at_once && can_fade && was.length() > 0 && !physical_equal(ks, was) {
       let k = was[was.length() - 1]
       if @signals.untracked(fn() { s.seen.get() is Some(_) && s.at_foot() && leaves_room(k) }) && !ks.contains(k) {
@@ -1628,13 +1630,13 @@ fn View::scrolls_window_ids(
       if came_by_data.val.length() > 0 {
         came_by_data.val = Map([])
       }
+      let quiet_answer = answering_now() || self.tree.answer_holds(self.at)
       let came_curtain : Map[Int, Bool] = Map([])
       let curtain_ok = laid_once &&
         !at_once &&
         !flips &&
         gate &&
-        !answering_now() &&
-        !self.tree.answer_holds(self.at) &&
+        !quiet_answer &&
         !@signals.untracked(self.tree.motion_reduced)
       for i in p..<ks.length() {
         let k = ks[i]
@@ -1642,14 +1644,14 @@ fn View::scrolls_window_ids(
         // once, now, whether it comes. Not before it was first laid out: what it is made with is there at once)
         if laid_once && !at_once && !laid_at.contains(k) && @signals.untracked(fn() { comes(k) }) {
           if !flips {
-            if gate {
+            if gate && !quiet_answer {
               if curtain_ok && @signals.untracked(fn() { (place_at.curtain)(k) }) {
                 came_curtain[k] = true
               } else {
                 came_by_data.val[k] = true
               }
             }
-          } else if !answering_now() {
+          } else if !quiet_answer {
             flip_came[k] = true
           }
         }
@@ -1724,8 +1726,7 @@ fn View::scrolls_window_ids(
         gate &&
         p < was.length() &&
         p < ks.length() &&
-        !answering_now() &&
-        !self.tree.answer_holds(self.at) &&
+        !quiet_answer &&
         !@signals.untracked(self.tree.motion_reduced) {
         let was_index : Map[Int, Int] = Map([])
         for j in p..<was.length() {
@@ -1815,6 +1816,7 @@ fn View::scrolls_window_ids(
         let (k, j, off) = e
         guard !at_once &&
           gate &&
+          !quiet_answer &&
           !laid_at.contains(k) &&
           !gone_quiet.contains(k) &&
           !section_removed_above.contains(k) &&
@@ -2064,7 +2066,7 @@ fn View::scrolls_window_ids(
           }
         }
       }
-      if !flips && laid_once && !at_once && !gate && keys_diff && !self.tree.nowhere_at(self.at) {
+      if !flips && laid_once && !at_once && (!gate || quiet_answer) && keys_diff && !self.tree.nowhere_at(self.at) {
         self.tree.answer_mark(self.at)
       }
       // (one come at its foot by this change, seen, at its foot: the stretch from the last key there before that stays held
@@ -5910,7 +5912,7 @@ fn View::scrolls_window_ids(
       let base_was = if pending_at.val == at { pending_was.val } else { was }
       // (what a block holds or its foot changing inside it (`inner`) was judged where it changed (View::comes, View::resizes):
       // the list sets out what that told it as it comes)
-      let quiet = !inner && !self.tree.transition_gate(self.at)
+      let quiet = !inner && (!self.tree.transition_gate(self.at) || answering_now() || self.tree.answer_holds(self.at))
       let mut had_settled = false
       // (at its foot what goes from its end said to leave its room (`leaves_room`) leaves it under the last block: what
       // is over it never comes down for it (the user, 2026-11-12: a turn that ends with no answer carries nothing up to
@@ -5936,7 +5938,7 @@ fn View::scrolls_window_ids(
             }
           } else {
             let active_ends = flip_way.untracked().map_or(-1.0, fn(w) { w.ends() })
-            if classify_flip_quiet(active_ends, at, answering_now(), showing, was, ks) is QuietReset {
+            if classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, was, ks) is QuietReset {
               gave_back.val = true
             }
           }
@@ -6113,7 +6115,14 @@ fn View::scrolls_window_ids(
           // QuietReset skips synchronous laid_now() unless foot_room deduction or fade_settled handoff needs it)
           if quiet_once.val {
             let active_ends = flip_way.untracked().map_or(-1.0, fn(w) { w.ends() })
-            let quiet_kind = classify_flip_quiet(active_ends, at, answering_now(), showing, was, ks)
+            let quiet_kind = classify_flip_quiet(
+              active_ends,
+              at,
+              answering_now() || self.tree.answer_holds(self.at),
+              showing,
+              was,
+              ks,
+            )
             match (quiet_kind, flip_way.untracked()) {
               (QuietDelta, Some(_)) => {
                 if !fix && foot_room.untracked() > 0.0 && flip_takes.val.length() > 0 {
@@ -7616,7 +7625,7 @@ fn View::scrolls_window_ids(
                   // (still in this slot, out of sight: as it was, what it binds read again)
                   Some((v, key, wake, Some(was_in), stale_key, needs_back)) if v.alive() && physical_equal(was_in, slot) => {
                     claim_showing(k, v)
-                    if needs_back {
+                    if (needs_back || slot.tree.nodes[v.at].leave_told) && !slot.tree.nodes[slot.at].leave_told {
                       slot.tree.tell_back_reused(v.at)
                     }
                     // (a block given another key, woken: what that makes or lets go in it so at once, as were the
@@ -7637,7 +7646,7 @@ fn View::scrolls_window_ids(
                     }
                     slot.take_in(v)
                     claim_showing(k, v)
-                    if needs_back {
+                    if needs_back || slot.tree.nodes[v.at].leave_told {
                       slot.tree.tell_back_reused(v.at)
                     }
                     // (a block given another key, woken: what that makes or lets go in it so at once, as were the

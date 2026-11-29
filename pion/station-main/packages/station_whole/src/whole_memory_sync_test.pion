@@ -1,0 +1,688 @@
+// Wave A3b Pure Pion Unit Tests for `whole_memory_sync.pion`:
+// - `BUILTIN_SKILLS` / `FEEDBACK_SKILL` / `RETIRED_SKILLS` exclusion, path traversal & symlink guards
+// - Narrow `memory_followed_rel` watch filter
+// - `held` guard on transient stat/read failure, deep paths (>8 levels), `readdir` error & oversized/symlink skills
+// - P0-1: `write_if_unchanged` refuses to overwrite/delete held >512 KiB `MEMORY.md`, held skill, `0600` sidecar, or concurrently edited file (`DirtySkip`)
+// - P0-3: fail-closed `ws.json` loading on transient I/O error and corrupt JSON (atomic `.corrupt-<ts>` backup)
+// - P1-8: single-file write failure skips that file without aborting remaining files in the batch
+// - P2-4: strict `mem_rec_from_json` rejects invalid `at` (> safe int) and non-string/non-hex64 `prev` elements
+// - Chunked `memory.blobs` / `memory.put` helpers
+
+import "base_codec"
+import "crypto"
+
+fn wms_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_memory_sync_test failed: " + msg)
+  }
+}
+
+struct WmsMemFile {
+  bytes : Bytes
+  mode : Int
+  mtime : Int64
+}
+
+struct WmsMemFs {
+  files : Map[String, WmsMemFile]
+  dirs : Map[String, Bool]
+  links : Map[String, Bool]
+  stat_err : Map[String, Int]
+  read_fail : Map[String, Bool]
+  read_file_err : Map[String, Int]
+  readdir_fail : Map[String, Bool]
+  write_fail : Map[String, Bool]
+}
+
+fn WmsMemFs::new() -> WmsMemFs {
+  WmsMemFs::{
+    files: Map::new(),
+    dirs: Map::new(),
+    links: Map::new(),
+    stat_err: Map::new(),
+    read_fail: Map::new(),
+    read_file_err: Map::new(),
+    readdir_fail: Map::new(),
+    write_fail: Map::new(),
+  }
+}
+
+fn wms_norm(p : String) -> String {
+  let parts = p.split("/")
+  let segs : Array[String] = []
+  for i in 0..<parts.length() {
+    if parts[i].length() > 0 {
+      segs.push(parts[i])
+    }
+  }
+  "/" + segs.join("/")
+}
+
+fn WmsMemFs::ensure_parents(self : WmsMemFs, path : String) -> Unit {
+  let norm = wms_norm(path)
+  let parts = norm.split("/")
+  let mut cur = ""
+  for i in 1..<(parts.length() - 1) {
+    cur = cur + "/" + parts[i]
+    self.dirs.set(cur, true)
+  }
+}
+
+fn WmsMemFs::put_file(self : WmsMemFs, path : String, content : String, mode : Int = 420, mtime : Int64 = 1700000000000L) -> Unit {
+  let norm = wms_norm(path)
+  self.ensure_parents(norm)
+  self.files.set(norm, WmsMemFile::{ bytes: content.to_bytes(), mode: mode, mtime: mtime })
+}
+
+fn WmsMemFs::put_bytes(self : WmsMemFs, path : String, bytes : Bytes, mode : Int = 420, mtime : Int64 = 1700000000000L) -> Unit {
+  let norm = wms_norm(path)
+  self.ensure_parents(norm)
+  self.files.set(norm, WmsMemFile::{ bytes: bytes, mode: mode, mtime: mtime })
+}
+
+fn WmsMemFs::put_dir(self : WmsMemFs, path : String) -> Unit {
+  let norm = wms_norm(path)
+  self.ensure_parents(norm)
+  self.dirs.set(norm, true)
+}
+
+fn WmsMemFs::put_link(self : WmsMemFs, path : String) -> Unit {
+  let norm = wms_norm(path)
+  self.ensure_parents(norm)
+  self.links.set(norm, true)
+}
+
+fn WmsMemFs::as_ops(self : WmsMemFs) -> MemFsOps {
+  MemFsOps::{
+    read_file: fn(p : String) -> Result[Bytes, Int] {
+      let n = wms_norm(p)
+      match self.read_file_err.get(n) {
+        Some(code) => return Err(code)
+        None => ()
+      }
+      if self.read_fail.get(n) == Some(true) {
+        return Err(-3)
+      }
+      match self.files.get(n) {
+        Some(f) => Ok(f.bytes)
+        None => Err(-2)
+      }
+    },
+    write_file_atomic: fn(p : String, b : Bytes, m : Int) -> Bool {
+      let n = wms_norm(p)
+      if self.write_fail.get(n) == Some(true) {
+        return false
+      }
+      self.put_bytes(n, b, mode=m)
+      true
+    },
+    rename: fn(old_p : String, new_p : String) -> Bool {
+      let on = wms_norm(old_p)
+      let nn = wms_norm(new_p)
+      match self.files.get(on) {
+        Some(f) => {
+          self.files.remove(on)
+          self.ensure_parents(nn)
+          self.files.set(nn, f)
+          true
+        }
+        None => false
+      }
+    },
+    mkdir_p: fn(p : String) -> Bool {
+      self.put_dir(p)
+      true
+    },
+    rmdir: fn(p : String) -> Bool {
+      let n = wms_norm(p)
+      let pref = n + "/"
+      let fkeys = self.files.keys()
+      for i in 0..<fkeys.length() {
+        if fkeys[i].starts_with(pref) { return false }
+      }
+      let dkeys = self.dirs.keys()
+      for i in 0..<dkeys.length() {
+        if dkeys[i].starts_with(pref) { return false }
+      }
+      self.dirs.remove(n)
+      true
+    },
+    lstat_err: fn(p : String) -> Result[String, Int] {
+      let n = wms_norm(p)
+      match self.stat_err.get(n) {
+        Some(code) => return Err(code)
+        None => ()
+      }
+      if self.links.get(n) == Some(true) {
+        return Ok("link|0|0|1700000000000|1|1|511")
+      }
+      match self.files.get(n) {
+        Some(f) => {
+          let is_exec = if (f.mode & 0x40) != 0 { "1" } else { "0" }
+          return Ok(
+            "file|" + f.bytes.length().to_string() + "|" + is_exec + "|" + f.mtime.to_string() + "|1|1|" + f.mode.to_string(),
+          )
+        }
+        None => ()
+      }
+      if self.dirs.get(n) == Some(true) {
+        return Ok("dir|0|1|1700000000000|1|1|493")
+      }
+      Err(-2)
+    },
+    read_dir: fn(p : String) -> Option[Array[String]] {
+      let n = wms_norm(p)
+      if self.readdir_fail.get(n) == Some(true) {
+        return None
+      }
+      if self.dirs.get(n) != Some(true) {
+        return None
+      }
+      let pref = n + "/"
+      let seen : Map[String, Bool] = Map::new()
+      let out : Array[String] = []
+      let add_child = fn(k : String) -> Unit {
+        if k.starts_with(pref) {
+          let rest = k.slice(pref.length(), k.length())
+          let parts = rest.split("/")
+          if parts.length() > 0 && parts[0].length() > 0 && !seen.contains(parts[0]) {
+            seen.set(parts[0], true)
+            out.push(parts[0])
+          }
+        }
+      }
+      let fkeys = self.files.keys()
+      for i in 0..<fkeys.length() { add_child(fkeys[i]) }
+      let dkeys = self.dirs.keys()
+      for i in 0..<dkeys.length() { add_child(dkeys[i]) }
+      let lkeys = self.links.keys()
+      for i in 0..<lkeys.length() { add_child(lkeys[i]) }
+      Some(out)
+    },
+    read_nofollow: fn(root : String, rel : String, _off : Int64, max_len : Int64) -> Option[(Bytes, Int64)] {
+      let n = wms_norm(root + "/" + rel)
+      if self.read_fail.get(n) == Some(true) || self.links.get(n) == Some(true) {
+        return None
+      }
+      match self.files.get(n) {
+        Some(f) => {
+          let sz = f.bytes.length().to_int64()
+          if sz > max_len { None } else { Some((f.bytes, sz)) }
+        }
+        None => None
+      }
+    },
+    write_atomic_nofollow: fn(root : String, rel : String, b : Bytes, m : Int) -> Bool {
+      let n = wms_norm(root + "/" + rel)
+      if self.links.get(n) == Some(true) || self.write_fail.get(n) == Some(true) {
+        return false
+      }
+      self.put_bytes(n, b, mode=m)
+      true
+    },
+    unlink_nofollow: fn(root : String, rel : String) -> Result[Unit, Int] {
+      let n = wms_norm(root + "/" + rel)
+      if self.write_fail.get(n) == Some(true) {
+        return Err(-1)
+      }
+      if self.files.contains(n) {
+        self.files.remove(n)
+        Ok(())
+      } else {
+        Err(-2)
+      }
+    },
+  }
+}
+
+test "a3b: BUILTIN_SKILLS exclusion, traversal guard, strict MemRec, and narrow memory_followed_rel" {
+  wms_assert(!is_valid_memory_path("skills/stillfail-chats/SKILL.md"), "stillfail-chats excluded")
+  wms_assert(!is_valid_memory_path("skills/stillfail-jobs/SKILL.md"), "stillfail-jobs excluded")
+  wms_assert(!is_valid_memory_path("skills/stillfail-feedback/SKILL.md"), "stillfail-feedback excluded")
+  wms_assert(!is_valid_memory_path("skills/stillfail-retire/SKILL.md"), "stillfail-retire excluded")
+  wms_assert(is_valid_memory_path("skills/team-ops/SKILL.md"), "team skill allowed")
+  wms_assert(is_valid_memory_path("MEMORY.md"), "MEMORY.md allowed")
+  wms_assert(is_valid_memory_path("PROJECTS.jsonl"), "PROJECTS.jsonl allowed")
+
+  wms_assert(!is_valid_memory_path("../MEMORY.md"), "parent traversal rejected")
+  wms_assert(!is_valid_memory_path("skills/team-ops/../../etc/passwd"), "nested traversal rejected")
+  wms_assert(!is_valid_memory_path("/etc/passwd"), "absolute path rejected")
+  wms_assert(!is_valid_memory_path("skills/team-ops/node_modules/pkg/index.js"), "node_modules rejected")
+  wms_assert(!is_valid_memory_path("skills/team-ops/.git/HEAD"), ".git rejected")
+
+  // P2-4: strict `mem_rec_from_json` rejects non-string prev entries and unsafe `at`
+  let h1 = crypto::sha256_hex("ok".to_bytes())
+  let by1 = crypto::sha256_hex("st-1".to_bytes())
+  let bad_prev = base_codec::json_obj([
+    ("hash", base_codec::json_str(h1)),
+    ("at", base_codec::json_int64(1000L)),
+    ("by", base_codec::json_str(by1)),
+    ("prev", base_codec::json_arr([base_codec::json_int(42)])),
+    ("size", base_codec::json_int(2)),
+    ("mode", base_codec::json_int(420)),
+  ])
+  wms_assert(mem_rec_from_json(bad_prev).is_none(), "non-string prev element must be rejected")
+
+  let bad_at = base_codec::json_obj([
+    ("hash", base_codec::json_str(h1)),
+    ("at", base_codec::json_int64(9007199254740999L)),
+    ("by", base_codec::json_str(by1)),
+    ("prev", base_codec::json_arr([])),
+    ("size", base_codec::json_int(2)),
+    ("mode", base_codec::json_int(420)),
+  ])
+  wms_assert(mem_rec_from_json(bad_at).is_none(), "unsafe integer `at` must be rejected")
+
+  wms_assert(memory_followed_rel("skills"), "skills dir followed")
+  wms_assert(memory_followed_rel("skills/team-ops"), "team skill dir followed")
+  wms_assert(memory_followed_rel("skills/team-ops/references"), "team skill subdir followed")
+  wms_assert(!memory_followed_rel("skills/stillfail-chats"), "builtin skill dir NOT followed")
+  wms_assert(!memory_followed_rel("skills/team-ops/.git"), ".git NOT followed")
+  wms_assert(!memory_followed_rel("skills/team-ops/node_modules"), "node_modules NOT followed")
+  wms_assert(memory_followed_rel("workspaces"), "workspaces dir followed")
+  wms_assert(memory_followed_rel("workspaces/ws-123"), "joined ws dir followed")
+  wms_assert(memory_followed_rel("workspaces/ws-123/skills/team-ops"), "joined ws team skill followed")
+  wms_assert(!memory_followed_rel("workspaces/ws-123/skills/stillfail-vault"), "joined ws builtin skill NOT followed")
+  wms_assert(!memory_followed_rel("repos/monoid"), "arbitrary dir under agent home NOT followed")
+  wms_assert(!memory_followed_rel("workspaces/../escape"), "traversal under workspaces NOT followed")
+}
+
+test "a3b: transient read/stat/readdir failure (held) and deep paths (>8 levels) never produce false tombstone" {
+  let fs = WmsMemFs::new()
+  let st_id = crypto::sha256_hex("station-a".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-a",
+    sep: "/",
+    station_id: st_id,
+    home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"],
+    agent_home: "/d-a/agent",
+  }
+  fs.put_file("/d-a/agent/MEMORY.md", "# Team Memory\n- Rule 1\n")
+  fs.put_file("/d-a/agent/skills/team-a/SKILL.md", "---\nname: team-a\n---\nhello\n")
+  // P0-5: 10-level deep skill file must be scanned cleanly (no silent depth>8 drop!)
+  let deep_rel = "skills/team-a/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/deep.md"
+  fs.put_file("/d-a/agent/" + deep_rel, "deep content\n")
+  fs.put_file("/d-a/agent/skills/stillfail-chats/SKILL.md", "---\nname: stillfail-chats\n---\nbuiltin\n")
+  fs.put_link("/d-a/agent/skills/linked-skill")
+
+  let r1 = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-home", 1000L) {
+    Ok(r) => r
+    Err(e) => panic("initial scan failed: " + e)
+  }
+  wms_assert(r1.files.contains("MEMORY.md"), "MEMORY.md tracked")
+  wms_assert(r1.files.contains("skills/team-a/SKILL.md"), "team-a tracked")
+  wms_assert(r1.files.contains(deep_rel), "10-level deep skill file must be tracked")
+  wms_assert(!r1.files.contains("skills/stillfail-chats/SKILL.md"), "builtin skill NEVER tracked")
+  let mem_hash = match r1.files.get("MEMORY.md") { Some(m) => m.hash, None => "" }
+  let skill_hash = match r1.files.get("skills/team-a/SKILL.md") { Some(m) => m.hash, None => "" }
+  let deep_hash = match r1.files.get(deep_rel) { Some(m) => m.hash, None => "" }
+
+  // Inject transient EACCES on MEMORY.md, transient read failure on team-a/SKILL.md, and readdir failure on d5
+  fs.stat_err.set("/d-a/agent/MEMORY.md", -3)
+  fs.read_fail.set("/d-a/agent/skills/team-a/SKILL.md", true)
+  fs.readdir_fail.set("/d-a/agent/skills/team-a/d1/d2/d3/d4/d5", true)
+  let r2 = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-home", 2000L) {
+    Ok(r) => r
+    Err(e) => panic("scan under transient errors failed: " + e)
+  }
+  wms_assert(!r2.changed, "transient stat/read/readdir errors must NOT mutate kept state")
+  match r2.files.get("MEMORY.md") {
+    Some(rec) => wms_assert(rec.hash == mem_hash, "MEMORY.md must NOT be tombstoned on EACCES")
+    None => panic("MEMORY.md disappeared")
+  }
+  match r2.files.get("skills/team-a/SKILL.md") {
+    Some(rec) => wms_assert(rec.hash == skill_hash, "team-a/SKILL.md must NOT be tombstoned")
+    None => panic("team-a/SKILL.md disappeared")
+  }
+  match r2.files.get(deep_rel) {
+    Some(rec) => wms_assert(rec.hash == deep_hash, "deep file must NOT be tombstoned on readdir failure")
+    None => panic("deep file disappeared")
+  }
+
+  // Clear faults and genuinely delete team-a skill dir -> tombstones generated
+  fs.stat_err.remove("/d-a/agent/MEMORY.md")
+  fs.read_fail.remove("/d-a/agent/skills/team-a/SKILL.md")
+  fs.readdir_fail.remove("/d-a/agent/skills/team-a/d1/d2/d3/d4/d5")
+  fs.files.remove("/d-a/agent/skills/team-a/SKILL.md")
+  fs.files.remove("/d-a/agent/" + deep_rel)
+  fs.dirs.remove("/d-a/agent/skills/team-a")
+  let r3 = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-home", 3000L) {
+    Ok(r) => r
+    Err(e) => panic("scan after real delete failed: " + e)
+  }
+  wms_assert(r3.changed, "genuine delete marks changed")
+  match r3.files.get("skills/team-a/SKILL.md") {
+    Some(rec) => {
+      wms_assert(rec.hash == "", "genuine delete produces empty tombstone hash")
+      wms_assert(rec.prev.length() == 1 && rec.prev[0] == skill_hash, "tombstone records previous hash")
+    }
+    None => panic("expected tombstone record")
+  }
+}
+
+test "a3b R2 P0-1: held >512 KiB MEMORY.md and held skill refuse overwrite/delete" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-b".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-held",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-held/agent",
+  }
+  // >512 KiB local MEMORY.md (held!) and held skill (missing SKILL.md)
+  let huge = Bytes::new(MEMORY_FILE_MOST + 100)
+  huge[0] = (35).to_byte() // '#'
+  fs.put_bytes("/d-held/agent/MEMORY.md", huge)
+  fs.put_file("/d-held/agent/skills/wip/notes.md", "local wip notes")
+
+  let peer_mem = "peer replacement".to_bytes()
+  let peer_mem_h = crypto::sha256_hex(peer_mem)
+  let peer_wip = "peer wip overwrite".to_bytes()
+  let peer_wip_h = crypto::sha256_hex(peer_wip)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(peer_mem_h, peer_mem)
+  given.set(peer_wip_h, peer_wip)
+  let theirs : Array[(String, MemRec)] = [
+    ("MEMORY.md", MemRec::{ hash: peer_mem_h, at: 5000L, by: st_b, prev: [], size: peer_mem.length(), mode: 420, origin: false }),
+    ("skills/wip/notes.md", MemRec::{ hash: peer_wip_h, at: 5001L, by: st_b, prev: [], size: peer_wip.length(), mode: 420, origin: false }),
+  ]
+  let res = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs, given, Map::new(), 6000L) {
+    Ok(r) => r
+    Err(e) => panic("apply_memory_records_with failed: " + e)
+  }
+  wms_assert(res.incomplete, "held skips must mark apply result incomplete")
+  match fs.files.get("/d-held/agent/MEMORY.md") {
+    Some(f) => wms_assert(f.bytes.length() == MEMORY_FILE_MOST + 100, "held >512 KiB MEMORY.md must NOT be overwritten")
+    None => panic("held MEMORY.md was deleted")
+  }
+  match fs.files.get("/d-held/agent/skills/wip/notes.md") {
+    Some(f) => wms_assert(f.bytes.to_string() == "local wip notes", "held skill file must NOT be overwritten")
+    None => panic("held skill file was deleted")
+  }
+}
+
+test "a3b R2 P0-3: ws.json I/O error and corrupt JSON fail closed without overwriting" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-fail".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-fail",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-fail/agent",
+  }
+  let state_path = mem_state_path_cfg(cfg, "ws-1")
+  // 1. Transient I/O error (`-3` EACCES) -> returns Err, never overwrites
+  fs.put_file(state_path, "{\"clock\":10,\"files\":{}}")
+  fs.read_file_err.set(state_path, -3)
+  match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=1234L) {
+    Err(e) => wms_assert(e.contains("failed to read"), "I/O error must fail closed: " + e)
+    Ok(_) => panic("I/O error must NOT be treated as fresh")
+  }
+  fs.read_file_err.remove(state_path)
+
+  // 2. Corrupt JSON -> copies backup to `.corrupt-<ts>`, LEAVES original in place, and returns Err
+  //    on EVERY subsequent scan (never degrades to `fresh = true`) without spamming duplicate backups.
+  fs.put_file(state_path, "{corrupt json!!!")
+  match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=9999L) {
+    Err(e) => wms_assert(e.contains("corrupt"), "corrupt JSON must fail closed: " + e)
+    Ok(_) => panic("corrupt JSON must NOT be treated as fresh")
+  }
+  wms_assert(fs.files.contains(state_path), "original corrupt ws.json must stay in place")
+  wms_assert(fs.files.contains(state_path + ".corrupt-9999"), "corrupt ws.json copied to backup")
+  match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-1", 10000L) {
+    Err(e) => wms_assert(e.contains("corrupt"), "second scan of corrupt ws.json must still fail closed: " + e)
+    Ok(_) => panic("second scan must NOT treat corrupt ws.json as fresh")
+  }
+  wms_assert(fs.files.contains(state_path), "original corrupt ws.json still in place after second scan")
+  wms_assert(!fs.files.contains(state_path + ".corrupt-10000"), "identical corrupt bytes must not spam duplicate backups")
+
+  // 3. Single invalid record in `files`: backs up once, drops only invalid entry, preserves valid records.
+  let good_h = crypto::sha256_hex("good".to_bytes())
+  let partial_json =
+  "{\"clock\":42,\"files\":{\"MEMORY.md\":{\"hash\":\"" +
+  good_h +
+  "\",\"at\":42,\"by\":\"" +
+  st_a +
+  "\",\"prev\":[],\"size\":4,\"mode\":420},\"skills/bad/SKILL.md\":{\"hash\":\"not-hex\",\"at\":-5,\"by\":123}}}"
+  fs.put_file(state_path, partial_json)
+  let partial_kept = match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=11111L) {
+    Ok(k) => k
+    Err(e) => panic("single invalid record should be dropped while keeping valid records: " + e)
+  }
+  wms_assert(!partial_kept.fresh && partial_kept.clock == 42L, "clock preserved")
+  wms_assert(partial_kept.files.contains("MEMORY.md"), "valid MEMORY.md record preserved")
+  wms_assert(!partial_kept.files.contains("skills/bad/SKILL.md"), "invalid record dropped")
+  wms_assert(fs.files.contains(state_path + ".corrupt-11111"), "backup copy created for single invalid record")
+}
+
+test "a3b R3 P0-3: MAX_SAFE_INT clock/at cap prevents self-corrupting ws.json on local edit and merge" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-cap-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-cap-b".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-cap",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-cap/agent",
+  }
+  let v1 = "# Cap Test\n- line 1\n".to_bytes()
+  let h1 = crypto::sha256_hex(v1)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(h1, v1)
+  let theirs : Array[(String, MemRec)] = [
+    ("MEMORY.md", MemRec::{ hash: h1, at: MEMORY_MAX_SAFE_INT, by: st_b, prev: [], size: v1.length(), mode: 420, origin: false }),
+  ]
+  let applied = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs, given, Map::new(), 5000L) {
+    Ok(r) => r
+    Err(e) => panic("apply at MAX_SAFE_INT failed: " + e)
+  }
+  wms_assert(applied.clock == MEMORY_MAX_SAFE_INT, "clock clamped at MAX_SAFE_INT")
+
+  // Local edit after receiving `at = 2^53 - 1` must keep `clock == MAX_SAFE_INT` and reload cleanly!
+  fs.put_file("/d-cap/agent/MEMORY.md", "# Cap Test\n- line 1\n- local edit\n")
+  let scanned = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-1", 6000L) {
+    Ok(r) => r
+    Err(e) => panic("scan after MAX_SAFE_INT failed: " + e)
+  }
+  wms_assert(scanned.clock == MEMORY_MAX_SAFE_INT, "local edit clock stays capped at MAX_SAFE_INT")
+  let reloaded = match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=7000L) {
+    Ok(k) => k
+    Err(e) => panic("reload after MAX_SAFE_INT edit must succeed, got: " + e)
+  }
+  wms_assert(reloaded.clock == MEMORY_MAX_SAFE_INT, "reloaded clock == MAX_SAFE_INT")
+
+  // Concurrent merge when both sides have `at = MAX_SAFE_INT` must also cap merged `at` and reload cleanly!
+  let v2 = "# Cap Test\n- line 1\n- peer edit\n".to_bytes()
+  let h2 = crypto::sha256_hex(v2)
+  given.set(h2, v2)
+  let theirs2 : Array[(String, MemRec)] = [
+    ("MEMORY.md", MemRec::{ hash: h2, at: MEMORY_MAX_SAFE_INT, by: st_b, prev: [h1], size: v2.length(), mode: 420, origin: false }),
+  ]
+  let merged = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs2, given, Map::new(), 8000L) {
+    Ok(r) => r
+    Err(e) => panic("merge at MAX_SAFE_INT failed: " + e)
+  }
+  wms_assert(merged.clock == MEMORY_MAX_SAFE_INT, "merged clock capped at MAX_SAFE_INT")
+  match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=9000L) {
+    Ok(k) => wms_assert(k.clock == MEMORY_MAX_SAFE_INT, "reloaded after MAX_SAFE_INT merge succeeds")
+    Err(e) => panic("reload after MAX_SAFE_INT merge must succeed: " + e)
+  }
+}
+
+test "a3b R3 P1-B: symlink skill directory keeps record without touching disk and levels cleanly" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-sym-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-sym-b".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-sym",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-sym/agent",
+  }
+  fs.put_link("/d-sym/agent/skills/ext-skill")
+  let content = "---\nname: ext-skill\n---\nfrom peer\n".to_bytes()
+  let h = crypto::sha256_hex(content)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(h, content)
+  let theirs : Array[(String, MemRec)] = [
+    ("skills/ext-skill/SKILL.md", MemRec::{ hash: h, at: 2000L, by: st_b, prev: [], size: content.length(), mode: 420, origin: false }),
+  ]
+  let res = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs, given, Map::new(), 3000L) {
+    Ok(r) => r
+    Err(e) => panic("apply on symlink skill failed: " + e)
+  }
+  wms_assert(!res.incomplete, "symlink skill must NOT mark incomplete (must level cleanly)")
+  wms_assert(res.changed, "symlink skill record stored")
+  wms_assert(res.local_written_paths.length() == 0, "symlink skill must NOT touch disk")
+  wms_assert(fs.links.get("/d-sym/agent/skills/ext-skill") == Some(true), "symlink preserved")
+  wms_assert(!fs.files.contains("/d-sym/agent/skills/ext-skill/SKILL.md"), "no regular file written over symlink")
+  match res.files.get("skills/ext-skill/SKILL.md") {
+    Some(r) => wms_assert(r.hash == h, "record hash kept in ws.json")
+    None => panic("symlink skill record missing from ws.json")
+  }
+}
+
+test "a3b R3 P1-C & P2-4: held path with same hash or Keep levels cleanly, departed author uses 8-char conflict tag" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-p1c-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-p1c-b".to_bytes())
+  let departed = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+  let cfg = MemFsConfig::{
+    data_dir: "/d-p1c",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-p1c/agent",
+  }
+  // Start with a shared skill file, scan it, then chmod to 0600 (now held on disk).
+  let body = "---\nname: secret\n---\nshared content\n"
+  fs.put_file("/d-p1c/agent/skills/secret/SKILL.md", body, mode=420)
+  let s1 = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-1", 1000L) {
+    Ok(r) => r
+    Err(e) => panic("initial scan failed: " + e)
+  }
+  let h = match s1.files.get("skills/secret/SKILL.md") { Some(r) => r.hash, None => panic("missing hash") }
+  // Make it 0600 private -> held on subsequent scans!
+  fs.put_file("/d-p1c/agent/skills/secret/SKILL.md", body, mode=384)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(h, body.to_bytes())
+  // Peer sends the SAME hash with newer timestamp -> Take same_hash (no disk write needed) -> incomplete == false!
+  let theirs_same : Array[(String, MemRec)] = [
+    ("skills/secret/SKILL.md", MemRec::{ hash: h, at: 5000L, by: st_b, prev: [], size: body.to_bytes().length(), mode: 420, origin: false }),
+  ]
+  let res_same = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs_same, given, Map::new(), 6000L) {
+    Ok(r) => r
+    Err(e) => panic("apply same_hash on held path failed: " + e)
+  }
+  wms_assert(!res_same.incomplete, "held path with identical hash must NOT block leveling")
+
+  // P2-4: Conflict with departed author (not in peer_names) produces conflict sidecar using 8-char prefix `abcdef12`
+  let bin_a = Bytes::new(4)
+  bin_a[0] = (0).to_byte()
+  bin_a[1] = (1).to_byte()
+  let bin_d = Bytes::new(4)
+  bin_d[0] = (0).to_byte()
+  bin_d[1] = (2).to_byte()
+  fs.put_file("/d-p1c/agent/skills/bin/SKILL.md", "---\nname: bin\n---\nbin\n")
+  fs.put_bytes("/d-p1c/agent/skills/bin/data.bin", bin_a)
+  let _ = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-1", 7000L) {
+    Ok(r) => r
+    Err(e) => panic("bin scan failed: " + e)
+  }
+  let hd = crypto::sha256_hex(bin_d)
+  given.set(hd, bin_d)
+  let theirs_conflict : Array[(String, MemRec)] = [
+    ("skills/bin/data.bin", MemRec::{ hash: hd, at: 6500L, by: departed, prev: [], size: bin_d.length(), mode: 420, origin: false }),
+  ]
+  let res_conf = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs_conflict, given, Map::new(), 8000L) {
+    Ok(r) => r
+    Err(e) => panic("conflict apply failed: " + e)
+  }
+  wms_assert(!res_conf.incomplete, "binary conflict with departed author applied cleanly")
+  wms_assert(
+    res_conf.files.contains("skills/bin/data.conflict-abcdef12.bin"),
+    "departed author conflict sidecar must use 8-char prefix `abcdef12`",
+  )
+}
+
+test "a3b R2 P1-8: single-file write failure does not abort remaining valid files in batch" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-p18-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-p18-b".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-p18",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-p18/agent",
+  }
+  fs.dirs.set("/d-p18/agent", true)
+  fs.write_fail.set("/d-p18/agent/skills/bad/SKILL.md", true)
+
+  let b_bad = "bad skill".to_bytes()
+  let b_good = "good skill".to_bytes()
+  let h_bad = crypto::sha256_hex(b_bad)
+  let h_good = crypto::sha256_hex(b_good)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(h_bad, b_bad)
+  given.set(h_good, b_good)
+  let theirs : Array[(String, MemRec)] = [
+    ("skills/bad/SKILL.md", MemRec::{ hash: h_bad, at: 100L, by: st_b, prev: [], size: b_bad.length(), mode: 420, origin: false }),
+    ("skills/good/SKILL.md", MemRec::{ hash: h_good, at: 101L, by: st_b, prev: [], size: b_good.length(), mode: 420, origin: false }),
+  ]
+  let res = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs, given, Map::new(), 200L) {
+    Ok(r) => r
+    Err(e) => panic("batch must not abort on single-file write failure: " + e)
+  }
+  wms_assert(res.incomplete, "failed single file marks batch incomplete")
+  wms_assert(res.changed, "good file in same batch still applied")
+  match fs.files.get("/d-p18/agent/skills/good/SKILL.md") {
+    Some(f) => wms_assert(f.bytes.to_string() == "good skill", "good skill written despite bad skill failure")
+    None => panic("good skill was not written")
+  }
+}
+
+test "a3b: chunked memory.blobs and memory.put batching respects byte cap" {
+  let by = crypto::sha256_hex("st-1".to_bytes())
+  let h1 = crypto::sha256_hex("a".to_bytes())
+  let h2 = crypto::sha256_hex("b".to_bytes())
+  let h3 = crypto::sha256_hex("c".to_bytes())
+  let wanted : Array[(String, Int)] = [(h1, 100), (h2, 100), (h3, 100)]
+  let batches = mem_chunk_blob_hashes(wanted, max_bytes=150)
+  wms_assert(batches.length() == 3, "3x 100B items with 150B cap produce 3 batches")
+  let batches2 = mem_chunk_blob_hashes(wanted, max_bytes=210)
+  wms_assert(batches2.length() == 2 && batches2[0].length() == 2 && batches2[1].length() == 1, "210B cap packs 2 + 1")
+
+  let b1 = Bytes::new(100)
+  let b2 = Bytes::new(100)
+  let b3 = Bytes::new(100)
+  b1[0] = (1).to_byte()
+  b2[0] = (2).to_byte()
+  b3[0] = (3).to_byte()
+  let bh1 = crypto::sha256_hex(b1)
+  let bh2 = crypto::sha256_hex(b2)
+  let bh3 = crypto::sha256_hex(b3)
+  let blob_map : Map[String, Bytes] = Map::new()
+  blob_map.set(bh1, b1)
+  blob_map.set(bh2, b2)
+  blob_map.set(bh3, b3)
+  let give : Array[(String, MemRec)] = [
+    ("skills/s1/SKILL.md", MemRec::{ hash: bh1, at: 10L, by: by, prev: [], size: 100, mode: 420, origin: false }),
+    ("skills/s2/SKILL.md", MemRec::{ hash: bh2, at: 11L, by: by, prev: [], size: 100, mode: 420, origin: false }),
+    ("skills/s3/SKILL.md", MemRec::{ hash: bh3, at: 12L, by: by, prev: [], size: 100, mode: 420, origin: false }),
+  ]
+  let put_reqs = mem_chunk_put_batches(give, fn(h : String) -> Option[Bytes] { blob_map.get(h) }, max_bytes=150)
+  wms_assert(put_reqs.length() == 3, "3x 100B put entries with 150B cap produce 3 memory.put requests")
+}

@@ -77,7 +77,7 @@ import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { allowedIn } from "../sessions/config.ts";
-import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 
 type Json = any;
 
@@ -406,8 +406,11 @@ export class Sharing {
   private borrowedCopilot = new BorrowedCopilotLeases();
   /// The Claude token each borrowed profile was last lent (Codex keeps its own in its home's auth.json).
   private lentClaude = new Map<string, MachineToken>();
-  private reconciling: Promise<void> | null = null;
-  private again = false;
+  private localSyncing: Promise<void> | null = null;
+  private localAgain = false;
+  private peerLanes = new Map<string, { run: Promise<void>; again: boolean }>();
+  private hostLanes = new Map<string, { run: Promise<void>; again: boolean }>();
+  private pendingPeers = new Set<string>();
   /// Copies asked about in this run (what changed while this station was away is found that way).
   private checked = new Set<string>();
   /// Stations heard from this run on whether they are on the whitelist (share.autoChats, `describe`): one not heard
@@ -885,170 +888,352 @@ export class Sharing {
     this.loginDirs.clear();
   }
 
-  /// Brings what is here in line with what is configured and what the hosts say: one at a time, again if asked meanwhile.
+  /// Brings what is here in line with what is configured and what the hosts say. Local state and file hashes run first
+  /// without network waits; outbound peer notifications and inbound host pulls each run on their own per-station lane so
+  /// an unanswered peer never delays updates to or from reachable stations.
   reconcile(): Promise<void> {
-    if (this.reconciling) {
-      this.again = true;
-      return this.reconciling;
-    }
-    // (set before the pass begins: what a pass asks may be answered here at once, by this station itself, which asks for
-    // one again; begun inside it, each began another inside it until the stack ran out, 2026-11-14)
-    this.reconciling = Promise.resolve().then(async () => {
-      do {
-        this.again = false;
-        try {
-          await this.reconcileOnce();
-        } catch (e) {
-          log.warn("share", "bringing shares in line failed", { error: (e as Error).message });
-        }
-      } while (this.again);
-    }).finally(() => (this.reconciling = null));
-    return this.reconciling;
+    const kicked = this.syncLocal()
+      .then(() => this.kickAllLanes())
+      .catch((e) => {
+        log.warn("share", "bringing shares in line failed", { error: (e as Error).message });
+      });
+    return kicked.then(() => this.waitLanes());
   }
 
-  private async reconcileOnce() {
+  private async waitLanes(): Promise<void> {
+    while (this.localSyncing !== null || this.peerLanes.size > 0 || this.hostLanes.size > 0) {
+      await Promise.all([
+        ...(this.localSyncing ? [this.localSyncing] : []),
+        ...[...this.peerLanes.values()].map((l) => l.run),
+        ...[...this.hostLanes.values()].map((l) => l.run),
+      ]);
+    }
+  }
+
+  private syncLocal(): Promise<void> {
+    if (this.localSyncing) {
+      this.localAgain = true;
+      return this.localSyncing;
+    }
+    this.localSyncing = Promise.resolve().then(async () => {
+      do {
+        this.localAgain = false;
+        try {
+          await this.syncLocalOnce();
+        } catch (e) {
+          log.warn("share", "bringing local shares in line failed", { error: (e as Error).message });
+        }
+      } while (this.localAgain);
+    }).finally(() => (this.localSyncing = null));
+    return this.localSyncing;
+  }
+
+  private async syncLocalOnce() {
     const me = this.me();
     if (me === null || this.deps.cloud.removed()) return;
     const rosters = this.rosters();
     const state = this.readState();
     await this.followSkills(state);
-    let pending = false;
-    const silent = new Set(this.unreachable.keys());
-    const itself = (station: string) => this.deps.itself?.(station) === true;
-    // What this station says of itself: told once the stations are known, again to one that did not answer.
     if (rosters !== null) {
       if (this.autoSaid === null) this.notifyAutoChats(false);
-      if (this.autoUntold.size > 0 && !(await this.tellAuto(rosters))) pending = true;
-    }
-    // Where a profile here follows the workspace's whitelist: each station not heard from this run asked whether it is
-    // on it, before who may use it is worked out (syncHosted); one that does not answer keeps what it said last (a
-    // station never heard of is left out) and is asked again later.
-    if (rosters !== null && [...this.shares().values()].some((x) => x.allowAuto === true)) {
-      const unheard = [...rosters.keys()].filter((peer) => !itself(peer) && !this.autoPeersChecked.has(peer));
-      await Promise.all(unheard.map((peer) => this.describeAuto(peer, rosters.get(peer)?.[0] ?? null).catch((e) => {
-        pending = true;
-        log.info("share", "a station did not say whether it is on the workspace's whitelist", { station: peer.slice(0, 8), error: (e as Error).message });
-      })));
-      // (stations no longer of this station's workspaces: what they said forgotten)
       for (const peer of Object.keys(state.autoPeers ?? {})) if (!rosters.has(peer)) delete state.autoPeers![peer];
-    }
-    /// Its answer; a refusal kept on what it was of (`hosted`: shown where it is shared, till it is taken).
-    const tell = async (peer: string, ws: string | null, request: Json, hosted?: Hosted): Promise<Json | Error> => {
-      try {
-        const answer = (await this.deps.ask(peer, ws, request)) ?? {};
-        if (hosted) miss(hosted, peer, answer.hidden === true ? "same-name" : null);
-        return answer;
-      } catch (e) {
-        pending = true;
-        // Said, as a copy that could not be had is: else nothing on the host says why a station never got a share.
-        log.info("share", "a station could not be told of a share", { id: request.id, peer, by: whoSaid(e), error: (e as Error).message });
-        // One that did not answer is asked again; what it was before stands meanwhile.
-        if (hosted && e instanceof Refused) miss(hosted, peer, /bad skill name/.test(e.message) ? "name" : "refused");
-        return e as Error;
+      for (const key of [...this.pendingPeers]) {
+        const station = key.slice(key.indexOf(":") + 1);
+        if (!rosters.has(station)) this.pendingPeers.delete(key);
       }
-    };
-
-    // What this station shares: its version raised when what it is changed, each station that may use it told
-    // (again, one that did not answer), in a workspace it is for, one that no longer may told so.
+    }
     const own = await this.syncHosted(state);
-    for (const [id, now] of own) {
-      if (this.unannounced.has(id) || now.hash === null || rosters === null) continue;
-      const hosted = state.hosted[id];
-      if (!hosted) continue;
-      const peers: Promise<void>[] = [];
-      for (const peer of rosters.keys()) {
-        // (a station retired into this one: its copies came here with it)
-        if (itself(peer)) continue;
-        const ws = this.reach(now, peer, rosters);
-        if (ws !== null && this.mayUse(now.allow, peer)) {
-          const version = hosted.version;
-          if (hosted.told[peer] === version) continue;
-          peers.push(
-            tell(peer, ws, { method: "share.changed", id, kind: now.kind, name: now.name, version, allow: now.allow, ...(now.allowAuto ? { allowAuto: true } : {}) }, hosted).then((r) => {
-              if (!(r instanceof Error)) hosted.told[peer] = version;
-            }),
-          );
-        } else {
-          miss(hosted, peer, null);
-          if (peer in hosted.told) {
-            peers.push(
-              tell(peer, null, { method: "share.changed", id, gone: true }).then((r) => {
-                if (!(r instanceof Error)) delete hosted.told[peer];
-              }),
-            );
-          }
-        }
+    if (rosters !== null) {
+      for (const hosted of Object.values(state.hosted)) {
+        for (const peer of Object.keys(hosted.told)) if (!rosters.has(peer)) delete hosted.told[peer];
+        for (const peer of Object.keys(hosted.missing ?? {})) if (!rosters.has(peer)) miss(hosted, peer, null);
       }
-      if (peers.length > 0) await Promise.all(peers);
-      // Stations in none of this station's workspaces now: forgotten.
-      for (const peer of Object.keys(hosted.told)) if (!rosters.has(peer)) delete hosted.told[peer];
-      for (const peer of Object.keys(hosted.missing ?? {})) if (!rosters.has(peer)) miss(hosted, peer, null);
     }
-    // No longer shared: each station told is told so, then it is forgotten.
-    // Shared now, after awaiting peer notifications, so a share turned on while peers were told is kept.
-    const currentOwn = this.shares();
+    const itself = (station: string) => this.deps.itself?.(station) === true;
     for (const [id, hosted] of Object.entries(state.hosted)) {
-      if (currentOwn.has(id)) continue;
-      const peers: Promise<void>[] = [];
+      if (own.has(id)) continue;
       for (const peer of Object.keys(hosted.told)) {
         if (itself(peer) || (rosters !== null && !rosters.has(peer))) delete hosted.told[peer];
-        else {
-          peers.push(
-            tell(peer, null, { method: "share.changed", id, gone: true }).then((r) => {
-              if (!(r instanceof Error)) delete hosted.told[peer];
-            }),
-          );
-        }
       }
-      if (peers.length > 0) await Promise.all(peers);
       if (!this.shares().has(id) && Object.keys(hosted.told).length === 0) {
         delete state.hosted[id];
         this.clearHostedSlotsForShare(id);
       }
     }
-    // Handed to another station: the stations told of it hear where it went.
     for (const [id, moved] of Object.entries(state.moved)) {
-      const left: string[] = [];
-      const peers: Promise<void>[] = [];
-      for (const peer of moved.tell) {
-        if (peer === moved.to || itself(peer) || (rosters !== null && !rosters.has(peer))) continue;
-        peers.push(
-          tell(peer, null, { method: "share.changed", id, host: moved.to }).then((r) => {
-            if (r instanceof Error) left.push(peer);
+      moved.tell = moved.tell.filter((peer) => peer !== moved.to && !itself(peer) && (rosters === null || rosters.has(peer)));
+      if (moved.tell.length === 0) delete state.moved[id];
+    }
+    if (rosters !== null) {
+      for (const [id, had] of Object.entries(state.borrowed)) {
+        if (!this.hostThere(had, rosters)) {
+          log.info("share", "the station a share was from left the workspace; its copy is taken away", { id, host: had.host });
+          delete state.borrowed[id];
+          await this.drop(id, had);
+        }
+      }
+    }
+    for (const host of [...this.unreachable.keys()]) {
+      if (itself(host) || (rosters !== null && !rosters.has(host))) this.unreachable.delete(host);
+    }
+    this.forgetTaken(state);
+    this.writeState(state);
+    await this.linkBorrowedSkills(state);
+    if (this.pendingPeers.size === 0) this.retryMs = RETRY_MS;
+    this.deps.changed();
+  }
+
+  private kickAllLanes() {
+    if (this.closed || this.me() === null || this.deps.cloud.removed()) return;
+    const rosters = this.rosters();
+    const state = this.readState();
+    const itself = (station: string) => this.deps.itself?.(station) === true;
+    if (rosters !== null) {
+      const peers = new Set<string>(rosters.keys());
+      for (const hosted of Object.values(state.hosted)) for (const p of Object.keys(hosted.told)) peers.add(p);
+      for (const moved of Object.values(state.moved)) for (const p of moved.tell) peers.add(p);
+      for (const p of this.autoUntold) peers.add(p);
+      for (const peer of peers) {
+        if (!itself(peer) && rosters.has(peer)) this.kickOutboundPeer(peer);
+      }
+    }
+    const hosts = new Set<string>();
+    for (const [id, had] of Object.entries(state.borrowed)) {
+      if (itself(had.host)) continue;
+      if (rosters !== null && !this.hostThere(had, rosters)) continue;
+      if (!had.stale && !had.pending && !had.profileUpdate && !had.resetPending?.length && this.checked.has(id)) continue;
+      hosts.add(had.host);
+    }
+    for (const host of this.unreachable.keys()) {
+      if (!itself(host)) hosts.add(host);
+    }
+    for (const host of hosts) this.kickBorrowedHost(host);
+  }
+
+  private kickOutboundPeer(peer: string) {
+    if (this.closed) return;
+    const existing = this.peerLanes.get(peer);
+    if (existing) {
+      existing.again = true;
+      return;
+    }
+    const lane = { run: Promise.resolve(), again: false };
+    lane.run = Promise.resolve().then(async () => {
+      do {
+        lane.again = false;
+        try {
+          await this.runOutboundPeerOnce(peer);
+        } catch (e) {
+          log.warn("share", "telling a station of shares failed", { peer: peer.slice(0, 8), error: (e as Error).message });
+        }
+      } while (lane.again && !this.closed);
+    }).finally(() => {
+      if (this.peerLanes.get(peer) === lane) this.peerLanes.delete(peer);
+    });
+    this.peerLanes.set(peer, lane);
+  }
+
+  private kickBorrowedHost(host: string) {
+    if (this.closed) return;
+    const existing = this.hostLanes.get(host);
+    if (existing) {
+      existing.again = true;
+      return;
+    }
+    const lane = { run: Promise.resolve(), again: false };
+    lane.run = Promise.resolve().then(async () => {
+      do {
+        lane.again = false;
+        try {
+          await this.runBorrowedHostOnce(host);
+        } catch (e) {
+          log.warn("share", "bringing borrowed shares from a host in line failed", { host: host.slice(0, 8), error: (e as Error).message });
+        }
+      } while (lane.again && !this.closed);
+    }).finally(() => {
+      if (this.hostLanes.get(host) === lane) this.hostLanes.delete(host);
+    });
+    this.hostLanes.set(host, lane);
+  }
+
+  private notePendingKey(key: string, pending: boolean) {
+    if (pending) {
+      this.pendingPeers.add(key);
+      this.scheduleRetry();
+    } else {
+      this.pendingPeers.delete(key);
+      if (this.pendingPeers.size === 0) this.retryMs = RETRY_MS;
+    }
+  }
+
+  private async runOutboundPeerOnce(peer: string) {
+    if (this.localSyncing) await this.localSyncing;
+    if (this.closed || this.me() === null || this.deps.cloud.removed()) return;
+    if (this.deps.itself?.(peer) === true) return;
+    let rosters = this.rosters();
+    if (rosters === null || !rosters.has(peer)) {
+      this.notePendingKey(`out:${peer}`, false);
+      return;
+    }
+    let pending = false;
+    if (this.autoUntold.has(peer)) {
+      const self = this.autoSelf();
+      if (self !== null) {
+        try {
+          await this.deps.ask(peer, null, { method: "share.autoChats", ...self });
+          this.autoUntold.delete(peer);
+        } catch (e) {
+          if (e instanceof Refused) this.autoUntold.delete(peer);
+          else pending = true;
+        }
+      }
+    }
+    if ([...this.shares().values()].some((x) => x.allowAuto === true) && !this.autoPeersChecked.has(peer)) {
+      try {
+        await this.describeAuto(peer, rosters.get(peer)?.[0] ?? null);
+        if (this.localSyncing) await this.localSyncing;
+      } catch (e) {
+        pending = true;
+        log.info("share", "a station did not say whether it is on the workspace's whitelist", { station: peer.slice(0, 8), error: (e as Error).message });
+      }
+    }
+    rosters = this.rosters();
+    if (rosters === null || !rosters.has(peer)) {
+      this.notePendingKey(`out:${peer}`, false);
+      return;
+    }
+    const state = this.readState();
+    const own = this.shares();
+    let dirty = false;
+    const tell = async (ws: string | null, request: Json, hosted?: Hosted): Promise<Json | Error> => {
+      try {
+        const answer = (await this.deps.ask(peer, ws, request)) ?? {};
+        if (hosted) {
+          miss(hosted, peer, answer.hidden === true ? "same-name" : null);
+          dirty = true;
+        }
+        return answer;
+      } catch (e) {
+        pending = true;
+        log.info("share", "a station could not be told of a share", { id: request.id, peer, by: whoSaid(e), error: (e as Error).message });
+        if (hosted && e instanceof Refused) {
+          miss(hosted, peer, /bad skill name/.test(e.message) ? "name" : "refused");
+          dirty = true;
+        }
+        return e as Error;
+      }
+    };
+    const tasks: Promise<void>[] = [];
+    for (const [id, now] of own) {
+      if (this.unannounced.has(id)) continue;
+      const hosted = state.hosted[id];
+      if (!hosted || hosted.unread !== undefined) continue;
+      const ws = this.reach(now, peer, rosters);
+      if (ws !== null && this.mayUse(now.allow, peer)) {
+        const version = hosted.version;
+        if (hosted.told[peer] === version) continue;
+        tasks.push(
+          tell(ws, { method: "share.changed", id, kind: now.kind, name: now.name, version, allow: now.allow, ...(now.allowAuto ? { allowAuto: true } : {}) }, hosted).then((r) => {
+            if (!(r instanceof Error)) {
+              hosted.told[peer] = version;
+              dirty = true;
+            }
           }),
         );
+      } else {
+        if (hosted.missing && peer in hosted.missing) {
+          miss(hosted, peer, null);
+          dirty = true;
+        }
+        if (peer in hosted.told) {
+          tasks.push(
+            tell(null, { method: "share.changed", id, gone: true }).then((r) => {
+              if (!(r instanceof Error)) {
+                delete hosted.told[peer];
+                dirty = true;
+              }
+            }),
+          );
+        }
       }
-      if (peers.length > 0) await Promise.all(peers);
-      if (left.length === 0) delete state.moved[id];
-      else moved.tell = left;
     }
+    for (const [id, hosted] of Object.entries(state.hosted)) {
+      if (own.has(id) || !(peer in hosted.told)) continue;
+      tasks.push(
+        tell(null, { method: "share.changed", id, gone: true }).then((r) => {
+          if (!(r instanceof Error)) {
+            delete hosted.told[peer];
+            if (!this.shares().has(id) && Object.keys(hosted.told).length === 0) {
+              delete state.hosted[id];
+              this.clearHostedSlotsForShare(id);
+            }
+            dirty = true;
+          }
+        }),
+      );
+    }
+    for (const [id, moved] of Object.entries(state.moved)) {
+      if (peer === moved.to || !moved.tell.includes(peer)) continue;
+      tasks.push(
+        tell(null, { method: "share.changed", id, host: moved.to }).then((r) => {
+          if (!(r instanceof Error)) {
+            moved.tell = moved.tell.filter((p) => p !== peer);
+            if (moved.tell.length === 0) delete state.moved[id];
+            dirty = true;
+          }
+        }),
+      );
+    }
+    if (tasks.length > 0) await Promise.all(tasks);
+    if (dirty) {
+      this.writeState(state);
+      this.deps.changed();
+    }
+    this.notePendingKey(`out:${peer}`, pending);
+  }
 
-    // What this station uses of others': fetched when its host said it changed, asked once a run, and taken away when
-    // its host is gone from the workspace it was had in (any of this station's, for a profile).
+  private async runBorrowedHostOnce(host: string) {
+    if (this.localSyncing) await this.localSyncing;
+    if (this.closed || this.me() === null || this.deps.cloud.removed()) return;
+    if (this.deps.itself?.(host) === true) {
+      this.unreachable.delete(host);
+      this.notePendingKey(`in:${host}`, false);
+      return;
+    }
+    const rosters = this.rosters();
+    const state = this.readState();
+    const wasUnreachable = this.unreachable.has(host);
+    let pending = false;
+    let hostTransportFailed = false;
+    let skillFetched = false;
+    let dirty = false;
+
     for (const [id, had] of Object.entries(state.borrowed)) {
+      if (had.host !== host) continue;
       if (rosters !== null && !this.hostThere(had, rosters)) {
         log.info("share", "the station a share was from left the workspace; its copy is taken away", { id, host: had.host });
         delete state.borrowed[id];
         await this.drop(id, had);
+        dirty = true;
         continue;
       }
       if (!had.stale && !had.pending && !had.profileUpdate && !had.resetPending?.length && this.checked.has(id)) continue;
-      // (its host retired into this station: nobody to ask, it comes here as its accounts do, `share.take`)
-      if (itself(had.host)) continue;
       try {
         for (const key of [...(had.resetPending ?? [])]) {
           try {
             await this.deps.ask(had.host, this.askIn(had), { method: "share.quotaReset", id, key });
-            had.resetPending = had.resetPending?.filter((pending) => pending !== key);
+            had.resetPending = had.resetPending?.filter((p) => p !== key);
             this.writeState(state);
           } catch (e) {
-            // An older host may not know this request yet. Retry it, without holding up other profile updates.
             pending = true;
             log.info("share", "an allowance reset could not be sent to its host", { id, host: had.host, by: whoSaid(e), error: (e as Error).message });
             break;
           }
         }
-        if (had.pending && had.kind === "skill") await this.sendSkillEdit(id, had);
+        if (had.pending && had.kind === "skill") {
+          await this.sendSkillEdit(id, had);
+          dirty = true;
+        }
         if (!had.stale && !had.profileUpdate) {
           const now = await this.deps.ask(had.host, this.askIn(had), { method: "share.version", id, ...(had.kind === "skill" ? { hidden: !(await this.skillLinked(id, had)) } : {}) });
           this.unreachable.delete(had.host);
@@ -1056,6 +1241,9 @@ export class Sharing {
           if (typeof now?.moved === "string") {
             had.host = now.moved;
             had.stale = true;
+            this.writeState(state);
+            this.kickBorrowedHost(now.moved);
+            continue;
           } else if (now?.version === had.version) {
             if (had.kind === "profile") this.ensureHostSlotsSynced(had.host);
             this.checked.add(id);
@@ -1083,6 +1271,7 @@ export class Sharing {
             had.quotaRevision = revision;
           } else {
             await this.placeSkill(id, had, got);
+            skillFetched = true;
             if (state.borrowed[id] !== had) continue;
           }
           had.version = Number(got?.version ?? 0);
@@ -1091,6 +1280,7 @@ export class Sharing {
           else delete had.allowAuto;
           had.stale = false;
           this.writeState(state);
+          dirty = true;
         }
         if (firstProfile) {
           const profile = this.profiles().find((p) => p.share?.id === id && p.share?.borrowed === true);
@@ -1101,52 +1291,44 @@ export class Sharing {
           if (profile) await this.deps.profileChanged?.(String(profile.id), had.profileUpdate.reset);
           delete had.profileUpdate;
           this.writeState(state);
+          dirty = true;
         }
         this.checked.add(id);
       } catch (e) {
-        // Its host says who may use it leaves this station out (notOurs) and the word of it never got here: a host told
-        // nothing of a station the cloud's list left out a while, nor of one that did not answer when it was left out
-        // and was then gone from that list. Taken away as that word would have taken it; any other refusal (the
-        // host's list of stations not known, or leaving this one out) is taken as the host not answering.
         if (notOurs(e)) {
           log.info("share", "its host says a share is not this station's; its copy is taken away", { id, host: had.host });
           this.unreachable.delete(had.host);
           delete state.borrowed[id];
           await this.drop(id, had);
           this.writeState(state);
+          dirty = true;
           continue;
         }
         pending = true;
+        if (!(e instanceof Refused)) hostTransportFailed = true;
         this.unreachable.set(had.host, this.time.now());
         log.info("share", "a share could not be had from its host", { id, host: had.host, by: whoSaid(e), error: (e as Error).message });
       }
     }
-    // Hosts of borrowed subscriptions that did not answer: asked whether they do now.
-    for (const host of [...this.unreachable.keys()]) {
-      if (itself(host)) {
-        this.unreachable.delete(host);
-        continue;
-      }
+
+    if (this.unreachable.has(host) && !hostTransportFailed) {
       const borrowed = this.profiles().find((p) => this.borrowedSubscription(p) && p.share.host === host);
       if (!borrowed) {
         this.unreachable.delete(host);
-        continue;
-      }
-      try {
-        await this.deps.ask(host, null, { method: "share.status", id: borrowed.share.id });
-        this.unreachable.delete(host);
-      } catch {
-        pending = true;
+      } else {
+        try {
+          await this.deps.ask(host, null, { method: "share.status", id: borrowed.share.id });
+          this.unreachable.delete(host);
+        } catch {
+          pending = true;
+        }
       }
     }
-    if ([...silent].some((h) => !this.unreachable.has(h))) this.deps.recheck?.();
-    this.forgetTaken(state);
-    this.writeState(state);
-    await this.linkBorrowedSkills(state);
-    // What did not get through is tried again, less often the longer it does not.
-    if (!pending) this.retryMs = RETRY_MS;
-    else this.scheduleRetry();
-    this.deps.changed();
+    if (wasUnreachable && !this.unreachable.has(host)) this.deps.recheck?.();
+    if (dirty) this.writeState(state);
+    if (skillFetched) await this.linkBorrowedSkills(state);
+    if (dirty || skillFetched || (wasUnreachable && !this.unreachable.has(host))) this.deps.changed();
+    this.notePendingKey(`in:${host}`, pending);
   }
 
   private scheduleRetry(): void {
@@ -1272,7 +1454,7 @@ export class Sharing {
             // Where links are refused, a junction will do: its target is the copy's own directory, which stays where it is.
             await link(target, at, { junction: true });
             // Its host hears it is shown here (it may have been told otherwise).
-            if (this.checked.delete(id)) this.again = true;
+            if (this.checked.delete(id)) this.kickBorrowedHost(had.host);
           } else if (there === "other" || there.link !== target) continue;
         } catch (e) {
           // This copy's alone: the others are linked all the same.
@@ -2447,7 +2629,7 @@ export class Sharing {
     } else {
       let hosted = state.hosted[id];
       if (!hosted) {
-        await this.reconcile();
+        await this.syncHosted(state);
         hosted = state.hosted[id];
       }
       if (!hosted || hosted.resetKeys?.includes(key)) return;
@@ -2801,7 +2983,7 @@ export class Sharing {
     if (!Array.isArray(served)) return null;
     const home = this.deps.cloud.home();
     if (home !== null && !served.includes(home)) {
-      const l: Lang = lang === "zh" || lang === "en" ? lang : stationLang();
+      const l: Lang = isLang(lang) ? lang : stationLang();
       throw new Refused(tr(l, "station.share.moveHome", { workspaces: served.join(", ") }));
     }
     return this.deps.cloud.fullMemberships().map((m) => m.workspace).filter((w) => w !== home && !served.includes(w));

@@ -17,6 +17,8 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
     static final int SUB_COUNT = 4;
     static final int SUB_ALL = 0x0F;
     static final int AHEAD_MOST = 1024;
+    /** Lookahead offset in {@link #askedFirst} while foreground paint is active, breaking FIFO lockstep skips. */
+    static final int PAINT_LOOKAHEAD = 8;
 
     interface Releaser<D> {
         void release(D d);
@@ -73,6 +75,8 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
     final LinkedHashSet<S> drawnAhead = new LinkedHashSet<>();
     final int aheadMost;
     int aheadCount;
+    /** Active foreground paint flag (guarded by {@link #lock}): pauses {@link #askedRest} and enables lookahead in {@link #askedFirst}. */
+    boolean inPaint;
 
     private final Releaser<D> releaser;
     private final ToIntFunction<S> slotGenOf;
@@ -123,16 +127,6 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
                 if (enqueueLocked(e, want, bit, sc, faces, sg)) any = true;
             }
             if (any) lock.notifyAll();
-        }
-        return any;
-    }
-
-    /** Queues extra phases of a single glyph after first phases (app thread). */
-    boolean aheadOne(S e, int want, float sc, int faces) {
-        boolean any;
-        synchronized (lock) {
-            any = enqueueLocked(e, want, 0, sc, faces, slotGenOf.applyAsInt(e));
-            if (any) lock.notify();
         }
         return any;
     }
@@ -269,6 +263,11 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
         return true;
     }
 
+    private D missLocked() {
+        if (!askedFirst.isEmpty() || !askedRest.isEmpty()) inPaint = true;
+        return null;
+    }
+
     /** Takes a pre-rasterized phase if ready, or cancels/skips queued/in-flight work (app thread). */
     D takeDrawn(S e, int sub, float sc, int faces) {
         return takeDrawn(e, sub, sc, faces, slotGenOf.applyAsInt(e));
@@ -282,7 +281,7 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
                 e.pendingWant &= ~bit;
                 e.pendingFirst &= ~bit;
             }
-            if (!asked(e)) return null;
+            if (!asked(e)) return missLocked();
             if (e.askScale != sc || e.askFaces != faces || e.askSlotGen != slotGen) {
                 dropDrawn(e);
                 removeListed(e);
@@ -290,19 +289,19 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
                 e.first = 0;
                 if (e.drawing != 0) e.skip |= e.drawing;
                 else aheadCount--;
-                return null;
+                return missLocked();
             }
             if ((e.want & bit) != 0) {
                 e.want &= ~bit;
                 e.first &= ~bit;
                 if (!asked(e)) aheadCount--;
-                return null;
+                return missLocked();
             }
             if ((e.drawing & bit) != 0) {
                 e.skip |= bit;
-                return null;
+                return missLocked();
             }
-            if ((e.have & bit) == 0) return null;
+            if ((e.have & bit) == 0) return missLocked();
             D d = drawnAt(e, sub);
             e.drawn[sub] = null;
             e.have &= ~bit;
@@ -312,10 +311,69 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
         }
     }
 
+    /**
+     * Ends foreground paint, enqueues any deferred extra-phase requests for moved glyphs at the current frame's
+     * {@code (sc, faces, generation)}, and wakes workers if paused or newly enqueued work is waiting (app thread).
+     */
+    boolean flushPending(List<S> pendingSlots, float sc, int faces, int generation) {
+        boolean wake = false;
+        synchronized (lock) {
+            boolean wasInPaint = inPaint;
+            inPaint = false;
+            if (pendingSlots != null) {
+                for (int i = 0, n = pendingSlots.size(); i < n; i++) {
+                    S e = pendingSlots.get(i);
+                    int sg = slotGenOf.applyAsInt(e);
+                    if (e.queuedScale != sc || e.queuedFaces != faces
+                            || e.queuedGen != generation || e.queuedSlotGen != sg) continue;
+                    int rest = SUB_ALL & ~e.subsQueued;
+                    if (rest != 0 && enqueueLocked(e, rest, 0, sc, faces, sg)) wake = true;
+                }
+            }
+            if (wasInPaint && (!askedFirst.isEmpty() || !askedRest.isEmpty())) wake = true;
+            if (wake) lock.notifyAll();
+        }
+        return wake;
+    }
+
+    /** Trims dead head entries in {@link #askedFirst} and picks the {@link #PAINT_LOOKAHEAD}-th live item (under lock). */
+    private S pollFirstForPaint() {
+        while (true) {
+            S head = askedFirst.peekFirst();
+            if (head == null) return null;
+            if ((head.want & head.first) != 0) break;
+            askedFirst.pollFirst();
+            head.inFirst = false;
+        }
+        Iterator<S> it = askedFirst.iterator();
+        S chosen = null;
+        int live = 0;
+        while (it.hasNext()) {
+            S e = it.next();
+            if ((e.want & e.first) == 0) {
+                it.remove();
+                e.inFirst = false;
+                continue;
+            }
+            chosen = e;
+            live++;
+            if (live >= PAINT_LOOKAHEAD) {
+                it.remove();
+                chosen.inFirst = false;
+                return chosen;
+            }
+        }
+        if (chosen != null) {
+            askedFirst.pollLast();
+            chosen.inFirst = false;
+        }
+        return chosen;
+    }
+
     /** Non-blocking single-step claim for a worker or test (caller holds {@link #lock}). */
     Claim<S> claimNext() {
         while (true) {
-            S e = askedFirst.poll();
+            S e = inPaint ? pollFirstForPaint() : askedFirst.poll();
             int bit;
             if (e != null) {
                 e.inFirst = false;
@@ -326,6 +384,7 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
                     askedFirst.addFirst(e);
                 }
             } else {
+                if (inPaint) return null;
                 e = askedRest.poll();
                 if (e == null) return null;
                 e.inRest = false;
@@ -405,6 +464,7 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
      */
     void forget(List<S> entries) {
         synchronized (lock) {
+            inPaint = false;
             for (S e : askedFirst) e.inFirst = false;
             askedFirst.clear();
             for (S e : askedRest) e.inRest = false;

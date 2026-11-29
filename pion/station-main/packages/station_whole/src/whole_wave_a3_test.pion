@@ -3,6 +3,7 @@
 // (`--smoke-w17c3a-sqlite`).
 
 import "base_codec"
+import "station_jobs"
 import "station_sessions"
 
 fn wa3_assert(cond : Bool, msg : String) -> Unit {
@@ -299,6 +300,19 @@ test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu
     resolve_assets_dir(None, "/var/data", fn(_) { false }) == "/var/data/assets",
     "no-app fallback resolves to <data>/assets",
   )
+  // P1-3: resolve_driver_assets_dir decouples dev checkout bridge dir (<app>/station/assets/agents)
+  // from skills dir (<app>/station/assets) while keeping release bundle (<app>/station) unchanged.
+  wa3_assert(
+    resolve_driver_assets_dir("/opt/stillfail/station", fn(_) { false }) == "/opt/stillfail/station",
+    "release bundle keeps <app>/station for bridges",
+  )
+  wa3_assert(
+    resolve_driver_assets_dir(
+      "/repo/monoid/station/assets",
+      fn(p) { p == "/repo/monoid/station/assets/agents" },
+    ) == "/repo/monoid/station/assets/agents",
+    "dev checkout resolves bridges to <app>/station/assets/agents",
+  )
 
   // Cross-station link scope parsing & `other_station_arg`.
   wa3_assert(
@@ -406,4 +420,84 @@ test "wave_a3 P1-8: real ConnectsOsRuntime + collect_ws_connect_meta_from_config
     "feishu refuses missing connect",
   )
   rt.stop()
+}
+
+test "wave_b1_r5 chat_history(fetch) regression: on_platform_download stages deferred attachment to disk" {
+  let files : Map[String, Bytes] = Map::new()
+  let dirs : Map[String, Bool] = Map::new()
+  let lstat_fn = fn(p : String) -> Option[station_jobs::FsStat] {
+    match files.get(p) {
+      Some(b) => Some(station_jobs::FsStat::{ kind: "file", size: b.length().to_int64(), executable: false, mode: 0x1A4, mtime_ms: 1000L, dev: 1L, ino: 2L })
+      None => if dirs.contains(p) {
+        Some(station_jobs::FsStat::{ kind: "dir", size: 0L, executable: true, mode: 0x1ED, mtime_ms: 1000L, dev: 1L, ino: 3L })
+      } else {
+        None
+      }
+    }
+  }
+  let fs = station_jobs::FsPort::{
+    sep: "/",
+    stat: lstat_fn,
+    lstat: lstat_fn,
+    lstat_err: None,
+    read_dir: fn(_p : String) -> Option[Array[String]] { Some([]) },
+    read_file: fn(p : String) -> Option[String] { match files.get(p) { Some(b) => Some(b.to_string()), None => None } },
+    read_bytes: fn(p : String) -> Option[Bytes] { files.get(p) },
+    read_range: fn(_p : String, _o : Int64, _l : Int64) -> Option[Bytes] { None },
+    write_file: fn(p : String, s : String) -> Bool { files.set(p, s.to_bytes()); true },
+    write_bytes: fn(p : String, b : Bytes) -> Bool { files.set(p, b); true },
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, _o : Bool) -> Bool { files.set(p, b); true },
+    append_file: fn(p : String, s : String) -> Bool { files.set(p, s.to_bytes()); true },
+    truncate_in_place: fn(_p : String) -> Bool { true },
+    mkdir_p: fn(p : String) -> Bool { dirs.set(p, true); true },
+    remove_file: fn(p : String) -> Bool { files.remove(p); true },
+    rmdir: fn(p : String) -> Bool { dirs.remove(p); true },
+    remove_dir_all: fn(p : String) -> Bool { files.remove(p); dirs.remove(p); true },
+    rename: fn(a : String, b : String) -> Bool {
+      match files.get(a) {
+        Some(v) => { files.remove(a); files.set(b, v); true }
+        None => false
+      }
+    },
+    clone_file: None,
+    chmod: fn(_p : String, _m : Int) -> Bool { true },
+    readlink: fn(_p : String) -> Option[String] { None },
+    realpath: fn(p : String) -> Option[String] { Some(p) },
+    exists: fn(p : String) -> Bool { lstat_fn(p).is_some() },
+    now_ms: fn() -> Int64 { 1000L },
+  }
+  let payload = "deferred-attachment-payload-bytes".to_bytes()
+  let mut called = 0
+  let dl_cb = Some(fn(req : PlatformDownloadRequest) -> Result[Bytes, String] {
+    called = called + 1
+    wa3_assert(req.connect_id == "slack-1" && req.file_id == "F123", "callback receives exact connect_id & file_id")
+    Ok(payload)
+  })
+  let req = PlatformDownloadRequest::{
+    workspace: "ws-1",
+    surface: "slack",
+    connect_id: "slack-1",
+    file_id: "F123",
+    name: "report.txt",
+    size: payload.length().to_int64(),
+    url: Some("https://files.slack.com/F123"),
+  }
+  let rand_fn = fn(_n : Int) -> Result[Bytes, String] { Ok("abcd".to_bytes()) }
+  match download_and_stage_deferred_attachment(fs, rand_fn, dl_cb, req, "/ws/uploads", "/ws/uploads/F123-report.txt", 2000L) {
+    Ok((staged_path, sz)) => {
+      wa3_assert(called == 1, "on_platform_download invoked once")
+      wa3_assert(staged_path == "/ws/uploads/F123-report.txt", "returned exact staged path")
+      wa3_assert(sz == payload.length().to_int64(), "returned exact byte length")
+      match files.get("/ws/uploads/F123-report.txt") {
+        Some(b) => wa3_assert(b.to_string() == "deferred-attachment-payload-bytes", "staged file bytes match downloaded payload")
+        None => panic("staged file missing on disk")
+      }
+    }
+    Err(e) => panic("chat_history fetch staging failed: " + e)
+  }
+  // When `on_platform_download` is None, returns honest unavailable error.
+  match download_and_stage_deferred_attachment(fs, rand_fn, None, req, "/ws/uploads", "/ws/uploads/F123-report.txt", 2000L) {
+    Err(e) => wa3_assert(e.contains("platform download unavailable"), "None callback returns unavailable")
+    Ok(_) => panic("None callback must fail")
+  }
 }

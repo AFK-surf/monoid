@@ -407,10 +407,24 @@ export function quotaFor(quota: J, m: string | null): J {
 
 const modelWords = (s: string): string[] => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w !== "");
 
+/// Whether a subscription quota reports usable overage credits beyond its included windows.
+export function overageCredits(quota: J): boolean {
+  if (get(quota, "state") !== "ok") return false;
+  const c = get(quota, "credits");
+  if (c === null || typeof c !== "object" || Array.isArray(c) || get(c, "hasCredits") !== true) return false;
+  if (get(c, "unlimited") === true) return true;
+  const bal = get(c, "balance");
+  if (typeof bal !== "string" || bal.includes("/")) return false;
+  const cleaned = bal.trim().replace(/^\$/, "");
+  if (cleaned === "") return false;
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0;
+}
+
 /// When an allowance (quotaFor's, of the model asked about) with a window used up can be run on again; null when
-/// nothing of it is used up.
+/// nothing of it is used up or usable overage credits cover it.
 export function spentUntil(quota: J): number | null {
-  if (get(quota, "state") !== "ok") return null;
+  if (get(quota, "state") !== "ok" || overageCredits(quota)) return null;
   const full = arr(get(quota, "windows"))
     .filter((w) => typeof get(w, "usedPercent") === "number" && w.usedPercent >= 100)
     .map((w) => (typeof get(w, "resetsAt") === "number" ? w.resetsAt : Infinity));

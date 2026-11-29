@@ -750,6 +750,7 @@ let zh : Map[String, String] = {
   "common.confirmFact.version": "目标版本",
   "common.confirmFact.workspace": "工作区",
   "common.connecting": "正在连接",
+  "common.continue": "继续",
   "common.copied": "已复制",
   "common.copy": "复制",
   "common.decision": "自动决策",

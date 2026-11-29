@@ -245,7 +245,6 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
   let inset = @ui.window_inset()
   let keys_left = @ui.window_keys_left()
   let over_bars = peek && !inset
-  let updating = !r.gated && update_shown()
   let shift = if peek { shift } else { 0.0 }
   let rail_extra = if !bar && !wide.tape.get() && !@sf.native_on() { rail_window_in() - rail_in_px } else { 0.0 }
   // (under the window's buttons where they are the system's, at its left: macOS's)
@@ -261,12 +260,6 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
     aside: shift,
     bar_pl: if !bar || over_bars {
       bar_in
-    } else if updating {
-      if keys_left {
-        bar_update_inset
-      } else {
-        bar_update_in
-      }
     } else if keys_left {
       bar_closed_inset
     } else {
@@ -762,7 +755,9 @@ pub fn pane_view(v : @view.View, src : Source, ready~ : (Page) -> Bool, most~ : 
   // the block over them (reaching over the page shown a while), the tree's: its ground and the rail (dock_node)
   v.box(fn(b) {
     b.over(Is(true)) |> ignore
-    dock_node(b, side_at, fn(r) { rail_node(r, src, tips, rail_at) })
+    dock_node(b, side_at, fn(r) {
+      rail_node(r, src, tips, rail_at, glass=fn() { fold_goes.glass.value_at(fold_drawn_at(b)) })
+    })
   })
   |> ignore
   // The rail's closed look follows the block's target, at the cause of the change.
@@ -772,8 +767,6 @@ pub fn pane_view(v : @view.View, src : Source, ready~ : (Page) -> Bool, most~ : 
       None => false
     }
   }, fn(bar) { wide.closed.set(bar) })
-  // 更新 where the closed bar's start leaves room for it (pane_update_node)
-  v.show(at_once=true, fn() { pane_update_shows(src, v) }, fn(o) { pane_update_node(o, src, tips) })
   // the sidebar made once, the tree's, over the block where it lays its sidebar out (side_node)
   v.box(fn(sides) {
     sides.over(Is(true)) |> ignore
@@ -1021,51 +1014,14 @@ fn fold_held_at(t : Double, f : FoldLook) -> (Double, Double, Double) {
 }
 
 ///|
-/// Whether 更新 shows off the tape with the sidebar closed, where its first row is not shown, in the workspace in view, a
-/// window as wide as node `n` has it: an update offered (update_shown), the block the closed bar, not shown a while.
-fn pane_update_shows(src : Source, n : @view.View) -> Bool {
-  match @sfbase.workspace_in_view(src).0 {
-    Some(w) => {
-      let r = pane_room(src, w, n.window_w())
-      !r.gated && update_shown() && r.bar && !r.peek
-    }
-    None => false
-  }
-}
-
-///|
-/// 更新 off the tape with the sidebar closed (pane_update_shows) in node `o`, over all of the window: where the bar's
-/// start leaves room for it, past the rail (update_closed_in; past the window's buttons where they are in the app's top
-/// row, update_closed_inset), update_top under the system's bars over the window (a phone's status bar, which take what
-/// is pressed under them); its tip in `tips`.
-fn pane_update_node(o : @view.View, src : Source, tips : @sf.TipLayer) -> Unit {
-  o
-  .over(Is(true))
-  .padding(By(fn() {
-    let top = match @sfbase.workspace_in_view(src).0 {
-      Some(w) => pane_room(src, w, o.window_w()).top
-      None => 0.0
-    }
-    let left = if @ui.window_inset_now() { update_closed_inset } else { update_closed_in }
-    (left, top + update_top, 0.0, 0.0)
-  }))
-  |> ignore
-  // (in a row: as wide as the key, its tip and its press on it alone)
-  o.box(fn(row) {
-    row.row(Is(true)) |> ignore
-    update_key_of(row, src, tips)
-  })
-  |> ignore
-}
-
-///|
 /// Where the rail off the tape is drawn as node `n` (over all of the window) is drawn: where the block's move has got
 /// then (fold_along at what `n` is drawn at), in the workspace in view.
 fn pane_rail_at(src : Source, n : @view.View) -> RailAt {
   match @sfbase.workspace_in_view(src).0 {
     Some(w) => {
       let (r, now) = fold_target(src, w, n.window_w())
-      rail_at_fold(r.bar, fold_along(fold_drawn_at(n), now))
+      let f = fold_along(fold_drawn_at(n), now)
+      rail_at_fold(r.bar, f)
     }
     None => rail_at_tape(dock_ground(false))
   }

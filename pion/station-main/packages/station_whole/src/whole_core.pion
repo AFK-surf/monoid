@@ -423,8 +423,19 @@ pub struct WholeCore {
   pub mut started_at_ms : Int64
   pub mut ready : Bool
   pub mut shut_down : Bool
+  pub mut on_read_only_handover_change : Option[(Bool) -> Unit]
   pending_job_notices : Array[(String, String)]
   job_notify_ready : Array[Bool]
+}
+
+/// Synchronously updates `self.api.read_only_handover` and notifies any registered listener
+/// (e.g. `ConnectsOsRuntime::set_read_only_handover`).
+pub fn WholeCore::set_read_only_handover(self : WholeCore, enabled : Bool) -> Unit {
+  self.api.read_only_handover = enabled
+  match self.on_read_only_handover_change {
+    Some(cb) => cb(enabled)
+    None => ()
+  }
 }
 
 fn build_rig_for_core(
@@ -708,6 +719,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
     started_at_ms: clock_ms(),
     ready: false,
     shut_down: false,
+    on_read_only_handover_change: None,
     pending_job_notices: [],
     job_notify_ready: [false],
   }
@@ -724,7 +736,7 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   while self.pending_job_notices.length() > 0 {
     let _ = self.pending_job_notices.pop()
   }
-  self.api.read_only_handover = true
+  self.set_read_only_handover(true)
   match self.config_file {
     Some(cfg_file) => cfg_file.unwatch()
     None => ()
@@ -736,6 +748,7 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   self.agents.on_thread_entry = None
   self.agents.on_thread_change = None
   self.agents.on_external_post = None
+  self.agents.on_external_post_async = None
   self.agents.on_platform_download = None
   self.agents.on_resolve_slack_connect = None
   self.agents.on_slack_api = None
@@ -944,6 +957,7 @@ pub fn WholeCore::init_pre_handover(
     started_at_ms: live_clock(),
     ready: false,
     shut_down: false,
+    on_read_only_handover_change: None,
     pending_job_notices: pending_job_notices,
     job_notify_ready: job_notify_ready,
   }
@@ -1146,6 +1160,7 @@ pub fn WholeCore::open_after_predecessor_gone(
   wait_ms : Int = 5000,
   now_ms : Int64 = 0L,
 ) -> Result[Unit, String] {
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   match self.store.open_primary_after_predecessor_gone(
     predecessor_gone,
@@ -1217,7 +1232,7 @@ pub fn WholeCore::open_after_predecessor_gone(
   // Note: `job_notify_ready` stays `false` until the daemon finishes live runner adoption,
   // orphan open-turn recovery, and carried prompt restoration, then calls `release_job_notices()`.
   self.rig.grants.reload()
-  self.api.read_only_handover = false
+  self.set_read_only_handover(false)
   self.ready = true
   Ok(())
 }
@@ -1238,6 +1253,7 @@ pub fn WholeCore::handle_peer_rpc(
   if peer_station.length() == 0 || workspace.length() == 0 {
     return Err("unauthenticated peer or missing workspace")
   }
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
 
   // MixedRig isolation boundary: rig workspaces can NEVER invoke full-station RPCs.
@@ -1427,6 +1443,7 @@ pub fn WholeCore::handle_peer_http(
   now_ms : Int64,
   later_to : Option[(station_http::HttpResponse) -> Unit] = None,
 ) -> station_http::HandlerAction {
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   self.api.handle_authenticated_api(self.store, self.agents, peer, method, path, headers, body, eff_now, later_to=later_to)
 }
@@ -1487,6 +1504,7 @@ pub fn WholeCore::handle_mcp_http_or_defer(
       },
     )
   }
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   let vdeps = VaultMcpDeps::{
     lock_of: self.api.hooks.lock_of,
@@ -1546,6 +1564,7 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   if self.shut_down {
     return
   }
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   self.rig.grants.tick()
   let _ = self.store.vault_grants.purge_expired(eff_now / 1000L)
@@ -1572,6 +1591,15 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
       },
     )
   }
+  let _ = self.api.events.flush_host(
+    eff_now,
+    fn() -> Option[base_codec::Json] {
+      match (self.api.admin.host.host_sample)(station_api::Lang::En) {
+        Ok(v) => Some(v)
+        Err(_) => None
+      }
+    },
+  )
 }
 
 /// Export a complete handover snapshot (all idempotency `kept_sends` without row cap, active
@@ -1580,6 +1608,7 @@ pub fn WholeCore::export_handover(
   self : WholeCore,
   now_ms : Int64,
 ) -> Result[WholeHandoverSnapshot, String] {
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   let _ = match self.store.require_open() {
     Ok(s) => s
@@ -1623,7 +1652,7 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   while self.pending_job_notices.length() > 0 {
     let _ = self.pending_job_notices.pop()
   }
-  self.api.read_only_handover = true
+  self.set_read_only_handover(true)
   match self.config_file {
     Some(cfg_file) => cfg_file.unwatch()
     None => ()
@@ -1635,6 +1664,7 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   self.agents.on_thread_entry = None
   self.agents.on_thread_change = None
   self.agents.on_external_post = None
+  self.agents.on_external_post_async = None
   self.agents.on_platform_download = None
   self.agents.on_resolve_slack_connect = None
   self.agents.on_slack_api = None

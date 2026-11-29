@@ -114,10 +114,7 @@ fn viewer_to_readops_json(v : station_api::Viewer) -> base_codec::Json {
 }
 
 fn lang_to_readops_str(l : station_api::Lang) -> String {
-  match l {
-    station_api::Lang::En => "en"
-    station_api::Lang::Zh => "zh"
-  }
+  l.installer_code()
 }
 
 fn ro_parse_i64_param(req : station_api::ApiRequest, name : String) -> Result[Option[Int64], station_api::ApiError] {
@@ -240,7 +237,7 @@ fn ro_poster_hash(file_path : String) -> String {
   crypto::sha256_hex(file_path.to_bytes()).slice(0, 32)
 }
 
-let SESSION_FILE_STREAMED_MAX : Int64 = 8L * 1024L * 1024L
+pub let SESSION_FILE_STREAMED_MAX : Int64 = 8L * 1024L * 1024L
 
 fn ro_ascii_lower(s : String) -> String {
   let b = s.to_bytes()
@@ -1352,16 +1349,11 @@ pub fn ReadOpsPort::production(
       if h_from.is_some() != h_to.is_some() {
         return Err(station_api::ApiError::new(400, "history range needs both bounds"))
       }
-      let usage_words = match req.lang {
-        station_api::Lang::Zh => base_codec::json_obj([
-          ("untitled", base_codec::json_str("未命名")),
-          ("directMessage", base_codec::json_str("私聊")),
-        ])
-        station_api::Lang::En => base_codec::json_obj([
-          ("untitled", base_codec::json_str("Untitled")),
-          ("directMessage", base_codec::json_str("Direct message")),
-        ])
-      }
+      let ops_lang = api_lang_to_ops(req.lang)
+      let usage_words = base_codec::json_obj([
+        ("untitled", base_codec::json_str(station_ops::tr(ops_lang, "station.chat.untitled"))),
+        ("directMessage", base_codec::json_str(station_ops::tr(ops_lang, "station.chat.directMessage"))),
+      ])
       let args_fields : Array[(String, base_codec::Json)] = [
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
         ("from", base_codec::json_str(from_ms.to_string())),
@@ -2253,11 +2245,27 @@ pub struct SessionArchiveExtractSpec {
   pub length : Int64
 }
 
+pub struct SessionDeferredSpec {
+  pub session : String
+  pub base_name : String
+  pub file_path : String
+  pub mime : String
+  pub act : String
+  pub want_thumb : Bool
+  pub poster_only : Bool
+  pub is_parts : Bool
+  pub offset : Int64
+  pub length : Int64
+  pub def : DeferredSessionFile
+  pub archive_fallback : Option[SessionArchiveExtractSpec]
+}
+
 pub enum SessionFilePlan {
   NotMatched
   ImmediateError(station_http::HttpResponse)
   StreamFile(SessionFileStreamSpec)
   ExtractArchive(SessionArchiveExtractSpec)
+  FetchDeferred(SessionDeferredSpec)
 }
 
 pub fn plan_daemon_session_file(
@@ -2267,6 +2275,7 @@ pub fn plan_daemon_session_file(
   agents : WholeAgents,
   port : WholeApiRuntimePort,
   stream_sid : Int64,
+  deferred_lookup~ : Option[(String, String) -> Option[DeferredSessionFile]] = None,
 ) -> SessionFilePlan {
   if http_req.method != "GET" {
     return SessionFilePlan::NotMatched
@@ -2277,7 +2286,7 @@ pub fn plan_daemon_session_file(
   }
   let key = station_api::segment_decode(segs[1])
   let act = station_api::segment_decode(segs[2])
-  if act != "files" && act != "parts" && act != "open" {
+  if act != "files" && act != "parts" && act != "open" && act != "poster" {
     return SessionFilePlan::NotMatched
   }
   if !station_api::session_seen(seen_store, viewer, key) {
@@ -2326,10 +2335,7 @@ pub fn plan_daemon_session_file(
     })
   }
 
-  // `files` or `parts`
-  if act == "files" && (http_req.query_get("thumb") == Some("1") || http_req.query_get("thumb") == Some("2")) {
-    return SessionFilePlan::NotMatched
-  }
+  // `files`, `parts`, or `poster`
   let ws_info = match (ro.session_workspace)(key) {
     Ok(Some(info)) => info
     _ => return SessionFilePlan::NotMatched
@@ -2341,10 +2347,10 @@ pub fn plan_daemon_session_file(
   }
   let mime = ro_mime_of(file_path)
   let base_name = nodepath::basename(fs.sep, file_path)
-  match (fs.stat)(file_path) {
+  let on_disk = match (fs.stat)(file_path) {
     Some(st) => {
       if st.is_file() {
-        if act == "files" && st.size > SESSION_FILE_STREAMED_MAX {
+        if act == "files" && http_req.query_get("thumb") != Some("1") && http_req.query_get("thumb") != Some("2") && st.size > SESSION_FILE_STREAMED_MAX {
           return SessionFilePlan::StreamFile(SessionFileStreamSpec::{
             path: file_path,
             total_size: st.size,
@@ -2355,16 +2361,47 @@ pub fn plan_daemon_session_file(
             unlink_on_done: false,
           })
         }
-        return SessionFilePlan::NotMatched
+        true
+      } else {
+        false
       }
     }
-    None => ()
+    None => false
   }
-  // Not on disk: check `<room>/workspace.tar.zst` for async `tar.file` extraction via `EdgeMuxHub`.
-  let room = nodepath::dirname(fs.sep, ro_strip_trailing_sep(ws_info.workspace, fs.sep))
-  let archive_path = nodepath::join(fs.sep, [room, "workspace.tar.zst"])
-  if !(fs.exists)(archive_path) {
+  if on_disk {
     return SessionFilePlan::NotMatched
+  }
+  if act == "poster" {
+    if !ro_is_video_name(base_name) {
+      return SessionFilePlan::NotMatched
+    }
+    let clean_uploads = ro_strip_trailing_sep(nodepath::join(fs.sep, [ws_info.workspace, "uploads"]), fs.sep)
+    let clean_upload_path = nodepath::join(fs.sep, [clean_uploads, base_name])
+    let poster_path = nodepath::join(fs.sep, [agents.config.data_dir, "thumbs", ro_poster_hash(clean_upload_path) + ".poster.jpg"])
+    match (fs.stat)(poster_path) {
+      Some(pst) => if pst.is_file() { return SessionFilePlan::NotMatched }
+      None => ()
+    }
+    match deferred_lookup {
+      Some(lookup) => match lookup(key, base_name) {
+        Some(def) if def.thumb_url.is_some() => return SessionFilePlan::FetchDeferred(SessionDeferredSpec::{
+          session: key,
+          base_name: base_name,
+          file_path: file_path,
+          mime: mime,
+          act: act,
+          want_thumb: true,
+          poster_only: true,
+          is_parts: false,
+          offset: 0L,
+          length: 0L,
+          def: def,
+          archive_fallback: None,
+        })
+        _ => return SessionFilePlan::NotMatched
+      }
+      None => return SessionFilePlan::NotMatched
+    }
   }
   let mut part_off : Int64 = 0L
   let mut part_len : Int64 = 8L * 1024L * 1024L
@@ -2381,18 +2418,56 @@ pub fn plan_daemon_session_file(
       Err(_) => return SessionFilePlan::ImmediateError(station_api::json_error(400, "invalid offset or length"))
     }
   }
-  let tmp_dir = nodepath::join(fs.sep, [agents.config.data_dir, "tmp"])
-  let _ = (fs.mkdir_p)(tmp_dir)
-  let out_path = nodepath::join(fs.sep, [tmp_dir, "tar-extract-" + stream_sid.to_string() + "-" + (fs.now_ms)().to_string() + ".bin"])
-  SessionFilePlan::ExtractArchive(SessionArchiveExtractSpec::{
-    archive_path: archive_path,
-    wanted: ["uploads", base_name],
-    out_path: out_path,
-    content_type: mime,
-    is_parts: act == "parts",
-    offset: part_off,
-    length: part_len,
-  })
+  let room = nodepath::dirname(fs.sep, ro_strip_trailing_sep(ws_info.workspace, fs.sep))
+  let archive_path = nodepath::join(fs.sep, [room, "workspace.tar.zst"])
+  let archive_fallback : Option[SessionArchiveExtractSpec] = if (fs.exists)(archive_path) {
+    let tmp_dir = nodepath::join(fs.sep, [agents.config.data_dir, "tmp"])
+    let _ = (fs.mkdir_p)(tmp_dir)
+    let out_path = nodepath::join(fs.sep, [tmp_dir, "tar-extract-" + stream_sid.to_string() + "-" + (fs.now_ms)().to_string() + ".bin"])
+    Some(SessionArchiveExtractSpec::{
+      archive_path: archive_path,
+      wanted: ["uploads", base_name],
+      out_path: out_path,
+      content_type: mime,
+      is_parts: act == "parts",
+      offset: part_off,
+      length: part_len,
+    })
+  } else {
+    None
+  }
+  // Check `deferred_files` FIRST (before falling back to `workspace.tar.zst` archive extraction)
+  // so unfetched attachments on archived sessions download on demand and >8 MiB files stream directly.
+  match deferred_lookup {
+    Some(lookup) => match lookup(key, base_name) {
+      Some(def) => {
+        let want_thumb = act == "files" && http_req.query_get("thumb") == Some("1") && def.thumb_url.is_some()
+        return SessionFilePlan::FetchDeferred(SessionDeferredSpec::{
+          session: key,
+          base_name: base_name,
+          file_path: file_path,
+          mime: mime,
+          act: act,
+          want_thumb: want_thumb,
+          poster_only: false,
+          is_parts: act == "parts",
+          offset: part_off,
+          length: part_len,
+          def: def,
+          archive_fallback: archive_fallback,
+        })
+      }
+      None => ()
+    }
+    None => ()
+  }
+  if act == "files" && (http_req.query_get("thumb") == Some("1") || http_req.query_get("thumb") == Some("2")) {
+    return SessionFilePlan::NotMatched
+  }
+  match archive_fallback {
+    Some(aspec) => SessionFilePlan::ExtractArchive(aspec)
+    None => SessionFilePlan::NotMatched
+  }
 }
 
 fn binary_http_bounded_file(
@@ -5212,9 +5287,240 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     "session_history",
     base_codec::json_obj([("chat", base_codec::json_str("https://app.still.fail/o/ws-main/st-remote-99/chat:s-main"))]),
   )
-  if !sh_xst.is_error || !wa3_reply_str(sh_xst).contains("cross-station") {
+  if !sh_xst.is_error || (!wa3_reply_str(sh_xst).contains("other stations cannot be reached") && !wa3_reply_str(sh_xst).contains("cross-station")) {
     return Err("wa3 session_history cross-station must fail explicitly: " + wa3_reply_str(sh_xst))
   }
+
+  // 15a-b2a. Wave B2a real-SQLite E2E: `chat_create(for="me")` idempotency, `chat_configure`
+  // (`?history=` stripping, `for="me"`/`for="person"` preserving `opened_chats.key`, cycle guard,
+  // `preset` refusal, `project_locked` guard), and `chat_archive` (self-archive refusal + idempotency).
+  let b2a_preset_err = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("me")),
+      ("key", base_codec::json_str("b2a-preset")),
+      ("text", base_codec::json_str("hello")),
+      ("preset", base_codec::json_str("architect")),
+    ]),
+  )
+  if !b2a_preset_err.is_error || !wa3_reply_str(b2a_preset_err).contains("preset") {
+    return Err("b2a chat_create preset must fail explicitly: " + wa3_reply_str(b2a_preset_err))
+  }
+  let b2a_c1 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("me")),
+      ("key", base_codec::json_str("b2a-k1")),
+      ("title", base_codec::json_str("B2a Worker")),
+      ("text", base_codec::json_str("do work")),
+    ]),
+  )
+  if b2a_c1.is_error || !wa3_reply_str(b2a_c1).contains("You lead it") {
+    return Err("b2a chat_create failed: " + wa3_reply_str(b2a_c1))
+  }
+  let b2a_c1_again = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("me")),
+      ("key", base_codec::json_str("b2a-k1")),
+      ("text", base_codec::json_str("do work")),
+    ]),
+  )
+  if b2a_c1_again.is_error || !wa3_reply_str(b2a_c1_again).contains("This key already opened") {
+    return Err("b2a chat_create idempotent hit failed: " + wa3_reply_str(b2a_c1_again))
+  }
+  let b2a_child = match st.db.first(
+    "SELECT child FROM opened_chats WHERE parent_station = '' AND parent = 's-main' AND key = 'b2a-k1' LIMIT 1",
+    [],
+  ) {
+    Ok(Some(r)) => match r.get("child") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    _ => ""
+  }
+  if b2a_child.length() == 0 {
+    return Err("b2a chat_create did not persist opened_chats row")
+  }
+  // Non-chat surface refusal (`s-main` is on Slack surface):
+  let b2a_nonchat = (wa3_handlers.chat)(
+    b2a_child,
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str("s-main")),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if !b2a_nonchat.is_error || !wa3_reply_str(b2a_nonchat).contains("only still.fail chats") {
+    return Err("b2a non-chat lead refusal failed: " + wa3_reply_str(b2a_nonchat))
+  }
+  // Open a second still.fail chat (`for="person"`), have it adopt `b2a_child`, then verify `b2a_child` cannot lead it back (cycle detection).
+  let b2a_c2 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("person")),
+      ("key", base_codec::json_str("b2a-k2")),
+      ("title", base_codec::json_str("B2a Leader 2")),
+      ("text", base_codec::json_str("peer chat")),
+    ]),
+  )
+  if b2a_c2.is_error {
+    return Err("b2a chat_create k2 failed: " + wa3_reply_str(b2a_c2))
+  }
+  let b2a_leader2 = match st.db.first(
+    "SELECT child FROM opened_chats WHERE parent_station = '' AND parent = 's-main' AND key = 'b2a-k2' LIMIT 1",
+    [],
+  ) {
+    Ok(Some(r)) => match r.get("child") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    _ => ""
+  }
+  let b2a_adopt2 = (wa3_handlers.chat)(
+    b2a_leader2,
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_child)),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if b2a_adopt2.is_error {
+    return Err("b2a adopt2 failed: " + wa3_reply_str(b2a_adopt2))
+  }
+  let b2a_cyc = (wa3_handlers.chat)(
+    b2a_child,
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_leader2)),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if !b2a_cyc.is_error || !wa3_reply_str(b2a_cyc).contains("already leads") {
+    return Err("b2a cycle detection failed: " + wa3_reply_str(b2a_cyc))
+  }
+  // `for="person"` then `for="me"` via local `/o/` link with `?history=s-main` MUST target `b2a_child` and preserve `key = 'b2a-k1'`.
+  let b2a_child_link_q = "https://app.still.fail/o/ws-main/st-smoke-local/" + b2a_child + "?history=s-main&entry=1"
+  let b2a_to_person = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_child_link_q)),
+      ("for", base_codec::json_str("person")),
+    ]),
+  )
+  if b2a_to_person.is_error || !wa3_reply_str(b2a_to_person).contains(b2a_child) {
+    return Err("b2a chat_configure for=person with ?history= failed: " + wa3_reply_str(b2a_to_person))
+  }
+  let b2a_to_me = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_child_link_q)),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if b2a_to_me.is_error {
+    return Err("b2a chat_configure for=me re-adopt failed: " + wa3_reply_str(b2a_to_me))
+  }
+  let b2a_preserved_key = match st.db.first(
+    "SELECT key, led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+    [base_codec::json_str(b2a_child)],
+  ) {
+    Ok(Some(r)) => match r.get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    _ => ""
+  }
+  if b2a_preserved_key != "b2a-k1" {
+    return Err("b2a chat_configure clobbered opened_chats.key: " + b2a_preserved_key)
+  }
+  // `chat_archive` self-archive refusal + `?history=` stripping + idempotent second archive.
+  let b2a_arch_self = (wa3_handlers.chat)(
+    b2a_child,
+    "chat_archive",
+    base_codec::json_obj([("chat", base_codec::json_str(b2a_child))]),
+  )
+  if !b2a_arch_self.is_error || !wa3_reply_str(b2a_arch_self).contains("not your own") {
+    return Err("b2a chat_archive must refuse own chat: " + wa3_reply_str(b2a_arch_self))
+  }
+  let b2a_arch_1 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_archive",
+    base_codec::json_obj([("chat", base_codec::json_str(b2a_child_link_q))]),
+  )
+  if b2a_arch_1.is_error {
+    return Err("b2a chat_archive failed: " + wa3_reply_str(b2a_arch_1))
+  }
+  let b2a_arch_2 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_archive",
+    base_codec::json_obj([("chat", base_codec::json_str(b2a_child))]),
+  )
+  if b2a_arch_2.is_error || !wa3_reply_str(b2a_arch_2).contains("Already archived") {
+    return Err("b2a chat_archive idempotent check failed: " + wa3_reply_str(b2a_arch_2))
+  }
+  // R3 P1-3: `project_locked` MUST refuse BOTH `project` and `tags` modifications!
+  let b2a_main_tid = match session_home_or_latest_thread(st, "s-main") {
+    Ok((id, _, _, _, _)) => id
+    Err(e) => return Err("b2a s-main tid lookup failed: " + e)
+  }
+  let _ = st.update_thread_metadata(b2a_main_tid, None, Some("LockedProj"), Some(true), None)
+  let b2a_lock_p = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([("project", base_codec::json_str(""))]),
+  )
+  if !b2a_lock_p.is_error || !wa3_reply_str(b2a_lock_p).contains("locked") {
+    return Err("b2a project_locked must reject project change: " + wa3_reply_str(b2a_lock_p))
+  }
+  let b2a_lock_t = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([("tags", base_codec::json_arr([base_codec::json_str("t1")]))]),
+  )
+  if !b2a_lock_t.is_error || !wa3_reply_str(b2a_lock_t).contains("locked") {
+    return Err("b2a project_locked must reject tags change: " + wa3_reply_str(b2a_lock_t))
+  }
+  let _ = st.update_thread_metadata(b2a_main_tid, None, None, Some(false), None)
+  // R3 P1-4: Newly created empty project in `PROJECTS.jsonl` MUST be accepted by `chat_configure`!
+  let b2a_fs = agents.jobs.fs
+  let b2a_agent_home = nodepath::join(b2a_fs.sep, [agents.config.data_dir, "agent-home-b2a"])
+  agents.agent_home_override = Some(b2a_agent_home)
+  let b2a_pjsonl = match workspace_projects_jsonl_path(b2a_agent_home, "ws-main", "ws-main", b2a_fs.sep) {
+    Ok(p) => p
+    Err(e) => return Err("b2a workspace_projects_jsonl_path failed: " + e)
+  }
+  let _ = (b2a_fs.mkdir_p)(nodepath::dirname(b2a_fs.sep, b2a_pjsonl))
+  let _ = (b2a_fs.write_file)(
+    b2a_pjsonl,
+    "{\"name\":\"FreshEmptyProj\",\"note\":\"\",\"noteAt\":0,\"refs\":[],\"refsAt\":0,\"refAts\":{},\"updatedAt\":1700000000000}\n",
+  )
+  let b2a_jsonl_ok = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([("project", base_codec::json_str("FreshEmptyProj"))]),
+  )
+  if b2a_jsonl_ok.is_error || !wa3_reply_str(b2a_jsonl_ok).contains("FreshEmptyProj") {
+    return Err("b2a PROJECTS.jsonl empty project classify failed: " + wa3_reply_str(b2a_jsonl_ok))
+  }
+  // R3 P1-6: `clearRemoteMirror` hook fires when leadership transfers away from a remote `parent_station`!
+  let mirror_cleared : Array[String] = []
+  agents.on_clear_remote_mirror = Some(fn(pst : String, mws : String, mchild : String) -> Unit {
+    mirror_cleared.push(pst + "|" + mws + "|" + mchild)
+  })
+  let _ = st.db.run(
+    "UPDATE opened_chats SET parent_station = 'st-old-leader', parent = 's-old', led = 1 WHERE child_station = '' AND child = ?1",
+    [base_codec::json_str(b2a_leader2)],
+  )
+  let b2a_takeover = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_leader2)),
+      ("for", base_codec::json_str("person")),
+    ]),
+  )
+  if b2a_takeover.is_error || mirror_cleared.length() != 1 || mirror_cleared[0] != "st-old-leader|ws-main|" + b2a_leader2 {
+    return Err("b2a clearRemoteMirror hook did not fire: " + wa3_reply_str(b2a_takeover))
+  }
+  agents.on_clear_remote_mirror = None
 
   // 15b. Dual-workspace `slack_api` / `feishu_api` isolation, `save_files` refusal, `thread_of_message` write guard & ledger.
   agents.on_resolve_slack_connect = Some(fn(cws : String, via : Option[String], bot : Option[String], _rt : Option[String]) -> Result[(String, String), String] {

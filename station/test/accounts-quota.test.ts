@@ -712,6 +712,14 @@ describe("allowances and renewing", { concurrency: true }, () => {
     const zero = codexQuota({ rateLimits: { credits: { hasCredits: false, unlimited: false, balance: "0" } }, rateLimitResetCredits: { availableCount: 0 } });
     assert.equal(zero.resetCount, 0);
     assert.equal(zero.credits!.balance, "0");
+
+    // Overage / spend-control blocks mark `hasCredits: false` while retaining `balance` for display.
+    const overageCapped = codexQuota({ rateLimits: { credits: { hasCredits: true, unlimited: false, overage_limit_reached: true, balance: "60822.82" } } });
+    assert.deepEqual(overageCapped.credits, { hasCredits: false, unlimited: false, balance: "60822.82" });
+    const spendCapped = codexQuota({ rateLimits: { spendControlReached: true, credits: { hasCredits: true, unlimited: false, balance: "60822.82" } } });
+    assert.equal(spendCapped.credits!.hasCredits, false);
+    const depletedType = codexQuota({ rateLimits: { rateLimitReachedType: "workspace_owner_credits_depleted", credits: { hasCredits: true, unlimited: false, balance: "60822.82" } } });
+    assert.equal(depletedType.credits!.hasCredits, false);
   });
 
   test("available Codex reset credits retain each known expiry", () => {

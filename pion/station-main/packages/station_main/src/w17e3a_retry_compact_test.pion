@@ -395,7 +395,7 @@ test "w17e3a-r3: Codex turn/started compaction correlation, PendingCompaction li
   let en_empty = station_ops::tr(station_ops::station_lang(), "station.context.empty")
   let _ = station_ops::set_station_lang(Some("zh"))
   let zh_empty = station_ops::tr(station_ops::station_lang(), "station.context.empty")
-  let _ = station_ops::set_station_lang(match prev_lang { station_ops::Lang::En => Some("en"); station_ops::Lang::Zh => Some("zh") })
+  let _ = station_ops::set_station_lang(Some(station_ops::lang_code(prev_lang)))
   if en_empty == zh_empty || en_empty.length() == 0 || zh_empty.length() == 0 {
     panic("station_ops::station_lang must switch between distinct en/zh strings")
   }
@@ -558,7 +558,7 @@ test "w17e3a-r3: Codex turn/started compaction correlation, PendingCompaction li
   let _ = stop_actor.submit_input("drop-p", handed=[(701L, 30L, false)])
   stop_actor.push_queue_with_meta(
     station_sessions::ActorWork::InternalPrompt("keep-int"),
-    station_sessions::WorkDeliveryMeta::{ handed: [(701L, 31L, true)], carried_id: Some("cid-int") },
+    station_sessions::WorkDeliveryMeta::{ handed: [(701L, 31L, true)], carried_id: Some("cid-int"), extra_carried_ids: [] },
   )
   let sres = stop_actor.stop_with_pending(true, false)
   if sres.cleared_queued != 1
@@ -807,11 +807,11 @@ test "w17e3a-failed-detail-normalization: runner start/socket failures become re
     ("auth: token expired", false),
     ("quota: limit reached", false),
     ("refused: live policy revoked or drifted before prompt", false),
-    ("blocked: safety", false),
-    ("denied: forbidden", false),
-    ("rate_limit: 429", false),
+    ("blocked: safety", true),
+    ("denied: forbidden", true),
+    ("rate_limit: 429", true),
     ("overloaded: 529", false),
-    ("context: too long", false),
+    ("context: too long", true),
   ]
   for i in 0..<preserved.length() {
     let (d, want_retryable) = preserved[i]
@@ -878,8 +878,10 @@ test "w17e3a-read-beats-write-delivery-commit: agent turn result settles in-flig
       adopted_db_initialized: false,
       phase: LiveRunnerPhase::Exited,
       pending_prompt: None,
+      pending_prompt_raw: None,
       pending_prompt_meta: None,
       pending_steers: [],
+      pending_steer_raws: [],
       pending_steer_metas: [],
       runtime_session_id: None,
       current_turn_id: Some("turn-1"),
@@ -892,8 +894,18 @@ test "w17e3a-read-beats-write-delivery-commit: agent turn result settles in-flig
       agy_tracker: station_drivers::AgyStateTracker::new("", None),
       claude_turn: parse_claude::Turn::new(),
       codex_live: parse_codex::Live::new(),
+      cursor_live: default_cursor_live(),
+      dsh_live: default_dsh_live(),
+      pi_live: default_pi_live(),
+      pi_last_error: None,
+      pi_last_usage: None,
       mcp_config_json: None,
       codex_thread_params_json: None,
+      setup_json: None,
+      opening_meta_json: None,
+      bridge_prompt_acked: true,
+      inflight_steers: Map::new(),
+      open_resumed_id: None,
       cwd: "/tmp",
       rx_chunks: [],
       rx_total_bytes: 0,

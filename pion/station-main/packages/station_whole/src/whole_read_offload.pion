@@ -287,6 +287,7 @@ pub struct ReadWorker {
   data_dir : String
   sep : String
   mut db : Option[sql_db::Db]
+  mut ckpt_db : Option[sql_db::Db]
   mut gen : Int
   mut state : readops_core::ReaderState
 }
@@ -297,8 +298,27 @@ pub fn ReadWorker::new(db_path : String, data_dir : String, sep : String) -> Rea
     data_dir: data_dir,
     sep: sep,
     db: None,
+    ckpt_db: None,
     gen: 0,
     state: readops_core::ReaderState::new(builders_core::ShellClient::new(), sep),
+  }
+}
+
+fn ReadWorker::reset_for_gen(self : ReadWorker, opened : Int) -> Unit {
+  if self.gen != opened {
+    match self.db {
+      Some(old) => old.close()
+      None => ()
+    }
+    self.db = None
+    match self.ckpt_db {
+      Some(old) => old.close()
+      None => ()
+    }
+    self.ckpt_db = None
+    self.gen = opened
+    // A store opened anew may be another database: what the readers cached of the old one goes.
+    self.state = readops_core::ReaderState::new(builders_core::ShellClient::new(), self.sep)
   }
 }
 
@@ -306,12 +326,8 @@ fn ReadWorker::connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db,
   if opened <= 0 {
     return Err("the station's store is not open yet")
   }
-  if self.gen != opened {
-    match self.db {
-      Some(old) => old.close()
-      None => ()
-    }
-    self.db = None
+  self.reset_for_gen(opened)
+  if self.db.is_none() {
     let db = match sql_db::Db::attach(self.db_path, wait_ms=5000) {
       Ok(d) => d
       Err(e) => return Err("a read worker could not open the store: " + e.message)
@@ -324,9 +340,6 @@ fn ReadWorker::connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db,
       }
     }
     self.db = Some(db)
-    self.gen = opened
-    // A store opened anew may be another database: what the readers cached of the old one goes.
-    self.state = readops_core::ReaderState::new(builders_core::ShellClient::new(), self.sep)
   }
   match self.db {
     Some(d) => Ok(d)
@@ -334,21 +347,89 @@ fn ReadWorker::connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db,
   }
 }
 
-/// Runs one offloaded read (`name`, `ask_text`) and answers its envelope (`o…`, `p…`, `e…`).
+fn ReadWorker::checkpoint_connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db, String] {
+  if opened <= 0 {
+    return Err("the station's store is not open yet")
+  }
+  self.reset_for_gen(opened)
+  if self.ckpt_db.is_none() {
+    match sql_db::Db::attach(self.db_path, wait_ms=0) {
+      Ok(d) => self.ckpt_db = Some(d)
+      Err(e) => return Err("a read worker could not open the store for checkpoint: " + e.message)
+    }
+  }
+  match self.ckpt_db {
+    Some(d) => Ok(d)
+    None => Err("the station's store is not open yet")
+  }
+}
+
+/// Runs one offloaded read (`name`, `ask_text`) or hard `TRUNCATE` WAL checkpoint (`"wal_checkpoint"`)
+/// matching `reader_data::Reader::checkpoint(hard=true)` (`busy_timeout=1000` -> `PRAGMA wal_checkpoint(TRUNCATE)`
+/// -> restore `busy_timeout=0`, closing the connection if reset fails) and answers its envelope (`o…`, `p…`, `e…`).
 pub fn ReadWorker::run(self : ReadWorker, opened : Int, name : String, ask_text : String) -> String {
+  if name == "wal_checkpoint" {
+    return match self.checkpoint_connection(opened) {
+      Ok(db) => {
+        match db.exec("PRAGMA busy_timeout = 1000") {
+          Ok(_) => ()
+          Err(e) => return offload_error(station_api::ApiError::new(500, "wal_checkpoint busy_timeout failed: " + e.message))
+        }
+        let ckpt_res = db.all_ordered("PRAGMA wal_checkpoint(TRUNCATE)", [])
+        match db.exec("PRAGMA busy_timeout = 0") {
+          Ok(_) => ()
+          Err(_) => {
+            db.close()
+            self.ckpt_db = None
+          }
+        }
+        match ckpt_res {
+          Ok(rows) => if rows.length() == 0 {
+            "o{}"
+          } else {
+            "o" + base_codec::json_stringify(base_codec::json_obj(rows[0]))
+          }
+          Err(e) => offload_error(station_api::ApiError::new(500, "wal_checkpoint(TRUNCATE) failed: " + e.message))
+        }
+      }
+      Err(msg) => offload_error(station_api::ApiError::new(503, msg))
+    }
+  }
   match self.connection(opened) {
     Ok(db) => run_offloaded_read(db, self.state, self.data_dir, self.sep, name, ask_text)
     Err(msg) => offload_error(station_api::ApiError::new(503, msg))
   }
 }
 
-/// Closes the worker's connection (its thread is ending).
+/// Closes the worker's connections (its thread is ending).
 pub fn ReadWorker::close(self : ReadWorker) -> Unit {
   match self.db {
     Some(d) => d.close()
     None => ()
   }
   self.db = None
+  match self.ckpt_db {
+    Some(d) => d.close()
+    None => ()
+  }
+  self.ckpt_db = None
+}
+
+/// Single-flight gate for background WAL checkpoints with a monotonic timeout fallback
+/// so a lost or wedged callback cannot permanently disable WAL truncation.
+pub fn wal_ckpt_can_start(
+  inflight : Bool,
+  started_ms : Int64,
+  now_ms : Int64,
+  timeout_ms : Int64,
+) -> Bool {
+  if !inflight {
+    return true
+  }
+  if started_ms <= 0L || timeout_ms <= 0L {
+    return false
+  }
+  now_ms - started_ms >= timeout_ms
 }
 
 /// What a worker answers for a job it did not run (`cancelled`, `timed out`), as an envelope.

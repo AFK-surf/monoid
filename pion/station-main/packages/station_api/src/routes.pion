@@ -248,7 +248,15 @@ pub fn handle_events_route(
         supports_live_rates: true,
         overview_patch: overview_patch,
       }
-      let opened = hub.open_stream(r.viewer, r.lang, opts)
+      let initial_host : Option[base_codec::Json] = if opts.host {
+        match (host.host_sample)(r.lang) {
+          Ok(v) => Some(v)
+          Err(_) => None
+        }
+      } else {
+        None
+      }
+      let opened = hub.open_stream(r.viewer, r.lang, opts, initial_host=initial_host)
       station_http::HandlerAction::UpgradeSse(opened.headers)
     }
   }

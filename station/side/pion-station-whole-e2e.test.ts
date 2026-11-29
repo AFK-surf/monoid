@@ -1539,10 +1539,12 @@ test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation
 
   const mcpCreate = await mcpCall(bearerToken, "chat_create", {
     key: "sess-from-mcp",
+    for: "person",
     title: "Created via MCP",
     text: "mcp-sentinel-phrase",
   });
   assert.equal(mcpCreate.status, 200, mcpCreate.body);
+  assert.notEqual(JSON.parse(mcpCreate.body).result?.isError, true, `chat_create failed: ${mcpCreate.body}`);
 
   const mcpList = await mcpCall(bearerToken, "chat_list", {});
   assert.equal(mcpList.status, 200, mcpList.body);
@@ -4908,19 +4910,18 @@ test("W17F-2: real-binary inbound peer RPCs (session.*, search.query, skill.read
   assert.ok(String(listed.result?.text ?? "").includes("W17F2 Peer Chat"), JSON.stringify(listed.result));
 
   // 3. `session.message`:
-  //    - spoofed `opened: true` from a non-parent session MUST be rejected
+  //    - spoofed `opened: true` from a non-parent session degrades cleanly to an ordinary letter
+  //      in `letters` + `letter_deliveries` and NEVER writes into `entries` (1:1 with TS `messages.ts:179`)
   //    - non-opened letter writes atomically into `letters` + `letter_deliveries` (NOT `entries`)
   //    - genuine `opened: true` from `leader-sess-1` (verified via `opened_chats`) writes into `entries`
-  await assert.rejects(
-    () => peerRpc(peerEp, stationId, meshAddr, ws, {
-      method: "session.message",
-      to: childKey,
-      session: "impostor-sess",
-      text: "Spoofed opened message",
-      opened: true,
-    }),
-    /not opened|denied|opened/i,
-  );
+  const spoofedRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.message",
+    to: childKey,
+    session: "impostor-sess",
+    text: "Spoofed opened message",
+    opened: true,
+  });
+  assert.equal(spoofedRes.result?.thread, createdThread);
   const sentLetter = await peerRpc(peerEp, stationId, meshAddr, ws, {
     method: "session.message",
     to: childKey,
@@ -4939,7 +4940,7 @@ test("W17F-2: real-binary inbound peer RPCs (session.*, search.query, skill.read
   });
   assert.equal(sentOpened.result?.thread, createdThread);
   // Verify `sessions.profile` is NOT hardcoded to "default", `opened_chats` records `(parent_station, parent, led=1)`,
-  // and `letters` + `letter_deliveries` received the non-opened letter
+  // and `letters` + `letter_deliveries` received both the degraded spoofed `opened: true` and the non-opened letter
   const dbCheck = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true });
   const createdSessionRow = dbCheck.prepare("SELECT profile FROM sessions WHERE key = ?").get(childKey) as { profile?: string } | undefined;
   assert.notEqual(createdSessionRow?.profile, "default", `session.create must never hardcode profile='default', got ${JSON.stringify(createdSessionRow)}`);
@@ -4951,14 +4952,24 @@ test("W17F-2: real-binary inbound peer RPCs (session.*, search.query, skill.read
   assert.equal(openedRow?.parent, "leader-sess-1");
   assert.equal(openedRow?.key, "w17f2-k1");
   assert.equal(openedRow?.led, 1);
+  const spoofedLetterRow = dbCheck.prepare("SELECT thread, n, text FROM letters WHERE text LIKE ?").get("%Spoofed opened message%") as { thread?: number; n?: number; text?: string } | undefined;
+  const spoofedDeliveryRow = spoofedLetterRow ? dbCheck.prepare("SELECT session FROM letter_deliveries WHERE thread = ? AND n = ?").get(spoofedLetterRow.thread!, spoofedLetterRow.n!) as { session?: string } | undefined : undefined;
+  const spoofedEntryRow = dbCheck.prepare("SELECT text FROM entries WHERE text LIKE ?").get("%Spoofed opened message%") as { text?: string } | undefined;
   const letterRow = dbCheck.prepare("SELECT thread, n, ts, text FROM letters WHERE text LIKE ?").get("%Peer letter via letters table%") as { thread?: number; n?: number; ts?: string; text?: string } | undefined;
   const deliveryRow = letterRow ? dbCheck.prepare("SELECT session FROM letter_deliveries WHERE thread = ? AND n = ?").get(letterRow.thread!, letterRow.n!) as { session?: string } | undefined : undefined;
   const wrongEntryRow = dbCheck.prepare("SELECT text FROM entries WHERE text LIKE ?").get("%Peer letter via letters table%") as { text?: string } | undefined;
+  const genuineOpenedRow = dbCheck.prepare("SELECT text FROM entries WHERE text LIKE ?").get("%Follow-up message from leader%") as { text?: string } | undefined;
   dbCheck.close();
+  assert.ok(spoofedLetterRow?.text?.includes("Spoofed opened message"), "spoofed opened:true must degrade into letters table");
+  assert.match(String(spoofedLetterRow?.text ?? ""), /^From impostor-sess:/, `spoofed opened:true must degrade to ordinary letter header: ${spoofedLetterRow?.text}`);
+  assert.equal(spoofedDeliveryRow?.session, childKey, "spoofed opened:true degraded letter must insert into letter_deliveries");
+  assert.equal(spoofedEntryRow, undefined, "spoofed opened:true must NEVER insert into entries table");
   assert.ok(letterRow?.text?.includes("Peer letter via letters table"), "non-opened session.message must insert into letters table");
   assert.ok(/^\d+\.\d{6}$/.test(String(letterRow?.ts ?? "")), `letters.ts must be 6-digit zero-padded: ${letterRow?.ts}`);
   assert.equal(deliveryRow?.session, childKey, "non-opened session.message must insert into letter_deliveries");
   assert.equal(wrongEntryRow, undefined, "non-opened session.message must NOT insert into entries table");
+  assert.ok(genuineOpenedRow?.text?.includes("Follow-up message from leader"), "genuine opener opened:true must insert into entries table");
+  assert.match(String(genuineOpenedRow?.text ?? ""), /^Led by Leader Chat:/, `genuine opener opened:true must carry Led by header: ${genuineOpenedRow?.text}`);
 
   // 4. `session.read` (`chat_read`)
   const readRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
@@ -5483,8 +5494,11 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
         }, 900);
         return;
       }
-      res.writeHead(404, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "not_found" }));
+      // Return 503 (transient unavailable) instead of 404 for unstubbed routes (such as the
+      // presence WebSocket upgrade), because `PresenceClient::on_http_error` treats 404 as
+      // permanent station removal from the workspace.
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unavailable" }));
     });
   });
   servers.push(mockCloud);
@@ -5916,7 +5930,7 @@ rl.on("line", (line) => {
   const wd = startWholeDaemon(bin, data);
   await until("w17e4a daemon ready", () => wd.messages.find((m) => m.ready === true));
   const meshAddr = await until("w17e4a mesh bound", () => wd.meshAddr());
-  const mcpMsg = await until("w17e4a mcp port announced", () => wd.messages.find((m) => typeof m.port === "number" && m.port > 0));
+  const mcpMsg = await until("w17e4a mcp port announced", () => wd.messages.find((m) => m.serving === "mcp" && typeof m.port === "number" && m.port > 0));
   const mcpPort = Number(mcpMsg.port);
 
   const jwtOwner = signMemberJwt({ ws, device: epOwner.id(), sub: "u-owner", email: "owner@example.com", name: "Owner", role: "owner" });

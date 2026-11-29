@@ -102,8 +102,16 @@ test "wave17e4c: quota parsers (opencode, claude + scoped + resets, codex, kimi,
   }
   let cx_q = parse_codex_quota(cx_raw, now_ms, station_ops::Lang::En)
   let cx_s = base_codec::json_stringify(cx_q)
-  if !cx_s.contains("\"plan\":\"pro\"") || !cx_s.contains("\"resetCount\":1") || !cx_s.contains("\"balance\":\"12.50\"") {
+  if !cx_s.contains("\"plan\":\"pro\"") || !cx_s.contains("\"resetCount\":1") || !cx_s.contains("\"balance\":\"12.50\"") || !cx_s.contains("\"hasCredits\":true") {
     panic("unexpected codex quota JSON: " + cx_s)
+  }
+  let cx_blocked = match base_codec::json_parse("{\"plan_type\":\"pro\",\"rate_limit\":{\"primary_window\":{\"used_percent\":100,\"limit_window_seconds\":604800,\"reset_at\":1796558113}},\"credits\":{\"has_credits\":true,\"unlimited\":false,\"overage_limit_reached\":true,\"balance\":\"60822.82\"}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("codex blocked parse failed")
+  }
+  let cx_blocked_s = base_codec::json_stringify(parse_codex_quota(cx_blocked, now_ms, station_ops::Lang::En))
+  if !cx_blocked_s.contains("\"hasCredits\":false") || !cx_blocked_s.contains("\"balance\":\"60822.82\"") {
+    panic("overage_limit_reached must mark hasCredits false while keeping balance: " + cx_blocked_s)
   }
 
   // 4. Kimi usage
@@ -635,5 +643,68 @@ test "wave17e4c: borrowed profile 409, role gates 403, overview cache role parti
   }
   if !ov_built.contains("\"id\":\"p-all-dis\"") || !ov_built.contains("\"runtimes\":[]") || !ov_built.contains("\"models\":[]") {
     panic("all-disabled subscription profile must have empty runtimes [] and empty models []: " + ov_built)
+  }
+  if !ov_built.contains("\"loginCommand\":\"CLAUDE_CONFIG_DIR=homes/p-all-dis claude auth login\"") {
+    panic("subscription profile must include loginCommand: " + ov_built)
+  }
+}
+
+test "sample_host_json_from_parts emits full Host schema with cache and cpuBusy delta" {
+  let cache = station_api::HostCache::new()
+  let cpu_win = station_api::CpuWindow::new()
+  let stats1 = "{\"cpus\":[{\"model\":\"l4h paravirtual vCPU\",\"speed\":2000,\"times\":{\"user\":100,\"nice\":0,\"sys\":50,\"idle\":850,\"irq\":0}},{\"model\":\"l4h paravirtual vCPU\",\"speed\":2000,\"times\":{\"user\":100,\"nice\":0,\"sys\":50,\"idle\":850,\"irq\":0}}],\"totalmem\":30054469632,\"freemem\":26648666112,\"uptime\":9102,\"loadavg\":[0.86,0.73,0.64]}"
+  let disk = "{\"free\":151168348160,\"total\":330041393152}"
+  let j1 = base_codec::json_stringify(
+    sample_host_json_from_parts(
+      cache,
+      cpu_win,
+      "/data/station",
+      100000L,
+      "afk-ap-pool-m8vtd9.local",
+      "Linux 6.18.65-l4h",
+      "x64",
+      stats1,
+      Some(disk),
+      114741248L,
+    ),
+  )
+  if !j1.contains("\"hostname\":\"afk-ap-pool-m8vtd9\"") ||
+  !j1.contains("\"os\":\"Linux 6.18.65-l4h\"") ||
+  !j1.contains("\"cpus\":2") ||
+  !j1.contains("\"cpuModel\":\"l4h paravirtual vCPU\"") ||
+  !j1.contains("\"uptimeSec\":9102") ||
+  !j1.contains("\"totalBytes\":30054469632") ||
+  !j1.contains("\"usedBytes\":3405803520") ||
+  !j1.contains("\"freeBytes\":151168348160") ||
+  !j1.contains("\"stationRssBytes\":114741248") ||
+  !j1.contains("\"emberRssBytes\":114741248") ||
+  !j1.contains("\"checkedAt\":100000") {
+    panic("first Host sample missing required Host schema fields: " + j1)
+  }
+  // Within 10s cache window, returns cached sample.
+  let j_cached = base_codec::json_stringify(
+    sample_host_json_from_parts(cache, cpu_win, "/data/station", 105000L, "other", "other", "arm64", stats1, Some(disk), 0L),
+  )
+  if !j_cached.contains("\"checkedAt\":100000") {
+    panic("expected 10s fresh cache hit: " + j_cached)
+  }
+  // After 10s, computes cpuBusy delta (busy delta 500 / total delta 1000 = 0.5).
+  let stats2 = "{\"cpus\":[{\"model\":\"l4h paravirtual vCPU\",\"speed\":2000,\"times\":{\"user\":300,\"nice\":0,\"sys\":100,\"idle\":1100,\"irq\":0}},{\"model\":\"l4h paravirtual vCPU\",\"speed\":2000,\"times\":{\"user\":300,\"nice\":0,\"sys\":100,\"idle\":1100,\"irq\":0}}],\"totalmem\":30054469632,\"freemem\":26648666112,\"uptime\":9115,\"loadavg\":[1.0,0.8,0.7]}"
+  let j2 = base_codec::json_stringify(
+    sample_host_json_from_parts(
+      cache,
+      cpu_win,
+      "/data/station",
+      115000L,
+      "afk-ap-pool-m8vtd9",
+      "Linux 6.18.65-l4h",
+      "x64",
+      stats2,
+      Some(disk),
+      114741248L,
+    ),
+  )
+  if !j2.contains("\"cpuBusy\":0.5") || !j2.contains("\"checkedAt\":115000") {
+    panic("second Host sample should compute cpuBusy delta: " + j2)
   }
 }

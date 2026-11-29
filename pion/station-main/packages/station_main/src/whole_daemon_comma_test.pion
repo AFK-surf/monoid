@@ -1,0 +1,438 @@
+// Wave B3b: Pure Pion adversarial & protocol unit tests for `whole_daemon_comma.pion`
+// (TOOLS_ALPN, ENROLLMENT_ALPN, outbound connect.call builders, CloudStore full_memberships checks).
+
+import "base_codec"
+import "station_cloud"
+import "station_connects"
+import "station_mesh"
+import "station_tools"
+import "station_whole"
+
+fn wdc_test_cloud_store(ws : String, origin : String, gw_keys : Array[String], peer_id : String) -> station_cloud::CloudStore {
+  let mem = station_cloud::MemCloudFs::new()
+  let gw_arr : Array[base_codec::Json] = []
+  for i in 0..<gw_keys.length() {
+    gw_arr.push(base_codec::json_str(gw_keys[i]))
+  }
+  let cloud_json = base_codec::json_obj([
+    ("origin", base_codec::json_str(origin)),
+    ("provider", base_codec::json_str("comma")),
+    ("station", base_codec::json_str("st-self")),
+    ("workspace", base_codec::json_str(ws)),
+    ("workspace_name", base_codec::json_str("Core")),
+    ("name", base_codec::json_str("self-box")),
+    ("email", base_codec::json_str("alice@cue.surf")),
+    ("token", base_codec::json_str("tok")),
+    ("relay_url", base_codec::json_str("https://r1.example.com")),
+    ("relay_urls", base_codec::json_arr([base_codec::json_str("https://r1.example.com")])),
+    ("grant_keys", base_codec::json_obj([])),
+    ("revocations", base_codec::json_arr([])),
+    (
+      "peers",
+      base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str(peer_id)), ("name", base_codec::json_str("peer-box"))]),
+      ]),
+    ),
+    ("gateway_keys", base_codec::json_arr(gw_arr)),
+  ])
+  let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", base_codec::json_stringify(cloud_json))
+  station_cloud::CloudStore::open("/data", mem.as_fs())
+}
+
+test "Wave B3b: comma/tools/1 ALPN gateway, workspace, unknown_op, and tools.access admission" {
+  let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
+  let cfg_off = base_codec::json_obj([])
+  let cfg_read = base_codec::json_obj([("tools", base_codec::json_obj([("access", base_codec::json_str("read"))]))])
+  let cfg_full = base_codec::json_obj([("tools", base_codec::json_obj([("access", base_codec::json_str("full"))]))])
+
+  match validate_tools_alpn_admission(cloud, cfg_read, "evil-peer", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("not a gateway") { panic("unexpected err") }
+    Ok(_) => panic("non-gateway must be refused")
+  }
+  match validate_tools_alpn_admission(cloud, cfg_read, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-other\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("another workspace") { panic("unexpected err") }
+    Ok(_) => panic("cross-workspace must be refused")
+  }
+  match validate_tools_alpn_admission(cloud, cfg_read, "gw-1", "{\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("names its op") { panic("unexpected err") }
+    Ok(_) => panic("missing op must be refused")
+  }
+  // P0-4: default tools.access == "off" must refuse all ops with exact Node error message
+  match validate_tools_alpn_admission(cloud, cfg_off, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => {
+      let s = base_codec::json_stringify(j)
+      if !s.contains("device tools are turned off on this station") || !s.contains("\"forbidden\"") {
+        panic("tools.access=off must return forbidden: " + s)
+      }
+    }
+    Ok(_) => panic("tools.access=off must refuse session.status")
+  }
+  // P0-4: unknown op returns unknown_op (not unsupported)
+  match validate_tools_alpn_admission(cloud, cfg_full, "gw-1", "{\"op\":\"bogus.op\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("\"unknown_op\"") { panic("expected unknown_op") }
+    Ok(_) => panic("unknown op must be refused")
+  }
+  // P0-4: tools.access == "read" permits session.status but refuses exec
+  match validate_tools_alpn_admission(cloud, cfg_read, "gw-1", "{\"op\":\"exec\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("needs full access") { panic("exec must require full access") }
+    Ok(_) => panic("exec must be refused under tools.access=read")
+  }
+  match validate_tools_alpn_admission(cloud, cfg_read, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"},\"args\":{\"thread\":\"1\"}}") {
+    Ok((op, ws, _)) => if op != "session.status" || ws != "ws-1" { panic("unexpected admission result") }
+    Err(j) => panic("valid gateway read request must pass: " + base_codec::json_stringify(j))
+  }
+  match validate_tools_alpn_admission(cloud, cfg_full, "gw-1", "{\"op\":\"exec\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Ok((op, ws, _)) => if op != "exec" || ws != "ws-1" { panic("unexpected full admission result") }
+    Err(j) => panic("valid gateway full request must pass: " + base_codec::json_stringify(j))
+  }
+}
+
+test "Wave B3b: stillfail/mesh-enrollment/1 ALPN unified error (no scope existence oracle)" {
+  let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
+  let valid_scope = station_mesh::workspace_scope("https://app.still.fail", "ws-1")
+
+  let r_bad = handle_enrollment_alpn_request(cloud, "node-1", "{\"op\":\"resume\",\"scope\":\"deadbeef\"}", 10000L)
+  let r_good = handle_enrollment_alpn_request(cloud, "node-1", "{\"op\":\"resume\",\"scope\":\"" + valid_scope + "\"}", 10000L)
+  if !base_codec::json_stringify(r_bad).contains("relay_scope_unavailable") {
+    panic("wrong scope must fail with relay_scope_unavailable")
+  }
+  if base_codec::json_stringify(r_bad) != base_codec::json_stringify(r_good) {
+    panic("enrollment must not leak whether scope exists when disabled")
+  }
+}
+
+test "Wave B3b R2: Node cross-engine fixture for outflow.read v2 bytes & connect.call post string ts" {
+  // P0-2: Real Node `outflow.read` v2 bytes wire reply (`{"result":{"size":N},"bytes":true}\n<json>`)
+  let node_outflow_wire = "{\"result\":{\"size\":150},\"bytes\":true}\n{\"messages\":[{\"kind\":\"message\",\"n\":5,\"authorKind\":\"user\",\"author\":\"alice\",\"text\":\"hello from node\",\"at\":1700000000000}],\"last\":5,\"more\":false,\"messagesOnly\":true,\"title\":\"Node Chat\"}"
+  match parse_peer_ask_reply(node_outflow_wire) {
+    Ok(got) => {
+      match station_connects::comma_validate_outflow_messages_page(got, 0L, 20) {
+        Ok((msgs, last, more)) => {
+          if msgs.length() != 1 || last != 5L || more {
+            panic("unexpected parsed outflow.read page")
+          }
+          if wdc_str(got, "title") != "Node Chat" {
+            panic("expected title from Node outflow.read bytes payload")
+          }
+        }
+        Err(e) => panic("outflow.read validation failed: " + e)
+      }
+    }
+    Err(e) => panic("parse_peer_ask_reply failed on Node v2 bytes fixture: " + e)
+  }
+
+  // P0-3: Real Node `remote.ts` expects `parse_peer_ask_reply` on `connect.call post` to yield string `ts`
+  let post_wire = "{\"result\":\"1700000000.123456\",\"thread\":{\"channel\":\"C1\",\"threadTs\":\"1700000000.123456\"}}\n"
+  match parse_peer_ask_reply(post_wire) {
+    Ok(base_codec::Json::Str(ts)) => {
+      if ts != "1700000000.123456" {
+        panic("unexpected ts: " + ts)
+      }
+    }
+    Ok(other) => panic("connect.call post result must be a JSON string ts, got: " + base_codec::json_stringify(other))
+    Err(e) => panic("parse_peer_ask_reply failed on post fixture: " + e)
+  }
+}
+
+test "Wave B3b R3: real PEER_BYTES_ALPN (v2) outbound ALPN selection & binary request framing" {
+  // P0-A: v2 bytes RPCs MUST select `stillfail/station/2` (`PEER_BYTES_ALPN`), while v1 keeps `PEER_ALPN`.
+  if select_outbound_alpn(true) != station_mesh::PEER_BYTES_ALPN {
+    panic("use_v2_bytes=true must select PEER_BYTES_ALPN")
+  }
+  if select_outbound_alpn(false) != station_mesh::PEER_ALPN {
+    panic("use_v2_bytes=false must select PEER_ALPN")
+  }
+  let v2_front = base_codec::json_stringify(
+    base_codec::json_obj(
+      build_front_connect_args_with_alpn("peer-1", ["https://r1.still.fail"], [], [], station_mesh::PEER_BYTES_ALPN, []),
+    ),
+  )
+  let want_hex = base_codec::hex_encode(station_mesh::PEER_BYTES_ALPN.to_bytes())
+  if !v2_front.contains("\"alpn\":\"" + want_hex + "\"") {
+    panic("front connect args must carry PEER_BYTES_ALPN hex: " + v2_front)
+  }
+
+  // P0-A: `connect.call upload` v2 binary request frame carries `{"workspace":...,"request":...,"bytes":true}\n<raw>`
+  let up_req = build_connect_call_upload_request("ws-1", "slack1", "st-orig", "shot.png", 7L)
+  let raw_blob = "PNGDATA".to_bytes()
+  let frame = encode_v2_peer_request_frame("ws-1", up_req, Some(raw_blob))
+  let nl = find_newline_byte(frame)
+  if nl <= 0 {
+    panic("v2 frame must contain header newline")
+  }
+  let head_str = bytes_to_str_local(frame, nl)
+  let tail_bytes = slice_bytes_local(frame, nl + 1, frame.length())
+  if !head_str.contains("\"bytes\":true") || !head_str.contains("\"op\":\"upload\"") {
+    panic("v2 upload header missing bytes:true or op:upload: " + head_str)
+  }
+  if bytes_to_str_local(tail_bytes, tail_bytes.length()) != "PNGDATA" {
+    panic("v2 upload binary tail mismatch")
+  }
+
+  // P0-A: `outflow.read` v2 request frame has no `"bytes":true` on request, only on reply
+  let out_req = base_codec::json_obj([
+    ("method", base_codec::json_str(station_connects::COMMA_PEER_READ)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("op", base_codec::json_str("outflowMessages")),
+  ])
+  let out_frame = encode_v2_peer_request_frame("ws-1", out_req, None)
+  let out_str = bytes_to_str_local(out_frame, out_frame.length())
+  if out_str.contains("\"bytes\":true") || !out_str.contains("\"outflow.read\"") {
+    panic("outflow.read request frame unexpected: " + out_str)
+  }
+}
+
+test "Wave B3b R4: remote chat_post sync errors never hang Defer, upload loop breaks on sync fail, out-of-order async preserves order" {
+  let make_att = fn(name : String, path : String) -> station_whole::AttachmentItem {
+    station_whole::AttachmentItem::{
+      name: name,
+      path: path,
+      size: 4L,
+      width: None,
+      height: None,
+      thumbhash: None,
+      duration: None,
+      frames: None,
+    }
+  }
+  let make_req = fn(files : Array[station_whole::AttachmentItem]) -> station_whole::ExternalPostRequest {
+    station_whole::ExternalPostRequest::{
+      thread_id: 1L,
+      surface: "slack:T1",
+      channel: "C1",
+      thread_ts: "1700.1",
+      connect_id: "sl1@peer1",
+      reply_to: None,
+      text: "hello",
+      files: files,
+      card: None,
+      kind: None,
+      post_key: "pk1",
+    }
+  }
+  let finalize_fn = fn(res : Result[Option[String], String]) -> station_tools::ToolReply {
+    match res {
+      Ok(Some(ts)) => station_tools::text_reply("{\"ts\":\"" + ts + "\"}")
+      Ok(None) => station_tools::text_reply("{}")
+      Err(e) => station_tools::error_reply(e)
+    }
+  }
+
+  // 1. Missing attachment file -> immediate error body captured BEFORE Defer, async HTTP never called
+  let cap1 = station_whole::DeferredMcpCapture::new()
+  cap1.reset_for_request(10, Some(base_codec::json_int(1)))
+  let async_sent_1 : Array[String] = []
+  let ok1 = dispatch_remote_external_post_deferred(
+    cap1,
+    make_req([make_att("missing.png", "/nope/missing.png")]),
+    "peer-1",
+    "ws-1",
+    "sl1",
+    "peer-1",
+    fn(_p) { None },
+    fn(_p, _w, _r, _cb) { () },
+    fn(_p, _w, _r, _b, _cb) { 1L },
+    fn(_id) { true },
+    fn(_cid, body) { async_sent_1.push(body) },
+    finalize_fn,
+  )
+  if !ok1 || async_sent_1.length() != 0 {
+    panic("missing file must not invoke async HTTP responder")
+  }
+  match cap1.take_custom_immediate_body() {
+    Some(b) => if !b.contains("failed to read attachment: missing.png") || !b.contains("\"isError\":true") { panic("unexpected immediate body: " + b) }
+    None => panic("missing file must populate custom_immediate_body instead of hanging Defer")
+  }
+  if cap1.take_custom_deferred() {
+    panic("missing file must not mark custom_deferred")
+  }
+
+  // 2. Synchronous ask_upload_fn error (e.g. outbound peer queue full) -> breaks loop on file 0, populates immediate body
+  let cap2 = station_whole::DeferredMcpCapture::new()
+  cap2.reset_for_request(11, Some(base_codec::json_int(2)))
+  let upload_calls : Array[Int] = [0]
+  let async_sent_2 : Array[String] = []
+  let ok2 = dispatch_remote_external_post_deferred(
+    cap2,
+    make_req([make_att("a.png", "/ok/a.png"), make_att("b.png", "/ok/b.png")]),
+    "peer-1",
+    "ws-1",
+    "sl1",
+    "peer-1",
+    fn(_p) { Some("DATA".to_bytes()) },
+    fn(_p, _w, _r, _cb) { () },
+    fn(_p, _w, _r, _b, cb) {
+      upload_calls[0] = upload_calls[0] + 1
+      cb(Err("outbound peer queue full"))
+      0L
+    },
+    fn(_id) { true },
+    fn(_cid, body) { async_sent_2.push(body) },
+    finalize_fn,
+  )
+  if !ok2 || upload_calls[0] != 1 || async_sent_2.length() != 0 {
+    panic("sync upload failure must break loop after file 1 and not call async HTTP")
+  }
+  match cap2.take_custom_immediate_body() {
+    Some(b) => if !b.contains("outbound peer queue full") || !b.contains("\"isError\":true") { panic("unexpected sync upload err body: " + b) }
+    None => panic("sync upload error must populate custom_immediate_body")
+  }
+
+  // 3. Synchronous ask_post_fn error on 0-file remote post -> populates immediate body
+  let cap3 = station_whole::DeferredMcpCapture::new()
+  cap3.reset_for_request(12, Some(base_codec::json_int(3)))
+  let async_sent_3 : Array[String] = []
+  let _ = dispatch_remote_external_post_deferred(
+    cap3,
+    make_req([]),
+    "peer-1",
+    "ws-1",
+    "sl1",
+    "peer-1",
+    fn(_p) { None },
+    fn(_p, _w, _r, cb) { cb(Err("invalid peer station id")) },
+    fn(_p, _w, _r, _b, _cb) { 0L },
+    fn(_id) { true },
+    fn(_cid, body) { async_sent_3.push(body) },
+    finalize_fn,
+  )
+  if async_sent_3.length() != 0 {
+    panic("sync post error must not call async HTTP")
+  }
+  match cap3.take_custom_immediate_body() {
+    Some(b) => if !b.contains("invalid peer station id") { panic("unexpected sync post err: " + b) }
+    None => panic("sync post error must populate custom_immediate_body")
+  }
+
+  // 4. Async out-of-order upload completion -> defers cleanly, posts files in exact original order [a.png, b.png]
+  let cap4 = station_whole::DeferredMcpCapture::new()
+  cap4.reset_for_request(13, Some(base_codec::json_int(4)))
+  let pending_uploads : Array[(Result[base_codec::Json, String]) -> Unit] = []
+  let post_reqs : Array[base_codec::Json] = []
+  let async_sent_4 : Array[String] = []
+  let _ = dispatch_remote_external_post_deferred(
+    cap4,
+    make_req([make_att("a.png", "/ok/a.png"), make_att("b.png", "/ok/b.png")]),
+    "peer-1",
+    "ws-1",
+    "sl1",
+    "peer-1",
+    fn(_p) { Some("DATA".to_bytes()) },
+    fn(_p, _w, req_j, cb) {
+      post_reqs.push(req_j)
+      cb(Ok(base_codec::json_str("1700.999")))
+    },
+    fn(_p, _w, _r, _b, cb) {
+      pending_uploads.push(cb)
+      pending_uploads.length().to_int64()
+    },
+    fn(_id) { true },
+    fn(_cid, body) { async_sent_4.push(body) },
+    finalize_fn,
+  )
+  if cap4.take_custom_immediate_body() is Some(_) || !cap4.take_custom_deferred() {
+    panic("async uploads must enter Defer without immediate body")
+  }
+  // Complete slot 1 (b.png) BEFORE slot 0 (a.png)
+  (pending_uploads[1])(Ok(base_codec::json_obj([("path", base_codec::json_str("/run/b.png"))])))
+  (pending_uploads[0])(Ok(base_codec::json_obj([("path", base_codec::json_str("/run/a.png"))])))
+  if post_reqs.length() != 1 || async_sent_4.length() != 1 {
+    panic("expected 1 post request and 1 async HTTP reply")
+  }
+  let post_s = base_codec::json_stringify(post_reqs[0])
+  let idx_a = station_connects::str_index_of(post_s, "/run/a.png", 0)
+  let idx_b = station_connects::str_index_of(post_s, "/run/b.png", 0)
+  if idx_a <= 0 || idx_b <= idx_a {
+    panic("staged files must preserve original order [a.png, b.png]: " + post_s)
+  }
+  if !async_sent_4[0].contains("1700.999") {
+    panic("async HTTP reply must contain real remote ts: " + async_sent_4[0])
+  }
+
+  // 5. P2: CommaIndexSyncState::inflight resets on on_answer and on_error
+  let idx_st = station_connects::CommaIndexSyncState::new("task.index", "ep.gc1", 1L)
+  idx_st.inflight = true
+  let _ = idx_st.on_error("rate_limited", 1000L)
+  if idx_st.inflight {
+    panic("on_error must clear inflight")
+  }
+  idx_st.inflight = true
+  let ans = match base_codec::json_parse("{\"epoch\":\"ep.gc1\",\"through\":1}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  let _ = idx_st.on_answer(ans, [], fn(_r) { None })
+  if idx_st.inflight {
+    panic("on_answer must clear inflight")
+  }
+}
+
+test "Wave B3b: outbound connect.call full-action builders & CloudStore full_memberships check" {
+  let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
+  if !comma_peer_in_full_membership(cloud, "st-self", "peer-1", "ws-1", 10000L) {
+    panic("peer-1 should be allowed in ws-1")
+  }
+  if comma_peer_in_full_membership(cloud, "st-self", "stranger", "ws-1", 10000L) {
+    panic("stranger must not be allowed in ws-1")
+  }
+  if comma_peer_in_full_membership(cloud, "st-self", "peer-1", "ws-other", 10000L) {
+    panic("peer-1 must not be allowed in ws-other")
+  }
+  match comma_workspace_meta_for(cloud, "st-self", "ws-1", 10000L) {
+    Some(meta) => {
+      if meta.id != "ws-1" || meta.stations.length() != 2 {
+        panic("unexpected workspace meta")
+      }
+    }
+    None => panic("expected workspace meta for ws-1")
+  }
+
+  // Verify outbound connect.call wire shapes for all actions
+  let upload_j = build_connect_call_upload_request("ws-1", "slack1", "st-orig", "shot.png", 1024L)
+  let upload_s = base_codec::json_stringify(upload_j)
+  if !upload_s.contains("\"op\":\"upload\"") || !upload_s.contains("\"shot.png\"") {
+    panic("bad upload payload: " + upload_s)
+  }
+  let edit_j = build_connect_call_edit_request("ws-1", "slack1", "st-orig", "C1", "1.1", "1.2", "updated")
+  let edit_s = base_codec::json_stringify(edit_j)
+  if !edit_s.contains("\"op\":\"edit\"") || !edit_s.contains("\"updated\"") {
+    panic("bad edit payload: " + edit_s)
+  }
+  let card_end_j = build_connect_call_card_ended_request(
+    "ws-1",
+    "slack1",
+    "st-orig",
+    "C1",
+    "1.1",
+    "1.2",
+    "Pick one",
+    base_codec::json_obj([("type", base_codec::json_str("options"))]),
+    base_codec::json_obj([("why", base_codec::json_str("withdrawn"))]),
+  )
+  if !base_codec::json_stringify(card_end_j).contains("\"op\":\"cardEnded\"") {
+    panic("bad cardEnded payload")
+  }
+  let dl_j = build_connect_call_download_request("ws-1", "slack1", "st-orig", base_codec::json_obj([("id", base_codec::json_str("f1"))]))
+  let dl_s = base_codec::json_stringify(dl_j)
+  if !dl_s.contains("\"op\":\"download\"") || !dl_s.contains("\"whole\":true") {
+    panic("bad download payload: " + dl_s)
+  }
+  let post_j = build_connect_call_post_with_files_request(
+    "ws-1",
+    "feishu1",
+    "st-orig",
+    "oc_1",
+    "om_1",
+    Some("om_reply"),
+    "hello",
+    [base_codec::json_obj([("name", base_codec::json_str("a.png")), ("path", base_codec::json_str("/tmp/a.png"))])],
+    Some(base_codec::json_obj([("type", base_codec::json_str("options"))])),
+  )
+  let post_s = base_codec::json_stringify(post_j)
+  if !post_s.contains("\"replyTo\":\"om_reply\"") || !post_s.contains("\"a.png\"") || !post_s.contains("\"options\"") {
+    panic("bad post payload: " + post_s)
+  }
+  if wdc_safe_basename("../../etc/passwd") != "passwd" || wdc_safe_basename("..") != "file" {
+    panic("wdc_safe_basename failed")
+  }
+}

@@ -14,10 +14,12 @@ import "base_codec"
 import "builders_core"
 import "host_shim"
 import "nodepath"
+import "sql_db"
 import "station_api"
 import "station_cloud"
 import "station_http"
 import "station_ops"
+import "station_store"
 import "station_sys"
 import "station_whole"
 
@@ -2745,4 +2747,570 @@ pub fn handle_peer_thread_classify_rename(
     ("updated", base_codec::json_int(committed.updated)),
     ("skippedLocked", base_codec::json_int(committed.skipped_locked)),
   ]))
+}
+
+let PEER_MAX_RECLASSIFY_BATCH : Int = 500
+
+struct PeerClassifyInput {
+  project : Option[String]
+  tags : Option[Array[String]]
+  tags_add : Option[Array[String]]
+  tags_remove : Option[Array[String]]
+}
+
+fn pw_parse_str_array_strict(obj : base_codec::Json, key : String) -> Result[Option[Array[String]], String] {
+  match base_codec::json_get(obj, key) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => return Err(key + " must be an array of strings")
+        }
+      }
+      Ok(Some(out))
+    }
+    _ => Err(key + " must be an array of strings")
+  }
+}
+
+fn parse_peer_classify_input(obj : base_codec::Json) -> Result[PeerClassifyInput, String] {
+  let project : Option[String] = match base_codec::json_get(obj, "project") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(raw)) => match station_api::normalize_project_name(raw) {
+      Ok(clean) => Some(clean)
+      Err(e) => return Err(e)
+    }
+    _ => return Err("project must be a string (use \"\" for unclassified)")
+  }
+  let tags : Option[Array[String]] = match pw_parse_str_array_strict(obj, "tags") {
+    Ok(Some(arr)) => match station_store::normalize_tags(arr, strict=true) {
+      Ok(norm) => Some(norm)
+      Err(e) => return Err(e)
+    }
+    Ok(None) => None
+    Err(e) => return Err(e)
+  }
+  let tags_add : Option[Array[String]] = match pw_parse_str_array_strict(obj, "tags_add") {
+    Ok(Some(arr)) => match station_store::normalize_tags(arr, strict=true) {
+      Ok(norm) => Some(norm)
+      Err(e) => return Err(e)
+    }
+    Ok(None) => None
+    Err(e) => return Err(e)
+  }
+  let tags_remove : Option[Array[String]] = match pw_parse_str_array_strict(obj, "tags_remove") {
+    Ok(Some(arr)) => {
+      let out : Array[String] = []
+      for i in 0..<arr.length() {
+        let t = arr[i].trim()
+        if t.length() > 0 {
+          out.push(t)
+        }
+      }
+      Some(out)
+    }
+    Ok(None) => None
+    Err(e) => return Err(e)
+  }
+  if tags.is_some() && (tags_add.is_some() || tags_remove.is_some()) {
+    return Err("cannot combine tags with tags_add or tags_remove")
+  }
+  Ok(PeerClassifyInput::{ project: project, tags: tags, tags_add: tags_add, tags_remove: tags_remove })
+}
+
+fn pw_strip_query_if_link(raw : String) -> String {
+  if raw.contains("/o/") || raw.contains("/chats/") {
+    let q = raw.index_of("?")
+    if q >= 0 { raw.slice(0, q) } else { raw }
+  } else {
+    raw
+  }
+}
+
+fn pw_extract_session_cand(clean : String) -> String {
+  let chats_idx = clean.index_of("/chats/")
+  if chats_idx >= 0 {
+    let tail = clean.slice(chats_idx + 7, clean.length())
+    let slash = tail.index_of("/")
+    let seg = if slash >= 0 { tail.slice(0, slash) } else { tail }
+    return station_api::segment_decode(seg)
+  }
+  if clean.contains("/o/") {
+    let mut last_slash = -1
+    let bs = clean.to_bytes()
+    for i in 0..<bs.length() {
+      if bs[i] == b'/' {
+        last_slash = i
+      }
+    }
+    if last_slash >= 0 && last_slash + 1 < clean.length() {
+      return station_api::segment_decode(clean.slice(last_slash + 1, clean.length()))
+    }
+  }
+  clean
+}
+
+fn pw_lookup_session_thread(st_db : station_store::Store, sess_key : String) -> Result[Option[Int64], String] {
+  match st_db.db.first(
+    "SELECT thread FROM thread_sessions WHERE session = ?1 ORDER BY left_at IS NOT NULL, joined_at DESC LIMIT 1",
+    [base_codec::json_str(sess_key)],
+  ) {
+    Ok(Some(r)) => match r.get("thread") {
+      Some(base_codec::Json::Num(n, _)) => return Ok(Some(n.to_int64()))
+      _ => ()
+    }
+    Ok(None) => ()
+    Err(e) => return Err("lookup session thread failed: " + e.message)
+  }
+  match st_db.db.first(
+    "SELECT id FROM threads WHERE home = ?1 LIMIT 1",
+    [base_codec::json_str(sess_key)],
+  ) {
+    Ok(Some(r)) => match r.get("id") {
+      Some(base_codec::Json::Num(n, _)) => Ok(Some(n.to_int64()))
+      _ => Ok(None)
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err("lookup home thread failed: " + e.message)
+  }
+}
+
+fn pw_resolve_peer_thread_id(
+  st_db : station_store::Store,
+  chat_raw : String,
+  eff_ws : String,
+  home_ws : String,
+) -> Result[Int64, String] {
+  let trimmed = chat_raw.trim()
+  if trimmed.length() == 0 {
+    return Err("chat is required")
+  }
+  let clean = pw_strip_query_if_link(trimmed)
+  let mut found : Option[Int64] = None
+  // 1. Thread address `CHANNEL/THREAD_TS` (not a URL).
+  if !clean.starts_with("http://") && !clean.starts_with("https://") && !clean.contains("/o/") && !clean.contains("/chats/") {
+    let slash = clean.index_of("/")
+    if slash > 0 {
+      let ch = clean.slice(0, slash)
+      let ts = clean.slice(slash + 1, clean.length())
+      match st_db.db.first(
+        "SELECT id FROM threads WHERE channel = ?1 AND thread_ts = ?2 LIMIT 1",
+        [base_codec::json_str(ch), base_codec::json_str(ts)],
+      ) {
+        Ok(Some(r)) => match r.get("id") {
+          Some(base_codec::Json::Num(n, _)) => found = Some(n.to_int64())
+          _ => ()
+        }
+        Ok(None) => ()
+        Err(e) => return Err("lookup thread failed: " + e.message)
+      }
+    }
+  }
+  // 2. Numeric thread id.
+  if found.is_none() {
+    match base_codec::parse_int64_str(clean) {
+      Some(parsed_id) => match st_db.get_thread(parsed_id) {
+        Ok(Some(_)) => found = Some(parsed_id)
+        Ok(None) => ()
+        Err(e) => return Err("lookup thread failed: " + e.message)
+      }
+      None => ()
+    }
+  }
+  // 3. Session key (raw, `chat:<key>`, `.../chats/<key>`, or `.../o/<ws>/<station>/<key>`).
+  if found.is_none() {
+    let cand = pw_extract_session_cand(clean)
+    match pw_lookup_session_thread(st_db, cand) {
+      Ok(Some(tid)) => found = Some(tid)
+      Ok(None) => {
+        if cand.starts_with("chat:") && cand.length() > 5 {
+          match pw_lookup_session_thread(st_db, cand.slice(5, cand.length())) {
+            Ok(Some(tid)) => found = Some(tid)
+            Ok(None) => ()
+            Err(e) => return Err(e)
+          }
+        }
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  let tid = match found {
+    Some(id) => id
+    None => return Err("unknown chat: " + trimmed)
+  }
+  let visible = match station_whole::thread_visible_in_ws(st_db, tid, eff_ws, home_ws) {
+    Ok(v) => v
+    Err(e) => return Err("workspace visibility check failed: " + e)
+  }
+  if !visible {
+    return Err("that chat is in another workspace: only this workspace's chats can be classified")
+  }
+  Ok(tid)
+}
+
+fn pw_parse_tags_json_str(raw : Option[String]) -> Array[String] {
+  match raw {
+    Some(s) if s.length() > 0 => match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+        let out : Array[String] = []
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(t) => if t.length() > 0 { out.push(t) }
+            _ => ()
+          }
+        }
+        out
+      }
+      _ => []
+    }
+    _ => []
+  }
+}
+
+fn pw_tags_to_json_opt(tags : Array[String]) -> Option[String] {
+  if tags.length() == 0 {
+    return None
+  }
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<tags.length() {
+    arr.push(base_codec::json_str(tags[i]))
+  }
+  Some(base_codec::json_stringify(base_codec::json_arr(arr)))
+}
+
+fn pw_tags_to_json_arr(tags : Array[String]) -> base_codec::Json {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<tags.length() {
+    arr.push(base_codec::json_str(tags[i]))
+  }
+  base_codec::json_arr(arr)
+}
+
+/// Pure classification transition with `project_locked` and tag-count guards (shared by `peer_classify_single_in_store` and unit tests).
+pub fn apply_peer_classify_transition(
+  cur_proj : Option[String],
+  cur_locked : Bool,
+  cur_tags : Array[String],
+  item : base_codec::Json,
+) -> Result[(Bool, Option[String], Array[String]), String] {
+  let input = match parse_peer_classify_input(item) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let cur_tags_json = pw_tags_to_json_opt(cur_tags)
+  let next_proj : Option[String] = match input.project {
+    Some(p) => Some(p)
+    None => cur_proj
+  }
+  if cur_locked && input.project.is_some() && next_proj != cur_proj {
+    return Err("this chat's classification is locked by a member: agents cannot overwrite it (ask the member to change it in the header, or propose a new project)")
+  }
+  let next_tags : Array[String] = match input.tags {
+    Some(ts) => ts
+    None => if input.tags_add.is_some() || input.tags_remove.is_some() {
+      let rem = match input.tags_remove { Some(r) => r, None => [] }
+      let adds = match input.tags_add { Some(a) => a, None => [] }
+      let merged : Array[String] = []
+      for i in 0..<cur_tags.length() {
+        let mut drop = false
+        for j in 0..<rem.length() {
+          if cur_tags[i] == rem[j] {
+            drop = true
+            break
+          }
+        }
+        if !drop {
+          merged.push(cur_tags[i])
+        }
+      }
+      for i in 0..<adds.length() {
+        let mut exists = false
+        for j in 0..<merged.length() {
+          if merged[j] == adds[i] {
+            exists = true
+            break
+          }
+        }
+        if !exists {
+          if merged.length() >= station_store::MAX_THREAD_TAGS {
+            return Err("at most " + station_store::MAX_THREAD_TAGS.to_string() + " tags are allowed")
+          }
+          merged.push(adds[i])
+        }
+      }
+      merged
+    } else {
+      cur_tags
+    }
+  }
+  let next_tags_json = pw_tags_to_json_opt(next_tags)
+  let tags_requested = input.tags.is_some() || input.tags_add.is_some() || input.tags_remove.is_some()
+  if cur_locked && tags_requested && next_tags_json != cur_tags_json {
+    return Err("this chat's classification is locked by a member: agents cannot overwrite tags")
+  }
+  let changed = next_proj != cur_proj || next_tags_json != cur_tags_json
+  Ok((changed, next_proj, next_tags))
+}
+
+/// Enforces station-level guards for inbound `thread.classify` (1:1 with `projects.ts:491-493`):
+/// `projectsOn()`, `isRigIn(ws)`, `quietIn(ws)`, and `read_only_handover`.
+pub fn check_peer_classify_guards(
+  projects_on : Bool,
+  is_rig : Bool,
+  is_quiet : Bool,
+  read_only_handover : Bool,
+) -> Result[Unit, String] {
+  if !projects_on {
+    return Err("unknown peer method thread.classify")
+  }
+  if is_rig {
+    return Err("a rig does not answer thread.classify")
+  }
+  if is_quiet {
+    return Err("this station is retiring from this workspace")
+  }
+  if read_only_handover {
+    return Err("this station is in read-only handover mode")
+  }
+  Ok(())
+}
+
+fn pw_projects_on(ctx : DaemonCtx, st : WholeRuntimeState) -> Bool {
+  let installed_ch : Option[String] = match ctx.args.app {
+    Some(app_dir) if app_dir.length() > 0 => station_ops::station_channel(ctx.ops_fs, app_dir, ctx.sep)
+    _ => None
+  }
+  station_whole::resolve_feedback_channel(live_config_raw(st.core, ctx.cfg_raw), installed_ch) == "beta"
+}
+
+/// Core single-chat classification logic shared by production SQLite transactions and unit tests.
+/// Enforces `assertKnownProject` (when `project` is non-empty), workspace-scoped thread resolution,
+/// and delegates the state transition directly to `apply_peer_classify_transition`.
+pub fn peer_classify_single_with(
+  item : base_codec::Json,
+  resolve_thread : (String) -> Result[Int64, String],
+  is_known_project : (String) -> Bool,
+  apply_in_tx : (Int64, (Option[String], Bool, Array[String]) -> Result[(Bool, Option[String], Array[String]), String]) -> Result[(Bool, Option[String], Bool, Array[String]), String],
+) -> Result[(Bool, Int64, base_codec::Json), String] {
+  let chat = match pw_json_str(item, "chat") {
+    Some(s) => s.trim()
+    None => ""
+  }
+  if chat.length() == 0 {
+    return Err("chat is required")
+  }
+  let input = match parse_peer_classify_input(item) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  match input.project {
+    Some(proj) if proj.length() > 0 => {
+      if !is_known_project(proj) {
+        return Err("unknown project \"" + proj + "\": agents cannot create new projects directly — use project_manage(action=\"propose\") to ask a member to create it")
+      }
+    }
+    _ => ()
+  }
+  let tid = match resolve_thread(chat) {
+    Ok(id) => id
+    Err(e) => return Err(e)
+  }
+  let tx_res = apply_in_tx(tid, fn(cur_proj : Option[String], cur_locked : Bool, cur_tags : Array[String]) -> Result[(Bool, Option[String], Array[String]), String] {
+    apply_peer_classify_transition(cur_proj, cur_locked, cur_tags, item)
+  })
+  match tx_res {
+    Ok((changed, proj_opt, locked, tags)) => {
+      let res_j = base_codec::json_obj([
+        ("updated", base_codec::json_bool(changed)),
+        ("thread", base_codec::json_int64(tid)),
+        ("project", match proj_opt { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
+        ("projectLocked", base_codec::json_bool(locked)),
+        ("tags", pw_tags_to_json_arr(tags)),
+      ])
+      Ok((changed, tid, res_j))
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// Applies one peer `thread.classify` update to `st_db` with strict workspace isolation,
+/// `assertKnownProject`, and `project_locked` guard. Returns `(changed, thread_id, result_json)`.
+pub fn peer_classify_single_in_store(
+  st_db : station_store::Store,
+  eff_ws : String,
+  home_ws : String,
+  item : base_codec::Json,
+  is_known_project : (String) -> Bool,
+) -> Result[(Bool, Int64, base_codec::Json), String] {
+  peer_classify_single_with(
+    item,
+    fn(chat : String) -> Result[Int64, String] { pw_resolve_peer_thread_id(st_db, chat, eff_ws, home_ws) },
+    is_known_project,
+    fn(tid : Int64, transition : (Option[String], Bool, Array[String]) -> Result[(Bool, Option[String], Array[String]), String]) -> Result[(Bool, Option[String], Bool, Array[String]), String] {
+      st_db.db.tx_err(
+        fn(t : sql_db::Db) -> Result[(Bool, Option[String], Bool, Array[String]), String] {
+          let row = match t.first(
+            "SELECT project, project_locked, tags FROM threads WHERE id = ?1 LIMIT 1",
+            [sql_db::int64_to_json(tid)],
+          ) {
+            Ok(Some(r)) => r
+            Ok(None) => return Err("unknown thread " + tid.to_string())
+            Err(e) => return Err("classify lookup failed: " + e.message)
+          }
+          let cur_proj : Option[String] = match row.get("project") {
+            Some(base_codec::Json::Str(s)) => Some(s)
+            _ => None
+          }
+          let cur_locked : Bool = match row.get("project_locked") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int64() == 1L
+            _ => false
+          }
+          let cur_tags_raw : Option[String] = match row.get("tags") {
+            Some(base_codec::Json::Str(s)) => Some(s)
+            _ => None
+          }
+          let cur_tags = pw_parse_tags_json_str(cur_tags_raw)
+          let (changed, next_proj, next_tags) = match transition(cur_proj, cur_locked, cur_tags) {
+            Ok(v) => v
+            Err(e) => return Err(e)
+          }
+          if changed {
+            let next_tags_json = pw_tags_to_json_opt(next_tags)
+            let proj_param = match next_proj {
+              Some(p) => base_codec::json_str(p)
+              None => base_codec::json_null()
+            }
+            let tags_param = match next_tags_json {
+              Some(tj) => base_codec::json_str(tj)
+              None => base_codec::json_null()
+            }
+            match t.run(
+              "UPDATE threads SET project = ?1, tags = ?2 WHERE id = ?3",
+              [proj_param, tags_param, sql_db::int64_to_json(tid)],
+            ) {
+              Ok(_) => ()
+              Err(e) => return Err("classify update failed: " + e.message)
+            }
+          }
+          Ok((changed, next_proj, cur_locked, next_tags))
+        },
+        fn(e : sql_db::SqlError) -> String { "classify failed: " + e.message },
+      )
+    },
+  )
+}
+
+/// Core batch/single `thread.classify` dispatcher (shared by `handle_peer_thread_classify` and unit tests).
+pub fn dispatch_peer_thread_classify_with(
+  req : base_codec::Json,
+  projects_on : Bool,
+  is_rig : Bool,
+  is_quiet : Bool,
+  read_only_handover : Bool,
+  run_single : (base_codec::Json) -> Result[(Bool, Int64, base_codec::Json), String],
+  on_thread_changed : (Int64) -> Unit,
+  on_projects_changed : () -> Unit,
+) -> Result[base_codec::Json, String] {
+  match check_peer_classify_guards(projects_on, is_rig, is_quiet, read_only_handover) {
+    Err(e) => return Err(e)
+    Ok(()) => ()
+  }
+  match base_codec::json_get(req, "batch") {
+    Some(base_codec::Json::Arr(items)) => {
+      if items.length() > PEER_MAX_RECLASSIFY_BATCH {
+        return Err("batch supports at most " + PEER_MAX_RECLASSIFY_BATCH.to_string() + " chats per call")
+      }
+      let out : Array[base_codec::Json] = []
+      let mut any_changed = false
+      for i in 0..<items.length() {
+        let item = items[i]
+        let raw_chat = match pw_json_str(item, "chat") { Some(s) => s.trim(), None => "" }
+        match item {
+          base_codec::Json::Obj(_) => {
+            match run_single(item) {
+              Ok((changed, tid, res_j)) => {
+                if changed {
+                  any_changed = true
+                  on_thread_changed(tid)
+                }
+                out.push(base_codec::json_obj([
+                  ("chat", base_codec::json_str(raw_chat)),
+                  ("ok", base_codec::json_bool(true)),
+                  ("result", res_j),
+                ]))
+              }
+              Err(msg) => {
+                out.push(base_codec::json_obj([
+                  ("chat", base_codec::json_str(raw_chat)),
+                  ("ok", base_codec::json_bool(false)),
+                  ("error", base_codec::json_str(msg)),
+                ]))
+              }
+            }
+          }
+          _ => {
+            out.push(base_codec::json_obj([
+              ("chat", base_codec::json_str("")),
+              ("ok", base_codec::json_bool(false)),
+              ("error", base_codec::json_str("item must be an object")),
+            ]))
+          }
+        }
+      }
+      if any_changed {
+        on_projects_changed()
+      }
+      return Ok(base_codec::json_obj([("results", base_codec::json_arr(out))]))
+    }
+    _ => ()
+  }
+  match run_single(req) {
+    Ok((changed, tid, res_j)) => {
+      if changed {
+        on_thread_changed(tid)
+        on_projects_changed()
+      }
+      Ok(res_j)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// Inbound peer RPC handler for single and batch `thread.classify`
+/// (1:1 with `station/src/sessions/projects.ts` `classifyForPeer`).
+pub fn handle_peer_thread_classify(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ws : String,
+  req : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  let home = pw_home_ws(ctx, st)
+  let eff_ws = if ws.length() > 0 { ws } else { home }
+  let projects_on = pw_projects_on(ctx, st)
+  let is_rig = ctx.cloud.rig_in(eff_ws).is_some()
+  let is_quiet = false // station retirement is disabled in Pion station (`station_replica`: retiring disabled)
+  match check_peer_classify_guards(projects_on, is_rig, is_quiet, st.core.api.read_only_handover) {
+    Err(e) => return Err(e)
+    Ok(()) => ()
+  }
+  let st_db = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return Err("store not ready")
+  }
+  let now_ms = host_shim::wall_ms()
+  let known_fn = fn(name : String) -> Bool { is_known_project_locally(ctx, st, eff_ws, name) }
+  dispatch_peer_thread_classify_with(
+    req,
+    projects_on,
+    is_rig,
+    is_quiet,
+    st.core.api.read_only_handover,
+    fn(item : base_codec::Json) -> Result[(Bool, Int64, base_codec::Json), String] {
+      peer_classify_single_in_store(st_db, eff_ws, home, item, known_fn)
+    },
+    fn(tid : Int64) -> Unit { pw_emit_thread_sse(st, tid, now_ms) },
+    fn() -> Unit { pw_emit_projects_sse(st, eff_ws, now_ms) },
+  )
 }

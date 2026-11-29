@@ -139,11 +139,18 @@ pub struct QuotaReset {
   pub usable : Bool
 }
 
+pub struct QuotaCredits {
+  pub has_credits : Bool
+  pub unlimited : Bool
+  pub balance : Option[String]
+}
+
 pub struct ProfileQuota {
   pub state : String // "ok" | "unsupported" | "unavailable" | "blocked"
   pub windows : Array[QuotaWindow]
   pub scoped : Array[QuotaWindow]
   pub resets : Array[QuotaReset]
+  pub credits : Option[QuotaCredits]
   pub extra_usage : Option[Bool]
   pub detail : Option[String]
   pub checked_at : Int64
@@ -170,6 +177,7 @@ pub fn ProfileHealth::ok(windows : Array[QuotaWindow]) -> ProfileHealth {
       windows: windows,
       scoped: [],
       resets: [],
+      credits: None,
       extra_usage: None,
       detail: None,
       checked_at: 0L,
@@ -369,9 +377,60 @@ pub fn parse_claude_usage(body : base_codec::Json) -> ProfileQuota {
     windows: windows,
     scoped: scoped,
     resets: resets,
+    credits: None,
     extra_usage: extra_usage,
     detail: None,
     checked_at: 0L,
+  }
+}
+
+fn codex_credits_blocked(limits : base_codec::Json, c : base_codec::Json) -> Bool {
+  if opt_bool_eq(json_get_bool(c, "overage_limit_reached"), Some(true)) ||
+  opt_bool_eq(json_get_bool(c, "overageLimitReached"), Some(true)) {
+    return true
+  }
+  if opt_bool_eq(json_get_bool(limits, "spendControlReached"), Some(true)) ||
+  opt_bool_eq(json_get_bool(limits, "spend_control_reached"), Some(true)) {
+    return true
+  }
+  match json_get_field(limits, "spend_control") {
+    Some(sc) => if opt_bool_eq(json_get_bool(sc, "reached"), Some(true)) { return true }
+    None => ()
+  }
+  let reached_type = match json_get_str(limits, "rateLimitReachedType") {
+    Some(s) => Some(s)
+    None => json_get_str(limits, "rate_limit_reached_type")
+  }
+  match reached_type {
+    Some(s) => str_trim(s) != ""
+    None => false
+  }
+}
+
+/// Parse Codex `account/rateLimits/read` credits (`hasCredits`, `unlimited`, `balance`) respecting overage/spend caps.
+pub fn parse_codex_credits(result : base_codec::Json) -> Option[QuotaCredits] {
+  let limits = match json_get_field(result, "rateLimits") {
+    Some(rl) => rl
+    None => result
+  }
+  match json_get_field(limits, "credits") {
+    Some(c) => {
+      let raw_has = match json_get_bool(c, "hasCredits") {
+        Some(b) => b
+        None => opt_bool_eq(json_get_bool(c, "has_credits"), Some(true))
+      }
+      let has = raw_has && !codex_credits_blocked(limits, c)
+      let unlim = opt_bool_eq(json_get_bool(c, "unlimited"), Some(true))
+      let bal = match json_get_str(c, "balance") {
+        Some(s) => Some(s)
+        None => match json_get_num(c, "balance") {
+          Some(n) => Some(n.to_string())
+          None => None
+        }
+      }
+      Some(QuotaCredits::{ has_credits: has, unlimited: unlim, balance: bal })
+    }
+    None => None
   }
 }
 
@@ -668,8 +727,72 @@ pub fn quota_unavailable(h : ProfileHealth) -> Bool {
   }
 }
 
+pub fn quota_within_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
+  quota_used_max(quota, now_ms) < 100
+}
+
+fn parse_positive_credit_balance(raw : String) -> Bool {
+  if str_contains(raw, "/") {
+    return false
+  }
+  let mut s = str_trim(raw)
+  if str_starts_with(s, "$") {
+    s = str_trim(str_slice_bytes(s, 1, s.to_bytes().length()))
+  }
+  if s == "" {
+    return false
+  }
+  let bs = s.to_bytes()
+  let mut seen_dot = false
+  let mut seen_digit = false
+  let mut seen_nonzero = false
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if c == 46 {
+      if seen_dot {
+        return false
+      }
+      seen_dot = true
+    } else if c >= 48 && c <= 57 {
+      seen_digit = true
+      if c > 48 {
+        seen_nonzero = true
+      }
+    } else {
+      return false
+    }
+  }
+  seen_digit && seen_nonzero
+}
+
+pub fn quota_overage_credits(quota : Option[ProfileQuota]) -> Bool {
+  match quota {
+    Some(q) => {
+      if q.state != "ok" {
+        return false
+      }
+      match q.credits {
+        Some(c) => {
+          if !c.has_credits {
+            return false
+          }
+          if c.unlimited {
+            return true
+          }
+          match c.balance {
+            Some(bal) => parse_positive_credit_balance(bal)
+            None => false
+          }
+        }
+        None => false
+      }
+    }
+    None => false
+  }
+}
+
 pub fn profile_usable(h : ProfileHealth, now_ms : Int64) -> Bool {
-  !h.spent && signs_in(h) && quota_used_max(h.quota, now_ms) < 100
+  !h.spent && signs_in(h) && (quota_within_windows(h.quota, now_ms) || quota_overage_credits(h.quota))
 }
 
 pub fn profile_serves_model(p : Profile, model : Option[String]) -> Bool {
@@ -854,6 +977,11 @@ fn rank_better(
     if prio_a != prio_b {
       return prio_a < prio_b
     }
+  }
+  let over_a = !quota_within_windows(healths[a].quota, signals.now_ms)
+  let over_b = !quota_within_windows(healths[b].quota, signals.now_ms)
+  if over_a != over_b {
+    return !over_a
   }
   let ua = effective_urgency(pa, healths[a], signals)
   let ub = effective_urgency(pb, healths[b], signals)

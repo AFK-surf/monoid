@@ -1076,13 +1076,13 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
     }
     None => ()
   }
-  if opts.instructions != "" {
-    let inst_file = nodepath::join(
-      opts.sep,
-      [dir, "stillfail", str_slice_bytes(crypto::sha256_hex(opts.key.to_bytes()), 0, 16) + ".md"],
-    )
+  let inst_file_opt : Option[String] = if opts.instructions != "" {
+    let inst_file = pi_instructions_file_path(opts.profile.home, opts.key, opts.sep)
     args.push("--append-system-prompt")
     args.push(inst_file)
+    Some(inst_file)
+  } else {
+    None
   }
   let model = match opts.model {
     Some(m) => Some(m)
@@ -1097,21 +1097,48 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
         Some(mv) => mv
         None => return Err("the profile names no model for Pi")
       }
+      let input_arr = if model_sees_images(m) {
+        json_str_arr(["text", "image"])
+      } else {
+        json_str_arr(["text"])
+      }
+      let pi_model_fields : Array[(String, base_codec::Json)] = [
+        ("id", json_str(m)),
+        ("name", json_str(m)),
+        ("reasoning", json_bool(opt_str_is_some(opts.effort))),
+        ("input", input_arr),
+        (
+          "cost",
+          json_obj([
+            ("input", json_int(0)),
+            ("output", json_int(0)),
+            ("cacheRead", json_int(0)),
+            ("cacheWrite", json_int(0)),
+          ]),
+        ),
+      ]
+      match opts.model_context {
+        Some(w) => if w > 0 { pi_model_fields.push(("contextWindow", json_int(w))) }
+        None => ()
+      }
+      match opts.model_output {
+        Some(o) => if o > 0 {
+          let fits = match opts.model_context {
+            Some(w) => if w > 0 { o < w } else { true }
+            None => true
+          }
+          if fits {
+            pi_model_fields.push(("maxTokens", json_int(o)))
+          }
+        }
+        None => ()
+      }
       let prov_entries : Array[(String, base_codec::Json)] = [
         ("name", json_str(route.name)),
         ("baseUrl", json_str(route.base_url)),
         ("api", json_str(route.api)),
         ("apiKey", json_str("$" + PI_KEY)),
-        (
-          "models",
-          json_arr([
-            json_obj([
-              ("id", json_str(m)),
-              ("name", json_str(m)),
-              ("reasoning", json_bool(opt_str_is_some(opts.effort))),
-            ]),
-          ]),
-        ),
+        ("models", json_arr([json_obj(pi_model_fields)])),
       ]
       if route.headers.length() > 0 {
         let exp = expand_route(route.headers, opts.route)
@@ -1157,6 +1184,15 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   env = env_set(env, "STILLFAIL_PI_SETUP", setup_str)
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
   env = env_set(env, MCP_TOKEN_VAR, opts.mcp_token)
+  let opening_meta_entries : Array[(String, base_codec::Json)] = [
+    ("sessionId", json_str(id)),
+    ("sessionFile", json_str(session_file)),
+    ("sessionsDir", json_str(nodepath::join(opts.sep, [dir, "sessions"]))),
+  ]
+  match inst_file_opt {
+    Some(f) => opening_meta_entries.push(("instructionsFile", json_str(f)))
+    None => ()
+  }
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Pi,
     program: "pi",
@@ -1168,7 +1204,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
     settings_json: None,
     setup_json: Some(setup_str),
     patch_yaml: None,
-    opening_meta_json: None,
+    opening_meta_json: Some(json_stringify(json_obj(opening_meta_entries))),
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
@@ -1292,18 +1328,43 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     Some(m) => Some(m)
     None => opts.profile.model
   }
+  let mut chosen_provider : Option[String] = None
+  let mut chosen_model : Option[String] = None
+  let mut chosen_effort : Option[String] = None
   match dsh_route(opts.profile) {
     Some(DshRoute::Pi(name, api, base_url, headers)) => {
       let m = match model {
         Some(mv) => mv
         None => return Err("the profile names no model for DeepSeek Harness")
       }
+      let model_entry : Array[(String, base_codec::Json)] = [("id", json_str(m))]
+      if model_sees_images(m) {
+        model_entry.push(("input", json_str_arr(["text", "image"])))
+      }
+      match opts.model_context {
+        Some(w) => if w > 0 {
+          model_entry.push(("contextWindow", json_int(w)))
+          match opts.model_output {
+            Some(o) => if o > 0 && o < w {
+              model_entry.push(("maxTokens", json_int(o)))
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      let reasoning = dsh_pi_effort(opts.effort)
+      chosen_effort = reasoning
+      match reasoning {
+        Some(r) => model_entry.push(("reasoningEfforts", json_obj([("off", base_codec::json_null()), (r, json_str(r))])))
+        None => ()
+      }
       let prov : Array[(String, base_codec::Json)] = [
         ("displayName", json_str(name)),
         ("api", json_str(api)),
         ("baseURL", json_str(base_url)),
         ("apiKeyEnv", json_str(DSH_KEY)),
-        ("models", json_arr([json_obj([("id", json_str(m))])])),
+        ("models", json_arr([json_obj(model_entry)])),
       ]
       if headers.length() > 0 {
         let exp = expand_route(headers, opts.route)
@@ -1316,18 +1377,46 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       if api != "anthropic-messages" && !is_openai_own(base_url) {
         prov.push(("compat", json_obj([("supportsDeveloperRole", json_bool(false))])))
       }
+      match reasoning {
+        Some(r) => prov.push(("reasoning", json_str(r)))
+        None => ()
+      }
       patch_arr.push(json_obj([("id", json_str("llm-pi-ai")), ("config", json_obj([("providers", json_obj([("stillfail", json_obj(prov))]))]))]))
-      patch_arr.push(json_obj([("id", json_str("agent-default-model")), ("config", json_obj([("provider", json_str("stillfail")), ("model", json_str(m))]))]))
+      chosen_provider = Some("stillfail")
+      chosen_model = Some(m)
     }
     Some(DshRoute::Deepseek) => {
+      let ds_cfg : Array[(String, base_codec::Json)] = [("apiKeyEnv", json_str("DEEPSEEK_API_KEY"))]
       let m = match model {
-        Some(mv) => mv
+        Some(mv) => {
+          ds_cfg.push(("models", json_arr([json_obj([("id", json_str(mv))])])))
+          mv
+        }
         None => "deepseek-v4-flash"
       }
-      patch_arr.push(json_obj([("id", json_str("llm-deepseek")), ("config", json_obj([("apiKeyEnv", json_str("DEEPSEEK_API_KEY"))]))]))
-      patch_arr.push(json_obj([("id", json_str("agent-default-model")), ("config", json_obj([("provider", json_str("deepseek-official")), ("model", json_str(m))]))]))
+      let reasoning = dsh_deepseek_effort(opts.effort)
+      chosen_effort = reasoning
+      match reasoning {
+        Some(r) => ds_cfg.push(("reasoningEffort", json_str(r)))
+        None => ()
+      }
+      patch_arr.push(json_obj([("id", json_str("llm-deepseek")), ("config", json_obj(ds_cfg))]))
+      chosen_provider = Some("deepseek-official")
+      chosen_model = Some(m)
     }
-    None => ()
+    None => match model {
+      Some(mv) => {
+        chosen_provider = Some("deepseek-official")
+        chosen_model = Some(mv)
+      }
+      None => ()
+    }
+  }
+  match (chosen_provider, chosen_model) {
+    (Some(p), Some(m)) => {
+      patch_arr.push(json_obj([("id", json_str("agent-default-model")), ("config", json_obj([("provider", json_str(p)), ("model", json_str(m))]))]))
+    }
+    _ => ()
   }
   let safe_inst = str_replace_all(opts.instructions, "{{", "{\u{200b}{")
   patch_arr.push(json_obj([("id", json_str("system-prompt")), ("config", json_obj([("personaPrefix", json_str("")), ("personaSuffix", json_str(safe_inst))]))]))
@@ -1348,6 +1437,23 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
   env = env_set(env, MCP_TOKEN_VAR, opts.mcp_token)
 
+  let open_entries : Array[(String, base_codec::Json)] = [("cwd", json_str(opts.cwd))]
+  match opts.resume {
+    Some(r) => open_entries.push(("resume", json_str(r)))
+    None => ()
+  }
+  match (chosen_provider, chosen_model) {
+    (Some(p), Some(m)) => {
+      open_entries.push(("provider", json_str(p)))
+      open_entries.push(("model", json_str(m)))
+      match chosen_effort {
+        Some(e) => open_entries.push(("effort", json_str(e)))
+        None => ()
+      }
+    }
+    _ => ()
+  }
+
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Dsh,
     program: "dsh",
@@ -1357,7 +1463,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     bridge_script: Some(bridge),
     mcp_config_json: None,
     settings_json: None,
-    setup_json: None,
+    setup_json: Some(json_stringify(json_obj(open_entries))),
     patch_yaml: Some(patch_yaml),
     opening_meta_json: None,
     rules_dir: None,

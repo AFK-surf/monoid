@@ -134,7 +134,11 @@ pub fn dark(prefs : Json?, system_dark : Bool) -> Bool {
 /// monoid.build, in English under /en when the app speaks English.
 pub fn legal_url(page : String) -> String {
   if @sf.product() == "monoid" {
-    "https://monoid.build/" + (if @sf.language() == "en" { "en/" } else { "" }) + page
+    let prefix = match @sf.language() {
+      "zh" | "zh-TW" => ""
+      _ => "en/"
+    }
+    "https://monoid.build/" + prefix + page
   } else {
     "https://still.fail/" + page
   }

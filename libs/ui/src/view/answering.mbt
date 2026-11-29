@@ -24,8 +24,8 @@ let answer_marked : Array[(Tree, () -> Unit)] = []
 let cause_open : Ref[Int] = Ref(0)
 
 ///|
-// kept across runs: the nodes an answer told in a change was told within, put back as that change is told whole
-let answer_held : Ref[Array[Int]] = Ref([])
+// kept across runs: the (tree, node) pairs an answer told in a change was told within, put back as that change is told whole
+let answer_held : Ref[Array[(Tree, Int)]] = Ref([])
 
 ///|
 /// Whether node `at` of `tree` is within one an answer told in the change being committed was told within
@@ -34,12 +34,26 @@ fn Tree::answer_holds(self : Tree, at : Int) -> Bool {
   guard answer_held.val.length() > 0 else { return false }
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
-    if answer_held.val.contains(i) {
+    if answer_held.val.iter().any(fn(e) { physical_equal(e.0, self) && e.1 == i }) {
       return true
     }
     i = self.nodes[i].parent
   }
   false
+}
+
+///|
+/// Runs `f` with `answered` set when `at` of `self` is within a node held by an in-flight `answering(within=...)`.
+/// Non-generic helper so `View::reacts[T]` stays a thin monomorphized wrapper.
+fn Tree::with_answer_held(self : Tree, at : Int, f : () -> Unit) -> Unit {
+  if self.answer_holds(at) {
+    let was = answered.val
+    answered.val = true
+    f()
+    answered.val = was
+  } else {
+    f()
+  }
 }
 
 ///|
@@ -56,8 +70,9 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
   // too, held till the change is told whole, Tree::at_cause; a list's block given another key, woken, its parts told as
   // they wake and as they are read anew. What is outside it is the change's as ever: an event in it makes its way)
   match within {
-    Some(v) if cause_open.val > 0 && !answer_held.val.contains(v.at) =>
-      answer_held.val = answer_held.val + [v.at]
+    Some(v) if cause_open.val > 0 &&
+      !answer_held.val.iter().any(fn(e) { physical_equal(e.0, v.tree) && e.1 == v.at }) =>
+      answer_held.val = answer_held.val + [(v.tree, v.at)]
     _ => ()
   }
   // (in a batch of its own: what its writes mark is settled here before anything runs it as a change of its own, which

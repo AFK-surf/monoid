@@ -150,7 +150,10 @@ test("W10-0 cache-key isolation and pion-station-main.yml paths dispatch (4 chec
   //     keeps pion-reader unchanged, and matches pion-station-main.yml paths.
   for (const file of [
     "client/i18n/catalog/zh/station.json",
+    "client/i18n/catalog/zh-TW/station.json",
     "client/i18n/catalog/en/station.json",
+    "client/i18n/catalog/ja/station.json",
+    "client/i18n/catalog/ko/station.json",
     "client/i18n/brand.ts",
   ]) {
     assert.ok(treeHasFile(baseTree, file), `expected ${file} in checkout`);

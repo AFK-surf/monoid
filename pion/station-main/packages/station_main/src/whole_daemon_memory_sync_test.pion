@@ -1,0 +1,1015 @@
+// Wave A3b Multi-Node Adversarial & Convergence Unit Tests for `whole_daemon_memory_sync.pion`:
+// 1. 2-node concurrent `MEMORY.md` edit -> 3-way merge via `decide_records_pure` converges to identical hash
+// 2. 3-node chain propagation + deletion tombstone propagates without resurrection
+// 3. `BUILTIN_SKILLS` / `FEEDBACK_SKILL` / `RETIRED_SKILLS` never scanned, pushed, or overwritten
+// 4. Chunked `memory.blobs` / `memory.put` roundtrip across multiple batches
+// 5. Revoked peer, cross-workspace peer, and rig-only station NEVER receive/initiate sync RPCs
+// 6. Rapid edits within 3s after sync write are NOT dropped & unchanged hash sends ZERO RPCs (P1-5)
+// 7. `PROJECTS.jsonl` >512 KiB compaction converges to identical hash across nodes
+// 8. Disjoint `event_id` segment `[19 << 32, 20 << 32)` verified
+// 9. R2 P0-2: new station + old station `prev` preservation prevents resurrecting deleted lines/files
+// 10. R2 P0-4: handover gate (no sync before `start`, `suspend` cancels in-flight & drops late replies)
+// 11. R2 P1-1: dual-workspace identical content hash `owned_blobs` isolation & proper peer fetch
+// 12. R2 P1-2: unrelated same-named `origin: true` skills kept apart via `#apart` / `aside_skill_bytes`
+// 13. R2 P1-4: single-station workspace does NOT spin `look_all` on subsequent ticks
+// 14. R2 P1-7 & watch_ops: mid-sync peer revocation immediately aborts & drops late reply; watch_ops add/remove/overflow
+
+import "base_codec"
+import "crypto"
+import "station_cloud"
+import "station_sys"
+import "station_whole"
+
+fn ms_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_memory_sync_test failed: " + msg)
+  }
+}
+
+struct TestMemFile {
+  bytes : Bytes
+  mode : Int
+  mtime : Int64
+}
+
+struct TestMemFs {
+  files : Map[String, TestMemFile]
+  dirs : Map[String, Bool]
+  links : Map[String, Bool]
+}
+
+fn TestMemFs::new() -> TestMemFs {
+  TestMemFs::{ files: Map::new(), dirs: Map::new(), links: Map::new() }
+}
+
+fn tm_norm(p : String) -> String {
+  let parts = p.split("/")
+  let segs : Array[String] = []
+  for i in 0..<parts.length() {
+    if parts[i].length() > 0 { segs.push(parts[i]) }
+  }
+  "/" + segs.join("/")
+}
+
+fn TestMemFs::ensure_parents(self : TestMemFs, path : String) -> Unit {
+  let norm = tm_norm(path)
+  let parts = norm.split("/")
+  let mut cur = ""
+  for i in 1..<(parts.length() - 1) {
+    cur = cur + "/" + parts[i]
+    self.dirs.set(cur, true)
+  }
+}
+
+fn TestMemFs::put(self : TestMemFs, path : String, text : String, mode : Int = 420, mtime : Int64 = 1700000000000L) -> Unit {
+  let norm = tm_norm(path)
+  self.ensure_parents(norm)
+  self.files.set(norm, TestMemFile::{ bytes: text.to_bytes(), mode: mode, mtime: mtime })
+}
+
+fn TestMemFs::get_text(self : TestMemFs, path : String) -> Option[String] {
+  match self.files.get(tm_norm(path)) {
+    Some(f) => Some(f.bytes.to_string())
+    None => None
+  }
+}
+
+fn TestMemFs::get_hash(self : TestMemFs, path : String) -> Option[String] {
+  match self.files.get(tm_norm(path)) {
+    Some(f) => Some(crypto::sha256_hex(f.bytes))
+    None => None
+  }
+}
+
+fn TestMemFs::as_ops(self : TestMemFs) -> station_whole::MemFsOps {
+  station_whole::MemFsOps::{
+    read_file: fn(p : String) -> Result[Bytes, Int] {
+      match self.files.get(tm_norm(p)) {
+        Some(f) => Ok(f.bytes)
+        None => Err(-2)
+      }
+    },
+    write_file_atomic: fn(p : String, b : Bytes, m : Int) -> Bool {
+      let norm = tm_norm(p)
+      self.ensure_parents(norm)
+      self.files.set(norm, TestMemFile::{ bytes: b, mode: m, mtime: 1700000000000L })
+      true
+    },
+    rename: fn(old_p : String, new_p : String) -> Bool {
+      let on = tm_norm(old_p)
+      let nn = tm_norm(new_p)
+      match self.files.get(on) {
+        Some(f) => {
+          self.files.remove(on)
+          self.ensure_parents(nn)
+          self.files.set(nn, f)
+          true
+        }
+        None => false
+      }
+    },
+    mkdir_p: fn(p : String) -> Bool {
+      let norm = tm_norm(p)
+      self.ensure_parents(norm)
+      self.dirs.set(norm, true)
+      true
+    },
+    rmdir: fn(p : String) -> Bool {
+      let n = tm_norm(p)
+      let pref = n + "/"
+      let fkeys = self.files.keys()
+      for i in 0..<fkeys.length() {
+        if fkeys[i].starts_with(pref) { return false }
+      }
+      let dkeys = self.dirs.keys()
+      for i in 0..<dkeys.length() {
+        if dkeys[i].starts_with(pref) { return false }
+      }
+      self.dirs.remove(n)
+      true
+    },
+    lstat_err: fn(p : String) -> Result[String, Int] {
+      let n = tm_norm(p)
+      if self.links.get(n) == Some(true) {
+        return Ok("link|0|0|1700000000000|1|1|511")
+      }
+      match self.files.get(n) {
+        Some(f) => {
+          let is_exec = if (f.mode & 0x40) != 0 { "1" } else { "0" }
+          return Ok(
+            "file|" + f.bytes.length().to_string() + "|" + is_exec + "|" + f.mtime.to_string() + "|1|1|" + f.mode.to_string(),
+          )
+        }
+        None => ()
+      }
+      if self.dirs.get(n) == Some(true) {
+        return Ok("dir|0|1|1700000000000|1|1|493")
+      }
+      Err(-2)
+    },
+    read_dir: fn(p : String) -> Option[Array[String]] {
+      let n = tm_norm(p)
+      if self.dirs.get(n) != Some(true) { return None }
+      let pref = n + "/"
+      let seen : Map[String, Bool] = Map::new()
+      let out : Array[String] = []
+      let add_child = fn(k : String) -> Unit {
+        if k.starts_with(pref) {
+          let rest = k.slice(pref.length(), k.length())
+          let parts = rest.split("/")
+          if parts.length() > 0 && parts[0].length() > 0 && !seen.contains(parts[0]) {
+            seen.set(parts[0], true)
+            out.push(parts[0])
+          }
+        }
+      }
+      let fkeys = self.files.keys()
+      for i in 0..<fkeys.length() { add_child(fkeys[i]) }
+      let dkeys = self.dirs.keys()
+      for i in 0..<dkeys.length() { add_child(dkeys[i]) }
+      let lkeys = self.links.keys()
+      for i in 0..<lkeys.length() { add_child(lkeys[i]) }
+      Some(out)
+    },
+    read_nofollow: fn(root : String, rel : String, _off : Int64, max_len : Int64) -> Option[(Bytes, Int64)] {
+      let n = tm_norm(root + "/" + rel)
+      if self.links.get(n) == Some(true) { return None }
+      match self.files.get(n) {
+        Some(f) => {
+          let sz = f.bytes.length().to_int64()
+          if sz > max_len { None } else { Some((f.bytes, sz)) }
+        }
+        None => None
+      }
+    },
+    write_atomic_nofollow: fn(root : String, rel : String, b : Bytes, m : Int) -> Bool {
+      let norm = tm_norm(root + "/" + rel)
+      if self.links.get(norm) == Some(true) { return false }
+      self.ensure_parents(norm)
+      self.files.set(norm, TestMemFile::{ bytes: b, mode: m, mtime: 1700000000000L })
+      true
+    },
+    unlink_nofollow: fn(root : String, rel : String) -> Result[Unit, Int] {
+      let norm = tm_norm(root + "/" + rel)
+      if self.files.contains(norm) {
+        self.files.remove(norm)
+        Ok(())
+      } else {
+        Err(-2)
+      }
+    },
+  }
+}
+
+struct TestClock {
+  mut now_ms : Int64
+  mut wall_ms : Int64
+}
+
+struct QueuedRpc {
+  id : Int64
+  from_id : String
+  to_id : String
+  ws : String
+  req : base_codec::Json
+  on_done : (Result[base_codec::Json, String]) -> Unit
+}
+
+struct SimNode {
+  id : String
+  name : String
+  cfg : station_whole::MemFsConfig
+  fs : TestMemFs
+  cloud : station_cloud::CloudStore
+  mgr : WholeMemorySyncManager
+  mut projects_notified : Int
+}
+
+struct SimNet {
+  clock : TestClock
+  nodes : Map[String, SimNode]
+  queue : Array[QueuedRpc]
+  cancelled : Map[Int64, Bool]
+  mut total_rpcs : Int
+  mut blobs_rpcs : Int
+  mut put_rpcs : Int
+  rpc_targets : Array[(String, String, String)]
+}
+
+fn SimNet::new() -> SimNet {
+  SimNet::{
+    clock: TestClock::{ now_ms: 1000L, wall_ms: 1700000000000L },
+    nodes: Map::new(),
+    queue: [],
+    cancelled: Map::new(),
+    total_rpcs: 0,
+    blobs_rpcs: 0,
+    put_rpcs: 0,
+    rpc_targets: [],
+  }
+}
+
+fn make_sim_cloud(
+  ws : String,
+  self_id : String,
+  self_name : String,
+  peers : Array[(String, String)],
+  rig : Option[station_cloud::RigSelf] = None,
+) -> station_cloud::CloudStore {
+  let mem = station_cloud::MemCloudFs::new()
+  let cs = station_cloud::CloudStore::open("/cloud-" + self_name, mem.as_fs())
+  let peers_json : Array[base_codec::Json] = []
+  for i in 0..<peers.length() {
+    let (pid, pname) = peers[i]
+    peers_json.push(base_codec::json_obj([("id", base_codec::json_str(pid)), ("name", base_codec::json_str(pname))]))
+  }
+  cs.state = Some(station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: self_id,
+    workspace: ws,
+    workspace_name: "WS " + ws,
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: self_name,
+    relay_url: "https://relay.still.fail",
+    relay_urls: ["https://relay.still.fail"],
+    stillfail_relays: None,
+    mesh_relays: None,
+    grant_keys: base_codec::json_arr([]),
+    peers: peers_json,
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [],
+    rigs: [],
+    ways: None,
+    rig: rig,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  })
+  cs.peers_current = true
+  cs
+}
+
+fn SimNet::add_node(
+  self : SimNet,
+  name : String,
+  ws : String,
+  peers : Array[(String, String)],
+  batch_bytes : Int = station_whole::MEMORY_BATCH_BYTES,
+  rig : Option[station_cloud::RigSelf] = None,
+) -> SimNode {
+  let id = crypto::sha256_hex(name.to_bytes())
+  let data_dir = "/data-" + name
+  let agent_home = data_dir + "/agent"
+  let fs = TestMemFs::new()
+  fs.dirs.set(agent_home, true)
+  let cfg = station_whole::MemFsConfig::{
+    data_dir: data_dir,
+    sep: "/",
+    station_id: id,
+    home_workspace: ws,
+    allowed_workspaces: [ws],
+    agent_home: agent_home,
+  }
+  let cloud = make_sim_cloud(ws, id, name, peers, rig=rig)
+  let mgr = WholeMemorySyncManager::new(batch_bytes=batch_bytes)
+  let node = SimNode::{ id: id, name: name, cfg: cfg, fs: fs, cloud: cloud, mgr: mgr, projects_notified: 0 }
+  self.nodes.set(id, node)
+  node
+}
+
+fn SimNet::transport_for(self : SimNet, from_id : String) -> MemoryRpcTransport {
+  MemoryRpcTransport::{
+    ask: fn(
+      peer : String,
+      ws : String,
+      req : base_codec::Json,
+      on_done : (Result[base_codec::Json, String]) -> Unit,
+    ) -> Int64 {
+      self.total_rpcs = self.total_rpcs + 1
+      let rid = self.total_rpcs.to_int64()
+      let method = match base_codec::json_get(req, "method") {
+        Some(base_codec::Json::Str(m)) => m
+        _ => ""
+      }
+      if method == "memory.blobs" { self.blobs_rpcs = self.blobs_rpcs + 1 }
+      if method == "memory.put" { self.put_rpcs = self.put_rpcs + 1 }
+      self.rpc_targets.push((peer, ws, method))
+      self.queue.push(QueuedRpc::{ id: rid, from_id: from_id, to_id: peer, ws: ws, req: req, on_done: on_done })
+      rid
+    },
+    cancel: fn(id : Int64) -> Unit {
+      self.cancelled.set(id, true)
+    },
+    log: fn(_m : String) -> Unit { () },
+    now_ms: fn() -> Int64 { self.clock.now_ms },
+    wall_ms: fn() -> Int64 { self.clock.wall_ms },
+  }
+}
+
+fn SimNet::tick_node(self : SimNet, n : SimNode) -> Unit {
+  n.mgr.tick_with(
+    n.cfg,
+    n.fs.as_ops(),
+    n.cloud,
+    self.transport_for(n.id),
+    fn() -> Unit { n.projects_notified = n.projects_notified + 1 },
+    self.clock.now_ms,
+    self.clock.wall_ms,
+  )
+}
+
+fn SimNet::start_node(self : SimNet, n : SimNode) -> Unit {
+  n.mgr.start_with(
+    n.cfg,
+    n.fs.as_ops(),
+    n.cloud,
+    self.transport_for(n.id),
+    fn() -> Unit { n.projects_notified = n.projects_notified + 1 },
+    self.clock.now_ms,
+    self.clock.wall_ms,
+  )
+}
+
+fn SimNet::step_one(self : SimNet) -> Bool {
+  if self.queue.length() == 0 {
+    return false
+  }
+  let item = self.queue[0]
+  let rest : Array[QueuedRpc] = []
+  for i in 1..<self.queue.length() { rest.push(self.queue[i]) }
+  self.queue.clear()
+  for i in 0..<rest.length() { self.queue.push(rest[i]) }
+  if self.cancelled.get(item.id) == Some(true) {
+    return true
+  }
+  self.clock.now_ms = self.clock.now_ms + 10L
+  self.clock.wall_ms = self.clock.wall_ms + 10L
+  match self.nodes.get(item.to_id) {
+    None => (item.on_done)(Err("peer unreachable"))
+    Some(target) => {
+      let method = match base_codec::json_get(item.req, "method") {
+        Some(base_codec::Json::Str(m)) => m
+        _ => ""
+      }
+      let now_s = (self.clock.wall_ms / 1000L).to_double()
+      let peer_names = memory_peer_names_for_ws(target.cloud, item.ws, now_s)
+      let out = station_whole::handle_memory_rpc_shared_with(
+        target.cfg,
+        target.fs.as_ops(),
+        item.ws,
+        method,
+        item.req,
+        self.clock.wall_ms,
+        peer_names,
+        Some(fn(res : station_whole::MemApplyResult) -> Unit {
+          target.mgr.on_inbound_memory_applied(item.ws, res, self.clock.now_ms)
+          if res.projects_changed { target.projects_notified = target.projects_notified + 1 }
+        }),
+      )
+      match out {
+        station_whole::PeerSessionRpcOutcome::Ok(ans, _) => (item.on_done)(Ok(ans))
+        station_whole::PeerSessionRpcOutcome::Err(e) => (item.on_done)(Err(e))
+        station_whole::PeerSessionRpcOutcome::NotHandled => (item.on_done)(Err("unsupported peer method"))
+      }
+    }
+  }
+  let nkeys = self.nodes.keys()
+  for ni in 0..<nkeys.length() {
+    match self.nodes.get(nkeys[ni]) {
+      Some(nd) => self.tick_node(nd)
+      None => ()
+    }
+  }
+  true
+}
+
+fn SimNet::drain(self : SimNet, max_steps : Int = 200) -> Unit {
+  let mut step = 0
+  while step < max_steps {
+    step = step + 1
+    if !self.step_one() {
+      break
+    }
+  }
+}
+
+test "a3b: 2-node concurrent MEMORY.md edits converge via decide_records_pure 3-way merge" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("node-a".to_bytes())
+  let id_b = crypto::sha256_hex("node-b".to_bytes())
+  let a = net.add_node("node-a", "ws-1", [(id_b, "node-b")])
+  let b = net.add_node("node-b", "ws-1", [(id_a, "node-a")])
+
+  a.fs.put("/data-node-a/agent/MEMORY.md", "# Memory\n- Rule 0\n- Rule 1\n- Rule 2\n")
+  net.start_node(a)
+  net.start_node(b)
+  net.drain()
+  ms_assert(a.fs.get_hash("/data-node-a/agent/MEMORY.md") == b.fs.get_hash("/data-node-b/agent/MEMORY.md"), "base synced")
+
+  a.fs.put("/data-node-a/agent/MEMORY.md", "# Memory\n- Rule 0 (edited by A)\n- Rule 1\n- Rule 2\n")
+  b.fs.put("/data-node-b/agent/MEMORY.md", "# Memory\n- Rule 0\n- Rule 1\n- Rule 2 (edited by B)\n")
+  net.clock.now_ms = net.clock.now_ms + 5000L
+  net.clock.wall_ms = net.clock.wall_ms + 5000L
+  a.mgr.on_watch_path_changed("MEMORY.md", "ws-1", net.clock.now_ms)
+  b.mgr.on_watch_path_changed("MEMORY.md", "ws-1", net.clock.now_ms)
+  net.clock.now_ms = net.clock.now_ms + station_whole::MEMORY_SETTLE_MS + 10L
+  net.clock.wall_ms = net.clock.wall_ms + station_whole::MEMORY_SETTLE_MS + 10L
+  net.tick_node(a)
+  net.tick_node(b)
+  net.drain()
+
+  let ha = a.fs.get_hash("/data-node-a/agent/MEMORY.md")
+  let hb = b.fs.get_hash("/data-node-b/agent/MEMORY.md")
+  ms_assert(ha == hb && ha.is_some(), "2 nodes must converge to identical MEMORY.md SHA-256 hash")
+  let merged = match a.fs.get_text("/data-node-a/agent/MEMORY.md") { Some(t) => t, None => "" }
+  ms_assert(merged.contains("edited by A") && merged.contains("edited by B"), "3-way merge preserves both concurrent edits")
+}
+
+test "a3b: 3-node chain propagation and deletion tombstone never resurrects" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("chain-a".to_bytes())
+  let id_b = crypto::sha256_hex("chain-b".to_bytes())
+  let id_c = crypto::sha256_hex("chain-c".to_bytes())
+  let a = net.add_node("chain-a", "ws-1", [(id_b, "chain-b")])
+  let b = net.add_node("chain-b", "ws-1", [(id_a, "chain-a"), (id_c, "chain-c")])
+  let c = net.add_node("chain-c", "ws-1", [(id_b, "chain-b")])
+
+  a.fs.put("/data-chain-a/agent/skills/team-deploy/SKILL.md", "---\nname: team-deploy\n---\nDeploy steps\n")
+  net.start_node(a)
+  net.start_node(b)
+  net.start_node(c)
+  net.drain()
+  ms_assert(c.fs.get_text("/data-chain-c/agent/skills/team-deploy/SKILL.md") == Some("---\nname: team-deploy\n---\nDeploy steps\n"), "skill propagated A -> B -> C")
+
+  a.fs.files.remove("/data-chain-a/agent/skills/team-deploy/SKILL.md")
+  a.fs.dirs.remove("/data-chain-a/agent/skills/team-deploy")
+  net.clock.now_ms = net.clock.now_ms + 5000L
+  net.clock.wall_ms = net.clock.wall_ms + 5000L
+  a.mgr.on_watch_path_changed("skills/team-deploy/SKILL.md", "ws-1", net.clock.now_ms)
+  net.clock.now_ms = net.clock.now_ms + station_whole::MEMORY_SETTLE_MS + 10L
+  net.clock.wall_ms = net.clock.wall_ms + station_whole::MEMORY_SETTLE_MS + 10L
+  net.tick_node(a)
+  net.drain()
+  ms_assert(b.fs.get_text("/data-chain-b/agent/skills/team-deploy/SKILL.md").is_none(), "deleted on B")
+  ms_assert(c.fs.get_text("/data-chain-c/agent/skills/team-deploy/SKILL.md").is_none(), "deleted on C")
+
+  net.clock.now_ms = net.clock.now_ms + station_whole::MEMORY_RECONCILE_MS + 10L
+  net.clock.wall_ms = net.clock.wall_ms + station_whole::MEMORY_RECONCILE_MS + 10L
+  net.tick_node(c)
+  net.tick_node(b)
+  net.tick_node(a)
+  net.drain()
+  ms_assert(a.fs.get_text("/data-chain-a/agent/skills/team-deploy/SKILL.md").is_none(), "never resurrects on A")
+  ms_assert(b.fs.get_text("/data-chain-b/agent/skills/team-deploy/SKILL.md").is_none(), "never resurrects on B")
+  ms_assert(c.fs.get_text("/data-chain-c/agent/skills/team-deploy/SKILL.md").is_none(), "never resurrects on C")
+}
+
+test "a3b R2 P0-2: new station preserves full prev ancestry so returning old station never resurrects deleted lines" {
+  let net = SimNet::new()
+  let id_old = crypto::sha256_hex("prev-old".to_bytes())
+  let id_a = crypto::sha256_hex("prev-a".to_bytes())
+  let id_new = crypto::sha256_hex("prev-new".to_bytes())
+
+  // Old and A start with v1 containing a line that A will later delete.
+  let old_n = net.add_node("prev-old", "ws-1", [(id_a, "prev-a")])
+  let a = net.add_node("prev-a", "ws-1", [(id_old, "prev-old"), (id_new, "prev-new")])
+  a.fs.put("/data-prev-a/agent/MEMORY.md", "# Rules\n- Keep me\n- Delete me\n")
+  net.start_node(a)
+  net.start_node(old_n)
+  net.drain()
+  ms_assert(old_n.fs.get_text("/data-prev-old/agent/MEMORY.md") == Some("# Rules\n- Keep me\n- Delete me\n"), "old_n has v1")
+
+  // Old goes offline; A deletes `- Delete me` -> v2 (prev = [v1]).
+  a.fs.put("/data-prev-a/agent/MEMORY.md", "# Rules\n- Keep me\n")
+  net.clock.now_ms = net.clock.now_ms + 3000L
+  net.clock.wall_ms = net.clock.wall_ms + 3000L
+  let _ = station_whole::mem_scan_workspace_with(a.cfg, a.fs.as_ops(), "ws-1", net.clock.wall_ms)
+
+  // Brand-new station `new_n` joins and syncs ONLY with A -> pulls v2 with `prev = [v1]`.
+  let new_n = net.add_node("prev-new", "ws-1", [(id_a, "prev-a"), (id_old, "prev-old")])
+  net.start_node(new_n)
+  net.drain()
+  ms_assert(new_n.fs.get_text("/data-prev-new/agent/MEMORY.md") == Some("# Rules\n- Keep me\n"), "new_n has v2")
+
+  // Now `old_n` (still at v1) syncs ONLY with `new_n` (which never had v1's blob, only v1 in `prev`!).
+  // Because `new_n` preserved `prev = [v1]`, `old_n` MUST take v2 cleanly and NEVER resurrect `- Delete me`!
+  let old_direct = make_sim_cloud("ws-1", id_old, "prev-old", [(id_new, "prev-new")])
+  old_n.cloud.state = old_direct.state
+  old_n.mgr.on_cloud_changed_with(
+    old_n.cfg,
+    old_n.fs.as_ops(),
+    old_n.cloud,
+    net.transport_for(old_n.id),
+    fn() -> Unit { () },
+    net.clock.now_ms,
+    net.clock.wall_ms,
+    true,
+  )
+  net.drain()
+  ms_assert(old_n.fs.get_text("/data-prev-old/agent/MEMORY.md") == Some("# Rules\n- Keep me\n"), "old_n takes v2 without resurrecting deleted line")
+  ms_assert(new_n.fs.get_text("/data-prev-new/agent/MEMORY.md") == Some("# Rules\n- Keep me\n"), "new_n keeps v2 without resurrecting deleted line")
+}
+
+test "a3b R2 P0-4: handover gate blocks sync before start and suspend cancels in-flight RPCs" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("ho-a".to_bytes())
+  let id_b = crypto::sha256_hex("ho-b".to_bytes())
+  let a = net.add_node("ho-a", "ws-1", [(id_b, "ho-b")])
+  let b = net.add_node("ho-b", "ws-1", [(id_a, "ho-a")])
+  a.fs.put("/data-ho-a/agent/MEMORY.md", "# Pre-handover\n- Line 1\n")
+
+  // Before `start_node(a)`, `on_cloud_changed` and `tick` MUST NOT scan or send any RPC!
+  a.mgr.on_cloud_changed_with(
+    a.cfg,
+    a.fs.as_ops(),
+    a.cloud,
+    net.transport_for(a.id),
+    fn() -> Unit { () },
+    net.clock.now_ms,
+    net.clock.wall_ms,
+    true,
+  )
+  net.tick_node(a)
+  ms_assert(net.total_rpcs == 0 && a.mgr.look_all_calls == 0, "no sync before start_with (handover complete)")
+
+  // Now `start_node(a)` initiates an async `memory.get`, then `suspend` runs mid-flight (handover export)
+  net.start_node(a)
+  ms_assert(a.mgr.inflight_count() == 1 && net.queue.length() == 1, "one in-flight RPC queued")
+  a.mgr.suspend(net.transport_for(a.id))
+  ms_assert(a.mgr.inflight_count() == 0, "suspend clears in-flight map and cancels RPC")
+  ms_assert(net.cancelled.length() == 1, "transport.cancel invoked on suspend")
+  // Even if tick/cloud_changed fires after suspend, zero new RPCs are sent
+  let rpcs_before = net.total_rpcs
+  net.tick_node(a)
+  a.mgr.on_cloud_changed_with(
+    a.cfg,
+    a.fs.as_ops(),
+    a.cloud,
+    net.transport_for(a.id),
+    fn() -> Unit { () },
+    net.clock.now_ms,
+    net.clock.wall_ms,
+    true,
+  )
+  ms_assert(net.total_rpcs == rpcs_before, "no RPCs after suspend")
+}
+
+test "a3b R2 P1-1: dual-workspace identical content hash owned_blobs isolation and fetch" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("dws-a".to_bytes())
+  let id_b = crypto::sha256_hex("dws-b".to_bytes())
+  let shared_body = "# Shared Secret Content\n- Same bytes in both workspaces\n"
+
+  // Node A belongs to BOTH `ws-1` and `ws-2` (sharing `<data>/share/memory/blobs/`),
+  // initially has `MEMORY.md` ONLY in `ws-1`.
+  let a = net.add_node("dws-a", "ws-1", [(id_b, "dws-b")])
+  let a_cfg = station_whole::MemFsConfig::{
+    data_dir: a.cfg.data_dir,
+    sep: "/",
+    station_id: id_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1", "ws-2"],
+    agent_home: a.cfg.agent_home,
+  }
+  a.fs.put("/data-dws-a/agent/MEMORY.md", shared_body)
+  let s1 = match station_whole::mem_scan_workspace_with(a_cfg, a.fs.as_ops(), "ws-1", 1000L) {
+    Ok(r) => r
+    Err(e) => panic("scan ws-1 failed: " + e)
+  }
+  let shared_hash = match s1.files.get("MEMORY.md") { Some(r) => r.hash, None => panic("missing ws-1 hash") }
+
+  // `ws-2` on Node A does NOT own `shared_hash` even though `blobs/<shared_hash>` exists on disk!
+  let s2 = match station_whole::mem_scan_workspace_with(a_cfg, a.fs.as_ops(), "ws-2", 1000L) {
+    Ok(r) => r
+    Err(e) => panic("scan ws-2 failed: " + e)
+  }
+  ms_assert(!station_whole::mem_has_ws_blob_with(a_cfg, a.fs.as_ops(), s2.owned_blobs, shared_hash), "ws-2 must NOT claim ws-1 blob via disk presence")
+
+  // `memory.blobs` in `ws-2` must NOT serve `ws-1`'s blob
+  let blob_req = base_codec::json_obj([
+    ("method", base_codec::json_str("memory.blobs")),
+    ("hashes", base_codec::json_arr([base_codec::json_str(shared_hash)])),
+  ])
+  match station_whole::handle_memory_rpc_shared_with(a_cfg, a.fs.as_ops(), "ws-2", "memory.blobs", blob_req, 1000L, Map::new(), None) {
+    station_whole::PeerSessionRpcOutcome::Ok(ans, _) => {
+      match base_codec::json_get(ans, "blobs") {
+        Some(base_codec::Json::Obj(es)) => ms_assert(es.length() == 0, "ws-2 memory.blobs must NOT leak ws-1 blob")
+        _ => panic("expected blobs object")
+      }
+    }
+    _ => panic("expected ok empty blobs")
+  }
+
+  // Now when `ws-2` pulls `MEMORY.md` with `shared_hash` from peer B, `mem_compute_wanted_blobs`
+  // MUST request `shared_hash` from B instead of skipping it!
+  let theirs : Array[(String, station_whole::MemRec)] = [
+    (
+      "MEMORY.md",
+      station_whole::MemRec::{ hash: shared_hash, at: 2000L, by: id_b, prev: [], size: shared_body.to_bytes().length(), mode: 420, origin: false },
+    ),
+  ]
+  let wanted = station_whole::mem_compute_wanted_blobs(
+    s2.files,
+    theirs,
+    fn(h : String) -> Bool { station_whole::mem_has_ws_blob_with(a_cfg, a.fs.as_ops(), s2.owned_blobs, h) },
+  )
+  ms_assert(wanted.length() == 1 && wanted[0].0 == shared_hash, "ws-2 must fetch shared_hash from peer")
+}
+
+test "a3b R2 P1-2: unrelated same-named origin skills kept apart via #apart and aside_skill_bytes" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("apt-a".to_bytes())
+  let id_b = crypto::sha256_hex("apt-b".to_bytes())
+  let a = net.add_node("apt-a", "ws-1", [(id_b, "apt-b")])
+  let b = net.add_node("apt-b", "ws-1", [(id_a, "apt-a")])
+
+  // Both stations independently created unrelated `origin: true` skills named `ops`:
+  // A's is smaller -> A's `ops` moves aside to `ops-apt-a`, while B's larger `ops` stays as `ops`!
+  a.fs.put("/data-apt-a/agent/skills/ops/SKILL.md", "---\nname: ops\ndescription: A local\n---\nalpha server notes\n")
+  b.fs.put(
+    "/data-apt-b/agent/skills/ops/SKILL.md",
+    "---\nname: ops\ndescription: B production\n---\ncompletely unrelated kubernetes deployment runbook with many lines\nstep 1: check pods\nstep 2: verify ingress\nstep 3: inspect metrics\n",
+  )
+
+  net.start_node(a)
+  net.start_node(b)
+  net.drain()
+
+  ms_assert(a.fs.get_text("/data-apt-a/agent/skills/ops-apt-a/SKILL.md").is_some(), "smaller skill kept aside as ops-apt-a on A")
+  ms_assert(b.fs.get_text("/data-apt-b/agent/skills/ops-apt-a/SKILL.md").is_some(), "ops-apt-a propagated to B")
+  ms_assert(a.fs.get_hash("/data-apt-a/agent/skills/ops/SKILL.md") == b.fs.get_hash("/data-apt-b/agent/skills/ops/SKILL.md"), "main ops skill converged to B's version")
+  let aside_txt = match b.fs.get_text("/data-apt-b/agent/skills/ops-apt-a/SKILL.md") { Some(t) => t, None => "" }
+  ms_assert(aside_txt.contains("name: ops-apt-a") && aside_txt.contains("[apt-a]"), "asideSkill rewrote frontmatter name and [station] description")
+}
+
+test "a3b R2 P1-4 & P1-5: single-station workspace does not spin and edits within 3s are never dropped" {
+  let net = SimNet::new()
+  // Single-station workspace (zero peers): marking dirty and ticking 5 times must NOT spin `look_all`
+  let solo = net.add_node("solo-a", "ws-solo", [])
+  net.start_node(solo)
+  let calls_after_start = solo.mgr.look_all_calls
+  solo.mgr.on_watch_path_changed("MEMORY.md", "ws-solo", net.clock.now_ms)
+  net.clock.now_ms = net.clock.now_ms + station_whole::MEMORY_SETTLE_MS + 10L
+  net.tick_node(solo)
+  let calls_after_settle = solo.mgr.look_all_calls
+  ms_assert(calls_after_settle == calls_after_start + 1, "one look_all after settle")
+  for _ in 0..<5 {
+    net.clock.now_ms = net.clock.now_ms + 100L
+    net.tick_node(solo)
+  }
+  ms_assert(solo.mgr.look_all_calls == calls_after_settle, "single-station workspace must NOT spin look_all on subsequent ticks")
+
+  // P1-5: rapid edit within 500ms after sync write MUST NOT be silently dropped!
+  let id_a = crypto::sha256_hex("ed-a".to_bytes())
+  let id_b = crypto::sha256_hex("ed-b".to_bytes())
+  let a = net.add_node("ed-a", "ws-1", [(id_b, "ed-b")])
+  let b = net.add_node("ed-b", "ws-1", [(id_a, "ed-a")])
+  b.fs.put("/data-ed-b/agent/MEMORY.md", "# Echo Test\n- From B\n")
+  net.start_node(a)
+  net.start_node(b)
+  net.drain()
+  let rpcs_after_converge = net.total_rpcs
+
+  // 1) Unchanged echo event -> scans after settle, sees identical hash -> sends ZERO RPCs!
+  a.mgr.on_watch_path_changed("MEMORY.md", "ws-1", net.clock.now_ms + 100L)
+  net.clock.now_ms = net.clock.now_ms + station_whole::MEMORY_SETTLE_MS + 200L
+  net.clock.wall_ms = net.clock.wall_ms + station_whole::MEMORY_SETTLE_MS + 200L
+  net.tick_node(a)
+  net.drain()
+  ms_assert(net.total_rpcs == rpcs_after_converge, "unchanged hash echo sends ZERO RPCs")
+
+  // 2) Real agent edit only 200ms after sync write -> MUST sync to B immediately after 2s debounce!
+  a.fs.put("/data-ed-a/agent/MEMORY.md", "# Echo Test\n- From B\n- Rapid agent edit\n")
+  a.mgr.on_watch_path_changed("MEMORY.md", "ws-1", net.clock.now_ms + 200L)
+  net.clock.now_ms = net.clock.now_ms + station_whole::MEMORY_SETTLE_MS + 300L
+  net.clock.wall_ms = net.clock.wall_ms + station_whole::MEMORY_SETTLE_MS + 300L
+  net.tick_node(a)
+  net.drain()
+  ms_assert(b.fs.get_text("/data-ed-b/agent/MEMORY.md") == Some("# Echo Test\n- From B\n- Rapid agent edit\n"), "rapid edit within 3s MUST NOT be dropped")
+}
+
+test "a3b R2 P1-7 & watch_ops: mid-sync peer revocation aborts immediately and watch_ops tracks add/remove/overflow" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("rev-a".to_bytes())
+  let id_b = crypto::sha256_hex("rev-b".to_bytes())
+  let a = net.add_node("rev-a", "ws-1", [(id_b, "rev-b")])
+  let b = net.add_node("rev-b", "ws-1", [(id_a, "rev-a")])
+  b.fs.put("/data-rev-b/agent/MEMORY.md", "# From Revoked B\n- Should never land\n")
+
+  // Start A -> queues `memory.get` to B, then B is revoked from `a.cloud` BEFORE reply arrives!
+  net.start_node(a)
+  ms_assert(a.mgr.inflight_count() == 1 && net.queue.length() == 1, "in-flight memory.get to B")
+  let revoked_cloud = make_sim_cloud("ws-1", id_a, "rev-a", [])
+  a.cloud.state = revoked_cloud.state
+  a.mgr.on_cloud_changed_with(
+    a.cfg,
+    a.fs.as_ops(),
+    a.cloud,
+    net.transport_for(a.id),
+    fn() -> Unit { () },
+    net.clock.now_ms,
+    net.clock.wall_ms,
+    true,
+  )
+  ms_assert(a.mgr.inflight_count() == 0, "revoked peer immediately removed from inflight")
+  ms_assert(net.cancelled.length() == 1, "revoked peer RPC immediately cancelled")
+  net.drain()
+  ms_assert(a.fs.get_text("/data-rev-a/agent/MEMORY.md").is_none(), "late reply from revoked peer never applied")
+
+  // Verify `watch_ops` add/remove/overflow on mock FS
+  let wfs = TestMemFs::new()
+  wfs.dirs.set("/w/agent", true)
+  wfs.dirs.set("/w/agent/skills", true)
+  wfs.dirs.set("/w/agent/skills/team-x", true)
+  wfs.dirs.set("/w/agent/skills/stillfail-chats", true)
+  wfs.dirs.set("/w/agent/skills/team-x/node_modules", true)
+  let opened : Map[Int64, String] = Map::new()
+  let mut next_hid = 1L
+  let ops = wfs.as_ops()
+  let wops = MemoryWatchOps::{
+    open: fn(_ev_id : Int64, dir_path : String) -> Option[Int64] {
+      let hid = next_hid
+      next_hid = next_hid + 1L
+      opened.set(hid, dir_path)
+      Some(hid)
+    },
+    close: fn(hid : Int64) -> Bool {
+      opened.remove(hid)
+      true
+    },
+    lstat_err: ops.lstat_err,
+    read_dir: ops.read_dir,
+  }
+  let wmgr = WholeMemorySyncManager::new(watch_ops=Some(wops))
+  wmgr.started = true
+  let wcfg = station_whole::MemFsConfig::{
+    data_dir: "/w",
+    sep: "/",
+    station_id: id_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/w/agent",
+  }
+  wmgr.scan_watch_tree_cfg(wcfg, 1000L)
+  // Should watch `/w/agent`, `/w/agent/skills`, `/w/agent/skills/team-x` (3 dirs), excluding builtin & node_modules!
+  ms_assert(wmgr.watched_dir_count() == 3 && opened.length() == 3, "watches exactly 3 narrow dirs, got " + wmgr.watched_dir_count().to_string())
+  // Remove `team-x` dir and rescan -> watch handle closed
+  wfs.dirs.remove("/w/agent/skills/team-x")
+  wmgr.scan_watch_tree_cfg(wcfg, 2000L)
+  ms_assert(wmgr.watched_dir_count() == 2 && opened.length() == 2, "removed dir watch closed cleanly")
+  // Overflow on root watch schedules rescan
+  let sched_before = wmgr.watch_events_scheduled
+  let handled = wmgr.handle_sys_event(MEMORY_WATCH_EV_BASE, station_sys::SysEvent::FsChange(station_sys::FsChangeKind::Overflow, ""), "ws-1", 3000L)
+  ms_assert(handled && wmgr.watch_events_scheduled == sched_before + 1, "root overflow schedules rescan")
+  wmgr.shutdown(net.transport_for(id_a))
+  ms_assert(wmgr.watched_dir_count() == 0 && opened.length() == 0, "shutdown closes all watches")
+}
+
+test "a3b: BUILTIN_SKILLS are never scanned, pushed, or overwritten across nodes" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("bi-a".to_bytes())
+  let id_b = crypto::sha256_hex("bi-b".to_bytes())
+  let a = net.add_node("bi-a", "ws-1", [(id_b, "bi-b")])
+  let b = net.add_node("bi-b", "ws-1", [(id_a, "bi-a")])
+
+  a.fs.put("/data-bi-a/agent/skills/stillfail-chats/SKILL.md", "A local builtin")
+  a.fs.put("/data-bi-a/agent/skills/stillfail-feedback/SKILL.md", "A feedback builtin")
+  a.fs.put("/data-bi-a/agent/skills/stillfail-retire/SKILL.md", "A retired builtin")
+  a.fs.put("/data-bi-a/agent/skills/team-ok/SKILL.md", "---\nname: team-ok\n---\nshared\n")
+  b.fs.put("/data-bi-b/agent/skills/stillfail-chats/SKILL.md", "B local builtin")
+
+  net.start_node(a)
+  net.start_node(b)
+  net.drain()
+
+  ms_assert(b.fs.get_text("/data-bi-b/agent/skills/team-ok/SKILL.md") == Some("---\nname: team-ok\n---\nshared\n"), "team skill synced")
+  ms_assert(b.fs.get_text("/data-bi-b/agent/skills/stillfail-chats/SKILL.md") == Some("B local builtin"), "B builtin skill untouched")
+  ms_assert(b.fs.get_text("/data-bi-b/agent/skills/stillfail-feedback/SKILL.md").is_none(), "feedback skill not pushed")
+  ms_assert(b.fs.get_text("/data-bi-b/agent/skills/stillfail-retire/SKILL.md").is_none(), "retired skill not pushed")
+}
+
+test "a3b: chunked memory.blobs and memory.put roundtrip across multiple batches" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("ch-a".to_bytes())
+  let id_b = crypto::sha256_hex("ch-b".to_bytes())
+  let a = net.add_node("ch-a", "ws-1", [(id_b, "ch-b")], batch_bytes=120)
+  let b = net.add_node("ch-b", "ws-1", [(id_a, "ch-a")], batch_bytes=120)
+
+  let pad = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+  a.fs.put("/data-ch-a/agent/skills/sk1/SKILL.md", "---\nname: sk1\n---\n" + pad)
+  a.fs.put("/data-ch-a/agent/skills/sk2/SKILL.md", "---\nname: sk2\n---\n" + pad)
+  a.fs.put("/data-ch-a/agent/skills/sk3/SKILL.md", "---\nname: sk3\n---\n" + pad)
+
+  net.start_node(b)
+  net.drain()
+  ms_assert(net.blobs_rpcs >= 3, "expected >= 3 chunked memory.blobs RPCs, got " + net.blobs_rpcs.to_string())
+  ms_assert(b.fs.get_text("/data-ch-b/agent/skills/sk1/SKILL.md") == a.fs.get_text("/data-ch-a/agent/skills/sk1/SKILL.md"), "sk1 converged")
+  ms_assert(b.fs.get_text("/data-ch-b/agent/skills/sk2/SKILL.md") == a.fs.get_text("/data-ch-a/agent/skills/sk2/SKILL.md"), "sk2 converged")
+  ms_assert(b.fs.get_text("/data-ch-b/agent/skills/sk3/SKILL.md") == a.fs.get_text("/data-ch-a/agent/skills/sk3/SKILL.md"), "sk3 converged")
+
+  let id_c = crypto::sha256_hex("ch-c".to_bytes())
+  let a2 = net.add_node("ch-a2", "ws-2", [(id_c, "ch-c")], batch_bytes=120)
+  let c = net.add_node("ch-c", "ws-2", [(a2.id, "ch-a2")], batch_bytes=120)
+  a2.fs.put("/data-ch-a2/agent/skills/sk1/SKILL.md", "---\nname: sk1\n---\n" + pad)
+  a2.fs.put("/data-ch-a2/agent/skills/sk2/SKILL.md", "---\nname: sk2\n---\n" + pad)
+  a2.fs.put("/data-ch-a2/agent/skills/sk3/SKILL.md", "---\nname: sk3\n---\n" + pad)
+  net.put_rpcs = 0
+  net.start_node(a2)
+  net.drain()
+  ms_assert(net.put_rpcs >= 3, "expected >= 3 chunked memory.put RPCs, got " + net.put_rpcs.to_string())
+  ms_assert(c.fs.get_text("/data-ch-c/agent/skills/sk3/SKILL.md") == a2.fs.get_text("/data-ch-a2/agent/skills/sk3/SKILL.md"), "sk3 pushed in chunks")
+}
+
+test "a3b: revoked, cross-workspace, and rig-only peers NEVER receive or initiate sync" {
+  let net = SimNet::new()
+  let id_good = crypto::sha256_hex("good-peer".to_bytes())
+  let id_revoked = crypto::sha256_hex("revoked-peer".to_bytes())
+  let id_other_ws = crypto::sha256_hex("other-ws-peer".to_bytes())
+
+  let a = net.add_node("iso-a", "ws-home", [(id_good, "good-peer")])
+  let _good = net.add_node("good-peer", "ws-home", [(a.id, "iso-a")])
+  let _rev = net.add_node("revoked-peer", "ws-home", [])
+  let _other = net.add_node("other-ws-peer", "ws-other", [])
+  let rig_node = net.add_node(
+    "rig-st",
+    "ws-home",
+    [(a.id, "iso-a")],
+    rig=Some(station_cloud::RigSelf::{ owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: "alice" }),
+  )
+
+  a.fs.put("/data-iso-a/agent/MEMORY.md", "# Secret WS Home\n- Internal rule\n")
+  net.start_node(a)
+  net.start_node(rig_node)
+  net.drain()
+
+  for i in 0..<net.rpc_targets.length() {
+    let (to_id, ws, _) = net.rpc_targets[i]
+    ms_assert(to_id != id_revoked, "revoked peer must NEVER receive memory RPC")
+    ms_assert(to_id != id_other_ws, "cross-workspace peer must NEVER receive memory RPC")
+    ms_assert(ws == "ws-home", "all RPCs strictly scoped to ws-home")
+  }
+  ms_assert(rig_node.mgr.rpc_sent_count == 0, "rig-only station must NEVER initiate memory sync")
+}
+
+test "a3b: PROJECTS.jsonl >512 KiB compaction converges identically across nodes" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("proj-a".to_bytes())
+  let id_b = crypto::sha256_hex("proj-b".to_bytes())
+  let a = net.add_node("proj-a", "ws-1", [(id_b, "proj-b")])
+  let b = net.add_node("proj-b", "ws-1", [(id_a, "proj-a")])
+
+  let pad = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let sb_a = StringBuilder::new()
+  let sb_b = StringBuilder::new()
+  for i in 0..<1800 {
+    let p_idx = i % 20
+    let ts_a = 1000 + i
+    let ts_b = 2000 + i
+    sb_a.write_string("{\"name\":\"proj-" + p_idx.to_string() + "\",\"note\":\"a-" + i.to_string() + "-" + pad + "\",\"updatedAt\":" + ts_a.to_string() + "}\n")
+    sb_b.write_string("{\"name\":\"proj-" + p_idx.to_string() + "\",\"note\":\"b-" + i.to_string() + "-" + pad + "\",\"updatedAt\":" + ts_b.to_string() + "}\n")
+  }
+  let text_a = sb_a.to_string()
+  let text_b = sb_b.to_string()
+  ms_assert(text_a.to_bytes().length() > 260000 && text_a.to_bytes().length() < station_whole::MEMORY_FILE_MOST, "text_a ~300 KiB")
+  ms_assert(text_b.to_bytes().length() > 260000 && text_b.to_bytes().length() < station_whole::MEMORY_FILE_MOST, "text_b ~300 KiB")
+
+  a.fs.put("/data-proj-a/agent/PROJECTS.jsonl", text_a)
+  b.fs.put("/data-proj-b/agent/PROJECTS.jsonl", text_b)
+  net.start_node(a)
+  net.start_node(b)
+  net.drain()
+
+  let ha = a.fs.get_hash("/data-proj-a/agent/PROJECTS.jsonl")
+  let hb = b.fs.get_hash("/data-proj-b/agent/PROJECTS.jsonl")
+  ms_assert(ha == hb && ha.is_some(), "compacted PROJECTS.jsonl must converge to identical SHA-256 hash")
+  let final_bytes = match a.fs.get_text("/data-proj-a/agent/PROJECTS.jsonl") {
+    Some(t) => t.to_bytes().length()
+    None => 0
+  }
+  ms_assert(final_bytes > 0 && final_bytes <= station_whole::MEMORY_FILE_MOST, "compacted PROJECTS.jsonl <= 512 KiB")
+  ms_assert(a.projects_notified > 0 && b.projects_notified > 0, "both nodes notified projects overview change")
+}
+
+test "a3b R3 P1-A: persistent DirtySkip backs off via schedule_pair_retry instead of RPC tight loop" {
+  let net = SimNet::new()
+  let id_a = crypto::sha256_hex("dirty-a".to_bytes())
+  let id_b = crypto::sha256_hex("dirty-b".to_bytes())
+  let a = net.add_node("dirty-a", "ws-1", [(id_b, "dirty-b")])
+  let b = net.add_node("dirty-b", "ws-1", [(id_a, "dirty-a")])
+
+  // Peer B has a MEMORY.md that A will try to pull and write.
+  b.fs.put("/data-dirty-b/agent/MEMORY.md", "# Peer B\n- content\n")
+  // Seed A with an existing MEMORY.md so `mem_write_if_unchanged` reads disk before writing.
+  a.fs.put("/data-dirty-a/agent/MEMORY.md", "# Local A\n")
+
+  // Wrap A's `read_nofollow` so every 2nd read of MEMORY.md (the pre-write check inside
+  // `mem_write_if_unchanged`) returns mutated bytes -> persistent `DirtySkip` (e.g. case-insensitive FS).
+  let base_ops = a.fs.as_ops()
+  let mut read_seq = 0
+  let dirty_ops = station_whole::MemFsOps::{
+    read_file: base_ops.read_file,
+    write_file_atomic: base_ops.write_file_atomic,
+    rename: base_ops.rename,
+    mkdir_p: base_ops.mkdir_p,
+    lstat_err: base_ops.lstat_err,
+    read_dir: base_ops.read_dir,
+    read_nofollow: fn(root : String, rel : String, off : Int64, max_len : Int64) -> Option[(Bytes, Int64)] {
+      if rel == "MEMORY.md" {
+        read_seq = read_seq + 1
+        if read_seq % 2 == 0 {
+          let mut_bytes = ("# Mutated-" + read_seq.to_string() + "\n").to_bytes()
+          return Some((mut_bytes, mut_bytes.length().to_int64()))
+        }
+      }
+      (base_ops.read_nofollow)(root, rel, off, max_len)
+    },
+    write_atomic_nofollow: base_ops.write_atomic_nofollow,
+    unlink_nofollow: base_ops.unlink_nofollow,
+    rmdir: base_ops.rmdir,
+  }
+
+  // Start A with `dirty_ops`, then advance virtual clock across 3 seconds in 10ms ticks (300 ticks).
+  a.mgr.start_with(
+    a.cfg,
+    dirty_ops,
+    a.cloud,
+    net.transport_for(a.id),
+    fn() -> Unit { () },
+    net.clock.now_ms,
+    net.clock.wall_ms,
+  )
+  net.drain()
+  for _ in 0..<300 {
+    net.clock.now_ms = net.clock.now_ms + 10L
+    net.clock.wall_ms = net.clock.wall_ms + 10L
+    a.mgr.tick_with(
+      a.cfg,
+      dirty_ops,
+      a.cloud,
+      net.transport_for(a.id),
+      fn() -> Unit { () },
+      net.clock.now_ms,
+      net.clock.wall_ms,
+    )
+    net.drain()
+  }
+  // With 2s initial settle + exponential backoff (4s, 8s, ...), 3s of 10ms ticks must send at most
+  // 2 sync attempts (initial + 1 retry at t=2000ms), i.e. <= 6 total RPCs (get + blobs), NEVER 301!
+  ms_assert(
+    net.total_rpcs <= 6,
+    "persistent DirtySkip must back off (expected <= 6 RPCs in 3s, got " + net.total_rpcs.to_string() + ")",
+  )
+}
+
+test "a3b: disjoint memory watch event_id segment [19 << 32, 20 << 32)" {
+  ms_assert(MEMORY_WATCH_EV_BASE == (19L << 32), "base is 19 << 32")
+  ms_assert(MEMORY_WATCH_EV_END == (20L << 32), "end is 20 << 32")
+  ms_assert(is_memory_watch_event_id(MEMORY_WATCH_EV_BASE), "base included")
+  ms_assert(!is_memory_watch_event_id(MEMORY_WATCH_EV_BASE - 1L), "below base excluded")
+  ms_assert(!is_memory_watch_event_id(MEMORY_WATCH_EV_END), "end excluded")
+}

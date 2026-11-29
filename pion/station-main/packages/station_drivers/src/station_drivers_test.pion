@@ -128,6 +128,8 @@ fn make_opts(
     has_path: fn(_p : String) -> Bool { false },
     next_uuid: test_next_uuid,
     hermes_header_line: None,
+    model_context: None,
+    model_output: None,
   }
 }
 
@@ -1796,5 +1798,93 @@ test "api key priority ordering and 402 credit classification" {
   match pick_profile([p_unset, p_mid, p_high], Some("claude-sonnet-4"), signals, true) {
     Ok(picked) => expect(picked.id == "vertex", "priority 0 beats priority 1 and unset despite higher load")
     Err(e) => panic("expected vertex, got error: " + e)
+  }
+}
+
+test "subscription overage credits keep 100% window usable after included subscriptions and ahead of api keys" {
+  let p_over = Profile::{
+    ..Profile::default("cx-overage", Some(RuntimeKind::Codex), "/homes/cx-overage"),
+    access_kind: AccessKind::Subscription,
+    models: ["gpt-6.2-astra"],
+  }
+  let p_inc = Profile::{
+    ..Profile::default("cx-included", Some(RuntimeKind::Codex), "/homes/cx-included"),
+    access_kind: AccessKind::Subscription,
+    models: ["gpt-6.2-astra"],
+  }
+  let p_key = Profile::{
+    ..Profile::default("or-codex", Some(RuntimeKind::Codex), "/homes/or"),
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("openrouter"),
+    models: ["gpt-6.2-astra"],
+    priority: Some(0),
+  }
+  let full_win = QuotaWindow::{ label: "每周", used_percent: 100, resets_at: Some(9000000L), minutes: Some(WEEK_MINUTES), model_scope: None }
+  let inc_win = QuotaWindow::{ label: "每周", used_percent: 20, resets_at: Some(9000000L), minutes: Some(WEEK_MINUTES), model_scope: None }
+  let over_health = ProfileHealth::{
+    check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 0L }),
+    quota: Some(ProfileQuota::{
+      state: "ok",
+      windows: [full_win],
+      scoped: [],
+      resets: [],
+      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("60822.8163200000") }),
+      extra_usage: None,
+      detail: None,
+      checked_at: 100L,
+    }),
+    spent: false,
+  }
+  expect(profile_usable(over_health, 1000L), "100% window with usable overage credits is usable")
+  let copilot_health = ProfileHealth::{
+    ..over_health,
+    quota: Some(ProfileQuota::{
+      state: "ok",
+      windows: [full_win],
+      scoped: [],
+      resets: [],
+      credits: Some(QuotaCredits::{ has_credits: true, unlimited: false, balance: Some("5 / 300") }),
+      extra_usage: None,
+      detail: None,
+      checked_at: 100L,
+    }),
+  }
+  expect(!profile_usable(copilot_health, 1000L), "Copilot remaining/entitlement counter is not overage credits")
+
+  let blocked_json = match json_parse_opt("{\"rateLimits\":{\"spendControlReached\":true,\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"60822.82\"}}}") {
+    Some(j) => j
+    None => panic("bad json")
+  }
+  match parse_codex_credits(blocked_json) {
+    Some(c) => expect(!c.has_credits, "spendControlReached disables has_credits")
+    None => panic("expected credits")
+  }
+
+  let inc_full_health = ProfileHealth::ok([full_win])
+  let inc_ok_health = ProfileHealth::ok([inc_win])
+  let sig1 = PoolSignals::{
+    now_ms: 1000L,
+    health_fn: fn(id : String) -> ProfileHealth {
+      if id == "cx-overage" { over_health } else if id == "cx-included" { inc_ok_health } else { ProfileHealth::ok([]) }
+    },
+    load_fn: fn(_id : String) -> Int { 0 },
+    local_active_fn: fn(_id : String) -> Int { 0 },
+    remote_active_fn: fn(_id : String) -> Int { 0 },
+    last_picked_fn: fn(_id : String) -> Int64 { 0L },
+    max_sessions_fn: fn(_id : String) -> Option[Int] { None },
+  }
+  match pick_profile([p_over, p_inc, p_key], Some("gpt-6.2-astra"), sig1, true) {
+    Ok(picked) => expect(picked.id == "cx-included", "included subscription beats overage subscription")
+    Err(e) => panic(e)
+  }
+  let sig2 = PoolSignals::{
+    ..sig1,
+    health_fn: fn(id : String) -> ProfileHealth {
+      if id == "cx-overage" { over_health } else if id == "cx-included" { inc_full_health } else { ProfileHealth::ok([]) }
+    },
+  }
+  match pick_profile([p_inc, p_key, p_over], Some("gpt-6.2-astra"), sig2, true) {
+    Ok(picked) => expect(picked.id == "cx-overage", "overage subscription beats API key when other subscription is spent")
+    Err(e) => panic(e)
   }
 }

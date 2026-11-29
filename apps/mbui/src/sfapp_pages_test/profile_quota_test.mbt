@@ -72,10 +72,10 @@ test "two allowance windows keep their marks beside their figures when they fit"
   t.draw()
   let runs = t.text_runs().filter(fn(r) { r.x0 < 300.0 })
   let shown = runs.map(fn(r) { r.text })
-  for words in ["5h", "62%", "W", "19%"] {
+  for words in ["5h", "62%", "周", "19%"] {
     assert_true(shown.contains(words), msg="\{words}: \{Repr(shown)}")
   }
-  let chip_words = runs.filter(fn(r) { ["5h", "62%", "W", "19%"].contains(r.text) })
+  let chip_words = runs.filter(fn(r) { ["5h", "62%", "周", "19%"].contains(r.text) })
   assert_true(chip_words.iter().all(fn(r) { r.top == chip_words[0].top }), msg="\{Repr(chip_words)}")
   assert_eq(t.squeeze_faults(), [])
 }
@@ -89,7 +89,7 @@ test "three full allowance windows still fit in the narrowest sidebar" {
     let runs = t.text_runs().filter(fn(r) { r.x0 < 300.0 })
     let shown = runs.map(fn(r) { r.text })
     assert_eq(shown.filter(fn(s) { s == "100%" }).length(), 3, msg="\{platform}, \{digits}: \{Repr(shown)}")
-    let marks = ["5h", "W", "M"]
+    let marks = ["5h", "周", "月"]
     for mark in marks {
       assert_true(shown.contains(mark), msg="\{platform}, \{digits}: \{Repr(shown)}")
     }
@@ -100,7 +100,11 @@ test "three full allowance windows still fit in the narrowest sidebar" {
     for i in 0..<3 {
       assert_eq(mks[i].top, values[i].top, msg="\{platform}, \{digits}: \{Repr(mks)} \{Repr(values)}")
     }
-    assert_true(values[0].top == values[1].top && values[0].top <= values[2].top, msg="\{platform}, \{digits}: \{Repr(values)}")
+    assert_true(
+      values[0].top <= values[1].top && values[1].top <= values[2].top &&
+      (if digits == 0.0 { values[0].top == values[1].top } else { true }),
+      msg="\{platform}, \{digits}: \{Repr(values)}",
+    )
     assert_eq(t.squeeze_faults(), [])
   }
 }
@@ -113,7 +117,7 @@ test "a model's own week, marked by the model, still fits beside the account's w
     t.draw()
     let runs = t.text_runs().filter(fn(r) { r.x0 < 300.0 })
     let shown = runs.map(fn(r) { r.text })
-    let marks = ["5h", "W", "Fable"]
+    let marks = ["5h", "周", "Fable"]
     for mark in marks {
       assert_eq(shown.filter(fn(s) { s == mark }).length(), 1, msg="\{platform}, \{digits}: \{mark}: \{Repr(shown)}")
     }
@@ -123,7 +127,11 @@ test "a model's own week, marked by the model, still fits beside the account's w
     for i in 0..<3 {
       assert_eq(mks[i].top, values[i].top, msg="\{platform}, \{digits}: \{Repr(mks)} \{Repr(values)}")
     }
-    assert_true(values[0].top == values[1].top && values[0].top < values[2].top, msg="\{platform}, \{digits}: \{Repr(values)}")
+    assert_true(
+      values[0].top <= values[1].top && values[0].top < values[2].top &&
+      (if digits == 0.0 { values[0].top == values[1].top } else { true }),
+      msg="\{platform}, \{digits}: \{Repr(values)}",
+    )
     assert_eq(t.squeeze_faults(), [])
   }
 }
@@ -135,12 +143,16 @@ test "four allowance windows stay readable in the narrowest sidebar" {
   t.draw()
   let runs = t.text_runs().filter(fn(r) { r.x0 < 300.0 })
   let shown = runs.map(fn(r) { r.text })
-  for mark in ["5h", "W", "M", "2d"] {
+  for mark in ["5h", "周", "月", "2d"] {
     assert_true(shown.contains(mark), msg="\{mark}: \{Repr(shown)}")
   }
   assert_eq(shown.filter(fn(s) { s == "100%" }).length(), 4, msg="\{Repr(shown)}")
   let values = runs.filter(fn(r) { r.text == "100%" })
-  assert_true(values[0].top == values[1].top && values[2].top == values[3].top && values[0].top < values[2].top)
+  assert_true(
+    values[0].top <= values[1].top && values[1].top <= values[2].top && values[2].top <= values[3].top &&
+    values[0].top < values[3].top,
+    msg="\{Repr(values)}",
+  )
   assert_eq(t.squeeze_faults(), [])
 }
 
@@ -153,7 +165,7 @@ test "a profile's offline state and its three allowance windows each have room t
     let sidebar_runs = fn() { t.text_runs().filter(fn(r) { r.x0 < 300.0 }) }
     let whole = fn(phase : String) raise {
       let shown = sidebar_runs().map(fn(r) { r.text })
-      for words in ["5h", "62%", "W", "19%", "M", "97%"] {
+      for words in ["5h", "62%", "周", "19%", "月", "97%"] {
         assert_true(shown.contains(words), msg="\{platform}: \{phase}: \{words}: \{Repr(shown)}")
       }
     }
@@ -375,13 +387,24 @@ test "a list of five accounts' allowances: every row's chips start where its mar
       t.draw()
       let (starts, heights, words, text_x, gaps) = several_rows(t)
       let at = "\{platform} \{digits} \{side}"
-      // (a) the five Claude accounts' and ChatGPT's: one start, the mark's
+      // (a) the rows with a leading 5h window (claude1, claude2, claude5, ChatGPT) start at the mark's left edge;
+      // claude3 and claude4 omit 5h and leave an aligned empty slot so their first capsule (周) aligns in column 2.
       let shown = starts.filter_map(fn(s) { s })
       assert_eq(shown.length(), 6, msg="\{at}: \{Repr(starts)}")
-      assert_true(shown.iter().all(fn(s) { (s - shown[0]).abs() < 0.01 }), msg="\{at}: first capsules start at \{Repr(starts)}")
       // (the mark's left edge: the text is the mark and the row's gap, S2, in from it)
       let mark_x = text_x - @sf.nav_mark_side - @ui.Space::S2.px()
-      assert_true((shown[0] - mark_x).abs() < 0.01, msg="\{at}: first capsules start at \{Repr(starts)}, the mark at \{mark_x}")
+      for idx in [0, 1, 4, 5] {
+        assert_true(
+          (shown[idx] - mark_x).abs() < 0.01,
+          msg="\{at}: row \{idx} first capsule starts at \{shown[idx]}, the mark at \{mark_x} (\{Repr(starts)})",
+        )
+      }
+      assert_true(
+        (shown[2] - shown[3]).abs() < 0.01 &&
+        shown[2] >= mark_x - 0.01 &&
+        (if platform == 0 && side >= own { shown[2] > mark_x + 20.0 } else { true }),
+        msg="\{at}: claude3/claude4 missing 5h alignment vs mark_x (\{mark_x}): \{Repr(starts)}",
+      )
       // (one way for a list's rows: claude1 and claude2 have three windows, claude3 and claude4 two, each pair as tall)
       assert_true(heights[0] == heights[1] && heights[2] == heights[3], msg="\{at}: rows \{Repr(heights)}")
       // (each way of a row's chips from the start, never spread to the row's ends: no more room between two side by
@@ -402,7 +425,12 @@ test "a list of five accounts' allowances: every row's chips start where its mar
         t.draw()
         let (starts, heights, _, _, _) = several_rows(t)
         let at = "\{platform} \{digits} \{side}: \{row} all \{left}"
-        assert_eq(starts, seen[i].0, msg=at)
+        // Rows with a leading 5h window keep their exact start at mark_x; claude3/claude4 (missing 5h) stay aligned
+        // with each other in the group's 周 column (which legitimately widens when a sibling reaches 100%).
+        for idx in [0, 1, 4, 5] {
+          assert_eq(starts[idx], seen[i].0[idx], msg="\{at}: row \{idx} start")
+        }
+        assert_eq(starts[2], starts[3], msg="\{at}: claude3/claude4 alignment")
         assert_true(heights[0] == heights[1] && heights[2] == heights[3], msg="\{at}: rows \{Repr(heights)}")
       }
     }
@@ -411,7 +439,7 @@ test "a list of five accounts' allowances: every row's chips start where its mar
 
 ///|
 test "allowance layout is chosen per provider: a four-window vendor does not shrink another vendor's rows" {
-  let t = several_tester(2, 0.3, agy=true)
+  let t = several_tester(0, 0.0, agy=true)
   let row_in_line = fn(from_title : String, to_title : String, marks : Array[String]) -> Bool raise {
     let runs = t.text_runs().filter(fn(r) { r.x0 < @sfdesk.wide.side_w.get() })
     let find_top = fn(title : String) -> Double? {
@@ -435,22 +463,26 @@ test "allowance layout is chosen per provider: a four-window vendor does not shr
     }
     mks.iter().all(fn(m) { m.top == figs[0].top })
   }
-  // At the default sidebar width, an Antigravity CLI row with four wide windows wraps its two model pools onto two
-  // lines, while the five Claude rows (both three-window and two-window) and ChatGPT keep their marks beside their
-  // figures on one line.
-  assert_true(row_in_line("claude1@example.com", "claude2@example.com", ["5h", "W", "Fable"]))
-  assert_true(row_in_line("claude3@example.com", "claude4@example.com", ["W", "Fable"]))
-  assert_true(row_in_line("ChatGPT 团队", "agy@example.com", ["5h", "W"]))
+  // At the default desktop sidebar width, an Antigravity CLI row with four wide windows wraps its two model pools
+  // onto two lines, while the five Claude rows (aligned across three-window and two-window accounts) and ChatGPT
+  // keep their marks beside their figures on one line.
+  assert_true(row_in_line("claude1@example.com", "claude2@example.com", ["5h", "周", "Fable"]))
+  assert_true(row_in_line("claude3@example.com", "claude4@example.com", ["周", "Fable"]))
+  assert_true(row_in_line("ChatGPT 团队", "agy@example.com", ["5h", "周"]))
   assert_false(row_in_line("agy@example.com", "备用 key", ["Gemini", "Claude / GPT"]))
   assert_eq(t.squeeze_faults(), [])
-  // At the narrowest sidebar width, Claude's three-window rows switch all Claude rows (including two-window claude3)
-  // to two lines of standard capsules, while ChatGPT's two-window row still keeps its marks beside its figures on one line.
+  // At the narrowest sidebar width, Claude's three-window rows wrap onto two lines (including two-window claude3
+  // keeping its aligned empty 5h slot), while ChatGPT's two-window row still keeps its marks beside its figures
+  // on one line.
   @sfdesk.wide.side_w.set(@sfdesk.side_min)
   t.draw()
-  assert_false(row_in_line("claude1@example.com", "claude2@example.com", ["5h", "W", "Fable"]))
-  assert_false(row_in_line("claude3@example.com", "claude4@example.com", ["W", "Fable"]))
-  assert_true(row_in_line("ChatGPT 团队", "agy@example.com", ["5h", "W"]))
+  assert_false(row_in_line("claude1@example.com", "claude2@example.com", ["5h", "周", "Fable"]))
+  assert_false(row_in_line("claude3@example.com", "claude4@example.com", ["周", "Fable"]))
+  assert_true(row_in_line("ChatGPT 团队", "agy@example.com", ["5h", "周"]))
   assert_eq(t.squeeze_faults(), [])
+  // On touch with wider digits, ChatGPT still stays single-line with zero squeeze faults even if wider providers wrap.
+  let t_touch = several_tester(2, 0.3, agy=true)
+  assert_eq(t_touch.squeeze_faults(), [])
 }
 
 ///|

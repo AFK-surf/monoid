@@ -1402,6 +1402,35 @@ pub fn handle_daemon_peer_sessions_rpc(
     agent_home: None,
     cloud_origin: cloud_origin_opt,
   }
+  if method == "memory.get" || method == "memory.blobs" || method == "memory.put" {
+    let now_s = (now_w / 1000L).to_double()
+    let peer_names = memory_peer_names_for_ws(ctx.cloud, ws, now_s)
+    match station_whole::handle_memory_rpc_shared(
+      st.core,
+      ws,
+      method,
+      req,
+      now_w,
+      hooks,
+      peer_names,
+      Some(fn(res : station_whole::MemApplyResult) -> Unit {
+        st.memory_sync.on_inbound_memory_applied(ws, res, host_shim::now_ms())
+        if res.projects_changed {
+          st.core.api.events.overview_changed("projects")
+        }
+      }),
+    ) {
+      station_whole::PeerSessionRpcOutcome::Ok(ans, opt_bin) => {
+        pi_reply_ok(ctx, sid, ans, opt_bin, v2_bytes, is_front)
+        return true
+      }
+      station_whole::PeerSessionRpcOutcome::Err(msg) => {
+        pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
+        return true
+      }
+      station_whole::PeerSessionRpcOutcome::NotHandled => ()
+    }
+  }
   match station_whole::handle_whole_peer_sessions_rpc(st.core, peer, ws, method, req, bin_opt, v2_bytes, now_w, hooks=hooks) {
     station_whole::PeerSessionRpcOutcome::Ok(ans, opt_bin) => {
       pi_reply_ok(ctx, sid, ans, opt_bin, v2_bytes, is_front)
@@ -1442,6 +1471,13 @@ pub fn handle_daemon_peer_sessions_rpc(
   }
 
   // 3. `connect.*` (`connect.holds`, `connect.moved`, `connect.call`, `connect.list`, `connect.take`, `connect.bots`, `connect.route`)
+  if method == "connect.call" {
+    match handle_connect_call_full(ctx, st, ws, req, bin_opt, v2_bytes, now_w) {
+      Ok((ans, opt_bin)) => pi_reply_ok(ctx, sid, ans, opt_bin, v2_bytes, is_front)
+      Err(msg) => pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
+    }
+    return true
+  }
   match handle_connect_peer_rpc(ctx, st, peer, ws, method, req) {
     Some(Ok(ans)) => {
       pi_reply_ok(ctx, sid, ans, None, v2_bytes, is_front)

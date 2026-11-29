@@ -775,6 +775,7 @@ pub fn overview(
                     ("accountSubsets", Some(Bool(true))),
                     ("modelSpeeds", Some(Bool(true))),
                     ("claudeTui", Some(Bool(true))),
+                    ("continueFailed", Some(Bool(true))),
                     ("modelMakers", Some(model_makers(catalog, profiles))),
                     (
                       "contextCaps",

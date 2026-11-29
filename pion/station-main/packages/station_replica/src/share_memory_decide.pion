@@ -1009,7 +1009,8 @@ pub fn decide_records_pure(
     }
   }
   let (w, l) = if mem_rec_newer(theirs, mine) { (theirs, mine) } else { (mine, theirs) }
-  let at = (if w.at > l.at { w.at } else { l.at }) + 1L
+  let max_at = if w.at > l.at { w.at } else { l.at }
+  let at = if max_at >= 9007199254740991L { 9007199254740991L } else { max_at + 1L }
   if w.hash == "" || l.hash == "" {
     let kept = if w.hash == "" { l } else { w }
     let c = match lookup(kept.hash) {

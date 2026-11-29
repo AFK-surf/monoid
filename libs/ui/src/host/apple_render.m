@@ -106,13 +106,14 @@ typedef struct {
   size_t cap;
   double bg[3];
   double shown_w, shown_h, shown_scale;
-  int shown_ok, shown_streams;
+  int win_shown_ok, shown_streams;
   MBDirty said;
   id<MTLTexture> cv;
   int cv_ok;
   MBFrame *pending;
   int queued;
   atomic_int missed;
+  atomic_int gpu_failed;
   int clear;  // window drawn on transparent ground (mb_render_set_clear)
   id<MTLTexture> ad_tex[2];
   int ad_cur;
@@ -148,7 +149,7 @@ static MBRenderWin *rw = &render_wins[0];
 #define shown_w (rw->shown_w)
 #define shown_h (rw->shown_h)
 #define shown_scale (rw->shown_scale)
-#define shown_ok (rw->shown_ok)
+#define shown_ok (rw->win_shown_ok)
 #define shown_streams (rw->shown_streams)
 #define canvas (rw->cv)
 #define canvas_ok (rw->cv_ok)
@@ -3516,6 +3517,8 @@ static void glass_free(void) {
   for (int i = 0; i < MB_WINS; i++) {
     render_wins[i].ad_tex[0] = nil;
     render_wins[i].ad_tex[1] = nil;
+    render_wins[i].veil_tex[0] = nil;
+    render_wins[i].veil_tex[1] = nil;
     for (int b = 0; b < 3; b++) render_wins[i].ad_rb[b] = nil;
     ad_forget(&render_wins[i]);
   }
@@ -5019,6 +5022,9 @@ static double present_ms[4];
 
 __attribute__((weak)) int mb_perf_on(void) { return 0; }
 __attribute__((weak)) void mb_perf_note(const char *line) { (void)line; }
+__attribute__((weak)) void mb_host_gpu_failed(void) {}
+
+static atomic_int render_bg;
 
 // A latency run's frames (mac_latency.h, a run measuring input to the screen: none elsewhere, these defaults): one
 // made on the main thread (its number, -1 none: the events handled before it are its), one that took the place of
@@ -5083,6 +5089,49 @@ void mb_render_trim(void) {
   [CATransaction commit];
 }
 
+// iOS background entry: block new drawable acquisitions/command buffers immediately so no background-rejected command
+// buffer can replace CAMetalLayer's front buffer with an unrendered (#FF00FF) IOSurface or poison glass cache slots,
+// wait for already-committed foreground GPU work, and release offscreen glass/canvas textures while preserving
+// drawableSize so SpringBoard keeps the last valid full-size App Switcher snapshot.
+void mb_render_background(void) {
+  if (atomic_exchange(&render_bg, 1)) return;
+  __attribute__((objc_precise_lifetime)) MBFrame *dropped[MB_WINS] = {nil};
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_WINS; i++) {
+    if (render_wins[i].pending) {
+      dropped[i] = render_wins[i].pending;
+      render_wins[i].pending = nil;
+      atomic_store(&render_wins[i].missed, 1);
+    }
+  }
+  os_unfair_lock_unlock(&present_mu);
+  for (int i = 0; i < MB_WINS; i++) dropped[i] = nil;
+  present_drain();
+  for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+  for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
+  glass_free();
+  glass_idle_frames = 0;
+  read_tex = nil;
+  for (int i = 0; i < MB_WINS; i++) {
+    render_wins[i].cv = nil;
+    render_wins[i].cv_ok = 0;
+    render_wins[i].win_shown_ok = 0;
+    render_wins[i].said = (MBDirty){.told = 1, .whole = 1};
+  }
+}
+
+void mb_render_foreground(void) {
+  if (!atomic_exchange(&render_bg, 0)) return;
+  present_drain();
+  glass_forget();
+  for (int i = 0; i < MB_WINS; i++) {
+    render_wins[i].cv_ok = 0;
+    render_wins[i].win_shown_ok = 0;
+    render_wins[i].said.told = 1;
+    render_wins[i].said.whole = 1;
+  }
+}
+
 // Copies `src` into `dst` (a drawable's texture) with a render pass so `mlayer.framebufferOnly` stays YES.
 static void copy_to_drawable(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst) {
   MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -5109,6 +5158,18 @@ static int32_t present_dropped;
 static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   double p0 = CACurrentMediaTime();
   dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+  if (atomic_load(&render_bg)) {
+    dispatch_semaphore_signal(inflight);
+    return 0;
+  }
+  if (atomic_exchange(&w->gpu_failed, 0)) {
+    slots_invalidate();
+    slots_drop_textures();
+    ad_forget(w);
+    w->cv_ok = 0;
+    fr->parts.told = 1;
+    fr->parts.whole = 1;
+  }
   double p1 = CACurrentMediaTime();
   atlas_flush(fr->atlas_seq);
   at_w = fr->w;
@@ -5172,7 +5233,14 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_win = nil;
   __block dispatch_semaphore_t sem = inflight;
   id<MTLCommandBuffer> ccb = checked != 0 ? cb : nil;
+  MBRenderWin *win = w;
   [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+    if (done.status != MTLCommandBufferStatusCompleted ||
+        (ccb && ccb.status != MTLCommandBufferStatusCompleted)) {
+      atomic_store(&win->gpu_failed, 1);
+      atomic_store(&win->missed, 1);
+      mb_host_gpu_failed();
+    }
     double g0 = ccb && ccb.GPUEndTime > ccb.GPUStartTime ? ccb.GPUEndTime - ccb.GPUStartTime : 0;
     double g1 = done.GPUEndTime > done.GPUStartTime ? done.GPUEndTime - done.GPUStartTime : 0;
     last_gpu = (g0 + g1) * 1000.0;
@@ -5213,6 +5281,14 @@ static void present_job(MBRenderWin *w) {
 }
 
 void mb_render_present(const double *inst, int32_t count, double r, double g, double b) {
+  if (atomic_load(&render_bg)) {
+    shown_ok = 0;
+    rw->said.told = 1;
+    rw->said.whole = 1;
+    through_n = 0;
+    mb_text_flush_ahead();
+    return;
+  }
   // a frame that put a native view elsewhere (apple_views.m: a page in a message, as the list scrolls) presented in
   // the transaction that puts it there (the frame's: mac_app.m drawFrame, ios_app.m tick), so the view and the hole it
   // shows through change on the same refresh. Presented by itself the drawable is shown once the GPU has drawn it,
@@ -5228,6 +5304,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
   int with_views = (mb_views_take_moved() || opaque_changed) && !mlayer.presentsWithTransaction;
   // (the last frame handed over had no drawable: not the one shown)
   if (atomic_exchange(&rw->missed, 0)) shown_ok = 0;
+  if (atomic_load(&rw->gpu_failed)) shown_ok = 0;
   if (!opaque_changed && same_as_shown(f, count, r, g, b)) {
     // (what was said of it, nothing changed, not left for the next)
     dirty_told = dirty_whole = dirty_n = 0;
@@ -5286,7 +5363,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
     keep_last(count, r, g, b);
     shown_ok = 1;
     MBRenderWin *w = rw;
-    MBFrame *was;
+    __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
     int merged = -1, lat = fr->lat;
     os_unfair_lock_lock(&present_mu);
     was = w->pending;
@@ -5304,6 +5381,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
     int go = !w->queued;
     w->queued = 1;
     os_unfair_lock_unlock(&present_mu);
+    was = nil;
     if (merged >= 0) mb_latency_merged(merged, lat);
     if (go) dispatch_async(present_q, ^{
       present_job(w);
@@ -5344,7 +5422,7 @@ int mb_render_adaptive_settling_of(int wid) {
 }
 
 int mb_render_adaptive_step(int wid) {
-  if (wid < 0 || wid >= MB_WINS) return 0;
+  if (wid < 0 || wid >= MB_WINS || atomic_load(&render_bg)) return 0;
   MBRenderWin *w = &render_wins[wid];
   if (!w->inst || !w->layer) return 0;
   if (!atomic_load(&w->ad_settling)) {
@@ -5376,13 +5454,15 @@ int mb_render_adaptive_step(int wid) {
   fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
   if (n > 0) memcpy(fr->inst, w->inst, n);
   fr->texs = frame_texs(w->inst, w->count);
+  __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
   os_unfair_lock_lock(&present_mu);
-  MBFrame *was = w->pending;
+  was = w->pending;
   if (was) dirty_join(&fr->parts, &was->parts);
   w->pending = fr;
   int go = !w->queued;
   w->queued = 1;
   os_unfair_lock_unlock(&present_mu);
+  was = nil;
   if (go) dispatch_async(present_q, ^{
     present_job(w);
   });

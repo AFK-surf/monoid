@@ -27,7 +27,7 @@ for part in glob.glob(os.path.join(ROOT, "client/i18n/catalog/zh/*.json")):
 words = {SETTINGS: listed(SETTINGS), BASE: listed(BASE) | listed(SETTINGS)}
 lacking = []
 for path in sorted(glob.glob(os.path.join(A, "src/**/*.mbt"), recursive=True)) + sorted(glob.glob(os.path.join(ROOT, "libs/ui/src/controls/**/*.mbt"), recursive=True)):
-    if re.search(r"/strings_(zh|en)\.mbt$", path):
+    if re.search(r"/strings_(zh|zh_tw|en|ja|ko)\.mbt$", path):
         continue
     own = SETTINGS if path.startswith(SETTINGS + os.sep) else BASE
     with open(path, encoding="utf-8") as f:

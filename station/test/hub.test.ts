@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { GO_ON_AFTER_AUTH, GO_ON_AFTER_FAILED, GO_ON_AFTER_OVERLOADED, GO_ON_AFTER_REFILL, GO_ON_AFTER_SPENT, GO_ON_AFTER_UNANSWERED, NUDGE, TOOLS_LOST } from "../src/agents/instructions.ts";
+import { GO_ON_AFTER_AUTH, GO_ON_AFTER_CONTINUE, GO_ON_AFTER_FAILED, GO_ON_AFTER_OVERLOADED, GO_ON_AFTER_REFILL, GO_ON_AFTER_SPENT, GO_ON_AFTER_UNANSWERED, NUDGE, TOOLS_LOST } from "../src/agents/instructions.ts";
 import { retryable } from "../src/sessions/actor.ts";
 import { latest } from "../src/agents/migrations.ts";
 import { claudeProject, homesFirst, transcriptPaths } from "./reference/transcript-paths.ts";
@@ -4601,17 +4601,79 @@ test("a failed turn's notice tries it again (重试) only while that turn is sti
   await settle();
   assert.equal(agent.prompts.length, since, "a turn that completed since is not tried again by an old notice");
   assert.equal(agent.prompts.filter((p) => untimed(p) === GO_ON_AFTER_FAILED).length, 1);
-  // A failure the person has to change something for (the network's way out) is not tried again by a press.
+  // External limit/refusal failures (rate_limit, blocked) are resumable by pressing 继续 (retryFailed), clearing any
+  // pending refill timer for rate_limit; auth/refused still require signing in or setting proxy first.
   await r.accept(reply(m, "9999.4", "<@UBOT> 继续", { addressed: true }));
   await settle();
   const next = r.claude.last();
   next.end({ kind: "failed", reason: "blocked", message: "blocked by a firewall" });
   await settle();
-  const about = r.store.lastTurn(key)!.about!;
+  const blockedAbout = r.store.lastTurn(key)!.about!;
+  const beforeBlocked = r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0);
+  await r.hub.retryFailed(key, blockedAbout.thread, blockedAbout.seq);
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), beforeBlocked + 1);
+  assert.equal(untimed(r.claude.last().prompts.at(-1)!), GO_ON_AFTER_CONTINUE);
+  // Rate limit: retryFailed resumes immediately with GO_ON_AFTER_CONTINUE and disarms the refill timer once started.
+  r.claude.last().end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  const quotaAbout = r.store.lastTurn(key)!.about!;
+  const beforeQuota = r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0);
+  await r.hub.retryFailed(key, quotaAbout.thread, quotaAbout.seq);
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), beforeQuota + 1);
+  assert.equal(untimed(r.claude.last().prompts.at(-1)!), GO_ON_AFTER_CONTINUE);
+  // Region/proxy refusal: still not retried by a press (the notice offers 设置代理 instead).
+  r.claude.last().end({ kind: "failed", reason: "refused", message: "region not supported" });
+  await settle();
+  const refusedAbout = r.store.lastTurn(key)!.about!;
   const prompts = r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0);
-  await r.hub.retryFailed(key, about.thread, about.seq);
+  await r.hub.retryFailed(key, refusedAbout.thread, refusedAbout.seq);
   await settle();
   assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), prompts);
+  await r.close();
+});
+
+test("continuing a rate-limited turn (继续) keeps refill timer on open failure, then disarms it once started", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const agent = r.claude.last();
+  const key = agent.options.route;
+  agent.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  const about = r.store.lastTurn(key)!.about!;
+  // If starting the manual continue fails before a turn begins, the scheduled refill timer must survive.
+  await r.hub.evict(key);
+  await settle();
+  r.claude.refuses = "temporary spawn failure";
+  await r.hub.retryFailed(key, about.thread, about.seq);
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), 1);
+  r.claude.refuses = null;
+  await time.adjust(2 * 60 * 60_000);
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), 2, "preserved refill timer must still fire after failed open");
+  assert.equal(untimed(r.claude.last().prompts.at(-1)!), GO_ON_AFTER_REFILL);
+  // Once a manual continue actually starts a turn, the refill timer is disarmed even while that turn is still running.
+  r.claude.last().end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  const about2 = r.store.lastTurn(key)!.about!;
+  await r.hub.retryFailed(key, about2.thread, about2.seq);
+  await settle();
+  const live = r.claude.last();
+  const afterContinue = r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0);
+  assert.equal(afterContinue, 3);
+  assert.equal(untimed(live.prompts.at(-1)!), GO_ON_AFTER_CONTINUE);
+  // Advance past refill time WHILE the resumed turn is still running; no refill must fire or queue.
+  await time.adjust(2 * 60 * 60_000);
+  await settle();
+  await r.call(key, "chat_state", { kind: "all_done", done: "继续任务已完成" });
+  live.end({ kind: "completed" });
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), afterContinue, "disarmed refill timer must not start a duplicate turn");
   await r.close();
 });
 

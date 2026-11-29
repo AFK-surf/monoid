@@ -2321,6 +2321,11 @@ export interface NoticeShown {
 	 */
 	againSession?: string;
 	/**
+	 * The session whose turn failed for a known external limit, context or refusal (`rate_limit`, `blocked`, `denied`,
+	 * `context`), while this exact notice can resume it now (继续: `session.retry`).
+	 */
+	continueSession?: string;
+	/**
 	 * One about a profile: where in `words` (UTF-16 units) what went wrong begins, after its ：: the link to that
 	 * profile's page. Absent otherwise.
 	 */

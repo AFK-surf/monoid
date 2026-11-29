@@ -173,3 +173,101 @@ test("Accounts.spend retries transient 402/credit failures with debounce before 
     await r.close();
   }
 });
+
+test("subscription with 100% used window and usable overage credits stays usable after included subscriptions and ahead of API keys", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  try {
+    r.edit((raw) => {
+      raw.profiles = [
+        {
+          id: "cx-overage",
+          name: "Codex Pro (Overage Credits)",
+          runtime: "codex",
+          access: { kind: "subscription" },
+          home: "homes/cx-overage",
+          env: {},
+          models: ["gpt-6.2-astra"],
+        },
+        {
+          id: "cx-included",
+          name: "Codex Pro (Included)",
+          runtime: "codex",
+          access: { kind: "subscription" },
+          home: "homes/cx-included",
+          env: {},
+          models: ["gpt-6.2-astra"],
+        },
+        {
+          id: "or-codex",
+          name: "OpenRouter",
+          runtime: "codex",
+          access: { kind: "api-provider", provider: "openrouter", key: "sk-or" },
+          home: "homes/or-codex",
+          env: {},
+          models: ["gpt-6.2-astra"],
+          priority: 0,
+        },
+      ];
+      raw.apps = [{ id: "gpt", bind: { runtime: "codex", model: "gpt-6.2-astra" } }];
+    });
+
+    let includedUsed = 20;
+    let checkedAt = 1_000;
+    r.hub.accounts.setHealth((id) => {
+      if (id === "cx-overage") {
+        return {
+          check: { state: "ok" },
+          quota: {
+            state: "ok",
+            windows: [{ label: "每周", usedPercent: 100, resetsAt: 9_000_000_000, minutes: 10080 }],
+            credits: { hasCredits: true, unlimited: false, balance: "60822.8163200000" },
+            checkedAt,
+          },
+        };
+      }
+      if (id === "cx-included") {
+        return {
+          check: { state: "ok" },
+          quota: {
+            state: "ok",
+            windows: [{ label: "每周", usedPercent: includedUsed, resetsAt: 9_000_000_000, minutes: 10080 }],
+            checkedAt,
+          },
+        };
+      }
+      return { check: { state: "ok" }, quota: { state: "unsupported", windows: [], checkedAt } };
+    });
+
+    // 1. Included subscription allowance beats overage-credit subscription.
+    assert.equal(r.hub.accounts.pick(r.config.profiles, "gpt-6.2-astra", true).id, "cx-included");
+
+    // 2. When `cx-included` is also at 100% (no credits), `cx-overage` stays usable and beats the API key.
+    includedUsed = 100;
+    assert.equal(r.hub.accounts.pick(r.config.profiles, "gpt-6.2-astra", true).id, "cx-overage");
+
+    // 3. A session started on `cx-overage` stays on `cx-overage` across turns instead of moving to an API key.
+    await r.accept(message({ text: "<@UGPT> check overage" }), "gpt");
+    await settle();
+    const agent = r.codex.last();
+    const key = agent.options.route;
+    assert.equal(r.session(key).profile, "cx-overage");
+    agent.complete();
+    await settle();
+    assert.equal(r.hub.accounts.runOn(key).id, "cx-overage");
+
+    // 4. If `cx-overage` actually fails a turn with `rate_limit`, a subsequent quota refresh still reporting
+    // 100% window + positive credits does NOT prematurely clear `spent` (preventing flapping); an explicit reset does.
+    await time.adjust(5_000);
+    r.hub.accounts.spend(key, "cx-overage", null, "usage limit reached");
+    checkedAt = 20_000;
+    assert.equal(r.hub.accounts.healthOf("cx-overage").spent, true);
+    assert.equal(r.hub.accounts.pick(r.config.profiles, "gpt-6.2-astra", true).id, "or-codex");
+
+    r.hub.accounts.resetAllowance("cx-overage");
+    assert.equal(Boolean(r.hub.accounts.healthOf("cx-overage").spent), false);
+    assert.equal(r.hub.accounts.pick(r.config.profiles, "gpt-6.2-astra", true).id, "cx-overage");
+  } finally {
+    await r.close();
+  }
+});

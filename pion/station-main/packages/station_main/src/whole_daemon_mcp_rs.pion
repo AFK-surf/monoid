@@ -123,6 +123,17 @@ pub fn build_remote_task_rpc_payload(
         if intent.starter_email.length() > 0 {
           sfields.push(("requestedBy", base_codec::json_str(intent.starter_email)))
         }
+        match sp.dir {
+          Some(d) if d.length() > 0 => sfields.push(("dir", base_codec::json_str(d)))
+          _ => ()
+        }
+        if sp.back.length() > 0 {
+          let barr : Array[base_codec::Json] = []
+          for bi in 0..<sp.back.length() {
+            barr.push(base_codec::json_str(sp.back[bi]))
+          }
+          sfields.push(("back", base_codec::json_arr(barr)))
+        }
         base_codec::json_obj(sfields)
       }
       None => base_codec::json_obj([])
@@ -803,8 +814,17 @@ fn cleanup_aborted_mcp_req(
   req : station_whole::McpPendingReq,
   worker_owns_part : Bool = false,
 ) -> Unit {
-  if req.ask_id > 0L {
-    let _ = ctx.cancel_peer_rpc(req.ask_id)
+  // P1-1: Orchestrated write RPCs (`detach_on_abort == true`) detach rather than cancelling in-flight
+  // peer RPCs so `session.create` / `session.message` callbacks still persist `opened_chats` and finish delivery.
+  if !req.detach_on_abort {
+    if req.ask_id > 0L {
+      let _ = ctx.cancel_peer_rpc(req.ask_id)
+    }
+    for ai in 0..<req.ask_ids.length() {
+      if req.ask_ids[ai] > 0L {
+        let _ = ctx.cancel_peer_rpc(req.ask_ids[ai])
+      }
+    }
   }
   if req.rescue_dial_id > 0L {
     let _ = ctx.cancel_rescue_dial(req.rescue_dial_id)
@@ -816,6 +836,11 @@ fn cleanup_aborted_mcp_req(
   if req.fsync_ev_id > 0L {
     // Atomically cancel any in-flight async fsync+publish worker BEFORE it links the destination!
     let _ = station_sys::fsync_cancel(req.fsync_ev_id)
+  }
+  // P2-2: For detached orchestrated write RPCs, let the in-flight upload chain close `upload_fd` itself
+  // so attachment uploads for `chat_create`/`session_send` can finish after caller disconnect.
+  if req.detach_on_abort {
+    req.upload_fd = None
   }
   close_mcp_req_handles(req)
   if !handed_to_worker {
@@ -889,6 +914,15 @@ pub fn on_mcp_fsync_done(
   if !mcp_pending.is_active(entry.conn_id, entry.req_gen) {
     // Worker exclusively owns `.part` cleanup by handle/inode on all paths; never unlink by path here.
     return true
+  }
+  match entry.on_done {
+    Some(cb) => {
+      mcp_pending.set_fsync_ev_id(entry.conn_id, entry.req_gen, 0L)
+      mcp_pending.set_part_location(entry.conn_id, entry.req_gen, None, None)
+      cb(rc)
+      return true
+    }
+    None => ()
   }
   if rc == 0 {
     mcp_pending.set_part_location(entry.conn_id, entry.req_gen, None, None)
@@ -1069,6 +1103,7 @@ fn dispatch_task_changed_get_now(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   remote_outbox : station_whole::RemoteTaskOutbox,
+  active_dirsyncs : ActiveDirsyncTable,
   rec : station_whole::RemoteOutgoingTask,
 ) -> Unit {
   let get_req = base_codec::json_obj([
@@ -1082,6 +1117,55 @@ fn dispatch_task_changed_get_now(
     rec.workspace,
     get_req,
     fn(res : Result[base_codec::Json, String]) -> Unit {
+      // If the task is done and has `back` artifacts or a synced `dir`, keep `task_get_inflight`
+      // held as our single-flight guard while running `task.files` -> `file.get` (atomic no-replace)
+      // -> `sync.changes` -> `task.collected`, then release inflight and re-query if dirty!
+      match res {
+        Ok(ans) => {
+          let (state, exit_code, notices) = station_whole::parse_remote_task_get_outcome(ans)
+          let is_done = state.length() > 0 &&
+          state != "running" &&
+          state != "queued" &&
+          state != "preparing" &&
+          state != "prepared" &&
+          state != "syncing" &&
+          state != "stopping"
+          if is_done {
+            let (bpaths, ws_root) = remote_outbox.get_outgoing_back(rec.push_ref)
+            let dir_opt = remote_outbox.get_outgoing_dir(rec.push_ref)
+            if bpaths.length() > 0 || dir_opt.is_some() {
+              if active_dirsyncs.back_notified.contains(rec.push_ref) {
+                let _ = remote_outbox.finish_task_get_inflight(rec.push_ref)
+                return
+              }
+              start_back_artifacts_pull(
+                ctx,
+                core,
+                core.agents.jobs.fs,
+                remote_outbox,
+                active_dirsyncs,
+                rec,
+                bpaths,
+                dir_opt,
+                ws_root,
+                state,
+                exit_code,
+                notices,
+                fn() -> Unit {
+                  let dirty = remote_outbox.finish_task_get_inflight(rec.push_ref)
+                  if dirty && !active_dirsyncs.back_notified.contains(rec.push_ref) && remote_outbox.lookup_outgoing(rec.push_ref).is_some() {
+                    if remote_outbox.mark_task_get_inflight(rec.push_ref) {
+                      dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
+                    }
+                  }
+                },
+              )
+              return
+            }
+          }
+        }
+        Err(_) => ()
+      }
       let outcome = process_task_changed_get_reply(
         remote_outbox,
         rec.push_ref,
@@ -1094,7 +1178,7 @@ fn dispatch_task_changed_get_now(
       )
       if outcome is TaskChangedOutcome::RequeryNow {
         if remote_outbox.mark_task_get_inflight(rec.push_ref) {
-          dispatch_task_changed_get_now(ctx, core, remote_outbox, rec)
+          dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
         }
       }
     },
@@ -1106,11 +1190,12 @@ pub fn dispatch_due_task_get_retries(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   remote_outbox : station_whole::RemoteTaskOutbox,
+  active_dirsyncs : ActiveDirsyncTable,
   now_mono_ms : Int64,
 ) -> Unit {
   let due = remote_outbox.due_task_get_retries(now_mono_ms)
   for i in 0..<due.length() {
-    dispatch_task_changed_get_now(ctx, core, remote_outbox, due[i])
+    dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, due[i])
   }
 }
 
@@ -1120,6 +1205,7 @@ pub fn handle_inbound_task_changed(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   remote_outbox : station_whole::RemoteTaskOutbox,
+  active_dirsyncs : ActiveDirsyncTable,
   peer_id : String,
   ws : String,
   req : base_codec::Json,
@@ -1139,9 +1225,24 @@ pub fn handle_inbound_task_changed(
   if !remote_outbox.mark_task_get_inflight(ref_id) {
     return true
   }
-  dispatch_task_changed_get_now(ctx, core, remote_outbox, rec)
+  dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
   let _ = now_ms
   true
+}
+
+/// Tool-aware timeout error formatting so uncertain write timeouts always include recovery guidance (P1-2).
+pub fn format_mcp_pending_timeout_error(tool : String) -> String {
+  if tool == "chat_create" {
+    "MCP tool chat_create timed out waiting for remote response. If it timed out, it may have opened: call chat_create again with the same key"
+  } else if tool == "session_send" {
+    "MCP tool session_send timed out waiting for remote response. If it timed out, it may have arrived: ask before sending it again"
+  } else if tool == "chat_archive" {
+    "MCP tool chat_archive timed out waiting for remote response. If it timed out, it may have been archived: check chat_list before retrying"
+  } else if tool == "chat_configure" {
+    "MCP tool chat_configure timed out waiting for remote response. If it timed out, the change may have been applied: read chat_configure before retrying"
+  } else {
+    "MCP tool " + tool + " timed out waiting for remote response"
+  }
 }
 
 /// Complete any timed-out deferred `/mcp` requests using monotonic clock `now_mono_ms`,
@@ -1170,7 +1271,7 @@ pub fn sweep_expired_mcp_pending(
     // and never unlink `.part` by path from main thread once handed to the async worker.
     p.fsync_ev_id = 0L
     cleanup_aborted_mcp_req(ctx, fs, p, worker_owns_part=worker_owns_part)
-    let reply = station_tools::error_reply("MCP tool " + p.tool + " timed out waiting for remote response")
+    let reply = station_tools::error_reply(format_mcp_pending_timeout_error(p.tool))
     let body_str = station_whole::encode_mcp_tool_jsonrpc(p.rpc_id, reply)
     let resp = station_http::HttpResponse::json(200, body_str)
     let _ = mcp_srv.respond_with_callbacks(p.conn_id, station_http::HandlerAction::Respond(resp), mcp_cb)
@@ -1450,12 +1551,14 @@ fn start_rescue_upgrade_flow(
 /// connection to `ConnMode::Deferred` (guarantees synchronous queue-full callbacks never race).
 pub fn flush_deferred_mcp_starts(
   ctx : DaemonCtx,
+  core : station_whole::WholeCore,
   fs : station_jobs::FsPort,
   mcp_srv : station_http::HttpServer,
   mcp_cb : station_http::ServerCallbacks,
   mcp_pending : station_whole::McpPendingTable,
   remote_outbox : station_whole::RemoteTaskOutbox,
   peer_inbound : PeerInboundState,
+  active_dirsyncs : ActiveDirsyncTable,
 ) -> Unit {
   let intents = mcp_pending.drain_starts()
   if intents.length() == 0 {
@@ -1464,6 +1567,9 @@ pub fn flush_deferred_mcp_starts(
   let now_mono = host_shim::now_ms()
   for i in 0..<intents.length() {
     let intent = intents[i]
+    if dispatch_cross_station_deferred_mcp(ctx, core, fs, mcp_srv, mcp_cb, mcp_pending, intent, now_mono) {
+      continue
+    }
     if intent.tool == "station_task" {
       let req_gen = mcp_pending.register(
         intent.conn_id,
@@ -1488,6 +1594,18 @@ pub fn flush_deferred_mcp_starts(
           Some(sp) => sp.name
           None => ""
         }
+        match intent.prepared_spec {
+          Some(sp) => {
+            if sp.back.length() > 0 {
+              remote_outbox.set_outgoing_back(pref, sp.back, intent.ws_root)
+            }
+            match sp.dir {
+              Some(d) if d.length() > 0 => remote_outbox.set_outgoing_dir(pref, d)
+              _ => ()
+            }
+          }
+          None => ()
+        }
         remote_outbox.record_outgoing(
           station_whole::RemoteOutgoingTask::{
             push_ref: pref,
@@ -1503,6 +1621,31 @@ pub fn flush_deferred_mcp_starts(
         pref
       } else {
         ""
+      }
+      if intent.action == "start" {
+        match intent.prepared_spec {
+          Some(sp) => match sp.dir {
+            Some(dir_path) if dir_path.length() > 0 => {
+              start_outbound_dirsync_and_task(
+                ctx,
+                fs,
+                mcp_srv,
+                mcp_cb,
+                mcp_pending,
+                remote_outbox,
+                active_dirsyncs,
+                intent,
+                req_gen,
+                push_ref,
+                dir_path,
+                now_mono,
+              )
+              continue
+            }
+            _ => ()
+          }
+          None => ()
+        }
       }
       let rpc_req = build_remote_task_rpc_payload(intent, push_ref=push_ref)
       let aid = ctx.ask_peer_rpc_cancellable(
@@ -2252,6 +2395,7 @@ fn pump_async_file_download_stream(
                 local_rel: local_rel,
                 local_path: local_path,
                 total_bytes: next_off,
+                on_done: None,
               },
             )
             if !station_sys::file_fsync_publish_noreplace_async(ev_id, pfd, ws_root, part_rel, local_rel) {

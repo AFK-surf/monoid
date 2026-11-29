@@ -116,7 +116,7 @@ fn[K : Hash + Eq, T] each_kept_takes(
   slot.take_in(v)
   item.set(it)
   e.wakes.push(fn() {
-    answering(fn() {
+    answering(within=v, fn() {
       for w in wakes {
         w()
       }
@@ -137,9 +137,11 @@ fn[K : Hash + Eq, T] each_kept_parks(
   guard kept is Some(e) && e.keys.contains(k) && r.0.alive() else { return false }
   if !(e.keeps_holds)(k) {
     let wake = slot.park(r.0)
+    guard r.0.alive() && slot.tree.nodes[r.0.at].parent < 0 else { return false }
     e.put_by[k] = (r.0, r.1, [wake], Ref(false))
   } else {
     slot.park(r.0, rest=false) |> ignore
+    guard r.0.alive() && slot.tree.nodes[r.0.at].parent < 0 else { return false }
     let wakes : Array[() -> Unit] = []
     let holding = Ref(true)
     e.put_by[k] = (r.0, r.1, wakes, holding)

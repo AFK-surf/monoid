@@ -91,6 +91,11 @@ const u64 = (v: J): number | null => (typeof v === "number" && Number.isInteger(
 /// Database values are frozen all through and can be shared; copy an unfrozen value before a view keeps it.
 /// The reasons a failed turn's notice offers 重试 for (station actor.ts `AGAIN`).
 const AGAIN = ["network", "model", "other", "exited"];
+/// The reasons a failed turn's notice offers 继续 for (station actor.ts `CONTINUE`): clearly external limits or
+/// refusals where the person can resume once ready rather than reporting a still.fail bug.
+const CONTINUE = ["rate_limit", "blocked", "denied", "context"];
+/// Turn failure detail prefixes that are clearly not still.fail bugs (defense-in-depth alongside `isExternalFailure`).
+const NON_REPORTABLE_DETAIL = ["rate_limit:", "limit:", "overloaded:", "auth:", "refused:", "blocked:", "denied:", "network:", "context:"];
 const sharedOrCopied = (v: J): J => v !== null && typeof v === "object" && Object.isFrozen(v) ? v : structuredClone(v);
 
 /// The names a message's files went up under (the last part of each path: the station keeps it as it takes the file
@@ -834,7 +839,7 @@ export function foldNotices(messages: J[], after?: ReadonlySet<number>): J[] {
           break;
         }
       }
-      for (const mark of ["retrySession", "againSession", "reassignSession"]) {
+      for (const mark of ["retrySession", "againSession", "continueSession", "reassignSession"]) {
         delete notice[mark];
         for (let k = run.length - 1; k >= 0; k--) {
           const v = run[k]!.notice[mark];
@@ -949,7 +954,7 @@ export function shownMessage(message: J, agents: J[], viewer: J, slackUsers: str
 }
 
 import * as brand from "../brand.ts";
-import { noticeOf, softwareNoticeTarget } from "../notice.ts";
+import { isExternalFailure, noticeOf, softwareNoticeTarget } from "../notice.ts";
 import { runChangeOf } from "../run-change.ts";
 import { isOwnSurface, isStationAuthor, withoutMentions } from "../titles.ts";
 export { noticeOf, softwareNoticeTarget };
@@ -4710,16 +4715,23 @@ export class Views implements Owner {
       // stopped asking for a state (回复即可继续), or one cut off by a non-update station restart, and is still where the
       // session stands (nothing ran or was sent since): 重试, as a reply would (station actor.ts `retryable`).
       const status = present.sessionStatus(session);
+      const canContinue = get(this.#chatOverview(station), "continueFailed") === true;
       const mark = outcome === "failed" && detail.startsWith("overloaded:") && present.waiting(session) !== null ? "retrySession"
         : outcome === "failed" && status === "failed" && AGAIN.some((reason) => detail.startsWith(`${reason}:`)) ? "againSession"
+        : canContinue && outcome === "failed" && status === "failed" && CONTINUE.some((reason) => detail.startsWith(`${reason}:`)) ? "continueSession"
         // Its allowance asked again showed a limit its words did not name: 重新分配账号 (actor.ts `LIMIT_SHOWN`).
         : outcome === "failed" && status === "failed" && detail.startsWith("limit:") ? "reassignSession"
         : outcome === "completed" && status === "unexpected" ? "againSession"
         : outcome === "aborted" && status === "aborted" && detail === "other: cut off by restart" ? "againSession" : null;
-      if (mark === null) continue;
+      const nonReportable = outcome === "failed" && (detail === "other: session_cap" || NON_REPORTABLE_DETAIL.some((p) => detail.startsWith(p)));
+      if (mark === null && !nonReportable) continue;
       const at = messages.findIndex((m) => m.system === true && m.seq === get(about, "seq") && m.ts === get(about, "ts"));
       const notice = messages[at];
-      if (notice && isObject(notice.notice)) messages[at] = { ...notice, notice: { ...notice.notice, [mark]: key } };
+      if (notice && isObject(notice.notice)) {
+        const next: J = { ...notice, ...(mark !== null ? { notice: { ...notice.notice, [mark]: key } } : {}) };
+        if (nonReportable && next.reportable !== undefined) delete next.reportable;
+        messages[at] = next;
+      }
     }
     // A sent message leaves the outbox as its own entry (or anything later) arrives; before the station answered
     // with its seq, it is the viewer's first message since it was sent with the same words.
@@ -5002,7 +5014,7 @@ export class Views implements Owner {
           const detail = str(m.notice.detail) ?? sw.detail;
           out.notice = { ...m.notice, software: sw.software, ...(detail ? { detail } : {}) };
         }
-        if (reports && m.system === true && u64(m.seq) !== null && (str(m.text) ?? "").startsWith("⚠️")) out.reportable = true;
+        if (reports && m.system === true && u64(m.seq) !== null && (str(m.text) ?? "").startsWith("⚠️") && !isExternalFailure(str(m.notice?.words) ?? "", str(m.notice?.profileAction))) out.reportable = true;
       }
       this.#shownMade.set(raw, { by, waiting, out: sharedValue(out) });
       return out;

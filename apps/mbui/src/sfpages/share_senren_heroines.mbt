@@ -556,7 +556,11 @@ fn sr_omikuji(c : Pen, fleet : () -> Json?, flat : Bool) -> Pen {
   let no = fn() {
     let archived = sr_num(sr_arg(args(), "archived"))
     let n = @string.parse_int(archived) catch { _ => 0 }
-    hero_t("omikuji.no", args=[("no", if @sf.language() == "zh" { omi_cn(n) } else { archived })])
+    let num = match @sf.language() {
+      "zh" | "zh-TW" | "ja" => omi_cn(n)
+      _ => archived
+    }
+    hero_t("omikuji.no", args=[("no", num)])
   }
   let first = fn() { items(fleet(), "spent").get(0) }
   let share = fn() { (number(first(), "share") * omi_percent + 0.5).to_int().to_string() + "%" }

@@ -1,0 +1,340 @@
+// Wave B2a (P0-G4 Cross-Station) pure-Pion unit & adversarial tests (`station_whole`):
+// 1. Link parsing (`/o/<ws>/<st>/<key>`, `/w/<ws>/s/<st>/chats/<key>`, `?history=&entry=`) &
+//    attachment path traversal guards (`..`, Windows `\`, NUL/control chars, 12-char station prefix).
+// 2. Peer station resolution (`cs_resolve_peer_station`, `cs_list_remote_peers`): strict `caller_ws`
+//    isolation, rig filtering, self resolution, ambiguity detection.
+// 3. `for="me"` / `for="person"` message headers, opened replies, leader settled notices,
+//    `read_only_handover` write guard, and `cs_validate_sendable_files` (max 10, <=50 MiB, regular file).
+// 4. Cross-station deferred intent capture & cross-ws / Comma / handover refusal for:
+//    `chat_archive`, `session_history`, `skill_read`, `search` (fan-out + single-station + Comma).
+
+import "base_codec"
+import "station_jobs"
+import "station_tools"
+
+fn b2a_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_mcp_cross_station_test: " + msg)
+  }
+}
+
+fn b2a_make_peer(id : String, name : String, ws : String, is_self : Bool, mode : String) -> McpStationPeer {
+  McpStationPeer::{
+    id: id,
+    name: name,
+    workspace: ws,
+    is_self: is_self,
+    mode: mode,
+    owner_sub: "",
+    owner_email: "",
+    owner_name: "",
+    rig_open: false,
+    unprotected_why: None,
+    version: Some("0.1.0"),
+    cores: 8,
+    arch: "x64",
+    os: "linux",
+    cpu_busy: None,
+    load_1m: None,
+    free_mem_bytes: None,
+    free_disk_bytes: None,
+    running_jobs: 0,
+    relay_ping_ms: None,
+  }
+}
+
+fn b2a_setup_core(peers : Array[McpStationPeer]) -> (WholeCore, DeferredMcpCapture) {
+  let rng = DetRng::new()
+  let clock = TestClock::{ now_ms: 1700000000000L }
+  let core = make_test_core("/mem/b2a/data", "/mem/b2a/drive", rng, clock)
+  core.api.read_only_handover = false
+  core.agents.read_only_handover = false
+  core.agents.this_station_id = "st-local"
+  core.agents.this_station_name = "tokyo-mac"
+  core.agents.chat_link_fn = Some(fn(ws : String, key : String) -> String {
+    "https://app.still.fail/o/" + ws + "/st-local/" + key
+  })
+  let cap = DeferredMcpCapture::new()
+  let base_port = default_mcp_remote_system_port("st-local", "0.1.0", core.agents.jobs.fs)
+  core.agents.remote_system_port = Some(McpRemoteSystemPort::{
+    ..base_port,
+    defer_capture: Some(cap),
+    list_stations: fn(_ws : String) -> Array[McpStationPeer] { peers },
+  })
+  (core, cap)
+}
+
+test "b2a: parse_chat_link_parts and attachment path traversal guards" {
+  b2a_assert(cs_strip_query_if_link("https://app.still.fail/o/ws-a/st-peer/chat%3Ac-1?history=chat%3Ac-other&entry=42") == "https://app.still.fail/o/ws-a/st-peer/chat%3Ac-1", "strip ?history from /o/ link")
+  b2a_assert(cs_strip_query_if_link("https://app.still.fail/w/ws-a/s/st-peer/chats/chat:c-2?history=chat:c-9") == "https://app.still.fail/w/ws-a/s/st-peer/chats/chat:c-2", "strip ?history from /w/ link")
+  b2a_assert(cs_strip_query_if_link("CHAT/1700.001") == "CHAT/1700.001", "non-link untouched")
+  b2a_assert(cs_is_uncertain_transport_error("peer rpc timed out after 30s"), "timeout is uncertain")
+  b2a_assert(cs_is_uncertain_transport_error("peer stream closed after send"), "after send is uncertain")
+  b2a_assert(!cs_is_uncertain_transport_error("unknown session chat:c-9"), "explicit refusal is not uncertain")
+  b2a_assert(!ps_should_clear_remote_mirror("st-old", "st-old"), "same peer must not trigger clearRemoteMirror")
+  b2a_assert(!ps_should_clear_remote_mirror("", "st-new"), "local prev leader has no remote mirror to clear")
+  b2a_assert(ps_should_clear_remote_mirror("st-old", "st-new"), "different remote prev leader clears mirror")
+  b2a_assert(ps_should_clear_remote_mirror("st-old", ""), "local takeover from remote prev leader clears mirror")
+  match parse_chat_link_parts("https://app.still.fail/o/ws-a/st-peer/chat%3Ac-1?history=chat%3Ac-1&entry=42") {
+    Some(l) => {
+      b2a_assert(l.workspace == Some("ws-a"), "ws-a parsed")
+      b2a_assert(l.station == Some("st-peer"), "st-peer parsed")
+      b2a_assert(l.session_key == "chat:c-1", "percent-decoded session_key")
+      b2a_assert(l.entry == Some(42), "entry=42 parsed")
+    }
+    None => panic("expected parsed /o/ link")
+  }
+  match parse_chat_link_parts("https://app.still.fail/w/ws-a/s/st-peer/chats/chat:c-2") {
+    Some(l) => {
+      b2a_assert(l.workspace == Some("ws-a"), "/w/ ws parsed")
+      b2a_assert(l.station == Some("st-peer"), "/w/ station parsed")
+      b2a_assert(l.session_key == "chat:c-2", "/w/ key parsed")
+    }
+    None => panic("expected parsed /w/ link")
+  }
+  b2a_assert(cs_safe_remote_attachment_basename("/data/sessions/s1/uploads/report.pdf") == Ok("report.pdf"), "unix path ok")
+  b2a_assert(cs_safe_remote_attachment_basename("C:\\Users\\a\\uploads\\shot.png") == Ok("shot.png"), "windows path ok")
+  b2a_assert(cs_safe_remote_attachment_basename("../../etc/passwd").is_err(), "unix .. rejected")
+  b2a_assert(cs_safe_remote_attachment_basename("uploads\\..\\secret.txt").is_err(), "windows .. rejected")
+  b2a_assert(cs_safe_remote_attachment_basename("uploads/bad\u{0000}name.txt").is_err(), "NUL rejected")
+  b2a_assert(cs_safe_remote_attachment_basename(".").is_err(), "dot rejected")
+  b2a_assert(cs_safe_remote_attachment_basename("").is_err(), "empty rejected")
+  match cs_remote_attachment_rel_path("st-peer-1234567890", "/tmp/uploads/demo.txt") {
+    Ok(rel) => b2a_assert(rel == "uploads/st-peer-1234/demo.txt", "rel path truncated to 12 chars: " + rel)
+    Err(e) => panic("unexpected err: " + e)
+  }
+}
+
+test "b2a: workspace peer resolution, rig exclusion, ambiguity, and sendable file bounds" {
+  let peers = [
+    b2a_make_peer("st-local", "tokyo-mac", "ws-a", true, "whole"),
+    b2a_make_peer("st-peer", "pvg-box", "ws-a", false, "whole"),
+    b2a_make_peer("st-rig", "gpu-rig", "ws-a", false, "tasks"),
+    b2a_make_peer("st-dup-1", "dup-name", "ws-a", false, "whole"),
+    b2a_make_peer("st-dup-2", "dup-name", "ws-a", false, "whole"),
+    b2a_make_peer("st-other-ws", "secret-box", "ws-b", false, "whole"),
+  ]
+  let (core, _) = b2a_setup_core(peers)
+
+  // Self resolves to Ok(None)
+  b2a_assert(cs_resolve_peer_station(core.agents, "ws-a", "tokyo-mac") is Ok(None), "self name -> None")
+  b2a_assert(cs_resolve_peer_station(core.agents, "ws-a", "st-local") is Ok(None), "self id -> None")
+  // Same-ws peer resolves cleanly
+  match cs_resolve_peer_station(core.agents, "ws-a", "PVG-BOX") {
+    Ok(Some(p)) => b2a_assert(p.id == "st-peer", "case-insensitive peer match")
+    _ => panic("expected st-peer")
+  }
+  // Cross-workspace station strictly rejected
+  b2a_assert(cs_resolve_peer_station(core.agents, "ws-a", "secret-box").is_err(), "other-ws name rejected")
+  b2a_assert(cs_resolve_peer_station(core.agents, "ws-a", "st-other-ws").is_err(), "other-ws id rejected")
+  // Rig excluded for chat tools (`allow_rig=false`), included for search/skill (`allow_rig=true`)
+  b2a_assert(cs_resolve_peer_station(core.agents, "ws-a", "gpu-rig", allow_rig=false).is_err(), "rig rejected when allow_rig=false")
+  b2a_assert(cs_resolve_peer_station(core.agents, "ws-a", "gpu-rig", allow_rig=true) is Ok(Some(_)), "rig accepted when allow_rig=true")
+  // Ambiguous station name rejected when `strict_unique=true` (`skill_read`)
+  b2a_assert(cs_resolve_peer_station(core.agents, "ws-a", "dup-name", allow_rig=true, strict_unique=true).is_err(), "ambiguous name rejected")
+
+  // `cs_list_remote_peers` strictly filters to `ws-a` and excludes self & other-ws
+  let chat_peers = cs_list_remote_peers(core.agents, "ws-a", allow_rig=false)
+  b2a_assert(chat_peers.length() == 3, "3 non-rig peers in ws-a (st-peer + 2 dup)")
+  for i in 0..<chat_peers.length() {
+    b2a_assert(chat_peers[i].workspace == "ws-a" && chat_peers[i].id != "st-other-ws", "strictly ws-a")
+  }
+
+  // `cs_validate_sendable_files`: enforces <= 10 files and existing regular file
+  let fs = core.agents.jobs.fs
+  let _ = (fs.write_file)("/mem/ws/a.txt", "hello")
+  match cs_validate_sendable_files(fs, "/mem/ws", ["a.txt"]) {
+    Ok(xs) => b2a_assert(xs.length() == 1 && xs[0].1 == "a.txt" && xs[0].2 == 5L, "valid file accepted")
+    Err(e) => panic("unexpected err: " + e)
+  }
+  b2a_assert(cs_validate_sendable_files(fs, "/mem/ws", ["missing.txt"]).is_err(), "missing file rejected")
+  let eleven : Array[String] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]
+  b2a_assert(cs_validate_sendable_files(fs, "/mem/ws", eleven).is_err(), ">10 files rejected")
+}
+
+test "b2a: leader headers, opened replies, leader notices, and read_only_handover guard" {
+  let h_from = cs_format_message_header("Arch", Some("https://app.still.fail/o/ws-a/st-1/c-1"), false, None)
+  b2a_assert(h_from == "From [Arch](https://app.still.fail/o/ws-a/st-1/c-1):", "From header: " + h_from)
+  let h_led = cs_format_message_header("Arch", Some("https://app.still.fail/o/ws-a/st-1/c-1"), true, Some(true))
+  b2a_assert(h_led.starts_with("Led by [Arch]("), "Led by header: " + h_led)
+  let h_person = cs_format_message_header("Arch", None, true, Some(false))
+  b2a_assert(h_person == "Opened for you by Arch:", "Opened for you header: " + h_person)
+
+  let rep_led = cs_format_opened_reply("chat:c-9", Some("https://app.still.fail/o/ws-a/st-2/chat:c-9"), "CHAT/1.0", Some("st-2"), false, true)
+  b2a_assert(rep_led.contains("You lead it") && rep_led.contains("station st-2"), "led opened reply")
+  let rep_again = cs_format_opened_reply("chat:c-9", None, "CHAT/1.0", None, true, false)
+  b2a_assert(rep_again.contains("This key already opened") && rep_again.contains("your person's chat"), "idempotent person reply")
+
+  let n_done = cs_format_leader_notice("Worker", Some("https://app.still.fail/o/ws-a/st-2/c-9"), "all_done", Some("PR #99 ready"), true)
+  b2a_assert(n_done.contains("The chat you lead") && n_done.contains("ended its turn all_done: PR #99 ready"), "all_done leader notice")
+  let n_need = cs_format_leader_notice("Worker", None, "need_human", Some("pick A or B"), true)
+  b2a_assert(n_need.contains("asks you: pick A or B") && n_need.contains("no person was asked"), "need_human leader notice")
+
+  let (core, _) = b2a_setup_core([])
+  b2a_assert(cs_check_read_only_handover(core.agents).is_none(), "normal mode allows writes")
+  core.agents.read_only_handover = true
+  b2a_assert(cs_check_read_only_handover(core.agents).is_some(), "read_only_handover blocks writes")
+}
+
+test "b2a: cross-station chat_archive, session_history, skill_read, and search intent capture + Comma & cross-ws isolation" {
+  let peers = [
+    b2a_make_peer("st-local", "tokyo-mac", "ws-a", true, "whole"),
+    b2a_make_peer("st-peer", "pvg-box", "ws-a", false, "whole"),
+    b2a_make_peer("st-other-ws", "secret-box", "ws-b", false, "whole"),
+  ]
+  let (core, cap) = b2a_setup_core(peers)
+
+  // 1) `chat_archive` cross-station + cross-ws rejection + read_only_handover rejection
+  cap.reset_for_request(1, Some(base_codec::json_int(10)))
+  match mcp_handle_chat_archive_cross(
+    core.agents,
+    "s1",
+    "ws-a",
+    base_codec::json_obj([("chat", base_codec::json_str("https://app.still.fail/o/ws-a/st-peer/chat:c-9"))]),
+  ) {
+    Some(r) => {
+      b2a_assert(!r.is_error, "cross chat_archive ok")
+      match cap.take_pending() {
+        Some(intent) => b2a_assert(intent.tool == "cross_chat_archive" && intent.peer_id == "st-peer", "captured cross_chat_archive")
+        None => panic("expected cross_chat_archive intent")
+      }
+    }
+    None => panic("expected cross chat_archive")
+  }
+  match mcp_handle_chat_archive_cross(
+    core.agents,
+    "s1",
+    "ws-a",
+    base_codec::json_obj([("chat", base_codec::json_str("https://app.still.fail/o/ws-b/st-other-ws/chat:c-9"))]),
+  ) {
+    Some(r) => b2a_assert(r.is_error, "cross-ws chat_archive rejected")
+    None => panic("expected rejection")
+  }
+  core.agents.read_only_handover = true
+  match mcp_handle_chat_archive_cross(
+    core.agents,
+    "s1",
+    "ws-a",
+    base_codec::json_obj([("chat", base_codec::json_str("https://app.still.fail/o/ws-a/st-peer/chat:c-9"))]),
+  ) {
+    Some(r) => b2a_assert(r.is_error, "read_only_handover blocks chat_archive")
+    None => panic("expected handover rejection")
+  }
+  core.agents.read_only_handover = false
+
+  // 2) `session_history` cross-station link + cross-ws rejection
+  cap.reset_for_request(2, Some(base_codec::json_int(11)))
+  match mcp_handle_session_history_cross(
+    core.agents,
+    "s1",
+    "ws-a",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str("https://app.still.fail/o/ws-a/st-peer/chat:c-9?history=chat:c-9&entry=12")),
+      ("limit", base_codec::json_int(20)),
+    ]),
+  ) {
+    Some(r) => {
+      b2a_assert(!r.is_error, "remote session_history ok")
+      match cap.take_pending() {
+        Some(intent) => b2a_assert(intent.tool == "cross_session_history" && intent.peer_id == "st-peer", "captured cross_session_history")
+        None => panic("expected cross_session_history intent")
+      }
+    }
+    None => panic("expected cross_session_history")
+  }
+  match mcp_handle_session_history_cross(
+    core.agents,
+    "s1",
+    "ws-a",
+    base_codec::json_obj([("chat", base_codec::json_str("https://app.still.fail/o/ws-b/st-other-ws/chat:c-9"))]),
+  ) {
+    Some(r) => b2a_assert(r.is_error, "cross-ws session_history rejected")
+    None => panic("expected rejection")
+  }
+
+  // 3) `skill_read(station=peer)` normal path + Comma isolation + cross-ws rejection
+  cap.reset_for_request(3, Some(base_codec::json_int(12)))
+  match mcp_handle_skill_read_cross(
+    core.agents,
+    "s1",
+    "ws-a",
+    base_codec::json_obj([("name", base_codec::json_str("deploy-guide")), ("station", base_codec::json_str("pvg-box"))]),
+    false,
+  ) {
+    Some(r) => {
+      b2a_assert(!r.is_error, "remote skill_read ok")
+      match cap.take_pending() {
+        Some(intent) => b2a_assert(intent.tool == "cross_skill_read" && intent.peer_id == "st-peer", "captured cross_skill_read")
+        None => panic("expected cross_skill_read intent")
+      }
+    }
+    None => panic("expected cross_skill_read")
+  }
+  match mcp_handle_skill_read_cross(
+    core.agents,
+    "s1",
+    "ws-a",
+    base_codec::json_obj([("name", base_codec::json_str("deploy-guide")), ("station", base_codec::json_str("pvg-box"))]),
+    true,
+  ) {
+    Some(r) => b2a_assert(r.is_error, "Comma-managed rejects non-builtin skill before peer lookup")
+    None => panic("expected Comma rejection")
+  }
+  match mcp_handle_skill_read_cross(
+    core.agents,
+    "s1",
+    "ws-a",
+    base_codec::json_obj([("name", base_codec::json_str("stillfail-chats")), ("station", base_codec::json_str("pvg-box"))]),
+    true,
+  ) {
+    None => ()
+    Some(_) => panic("Comma-managed builtin skill must stay local")
+  }
+  match mcp_handle_skill_read_cross(
+    core.agents,
+    "s1",
+    "ws-a",
+    base_codec::json_obj([("name", base_codec::json_str("deploy-guide")), ("station", base_codec::json_str("secret-box"))]),
+    false,
+  ) {
+    Some(r) => b2a_assert(r.is_error, "cross-ws skill_read rejected")
+    None => panic("expected cross-ws rejection")
+  }
+
+  // 4) `search` fan-out capture + single-station + section formatting
+  cap.reset_for_request(4, Some(base_codec::json_int(13)))
+  match mcp_handle_search_cross(core.agents, "s1", "ws-a", "needle", ["chat", "message"], 5, None, fn() { [] }) {
+    Some(r) => {
+      b2a_assert(!r.is_error, "search fan-out ok")
+      match cap.take_pending() {
+        Some(intent) => {
+          b2a_assert(intent.tool == "cross_search" && intent.action == "all", "search fan-out captured")
+          let s = base_codec::json_stringify(intent.args)
+          b2a_assert(s.contains("st-peer") && !s.contains("st-other-ws"), "search fan-out isolated to ws-a")
+        }
+        None => panic("expected cross_search intent")
+      }
+    }
+    None => panic("expected cross_search")
+  }
+  let sec = cs_format_search_station_section(
+    "pvg-box",
+    [
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("skill")),
+        (
+          "hits",
+          base_codec::json_arr([
+            base_codec::json_obj([
+              ("title", base_codec::json_str("deploy-guide")),
+              ("skill", base_codec::json_str("deploy-guide")),
+              ("text", base_codec::json_str("How to deploy")),
+            ]),
+          ]),
+        ),
+      ]),
+    ],
+    "st-peer",
+  )
+  b2a_assert(sec.contains("## pvg-box") && sec.contains("skill_read") && sec.contains("st-peer"), "formatted search section: " + sec)
+}

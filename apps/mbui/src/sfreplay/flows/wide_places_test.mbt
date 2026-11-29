@@ -6,7 +6,7 @@
 ///|
 test "65-wide-places" {
   @sfreplay.orders(fn(seed) {
-    let f = @sfreplay.Flow::start(@sfreplay.trace("wide-places"), seed~, w=1280.0, h=800.0)
+    let f = @sfreplay.Flow::start(@sfreplay.trace("wide-places"), seed~, drop=wide_places_drop, w=1280.0, h=800.0)
     f.see("新建对话")
     f.tap("icon:folder")
     f.see("主目录")
@@ -28,3 +28,13 @@ test "65-wide-places" {
     f.end()
   })
 }
+
+///|
+/// The run's app read `stationUpdates` from the chats sidebar, letting go of it (id 17, 30) and asking again (id 30,
+/// 48) across Files and Settings; now the persistent left rail holds the initial watch (id 17) throughout.
+let wide_places_drop : Array[String] = [
+  "{\"id\":17,\"unsubscribe\":true,\"keep\":true}",
+  "{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\"",
+  "{\"id\":30,\"unsubscribe\":true,\"keep\":true}",
+  "{\"id\":48,\"subscribe\":{\"topic\":\"stationUpdates\"",
+]

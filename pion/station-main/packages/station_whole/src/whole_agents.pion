@@ -379,18 +379,23 @@ pub struct WholeAgents {
   pub mut on_session_archived_dsb : Option[(String, Array[String], Int64) -> Unit]
   pub mut on_thread_entry : Option[(String, Int64, base_codec::Json, Int64) -> Unit]
   pub mut on_thread_change : Option[(String, Int64, Option[Int64], Int64) -> Unit]
+  pub mut on_session_deleted : Option[(String, Option[String]) -> Unit]
+  pub mut on_thread_deleted : Option[(Int64, Option[String]) -> Unit]
   pub mut on_external_post : Option[(ExternalPostRequest) -> Result[Option[String], String]]
+  pub mut on_external_post_async : Option[(ExternalPostRequest, (Result[Option[String], String]) -> station_tools::ToolReply) -> Bool]
   pub mut on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]]
   pub mut on_resolve_slack_connect : Option[(String, Option[String], Option[String], Option[String]) -> Result[(String, String), String]]
   pub mut on_slack_api : Option[(String, String, String, String, base_codec::Json, Bool) -> Result[String, String]]
   pub mut on_feishu_api : Option[(String, String, String, String, String, base_codec::Json, Option[String]) -> Result[String, String]]
   pub mut this_station_id : String
   pub mut this_station_name : String
+  pub mut read_only_handover : Bool
   pub mut agent_home_override : Option[String]
   pub mut assets_dir_override : Option[String]
   pub mut comma_memory_managed_fn : Option[(String) -> Bool]
   pub mut profiles_json_fn : Option[() -> Array[base_codec::Json]]
   pub mut chat_link_fn : Option[(String, String) -> String]
+  pub mut on_clear_remote_mirror : Option[(String, String, String) -> Unit]
   pub mut session_history_fn : Option[(String, Int, Int, Int) -> Result[String, String]]
   held_posts : Map[String, Array[(String, base_codec::Json)]]
   mut held_counter : Int64
@@ -466,18 +471,23 @@ pub fn WholeAgents::new_with_deps(
     on_session_archived_dsb: None,
     on_thread_entry: None,
     on_thread_change: None,
+    on_session_deleted: None,
+    on_thread_deleted: None,
     on_external_post: None,
+    on_external_post_async: None,
     on_platform_download: None,
     on_resolve_slack_connect: None,
     on_slack_api: None,
     on_feishu_api: None,
     this_station_id: "",
     this_station_name: "",
+    read_only_handover: false,
     agent_home_override: None,
     assets_dir_override: None,
     comma_memory_managed_fn: None,
     profiles_json_fn: None,
     chat_link_fn: None,
+    on_clear_remote_mirror: None,
     session_history_fn: None,
     held_posts: Map::new(),
     held_counter: 0L,
@@ -1483,6 +1493,31 @@ pub fn WholeAgents::delete_session(
     Ok(s) => s
     Err(e) => return Err(e)
   }
+  let ws_opt : Option[String] = match st.db.all("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(rows) if rows.length() > 0 => match rows[0].get("ws") {
+      Some(base_codec::Json::Str(w)) if w.length() > 0 => Some(w)
+      _ => None
+    }
+    _ => None
+  }
+  let cand_threads : Array[Int64] = []
+  match st.db.all(
+    "SELECT thread FROM thread_sessions WHERE session = ?1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let tid = match rows[i].get("thread") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        if tid > 0L {
+          cand_threads.push(tid)
+        }
+      }
+    }
+    Err(_) => ()
+  }
   let deleted = match st.delete_session(key) {
     Ok(b) => b
     Err(e) => return Err("delete_session failed: " + e.message)
@@ -1490,7 +1525,134 @@ pub fn WholeAgents::delete_session(
   let _ = self.revoke_session_token(key)
   let _ = self.hub.actors.remove(key)
   let _ = self.session_runtimes.remove(key)
+  if deleted {
+    match self.on_session_deleted {
+      Some(f) => f(key, ws_opt)
+      None => ()
+    }
+    match self.on_thread_deleted {
+      Some(ft) => {
+        for i in 0..<cand_threads.length() {
+          let tid = cand_threads[i]
+          match st.db.all("SELECT 1 AS x FROM threads WHERE id = ?1 LIMIT 1", [sql_db::int64_to_json(tid)]) {
+            Ok(rows) if rows.length() == 0 => ft(tid, ws_opt)
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
   Ok(deleted)
+}
+
+/// Real SQLite integration selftest for `WholeAgents::delete_session`:
+/// verifies `sessions.ws` (NOT `sessions.workspace` path) and `thread_sessions.thread`
+/// emit exact `(key, ws_opt)` and `(tid, ws_opt)` for both non-null `ws` and home (`NULL`) `ws`.
+pub fn run_replica_delete_sqlite_selftest() -> Result[Unit, String] {
+  let root_tmp = station_sys::tmpdir() + "/replica-del-sqlite-" + host_shim::wall_ms().to_string()
+  let tmp = root_tmp + "/data"
+  let _ = station_sys::mkdir_p(tmp)
+  let store = WholeStore::new_pre_handover_with_sep(tmp, "/")
+  match store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => return Err("open_primary failed: " + e)
+  }
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err("require_open failed: " + e)
+  }
+  let now = 1700000000000L
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('chat:s-ws', 'chat', 'chat', '/tmp/work-dir-not-ws-id', 'tok-ws', 'claude', 'default', 0, ?1, ?1, 'ws_other_02')",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert s-ws failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('chat:s-home', 'chat', 'chat', '/tmp/home-dir-not-ws-id', 'tok-home', 'claude', 'default', 0, ?1, ?1, NULL)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert s-home failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (101, 'chat', 'CHAT', '1700000000.001', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread 101 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (102, 'chat', 'CHAT', '1700000000.002', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread 102 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (101, 'chat:s-ws', 'chat', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread_sessions 101 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (102, 'chat:s-home', 'chat', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread_sessions 102 failed: " + e.message)
+  }
+  let tid_ws = 101L
+  let tid_home = 102L
+  let agents_cfg = WholeAgentsConfig::{
+    data_dir: tmp,
+    assets_dir: tmp + "/assets",
+    runner_bin: "/usr/bin/true",
+    mcp_port: 0,
+    home_ws: "ws_home_01",
+  }
+  let agents = WholeAgents::new(agents_cfg)
+  let del_sessions : Array[(String, Option[String])] = []
+  let del_threads : Array[(Int64, Option[String])] = []
+  agents.on_session_deleted = Some(fn(k : String, w : Option[String]) -> Unit {
+    del_sessions.push((k, w))
+  })
+  agents.on_thread_deleted = Some(fn(tid : Int64, w : Option[String]) -> Unit {
+    del_threads.push((tid, w))
+  })
+  match agents.delete_session(store, "chat:s-ws") {
+    Ok(true) => ()
+    Ok(false) => return Err("delete_session(chat:s-ws) returned false")
+    Err(e) => return Err("delete_session(chat:s-ws) err: " + e)
+  }
+  match agents.delete_session(store, "chat:s-home") {
+    Ok(true) => ()
+    Ok(false) => return Err("delete_session(chat:s-home) returned false")
+    Err(e) => return Err("delete_session(chat:s-home) err: " + e)
+  }
+  store.close()
+  if del_sessions.length() != 2 {
+    return Err("expected 2 deleted sessions, got " + del_sessions.length().to_string())
+  }
+  if del_sessions[0].0 != "chat:s-ws" || del_sessions[0].1 != Some("ws_other_02") {
+    return Err("s-ws deleted callback had wrong ws")
+  }
+  if del_sessions[1].0 != "chat:s-home" || !(del_sessions[1].1 is None) {
+    return Err("s-home deleted callback must have None ws")
+  }
+  if del_threads.length() != 2 {
+    return Err("expected 2 deleted orphan threads, got " + del_threads.length().to_string())
+  }
+  if del_threads[0].0 != tid_ws || del_threads[0].1 != Some("ws_other_02") {
+    return Err("tid_ws deleted callback had wrong id or ws")
+  }
+  if del_threads[1].0 != tid_home || !(del_threads[1].1 is None) {
+    return Err("tid_home deleted callback must have None ws")
+  }
+  Ok(())
 }
 
 /// Idempotently adopt all active (non-archived, non-revoked) session tokens from SQLite using
@@ -2516,24 +2678,70 @@ pub fn WholeAgents::build_driver_launch_spec(
   profile : station_drivers::Profile,
   cwd : String,
   instructions : String = "",
+  skills : Option[String] = None,
   resume : Option[String] = None,
   model : Option[String] = None,
   effort : Option[String] = None,
   external_token : Option[String] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let mut sdk : Option[String] = None
-  if profile.borrowed {
-    match runtime {
-      station_drivers::RuntimeKind::Copilot => {
-        let root = self.config.data_dir + "/runtimes/copilot/"
-        for prefix in ["lib/node_modules/", "node_modules/"] {
-          let dir = root + prefix + "@microsoft/copilot-sdk"
-          if (self.jobs.fs.stat)(dir + "/package.json").is_some() { sdk = Some(dir); break }
+  let mut cursor_key : Option[String] = None
+  let mut copilot_token : Option[String] = None
+  match runtime {
+    station_drivers::RuntimeKind::Cursor => {
+      let cands = station_drivers::cursor_sdk_candidates(self.config.data_dir, sep)
+      for i in 0..<cands.length() {
+        let dir = cands[i]
+        if (self.jobs.fs.stat)(nodepath::join(sep, [dir, "package.json"])).is_some() {
+          sdk = Some(dir)
+          break
         }
       }
-      _ => ()
+      let auth_path = nodepath::join(sep, [profile.home, "cursor", "auth.json"])
+      match (self.jobs.fs.read_file)(auth_path) {
+        Some(raw) => cursor_key = station_drivers::parse_cursor_auth_key(raw)
+        None => ()
+      }
     }
+    station_drivers::RuntimeKind::Copilot => {
+      let cands = station_drivers::copilot_sdk_candidates(self.config.data_dir, sep)
+      for i in 0..<cands.length() {
+        let dir = cands[i]
+        if (self.jobs.fs.stat)(nodepath::join(sep, [dir, "package.json"])).is_some() {
+          sdk = Some(dir)
+          break
+        }
+      }
+      if !profile.borrowed {
+        let kept_path = nodepath::join(sep, [profile.home, "copilot", "github-token"])
+        let kept = (self.jobs.fs.read_file)(kept_path)
+        copilot_token = station_drivers::resolve_copilot_token(profile, kept)
+      }
+    }
+    _ => ()
   }
+  let eff_model = match model {
+    Some(m) => Some(m)
+    None => profile.model
+  }
+  let mut model_context : Option[Int] = None
+  let mut model_output : Option[Int] = None
+  match eff_model {
+    Some(m) => match self.drivers.models.facts(m) {
+      Some(f) => {
+        model_context = f.context
+        model_output = f.output
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let driver_assets_dir = resolve_driver_assets_dir(
+    self.config.assets_dir,
+    fn(p : String) -> Bool { (self.jobs.fs.stat)(p).is_some() },
+    sep=sep,
+  )
   let token = match self.token_for_session(session_key) {
     Some(t) => t
     None => return Err("no active MCP token for session: " + session_key)
@@ -2546,11 +2754,16 @@ pub fn WholeAgents::build_driver_launch_spec(
     mcp_url,
     token,
     self.config.data_dir,
-    self.config.assets_dir,
+    driver_assets_dir,
     self.config.runner_bin,
     sdk_dir=sdk,
     external_token=external_token,
+    copilot_token=copilot_token,
+    cursor_key=cursor_key,
+    model_context=model_context,
+    model_output=model_output,
     instructions=instructions,
+    skills=skills,
     resume=resume,
     model=model,
     effort=effort,
@@ -2646,6 +2859,23 @@ pub fn resolve_assets_dir(
     None => ()
   }
   nodepath::join(sep, [data, "assets"])
+}
+
+/// Resolve the directory holding runtime bridge & hook scripts (`*-bridge.mjs`, `*-hook.mjs`):
+/// - Dev checkout (`assets_dir = <app>/station/assets`): `<assets_dir>/agents` exists -> `<assets_dir>/agents`
+/// - Release bundle (`assets_dir = <app>/station`): bridge scripts sit directly inside `<assets_dir>` alongside `skills/`
+pub fn resolve_driver_assets_dir(
+  assets_dir : String,
+  exists : (String) -> Bool,
+  sep : String = "/",
+) -> String {
+  if assets_dir.length() > 0 {
+    let dev_agents = nodepath::join(sep, [assets_dir, "agents"])
+    if exists(dev_agents) {
+      return dev_agents
+    }
+  }
+  assets_dir
 }
 
 fn is_builtin_skill(name : String) -> Bool {
@@ -3678,8 +3908,11 @@ fn resolve_scoped_thread_id(
           }
         }
         if found.is_none() {
-          // Support resolving a local session key (raw key, `chat:<key>`, or `.../chats/<key>`).
-          let mut sess_cand = trimmed
+          // Support resolving a local session key (raw key, `chat:<key>`, `.../chats/<key>`, or `/o/<ws>/<st>/<key>`).
+          let mut sess_cand = match parse_chat_link_parts(cs_strip_query_if_link(trimmed)) {
+            Some(lnk) => lnk.session_key
+            None => trimmed
+          }
           let chats_idx = sess_cand.index_of("/chats/")
           if chats_idx >= 0 {
             sess_cand = sess_cand.slice(chats_idx + 7, sess_cand.length())
@@ -4208,140 +4441,151 @@ fn WholeAgents::build_domain_handlers(
         []
       }
       let has_payload = final_text.length() > 0 || card_json_opt is Some(_) || attached_items.length() > 0
-      let mut platform_ts_opt : Option[String] = None
-      if !is_stillfail_surface && has_payload {
-        match self.on_external_post {
-          Some(ext_cb) => {
-            let pkey = match (self.random_bytes_fn)(16) {
-              Ok(rb) => crypto::bytes_to_hex(rb)
-              Err(_) => tid.to_string() + ":" + now_ms.to_string()
+      let finalize_chat_post = fn(post_res : Result[Option[String], String]) -> station_tools::ToolReply {
+        let platform_ts_opt = match post_res {
+          Ok(ts_opt) => ts_opt
+          Err(e) => {
+            for ci in 0..<attached_items.length() {
+              let _ = (self.jobs.fs.remove_file)(attached_items[ci].path)
             }
-            match ext_cb(ExternalPostRequest::{
-              thread_id: tid,
-              surface: thread_surface,
-              channel: thread_channel,
-              thread_ts: thread_ts_val,
-              connect_id: thread_connect,
-              reply_to: reply_to_opt,
-              text: final_text,
-              files: attached_items,
-              card: card_val_opt,
-              kind: kind_opt,
-              post_key: pkey,
-            }) {
-              Ok(ts_opt) => platform_ts_opt = ts_opt
-              Err(e) => {
-                for ci in 0..<attached_items.length() {
-                  let _ = (self.jobs.fs.remove_file)(attached_items[ci].path)
+            return station_tools::error_reply(e)
+          }
+        }
+        // Update agent `auto_title` only after link/file validation & external platform post succeed.
+        // Never overwrites a manually set `threads.title` (manual title lock guard).
+        let mut title_updated = false
+        match title_opt {
+          Some(t) => {
+            let cleaned = clean_chat_title(t)
+            if cleaned.length() > 0 {
+              match st.set_auto_title(tid, cleaned) {
+                Ok(changed) => {
+                  title_updated = changed
+                  if changed {
+                    match self.on_thread_change {
+                      Some(cb) => cb(caller_ws, tid, None, now_ms)
+                      None => ()
+                    }
+                  }
                 }
-                return station_tools::error_reply(e)
+                Err(e) => return station_tools::error_reply("set_auto_title failed: " + e.message)
               }
             }
           }
           None => ()
         }
-      }
-      // Update agent `auto_title` only after link/file validation & external platform post succeed.
-      // Never overwrites a manually set `threads.title` (manual title lock guard).
-      let mut title_updated = false
-      match title_opt {
-        Some(t) => {
-          let cleaned = clean_chat_title(t)
-          if cleaned.length() > 0 {
-            match st.set_auto_title(tid, cleaned) {
-              Ok(changed) => {
-                title_updated = changed
-                if changed {
-                  match self.on_thread_change {
-                    Some(cb) => cb(caller_ws, tid, None, now_ms)
-                    None => ()
-                  }
+        let _ = title_updated
+        let att_json_arr = attachments_to_json(attached_items)
+        let att_json_opt = attachments_to_opt_json_str(attached_items)
+        if has_payload {
+          let msg = station_store::NewMessage::{
+            thread: tid,
+            ts: platform_ts_opt,
+            author_kind: "agent",
+            author: session,
+            agent_identity: None,
+            text: Some(final_text),
+            attachments: att_json_opt,
+            quotes: None,
+            declared: kind_opt,
+            client: None,
+            card: card_json_opt,
+            options: None,
+            proposal: None,
+            at: now_ms,
+          }
+          match st.insert_message(msg) {
+            Ok((n, _)) => {
+              let ends = match parsed_decl {
+                Some(decl) => {
+                  let rt = match self.session_runtimes.get(session) { Some(r) => r, None => "claude" }
+                  let actor = self.hub.ensure_actor(session, rt)
+                  actor.record_post(decl)
+                  true
                 }
+                None => false
               }
-              Err(e) => return station_tools::error_reply("set_auto_title failed: " + e.message)
+              let posted_ts = match platform_ts_opt {
+                Some(pts) => if pts.length() > 0 { pts } else { station_store::format_message_ts(now_ms, n) }
+                None => station_store::format_message_ts(now_ms, n)
+              }
+              match self.on_thread_entry {
+                Some(cb) => {
+                  let fallback_entry = build_thread_entry_json(
+                    tid,
+                    n,
+                    posted_ts,
+                    "agent",
+                    session,
+                    Some(final_text),
+                    now_ms,
+                    attachments=att_json_arr,
+                    declared=kind_opt,
+                    card=card_val_opt,
+                  )
+                  let entry_j = load_thread_entry_view(
+                    st,
+                    self,
+                    self.config.data_dir,
+                    tid,
+                    n,
+                    None,
+                    fallback_entry,
+                  )
+                  cb(caller_ws, tid, entry_j, now_ms)
+                }
+                None => ()
+              }
+              let payload = base_codec::json_stringify(
+                base_codec::json_obj([
+                  ("thread", base_codec::json_int64(tid)),
+                  ("n", base_codec::json_int64(n)),
+                  ("ts", base_codec::json_str(posted_ts)),
+                  ("session", base_codec::json_str(session)),
+                ]),
+              )
+              if ends {
+                return station_tools::text_reply_ending_turn(payload)
+              }
+              return station_tools::text_reply(payload)
             }
+            Err(e) => return station_tools::error_reply("chat_post insert_message failed: " + e.message)
           }
         }
-        None => ()
+        station_tools::error_reply("text is empty")
       }
-      let att_json_arr = attachments_to_json(attached_items)
-      let att_json_opt = attachments_to_opt_json_str(attached_items)
-      if has_payload {
-        let msg = station_store::NewMessage::{
-          thread: tid,
-          ts: platform_ts_opt,
-          author_kind: "agent",
-          author: session,
-          agent_identity: None,
-          text: Some(final_text),
-          attachments: att_json_opt,
-          quotes: None,
-          declared: kind_opt,
-          client: None,
-          card: card_json_opt,
-          options: None,
-          proposal: None,
-          at: now_ms,
+      if !is_stillfail_surface && has_payload {
+        let pkey = match (self.random_bytes_fn)(16) {
+          Ok(rb) => crypto::bytes_to_hex(rb)
+          Err(_) => tid.to_string() + ":" + now_ms.to_string()
         }
-        match st.insert_message(msg) {
-          Ok((n, _)) => {
-            let ends = match parsed_decl {
-              Some(decl) => {
-                let rt = match self.session_runtimes.get(session) { Some(r) => r, None => "claude" }
-                let actor = self.hub.ensure_actor(session, rt)
-                actor.record_post(decl)
-                true
-              }
-              None => false
+        let ext_req = ExternalPostRequest::{
+          thread_id: tid,
+          surface: thread_surface,
+          channel: thread_channel,
+          thread_ts: thread_ts_val,
+          connect_id: thread_connect,
+          reply_to: reply_to_opt,
+          text: final_text,
+          files: attached_items,
+          card: card_val_opt,
+          kind: kind_opt,
+          post_key: pkey,
+        }
+        match self.on_external_post_async {
+          Some(async_cb) => {
+            if async_cb(ext_req, finalize_chat_post) {
+              return station_tools::text_reply("{}")
             }
-            let posted_ts = match platform_ts_opt {
-              Some(pts) => if pts.length() > 0 { pts } else { station_store::format_message_ts(now_ms, n) }
-              None => station_store::format_message_ts(now_ms, n)
-            }
-            match self.on_thread_entry {
-              Some(cb) => {
-                let fallback_entry = build_thread_entry_json(
-                  tid,
-                  n,
-                  posted_ts,
-                  "agent",
-                  session,
-                  Some(final_text),
-                  now_ms,
-                  attachments=att_json_arr,
-                  declared=kind_opt,
-                  card=card_val_opt,
-                )
-                let entry_j = load_thread_entry_view(
-                  st,
-                  self,
-                  self.config.data_dir,
-                  tid,
-                  n,
-                  None,
-                  fallback_entry,
-                )
-                cb(caller_ws, tid, entry_j, now_ms)
-              }
-              None => ()
-            }
-            let payload = base_codec::json_stringify(
-              base_codec::json_obj([
-                ("thread", base_codec::json_int64(tid)),
-                ("n", base_codec::json_int64(n)),
-                ("ts", base_codec::json_str(posted_ts)),
-                ("session", base_codec::json_str(session)),
-              ]),
-            )
-            if ends {
-              return station_tools::text_reply_ending_turn(payload)
-            }
-            return station_tools::text_reply(payload)
           }
-          Err(e) => return station_tools::error_reply("chat_post insert_message failed: " + e.message)
+          None => ()
+        }
+        match self.on_external_post {
+          Some(ext_cb) => return finalize_chat_post(ext_cb(ext_req))
+          None => ()
         }
       }
-      return station_tools::error_reply("text is empty")
+      return finalize_chat_post(Ok(None))
     }
     if tool == "chat_state" {
       let kind = match mcp_arg_str(args, "kind") {
@@ -4432,6 +4676,10 @@ fn WholeAgents::build_domain_handlers(
       )
     }
     if tool == "chat_list" {
+      match mcp_handle_chat_list_cross(self, st, session, caller_ws, home_ws, args) {
+        Some(r) => return r
+        None => ()
+      }
       let q = match mcp_arg_str(args, "query") {
         Some(s) => s
         None => ""
@@ -4464,6 +4712,12 @@ fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "chat_history" || tool == "chat_read" {
+      if tool == "chat_read" {
+        match mcp_handle_chat_read_cross(self, st, session, caller_ws, args) {
+          Some(r) => return r
+          None => ()
+        }
+      }
       let target_opt = if tool == "chat_read" {
         match mcp_arg_str(args, "chat") {
           Some(c) => Some(c)
@@ -4615,60 +4869,43 @@ fn WholeAgents::build_domain_handlers(
             }
           }
           if ready_path.is_none() {
-            if fsize > MAX_AGENT_FILE_BYTES {
-              dl_error = Some("over 50 MB")
-            } else {
-              match self.on_platform_download {
-                Some(dl_cb) => {
-                  match dl_cb(PlatformDownloadRequest::{
-                    workspace: caller_ws,
-                    surface: thr_row.surface,
-                    connect_id: thread_connect,
-                    file_id: fid,
-                    name: fname,
-                    size: fsize,
-                    url: furl,
-                  }) {
-                    Err(e) => dl_error = Some(e)
-                    Ok(raw_bytes) => {
-                      let rlen = raw_bytes.length().to_int64()
-                      if rlen > MAX_AGENT_FILE_BYTES {
-                        dl_error = Some("over 50 MB")
-                      } else {
-                        let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                        let part_sfx = match (self.random_bytes_fn)(4) {
-                          Ok(rb) => crypto::bytes_to_hex(rb)
-                          Err(_) => now_ms.to_string()
-                        }
-                        let part = dest_path + ".part-" + part_sfx
-                        if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
-                          ready_path = Some(dest_path)
-                          ready_size = rlen
-                          let cutoff_ms = now_ms - 30L * 86400L * 1000L
-                          let _ = st.db.run(
-                            "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                            [
-                              base_codec::json_str(dl_scope),
-                              base_codec::json_str(fid),
-                              base_codec::json_str(fname),
-                              sql_db::int64_to_json(rlen),
-                              base_codec::json_str(dest_path),
-                              sql_db::int64_to_json(now_ms),
-                            ],
-                          )
-                          let _ = st.db.run(
-                            "DELETE FROM downloaded_files WHERE at < ?1",
-                            [sql_db::int64_to_json(cutoff_ms)],
-                          )
-                        } else {
-                          let _ = (self.jobs.fs.remove_file)(part)
-                          dl_error = Some("failed to write downloaded file " + fid)
-                        }
-                      }
-                    }
-                  }
-                }
-                None => dl_error = Some("platform download unavailable for " + fid)
+            match download_and_stage_deferred_attachment(
+              self.jobs.fs,
+              self.random_bytes_fn,
+              self.on_platform_download,
+              PlatformDownloadRequest::{
+                workspace: caller_ws,
+                surface: thr_row.surface,
+                connect_id: thread_connect,
+                file_id: fid,
+                name: fname,
+                size: fsize,
+                url: furl,
+              },
+              uploads_dir,
+              dest_path,
+              now_ms,
+            ) {
+              Err(e) => dl_error = Some(e)
+              Ok((staged_path, rlen)) => {
+                ready_path = Some(staged_path)
+                ready_size = rlen
+                let cutoff_ms = now_ms - 30L * 86400L * 1000L
+                let _ = st.db.run(
+                  "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                  [
+                    base_codec::json_str(dl_scope),
+                    base_codec::json_str(fid),
+                    base_codec::json_str(fname),
+                    sql_db::int64_to_json(rlen),
+                    base_codec::json_str(staged_path),
+                    sql_db::int64_to_json(now_ms),
+                  ],
+                )
+                let _ = st.db.run(
+                  "DELETE FROM downloaded_files WHERE at < ?1",
+                  [sql_db::int64_to_json(cutoff_ms)],
+                )
               }
             }
           }
@@ -4936,81 +5173,29 @@ fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "chat_configure" {
-      let chat_arg = mcp_arg_str(args, "chat")
-      let target_chat_opt : Option[String] = match chat_arg {
-        Some(c) => if c.length() == 0 || c == "self" { None } else { Some(c) }
-        None => None
-      }
-      let tid = match resolve_scoped_thread_id(st, session, target_chat_opt, caller_ws, home_ws) {
-        Ok(id) => id
-        Err(e) => return station_tools::error_reply(e)
-      }
-      let rt_opt = mcp_arg_str(args, "runtime")
-      match rt_opt {
-        Some(rt) => {
-          match station_drivers::runtime_kind_from_str(rt) {
-            None => return station_tools::error_reply("unsupported runtime: " + rt)
-            Some(_) => {
-              match self.check_runtime_enabled_tr(rt) {
-                Ok(_) => ()
-                Err(msg) => return station_tools::error_reply(msg)
-              }
-            }
-          }
-        }
+      return mcp_handle_chat_configure(self, whole_store, st, session, caller_ws, home_ws, args, now_ms)
+    }
+    if tool == "chat_archive" {
+      match mcp_handle_chat_archive_cross(self, session, caller_ws, args) {
+        Some(r) => return r
         None => ()
       }
-      let model_opt = mcp_arg_str(args, "model")
-      let effort_opt = mcp_arg_str(args, "effort")
-      let speed_opt = mcp_arg_str(args, "speed")
-      let has_sess_update = rt_opt.is_some() || model_opt.is_some() || effort_opt.is_some() || speed_opt.is_some()
-      // Resolve target session key strictly from the workspace-verified thread `tid`
-      // (NEVER resolve raw `chat` string directly via `get_session` without workspace check,
-      // which would allow numeric `chat: "1"` to hijack another workspace's session key `"1"`).
-      let mut resolved_sess : Option[String] = None
-      match target_chat_opt {
-        None => resolved_sess = Some(session)
-        Some(_) => {
-          // 1. Prefer thread's `home` session if it belongs to `caller_ws`.
-          match st.db.first(
-            "SELECT home FROM threads WHERE id = ?1 LIMIT 1",
-            [sql_db::int64_to_json(tid)],
-          ) {
-            Ok(Some(r)) => match r.get("home") {
-              Some(base_codec::Json::Str(h)) => {
-                if h.length() > 0 {
-                  match session_effective_ws(st, h, home_ws) {
-                    Ok(Some(hws)) => if hws == caller_ws { resolved_sess = Some(h) }
-                    _ => ()
-                  }
-                }
-              }
-              _ => ()
-            }
+      let raw_target = match mcp_arg_str(args, "chat") {
+        Some(c) => c.trim()
+        None => return station_tools::error_reply("chat is required")
+      }
+      let stripped = cs_strip_query_if_link(raw_target)
+      let mut target_opt : Option[String] = None
+      match parse_chat_link_parts(stripped) {
+        Some(lnk) => target_opt = Some(lnk.session_key)
+        None => {
+          match st.get_session(stripped) {
+            Ok(Some(_)) => target_opt = Some(stripped)
             _ => ()
-          }
-          // 2. Otherwise pick the active member session of `tid` in `caller_ws`.
-          if resolved_sess.is_none() {
-            match st.db.first(
-              "SELECT m.session FROM thread_sessions m JOIN sessions s ON s.key = m.session" +
-              " WHERE m.thread = ?1 AND m.left_at IS NULL AND COALESCE(s.ws, ?2) = ?3" +
-              " ORDER BY m.joined_at DESC LIMIT 1",
-              [
-                sql_db::int64_to_json(tid),
-                base_codec::json_str(home_ws),
-                base_codec::json_str(caller_ws),
-              ],
-            ) {
-              Ok(Some(r)) => match r.get("session") {
-                Some(base_codec::Json::Str(sk)) => if sk.length() > 0 { resolved_sess = Some(sk) }
-                _ => ()
-              }
-              _ => ()
-            }
           }
         }
       }
-      let target_sess = match resolved_sess {
+      let (target, tid) : (String, Int64) = match target_opt {
         Some(sk) => {
           match session_effective_ws(st, sk, home_ws) {
             Ok(Some(tws)) => {
@@ -5021,245 +5206,84 @@ fn WholeAgents::build_domain_handlers(
             Ok(None) => return station_tools::error_reply("unknown session " + sk)
             Err(e) => return station_tools::error_reply(e)
           }
-          sk
+          let t = match resolve_scoped_thread_id(st, sk, None, caller_ws, home_ws) {
+            Ok(id) => id
+            Err(e) => return station_tools::error_reply(e)
+          }
+          (sk, t)
         }
         None => {
-          if has_sess_update {
-            return station_tools::error_reply(
-              "no session in workspace " + caller_ws + " bound to thread " + tid.to_string(),
-            )
+          let t = match resolve_scoped_thread_id(st, session, Some(stripped), caller_ws, home_ws) {
+            Ok(id) => id
+            Err(e) => return station_tools::error_reply(e)
           }
-          ""
-        }
-      }
-      let mut sess_updated = false
-      if has_sess_update {
-        match st.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-          let mut changed = 0
-          match rt_opt {
-            Some(rt) => {
-              match t.run(
-                "UPDATE sessions SET runtime = ?1 WHERE key = ?2",
-                [base_codec::json_str(rt), base_codec::json_str(target_sess)],
-              ) {
-                Ok(n) => changed = changed + n
-                Err(e) => return Err(e)
-              }
-            }
-            None => ()
+          let tr = match st.get_thread(t) {
+            Ok(Some(row)) => row
+            _ => return station_tools::error_reply("unknown thread")
           }
-          match model_opt {
-            Some(m) => {
-              let m_param = if m.length() == 0 { base_codec::json_null() } else { base_codec::json_str(m) }
-              match t.run(
-                "UPDATE sessions SET model = ?1 WHERE key = ?2",
-                [m_param, base_codec::json_str(target_sess)],
-              ) {
-                Ok(n) => changed = changed + n
-                Err(e) => return Err(e)
-              }
-            }
-            None => ()
-          }
-          match effort_opt {
-            Some(ef) => {
-              let ef_param = if ef.length() == 0 { base_codec::json_null() } else { base_codec::json_str(ef) }
-              match t.run(
-                "UPDATE sessions SET effort = ?1 WHERE key = ?2",
-                [ef_param, base_codec::json_str(target_sess)],
-              ) {
-                Ok(n) => changed = changed + n
-                Err(e) => return Err(e)
-              }
-            }
-            None => ()
-          }
-          match speed_opt {
-            Some(sp) => {
-              let sp_param = if sp.length() == 0 { base_codec::json_null() } else { base_codec::json_str(sp) }
-              match t.run(
-                "UPDATE sessions SET speed = ?1 WHERE key = ?2",
-                [sp_param, base_codec::json_str(target_sess)],
-              ) {
-                Ok(n) => changed = changed + n
-                Err(e) => return Err(e)
-              }
-            }
-            None => ()
-          }
-          Ok(changed)
-        }) {
-          Ok(n) => {
-            sess_updated = n > 0
-            match rt_opt {
-              Some(rt) => if rt.length() > 0 {
-                self.session_runtimes.set(target_sess, rt)
-                self.hub.set_actor_runtime(target_sess, rt)
-              }
-              None => ()
+          let sk = match tr.home {
+            Some(h) if h.length() > 0 => h
+            _ => {
+              let ms = thread_sessions_list(st, t)
+              if ms.length() > 0 { ms[0] } else { return station_tools::error_reply("no session bound to " + raw_target) }
             }
           }
-          Err(e) => return station_tools::error_reply("chat_configure session update failed: " + e.message)
+          (sk, t)
         }
       }
-      let proj = match mcp_arg_str(args, "project") {
-        Some(raw_p) => match station_api::normalize_project_name(raw_p) {
-          Ok(clean) => Some(clean)
-          Err(e) => return station_tools::error_reply(e)
-        }
-        None => None
-      }
-      let tags_opt : Option[Array[String]] = match base_codec::json_get(args, "tags") {
-        Some(base_codec::Json::Arr(_)) => Some(parse_str_array_field(args, "tags"))
-        _ => None
-      }
-      let mut thread_updated = false
-      if proj.is_some() || tags_opt.is_some() {
-        match st.update_thread_metadata(tid, None, proj, None, tags_opt) {
-          Ok(updated) => thread_updated = updated
-          Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
-        }
-      }
-      return station_tools::text_reply(
-        base_codec::json_stringify(
-          base_codec::json_obj([
-            ("updated", base_codec::json_bool(sess_updated || thread_updated)),
-            ("session", base_codec::json_str(target_sess)),
-            ("thread", base_codec::json_int64(tid)),
-          ]),
-        ),
-      )
-    }
-    if tool == "chat_archive" {
-      let target = match mcp_arg_str(args, "chat") {
-        Some(c) => c
-        None => return station_tools::error_reply("chat is required")
-      }
-      match session_effective_ws(st, target, home_ws) {
-        Ok(Some(tws)) => {
-          if tws != caller_ws {
-            return station_tools::error_reply("access denied: target session belongs to another workspace")
+      match st.get_thread(tid) {
+        Ok(Some(tr)) => {
+          if tr.surface != "chat" {
+            return station_tools::error_reply("only still.fail chats can be archived with chat_archive")
+          }
+          match resolve_scoped_thread_id(st, session, None, caller_ws, home_ws) {
+            Ok(caller_tid) => {
+              if caller_tid == tid || target == session {
+                return station_tools::error_reply("chat_archive is for another chat, not your own")
+              }
+            }
+            Err(_) => {
+              if target == session {
+                return station_tools::error_reply("chat_archive is for another chat, not your own")
+              }
+            }
+          }
+          if tr.hidden_at.is_some() && tr.hidden_by == Some("manual") {
+            return station_tools::text_reply("Already archived: " + raw_target + ".")
           }
         }
-        Ok(None) => return station_tools::error_reply("unknown session " + target)
-        Err(e) => return station_tools::error_reply(e)
+        _ => return station_tools::error_reply("unknown thread")
       }
       match self.archive_session(whole_store, target, "manual", now_ms) {
-        Ok(_) => return station_tools::text_reply("archived " + target)
+        Ok(_) => return station_tools::text_reply("Archived " + raw_target + ".")
         Err(e) => return station_tools::error_reply(e)
       }
     }
     if tool == "chat_create" {
-      let req_key = match mcp_arg_str(args, "key") {
-        Some(k) => k.trim()
-        None => ""
-      }
-      if utf8_codepoint_len(req_key) > 120 {
-        return station_tools::error_reply("chat_create key must be at most 120 characters")
-      }
-      let new_key = if req_key.length() > 0 {
-        // Scope idempotent `key` strictly by `(caller_ws, caller_session, req_key)` so a second
-        // agent in the same workspace using the same `key` never collides or swallows its text.
-        let scoped_hash = crypto::sha256_hex((caller_ws + "\n" + session + "\n" + req_key).to_bytes())
-        let derived_key = "chat-" + scoped_hash.slice(0, 16)
-        match st.get_session(derived_key) {
-          Ok(Some(existing)) => {
-            let ex_ws = match existing.ws {
-              Some(w) => if w.length() > 0 { w } else { home_ws }
-              None => home_ws
-            }
-            if ex_ws != caller_ws {
-              return station_tools::error_reply("access denied: session key belongs to another workspace")
-            }
-            let ex_tid = match resolve_scoped_thread_id(st, derived_key, None, caller_ws, home_ws) {
-              Ok(id) => id
-              Err(e) => return station_tools::error_reply(e)
-            }
-            return station_tools::text_reply(
-              base_codec::json_stringify(
-                base_codec::json_obj([
-                  ("session", base_codec::json_str(derived_key)),
-                  ("thread", base_codec::json_int64(ex_tid)),
-                  ("workspace", base_codec::json_str(caller_ws)),
-                  ("reused", base_codec::json_bool(true)),
-                ]),
-              ),
-            )
-          }
-          Ok(None) => derived_key
-          Err(e) => return station_tools::error_reply("chat_create lookup failed: " + e.message)
-        }
-      } else {
-        let raw_id = match (self.random_bytes_fn)(8) {
-          Ok(b) => crypto::bytes_to_hex(b)
-          Err(e) => return station_tools::error_reply("CSPRNG failed: " + e)
-        }
-        "chat-" + raw_id
-      }
-      let title_opt = mcp_arg_str(args, "title")
-      let runtime = match mcp_arg_str(args, "runtime") {
-        Some(r) => if r.length() > 0 { r } else { "claude" }
-        None => "claude"
-      }
-      let profile = match mcp_arg_str(args, "profile") {
-        Some(p) => p.trim()
-        None => ""
-      }
-      let ws_dir = match mcp_arg_str(args, "cwd") {
-        Some(c) => if c.length() > 0 { c } else { self.config.data_dir }
-        None => self.config.data_dir
-      }
-      let initial_text = match mcp_arg_str(args, "text") {
-        Some(t) => t
-        None => ""
-      }
-      let initial_msg_opt : Option[(String, String)] = if initial_text.length() > 0 {
-        Some((session, initial_text))
-      } else {
-        None
-      }
-      // Atomically create session + thread + membership + initial message in ONE `Store::tx`.
-      match self.create_session(
-        whole_store,
-        new_key,
-        "chat",
-        title_opt,
-        None,
-        runtime,
-        profile,
-        mcp_arg_str(args, "model"),
-        ws_dir,
-        Some(caller_ws),
-        now_ms,
-        initial_msg=initial_msg_opt,
-      ) {
-        Ok((_, tid)) => {
-          let out_fields : Array[(String, base_codec::Json)] = [
-            ("session", base_codec::json_str(new_key)),
-            ("thread", base_codec::json_int64(tid)),
-            ("workspace", base_codec::json_str(caller_ws)),
-            ("reused", base_codec::json_bool(false)),
-          ]
-          if initial_text.length() > 0 {
-            out_fields.push(("n", base_codec::json_int64(1L)))
-          }
-          return station_tools::text_reply(base_codec::json_stringify(base_codec::json_obj(out_fields)))
-        }
-        Err(e) => return station_tools::error_reply(e)
-      }
+      return mcp_handle_chat_create(self, whole_store, st, session, caller_ws, home_ws, args, now_ms)
     }
     if tool == "session_send" {
-      let target = match mcp_arg_str(args, "to") {
-        Some(t) => t
+      match mcp_handle_session_send_cross(self, st, session, caller_ws, args) {
+        Some(r) => return r
+        None => ()
+      }
+      let raw_target = match mcp_arg_str(args, "to") {
+        Some(t) => t.trim()
         None => return station_tools::error_reply("to is required")
       }
-      let body_text = match mcp_arg_str(args, "text") {
+      let target = match parse_chat_link_parts(raw_target) {
+        Some(lnk) => lnk.session_key
+        None => raw_target
+      }
+      let raw_body_text = match mcp_arg_str(args, "text") {
         Some(t) => t
         None => match mcp_arg_str(args, "message") {
           Some(m) => m
           None => return station_tools::error_reply("text is required")
         }
       }
+      let (from_title, from_link) = cs_sender_info(self, st, caller_ws, session)
+      let body_text = cs_format_message_header(from_title, from_link, false, None) + "\n\n" + raw_body_text
       let target_row = match st.get_session(target) {
         Ok(Some(row)) => row
         Ok(None) => return station_tools::error_reply("unknown session " + target)
@@ -5672,21 +5696,13 @@ fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "session_history" {
+      match mcp_handle_session_history_cross(self, session, caller_ws, args) {
+        Some(r) => return r
+        None => ()
+      }
       let raw_ref = match mcp_arg_str(args, "chat") {
         Some(c) => c.trim()
         None => ""
-      }
-      // Reject cross-workspace or cross-station `/o/<ws>/<station>/<key>` links explicitly (never silently read locally).
-      match parse_o_link_scope(raw_ref) {
-        Some((link_ws, link_st)) => {
-          if link_ws != caller_ws {
-            return station_tools::error_reply("access denied: target session belongs to another workspace")
-          }
-          if self.other_station_arg(Some(link_st)).is_some() {
-            return station_tools::error_reply("cross-station session_history is not yet supported on Pion station for station \"" + link_st + "\"")
-          }
-        }
-        None => ()
       }
       let mut target = if raw_ref.length() > 0 { raw_ref } else { session }
       let mut entry_hint : Option[Int] = None
@@ -5847,8 +5863,8 @@ fn WholeAgents::build_domain_handlers(
     }
     let comma_managed = self.is_comma_memory_managed(session)
     if tool == "skill_read" {
-      match self.other_station_arg(mcp_arg_str(args, "station")) {
-        Some(other_st) => return station_tools::error_reply("cross-station skill_read is not yet supported on Pion station for station \"" + other_st + "\"")
+      match mcp_handle_skill_read_cross(self, session, caller_ws, args, comma_managed) {
+        Some(r) => return r
         None => ()
       }
       let name = match mcp_arg_str(args, "name") {
@@ -5920,10 +5936,7 @@ fn WholeAgents::build_domain_handlers(
     if tool != "search" {
       return station_tools::error_reply("unsupported search tool: " + tool)
     }
-    match self.other_station_arg(mcp_arg_str(args, "station")) {
-      Some(other_st) => return station_tools::error_reply("cross-station search is not yet supported on Pion station for station \"" + other_st + "\"")
-      None => ()
-    }
+    let search_station_arg = mcp_arg_str(args, "station")
     let q = match mcp_arg_str(args, "query") {
       Some(s) => s.trim()
       None => return station_tools::error_reply("query is required")
@@ -5950,6 +5963,16 @@ fn WholeAgents::build_domain_handlers(
     }
     let raw_limit = mcp_arg_int(args, "limit", 5)
     let limit = if raw_limit < 1 { 1 } else if raw_limit > 50 { 50 } else { raw_limit }
+    // If explicit remote `station` was given, defer directly to that station without scanning locally.
+    match search_station_arg {
+      Some(st_ref) if st_ref.trim().length() > 0 => {
+        match mcp_handle_search_cross(self, session, caller_ws, q, kinds, limit, Some(st_ref), fn() { [] }) {
+          Some(r) => return r
+          None => ()
+        }
+      }
+      _ => ()
+    }
     let words = station_api::search_terms(q)
     let groups : Array[base_codec::Json] = []
     let flat_hits : Array[base_codec::Json] = []
@@ -6278,6 +6301,14 @@ fn WholeAgents::build_domain_handlers(
           }
           groups.push(base_codec::json_obj([("kind", base_codec::json_str("file")), ("hits", base_codec::json_arr(fhits)), ("more", base_codec::json_bool(fmore))]))
         }
+      }
+    }
+
+    // If `station` was omitted and remote workspace peers are wired, fan out asynchronously across all stations.
+    if search_station_arg.is_none() {
+      match mcp_handle_search_cross(self, session, caller_ws, q, kinds, limit, None, fn() { groups }) {
+        Some(r) => return r
+        None => ()
       }
     }
 
@@ -7100,6 +7131,132 @@ pub fn WholeAgents::deferred_file_for_session(
   }
 }
 
+/// Checks whether a platform-hosted thumbnail for `def` is already cached on disk.
+pub fn WholeAgents::check_cached_deferred_thumb(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+) -> Option[(String, String)] {
+  let thumb_url = match def.thumb_url {
+    Some(u) => if u.length() > 0 { u } else { return None }
+    None => return None
+  }
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return None
+  }
+  let caller_ws = match st.get_session(session) {
+    Ok(Some(sr)) => match sr.ws {
+      Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+      None => self.config.home_ws
+    }
+    _ => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let hash_hex = crypto::bytes_to_hex(crypto::sha256((dl_scope + "\u{0000}" + def.file_id + "\u{0000}" + thumb_url).to_bytes()))
+  let hash32 = if hash_hex.length() > 32 { hash_hex.to_bytes().slice(0, 32).to_string() } else { hash_hex }
+  let thumbs_dir = nodepath::join(self.jobs.fs.sep, [self.config.data_dir, "thumbs"])
+  let base = nodepath::join(self.jobs.fs.sep, [thumbs_dir, "deferred-" + hash32])
+  let exts : Array[(String, String)] = [("jpg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp"), ("gif", "image/gif")]
+  for i in 0..<exts.length() {
+    let p = base + "." + exts[i].0
+    match (self.jobs.fs.lstat)(p) {
+      Some(ls) => if ls.is_file() { return Some((p, exts[i].1)) }
+      None => ()
+    }
+  }
+  None
+}
+
+/// Persists already-downloaded thumbnail bytes into `<data>/thumbs/deferred-<hash>.<ext>` without resolving `deferred_files`.
+pub fn WholeAgents::commit_deferred_thumb_bytes(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+  bytes : Bytes,
+) -> Result[(String, String), String] {
+  let thumb_url = match def.thumb_url {
+    Some(u) => if u.length() > 0 { u } else { return Err("no thumbnail url") }
+    None => return Err("no thumbnail url")
+  }
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return Err("store unavailable")
+  }
+  let rlen = bytes.length().to_int64()
+  if rlen <= 0L || rlen > MAX_AGENT_FILE_BYTES {
+    return Err("invalid thumbnail size")
+  }
+  let caller_ws = match st.get_session(session) {
+    Ok(Some(sr)) => match sr.ws {
+      Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+      None => self.config.home_ws
+    }
+    _ => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let hash_hex = crypto::bytes_to_hex(crypto::sha256((dl_scope + "\u{0000}" + def.file_id + "\u{0000}" + thumb_url).to_bytes()))
+  let hash32 = if hash_hex.length() > 32 { hash_hex.to_bytes().slice(0, 32).to_string() } else { hash_hex }
+  let thumbs_dir = nodepath::join(self.jobs.fs.sep, [self.config.data_dir, "thumbs"])
+  let base = nodepath::join(self.jobs.fs.sep, [thumbs_dir, "deferred-" + hash32])
+  let (ext, mime) = sniff_image_format(bytes)
+  let dest_path = base + "." + ext
+  let _ = (self.jobs.fs.mkdir_p)(thumbs_dir)
+  let sfx = match (self.random_bytes_fn)(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(_) => "tmp"
+  }
+  let part = dest_path + ".part-" + sfx
+  if (self.jobs.fs.write_bytes)(part, bytes) && (self.jobs.fs.rename)(part, dest_path) {
+    Ok((dest_path, mime))
+  } else {
+    let _ = (self.jobs.fs.remove_file)(part)
+    Err("failed to write cached thumbnail")
+  }
+}
+
+/// Downloads a deferred platform attachment via `on_platform_download`, enforces the 50 MiB cap,
+/// and atomically stages it into `dest_path` (shared by `chat_history(fetch=[...])` and unit tests).
+pub fn download_and_stage_deferred_attachment(
+  fs : station_jobs::FsPort,
+  random_bytes_fn : (Int) -> Result[Bytes, String],
+  on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]],
+  req : PlatformDownloadRequest,
+  uploads_dir : String,
+  dest_path : String,
+  now_ms : Int64,
+) -> Result[(String, Int64), String] {
+  if req.size > MAX_AGENT_FILE_BYTES {
+    return Err("over 50 MB")
+  }
+  let dl_cb = match on_platform_download {
+    Some(cb) => cb
+    None => return Err("platform download unavailable for " + req.file_id)
+  }
+  let raw_bytes = match dl_cb(req) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  let rlen = raw_bytes.length().to_int64()
+  if rlen > MAX_AGENT_FILE_BYTES {
+    return Err("over 50 MB")
+  }
+  let _ = (fs.mkdir_p)(uploads_dir)
+  let part_sfx = match random_bytes_fn(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(_) => now_ms.to_string()
+  }
+  let part = dest_path + ".part-" + part_sfx
+  if (fs.write_bytes)(part, raw_bytes) && (fs.rename)(part, dest_path) {
+    Ok((dest_path, rlen))
+  } else {
+    let _ = (fs.remove_file)(part)
+    Err("failed to write downloaded file " + req.file_id)
+  }
+}
+
 /// Fetches only a platform-hosted thumbnail or video cover (`def.thumb_url`) into `<data>/thumbs/deferred-<hash>.<ext>`
 /// without downloading the original file or resolving `deferred_files`.
 pub fn WholeAgents::download_deferred_thumb(
@@ -7170,6 +7327,219 @@ pub fn WholeAgents::download_deferred_thumb(
     let _ = (self.jobs.fs.remove_file)(part)
     Err("failed to write cached thumbnail")
   }
+}
+
+/// Checks local disk and station-level `downloaded_files` cache for `def` without hitting the network.
+/// When found, ensures the file is placed at `<workspace>/uploads/<upload_name>`, resolves `deferred_files`,
+/// and returns `Some(dest_path)`.
+pub fn WholeAgents::try_resolve_deferred_from_cache(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+  now_ms : Int64,
+) -> Option[String] {
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return None
+  }
+  let sess_row = match st.get_session(session) {
+    Ok(Some(sr)) => sr
+    _ => return None
+  }
+  let caller_ws = match sess_row.ws {
+    Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+    None => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let uploads_dir = nodepath::join(self.jobs.fs.sep, [sess_row.workspace, "uploads"])
+  let dest_path = nodepath::join(self.jobs.fs.sep, [uploads_dir, def.upload_name])
+  let mut ready_size = -1L
+  match (self.jobs.fs.lstat)(dest_path) {
+    Some(ls) => if ls.is_file() { ready_size = ls.size }
+    None => ()
+  }
+  if ready_size < 0L {
+    match st.db.first(
+      "SELECT path, size FROM downloaded_files WHERE scope = ?1 AND file_id = ?2 LIMIT 1",
+      [base_codec::json_str(dl_scope), base_codec::json_str(def.file_id)],
+    ) {
+      Ok(Some(cr)) => match cr.get("path") {
+        Some(base_codec::Json::Str(cpath)) => match (self.jobs.fs.lstat)(cpath) {
+          Some(cs) => if cs.is_file() {
+            if cpath == dest_path {
+              ready_size = cs.size
+            } else {
+              match (self.jobs.fs.read_bytes)(cpath) {
+                Some(raw_bytes) => {
+                  let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
+                  let sfx = match (self.random_bytes_fn)(4) {
+                    Ok(rb) => crypto::bytes_to_hex(rb)
+                    Err(_) => now_ms.to_string()
+                  }
+                  let part = dest_path + ".part-" + sfx
+                  if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
+                    ready_size = raw_bytes.length().to_int64()
+                  } else {
+                    let _ = (self.jobs.fs.remove_file)(part)
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+          None => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  if ready_size < 0L {
+    return None
+  }
+  match self.finalize_resolved_deferred_file(st, def, dest_path, ready_size, now_ms) {
+    Ok(p) => Some(p)
+    Err(_) => None
+  }
+}
+
+/// Persists already-downloaded deferred file bytes into `<workspace>/uploads/<upload_name>`, updates
+/// `downloaded_files` deduplication, resolves `deferred_files`, and attaches the file to thread entries.
+pub fn WholeAgents::commit_deferred_file_bytes(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+  raw_bytes : Bytes,
+  now_ms : Int64,
+) -> Result[String, String] {
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return Err("store unavailable")
+  }
+  let sess_row = match st.get_session(session) {
+    Ok(Some(sr)) => sr
+    _ => return Err("unknown session: " + session)
+  }
+  let rlen = raw_bytes.length().to_int64()
+  if rlen > MAX_AGENT_FILE_BYTES {
+    return Err("over 50 MB")
+  }
+  let caller_ws = match sess_row.ws {
+    Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+    None => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let uploads_dir = nodepath::join(self.jobs.fs.sep, [sess_row.workspace, "uploads"])
+  let dest_path = nodepath::join(self.jobs.fs.sep, [uploads_dir, def.upload_name])
+  let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
+  let sfx = match (self.random_bytes_fn)(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(_) => now_ms.to_string()
+  }
+  let part = dest_path + ".part-" + sfx
+  if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
+    let cutoff_ms = now_ms - 30L * 86400L * 1000L
+    let _ = st.db.run(
+      "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      [
+        base_codec::json_str(dl_scope),
+        base_codec::json_str(def.file_id),
+        base_codec::json_str(def.name),
+        sql_db::int64_to_json(rlen),
+        base_codec::json_str(dest_path),
+        sql_db::int64_to_json(now_ms),
+      ],
+    )
+    let _ = st.db.run("DELETE FROM downloaded_files WHERE at < ?1", [sql_db::int64_to_json(cutoff_ms)])
+    self.finalize_resolved_deferred_file(st, def, dest_path, rlen, now_ms)
+  } else {
+    let _ = (self.jobs.fs.remove_file)(part)
+    Err("failed to write downloaded file " + def.file_id)
+  }
+}
+
+fn WholeAgents::finalize_resolved_deferred_file(
+  self : WholeAgents,
+  st : station_store::Store,
+  def : DeferredSessionFile,
+  local_path : String,
+  ready_size : Int64,
+  now_ms : Int64,
+) -> Result[String, String] {
+  let att_fields : Array[(String, base_codec::Json)] = [
+    ("name", base_codec::json_str(def.name)),
+    ("path", base_codec::json_str(local_path)),
+    ("size", base_codec::json_int64(ready_size)),
+  ]
+  match (self.jobs.fs.read_range)(local_path, 0L, 65536L) {
+    Some(hdr_bytes) => match probe_image_dimensions(hdr_bytes) {
+      Some((w, h)) => {
+        att_fields.push(("width", base_codec::json_int(w)))
+        att_fields.push(("height", base_codec::json_int(h)))
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let att_obj = base_codec::json_obj(att_fields)
+  let _ = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let unresolved = match t.all(
+      "SELECT DISTINCT n FROM deferred_files WHERE thread = ?1 AND file_id = ?2 AND resolved_at IS NULL ORDER BY n LIMIT 50",
+      [sql_db::int64_to_json(def.thread), base_codec::json_str(def.file_id)],
+    ) {
+      Ok(ns) => ns
+      Err(e) => return Err(e)
+    }
+    for ui in 0..<unresolved.length() {
+      let target_n = match unresolved[ui].get("n") {
+        Some(base_codec::Json::Num(v, _)) => v.to_int64()
+        _ => continue
+      }
+      let msg_row = match t.first(
+        "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
+        [sql_db::int64_to_json(def.thread), sql_db::int64_to_json(target_n)],
+      ) {
+        Ok(Some(mr)) => mr
+        _ => continue
+      }
+      let atts : Array[base_codec::Json] = []
+      let mut already_has = false
+      match msg_row.get("attachments") {
+        Some(base_codec::Json::Str(as_str)) => match base_codec::json_parse(as_str) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+            for ai in 0..<xs.length() {
+              atts.push(xs[ai])
+              match base_codec::json_get(xs[ai], "path") {
+                Some(base_codec::Json::Str(ep)) => if ep == local_path { already_has = true }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+      if !already_has {
+        atts.push(att_obj)
+        let _ = t.run(
+          "UPDATE entries SET attachments = ?1 WHERE thread = ?2 AND n = ?3",
+          [
+            base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(atts))),
+            sql_db::int64_to_json(def.thread),
+            sql_db::int64_to_json(target_n),
+          ],
+        )
+      }
+    }
+    let _ = t.run(
+      "UPDATE deferred_files SET resolved_at = ?1 WHERE thread = ?2 AND file_id = ?3 AND resolved_at IS NULL",
+      [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(def.thread), base_codec::json_str(def.file_id)],
+    )
+    Ok(())
+  })
+  Ok(local_path)
 }
 
 /// Downloads an unfetched deferred platform file on demand into `<workspace>/uploads/<upload_name>` with station-level

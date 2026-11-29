@@ -815,3 +815,14 @@ test "the last word of a subscription let go of keeping its value waits for that
   assert_eq(r.deliver(), 0)
   assert_eq(r.left(), 1)
 }
+
+///|
+test "dropping a keep-unsubscribe also drops its v ack while keeping the subscription's value" {
+  let r = @core.Replay::parse(run_kept)
+  assert_eq(r.drop("{\"id\":7,\"unsubscribe\":true,\"keep\":true}"), 1)
+  let c = r.client()
+  let _ = c.subscribe("accounts")
+  assert_eq(r.deliver(), 1)
+  assert_eq(r.left(), 0)
+  assert_eq(r.unmade(), [])
+}

@@ -5,7 +5,9 @@
 /// says now, grey while `level` is ok, faintly the level's colour once it is not; `mark` and `words` in the text's
 /// colour; `small` a lower one. `said` (what is left and when it fills again) over it while it is pointed at, in `tips`.
 /// In a page's bones, one piece. Never squeezed, but `squeezes`: given way to its row where that has not the room for it
-/// left, its figure cut short with an ellipsis (meter_chips_brief_node's, the old line's `keep`).
+/// left, its figure cut short with an ellipsis (meter_chips_brief_node's, the old line's `keep`). When `in_place` is
+/// true, configures `parent` itself as the chip box instead of allocating a nested wrapper box (for keyed `each` slots
+/// that already own a dedicated `View`).
 #callsite(autofill(loc))
 pub fn fill_chip_node(
   parent : @view.View,
@@ -20,6 +22,7 @@ pub fn fill_chip_node(
   tips? : TipLayer,
   tips_within? : Bool = false,
   squeezes? : Bool = false,
+  in_place? : Bool = false,
   loc~ : SourceLoc,
 ) -> @view.View {
   let part = fn() {
@@ -41,7 +44,7 @@ pub fn fill_chip_node(
   }
   let icon_sz = if small { 9.0 } else { 10.5 }
   let in_overlay = parent.lent(floating_host_lent) is Some(_)
-  let chip = parent.box(made_for=loc, fn(b) {
+  let build = fn(b : @view.View) {
     // (as high as its words' line at the system's size of words where that is higher than the chip: at 1.3 a small
     // chip's 16 held words of 20, over the line above and below it, a station's row in 选择运行的 station, main
     // df98aad1 42956992852, 2026-11-11)
@@ -131,7 +134,13 @@ pub fn fill_chip_node(
       k.shrink(Is(0.0)) |> ignore
       f.shrink(Is(0.0)) |> ignore
     }
-  })
+  }
+  let chip = if in_place {
+    build(parent)
+    parent
+  } else {
+    parent.box(made_for=loc, build)
+  }
   match (tips, said) {
     // (`tips_within`: shown by the pointer within it, where the chip stands in what takes no press and so is never
     // pointed at itself, an agent's card's; tip_node's `within`)

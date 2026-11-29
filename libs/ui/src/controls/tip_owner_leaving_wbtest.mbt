@@ -56,3 +56,44 @@ test "a tool's tip, its tool's room closing on a Move: gone as it starts going; 
   t.run_for(tip_delay_ms + tip_settled_ms)
   assert_eq(tips(), 1, msg="shown again, pointed at anew")
 }
+
+///|
+test "closing a page holding its own tip layer after a tip showed does not crash order_spliced" {
+  let there = @signals.signal(true, same=fn(a, b) { a == b })
+  let t = @ui.Tester::new(fn(_c) {  }, w=400.0, h=300.0, platform=0)
+  t.check_looks(false)
+  @ui.set_view_app(fn(root) {
+    root.box(fn(win) {
+      win.box(fn(b) { b.height(Is(Some(40.0))) |> ignore }) |> ignore
+      win.show(at_once=true, fn() { there.get() }, fn(p) {
+        let layer : Ref[@view.View?] = Ref(None)
+        let tips = TipLayer::new(fn() { layer.val })
+        p.box(fn(b) {
+          tool_node(
+            b,
+            fn() { { icon: "copy", label: "复制", on: false, disabled: false } },
+            fn() { page_viewer_ink() },
+            Is(tool_side / 2.0),
+            fn() {  },
+            tip=tips,
+          )
+          |> ignore
+        })
+        |> ignore
+        layer.val = Some(p.box(fn(l) { l.over(Is(true)) |> ignore }))
+      })
+    })
+    |> ignore
+  })
+  t.draw()
+  let n = t.get(Button, label="复制")
+  t.move_to(n.rect.0 + 16.0, n.rect.1 + 16.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  assert_eq(t.semantics().filter(fn(s) { s.role == Tooltip }).length(), 1)
+  t.leave()
+  t.run_for(tip_settled_ms)
+  there.set(false)
+  t.draw()
+  t.run_for(tip_settled_ms)
+  assert_eq(t.semantics().filter(fn(s) { s.role == Tooltip }).length(), 0)
+}

@@ -34,11 +34,14 @@ fn place_route(src : Source, w : Workspace, place : String) -> @settings.Route? 
         Some(_) as v if items(v, "items").length() == 0 => None
         _ => Some(Route::ProfilesOverview)
       }
-    Some(ProfilesManage(_)) =>
-      match src.topic("profiles", { "scope": Json::string(w.id) }).get().value {
-        Some(_) as v if !flag(v, "manages") || items(v, "items").length() == 0 => place_route_first(src, w, place)
+    Some(ProfilesManage(_)) => {
+      let ts = src.topic("profiles", { "scope": Json::string(w.id) }).get()
+      match ts.value {
+        Some(_) as v if items(v, "items").length() == 0 => place_route_first(src, w, place)
+        Some(_) as v if !ts.kept() && !flag(v, "manages") => place_route_first(src, w, place)
         _ => Some(Route::ProfilesManage(""))
       }
+    }
     Some(Profile(_, _) as r) =>
       match src.topic("profiles", { "scope": Json::string(w.id) }).get().value {
         Some(_) as v if !has_profile_route(items(v, "items"), r) => place_route_first(src, w, place)
@@ -73,14 +76,15 @@ fn place_route_first(src : Source, w : Workspace, place : String) -> @settings.R
         src,
         w.id,
         fn(was) {
-          let v = src.topic("profiles", { "scope": Json::string(w.id) }).get().value
+          let ts = src.topic("profiles", { "scope": Json::string(w.id) }).get()
+          let v = ts.value
           let list = items(v, "items")
           if list.length() == 0 {
             return None
           }
           match was {
             Some(Some(ProfilesOverview | Profiles(""))) => Some(Route::ProfilesOverview)
-            Some(Some(ProfilesManage(_))) if flag(v, "manages") => Some(Route::ProfilesManage(""))
+            Some(Some(ProfilesManage(_))) if ts.kept() || flag(v, "manages") => Some(Route::ProfilesManage(""))
             Some(Some(r)) if has_profile_route(list, r) => Some(r)
             _ => Some(Route::ProfilesOverview)
           }
@@ -271,14 +275,21 @@ fn profiles_place_node(
 ) -> Unit {
   // Epoch bumped on role demotion so re-granting admin never wakes a pre-demotion parked Manage pane.
   let manage_gen : @signals.Signal[Int] = @signals.signal(0)
-  // Role demotion in wide mode: clear place_pick and bump manage_gen so re-granting never resurrects old picks.
+  // Role demotion in wide mode: only confirmed live `manages: false` (!ts.kept()) counts as demotion;
+  // sanitized SWR kept copies strip `manages` (PR-B2s) and must not clear ProfilesManage or bump manage_gen.
   let manages_now = fn() {
     match @sfbase.workspace_in_view(src).0 {
-      Some(w) =>
-        match src.topic("profiles", { "scope": Json::string(w.id) }).get().value {
-          Some(_) as pv => flag(pv, "manages")
-          None => true
+      Some(w) => {
+        let ts = src.topic("profiles", { "scope": Json::string(w.id) }).get()
+        if ts.kept() {
+          true
+        } else {
+          match ts.value {
+            Some(_) as pv => flag(pv, "manages")
+            None => true
+          }
         }
+      }
       None => false
     }
   }

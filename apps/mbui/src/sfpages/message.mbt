@@ -87,14 +87,16 @@ fn is_viz(name : String) -> Bool {
 
 ///|
 /// What a notice's action after its pill does: 取消 the capacity retry it announced while that waits (`session.cancelRetry`),
-/// or 重试 the failed turn it is about while that is where its agent stands (`session.retry`, as a reply would), or
-/// 重新分配账号 where that turn's allowance showed a limit (`session.reassign`: on to another account); as (the agent's
-/// session, the action's words, the call), None for none.
+/// or 重试 the failed turn it is about while that is where its agent stands (`session.retry`, as a reply would), or 继续
+/// on a known external limit/refusal (`session.retry`), or 重新分配账号 where that turn's allowance showed a limit
+/// (`session.reassign`: on to another account); as (the agent's session, the action's words, the call), None for none.
 fn notice_after(m : Message) -> (String, String, String)? {
   if m.notice_retry_session != "" {
     Some((m.notice_retry_session, @sf.t("common.cancel"), "session.cancelRetry"))
   } else if m.notice_again_session != "" {
     Some((m.notice_again_session, @sf.t("common.retry"), "session.retry"))
+  } else if m.notice_continue_session != "" {
+    Some((m.notice_continue_session, @sf.t("common.continue"), "session.retry"))
   } else if m.notice_reassign_session != "" {
     Some((m.notice_reassign_session, @sf.t("common.reassignAccount"), "session.reassign"))
   } else {

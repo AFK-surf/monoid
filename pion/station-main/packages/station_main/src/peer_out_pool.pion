@@ -673,14 +673,15 @@ pub fn build_bind_alpns_json() -> base_codec::Json {
   base_codec::json_arr(arr)
 }
 
-/// Build `front` `connect` arguments: outbound RPCs dial `PEER_ALPN` (`additional: []`) so pure-JSON
-/// replies (including `file.get` base64 `data`) match `parse_peer_ask_reply` without binary tail framing,
-/// while carrying `relays`, `ips`, and non-empty `disabledRelays`.
-pub fn build_front_connect_args(
+/// Build `front` `connect` arguments with an explicit primary ALPN (`PEER_ALPN` or `PEER_BYTES_ALPN`)
+/// and optional fallback ALPN list (`additional`, defaulting to `[]`).
+pub fn build_front_connect_args_with_alpn(
   peer : String,
   relays : Array[String],
   disabled_relays : Array[String],
   ips : Array[String],
+  alpn : String,
+  additional : Array[String] = [],
 ) -> Array[(String, base_codec::Json)] {
   let relays_j : Array[base_codec::Json] = []
   for i in 0..<relays.length() {
@@ -702,11 +703,35 @@ pub fn build_front_connect_args(
     }
     addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
   }
+  let add_arr : Array[base_codec::Json] = []
+  for i in 0..<additional.length() {
+    add_arr.push(base_codec::json_str(base_codec::hex_encode(additional[i].to_bytes())))
+  }
   [
     ("addr", base_codec::json_obj(addr_fields)),
-    ("alpn", base_codec::json_str(base_codec::hex_encode(station_mesh::PEER_ALPN.to_bytes()))),
-    ("additional", base_codec::json_arr([])),
+    ("alpn", base_codec::json_str(base_codec::hex_encode(alpn.to_bytes()))),
+    ("additional", base_codec::json_arr(add_arr)),
   ]
+}
+
+/// Build `front` `connect` arguments: outbound RPCs dial `PEER_ALPN` (`additional: []`) so pure-JSON
+/// replies (including `file.get` base64 `data`) match `parse_peer_ask_reply` without binary tail framing,
+/// while carrying `relays`, `ips`, and non-empty `disabledRelays`.
+pub fn build_front_connect_args(
+  peer : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  ips : Array[String],
+) -> Array[(String, base_codec::Json)] {
+  build_front_connect_args_with_alpn(peer, relays, disabled_relays, ips, station_mesh::PEER_ALPN)
+}
+
+/// Encode a `PEER_BYTES_ALPN` (`stillfail/station/2`) request header line with `"bytes": true`.
+pub fn build_v2_bytes_request_header(ws : String, request : base_codec::Json) -> Result[Bytes, String] {
+  station_mesh::encode_peer_request(
+    station_mesh::PeerRequestEnvelope::{ workspace: ws, request: request, has_bytes: true },
+    true,
+  )
 }
 
 /// Build `front` `keep` arguments: `{ args: { urls: [...] } }` (1:1 `front.ts:634,770`).

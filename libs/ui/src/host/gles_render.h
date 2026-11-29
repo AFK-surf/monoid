@@ -2370,8 +2370,7 @@ static GLuint prog_cache_load(const char *path) {
   free(buf);
   GLint ok = 0;
   glGetProgramiv(p, GL_LINK_STATUS, &ok);
-  while (glGetError() != GL_NO_ERROR) {
-  }
+  for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
   if (ok != GL_TRUE) {
     glDeleteProgram(p);
     unlink(path);
@@ -3431,7 +3430,7 @@ static level *grab_blurred(const Grab *m) {
 // (how many: scripts/gles_render_test.c, a blur shown again as kept is none)
 static int blurs_made;
 
-static void blur_into(const Grab *m, level *out) {
+static int blur_into(const Grab *m, level *out) {
   blurs_made++;
   int w = m->w, h = m->h, k = m->k, contained = m->contained;
   ensure_levels(w, h);
@@ -3440,6 +3439,16 @@ static void blur_into(const Grab *m, level *out) {
   glDisable(GL_SCISSOR_TEST);
   int raw_copy = !m->dual_scale && !m->progressive && !contained && k == 0 && m->sg <= 0.3f;
   glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb);
+  if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    return 0;
+  }
+  GLenum pre_err = GL_NO_ERROR;
+  for (int i = 0; i < 16 && (pre_err = glGetError()) != GL_NO_ERROR; i++) {}
+  if (pre_err != GL_NO_ERROR) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    return 0;
+  }
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, raw_copy ? out->fb : lv[0].fb);
 #ifdef GL_ES_VERSION_3_0
   {
@@ -3448,7 +3457,8 @@ static void blur_into(const Grab *m, level *out) {
   }
 #endif
   glBlitFramebuffer(m->px0, m->pb0, m->px0 + w, m->pb0 + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  if (raw_copy) return;
+  if (glGetError() != GL_NO_ERROR) return 0;
+  if (raw_copy) return 1;
   ensure_post();
   glUseProgram(post);
   unbind_post_extra();
@@ -3487,7 +3497,7 @@ static void blur_into(const Grab *m, level *out) {
       post_pass(&lv[k], lw[k], lh[k], out, lw[k], lh[k], 5, 0.0f, 0, 0);
     }
     unbind_post_extra();
-    return;
+    return 1;
   }
   if (m->progressive) {
     float prev_var = 0.0f;
@@ -3525,13 +3535,13 @@ static void blur_into(const Grab *m, level *out) {
     post_pass(&lv[0], w, h, out, w, h, 4, 0, 0, 0);
     glDisable(GL_SCISSOR_TEST);
     unbind_post_extra();
-    return;
+    return 1;
   }
   if (contained) {
     glUniform4fv(pu_c, 9, (const float *)&m->edge);
     if (k == 0 && m->sg <= 0.3f) {
       post_pass(&lv[0], w, h, out, w, h, 3, 0, 0, 0);
-      return;
+      return 1;
     }
     post_pass(&lv[0], w, h, &lv[4], w, h, 3, 0, 0, 0);
   }
@@ -3540,7 +3550,7 @@ static void blur_into(const Grab *m, level *out) {
       for (int j = 1; j < k; j++)
         post_pass(j == 1 && contained ? &lv[4] : &lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
       post_pass(k == 1 && contained ? &lv[4] : &lv[k - 1], lw[k - 1], lh[k - 1], out, lw[k], lh[k], 1, 0, 0, 0);
-      return;
+      return 1;
     }
     for (int j = 1; j <= k; j++)
       post_pass(j == 1 && contained ? &lv[4] : &lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
@@ -3552,6 +3562,7 @@ static void blur_into(const Grab *m, level *out) {
     post_pass(from, lw[0], lh[0], tmp, lw[0], lh[0], 2, m->sg, 1, 0);
     post_pass(tmp, lw[0], lh[0], out, lw[0], lh[0], 2, m->sg, 0, 1);
   }
+  return 1;
 }
 
 // The blurs kept, a slot each, as many as a screen has groups of glass at once (a bar at the top, a composer and its
@@ -4335,6 +4346,10 @@ static void glass_free(void) {
     if (ad_fb[i]) glDeleteFramebuffers(1, &ad_fb[i]);
     if (ad_tex[i]) glDeleteTextures(1, &ad_tex[i]);
   }
+  for (int i = 0; i < 2; i++) {
+    if (veil_fb[i]) glDeleteFramebuffers(1, &veil_fb[i]);
+    if (veil_tex[i]) glDeleteTextures(1, &veil_tex[i]);
+  }
   for (int i = 0; i < MB_AD_RB_N; i++) {
     if (ad_rb[i].fence) glDeleteSync(ad_rb[i].fence);
     if (ad_rb[i].pbo) glDeleteBuffers(1, &ad_rb[i].pbo);
@@ -5008,7 +5023,7 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
 
 // Picks and prepares the cache slot least lately shown (reusing a compact 64-px-aligned texture when sized cleanly)
 // and blurs `m` directly into that slot's framebuffer (zero extra post-blur blit or level swap churn).
-static glass_slot *slot_blur(const Grab *m, unsigned frame_clock) {
+static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int *blur_ok) {
   ensure_levels(m->w, m->h);
   level *L = grab_blurred(m);
   int lw[4], lh[4];
@@ -5070,7 +5085,8 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock) {
     s->bf = nl.format;
   }
   level out = {s->bt, s->bfb, s->bw, s->bh, s->bf};
-  blur_into(m, &out);
+  int ok = blur_into(m, &out);
+  if (blur_ok) *blur_ok = ok;
   slots_evict_budget(idx, frame_clock, 0);
   return s;
 }
@@ -5245,8 +5261,10 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
       if (!s) {
         reblurred = 1;
         switched = 1;
-        s = slot_blur(&m, frame_clock);
-        int known = !encode_missing ? under_take(f, start, count, pieces, &m) : 0;
+        int blur_ok = 0;
+        s = slot_blur(&m, frame_clock, &blur_ok);
+        if (!blur_ok) encode_missing = 1;
+        int known = blur_ok && !encode_missing ? under_take(f, start, count, pieces, &m) : 0;
         // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
         // to be shown again as theirs)
         if (known && !encode_missing) slot_keep(s, &m, key);
@@ -5314,8 +5332,10 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             int sj_rebl = 0;
             if (!sj) {
               sj_rebl = 1;
-              sj = slot_blur(&gg->gm, frame_clock);
-              int knownj = !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm) : 0;
+              int blur_okj = 0;
+              sj = slot_blur(&gg->gm, frame_clock, &blur_okj);
+              if (!blur_okj) encode_missing = 1;
+              int knownj = blur_okj && !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm) : 0;
               if (knownj && !encode_missing) slot_keep(sj, &gg->gm, key);
               sj->used = ++slots_clock;
               lookahead_batched++;
@@ -5723,6 +5743,14 @@ void mb_render_trim(void) {
     glDeleteTextures(1, &read_tex);
     read_fb = read_tex = 0;
     read_w = read_h = 0;
+  }
+  if (!offscreen) {
+    if (canvas_fb) {
+      glDeleteFramebuffers(1, &canvas_fb);
+      glDeleteTextures(1, &canvas_tex);
+    }
+    canvas_lost();
+    dirty_told = dirty_whole = dirty_n = 0;
   }
 }
 

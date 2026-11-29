@@ -59,6 +59,10 @@ public final class MBTextTest extends Instrumentation {
             "Apple 的性能测试 foo 中 bar 字 baz 中文测试字 end",
             "pure ASCII line without any Han or tabs 0123456789 AV To fi fl",
             "pure ASCII\twith\ttabs\tand\nnewlines",
+            "中! 中,中.中:中;中?中-中(中)中abc! 中,abc 中.abc 中:abc 中->abc 中==abc 中，! \n! \t! \n, \t,",
+            "if (a != b && c <= d || e >= f && g == h) return a -> b => c; // PR #9330 0.1.12150",
+            "\"Hello\" 'World' (foo) [bar] {baz} a--b a---b a...b T A V W Y f i l \u3000end",
+            "中\u0301a \u0301 end 中文\uFE0Fa \u200D字",
             "# flex fi\n## 中文漢字仮名\n\tTo AV Markdown\n".repeat(48),
             "文字版面布局測試包含中文日本語支援漢字的長篇測量".repeat(64)
         };
@@ -86,6 +90,62 @@ public final class MBTextTest extends Instrumentation {
         check(hanPage != null && !Float.isNaN(hanPage[sampleHan & 255]),
                 "non-Bidi mixed emoji/symbol run did not populate isolated Han unitAdv cache");
         sameShape(mixed, 400, 0, 2.625f);
+
+        // Verify multi-char piece cache actually populates, hits (via poison check), evicts on 2-way conflict,
+        // invalidates on setScale / facesChanged / faceSetLigatures / keysSweep, and obeys PIECE_TABLES_MOST.
+        String pieceStr = "alpha beta gamma";
+        double[] pieceOut = new double[pieceStr.length() * 4];
+        MBText.shape(pieceStr, 17.25, 400, 0, pieceOut);
+        MBText.Clusters pf = MBText.clusters(17.25f, 400, 0);
+        check(pf.pieceKeys != null, "multi-char piece table not allocated");
+        char[] alpha = "alpha".toCharArray();
+        int ah = MBText.pieceHash(alpha, 0, alpha.length);
+        int abase = (ah & MBText.PIECE_SET_MASK) << 1;
+        int aslot = MBText.pieceEquals(pf.pieceKeys[abase], alpha, 0, alpha.length) ? abase : abase + 1;
+        check(MBText.pieceEquals(pf.pieceKeys[aslot], alpha, 0, alpha.length), "alpha missing from piece cache");
+        pf.pieceAdvs[aslot][0] = 777.0f;
+        MBText.shape("alpha beta", 17.25, 400, 0, pieceOut);
+        check(Float.floatToRawIntBits(MBText.adv[0]) == Float.floatToRawIntBits(777.0f / 2.625f),
+                "multi-char piece cache did not hit on warm lookup: got " + MBText.adv[0]);
+        // Invalidation via setScale clears poison and restores exact advance.
+        MBText.setScale(2f);
+        MBText.shape("alpha beta", 17.25, 400, 0, pieceOut);
+        check(Float.floatToRawIntBits(MBText.adv[0]) != Float.floatToRawIntBits(777.0f / 2f),
+                "setScale did not invalidate multi-char piece cache");
+        // Invalidation via facesChanged.
+        pf = MBText.clusters(17.25f, 400, 0);
+        aslot = MBText.pieceEquals(pf.pieceKeys[abase], alpha, 0, alpha.length) ? abase : abase + 1;
+        pf.pieceAdvs[aslot][0] = 777.0f;
+        MBText.facesChanged();
+        MBText.shape("alpha beta", 17.25, 400, 0, pieceOut);
+        check(Float.floatToRawIntBits(MBText.adv[0]) != Float.floatToRawIntBits(777.0f / 2f),
+                "facesChanged did not invalidate multi-char piece cache");
+        // Invalidation via faceSetLigatures (slot 1).
+        pf = MBText.clusters(17.25f, 400, 0);
+        aslot = MBText.pieceEquals(pf.pieceKeys[abase], alpha, 0, alpha.length) ? abase : abase + 1;
+        pf.pieceAdvs[aslot][0] = 777.0f;
+        MBText.faceSetLigatures(1, false);
+        MBText.shape("alpha beta", 17.25, 400, 0, pieceOut);
+        check(Float.floatToRawIntBits(MBText.adv[0]) != Float.floatToRawIntBits(777.0f / 2f),
+                "faceSetLigatures did not invalidate multi-char piece cache");
+        MBText.faceSetLigatures(1, true);
+        // Global PIECE_TABLES_MOST cap evicts oldest font piece table cleanly.
+        MBText.keysStale = true;
+        MBText.keysSweep();
+        MBText.Clusters firstC = null;
+        for (int fi = 0; fi < MBText.PIECE_TABLES_MOST + 4; fi++) {
+            float sz = 10f + fi * 0.25f;
+            MBText.shape("alpha beta", sz, 400, 0, pieceOut);
+            if (fi == 0) firstC = MBText.clusters(sz, 400, 0);
+        }
+        check(MBText.pieceTableFonts.size() == MBText.PIECE_TABLES_MOST,
+                "pieceTableFonts exceeded cap: " + MBText.pieceTableFonts.size());
+        check(firstC != null && firstC.pieceKeys == null, "oldest font piece table was not evicted at cap");
+
+        MBText.keysStale = true;
+        MBText.keysSweep();
+        MBTextBefore.keysStale = true;
+        MBTextBefore.keysSweep();
         MBText.setScale(1f);
         MBTextBefore.setScale(1f);
         MBText.facesChanged();
@@ -110,7 +170,7 @@ public final class MBTextTest extends Instrumentation {
     static void raster() {
         MBText.Scratch scratch = new MBText.Scratch();
         MBTextBefore.Scratch before = new MBTextBefore.Scratch();
-        for (float size : new float[]{21.5f, 112f, 13f}) {
+        for (float size : new float[]{13f, 21.5f, 34f, 112f}) {
             for (String text : new String[]{"中", "j", "f", "W", "fi", "♥", "👩🏽‍💻", "café", "→", "≤", "✓", "✗", "─", " "}) {
                 MBText.Entry e = new MBText.Entry(text, size, 700, 1);
                 MBTextBefore.Entry old = new MBTextBefore.Entry(text, size, 700, 1);
@@ -120,16 +180,20 @@ public final class MBTextTest extends Instrumentation {
                         MBText.Drawn got = MBText.draw(e, scale, dx, MBText.paint(size * scale, 700, 1),
                             MBText.faces, MBText.faceGen[(e.style >>> 8) & 31], scratch);
                         MBTextBefore.Drawn want = MBTextBefore.draw(old, scale, dx,
-                            MBTextBefore.paint(size * scale, 700, 1), MBTextBefore.faces, before);
+                            MBTextBefore.paint(size * scale, 700, 1), MBTextBefore.faces,
+                            MBTextBefore.faceGen[(old.style >>> 8) & 31], before);
                         String where = text + " at " + size + " x " + scale + ", phase " + phase;
-                        check((got.bytes == null && got.bmp == null) == (want.bmp == null), "empty " + where);
-                        if (want.bmp == null) continue;
-                        check(got.w == want.bmp.getWidth() && got.h == want.bmp.getHeight(), "size " + where);
+                        boolean gotEmpty = got.bytes == null && got.bmp == null;
+                        boolean wantEmpty = want.bytes == null && want.bmp == null;
+                        check(gotEmpty == wantEmpty, "empty " + where);
+                        if (wantEmpty) continue;
+                        check(got.w == want.w && got.h == want.h, "size " + where);
                         check(got.x0 == want.x0 && got.y0 == want.y0 && got.color == want.color, "ink " + where);
-                        byte[] bytes = got.bytes != null ? got.bytes : pixels(got.bmp, got.w, got.h);
-                        check(Arrays.equals(bytes, pixels(want.bmp, got.w, got.h)), "pixels " + where);
+                        byte[] gotBytes = got.bytes != null ? got.bytes : pixels(got.bmp, got.w, got.h);
+                        byte[] wantBytes = want.bytes != null ? want.bytes : pixels(want.bmp, want.w, want.h);
+                        check(Arrays.equals(gotBytes, wantBytes), "pixels " + where);
                         got.release();
-                        want.bmp.recycle();
+                        want.release();
                     }
                 }
             }
@@ -274,6 +338,21 @@ public final class MBTextTest extends Instrumentation {
         MBText.keysStale = true;
         MBText.keysSweep();
         check(MBText.heldBytes == null && drawn.bytes == null && MBText.entries.isEmpty(), "sweep releases pixels");
+
+        // Verify MBText.glyph defers moved extra phases into fgPending, flushAhead flushes & clears, and reset drops pending.
+        int k2 = MBText.textKey("Q", 19, 400, 0);
+        MBText.glyph(k2, out); // phase 0 -> aheadPaintActive=true, fgPending empty
+        check(MBText.aheadPaintActive && MBText.fgPending.isEmpty(), "phase 0 miss marks aheadPaintActive without pending rest");
+        MBText.glyph(k2 | (1 << 26), out); // phase 1 -> moved=true -> queued in fgPending
+        check(MBText.fgPending.size() == 1, "moved phase 1 queued in fgPending");
+        MBText.reset();
+        check(MBText.fgPending.isEmpty() && !MBText.aheadPaintActive && !MBText.ahead.inPaint, "reset clears fgPending and inPaint");
+        MBText.glyph(k2, out);
+        MBText.glyph(k2 | (1 << 26), out);
+        check(MBText.fgPending.size() == 1, "moved phase 1 re-queued after reset");
+        MBText.flushAhead();
+        check(MBText.fgPending.isEmpty() && !MBText.aheadPaintActive && !MBText.ahead.inPaint, "flushAhead clears fgPending and inPaint");
+        MBText.ahead.forget(MBText.entries);
         System.out.println("Reset and sweep: held, placed and ahead pixel owners release their buffers");
     }
 

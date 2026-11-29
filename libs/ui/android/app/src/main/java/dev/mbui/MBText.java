@@ -139,16 +139,30 @@ final class MBText {
     /** A colour glyph's place across is this far past its place in colour glyphs' atlas (android_host.c MB_ATLAS_COLOR_U). */
     static final int COLOUR_U = 16384;
 
+    /** 2-way set-associative per-font Minikin piece advance cache (lazily allocated, globally bounded). */
+    static final int PIECE_SETS = 512;
+    static final int PIECE_SET_MASK = PIECE_SETS - 1;
+    static final int PIECE_SLOTS = PIECE_SETS * 2;
+    static final int PIECE_MAX_LEN = 32;
+    static final int PIECE_TABLES_MOST = 64;
+    /** Minimum contiguous cached hit chars needed to split an open miss span (prevents cached spaces fragmenting cold text). */
+    static final int MIN_HIT_SPLIT_CHARS = 4;
+
     /**
      * A font's clusters and their keys: by the cluster, and a cluster of one UTF-16 unit (a letter, a Han ideograph, a
      * mark of the full width: nearly every one) by that unit too, a page of 256 at a time (-1: none yet), its key found
-     * with no string made and none hashed.
+     * with no string made and none hashed. Also caches exact Minikin layout-piece advances (1-char pieces in
+     * {@code unitAdv}, multi-char pieces up to {@link #PIECE_MAX_LEN} chars in a 2-way set-associative flat table).
      */
     static final class Clusters {
         final int slotGen;
         final HashMap<String, Integer> map = new HashMap<>();
         final int[][] units = new int[256][];
         final float[][] unitAdv = new float[256][];
+        char[][] pieceKeys;
+        float[][] pieceAdvs;
+        int[] pieceHashes;
+        byte[] pieceNextWay;
         float advScale;
         int advFaces;
 
@@ -159,6 +173,8 @@ final class MBText {
 
     // each font's clusters (fontKey: its size, weight and style)
     static final HashMap<Long, Clusters> keys = new HashMap<>();
+    /** FIFO list of fonts that currently hold a multi-char piece table, bounded by {@link #PIECE_TABLES_MOST}. */
+    static final java.util.ArrayDeque<Clusters> pieceTableFonts = new java.util.ArrayDeque<>();
     static final ArrayList<Entry> entries = new ArrayList<>();
     static final HashMap<Long, Paint> paints = new HashMap<>();
     static long lastPaintKey;
@@ -182,33 +198,66 @@ final class MBText {
 
     /**
      * What drawing a glyph takes each time (draw), kept by each thread that draws (the app's: `mine`; each thread ahead
-     * its own): a canvas, a small coverage bitmap, and the buffers that read coverage and colour pixels.
+     * its own): a reusable canvas for oversized/colour bitmaps, two tiered persistently-bound ALPHA_8 scratch bitmaps
+     * (48x64 for typical body/code glyphs and 96x96 for headings) to avoid per-glyph setBitmap JNI overhead and cut
+     * copyPixelsToBuffer bandwidth by 3x, and the pixel buffers.
      */
     static final class Scratch {
+        static final int SMALL_W = 48;
+        static final int SMALL_H = 64;
         static final int ALPHA_SIZE = 96;
         final Canvas canvas = new Canvas();
         int[] px = new int[1024];
+        Bitmap smallAlphaBmp;
+        Canvas smallAlphaCanvas;
+        ByteBuffer smallAlphaBuf;
+        int smallAlphaStride;
         Bitmap alphaBmp;
+        Canvas alphaCanvas;
         ByteBuffer alphaBuf;
         int alphaStride;
         Paint clearPaint;
 
+        private void ensureClear() {
+            if (clearPaint == null) {
+                clearPaint = new Paint();
+                clearPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+            }
+        }
+
+        void initSmallAlpha() {
+            ensureClear();
+            Bitmap bmp = Bitmap.createBitmap(SMALL_W, SMALL_H, Bitmap.Config.ALPHA_8);
+            smallAlphaStride = bmp.getRowBytes();
+            smallAlphaBuf = ByteBuffer.allocate(smallAlphaStride * SMALL_H);
+            smallAlphaCanvas = new Canvas(bmp);
+            smallAlphaBmp = bmp;
+        }
+
         void initAlpha() {
+            ensureClear();
             Bitmap bmp = Bitmap.createBitmap(ALPHA_SIZE, ALPHA_SIZE, Bitmap.Config.ALPHA_8);
             alphaStride = bmp.getRowBytes();
             alphaBuf = ByteBuffer.allocate(alphaStride * ALPHA_SIZE);
-            clearPaint = new Paint();
-            clearPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+            alphaCanvas = new Canvas(bmp);
             alphaBmp = bmp;
         }
     }
 
     // (the app's thread's)
     static final Scratch mine = new Scratch();
+    /** App-thread-only deferred extra-phase queue for moved glyphs during foreground paint (flushed in {@link #flushAhead}). */
+    static final ArrayList<Entry> fgPending = new ArrayList<>();
+    static boolean aheadPaintActive;
 
     /** What was drawn before is gone (a new surface, its atlas empty; the faces or the scale changed): drawn again as it is asked for. */
     static void reset() {
         generation++;
+        fgPending.clear();
+        if (aheadPaintActive) {
+            aheadPaintActive = false;
+            ahead.flushPending(null, 0f, 0, 0);
+        }
         dropHeld();
         dropPlaced();
     }
@@ -382,6 +431,8 @@ final class MBText {
             return;
         }
         faces++;
+        fgPending.clear();
+        aheadPaintActive = false;
         ahead.forget(entries);
         reset();
         keysStale = true;
@@ -428,6 +479,7 @@ final class MBText {
     }
 
     static int atlasGeneration() {
+        flushAhead();
         keysSweep();
         return generation;
     }
@@ -448,8 +500,11 @@ final class MBText {
     static void keysSweep() {
         if (!keysStale && entries.size() <= KEYS_MOST) return;
         keysStale = false;
+        fgPending.clear();
+        aheadPaintActive = false;
         ahead.forget(entries);
         keys.clear();
+        pieceTableFonts.clear();
         lastClusters = null;
         entries.clear();
         entries.trimToSize();
@@ -467,6 +522,8 @@ final class MBText {
 
     static void setScale(float s) {
         scale = s;
+        fgPending.clear();
+        aheadPaintActive = false;
         ahead.forget(entries);
         reset();
     }
@@ -502,9 +559,7 @@ final class MBText {
     }
 
     static final int SCAN_UNITS = 1;
-    static final int SCAN_HAN = 2;
     static final int SCAN_TAB = 4;
-    static final int MIN_CACHED_HAN_RUN = 4;
 
     static int shape(String text, double size, int weight, int style, double[] out) {
         // measured in pixels, as the screen has them (at the size in points the font's hinting rounds each
@@ -522,18 +577,17 @@ final class MBText {
         int flags = scanChars(chars, n);
         boolean units = (flags & SCAN_UNITS) != 0;
         // a run at a time in its own direction (shaped left to right, Arabic came out in letters that do not join,
-        // wider than the system draws the word); any pure LTR run reuses cached isolated Han advances even when
-        // non-unit clusters (emoji, arrows, math symbols) appear elsewhere in the run
+        // wider than the system draws the word); any pure LTR run reuses cached Minikin layout-piece advances
+        // (isolated 1-char pieces and multi-char words) even when non-unit clusters (emoji, combining marks) appear
+        // elsewhere in the run
         if (!units && Bidi.requiresBidi(chars, 0, n)) {
             Bidi b = new Bidi(chars, 0, null, 0, n, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
             for (int r = 0; r < b.getRunCount(); r++) {
                 int rs = b.getRunStart(r), rl = b.getRunLimit(r) - rs;
                 p.getTextRunAdvances(chars, rs, rl, rs, rl, (b.getRunLevel(r) & 1) != 0, adv, rs);
             }
-        } else if ((flags & SCAN_HAN) != 0) {
-            measureUnits(p, font, chars, n, d);
         } else {
-            p.getTextRunAdvances(chars, 0, n, 0, n, false, adv, 0);
+            measurePieces(p, font, chars, n, d, units);
         }
         // tabs to the next stop, as android.text.Layout puts them (every 20 pixels from the line's start)
         if ((flags & SCAN_TAB) != 0) {
@@ -611,63 +665,60 @@ final class MBText {
         return c >= 0x3400 && c <= 0x9FFF;
     }
 
-    /** A Han piece of one unit ends at the end of the run or at the next Minikin boundary. */
-    static boolean isolatedHan(char[] text, int i, int n) {
-        if (!isHan(text[i])) return false;
-        if (i + 1 == n) return true;
-        char next = text[i + 1];
-        return isHan(next) || next == ' ' || next == 0x3000;
-    }
-
-    static boolean isCachedIsolatedHan(Clusters font, char[] text, int i, int n) {
-        if (!isolatedHan(text, i, n)) return false;
-        char c = text[i];
-        float[] page = font.unitAdv[c >>> 8];
-        return page != null && !Float.isNaN(page[c & 255]);
+    /** Minikin's layout cache breaks both before and after ASCII space and ideographic space. */
+    static boolean isSpaceBreak(char c) {
+        return c == ' ' || c == 0x3000;
     }
 
     /**
-     * Reuse the advances of Han characters that Android shapes alone. Keep each other Minikin
-     * piece whole, including kana, Hangul, punctuation, and line feeds. Coalesce short interior
-     * cached runs (< MIN_CACHED_HAN_RUN) into surrounding uncached spans so scattered cached Han
-     * characters never fragment a single getTextRunAdvances call into many tiny JNI calls.
+     * Boundaries at or coarser than AOSP Minikin's {@code LayoutUtils.cpp} piece boundaries (spaces and Han
+     * ideographs): never splits inside a Minikin piece, so cached piece advances stay bit-exact across all fonts.
      */
-    static void measureUnits(Paint p, Clusters font, char[] text, int n, float scale) {
-        if (font.advScale != scale || font.advFaces != faces) {
-            Arrays.fill(font.unitAdv, null);
-            font.advScale = scale;
-            font.advFaces = faces;
-        }
-        int start = 0;
-        int i = 0;
-        while (i < n) {
-            if (!isCachedIsolatedHan(font, text, i, n)) {
-                i++;
-                continue;
-            }
-            int runStart = i;
-            do {
-                i++;
-            } while (i < n && isCachedIsolatedHan(font, text, i, n));
-            if (runStart == start || i == n || i - runStart >= MIN_CACHED_HAN_RUN) {
-                if (runStart > start) measureAndRemember(p, font, text, start, runStart, n);
-                for (int j = runStart; j < i; j++) {
-                    char c = text[j];
-                    adv[j] = font.unitAdv[c >>> 8][c & 255];
-                }
-                start = i;
-            }
-        }
-        if (start < n) measureAndRemember(p, font, text, start, n, n);
+    static boolean isPieceBreakBefore(char c) {
+        return c == ' ' || c == 0x3000 || isHan(c);
     }
 
-    static void measureAndRemember(Paint p, Clusters font, char[] text, int start, int end, int n) {
-        int count = end - start;
-        if (count == 0) return;
-        p.getTextRunAdvances(text, start, count, start, count, false, adv, start);
-        for (int i = start; i < end; i++) {
-            if (!isolatedHan(text, i, n)) continue;
-            char c = text[i];
+    /**
+     * End index of the Minikin layout piece starting at {@code i} within {@code text[0..limit)}.
+     * When {@code !units}, never splits immediately before a non-unit char (combining mark, variation selector,
+     * surrogate, ZWJ, etc.), keeping any attached sequence intact inside the uncached miss span.
+     */
+    static int nextPieceEnd(char[] text, int i, int limit, boolean units) {
+        if (isSpaceBreak(text[i])) {
+            i++;
+        } else {
+            i++;
+            while (i < limit && !isPieceBreakBefore(text[i])) i++;
+        }
+        if (!units) {
+            while (i < limit && !isUnitChar(text[i])) {
+                i++;
+                while (i < limit && !isPieceBreakBefore(text[i])) i++;
+            }
+        }
+        return i;
+    }
+
+    static int pieceHash(char[] text, int start, int len) {
+        int h = 0x811c9dc5;
+        for (int i = 0; i < len; i++) {
+            h = (h ^ text[start + i]) * 0x01000193;
+        }
+        return h;
+    }
+
+    static boolean pieceEquals(char[] a, char[] text, int start, int len) {
+        if (a == null || a.length != len) return false;
+        for (int i = 0; i < len; i++) {
+            if (a[i] != text[start + i]) return false;
+        }
+        return true;
+    }
+
+    static void storePiece(Clusters font, char[] text, int start, int end) {
+        int len = end - start;
+        if (len == 1) {
+            char c = text[start];
             int index = c >>> 8;
             float[] page = font.unitAdv[index];
             if (page == null) {
@@ -675,50 +726,178 @@ final class MBText {
                 Arrays.fill(page, Float.NaN);
                 font.unitAdv[index] = page;
             }
-            page[c & 255] = adv[i];
+            page[c & 255] = adv[start];
+            return;
         }
+        if (len > PIECE_MAX_LEN) return;
+        if (font.pieceKeys == null) {
+            while (pieceTableFonts.size() >= PIECE_TABLES_MOST) {
+                Clusters victim = pieceTableFonts.pollFirst();
+                if (victim != null) {
+                    victim.pieceKeys = null;
+                    victim.pieceAdvs = null;
+                    victim.pieceHashes = null;
+                    victim.pieceNextWay = null;
+                }
+            }
+            font.pieceKeys = new char[PIECE_SLOTS][];
+            font.pieceAdvs = new float[PIECE_SLOTS][];
+            font.pieceHashes = new int[PIECE_SLOTS];
+            font.pieceNextWay = new byte[PIECE_SETS];
+            pieceTableFonts.addLast(font);
+        }
+        int h = pieceHash(text, start, len);
+        int set = h & PIECE_SET_MASK;
+        int base = set << 1;
+        int slot;
+        if (font.pieceKeys[base] == null || (font.pieceHashes[base] == h && pieceEquals(font.pieceKeys[base], text, start, len))) {
+            slot = base;
+        } else if (font.pieceKeys[base + 1] == null || (font.pieceHashes[base + 1] == h && pieceEquals(font.pieceKeys[base + 1], text, start, len))) {
+            slot = base + 1;
+        } else {
+            int way = font.pieceNextWay[set] & 1;
+            font.pieceNextWay[set] = (byte) (way ^ 1);
+            slot = base + way;
+        }
+        char[] key = font.pieceKeys[slot];
+        float[] val = font.pieceAdvs[slot];
+        if (key == null || key.length != len) {
+            key = new char[len];
+            val = new float[len];
+            font.pieceKeys[slot] = key;
+            font.pieceAdvs[slot] = val;
+        }
+        System.arraycopy(text, start, key, 0, len);
+        System.arraycopy(adv, start, val, 0, len);
+        font.pieceHashes[slot] = h;
+    }
+
+    /**
+     * Reuse exact advances of Minikin layout pieces (1-char Han/space/word pieces in {@code unitAdv} and multi-char
+     * pieces up to {@link #PIECE_MAX_LEN} chars in a 2-way set-associative table). Consecutive misses separated only
+     * by short hit runs ({@code < MIN_HIT_SPLIT_CHARS}, e.g. cached spaces between brand-new words) are coalesced into
+     * one {@code getTextRunAdvances} JNI call so cold text on a warm font never fragments into per-word JNI calls.
+     */
+    static void measurePieces(Paint p, Clusters font, char[] text, int n, float scale, boolean units) {
+        if (font.advScale != scale || font.advFaces != faces) {
+            Arrays.fill(font.unitAdv, null);
+            if (font.pieceKeys != null) {
+                Arrays.fill(font.pieceKeys, null);
+                Arrays.fill(font.pieceAdvs, null);
+            }
+            font.advScale = scale;
+            font.advFaces = faces;
+        }
+        int missStart = -1;
+        int hitRunStart = -1;
+        int i = 0;
+        while (i < n) {
+            int pStart = i;
+            i = nextPieceEnd(text, pStart, n, units);
+            int len = i - pStart;
+            boolean hit = false;
+            if (len == 1) {
+                char c = text[pStart];
+                if (units || isUnitChar(c)) {
+                    float[] page = font.unitAdv[c >>> 8];
+                    if (page != null) {
+                        float w = page[c & 255];
+                        if (!Float.isNaN(w)) {
+                            adv[pStart] = w;
+                            hit = true;
+                        }
+                    }
+                }
+            } else if (len <= PIECE_MAX_LEN && font.pieceKeys != null) {
+                int h = pieceHash(text, pStart, len);
+                int base = (h & PIECE_SET_MASK) << 1;
+                if (font.pieceHashes[base] == h && pieceEquals(font.pieceKeys[base], text, pStart, len)) {
+                    System.arraycopy(font.pieceAdvs[base], 0, adv, pStart, len);
+                    hit = true;
+                } else if (font.pieceHashes[base + 1] == h && pieceEquals(font.pieceKeys[base + 1], text, pStart, len)) {
+                    System.arraycopy(font.pieceAdvs[base + 1], 0, adv, pStart, len);
+                    hit = true;
+                }
+            }
+            if (hit) {
+                if (missStart >= 0) {
+                    if (hitRunStart < 0) hitRunStart = pStart;
+                    if (i - hitRunStart >= MIN_HIT_SPLIT_CHARS) {
+                        flushMissSpan(p, font, text, missStart, hitRunStart, units);
+                        missStart = -1;
+                        hitRunStart = -1;
+                    }
+                }
+            } else {
+                if (missStart < 0) missStart = pStart;
+                hitRunStart = -1;
+            }
+        }
+        if (missStart >= 0) {
+            flushMissSpan(p, font, text, missStart, hitRunStart >= 0 ? hitRunStart : n, units);
+        }
+    }
+
+    static void flushMissSpan(Paint p, Clusters font, char[] text, int start, int end, boolean units) {
+        int count = end - start;
+        if (count == 0) return;
+        p.getTextRunAdvances(text, start, count, start, count, false, adv, start);
+        int i = start;
+        while (i < end) {
+            int pStart = i;
+            i = nextPieceEnd(text, pStart, end, units);
+            if (units) {
+                storePiece(font, text, pStart, i);
+            } else {
+                boolean allSafe = true;
+                for (int k = pStart; k < i; k++) {
+                    if (!isUnitChar(text[k])) {
+                        allSafe = false;
+                        break;
+                    }
+                }
+                if (allSafe) storePiece(font, text, pStart, i);
+            }
+        }
+    }
+
+    /** Whether {@code c} is a standalone non-joining LTR BMP cluster unit (matching {@link #scanChars}). */
+    static boolean isUnitChar(char c) {
+        if (c >= 0x20 && c <= 0x7E) return true;
+        if (c < 0x3000) {
+            return c == '\n' || c == '\t'
+                    || c == 0x00A5 || c == 0x00A7 || c == 0x00AB
+                    || (c >= 0x00B0 && c <= 0x00B3) || c == 0x00B7 || c == 0x00B9
+                    || (c >= 0x00BB && c <= 0x00FF)
+                    || c == 0x2013 || c == 0x2014 || (c >= 0x2018 && c <= 0x201D)
+                    || c == 0x2022 || c == 0x2026 || c == 0x2030
+                    || c == 0x2032 || c == 0x2033 || c == 0x20AC || c == 0x2103
+                    || (c >= 0x2190 && c <= 0x2193)
+                    || c == 0x2212 || c == 0x221E || c == 0x2248
+                    || c == 0x2260 || c == 0x2264 || c == 0x2265
+                    || (c >= 0x2500 && c <= 0x257F)
+                    || c == 0x2713 || c == 0x2717;
+        }
+        return c <= 0x3029 || (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FF)
+                || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3)
+                || (c >= 0xFF01 && c <= 0xFF60);
     }
 
     /**
      * Single-pass scan of `chars[0..n)`: returns SCAN_UNITS if every unit is an extended grapheme cluster of its own
-     * (matching unitClusters), SCAN_HAN if any Han ideograph appears, and SCAN_TAB if any tab appears.
+     * (matching unitClusters), and SCAN_TAB if any tab appears.
      */
     static int scanChars(char[] chars, int n) {
         int flags = SCAN_UNITS;
         for (int i = 0; i < n; i++) {
             char c = chars[i];
             if (c >= 0x20 && c <= 0x7E) continue;
-            if (c < 0x3000) {
-                if (c == '\t') {
-                    flags |= SCAN_TAB;
-                    continue;
-                }
-                if (c == '\n'
-                        || c == 0x00A5 || c == 0x00A7 || c == 0x00AB
-                        || (c >= 0x00B0 && c <= 0x00B3) || c == 0x00B7 || c == 0x00B9
-                        || (c >= 0x00BB && c <= 0x00FF)
-                        || c == 0x2013 || c == 0x2014 || (c >= 0x2018 && c <= 0x201D)
-                        || c == 0x2022 || c == 0x2026 || c == 0x2030
-                        || c == 0x2032 || c == 0x2033 || c == 0x20AC || c == 0x2103
-                        || (c >= 0x2190 && c <= 0x2193)
-                        || c == 0x2212 || c == 0x221E || c == 0x2248
-                        || c == 0x2260 || c == 0x2264 || c == 0x2265
-                        || (c >= 0x2500 && c <= 0x257F)
-                        || c == 0x2713 || c == 0x2717) {
-                    continue;
-                }
-                flags &= ~SCAN_UNITS;
+            if (c == '\t') {
+                flags |= SCAN_TAB;
                 continue;
             }
-            if (isHan(c)) {
-                flags |= SCAN_HAN;
-                continue;
-            }
-            if (c <= 0x3029 || (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FF)
-                    || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xFF01 && c <= 0xFF60)) {
-                continue;
-            }
-            flags &= ~SCAN_UNITS;
+            if (isHan(c)) continue;
+            if (!isUnitChar(c)) flags &= ~SCAN_UNITS;
         }
         return flags;
     }
@@ -813,7 +992,10 @@ final class MBText {
         float sc = density();
         int sg = faceGen[(e.style >>> 8) & 31];
         Drawn d = ahead.takeDrawn(e, sub, sc, faces, sg);
-        if (d == null) d = draw(e, sc, subDx(sub), paint(e.size * sc, e.weight, e.style), faces, sg, mine);
+        if (d == null) {
+            aheadPaintActive = true;
+            d = draw(e, sc, subDx(sub), paint(e.size * sc, e.weight, e.style), faces, sg, mine);
+        }
         if (e.queuedScale != sc || e.queuedFaces != faces || e.queuedGen != generation || e.queuedSlotGen != sg) {
             e.subsQueued = 0;
             e.queuedScale = sc;
@@ -824,10 +1006,11 @@ final class MBText {
         int bit = 1 << sub;
         boolean moved = e.subsQueued != 0 && (e.subsQueued & bit) == 0;
         e.subsQueued |= bit;
-        // (warm the other quarter-pixel phases only once this glyph is actually asked at a second phase)
-        if (moved) {
-            int rest = SUB_ALL & ~e.subsQueued;
-            if (rest != 0) aheadOne(e, rest, sc);
+        // Defer extra quarter-pixel phases until frame end (flushAhead) so background workers do not contend
+        // on FreeType/Skia locks with active foreground paint (aligned with Apple Perf-60 & Windows Perf-70).
+        if (moved && (SUB_ALL & ~e.subsQueued) != 0) {
+            fgPending.add(e);
+            aheadPaintActive = true;
         }
         if (d.bytes == null && d.bmp == null) return;
         heldKey = fullKey;
@@ -884,32 +1067,37 @@ final class MBText {
         int x0 = (int) Math.floor(b.left + subDx) - pad, x1 = (int) Math.ceil(b.right + subDx) + pad;
         int pw = x1 - x0, ph = b.height() + 2 * pad;
         if (pw > 512 || ph > 512) return d;
-        boolean reuseAlpha = !e.mayColour && pw <= Scratch.ALPHA_SIZE && ph <= Scratch.ALPHA_SIZE;
-        Bitmap bmp;
-        if (reuseAlpha) {
+        if (!e.mayColour && pw <= Scratch.SMALL_W && ph <= Scratch.SMALL_H) {
+            if (scratch.smallAlphaBmp == null) scratch.initSmallAlpha();
+            scratch.smallAlphaCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
+            scratch.smallAlphaCanvas.drawText(e.text, -x0 + subDx, pad - b.top, p);
+            ByteBuffer pixels = scratch.smallAlphaBuf;
+            pixels.clear();
+            scratch.smallAlphaBmp.copyPixelsToBuffer(pixels);
+            byte[] src = pixels.array();
+            d.bytes = new byte[pw * ph];
+            for (int y = 0; y < ph; y++) System.arraycopy(src, y * scratch.smallAlphaStride, d.bytes, y * pw, pw);
+        } else if (!e.mayColour && pw <= Scratch.ALPHA_SIZE && ph <= Scratch.ALPHA_SIZE) {
             if (scratch.alphaBmp == null) scratch.initAlpha();
-            bmp = scratch.alphaBmp;
-        } else {
-            bmp = Bitmap.createBitmap(pw, ph, e.mayColour ? Bitmap.Config.ARGB_8888 : Bitmap.Config.ALPHA_8);
-        }
-        // (a canvas given the bitmap draws as one made for it, its matrix and clip put back; let go of it after, the
-        // bitmap the frame's alone)
-        Canvas c = scratch.canvas;
-        c.setBitmap(bmp);
-        try {
-            if (reuseAlpha) c.drawRect(0, 0, pw, ph, scratch.clearPaint);
-            c.drawText(e.text, -x0 + subDx, pad - b.top, p);
-        } finally {
-            c.setBitmap(null);
-        }
-        if (reuseAlpha) {
+            scratch.alphaCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
+            scratch.alphaCanvas.drawText(e.text, -x0 + subDx, pad - b.top, p);
             ByteBuffer pixels = scratch.alphaBuf;
             pixels.clear();
-            bmp.copyPixelsToBuffer(pixels);
+            scratch.alphaBmp.copyPixelsToBuffer(pixels);
             byte[] src = pixels.array();
             d.bytes = new byte[pw * ph];
             for (int y = 0; y < ph; y++) System.arraycopy(src, y * scratch.alphaStride, d.bytes, y * pw, pw);
         } else {
+            Bitmap bmp = Bitmap.createBitmap(pw, ph, e.mayColour ? Bitmap.Config.ARGB_8888 : Bitmap.Config.ALPHA_8);
+            // (a canvas given the bitmap draws as one made for it, its matrix and clip put back; let go of it after, the
+            // bitmap the frame's alone)
+            Canvas c = scratch.canvas;
+            c.setBitmap(bmp);
+            try {
+                c.drawText(e.text, -x0 + subDx, pad - b.top, p);
+            } finally {
+                c.setBitmap(null);
+            }
             d.color = e.mayColour && isColor(bmp, scratch) ? 1 : 0;
             d.bmp = bmp;
         }
@@ -1120,9 +1308,16 @@ final class MBText {
         if (ahead.ahead(entries, ks, n, density(), faces, generation)) startAhead();
     }
 
-    /** `e` asked of the threads ahead at the phases of `want`, after every first phase. The app's thread. */
-    static void aheadOne(Entry e, int want, float sc) {
-        if (ahead.aheadOne(e, want, sc, faces)) startAhead();
+    /**
+     * Ends active foreground paint, flushes deferred extra-phase requests for moved glyphs in a single lock
+     * acquisition, and resumes paused background work (app thread; idempotent O(1) no-op on steady frames).
+     */
+    static void flushAhead() {
+        if (!aheadPaintActive) return;
+        aheadPaintActive = false;
+        boolean wake = ahead.flushPending(fgPending, density(), faces, generation);
+        fgPending.clear();
+        if (wake) startAhead();
     }
 
     static void startAhead() {
@@ -1134,14 +1329,6 @@ final class MBText {
             t.start();
             aheadThreads[i] = t;
         }
-    }
-
-    /**
-     * What was drawn ahead of `e` at phase `sub` at `sc` in the faces of now, taken; null when it was not (asked and not
-     * begun: that phase no longer asked, drawn here). The app's thread.
-     */
-    static Drawn drawnAhead(Entry e, int sub, float sc) {
-        return ahead.takeDrawn(e, sub, sc, faces, faceGen[(e.style >>> 8) & 31]);
     }
 
     /**

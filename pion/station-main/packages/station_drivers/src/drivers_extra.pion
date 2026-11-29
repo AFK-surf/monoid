@@ -1,0 +1,502 @@
+// Wire-protocol encoders, SDK/token/session-path helpers, and failure/outcome
+// classifiers for `cursor`, `copilot`, `dsh`, and `pi` — 1:1 aligned with:
+//   - `station/src/agents/cursor.ts` + `station/assets/agents/cursor-bridge.mjs`
+//   - `station/src/agents/copilot.ts` + `station/assets/agents/copilot-bridge.mjs`
+//   - `station/src/agents/dsh.ts` + `station/assets/agents/dsh-bridge.mjs`
+//   - `station/src/agents/pi.ts` + `station/assets/agents/pi-bridge.mjs`
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+
+// ---------------------------------------------------------------------------
+// SDK, credential, session-file, and model helpers
+// ---------------------------------------------------------------------------
+
+/// Candidate directories where `@cursor/sdk` may be installed under `<data>/runtimes/cursor`.
+pub fn cursor_sdk_candidates(data_dir : String, sep : String) -> Array[String] {
+  let prefix = nodepath::join(sep, [data_dir, "runtimes", "cursor"])
+  [
+    nodepath::join(sep, [prefix, "lib", "node_modules", "@cursor", "sdk"]),
+    nodepath::join(sep, [prefix, "node_modules", "@cursor", "sdk"]),
+  ]
+}
+
+/// Candidate directories where `@microsoft/copilot-sdk` may be installed under `<data>/runtimes/copilot`.
+pub fn copilot_sdk_candidates(data_dir : String, sep : String) -> Array[String] {
+  let prefix = nodepath::join(sep, [data_dir, "runtimes", "copilot"])
+  [
+    nodepath::join(sep, [prefix, "lib", "node_modules", "@microsoft", "copilot-sdk"]),
+    nodepath::join(sep, [prefix, "node_modules", "@microsoft", "copilot-sdk"]),
+  ]
+}
+
+/// Parses `<profile.home>/cursor/auth.json` and extracts non-empty `apiKey` (`cursor.ts:82-89`).
+pub fn parse_cursor_auth_key(auth_json_text : String) -> Option[String] {
+  match json_parse_opt(auth_json_text) {
+    Some(v) => match json_get_str(v, "apiKey") {
+      Some(k) => if k != "" { Some(k) } else { None }
+      None => None
+    }
+    None => None
+  }
+}
+
+/// Resolves a profile's own GitHub Copilot token (`copilot.ts:114-122`):
+/// 1. `profile.access_key` starting with `gho_`, `ghu_`, or `github_pat_`
+/// 2. `profile.env` `COPILOT_GITHUB_TOKEN` (non-empty)
+/// 3. `<profile.home>/copilot/github-token` file content (non-empty)
+pub fn resolve_copilot_token(profile : Profile, kept_token_file : Option[String]) -> Option[String] {
+  let key = str_trim(profile.access_key)
+  if str_starts_with(key, "gho_") || str_starts_with(key, "ghu_") || str_starts_with(key, "github_pat_") {
+    return Some(key)
+  }
+  match env_get(profile.env, "COPILOT_GITHUB_TOKEN") {
+    Some(v) => {
+      let t = str_trim(v)
+      if t != "" {
+        return Some(t)
+      }
+    }
+    None => ()
+  }
+  match kept_token_file {
+    Some(raw) => {
+      let t = str_trim(raw)
+      if t != "" {
+        Some(t)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+/// Session transcript path for Cursor (`<home>/cursor/sessions/<resume>.jsonl`).
+pub fn cursor_session_file(profile_home : String, resume : String, sep : String) -> String {
+  nodepath::join(sep, [profile_home, "cursor", "sessions", resume + ".jsonl"])
+}
+
+/// Session transcript path for Copilot (`<home>/copilot/sessions/<resume>.jsonl`).
+pub fn copilot_session_file(profile_home : String, resume : String, sep : String) -> String {
+  nodepath::join(sep, [profile_home, "copilot", "sessions", resume + ".jsonl"])
+}
+
+/// Session transcript path for Pi (`<home>/pi/sessions/<id>.jsonl`).
+pub fn pi_session_file(profile_home : String, session_id : String, sep : String) -> String {
+  nodepath::join(sep, [profile_home, "pi", "sessions", session_id + ".jsonl"])
+}
+
+/// Deterministic per-session DSH patch file path (`<home>/stillfail/<sha256(key)[0..16]>.patch.yml`).
+pub fn dsh_patch_file_path(profile_home : String, key : String, sep : String) -> String {
+  let hash = str_slice_bytes(crypto::sha256_hex(key.to_bytes()), 0, 16)
+  nodepath::join(sep, [profile_home, "stillfail", hash + ".patch.yml"])
+}
+
+/// Root directory where DSH persists JSONL sessions (`<home>/dsh-sessions`).
+pub fn dsh_sessions_root(profile_home : String, sep : String) -> String {
+  nodepath::join(sep, [profile_home, "dsh-sessions"])
+}
+
+/// Deterministic per-session Pi instructions markdown file (`<home>/pi/stillfail/<sha256(key)[0..16]>.md`).
+pub fn pi_instructions_file_path(profile_home : String, key : String, sep : String) -> String {
+  let hash = str_slice_bytes(crypto::sha256_hex(key.to_bytes()), 0, 16)
+  nodepath::join(sep, [profile_home, "pi", "stillfail", hash + ".md"])
+}
+
+/// Reasoning effort mapping for DSH `pi-ai` routes (`dsh.ts:61`).
+pub fn dsh_pi_effort(effort : Option[String]) -> Option[String] {
+  match effort {
+    Some(e) => if arr_contains_str(["minimal", "low", "medium", "high", "xhigh", "max"], e) { Some(e) } else { None }
+    None => None
+  }
+}
+
+/// Reasoning effort mapping for DSH `deepseek-official` route (`dsh.ts:62`).
+pub fn dsh_deepseek_effort(effort : Option[String]) -> Option[String] {
+  match effort {
+    Some(e) => if e == "low" {
+      Some("low")
+    } else if e == "medium" || e == "high" {
+      Some("high")
+    } else if e == "max" {
+      Some("max")
+    } else {
+      None
+    }
+    None => None
+  }
+}
+
+/// Whether a Pi `extension_ui_request` method opens a blocking dialog that must be cancelled (`pi.ts:57`).
+pub fn is_pi_dialog_method(method : String) -> Bool {
+  arr_contains_str(["select", "confirm", "input", "editor"], method)
+}
+
+/// Heuristic aligned with `station/src/accounts/models.ts` `seesImages`: most modern vision-capable
+/// model families accept image inputs; pure text-only DeepSeek chat/reasoner models do not.
+pub fn model_sees_images(model : String) -> Bool {
+  let lower = ascii_lower(str_trim(model))
+  if lower == "" {
+    return false
+  }
+  if str_contains(lower, "claude")
+  || str_contains(lower, "gpt-4")
+  || str_contains(lower, "gpt-5")
+  || str_contains(lower, "gpt-6")
+  || str_contains(lower, "o3")
+  || str_contains(lower, "o4")
+  || str_contains(lower, "gemini")
+  || str_contains(lower, "grok")
+  || str_contains(lower, "qwen-vl")
+  || str_contains(lower, "qwen2.5-vl")
+  || str_contains(lower, "qwen3-vl")
+  || str_contains(lower, "kimi-k2.5")
+  || str_contains(lower, "pixtral") {
+    true
+  } else {
+    false
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Wire-protocol stdin frame encoders (newline-delimited JSON)
+// ---------------------------------------------------------------------------
+
+fn encode_bridge_open_frame(setup_json : String) -> String {
+  let entries : Array[(String, base_codec::Json)] = [
+    ("id", json_str("open")),
+    ("op", json_str("open")),
+  ]
+  match json_parse_opt(setup_json) {
+    Some(base_codec::Json::Obj(fields)) => {
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        if k != "id" && k != "op" {
+          entries.push((k, v))
+        }
+      }
+    }
+    _ => ()
+  }
+  json_stringify(json_obj(entries)) + "\n"
+}
+
+/// Cursor `open` handshake frame (`cursor.ts:176-183`).
+pub fn encode_cursor_open(setup_json : String) -> String {
+  encode_bridge_open_frame(setup_json)
+}
+
+/// Cursor `prompt` frame (`cursor.ts:238`).
+pub fn encode_cursor_prompt(seq : Int, text : String, model : Option[String]) -> String {
+  let entries : Array[(String, base_codec::Json)] = [
+    ("id", json_str("prompt:" + seq.to_string())),
+    ("op", json_str("prompt")),
+    ("text", json_str(text)),
+  ]
+  match model {
+    Some(m) => if m != "" { entries.push(("model", json_str(m))) }
+    None => ()
+  }
+  json_stringify(json_obj(entries)) + "\n"
+}
+
+/// Cursor `steer` frame (`cursor.ts:246`).
+pub fn encode_cursor_steer(seq : Int, text : String) -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str("steer:" + seq.to_string())),
+      ("op", json_str("steer")),
+      ("text", json_str(text)),
+    ]),
+  ) + "\n"
+}
+
+/// Cursor `cancel` frame (`cursor.ts:265`).
+pub fn encode_cursor_cancel(seq : Int) -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str("cancel:" + seq.to_string())),
+      ("op", json_str("cancel")),
+    ]),
+  ) + "\n"
+}
+
+/// Copilot `open` handshake frame (`copilot.ts:244-257`).
+pub fn encode_copilot_open(setup_json : String) -> String {
+  encode_bridge_open_frame(setup_json)
+}
+
+/// Copilot `prompt` frame (`copilot.ts:316`).
+pub fn encode_copilot_prompt(seq : Int, text : String, model : Option[String]) -> String {
+  encode_cursor_prompt(seq, text, model)
+}
+
+/// Copilot `steer` frame (`copilot.ts:324`).
+pub fn encode_copilot_steer(seq : Int, text : String) -> String {
+  encode_cursor_steer(seq, text)
+}
+
+/// Copilot `cancel` frame (`copilot.ts:354`).
+pub fn encode_copilot_cancel(seq : Int) -> String {
+  encode_cursor_cancel(seq)
+}
+
+/// Copilot `retune` frame (`copilot.ts:338`).
+pub fn encode_copilot_retune(seq : Int, model : String, effort : Option[String]) -> String {
+  let entries : Array[(String, base_codec::Json)] = [
+    ("id", json_str("retune:" + seq.to_string())),
+    ("op", json_str("retune")),
+    ("model", json_str(model)),
+  ]
+  match effort {
+    Some(e) => if e != "" { entries.push(("effort", json_str(e))) }
+    None => ()
+  }
+  json_stringify(json_obj(entries)) + "\n"
+}
+
+/// Copilot `compact` frame (`copilot.ts:349`).
+pub fn encode_copilot_compact(req_id : String) -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str(req_id)),
+      ("op", json_str("compact")),
+    ]),
+  ) + "\n"
+}
+
+/// DeepSeek Harness `open` handshake frame (`dsh.ts:252-257`).
+pub fn encode_dsh_open(setup_json : String) -> String {
+  encode_bridge_open_frame(setup_json)
+}
+
+/// DeepSeek Harness `prompt` frame (`dsh.ts:328`).
+pub fn encode_dsh_prompt(seq : Int, text : String) -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str("prompt:" + seq.to_string())),
+      ("op", json_str("prompt")),
+      ("text", json_str(text)),
+    ]),
+  ) + "\n"
+}
+
+/// DeepSeek Harness `steer` frame (`dsh.ts:334`).
+pub fn encode_dsh_steer(seq : Int, text : String) -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str("steer:" + seq.to_string())),
+      ("op", json_str("steer")),
+      ("text", json_str(text)),
+    ]),
+  ) + "\n"
+}
+
+/// DeepSeek Harness `cancel` frame (`dsh.ts:340`).
+pub fn encode_dsh_cancel(seq : Int) -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str("cancel:" + seq.to_string())),
+      ("op", json_str("cancel")),
+    ]),
+  ) + "\n"
+}
+
+/// Pi `get_state` open handshake frame (`pi.ts:184`).
+pub fn encode_pi_open() -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str("open")),
+      ("type", json_str("get_state")),
+    ]),
+  ) + "\n"
+}
+
+/// Pi `prompt` frame (`pi.ts:252`, uses `"message"` field).
+pub fn encode_pi_prompt(seq : Int, text : String) -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str("prompt:" + seq.to_string())),
+      ("type", json_str("prompt")),
+      ("message", json_str(text)),
+    ]),
+  ) + "\n"
+}
+
+/// Pi `steer` frame (`pi.ts:258`, uses `"message"` field).
+pub fn encode_pi_steer(seq : Int, text : String) -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str("steer:" + seq.to_string())),
+      ("type", json_str("steer")),
+      ("message", json_str(text)),
+    ]),
+  ) + "\n"
+}
+
+/// Pi `abort` cancel frame (`pi.ts:264`).
+pub fn encode_pi_cancel(seq : Int) -> String {
+  json_stringify(
+    json_obj([
+      ("id", json_str("abort:" + seq.to_string())),
+      ("type", json_str("abort")),
+    ]),
+  ) + "\n"
+}
+
+/// Pi `extension_ui_response` cancellation frame for blocking extension dialogs (`pi.ts:241`).
+pub fn encode_pi_dialog_cancel(raw_id : base_codec::Json) -> String {
+  json_stringify(
+    json_obj([
+      ("type", json_str("extension_ui_response")),
+      ("id", raw_id),
+      ("cancelled", json_bool(true)),
+    ]),
+  ) + "\n"
+}
+
+// ---------------------------------------------------------------------------
+// Wire-protocol failure & turn-outcome classifiers
+// ---------------------------------------------------------------------------
+
+/// Cursor & Copilot failure classification (`cursor.ts:101`).
+pub fn cursor_classify_failure(code : String, text : String) -> FailureReason {
+  failure_of(code + " " + text, FailureWords::empty())
+}
+
+/// Cursor & Copilot `ev: "end"` outcome mapping (`cursor.ts:104-109`).
+pub fn cursor_outcome_from_end(end_obj : base_codec::Json) -> TurnOutcome {
+  let status = match json_get_str(end_obj, "status") {
+    Some(s) => s
+    None => ""
+  }
+  if status == "cancelled" {
+    return TurnOutcome::Aborted
+  }
+  if status == "finished" {
+    return TurnOutcome::Completed
+  }
+  let (code, msg) = match json_get_field(end_obj, "error") {
+    Some(err_v) => {
+      let c = match json_get_str(err_v, "code") {
+        Some(s) => s
+        None => ""
+      }
+      let m = match json_get_str(err_v, "message") {
+        Some(s) => if s != "" { s } else { "the run ended " + (if status != "" { status } else { "without saying how" }) }
+        None => "the run ended " + (if status != "" { status } else { "without saying how" })
+      }
+      (c, m)
+    }
+    None => ("", "the run ended " + (if status != "" { status } else { "without saying how" }))
+  }
+  TurnOutcome::Failed(cursor_classify_failure(code, msg), msg)
+}
+
+/// DeepSeek Harness failure classification (`dsh.ts:168-169`).
+pub fn dsh_classify_failure(code : String, text : String) -> FailureReason {
+  let words = FailureWords::{
+    auth_codes: ["auth", "missing_credential", "invalid_credential"],
+    auth: [],
+    limit_codes: [],
+    limit: ["insufficient balance"],
+  }
+  failure_of(code + " " + text, words)
+}
+
+/// DeepSeek Harness `turn/end` `reason` outcome mapping (`dsh.ts:172-181`).
+pub fn dsh_outcome_from_reason(reason : base_codec::Json) -> TurnOutcome {
+  let kind = match json_get_str(reason, "kind") {
+    Some(s) => s
+    None => ""
+  }
+  if kind == "aborted" {
+    return TurnOutcome::Aborted
+  }
+  if kind == "error" {
+    let err_v = match json_get_field(reason, "error") {
+      Some(e) => e
+      None => json_obj([])
+    }
+    let code = match json_get_str(err_v, "code") {
+      Some(s) => s
+      None => ""
+    }
+    let msg = match json_get_str(err_v, "message") {
+      Some(s) => s
+      None => json_stringify(err_v)
+    }
+    return TurnOutcome::Failed(dsh_classify_failure(code, msg), msg)
+  }
+  TurnOutcome::Completed
+}
+
+/// Pi failure classification (`parse_pi::classify_failure`).
+pub fn pi_classify_failure(text : String) -> FailureReason {
+  failure_of(text, FailureWords::empty())
+}
+
+/// Pi `agent_settled` outcome mapping (`parse_pi::outcome_of`).
+pub fn pi_outcome_from_settled(aborted : Bool, error_opt : Option[String]) -> TurnOutcome {
+  if aborted {
+    return TurnOutcome::Aborted
+  }
+  match error_opt {
+    Some(e) => TurnOutcome::Failed(pi_classify_failure(e), e)
+    None => TurnOutcome::Completed
+  }
+}
+
+/// Bridge/RPC open handshake deadline (`own-process.ts` `ANSWER_MS = 120_000`).
+pub let BRIDGE_OPEN_TIMEOUT_MS : Int64 = 120000L
+
+/// TS-aligned timeout message when a bridge/RPC runtime does not answer `open`/`get_state` in time.
+pub fn bridge_open_timeout_message(kind : RuntimeKind) -> String {
+  match kind {
+    RuntimeKind::Cursor => "Cursor's SDK did not open the agent in time"
+    RuntimeKind::Copilot => "Copilot's SDK did not open the session in time"
+    RuntimeKind::Dsh => "dsh did not open the session (its driver plugin did not load, or the station's tools never answered its MCP client?)"
+    RuntimeKind::Pi => "Pi did not answer (it could not start, or it is older than 1.0?)"
+    _ => "runtime did not open the session in time"
+  }
+}
+
+/// 1:1 aligned with `station/src/sessions/actor.ts` `isNonSessionOpenError`:
+/// Returns true when opening a session failed for a non-conversation cause (timeout,
+/// missing binary/SDK, unmounted station tools, not signed in, network/auth/refused/
+/// blocked/rate_limit/overloaded), so the persisted `runtime_session_id` MUST NOT be cleared.
+pub fn is_non_session_open_error(err_msg : String) -> Bool {
+  let lower = ascii_lower(err_msg)
+  if str_contains(lower, "timed out")
+  || str_contains(lower, "did not start within")
+  || str_contains(lower, "did not open the agent in time")
+  || str_contains(lower, "did not open the session in time")
+  || str_contains(lower, "did not open the session")
+  || str_contains(lower, "did not answer")
+  || str_contains(lower, "not installed")
+  || str_contains(lower, "not signed in")
+  || str_contains(lower, "mount station tools")
+  || str_contains(lower, "cannot borrow")
+  || str_contains(lower, "stopped while borrowing") {
+    return true
+  }
+  match failure_of(err_msg, FailureWords::empty()) {
+    FailureReason::Network
+    | FailureReason::Auth
+    | FailureReason::Refused
+    | FailureReason::Blocked
+    | FailureReason::RateLimit
+    | FailureReason::Overloaded => true
+    _ => false
+  }
+}
+
+/// System note prepended to a prompt when a broken runtime session could not be resumed
+/// and the station started a fresh runtime session instead (`actor.ts:580`).
+pub fn resume_lost_notice(session_key : String) -> String {
+  "[system notice] The previous runtime session for " +
+  session_key +
+  " could not be resumed, so a fresh session was started. Read recent chat history with chat_history if needed."
+}

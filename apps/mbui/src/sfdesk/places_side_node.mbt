@@ -33,10 +33,19 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
     // theirs)
     let lines = fn() -> Array[PlaceLine] {
       let out = []
-      let listed = stations_listed(src, w)
+      // Display this machine's station first (matching small-screen `stations_list.mbt`) without changing
+      // `stations_listed`'s core order used by `place_route_first` and `place_reads`.
+      let raw = stations_listed(src, w)
+      let here_st = raw.filter(fn(st) { @settings.is_this_machine(Some(st)) })
+      let listed = if here_st.length() == 0 {
+        raw
+      } else {
+        here_st + raw.filter(fn(st) { !@settings.is_this_machine(Some(st)) })
+      }
       let rigs = @settings.rigs_listed(core, here())
       for i, st in listed {
-        out.push({ key: "s/" + text(Some(st), "station"), data: Some(st), more: i + 1 < listed.length() })
+        let prefix = if @settings.is_this_machine(Some(st)) { "m/" } else { "s/" }
+        out.push({ key: prefix + text(Some(st), "station"), data: Some(st), more: i + 1 < listed.length() })
       }
       if rigs.length() > 0 {
         out.push({ key: "rh", data: None, more: false })
@@ -78,18 +87,32 @@ fn stations_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
         @sf.list_heading_node(line, fn() { @sf.t("web-pages.devices.title") }, list_at)
       } else if made_as == 4 {
         @sf.list_heading_node(line, fn() { @sf.t("web-pages.rigs.mode.tasks") }, list_at)
-      } else if made_as == 1 {
+      } else if made_as == 1 || made_as == 5 {
+        let online = fn() { flag(data(), "online") }
+        let ink = fn() { if online() { @sf.theme().p.text } else { @sf.theme().p.muted } }
+        let is_local = made_as == 5
         @sf.nav_item_node(
           line,
           list_at,
           fn() { lit(address()) },
           fn() { text(data(), "name") },
           fn(_) { pick(address()) },
-          fn(m) { @sfbase.station_mark_at_node(m, address, fn() { text(data(), "emoji") }, fn() { text(data(), "icon") }, Row) },
-          fn(t) { @sf.nav_title_node(t, fn() { text(data(), "name") }) },
-          end=fn(e) { @sfpages.station_state_node(e, data) },
-          lines=fn(ls) { @sfpages.station_figures_node(ls, src, data, apart=true) },
-          keep_lines=2,
+          fn(m) { @sfbase.station_mark_at_node(m, address, fn() { text(data(), "emoji") }, fn() { text(data(), "icon") }, Row, words=ink) },
+          fn(t) {
+            if is_local {
+              @sf.nav_title_node(
+                t,
+                fn() { text(data(), "name") },
+                away=fn() { !online() },
+                after=fn(a) { @sf.row_tag_node(a, fn() { @sf.t("web-pages.stations.thisMachine") }) },
+              )
+            } else {
+              @sf.nav_title_node(t, fn() { text(data(), "name") }, away=fn() { !online() })
+            }
+          },
+          end=fn(e) { @sfpages.station_side_state_node(e, data) },
+          lines=fn(ls) { @sfpages.station_side_line_node(ls, src, data) },
+          keep_lines=1,
           more~,
         )
       } else if made_as == 2 {
@@ -150,7 +173,8 @@ priv struct PlaceLine {
 /// kind and machine logins offered.
 fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () -> SideAt) -> Unit {
   place_side_node(s, src, tips, at, "profiles", band_add=false, fn(q, core, w, here, list_at, action) {
-    let topic = fn() { src.topic("profiles", { "scope": Json::string(w.id) }).get().value }
+    let topic_state = fn() { src.topic("profiles", { "scope": Json::string(w.id) }).get() }
+    let topic = fn() { topic_state().value }
     let sorting_keys : @signals.Signal[Bool] = @signals.signal(false)
     let key_order : @signals.Signal[Array[String]?] = @signals.signal(None)
     let raw_list = fn() { items(topic(), "items") }
@@ -164,7 +188,18 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
       }
       out
     }
-    let manages = fn() { flag(topic(), "manages") }
+    // `profiles` strips `manages` from its `last_said` SWR cache (PR-B2s); while waiting on the live
+    // response after waking a parked sidebar, fall back to the confirmed live workspace role so
+    // 「批量管理」 never drops out for a frame and shifts the account list, without ever reading a
+    // stale kept workspace copy.
+    let manages = fn() {
+      let ts = topic_state()
+      if ts.kept() {
+        @settings.workspace_view(core, here()).version >= 0 && @settings.manager_of(core, here()) == Some(true)
+      } else {
+        flag(ts.value, "manages")
+      }
+    }
     let can_sort_keys = fn() { manages() && key_keys().length() >= 2 }
     let move_key = fn(from : Int, to : Int) {
       let ks = @signals.untracked(key_keys)
@@ -196,67 +231,46 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
         (o.0, o.1.filter(fn(l) { flag(Some(l), "offered") && text(field(Some(l), "quota"), "state") != "blocked" }))
       })
     }
-    // (the room the allowance of each kind of account that needs the most on one line takes, a vendor's, a profile's or
-    // an offered login's, so that every row of a kind takes one way (nav_quota_chips_node); narrowed to only the quota
-    // fields that affect chip width so unrelated profile updates (usedCount, checkText, state, name, planText, where,
-    // usable) do not re-measure text across all accounts. The user, 2026-11-13: 「按账号类型来搞，不要所有全用同一种」「相同
-    // 供应商的账号用同一种就行」)
-    let quota_windows_key = fn(quota : Json?) -> Array[(String, String, String, Int, String)] {
-      if !@sfbase.has_quota(quota) {
-        return []
-      }
-      items(quota, "windows").map(fn(win) {
-        let wv = Some(win)
-        let left = match field(wv, "left") {
-          Some(Number(x, ..)) => {
-            let n = x.to_int()
-            if n < 0 { 0 } else if n > 100 { 100 } else { n }
+    // Per-provider-group aligned quota column layout (`QuotaCompactGroup`, matching small-screen `profiles_list.mbt`):
+    // computed once at sidebar level with digits normalized to `'8'` and shared text-measurement caching so
+    // same-digit-width refreshes (e.g. `48% -> 47%`) produce an equal map and trigger zero row fanout or reflow.
+    let quota_groups = @signals.computed(
+      fn(_) {
+        let by_quotas : Map[String, Array[Json?]] = Map([])
+        let put = fn(k : String, quota : Json?) {
+          if !@sfbase.has_quota(quota) {
+            return
           }
-          _ => 0
+          match by_quotas.get(k) {
+            Some(arr) => arr.push(quota)
+            None => by_quotas[k] = [quota]
+          }
         }
-        (text(wv, "label"), text(wv, "scope"), text(wv, "mark"), left, text(wv, "refillShort"))
-      })
+        for e in list() {
+          put(profile_kind(Some(e)), field(field(Some(e), "profile"), "quota"))
+        }
+        for o in offered() {
+          for l in o.1 {
+            put(offer_kind(Some(l)), field(Some(l), "quota"))
+          }
+        }
+        let out : Map[String, @sfbase.QuotaCompactGroup] = Map([])
+        for k, qs in by_quotas {
+          out[k] = @sfbase.quota_compact_group(q, qs, tight=true)
+        }
+        out
+      },
+      same=fn(a, b) { a == b },
+    )
+    let group_of = fn(kind : String) {
+      quota_groups.get().get(kind).unwrap_or(@sfbase.QuotaCompactGroup::empty())
     }
-    let quota_inputs = @signals.computed(fn(_) {
-      let out : Array[(String, Array[(String, String, String, Int, String)])] = []
-      for e in list() {
-        let ws = quota_windows_key(field(field(Some(e), "profile"), "quota"))
-        if !ws.is_empty() {
-          out.push((profile_kind(Some(e)), ws))
-        }
-      }
-      for o in offered() {
-        for l in o.1 {
-          let ws = quota_windows_key(field(Some(l), "quota"))
-          if !ws.is_empty() {
-            out.push((offer_kind(Some(l)), ws))
-          }
-        }
-      }
-      out
-    })
-    let room_cache = QuotaRoomCache::new()
-    let widths = @signals.computed(fn(_) {
-      room_cache.sync_env(@sf.theme().dark, q.words_scale(), q.words_redone(), @ui.tree_theme().tabular)
-      let by : Map[String, (Double, Array[Double])] = Map([])
-      for item in quota_inputs.get() {
-        let (k, ws) = item
-        let room = room_cache.room_of(q, ws)
-        match by.get(k) {
-          Some((most, _)) if most >= room.0 => ()
-          _ => by[k] = room
-        }
-      }
-      by
-    })
-    let widest = fn(kind : String) { fn() { widths.get().get(kind).unwrap_or((0.0, [])) } }
     let quota_room_w = profiles_side_quota_room_w(fn() { at().laid_w }, list_at)
     // Three-tier order: 1. Collection (ov, sh), 2. Add action (add), 3. Individual accounts + machine logins.
     let lines = fn() -> Array[PlaceLine] {
       let out = []
-      let t = topic()
       let all = list()
-      let manages = flag(t, "manages")
+      let manages = manages()
       if all.length() > 0 {
         out.push({ key: "ov", data: None, more: manages })
         if manages {
@@ -429,7 +443,7 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
           data,
           more,
           lit,
-          widest,
+          group_of,
           quota_room_w,
           is_key_shape=made_as == 8,
           sorting_keys=fn() { sorting_keys.get() },
@@ -438,7 +452,7 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
           move_key~,
         )
       } else {
-        machine_side_row_node(line, src, core, here, tips, list_at, data, more, widest, quota_room_w)
+        machine_side_row_node(line, src, core, here, tips, list_at, data, more, group_of, quota_room_w)
       }
     })
   })
@@ -454,6 +468,8 @@ fn stations_line_shape(key : String) -> Int {
     4
   } else if key.has_prefix("s/") {
     1
+  } else if key.has_prefix("m/") {
+    5
   } else if key.has_prefix("r/") {
     2
   } else {
@@ -548,8 +564,8 @@ fn profiles_overview_label() -> String {
 }
 
 ///|
-/// Which kind of account a profile's entry `e` is, for the room its allowance takes (nav_quota_chips_node): its group,
-/// a key's its provider (else its kind).
+/// Which kind of account a profile's entry `e` is, for provider-group quota alignment (`nav_quota_compact_node`):
+/// its group, a key's its provider (else its kind).
 fn profile_kind(e : Json?) -> String {
   let g = text(e, "group")
   if g != "key" {
@@ -577,98 +593,10 @@ fn offer_kind(l : Json?) -> String {
 }
 
 ///|
-/// Per-sidebar memoization cache for `nav_quota_room_node`, keyed by compact window signature and invalidated on
-/// theme/font-scale/tabular changes, capped at 256 entries so updating one account does not rebuild Json::object or
-/// re-measure text for unchanged rows.
-// hits and misses are read by profiles_side_room_w_wbtest.mbt to verify cache hits and invalidation
-#warnings("-unused_field")
-priv struct QuotaRoomCache {
-  mut env : (Bool, Double, Int, Bool)
-  entries : Map[String, (Double, Array[Double])]
-  mut hits : Int
-  mut misses : Int
-}
-
-///|
-fn QuotaRoomCache::new() -> QuotaRoomCache {
-  { env: (false, 0.0, -1, false), entries: Map([]), hits: 0, misses: 0 }
-}
-
-///|
-fn QuotaRoomCache::sync_env(self : QuotaRoomCache, dark : Bool, scale : Double, redone : Int, tabular : Bool) -> Unit {
-  let next = (dark, scale, redone, tabular)
-  if self.env != next {
-    self.env = next
-    self.entries.clear()
-  }
-}
-
-///|
-fn QuotaRoomCache::room_of(
-  self : QuotaRoomCache,
-  q : @view.View,
-  ws : Array[(String, String, String, Int, String)],
-) -> (Double, Array[Double]) {
-  let ck = quota_windows_cache_key(ws)
-  match self.entries.get(ck) {
-    Some(cached) => {
-      self.hits += 1
-      cached
-    }
-    None => {
-      self.misses += 1
-      let wins = ws.map(fn(win) {
-        Json::object({
-          "label": Json::string(win.0),
-          "scope": Json::string(win.1),
-          "mark": Json::string(win.2),
-          "left": Json::number(win.3.to_double()),
-          "refillShort": Json::string(win.4),
-        })
-      })
-      let qj : Json = Json::object({ "state": Json::string("ok"), "windows": Json::array(wins) })
-      let measured = @sfbase.nav_quota_room_node(q, Some(qj))
-      if self.entries.length() >= 256 {
-        self.entries.clear()
-      }
-      self.entries[ck] = measured
-      measured
-    }
-  }
-}
-
-///|
-/// Compact injective cache key for a sidebar account's quota windows so unchanged rows skip Json::object construction
-/// and repeated nav_quota_room_node text measurement when another account's quota updates.
-fn quota_windows_cache_key(ws : Array[(String, String, String, Int, String)]) -> String {
-  let sb = StringBuilder()
-  for win in ws {
-    sb.write_string(win.0.length().to_string())
-    sb.write_char(':')
-    sb.write_string(win.0)
-    sb.write_char('|')
-    sb.write_string(win.1.length().to_string())
-    sb.write_char(':')
-    sb.write_string(win.1)
-    sb.write_char('|')
-    sb.write_string(win.2.length().to_string())
-    sb.write_char(':')
-    sb.write_string(win.2)
-    sb.write_char('|')
-    sb.write_string(win.3.to_string())
-    sb.write_char('|')
-    sb.write_string(win.4.length().to_string())
-    sb.write_char(':')
-    sb.write_string(win.4)
-    sb.write_char(';')
-  }
-  sb.to_string()
-}
-
-///|
-/// The inner width available to `nav_quota_chips_node` inside a row of `profiles_side_node`, derived from the sidebar's
-/// `laid_w()` without reading `at()` during tree construction: `from` (+side_into_rail) and `back` (-side_into_rail)
-/// cancel out, leaving `side_list` (`band_in` per side) and `list_row_in(list_at)` (`band_pad_in(list_at)` per side).
+/// The inner width available to `nav_quota_compact_node` inside a row of `profiles_side_node`, derived from the
+/// sidebar's `laid_w()` without reading `at()` during tree construction: `from` (+side_into_rail) and `back`
+/// (-side_into_rail) cancel out, leaving `side_list` (`band_in` per side) and `list_row_in(list_at)`
+/// (`band_pad_in(list_at)` per side).
 fn profiles_side_quota_room_w(laid_w : () -> Double, list_at : @sf.ListAt) -> () -> Double {
   fn() {
     let w = laid_w() - 2.0 * @sf.theme().chat_list.band_in - 2.0 * @sf.band_pad_in(list_at)
@@ -679,8 +607,9 @@ fn profiles_side_quota_room_w(laid_w : () -> Double, list_at : @sf.ListAt) -> ()
 ///|
 /// An account's row in the profiles' sidebar (profiles_side_node's), as `e()` says it now: its provider's logo, its
 /// name (faint where it cannot be used); what is wrong in its tone, else a balance or why its allowance is not said; its
-/// allowance's chips across its foot where it has windows. Pressed, its page in the pane once what it shows is answered,
-/// the pane as it was meanwhile, what it asked handed to that page (sfbase's account_open.mbt).
+/// allowance's group-aligned micro-capsules across its foot where it has windows. Pressed, its page in the pane once
+/// what it shows is answered, the pane as it was meanwhile, what it asked handed to that page (sfbase's
+/// account_open.mbt).
 fn profile_side_row_node(
   line : @view.View,
   src : Source,
@@ -690,7 +619,7 @@ fn profile_side_row_node(
   e : () -> Json?,
   more : () -> Bool,
   lit : (String) -> Bool,
-  widest : (String) -> () -> (Double, Array[Double]),
+  group_of : (String) -> @sfbase.QuotaCompactGroup,
   room_w : () -> Double,
   is_key_shape? : Bool = false,
   sorting_keys~ : () -> Bool,
@@ -751,9 +680,9 @@ fn profile_side_row_node(
     }
   })
   let kind = held(fn() { profile_kind(e()) })
-  // (the room its kind's widest allowance takes, told on only as that comes out otherwise: another kind's changing
-  // runs nothing of this row's)
-  let widest_c = @signals.computed(fn(_) { widest(kind())() })
+  // (its provider group's compact quota column layout, told on only as that changes: another group's or same-digit-width
+  // refresh runs nothing of this row's)
+  let quota_grp_c = @signals.computed(fn(_) { group_of(kind()) }, same=fn(a, b) { a == b })
   let logo_c = @signals.computed(fn(_) {
     (text(p(), "runtime"), text(field(p(), "access"), "kind"), text(p(), "providerMark"))
   })
@@ -775,10 +704,10 @@ fn profile_side_row_node(
     })
   }
   let row_lines = fn(ls : @view.View) {
-    ls.show(fn() { trouble() != "" }, fn(k) {
+    ls.show(at_once=true, fn() { trouble() != "" }, fn(k) {
       @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, trouble, look=fn() { trouble_ink(tone()) }) })
     })
-    ls.show(fn() { sub_line() != "" }, fn(k) {
+    ls.show(at_once=true, fn() { sub_line() != "" }, fn(k) {
       @sf.list_row_line_node(k, fn(r) { @sf.nav_meta_node(r, sub_line) })
     })
   }
@@ -798,7 +727,7 @@ fn profile_side_row_node(
       },
       lines=row_lines,
       more~,
-      foot=fn(f) { @sfbase.nav_quota_chips_node(f, quota, list_at, fn() { widest_c.get() }, tips~, room_w~) },
+      foot=fn(f) { @sfbase.nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips~) },
       foot_on=windows,
       foot_capsule=@sf.fill_chip_small_h,
     )
@@ -890,7 +819,7 @@ fn profile_side_row_node(
     roomy=sorting_this,
     lines=row_lines,
     more~,
-    foot=fn(f) { @sfbase.nav_quota_chips_node(f, quota, list_at, fn() { widest_c.get() }, tips~, room_w~) },
+    foot=fn(f) { @sfbase.nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips~) },
     foot_on=windows,
     foot_capsule=@sf.fill_chip_small_h,
     on_menu=fn(m) {
@@ -931,7 +860,7 @@ fn machine_side_row_node(
   list_at : @sf.ListAt,
   row : () -> Json?,
   more : () -> Bool,
-  widest : (String) -> () -> (Double, Array[Double]),
+  group_of : (String) -> @sfbase.QuotaCompactGroup,
   room_w : () -> Double,
 ) -> Unit {
   let l = fn() { field(row(), "login") }
@@ -943,8 +872,8 @@ fn machine_side_row_node(
   let windows = fn() { windows_c.get() }
   let kind_c = @signals.computed(fn(_) { offer_kind(l()) })
   let kind = fn() { kind_c.get() }
-  // (the room its kind's widest allowance takes, told on only as that comes out otherwise)
-  let widest_c = @signals.computed(fn(_) { widest(kind())() })
+  // (its provider group's compact quota column layout, told on only as that changes)
+  let quota_grp_c = @signals.computed(fn(_) { group_of(kind()) }, same=fn(a, b) { a == b })
   let label = fn() { @settings.runtime_label(text(l(), "runtime")) }
   let plan_c = @signals.computed(fn(_) { text(l(), "planText") })
   let plan = fn() { plan_c.get() }
@@ -982,7 +911,7 @@ fn machine_side_row_node(
         })
       },
       more~,
-      foot=fn(f) { @sfbase.nav_quota_chips_node(f, quota, list_at, fn() { widest_c.get() }, tips~, room_w~) },
+      foot=fn(f) { @sfbase.nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips~) },
       foot_on=windows,
       foot_capsule=@sf.fill_chip_small_h,
     )
@@ -1023,21 +952,20 @@ fn place_side_node(
     }
     side_top_node(q, fn() { at().brand })
     let show_add = fn() { band_add && action() is Some(_) }
-    // the band (NavAction): 添加 where `band_add` is on and the viewer may add one, the update at its end where one is
-    // offered; on the floating tape (`list_at is Tape`), keep the band's top clearance so the first row stays clear of
-    // the 42pt top-right corner
-    q.show(fn() { show_add() || update_shown() || list_at is Tape }, fn(band) {
-      // (on the tape, as the settings' band: in the panel's top corner, its row kept off that corner by the update's
-      // room, which the update's round key, where one is offered, is concentric with)
+    let band_update = fn() { @sf.native_on() && update_shown() }
+    // the band (NavAction): 添加 where `band_add` is on and the viewer may add one (updates live in the rail, and in
+    // the band only when `native_on` hides the rail); on the floating tape (`list_at is Tape`), keep the band's top
+    // clearance so the first row stays clear of the 42pt top-right corner
+    q.show(fn() { show_add() || band_update() || list_at is Tape }, fn(band) {
       let tape = list_at is Tape
       @sf.style_node(band, fn() { if tape { band_new_tape(at=band_at()) } else { update_band(at=band_at()) } })
       band.box(fn(main) {
         @sf.style_node(main, fn() { side_full }, in_row=true)
         if tape {
           // Keep the band's inner height equal to band_row_h() when no add row is shown (e.g. Profiles), so the
-          // concentric 32pt update key stays aligned with the 42pt tape corner on touch (38pt row) and mouse (32pt row).
+          // top corner clearance stays aligned with the 42pt tape corner on touch (38pt row) and mouse (32pt row).
           main.min_height(By(fn() { if !show_add() { Some(band_row_h()) } else { None } })) |> ignore
-          main.margin(By(fn() { (0.0, 0.0, if update_shown() { 0.0 } else { update_key_side }, 0.0) })) |> ignore
+          main.margin(By(fn() { (0.0, 0.0, if band_update() { 0.0 } else { update_key_side }, 0.0) })) |> ignore
         }
         main.show(show_add, fn(o) {
           // (what it puts up beside the row pressed: the row's box)
@@ -1054,7 +982,7 @@ fn place_side_node(
         })
       })
       |> ignore
-      band.show(update_shown, fn(u) {
+      band.show(band_update, fn(u) {
         @sf.update_key_node(
           u,
           tips,

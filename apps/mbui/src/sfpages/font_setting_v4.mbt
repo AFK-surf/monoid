@@ -357,7 +357,10 @@ fn font_slot_trigger_node(
   let a11y_label = fn() {
     let role = @sf.t("web-pages.appearance.fonts." + role_key)
     let script = script_label()
-    if @sf.language() == "en" { role + " " + script } else { role + script }
+    match @sf.language() {
+      "zh" | "zh-TW" | "ja" => role + script
+      _ => role + " " + script
+    }
   }
   let is_open = fn() { fonts_picker_owner.get() == ctx.me && font_picker_open.get() == slot_idx }
   parent.box(fn(wrap) {

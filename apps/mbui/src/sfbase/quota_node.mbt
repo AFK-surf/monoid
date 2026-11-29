@@ -768,18 +768,24 @@ fn quota_compact_tabular_sample(s : String) -> String {
 
 ///|
 /// Measure a provider group's compact quota column layout in node `v`'s tree, reactive to theme,
-/// `words_scale()`, and language (`W -> 周`, `M -> 月` in Chinese). Reuses `nav_quota_chip_w(v)` so
-/// every `@sf.fill_chip_node(small=true)` micro-capsule fits its group-shared column width with 0
-/// reflow on normal percentage/countdown refreshes (digits normalized to `'8'`).
-pub fn quota_compact_group(v : @view.View, quotas : Array[Json?]) -> QuotaCompactGroup {
+/// `words_scale()`, `words_redone()`, `tabular`, and language (`W -> 周`, `M -> 月` in Chinese). Reuses
+/// `nav_quota_chip_w(v)` with ASCII digits normalized to `'8'` so same-digit-width percentage/countdown refreshes
+/// (`48% -> 47%`, `42m -> 41m`) cause 0 group-wide reflow; width-class changes (`100% -> 99%`, `10% -> 9%`,
+/// `1h -> 59m`, or entering/exiting refill) recompute group widths. When `tight` is true and tabular figures are
+/// active (wide sidebar), omits the extra 1pt slack since `nav_quota_chip_w` already rounds up via `.ceil()`,
+/// keeping 3 aligned Claude columns on one line at the default 240pt/248pt sidebar width.
+pub fn quota_compact_group(v : @view.View, quotas : Array[Json?], tight? : Bool = false) -> QuotaCompactGroup {
   let _ = @sf.theme()
   let _ = v.words_scale()
+  let _ = v.words_redone()
+  let tabular = @ui.tree_theme().tabular
   let _ = @sf.language()
   let chip = nav_quota_chip_w(v)
+  let slack = if tight && tabular { 0.0 } else { 1.0 }
   let slot_w = fn(mark : String, w : Json?) -> Double {
     let shown = quota_compact_mark_text(mark)
     let fig = quota_compact_tabular_sample(quota_figure(w))
-    chip(shown, fig, quota_is_refill(w)) + 1.0
+    chip(shown, fig, quota_is_refill(w)) + slack
   }
   let non_pool_seen : Array[String] = []
   let pool_seen : Array[String] = []
@@ -1017,14 +1023,13 @@ pub fn quota_compact_node(
 /// Localize compact window short marks (`W` -> `周`, `M` -> `月` in Chinese; keep `W`/`M` in English,
 /// and keep `5h`, `7d`, model names, etc. unchanged).
 fn quota_compact_mark_text(mark : String) -> String {
-  if @sf.language() == "zh" {
-    match mark {
-      "W" => "周"
-      "M" => "月"
-      _ => mark
-    }
-  } else {
-    mark
+  match (@sf.language(), mark) {
+    ("zh", "W") => "周"
+    ("zh-TW" | "ja", "W") => "週"
+    ("ko", "W") => "주"
+    ("zh" | "zh-TW" | "ja", "M") => "月"
+    ("ko", "M") => "월"
+    _ => mark
   }
 }
 
@@ -1088,8 +1093,89 @@ pub fn quota_is_pooled(q : Json?) -> Bool {
 }
 
 ///|
+/// Render group-aligned compact quota micro-capsules inside row `r`: non-negative keys (`i`) mount a fill chip
+/// directly without an extra `pick` wrapper; negative keys (`-(i + 1)`) render an equal-width empty placeholder when
+/// a leading/middle column is absent on this row. Shared by `quota_table_chips_node` and `nav_quota_compact_node`.
+fn quota_aligned_chips_node(
+  r : @view.View,
+  aligned : () -> Array[(String, Json?)],
+  col_widths : () -> Array[Double],
+  mark_of : (Json?) -> String,
+  tips? : @sf.TipLayer,
+  tips_within? : Bool = false,
+  in_place? : Bool = false,
+  at_once? : Bool = false,
+  with_says? : Bool = false,
+) -> Unit {
+  let slot_keys = fn() {
+    let al = aligned()
+    let out : Array[Int] = Array(capacity=al.length())
+    for i, s in al {
+      out.push(if s.1 is Some(_) { i } else { -(i + 1) })
+    }
+    out
+  }
+  r.each(slot_keys, fn(k) { k }, at_once~, fn(c, k_sig) {
+    let k = k_sig.untracked()
+    if k >= 0 {
+      let held = @signals.computed(fn(_) { aligned().get(k).bind(fn(s) { s.1 }) }, same=fn(a, b) { a == b })
+      let w = fn() { held.get() }
+      let col_w = fn() { col_widths().get(k).unwrap_or(0.0) }
+      let chip = @sf.fill_chip_node(
+        c,
+        fn() { @sf.chip_left(w()) },
+        fn() { @sf.chip_str(w(), "level") },
+        fn() { quota_compact_mark_text(mark_of(w())) },
+        fn() { quota_figure(w()) },
+        small=true,
+        label_muted=true,
+        refill=fn() { quota_is_refill(w()) },
+        said=fn() { quota_said(w()) },
+        tips?,
+        tips_within~,
+        in_place~,
+      )
+      chip.shrink(Is(0.0)) |> ignore
+      if with_says {
+        chip.sets_together(
+          fn() {
+            let cw = col_w()
+            let lbl = match w() {
+              Some(_) => Some(quota_said(w()))
+              None => None
+            }
+            (cw, lbl)
+          },
+          fn(pair) {
+            chip.min_width(Is(if pair.0 > 0.0 { Some(pair.0) } else { None })) |> ignore
+            chip.says(Is(pair.1.map(fn(s) { @view.said(Image, label=s) }))) |> ignore
+          },
+        )
+        |> ignore
+      } else {
+        chip.min_width(By(fn() {
+          let cw = col_w()
+          if cw > 0.0 { Some(cw) } else { None }
+        }))
+        |> ignore
+      }
+    } else {
+      let idx = -(k + 1)
+      let col_w = fn() { col_widths().get(idx).unwrap_or(0.0) }
+      c
+      .min_width(By(fn() {
+        let cw = col_w()
+        if cw > 0.0 { Some(cw) } else { None }
+      }))
+      .shrink(Is(0.0))
+      |> ignore
+    }
+  })
+}
+
+///|
 /// Compact quota chips for table cells and narrow batch-manage rows: renders every window as a `small=true`
-/// `fill_chip_node` (matching the sidebar's `nav_quota_chips_node`), wrapping cleanly when space is tight and
+/// `fill_chip_node` (matching the sidebar's `nav_quota_compact_node`), wrapping cleanly when space is tight and
 /// rendering multi-pool allowances (such as Google subscriptions) with aligned pool-name columns. When `group` is
 /// provided, slots align vertically across sibling rows in the same provider group via `QuotaCompactGroup` and
 /// localize `W`/`M` to `周`/`月` in Chinese. Uses zero per-row `by_room` passes.
@@ -1125,53 +1211,7 @@ pub fn quota_table_chips_node(
     col_widths : () -> Array[Double],
     mark_of : (Json?) -> String,
   ) {
-    // Non-negative keys (`i`) mount a real fill chip directly without an extra `pick` wrapper; negative keys
-    // (`-(i + 1)`) render an equal-width empty placeholder when a leading/middle column is absent on this row.
-    let slot_keys = fn() {
-      let al = aligned()
-      let out : Array[Int] = Array(capacity=al.length())
-      for i, s in al {
-        out.push(if s.1 is Some(_) { i } else { -(i + 1) })
-      }
-      out
-    }
-    r.each(slot_keys, fn(k) { k }, fn(c, k_sig) {
-      let k = k_sig.untracked()
-      if k >= 0 {
-        let held = @signals.computed(fn(_) { aligned().get(k).bind(fn(s) { s.1 }) }, same=fn(a, b) { a == b })
-        let w = fn() { held.get() }
-        let col_w = fn() { col_widths().get(k).unwrap_or(0.0) }
-        let chip = @sf.fill_chip_node(
-          c,
-          fn() { @sf.chip_left(w()) },
-          fn() { @sf.chip_str(w(), "level") },
-          fn() { quota_compact_mark_text(mark_of(w())) },
-          fn() { quota_figure(w()) },
-          small=true,
-          label_muted=true,
-          refill=fn() { quota_is_refill(w()) },
-          said=fn() { quota_said(w()) },
-          tips?,
-        )
-        chip
-        .min_width(By(fn() {
-          let cw = col_w()
-          if cw > 0.0 { Some(cw) } else { None }
-        }))
-        .shrink(Is(0.0))
-        |> ignore
-      } else {
-        let idx = -(k + 1)
-        let col_w = fn() { col_widths().get(idx).unwrap_or(0.0) }
-        c
-        .min_width(By(fn() {
-          let cw = col_w()
-          if cw > 0.0 { Some(cw) } else { None }
-        }))
-        .shrink(Is(0.0))
-        |> ignore
-      }
-    })
+    quota_aligned_chips_node(r, aligned, col_widths, mark_of, tips?)
   }
   parent.show(at_once=true, fn() { has_quota(q()) }, fn(x) {
     let windows_sig = @signals.computed(fn(_) {
@@ -1254,5 +1294,184 @@ pub fn quota_table_chips_node(
         |> ignore
       }
     })
+  })
+}
+
+///|
+/// Group-aligned compact quota micro-capsules for sidebar rows (`nav_item_node` foot in `places_side_node.mbt`):
+/// matches small-screen `quota_compact_node` column alignment (`QuotaCompactGroup`, equal-width slots per provider
+/// group, empty placeholders when leading/intermediate columns are absent, localized `周`/`月` marks in Chinese,
+/// full screen-reader `says()`, and 0 group-wide reflow on same-digit-width percentage/countdown refreshes) while
+/// preserving sidebar concentric corner geometry (`inset`, `band_pad_in(at)`, right `clear`, and multi-line `pad_y`)
+/// without per-row `View::by_room`.
+#callsite(autofill(loc))
+pub fn nav_quota_compact_node(
+  parent : @view.View,
+  q : () -> Json?,
+  at : @sf.ListAt,
+  group : () -> QuotaCompactGroup,
+  room_w : () -> Double,
+  tips? : @sf.TipLayer,
+  loc~ : SourceLoc,
+) -> Unit {
+  let side = @sf.band_pad_in(at)
+  let clear = @sf.dmax(0.0, @sf.row_corner - side)
+  let gap = @ui.Space::S1.px()
+  let chip_h_of = fn(v : @view.View) {
+    let look = @ui.style_words(@sf.chip_text)
+    let scale = v.words_scale()
+    let line = if look.line < 0.0 { -look.line * @ui.sp_at(scale, look.size) } else { @ui.sp_at(scale, look.line) }
+    @sf.dmax(@sf.fill_chip_small_h, line)
+  }
+  let inset_of = fn(v : @view.View) { @ui.capsule_in(@sf.row_corner, chip_h_of(v)) }
+  let row_pb = fn() {
+    let l = @sf.theme().chat_list
+    @ui.capsule_in(@sf.row_corner, @sf.fill_chip_small_h) - (l.meta_h - @sf.fill_chip_small_h) / 2.0
+  }
+  let pad_y_top = fn(v : @view.View) { @sf.dmax(0.0, (@sf.theme().chat_list.meta_h - chip_h_of(v)) / 2.0) }
+  let pad_y_bot = fn(v : @view.View) { inset_of(v) - row_pb() }
+  let aligned_chips = fn(
+    r : @view.View,
+    aligned : () -> Array[(String, Json?)],
+    col_widths : () -> Array[Double],
+    mark_of : (Json?) -> String,
+  ) {
+    quota_aligned_chips_node(
+      r,
+      aligned,
+      col_widths,
+      mark_of,
+      tips?,
+      tips_within=true,
+      in_place=true,
+      at_once=true,
+      with_says=true,
+    )
+  }
+  let windows_sig = @signals.computed(fn(_) {
+    if !has_quota(q()) {
+      return []
+    }
+    match @sf.chip_field(q(), "windows") {
+      Some(Array(a)) => a
+      _ => []
+    }
+  })
+  let windows = fn() { windows_sig.get() }
+  let parts_sig = @signals.computed(fn(_) { quota_parts(windows()) })
+  let parts = fn() { parts_sig.get() }
+  let part = fn(k : Int) { parts().get(k).unwrap_or(("", [])) }
+  let part_keys = fn() { Array::makei(parts().length(), fn(k) { k }) }
+  let mode_sig = @signals.computed(fn(_) {
+    let ws = windows()
+    if ws.is_empty() {
+      0
+    } else if parts().iter().any(fn(p) { p.0 != "" }) {
+      2
+    } else {
+      1
+    }
+  })
+  let grp_sig = @signals.computed(fn(_) { group() }, same=fn(a, b) { a == b })
+  let grp = fn() { grp_sig.get() }
+  parent.pick(at_once=true, loc~, fn() { mode_sig.get() }, fn(b, mode) {
+    if mode == 0 {
+      return
+    }
+    // Keep right edge past `row_corner` (`clear = row_corner - side`) so a left-aligned chip row never lands
+    // inside the non-concentric bottom-right corner zone (`inset < dx < row_corner`).
+    let room = fn() { room_w() - (inset_of(b) - side) - clear }
+    if mode == 2 {
+      let label_w_sig = @signals.computed(fn(_) {
+        let _ = @sf.theme()
+        let _ = b.words_scale()
+        let g = grp().pool_label_w
+        if g > 0.0 { g } else { nav_quota_label_w(b, parts()) }
+      })
+      let label_w = fn() { label_w_sig.get() }
+      let pool_single_sig = @signals.computed(fn(_) {
+        let ws = grp().pool_col_widths
+        let mut sum = label_w() + (if label_w() > 0.0 { @ui.Space::S1_5.px() } else { 0.0 })
+        for i, cw in ws {
+          sum += cw + (if i > 0 { gap } else { 0.0 })
+        }
+        sum <= room() + 0.01
+      })
+      let single = fn() { pool_single_sig.get() }
+      b
+      .grow(Is(1.0))
+      .shrink(Is(1.0))
+      .min_width(Is(Some(0.0)))
+      .margin(By(fn() { (inset_of(b) - side, pad_y_top(b), 0.0, pad_y_bot(b)) }))
+      .padding(Is((0.0, 0.0, clear, 0.0)))
+      .gap(Is(gap))
+      |> ignore
+      b.each(part_keys, fn(k) { k }, at_once=true, fn(p, k) {
+        let k = k.untracked()
+        p
+        .width_share(Is(1.0))
+        .row(By(single))
+        .lines_up(By(fn() { if single() { Some(Middle) } else { None } }))
+        .gap(By(fn() { if single() { @ui.Space::S1_5.px() } else { @ui.Space::S0_5.px() } }))
+        |> ignore
+        p.show(at_once=true, fn() { part(k).0 != "" }, fn(l) {
+          l.width(By(fn() { if single() { Some(label_w()) } else { None } })).shrink(Is(0.0)) |> ignore
+          @sf.words_node(l, fn() { part(k).0 }, fn() { nav_quota_group }) |> ignore
+        })
+        p.box(fn(r) {
+          r
+          .row(Is(true))
+          .gap(Is(gap))
+          .lines_up(Is(Some(Middle)))
+          .grow(By(fn() { if single() { 1.0 } else { 0.0 } }))
+          .shrink(Is(1.0))
+          .min_width(Is(Some(0.0)))
+          .wraps(Is(Some(gap)))
+          |> ignore
+          let aligned_sig = @signals.computed(fn(_) {
+            let pt = part(k)
+            let cols = if pt.0 != "" { grp().pool_columns } else { [] }
+            quota_compact_aligned(pt.1, cols, fn(w) { quota_part_mark(pt.0, w) })
+          })
+          aligned_chips(
+            r,
+            fn() { aligned_sig.get() },
+            fn() { if part(k).0 != "" { grp().pool_col_widths } else { [] } },
+            fn(w) { quota_part_mark(part(k).0, w) },
+          )
+        })
+        |> ignore
+      })
+    } else {
+      let single_sig = @signals.computed(fn(_) {
+        let ws = grp().col_widths
+        let mut sum = 0.0
+        for i, cw in ws {
+          sum += cw + (if i > 0 { gap } else { 0.0 })
+        }
+        sum <= room() + 0.01
+      })
+      let single = fn() { single_sig.get() }
+      b
+      .row(Is(true))
+      .gap(Is(gap))
+      .lines_up(Is(Some(Middle)))
+      .grow(Is(1.0))
+      .shrink(Is(1.0))
+      .min_width(Is(Some(0.0)))
+      .margin(By(fn() {
+        let one_row = single() && chip_h_of(b) <= @sf.theme().chat_list.meta_h + 0.01
+        let top = if one_row { 0.0 } else { pad_y_top(b) }
+        let bot = if one_row { 0.0 } else { pad_y_bot(b) }
+        (inset_of(b) - side, top, 0.0, bot)
+      }))
+      .padding(Is((0.0, 0.0, clear, 0.0)))
+      .wraps(Is(Some(gap)))
+      |> ignore
+      let aligned_sig = @signals.computed(fn(_) {
+        quota_compact_aligned(windows(), grp().columns, quota_mark)
+      })
+      aligned_chips(b, fn() { aligned_sig.get() }, fn() { grp().col_widths }, quota_mark)
+    }
   })
 }

@@ -1412,7 +1412,7 @@ pub fn try_intercept_async_accounts_op(
     Some(p) => p
     None => return None
   }
-  let ops_lang = match lang { station_api::Lang::Zh => station_ops::Lang::Zh, station_api::Lang::En => station_ops::Lang::En }
+  let ops_lang = station_whole::api_lang_to_ops(lang)
   let raw_cfg = ctx.config_file.raw()
   let entry = match live_find_profile_by_id(raw_cfg, id) {
     Some(e) if live_profile_visible_ws(e, viewer) => e
@@ -1766,7 +1766,7 @@ pub fn try_intercept_async_admin_op(
   lang : station_api::Lang,
   idem_claim : Option[(String, String)],
 ) -> Option[Result[AsyncAdminHttpState, station_http::HttpResponse]] {
-  let ops_lang = match lang { station_api::Lang::Zh => station_ops::Lang::Zh, station_api::Lang::En => station_ops::Lang::En }
+  let ops_lang = station_whole::api_lang_to_ops(lang)
   let parse_body = fn() -> Result[base_codec::Json, station_http::HttpResponse] {
     let raw_s = body_bytes.to_string().trim()
     if raw_s.length() == 0 {
@@ -1862,7 +1862,7 @@ pub fn try_intercept_async_admin_op(
     if ov_meta.is_some() && to_opt.is_some() {
       return Some(Err(station_api::json_error(400, "station has a local OVERRIDE; remove OVERRIDE before rolling back")))
     }
-    let lang_code = match lang { station_api::Lang::Zh => "zh", station_api::Lang::En => "en" }
+    let lang_code = lang.installer_code()
     // Pre-check bundled installer BEFORE any network download (1:1 with Node `release.ts:168-169`).
     if w17e4d_bundled_installer_path(ctx.ops_fs, ctx.args.app, lang_code, ctx.sep).is_none() {
       return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.updates.noInstaller"))))
@@ -2159,7 +2159,7 @@ fn complete_async_admin_op(
   state : AsyncAdminHttpState,
   fetch_res : Result[(Int, Bytes), String],
 ) -> Option[station_http::HttpResponse] {
-  let ops_lang = match state.lang { station_api::Lang::Zh => station_ops::Lang::Zh, station_api::Lang::En => station_ops::Lang::En }
+  let ops_lang = station_whole::api_lang_to_ops(state.lang)
   let now_w = host_shim::wall_ms()
   let resp = match state.op {
     AsyncAdminOpKind::UpdatesCheck(req_ch) => {
@@ -2280,7 +2280,7 @@ fn complete_async_admin_op(
           return Some(finish_idem_claim(st, state, station_api::json_error(400, msg)))
         }
       }
-      let lang_code = match state.lang { station_api::Lang::Zh => "zh", station_api::Lang::En => "en" }
+      let lang_code = state.lang.installer_code()
       let installer_src = match w17e4d_bundled_installer_path(ctx.ops_fs, ctx.args.app, lang_code, ctx.sep) {
         Some(p) => p
         None => {

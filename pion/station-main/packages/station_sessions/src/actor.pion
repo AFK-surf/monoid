@@ -44,10 +44,11 @@ pub enum TurnEndAction {
 pub struct WorkDeliveryMeta {
   pub handed : Array[(Int64, Int64, Bool)]
   pub mut carried_id : Option[String]
+  pub extra_carried_ids : Array[String]
 }
 
 pub fn WorkDeliveryMeta::empty() -> WorkDeliveryMeta {
-  WorkDeliveryMeta::{ handed: [], carried_id: None }
+  WorkDeliveryMeta::{ handed: [], carried_id: None, extra_carried_ids: [] }
 }
 
 /// Single atomic queue element binding `ActorWork` with its exact `WorkDeliveryMeta` (zero parallel-array drift!).
@@ -90,9 +91,8 @@ pub struct PendingCompaction {
   pub mut bootstrapping : Bool
 }
 
-/// 1:1 with `station/src/sessions/actor.ts:50-54` (`failedAgain`):
-/// only transient/provider/process failures (`network:`, `model:`, `other:`, `exited:`) with no declared state.
-/// Never retries `auth:`, `quota:`, `refused:`, or other human-action errors.
+/// 1:1 with `station/src/sessions/actor.ts` (`failedAgain`):
+/// transient/provider/process failures (`network:`, `model:`, `other:`, `exited:`) with no declared state.
 pub fn is_failed_again(
   outcome : Option[String],
   declared : Option[String],
@@ -106,6 +106,25 @@ pub fn is_failed_again(
     || d.starts_with("model:")
     || d.starts_with("other:")
     || d.starts_with("exited:")
+    None => false
+  }
+}
+
+/// 1:1 with `station/src/sessions/actor.ts` (`failedContinue`):
+/// clearly external limits or refusals (`rate_limit:`, `blocked:`, `denied:`, `context:`) offered `· 继续`.
+pub fn is_failed_continue(
+  outcome : Option[String],
+  declared : Option[String],
+  detail : Option[String],
+) -> Bool {
+  if outcome != Some("failed") || declared is Some(_) {
+    return false
+  }
+  match detail {
+    Some(d) => d.starts_with("rate_limit:")
+    || d.starts_with("blocked:")
+    || d.starts_with("denied:")
+    || d.starts_with("context:")
     None => false
   }
 }
@@ -133,18 +152,19 @@ pub fn is_cap_paused(outcome : Option[String], detail : Option[String]) -> Bool 
   outcome == Some("failed") && detail == Some("other: session_cap")
 }
 
-/// 1:1 with `station/src/sessions/actor.ts:65-66` (`retryable`).
+/// 1:1 with `station/src/sessions/actor.ts` (`retryable`).
 pub fn is_retryable_turn(
   outcome : Option[String],
   declared : Option[String],
   detail : Option[String],
 ) -> Bool {
   is_failed_again(outcome, declared, detail)
+  || is_failed_continue(outcome, declared, detail)
   || is_given_up(outcome, declared)
   || is_cut_off_by_restart(outcome, declared, detail)
 }
 
-/// 1:1 with `station/mb/src/reader/actor_run.mbt:190-196` (`words_key`).
+/// 1:1 with `station/mb/src/reader/actor_run.mbt` (`words_key`).
 pub fn retry_words_key(
   outcome : Option[String],
   declared : Option[String],
@@ -154,6 +174,8 @@ pub fn retry_words_key(
     "RESUME_AFTER_RESTART"
   } else if is_given_up(outcome, declared) {
     "GO_ON_AFTER_UNANSWERED"
+  } else if is_failed_continue(outcome, declared, detail) {
+    "GO_ON_AFTER_CONTINUE"
   } else {
     "GO_ON_AFTER_FAILED"
   }
@@ -632,7 +654,7 @@ pub fn SessionActor::submit_input(
   handed~ : Array[(Int64, Int64, Bool)] = [],
   carried_id~ : Option[String] = None,
 ) -> InputRoute {
-  let meta = WorkDeliveryMeta::{ handed: handed, carried_id: carried_id }
+  let meta = WorkDeliveryMeta::{ handed: handed, carried_id: carried_id, extra_carried_ids: [] }
   if self.compacting || self.pending_compaction is Some(_) {
     self.push_queue_with_meta(ActorWork::Prompt(text), meta)
     return InputRoute::Queue

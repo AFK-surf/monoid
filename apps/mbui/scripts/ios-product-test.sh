@@ -20,7 +20,7 @@ for p in "$T/MBUI.app/Info.plist" "$T/MBUI.app/PlugIns/Share.appex/Info.plist"; 
   [ "$(plutil -extract CFBundleDisplayName raw -o - "$p")" = monoid ]
 done
 [ "$(plutil -extract MBUIShareTaken raw -o - "$T/MBUI.app/PlugIns/Share.appex/Info.plist")" = '已收下。打开 monoid，选要发到的对话。' ]
-for lang in en zh-Hans; do
+for lang in en zh-Hans zh-Hant ja ko; do
   strings="$T/MBUI.app/$lang.lproj/InfoPlist.strings"
   [ -f "$strings" ]
   plutil -lint -s "$strings"

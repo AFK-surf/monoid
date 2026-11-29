@@ -1795,6 +1795,28 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
+  // Passive mock `claude` CLI: consumes delivered turns without invoking a host `claude` binary
+  // or posting on its own, keeping external-connect scenarios hermetic on Linux & macOS.
+  function writePassiveMockClaude(binDir: string): string {
+    mkdirSync(binDir, { recursive: true });
+    const scriptPath = join(binDir, "claude");
+    writeFileSync(
+      scriptPath,
+      `#!${process.execPath}
+const readline = require("node:readline");
+process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "mock-b5-1" }) + "\\n");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", () => {});
+rl.on("close", () => process.exit(0));
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 60000);
+`,
+      { mode: 0o755 },
+    );
+    chmodSync(scriptPath, 0o755);
+    return binDir;
+  }
+
   async function peerRpc(
     ep: Endpoint,
     stationId: string,
@@ -1890,9 +1912,10 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
     await new Promise<void>((resolve) => commaSrv.listen(0, "127.0.0.1", () => resolve()));
     const commaPort = (commaSrv.address() as AddressInfo).port;
 
-    const dir = freshDir("w17b5-native-connects");
+    const dir = freshDir("b5");
     const appDir = join(dir, "app");
     const dataDir = join(dir, "data");
+    const mockBinDir = writePassiveMockClaude(join(dir, "mock-bin"));
     // withRealNodeMain = false: main.js exits 99 -> PROVES 100% pure Pion!
     installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
@@ -1934,7 +1957,14 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
 
     const udpPort = await pickFreeUdpPort();
     const launcher = spawn(launcherBin, ["run", "--app", appDir, "--data", dataDir, "--port", "0"], {
-      env: { ...process.env, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}` },
+      env: {
+        ...process.env,
+        PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
+        STILLFAIL_RUNNER: runnerBin,
+        STILLFAIL_NO_DISCOVERY: "1",
+        STILLFAIL_NO_DHT: "1",
+        STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}`,
+      },
       stdio: "ignore",
     });
     children.push(launcher);
@@ -1998,6 +2028,19 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
         ro.close();
       }
     }, 10_000);
+    // Wait until the passive runner drains inbound Slack deliveries so `chat_post`'s held-post
+    // concurrency guard does not hold the test's direct `/mcp` post.
+    await until("Slack session inbound deliveries drained", () => {
+      const ro = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true });
+      try {
+        const row = ro.prepare(
+          "SELECT COUNT(*) AS total, SUM(CASE WHEN delivered_at IS NULL THEN 1 ELSE 0 END) AS pending FROM deliveries WHERE session = ?",
+        ).get(slackSessRow.key) as { total: number; pending: number | null };
+        return row.total >= 1 && (row.pending ?? 0) === 0 ? true : null;
+      } finally {
+        ro.close();
+      }
+    }, 10_000);
     const mcpRes = await httpCall(
       mcpPort,
       "POST",
@@ -2011,13 +2054,43 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
       }),
     );
     assert.equal(mcpRes.status, 200, mcpRes.body);
+    assert.notEqual(JSON.parse(mcpRes.body).result?.isError, true, `chat_post failed: ${mcpRes.body}`);
     await until("Outbound Slack chat.postMessage received", () =>
       slackPosted.some((b) => b.includes("reply-from-pion-mcp")) ? true : null,
     10_000);
 
-    // 1a-ii (Opus R2 P1-C): Pure-card `chat_post` (no `text`, only `card`) persists `entries.card`
-    // in SQLite, returns structured JSON with `thread`, and forwards Block Kit card to Slack;
-    // `chat_state` returns structured JSON with `thread` so status-line gating executes.
+    // 1a-ii (Opus R2 P1-C + P0-G3): `chat_post` with a card requires accompanying `text` (matching Node
+    // `conversations.ts`); card + text persists `entries.card` in SQLite, returns structured JSON with
+    // `thread`, and forwards Block Kit card to Slack; `chat_state` returns structured JSON with `thread`
+    // so status-line gating executes.
+    const cardNoTextRes = await httpCall(
+      mcpPort,
+      "POST",
+      "/mcp",
+      { "content-type": "application/json", authorization: `Bearer ${slackSessRow.token}` },
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: {
+          name: "chat_post",
+          arguments: {
+            to: "C_B5/1700.100",
+            card: { type: "options", options: [{ label: "ApproveCard" }] },
+          },
+        },
+      }),
+    );
+    assert.equal(cardNoTextRes.status, 200, cardNoTextRes.body);
+    const cardNoTextBody = JSON.parse(cardNoTextRes.body);
+    assert.equal(cardNoTextBody.result?.isError, true, `card without text should be rejected: ${cardNoTextRes.body}`);
+    assert.match(String(cardNoTextBody.result?.content?.[0]?.text ?? ""), /text is required with a card/);
+    assert.equal(
+      slackPosted.some((b) => b.includes("ApproveCard")),
+      false,
+      "rejected card-without-text must not post to Slack",
+    );
+
     const cardPostRes = await httpCall(
       mcpPort,
       "POST",
@@ -2031,15 +2104,17 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
           name: "chat_post",
           arguments: {
             to: "C_B5/1700.100",
+            text: "Please choose an option",
             card: { type: "options", options: [{ label: "ApproveCard" }] },
           },
         },
       }),
     );
     assert.equal(cardPostRes.status, 200, cardPostRes.body);
+    assert.notEqual(JSON.parse(cardPostRes.body).result?.isError, true, `card chat_post failed: ${cardPostRes.body}`);
     const cardPostParsed = JSON.parse(JSON.parse(cardPostRes.body).result.content[0].text);
-    assert.ok(cardPostParsed.thread > 0 && cardPostParsed.n > 0, `P1-C card-only chat_post must return structured thread/n, got: ${cardPostRes.body}`);
-    await until("P1-C outbound Slack card-only post received", () =>
+    assert.ok(cardPostParsed.thread > 0 && cardPostParsed.n > 0, `P1-C card chat_post must return structured thread/n, got: ${cardPostRes.body}`);
+    await until("P1-C outbound Slack card post received", () =>
       slackPosted.some((b) => b.includes("ApproveCard")) ? true : null,
     10_000);
     {
@@ -2098,9 +2173,10 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
 
   // --- Scenario 2: Pure Pion cross-station connect.event + remote-connects.json + comma.read_file (zero Node!) ---
   {
-    const dir = freshDir("w17b5-remote-connects");
+    const dir = freshDir("b5-rem");
     const appDir = join(dir, "app");
     const dataDir = join(dir, "data");
+    const mockBinDir = writePassiveMockClaude(join(dir, "mock-bin"));
     installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
@@ -2142,7 +2218,14 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
 
     const udpPort = await pickFreeUdpPort();
     const launcher = spawn(launcherBin, ["run", "--app", appDir, "--data", dataDir, "--port", "0"], {
-      env: { ...process.env, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}` },
+      env: {
+        ...process.env,
+        PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
+        STILLFAIL_RUNNER: runnerBin,
+        STILLFAIL_NO_DISCOVERY: "1",
+        STILLFAIL_NO_DHT: "1",
+        STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}`,
+      },
       stdio: "ignore",
     });
     children.push(launcher);
@@ -2350,9 +2433,10 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
 
     // (b) Wave 17C-1: Clean Pion whole station WITHOUT any test env flag accepts
     // runtime `connect.event` natively and persists the remote connect + session + entry.
-    const dir = freshDir("w17c1-native-connect-event");
+    const dir = freshDir("b5-ev");
     const appDir = join(dir, "app");
     const dataDir = join(dir, "data");
+    const mockBinDir = writePassiveMockClaude(join(dir, "mock-bin"));
     installReleaseDir(appDir, pionBin, readerBin, runnerBin, false);
     mkdirSync(join(dataDir, "mesh"), { recursive: true });
     const idRes = spawnSync(pionBin, ["id", "--data", dataDir], { encoding: "utf8" });
@@ -2376,7 +2460,14 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
     );
     const udpPort = await pickFreeUdpPort();
     const launcher = spawn(launcherBin, ["run", "--app", appDir, "--data", dataDir, "--port", "0"], {
-      env: { ...process.env, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}` },
+      env: {
+        ...process.env,
+        PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
+        STILLFAIL_RUNNER: runnerBin,
+        STILLFAIL_NO_DISCOVERY: "1",
+        STILLFAIL_NO_DHT: "1",
+        STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${udpPort}`,
+      },
       stdio: "ignore",
     });
     children.push(launcher);

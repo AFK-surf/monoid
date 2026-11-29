@@ -959,27 +959,34 @@ test "wide: a downloading update's ring sits in the middle of its key, as the fi
 }
 
 ///|
-test "wide: a newer build of the desktop app ready: 重启更新 the update key in the sidebar's first row before the filter, as large as it; folded, past the rail, the page bar's start clear of it" {
+test "wide: a newer build of the desktop app ready: 重启更新 sits in the rail above the ＋ key, stays in the closed rail when folded, and leaves the page bar unshifted" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
+  t.key(@ui.key_of_char('\\'), mods=@ui.mod_cmd)
+  t.move_to(1000.0, 400.0)
+  t.run_for(@ui.move_most_ms)
+  let base_folded_title = t.rect_of("整理发布清单").unwrap()
+  t.key(@ui.key_of_char('\\'), mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
   @sffixture.fixture_update("0.1.9999")
   @sffixture.fixture_update_goes("0.1.9999", "ready", away=false)
   t.frame()
   t.frame()
   let (x, y, w, h) = t.query(Button, label="重启更新").unwrap().rect
-  let (fx, fy, _, fh) = t.query(Button, label="筛选会话：全部").unwrap().rect
-  assert_eq((y, h), (fy, fh))
-  assert_true(x + w <= fx, msg="更新 to \{x + w}, the filter from \{fx}")
-  // folded: 68 from the window's edge, the page bar's words clear of it (72 in)
+  let (px, py, pw, _) = t.query(Button, label="新建 workspace、添加账号").unwrap().rect
+  assert_true((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5, msg="更新 mid \{x + w / 2.0}, ＋ mid \{px + pw / 2.0}")
+  assert_true(y + h <= py && py - (y + h) <= 20.0, msg="更新 bottom \{y + h}, ＋ top \{py}")
+  // folded: stays in the closed rail above ＋, page bar title does not shift right for a floating update key
   t.key(@ui.key_of_char('\\'), mods=@ui.mod_cmd)
   t.move_to(1000.0, 400.0)
   t.run_for(@ui.move_most_ms)
-  let (fx, _, _, _) = t.query(Button, label="重启更新").unwrap().rect
-  assert_eq(fx, @sfdesk.update_closed_in)
-  // (the page bar made as nodes: its title drawn clear of the update key)
+  let (fx, fy, fw, fh) = t.query(Button, label="重启更新").unwrap().rect
+  let (fpx, fpy, fpw, _) = t.query(Button, label="新建 workspace、添加账号").unwrap().rect
+  assert_true((fx + fw / 2.0 - (fpx + fpw / 2.0)).abs() < 0.5, msg="folded 更新 mid \{fx + fw / 2.0}, ＋ mid \{fpx + fpw / 2.0}")
+  assert_true(fy + fh <= fpy && fpy - (fy + fh) <= 20.0, msg="folded 更新 bottom \{fy + fh}, ＋ top \{fpy}")
   let folded_title = t.rect_of("整理发布清单").unwrap()
-  assert_true(folded_title.0 >= @sfdesk.bar_update_in, msg="\{Repr(folded_title)}")
-  // shown a while: 更新 back in the sidebar's first row, the bar starting past the sidebar with its own 12
+  assert_eq(folded_title.0, base_folded_title.0, msg="folded title shifted: \{Repr(folded_title)} vs \{Repr(base_folded_title)}")
+  // shown a while: 更新 remains in the rail above ＋, the bar starting past the peeking sidebar with its own 12
   let (rx, ry, rw, rh) = t.query(Button, label="文件").unwrap().rect
   t.move_to(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(@sfdesk.peek_enter_ms)
@@ -1006,9 +1013,9 @@ test "wide: 重启更新 a mark alone, its tip as the pointer rests on it says w
   t.run_for(@sf.tip_delay_ms * 2.0)
   let tip = said("重启以更新到 0.1.9999")
   assert_eq(tip.length(), 1, msg="its tip: \{t.words().map(fn(w) { w.0 }).join("|")}")
-  // under the key, in the window
-  assert_true(tip[0].2 >= y + h, msg="\{Repr(tip[0])} under \{y + h}")
-  assert_true(tip[0].1 >= 0.0, msg="\{Repr(tip[0])}")
+  // beside the rail key to its right, inside the window
+  assert_true(tip[0].1 >= x + w, msg="\{Repr(tip[0])} right of \{x + w}")
+  assert_true(tip[0].2 >= 0.0, msg="\{Repr(tip[0])}")
   // pressed, still.fail cloud asked first: the key stays, under way, said so
   @sfbase.update.checking.set(true)
   t.frame()
@@ -1027,7 +1034,7 @@ test "wide: 重启更新 a mark alone, its tip as the pointer rests on it says w
 }
 
 ///|
-test "wide: under a phone's status bar, 重启更新 below it (the bar takes what is pressed on it), in the sidebar's first row" {
+test "wide: under a phone's status bar, 重启更新 sits in the rail above the ＋ key and applies on press" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   t.post(@hostapi.system_channel, "{\"bars\":{\"top\":32,\"bottom\":0,\"left\":0,\"right\":0}}")
@@ -1035,13 +1042,12 @@ test "wide: under a phone's status bar, 重启更新 below it (the bar takes wha
   @sffixture.fixture_update_goes("0.1.9999", "ready", away=false)
   t.frame()
   t.run_for(@ui.move_most_ms)
-  let (_, y, _, h) = t.query(Button, label="重启更新").unwrap().rect
+  let (x, y, w, h) = t.query(Button, label="重启更新").unwrap().rect
   assert_true(y >= 32.0, msg="\{y}")
-  // in the sidebar's first row (新建对话's), on its line
-  let (_, fy, _, fh) = t.query(Button, label="筛选会话：全部").unwrap().rect
-  assert_eq((y, h), (fy, fh))
+  let (px, py, pw, _) = t.query(Button, label="新建 workspace、添加账号").unwrap().rect
+  assert_true((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5, msg="更新 mid \{x + w / 2.0}, ＋ mid \{px + pw / 2.0}")
+  assert_true(y + h <= py && py - (y + h) <= 20.0, msg="更新 bottom \{y + h}, ＋ top \{py}")
   // pressed: still.fail cloud asked now (none newer than the one ready), then it is put in place (update_go)
-  let (x, _, w, _) = t.query(Button, label="重启更新").unwrap().rect
   t.tap(x + w / 2.0, y + h / 2.0)
   assert_eq(t.update_asked(), ["fetch stillfail-beta-0.1.9999.apk false", "apply"])
   // (the host at it: turning, no press)
@@ -1224,7 +1230,7 @@ test "wide: switching rail places with same-width sidebars starts no fold motion
 }
 
 ///|
-test "wide: the sidebar folded, 更新 past the rail says what it offers as the pointer rests on it; pressed, its tip shut" {
+test "wide: the sidebar folded, 更新 in the closed rail says what it offers as the pointer rests on it; pressed, its tip shut" {
   let t = wide_tester([], mode="chat")
   @sffixture.fixture_update("0.1.9999")
   t.frame()
@@ -1232,7 +1238,9 @@ test "wide: the sidebar folded, 更新 past the rail says what it offers as the 
   t.move_to(1000.0, 400.0)
   t.run_for(@ui.move_most_ms)
   let (x, y, w, h) = t.query(Button, label=update_said_now()).unwrap().rect
-  assert_eq(x, @sfdesk.update_closed_in)
+  let (px, py, pw, _) = t.query(Button, label="新建 workspace、添加账号").unwrap().rect
+  assert_true((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5, msg="folded 更新 mid \{x + w / 2.0}, ＋ mid \{px + pw / 2.0}")
+  assert_true(y + h <= py && py - (y + h) <= 20.0, msg="folded 更新 bottom \{y + h}, ＋ top \{py}")
   let tip = fn() { t.words().iter().any(fn(s) { s.0 == update_tip_now() }) }
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(@sf.tip_delay_ms + @ui.move_most_ms)
@@ -1240,6 +1248,140 @@ test "wide: the sidebar folded, 更新 past the rail says what it offers as the 
   t.click(Button, label=update_said_now())
   t.run_for(@ui.move_most_ms)
   assert_false(tip(), msg="its tip shut by the press, the pointer still on it")
+}
+
+///|
+test "wide: update key stacks cleanly with transfers in the rail above ＋, and station updates stay in the rail across sidebars and when folded" {
+  // 1) Transfers + app update both active: stacked cleanly above ＋ without overlap
+  let t = wide_tester([], mode="chat", before=fn(_) {
+    @sffixture.fix_every_transfer("ws1/st1", "s-c1", @sffixture.fix_docs)
+  })
+  @sffixture.fixture_update("0.1.9999")
+  @sffixture.fixture_update_goes("0.1.9999", "ready", away=false)
+  t.run_for(@ui.move_most_ms)
+  let (ux, uy, uw, uh) = t.query(Button, label="重启更新").unwrap().rect
+  let (px, py, pw, _) = t.query(Button, label="新建 workspace、添加账号").unwrap().rect
+  let transfer_btn = t.query(Button, has="个传输").unwrap()
+  let (tx, ty, tw, th) = transfer_btn.rect
+  assert_true((ux + uw / 2.0 - (px + pw / 2.0)).abs() < 0.5, msg="update aligned with ＋")
+  assert_true((tx + tw / 2.0 - (px + pw / 2.0)).abs() < 0.5, msg="transfers aligned with ＋")
+  assert_true(ty + th <= uy && uy + uh <= py, msg="transfers \{ty + th} <= update \{uy}..\{uy + uh} <= ＋ \{py}")
+
+  // 2) Station updates alone: in the rail above ＋, stays visible on files sidebar and when folded
+  let ts = wide_tester([], mode="home-station-updates")
+  ts.run_for(@ui.move_most_ms)
+  let (sx, sy, sw, sh) = ts.query(Button, has="台 station 有新版本").unwrap().rect
+  let (spx, spy, spw, _) = ts.query(Button, label="新建 workspace、添加账号").unwrap().rect
+  assert_true((sx + sw / 2.0 - (spx + spw / 2.0)).abs() < 0.5, msg="station update aligned with ＋")
+  assert_true(sy + sh <= spy && spy - (sy + sh) <= 20.0, msg="station update above ＋")
+  ts.click(Button, label="文件")
+  ts.run_for(@ui.move_most_ms)
+  assert_true(ts.query(Button, has="台 station 有新版本") is Some(_), msg="station update stays in rail on files sidebar")
+  ts.key(@ui.key_of_char('\\'), mods=@ui.mod_cmd)
+  ts.move_to(1000.0, 400.0)
+  ts.run_for(@ui.move_most_ms)
+  assert_true(ts.query(Button, has="台 station 有新版本") is Some(_), msg="station update stays in closed rail when folded")
+}
+
+///|
+test "wide: stale build card suppresses duplicate rail app-update button while open or peeking, and shows it when folded" {
+  let t = wide_tester([], mode="home-stale-build", before=fn(_) {
+    @sfbase.update_version.val = 1000
+    @sfbase.set_update_source(
+      Some({
+        check: fn(_, _, done) {
+          done(
+            Ok({
+              "versionCode": 2000,
+              "versionName": "0.1.2000",
+              "file": "app/stillfail-2000.zip",
+              "sha256": "ab",
+              "size": 1024,
+              "news": ["新版修复"],
+            }),
+          )
+        },
+        url: fn(file) { "https://example.test/releases/" + file },
+      }),
+    )
+  })
+  t.run_for(@ui.move_most_ms)
+  t.tells_update("{\"phase\":\"ready\",\"percent\":100,\"error\":\"\",\"file\":\"stillfail-2000.zip\",\"away\":false}")
+  t.run_for(@ui.move_most_ms)
+  // Open chats sidebar: only the stale-build card button (no duplicate rail key)
+  let open_btn = t.query(Button, label="重启更新").unwrap().rect
+  assert_true(open_btn.0 > 48.0, msg="open: card button sits in sidebar, not rail: \{Repr(open_btn)}")
+  // Folded (not peeking): stale-build card hidden, rail update key appears above ＋
+  t.key(@ui.key_of_char('\\'), mods=@ui.mod_cmd)
+  t.move_to(1000.0, 400.0)
+  t.run_for(@ui.move_most_ms)
+  let folded_btn = t.query(Button, label="重启更新").unwrap().rect
+  let (px, py, pw, _) = t.query(Button, label="新建 workspace、添加账号").unwrap().rect
+  assert_true((folded_btn.0 + folded_btn.2 / 2.0 - (px + pw / 2.0)).abs() < 0.5, msg="folded: rail key aligned with ＋")
+  assert_true(folded_btn.1 + folded_btn.3 <= py, msg="folded: rail key above ＋")
+  // Peeking while folded: card is visible in peeking sidebar again, so rail app-update key suppresses to avoid duplicates
+  let (rx, ry, rw, rh) = t.query(Button, label="文件").unwrap().rect
+  t.move_to(rx + rw / 2.0, ry + rh / 2.0)
+  t.run_for(@sfdesk.peek_enter_ms)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfdesk.wide.peeking.get())
+  let peek_btn = t.query(Button, label="重启更新").unwrap().rect
+  assert_true(peek_btn.0 > 48.0, msg="peeking: only the card button in peeking sidebar, no duplicate in rail: \{Repr(peek_btn)}")
+}
+
+///|
+test "wide: lazy rail transfers key unmounts when transfers finish, remounts cleanly on next transfer, and opens its panel beside the new key" {
+  new_run()
+  let base = fixture("chat")
+  let transfers_sig : @signals.Signal[Array[Json]] = @signals.signal([
+    {
+      "id": "tr-1",
+      "active": true,
+      "state": "going",
+      "copied": 40,
+      "total": 100,
+      "name": "first.zip",
+      "from": { "station": "ws1/st1", "stationName": "Willow", "path": "first.zip" },
+      "to": { "station": "ws1/st2", "stationName": "Maple", "path": "first.zip" },
+    },
+  ])
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "driveTransfers" {
+        { value: Some({ "transfers": Json::array(transfers_sig.get()) }), error: None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="1 个传输 · 40% · 100 B") is Some(_), msg="first transfer key mounts")
+  // Clear transfers: key unmounts cleanly
+  transfers_sig.set([])
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, has="个传输") is None, msg="transfer key unmounts when empty")
+  // New transfer arrives: key remounts and opens transfers popover cleanly on click
+  transfers_sig.set([
+    {
+      "id": "tr-2",
+      "active": true,
+      "state": "going",
+      "copied": 75,
+      "total": 100,
+      "name": "second.zip",
+      "from": { "station": "ws1/st1", "stationName": "Willow", "path": "second.zip" },
+      "to": { "station": "ws1/st2", "stationName": "Maple", "path": "second.zip" },
+    },
+  ])
+  t.run_for(@ui.move_most_ms)
+  let second = t.query(Button, label="1 个传输 · 75% · 100 B")
+  assert_true(second is Some(_), msg="second transfer key remounts")
+  let (kx, ky, kw, kh) = second.unwrap().rect
+  t.tap(kx + kw / 2.0, ky + kh / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("传输") is Some(_), msg="transfers panel opens beside remounted key")
 }
 
 ///|
@@ -1255,9 +1397,12 @@ fn update_tip_now() -> String {
 }
 
 ///|
-/// What the stations' sidebar says of Willow's machine: its words left of the page, as they are drawn now.
+/// What the stations' sidebar says of Willow's CPU meter: its accessible `Image` label left of the page, as drawn now
+/// (CPU is shown as a status icon matching the small-screen station list, carrying its full figure in `says`).
 fn side_meters_said(t : @ui.Tester) -> Array[String] {
-  t.words().filter(fn(w) { w.1 < 300.0 && w.0.has_suffix("%") }).map(fn(w) { w.0 })
+  t.all(Image)
+  .filter(fn(n) { n.rect.0 < @sfdesk.rail_w + @sfdesk.wide.side_w.get() && n.label.has_prefix("CPU ") })
+  .map(fn(n) { n.label })
 }
 
 ///|
@@ -1301,8 +1446,8 @@ test "wide: the CPU's dial turned on a station's page turns its CPU in the stati
   t.tap_text("Willow")
   t.run_for(@ui.move_most_ms)
   // (none kept: idle, in the sidebar as on the page)
-  assert_true(side_meters_said(t).contains("72%"), msg=side_meters_said(t).join("|"))
-  assert_true(!side_meters_said(t).contains("28%"), msg=side_meters_said(t).join("|"))
+  assert_true(side_meters_said(t).iter().any(fn(s) { s.contains("72%") }), msg=side_meters_said(t).join("|"))
+  assert_true(!side_meters_said(t).iter().any(fn(s) { s.contains("28%") }), msg=side_meters_said(t).join("|"))
   // (the dial in its full words or its short ones, as the page's width has it)
   let dial = fn() {
     let mut at = None
@@ -1317,19 +1462,19 @@ test "wide: the CPU's dial turned on a station's page turns its CPU in the stati
   t.tap(x, y)
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("CPU 占用率") is Some(_) || t.find("CPU 占用") is Some(_), msg="the page's dial turned")
-  assert_true(side_meters_said(t).contains("28%"), msg="busy in the sidebar: " + side_meters_said(t).join("|"))
-  assert_true(!side_meters_said(t).contains("72%"), msg="idle no longer: " + side_meters_said(t).join("|"))
+  assert_true(side_meters_said(t).iter().any(fn(s) { s.contains("28%") }), msg="busy in the sidebar: " + side_meters_said(t).join("|"))
+  assert_true(!side_meters_said(t).iter().any(fn(s) { s.contains("72%") }), msg="idle no longer: " + side_meters_said(t).join("|"))
   // (sampled anew while busy: what is used now, 92%)
   cpu_left.set(8)
   t.run_for(@ui.move_most_ms)
-  assert_true(side_meters_said(t).contains("92%"), msg="sampled anew, busy: " + side_meters_said(t).join("|"))
-  assert_true(!side_meters_said(t).contains("8%"), msg="sampled anew, not idle: " + side_meters_said(t).join("|"))
+  assert_true(side_meters_said(t).iter().any(fn(s) { s.contains("92%") }), msg="sampled anew, busy: " + side_meters_said(t).join("|"))
+  assert_true(!side_meters_said(t).iter().any(fn(s) { s.contains("8%") }), msg="sampled anew, not idle: " + side_meters_said(t).join("|"))
   cpu_left.set(72)
   t.run_for(@ui.move_most_ms)
   guard dial() is Some((x, y)) else { fail("no CPU dial") }
   t.tap(x, y)
   t.run_for(@ui.move_most_ms)
-  assert_true(side_meters_said(t).contains("72%"), msg="back to idle: " + side_meters_said(t).join("|"))
+  assert_true(side_meters_said(t).iter().any(fn(s) { s.contains("72%") }), msg="back to idle: " + side_meters_said(t).join("|"))
   assert_eq(t.squeeze_faults(), [])
 }
 

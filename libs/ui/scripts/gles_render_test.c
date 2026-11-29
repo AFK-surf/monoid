@@ -7598,6 +7598,95 @@ int main(void) {
            c_r, hl_r, hr_r, r_r, lens_levels_rebuilt);
   }
 
+  // Post-sleep Android lifecycle (mb_render_trim resetting canvas_fb/canvas_ok & veil_fb/veil_tex) + incomplete
+  // read-framebuffer guard in blur_into (surface teardown race never caches a poisoned/black slot):
+  {
+    glass_free();
+    const double bg[3] = {245.0 / 255.0, 241.0 / 255.0, 237.0 / 255.0};
+    double sc[6 * MB_INST];
+    rect_at(sc + 0 * MB_INST, 0, 0, W, H, 0, bg[0], bg[1], bg[2], 0);
+    rect_at(sc + 1 * MB_INST, 8, 12, W - 16, 14, 0, 0.25, 0.27, 0.30, 0);
+    // Top progressive blur scrim (kind == 5)
+    rect_at(sc + 2 * MB_INST, 0, 0, W, 32, 5, bg[0], bg[1], bg[2], -501);
+    sc[2 * MB_INST + 6] = 1.0;
+    sc[2 * MB_INST + 7] = 6.0;
+    sc[2 * MB_INST + 11] = 0.93;
+    sc[2 * MB_INST + 15] = 1.0;
+    sc[2 * MB_INST + 54] = 32.0;
+    sc[2 * MB_INST + 55] = 32.0;
+    // Bare adaptive veil glyph (allocates veil_fb / veil_tex so mb_render_trim must free them cleanly)
+    rect_at(sc + 3 * MB_INST, 20, 8, 8, 8, 7, 0.15, 0.15, 0.15, 0);
+    sc[3 * MB_INST + 6] = 77.0;
+    sc[3 * MB_INST + 12] = 0.0; sc[3 * MB_INST + 13] = 0.0; sc[3 * MB_INST + 14] = 8.0; sc[3 * MB_INST + 15] = 8.0;
+    sc[3 * MB_INST + 21] = 24.0; sc[3 * MB_INST + 22] = 12.0; sc[3 * MB_INST + 23] = -(16.0 * 4096.0 + 6.0);
+    // Bottom Regular Liquid Glass pill (kind == 6, 0xFDFCFD67)
+    rect_at(sc + 4 * MB_INST, 16, 44, 68, 26, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, -502);
+    sc[4 * MB_INST + 4] = 12.0;
+    sc[4 * MB_INST + 6] = 1.35;
+    sc[4 * MB_INST + 7] = 5.0;
+    sc[4 * MB_INST + 11] = (double)0x67 / 255.0;
+    sc[4 * MB_INST + 13] = 14.0;
+    sc[4 * MB_INST + 15] = 1.0;
+    sc[4 * MB_INST + 21] = 8.0;
+    // Small foreground icon drawn on top of the glass pill
+    rect_at(sc + 5 * MB_INST, 46, 53, 8, 8, 0, 0.12, 0.12, 0.14, 0);
+
+    // 1) Warm up canvas_fb (canvas_ok == 1) and veil_fb, then run mb_render_trim() followed by a stationary partial
+    //    frame that only marks the tiny 8x8 foreground icon dirty (under_now unchanged, no scroll).
+    gl_present(sc, 6, bg[0], bg[1], bg[2]);
+    sc[5 * MB_INST + 8] = 0.16;
+    gl_dirty_add(46, 53, 8, 8);
+    gl_present(sc, 6, bg[0], bg[1], bg[2]);
+    CHECK(canvas_fb != 0 && canvas_ok == 1);
+    CHECK(veil_fb[0] != 0 && veil_tex[0] != 0);
+    CHECK(surface_as_fresh(surface));
+
+    mb_render_trim();
+    CHECK(canvas_fb == 0 && canvas_tex == 0 && canvas_ok == 0);
+    CHECK(veil_fb[0] == 0 && veil_tex[0] == 0);
+    for (int i = 0; i < MB_GLASS_SLOTS; i++) CHECK(slots[i].bt == 0 && slots[i].valid == 0);
+
+    sc[5 * MB_INST + 8] = 0.20;
+    gl_dirty_add(46, 53, 8, 8);
+    int made_before = blurs_made;
+    gl_present(sc, 6, bg[0], bg[1], bg[2]);
+    CHECK(blurs_made >= made_before + 2);
+    CHECK(canvas_fb != 0 && canvas_ok == 1);
+    CHECK(surface_as_fresh(surface));
+    unsigned char *px = pixels_of_fb(surface);
+    // Pill interior away from the 8x8 icon (x=28pt, y=57pt -> GL row (H - 57) * S) must stay bright, never dark/double-composited
+    int pill_idx = (((H - 57) * S) * fb_w + 28 * S) * 4;
+    CHECK(px[pill_idx] >= 220 && px[pill_idx + 1] >= 218 && px[pill_idx + 2] >= 215);
+    free(px);
+
+    // 2) Incomplete read framebuffer during surface teardown: blur_into must refuse to mark slots[].valid = 1 and set
+    //    pictures_missing = 1 so the first stationary frame on the restored surface redraws whole with clean blurs.
+    GLuint bad_fb = 0;
+    glGenFramebuffers(1, &bad_fb);
+    glass_forget();
+    target_fb = bad_fb;
+    gl_present(sc, 6, bg[0], bg[1], bg[2]);
+    for (int i = 0; i < MB_GLASS_SLOTS; i++) CHECK(slots[i].valid == 0);
+    CHECK(pictures_missing == 1);
+    for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
+
+    target_fb = surface;
+    glDeleteFramebuffers(1, &bad_fb);
+    // Stationary partial frame (only a 4x4 corner far from glass marked dirty, zero scroll): must self-heal whole!
+    gl_dirty_add(92, 72, 4, 4);
+    made_before = blurs_made;
+    gl_present(sc, 6, bg[0], bg[1], bg[2]);
+    CHECK(blurs_made >= made_before + 2);
+    CHECK(pictures_missing == 0);
+    int valid_cnt = 0;
+    for (int i = 0; i < MB_GLASS_SLOTS; i++) if (slots[i].valid) valid_cnt++;
+    CHECK(valid_cnt >= 2);
+    CHECK(surface_as_fresh(surface));
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+    printf("gles_render: android_sleep_trim_and_teardown_blit_guard ok\n");
+  }
+
   if (!failed) printf("gles_render: ok\n");
   return failed;
 }
