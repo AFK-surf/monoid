@@ -424,6 +424,7 @@ pub struct JobManager {
   pub mut notify_url : String
   pub on_notify : (String, String) -> Unit
   pub mut on_remote_changed : (JobRecord) -> Unit
+  pub mut on_job_changed : (JobRecord) -> Unit
   pub jobs : Map[String, JobRecord]
   pub job_ids : Array[String]
   pub token_to_job : Map[String, String]
@@ -479,6 +480,7 @@ pub fn JobManager::new(
     notify_url: notify_url,
     on_notify: on_notify,
     on_remote_changed: on_remote_changed,
+    on_job_changed: fn(_j : JobRecord) -> Unit {},
     jobs: Map::new(),
     job_ids: [],
     token_to_job: Map::new(),
@@ -523,6 +525,7 @@ fn JobManager::persist_job(self : JobManager, job : JobRecord) -> Unit {
   } else {
     let _ = (self.fs.remove_file)(tmp)
   }
+  (self.on_job_changed)(job)
 }
 
 /// Builds the full child environment by inheriting `backend.base_env()`, prepending `<data>/jobs/bin`
@@ -793,6 +796,7 @@ fn JobManager::finalize_job_exit(
   }
   if was_stopping {
     job.state = JobState::Stopped
+    job.pgid = None
     job.next_restart_at = None
     self.persist_job(job)
     if sj_starts_with(job.session, "remote:") {
@@ -820,6 +824,7 @@ fn JobManager::finalize_job_exit(
         _ => false
       }
       job.state = if ok_zero { JobState::Exited } else { JobState::Failed }
+      job.pgid = None
       self.persist_job(job)
       self.tell_job(job, job_named(job) + " ended with code " + code_str + ".")
     }
@@ -1082,14 +1087,33 @@ pub fn JobManager::adopt_from_store(
     self.token_to_job.set(rec.token, rec.id)
   }
   if job_state_is_up(rec.state) {
+    let was_stopping = match rec.state {
+      JobState::Stopping => true
+      _ => false
+    }
     match rec.pgid {
       Some(pg) => {
         if pg > 0 && self.still_ours(rec, pg) {
           self.followed_jobs.set(rec.id, pg)
+          if was_stopping {
+            // Re-arm stop grace timer on handover so an adopted stopping job always finishes stopping.
+            let _ = (self.backend.kill_pid)(pg, station_sys::SIG_TERM, true)
+            rec.stop_deadline_at = Some(now_ms + JOB_STOP_GRACE_MS)
+          }
           return true
         }
       }
       None => ()
+    }
+    if was_stopping {
+      rec.state = JobState::Stopped
+      rec.exit_code = self.read_exit_file(rec.id)
+      rec.ended_at = Some(now_ms)
+      rec.pgid = None
+      rec.stop_deadline_at = None
+      self.persist_job(rec)
+      (self.on_remote_changed)(rec)
+      return true
     }
     match self.read_exit_file(rec.id) {
       Some(code) => {
@@ -1102,13 +1126,24 @@ pub fn JobManager::adopt_from_store(
       }
       None => {
         match rec.state {
-          JobState::Queued => ()
+          JobState::Queued => {
+            if rec.port is Some(_) && !sj_starts_with(rec.session, "remote:") {
+              rec.next_restart_at = Some(now_ms)
+            }
+          }
           _ => {
-            rec.state = JobState::Failed
-            rec.ended_at = Some(now_ms)
-            rec.pgid = None
-            self.persist_job(rec)
-            (self.on_remote_changed)(rec)
+            if rec.port is Some(_) && !sj_starts_with(rec.session, "remote:") {
+              rec.state = JobState::Queued
+              rec.pgid = None
+              rec.next_restart_at = Some(now_ms)
+              self.persist_job(rec)
+            } else {
+              rec.state = JobState::Failed
+              rec.ended_at = Some(now_ms)
+              rec.pgid = None
+              self.persist_job(rec)
+              (self.on_remote_changed)(rec)
+            }
           }
         }
       }
@@ -1151,6 +1186,26 @@ pub fn JobManager::poll_followed(self : JobManager, now_ms : Int64) -> Array[Str
       let code = self.read_exit_file(id)
       self.finalize_job_exit(job, code, was_stopping, now_ms)
       ended.push(id)
+      continue
+    }
+    // Guard against PID reuse: if leader PID's start time no longer matches ours, the original
+    // leader is gone — clear `pgid` before finalizing so `endGroup` never signals an unrelated process.
+    let expected = match job.start_time_ms {
+      Some(t) => t
+      None => job.started_at
+    }
+    match (self.backend.proc_start_time_ms)(pgid) {
+      Some(actual) => {
+        let diff = if actual >= expected { actual - expected } else { expected - actual }
+        if diff >= STILL_OURS_TOLERANCE_MS {
+          self.followed_jobs.remove(id)
+          job.pgid = None
+          let code = self.read_exit_file(id)
+          self.finalize_job_exit(job, code, was_stopping, now_ms)
+          ended.push(id)
+        }
+      }
+      None => ()
     }
   }
   ended
@@ -1211,6 +1266,12 @@ pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String
                   escalated.push(id)
                 } else {
                   self.followed_jobs.remove(id)
+                  job.pgid = None
+                  let was_stopping = match job.state {
+                    JobState::Stopping => true
+                    _ => false
+                  }
+                  self.finalize_job_exit(job, self.read_exit_file(id), was_stopping, now_ms)
                 }
               }
               None => ()
@@ -1398,6 +1459,7 @@ pub fn JobManager::stop(
   // Not running (Queued backoff or already ended): never signal a stale pgid!
   if job_state_is_up(job.state) {
     job.state = JobState::Stopped
+    job.pgid = None
     job.ended_at = Some(now_ms)
     job.stop_deadline_at = None
     self.persist_job(job)

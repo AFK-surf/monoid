@@ -556,16 +556,18 @@ pub fn update_job_state(
   exit_code : Option[Int64],
   ended_at : Option[Int64],
   ran_at : Option[Int64] = None,
+  restarts : Option[Int64] = None,
 ) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match t.run(
-      "UPDATE jobs SET state = ?1, pgid = ?2, exit_code = ?3, ended_at = ?4, ran_at = COALESCE(?5, ran_at) WHERE id = ?6",
+      "UPDATE jobs SET state = ?1, pgid = ?2, exit_code = ?3, ended_at = ?4, ran_at = COALESCE(?5, ran_at), restarts = COALESCE(?6, restarts) WHERE id = ?7",
       [
         base_codec::json_str(state),
         opt_i64_to_json(pgid),
         opt_i64_to_json(exit_code),
         opt_i64_to_json(ended_at),
         opt_i64_to_json(ran_at),
+        opt_i64_to_json(restarts),
         base_codec::json_str(id),
       ],
     ) {
@@ -593,6 +595,23 @@ pub fn list_session_jobs(db : sql_db::Db, session_key : String) -> Result[Array[
 pub fn list_running_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::SqlError] {
   let rows = match db.all(
     "SELECT * FROM jobs INDEXED BY jobs_state WHERE state = 'running' ORDER BY started_at DESC, rowid DESC",
+    [],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  let out : Array[JobRecord] = []
+  for i in 0..<rows.length() {
+    out.push(decode_job_row(rows[i]))
+  }
+  Ok(out)
+}
+
+/// Lists all non-terminal jobs (`running`, `stopping`, `queued`) for startup/handover adoption
+/// so jobs interrupted while stopping or in restart backoff are never orphaned in SQLite.
+pub fn list_adoptable_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::SqlError] {
+  let rows = match db.all(
+    "SELECT * FROM jobs INDEXED BY jobs_state WHERE state IN ('running', 'stopping', 'queued') ORDER BY started_at DESC, rowid DESC",
     [],
   ) {
     Ok(r) => r

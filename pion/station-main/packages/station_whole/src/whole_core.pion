@@ -594,6 +594,12 @@ pub fn WholeCore::init_pre_handover_with_deps(
     station_api::SeenStore::empty(),
     di_host,
   )
+  agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
+    emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
+  })
+  agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {
+    api.events.overview_changed("jobs")
+  }
   let rig = build_rig_for_core(
     config,
     remote,
@@ -643,6 +649,8 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   }
   self.rig.close()
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.on_thread_entry = None
   self.remote.callbacks = station_jobs::noop_remote_callbacks()
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()
@@ -776,6 +784,13 @@ pub fn WholeCore::init_pre_handover(
   api.hooks.on_overview_dirty = Some(fn(reason : String) -> Unit {
     api.events.overview_changed(reason)
   })
+  agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
+    emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
+  })
+  agents.jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = store.update_job_state(j)
+    api.events.overview_changed("jobs")
+  }
   let grants_path = nodepath::join(sep, [config.data_dir, "rig-grants.json"])
   let log_path = nodepath::join(sep, [config.data_dir, "rig-commands.jsonl"])
   let log_backend = if use_mem_rig_log {
@@ -1376,6 +1391,7 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   }
   let _ = self.api.events.flush_workload(eff_now)
   let _ = self.api.screens.prune_held(eff_now)
+  let _ = self.agents.jobs.poll_followed(eff_now)
   let _ = self.agents.jobs.tick_stops(eff_now)
   let _ = self.agents.jobs.tick_restarts(eff_now)
   if self.api.events.is_overview_dirty() || self.api.events.fire_overview_soon(eff_now) {
@@ -1443,6 +1459,8 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   }
   self.rig.close()
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.on_thread_entry = None
   self.remote.callbacks = station_jobs::noop_remote_callbacks()
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()

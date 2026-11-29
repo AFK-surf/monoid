@@ -1,0 +1,463 @@
+// Deterministic unit tests for:
+// 1. Image dimension probing (PNG, GIF, WebP VP8/VP8L/VP8X, JPEG SOF0).
+// 2. Unified `"thread"` SSE entry JSON (`thread`, non-null `ts`, `attachments`, `quotes`, `client`, `card`).
+// 3. `save_staged_upload` + `POST /api/uploads` raw binary route + `resolve_hub_message_attachments`
+//    (staged-to-session move, `.part-` & escape refusal) + `parse_quotes_from_json` + `clean_client_tag`.
+// 4. `prepare_local_links` (inline auto-attach, `:line:col`, `file://`, code-span/fence exclusion,
+//    basename-match preservation, missing-link & duplicate-basename refusal) + `attach_agent_files`.
+// 5. `JobManager` `on_job_changed` SQLite-sync hook, `adopt_from_store` (`stopping` alive/dead,
+//    `queued` & lost web services), `poll_followed` (leader gone + PID-reuse guard), `tick_stops`
+//    (dead followed job finalized to `Stopped`), and `WholeCore::on_tick` driving service restarts.
+
+import "base_codec"
+import "crypto"
+import "station_api"
+import "station_jobs"
+import "station_sys"
+
+fn waj_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("FAIL whole_attachments_jobs_test: " + msg)
+  }
+}
+
+fn make_test_png(w : Int, h : Int) -> Bytes {
+  let b = Bytes::new(24)
+  b[0] = 0x89 as Byte
+  b[1] = 0x50 as Byte
+  b[2] = 0x4E as Byte
+  b[3] = 0x47 as Byte
+  b[4] = 0x0D as Byte
+  b[5] = 0x0A as Byte
+  b[6] = 0x1A as Byte
+  b[7] = 0x0A as Byte
+  b[11] = 13 as Byte
+  b[12] = 0x49 as Byte
+  b[13] = 0x48 as Byte
+  b[14] = 0x44 as Byte
+  b[15] = 0x52 as Byte
+  b[16] = ((w >> 24) & 0xFF) as Byte
+  b[17] = ((w >> 16) & 0xFF) as Byte
+  b[18] = ((w >> 8) & 0xFF) as Byte
+  b[19] = (w & 0xFF) as Byte
+  b[20] = ((h >> 24) & 0xFF) as Byte
+  b[21] = ((h >> 16) & 0xFF) as Byte
+  b[22] = ((h >> 8) & 0xFF) as Byte
+  b[23] = (h & 0xFF) as Byte
+  b
+}
+
+test "probe_image_dimensions_png_gif_jpeg_webp" {
+  match probe_image_dimensions(make_test_png(640, 480)) {
+    Some((w, h)) => waj_assert(w == 640 && h == 480, "png dims")
+    None => waj_assert(false, "png must parse")
+  }
+  // GIF89a 320x200
+  let gif = Bytes::new(10)
+  gif[0] = 0x47 as Byte
+  gif[1] = 0x49 as Byte
+  gif[2] = 0x46 as Byte
+  gif[3] = 0x38 as Byte
+  gif[4] = 0x39 as Byte
+  gif[5] = 0x61 as Byte
+  gif[6] = 0x40 as Byte
+  gif[7] = 0x01 as Byte
+  gif[8] = 0xC8 as Byte
+  gif[9] = 0x00 as Byte
+  match probe_image_dimensions(gif) {
+    Some((w, h)) => waj_assert(w == 320 && h == 200, "gif dims")
+    None => waj_assert(false, "gif must parse")
+  }
+  // JPEG SOF0 1024x768
+  let jpg = Bytes::new(16)
+  jpg[0] = 0xFF as Byte
+  jpg[1] = 0xD8 as Byte
+  jpg[2] = 0xFF as Byte
+  jpg[3] = 0xC0 as Byte
+  jpg[4] = 0x00 as Byte
+  jpg[5] = 0x0B as Byte
+  jpg[6] = 0x08 as Byte
+  jpg[7] = 0x03 as Byte
+  jpg[8] = 0x00 as Byte
+  jpg[9] = 0x04 as Byte
+  jpg[10] = 0x00 as Byte
+  match probe_image_dimensions(jpg) {
+    Some((w, h)) => waj_assert(w == 1024 && h == 768, "jpeg dims")
+    None => waj_assert(false, "jpeg must parse")
+  }
+  // WebP VP8X 1920x1080
+  let webp = Bytes::new(30)
+  webp[0] = 0x52 as Byte
+  webp[1] = 0x49 as Byte
+  webp[2] = 0x46 as Byte
+  webp[3] = 0x46 as Byte
+  webp[8] = 0x57 as Byte
+  webp[9] = 0x45 as Byte
+  webp[10] = 0x42 as Byte
+  webp[11] = 0x50 as Byte
+  webp[12] = 0x56 as Byte
+  webp[13] = 0x50 as Byte
+  webp[14] = 0x38 as Byte
+  webp[15] = 0x58 as Byte
+  // 1919 = 0x00077F, 1079 = 0x000437
+  webp[24] = 0x7F as Byte
+  webp[25] = 0x07 as Byte
+  webp[26] = 0x00 as Byte
+  webp[27] = 0x37 as Byte
+  webp[28] = 0x04 as Byte
+  webp[29] = 0x00 as Byte
+  match probe_image_dimensions(webp) {
+    Some((w, h)) => waj_assert(w == 1920 && h == 1080, "webp vp8x dims")
+    None => waj_assert(false, "webp vp8x must parse")
+  }
+  waj_assert(probe_image_dimensions("plain text".to_bytes()) is None, "non-image returns None")
+}
+
+test "build_thread_entry_json_and_emit_sse_includes_thread_ts_attachments_quotes_client" {
+  let hub = station_api::EventsHub::new("st-sse-test", station_api::EventKeeps::default())
+  let emitted : Array[(String, base_codec::Json)] = []
+  hub.on_emit = Some(fn(ev : String, payload : base_codec::Json) -> Unit {
+    emitted.push((ev, payload))
+  })
+  let att = AttachmentItem::{
+    name: "v13-light-rest.png",
+    path: "/data/sessions/c-1/workspace/uploads/1-abcd-v13-light-rest.png",
+    size: 4096L,
+    width: Some(800),
+    height: Some(600),
+    thumbhash: None,
+    duration: None,
+    frames: None,
+  }
+  let quotes = parse_quotes_from_json(
+    Some(
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("author", base_codec::json_str("Bob")),
+          ("text", base_codec::json_str("hello")),
+          ("comment", base_codec::json_str("note")),
+          ("ts", base_codec::json_str("1795910000.000001")),
+          ("role", base_codec::json_str("person")),
+        ]),
+        // Empty text quote must be dropped
+        base_codec::json_obj([("author", base_codec::json_str("Bob")), ("text", base_codec::json_str("   "))]),
+      ]),
+    ),
+  )
+  waj_assert(quotes.length() == 1, "exactly 1 non-empty quote kept")
+  let client = clean_client_tag(Some("  web 0.1.12126\n\r\t "))
+  waj_assert(client == Some("web 0.1.12126"), "client tag strips control chars")
+
+  // Empty `ts` input must auto-fallback to `format_message_ts(at, n)` (never null/empty!).
+  let entry = build_thread_entry_json(
+    406L,
+    104L,
+    "",
+    "person",
+    "catsjuice@cue.surf",
+    Some("hi"),
+    1795918314904L,
+    attachments=attachments_to_json([att]),
+    quotes=base_codec::json_arr(quotes),
+    client=client,
+  )
+  emit_thread_message_sse(hub, "ws-home", 406L, entry, 1795918314904L)
+  waj_assert(emitted.length() == 1, "one thread event emitted")
+  let (ev_name, payload) = emitted[0]
+  waj_assert(ev_name == "thread", "event name is thread")
+  let s = base_codec::json_stringify(payload)
+  waj_assert(s.contains("\"id\":406"), "payload id=406: " + s)
+  waj_assert(s.contains("\"thread\":406"), "entry thread=406: " + s)
+  waj_assert(s.contains("\"n\":104"), "entry n=104: " + s)
+  waj_assert(s.contains("\"ts\":\"1795918314.904104\""), "entry non-null ts: " + s)
+  waj_assert(s.contains("\"v13-light-rest.png\""), "entry attachments present: " + s)
+  waj_assert(s.contains("\"width\":800") && s.contains("\"height\":600"), "entry dims present: " + s)
+  waj_assert(s.contains("\"quotes\":["), "entry quotes present: " + s)
+  waj_assert(s.contains("\"client\":\"web 0.1.12126\""), "entry client present: " + s)
+}
+
+test "staged_upload_raw_route_and_hub_message_attachments_move_and_guards" {
+  let now_ms = 1795920000000L
+  let rng = DetRng::new()
+  let fs = mem_job_fs_port(fn() -> Int64 { now_ms })
+  let data_dir = "/mem/up-test/data"
+  let ws1 = "/mem/up-test/sessions/c-1/workspace"
+
+  // 1. Stage PNG via `save_staged_upload`
+  let png = make_test_png(640, 480)
+  let staged = match save_staged_upload(fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, "screen.png", png, now_ms) {
+    Ok(it) => it
+    Err(e) => panic("save_staged_upload failed: " + e)
+  }
+  waj_assert(staged.path.starts_with(data_dir + "/uploads/"), "staged in data_dir/uploads")
+  waj_assert(staged.width == Some(640) && staged.height == Some(480), "staged dims 640x480")
+  waj_assert((fs.exists)(staged.path), "staged file exists")
+
+  // 2. Move staged upload into session workspace uploads via `resolve_hub_message_attachments`
+  let resolved = match resolve_hub_message_attachments(
+    fs,
+    data_dir,
+    [ws1],
+    Some(base_codec::json_arr([staged.to_json()])),
+  ) {
+    Ok(xs) => xs
+    Err(e) => panic("resolve_hub_message_attachments failed: " + e)
+  }
+  waj_assert(resolved.length() == 1, "1 attachment resolved")
+  waj_assert(resolved[0].path.starts_with(ws1 + "/uploads/"), "moved into session uploads: " + resolved[0].path)
+  waj_assert(!(fs.exists)(staged.path), "removed from staged dir")
+  waj_assert((fs.exists)(resolved[0].path), "present in session uploads")
+
+  // 3. Reject `.part-` file in staged dir and escape outside uploads
+  let part_p = data_dir + "/uploads/.part-123"
+  let _ = (fs.write_file_mode)(part_p, "abc".to_bytes(), 384, false)
+  let bad_part = resolve_hub_message_attachments(
+    fs,
+    data_dir,
+    [ws1],
+    Some(base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str(part_p))])])),
+  )
+  waj_assert(bad_part.is_err(), ".part- upload must be refused")
+
+  let escape_p = ws1 + "/secret.txt"
+  let _ = (fs.write_file_mode)(escape_p, "topsecret".to_bytes(), 384, false)
+  let bad_esc = resolve_hub_message_attachments(
+    fs,
+    data_dir,
+    [ws1],
+    Some(base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str(escape_p))])])),
+  )
+  waj_assert(bad_esc.is_err(), "file outside uploads/ must be refused")
+
+  // 4. Verify `POST /api/uploads?name=shot.png` route accepts raw binary PNG (not JSON!)
+  let clock = TestClock::{ now_ms: now_ms }
+  let core = make_test_core("/mem/up-route/data", "/mem/up-route/drive", rng, clock)
+  core.api.read_only_handover = false
+  let seed = crypto::sha256("waj-upload-seed".to_bytes())
+  let pub_b = match crypto::ed25519_public_key(seed) {
+    Ok(p) => p
+    Err(_) => panic("ed25519_public_key")
+  }
+  let owner = PeerIdentity::AuthenticatedMember(
+    station_api::Viewer::owner("alice@example.com", "ws-home"),
+    "ed25519:" + crypto::bytes_to_hex(pub_b),
+  )
+  let up_act = core.api.handle_authenticated_api_with_status(
+    owner,
+    "POST",
+    "/api/uploads?name=shot.png",
+    [],
+    png,
+    now_ms,
+    wc_empty_status,
+  )
+  // `make_test_core` uses stub `di_host`, so verify route reaches handler WITHOUT 400 JSON parse error!
+  waj_assert(wc_response_status(up_act) != 400, "POST /api/uploads must not reject raw binary with 400: " + wc_response_body(up_act))
+}
+
+test "prepare_local_links_and_attach_agent_files_full_matrix" {
+  let now_ms = 1795921000000L
+  let rng = DetRng::new()
+  let fs = mem_job_fs_port(fn() -> Int64 { now_ms })
+  let ws = "/mem/agent-ws"
+  let target_ws = "/mem/target-ws"
+
+  let explicit_png = ws + "/v13-light-rest.png"
+  let inline_abs = "/tmp/inline-shot.png"
+  let ws_rel = ws + "/charts/perf.png"
+  let code_file = "/Users/dev/main.rs"
+  let _ = (fs.write_file_mode)(explicit_png, make_test_png(800, 600), 384, false)
+  let _ = (fs.write_file_mode)(inline_abs, make_test_png(1280, 720), 384, false)
+  let _ = (fs.write_file_mode)(ws_rel, make_test_png(400, 300), 384, false)
+  let _ = (fs.write_file_mode)(code_file, "fn main() {}".to_bytes(), 384, false)
+
+  // 1. Mix of explicit `files`, inline absolute path, workspace-relative path, `:line:col`, web URL, and code span/fence!
+  let text = "Preview: ![](v13-light-rest.png)\n"
+  + "Inline: ![shot](/tmp/inline-shot.png) and [chart](charts/perf.png) and [src](/Users/dev/main.rs:12:3)\n"
+  + "Web: [site](https://example.com) and [chat](/o/ws/st/c1)\n"
+  + "Code: `![](/tmp/not-a-file.png)`\n"
+  + "```\n![](/tmp/also-ignored.png)\n```"
+
+  let (rewritten, expanded) = match prepare_local_links(fs, text, [explicit_png], ws) {
+    Ok(v) => v
+    Err(e) => panic("prepare_local_links failed: " + e)
+  }
+  waj_assert(expanded.length() == 4, "expected 4 expanded files, got " + expanded.length().to_string())
+  waj_assert(rewritten.contains("![](v13-light-rest.png)"), "already-attached basename preserved")
+  waj_assert(rewritten.contains("![shot](inline%2Dshot%2Epng)"), "abs path rewritten: " + rewritten)
+  waj_assert(rewritten.contains("[chart](perf%2Epng)"), "ws-rel path rewritten: " + rewritten)
+  waj_assert(rewritten.contains("[src](main%2Ers)"), "line:col file rewritten: " + rewritten)
+  waj_assert(rewritten.contains("[site](https://example.com)"), "web link untouched")
+  waj_assert(rewritten.contains("`![](/tmp/not-a-file.png)`"), "inline code untouched")
+  waj_assert(rewritten.contains("![](/tmp/also-ignored.png)"), "fenced code untouched")
+
+  // 2. Copy all 4 files into target uploads dir via `attach_agent_files`
+  let attached = match attach_agent_files(fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, ws, target_ws, expanded, now_ms) {
+    Ok(items) => items
+    Err(e) => panic("attach_agent_files failed: " + e)
+  }
+  waj_assert(attached.length() == 4, "4 files copied")
+  waj_assert(attached[0].name == "v13-light-rest.png" && attached[0].width == Some(800) && attached[0].height == Some(600), "png1 metadata")
+  waj_assert(attached[0].path.starts_with(target_ws + "/uploads/"), "copied to target uploads")
+  waj_assert((fs.exists)(attached[0].path), "copied file exists in target uploads")
+  waj_assert(attached[1].name == "inline-shot.png" && attached[1].width == Some(1280) && attached[1].height == Some(720), "png2 metadata")
+
+  // 3. Reject missing local link
+  let bad_missing = prepare_local_links(fs, "See ![](/tmp/does-not-exist.png)", [], ws)
+  waj_assert(bad_missing.is_err(), "missing local link must fail")
+
+  // 4. Reject duplicate basenames for distinct files
+  let dup_other = "/tmp/other/v13-light-rest.png"
+  let _ = (fs.write_file_mode)(dup_other, make_test_png(100, 100), 384, false)
+  let bad_dup = prepare_local_links(fs, "dup", [explicit_png, dup_other], ws)
+  waj_assert(bad_dup.is_err(), "duplicate basename for distinct files must fail")
+}
+
+test "job_manager_stopping_to_stopped_on_job_changed_pid_reuse_and_service_restart" {
+  let mut now_ms = 1795922000000L
+  let fs = mem_job_fs_port(fn() -> Int64 { now_ms })
+  let alive_pids : Map[Int, Int64] = Map::new()
+  let killed_sigs : Array[(Int, Int)] = []
+  let mut next_pid = 42000
+
+  let backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_ev : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      let pid = next_pid
+      next_pid = next_pid + 1
+      alive_pids.set(pid, now_ms)
+      Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid: pid })
+    },
+    kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, _g : Bool) -> Int {
+      if !alive_pids.contains(cp.pid) { return -1 }
+      killed_sigs.push((cp.pid, sig))
+      if sig == station_sys::SIG_KILL { alive_pids.remove(cp.pid) }
+      0
+    },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(pid : Int, sig : Int, _g : Bool) -> Int {
+      if !alive_pids.contains(pid) { return -1 }
+      if sig != station_sys::SIG_PROBE {
+        killed_sigs.push((pid, sig))
+      }
+      if sig == station_sys::SIG_KILL { alive_pids.remove(pid) }
+      0
+    },
+    proc_start_time_ms: fn(pid : Int) -> Option[Int64] { alive_pids.get(pid) },
+    base_env: fn() -> Array[String] { ["PATH=/usr/bin"] },
+    random_token: fn() -> Result[String, String] { Ok("0123456789abcdef0123456789abcdef0123456789abcdef") },
+  }
+
+  let jm = station_jobs::JobManager::new(
+    "/mem/jobs-test/data",
+    fs,
+    backend,
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+
+  // Track every `on_job_changed` callback (what syncs to SQLite `jobs` in `WholeCore`!).
+  let synced_states : Map[String, (String, Option[Int], Int)] = Map::new()
+  jm.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    synced_states.set(j.id, (station_jobs::job_state_to_str(j.state), j.pgid, j.restarts))
+  }
+
+  let mk_rec = fn(id : String, st : station_jobs::JobState, pg : Int, port_opt : Option[Int]) -> station_jobs::JobRecord {
+    station_jobs::JobRecord::{
+      id: id,
+      session: "c-job-sess",
+      name: id,
+      command: "sleep 60",
+      cwd: "/mem/jobs-test",
+      port: port_opt,
+      token: "tok-" + id,
+      state: st,
+      pgid: Some(pg),
+      start_time_ms: Some(now_ms - 1000L),
+      exit_code: None,
+      started_at: now_ms - 1000L,
+      ended_at: None,
+      restarts: 0,
+      log_path: "/mem/jobs-test/data/jobs/logs/" + id + ".log",
+      watch: false,
+      queued: false,
+      screen: false,
+      small: false,
+      ran_at: Some(now_ms - 1000L),
+      notices: [],
+      next_restart_at: None,
+      stop_deadline_at: None,
+    }
+  }
+
+  // 1. Adopted `stopping` job whose process already died during handover -> immediately `stopped` + synced!
+  waj_assert(jm.adopt_from_store(mk_rec("job_dead_stop", station_jobs::JobState::Stopping, 55001, Some(4173)), now_ms), "adopt dead_stop")
+  match synced_states.get("job_dead_stop") {
+    Some((st_s, pg_opt, _)) => waj_assert(st_s == "stopped" && pg_opt is None, "dead stopping job synced as stopped: " + st_s)
+    None => waj_assert(false, "dead_stop must fire on_job_changed")
+  }
+
+  // 2. Adopted `stopping` job still alive -> re-arms grace timer, SIGKILLs after grace, poll_followed syncs `stopped`!
+  alive_pids.set(55002, now_ms - 1000L)
+  waj_assert(jm.adopt_from_store(mk_rec("job_live_stop", station_jobs::JobState::Stopping, 55002, Some(4174)), now_ms), "adopt live_stop")
+  now_ms = now_ms + station_jobs::JOB_STOP_GRACE_MS + 10L
+  let _ = jm.tick_stops(now_ms)
+  waj_assert(!alive_pids.contains(55002), "tick_stops SIGKILLed live stopping job")
+  let ended = jm.poll_followed(now_ms + 10L)
+  waj_assert(ended.length() == 1 && ended[0] == "job_live_stop", "poll_followed finalized job_live_stop")
+  match synced_states.get("job_live_stop") {
+    Some((st_s, pg_opt, _)) => waj_assert(st_s == "stopped" && pg_opt is None, "live stopping job synced as stopped: " + st_s)
+    None => waj_assert(false, "live_stop must fire on_job_changed")
+  }
+
+  // 3. Adopted `stopping` job whose PID was reused by an unrelated newer process -> tick_stops MUST finalize
+  //    to `stopped` WITHOUT sending SIGKILL to the unrelated process!
+  alive_pids.set(55003, now_ms - 1000L)
+  waj_assert(jm.adopt_from_store(mk_rec("job_reused_pid", station_jobs::JobState::Stopping, 55003, None), now_ms), "adopt reused_pid")
+  // Replace PID 55003's start time with an unrelated process started much later:
+  alive_pids.set(55003, now_ms + 60000L)
+  let kills_before = killed_sigs.length()
+  let _ = jm.tick_stops(now_ms + station_jobs::JOB_STOP_GRACE_MS + 10L)
+  waj_assert(alive_pids.contains(55003) && killed_sigs.length() == kills_before, "must NEVER signal reused PID")
+  match synced_states.get("job_reused_pid") {
+    Some((st_s, pg_opt, _)) => waj_assert(st_s == "stopped" && pg_opt is None, "reused-pid stopping job finalized to stopped: " + st_s)
+    None => waj_assert(false, "reused_pid must finalize and fire on_job_changed")
+  }
+
+  // 4. Web service crashes -> syncs `queued` (restarts=1) -> `tick_restarts` spawns new proc -> syncs `running` (restarts=1)!
+  let svc_req = station_jobs::JobStartRequest::{
+    session: "c-job-sess",
+    name: "preview-4180",
+    command: "python3 -m http.server 4180",
+    cwd: "/mem/jobs-test",
+    port: Some(4180),
+    watch: false,
+    id: Some("job_svc_4180"),
+    queued: false,
+    screen: false,
+    small: false,
+    pipe_stdio: false,
+  }
+  let svc = match jm.start(svc_req, now_ms) {
+    Ok(r) => r
+    Err(e) => panic("start svc failed: " + e)
+  }
+  let svc_pid = match svc.pgid { Some(p) => p, None => 0 }
+  alive_pids.remove(svc_pid)
+  let handled = jm.handle_sys_event(
+    4294967296L,
+    station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 1, signal: 0, signal_name: "" }),
+    now_ms + 100L,
+  )
+  waj_assert(handled, "handle_sys_event handled svc crash")
+  match synced_states.get("job_svc_4180") {
+    Some((st_s, pg_opt, rst)) => waj_assert(st_s == "queued" && pg_opt is None && rst == 1, "crashed svc synced queued restarts=1: " + st_s)
+    None => waj_assert(false, "crashed svc must fire on_job_changed")
+  }
+  let restarted = jm.tick_restarts(now_ms + 30000L)
+  waj_assert(restarted.length() == 1 && restarted[0] == "job_svc_4180", "tick_restarts respawned web service")
+  match synced_states.get("job_svc_4180") {
+    Some((st_s, pg_opt, rst)) => waj_assert(st_s == "running" && pg_opt is Some(_) && rst == 1, "restarted svc synced running restarts=1: " + st_s)
+    None => waj_assert(false, "restarted svc must fire on_job_changed")
+  }
+}

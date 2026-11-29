@@ -898,6 +898,7 @@ pub fn WholeStore::update_job_state(
     },
     rec.ended_at,
     ran_at=rec.ran_at,
+    restarts=Some(rec.restarts.to_int64()),
   ) {
     Ok(_) => Ok(())
     Err(e) => Err("update_job_state failed: " + e.message)
@@ -1015,9 +1016,9 @@ pub fn WholeStore::adopt_active_jobs(
     Ok(s) => s
     Err(e) => return Err(e)
   }
-  let running = match station_store::list_running_jobs(st.db) {
+  let running = match station_store::list_adoptable_jobs(st.db) {
     Ok(rows) => rows
-    Err(e) => return Err("list_running_jobs failed: " + e.message)
+    Err(e) => return Err("list_adoptable_jobs failed: " + e.message)
   }
   let mut count = 0
   for i in 0..<running.length() {
