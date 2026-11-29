@@ -1329,13 +1329,36 @@ pub fn agy_notice_failure(
   }
 }
 
+/// 1:1 with `station/src/agents/acp.ts::errorText` / `parse_acp/src/acp.pion::error_text_u16_with`:
+/// strips leading `"Internal error: "` from `error.message` and appends `error.data` (or
+/// `error.data.message` / `error.data.details`) so auth/limit keywords inside `data` are classified.
+pub fn acp_error_text(err_v : base_codec::Json) -> String {
+  let base_msg = match json_get_str(err_v, "message") {
+    Some(m) => if str_starts_with(m, "Internal error: ") {
+      m.slice(16, m.length())
+    } else {
+      m
+    }
+    None => json_stringify(err_v)
+  }
+  let extra = match json_get_field(err_v, "data") {
+    Some(base_codec::Json::Str(d)) => if d.length() > 0 { ": " + d } else { "" }
+    Some(data_obj) => match json_get_str(data_obj, "message") {
+      Some(dm) if dm.length() > 0 => ": " + dm
+      _ => match json_get_str(data_obj, "details") {
+        Some(dd) if dd.length() > 0 => ": " + dd
+        _ => ""
+      }
+    }
+    None => ""
+  }
+  base_msg + extra
+}
+
 pub fn acp_outcome_for(kind : RuntimeKind, answer : base_codec::Json) -> TurnOutcome {
   match json_get_field(answer, "error") {
     Some(err_v) => {
-      let msg = match json_get_str(err_v, "message") {
-        Some(m) => m
-        None => json_stringify(err_v)
-      }
+      let msg = acp_error_text(err_v)
       let reason = match kind {
         RuntimeKind::Agy => agy_classify_failure(msg)
         _ => failure_of(msg, FailureWords::empty())

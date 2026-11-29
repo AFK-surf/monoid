@@ -1017,6 +1017,7 @@ pub enum ParsedAgentEvent {
   AcpSessionOpened(String)
   AcpPermissionRequest(base_codec::Json, Option[String])
   AcpAgentText(String)
+  AcpTurnStep
   AgyHolding(Bool)
   CodexInitDone
   CodexThreadOpened(String)
@@ -1139,17 +1140,26 @@ pub fn parse_agent_stdout_line(
               Some(base_codec::Json::Str(s)) => s
               _ => ""
             }
-            if utype == "tool_call" && call_id.length() > 0 {
-              return ParsedAgentEvent::ToolStart("call:" + call_id)
+            if utype == "tool_call" {
+              if call_id.length() > 0 {
+                return ParsedAgentEvent::ToolStart("call:" + call_id)
+              }
+              return ParsedAgentEvent::AcpTurnStep
             }
-            if utype == "tool_call_update" && call_id.length() > 0 {
-              let status = match base_codec::json_get(upd, "status") {
-                Some(base_codec::Json::Str(s)) => s
-                _ => ""
+            if utype == "tool_call_update" {
+              if call_id.length() > 0 {
+                let status = match base_codec::json_get(upd, "status") {
+                  Some(base_codec::Json::Str(s)) => s
+                  _ => ""
+                }
+                if status == "completed" || status == "failed" {
+                  return ParsedAgentEvent::ToolEnd("call:" + call_id)
+                }
               }
-              if status == "completed" || status == "failed" {
-                return ParsedAgentEvent::ToolEnd("call:" + call_id)
-              }
+              return ParsedAgentEvent::AcpTurnStep
+            }
+            if utype == "agent_thought_chunk" {
+              return ParsedAgentEvent::AcpTurnStep
             }
             if utype == "agent_message_chunk" {
               match base_codec::json_get(upd, "content") {
@@ -1897,6 +1907,14 @@ pub fn resolve_session_launch_policy(
   Ok(SessionLaunchPolicy::{ profile: profile, cwd: cwd, ws: sess_ws, agent_home: agent_home })
 }
 
+/// Payload for an automatic `auth_retry` turn scheduled after a borrowed `agy` `Auth` failure
+/// (carries either `GO_ON_AFTER_AUTH` post-delivery or the original unsent user prompt + meta pre-delivery).
+struct AuthRetryPayload {
+  text : String
+  is_internal : Bool
+  meta : WriteCommitMeta
+}
+
 struct PendingEndTurn {
   turn_id : Option[String]
   outcome : String
@@ -1909,7 +1927,7 @@ struct PendingEndTurn {
   wall_ms : Int64
   was_completed : Bool
   reprompt_reminder : Option[String]
-  auth_retry_prompt : Option[String]
+  auth_retry_prompt : Option[AuthRetryPayload]
 }
 
 struct ManagerPendingEndTurn {
@@ -2138,6 +2156,7 @@ struct LiveRunnerSession {
   mut phase : LiveRunnerPhase
   mut pending_prompt : Option[String]
   mut pending_prompt_raw : Option[String]
+  mut pending_prompt_is_internal : Bool
   mut pending_prompt_meta : Option[WriteCommitMeta]
   pending_steers : Array[String]
   pending_steer_raws : Array[String]
@@ -2266,7 +2285,7 @@ pub struct LiveRunnerManager {
   lent_claude : Map[String, LentClaudeToken]
   pending_lends : Map[String, PendingShareLend]
   agy_sign_in_carried : Map[String, (Int64, Option[Int64])]
-  force_agy_lend : Map[String, Bool]
+  force_agy_lend : Map[String, Int64]
   mut handover_state_path : Option[String]
   mut handover_state_dirty : Bool
   reprompt_restarts : Map[String, Int]
@@ -4631,6 +4650,58 @@ fn turn_declared_fields(
   }
 }
 
+/// Unified decision for a borrowed `agy` `Auth` failure (1:1 with `actor_run.mbt:3078-3110`):
+/// - `AbortStopped`: stop was already asked -> end as `aborted`, no retry.
+/// - `KeepDeclaredComplete`: turn already declared its terminal state -> evict stale process,
+///   keep declared state, end as `completed` with no auth error and no retry.
+/// - `RetryAuth(text, is_internal, meta)`: evict stale process, force `share.lend`, and retry
+///   (preserving original unsent prompt when failing in pre-delivery `AcpInit`/`AcpOpening`).
+/// - `FailNormally`: evict broken process and fail the turn normally.
+pub enum AgyAuthFailureAction {
+  AbortStopped
+  KeepDeclaredComplete
+  RetryAuth(String, Bool, station_sessions::WorkDeliveryMeta)
+  FailNormally
+}
+
+pub fn decide_agy_auth_failure(
+  stop_asked : Bool,
+  declared : station_sessions::TurnDeclared,
+  stopping : Bool,
+  archived : Bool,
+  sign_in_until : Option[Int64],
+  sign_in_opened_at : Option[Int64],
+  turn_auth_retried : Bool,
+  wall_ms : Int64,
+  pre_delivery_prompt : Option[(String, Bool, station_sessions::WorkDeliveryMeta)],
+) -> AgyAuthFailureAction {
+  if stop_asked {
+    return AgyAuthFailureAction::AbortStopped
+  }
+  let has_declared = match declared {
+    station_sessions::TurnDeclared::None => false
+    _ => true
+  }
+  if has_declared {
+    return AgyAuthFailureAction::KeepDeclaredComplete
+  }
+  if !stopping
+  && !archived
+  && agy_can_auth_retry(sign_in_until, sign_in_opened_at, turn_auth_retried, wall_ms) {
+    match pre_delivery_prompt {
+      Some((raw_text, is_internal, meta)) =>
+      return AgyAuthFailureAction::RetryAuth(raw_text, is_internal, meta)
+      None =>
+      return AgyAuthFailureAction::RetryAuth(
+        station_drivers::GO_ON_AFTER_AUTH,
+        true,
+        station_sessions::WorkDeliveryMeta::empty(),
+      )
+    }
+  }
+  AgyAuthFailureAction::FailNormally
+}
+
 fn live_runner_finish_turn(
   mgr : LiveRunnerManager,
   ctx : DaemonCtx,
@@ -4640,7 +4711,7 @@ fn live_runner_finish_turn(
   detail : Option[String],
   now_ms : Int64,
   wall_ms : Int64,
-  auth_retry_prompt~ : Option[String] = None,
+  auth_retry_prompt~ : Option[AuthRetryPayload] = None,
 ) -> Unit {
   if sess.is_acp {
     sess.acp_guard.on_turn_ended()
@@ -5039,15 +5110,8 @@ fn live_runner_commit_end_turn(
               let _ = requeue_inflight_steers(sess, actor)
             }
             match pend.auth_retry_prompt {
-              Some(retry_text) => {
-                actor.phase = station_sessions::ActorPhase::Running
-                actor.has_process = false
-                actor.started_entries.push(station_sessions::StartedPromptEntry::{
-                  text: retry_text,
-                  is_internal: true,
-                  kind: "auth_retry",
-                  meta: station_sessions::WorkDeliveryMeta::empty(),
-                })
+              Some(ar) => {
+                actor.start_auth_retry(ar.text, is_internal=ar.is_internal, meta=ar.meta.to_delivery_meta())
               }
               None => actor.pump_next_prompt()
             }
@@ -5228,15 +5292,8 @@ fn live_runner_commit_manager_pending_end_turn(
               actor.pump_next_prompt()
             } else {
               match pend.auth_retry_prompt {
-                Some(retry_text) => {
-                  actor.phase = station_sessions::ActorPhase::Running
-                  actor.has_process = false
-                  actor.started_entries.push(station_sessions::StartedPromptEntry::{
-                    text: retry_text,
-                    is_internal: true,
-                    kind: "auth_retry",
-                    meta: station_sessions::WorkDeliveryMeta::empty(),
-                  })
+                Some(ar) => {
+                  actor.start_auth_retry(ar.text, is_internal=ar.is_internal, meta=ar.meta.to_delivery_meta())
                 }
                 None => actor.pump_next_prompt()
               }
@@ -5355,6 +5412,7 @@ fn live_runner_flush_ready(
       }
       sess.pending_prompt = None
       sess.pending_prompt_raw = None
+      sess.pending_prompt_is_internal = false
       sess.pending_prompt_meta = None
       sess.prompt_write_pending = true
       sess.adopted_passive_only = false
@@ -5939,11 +5997,19 @@ fn live_runner_handle_agent_line(
       if sess.is_acp {
         sess.acp_guard.on_live_tool_start(tid)
       }
+      match sess.runtime_kind {
+        station_drivers::RuntimeKind::Agy => sess.agy_turn_said.clear()
+        _ => ()
+      }
     }
     ParsedAgentEvent::ToolEnd(tid) => {
       actor.on_tool_call_ended(tid)
       if sess.is_acp {
         sess.acp_guard.on_live_tool_end(tid)
+      }
+      match sess.runtime_kind {
+        station_drivers::RuntimeKind::Agy => sess.agy_turn_said.clear()
+        _ => ()
       }
     }
     ParsedAgentEvent::AgyHolding(holding) => {
@@ -6000,6 +6066,12 @@ fn live_runner_handle_agent_line(
     ParsedAgentEvent::AcpAgentText(txt) => {
       match sess.runtime_kind {
         station_drivers::RuntimeKind::Agy => sess.agy_turn_said.push(txt)
+        _ => ()
+      }
+    }
+    ParsedAgentEvent::AcpTurnStep => {
+      match sess.runtime_kind {
+        station_drivers::RuntimeKind::Agy => sess.agy_turn_said.clear()
         _ => ()
       }
     }
@@ -6117,28 +6189,60 @@ fn live_runner_handle_agent_line(
               Some((reason, err_msg)) => {
                 let formatted = format_turn_outcome_failed(reason, err_msg)
                 live_runner_settle_inflight_turn_prompt(mgr, ctx, core, sess, wall_ms)
+                let stop_asked = sess.acp_guard.stop.is_stop_asked()
                 let is_auth = reason is station_drivers::FailureReason::Auth
-                let do_retry = is_auth
-                && !sess.stopping
-                && !actor.archived
-                && agy_can_auth_retry(sess.agy_sign_in_until, sess.agy_sign_in_opened_at, sess.turn_auth_retried, wall_ms)
-                mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms)
-                if do_retry {
-                  ctx.log("[live-runner] borrowed agy notice auth failure for " + sess.session_key + "; evicting runner and scheduling share.lend auth_retry")
-                  mgr.force_agy_lend.set(sess.session_key, true)
-                  live_runner_finish_turn(
-                    mgr,
-                    ctx,
-                    core,
-                    sess,
-                    "failed",
-                    Some(formatted),
-                    now_ms,
+                if is_auth {
+                  let action = decide_agy_auth_failure(
+                    stop_asked,
+                    actor.declared,
+                    sess.stopping,
+                    actor.archived,
+                    sess.agy_sign_in_until,
+                    sess.agy_sign_in_opened_at,
+                    sess.turn_auth_retried,
                     wall_ms,
-                    auth_retry_prompt=Some(station_drivers::GO_ON_AFTER_AUTH),
+                    None,
                   )
+                  mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms)
+                  match action {
+                    AgyAuthFailureAction::AbortStopped => {
+                      live_runner_finish_turn(mgr, ctx, core, sess, "aborted", None, now_ms, wall_ms)
+                    }
+                    AgyAuthFailureAction::KeepDeclaredComplete => {
+                      ctx.log("[live-runner] trailing agy notice auth failure after declared state for " + sess.session_key + "; evicted stale runner and keeping declared state")
+                      live_runner_finish_turn(mgr, ctx, core, sess, "completed", None, now_ms, wall_ms)
+                    }
+                    AgyAuthFailureAction::RetryAuth(retry_text, retry_internal, retry_meta) => {
+                      ctx.log("[live-runner] borrowed agy notice auth failure for " + sess.session_key + "; evicting runner and scheduling share.lend auth_retry")
+                      let stale_until = match sess.agy_sign_in_until { Some(u) => u; None => 0L }
+                      mgr.force_agy_lend.set(sess.session_key, stale_until)
+                      live_runner_finish_turn(
+                        mgr,
+                        ctx,
+                        core,
+                        sess,
+                        "failed",
+                        Some(formatted),
+                        now_ms,
+                        wall_ms,
+                        auth_retry_prompt=Some(AuthRetryPayload::{
+                          text: retry_text,
+                          is_internal: retry_internal,
+                          meta: WriteCommitMeta::from_delivery_meta(retry_meta),
+                        }),
+                      )
+                    }
+                    AgyAuthFailureAction::FailNormally => {
+                      live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some(formatted), now_ms, wall_ms)
+                    }
+                  }
                 } else {
-                  live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some(formatted), now_ms, wall_ms)
+                  mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms)
+                  if stop_asked {
+                    live_runner_finish_turn(mgr, ctx, core, sess, "aborted", None, now_ms, wall_ms)
+                  } else {
+                    live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some(formatted), now_ms, wall_ms)
+                  }
                 }
                 return
               }
@@ -6201,26 +6305,66 @@ fn live_runner_handle_agent_line(
           _ => false
         }
         if is_agy_auth {
-          let do_retry = !open_failed
-          && !sess.stopping
-          && !actor.archived
-          && agy_can_auth_retry(sess.agy_sign_in_until, sess.agy_sign_in_opened_at, sess.turn_auth_retried, wall_ms)
+          let pre_delivery_opt : Option[(String, Bool, station_sessions::WorkDeliveryMeta)] = match sess.pending_prompt_raw {
+            Some(raw_text) => {
+              let meta = match sess.pending_prompt_meta {
+                Some(cm) => cm.to_delivery_meta()
+                None => station_sessions::WorkDeliveryMeta::empty()
+              }
+              Some((raw_text, sess.pending_prompt_is_internal, meta))
+            }
+            None => None
+          }
+          let action = decide_agy_auth_failure(
+            sess.acp_guard.stop.is_stop_asked(),
+            actor.declared,
+            sess.stopping,
+            actor.archived,
+            sess.agy_sign_in_until,
+            sess.agy_sign_in_opened_at,
+            sess.turn_auth_retried,
+            wall_ms,
+            pre_delivery_opt,
+          )
           mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms)
-          if do_retry {
-            ctx.log("[live-runner] borrowed agy auth failure for " + sess.session_key + "; evicting runner and scheduling share.lend auth_retry")
-            mgr.force_agy_lend.set(sess.session_key, true)
-            live_runner_finish_turn(
-              mgr,
-              ctx,
-              core,
-              sess,
-              "failed",
-              Some(msg),
-              now_ms,
-              wall_ms,
-              auth_retry_prompt=Some(station_drivers::GO_ON_AFTER_AUTH),
-            )
-            return
+          match action {
+            AgyAuthFailureAction::AbortStopped => {
+              live_runner_finish_turn(mgr, ctx, core, sess, "aborted", None, now_ms, wall_ms)
+              return
+            }
+            AgyAuthFailureAction::KeepDeclaredComplete => {
+              ctx.log("[live-runner] trailing agy auth failure after declared state for " + sess.session_key + "; evicted stale runner and keeping declared state")
+              live_runner_finish_turn(mgr, ctx, core, sess, "completed", None, now_ms, wall_ms)
+              return
+            }
+            AgyAuthFailureAction::RetryAuth(retry_text, retry_internal, retry_meta) => {
+              if pre_delivery_opt is Some(_) {
+                sess.pending_prompt = None
+                sess.pending_prompt_raw = None
+                sess.pending_prompt_is_internal = false
+                sess.pending_prompt_meta = None
+              }
+              ctx.log("[live-runner] borrowed agy auth failure for " + sess.session_key + "; evicting runner and scheduling share.lend auth_retry")
+              let stale_until = match sess.agy_sign_in_until { Some(u) => u; None => 0L }
+              mgr.force_agy_lend.set(sess.session_key, stale_until)
+              live_runner_finish_turn(
+                mgr,
+                ctx,
+                core,
+                sess,
+                "failed",
+                Some(msg),
+                now_ms,
+                wall_ms,
+                auth_retry_prompt=Some(AuthRetryPayload::{
+                  text: retry_text,
+                  is_internal: retry_internal,
+                  meta: WriteCommitMeta::from_delivery_meta(retry_meta),
+                }),
+              )
+              return
+            }
+            AgyAuthFailureAction::FailNormally => ()
           }
         }
         live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some(msg), now_ms, wall_ms)
@@ -6978,6 +7122,7 @@ pub fn LiveRunnerManager::adopt_live_runner_outcome(
     phase: LiveRunnerPhase::Connecting(rinfo),
     pending_prompt: None,
     pending_prompt_raw: None,
+    pending_prompt_is_internal: false,
     pending_prompt_meta: None,
     pending_steers: [],
     pending_steer_raws: [],
@@ -7202,6 +7347,8 @@ pub fn LiveRunnerManager::pump(
     }
     if actor.archived {
       let _ = self.cancel_pending_lend(ctx, key, "session archived while waiting for borrowed credential", false)
+      self.force_agy_lend.remove(key)
+      actor.clear_started_prompts()
       continue
     }
     if actor.compacting || actor.pending_compaction is Some(_) {
@@ -7232,6 +7379,15 @@ pub fn LiveRunnerManager::pump(
       None => ()
     }
 
+    // P1-2: If `dispatch_prompt` started an async `share.lend`, moved an outlived runner into
+    // `draining`, or did not leave a live session mounted, do NOT pop/drop queued steers!
+    if self.has_draining_session(key)
+    || self.pending_end_turns.get(key) is Some(_)
+    || self.pending_lends.get(key) is Some(_)
+    || self.sessions.get(key) is None {
+      continue
+    }
+
     // 2. Drain `ActorWork::Steer` from `actor.queue` while running.
     match actor.phase {
       station_sessions::ActorPhase::Running => {
@@ -7239,12 +7395,8 @@ pub fn LiveRunnerManager::pump(
         while steered && actor.queue.length() > 0 {
           match actor.queue[0].work {
             station_sessions::ActorWork::Steer(steer_text) => {
-              let steer_meta = match actor.pop_next_with_meta() {
-                Some((_, m)) => m
-                None => station_sessions::WorkDeliveryMeta::empty()
-              }
-              let steer_commit = WriteCommitMeta::from_delivery_meta(steer_meta)
-              // R7 P1-3: Re-verify live launch policy AND `(profile_id, runtime_str, cwd)` identity BEFORE steer!
+              // R7 P1-3 + P1-2: Verify live launch policy BEFORE popping `actor.queue[0]` so a
+              // revoked/drifted or missing runner NEVER drops a queued steer!
               let steer_policy_ok = match self.sessions.get(key) {
                 Some(cur_s) => live_runner_verify_session_policy(ctx, core, cfg_raw, cur_s)
                 None => false
@@ -7258,6 +7410,11 @@ pub fn LiveRunnerManager::pump(
                 steered = false
                 continue
               }
+              let steer_meta = match actor.pop_next_with_meta() {
+                Some((_, m)) => m
+                None => station_sessions::WorkDeliveryMeta::empty()
+              }
+              let steer_commit = WriteCommitMeta::from_delivery_meta(steer_meta)
               let wrapped_steer = match core.store.require_open() {
                 Ok(st_db) => {
                   let (env_s, _, _) = build_enveloped_prompt_for_session(st_db, key, steer_text, is_internal=false, handed=steer_meta.handed)
@@ -7505,6 +7662,7 @@ fn LiveRunnerManager::dispatch_prompt(
   }
 
   let fail_before_spawn = fn(reason : String) -> Unit {
+    self.force_agy_lend.remove(session_key)
     ctx.log("[live-runner] cannot start runner for " + session_key + ": " + reason)
     let eff_detail = normalize_failed_detail(reason)
     let notice_txt = "Could not start agent: " + reason
@@ -7670,24 +7828,18 @@ fn LiveRunnerManager::dispatch_prompt(
           ctx.log("[live-runner] live policy drifted, unverified, or stopping for " + session_key + "; moving stale runner to draining")
         }
         self.reclaim_session(ctx, core, session_key, existing, now_ms)
-        // Re-queue prompt so it starts cleanly AFTER the old instance finishes draining!
+        // Re-queue prompt at FRONT of queue so it starts cleanly AFTER the old instance finishes draining
+        // without overtaking or reordering behind already-queued follow-up messages (P2-6)!
         // P2: Preserve `auth_retry` / `ActorWork::Resume` AND exact `WorkDeliveryMeta` (`handed` + `carried_id`)!
         if turn_kind == "auth_retry" {
-          actor.phase = station_sessions::ActorPhase::Running
-          actor.has_process = false
-          actor.started_entries.push(station_sessions::StartedPromptEntry::{
-            text: prompt_text,
-            is_internal: true,
-            kind: "auth_retry",
-            meta: delivery_meta,
-          })
+          actor.start_auth_retry(prompt_text, is_internal=is_internal_prompt, meta=delivery_meta)
           return
         } else if turn_kind == "resume" {
-          actor.push_queue_with_meta(station_sessions::ActorWork::Resume(prompt_text), delivery_meta)
+          actor.unshift_queue_with_meta(station_sessions::ActorWork::Resume(prompt_text), delivery_meta)
         } else if is_internal_prompt {
-          actor.push_queue_with_meta(station_sessions::ActorWork::InternalPrompt(prompt_text), delivery_meta)
+          actor.unshift_queue_with_meta(station_sessions::ActorWork::InternalPrompt(prompt_text), delivery_meta)
         } else {
-          actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(prompt_text), delivery_meta)
+          actor.unshift_queue_with_meta(station_sessions::ActorWork::Prompt(prompt_text), delivery_meta)
         }
         actor.phase = station_sessions::ActorPhase::Idle
         actor.pump_next_prompt()
@@ -7717,6 +7869,7 @@ fn LiveRunnerManager::dispatch_prompt(
               existing.turn_start_out_offset = existing.acked_out
               existing.pending_prompt = Some(enveloped_prompt)
               existing.pending_prompt_raw = Some(prompt_text)
+              existing.pending_prompt_is_internal = is_internal_prompt
               existing.pending_prompt_meta = Some(WriteCommitMeta::from_delivery_meta(delivery_meta))
               actor.has_process = true
               if !live_runner_flush_ready(self, ctx, core, live_cfg, existing, sock_id, now_ms) {
@@ -7751,6 +7904,7 @@ fn LiveRunnerManager::dispatch_prompt(
               existing.turn_start_out_offset = existing.acked_out
               existing.pending_prompt = Some(enveloped_prompt)
               existing.pending_prompt_raw = Some(prompt_text)
+              existing.pending_prompt_is_internal = is_internal_prompt
               existing.pending_prompt_meta = Some(WriteCommitMeta::from_delivery_meta(delivery_meta))
               return
             }
@@ -8126,6 +8280,7 @@ fn LiveRunnerManager::dispatch_prompt(
           phase: LiveRunnerPhase::Spawning(ev_id, child, Bytes::new(0), Bytes::new(0), deadline),
           pending_prompt: Some(eff_prompt),
           pending_prompt_raw: Some(prompt_text),
+          pending_prompt_is_internal: is_internal_prompt,
           pending_prompt_meta: Some(WriteCommitMeta::from_delivery_meta(delivery_meta)),
           pending_steers: [],
           pending_steer_raws: [],
@@ -8201,12 +8356,12 @@ fn LiveRunnerManager::dispatch_prompt(
   }
 
   // Wave 17H: Borrowed subscription credential gate (`share.lend`) before spawning Claude/Codex/Agy runners.
-  let force_lend = match self.force_agy_lend.get(session_key) {
-    Some(true) => {
+  let force_stale_until : Option[Int64] = match self.force_agy_lend.get(session_key) {
+    Some(u) => {
       self.force_agy_lend.remove(session_key)
-      true
+      Some(u)
     }
-    _ => false
+    None => None
   }
   match resolve_share_lend_target(profile, rt_kind) {
     None => spawn_runner(None)
@@ -8215,7 +8370,7 @@ fn LiveRunnerManager::dispatch_prompt(
         station_drivers::RuntimeKind::Agy => AGY_LENT_RENEW_MS
         _ => SHARE_KEEP_AGY_MS
       }
-      let local_reusable = if force_lend {
+      let local_reusable = if force_stale_until is Some(_) {
         None
       } else {
         share_lend_local_reusable(
@@ -8304,8 +8459,9 @@ fn LiveRunnerManager::dispatch_prompt(
                 write_priv,
                 ctx.sep,
                 now_reply,
-                rejected=if force_lend { "expired" } else { "" },
+                rejected=if force_stale_until is Some(_) { "expired" } else { "" },
                 host=target.host,
+                min_newer_than_ms=match force_stale_until { Some(u) => u; None => -1L },
               ) {
                 Ok(ext_tok) => spawn_runner(ext_tok)
                 Err(err_msg) => fail_before_spawn(err_msg)
@@ -9337,6 +9493,7 @@ pub fn LiveRunnerManager::stop_session(
   session_key : String,
   now_ms : Int64,
 ) -> Bool {
+  self.force_agy_lend.remove(session_key)
   // P1-3: Cancel any in-flight `share.lend` gate before runner spawn.
   if self.cancel_pending_lend(ctx, session_key, "stopped while borrowing subscription credential", true) {
     return true
@@ -9688,6 +9845,7 @@ pub fn LiveRunnerManager::evict_session(
   match core.agents.hub.actors.get(session_key) {
     Some(actor) => {
       if !actor.is_busy() {
+        self.force_agy_lend.remove(session_key)
         let _ = core.agents.hub.actors.remove(session_key)
       }
     }
@@ -10451,6 +10609,7 @@ pub fn LiveRunnerManager::compact_session(
         phase: LiveRunnerPhase::Spawning(ev_id, child, Bytes::new(0), Bytes::new(0), deadline),
         pending_prompt: None,
         pending_prompt_raw: None,
+        pending_prompt_is_internal: false,
         pending_prompt_meta: None,
         pending_steers: [],
         pending_steer_raws: [],
@@ -11115,7 +11274,20 @@ pub fn LiveRunnerManager::export_handover_state_json(self : LiveRunnerManager) -
             ("wallMs", sql_db::int64_to_json(p.wall_ms)),
             ("wasCompleted", base_codec::json_bool(p.was_completed)),
             ("repromptReminder", opt_str_j(p.reprompt_reminder)),
-            ("authRetryPrompt", opt_str_j(p.auth_retry_prompt)),
+            (
+              "authRetryPrompt",
+              match p.auth_retry_prompt {
+                Some(ar) => base_codec::json_str(ar.text)
+                None => base_codec::json_null()
+              },
+            ),
+            (
+              "authRetryInternal",
+              match p.auth_retry_prompt {
+                Some(ar) => base_codec::json_bool(ar.is_internal)
+                None => base_codec::json_null()
+              },
+            ),
           ]),
         )
       }
@@ -11298,7 +11470,14 @@ pub fn LiveRunnerManager::import_handover_state_json(self : LiveRunnerManager, j
             wall_ms: match get_opt_i64(item, "wallMs") { Some(w) => w; None => 0L },
             was_completed: match get_opt_bool(item, "wasCompleted") { Some(b) => b; None => false },
             reprompt_reminder: get_opt_str(item, "repromptReminder"),
-            auth_retry_prompt: get_opt_str(item, "authRetryPrompt"),
+            auth_retry_prompt: match get_opt_str(item, "authRetryPrompt") {
+              Some(txt) => Some(AuthRetryPayload::{
+                text: txt,
+                is_internal: match get_opt_bool(item, "authRetryInternal") { Some(b) => b; None => true },
+                meta: WriteCommitMeta::empty(),
+              })
+              None => None
+            },
           },
         }
         self.pending_end_turns.set(skey, mp)
@@ -11624,14 +11803,16 @@ pub fn LiveRunnerManager::restore_carried_pending_prompts_into_hub(
     self.restored_prompt_ids.set(cp.id, true)
     let actor = hub.ensure_actor(cp.session_key, cp.runtime)
     let meta = station_sessions::WorkDeliveryMeta::{ handed: cp.handed, carried_id: Some(cp.id), extra_carried_ids: [] }
-    if cp.kind == "resume" {
+    if cp.kind == "auth_retry" {
+      actor.start_auth_retry(cp.text, is_internal=cp.is_internal, meta=meta)
+    } else if cp.kind == "resume" {
       actor.push_queue_with_meta(station_sessions::ActorWork::Resume(cp.text), meta)
     } else if cp.is_internal {
       actor.push_queue_with_meta(station_sessions::ActorWork::InternalPrompt(cp.text), meta)
     } else {
       actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(cp.text), meta)
     }
-    if actor.phase is station_sessions::ActorPhase::Idle && !actor.compacting {
+    if cp.kind != "auth_retry" && actor.phase is station_sessions::ActorPhase::Idle && !actor.compacting {
       actor.pump_next_prompt()
     }
     restored = restored + 1
@@ -11718,6 +11899,36 @@ pub fn LiveRunnerManager::prepare_handover(
   }
   // P1-3 + P2-2: Carry all in-flight `pending_lends` prompts across handover and cancel their RPCs!
   let _ = self.carry_pending_lends_for_handover_with(fn(aid : Int64) -> Bool { ctx.cancel_peer_rpc(aid) }, ho_nonce)
+  // P2-3: Carry any undispatched `actor.started_entries` (e.g. `auth_retry` or outlived re-queued
+  // prompt waiting for a `draining` runner to exit) into `self.pending_prompts` across handover!
+  let all_actor_keys = core.agents.hub.actors.keys()
+  for ai in 0..<all_actor_keys.length() {
+    let akey = all_actor_keys[ai]
+    match core.agents.hub.actors.get(akey) {
+      Some(actor) => if !actor.archived && !actor.compacting && actor.pending_compaction is None && actor.started_entries.length() > 0 {
+        for sei in 0..<actor.started_entries.length() {
+          let se = actor.started_entries[sei]
+          if se.text.length() == 0 {
+            continue
+          }
+          let cid = make_carry_prompt_id(akey, wall_ms, ho_nonce, self.next_prompt_carry_seq)
+          self.next_prompt_carry_seq = self.next_prompt_carry_seq + 1
+          self.pending_prompts.push(CarriedHandoverPrompt::{
+            id: cid,
+            session_key: akey,
+            runtime: actor.runtime,
+            text: se.text,
+            is_internal: se.is_internal,
+            kind: se.kind,
+            handed: se.meta.handed,
+          })
+          self.handover_state_dirty = true
+        }
+        self.handover_carried_actors.push(akey)
+      }
+      None => ()
+    }
+  }
   match self.carry_compacting_actors_two_phase(
     compacting,
     fn(akey : String, actor : station_sessions::SessionActor) -> Result[Unit, String] {
@@ -12464,7 +12675,9 @@ fn commit_pending_end_turn_db_only(
               Err(e) => return Err(e)
               Ok(_) => ()
             }
-            if pend.reprompt_reminder is None && pend.auth_retry_prompt is None {
+            // P2-4: On full station shutdown, any undispatched `auth_retry_prompt` will never run,
+            // so do NOT suppress the failure notice for it (only suppress for `reprompt_reminder`).
+            if pend.reprompt_reminder is None {
               match insert_retry_about_notice_in_tx(
                 t,
                 sess.session_key,

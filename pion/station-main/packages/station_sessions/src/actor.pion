@@ -427,6 +427,21 @@ pub fn SessionActor::push_queue_with_meta(
   self.queue.push(QueuedWork::{ work: item, meta: meta })
 }
 
+/// Prepends a work item with exact delivery metadata to the FRONT of the serial actor queue,
+/// preserving FIFO ordering of all already-queued items (used when re-queueing an outlived
+/// prompt or an unpoppable steer).
+pub fn SessionActor::unshift_queue_with_meta(
+  self : SessionActor,
+  item : ActorWork,
+  meta : WorkDeliveryMeta,
+) -> Unit {
+  let next : Array[QueuedWork] = [QueuedWork::{ work: item, meta: meta }]
+  for i in 0..<self.queue.length() {
+    next.push(self.queue[i])
+  }
+  self.queue = next
+}
+
 /// Enqueues a work item on the serial actor queue.
 pub fn SessionActor::enqueue(self : SessionActor, item : ActorWork) -> Unit {
   self.push_queue_with_meta(item, WorkDeliveryMeta::empty())
@@ -521,6 +536,19 @@ fn SessionActor::start_prompt_now(
   self.started_prompts_internal.push(is_internal)
   self.started_prompts_kind.push(kind)
   self.started_entries.push(StartedPromptEntry::{ text: text, is_internal: is_internal, kind: kind, meta: meta })
+}
+
+/// Starts an `auth_retry` turn through `start_prompt_now` so all per-turn actor state
+/// (`declared`, `posted_in_turn`, `posted_after_terminal`, `reprompt_count`, `open_tools`,
+/// compatibility mirrors) is cleanly reset instead of inherited from the failed turn.
+pub fn SessionActor::start_auth_retry(
+  self : SessionActor,
+  text : String,
+  is_internal~ : Bool = true,
+  meta~ : WorkDeliveryMeta = WorkDeliveryMeta::empty(),
+) -> Unit {
+  self.has_process = false
+  self.start_prompt_now(text, is_internal=is_internal, kind="auth_retry", meta=meta)
 }
 
 /// Starts an internal `kind = "resume"` turn (used by `hub.session.retry`; never forges user input).

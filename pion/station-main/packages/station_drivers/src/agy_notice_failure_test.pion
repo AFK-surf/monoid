@@ -106,3 +106,42 @@ test "acp_outcome_for classifies agy JSON-RPC oauth2 token expired as Auth" {
     _ => panic("expected TurnOutcome::Failed(Auth, _) for agy oauth2 token expired")
   }
 }
+
+test "acp_error_text and acp_outcome_for strip Internal error prefix and include data/data.message/data.details (P2-5)" {
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  // 1. String data with auth keyword + "Internal error: " prefix stripped
+  let j1 = parse("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"error\":{\"code\":-32603,\"message\":\"Internal error: request failed\",\"data\":\"oauth2: token expired\"}}")
+  match acp_outcome_for(RuntimeKind::Agy, j1) {
+    TurnOutcome::Failed(FailureReason::Auth, msg) => {
+      if msg != "request failed: oauth2: token expired" {
+        panic("unexpected error text: " + msg)
+      }
+    }
+    _ => panic("expected Auth from string error.data")
+  }
+  // 2. Object data.message with unauthenticated
+  let j2 = parse("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:2\",\"error\":{\"code\":-32603,\"message\":\"Internal error: rpc\",\"data\":{\"message\":\"unauthenticated (401)\"}}}")
+  match acp_outcome_for(RuntimeKind::Agy, j2) {
+    TurnOutcome::Failed(FailureReason::Auth, msg) => {
+      if msg != "rpc: unauthenticated (401)" {
+        panic("unexpected error text: " + msg)
+      }
+    }
+    _ => panic("expected Auth from error.data.message")
+  }
+  // 3. Object data.details with RESOURCE_EXHAUSTED
+  let j3 = parse("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:3\",\"error\":{\"code\":-32603,\"message\":\"upstream error\",\"data\":{\"details\":\"RESOURCE_EXHAUSTED: quota\"}}}")
+  match acp_outcome_for(RuntimeKind::Agy, j3) {
+    TurnOutcome::Failed(FailureReason::RateLimit, msg) => {
+      if msg != "upstream error: RESOURCE_EXHAUSTED: quota" {
+        panic("unexpected error text: " + msg)
+      }
+    }
+    _ => panic("expected RateLimit from error.data.details")
+  }
+}

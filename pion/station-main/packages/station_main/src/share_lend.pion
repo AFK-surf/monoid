@@ -717,6 +717,7 @@ pub fn share_lend_local_reusable(
   now_ms : Int64,
   rejected : String = "",
   agy_min_ms : Int64 = SHARE_KEEP_AGY_MS,
+  min_newer_than_ms : Int64 = -1L,
 ) -> Option[Option[String]] {
   match rt_kind {
     station_drivers::RuntimeKind::Claude => match lent_claude.get(profile.id) {
@@ -745,11 +746,17 @@ pub fn share_lend_local_reusable(
       }
     }
     station_drivers::RuntimeKind::Agy => {
-      if rejected.length() > 0 {
-        return None
-      }
       let tok_path = agy_token_path(profile.home, sep)
       let kept = kept_agy_expiry_ms(read_file, tok_path)
+      if rejected.length() > 0 {
+        // P2-1: On forced-lend offline fallback, allow a disk token ONLY if another session
+        // already refreshed it strictly past the broken runner's `agy_sign_in_until` and it
+        // still has >= `agy_min_ms` (AGY_LENT_LEAST_MS) remaining.
+        if min_newer_than_ms >= 0L && kept > min_newer_than_ms && kept - now_ms >= agy_min_ms {
+          return Some(None)
+        }
+        return None
+      }
       if kept - now_ms >= agy_min_ms {
         Some(None)
       } else {
@@ -776,6 +783,7 @@ pub fn apply_share_lend_reply(
   now_ms : Int64,
   rejected : String = "",
   host : String = "",
+  min_newer_than_ms : Int64 = -1L,
 ) -> Result[Option[String], String] {
   match answer {
     Ok(got) => match rt_kind {
@@ -839,8 +847,18 @@ pub fn apply_share_lend_reply(
         lent_claude.remove(profile.id)
         return Err("auth: this station is no longer allowed to borrow this subscription (" + e + ")")
       }
-      // Host unreachable or transient error: fall back to still-valid cached/on-disk credential if not rejected.
-      match share_lend_local_reusable(profile, rt_kind, lent_claude, read_file, sep, now_ms, rejected=rejected) {
+      // Host unreachable or transient error: fall back to still-valid cached/on-disk credential if not rejected
+      // (or for Agy forced-lend when another session already refreshed disk strictly past `min_newer_than_ms`).
+      match share_lend_local_reusable(
+        profile,
+        rt_kind,
+        lent_claude,
+        read_file,
+        sep,
+        now_ms,
+        rejected=rejected,
+        min_newer_than_ms=min_newer_than_ms,
+      ) {
         Some(ext_tok) => Ok(ext_tok)
         None => Err("auth: could not borrow subscription from host station: " + e)
       }

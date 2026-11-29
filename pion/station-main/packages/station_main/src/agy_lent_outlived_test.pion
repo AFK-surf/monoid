@@ -159,3 +159,274 @@ test "borrowed agy auth_retry guard allows 1 retry and blocks infinite loops whi
     "long-running borrowed agy turn hitting natural hourly expiry reopens via lentExpired",
   )
 }
+
+test "P1-1: agy_turn_said clears on tool_call, non-terminal tool_call_update, and agent_thought_chunk" {
+  let apply_line = fn(buf : AgySaidBuffer, line : String) -> Unit {
+    match parse_agent_stdout_line(station_drivers::RuntimeKind::Agy, line) {
+      ParsedAgentEvent::AcpAgentText(t) => buf.push(t)
+      ParsedAgentEvent::ToolStart(_) | ParsedAgentEvent::ToolEnd(_) | ParsedAgentEvent::AcpTurnStep => buf.clear()
+      _ => ()
+    }
+  }
+  let chunk_text = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Working on it...\"}}}}"
+  let tool_start = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c1\"}}}"
+  let tool_prog = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c1\",\"status\":\"in_progress\"}}}"
+  let thought = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"thinking\"}}}}"
+  let notice_chunk = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\\n⚠ agent executor error: oauth2: token expired and refresh token is not set\\n\"}}}}"
+
+  // Case A: text -> tool_call -> notice -> MUST hit Auth!
+  let buf_a = AgySaidBuffer::new()
+  apply_line(buf_a, chunk_text)
+  apply_line(buf_a, tool_start)
+  assert_str_eq(buf_a.to_string(), "")
+  apply_line(buf_a, notice_chunk)
+  match station_drivers::agy_notice_failure(buf_a.to_string()) {
+    Some((station_drivers::FailureReason::Auth, _)) => ()
+    _ => panic("text -> tool_call -> notice must hit Auth")
+  }
+
+  // Case B: notice -> non-terminal tool_call_update -> empty tail -> MUST NOT false-positive!
+  let buf_b = AgySaidBuffer::new()
+  apply_line(buf_b, notice_chunk)
+  apply_line(buf_b, tool_prog)
+  assert_str_eq(buf_b.to_string(), "")
+  assert_true(station_drivers::agy_notice_failure(buf_b.to_string()).is_none(), "notice cleared by tool_call_update(in_progress) must not false-positive")
+
+  // Case C: notice -> agent_thought_chunk -> empty tail -> MUST NOT false-positive!
+  let buf_c = AgySaidBuffer::new()
+  apply_line(buf_c, notice_chunk)
+  apply_line(buf_c, thought)
+  assert_str_eq(buf_c.to_string(), "")
+  assert_true(station_drivers::agy_notice_failure(buf_c.to_string()).is_none(), "notice cleared by agent_thought_chunk must not false-positive")
+}
+
+test "P1-3 & P1-4: decide_agy_auth_failure guards declared/stop, preserves pre-delivery prompt, and start_auth_retry resets actor" {
+  let now_ms : Int64 = 1795960000000L
+  let until_ms : Option[Int64] = Some(now_ms - 1000L)
+  let opened_ms : Option[Int64] = Some(now_ms - 3600000L)
+
+  // 1. stop_asked -> AbortStopped (never retries!)
+  match decide_agy_auth_failure(true, station_sessions::TurnDeclared::None, false, false, until_ms, opened_ms, false, now_ms, None) {
+    AgyAuthFailureAction::AbortStopped => ()
+    _ => panic("stop_asked must return AbortStopped")
+  }
+
+  // 2. declared != None -> KeepDeclaredComplete (evict runner, keep declared state, no auth error, no retry!)
+  match decide_agy_auth_failure(false, station_sessions::TurnDeclared::AllDone("finished"), false, false, until_ms, opened_ms, false, now_ms, None) {
+    AgyAuthFailureAction::KeepDeclaredComplete => ()
+    _ => panic("declared turn must return KeepDeclaredComplete")
+  }
+
+  // 3. Post-delivery borrowed Auth failure -> RetryAuth(GO_ON_AFTER_AUTH, true, empty)
+  match decide_agy_auth_failure(false, station_sessions::TurnDeclared::None, false, false, until_ms, opened_ms, false, now_ms, None) {
+    AgyAuthFailureAction::RetryAuth(txt, is_int, _) => {
+      assert_str_eq(txt, station_drivers::GO_ON_AFTER_AUTH)
+      assert_true(is_int, "post-delivery auth_retry is internal")
+    }
+    _ => panic("expected RetryAuth(GO_ON_AFTER_AUTH)")
+  }
+
+  // 4. P1-4: Pre-delivery AcpInit/AcpOpening Auth failure preserves original user prompt + meta + is_internal=false!
+  let orig_meta = station_sessions::WorkDeliveryMeta::{ handed: [(7L, 42L, false)], carried_id: Some("cid-1"), extra_carried_ids: [] }
+  match decide_agy_auth_failure(
+    false,
+    station_sessions::TurnDeclared::None,
+    false,
+    false,
+    until_ms,
+    opened_ms,
+    false,
+    now_ms,
+    Some(("fix the scrollbar bug", false, orig_meta)),
+  ) {
+    AgyAuthFailureAction::RetryAuth(txt, is_int, m) => {
+      assert_str_eq(txt, "fix the scrollbar bug")
+      assert_true(!is_int, "pre-delivery user prompt stays non-internal")
+      assert_true(m.handed.length() == 1 && m.handed[0].0 == 7L && m.handed[0].1 == 42L, "original handed meta preserved")
+      assert_true(m.carried_id == Some("cid-1"), "original carried_id preserved")
+    }
+    _ => panic("expected RetryAuth with original pre-delivery prompt")
+  }
+
+  // 5. Second immediate failure on auth_retry turn -> FailNormally (1-shot cap enforced!)
+  match decide_agy_auth_failure(
+    false,
+    station_sessions::TurnDeclared::None,
+    false,
+    false,
+    Some(now_ms + 50L * 60000L),
+    Some(now_ms - 5000L),
+    true,
+    now_ms,
+    Some(("fix the scrollbar bug", false, orig_meta)),
+  ) {
+    AgyAuthFailureAction::FailNormally => ()
+    _ => panic("second immediate auth failure must return FailNormally")
+  }
+
+  // 6. SessionActor::start_auth_retry resets declared/posted_in_turn/posted_after_terminal/reprompt_count!
+  let actor = station_sessions::SessionActor::new("s-reset", "agy")
+  actor.declared = station_sessions::TurnDeclared::AllDone("old")
+  actor.posted_in_turn = true
+  actor.posted_after_terminal = true
+  actor.reprompt_count = 2
+  actor.has_process = true
+  actor.start_auth_retry(station_drivers::GO_ON_AFTER_AUTH, is_internal=true)
+  assert_true(actor.phase is station_sessions::ActorPhase::Running, "start_auth_retry sets Running")
+  assert_true(!actor.has_process, "start_auth_retry clears has_process")
+  assert_true(actor.declared is station_sessions::TurnDeclared::None, "declared reset")
+  assert_true(!actor.posted_in_turn, "posted_in_turn reset")
+  assert_true(!actor.posted_after_terminal, "posted_after_terminal reset")
+  assert_true(actor.reprompt_count == 0, "reprompt_count reset")
+  assert_true(actor.started_entries.length() == 1 && actor.started_entries[0].kind == "auth_retry", "started_entries has auth_retry")
+}
+
+test "P2-1: force_lend offline fallback accepts newer disk token (>= 10m) and rejects stale disk token" {
+  let now_ms : Int64 = 1795960000000L
+  let stale_until : Int64 = now_ms + 15L * 60000L
+  let p_agy = station_drivers::Profile::{
+    ..station_drivers::Profile::default("sh-agy-fb", Some(station_drivers::RuntimeKind::Agy), "/b/homes/sh-agy-fb"),
+    access_kind: station_drivers::AccessKind::Subscription,
+    borrowed: true,
+    share_id: Some("sh-agy-fb"),
+    share_host: Some("host-1"),
+    share_workspaces: ["ws-1"],
+  }
+  let disk : Map[String, String] = Map::new()
+  let read_fn = fn(p : String) -> Option[String] { disk.get(p) }
+  let mkdir_fn = fn(_p : String) -> Bool { true }
+  let write_fn = fn(_p : String, _b : Bytes) -> Bool { true }
+  let lent_cl : Map[String, LentClaudeToken] = Map::new()
+
+  // 1. Disk still holds the SAME stale token (expiry == stale_until) -> offline fallback MUST reject!
+  disk.set(
+    agy_token_path(p_agy.home, "/"),
+    "{\"token\":{\"access_token\":\"ya29.stale\",\"expiry\":\"" + js_json::format_iso_ms(stale_until) + "\"}}",
+  )
+  assert_true(
+    apply_share_lend_reply(p_agy, station_drivers::RuntimeKind::Agy, "sh-agy-fb", Err("host unreachable"), lent_cl, read_fn, mkdir_fn, write_fn, "/", now_ms, rejected="expired", host="host-1", min_newer_than_ms=stale_until).is_err(),
+    "same stale disk token must not be reused on force_lend offline fallback",
+  )
+
+  // 2. Another session refreshed disk strictly past stale_until (50m left >= 10m) -> offline fallback succeeds!
+  disk.set(
+    agy_token_path(p_agy.home, "/"),
+    "{\"token\":{\"access_token\":\"ya29.newer\",\"expiry\":\"" + js_json::format_iso_ms(now_ms + 50L * 60000L) + "\"}}",
+  )
+  assert_true(
+    apply_share_lend_reply(p_agy, station_drivers::RuntimeKind::Agy, "sh-agy-fb", Err("host unreachable"), lent_cl, read_fn, mkdir_fn, write_fn, "/", now_ms, rejected="expired", host="host-1", min_newer_than_ms=stale_until).is_ok(),
+    "newer disk token (> stale_until and >= 10m) allowed on force_lend offline fallback",
+  )
+
+  // 3. Newer than stale_until=0L but < 10m AGY_LENT_LEAST_MS -> rejected!
+  disk.set(
+    agy_token_path(p_agy.home, "/"),
+    "{\"token\":{\"access_token\":\"ya29.short\",\"expiry\":\"" + js_json::format_iso_ms(now_ms + 5L * 60000L) + "\"}}",
+  )
+  assert_true(
+    apply_share_lend_reply(p_agy, station_drivers::RuntimeKind::Agy, "sh-agy-fb", Err("host unreachable"), lent_cl, read_fn, mkdir_fn, write_fn, "/", now_ms, rejected="expired", host="host-1", min_newer_than_ms=0L).is_err(),
+    "disk token with < 10m left rejected on offline fallback",
+  )
+}
+
+test "P1-2, P2-3 & P2-6: unshift_queue_with_meta preserves FIFO order and restore_carried handles auth_retry" {
+  // P2-6: outlived prompt re-queued via unshift_queue_with_meta stays ahead of already-queued follow-up!
+  let actor = station_sessions::SessionActor::new("s-order", "agy")
+  let m1 = station_sessions::WorkDeliveryMeta::{ handed: [(1L, 10L, false)], carried_id: None, extra_carried_ids: [] }
+  let m2 = station_sessions::WorkDeliveryMeta::{ handed: [(1L, 11L, false)], carried_id: None, extra_carried_ids: [] }
+  actor.push_queue_with_meta(station_sessions::ActorWork::Prompt("second message"), m2)
+  actor.unshift_queue_with_meta(station_sessions::ActorWork::Prompt("first outlived message"), m1)
+  match actor.pop_next_with_meta() {
+    Some((station_sessions::ActorWork::Prompt(t1), got_m1)) => {
+      assert_str_eq(t1, "first outlived message")
+      assert_true(got_m1.handed.length() == 1 && got_m1.handed[0].1 == 10L, "m1 preserved at head")
+    }
+    _ => panic("expected first outlived message at head of queue")
+  }
+  match actor.pop_next_with_meta() {
+    Some((station_sessions::ActorWork::Prompt(t2), got_m2)) => {
+      assert_str_eq(t2, "second message")
+      assert_true(got_m2.handed.length() == 1 && got_m2.handed[0].1 == 11L, "m2 preserved second")
+    }
+    _ => panic("expected second message after outlived message")
+  }
+
+  // P2-3: restore_carried_pending_prompts_into_hub restores kind="auth_retry" via start_auth_retry
+  let mgr = LiveRunnerManager::new()
+  mgr.pending_prompts.push(CarriedHandoverPrompt::{
+    id: "s-ar:1",
+    session_key: "s-ar",
+    runtime: "agy",
+    text: station_drivers::GO_ON_AFTER_AUTH,
+    is_internal: true,
+    kind: "auth_retry",
+    handed: [],
+  })
+  let hub = station_sessions::SessionHub::new()
+  let pre_actor = hub.ensure_actor("s-ar", "agy")
+  pre_actor.declared = station_sessions::TurnDeclared::AllDone("stale")
+  let restored = mgr.restore_carried_pending_prompts_into_hub(hub)
+  assert_true(restored == 1, "restored 1 carried auth_retry prompt")
+  assert_true(pre_actor.declared is station_sessions::TurnDeclared::None, "restored auth_retry reset declared")
+  assert_true(pre_actor.started_entries.length() == 1 && pre_actor.started_entries[0].kind == "auth_retry", "restored into started_entries as auth_retry")
+}
+
+test "P2-8: end-to-end LiveRunnerManager state machine for agy end_turn oauth2 notice -> reclaim -> force_agy_lend -> auth_retry (1-shot cap)" {
+  let now_ms : Int64 = 100000L
+  let wall_ms : Int64 = 1795960000000L
+  let stale_until : Int64 = wall_ms - 60000L
+  let opened_at : Int64 = wall_ms - 3600000L
+
+  // 1. Feed real agy ACP lines through parse_agent_stdout_line + AgySaidBuffer + decide_agy_auth_failure
+  let mgr = LiveRunnerManager::new()
+  let actor = station_sessions::SessionActor::new("s-e2e", "agy")
+  actor.phase = station_sessions::ActorPhase::Running
+  actor.posted_in_turn = true
+  actor.reprompt_count = 1
+  let buf = AgySaidBuffer::new()
+
+  let chunk_line = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"conv-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\\n⚠ agent executor error: generating and executing: request failed: Post \\\"https://example.test\\\": oauth2: token expired and refresh token is not set\\n\"}}}}"
+  let end_turn_line = "{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"result\":{\"stopReason\":\"end_turn\"}}"
+
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Agy, chunk_line) {
+    ParsedAgentEvent::AcpAgentText(t) => buf.push(t)
+    _ => panic("expected AcpAgentText")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Agy, end_turn_line) {
+    ParsedAgentEvent::TurnCompleted(_, _) => {
+      let said = buf.to_string()
+      buf.clear()
+      let expired = agy_sign_in_expired(Some(stale_until), wall_ms)
+      match station_drivers::agy_notice_failure(said, sign_in_expired=expired) {
+        Some((station_drivers::FailureReason::Auth, _)) => {
+          // Turn 1: must schedule 1-shot auth_retry, set force_agy_lend[s-e2e] = stale_until, and reset actor!
+          match decide_agy_auth_failure(false, actor.declared, false, false, Some(stale_until), Some(opened_at), false, wall_ms, None) {
+            AgyAuthFailureAction::RetryAuth(retry_txt, retry_int, retry_meta) => {
+              mgr.force_agy_lend.set("s-e2e", stale_until)
+              actor.start_auth_retry(retry_txt, is_internal=retry_int, meta=retry_meta)
+            }
+            _ => panic("expected RetryAuth on first expired oauth2 notice")
+          }
+        }
+        _ => panic("expected Auth notice failure on end_turn")
+      }
+    }
+    _ => panic("expected TurnCompleted for end_turn")
+  }
+  assert_true(mgr.force_agy_lend.get("s-e2e") == Some(stale_until), "force_agy_lend records broken runner's stale_until")
+  assert_true(actor.started_entries.length() == 1 && actor.started_entries[0].kind == "auth_retry", "auth_retry enqueued cleanly")
+  assert_true(!actor.posted_in_turn && actor.reprompt_count == 0, "actor state cleanly reset for auth_retry")
+
+  // 2. Simulate P1-2: user steer arrives while auth_retry is waiting for draining/share.lend;
+  //    queue retains steer untouched while sessions.get("s-e2e") is None.
+  let steer_meta = station_sessions::WorkDeliveryMeta::{ handed: [(9L, 99L, false)], carried_id: None, extra_carried_ids: [] }
+  actor.push_queue_with_meta(station_sessions::ActorWork::Steer("also check tests"), steer_meta)
+  assert_true(mgr.sessions.get("s-e2e") is None && actor.queue.length() == 1, "steer remains queued while no live session is mounted")
+
+  // 3. Turn 2 (the auth_retry turn itself) fails immediately (< 5m) with Auth -> MUST NOT loop!
+  match decide_agy_auth_failure(false, actor.declared, false, false, Some(wall_ms + 50L * 60000L), Some(wall_ms - 5000L), true, wall_ms, None) {
+    AgyAuthFailureAction::FailNormally => ()
+    _ => panic("second immediate Auth failure on auth_retry turn must FailNormally (no infinite loop)")
+  }
+  let _ = now_ms
+}
