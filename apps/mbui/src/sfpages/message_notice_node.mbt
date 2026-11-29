@@ -92,8 +92,8 @@ fn notice_words_of(m : Message, open : Bool) -> NoticeWords {
 }
 
 ///|
-/// What a notice's pill ends in (system_notice's): · 安装 where the station lacks the chat's runtime, else its 取消, 重试
-/// or 重新分配账号 while offered (notice_after), else what to do of the profile it is about (· 重新登录, · 设置代理:
+/// What a notice's pill ends in (system_notice's): · 安装 where the station lacks the chat's runtime, else its 取消, 重试,
+/// 继续 or 重新分配账号 while offered (notice_after), else what to do of the profile it is about (· 重新登录, · 设置代理:
 /// its page), else · 上报 where the failure is reportable, else nothing.
 #derive(Eq)
 priv enum NoticeEnd {

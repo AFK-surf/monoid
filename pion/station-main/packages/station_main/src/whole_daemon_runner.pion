@@ -4181,6 +4181,14 @@ pub fn live_runner_retry_notice_text(
     Some(d) => {
       if d.starts_with("network:") {
         station_ops::tr(lang, "station.notice.network")
+      } else if d.starts_with("rate_limit:") {
+        station_ops::tr(lang, "station.notice.limitShownAccount")
+      } else if d.starts_with("blocked:") {
+        station_ops::tr(lang, "station.notice.blocked")
+      } else if d.starts_with("denied:") {
+        station_ops::tr(lang, "station.notice.denied")
+      } else if d.starts_with("context:") {
+        station_ops::tr(lang, "station.notice.context")
       } else if d.starts_with("exited:") {
         station_ops::tr(lang, "station.notice.exited")
       } else if d.starts_with("model:") {
@@ -9156,6 +9164,8 @@ pub fn validate_retry_candidate(
     station_drivers::RESUME_AFTER_RESTART
   } else if words_key == "GO_ON_AFTER_UNANSWERED" {
     station_drivers::GO_ON_AFTER_UNANSWERED
+  } else if words_key == "GO_ON_AFTER_CONTINUE" {
+    station_drivers::GO_ON_AFTER_CONTINUE
   } else {
     station_drivers::GO_ON_AFTER_FAILED
   }

@@ -191,10 +191,19 @@ async fn Actors::called(self : Actors, a : Actor, method : String, args : Array[
           "RESUME_AFTER_RESTART"
         } else if given_up(last) {
           "GO_ON_AFTER_UNANSWERED"
+        } else if failed_continue(last) {
+          "GO_ON_AFTER_CONTINUE"
         } else {
           "GO_ON_AFTER_FAILED"
         }
         self.start_turn(a, "resume", self.words(a, words_key), fresh=true)
+        if a.turn is Some(_) {
+          a.refill = None
+          if a.timers.get("refill") is Some(cancel) {
+            cancel()
+            a.timers.remove("refill")
+          }
+        }
       })
     }
     "reassign" => {

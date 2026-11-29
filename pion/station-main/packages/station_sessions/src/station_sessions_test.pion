@@ -1004,7 +1004,13 @@ test "w17e3a: 1:1 Node retryable predicates and words_key" {
   expect(is_retryable_turn(Some("failed"), None, Some("model: 500")), "model: retryable")
   expect(is_retryable_turn(Some("failed"), None, Some("other: boom")), "other: retryable")
   expect(is_retryable_turn(Some("failed"), None, Some("exited: code 1")), "exited: retryable")
+  expect(is_retryable_turn(Some("failed"), None, Some("rate_limit: 429")), "rate_limit: continuable")
+  expect(is_retryable_turn(Some("failed"), None, Some("blocked: firewall")), "blocked: continuable")
+  expect(is_retryable_turn(Some("failed"), None, Some("denied: 403")), "denied: continuable")
+  expect(is_retryable_turn(Some("failed"), None, Some("context: too long")), "context: continuable")
   expect(retry_words_key(Some("failed"), None, Some("network: timeout")) == "GO_ON_AFTER_FAILED", "failed words_key")
+  expect(retry_words_key(Some("failed"), None, Some("rate_limit: 429")) == "GO_ON_AFTER_CONTINUE", "rate_limit words_key")
+  expect(retry_words_key(Some("failed"), None, Some("blocked: firewall")) == "GO_ON_AFTER_CONTINUE", "blocked words_key")
 
   expect(!is_retryable_turn(Some("failed"), None, Some("auth: 401")), "auth: rejected")
   expect(!is_retryable_turn(Some("failed"), None, Some("quota: limit")), "quota: rejected")

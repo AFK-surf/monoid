@@ -46,13 +46,20 @@ export const timed = (text: string, now: number) => `[Delivered at ${new Date(no
 
 
 /// The reasons a failed turn can be taken up again by a press of its notice's 重试 (`retryFailed`), as a person's reply
-/// would: what failed was the provider's or the connection's, or not said (`other`), and nothing of the person's (an
-/// account's sign-in, its allowance, a refusal) has to change first.
+/// would: what failed was the provider's or the connection's, or not said (`other`).
 const AGAIN = ["network", "model", "other", "exited"];
+
+/// The reasons a failed turn can be resumed by a press of its notice's 继续 (`retryFailed`): clearly external limits or
+/// refusals where the person can resume once ready rather than reporting a still.fail bug.
+const CONTINUE = ["rate_limit", "blocked", "denied", "context"];
 
 /// A turn that failed for one of `AGAIN`'s reasons and waits on nothing: its notice offers 重试.
 const failedAgain = (turn: { outcome: string | null; declared: string | null; detail: string | null }) =>
   turn.outcome === "failed" && turn.declared === null && AGAIN.some((reason) => (turn.detail ?? "").startsWith(`${reason}:`));
+
+/// A turn that failed for one of `CONTINUE`'s reasons and waits on nothing: its notice offers 继续.
+const failedContinue = (turn: { outcome: string | null; declared: string | null; detail: string | null }) =>
+  turn.outcome === "failed" && turn.declared === null && CONTINUE.some((reason) => (turn.detail ?? "").startsWith(`${reason}:`));
 
 /// A turn that completed in no state after the station stopped asking it again (`giveUp`): its notice (回复即可继续)
 /// offers 重试 too, as every notice that says a reply goes on does (the user, 2026-11-14).
@@ -62,9 +69,9 @@ const givenUp = (turn: { outcome: string | null; declared: string | null }) => t
 export const cutOffByRestart = (turn: { outcome: string | null; declared: string | null; detail: string | null }) =>
   turn.outcome === "aborted" && turn.declared === null && turn.detail === "other: cut off by restart";
 
-/// A turn its notice's 重试 takes up again.
+/// A turn its notice's 重试 or 继续 takes up again.
 export const retryable = (turn: { outcome: string | null; declared: string | null; detail: string | null }) =>
-  failedAgain(turn) || givenUp(turn) || cutOffByRestart(turn);
+  failedAgain(turn) || failedContinue(turn) || givenUp(turn) || cutOffByRestart(turn);
 
 
 export type TurnFor = { profile: string | null; person: string | null; thread: number | null };
