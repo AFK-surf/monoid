@@ -46,6 +46,7 @@ LONGER = {
     ("mbui-check.yml", "app"): 10,
     ("mbui-check.yml", "app-rates"): 10,
     ("prebuild.yml", "build"): 15,
+    # Background cache warmer (daily schedule, manual dispatch, and main lockfile/toolchain pushes; blocks no PR/merge).
     ("native-cargo-cache.yml", "warm"): 10,
     ("rules.yml", "tools"): 10,
     ("prebuild.yml", "again"): 10,

@@ -375,13 +375,13 @@ jobs:
           path: ~/.cache/pion-station-zig/0.16.0
           key: pion-station-zig-linux-x64-0.16.0
 
-      - name: Cache Zig compilation artifacts
+      - name: Restore Zig sysroot cache (linux-x64)
         id: zig-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
-          restore-keys: pion-station-main-zig-cache-linux-x64-0.16.0-
+          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
+          restore-keys: pion-station-zig-sysroot-v1-linux-x64-0.16.0-
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -466,14 +466,15 @@ jobs:
             exit 1
           fi
 
-      - name: Build and verify stillfail-station-pion (linux-x64)
+      - id: build
+        name: Build and verify stillfail-station-pion (linux-x64)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           BIN="$RUNNER_TEMP/stillfail-station-pion-linux-x64"
-          bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 bash pion/station-main/scripts/build.sh linux-x64 "$BIN"
+          bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh linux-x64 "$BIN"
           ls -lh "$BIN"
           ldd "$BIN"
           objdump_out="$(objdump -T "$BIN")"
@@ -510,13 +511,25 @@ jobs:
           set -e
           test "$rc" -eq 2
 
-      - name: Save Zig cache
-        if: always() && steps.zig-cache.outputs.cache-hit != 'true'
+      - id: zig-save-budget
+        if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          kb=$(du -sk "$HOME/.cache/zig" 2>/dev/null | awk '{print $1}' || echo 0)
+          if [ "$left" -ge 15 ] && [ "${kb:-0}" -ge 1024 ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Zig sysroot cache (linux-x64)
+        if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
+        timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
+          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -554,13 +567,13 @@ jobs:
           path: ~/.cache/pion-station-zig/0.16.0
           key: pion-station-zig-linux-x64-0.16.0
 
-      - name: Cache Zig compilation artifacts
+      - name: Restore Zig sysroot cache (linux-arm64)
         id: zig-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-cache-linux-arm64-0.16.0-${{ hashFiles('pion/station-main/**') }}
-          restore-keys: pion-station-main-zig-cache-linux-arm64-0.16.0-
+          key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0
+          restore-keys: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0-
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -645,24 +658,37 @@ jobs:
             exit 1
           fi
 
-      - name: Cross-build and verify ELF header (linux-arm64)
+      - id: build
+        name: Cross-build and verify ELF header (linux-arm64)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           BIN="$RUNNER_TEMP/stillfail-station-pion-linux-arm64"
-          bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 bash pion/station-main/scripts/build.sh linux-arm64 "$BIN"
+          bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh linux-arm64 "$BIN"
           ls -lh "$BIN"
           file "$BIN" | grep -E 'ELF 64-bit.*ARM aarch64'
 
-      - name: Save Zig cache
-        if: always() && steps.zig-cache.outputs.cache-hit != 'true'
+      - id: zig-save-budget
+        if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          kb=$(du -sk "$HOME/.cache/zig" 2>/dev/null | awk '{print $1}' || echo 0)
+          if [ "$left" -ge 15 ] && [ "${kb:-0}" -ge 1024 ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Zig sysroot cache (linux-arm64)
+        if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
+        timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-cache-linux-arm64-0.16.0-${{ hashFiles('pion/station-main/**') }}
+          key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -700,13 +726,13 @@ jobs:
           path: ~/.cache/pion-station-zig/0.16.0
           key: pion-station-zig-linux-x64-0.16.0
 
-      - name: Cache Zig compilation artifacts
+      - name: Restore Zig sysroot cache (win32-x64)
         id: zig-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-cache-win32-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
-          restore-keys: pion-station-main-zig-cache-win32-x64-0.16.0-
+          key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0
+          restore-keys: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0-
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -791,24 +817,37 @@ jobs:
             exit 1
           fi
 
-      - name: Cross-build and verify PE header (win32-x64)
+      - id: build
+        name: Cross-build and verify PE header (win32-x64)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           BIN="$RUNNER_TEMP/stillfail-station-pion-win32-x64.exe"
-          bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 bash pion/station-main/scripts/build.sh win32-x64 "$BIN"
+          bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh win32-x64 "$BIN"
           ls -lh "$BIN"
           file "$BIN" | grep -E 'PE32\+ executable.*x86-64'
 
-      - name: Save Zig cache
-        if: always() && steps.zig-cache.outputs.cache-hit != 'true'
+      - id: zig-save-budget
+        if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          kb=$(du -sk "$HOME/.cache/zig" 2>/dev/null | awk '{print $1}' || echo 0)
+          if [ "$left" -ge 15 ] && [ "${kb:-0}" -ge 1024 ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Zig sysroot cache (win32-x64)
+        if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
+        timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-cache-win32-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
+          key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
