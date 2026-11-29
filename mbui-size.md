@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ff3678aac](https://github.com/AFK-surf/monoid/commit/ff3678aac9ee8b4605b7ba59d826825f5c0e470c) ci(pion): align Pion workflows to 3m timeout cap,  | 2.76 | 3.74 | 15.54 | 38.67 | 59.94 | 33.89 | 69.39 | 105.19 | 108.39 |
 | [57813da7f](https://github.com/AFK-surf/monoid/commit/57813da7f3ac1653845d0eb8dce98e120505b585) fix(pion-station): accept pooled rig-e2e tells, fi | 2.76 | 3.74 | 15.54 | 38.67 | 59.94 | 33.89 | 69.39 | 105.19 | 108.39 |
 | [0e9211787](https://github.com/AFK-surf/monoid/commit/0e9211787e4e59a6ade2a96761bc8522f5e68abd) fix(rescue): silence macOS unreachable-code and de | 2.76 | 3.74 | 15.54 | 38.67 | 59.94 | 33.89 | 69.39 | 105.19 | 108.39 |
 | [7b85d1d3f](https://github.com/AFK-surf/monoid/commit/7b85d1d3f12bd948cf95b7c32f0ad1a63e1109f2) fix(ui,sync-invar): stage --packages dep closure/A | 2.76 | 3.74 | 15.54 | 38.67 | 59.94 | 33.89 | 69.39 | 105.19 | 108.39 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [fc39f6f94](https://github.com/AFK-surf/monoid/commit/fc39f6f94d95a86acb3779b82920e5a736b261b1) fix(station): let go of left subagent transcripts  | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.86 | 132.28 |
 | [7b3833a15](https://github.com/AFK-surf/monoid/commit/7b3833a156d770b972886f3ebb3331b317b554e0) fix(ui,mbui): intersect section-slot and horizonta | 2.75 | 3.73 | 15.47 | 38.56 | 59.67 | 33.8 | 69.16 | 103.76 | 130.64 |
 | [ec4d6dc71](https://github.com/AFK-surf/monoid/commit/ec4d6dc71514d3a6f63e5496e96d8eb94b628a72) fix(vault): guide untrusted devices on secret card | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.8 | 69.13 | 103.86 | 135.39 |
-| [b88664a92](https://github.com/AFK-surf/monoid/commit/b88664a92832a540fb9674d808c024ab89afc996) fix(pion-station): pool outbound peer connections, | 2.75 | 3.72 | 15.46 | 38.55 | 59.65 | 33.8 | 69.13 | 103.86 | 135.39 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ff3678aac](https://github.com/AFK-surf/monoid/commit/ff3678aac9ee8b4605b7ba59d826825f5c0e470c) ci(pion): align Pion workflows to 3m timeout cap,  | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.89 |
 | [57813da7f](https://github.com/AFK-surf/monoid/commit/57813da7f3ac1653845d0eb8dce98e120505b585) fix(pion-station): accept pooled rig-e2e tells, fi | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.98 |
 | [0e9211787](https://github.com/AFK-surf/monoid/commit/0e9211787e4e59a6ade2a96761bc8522f5e68abd) fix(rescue): silence macOS unreachable-code and de | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.75 |
 | [7b85d1d3f](https://github.com/AFK-surf/monoid/commit/7b85d1d3f12bd948cf95b7c32f0ad1a63e1109f2) fix(ui,sync-invar): stage --packages dep closure/A | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.8 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [fc39f6f94](https://github.com/AFK-surf/monoid/commit/fc39f6f94d95a86acb3779b82920e5a736b261b1) fix(station): let go of left subagent transcripts  | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.89 |
 | [7b3833a15](https://github.com/AFK-surf/monoid/commit/7b3833a156d770b972886f3ebb3331b317b554e0) fix(ui,mbui): intersect section-slot and horizonta | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.66 |
 | [ec4d6dc71](https://github.com/AFK-surf/monoid/commit/ec4d6dc71514d3a6f63e5496e96d8eb94b628a72) fix(vault): guide untrusted devices on secret card | 0.6 | 0.78 | 3.04 | 4.07 | 7.56 | 2.24 | 6.33 | 57.75 |
-| [b88664a92](https://github.com/AFK-surf/monoid/commit/b88664a92832a540fb9674d808c024ab89afc996) fix(pion-station): pool outbound peer connections, | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.89 |
