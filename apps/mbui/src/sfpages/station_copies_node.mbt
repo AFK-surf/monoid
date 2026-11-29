@@ -258,8 +258,6 @@ fn copies_s3_new_id(entry : Json, existing_ids : Array[String], nonce : String) 
     "|" +
     text(Some(entry), "prefix") +
     "|" +
-    text(Some(entry), "encryptionKey") +
-    "|" +
     nonce
   let mut h : UInt = 2166136261U
   for ch in seed {
