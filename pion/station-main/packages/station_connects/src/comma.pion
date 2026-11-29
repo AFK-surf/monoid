@@ -24,7 +24,7 @@ pub let COMMA_UNREAD_RETRY_MAX_ATTEMPTS : Int = 6
 pub let COMMA_PEER_READ_FILE : String = "comma.read_file"
 pub let COMMA_PEER_CHANGED : String = "comma.changed"
 pub let COMMA_PEER_SAY : String = "comma.say"
-pub let COMMA_PEER_READ : String = "comma.read"
+pub let COMMA_PEER_READ : String = "outflow.read"
 pub let COMMA_MAX_WORKSPACE_STATIONS : Int = 100
 pub let COMMA_OWNER_ACTIVE_BUCKET_MS : Int64 = 30000.to_int64()
 pub let COMMA_MAX_PEER_ACTIVE_SKEW_MS : Int64 = 300000.to_int64()
@@ -2471,11 +2471,15 @@ pub fn comma_build_next_index_page(
   let mut bytes = 2
   let mut taken = 0
   let mut last = since
-  let max_take = if rows_after_since.length() < limit { rows_after_since.length() } else { limit }
-  for i in 0..<max_take {
+  let mut has_more = false
+  for i in 0..<rows_after_since.length() {
     let row = rows_after_since[i]
     if row.rev <= since {
       continue
+    }
+    if taken >= limit {
+      has_more = true
+      break
     }
     let encoded_opt = wire(row)
     let sz = match encoded_opt {
@@ -2483,6 +2487,7 @@ pub fn comma_build_next_index_page(
       None => 0
     }
     if out_rows.length() > 0 && bytes + sz > page_bytes {
+      has_more = true
       break
     }
     match encoded_opt {
@@ -2493,7 +2498,7 @@ pub fn comma_build_next_index_page(
     taken = taken + 1
     last = row.rev
   }
-  let through = if taken < rows_after_since.length() { last } else { rev }
+  let through = if has_more { last } else { rev }
   Some(
     CommaIndexPage::{
       epoch: epoch,
@@ -2663,5 +2668,173 @@ pub fn CommaOwnerActivity::get(self : CommaOwnerActivity, owner : Option[String]
     (None, u) => u
     (Some(k), None) => Some(k)
     (Some(k), Some(u)) => Some(if k >= u { k } else { u })
+  }
+}
+
+/// Canonical `stats.index` row key matching `station/src/comma/stats.ts:104`:
+/// `[SOURCE, "usage", ...("@" + station), day, session, person, account, runtime, model].join("\0")`.
+pub fn comma_stats_row_key(
+  station_id : Option[String],
+  day : String,
+  session : String,
+  person : String,
+  account : String,
+  runtime : String,
+  model : String,
+) -> String {
+  let st_seg = match station_id {
+    Some(sid) => if sid != "" { "\u{0000}@" + sid } else { "" }
+    None => ""
+  }
+  COMMA_SOURCE
+  + "\u{0000}usage"
+  + st_seg
+  + "\u{0000}"
+  + day
+  + "\u{0000}"
+  + session
+  + "\u{0000}"
+  + person
+  + "\u{0000}"
+  + account
+  + "\u{0000}"
+  + runtime
+  + "\u{0000}"
+  + model
+}
+
+/// Validates an `outflowMessages` JSON response 1:1 with `station/src/comma/chats.ts:69-90`:
+/// requires array `messages`, non-negative integer `last`, boolean `more` when `messagesOnly`,
+/// and strictly monotonic `n > cursor && n <= last`.
+pub fn comma_validate_outflow_messages_page(
+  got : base_codec::Json,
+  cursor : Int64,
+  limit : Int,
+) -> Result[(Array[base_codec::Json], Int64, Bool), String] {
+  let raw_msgs = match base_codec::json_get(got, "messages") {
+    Some(base_codec::Json::Arr(arr)) => arr
+    _ => return Err("that station's message answer is incomplete")
+  }
+  let last = match json_safe_count_field(got, "last") {
+    Some(v) => v
+    None => return Err("that station's message answer is incomplete")
+  }
+  let more_opt : Option[Bool] = match base_codec::json_get(got, "more") {
+    None => None
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => return Err("that station's message answer is incomplete")
+  }
+  let msgs_only = json_bool_field(got, "messagesOnly")
+  let more = match more_opt {
+    Some(b) => b
+    None => {
+      if msgs_only {
+        return Err("that station's message answer is incomplete")
+      }
+      false
+    }
+  }
+  if msgs_only && more && raw_msgs.length() == 0 {
+    return Err("that station's message answer is incomplete")
+  }
+  let out : Array[base_codec::Json] = []
+  let mut prev = cursor
+  for i in 0..<raw_msgs.length() {
+    let entry = raw_msgs[i]
+    let n = match json_safe_count_field(entry, "n") {
+      Some(v) => v
+      None => return Err("that station's message answer is incomplete")
+    }
+    if n <= prev || n > last {
+      return Err("that station's message answer is incomplete")
+    }
+    let kind = json_str_field(entry, "kind")
+    if msgs_only && kind != "message" {
+      return Err("that station's message answer is incomplete")
+    }
+    prev = n
+    if kind == "message" && out.length() < limit {
+      out.push(entry)
+    }
+  }
+  Ok((out, last, more))
+}
+
+/// Multi-page `stats.index` / `task.index` sync state machine (1:1 with TS `IndexSync` + `sendIndex`).
+pub enum CommaIndexSyncAction {
+  SendPage(CommaIndexPage)
+  RateLimited(Int64)
+  CaughtUp
+  Stop(String)
+}
+
+pub struct CommaIndexSyncState {
+  pub method : String
+  pub epoch : String
+  pub mut rev : Int64
+  pub mut pruned_floor : Int64
+  pub mut resetting : Bool
+  pub mut reset_floor : Int64
+  pub mut page_rows : Int
+  pub mut last_held : Option[CommaIndexHeld]
+  pub mut rate_limit_until_ms : Int64
+}
+
+pub fn CommaIndexSyncState::new(method : String, epoch : String, rev : Int64, pruned_floor : Int64 = 0L) -> CommaIndexSyncState {
+  CommaIndexSyncState::{
+    method: method,
+    epoch: epoch,
+    rev: rev,
+    pruned_floor: pruned_floor,
+    resetting: false,
+    reset_floor: 0L,
+    page_rows: COMMA_INDEX_PAGE_ROWS,
+    last_held: None,
+    rate_limit_until_ms: 0L,
+  }
+}
+
+pub fn CommaIndexSyncState::on_error(self : CommaIndexSyncState, err : String, now_ms : Int64) -> CommaIndexSyncAction {
+  if err == "rate_limited" {
+    self.rate_limit_until_ms = now_ms + 1000L
+    return CommaIndexSyncAction::RateLimited(1000L)
+  }
+  CommaIndexSyncAction::Stop(err)
+}
+
+pub fn CommaIndexSyncState::on_answer(
+  self : CommaIndexSyncState,
+  res : base_codec::Json,
+  rows_after_since : Array[CommaIndexRow],
+  wire : (CommaIndexRow) -> Option[base_codec::Json],
+) -> CommaIndexSyncAction {
+  let held = match comma_held_from(res) {
+    Some(h) => h
+    None => return CommaIndexSyncAction::Stop("invalid held answer")
+  }
+  self.last_held = Some(held)
+  let eff_floor = if self.pruned_floor > self.rev { self.rev } else { self.pruned_floor }
+  let same_epoch = match held.epoch {
+    Some(e) => e == self.epoch
+    None => false
+  }
+  let forced_reset = same_epoch && (held.through > self.rev || (held.through < eff_floor && (!self.resetting || eff_floor > self.reset_floor)))
+  let effective_held = if forced_reset {
+    CommaIndexHeld::{ epoch: None, through: 0L }
+  } else {
+    held
+  }
+  match comma_build_next_index_page(self.epoch, self.rev, eff_floor, effective_held, rows_after_since, wire, page_rows=self.page_rows) {
+    Some(page) => {
+      if page.reset {
+        self.resetting = true
+        self.reset_floor = eff_floor
+      }
+      CommaIndexSyncAction::SendPage(page)
+    }
+    None => {
+      self.resetting = false
+      CommaIndexSyncAction::CaughtUp
+    }
   }
 }

@@ -100,17 +100,81 @@ pub fn build_comma_capabilities_for_core(
   cfg
 }
 
-/// Default available runtimes map for `CommaCapabilitiesConfig::task_models`.
-pub fn default_comma_task_models() -> Array[(String, Array[String])] {
-  [
-    ("claude", []),
-    ("codex", []),
-    ("gemini", []),
-    ("opencode", []),
-    ("agy", []),
-    ("cursor", []),
-    ("copilot", []),
-  ]
+/// Dynamically derives `task_models` from real configured `profiles` in `config.json`
+/// (1:1 with TS `modelsFor`: never advertises uninstalled/unconfigured runtimes).
+pub fn build_comma_task_models_from_config(cfg_raw : base_codec::Json) -> Array[(String, Array[String])] {
+  let by_rt : Map[String, Array[String]] = Map::new()
+  let rt_order : Array[String] = []
+  let add_profile = fn(p : base_codec::Json) -> Unit {
+    let rt = wc_str_field(p, "runtime").trim()
+    if rt.length() == 0 {
+      return
+    }
+    let arr = match by_rt.get(rt) {
+      Some(a) => a
+      None => {
+        let fresh : Array[String] = []
+        by_rt.set(rt, fresh)
+        rt_order.push(rt)
+        fresh
+      }
+    }
+    let m = wc_str_field(p, "model").trim()
+    if m.length() > 0 {
+      let mut seen = false
+      for j in 0..<arr.length() {
+        if arr[j] == m {
+          seen = true
+          break
+        }
+      }
+      if !seen {
+        arr.push(m)
+      }
+    }
+  }
+  match base_codec::json_get(cfg_raw, "profiles") {
+    Some(base_codec::Json::Arr(profs)) => {
+      for i in 0..<profs.length() {
+        add_profile(profs[i])
+      }
+    }
+    Some(base_codec::Json::Obj(pairs)) => {
+      for i in 0..<pairs.length() {
+        let (_, p) = pairs[i]
+        add_profile(p)
+      }
+    }
+    _ => ()
+  }
+  let out : Array[(String, Array[String])] = []
+  for i in 0..<rt_order.length() {
+    let rt = rt_order[i]
+    match by_rt.get(rt) {
+      Some(ms) => out.push((rt, ms))
+      None => ()
+    }
+  }
+  out
+}
+
+/// Computes `YYYY-MM-DD` UTC date string for `ms` (for 31-day `BUILD_DAYS` stats window).
+pub fn comma_utc_day_string(ms : Int64) -> String {
+  let secs = if ms >= 0L { ms / 1000L } else { 0L }
+  let z = (secs / 86400L) + 719468L
+  let era = (if z >= 0L { z } else { z - 146096L }) / 146097L
+  let doe = z - era * 146097L
+  let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+  let y = yoe + era * 400L
+  let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+  let mp = (5L * doy + 2L) / 153L
+  let d = doy - (153L * mp + 2L) / 5L + 1L
+  let m = mp + (if mp < 10L { 3L } else { -9L })
+  let year = y + (if m <= 2L { 1L } else { 0L })
+  let pad2 = fn(n : Int64) -> String {
+    if n < 10L { "0" + n.to_string() } else { n.to_string() }
+  }
+  year.to_string() + "-" + pad2(m) + "-" + pad2(d)
 }
 
 /// Workspace-isolated local `task.read` handler (1:1 with `station/src/comma/chats.ts` `routerReads`).
@@ -448,16 +512,79 @@ pub fn build_comma_task_index_rows(
     } else {
       "in_progress"
     }
+    let creator_val : base_codec::Json = match base_codec::json_get(c, "creator") {
+      Some(cr) => {
+        let em = wc_str_field(cr, "email")
+        let nm = wc_str_field(cr, "name")
+        let rf = wc_str_field(cr, "ref")
+        let who = if em.length() > 0 { em } else if nm.length() > 0 { nm } else { rf }
+        if who.length() > 0 { base_codec::json_str(who) } else { base_codec::json_null() }
+      }
+      None => base_codec::json_null()
+    }
+    let (rt_val, model_val) = match base_codec::json_get(c, "agents") {
+      Some(base_codec::Json::Arr(ags)) if ags.length() > 0 => {
+        let rt = wc_str_field(ags[0], "runtime")
+        let md = wc_str_field(ags[0], "model")
+        (
+          if rt.length() > 0 { base_codec::json_str(rt) } else { base_codec::json_null() },
+          if md.length() > 0 { base_codec::json_str(md) } else { base_codec::json_null() },
+        )
+      }
+      _ => (base_codec::json_null(), base_codec::json_null())
+    }
     let row_fields : Array[(String, base_codec::Json)] = [
       ("task", base_codec::json_str(ref_key)),
       ("title", base_codec::json_str(wc_str_field(c, "title"))),
       ("status", base_codec::json_str(status)),
       ("surface", base_codec::json_str(if wc_str_field(c, "surface") != "" { wc_str_field(c, "surface") } else { "unknown" })),
+      ("created_by", creator_val),
       ("created_at", match base_codec::json_get(c, "createdAt") { Some(v) => v, None => base_codec::json_int(0) }),
       ("last_activity_at", match base_codec::json_get(c, "lastActiveAt") { Some(v) => v, None => base_codec::json_int(0) }),
+      ("runtime", rt_val),
+      ("model", model_val),
     ]
+    match station_id {
+      Some(sid) => if sid.length() > 0 { row_fields.push(("station", base_codec::json_str(sid))) }
+      None => ()
+    }
+    if !archived {
+      match base_codec::json_get(c, "attention") {
+        Some(a) => {
+          let ak = wc_str_field(a, "kind")
+          if ak == "need" || ak == "done" || ak == "failed" {
+            row_fields.push(("attention", base_codec::json_str(ak)))
+            match base_codec::json_get(a, "waitsFor") {
+              Some(base_codec::Json::Arr(wf)) if wf.length() > 0 => row_fields.push(("waits_for", base_codec::json_arr(wf)))
+              _ => ()
+            }
+            let nt = wc_str_field(a, "note").trim()
+            if nt.length() > 0 {
+              row_fields.push(("note", base_codec::json_str(nt)))
+            }
+            let ck = wc_str_field(a, "card")
+            if ak == "need" && ck.length() > 0 {
+              row_fields.push(("card", base_codec::json_str(ck)))
+            }
+          }
+        }
+        None => ()
+      }
+    }
     match base_codec::json_get(c, "router") {
       Some(base_codec::Json::Bool(true)) => row_fields.push(("router", base_codec::json_bool(true)))
+      _ => ()
+    }
+    match base_codec::json_get(c, "routerConnects") {
+      Some(base_codec::Json::Arr(rc)) if rc.length() > 0 => row_fields.push(("router_connects", base_codec::json_arr(rc)))
+      _ => ()
+    }
+    match base_codec::json_get(c, "participants") {
+      Some(base_codec::Json::Arr(ps)) if ps.length() > 0 => row_fields.push(("participants", base_codec::json_arr(ps)))
+      _ => ()
+    }
+    match base_codec::json_get(c, "connectParticipants") {
+      Some(base_codec::Json::Obj(cp)) if cp.length() > 0 => row_fields.push(("connect_participants", base_codec::Json::Obj(cp)))
       _ => ()
     }
     match base_codec::json_get(c, "url") {
@@ -513,9 +640,9 @@ pub fn build_comma_stats_index_rows(
   }
   let rows : Array[station_connects::CommaIndexRow] = []
   let mut rev = 1L
-  let st_seg = match station_id {
-    Some(sid) => if sid.length() > 0 { "\u{0000}@" + sid } else { "" }
-    None => ""
+  let people_obj = match base_codec::json_get(parsed, "people") {
+    Some(p) => p
+    None => base_codec::json_obj([])
   }
   match base_codec::json_get(parsed, "rows") {
     Some(base_codec::Json::Arr(arr)) => {
@@ -526,7 +653,39 @@ pub fn build_comma_stats_index_rows(
         if day.length() == 0 || sess.length() == 0 || day < from_day {
           continue
         }
-        let key = station_connects::COMMA_SOURCE + "\u{0000}usage" + st_seg + "\u{0000}" + day + "\u{0000}" + sess + "\u{0000}" + wc_str_field(r, "runtime") + "\u{0000}" + wc_str_field(r, "model")
+        let person_ref = wc_str_field(r, "person")
+        let account = wc_str_field(r, "account")
+        let runtime = wc_str_field(r, "runtime")
+        let model = wc_str_field(r, "model")
+        let who_person = match base_codec::json_get(people_obj, person_ref) {
+          Some(pobj) => {
+            let em = wc_str_field(pobj, "email")
+            let nm = wc_str_field(pobj, "name")
+            if em.length() > 0 { em } else if nm.length() > 0 { nm } else { person_ref }
+          }
+          None => person_ref
+        }
+        let row_fields : Array[(String, base_codec::Json)] = [
+          ("day", base_codec::json_str(day)),
+          ("session", base_codec::json_str(sess)),
+          ("thread", match base_codec::json_get(r, "thread") { Some(v) => v, None => base_codec::json_null() }),
+          ("person", if who_person.length() > 0 { base_codec::json_str(who_person) } else { base_codec::json_null() }),
+          ("personRef", if person_ref.length() > 0 { base_codec::json_str(person_ref) } else { base_codec::json_null() }),
+          ("account", if account.length() > 0 { base_codec::json_str(account) } else { base_codec::json_null() }),
+          ("runtime", base_codec::json_str(runtime)),
+          ("model", if model.length() > 0 { base_codec::json_str(model) } else { base_codec::json_null() }),
+          ("calls", match base_codec::json_get(r, "calls") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("input", match base_codec::json_get(r, "input") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("cacheRead", match base_codec::json_get(r, "cacheRead") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("cacheWrite", match base_codec::json_get(r, "cacheWrite") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("output", match base_codec::json_get(r, "output") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("cost", match base_codec::json_get(r, "cost") { Some(v) => v, None => base_codec::json_null() }),
+        ]
+        match station_id {
+          Some(sid) => if sid.length() > 0 { row_fields.push(("station", base_codec::json_str(sid))) }
+          None => ()
+        }
+        let key = station_connects::comma_stats_row_key(station_id, day, sess, person_ref, account, runtime, model)
         rows.push(
           station_connects::CommaIndexRow::{
             key: key,
@@ -534,7 +693,7 @@ pub fn build_comma_stats_index_rows(
             kind: "usage",
             rev: rev,
             removed: false,
-            json: base_codec::json_stringify(r),
+            json: base_codec::json_stringify(base_codec::json_obj(row_fields)),
           },
         )
         rev = rev + 1L

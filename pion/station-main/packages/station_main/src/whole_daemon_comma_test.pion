@@ -36,46 +36,98 @@ fn wdc_test_cloud_store(ws : String, origin : String, gw_keys : Array[String], p
   station_cloud::CloudStore::open("/data", mem.as_fs())
 }
 
-test "Wave B3b: comma/tools/1 ALPN gateway & workspace admission" {
+test "Wave B3b: comma/tools/1 ALPN gateway, workspace, unknown_op, and tools.access admission" {
   let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
-  match validate_tools_alpn_admission(cloud, "evil-peer", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"}}") {
+  let cfg_off = base_codec::json_obj([])
+  let cfg_read = base_codec::json_obj([("tools", base_codec::json_obj([("access", base_codec::json_str("read"))]))])
+  let cfg_full = base_codec::json_obj([("tools", base_codec::json_obj([("access", base_codec::json_str("full"))]))])
+
+  match validate_tools_alpn_admission(cloud, cfg_read, "evil-peer", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"}}") {
     Err(j) => if !base_codec::json_stringify(j).contains("not a gateway") { panic("unexpected err") }
     Ok(_) => panic("non-gateway must be refused")
   }
-  match validate_tools_alpn_admission(cloud, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-other\"}}") {
+  match validate_tools_alpn_admission(cloud, cfg_read, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-other\"}}") {
     Err(j) => if !base_codec::json_stringify(j).contains("another workspace") { panic("unexpected err") }
     Ok(_) => panic("cross-workspace must be refused")
   }
-  match validate_tools_alpn_admission(cloud, "gw-1", "{\"context\":{\"workspace\":\"ws-1\"}}") {
+  match validate_tools_alpn_admission(cloud, cfg_read, "gw-1", "{\"context\":{\"workspace\":\"ws-1\"}}") {
     Err(j) => if !base_codec::json_stringify(j).contains("names its op") { panic("unexpected err") }
     Ok(_) => panic("missing op must be refused")
   }
-  match validate_tools_alpn_admission(cloud, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"},\"args\":{\"thread\":\"1\"}}") {
+  // P0-4: default tools.access == "off" must refuse all ops with exact Node error message
+  match validate_tools_alpn_admission(cloud, cfg_off, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => {
+      let s = base_codec::json_stringify(j)
+      if !s.contains("device tools are turned off on this station") || !s.contains("\"forbidden\"") {
+        panic("tools.access=off must return forbidden: " + s)
+      }
+    }
+    Ok(_) => panic("tools.access=off must refuse session.status")
+  }
+  // P0-4: unknown op returns unknown_op (not unsupported)
+  match validate_tools_alpn_admission(cloud, cfg_full, "gw-1", "{\"op\":\"bogus.op\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("\"unknown_op\"") { panic("expected unknown_op") }
+    Ok(_) => panic("unknown op must be refused")
+  }
+  // P0-4: tools.access == "read" permits session.status but refuses exec
+  match validate_tools_alpn_admission(cloud, cfg_read, "gw-1", "{\"op\":\"exec\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("needs full access") { panic("exec must require full access") }
+    Ok(_) => panic("exec must be refused under tools.access=read")
+  }
+  match validate_tools_alpn_admission(cloud, cfg_read, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"},\"args\":{\"thread\":\"1\"}}") {
     Ok((op, ws, _)) => if op != "session.status" || ws != "ws-1" { panic("unexpected admission result") }
-    Err(j) => panic("valid gateway request must pass: " + base_codec::json_stringify(j))
+    Err(j) => panic("valid gateway read request must pass: " + base_codec::json_stringify(j))
+  }
+  match validate_tools_alpn_admission(cloud, cfg_full, "gw-1", "{\"op\":\"exec\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Ok((op, ws, _)) => if op != "exec" || ws != "ws-1" { panic("unexpected full admission result") }
+    Err(j) => panic("valid gateway full request must pass: " + base_codec::json_stringify(j))
   }
 }
 
-test "Wave B3b: stillfail/mesh-enrollment/1 ALPN scope admission" {
+test "Wave B3b: stillfail/mesh-enrollment/1 ALPN unified error (no scope existence oracle)" {
   let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
   let valid_scope = station_mesh::workspace_scope("https://app.still.fail", "ws-1")
 
-  // 1. Wrong scope -> relay_scope_unavailable
   let r_bad = handle_enrollment_alpn_request(cloud, "node-1", "{\"op\":\"resume\",\"scope\":\"deadbeef\"}", 10000L)
-  if !base_codec::json_stringify(r_bad).contains("relay_scope_unavailable") {
-    panic("wrong scope must fail with relay_scope_unavailable: " + base_codec::json_stringify(r_bad))
-  }
-
-  // 2. Missing token on enroll -> relay_scope_unavailable
-  let r_notok = handle_enrollment_alpn_request(cloud, "node-1", "{\"op\":\"enroll\",\"scope\":\"" + valid_scope + "\"}", 10000L)
-  if !base_codec::json_stringify(r_notok).contains("relay_scope_unavailable") {
-    panic("enroll without token must fail: " + base_codec::json_stringify(r_notok))
-  }
-
-  // 3. Valid workspace scope -> passes scope check and returns relay_not_registered
   let r_good = handle_enrollment_alpn_request(cloud, "node-1", "{\"op\":\"resume\",\"scope\":\"" + valid_scope + "\"}", 10000L)
-  if !base_codec::json_stringify(r_good).contains("relay_not_registered") {
-    panic("valid scope should reach relay_not_registered: " + base_codec::json_stringify(r_good))
+  if !base_codec::json_stringify(r_bad).contains("relay_scope_unavailable") {
+    panic("wrong scope must fail with relay_scope_unavailable")
+  }
+  if base_codec::json_stringify(r_bad) != base_codec::json_stringify(r_good) {
+    panic("enrollment must not leak whether scope exists when disabled")
+  }
+}
+
+test "Wave B3b R2: Node cross-engine fixture for outflow.read v2 bytes & connect.call post string ts" {
+  // P0-2: Real Node `outflow.read` v2 bytes wire reply (`{"result":{"size":N},"bytes":true}\n<json>`)
+  let node_outflow_wire = "{\"result\":{\"size\":150},\"bytes\":true}\n{\"messages\":[{\"kind\":\"message\",\"n\":5,\"authorKind\":\"user\",\"author\":\"alice\",\"text\":\"hello from node\",\"at\":1700000000000}],\"last\":5,\"more\":false,\"messagesOnly\":true,\"title\":\"Node Chat\"}"
+  match parse_peer_ask_reply(node_outflow_wire) {
+    Ok(got) => {
+      match station_connects::comma_validate_outflow_messages_page(got, 0L, 20) {
+        Ok((msgs, last, more)) => {
+          if msgs.length() != 1 || last != 5L || more {
+            panic("unexpected parsed outflow.read page")
+          }
+          if wdc_str(got, "title") != "Node Chat" {
+            panic("expected title from Node outflow.read bytes payload")
+          }
+        }
+        Err(e) => panic("outflow.read validation failed: " + e)
+      }
+    }
+    Err(e) => panic("parse_peer_ask_reply failed on Node v2 bytes fixture: " + e)
+  }
+
+  // P0-3: Real Node `remote.ts` expects `parse_peer_ask_reply` on `connect.call post` to yield string `ts`
+  let post_wire = "{\"result\":\"1700000000.123456\",\"thread\":{\"channel\":\"C1\",\"threadTs\":\"1700000000.123456\"}}\n"
+  match parse_peer_ask_reply(post_wire) {
+    Ok(base_codec::Json::Str(ts)) => {
+      if ts != "1700000000.123456" {
+        panic("unexpected ts: " + ts)
+      }
+    }
+    Ok(other) => panic("connect.call post result must be a JSON string ts, got: " + base_codec::json_stringify(other))
+    Err(e) => panic("parse_peer_ask_reply failed on post fixture: " + e)
   }
 }
 

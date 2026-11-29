@@ -2429,6 +2429,8 @@ struct WholeRuntimeState {
   device_keys : station_vault::PreRegDeviceKeys
   device_keys_path : String
   comma_notifier : station_connects::PeerChangeNotifier
+  comma_index_states : Map[String, station_connects::CommaIndexSyncState]
+  comma_owner_activity : station_connects::CommaOwnerActivity
   dns_streams : Map[Int64, Int64]
   mut next_dns_ev_id : Int64
   deferred_downloads : Map[String, DeferredDownloadFlight]
@@ -9550,6 +9552,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         connect_cbs,
       )
       connects.set_feishu_threads_dir(ctx.data)
+      // P0-1: Mirror WholeCore's read-only handover barrier into ConnectsOsRuntime and flush Comma sync on takeover.
+      connects.set_read_only_handover(core.api.read_only_handover)
+      core.on_read_only_handover_change = Some(fn(on : Bool) -> Unit {
+        connects.set_read_only_handover(on)
+        if !on {
+          match state_opt {
+            Some(st) => comma_flush_after_handover(ctx, st, host_shim::wall_ms())
+            None => ()
+          }
+        }
+      })
+      // P1-1: Purge any orphaned staged uploads from previous crashes on startup.
+      purge_stale_connect_uploads(ctx.data, ctx.sep)
       connects_cell[0] = Some(connects)
       let comma_notifier = station_connects::PeerChangeNotifier::new()
       connects.set_on_comma_connected(fn(cid : String) -> Unit {
@@ -9557,9 +9572,17 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         match state_opt {
           Some(st) => comma_on_connected_sync(ctx, st, cid, now_w)
           None => {
-            connects.comma_on_fresh_event(cid)
-            let _ = connects.comma_on_build_result(cid, 0, false, now_w)
+            if !connects.read_only_handover {
+              connects.comma_on_fresh_event(cid)
+              let _ = connects.comma_on_build_result(cid, 0, false, now_w)
+            }
           }
+        }
+      })
+      connects.set_on_comma_index_reply(fn(cid : String, method : String, res : Result[base_codec::Json, String]) -> Unit {
+        match state_opt {
+          Some(st) => comma_on_index_reply(ctx, st, cid, method, res, host_shim::wall_ms())
+          None => ()
         }
       })
       connects.set_on_comma_task_read(fn(cid : String, req : station_connects::CommaReadReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
@@ -9654,9 +9677,6 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         } else {
           match remote_connects.get(cid) {
             Some(rec) => {
-              if req.files.length() > 0 {
-                return Err("attaching files via chat_post to a connect hosted on another station is not supported on Pion station yet")
-              }
               let at_idx = station_connects::str_index_of(cid, "@", 0)
               let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
               let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
@@ -9664,35 +9684,126 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 Some(m) => m.ws
                 None => core.config.home_workspace
               }
-              let call_req = build_connect_call_post_request(
-                ws_for,
-                raw_id,
-                raw_origin,
-                req.channel,
-                req.thread_ts,
-                req.reply_to,
-                req.text,
-                req.card,
-              )
-              ctx.ask_peer_rpc(
-                rec.station,
-                ws_for,
-                call_req,
-                fn(res : Result[base_codec::Json, String]) -> Unit {
-                  match res {
-                    Ok(_) => ()
-                    Err(err_msg) => ctx.log(
-                      "[connect.call] remote post to "
-                      + rec.station
-                      + " for "
-                      + cid
-                      + " failed: "
-                      + err_msg,
-                    )
+              if req.files.length() == 0 {
+                let call_req = build_connect_call_post_with_files_request(
+                  ws_for,
+                  raw_id,
+                  raw_origin,
+                  req.channel,
+                  req.thread_ts,
+                  req.reply_to,
+                  req.text,
+                  [],
+                  req.card,
+                )
+                ctx.ask_peer_rpc(
+                  rec.station,
+                  ws_for,
+                  call_req,
+                  fn(res : Result[base_codec::Json, String]) -> Unit {
+                    match res {
+                      Ok(_) => ()
+                      Err(err_msg) => ctx.log(
+                        "[connect.call] remote post to "
+                        + rec.station
+                        + " for "
+                        + cid
+                        + " failed: "
+                        + err_msg,
+                      )
+                    }
+                  },
+                )
+                Ok(None)
+              } else {
+                // P1-2: Read local attachments, upload via `connect.call upload` (`bytes: true`), then `connect.call post`.
+                let local_blobs : Array[(String, Bytes)] = []
+                for fi in 0..<req.files.length() {
+                  let att = req.files[fi]
+                  let raw = match (core.agents.jobs.fs.read_bytes)(att.path) {
+                    Some(b) => b
+                    None => return Err("failed to read attachment: " + att.name)
                   }
-                },
-              )
-              Ok(None)
+                  if raw.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
+                    return Err("attachment exceeds 50 MiB limit: " + att.name)
+                  }
+                  local_blobs.push((att.name, raw))
+                }
+                let staged_files : Array[base_codec::Json] = []
+                let mut upload_failed = false
+                let remaining : Array[Int] = [local_blobs.length()]
+                for fi in 0..<local_blobs.length() {
+                  let (fname, fbytes) = local_blobs[fi]
+                  let up_req = build_connect_call_upload_request(ws_for, raw_id, raw_origin, fname, fbytes.length().to_int64())
+                  let _ = ctx.ask_peer_rpc_with_bytes(
+                    rec.station,
+                    ws_for,
+                    up_req,
+                    fbytes,
+                    fn(up_res : Result[base_codec::Json, String]) -> Unit {
+                      if upload_failed {
+                        return
+                      }
+                      match up_res {
+                        Err(err_msg) => {
+                          upload_failed = true
+                          ctx.log("[connect.call] remote upload to " + rec.station + " for " + cid + " failed: " + err_msg)
+                        }
+                        Ok(up_j) => {
+                          let spath = match base_codec::json_get(up_j, "path") {
+                            Some(base_codec::Json::Str(s)) => s
+                            _ => ""
+                          }
+                          if spath.length() == 0 {
+                            upload_failed = true
+                            ctx.log("[connect.call] remote upload to " + rec.station + " returned empty staged path")
+                            return
+                          }
+                          staged_files.push(
+                            base_codec::json_obj([
+                              ("path", base_codec::json_str(spath)),
+                              ("name", base_codec::json_str(fname)),
+                            ]),
+                          )
+                          remaining[0] = remaining[0] - 1
+                          if remaining[0] == 0 {
+                            let post_req = build_connect_call_post_with_files_request(
+                              ws_for,
+                              raw_id,
+                              raw_origin,
+                              req.channel,
+                              req.thread_ts,
+                              req.reply_to,
+                              req.text,
+                              staged_files,
+                              req.card,
+                            )
+                            ctx.ask_peer_rpc(
+                              rec.station,
+                              ws_for,
+                              post_req,
+                              fn(post_res : Result[base_codec::Json, String]) -> Unit {
+                                match post_res {
+                                  Ok(_) => ()
+                                  Err(err_msg) => ctx.log(
+                                    "[connect.call] remote post with files to "
+                                    + rec.station
+                                    + " for "
+                                    + cid
+                                    + " failed: "
+                                    + err_msg,
+                                  )
+                                }
+                              },
+                            )
+                          }
+                        }
+                      }
+                    },
+                  )
+                }
+                Ok(None)
+              }
             }
             None => {
               if req.files.length() > 0 {
@@ -10570,6 +10681,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         device_keys: device_keys,
         device_keys_path: device_keys_path,
         comma_notifier: comma_notifier,
+        comma_index_states: Map::new(),
+        comma_owner_activity: station_connects::CommaOwnerActivity::new(),
         dns_streams: Map::new(),
         next_dns_ev_id: 30064771072L, // 7 << 32 (disjoint from jobs/browser/terminals/logins/adb/restore)
         deferred_downloads: Map::new(),

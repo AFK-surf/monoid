@@ -23,7 +23,7 @@ test "Wave B3b: comma_path_strictly_within & path traversal guards" {
   }
 }
 
-test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields" {
+test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields from config profiles" {
   let meta = station_connects::CommaWorkspaceMeta::{
     id: "ws-home",
     name: "Main",
@@ -32,8 +32,18 @@ test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields" {
     icon: None,
     stations: [station_connects::CommaWorkspaceStation::{ id: "st-1", name: "box-1" }],
   }
+  // Empty config -> empty task_models (never hardcoded defaults)
+  let empty_models = build_comma_task_models_from_config(base_codec::json_obj([]))
+  if empty_models.length() != 0 {
+    panic("empty config must produce empty task_models")
+  }
+  let cfg_j = match base_codec::json_parse("{\"profiles\":{\"default\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4\"},\"fast\":{\"runtime\":\"codex\",\"model\":\"gpt-5\"}}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad config json")
+  }
+  let models = build_comma_task_models_from_config(cfg_j)
   let caps = build_comma_capabilities_for_core(
-    default_comma_task_models(),
+    models,
     Some(meta),
     Some("owner@cue.surf"),
     Some(1700000045123L),
@@ -46,15 +56,18 @@ test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields" {
   if !s.contains("\"comma_memory\":1") || !s.contains("\"stats_index\":1") || !s.contains("\"task_index\":1") || !s.contains("\"task_say_cas\":1") || !s.contains("\"task_read_file\":1") {
     panic("missing expected capability fields: " + s)
   }
-  if !s.contains("\"claude\":[]") || !s.contains("\"codex\":[]") {
-    panic("missing default task_models: " + s)
+  if !s.contains("\"claude-opus-4\"") || !s.contains("\"gpt-5\"") {
+    panic("missing config-derived task_models: " + s)
   }
   if !s.contains("\"stillfail_owner_active_at\":1700000040000") {
     panic("expected quantized owner active_at: " + s)
   }
+  if comma_utc_day_string(1700000045123L) != "2023-11-14" {
+    panic("unexpected UTC day string: " + comma_utc_day_string(1700000045123L))
+  }
 }
 
-test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes" {
+test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes & mirrors WholeCore" {
   let mem = station_ops::MemFs::new()
   let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
   let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
@@ -77,7 +90,7 @@ test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes" {
     Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
     Ok(_) => panic("update_working must fail during read_only_handover")
   }
-  match rt.update_stands_at("s1", tref, "done", Some("ok")) {
+  match rt.update_stands_at("s1", tref, Some("done"), Some("ok")) {
     Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
     Ok(_) => panic("update_stands_at must fail during read_only_handover")
   }
@@ -85,5 +98,10 @@ test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes" {
   match rt.comma_send_index_page("cm-1", "task.index", pg) {
     Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
     Ok(_) => panic("comma_send_index_page must fail during read_only_handover")
+  }
+  // Verify clearing handover releases the barrier
+  rt.set_read_only_handover(false)
+  if rt.read_only_handover {
+    panic("read_only_handover must clear when set_read_only_handover(false)")
   }
 }

@@ -651,6 +651,10 @@ pub struct SlackConnector {
   mut pending_dedupe : Map[String, String]
   mut answered_cards : Map[String, Bool]
   mut answered_cards_order : Array[String]
+  mut stands_ts : Map[String, String]
+  mut stands_order : Array[String]
+  mut user_cache : Map[String, String]
+  mut channel_cache : Map[String, String]
 }
 
 pub fn SlackConnector::new(
@@ -679,6 +683,10 @@ pub fn SlackConnector::new(
       pending_dedupe: Map::new(),
       answered_cards: Map::new(),
       answered_cards_order: [],
+      stands_ts: Map::new(),
+      stands_order: [],
+      user_cache: Map::new(),
+      channel_cache: Map::new(),
     },
   )
 }
@@ -1424,18 +1432,31 @@ pub fn slack_ended_blocks(text : String, words : String) -> Array[base_codec::Js
   blocks
 }
 
-pub fn slack_stands_block(kind : String, words : Option[String]) -> base_codec::Json {
+pub fn slack_stands_text(kind : String, words : Option[String], lang : String = "en") -> String {
   let w = match words {
     Some(s) => str_trim(s)
     None => ""
   }
-  let line = if kind == "left" {
-    "🔕 Left thread"
+  let is_zh = lang == "zh" || str_starts_with(lang, "zh-")
+  if kind == "left" {
+    if is_zh { "🔕 已退出这个 thread，@ 我即可回来" } else { "🔕 Left this thread: mention me to bring me back" }
   } else if kind == "done" {
-    if w != "" { "✓ " + w } else { "✓ Done" }
+    if is_zh {
+      if w != "" { "✓ 已完成：" + w } else { "✓ 已完成" }
+    } else {
+      if w != "" { "✓ Done: " + w } else { "✓ Done" }
+    }
   } else {
-    if w != "" { "🔔 " + w } else { "🔔 Waiting for input" }
+    if is_zh {
+      if w != "" { "🔔 需要你处理：" + w } else { "🔔 需要你处理" }
+    } else {
+      if w != "" { "🔔 Needs you: " + w } else { "🔔 Needs you" }
+    }
   }
+}
+
+pub fn slack_stands_block(kind : String, words : Option[String], lang : String = "en") -> base_codec::Json {
+  let line = slack_stands_text(kind, words, lang=lang)
   base_codec::json_obj([
     ("type", base_codec::json_str("context")),
     (
@@ -1662,9 +1683,164 @@ pub fn SlackConnector::close_card(
   text : String,
   end_words : String,
 ) -> Result[Unit, String] {
-  if !self.mark_card_answered(ts) {
+  if self.answered_cards.contains(ts) {
     return Ok(())
   }
   let blocks_str = base_codec::json_stringify(base_codec::json_arr(slack_ended_blocks(text, end_words)))
-  self.update_message(transport, channel, ts, text, blocks_str)
+  match self.update_message(transport, channel, ts, text, blocks_str) {
+    Ok(()) => {
+      let _ = self.mark_card_answered(ts)
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// Updates or clears the thread's stands indicator (`sayStands` parity):
+/// - `kind_opt == None`: deletes the previous stands message (if any).
+/// - `kind_opt == Some(kind)`: updates the existing stands message via `chat.update` in place,
+///   or posts a new one once and records its `ts` (bounded to 500 threads).
+pub fn SlackConnector::update_stands_at(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  thread : ThreadRef,
+  kind_opt : Option[String],
+  words_opt : Option[String],
+  lang : String = "en",
+) -> Result[Unit, String] {
+  let key = thread.channel + "/" + thread.thread_ts
+  match kind_opt {
+    None => {
+      match self.stands_ts.get(key) {
+        None => return Ok(())
+        Some(prev_ts) => {
+          self.stands_ts.remove(key)
+          let resp = (transport.fetch)(
+            slack_api_request(self.base_url, self.bot_token, "chat.delete", [("channel", thread.channel), ("ts", prev_ts)]),
+          )
+          match parse_slack_api_response("chat.delete", resp) {
+            SlackApiOutcome::Ok(_) => return Ok(())
+            SlackApiOutcome::RateLimited(sec) => return Err("slack chat.delete: rate_limited (" + sec.to_string() + "s)")
+            SlackApiOutcome::ApiError(e) => return Err(e)
+          }
+        }
+      }
+    }
+    Some(kind) => {
+      let blk = slack_stands_block(kind, words_opt, lang=lang)
+      let blocks_str = base_codec::json_stringify(base_codec::json_arr([blk]))
+      let fallback = slack_stands_text(kind, words_opt, lang=lang)
+      match self.stands_ts.get(key) {
+        Some(prev_ts) => {
+          match self.update_message(transport, thread.channel, prev_ts, fallback, blocks_str) {
+            Ok(()) => return Ok(())
+            Err(_) => {
+              // Previous stands message deleted or uneditable; fall through to post a fresh one.
+              self.stands_ts.remove(key)
+            }
+          }
+        }
+        None => ()
+      }
+      let resp = (transport.fetch)(
+        slack_post_message_request(self.base_url, self.bot_token, thread, fallback, blocks_json=Some(blocks_str)),
+      )
+      match parse_slack_api_response("chat.postMessage", resp) {
+        SlackApiOutcome::Ok(j) => {
+          let new_ts = json_str_field(j, "ts")
+          if new_ts != "" {
+            if !self.stands_ts.contains(key) {
+              self.stands_order.push(key)
+              if self.stands_order.length() > 500 {
+                let oldest = self.stands_order[0]
+                let rest : Array[String] = []
+                for i in 1..<self.stands_order.length() {
+                  rest.push(self.stands_order[i])
+                }
+                self.stands_order = rest
+                self.stands_ts.remove(oldest)
+              }
+            }
+            self.stands_ts.set(key, new_ts)
+          }
+          Ok(())
+        }
+        SlackApiOutcome::RateLimited(sec) => Err("slack chat.postMessage: rate_limited (" + sec.to_string() + "s)")
+        SlackApiOutcome::ApiError(e) => Err(e)
+      }
+    }
+  }
+}
+
+/// Resolves a Slack user's display name via `users.info` with in-memory caching.
+pub fn SlackConnector::lookup_user_name(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  user_id : String,
+) -> Result[Option[String], String] {
+  if str_trim(user_id) == "" {
+    return Ok(None)
+  }
+  match self.user_cache.get(user_id) {
+    Some(cached) => return Ok(Some(cached))
+    None => ()
+  }
+  let resp = (transport.fetch)(slack_api_request(self.base_url, self.bot_token, "users.info", [("user", user_id)]))
+  match parse_slack_api_response("users.info", resp) {
+    SlackApiOutcome::Ok(j) => {
+      let name = match base_codec::json_get(j, "user") {
+        Some(u) => {
+          let prof_name = match base_codec::json_get(u, "profile") {
+            Some(p) => {
+              let dn = str_trim(json_str_field(p, "display_name"))
+              if dn != "" { dn } else { str_trim(json_str_field(p, "real_name")) }
+            }
+            None => ""
+          }
+          if prof_name != "" { prof_name } else { str_trim(json_str_field(u, "name")) }
+        }
+        None => ""
+      }
+      if name != "" {
+        self.user_cache.set(user_id, name)
+        Ok(Some(name))
+      } else {
+        Ok(None)
+      }
+    }
+    SlackApiOutcome::RateLimited(sec) => Err("slack users.info: rate_limited (" + sec.to_string() + "s)")
+    SlackApiOutcome::ApiError(e) => Err(e)
+  }
+}
+
+/// Resolves a Slack channel's name via `conversations.info` with in-memory caching.
+pub fn SlackConnector::lookup_channel_name(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  channel_id : String,
+) -> Result[Option[String], String] {
+  if str_trim(channel_id) == "" {
+    return Ok(None)
+  }
+  match self.channel_cache.get(channel_id) {
+    Some(cached) => return Ok(Some(cached))
+    None => ()
+  }
+  let resp = (transport.fetch)(slack_api_request(self.base_url, self.bot_token, "conversations.info", [("channel", channel_id)]))
+  match parse_slack_api_response("conversations.info", resp) {
+    SlackApiOutcome::Ok(j) => {
+      let name = match base_codec::json_get(j, "channel") {
+        Some(c) => str_trim(json_str_field(c, "name"))
+        None => ""
+      }
+      if name != "" {
+        self.channel_cache.set(channel_id, name)
+        Ok(Some(name))
+      } else {
+        Ok(None)
+      }
+    }
+    SlackApiOutcome::RateLimited(sec) => Err("slack conversations.info: rate_limited (" + sec.to_string() + "s)")
+    SlackApiOutcome::ApiError(e) => Err(e)
+  }
 }

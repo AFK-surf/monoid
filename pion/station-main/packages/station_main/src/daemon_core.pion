@@ -1337,6 +1337,7 @@ pub struct DaemonCtx {
   enqueue_tell_fn : (String, String, base_codec::Json) -> Unit
   ask_peer_rpc_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
   ask_peer_rpc_v2_bytes_fn : (String, String, base_codec::Json, PeerBytesSource, (Int, Int64) -> Int64, Int64, (Result[base_codec::Json, String]) -> Unit) -> Int64
+  ask_peer_rpc_with_bytes_fn : (String, String, base_codec::Json, Bytes, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
   cancel_peer_rpc_fn : (Int64) -> Bool
   reply_peer_rpc_fn : (Int64, Bytes, Option[DaemonFileStreamPlan], Bool, Bool) -> Unit
   unpack_zstd_fn : (Int64, Bytes, Int, (Result[Bytes, String]) -> Unit) -> Unit
@@ -1617,24 +1618,63 @@ pub fn DaemonCtx::ask_peer_rpc_v2_bytes(
   (self.ask_peer_rpc_v2_bytes_fn)(peer, ws, request, source, pace_wait_fn, timeout_ms, on_done)
 }
 
+/// Send an outbound peer RPC (`ask`) with trailing binary bytes (`bytes: true` v2 framing).
+pub fn DaemonCtx::ask_peer_rpc_with_bytes(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  body : Bytes,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+  timeout_ms : Int64 = 0L,
+) -> Int64 {
+  (self.ask_peer_rpc_with_bytes_fn)(peer, ws, request, body, on_done, timeout_ms)
+}
+
 /// Cancel an in-flight or queued peer RPC by `ask_id`, stopping mesh retries and suppressing callbacks.
 pub fn DaemonCtx::cancel_peer_rpc(self : DaemonCtx, ask_id : Int64) -> Bool {
   (self.cancel_peer_rpc_fn)(ask_id)
 }
 
+fn find_first_newline_char(s : String) -> Int {
+  for i in 0..<s.length() {
+    if s[i] == 10 {
+      return i
+    }
+  }
+  -1
+}
+
 /// Parse a peer RPC reply line per Node `station/src/mesh/peer.ts:499-509` and Pion
 /// `station_mesh/src/peer.pion:231-244`: unpack `"result"` first (falling back to `"ok"` if present),
-/// and return `Err(msg)` whenever `"error"` is a non-empty string.
+/// return `Err(msg)` whenever `"error"` is a non-empty string, and when `"bytes": true` is present
+/// on the header line (v2 bytes reply such as `outflow.read`), parse the trailing JSON payload after `\n`.
 pub fn parse_peer_ask_reply(reply_str : String) -> Result[base_codec::Json, String] {
-  let trimmed = reply_str.trim()
-  if trimmed.length() == 0 {
+  let trimmed_all = reply_str.trim()
+  if trimmed_all.length() == 0 {
     return Err("empty peer RPC reply")
   }
-  match base_codec::json_parse(trimmed) {
+  let nl = find_first_newline_char(reply_str)
+  let head_str = if nl >= 0 { reply_str.slice(0, nl).trim() } else { trimmed_all }
+  match base_codec::json_parse(head_str) {
     base_codec::JsonParseResult::Ok(j) => {
       match base_codec::json_get(j, "error") {
         Some(base_codec::Json::Str(e)) => if e.length() > 0 { return Err(e) }
         _ => ()
+      }
+      let has_bytes = match base_codec::json_get(j, "bytes") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      if has_bytes && nl >= 0 {
+        let tail_str = reply_str.slice(nl + 1, reply_str.length()).trim()
+        if tail_str.length() == 0 {
+          return Err("empty peer RPC bytes reply payload")
+        }
+        match base_codec::json_parse(tail_str) {
+          base_codec::JsonParseResult::Ok(body_j) => return Ok(body_j)
+          base_codec::JsonParseResult::Err(e) => return Err("invalid peer RPC bytes reply JSON: " + e)
+        }
       }
       match base_codec::json_get(j, "result") {
         Some(v) => Ok(v)
@@ -2327,6 +2367,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     request : base_codec::Json,
     on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit],
     max_retry_ms : Int64,
+    body_bytes : Option[Bytes],
   ) -> Int64 {
     if peer.length() == 0 || peer == station_key.id {
       match on_ask_done {
@@ -2343,11 +2384,23 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       Some(base_codec::Json::Str(s)) => s
       _ => ""
     }
-    let env = base_codec::json_obj([
-      ("workspace", base_codec::json_str(ws)),
-      ("request", request),
-    ])
-    let payload = (base_codec::json_stringify(env) + "\n").to_bytes()
+    let payload = match body_bytes {
+      Some(b) => {
+        let env = base_codec::json_obj([
+          ("workspace", base_codec::json_str(ws)),
+          ("request", request),
+          ("bytes", base_codec::json_bool(true)),
+        ])
+        concat_bytes_local((base_codec::json_stringify(env) + "\n").to_bytes(), b)
+      }
+      None => {
+        let env = base_codec::json_obj([
+          ("workspace", base_codec::json_str(ws)),
+          ("request", request),
+        ])
+        (base_codec::json_stringify(env) + "\n").to_bytes()
+      }
+    }
     let now_t = host_shim::now_ms()
     let eff_max = if max_retry_ms > 0L { max_retry_ms } else { TELL_RETRY_MAX_MS }
     let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
@@ -2385,7 +2438,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   }
 
   let enqueue_tell = fn(peer : String, ws : String, request : base_codec::Json) -> Unit {
-    let _ = enqueue_outbound_inner(peer, ws, request, None, 0L)
+    let _ = enqueue_outbound_inner(peer, ws, request, None, 0L, None)
   }
 
   let ask_peer_rpc = fn(
@@ -2410,7 +2463,18 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     } else {
       on_done
     }
-    enqueue_outbound_inner(peer, ws, request, Some(wrapped), timeout_ms)
+    enqueue_outbound_inner(peer, ws, request, Some(wrapped), timeout_ms, None)
+  }
+
+  let ask_peer_rpc_with_bytes = fn(
+    peer : String,
+    ws : String,
+    request : base_codec::Json,
+    body : Bytes,
+    on_done : (Result[base_codec::Json, String]) -> Unit,
+    timeout_ms : Int64,
+  ) -> Int64 {
+    enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, Some(body))
   }
 
   let cancel_peer_rpc = fn(ask_id : Int64) -> Bool {
@@ -3617,6 +3681,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     enqueue_tell_fn: enqueue_tell,
     ask_peer_rpc_fn: ask_peer_rpc,
     ask_peer_rpc_v2_bytes_fn: ask_peer_rpc_v2_bytes_impl,
+    ask_peer_rpc_with_bytes_fn: ask_peer_rpc_with_bytes,
     cancel_peer_rpc_fn: cancel_peer_rpc,
     reply_peer_rpc_fn: write_peer_reply_to_stream,
     unpack_zstd_fn: unpack_zstd_async,
@@ -5388,6 +5453,15 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                   } else {
                                     call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
                                   }
+                                } else if (st.alpn == station_mesh::TOOLS_ALPN || st.alpn == station_mesh::ENROLLMENT_ALPN) && st.header_line is None {
+                                  let nl = find_newline_byte(st.rx_buf)
+                                  if nl >= 0 {
+                                    let line = bytes_to_str_local(st.rx_buf, nl)
+                                    active_streams.remove(sid)
+                                    dispatch_peer_rpc_stream(sid, line, None, st.remote_id, st.alpn, false, false)
+                                  } else {
+                                    call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+                                  }
                                 } else {
                                   call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
                                 }
@@ -7080,6 +7154,15 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                           dispatch_peer_rpc_stream(sock_id, line, None, remote_id, alpn, v2_bytes, true)
                                           return
                                         }
+                                      }
+                                    } else if !fs.rpc_dispatched && (alpn == station_mesh::TOOLS_ALPN || alpn == station_mesh::ENROLLMENT_ALPN) && fs.rpc_header_line is None {
+                                      let nl = find_newline_byte(fs.payload_buf)
+                                      if nl >= 0 {
+                                        let line = bytes_to_str_local(fs.payload_buf, nl)
+                                        fs.rpc_dispatched = true
+                                        front_streams.remove(sock_id)
+                                        dispatch_peer_rpc_stream(sock_id, line, None, remote_id, alpn, false, true)
+                                        return
                                       }
                                     }
                                     if stream_eof && !fs.rpc_dispatched {

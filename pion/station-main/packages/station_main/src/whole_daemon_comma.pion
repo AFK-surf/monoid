@@ -132,43 +132,43 @@ pub fn comma_workspace_meta_for(
   None
 }
 
-/// Updates Comma capabilities/metadata on connect and pushes initial `stats.index` / `task.index` pages.
-pub fn comma_on_connected_sync(
+fn comma_push_next_index_page(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
   connect_id : String,
+  ws : String,
+  kind : String,
   now_ms : Int64,
 ) -> Unit {
-  let ws = match st.connect_meta.get(connect_id) {
-    Some(m) => m.ws
-    None => st.core.config.home_workspace
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    return
   }
-  let meta = comma_workspace_meta_for(ctx.cloud, ctx.station_key.id, ws, now_ms)
-  let in_scope = meta.is_some() || ws == st.core.config.home_workspace
-  let caps = station_whole::build_comma_capabilities_for_core(
-    station_whole::default_comma_task_models(),
-    meta,
-    None,
-    None,
-    in_scope,
-    stats_enabled=true,
-    read_file_enabled=true,
-    os=station_sys::os_name(),
-    arch=station_sys::arch_name(),
-  )
-  let _ = st.connects.comma_set_capabilities(connect_id, caps, push_if_connected=true)
-  st.connects.comma_on_fresh_event(connect_id)
-  if !st.connects.read_only_handover && in_scope {
+  let state_key = connect_id + ":" + kind
+  if kind == "task" {
     let from_ms = now_ms - 31L * 86400000L
     let epoch = ctx.station_key.id + ".gc1"
     match station_whole::build_comma_task_index_rows(st.core, ws, from_ms, now_ms, station_id=None) {
       Ok(rows) => {
         let rev = rows.length().to_int64()
-        let held = station_connects::CommaIndexHeld::{ epoch: None, through: 0L }
+        let sync_st = match st.comma_index_states.get(state_key) {
+          Some(s) => {
+            s.rev = rev
+            s
+          }
+          None => {
+            let fresh = station_connects::CommaIndexSyncState::new("task.index", epoch, rev)
+            st.comma_index_states.set(state_key, fresh)
+            fresh
+          }
+        }
+        let held = match sync_st.last_held {
+          Some(h) => h
+          None => station_connects::CommaIndexHeld::{ epoch: None, through: 0L }
+        }
         let wire = fn(r : station_connects::CommaIndexRow) -> Option[base_codec::Json] {
           station_connects::comma_task_wire(r, connect_id=Some(connect_id), station_id=Some(ctx.station_key.id))
         }
-        match station_connects::comma_build_next_index_page(epoch, rev, 0L, held, rows, wire) {
+        match station_connects::comma_build_next_index_page(epoch, rev, sync_st.reset_floor, held, rows, wire) {
           Some(page) => {
             let _ = st.connects.comma_send_index_page(connect_id, "task.index", page)
           }
@@ -177,12 +177,29 @@ pub fn comma_on_connected_sync(
       }
       Err(_) => ()
     }
+  } else if kind == "stats" {
+    let from_day = station_whole::comma_utc_day_string(now_ms - 31L * 86400000L)
+    let to_day = station_whole::comma_utc_day_string(now_ms)
     let stats_epoch = ctx.station_key.id + ".keys1.gc1"
-    match station_whole::build_comma_stats_index_rows(st.core, ws, "1970-01-01", "9999-12-31", station_id=None) {
+    match station_whole::build_comma_stats_index_rows(st.core, ws, from_day, to_day, station_id=None) {
       Ok(rows) => {
         let rev = rows.length().to_int64()
-        let held = station_connects::CommaIndexHeld::{ epoch: None, through: 0L }
-        match station_connects::comma_build_next_index_page(stats_epoch, rev, 0L, held, rows, station_connects::comma_stats_wire) {
+        let sync_st = match st.comma_index_states.get(state_key) {
+          Some(s) => {
+            s.rev = rev
+            s
+          }
+          None => {
+            let fresh = station_connects::CommaIndexSyncState::new("stats.index", stats_epoch, rev)
+            st.comma_index_states.set(state_key, fresh)
+            fresh
+          }
+        }
+        let held = match sync_st.last_held {
+          Some(h) => h
+          None => station_connects::CommaIndexHeld::{ epoch: None, through: 0L }
+        }
+        match station_connects::comma_build_next_index_page(stats_epoch, rev, sync_st.reset_floor, held, rows, station_connects::comma_stats_wire) {
           Some(page) => {
             let _ = st.connects.comma_send_index_page(connect_id, "stats.index", page)
           }
@@ -192,7 +209,140 @@ pub fn comma_on_connected_sync(
       Err(_) => ()
     }
   }
+}
+
+/// Handles `task.index` / `stats.index` server replies to advance multi-page cursors and rate-limit backoff.
+pub fn comma_on_index_reply(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  connect_id : String,
+  method : String,
+  res : Result[base_codec::Json, String],
+  now_ms : Int64,
+) -> Unit {
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    return
+  }
+  let ws = match st.connect_meta.get(connect_id) {
+    Some(m) => m.ws
+    None => return
+  }
+  let kind = if method == "task.index" {
+    "task"
+  } else if method == "stats.index" {
+    "stats"
+  } else {
+    return
+  }
+  let state_key = connect_id + ":" + kind
+  let sync_st = match st.comma_index_states.get(state_key) {
+    Some(s) => s
+    None => return
+  }
+  match res {
+    Err(err_msg) => {
+      let _ = sync_st.on_error(err_msg, now_ms)
+    }
+    Ok(ans) => {
+      if kind == "task" {
+        let from_ms = now_ms - 31L * 86400000L
+        match station_whole::build_comma_task_index_rows(st.core, ws, from_ms, now_ms, station_id=None) {
+          Ok(rows) => {
+            sync_st.rev = rows.length().to_int64()
+            let wire = fn(r : station_connects::CommaIndexRow) -> Option[base_codec::Json] {
+              station_connects::comma_task_wire(r, connect_id=Some(connect_id), station_id=Some(ctx.station_key.id))
+            }
+            match sync_st.on_answer(ans, rows, wire) {
+              station_connects::CommaIndexSyncAction::SendPage(page) => {
+                let _ = st.connects.comma_send_index_page(connect_id, "task.index", page)
+              }
+              _ => ()
+            }
+          }
+          Err(_) => ()
+        }
+      } else {
+        let from_day = station_whole::comma_utc_day_string(now_ms - 31L * 86400000L)
+        let to_day = station_whole::comma_utc_day_string(now_ms)
+        match station_whole::build_comma_stats_index_rows(st.core, ws, from_day, to_day, station_id=None) {
+          Ok(rows) => {
+            sync_st.rev = rows.length().to_int64()
+            match sync_st.on_answer(ans, rows, station_connects::comma_stats_wire) {
+              station_connects::CommaIndexSyncAction::SendPage(page) => {
+                let _ = st.connects.comma_send_index_page(connect_id, "stats.index", page)
+              }
+              _ => ()
+            }
+          }
+          Err(_) => ()
+        }
+      }
+    }
+  }
+}
+
+/// Updates Comma capabilities/metadata on connect and pushes initial `stats.index` / `task.index` pages.
+/// Strictly gated by `read_only_handover` (previous process must have exited before publishing).
+pub fn comma_on_connected_sync(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  connect_id : String,
+  now_ms : Int64,
+) -> Unit {
+  // P0-1: Never push metadata or index before predecessor handover completes.
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    return
+  }
+  // P1-8: Fail closed when connect metadata is missing (never silently fall back to home_workspace).
+  let ws = match st.connect_meta.get(connect_id) {
+    Some(m) => m.ws
+    None => return
+  }
+  let meta = comma_workspace_meta_for(ctx.cloud, ctx.station_key.id, ws, now_ms)
+  let in_scope = meta.is_some() || ws == st.core.config.home_workspace
+  let owner_email : Option[String] = match base_codec::json_get(live_config_raw(st.core, ctx.cfg_raw), "ownerEmail") {
+    Some(base_codec::Json::Str(em)) => if em.length() > 0 { Some(em) } else { None }
+    _ => None
+  }
+  let owner_active_at = st.comma_owner_activity.merged_latest_at
+  let task_models = station_whole::build_comma_task_models_from_config(live_config_raw(st.core, ctx.cfg_raw))
+  let caps = station_whole::build_comma_capabilities_for_core(
+    task_models,
+    meta,
+    owner_email,
+    owner_active_at,
+    in_scope,
+    stats_enabled=true,
+    read_file_enabled=true,
+    os=station_sys::os_name(),
+    arch=station_sys::arch_name(),
+  )
+  let _ = st.connects.comma_set_capabilities(connect_id, caps, push_if_connected=true)
+  st.connects.comma_on_fresh_event(connect_id)
+  if in_scope {
+    comma_push_next_index_page(ctx, st, connect_id, ws, "task", now_ms)
+    comma_push_next_index_page(ctx, st, connect_id, ws, "stats", now_ms)
+  }
   let _ = st.connects.comma_on_build_result(connect_id, 0, false, now_ms)
+}
+
+/// Flushes Comma metadata and index pages for all Comma connects once `read_only_handover` clears.
+pub fn comma_flush_after_handover(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  now_ms : Int64,
+) -> Unit {
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
+    return
+  }
+  let keys = st.connect_meta.keys()
+  for i in 0..<keys.length() {
+    let cid = keys[i]
+    match st.connect_meta.get(cid) {
+      Some(meta) => if meta.config_surface == "comma" { comma_on_connected_sync(ctx, st, cid, now_ms) }
+      None => ()
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -208,7 +358,10 @@ pub fn dispatch_comma_task_read(
 ) -> Unit {
   let ws = match st.connect_meta.get(cid) {
     Some(m) => m.ws
-    None => st.core.config.home_workspace
+    None => {
+      on_done(Err("unknown connect workspace"))
+      return
+    }
   }
   let now_ms = host_shim::wall_ms()
   match station_connects::comma_chat_of(req.task) {
@@ -228,6 +381,7 @@ pub fn dispatch_comma_task_read(
           ("method", base_codec::json_str(station_connects::COMMA_PEER_READ)),
           ("workspace", base_codec::json_str(ws)),
           ("op", base_codec::json_str("outflowMessages")),
+          ("whole", base_codec::json_bool(true)),
           (
             "args",
             base_codec::json_obj([
@@ -242,11 +396,15 @@ pub fn dispatch_comma_task_read(
           match res {
             Err(e) => on_done(Err(e))
             Ok(got) => {
-              let msgs_out : Array[base_codec::Json] = []
-              match base_codec::json_get(got, "messages") {
-                Some(base_codec::Json::Arr(arr)) => {
-                  for i in 0..<arr.length() {
-                    let m = arr[i]
+              match station_connects::comma_validate_outflow_messages_page(got, req.after, req.limit) {
+                Err(ve) => {
+                  on_done(Err(ve))
+                  return
+                }
+                Ok((msgs_arr, last_seq, _more)) => {
+                  let msgs_out : Array[base_codec::Json] = []
+                  for i in 0..<msgs_arr.length() {
+                    let m = msgs_arr[i]
                     msgs_out.push(
                       base_codec::json_obj([
                         ("seq", match base_codec::json_get(m, "n") { Some(v) => v, None => base_codec::json_int(0) }),
@@ -257,22 +415,18 @@ pub fn dispatch_comma_task_read(
                       ]),
                     )
                   }
+                  let title_str = wdc_str(got, "title")
+                  on_done(
+                    Ok(
+                      base_codec::json_obj([
+                        ("title", base_codec::json_str(title_str)),
+                        ("messages", base_codec::json_arr(msgs_out)),
+                        ("through", sql_db::int64_to_json(last_seq)),
+                      ]),
+                    ),
+                  )
                 }
-                _ => ()
               }
-              let through = match base_codec::json_get(got, "last") {
-                Some(v) => v
-                None => sql_db::int64_to_json(req.after)
-              }
-              on_done(
-                Ok(
-                  base_codec::json_obj([
-                    ("title", base_codec::json_str("")),
-                    ("messages", base_codec::json_arr(msgs_out)),
-                    ("through", through),
-                  ]),
-                ),
-              )
             }
           }
         })
@@ -288,13 +442,16 @@ pub fn dispatch_comma_task_say(
   req : station_connects::CommaSayReq,
   on_done : (Result[base_codec::Json, String]) -> Unit,
 ) -> Unit {
-  if st.connects.read_only_handover {
+  if st.connects.read_only_handover || st.core.api.read_only_handover {
     on_done(Err("the previous station is still handing over; retry the write"))
     return
   }
   let ws = match st.connect_meta.get(cid) {
     Some(m) => m.ws
-    None => st.core.config.home_workspace
+    None => {
+      on_done(Err("unknown connect workspace"))
+      return
+    }
   }
   let now_ms = host_shim::wall_ms()
   match station_connects::comma_chat_of(req.task) {
@@ -349,7 +506,10 @@ pub fn dispatch_comma_task_read_file(
 ) -> Unit {
   let ws = match st.connect_meta.get(cid) {
     Some(m) => m.ws
-    None => st.core.config.home_workspace
+    None => {
+      on_done(Err("unknown connect workspace"))
+      return
+    }
   }
   let now_ms = host_shim::wall_ms()
   match station_connects::comma_chat_of(req.task) {
@@ -529,6 +689,48 @@ pub fn build_connect_call_download_request(
   ])
 }
 
+/// Removes orphaned staged attachment files/dirs under `<data>/connect-uploads/` on daemon startup.
+pub fn purge_stale_connect_uploads(data_dir : String, sep : String) -> Unit {
+  let root = nodepath::join(sep, [data_dir, "connect-uploads"])
+  match station_sys::read_dir(root) {
+    None => ()
+    Some(entries) => {
+      for i in 0..<entries.length() {
+        let name = entries[i]
+        if name == "." || name == ".." {
+          continue
+        }
+        let sub = nodepath::join(sep, [root, name])
+        match station_sys::read_dir(sub) {
+          Some(children) => {
+            for j in 0..<children.length() {
+              let cn = children[j]
+              if cn != "." && cn != ".." {
+                let _ = station_sys::unlink(nodepath::join(sep, [sub, cn]))
+              }
+            }
+            let _ = station_sys::rmdir(sub)
+          }
+          None => {
+            let _ = station_sys::unlink(sub)
+          }
+        }
+      }
+    }
+  }
+}
+
+fn wdc_cleanup_staged_files(remove_file : (String) -> Bool, paths : Array[String], sep : String) -> Unit {
+  for ci in 0..<paths.length() {
+    let p = paths[ci]
+    let _ = remove_file(p)
+    let parent = nodepath::dirname(sep, p)
+    if parent.length() > 0 {
+      let _ = station_sys::rmdir(parent)
+    }
+  }
+}
+
 /// Full inbound `connect.call` handler (`upload`, `post` with `replyTo`/`attachments`/`card`,
 /// `edit`, `cardEnded`, `download`, `working`, `standsAt`, `api`, `person`, `channel`).
 pub fn handle_connect_call_full(
@@ -560,7 +762,13 @@ pub fn handle_connect_call_full(
   let uploads_root = nodepath::join(ctx.sep, [ctx.data, "connect-uploads"])
 
   // Read-only handover barrier: forbid all external-platform mutating calls before takeover completes.
-  if st.connects.read_only_handover && op != "download" && op != "person" && op != "channel" {
+  if (st.connects.read_only_handover || st.core.api.read_only_handover)
+  && op != "download"
+  && op != "person"
+  && op != "channel"
+  && op != "userName"
+  && op != "channelName"
+  {
     return Err("read-only handover active: external platform writes forbidden")
   }
 
@@ -574,13 +782,17 @@ pub fn handle_connect_call_full(
     }
     let raw_name = if args.length() >= 1 { wdc_str(args[0], "name") } else { "file" }
     let fname = wdc_safe_basename(raw_name)
-    let nonce = now_ms.to_string() + "-" + raw_bytes.length().to_string()
+    let nonce = match station_sys::random_bytes(16) {
+      Ok(rb) => base_codec::hex_encode(rb)
+      Err(e) => return Err("failed to generate upload nonce: " + e)
+    }
     let dir = nodepath::join(ctx.sep, [uploads_root, nonce])
     let _ = station_sys::mkdir_p(dir)
     let path = nodepath::join(ctx.sep, [dir, fname])
     if station_sys::write_file_atomic(path, raw_bytes) {
       return Ok((base_codec::json_obj([("result", base_codec::json_obj([("path", base_codec::json_str(path))]))]), None))
     } else {
+      let _ = station_sys::rmdir(dir)
       return Err("failed to save uploaded file")
     }
   }
@@ -614,6 +826,7 @@ pub fn handle_connect_call_full(
             let apath = wdc_str(a, "path")
             let aname = wdc_safe_basename(wdc_str(a, "name"))
             if apath.length() == 0 {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
               return Err("that file did not come here")
             }
             // Reject symlinks & paths outside `<data>/connect-uploads/`.
@@ -621,21 +834,31 @@ pub fn handle_connect_call_full(
               Some(ls) => {
                 let parts = ls.split("|")
                 if parts.length() == 0 || parts[0] != "file" {
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
                   return Err("that file did not come here")
                 }
               }
-              None => return Err("that file did not come here")
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                return Err("that file did not come here")
+              }
             }
             let norm = match station_sys::realpath(apath) {
               Some(rp) => rp
-              None => return Err("that file did not come here")
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                return Err("that file did not come here")
+              }
             }
             if !station_whole::comma_path_strictly_within(norm, real_root, ctx.sep) {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
               return Err("that file did not come here")
             }
             match (st.core.agents.jobs.fs.read_bytes)(norm) {
               Some(b) => {
                 if b.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
+                  cleanup_paths.push(norm)
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
                   return Err("attachment exceeds 50 MiB limit")
                 }
                 outbound_files.push(
@@ -647,7 +870,10 @@ pub fn handle_connect_call_full(
                 )
                 cleanup_paths.push(norm)
               }
-              None => return Err("failed to read staged attachment: " + aname)
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                return Err("failed to read staged attachment: " + aname)
+              }
             }
           }
         }
@@ -664,9 +890,7 @@ pub fn handle_connect_call_full(
     }
     let tref = station_connects::ThreadRef::new(ch, tts, reply_to=reply_to_opt)
     let send_res = st.connects.send_message(local_id, tref, text, files=outbound_files, card=card_opt, await_comma_post=true)
-    for ci in 0..<cleanup_paths.length() {
-      let _ = (st.core.agents.jobs.fs.remove_file)(cleanup_paths[ci])
-    }
+    wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
     let real_ts = match send_res {
       Ok(ts_out) => {
         if ts_out.length() == 0 {
@@ -676,20 +900,16 @@ pub fn handle_connect_call_full(
       }
       Err(e) => return Err("connect " + local_id + " failed to send message: " + e)
     }
+    // P0-3: Return `result` as string `ts` directly (1:1 with Node `remote.ts:257`: `String(await this.call("post", ...))`).
     return Ok(
       (
         base_codec::json_obj([
+          ("result", base_codec::json_str(real_ts)),
           (
-            "result",
+            "thread",
             base_codec::json_obj([
-              ("ts", base_codec::json_str(real_ts)),
-              (
-                "thread",
-                base_codec::json_obj([
-                  ("channel", base_codec::json_str(ch)),
-                  ("threadTs", base_codec::json_str(if tts.length() > 0 { tts } else { real_ts })),
-                ]),
-              ),
+              ("channel", base_codec::json_str(ch)),
+              ("threadTs", base_codec::json_str(if tts.length() > 0 { tts } else { real_ts })),
             ]),
           ),
         ]),
@@ -794,16 +1014,22 @@ pub fn handle_connect_call_full(
     }
     let ch = wdc_str(args[0], "channel")
     let tts = wdc_str(args[0], "threadTs")
-    match args[1] {
-      base_codec::Json::Null => return Ok((base_codec::json_obj([("result", base_codec::json_bool(true))]), None))
+    let (kind_opt, words_opt) : (Option[String], Option[String]) = match args[1] {
+      base_codec::Json::Null => (None, None)
       st_obj => {
         let kind = wdc_str(st_obj, "kind")
         let words = wdc_opt_str(st_obj, "words")
-        match st.connects.update_stands_at(local_id, station_connects::ThreadRef::new(ch, tts), kind, words) {
-          Ok(()) => return Ok((base_codec::json_obj([("result", base_codec::json_bool(true))]), None))
-          Err(e) => return Err(e)
-        }
+        if kind.length() > 0 { (Some(kind), words) } else { (None, None) }
       }
+    }
+    let lang = if args.length() >= 3 {
+      match args[2] { base_codec::Json::Str(s) => if s.length() > 0 { s } else { "en" }, _ => "en" }
+    } else {
+      "en"
+    }
+    match st.connects.update_stands_at(local_id, station_connects::ThreadRef::new(ch, tts), kind_opt, words_opt, lang=lang) {
+      Ok(()) => return Ok((base_codec::json_obj([("result", base_codec::json_bool(true))]), None))
+      Err(e) => return Err(e)
     }
   }
 
@@ -828,8 +1054,32 @@ pub fn handle_connect_call_full(
     }
   }
 
-  if op == "person" || op == "channel" || op == "userName" || op == "channelName" {
-    return Ok((base_codec::json_obj([("result", base_codec::json_null())]), None))
+  if op == "person" || op == "userName" {
+    let uid = if args.length() >= 1 {
+      match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    } else {
+      ""
+    }
+    let name_j = match st.connects.lookup_user_name(local_id, uid) {
+      Ok(Some(n)) => base_codec::json_str(n)
+      Ok(None) => base_codec::json_null()
+      Err(e) => return Err(e)
+    }
+    return Ok((base_codec::json_obj([("result", name_j)]), None))
+  }
+
+  if op == "channel" || op == "channelName" {
+    let ch_id = if args.length() >= 1 {
+      match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    } else {
+      ""
+    }
+    let name_j = match st.connects.lookup_channel_name(local_id, ch_id) {
+      Ok(Some(n)) => base_codec::json_str(n)
+      Ok(None) => base_codec::json_null()
+      Err(e) => return Err(e)
+    }
+    return Ok((base_codec::json_obj([("result", name_j)]), None))
   }
 
   Err("unsupported connect.call op: " + op)
@@ -852,9 +1102,62 @@ fn wdc_tools_err(code : String, msg : String) -> base_codec::Json {
   ])
 }
 
-/// Validates `comma/tools/1` (`TOOLS_ALPN`) admission (gateway key, not removed, valid op, workspace match).
+/// Reads `tools.access` from config JSON (1:1 with `station/src/device/tools.ts:27-30`).
+/// Defaults to `"off"` when unset or unrecognized.
+pub fn comma_tools_access_of(cfg_raw : base_codec::Json) -> String {
+  match base_codec::json_get(cfg_raw, "tools") {
+    Some(tools_obj) => {
+      let said = wdc_str(tools_obj, "access")
+      if said == "off" || said == "read" || said == "full" {
+        said
+      } else {
+        "off"
+      }
+    }
+    None => "off"
+  }
+}
+
+/// Known `comma/tools/1` device tool ops (1:1 with `station/src/device/tools.ts:36-40`).
+pub fn comma_tools_op_known(op : String) -> Bool {
+  op == "exec"
+  || op == "fs.read"
+  || op == "fs.write"
+  || op == "fs.list"
+  || op == "fs.stat"
+  || op == "process.start"
+  || op == "process.write"
+  || op == "process.tail"
+  || op == "process.stop"
+  || op == "process.list"
+  || op == "runtime.probe"
+  || op == "session.start"
+  || op == "session.say"
+  || op == "session.status"
+}
+
+/// Checks whether `op` is permitted under `access` (1:1 with `station/src/device/tools.ts:34-44`).
+pub fn comma_tools_op_permitted(access : String, op : String) -> Bool {
+  if access == "full" {
+    return true
+  }
+  if access == "read" {
+    return op == "fs.read"
+    || op == "fs.list"
+    || op == "fs.stat"
+    || op == "runtime.probe"
+    || op == "process.list"
+    || op == "process.tail"
+    || op == "session.status"
+  }
+  false
+}
+
+/// Validates `comma/tools/1` (`TOOLS_ALPN`) admission (gateway key, not removed, valid op,
+/// workspace match, `tools.access` policy).
 pub fn validate_tools_alpn_admission(
   cloud : station_cloud::CloudStore,
+  cfg_raw : base_codec::Json,
   remote_id : String,
   line : String,
 ) -> Result[(String, String, base_codec::Json), base_codec::Json] {
@@ -896,6 +1199,18 @@ pub fn validate_tools_alpn_admission(
   if req_ws != cs.workspace || req_ws.length() == 0 {
     return Err(wdc_tools_err("forbidden", "the request is for another workspace than this station's"))
   }
+  if !comma_tools_op_known(op) {
+    return Err(wdc_tools_err("unknown_op", "unknown op " + op))
+  }
+  let access = comma_tools_access_of(cfg_raw)
+  if !comma_tools_op_permitted(access, op) {
+    let msg = if access == "off" {
+      "device tools are turned off on this station"
+    } else {
+      op + " needs full access; this station allows " + access
+    }
+    return Err(wdc_tools_err("forbidden", msg))
+  }
   let args = match base_codec::json_get(head, "args") {
     Some(a) => a
     None => base_codec::json_obj([])
@@ -907,10 +1222,11 @@ pub fn validate_tools_alpn_admission(
 pub fn handle_tools_alpn_request(
   cloud : station_cloud::CloudStore,
   core : station_whole::WholeCore,
+  cfg_raw : base_codec::Json,
   remote_id : String,
   line : String,
 ) -> base_codec::Json {
-  let (op, req_ws, args) = match validate_tools_alpn_admission(cloud, remote_id, line) {
+  let (op, req_ws, args) = match validate_tools_alpn_admission(cloud, cfg_raw, remote_id, line) {
     Ok(v) => v
     Err(err_j) => return err_j
   }
@@ -932,8 +1248,9 @@ pub fn handle_tools_alpn_request(
       _ => return wdc_tools_err("not_found", "unknown thread")
     }
     let mut state_str = "idle"
+    let mut summary_str = ""
     match st.db.all(
-      "SELECT t.ended_at, t.declared, t.ending FROM turns t JOIN thread_sessions m ON m.session = t.session WHERE m.thread = ?1 ORDER BY t.started_at DESC LIMIT 8",
+      "SELECT t.ended_at, t.declared, t.ending, t.detail FROM turns t JOIN thread_sessions m ON m.session = t.session WHERE m.thread = ?1 ORDER BY t.started_at DESC LIMIT 8",
       [sql_db::int64_to_json(tid)],
     ) {
       Ok(rows) => {
@@ -949,6 +1266,7 @@ pub fn handle_tools_alpn_request(
         if state_str != "running" && rows.length() > 0 {
           let decl = match rows[0].get("declared") { Some(base_codec::Json::Str(s)) => s, _ => "" }
           let ending = match rows[0].get("ending") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let detail = match rows[0].get("detail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
           let said = if decl.length() > 0 { decl } else { ending }
           if said == "all_done" || said == "final" {
             state_str = "all_done"
@@ -957,20 +1275,29 @@ pub fn handle_tools_alpn_request(
           } else if said == "waiting" {
             state_str = "waiting"
           }
+          summary_str = detail.trim()
         }
       }
       Err(_) => ()
     }
+    let res_fields : Array[(String, base_codec::Json)] = [
+      ("state", base_codec::json_str(state_str)),
+    ]
+    if summary_str.length() > 0 {
+      res_fields.push(("summary", base_codec::json_str(summary_str)))
+    }
     return base_codec::json_obj([
       ("ok", base_codec::json_bool(true)),
-      ("result", base_codec::json_obj([("state", base_codec::json_str(state_str))])),
+      ("result", base_codec::json_obj(res_fields)),
     ])
   }
-  wdc_tools_err("unsupported", "device tool op not supported on this station: " + op)
+  wdc_tools_err("unknown_op", "unknown op " + op)
 }
 
 /// Pure, testable `stillfail/mesh-enrollment/1` (`ENROLLMENT_ALPN`) request handler
 /// (1:1 with `station/src/mesh/enrollment-door.ts`).
+/// Returns unified `relay_scope_unavailable` when enrollment is not enabled/registered
+/// so callers cannot probe whether a workspace scope exists on this station.
 pub fn handle_enrollment_alpn_request(
   cloud : station_cloud::CloudStore,
   remote_id : String,
@@ -989,36 +1316,18 @@ pub fn handle_enrollment_alpn_request(
   let op = wdc_str(req, "op")
   let req_scope = wdc_str(req, "scope")
   let token = wdc_str(req, "token")
+  let _ = cloud
+  let _ = remote_id
+  let _ = now_ms
   if (op != "enroll" && op != "resume") || req_scope.length() == 0 || (op == "enroll" && token.length() == 0) {
     return base_codec::json_obj([
       ("error", base_codec::json_str("relay enrollment is not available for this scope")),
       ("code", base_codec::json_str("relay_scope_unavailable")),
     ])
   }
-  let origin = match cloud.state {
-    Some(s) => if s.origin.length() > 0 { s.origin } else { "https://app.still.fail" }
-    None => "https://app.still.fail"
-  }
-  let now_secs = now_ms.to_double() / 1000.0
-  let ms = cloud.full_memberships(now_secs)
-  let mut scope_allowed = false
-  for i in 0..<ms.length() {
-    if station_mesh::workspace_scope(origin, ms[i].workspace) == req_scope {
-      scope_allowed = true
-      break
-    }
-  }
-  if !scope_allowed {
-    return base_codec::json_obj([
-      ("error", base_codec::json_str("relay enrollment is not available for this scope")),
-      ("code", base_codec::json_str("relay_scope_unavailable")),
-    ])
-  }
-  // Scope is recognized; without a matching issued relay token/registration, return `relay_not_registered`.
-  let _ = remote_id
   base_codec::json_obj([
-    ("error", base_codec::json_str("relay identity is not registered in this scope")),
-    ("code", base_codec::json_str("relay_not_registered")),
+    ("error", base_codec::json_str("relay enrollment is not available for this scope")),
+    ("code", base_codec::json_str("relay_scope_unavailable")),
   ])
 }
 
@@ -1033,7 +1342,7 @@ pub fn handle_daemon_alpn_line_rpc(
   is_front : Bool,
 ) -> Unit {
   let reply_j = if alpn == station_mesh::TOOLS_ALPN {
-    handle_tools_alpn_request(ctx.cloud, st.core, remote_id, line)
+    handle_tools_alpn_request(ctx.cloud, st.core, live_config_raw(st.core, ctx.cfg_raw), remote_id, line)
   } else if alpn == station_mesh::ENROLLMENT_ALPN {
     handle_enrollment_alpn_request(ctx.cloud, remote_id, line, host_shim::wall_ms())
   } else {

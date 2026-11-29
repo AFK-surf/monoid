@@ -1223,6 +1223,7 @@ pub struct FeishuStatusCard {
   pub mut sequence : Int
   pub started_at_ms : Int64
   pub mut said : Bool
+  pub mut no_entity : Bool
 }
 
 pub struct FeishuConnector {
@@ -1239,9 +1240,9 @@ pub struct FeishuConnector {
   pub mut throttle : OutboundThrottle
   pub mut threads : FeishuThreadsState
   pub mut last_event_create_time_ms : Int64
-  pub mut no_card_entities : Bool
   mut status_cards : Map[String, FeishuStatusCard]
-  mut inflight_dedupe : Map[String, Bool]
+  mut status_cards_order : Array[String]
+  mut spoke_threads : Map[String, Bool]
   mut chat_topics : Map[String, Bool]
   mut current_threads : Map[String, String]
   mut topic_roots : Map[String, String]
@@ -1280,9 +1281,9 @@ pub fn FeishuConnector::new(
       throttle: OutboundThrottle::new(4, 30000.to_int64()),
       threads: FeishuThreadsState::new(),
       last_event_create_time_ms: 0.to_int64(),
-      no_card_entities: false,
       status_cards: Map::new(),
-      inflight_dedupe: Map::new(),
+      status_cards_order: [],
+      spoke_threads: Map::new(),
       chat_topics: Map::new(),
       current_threads: Map::new(),
       topic_roots: Map::new(),
@@ -1320,18 +1321,11 @@ pub fn FeishuConnector::ack_frame(
   dedupe_key : String = "",
 ) -> Result[Unit, String] {
   if dedupe_key != "" {
-    self.inflight_dedupe.remove(dedupe_key)
     self.dedupe.remember(dedupe_key, (transport.now_ms)())
   }
   match self.ws_handle {
     Some(h) => (transport.ws_send)(h, WsFrame::Binary(build_feishu_ack_frame(req, code, answer_json)))
     None => Err("feishu socket is not open")
-  }
-}
-
-pub fn FeishuConnector::release_inflight_dedupe(self : FeishuConnector, dedupe_key : String) -> Unit {
-  if dedupe_key != "" {
-    self.inflight_dedupe.remove(dedupe_key)
   }
 }
 
@@ -1493,7 +1487,6 @@ pub fn FeishuConnector::handle_frame(
         }
         None => {}
       }
-      self.inflight_dedupe = Map::new()
       let err = if reason != "" { Some(reason) } else { None }
       self.machine.on_close(now, err)
       FeishuStep::Closed(err)
@@ -3426,8 +3419,43 @@ pub fn feishu_answered_card_json(text : String, who : String, said : String) -> 
   feishu_ended_card_json(text, who + ": " + said)
 }
 
+pub fn feishu_is_idle_status(status : String) -> Bool {
+  let s = str_trim(status)
+  s == "Thinking…"
+  || s == "Thinking..."
+  || s == "Thinking"
+  || s == "正在思考…"
+  || s == "正在思考..."
+  || s == "思考中…"
+  || s == "Reading the conversation…"
+  || s == "Reading the conversation..."
+  || s == "Reading chat"
+  || s == "正在读取对话…"
+  || s == "正在读取对话..."
+  || s == "正在讀取對話…"
+  || s == "读取对话"
+}
+
+fn FeishuConnector::store_status_card(self : FeishuConnector, key : String, card : FeishuStatusCard) -> Unit {
+  if !self.status_cards.contains(key) {
+    self.status_cards_order.push(key)
+    if self.status_cards_order.length() > 500 {
+      let oldest = self.status_cards_order[0]
+      let rest : Array[String] = []
+      for i in 1..<self.status_cards_order.length() {
+        rest.push(self.status_cards_order[i])
+      }
+      self.status_cards_order = rest
+      self.status_cards.remove(oldest)
+      self.spoke_threads.remove(oldest)
+    }
+  }
+  self.status_cards.set(key, card)
+}
+
 pub fn FeishuConnector::mark_status_spoke(self : FeishuConnector, thread : ThreadRef) -> Unit {
   let key = thread.channel + "/" + thread.thread_ts
+  self.spoke_threads.set(key, true)
   match self.status_cards.get(key) {
     Some(sc) => sc.said = true
     None => ()
@@ -3439,7 +3467,7 @@ pub fn FeishuConnector::get_status_card(self : FeishuConnector, thread : ThreadR
 }
 
 /// Opens, updates, or finishes a Feishu CardKit status card for `thread`, falling back to
-/// inline `PATCH /open-apis/im/v1/messages/<id>` if `cardkit:card:write` is unavailable.
+/// inline `PATCH /open-apis/im/v1/messages/<id>` per-thread if `cardkit:card:write` is unavailable.
 pub fn FeishuConnector::update_status_card(
   self : FeishuConnector,
   transport : ConnectTransport,
@@ -3451,11 +3479,13 @@ pub fn FeishuConnector::update_status_card(
 ) -> Result[Unit, String] {
   let key = thread.channel + "/" + thread.thread_ts
   if status == "" {
+    let spoke_before = self.spoke_threads.contains(key)
+    self.spoke_threads.remove(key)
     match self.status_cards.get(key) {
       None => return Ok(())
       Some(sc) => {
         self.status_cards.remove(key)
-        if !sc.said {
+        if !sc.said && !spoke_before {
           match sc.message_id {
             Some(mid) => {
               match self.call_api_parsed(transport, "DELETE", "/open-apis/im/v1/messages/" + mid, "", base_codec::json_null()) {
@@ -3543,7 +3573,7 @@ pub fn FeishuConnector::update_status_card(
         Some(ts) => ts != "" && self.is_heard(ts)
         None => false
       }
-      let is_idle = status == "Thinking" || status == "Reading chat" || status == "思考中" || status == "读取对话"
+      let is_idle = feishu_is_idle_status(status)
       let has_msg = match message_ts {
         Some(ts) => ts != ""
         None => false
@@ -3551,54 +3581,51 @@ pub fn FeishuConnector::update_status_card(
       if !called && (!has_msg || !heard || is_idle) {
         return Ok(())
       }
+      let already_spoke = self.spoke_threads.contains(key)
       let reply_root = self.resolve_reply_root(thread.thread_ts, thread.reply_to)
-      if !self.no_card_entities {
-        let create_body = base_codec::json_obj([
-          ("type", base_codec::json_str("card_json")),
-          ("data", base_codec::json_str(card_json)),
-        ])
-        match self.call_api_parsed(transport, "POST", "/open-apis/cardkit/v1/cards", "", create_body) {
-          Ok(res) => {
-            let cid = match base_codec::json_get(res, "data") {
-              Some(d) => json_str_field(d, "card_id")
-              None => ""
-            }
-            if cid != "" {
-              match self.post_card(transport, thread.channel, reply_root, feishu_card_entity_content(cid)) {
-                Ok(mid) => {
-                  self.status_cards.set(
-                    key,
-                    FeishuStatusCard::{
-                      card_id: Some(cid),
-                      message_id: Some(mid),
-                      sequence: 0,
-                      started_at_ms: now_ms,
-                      said: false,
-                    },
-                  )
-                  return Ok(())
-                }
-                Err(e) => return Err(e)
-              }
-            } else {
-              self.no_card_entities = true
-            }
+      let create_body = base_codec::json_obj([
+        ("type", base_codec::json_str("card_json")),
+        ("data", base_codec::json_str(card_json)),
+      ])
+      match self.call_api_parsed(transport, "POST", "/open-apis/cardkit/v1/cards", "", create_body) {
+        Ok(res) => {
+          let cid = match base_codec::json_get(res, "data") {
+            Some(d) => json_str_field(d, "card_id")
+            None => ""
           }
-          Err(_) => {
-            self.no_card_entities = true
+          if cid != "" {
+            match self.post_card(transport, thread.channel, reply_root, feishu_card_entity_content(cid)) {
+              Ok(mid) => {
+                self.store_status_card(
+                  key,
+                  FeishuStatusCard::{
+                    card_id: Some(cid),
+                    message_id: Some(mid),
+                    sequence: 0,
+                    started_at_ms: now_ms,
+                    said: already_spoke,
+                    no_entity: false,
+                  },
+                )
+                return Ok(())
+              }
+              Err(e) => return Err(e)
+            }
           }
         }
+        Err(_) => ()
       }
       match self.post_card(transport, thread.channel, reply_root, card_json) {
         Ok(mid) => {
-          self.status_cards.set(
+          self.store_status_card(
             key,
             FeishuStatusCard::{
               card_id: None,
               message_id: Some(mid),
               sequence: 0,
               started_at_ms: now_ms,
-              said: false,
+              said: already_spoke,
+              no_entity: true,
             },
           )
           Ok(())

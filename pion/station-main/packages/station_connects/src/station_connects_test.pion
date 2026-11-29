@@ -1788,3 +1788,93 @@ test "Wave B3b: Feishu CardKit status card lifecycle, fallback, close_card, and 
   mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
   debug_assert(fc.edit_message(tr, "om_msg_9", "Edited content") == Ok(true), "feishu edit_message succeeded")
 }
+
+test "Wave B3b R2: CommaIndexSyncState multi-page & rate_limited, comma_stats_row_key, outflow.read validation" {
+  // P1-4: stats row key matches TS stats.ts:104 with person & account
+  let k1 = comma_stats_row_key(None, "2026-11-29", "sess-1", "alice@cue.surf", "acct-1", "claude", "opus")
+  debug_assert(k1 == "stillfail\u{0000}usage\u{0000}2026-11-29\u{0000}sess-1\u{0000}alice@cue.surf\u{0000}acct-1\u{0000}claude\u{0000}opus", "local stats key: " + k1)
+  let k2 = comma_stats_row_key(Some("st-2"), "2026-11-29", "sess-1", "", "", "codex", "gpt-5")
+  debug_assert(k2 == "stillfail\u{0000}usage\u{0000}@st-2\u{0000}2026-11-29\u{0000}sess-1\u{0000}\u{0000}\u{0000}codex\u{0000}gpt-5", "remote stats key: " + k2)
+
+  // P0-2: outflow.read page validation (valid, non-monotonic, missing more when messagesOnly)
+  let ok_page = match base_codec::json_parse("{\"messages\":[{\"kind\":\"message\",\"n\":4,\"authorKind\":\"user\",\"author\":\"a\",\"text\":\"hi\",\"at\":100},{\"kind\":\"message\",\"n\":5,\"authorKind\":\"bot\",\"author\":\"b\",\"text\":\"yo\",\"at\":101}],\"last\":5,\"more\":false,\"messagesOnly\":true}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  match comma_validate_outflow_messages_page(ok_page, 3L, 10) {
+    Ok((msgs, last, more)) => debug_assert(msgs.length() == 2 && last == 5L && !more, "valid outflow page")
+    Err(e) => panic("expected valid outflow page: " + e)
+  }
+  let bad_mono = match base_codec::json_parse("{\"messages\":[{\"kind\":\"message\",\"n\":5,\"text\":\"a\"},{\"kind\":\"message\",\"n\":4,\"text\":\"b\"}],\"last\":5,\"more\":false,\"messagesOnly\":true}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  debug_assert(comma_validate_outflow_messages_page(bad_mono, 3L, 10) is Err(_), "non-monotonic n must fail")
+  let bad_more = match base_codec::json_parse("{\"messages\":[],\"last\":3,\"messagesOnly\":true}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  debug_assert(comma_validate_outflow_messages_page(bad_more, 3L, 10) is Err(_), "missing boolean more must fail")
+
+  // P1-3: CommaIndexSyncState multi-page paging & rate_limited 1s backoff
+  let st = CommaIndexSyncState::new("task.index", "ep.gc1", 3L)
+  st.page_rows = 2
+  match st.on_error("rate_limited", 10000L) {
+    CommaIndexSyncAction::RateLimited(ms) => debug_assert(ms == 1000L && st.rate_limit_until_ms == 11000L, "rate_limited sets 1s backoff")
+    _ => panic("expected RateLimited")
+  }
+  let rows = [
+    CommaIndexRow::{ source: "", kind: "task", key: "k1", rev: 1L, removed: false, json: "{\"title\":\"T1\"}" },
+    CommaIndexRow::{ source: "", kind: "task", key: "k2", rev: 2L, removed: false, json: "{\"title\":\"T2\"}" },
+    CommaIndexRow::{ source: "", kind: "task", key: "k3", rev: 3L, removed: false, json: "{\"title\":\"T3\"}" },
+  ]
+  let wire = fn(r : CommaIndexRow) -> Option[base_codec::Json] {
+    Some(base_codec::json_obj([("key", base_codec::json_str(r.key))]))
+  }
+  let ans1 = match base_codec::json_parse("{\"epoch\":\"ep.gc1\",\"through\":1}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  match st.on_answer(ans1, rows, wire) {
+    CommaIndexSyncAction::SendPage(pg) => debug_assert(pg.through == 3L && pg.rows.length() == 2, "next page advances from held.through=1")
+    _ => panic("expected SendPage")
+  }
+  let ans2 = match base_codec::json_parse("{\"epoch\":\"ep.gc1\",\"through\":3}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  match st.on_answer(ans2, rows, wire) {
+    CommaIndexSyncAction::CaughtUp => ()
+    _ => panic("expected CaughtUp when held.through == rev")
+  }
+}
+
+test "Wave B3b R2: Slack standsAt in-place/delete, close_card retry on failure, Feishu i18n idle" {
+  let mock = MockNet::new(i64(40000))
+  let tr = mock.transport()
+  let sc = match SlackConnector::new("xapp-1-a", "xoxb-1", "https://slack.test/api") {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let tref = ThreadRef::new("C1", "1700.1")
+
+  // P1-6: standsAt initial post, in-place chat.update, and None chat.delete
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true,\"ts\":\"1700.99\"}"))
+  debug_assert(sc.update_stands_at(tr, tref, Some("waiting"), Some("CI build"), lang="en") is Ok(()), "standsAt initial post")
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.update_stands_at(tr, tref, Some("need_human"), Some("Approve"), lang="zh") is Ok(()), "standsAt update in place")
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.update_stands_at(tr, tref, None, None) is Ok(()), "standsAt None deletes status msg")
+  debug_assert(mock.http_reqs[2].url.contains("chat.delete"), "None must call chat.delete")
+
+  // P1-7: close_card failure must NOT mark answered_cards, allowing retry to succeed
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":false,\"error\":\"rate_limited\"}"))
+  debug_assert(sc.close_card(tr, "C1", "1700.5", "Q?", "Closed") is Err(_), "first close_card fails")
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.close_card(tr, "C1", "1700.5", "Q?", "Closed") is Ok(()), "retry close_card succeeds")
+
+  // P1-7: Feishu i18n idle detection & mark_status_spoke before card open
+  debug_assert(feishu_is_idle_status("Thinking…"), "en Thinking… is idle")
+  debug_assert(feishu_is_idle_status("正在思考…"), "zh 正在思考… is idle")
+  debug_assert(!feishu_is_idle_status("Running tests"), "active status is not idle")
+}

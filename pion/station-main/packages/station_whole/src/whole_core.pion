@@ -423,8 +423,19 @@ pub struct WholeCore {
   pub mut started_at_ms : Int64
   pub mut ready : Bool
   pub mut shut_down : Bool
+  pub mut on_read_only_handover_change : Option[(Bool) -> Unit]
   pending_job_notices : Array[(String, String)]
   job_notify_ready : Array[Bool]
+}
+
+/// Synchronously updates `self.api.read_only_handover` and notifies any registered listener
+/// (e.g. `ConnectsOsRuntime::set_read_only_handover`).
+pub fn WholeCore::set_read_only_handover(self : WholeCore, enabled : Bool) -> Unit {
+  self.api.read_only_handover = enabled
+  match self.on_read_only_handover_change {
+    Some(cb) => cb(enabled)
+    None => ()
+  }
 }
 
 fn build_rig_for_core(
@@ -708,6 +719,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
     started_at_ms: clock_ms(),
     ready: false,
     shut_down: false,
+    on_read_only_handover_change: None,
     pending_job_notices: [],
     job_notify_ready: [false],
   }
@@ -724,7 +736,7 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   while self.pending_job_notices.length() > 0 {
     let _ = self.pending_job_notices.pop()
   }
-  self.api.read_only_handover = true
+  self.set_read_only_handover(true)
   match self.config_file {
     Some(cfg_file) => cfg_file.unwatch()
     None => ()
@@ -944,6 +956,7 @@ pub fn WholeCore::init_pre_handover(
     started_at_ms: live_clock(),
     ready: false,
     shut_down: false,
+    on_read_only_handover_change: None,
     pending_job_notices: pending_job_notices,
     job_notify_ready: job_notify_ready,
   }
@@ -1218,7 +1231,7 @@ pub fn WholeCore::open_after_predecessor_gone(
   // Note: `job_notify_ready` stays `false` until the daemon finishes live runner adoption,
   // orphan open-turn recovery, and carried prompt restoration, then calls `release_job_notices()`.
   self.rig.grants.reload()
-  self.api.read_only_handover = false
+  self.set_read_only_handover(false)
   self.ready = true
   Ok(())
 }
@@ -1629,7 +1642,7 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   while self.pending_job_notices.length() > 0 {
     let _ = self.pending_job_notices.pop()
   }
-  self.api.read_only_handover = true
+  self.set_read_only_handover(true)
   match self.config_file {
     Some(cfg_file) => cfg_file.unwatch()
     None => ()

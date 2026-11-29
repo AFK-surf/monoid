@@ -1308,8 +1308,11 @@ pub struct ConnectsOsRuntime {
   mut on_comma_task_read : Option[(String, station_connects::CommaReadReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_task_say : Option[(String, station_connects::CommaSayReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_connected : Option[(String) -> Unit]
+  mut on_comma_index_reply : Option[(String, String, Result[base_codec::Json, String]) -> Unit]
   comma_inflight_asks : Map[String, String]
+  comma_index_asks : Map[String, String]
   comma_ask_results : Map[String, Result[base_codec::Json, String]]
+  download_flights : Map[String, Bool]
   pub mut read_only_handover : Bool
   mut stopped : Bool
 }
@@ -1345,8 +1348,11 @@ pub fn ConnectsOsRuntime::new(
     on_comma_task_read: None,
     on_comma_task_say: None,
     on_comma_connected: None,
+    on_comma_index_reply: None,
     comma_inflight_asks: Map::new(),
+    comma_index_asks: Map::new(),
     comma_ask_results: Map::new(),
+    download_flights: Map::new(),
     read_only_handover: false,
     stopped: false,
   }
@@ -1412,6 +1418,13 @@ pub fn ConnectsOsRuntime::comma_set_capabilities(
   }
 }
 
+pub fn ConnectsOsRuntime::set_on_comma_index_reply(
+  self : ConnectsOsRuntime,
+  cb : (String, String, Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  self.on_comma_index_reply = Some(cb)
+}
+
 pub fn ConnectsOsRuntime::comma_send_index_page(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -1425,7 +1438,13 @@ pub fn ConnectsOsRuntime::comma_send_index_page(
     return Err("read-only handover active: external platform writes forbidden")
   }
   match self.connectors.get(connect_id) {
-    Some(ConnectorEntry::Comma(c)) => c.send_index_page(self.bridge.transport(async_ws_writes=true), method, page)
+    Some(ConnectorEntry::Comma(c)) => match c.send_index_page(self.bridge.transport(async_ws_writes=true), method, page) {
+      Ok(req_id) => {
+        self.comma_index_asks.set(connect_id + "\u{0000}" + req_id, method)
+        Ok(req_id)
+      }
+      Err(e) => Err(e)
+    }
     _ => Err("unknown Comma connect_id: " + connect_id)
   }
 }
@@ -2299,6 +2318,16 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
           self.comma_inflight_asks.remove(k)
           self.comma_ask_results.set(k, Ok(res))
         }
+        match self.comma_index_asks.get(k) {
+          Some(method) => {
+            self.comma_index_asks.remove(k)
+            match self.on_comma_index_reply {
+              Some(cb) => cb(connect_id, method, Ok(res))
+              None => ()
+            }
+          }
+          None => ()
+        }
         true
       }
       station_connects::CommaStep::ErrorResponse(req_id, err) => {
@@ -2306,6 +2335,16 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
         if self.comma_inflight_asks.contains(k) {
           self.comma_inflight_asks.remove(k)
           self.comma_ask_results.set(k, Err(err))
+        }
+        match self.comma_index_asks.get(k) {
+          Some(method) => {
+            self.comma_index_asks.remove(k)
+            match self.on_comma_index_reply {
+              Some(cb) => cb(connect_id, method, Err(err))
+              None => ()
+            }
+          }
+          None => ()
         }
         true
       }
@@ -3113,8 +3152,9 @@ pub fn ConnectsOsRuntime::update_stands_at(
   self : ConnectsOsRuntime,
   connect_id : String,
   thread : station_connects::ThreadRef,
-  kind : String,
+  kind : Option[String],
   words : Option[String],
+  lang : String = "en",
 ) -> Result[Unit, String] {
   if self.stopped {
     return Err("connects runtime is stopped")
@@ -3128,19 +3168,47 @@ pub fn ConnectsOsRuntime::update_stands_at(
   }
   let tr = self.bridge.transport(async_ws_writes=true)
   match entry {
-    ConnectorEntry::Slack(s) => {
-      let blk = station_connects::slack_stands_block(kind, words)
-      let blocks_str = base_codec::json_stringify(base_codec::json_arr([blk]))
-      let fallback = match words { Some(w) => if w.trim().length() > 0 { w.trim() } else { kind }, None => kind }
-      let resp = (tr.fetch)(station_connects::slack_post_message_request(s.base_url, s.bot_token, thread, fallback, blocks_json=Some(blocks_str)))
-      match station_connects::parse_slack_api_response("chat.postMessage", resp) {
-        station_connects::SlackApiOutcome::Ok(_) => Ok(())
-        station_connects::SlackApiOutcome::RateLimited(sec) => Err("slack chat.postMessage: rate_limited (" + sec.to_string() + "s)")
-        station_connects::SlackApiOutcome::ApiError(e) => Err(e)
-      }
-    }
+    ConnectorEntry::Slack(s) => s.update_stands_at(tr, thread, kind, words, lang=lang)
     _ => Ok(())
   }
+}
+
+pub fn ConnectsOsRuntime::lookup_user_name(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  user_id : String,
+) -> Result[Option[String], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => s.lookup_user_name(self.bridge.transport(async_ws_writes=true), user_id)
+    Some(_) => Err("userName lookup not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::lookup_channel_name(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  channel_id : String,
+) -> Result[Option[String], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => s.lookup_channel_name(self.bridge.transport(async_ws_writes=true), channel_id)
+    Some(_) => Err("channelName lookup not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::is_download_in_flight(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  file_id : String,
+) -> Bool {
+  self.download_flights.contains(connect_id + "\u{0000}" + file_id)
 }
 
 pub fn ConnectsOsRuntime::download_file(
@@ -3157,6 +3225,13 @@ pub fn ConnectsOsRuntime::download_file(
   let entry = match self.connectors.get(connect_id) {
     Some(e) => e
     None => return Err("unknown connect_id: " + connect_id)
+  }
+  let flight_key = connect_id + "\u{0000}" + file.id
+  if file.id.length() > 0 && self.download_flights.contains(flight_key) {
+    return Err("download already in flight for " + file.id)
+  }
+  if file.id.length() > 0 {
+    self.download_flights.set(flight_key, true)
   }
   let bytes_res = match entry {
     ConnectorEntry::Comma(c) => {
@@ -3198,6 +3273,9 @@ pub fn ConnectsOsRuntime::download_file(
     ConnectorEntry::Slack(s) => s.download_file(self.bridge.transport_for_download(), file)
     ConnectorEntry::Feishu(f) => f.download_file(self.bridge.transport_for_download(), file)
     ConnectorEntry::Group(g) => g.download_file(self.bridge.transport_for_download(), file)
+  }
+  if file.id.length() > 0 {
+    self.download_flights.remove(flight_key)
   }
   match bytes_res {
     Ok(b) => if b.length() > CONNECTS_MAX_ATTACHMENT_BYTES { Err("over 50 MB") } else { Ok(b) }
