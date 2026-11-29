@@ -236,6 +236,13 @@ pub struct RemoteSweepReport {
   pub budget_evicted_rooms : Array[String]
 }
 
+pub struct RemoteQueueInfo {
+  pub place : Int
+  pub why : Option[String]
+  pub holder : Option[String]
+  pub note : String
+}
+
 let SYNC_ENTRIES_CACHE_MAX : Int = 8
 let SYNC_ENTRIES_CACHE_MAX_TOTAL : Int = 200000
 
@@ -1099,6 +1106,10 @@ fn RemoteManager::start(
   }
   match task.state {
     RemoteTaskState::Prepared => ()
+    RemoteTaskState::Queued => {
+      let _ = self.drain_queue(now_ms, pressure, person_present)
+      return Ok(task)
+    }
     _ => return Ok(task)
   }
   if self.has_incomplete_uploads(task) {
@@ -1147,6 +1158,13 @@ fn RemoteManager::start(
   task.state = RemoteTaskState::Queued
   task.queued_at = Some(now_ms)
   let _ = self.drain_queue(now_ms, pressure, person_present)
+  match task.state {
+    RemoteTaskState::Queued => {
+      let _ = self.persist_incoming_task(task)
+      (self.callbacks.on_task_changed)(task)
+    }
+    _ => ()
+  }
   Ok(task)
 }
 
@@ -1588,6 +1606,158 @@ pub fn RemoteManager::drain_queue(
   started_keys
 }
 
+/// Computes Node/MB-compatible queue position, blocking reason (`why`), optional screen holder,
+/// and user-facing `note` for a currently `Queued` remote task (read-only; never mutates state).
+pub fn RemoteManager::queue_info(
+  self : RemoteManager,
+  task_id : String,
+  pressure : Option[Pressure] = None,
+  person_present : Bool = false,
+) -> Option[RemoteQueueInfo] {
+  let target = match self.tasks.get(task_id) {
+    Some(t) => t
+    None => return None
+  }
+  match target.state {
+    RemoteTaskState::Queued => ()
+    _ => return None
+  }
+  let waiting : Array[admit::Waiting] = []
+  let running : Array[admit::Started] = []
+  for i in 0..<self.task_keys.length() {
+    match self.tasks.get(self.task_keys[i]) {
+      Some(t) => match t.state {
+        RemoteTaskState::Queued => {
+          let qat = match t.queued_at {
+            Some(q) => q.to_double()
+            None => t.created_at.to_double()
+          }
+          waiting.push(admit::Waiting::{
+            id: t.task_id,
+            session: t.room_id,
+            screen: t.screen,
+            queued_at: qat,
+            small: t.small,
+          })
+        }
+        RemoteTaskState::Running | RemoteTaskState::Stopping => {
+          if self.pending_db_reconcile.contains(t.task_id) {
+            continue
+          }
+          let live_job = match t.job_id {
+            Some(jid) => match self.jobs.get(jid) {
+              Some(j) => job_state_is_up(j.state)
+              None => false
+            }
+            None => false
+          }
+          if live_job {
+            running.push(admit::Started::{
+              id: t.task_id,
+              screen: t.screen,
+              small: t.small,
+            })
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  let place = match admit::place(waiting, target.task_id, fn(_s : String) -> Option[Double] { None }) {
+    Some(p) => p
+    None => 1
+  }
+  let claims = admit::claims_held(self.jobs.screen_claims)
+  let pressure_str = match pressure {
+    Some(p) => Some(pressure_to_str(p))
+    None => None
+  }
+  let mut small_busy = false
+  let mut screen_busy = claims.held
+  for i in 0..<running.length() {
+    if running[i].small {
+      small_busy = true
+    }
+    if running[i].screen {
+      screen_busy = true
+    }
+  }
+  let target_qat = match target.queued_at {
+    Some(q) => q.to_double()
+    None => target.created_at.to_double()
+  }
+  let asked_before = match claims.asked {
+    Some(a) => a <= target_qat
+    None => false
+  }
+  let why : Option[String] = match pressure_str {
+    Some("critical") => Some("memory")
+    Some("high") if !target.small => Some("memory")
+    _ => {
+      if target.screen && (screen_busy || person_present || asked_before) {
+        Some(if !screen_busy && person_present { "person" } else { "screen" })
+      } else if target.small && small_busy {
+        Some("small")
+      } else {
+        match admit::pick(
+          waiting,
+          running,
+          pressure_str,
+          person_present,
+          fn(_s : String) -> Option[Double] { None },
+          claims,
+        ) {
+          Some(admit::Picked::Wait(reason)) => Some(reason)
+          _ => None
+        }
+      }
+    }
+  }
+  let mut holder : Option[String] = None
+  match why {
+    Some("screen") => {
+      for i in 0..<self.jobs.screen_claims.length() {
+        let c = self.jobs.screen_claims[i]
+        if c.held {
+          holder = match self.jobs.get(c.job) {
+            Some(j) if j.name.length() > 0 => Some(j.name)
+            _ => if c.job.length() > 0 { Some(c.job) } else { None }
+          }
+          break
+        }
+      }
+      if holder is None {
+        for i in 0..<running.length() {
+          if running[i].screen {
+            match self.tasks.get(running[i].id) {
+              Some(rt) if rt.name.length() > 0 => {
+                holder = Some(rt.name)
+                break
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let why_text = match why {
+    Some("memory") => "the machine's memory is under pressure"
+    Some("screen") => match holder {
+      Some(h) => "the screen is held by " + h
+      None => "the screen is held or an earlier request is waiting for it"
+    }
+    Some("person") => "a person is using this machine's screen (its input not idle): no task is given it meanwhile"
+    Some("small") => "another small task is using the station's small-work slot"
+    _ => "it is waiting for its turn"
+  }
+  let at = if place == 1 { "next" } else { "number " + place.to_string() }
+  let note = "Waiting in this station's queue (" + at + "): " + why_text + ". It starts by itself when there is room; you are told when it ends, as for any task."
+  Some(RemoteQueueInfo::{ place: place, why: why, holder: holder, note: note })
+}
+
 /// Synchronizes a `JobRecord` terminal state back into its `RemoteTaskRecord` and mirror.
 /// Mirror is released to `Idle` only once the underlying child process has actually exited.
 pub fn RemoteManager::on_job_event(
@@ -1704,6 +1874,9 @@ fn RemoteManager::stop(
   let task = match self.tasks.get(key) {
     Some(t) => t
     None => return Err("unknown remote task: " + key)
+  }
+  if remote_task_is_done(task.state) {
+    return Ok(task)
   }
   let mut still_stopping = false
   match task.job_id {
@@ -3080,6 +3253,7 @@ pub fn RemoteManager::adopt_incoming_tasks(
   self : RemoteManager,
   now_ms : Int64,
   lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]] = None,
+  lookup_job_started_at : Option[(String) -> Option[Int64]] = None,
 ) -> Int {
   let mut count = 0
   let logs_root = nodepath::join(self.fs.sep, [self.jobs.jobs_dir, "logs"])
@@ -3266,7 +3440,7 @@ pub fn RemoteManager::adopt_incoming_tasks(
         None => ()
       }
     }
-    let created_at = match base_codec::json_get(parsed, "created_at") {
+    let mut created_at = match base_codec::json_get(parsed, "created_at") {
       Some(base_codec::Json::Num(d, _)) => d.to_int64()
       _ => now_ms
     }
@@ -3274,7 +3448,7 @@ pub fn RemoteManager::adopt_incoming_tasks(
       Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
       _ => None
     }
-    let started_at : Option[Int64] = match base_codec::json_get(parsed, "started_at") {
+    let mut started_at : Option[Int64] = match base_codec::json_get(parsed, "started_at") {
       Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
       _ => None
     }
@@ -3309,6 +3483,34 @@ pub fn RemoteManager::adopt_incoming_tasks(
     job_id = r_job_id
     exit_code = r_exit_code
     ended_at = r_ended_at
+    if started_at is None {
+      let lookup_jid = match job_id {
+        Some(j) => j
+        None => default_jid
+      }
+      started_at = match self.jobs.get(lookup_jid) {
+        Some(j) => Some(j.started_at)
+        None => match lookup_job_started_at {
+          Some(f) => f(lookup_jid)
+          None => None
+        }
+      }
+    }
+    match started_at {
+      Some(sa) => {
+        if sa < created_at {
+          created_at = sa
+        }
+      }
+      None => match ended_at {
+        Some(ea) => {
+          if ea < created_at {
+            created_at = ea
+          }
+        }
+        None => ()
+      }
+    }
     if db_err {
       self.pending_db_reconcile.set(task_id, true)
     }
@@ -3610,7 +3812,7 @@ pub fn RemoteManager::adopt_incoming_tasks(
         Some(base_codec::Json::Bool(b)) => b
         _ => false
       }
-      let created_at = match base_codec::json_get(mparsed, "created_at") {
+      let mut created_at = match base_codec::json_get(mparsed, "created_at") {
         Some(base_codec::Json::Num(d, _)) => d.to_int64()
         _ => now_ms
       }
@@ -3618,7 +3820,7 @@ pub fn RemoteManager::adopt_incoming_tasks(
         Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
         _ => None
       }
-      let started_at : Option[Int64] = match base_codec::json_get(mparsed, "started_at") {
+      let mut started_at : Option[Int64] = match base_codec::json_get(mparsed, "started_at") {
         Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
         _ => None
       }
@@ -3646,6 +3848,34 @@ pub fn RemoteManager::adopt_incoming_tasks(
       job_id = r_job_id
       exit_code = r_exit_code
       ended_at = r_ended_at
+      if started_at is None {
+        let lookup_jid = match job_id {
+          Some(j) => j
+          None => default_jid
+        }
+        started_at = match self.jobs.get(lookup_jid) {
+          Some(j) => Some(j.started_at)
+          None => match lookup_job_started_at {
+            Some(f) => f(lookup_jid)
+            None => None
+          }
+        }
+      }
+      match started_at {
+        Some(sa) => {
+          if sa < created_at {
+            created_at = sa
+          }
+        }
+        None => match ended_at {
+          Some(ea) => {
+            if ea < created_at {
+              created_at = ea
+            }
+          }
+          None => ()
+        }
+      }
       if db_err {
         self.pending_db_reconcile.set(task_id, true)
       }

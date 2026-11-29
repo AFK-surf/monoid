@@ -162,12 +162,77 @@ fn remote_task_spec_form(t : station_jobs::RemoteTaskRecord) -> form::Json {
 /// Returns `null` when the task has not yet started (`t.job_id is None`), matching
 /// `rig_helpers.pion:341-373`. When started, preserves full `JobRecord` fields (`session`,
 /// `cwd`, `port`, `pgid`, `log`, `watch`, `restarts`, `startedAt`, `endedAt`, `exitCode`).
+fn synthetic_remote_task_job_form(
+  remote : station_jobs::RemoteManager,
+  t : station_jobs::RemoteTaskRecord,
+  jid : String,
+) -> form::Json {
+  let is_queued = match t.state {
+    station_jobs::RemoteTaskState::Queued => true
+    _ => false
+  }
+  let state_str = if is_queued {
+    "running"
+  } else {
+    station_jobs::remote_task_state_str(t.state)
+  }
+  let started_at = match t.started_at {
+    Some(s) => s
+    None => match t.queued_at {
+      Some(q) => q
+      None => t.created_at
+    }
+  }
+  let log_path = match remote.adopted_log_paths.get(t.task_id) {
+    Some(lp) => lp
+    None => nodepath::join(remote.fs.sep, [remote.jobs.jobs_dir, "logs", jid + ".log"])
+  }
+  let exit_json = match t.exit_code {
+    Some(c) => form::Json::Num(c.to_double())
+    None => form::Json::Null
+  }
+  let ended_json = match t.ended_at {
+    Some(e) => form::Json::Num(e.to_double())
+    None => form::Json::Null
+  }
+  let owner = "remote:" + t.workspace + ":" + t.source_station + ":" + t.source_session
+  let fields : Array[(String, form::Json)] = [
+    ("id", form::Json::Str(jid)),
+    ("session", form::Json::Str(owner)),
+    ("name", form::Json::Str(t.name)),
+    ("command", form::Json::Str(t.command)),
+    ("cwd", form::Json::Str(remote.task_base_dir(t))),
+    ("port", form::Json::Null),
+    ("state", form::Json::Str(state_str)),
+    ("pgid", form::Json::Null),
+    ("exitCode", exit_json),
+    ("startedAt", form::Json::Num(started_at.to_double())),
+    ("endedAt", ended_json),
+    ("restarts", form::Json::Num(0.0)),
+    ("log", form::Json::Str(log_path)),
+    ("watch", form::Json::Bool(false)),
+  ]
+  if is_queued {
+    fields.push(("queued", form::Json::Bool(true)))
+  }
+  if t.screen {
+    fields.push(("screen", form::Json::Bool(true)))
+  }
+  if t.small {
+    fields.push(("small", form::Json::Bool(true)))
+  }
+  form::Json::Obj(fields)
+}
+
 fn remote_task_job_form(
   remote : station_jobs::RemoteManager,
   t : station_jobs::RemoteTaskRecord,
 ) -> form::Json {
   match t.job_id {
-    None => form::Json::Null
+    None => match t.state {
+      station_jobs::RemoteTaskState::Prepared | station_jobs::RemoteTaskState::Syncing => form::Json::Null
+      _ => synthetic_remote_task_job_form(remote, t, "remote_" + t.task_id)
+    }
     Some(jid) => {
       match remote.jobs.get(jid) {
         Some(j) => {
@@ -222,29 +287,33 @@ fn remote_task_job_form(
           }
           form::Json::Obj(fields)
         }
-        None => {
-          let fields : Array[(String, form::Json)] = [
-            ("id", form::Json::Str(jid)),
-            ("key", form::Json::Str(t.key)),
-            ("name", form::Json::Str(t.name)),
-            ("command", form::Json::Str(t.command)),
-            ("state", form::Json::Str(station_jobs::remote_task_state_str(t.state))),
-            ("startedAt", form::Json::Num(t.created_at.to_double())),
-            ("screen", form::Json::Bool(t.screen)),
-            ("small", form::Json::Bool(t.small)),
-          ]
-          match t.exit_code {
-            Some(c) => fields.push(("exitCode", form::Json::Num(c.to_double())))
-            None => ()
-          }
-          match t.ended_at {
-            Some(e) => fields.push(("endedAt", form::Json::Num(e.to_double())))
-            None => ()
-          }
-          form::Json::Obj(fields)
-        }
+        None => synthetic_remote_task_job_form(remote, t, jid)
       }
     }
+  }
+}
+
+fn remote_task_queue_form(
+  remote : station_jobs::RemoteManager,
+  t : station_jobs::RemoteTaskRecord,
+) -> Option[form::Json] {
+  match remote.queue_info(t.task_id) {
+    Some(qi) => {
+      let fields : Array[(String, form::Json)] = [
+        ("place", form::Json::Num(qi.place.to_double())),
+      ]
+      match qi.why {
+        Some(w) => fields.push(("why", form::Json::Str(w)))
+        None => ()
+      }
+      match qi.holder {
+        Some(h) => fields.push(("holder", form::Json::Str(h)))
+        None => ()
+      }
+      fields.push(("note", form::Json::Str(qi.note)))
+      Some(form::Json::Obj(fields))
+    }
+    None => None
   }
 }
 
@@ -1115,6 +1184,12 @@ pub fn WholeCore::open_after_predecessor_gone(
       match self.store.require_open() {
         Ok(st_db) => station_store::lookup_job_status(st_db.db, jid)
         Err(e) => Err(e)
+      }
+    }),
+    lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
+      match self.store.require_open() {
+        Ok(st_db) => station_store::lookup_job_started_at(st_db.db, jid)
+        Err(_) => None
       }
     }),
   )

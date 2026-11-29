@@ -548,6 +548,14 @@ pub fn lookup_job_status(
   }
 }
 
+/// Look up a persisted job's `started_at` timestamp for Node -> Pion remote task handover.
+pub fn lookup_job_started_at(db : sql_db::Db, id : String) -> Option[Int64] {
+  match get_job(db, id) {
+    Ok(Some(j)) => Some(j.started_at)
+    _ => None
+  }
+}
+
 pub fn update_job_state(
   db : sql_db::Db,
   id : String,
