@@ -1072,6 +1072,10 @@ fn vault_once_head_node(v : @view.View, ask : () -> Asked) -> Unit {
     .min_width(Is(Some(0.0)))
     |> ignore
     r.show(fn() { ask().once_fetch_command != "" || ask().command != "" }, fn(ib) {
+      // Pull the 36pt hit-box out around its 16pt glyph so the header row stays 20pt tall
+      // (matching standard `ask_title` cards with no extra top/bottom gap) and the glyph aligns
+      // flush with the card's right padding.
+      ib.margin(Is((0.0, -8.0, -10.0, -8.0))) |> ignore
       @sf.icon_button_node(
         ib,
         "info",
