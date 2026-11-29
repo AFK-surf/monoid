@@ -1904,3 +1904,81 @@ test "subscription overage credits keep 100% window usable after included subscr
     None => panic("expected active overage window")
   }
 }
+
+// ---------------------------------------------------------------------------
+// 10. W2-E': Explicit CredentialLease & DriverCapabilities contract parity
+// ---------------------------------------------------------------------------
+
+test "credential_lease: borrowed agy expiry, hot_reloadable eviction, and external non-eviction" {
+  let now = 20000000L
+
+  // Borrowed agy: process-bound (hot_reloadable == false), evicted when remaining < AGY_LENT_RENEW_MS
+  let agy_soon = agy_credential_lease("p-agy-b", Some(now + AGY_LENT_RENEW_MS - 1L), Some(now - 60000L))
+  expect(agy_soon.profile_id == "p-agy-b", "profile_id preserved")
+  expect(!agy_soon.hot_reloadable, "borrowed agy is not hot_reloadable")
+  expect(credential_lease_kind_to_str(agy_soon.kind) == "process_bound", "borrowed agy is process_bound")
+  expect(agy_lease_outlived(agy_soon, now), "borrowed agy within renew margin requires eviction")
+  expect(!agy_lease_sign_in_expired(agy_soon, now), "not yet within expire margin")
+
+  let agy_plenty = agy_credential_lease("p-agy-b", Some(now + AGY_LENT_RENEW_MS), Some(now - 60000L))
+  expect(!agy_lease_outlived(agy_plenty, now), "borrowed agy at exact renew boundary does not evict")
+
+  // Borrowed agy taken up after crash with unknown expiry (0L): must evict and count as expired, but lent_expired stays false
+  let agy_crash = agy_credential_lease("p-agy-b", Some(0L), None)
+  expect(agy_lease_outlived(agy_crash, now), "crash-adopted unknown expiry must evict")
+  expect(agy_lease_sign_in_expired(agy_crash, now), "crash-adopted unknown expiry counts as expired")
+  expect(!agy_lease_lent_expired(agy_crash, now), "crash-adopted unknown expiry does not bypass auth_retried")
+
+  // Borrowed agy within expire margin after running >= AGY_LENT_MIN_RUN_MS
+  let agy_exp = agy_credential_lease("p-agy-b", Some(now + AGY_LENT_EXPIRE_MARGIN_MS), Some(now - AGY_LENT_MIN_RUN_MS))
+  expect(agy_lease_sign_in_expired(agy_exp, now), "borrowed agy at expire margin is expired")
+  expect(agy_lease_lent_expired(agy_exp, now), "borrowed agy past min run triggers lent_expired")
+
+  // Freshly opened process (< AGY_LENT_MIN_RUN_MS) must not loop via lent_expired
+  let agy_fresh = agy_credential_lease("p-agy-b", Some(now + AGY_LENT_EXPIRE_MARGIN_MS), Some(now - AGY_LENT_MIN_RUN_MS + 1L))
+  expect(!agy_lease_lent_expired(agy_fresh, now), "freshly opened process blocked from lent_expired loop")
+
+  // Own agy / external credential: never evicted and never expired
+  let agy_own = agy_credential_lease("p-agy-own", None, None)
+  expect(agy_own.hot_reloadable && credential_lease_kind_to_str(agy_own.kind) == "external", "own agy is external")
+  expect(!agy_lease_outlived(agy_own, now), "external lease never evicts")
+  expect(!agy_lease_sign_in_expired(agy_own, now), "external lease never expires")
+
+  // Hot-reloadable borrowed lease (Codex auth.json / Copilot local door): never requires process eviction
+  let codex_hot = hot_reloadable_credential_lease("p-codex-b", Some(now + 1000L), Some(now - 600000L))
+  expect(codex_hot.hot_reloadable && credential_lease_kind_to_str(codex_hot.kind) == "hot_reloadable", "codex borrowed is hot_reloadable")
+  expect(!credential_lease_needs_eviction(codex_hot, now, AGY_LENT_RENEW_MS), "hot_reloadable never evicts process")
+  expect(!credential_lease_lent_expired(codex_hot, now, AGY_LENT_EXPIRE_MARGIN_MS, AGY_LENT_MIN_RUN_MS), "hot_reloadable never triggers lent_expired")
+}
+
+test "driver_capabilities: opening_meta, set_model, outlived, sign_in_expired, and notice_failure bits" {
+  let agy = driver_capabilities(RuntimeKind::Agy)
+  expect(
+    agy.outlived && agy.sign_in_expired && agy.set_model && agy.opening_meta && agy.notice_failure,
+    "agy enables all 5 capabilities",
+  )
+
+  let claude = driver_capabilities(RuntimeKind::Claude)
+  expect(
+    claude.outlived && !claude.sign_in_expired && claude.set_model && !claude.opening_meta && !claude.notice_failure,
+    "claude enables outlived + set_model only",
+  )
+
+  let codex = driver_capabilities(RuntimeKind::Codex)
+  expect(
+    !codex.outlived && !codex.sign_in_expired && codex.set_model && !codex.opening_meta && !codex.notice_failure,
+    "codex hot-reloads credentials and supports set_model",
+  )
+
+  let copilot = driver_capabilities(RuntimeKind::Copilot)
+  expect(
+    !copilot.outlived && !copilot.sign_in_expired && copilot.set_model && !copilot.opening_meta && !copilot.notice_failure,
+    "copilot uses local door and supports set_model",
+  )
+
+  let minimal = [RuntimeKind::Dsh, RuntimeKind::Hermes, RuntimeKind::Pi]
+  for i in 0..<minimal.length() {
+    let c = driver_capabilities(minimal[i])
+    expect(!c.outlived && !c.sign_in_expired && !c.set_model && !c.opening_meta && !c.notice_failure, "minimal runtime has all capability bits false")
+  }
+}

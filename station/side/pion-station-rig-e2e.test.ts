@@ -105,6 +105,23 @@ function resolveLauncherBinary(): string | null {
   return null;
 }
 
+function resolvePionFrontBinary(): string | null {
+  if (process.env.STILLFAIL_PION_READER && existsSync(process.env.STILLFAIL_PION_READER)) {
+    return process.env.STILLFAIL_PION_READER;
+  }
+  try {
+    const target = process.platform === "darwin" ? "darwin-arm64"
+      : process.arch === "arm64" ? "linux-arm64" : "linux-x64";
+    const dir = execFileSync(process.execPath, [join(root, "scripts/native.ts"), "path", "pion-reader", target], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim();
+    const candidate = join(dir, process.platform === "win32" ? "stillfail-pion.exe" : "stillfail-pion");
+    if (existsSync(candidate)) return candidate;
+  } catch {}
+  return null;
+}
+
 function resolveReaderBinary(): string | null {
   if (process.env.STILLFAIL_MB_READER && existsSync(process.env.STILLFAIL_MB_READER)) {
     return process.env.STILLFAIL_MB_READER;
@@ -591,6 +608,8 @@ test("Gate 12.2: auto-routes non-rig & removed_at:null dirs to whole_daemon (nev
 test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion hot upgrades via SIGUSR2 with zero deadlock", { skip: process.platform === "win32" }, async () => {
   const launcher = resolveLauncherBinary();
   assert.ok(launcher, "STILLFAIL_LAUNCHER must be available for Gate 12.2b real launcher handover test");
+  const pionFrontBin = resolvePionFrontBinary();
+  assert.ok(pionFrontBin, "STILLFAIL_PION_READER must be available for Pion Front in Gate 12.2b");
   const readerBin = resolveReaderBinary();
   assert.ok(readerBin, "STILLFAIL_MB_READER must be available for Node rig in Gate 12.2b");
   const addon = resolveMeshAddon();
@@ -601,6 +620,10 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
   mkdirSync(join(app, "station"), { recursive: true });
   copyFileSync(bin, join(app, "station", "stillfail-station-pion"));
   chmodSync(join(app, "station", "stillfail-station-pion"), 0o755);
+  const installedPionFront = join(app, "station", "stillfail-pion");
+  copyFileSync(pionFrontBin, installedPionFront);
+  chmodSync(installedPionFront, 0o755);
+  writeFileSync(join(app, "CHANNEL"), "beta\n");
   copyFileSync(readerBin, join(app, "station", "stillfail-reader"));
   chmodSync(join(app, "station", "stillfail-reader"), 0o755);
   writeFileSync(
@@ -639,6 +662,8 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
       ...process.env,
       STILLFAIL_NODE: process.execPath,
       STILLFAIL_MESH_NATIVE: process.env.STILLFAIL_MESH_NATIVE ?? "",
+      STILLFAIL_PION_READER: installedPionFront,
+      STILLFAIL_READER_MESH: "pion",
       STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
       STILLFAIL_STATION_PION: join(app, "station", "stillfail-station-pion"),
       STILLFAIL_NO_DISCOVERY: "1",
