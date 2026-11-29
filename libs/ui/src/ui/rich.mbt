@@ -30,7 +30,6 @@ pub using @text {
 ///|
 /// A paragraph as its node keeps it: its runs and its own look (each of it what it is laid out by: layout_rich keeps a
 /// layout for a paragraph the same in all of it).
-#derive(Eq)
 priv struct Rich {
   runs : Array[Run]
   size : Double
@@ -377,7 +376,7 @@ fn rich_kept_of(r : Rich) -> RichKept {
   let gen = text_cache.generation
   let key = rich_key(r)
   let k = match rich_kept.get(key) {
-    Some(k) if k.sc == sc && k.web == web && k.gen == gen && k.r == r => k
+    Some(k) if k.sc == sc && k.web == web && k.gen == gen && rich_geom_eq(k.r, r) => k
     _ => {
       if !rich_kept.contains(key) && rich_kept.length() >= rich_kept_most {
         rich_kept_thin()
@@ -510,7 +509,7 @@ priv struct RichKept {
 ///|
 /// The paragraphs laid out, by rich_key: a frame measures a node's paragraph as the tree is laid out and lays it out
 /// again to draw it (view_runs_measure_set, view_runs_laid), in a width or two, frame after frame; each of those after
-/// the first is what it was. Kept till they come to rich_kept_most, then those the frame did not ask for let go.
+/// the first is what it was. Kept till they come to rich_kept_most, then the older entries are dropped.
 // put back as a Tester begins (its shapes and their glyphs' keys another run's)
 let rich_kept : Map[Int64, RichKept] = Map([])
 
@@ -521,6 +520,32 @@ let rich_kept_most : Int = 1024
 let rich_lays_most : Int = 3
 
 ///|
+fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  if a.size != b.size || a.weight != b.weight || a.line != b.line || a.trim != b.trim ||
+    a.wrap != b.wrap || a.code_scale != b.code_scale || a.spacing != b.spacing ||
+    a.max_lines != b.max_lines || a.faces != b.faces || a.shaped_in != b.shaped_in ||
+    !cjk_ov_eq(a.cjk_override, b.cjk_override) || !cjk_ov_eq(a.code_cjk_override, b.code_cjk_override) ||
+    a.runs.length() != b.runs.length() {
+    return false
+  }
+  for i, x in a.runs {
+    let y = b.runs[i]
+    if (a.run_bg(x) != 0L) != (b.run_bg(y) != 0L) {
+      return false
+    }
+    if !physical_equal(x, y) && (x.text != y.text || x.weight != y.weight ||
+      x.italic != y.italic || x.code != y.code || x.mono != y.mono || x.serif != y.serif ||
+      x.scale != y.scale || x.leads() != y.leads() || x.face != y.face || x.ground != y.ground || x.drawing != y.drawing) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// What tells a paragraph from others (rich_kept's key; its whole compared as it is found).
 fn rich_key(r : Rich) -> Int64 {
   let mix = fn(h : Int64, v : Int64) { h * 1099511628211L + v }
@@ -528,6 +553,9 @@ fn rich_key(r : Rich) -> Int64 {
   h = mix(h, r.weight.to_int64())
   h = mix(h, r.line.reinterpret_as_int64())
   h = mix(h, if r.wrap { 1L } else { 0L })
+  h = mix(h, if r.trim { 1L } else { 0L })
+  h = mix(h, r.code_scale.reinterpret_as_int64())
+  h = mix(h, r.max_lines.to_int64())
   h = mix(h, r.spacing.reinterpret_as_int64())
   h = mix(h, r.faces.to_int64())
   h = mix(h, r.shaped_in.to_int64())
@@ -552,6 +580,11 @@ fn rich_key(r : Rich) -> Int64 {
     h = mix(h, run.weight.to_int64())
     h = mix(h, run.scale.reinterpret_as_int64())
     h = mix(h, if run.leads() { 1L } else { 0L })
+    h = mix(h, if run.italic { 1L } else { 0L })
+    h = mix(h, if run.code { 1L } else { 0L })
+    h = mix(h, if run.mono { 1L } else { 0L })
+    h = mix(h, if run.serif { 1L } else { 0L })
+    h = mix(h, if r.run_bg(run) != 0L { 1L } else { 0L })
     h = mix(
       h,
       match run.face {
@@ -564,21 +597,26 @@ fn rich_key(r : Rich) -> Int64 {
 }
 
 ///|
-/// What the frame did not ask for of the paragraphs laid out let go; all of them where it asked for each.
+/// Drop the older half of the past frame range once per frame.
 fn rich_kept_thin() -> Unit {
   let now = text_cache.frame
-  let old = []
-  for key, k in rich_kept {
-    if k.used != now {
-      old.push(key)
+  if text_cache.rich_thinned == now {
+    return
+  }
+  text_cache.rich_thinned = now
+  let mut oldest = now
+  let mut newest = -1
+  for _, k in rich_kept {
+    if k.used < now {
+      oldest = imin(oldest, k.used)
+      newest = imax(newest, k.used)
     }
   }
-  if old.length() == 0 {
-    rich_kept.clear()
+  if newest < oldest {
+    return
   }
-  for key in old {
-    rich_kept.remove(key)
-  }
+  let cut = oldest + (newest - oldest) / 2
+  rich_kept.retain(fn(_, k) { k.used > cut })
 }
 
 ///|
@@ -783,7 +821,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
       starts.push(s.starts[i] + off)
       lens.push(s.lens[i])
       let mut a = s.adv[i]
-      let mut p = s.pad
+      let mut p = s.pad + s.shift_at(i)
       if i == 0 {
         a = a + room
         p = p + room
@@ -977,7 +1015,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
               starts.push(s.starts[c] + off)
               lens.push(s.lens[c])
               adv.push(s.adv[c])
-              pre.push(s.pad)
+              pre.push(s.pad + s.shift_at(c))
               keys.push(s.keys[c])
               cu.push(s.cu[c])
               run_of.push(rk)
@@ -1067,17 +1105,18 @@ fn rich_prep_one(
   let (l, lasc, rx) = set_line(lh * size / r.size, a, d, sc, px, cjk_fit=fit)
   let n = s.starts.length()
   let (room, after) = r.run_room(run, size)
-  let (adv, pre) = if room == 0.0 && after == 0.0 {
-    (s.adv, Array::make(n, s.pad))
-  } else {
+  let pre = Array::make(n, s.pad)
+  for i, shift in s.shift {
+    pre[i] = pre[i] + shift
+  }
+  let adv = if n > 0 && (room != 0.0 || after != 0.0) {
     let adv = s.adv.copy()
-    let pre = Array::make(n, s.pad)
-    if n > 0 {
-      adv[0] = adv[0] + room
-      pre[0] = pre[0] + room
-      adv[n - 1] = adv[n - 1] + room + after
-    }
-    (adv, pre)
+    adv[0] = adv[0] + room
+    pre[0] = pre[0] + room
+    adv[n - 1] = adv[n - 1] + room + after
+    adv
+  } else {
+    s.adv
   }
   {
     text: run.text,
@@ -1696,13 +1735,12 @@ pub fn Ctx::rich(
   n.text = text
   n.font_size = size
   n.weight = weight
-  n.color = color
   n.wrap = wrap
   n.line_h = line
   n.line_trim = trim
   n.w = w
   n.spacing = spacing
-  n.rich = Some({
+  let rich : Rich = {
     runs,
     size,
     weight,
@@ -1730,7 +1768,9 @@ pub fn Ctx::rich(
     shaped_in: words_shaped_in.get(),
     cjk_override: None,
     code_cjk_override: None,
-  })
+  }
+  n.color = rich.color
+  n.rich = Some(rich)
   // each link told with its words and its id, once the paragraph is there
   match on_link_shown {
     Some(f) =>
@@ -2050,18 +2090,15 @@ fn Ctx::paint_run_lines(
     let size = lay.run_size[k]
     let t = dmax(1.0, (size / 15.0 * sc).round() / sc)
     // a code run's room either side is not under the line, nor a label's after it
-    let room = if lay.run_c1[k] > lay.run_c0[k] {
-      lay.pre[lay.run_c0[k]]
-    } else {
-      0.0
-    }
+    let (ground_room, after) = r.run_room(run, size)
+    let room = ground_room + r.spacing / 2.0
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
       let base = oy + lay.line_y[l] + lay.line_base[l]
       let (sx0, sx1) = lay.span_x(c0, c1)
       let x0 = ox + sx0 + (if c0 == lay.run_c0[k] { room } else { 0.0 })
-      let x1 = ox + sx1 - (if c1 == lay.run_c1[k] { room + r.run_room(run, size).1 } else { 0.0 })
+      let x1 = ox + sx1 - (if c1 == lay.run_c1[k] { room + after } else { 0.0 })
       if run.strike {
         let y = glyph_y(base - size * 0.27 - t / 2.0, sc)
         self.emit_rect(x0, y, x1 - x0, t, 0.0, colors[k], 0.0, 0L, alpha)
@@ -2270,7 +2307,9 @@ fn Ctx::emit_rich_glyphs(
     glyph_pushing.val = false
     if inst_owners_kept() {
       let (x0, x1) = lay.span_x(c, c + 1)
-      inst_cell(self.ninst - 1, gx, gw, ox + x0 + lay.pre[c], ox + x1)
+      let k = lay.run_of[c]
+      let room = if c == lay.run_c0[k] { r.run_room(r.runs[k], lay.run_size[k]).0 } else { 0.0 }
+      inst_cell(self.ninst - 1, gx, gw, ox + x0 + r.spacing / 2.0 + room, ox + x1)
     }
   }
   if rec_whole.val {

@@ -76,11 +76,11 @@ fn text_runs_into(
     }
     let a = s.starts[first]
     let b = s.starts[last] + s.lens[last]
-    let x = ox + dx(l) + s.pad
+    let x = ox + dx(l)
     out.push({
       text: tl.text.unsafe_substring(start=a, end=b),
-      x0: x + tl.xs[first],
-      x1: x + tl.xs[last] + s.adv[last] - 2.0 * s.pad,
+      x0: x + tl.pen_x(first),
+      x1: x + tl.xs[last] + s.adv[last] - s.pad,
       base: top + tl.ascent,
       top,
       bottom: top + tl.line_h,

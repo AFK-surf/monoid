@@ -15,6 +15,10 @@
 
 ///|
 priv struct KeptTextLay {
+  max_w : Double
+  line : Double
+  trim : Bool
+  wrap : Bool
   lay : TextLayout
   mut ahead_known : Bool
   mut ahead_ox : Double
@@ -41,15 +45,25 @@ struct Shaped {
   // with letter spacing: how far each cluster's piece is drawn in from where it starts (half the spacing, the
   // other half after it; every advance has the whole of it)
   pad : Double
-  // the last layout made of it (with no indent), for the next one asked
-  // for with the same line height and wrapping, in a width it fits
-  mut lay : KeptTextLay?
-  mut lay_max : Double
-  mut lay_line : Double
-  mut lay_trim : Bool
-  mut lay_wrap : Bool
+  has_cjk : Bool
+  // Only populated for contextual glyph placement. Carets use the advance.
+  shift : Array[Double]
+  // Most recently used first.
+  lays : Array[KeptTextLay]
   // the last frame it was asked for in (shapes_thin)
   mut used : Int
+}
+
+///|
+fn Shaped::shift_at(self : Shaped, c : Int) -> Double {
+  if c < self.shift.length() { self.shift[c] } else { 0.0 }
+}
+
+///|
+/// Release the backing slots too. Each cached layout refers to this shape.
+fn Shaped::clear_lays(self : Shaped) -> Unit {
+  self.lays.clear()
+  self.lays.shrink_to_fit()
 }
 
 ///|
@@ -67,6 +81,12 @@ pub struct TextLayout {
   line_h : Double
   // each cluster's bidi level on its line (empty: all left to right)
   lv : Array[Int]
+}
+
+///|
+/// The glyph pen can start before its occupied cell when the shaper closes a punctuation gap.
+fn TextLayout::pen_x(self : TextLayout, c : Int) -> Double {
+  self.xs[c] + self.shaped.pad + self.shaped.shift_at(c)
 }
 
 ///|
@@ -127,6 +147,7 @@ priv struct TextCache {
   mut seg_last_font_0 : SegFontShapes?
   mut seg_last_font_1 : SegFontShapes?
   mut seg_shaped : Int
+  mut rich_thinned : Int
   mut seg_thinned : Int
   // ascent, descent, line height; the ascent and descent of the font Han falls back to; whether the host sets lines
   // on whole pixels
@@ -162,6 +183,7 @@ let text_cache : TextCache = {
   seg_last_font_0: None,
   seg_last_font_1: None,
   seg_shaped: 0,
+  rich_thinned: -1,
   seg_thinned: -1,
   metrics: Map([]),
   glyphs: Map([]),
@@ -404,9 +426,12 @@ let web_lines : Ref[Bool] = Ref(false)
 pub fn set_web_lines(on : Bool) -> Unit {
   if web_lines.val != on {
     web_lines.val = on
+    for k in set_shapes.val {
+      k.shaped.clear_lays()
+    }
     for f in text_cache.fonts {
       for _, s in f.map {
-        s.lay = None
+        s.clear_lays()
       }
     }
     view_words_rescaled()
@@ -666,7 +691,7 @@ fn font_shapes(
 }
 
 ///|
-/// The most raw composite segments kept cached: past it, the oldest half is evicted (seg_shapes_thin).
+/// The most raw composite segments kept cached: past it, drop entries from the older half of the past frame range (seg_shapes_thin).
 let seg_shapes_most : Int = 2048
 
 ///|
@@ -709,30 +734,25 @@ fn seg_shapes_thin() -> Unit {
     return
   }
   text_cache.seg_thinned = text_cache.frame
-  let used = []
+  let now = text_cache.frame
+  let mut oldest = now
+  let mut newest = -1
   for f in text_cache.seg_fonts {
     for _, s in f.map {
-      used.push(s.used)
-    }
-  }
-  if used.is_empty() {
-    return
-  }
-  used.sort()
-  let cut = used[used.length() / 2]
-  let mut kept = 0
-  for f in text_cache.seg_fonts {
-    let gone = []
-    for t, s in f.map {
-      if s.used < cut || (s.used == cut && cut < text_cache.frame) {
-        gone.push(t)
-      } else {
-        kept = kept + 1
+      if s.used < now {
+        oldest = imin(oldest, s.used)
+        newest = imax(newest, s.used)
       }
     }
-    for t in gone {
-      f.map.remove(t)
-    }
+  }
+  if newest < oldest {
+    return
+  }
+  let cut = oldest + (newest - oldest) / 2
+  let mut kept = 0
+  for f in text_cache.seg_fonts {
+    f.map.retain(fn(_, s) { s.used > cut })
+    kept = kept + f.map.length()
   }
   text_cache.seg_shaped = kept
 }
@@ -742,45 +762,48 @@ fn seg_shapes_thin() -> Unit {
 let shapes_most : Int = 6000
 
 ///|
-/// The half of what is shaped that was asked for longest ago let go, never what this frame asked for: shaped again if
-/// it is asked for again. (Every shape let go at once, a frame shaped again everything on the screen.)
+/// Drop entries from the older half of the past frame range. Keep everything used in this frame.
 fn shapes_thin() -> Unit {
   if text_cache.thinned == text_cache.frame {
     return
   }
   text_cache.thinned = text_cache.frame
-  let used = []
+  let now = text_cache.frame
+  let mut oldest = now
+  let mut newest = -1
   for f in text_cache.fonts {
     for _, s in f.map {
-      used.push(s.used)
-    }
-  }
-  if used.is_empty() {
-    return
-  }
-  used.sort()
-  let cut = used[used.length() / 2]
-  let mut kept = 0
-  for f in text_cache.fonts {
-    let gone = []
-    for t, s in f.map {
-      if s.used < cut || (s.used == cut && cut < text_cache.frame) {
-        gone.push(t)
-        // (a shape and its last layout refer to each other: clear_shapes)
-        s.lay = None
-      } else {
-        kept = kept + 1
+      if s.used < now {
+        oldest = imin(oldest, s.used)
+        newest = imax(newest, s.used)
       }
     }
-    for t in gone {
-      f.map.remove(t)
-    }
+  }
+  if newest < oldest {
+    return
+  }
+  let cut = oldest + (newest - oldest) / 2
+  let mut kept = 0
+  for f in text_cache.fonts {
+    f.map.retain(fn(_, s) {
+      if s.used <= cut {
+        s.clear_lays()
+        false
+      } else {
+        true
+      }
+    })
+    kept = kept + f.map.length()
   }
   text_cache.shaped = kept
 }
 
 ///|
 fn clear_shapes() -> Unit {
+  text_cache.rich_thinned = -1
+  for k in set_shapes.val {
+    k.shaped.clear_lays()
+  }
   set_shapes.val = []
   // (and who spaces words and how the host's face draws the marks set closer: found again as a run starts or the
   // faces change)
@@ -794,7 +817,7 @@ fn clear_shapes() -> Unit {
     // a shape and its last layout refer to each other (reference counts
     // never free a cycle): let go of the layout first
     for _, s in f.map {
-      s.lay = None
+      s.clear_lays()
     }
     f.map.clear()
   }
@@ -824,6 +847,9 @@ let font_shapes_gone : FontShapes = {
 /// Surgically evict shape, metric, and mark caches referencing preview/try `face` without incrementing
 /// `words_shaped_in` or evicting unrelated global window text caches.
 fn forget_words_for_face(face : Int) -> Unit {
+  for k in set_shapes.val {
+    k.shaped.clear_lays()
+  }
   set_shapes.val = []
   text_cache.last_font = None
   text_cache.seg_last_font_0 = None
@@ -833,7 +859,7 @@ fn forget_words_for_face(face : Int) -> Unit {
   for f in text_cache.fonts {
     if @hostapi.face_of_style(f.style) == face || f.cjk_slot == face {
       for _, s in f.map {
-        s.lay = None
+        s.clear_lays()
       }
       f.map.clear()
     } else {
@@ -1189,13 +1215,17 @@ fn words_spaced_in(
   out : FixedArray[Double],
   k : Int,
   space_words : Bool,
+  shift? : Array[Double] = [],
   cjk_em? : Double = size,
   stop_style? : Int = 0,
   stop_weight? : Int = 400,
 ) -> Unit {
   let gap = size * 0.125
   let tol = cjk_em * 0.05
+  let mut original_next = if k > 0 { out[2] } else { 0.0 }
   for j in 0..<(k - 1) {
+    let original = original_next
+    original_next = out[(j + 1) * 4 + 2]
     let a = out[j * 4].to_int()
     let b = out[(j + 1) * 4].to_int()
     if a >= text.length() || b >= text.length() {
@@ -1221,8 +1251,17 @@ fn words_spaced_in(
     if !closer {
       continue
     }
-    if (out[j * 4 + 2] - cjk_em).abs() <= tol && (out[(j + 1) * 4 + 2] - cjk_em).abs() <= tol {
-      out[j * 4 + 2] = out[j * 4 + 2] - cjk_em / 2.0
+    if (original - cjk_em).abs() <= tol && (original_next - cjk_em).abs() <= tol {
+      let c = if ma == 2 { j + 1 } else { j }
+      out[c * 4 + 2] = out[c * 4 + 2] - cjk_em / 2.0
+      if ma == 2 {
+        if shift.is_empty() {
+          for _ in 0..<k {
+            shift.push(0.0)
+          }
+        }
+        shift[c] = -cjk_em / 2.0
+      }
     }
   }
 }
@@ -1594,6 +1633,7 @@ fn shape(
           k
         }
       }
+      let shift = []
       if m > 1 &&
         (style & @hostapi.style_mono) == 0 &&
         @hostapi.face_of_style(style) != @hostapi.face_code &&
@@ -1606,6 +1646,7 @@ fn shape(
           out,
           m,
           mode == @hostapi.words_spaced_here && cjk_autospace_on.val,
+          shift~,
           cjk_em=if use_cjk_metrics { cjk_size } else { size },
           stop_style=if use_cjk_metrics { cjk_style } else { 0 },
           stop_weight=if use_cjk_metrics { cjk_weight } else { 400 },
@@ -1697,6 +1738,9 @@ fn shape(
             }
             j = j + 1
           }
+          if !shift.is_empty() {
+            shift[starts.length()] = shift[i]
+          }
           let k0 = out[i * 4 + 3].to_int()
           if j - i >= 2 {
             let end = out[(j - 1) * 4].to_int() + out[(j - 1) * 4 + 1].to_int()
@@ -1729,6 +1773,9 @@ fn shape(
             cjk_flags.push(is_c)
           }
           i = j
+        }
+        if !shift.is_empty() {
+          shift.truncate(starts.length())
         }
       }
       // ligatures: a cluster the shaper drew as part of the one before it (-2 from the host) has that one's piece
@@ -1814,11 +1861,9 @@ fn shape(
         bidi: bd,
         simple,
         pad: spacing / 2.0,
-        lay: None,
-        lay_max: 0.0,
-        lay_line: 0.0,
-        lay_trim: false,
-        lay_wrap: false,
+        has_cjk,
+        shift,
+        lays: [],
         used: text_cache.frame,
       }
       shapes[text] = s
@@ -2645,6 +2690,8 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   let keys = []
   let cu = []
   let mut simple = true
+  let mut has_cjk = false
+  let shift = []
   for p in pieces {
     let (a, b, w, st) = p
     let s = shape(text.unsafe_substring(start=a, end=b), size, w, style=st)
@@ -2652,6 +2699,13 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
       return shape(text, size, weight, style~)
     }
     simple = simple && s.simple
+    has_cjk = has_cjk || s.has_cjk
+    if !s.shift.is_empty() {
+      while shift.length() < starts.length() {
+        shift.push(0.0)
+      }
+      shift.append(s.shift)
+    }
     for k in 0..<s.starts.length() {
       starts.push(s.starts[k] + a)
       lens.push(s.lens[k])
@@ -2671,15 +2725,13 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
     bidi: None,
     simple,
     pad: 0.0,
-    lay: None,
-    lay_max: 0.0,
-    lay_line: 0.0,
-    lay_trim: false,
-    lay_wrap: false,
+    has_cjk,
+    shift,
+    lays: [],
     used: text_cache.frame,
   }
   if set_shapes.val.length() >= set_shapes_most {
-    set_shapes.val.remove(0) |> ignore
+    set_shapes.val.remove(0).shaped.clear_lays()
   }
   set_shapes.val.push({ text, set, size, weight, style, shaped })
   shaped
@@ -2690,6 +2742,96 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
 /// emits CR and LF as two clusters).
 fn Shaped::hard_end(self : Shaped, i : Int) -> Bool {
   is_nl(self.cu[i]) && !(self.cu[i] == 13 && i + 1 < self.starts.length() && self.cu[i + 1] == 10)
+}
+
+///|
+/// Both measurement and balancing use the same break decisions. A width probe only counts lines.
+fn count_text_lines(
+  s : Shaped,
+  text : String,
+  max_w : Double,
+  indent : Double,
+  set : Array[WordsSet],
+  wrap? : Bool = true,
+  output? : (Array[Double], Array[Int], (Int, Int) -> Unit)? = None,
+) -> Int {
+  let n = s.starts.length()
+  let mut lines = 0
+  let mut hang = 0.0
+  let mut stretch = 0
+  let mut ls = 0
+  let mut i = 0
+  let mut x = indent
+  let mut last_break = -1
+  while i < n {
+    let c = s.cu[i]
+    if s.hard_end(i) {
+      if output is Some((xs, line_of, finish)) {
+        xs[i] = x
+        line_of[i] = lines
+        finish(ls, i + 1)
+      }
+      lines = lines + 1
+      ls = i + 1
+      i = i + 1
+      x = 0.0
+      hang = 0.0
+      last_break = -1
+      continue
+    }
+    if !set.is_empty() {
+      let offset = s.starts[i]
+      while stretch < set.length() && set[stretch].to < offset {
+        stretch = stretch + 1
+      }
+      if stretch < set.length() && set[stretch].to == offset && set[stretch].leads && x < max_w / 2.0 {
+        hang = x
+      }
+    }
+    if wrap && i > ls && !s.brk.is_empty() && s.brk[i] != 0 {
+      last_break = i
+    }
+    let a = s.adv[i]
+    if wrap && x + a > max_w + 0.01 && i > ls && c != 32 {
+      if s.brk.is_empty() {
+        let brk = s.breaks(text)
+        let mut j = i
+        while j > ls {
+          if brk[j] != 0 {
+            last_break = j
+            break
+          }
+          j = j - 1
+        }
+      }
+      let brk_at = if last_break > ls { last_break } else { i }
+      if output is Some((_, _, finish)) {
+        finish(ls, brk_at)
+      }
+      lines = lines + 1
+      ls = brk_at
+      i = brk_at
+      while stretch > 0 && set[stretch - 1].to >= s.starts[i] {
+        stretch = stretch - 1
+      }
+      x = hang
+      last_break = -1
+      continue
+    }
+    if output is Some((xs, line_of, _)) {
+      xs[i] = x
+      line_of[i] = lines
+    }
+    x = x + a
+    i = i + 1
+  }
+  if ls < n || lines == 0 || (n > 0 && s.hard_end(n - 1)) {
+    if output is Some((_, _, finish)) {
+      finish(ls, n)
+    }
+    lines = lines + 1
+  }
+  lines
 }
 
 ///|
@@ -2716,54 +2858,40 @@ fn layout_text(
   // greedy wrapping gives the same lines in any width from the widest
   // line up to the one they were made in (as Node::text_layout)
   if indent == 0.0 {
-    match s.lay {
-      Some(kept) if s.lay_line == line &&
-        s.lay_trim == trim &&
-        s.lay_wrap == wrap &&
-        (!wrap || (kept.lay.w <= max_w + 0.01 && max_w <= s.lay_max)) => {
-        if measuring_origin_known.val && paint_phase.val != 1 {
-          let zoomed = words_zoom.val != 1.0
-          if !kept.ahead_known ||
-            kept.ahead_moves != glyph_moves.val ||
-            kept.ahead_zoomed != zoomed ||
-            (!zoomed && !ahead_origin_same(measuring_origin_x.val, kept.ahead_ox, g().scale)) {
-            let tl = kept.lay
-            if laid_ahead(s.keys, fn(c) { tl.xs[c] + s.pad }) {
-              kept.ahead_known = true
-              kept.ahead_ox = measuring_origin_x.val
-              kept.ahead_zoomed = zoomed
-              kept.ahead_moves = glyph_moves.val
-            }
+    for i, kept in s.lays {
+      if kept.line != line || kept.trim != trim || kept.wrap != wrap ||
+        (wrap && max_w != kept.max_w &&
+          (!set.is_empty() || kept.lay.w > max_w + 0.01 || max_w > kept.max_w)) {
+        continue
+      }
+      if i > 0 {
+        s.lays.remove(i) |> ignore
+        s.lays.insert(0, kept)
+      }
+      if measuring_origin_known.val && paint_phase.val != 1 {
+        let zoomed = words_zoom.val != 1.0
+        if !kept.ahead_known ||
+          kept.ahead_moves != glyph_moves.val ||
+          kept.ahead_zoomed != zoomed ||
+          (!zoomed && !ahead_origin_same(measuring_origin_x.val, kept.ahead_ox, g().scale)) {
+          let tl = kept.lay
+          if laid_ahead(s.keys, fn(c) { tl.pen_x(c) }) {
+            kept.ahead_known = true
+            kept.ahead_ox = measuring_origin_x.val
+            kept.ahead_zoomed = zoomed
+            kept.ahead_moves = glyph_moves.val
           }
         }
-        return kept.lay
       }
-      _ => ()
+      return kept.lay
     }
   }
-  // Defer UAX #14 line_breaks until wrapping actually overflows a line (reusing cached s.brk if already populated),
-  // avoiding line-break analysis for every single-line or hard-newline-only `wrap=true` text block.
   let n = s.starts.length()
-  let mut brk : Array[Int] = if wrap && s.brk.length() == n { s.brk } else { [] }
   let xs = Array::make(n, 0.0)
   let line_of = Array::make(n, 0)
   let line_start = []
   let line_end = []
   let line_w = []
-  // (where a stretch that leads its line ends, the rest of that line wrapped starts: how far in the line being set
-  // hangs; no such stretch, nothing hangs)
-  let hang_at : Array[Int] = []
-  for st in set {
-    if st.leads {
-      hang_at.push(st.to)
-    }
-  }
-  let mut hang = 0.0
-  let mut ls = 0
-  let mut i = 0
-  // the first line may start indented
-  let mut x = indent
-  let mut last_break = -1
   let mut w_max = 0.0
   fn finish(start : Int, end : Int) {
     // width without trailing spaces, but for the words whole on one line: their spaces at the end are theirs, as
@@ -2782,76 +2910,10 @@ fn layout_text(
     }
   }
 
-  while i < n {
-    let c = s.cu[i]
-    if s.hard_end(i) {
-      xs[i] = x
-      line_of[i] = line_start.length()
-      finish(ls, i + 1)
-      ls = i + 1
-      i = i + 1
-      x = 0.0
-      hang = 0.0
-      last_break = -1
-      continue
-    }
-    if !hang_at.is_empty() && hang_at.contains(s.starts[i]) && x < max_w / 2.0 {
-      hang = x
-    }
-    if wrap && i > ls && !brk.is_empty() && brk[i] != 0 {
-      last_break = i
-    }
-    let a = s.adv[i]
-    if wrap && x + a > max_w + 0.01 && i > ls && c != 32 {
-      if brk.is_empty() {
-        brk = s.breaks(text)
-        let mut j = i
-        while j > ls {
-          if brk[j] != 0 {
-            last_break = j
-            break
-          }
-          j = j - 1
-        }
-      }
-      let brk_at = if last_break > ls { last_break } else { i }
-      finish(ls, brk_at)
-      ls = brk_at
-      i = brk_at
-      x = hang
-      last_break = -1
-      continue
-    }
-    xs[i] = x
-    line_of[i] = line_start.length()
-    x = x + a
-    i = i + 1
-  }
-  if ls < n || line_start.length() == 0 || (n > 0 && s.hard_end(n - 1)) {
-    finish(ls, n)
-  }
-  let lines = line_start.length()
-  // a line as high as asked, the glyphs in its middle; measured by the first line's fonts, as Android measures them
-  // (Chinese in it: the CJK font's, taller), the lines after it set in the same place; when a CJK companion is active,
-  // scan all clusters 0..<n so enlarged CJK on later lines is never clipped.
+  let lines = count_text_lines(s, text, max_w, indent, set, wrap~, output=Some((xs, line_of, finish)))
   let (_, _, own_h) = font_metrics(size, weight)
   let has_cjk_comp = effective_cjk(style, cjk_override) is Some(_)
-  let mut cjk = false
-  if has_cjk_comp {
-    for c in 0..<n {
-      if is_cjk(s.cu[c]) {
-        cjk = true
-        break
-      }
-    }
-  } else if lines > 0 {
-    for c in line_start[0]..<line_end[0] {
-      if is_cjk(s.cu[c]) {
-        cjk = true
-        break
-      }
-    }
-  }
+  let cjk = s.has_cjk
   let (asc, desc) = if has_cjk_comp {
     line_metrics(size, weight, cjk, style~, cjk_override~)
   } else {
@@ -2909,19 +2971,22 @@ fn layout_text(
     lv,
   }
   // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, glyphs_ahead)
-  let complete = laid_ahead(s.keys, fn(c) { xs[c] + s.pad })
+  let complete = laid_ahead(s.keys, fn(c) { tl.pen_x(c) })
   if indent == 0.0 {
-    s.lay = Some({
+    if s.lays.length() == 3 {
+      s.lays.pop() |> ignore
+    }
+    s.lays.insert(0, {
+      max_w,
+      line,
+      trim,
+      wrap,
       lay: tl,
       ahead_known: complete && measuring_origin_known.val && paint_phase.val != 1,
       ahead_ox: measuring_origin_x.val,
       ahead_zoomed: words_zoom.val != 1.0,
       ahead_moves: glyph_moves.val,
     })
-    s.lay_max = max_w
-    s.lay_line = line
-    s.lay_trim = trim
-    s.lay_wrap = wrap
   }
   tl
 }

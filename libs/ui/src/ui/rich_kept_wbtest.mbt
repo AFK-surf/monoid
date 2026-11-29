@@ -72,14 +72,14 @@ test "in a width that breaks it otherwise, laid out again from what every width 
 }
 
 ///|
-test "a paragraph whose words, a run's style, ink, link or size changed, or whose faces were measured anew, is laid out anew" {
+test "a paragraph whose words, a run's style, ground or size changed, or whose faces were measured anew, is laid out anew" {
   let _ = Tester::new(fn(_) {  }, w=300.0, h=300.0)
   rich_kept.clear()
   let a = layout_rich(kept_rich(kept_runs()), 200.0)
   let others : Array[Rich] = [
     kept_rich([plain("one two "), bold("three"), plain(" four five sixty")]),
     kept_rich([plain("one two "), plain("three"), plain(" four five six")]),
-    kept_rich([plain("one two "), { ..bold("three"), color: 0xFF00FF00L }, plain(" four five six")]),
+    kept_rich([plain("one two "), { ..bold("three"), bg: 1L }, plain(" four five six")]),
     kept_rich([plain("one two "), link("three", "https://example.test/"), plain(" four five six")]),
     kept_rich([plain("one two "), code("three"), plain(" four five six")]),
     { ..kept_rich(kept_runs()), size: 12.0 },
@@ -90,6 +90,13 @@ test "a paragraph whose words, a run's style, ink, link or size changed, or whos
     assert_true(!physical_equal(b, a))
     assert_eq(kept_lines(b), kept_lines(rich_lines(r, rich_prep(r), 200.0)))
   }
+  let painted = { ..bold("three"), color: 1L, link: "elsewhere", underline: true, strike: true }
+  let r = kept_rich([plain("one two "), painted, plain(" four five six")])
+  assert_true(physical_equal(layout_rich(r, 200.0), a))
+  let grounded = { ..r, runs: [code("three")], code_bg: 1L }
+  let with_room = layout_rich(grounded, 200.0)
+  assert_true(physical_equal(layout_rich({ ..grounded, code_bg: 2L }, 200.0), with_room))
+  assert_true(layout_rich({ ..grounded, code_bg: 0L }, 200.0).w < with_room.w)
   // the host's faces moved on: what was measured in them laid out anew
   let gen = text_cache.generation
   text_cache.generation = gen + 1

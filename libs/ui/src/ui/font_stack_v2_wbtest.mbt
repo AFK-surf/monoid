@@ -855,7 +855,7 @@ test "perf57: scan_shape_flags, 4-tier composite fast paths, seg_shapes reuse, a
   // then re-shape every sample and assert bit-exact parity with ref_composite_shape_raw.
   for f in text_cache.fonts {
     for _, s in f.map {
-      s.lay = None
+      s.clear_lays()
     }
     f.map.clear()
   }

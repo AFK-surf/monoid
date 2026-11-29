@@ -64,7 +64,7 @@ test "a full-width mark a half em closer before another, as chws: never an openi
   // 说：「好）。: ：before 「 (a closing mark's empty half), ）before 。; 「 before 好 and 。 at the end left
   assert_eq(spaced_advances("说：「好）。"), [16.0, 8.0, 16.0, 16.0, 8.0, 16.0])
   // two opening brackets: the second's empty first half
-  assert_eq(spaced_advances("《「书"), [8.0, 16.0, 16.0])
+  assert_eq(spaced_advances("《「书"), [16.0, 8.0, 16.0])
   // （）: the opening one's ink meets the closing one's
   assert_eq(spaced_advances("（）"), [16.0, 16.0])
 }
