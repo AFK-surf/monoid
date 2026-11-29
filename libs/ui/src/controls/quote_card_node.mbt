@@ -43,7 +43,7 @@ pub fn quote_card_node(
       quote_source_node(card, tips, author, words, pin, jumps, jump, fn() { quote_source_embedded })
       card.show(fn() { comment() != "" }, fn(b) {
         style_node(b, fn() { quote_embedded_comment })
-        words_node(b, comment, fn() { quote_said }) |> ignore
+        quote_prose_node(b, comment, fn() { quote_said })
       })
     })
   }
@@ -64,7 +64,7 @@ pub fn quote_card_node(
     })
     card.show(fn() { comment() != "" }, fn(b) {
       style_node(b, fn() { quote_comment })
-      words_node(b, comment, fn() { quote_said }) |> ignore
+      quote_prose_node(b, comment, fn() { quote_said })
     })
   })
 }
@@ -147,10 +147,9 @@ fn quote_source_node(
           mark_words_node(mark, pin, fn() { quote_pin_words }) |> ignore
         })
         |> ignore
-        words_node(p, fn() { quote_preview_words(words()).split("\n").next().map(fn(s) { s.to_owned() }).unwrap_or("") }, fn() {
+        quote_prose_node(p, fn() { quote_preview_words(words()).split("\n").next().map(fn(s) { s.to_owned() }).unwrap_or("") }, fn() {
           quote_text
         })
-        |> ignore
       } else {
         p.box(fn(mark) {
           style_node(mark, fn() { quote_mark })
@@ -175,6 +174,7 @@ fn quote_source_node(
               @ui.span(quote_preview_words(words())),
             ]
           }))
+          .runs_look(Is(quote_prose_runs_look))
           .words_look(By(fn() { @ui.style_words(quote_text) }))
           .ink(By(fn() { @ui.style_ink(look()) }))
           .allow_ellipsis(Is(true))
@@ -243,4 +243,30 @@ pub fn composer_quote_card_node(
   style_node(held, fn() { quote_box_composer().then(composer_card()).then(@ui.style(clip=false)) })
   whole(held)
   made.val.unwrap()
+}
+
+///|
+// kept across runs: a value (no field of it changes)
+let quote_prose_runs_look : @view.RunsLook = { ..@view.runs_plain, words: true }
+
+///|
+/// Quoted message or comment prose in `parent`, set in the configured text face (`face_text` / `face_text_cjk` via
+/// `RunsLook.words = true`).
+#callsite(autofill(loc))
+fn quote_prose_node(
+  parent : @view.View,
+  words : () -> String,
+  style : () -> @ui.TextStyle,
+  loc~ : SourceLoc,
+) -> Unit {
+  parent.box(made_for=loc, fn(w) {
+    let n = w
+      .words_runs(By(fn() {
+        let s = words()
+        if s == "" { [] } else { [@ui.span(s)] }
+      }))
+      .runs_look(Is(quote_prose_runs_look))
+    styled_look(n, style) |> ignore
+  })
+  |> ignore
 }

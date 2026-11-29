@@ -2451,6 +2451,24 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
       let found : Ref[Array[String]?] = Ref(None)
       tree.each_drawn(fn(d, _, _, alpha) {
         guard found.val is None && d.bones == 0L && alpha > 0.0 && d.words.contains(s) else { return }
+        if !d.runs.is_empty() {
+          let (_, lay, _) = view_runs_laid(
+            d.runs,
+            d.words_look,
+            d.runs_look,
+            d.w,
+            tree.words_scale_of(d.id),
+            kept=d.words_breaks,
+            tabular=d.words_tabular,
+          )
+          found.val = Some(
+            Array::makei(lay.line_count(), fn(l) {
+              let (a, b) = lay.line_range(l)
+              lay.text.unsafe_substring(start=a, end=b)
+            }),
+          )
+          return
+        }
         let shown = d.words_drawn.unwrap_or(d.words)
         if shown == "" {
           found.val = Some([])

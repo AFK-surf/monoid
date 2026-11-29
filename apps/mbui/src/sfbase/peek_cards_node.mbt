@@ -669,7 +669,7 @@ pub fn peek_message_node(parent : @view.View, head : () -> String, words : () ->
     h.lines_up(Is(Some(@view.Along::Start))) |> ignore
     @sf.words_node(h, head, fn() { peek_meta_words }) |> ignore
   })
-  @sf.words_node(parent, words, fn() { peek_message }) |> ignore
+  peek_prose_node(parent, words, fn() { peek_message })
 }
 
 ///|
@@ -677,7 +677,7 @@ pub fn peek_message_node(parent : @view.View, head : () -> String, words : () ->
 pub fn peek_message_bones_node(parent : @view.View) -> Unit {
   @sf.waiting_node(parent, fn(bones) {
     @sf.words_node(bones, fn() { @sf.sample_words(8) }, fn() { peek_meta_words }) |> ignore
-    @sf.words_node(bones, fn() { @sf.sample_words(60) }, fn() { peek_message }) |> ignore
+    peek_prose_node(bones, fn() { @sf.sample_words(60) }, fn() { peek_message })
   })
 }
 
@@ -685,7 +685,7 @@ pub fn peek_message_bones_node(parent : @view.View) -> Unit {
 /// What a card says of what it shows (a chat's words, three lines at most), in `parent`.
 #callsite(autofill(loc))
 pub fn peek_excerpt_node(parent : @view.View, words : () -> String, loc~ : SourceLoc) -> Unit {
-  @sf.words_node(parent, words, fn() { peek_excerpt }, loc~) |> ignore
+  peek_prose_node(parent, words, fn() { peek_excerpt }, loc~)
 }
 
 ///|
@@ -1121,3 +1121,31 @@ let link_card_title_gone : @ui.TextStyle = link_card_title.then(@sf.quiet)
 /// What is said of it under its title (11/16, muted, on one line).
 // kept across runs: a value (no field of it changes)
 let link_card_line : @ui.TextStyle = @sf.card_line.then(@sf.full_words)
+
+///|
+// kept across runs: a value (no field of it changes)
+let peek_prose_runs_look : @view.RunsLook = { ..@view.runs_plain, words: true }
+
+///|
+/// Message prose in `parent` (a chat's excerpt or linked message) set in the configured text face (`face_text` /
+/// `face_text_cjk` via `RunsLook.words = true`).
+#callsite(autofill(loc))
+fn peek_prose_node(
+  parent : @view.View,
+  words : () -> String,
+  style : () -> @ui.TextStyle,
+  loc~ : SourceLoc,
+) -> Unit {
+  parent.box(made_for=loc, fn(w) {
+    w
+    .words_runs(By(fn() {
+      let s = words()
+      if s == "" { [] } else { [@ui.span(s)] }
+    }))
+    .runs_look(Is(peek_prose_runs_look))
+    .words_look(By(fn() { @ui.style_words(style()) }))
+    .ink(By(fn() { @ui.style_ink(style()) }))
+    |> ignore
+  })
+  |> ignore
+}

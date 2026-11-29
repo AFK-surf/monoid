@@ -208,3 +208,73 @@ test "quote_card_node pinned: skips leading blank lines when picking the first p
     msg="pinned quote skips leading blank lines: \{Repr(tr.words())}",
   )
 }
+
+///|
+test "quote_card_node and panel_said_row_node follow the configured text face while keeping UI metadata in face_ui" {
+  let make_scene = fn() {
+    let tr = @ui.Tester::new(
+      fn(c) { begin(c) |> ignore },
+      tree=fn(root) {
+        @ui.set_tree_theme(ui_theme_now)
+        let tips = TipLayer::new(fn() { Some(root) })
+        root.box(fn(page) {
+          page.width(Is(Some(360.0))).padding(Is((16.0, 24.0, 16.0, 24.0))).gap(Is(12.0)) |> ignore
+          quote_card_node(
+            page,
+            tips,
+            fn() { "Ana" },
+            fn() { "先把签名核对一遍" },
+            fn() { "person" },
+            fn() { "好的，马上核对" },
+            fn() { true },
+            fn() {  },
+          )
+          |> ignore
+          panel_said_row_node(
+            page,
+            fn() { [@ui.span("目录里的消息预览文字")] },
+            fn() {  },
+            fn() { "跳到这条消息" },
+            end=fn() { "5 分钟前" },
+          )
+        })
+        |> ignore
+      },
+      w=400.0,
+      h=320.0,
+      platform=0,
+    )
+    tr.run_for(@ui.move_most_ms)
+    tr
+  }
+  let run_w = fn(tr : @ui.Tester, s : String) -> Double {
+    let rs = tr.run_rects(s)
+    guard rs.length() == 1 else { @halt.saying("\{s} rects: \{Repr(rs)}") }
+    rs[0].2
+  }
+  let word_w = fn(tr : @ui.Tester, s : String) -> Double {
+    match tr.words().iter().find_first(fn(w) { w.0 == s && w.5 > 0.0 }) {
+      Some(w) => w.3
+      None => @halt.saying("\{s} not drawn: \{Repr(tr.words())}")
+    }
+  }
+  let plain = make_scene()
+  let plain_quote = run_w(plain, "先把签名核对一遍")
+  let plain_comment = run_w(plain, "好的，马上核对")
+  let plain_said = run_w(plain, "目录里的消息预览文字")
+  let plain_ago = word_w(plain, "5 分钟前")
+
+  let styled = make_scene()
+  styled.face_wider(@hostapi.face_text, 0.25)
+  styled.face_wider(@hostapi.face_text_cjk, 0.25)
+  assert_true(@ui.face_add(@hostapi.face_text, "/fonts/text.ttf"))
+  assert_true(@ui.face_add(@hostapi.face_text_cjk, "/fonts/text-cjk.ttf"))
+  @ui.face_set_cjk(@hostapi.face_text, @hostapi.face_text_cjk, scale=1.0, weight_off=0)
+  styled.draw()
+
+  assert_true(run_w(styled, "先把签名核对一遍") > plain_quote + 8.0)
+  assert_true(run_w(styled, "好的，马上核对") > plain_comment + 8.0)
+  assert_true(run_w(styled, "目录里的消息预览文字") > plain_said + 8.0)
+  assert_eq(word_w(styled, "5 分钟前"), plain_ago)
+  assert_eq(styled.audit(), [])
+}

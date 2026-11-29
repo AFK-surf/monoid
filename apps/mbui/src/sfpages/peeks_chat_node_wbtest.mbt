@@ -195,3 +195,29 @@ fn pc_words(t : @ui.Tester) -> Array[String] {
 fn pc_says(t : @ui.Tester, words : String) -> Bool {
   pc_words(t).iter().any(fn(w) { w.contains(words) })
 }
+
+///|
+test "chat_card_node renders chat excerpt and linked message body in the configured text face" {
+  let base_url = "https://app.still.fail/o/ws1/st1/"
+  let msg = fixture_message_obj()
+  msg["text"] = Json::string("先把 Day 1 签名核对一遍")
+  let said = (Some(Json::object(msg)), None)
+  for href in [base_url + "s-c2", base_url + "s-c2?message=2"] {
+    let plain = pc_new("ws1/st1", href, None, said, true, true)
+    let target = if href.contains("message=") { "先把 Day 1 签名核对一遍" } else { "待处理" }
+    let plain_rs = plain.run_rects(target)
+    assert_eq(plain_rs.length(), 1, msg="\{href}: \{Repr(pc_words(plain))}")
+
+    let styled = pc_new("ws1/st1", href, None, said, true, true)
+    styled.face_wider(@hostapi.face_text, 0.25)
+    styled.face_wider(@hostapi.face_text_cjk, 0.25)
+    assert_true(@ui.face_add(@hostapi.face_text, "/fonts/text.ttf"))
+    assert_true(@ui.face_add(@hostapi.face_text_cjk, "/fonts/text-cjk.ttf"))
+    @ui.face_set_cjk(@hostapi.face_text, @hostapi.face_text_cjk, scale=1.0, weight_off=0)
+    styled.draw()
+    let styled_rs = styled.run_rects(target)
+    assert_eq(styled_rs.length(), 1, msg=href)
+    assert_true(styled_rs[0].2 > plain_rs[0].2 + 4.0, msg="\{href}: \{plain_rs[0].2} -> \{styled_rs[0].2}")
+    assert_eq(styled.audit(), [], msg=href)
+  }
+}
