@@ -7015,6 +7015,21 @@ pub fn LiveRunnerManager::pump(
               }
               let wrapped_steer = match core.store.require_open() {
                 Ok(st_db) => {
+                  // Track steered messages in `actor.unread` (`actor.unreadIn`) so `chat_post` holds
+                  // posts written before the model has read the steered message!
+                  for hi in 0..<steer_meta.handed.length() {
+                    let (htid, hn, _) = steer_meta.handed[hi]
+                    match st_db.db.first(
+                      "SELECT ts FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
+                      [sql_db::int64_to_json(htid), sql_db::int64_to_json(hn)],
+                    ) {
+                      Ok(Some(er)) => match er.get("ts") {
+                        Some(base_codec::Json::Str(ets)) if ets.length() > 0 => actor.record_unread(htid, hn, ets)
+                        _ => ()
+                      }
+                      _ => ()
+                    }
+                  }
                   let (env_s, _, _) = build_enveloped_prompt_for_session(st_db, key, steer_text, is_internal=false, handed=steer_meta.handed)
                   env_s
                 }

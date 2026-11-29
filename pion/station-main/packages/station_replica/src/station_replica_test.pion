@@ -2008,3 +2008,33 @@ test "ShareSyncLanes isolates unresponsive peer lanes from reachable peer and ho
   assert(lanes.retry_ms == 5000L)
   assert(lanes.next_retry_delay().is_none())
 }
+
+test "sort_strings handles 20,000 64-byte pseudo-random hex hashes deterministically" {
+  let hex_chars = "0123456789abcdef"
+  let n = 20000
+  let xs : Array[String] = []
+  let mut seed : Int64 = 0x123456789ABCDEF1L
+  for i in 0..<n {
+    let sb = StringBuilder::new()
+    for _j in 0..<16 {
+      seed = seed * 6364136223846793005L + 1442695040888963407L
+      let v = ((seed >> 32) & 0xFFFFL).to_int()
+      sb.write_byte(hex_chars.code_unit_at((v >> 12) & 15).to_byte())
+      sb.write_byte(hex_chars.code_unit_at((v >> 8) & 15).to_byte())
+      sb.write_byte(hex_chars.code_unit_at((v >> 4) & 15).to_byte())
+      sb.write_byte(hex_chars.code_unit_at(v & 15).to_byte())
+    }
+    xs.push(sb.to_string())
+  }
+  let sorted = sort_strings(xs)
+  assert(sorted.length() == n)
+  for i in 1..<n {
+    assert(str_cmp(sorted[i - 1], sorted[i]) <= 0)
+  }
+  // Edge cases: empty, 1, 2, reverse-sorted
+  assert(sort_strings([]).length() == 0)
+  let s1 = sort_strings(["a"])
+  assert(s1.length() == 1 && s1[0] == "a")
+  let s3 = sort_strings(["c", "a", "b"])
+  assert(s3.length() == 3 && s3[0] == "a" && s3[1] == "b" && s3[2] == "c")
+}

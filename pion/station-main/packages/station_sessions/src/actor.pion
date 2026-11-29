@@ -327,6 +327,8 @@ pub struct SessionActor {
   pub mut last_live_event_at : Option[Int64]
   /// Messages steered into the turn while waiting under `steer_silent_due_at` (`36bef9f96a`).
   pub steered_during_silence : Array[String]
+  /// Messages given/steered into the active turn but not yet read by the model: `(thread_id, n, ts)`.
+  pub unread : Array[(Int64, Int64, String)]
   /// Last hung turn end result recorded by `check_steer_silent` (`36bef9f96a`).
   pub mut last_hung_end : Option[SteerHungResult]
   pub mut compacting : Bool
@@ -364,6 +366,7 @@ pub fn SessionActor::new(key : String, runtime : String) -> SessionActor {
     steer_silent_due_at: None,
     last_live_event_at: None,
     steered_during_silence: [],
+    unread: [],
     last_hung_end: None,
     compacting: false,
     pending_compaction: None,
@@ -416,6 +419,43 @@ pub fn SessionActor::idle_ms(self : SessionActor, now_ms : Int64) -> Option[Int6
 pub fn SessionActor::next_generation(self : SessionActor) -> Int {
   self.generation = self.generation + 1
   self.generation
+}
+
+/// Record a message steered into the active turn that the model has not yet read (`actor.unreadIn`).
+pub fn SessionActor::record_unread(self : SessionActor, thread_id : Int64, n : Int64, ts : String) -> Unit {
+  if ts.length() == 0 {
+    return
+  }
+  for i in 0..<self.unread.length() {
+    let (t, en, ets) = self.unread[i]
+    if t == thread_id && en == n && ets == ts {
+      return
+    }
+  }
+  self.unread.push((thread_id, n, ts))
+}
+
+/// Clear all in-turn unread messages (when the turn completes or a new prompt consumes them).
+pub fn SessionActor::clear_unread(self : SessionActor) -> Unit {
+  self.unread.clear()
+}
+
+/// Return the `ts` values of messages steered into the running turn in `thread_id` with `n < before_n`
+/// (1:1 with `station/src/sessions/mb-actor.ts::unreadIn`).
+pub fn SessionActor::unread_in(self : SessionActor, thread_id : Int64, before_n : Int64) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<self.unread.length() {
+    let (t, en, ets) = self.unread[i]
+    if t == thread_id && en < before_n {
+      out.push(ets)
+    }
+  }
+  out
+}
+
+/// Whether a message was steered into the running turn and not read yet (`mb-actor.ts::hasUnread`).
+pub fn SessionActor::has_unread(self : SessionActor) -> Bool {
+  self.unread.length() > 0
 }
 
 /// Enqueues a work item with exact delivery metadata on the serial actor queue.
@@ -516,6 +556,7 @@ fn SessionActor::start_prompt_now(
   self.steer_silent_due_at = None
   self.last_live_event_at = None
   self.steered_during_silence.clear()
+  self.unread.clear()
   self.running_history.push(true)
   self.started_prompts.push(text)
   self.started_prompts_internal.push(is_internal)
@@ -781,6 +822,7 @@ pub fn SessionActor::on_turn_ended(
       self.steer_silent_due_at = None
       self.open_tools = []
       self.steered_during_silence.clear()
+      self.unread.clear()
       if self.has_process {
         self.idle_since_ms = Some(now_ms)
       }

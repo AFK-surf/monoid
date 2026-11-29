@@ -397,6 +397,8 @@ pub struct WholeAgents {
   pub mut chat_link_fn : Option[(String, String) -> String]
   pub mut on_clear_remote_mirror : Option[(String, String, String) -> Unit]
   pub mut session_history_fn : Option[(String, Int, Int, Int) -> Result[String, String]]
+  pub mut async_pool_mcp_enabled : Bool
+  pub mut async_http_mcp_enabled : Bool
   held_posts : Map[String, Array[(String, base_codec::Json)]]
   mut held_counter : Int64
 }
@@ -489,6 +491,8 @@ pub fn WholeAgents::new_with_deps(
     chat_link_fn: None,
     on_clear_remote_mirror: None,
     session_history_fn: None,
+    async_pool_mcp_enabled: false,
+    async_http_mcp_enabled: false,
     held_posts: Map::new(),
     held_counter: 0L,
   }
@@ -3662,6 +3666,326 @@ fn merge_held_with_state(held : base_codec::Json, state_args : base_codec::Json)
   base_codec::json_obj(out)
 }
 
+/// Record thread ownership & posted message on successful Slack writes (1:1 with Node `slackApi`).
+pub fn record_slack_api_write(
+  st : station_store::Store,
+  session : String,
+  resolved_cid : String,
+  resolved_surface : String,
+  method : String,
+  channel_opt : Option[String],
+  resolved_thread_ts : Option[String],
+  posted_text : String,
+  reply : String,
+  now_ms : Int64,
+) -> Unit {
+  match channel_opt {
+    Some(ch) => {
+      let (result_ts, result_ch) : (Option[String], Option[String]) = match base_codec::json_parse(reply) {
+        base_codec::JsonParseResult::Ok(rj) => (mcp_arg_str(rj, "ts"), mcp_arg_str(rj, "channel"))
+        base_codec::JsonParseResult::Err(_) => (None, None)
+      }
+      let root_opt = match resolved_thread_ts {
+        Some(r) => Some(r)
+        None => result_ts
+      }
+      let where_ch = match (resolved_thread_ts, result_ch) {
+        (None, Some(rc)) if rc.length() > 0 => rc
+        _ => ch
+      }
+      match root_opt {
+        Some(root_ts) => {
+          match st.ensure_thread(resolved_surface, where_ch, root_ts, None, Some(session), now_ms) {
+            Ok(wtid) => {
+              let _ = st.join_thread(wtid, session, resolved_cid, now_ms)
+              if method == "chat.postMessage" {
+                match result_ts {
+                  Some(rts) => {
+                    let _ = st.insert_message(
+                      station_store::NewMessage::{
+                        thread: wtid,
+                        ts: Some(rts),
+                        author_kind: "agent",
+                        author: session,
+                        agent_identity: None,
+                        text: Some(posted_text),
+                        attachments: None,
+                        quotes: None,
+                        declared: None,
+                        client: None,
+                        card: None,
+                        options: None,
+                        proposal: None,
+                        at: now_ms,
+                      },
+                    )
+                  }
+                  None => ()
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+/// Format a `readops_local::timeline` JSON reply for MCP `session_history`.
+pub fn format_session_history_timeline(
+  target : String,
+  runtime : String,
+  model_opt : Option[String],
+  before : Int,
+  max_chars : Int,
+  tl : base_codec::Json,
+) -> station_tools::ToolReply {
+  let start = match base_codec::json_get(tl, "start") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
+  let total = match base_codec::json_get(tl, "e" + "nd") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
+  let entries : Array[base_codec::Json] = match base_codec::json_get(tl, "entries") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  if total == 0 {
+    return station_tools::text_reply("Session " + target + " has no execution history yet.")
+  }
+  if entries.length() == 0 {
+    return station_tools::text_reply("Session " + target + " has " + total.to_string() + " entries of execution history; none before #" + before.to_string() + ".")
+  }
+  let model_suffix = match model_opt {
+    Some(m) => if m.length() > 0 { ", " + m } else { "" }
+    None => ""
+  }
+  let older_suffix = if start > 0 { " Older ones: before=" + start.to_string() + "." } else { "" }
+  let sb = StringBuilder::new()
+  sb.write_string("Session " + target + " (" + runtime + model_suffix + "): entries #" + start.to_string() + "–#" + (start + entries.length() - 1).to_string() + " of " + total.to_string() + "." + older_suffix + "\n\n")
+  for ei in 0..<entries.length() {
+    if ei > 0 { sb.write_string("\n") }
+    sb.write_string(format_timeline_entry(start + ei, entries[ei], max_chars))
+  }
+  station_tools::text_reply(sb.to_string())
+}
+
+/// Run the SQLite multi-`instr(js_lower(...))` search queries (`chat`, `message`, `history`, `job`)
+/// against any read-only or primary `sql_db::Db` connection (safe to call from `ReadWorker` threads).
+pub fn run_local_sql_search(
+  db : sql_db::Db,
+  home_ws : String,
+  caller_ws : String,
+  words : Array[String],
+  kinds : Array[String],
+  limit : Int,
+  chat_link_fn : Option[(String, String) -> String] = None,
+) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let groups : Array[base_codec::Json] = []
+  let flat_hits : Array[base_codec::Json] = []
+  if words.length() == 0 {
+    return (groups, flat_hits)
+  }
+  let ws_scope_sql =
+  " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
+  " WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
+  " ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END"
+
+  if kind_requested(kinds, "chat") {
+    let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(t.auto_title, '') || ' ' || COALESCE(t.home, '')", words, 3)
+    let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
+    for i in 0..<like_params.length() { params.push(like_params[i]) }
+    let lim_idx = 3 + like_params.length()
+    params.push(base_codec::json_int(limit + 1))
+    match db.all(
+      "SELECT t.id, t.title, t.auto_title, t.home, t.created_at, t.archived_at, t.hidden_at FROM threads t" +
+      " LEFT JOIN sessions h ON h.key = t.home WHERE" + ws_scope_sql + like_sql +
+      " ORDER BY t.created_at DESC LIMIT ?" + lim_idx.to_string(),
+      params,
+    ) {
+      Ok(rows) => {
+        let hits : Array[base_codec::Json] = []
+        let more = rows.length() > limit
+        let n = if more { limit } else { rows.length() }
+        for i in 0..<n {
+          let r = rows[i]
+          let title = match ps_row_opt_str(r, "title") {
+            Some(s) => s
+            None => match ps_row_opt_str(r, "auto_title") { Some(a) => a, None => "(untitled)" }
+          }
+          let chat_key = ps_row_str(r, "home")
+          let fields : Array[(String, base_codec::Json)] = [
+            ("kind", base_codec::json_str("chat")),
+            ("title", base_codec::json_str(title)),
+            ("text", base_codec::json_str(title)),
+            ("at", base_codec::json_int64(ps_row_i64(r, "created_at"))),
+          ]
+          if chat_key.length() > 0 {
+            fields.push(("chat", base_codec::json_str(chat_key)))
+            match chat_link_fn {
+              Some(lf) => {
+                let lnk = lf(caller_ws, chat_key)
+                if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
+              }
+              None => ()
+            }
+          }
+          if ps_row_opt_i64(r, "archived_at").is_some() || ps_row_opt_i64(r, "hidden_at").is_some() {
+            fields.push(("archived", base_codec::json_bool(true)))
+          }
+          let hj = base_codec::json_obj(fields)
+          hits.push(hj)
+          flat_hits.push(hj)
+        }
+        if hits.length() > 0 {
+          groups.push(base_codec::json_obj([("kind", base_codec::json_str("chat")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+        }
+      }
+      Err(_) => ()
+    }
+  }
+
+  if kind_requested(kinds, "message") {
+    let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')", words, 3)
+    let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
+    for i in 0..<like_params.length() { params.push(like_params[i]) }
+    let lim_idx = 3 + like_params.length()
+    params.push(base_codec::json_int(limit + 1))
+    match db.all(
+      "SELECT e.thread, e.n, e.text, e.at, t.title, t.home FROM entries e" +
+      " JOIN threads t ON t.id = e.thread LEFT JOIN sessions h ON h.key = t.home" +
+      " WHERE e.kind = 'message' AND" + ws_scope_sql + like_sql +
+      " ORDER BY e.at DESC, e.rowid DESC LIMIT ?" + lim_idx.to_string(),
+      params,
+    ) {
+      Ok(rows) => {
+        let hits : Array[base_codec::Json] = []
+        let more = rows.length() > limit
+        let n = if more { limit } else { rows.length() }
+        for i in 0..<n {
+          let r = rows[i]
+          let txt = ps_row_str(r, "text")
+          let ttl = ps_row_str(r, "title")
+          let chat_key = ps_row_str(r, "home")
+          let excerpt = station_api::make_excerpt(txt, words)
+          let fields : Array[(String, base_codec::Json)] = [
+            ("kind", base_codec::json_str("message")),
+            ("thread", base_codec::json_int64(ps_row_i64(r, "thread"))),
+            ("n", base_codec::json_int64(ps_row_i64(r, "n"))),
+            ("title", base_codec::json_str(ttl)),
+            ("text", base_codec::json_str(excerpt)),
+            ("excerpt", base_codec::json_str(excerpt)),
+            ("seq", base_codec::json_int64(ps_row_i64(r, "n"))),
+            ("at", base_codec::json_int64(ps_row_i64(r, "at"))),
+          ]
+          if ttl.length() > 0 { fields.push(("chatTitle", base_codec::json_str(ttl))) }
+          if chat_key.length() > 0 {
+            fields.push(("chat", base_codec::json_str(chat_key)))
+            match chat_link_fn {
+              Some(lf) => {
+                let lnk = lf(caller_ws, chat_key)
+                if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
+              }
+              None => ()
+            }
+          }
+          let hj = base_codec::json_obj(fields)
+          hits.push(hj)
+          flat_hits.push(hj)
+        }
+        if hits.length() > 0 {
+          groups.push(base_codec::json_obj([("kind", base_codec::json_str("message")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+        }
+      }
+      Err(_) => ()
+    }
+  }
+
+  if kind_requested(kinds, "history") {
+    let (like_sql, like_params) = build_like_clauses("COALESCE(tu.detail, '') || ' ' || COALESCE(tu.declared, '')", words, 3)
+    let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
+    for i in 0..<like_params.length() { params.push(like_params[i]) }
+    let lim_idx = 3 + like_params.length()
+    params.push(base_codec::json_int(limit + 1))
+    match db.all(
+      "SELECT tu.session_key, tu.started_at, tu.detail, tu.declared, s.title FROM turns tu" +
+      " JOIN sessions s ON s.key = tu.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
+      " ORDER BY tu.started_at DESC LIMIT ?" + lim_idx.to_string(),
+      params,
+    ) {
+      Ok(rows) => {
+        let hits : Array[base_codec::Json] = []
+        let more = rows.length() > limit
+        let n = if more { limit } else { rows.length() }
+        for i in 0..<n {
+          let r = rows[i]
+          let skey = ps_row_str(r, "session_key")
+          let det = ps_row_str(r, "detail")
+          let dec = ps_row_str(r, "declared")
+          let txt = if det.length() > 0 { det } else { dec }
+          let fields : Array[(String, base_codec::Json)] = [
+            ("kind", base_codec::json_str("history")),
+            ("title", base_codec::json_str(ps_row_str(r, "title"))),
+            ("text", base_codec::json_str(station_api::make_excerpt(txt, words))),
+            ("chat", base_codec::json_str(skey)),
+            ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
+          ]
+          let hj = base_codec::json_obj(fields)
+          hits.push(hj)
+          flat_hits.push(hj)
+        }
+        if hits.length() > 0 {
+          groups.push(base_codec::json_obj([("kind", base_codec::json_str("history")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+        }
+      }
+      Err(_) => ()
+    }
+  }
+
+  if kind_requested(kinds, "job") {
+    let (like_sql, like_params) = build_like_clauses("COALESCE(j.name, '') || ' ' || COALESCE(j.command, '')", words, 3)
+    let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
+    for i in 0..<like_params.length() { params.push(like_params[i]) }
+    let lim_idx = 3 + like_params.length()
+    params.push(base_codec::json_int(limit + 1))
+    match db.all(
+      "SELECT j.id, j.session_key, j.name, j.command, j.port, j.started_at FROM jobs j" +
+      " JOIN sessions s ON s.key = j.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
+      " ORDER BY j.started_at DESC LIMIT ?" + lim_idx.to_string(),
+      params,
+    ) {
+      Ok(rows) => {
+        let hits : Array[base_codec::Json] = []
+        let more = rows.length() > limit
+        let n = if more { limit } else { rows.length() }
+        for i in 0..<n {
+          let r = rows[i]
+          let fields : Array[(String, base_codec::Json)] = [
+            ("kind", base_codec::json_str("job")),
+            ("title", base_codec::json_str(ps_row_str(r, "name"))),
+            ("text", base_codec::json_str(ps_row_str(r, "command"))),
+            ("job", base_codec::json_str(ps_row_str(r, "id"))),
+            ("chat", base_codec::json_str(ps_row_str(r, "session_key"))),
+            ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
+          ]
+          match ps_row_opt_i64(r, "port") {
+            Some(p) => fields.push(("port", base_codec::json_int64(p)))
+            None => ()
+          }
+          let hj = base_codec::json_obj(fields)
+          hits.push(hj)
+          flat_hits.push(hj)
+        }
+        if hits.length() > 0 {
+          groups.push(base_codec::json_obj([("kind", base_codec::json_str("job")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+        }
+      }
+      Err(_) => ()
+    }
+  }
+
+  (groups, flat_hits)
+}
+
 fn WholeAgents::store_held_post(
   self : WholeAgents,
   session : String,
@@ -4382,11 +4706,30 @@ fn WholeAgents::build_domain_handlers(
       let mut resolved_paths = raw_files
       let has_payload_pre = final_text.length() > 0 || card_json_opt is Some(_) || resolved_paths.length() > 0
 
-      // 3) `held` concurrency guard (fail-closed): check undelivered DB messages in this thread.
+      // 3) `held` concurrency guard (fail-closed): check undelivered DB messages AND in-turn `actor.unreadIn`.
       if has_payload_pre {
         let unseen : Array[String] = match st.pending_before(session, tid, 9223372036854775807L) {
           Ok(u) => u
           Err(e) => return station_tools::error_reply("failed to check unseen messages: " + e.message)
+        }
+        match self.hub.actors.get(session) {
+          Some(act) => {
+            let actor_unread = act.unread_in(tid, 9223372036854775807L)
+            for aui in 0..<actor_unread.length() {
+              let ats = actor_unread[aui]
+              let mut dup = false
+              for ui in 0..<unseen.length() {
+                if unseen[ui] == ats {
+                  dup = true
+                  break
+                }
+              }
+              if !dup {
+                unseen.push(ats)
+              }
+            }
+          }
+          None => ()
         }
         if unseen.length() > 0 {
           let hid = self.store_held_post(session, held_id_opt, eff_args)
@@ -5559,64 +5902,37 @@ fn WholeAgents::build_domain_handlers(
         Some(t) => t
         None => ""
       }
+      if self.async_http_mcp_enabled {
+        let ch_j = match channel_opt { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }
+        let rts_j = match resolved_thread_ts { Some(r) => base_codec::json_str(r), None => base_codec::json_null() }
+        match cs_capture_deferred_intent(
+          self,
+          caller_ws,
+          session,
+          "local_slack_api",
+          "",
+          "",
+          method,
+          base_codec::json_obj([
+            ("connect_id", base_codec::json_str(resolved_cid)),
+            ("method", base_codec::json_str(method)),
+            ("params", params),
+            ("is_write", base_codec::json_bool(is_write)),
+            ("channel", ch_j),
+            ("resolved_thread_ts", rts_j),
+            ("resolved_surface", base_codec::json_str(resolved_surface)),
+            ("posted_text", base_codec::json_str(posted_text)),
+          ]),
+        ) {
+          Ok(r) => return r
+          Err(_) => ()
+        }
+      }
       match self.on_slack_api {
         Some(cb) => match cb(caller_ws, session, resolved_cid, method, params, save_files) {
           Ok(reply) => {
-            // Record thread ownership & posted message on successful Slack writes (1:1 with Node `slackApi`).
             if is_write {
-              match channel_opt {
-                Some(ch) => {
-                  let (result_ts, result_ch) : (Option[String], Option[String]) = match base_codec::json_parse(reply) {
-                    base_codec::JsonParseResult::Ok(rj) => (mcp_arg_str(rj, "ts"), mcp_arg_str(rj, "channel"))
-                    base_codec::JsonParseResult::Err(_) => (None, None)
-                  }
-                  let root_opt = match resolved_thread_ts {
-                    Some(r) => Some(r)
-                    None => result_ts
-                  }
-                  let where_ch = match (resolved_thread_ts, result_ch) {
-                    (None, Some(rc)) if rc.length() > 0 => rc
-                    _ => ch
-                  }
-                  match root_opt {
-                    Some(root_ts) => {
-                      match st.ensure_thread(resolved_surface, where_ch, root_ts, None, Some(session), now_ms) {
-                        Ok(wtid) => {
-                          let _ = st.join_thread(wtid, session, resolved_cid, now_ms)
-                          if method == "chat.postMessage" {
-                            match result_ts {
-                              Some(rts) => {
-                                let _ = st.insert_message(
-                                  station_store::NewMessage::{
-                                    thread: wtid,
-                                    ts: Some(rts),
-                                    author_kind: "agent",
-                                    author: session,
-                                    agent_identity: None,
-                                    text: Some(posted_text),
-                                    attachments: None,
-                                    quotes: None,
-                                    declared: None,
-                                    client: None,
-                                    card: None,
-                                    options: None,
-                                    proposal: None,
-                                    at: now_ms,
-                                  },
-                                )
-                              }
-                              None => ()
-                            }
-                          }
-                        }
-                        Err(_) => ()
-                      }
-                    }
-                    None => ()
-                  }
-                }
-                None => ()
-              }
+              record_slack_api_write(st, session, resolved_cid, resolved_surface, method, channel_opt, resolved_thread_ts, posted_text, reply, now_ms)
             }
             return station_tools::text_reply(truncate_api_reply(reply, "… (cut at 60000 characters; ask for less, e.g. a smaller limit)"))
           }
@@ -5685,6 +6001,28 @@ fn WholeAgents::build_domain_handlers(
               _ => None
             }
           }
+        }
+      }
+      if self.async_http_mcp_enabled {
+        let via_j = match via_connect { Some(v) => base_codec::json_str(v), None => base_codec::json_null() }
+        match cs_capture_deferred_intent(
+          self,
+          caller_ws,
+          session,
+          "local_feishu_api",
+          "",
+          "",
+          verb,
+          base_codec::json_obj([
+            ("verb", base_codec::json_str(verb)),
+            ("clean_path", base_codec::json_str(clean_path)),
+            ("raw_query", base_codec::json_str(raw_query)),
+            ("params", params),
+            ("via", via_j),
+          ]),
+        ) {
+          Ok(r) => return r
+          Err(_) => ()
         }
       }
       match self.on_feishu_api {
@@ -5802,6 +6140,29 @@ fn WholeAgents::build_domain_handlers(
         Ok(None) => return station_tools::error_reply("unknown session " + target)
         Err(e) => return station_tools::error_reply("session_history failed: " + e.message)
       }
+      if self.async_pool_mcp_enabled {
+        let model_j = match row.model { Some(m) => base_codec::json_str(m), None => base_codec::json_null() }
+        match cs_capture_deferred_intent(
+          self,
+          caller_ws,
+          session,
+          "local_session_history",
+          "",
+          "",
+          target,
+          base_codec::json_obj([
+            ("target", base_codec::json_str(target)),
+            ("before", base_codec::json_int(before)),
+            ("limit", base_codec::json_int(limit)),
+            ("max_chars", base_codec::json_int(max_chars)),
+            ("runtime", base_codec::json_str(row.runtime)),
+            ("model", model_j),
+          ]),
+        ) {
+          Ok(r) => return r
+          Err(_) => ()
+        }
+      }
       let sep = self.jobs.fs.sep
       let reader_state = readops_core::ReaderState::new(builders_core::ShellClient::new(), sep)
       let ask = base_codec::json_obj([
@@ -5815,32 +6176,7 @@ fn WholeAgents::build_domain_handlers(
         ),
       ])
       match readops_local::timeline(st.db, reader_state, self.config.data_dir, ask) {
-        Ok(tl) => {
-          let start = match base_codec::json_get(tl, "start") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
-          let total = match base_codec::json_get(tl, "e" + "nd") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
-          let entries : Array[base_codec::Json] = match base_codec::json_get(tl, "entries") {
-            Some(base_codec::Json::Arr(xs)) => xs
-            _ => []
-          }
-          if total == 0 {
-            return station_tools::text_reply("Session " + target + " has no execution history yet.")
-          }
-          if entries.length() == 0 {
-            return station_tools::text_reply("Session " + target + " has " + total.to_string() + " entries of execution history; none before #" + before.to_string() + ".")
-          }
-          let model_suffix = match row.model {
-            Some(m) => if m.length() > 0 { ", " + m } else { "" }
-            None => ""
-          }
-          let older_suffix = if start > 0 { " Older ones: before=" + start.to_string() + "." } else { "" }
-          let sb = StringBuilder::new()
-          sb.write_string("Session " + target + " (" + row.runtime + model_suffix + "): entries #" + start.to_string() + "–#" + (start + entries.length() - 1).to_string() + " of " + total.to_string() + "." + older_suffix + "\n\n")
-          for ei in 0..<entries.length() {
-            if ei > 0 { sb.write_string("\n") }
-            sb.write_string(format_timeline_entry(start + ei, entries[ei], max_chars))
-          }
-          return station_tools::text_reply(sb.to_string())
-        }
+        Ok(tl) => return format_session_history_timeline(target, row.runtime, row.model, before, max_chars, tl)
         Err(e) => return station_tools::error_reply("session_history failed: " + readops_core::read_error_message(e))
       }
     }
@@ -5981,206 +6317,21 @@ fn WholeAgents::build_domain_handlers(
         base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("hits", base_codec::json_arr(flat_hits))])),
       )
     }
-    let ws_scope_sql =
-    " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
-    " WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
-    " ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END"
-
-    // 1) `chat`
-    if kind_requested(kinds, "chat") {
-      let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(t.auto_title, '') || ' ' || COALESCE(t.home, '')", words, 3)
-      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
-      for i in 0..<like_params.length() { params.push(like_params[i]) }
-      let lim_idx = 3 + like_params.length()
-      params.push(base_codec::json_int(limit + 1))
-      match st.db.all(
-        "SELECT t.id, t.title, t.auto_title, t.home, t.created_at, t.archived_at, t.hidden_at FROM threads t" +
-        " LEFT JOIN sessions h ON h.key = t.home WHERE" + ws_scope_sql + like_sql +
-        " ORDER BY t.created_at DESC LIMIT ?" + lim_idx.to_string(),
-        params,
-      ) {
-        Ok(rows) => {
-          let hits : Array[base_codec::Json] = []
-          let more = rows.length() > limit
-          let n = if more { limit } else { rows.length() }
-          for i in 0..<n {
-            let r = rows[i]
-            let title = match ps_row_opt_str(r, "title") {
-              Some(s) => s
-              None => match ps_row_opt_str(r, "auto_title") { Some(a) => a, None => "(untitled)" }
-            }
-            let chat_key = ps_row_str(r, "home")
-            let fields : Array[(String, base_codec::Json)] = [
-              ("kind", base_codec::json_str("chat")),
-              ("title", base_codec::json_str(title)),
-              ("text", base_codec::json_str(title)),
-              ("at", base_codec::json_int64(ps_row_i64(r, "created_at"))),
-            ]
-            if chat_key.length() > 0 {
-              fields.push(("chat", base_codec::json_str(chat_key)))
-              match self.chat_link_fn {
-                Some(lf) => {
-                  let lnk = lf(caller_ws, chat_key)
-                  if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
-                }
-                None => ()
-              }
-            }
-            if ps_row_opt_i64(r, "archived_at").is_some() || ps_row_opt_i64(r, "hidden_at").is_some() {
-              fields.push(("archived", base_codec::json_bool(true)))
-            }
-            let hj = base_codec::json_obj(fields)
-            hits.push(hj)
-            flat_hits.push(hj)
-          }
-          if hits.length() > 0 {
-            groups.push(base_codec::json_obj([("kind", base_codec::json_str("chat")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-          }
-        }
-        Err(_) => ()
+    let wants_sql_search = kind_requested(kinds, "chat")
+    || kind_requested(kinds, "message")
+    || kind_requested(kinds, "history")
+    || kind_requested(kinds, "job")
+    let defer_sql_search = self.async_pool_mcp_enabled && wants_sql_search && match self.remote_system_port {
+      Some(port) => match port.defer_capture {
+        Some(cap) => cap.cur_conn_id >= 0 && cap.cur_rpc_id is Some(_)
+        None => false
       }
+      None => false
     }
-
-    // 2) `message`
-    if kind_requested(kinds, "message") {
-      let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')", words, 3)
-      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
-      for i in 0..<like_params.length() { params.push(like_params[i]) }
-      let lim_idx = 3 + like_params.length()
-      params.push(base_codec::json_int(limit + 1))
-      match st.db.all(
-        "SELECT e.thread, e.n, e.text, e.at, t.title, t.home FROM entries e" +
-        " JOIN threads t ON t.id = e.thread LEFT JOIN sessions h ON h.key = t.home" +
-        " WHERE e.kind = 'message' AND" + ws_scope_sql + like_sql +
-        " ORDER BY e.at DESC, e.rowid DESC LIMIT ?" + lim_idx.to_string(),
-        params,
-      ) {
-        Ok(rows) => {
-          let hits : Array[base_codec::Json] = []
-          let more = rows.length() > limit
-          let n = if more { limit } else { rows.length() }
-          for i in 0..<n {
-            let r = rows[i]
-            let txt = ps_row_str(r, "text")
-            let ttl = ps_row_str(r, "title")
-            let chat_key = ps_row_str(r, "home")
-            let excerpt = station_api::make_excerpt(txt, words)
-            let fields : Array[(String, base_codec::Json)] = [
-              ("kind", base_codec::json_str("message")),
-              ("thread", base_codec::json_int64(ps_row_i64(r, "thread"))),
-              ("n", base_codec::json_int64(ps_row_i64(r, "n"))),
-              ("title", base_codec::json_str(ttl)),
-              ("text", base_codec::json_str(excerpt)),
-              ("excerpt", base_codec::json_str(excerpt)),
-              ("seq", base_codec::json_int64(ps_row_i64(r, "n"))),
-              ("at", base_codec::json_int64(ps_row_i64(r, "at"))),
-            ]
-            if ttl.length() > 0 { fields.push(("chatTitle", base_codec::json_str(ttl))) }
-            if chat_key.length() > 0 {
-              fields.push(("chat", base_codec::json_str(chat_key)))
-              match self.chat_link_fn {
-                Some(lf) => {
-                  let lnk = lf(caller_ws, chat_key)
-                  if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
-                }
-                None => ()
-              }
-            }
-            let hj = base_codec::json_obj(fields)
-            hits.push(hj)
-            flat_hits.push(hj)
-          }
-          if hits.length() > 0 {
-            groups.push(base_codec::json_obj([("kind", base_codec::json_str("message")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-          }
-        }
-        Err(_) => ()
-      }
-    }
-
-    // 3) `history`
-    if kind_requested(kinds, "history") {
-      let (like_sql, like_params) = build_like_clauses("COALESCE(tu.detail, '') || ' ' || COALESCE(tu.declared, '')", words, 3)
-      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
-      for i in 0..<like_params.length() { params.push(like_params[i]) }
-      let lim_idx = 3 + like_params.length()
-      params.push(base_codec::json_int(limit + 1))
-      match st.db.all(
-        "SELECT tu.session_key, tu.started_at, tu.detail, tu.declared, s.title FROM turns tu" +
-        " JOIN sessions s ON s.key = tu.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
-        " ORDER BY tu.started_at DESC LIMIT ?" + lim_idx.to_string(),
-        params,
-      ) {
-        Ok(rows) => {
-          let hits : Array[base_codec::Json] = []
-          let more = rows.length() > limit
-          let n = if more { limit } else { rows.length() }
-          for i in 0..<n {
-            let r = rows[i]
-            let skey = ps_row_str(r, "session_key")
-            let det = ps_row_str(r, "detail")
-            let dec = ps_row_str(r, "declared")
-            let txt = if det.length() > 0 { det } else { dec }
-            let fields : Array[(String, base_codec::Json)] = [
-              ("kind", base_codec::json_str("history")),
-              ("title", base_codec::json_str(ps_row_str(r, "title"))),
-              ("text", base_codec::json_str(station_api::make_excerpt(txt, words))),
-              ("chat", base_codec::json_str(skey)),
-              ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
-            ]
-            let hj = base_codec::json_obj(fields)
-            hits.push(hj)
-            flat_hits.push(hj)
-          }
-          if hits.length() > 0 {
-            groups.push(base_codec::json_obj([("kind", base_codec::json_str("history")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-          }
-        }
-        Err(_) => ()
-      }
-    }
-
-    // 4) `job`
-    if kind_requested(kinds, "job") {
-      let (like_sql, like_params) = build_like_clauses("COALESCE(j.name, '') || ' ' || COALESCE(j.command, '')", words, 3)
-      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
-      for i in 0..<like_params.length() { params.push(like_params[i]) }
-      let lim_idx = 3 + like_params.length()
-      params.push(base_codec::json_int(limit + 1))
-      match st.db.all(
-        "SELECT j.id, j.session_key, j.name, j.command, j.port, j.started_at FROM jobs j" +
-        " JOIN sessions s ON s.key = j.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
-        " ORDER BY j.started_at DESC LIMIT ?" + lim_idx.to_string(),
-        params,
-      ) {
-        Ok(rows) => {
-          let hits : Array[base_codec::Json] = []
-          let more = rows.length() > limit
-          let n = if more { limit } else { rows.length() }
-          for i in 0..<n {
-            let r = rows[i]
-            let fields : Array[(String, base_codec::Json)] = [
-              ("kind", base_codec::json_str("job")),
-              ("title", base_codec::json_str(ps_row_str(r, "name"))),
-              ("text", base_codec::json_str(ps_row_str(r, "command"))),
-              ("job", base_codec::json_str(ps_row_str(r, "id"))),
-              ("chat", base_codec::json_str(ps_row_str(r, "session_key"))),
-              ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
-            ]
-            match ps_row_opt_i64(r, "port") {
-              Some(p) => fields.push(("port", base_codec::json_int64(p)))
-              None => ()
-            }
-            let hj = base_codec::json_obj(fields)
-            hits.push(hj)
-            flat_hits.push(hj)
-          }
-          if hits.length() > 0 {
-            groups.push(base_codec::json_obj([("kind", base_codec::json_str("job")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
-          }
-        }
-        Err(_) => ()
-      }
+    if !defer_sql_search {
+      let (sql_groups, sql_flat) = run_local_sql_search(st.db, home_ws, caller_ws, words, kinds, limit, chat_link_fn=self.chat_link_fn)
+      for gi in 0..<sql_groups.length() { groups.push(sql_groups[gi]) }
+      for fi in 0..<sql_flat.length() { flat_hits.push(sql_flat[fi]) }
     }
 
     // 5) `memory` & `skill`
@@ -6301,6 +6452,32 @@ fn WholeAgents::build_domain_handlers(
           }
           groups.push(base_codec::json_obj([("kind", base_codec::json_str("file")), ("hits", base_codec::json_arr(fhits)), ("more", base_codec::json_bool(fmore))]))
         }
+      }
+    }
+
+    if defer_sql_search {
+      let kinds_j : Array[base_codec::Json] = []
+      for ki in 0..<kinds.length() { kinds_j.push(base_codec::json_str(kinds[ki])) }
+      match cs_capture_deferred_intent(
+        self,
+        caller_ws,
+        session,
+        "local_search",
+        "",
+        "",
+        if search_station_arg.is_none() { "all" } else { "local" },
+        base_codec::json_obj([
+          ("home_ws", base_codec::json_str(home_ws)),
+          ("caller_ws", base_codec::json_str(caller_ws)),
+          ("query", base_codec::json_str(q)),
+          ("kinds", base_codec::json_arr(kinds_j)),
+          ("limit", base_codec::json_int(limit)),
+          ("non_sql_groups", base_codec::json_arr(groups)),
+          ("non_sql_hits", base_codec::json_arr(flat_hits)),
+        ]),
+      ) {
+        Ok(r) => return r
+        Err(_) => ()
       }
     }
 

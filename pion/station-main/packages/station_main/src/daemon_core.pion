@@ -1941,6 +1941,23 @@ fn make_daemon_cloud_fs(sep : String) -> station_cloud::CloudFs {
   }
 }
 
+/// Construct the front control-channel `"conn.close"` ask `(op, args)` pair.
+/// NEVER use `"close"` (which tears down the entire station endpoint on the front!).
+pub fn build_front_conn_close_ask(
+  conn_id : Int64,
+  code : Int,
+  reason : String,
+) -> (String, Array[(String, base_codec::Json)]) {
+  (
+    "conn.close",
+    [
+      ("conn", base_codec::json_int64(conn_id)),
+      ("code", base_codec::json_int(code)),
+      ("reason", base_codec::json_str(reason)),
+    ],
+  )
+}
+
 pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) -> Int {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let home = station_sys::homedir()
@@ -2793,16 +2810,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
       match u.conn_id {
         Some(cid) => {
-          let _ = front_send_ask(
-            "conn.close",
-            [
-              ("conn", base_codec::json_int64(cid)),
-              ("code", base_codec::json_int(0)),
-              ("reason", base_codec::json_str("v2 bytes done")),
-            ],
-            "v2b_close",
-            0L,
-          )
+          let (close_op, close_args) = build_front_conn_close_ask(cid, 0, "v2 bytes done")
+          let _ = front_send_ask(close_op, close_args, "v2b_close", 0L)
           u.conn_id = None
         }
         None => ()
@@ -4480,6 +4489,19 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
     }
     drop_front_handover_rpcs(pending_handover_rpcs)
+    let v2b_ks = v2_bytes_uploads.keys()
+    for i in 0..<v2b_ks.length() {
+      let uid = v2b_ks[i]
+      match v2_bytes_uploads.get(uid) {
+        Some(u) if u.is_front => {
+          // Clear stale front `conn_id` before closing so a new front reusing the ID is never mis-closed.
+          u.conn_id = None
+          close_v2_bytes_upload(uid, u)
+          (u.on_done)(Err("front reconnected"))
+        }
+        _ => ()
+      }
+    }
     match front_stream_srv_id {
       Some(srv_id) => {
         front_stream_srv_id = None

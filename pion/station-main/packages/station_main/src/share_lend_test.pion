@@ -567,3 +567,80 @@ test "W17H: eliminate default profile hardcoding — auto-picks borrowed & local
     Err(e) => panic("empty config should keep default fallback: " + e)
   }
 }
+
+test "B1b: inbound share.changed RPC verifies full_memberships, validates share id, evicts caches, returns heard=true" {
+  let self_id = "1111111111111111111111111111111111111111111111111111111111111111"
+  let peer_ok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws_share_01", self_id, [peer_ok], mem)
+  let copilot = CopilotDoorState::new()
+  let runners = LiveRunnerManager::new()
+  let valid_id = "sh-0123456789abcdef"
+
+  // 1. Authorized peer + valid share id -> Ok({ heard: true })
+  match handle_inbound_share_changed_rpc(
+    cloud,
+    copilot,
+    runners,
+    peer_ok,
+    "ws_share_01",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("share.changed")),
+      ("id", base_codec::json_str(valid_id)),
+      ("kind", base_codec::json_str("profile")),
+      ("name", base_codec::json_str("shared-claude")),
+      ("version", base_codec::json_int(2)),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(ans) => assert_true(json_bool_field(ans, "heard"), "share.changed must reply heard=true")
+    Err(e) => panic("valid share.changed failed: " + e)
+  }
+
+  // 2. Unauthorized / cross-workspace peer rejected
+  assert_true(
+    handle_inbound_share_changed_rpc(
+      cloud,
+      copilot,
+      runners,
+      peer_other,
+      "ws_share_01",
+      base_codec::json_obj([("id", base_codec::json_str(valid_id)), ("gone", base_codec::json_bool(true))]),
+      1700000000.0,
+    ).is_err(),
+    "unauthorized peer must be rejected",
+  )
+
+  // 3. Invalid share id rejected
+  assert_true(
+    handle_inbound_share_changed_rpc(
+      cloud,
+      copilot,
+      runners,
+      peer_ok,
+      "ws_share_01",
+      base_codec::json_obj([("id", base_codec::json_str("bad-id"))]),
+      1700000000.0,
+    ).is_err(),
+    "bad share id must be rejected",
+  )
+
+  // 4. Skill with traversal name rejected
+  assert_true(
+    handle_inbound_share_changed_rpc(
+      cloud,
+      copilot,
+      runners,
+      peer_ok,
+      "ws_share_01",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(valid_id)),
+        ("kind", base_codec::json_str("skill")),
+        ("name", base_codec::json_str("../escape")),
+      ]),
+      1700000000.0,
+    ).is_err(),
+    "skill name traversal must be rejected",
+  )
+}

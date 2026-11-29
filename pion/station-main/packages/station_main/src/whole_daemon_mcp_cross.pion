@@ -12,12 +12,15 @@
 
 import "base64"
 import "base_codec"
+import "builders_core"
 import "host_shim"
 import "nodepath"
 import "sql_db"
 import "station_cloud"
+import "station_connects"
 import "station_http"
 import "station_jobs"
+import "station_pool"
 import "station_sys"
 import "station_tools"
 import "station_whole"
@@ -1939,6 +1942,411 @@ pub fn dispatch_cross_station_deferred_mcp(
         timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
       )
       mcp_pending.add_ask_id(intent.conn_id, req_gen, aid)
+    }
+    return true
+  }
+
+  false
+}
+
+// ---------------------------------------------------------------------------
+// 4. Wave B1b: Non-blocking Local MCP Offload (`session_history`, multi-`instr` `search`, `slack_api`, `feishu_api`)
+// ---------------------------------------------------------------------------
+
+pub let MCP_LOCAL_TOK_FETCH : Int = 5420
+
+pub struct LocalAsyncMcpFetch {
+  pub conn_id : Int
+  pub req_gen : Int64
+  pub on_done : (host_shim::ShellDone) -> Unit
+}
+
+pub struct LocalAsyncMcpState {
+  pub fetches : Map[Int64, LocalAsyncMcpFetch]
+  pub mut next_fetch_id : Int64
+}
+
+pub fn LocalAsyncMcpState::new() -> LocalAsyncMcpState {
+  LocalAsyncMcpState::{ fetches: Map::new(), next_fetch_id: 1L }
+}
+
+fn local_mcp_encode_headers(hdrs : Array[(String, String)]) -> base_codec::Json {
+  let pairs : Array[base_codec::Json] = []
+  for i in 0..<hdrs.length() {
+    pairs.push(base_codec::json_arr([base_codec::json_str(hdrs[i].0), base_codec::json_str(hdrs[i].1)]))
+  }
+  base_codec::json_arr(pairs)
+}
+
+fn local_mcp_shell_done_to_http_resp(d : host_shim::ShellDone) -> station_connects::HttpResponse {
+  if d.error.length() > 0 {
+    return station_connects::HttpResponse::{ status: 0, headers: [], body: Bytes::new(0), error: Some(d.error), redirected: false }
+  }
+  let body = match d.bytes {
+    Some(b) => b
+    None => Bytes::new(0)
+  }
+  let mut status = 200
+  let hdrs : Array[(String, String)] = []
+  match base_codec::json_parse(d.json) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "status") {
+        Some(base_codec::Json::Num(n, _)) => status = n.to_int()
+        _ => ()
+      }
+      match base_codec::json_get(j, "headers") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            match xs[i] {
+              base_codec::Json::Arr(pair) if pair.length() >= 2 => {
+                match (pair[0], pair[1]) {
+                  (base_codec::Json::Str(k), base_codec::Json::Str(v)) => hdrs.push((k, v))
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  station_connects::HttpResponse::{ status: status, headers: hdrs, body: body, error: None, redirected: false }
+}
+
+pub fn LocalAsyncMcpState::start_fetch(
+  self : LocalAsyncMcpState,
+  ctx : DaemonCtx,
+  conn_id : Int,
+  req_gen : Int64,
+  req : station_connects::HttpRequest,
+  on_done : (host_shim::ShellDone) -> Unit,
+) -> Int64 {
+  let fid = self.next_fetch_id
+  self.next_fetch_id = fid + 1L
+  self.fetches.set(fid, LocalAsyncMcpFetch::{ conn_id: conn_id, req_gen: req_gen, on_done: on_done })
+  let fetch_args = base_codec::json_obj([
+    ("url", base_codec::json_str(req.url)),
+    ("method", base_codec::json_str(req.method)),
+    ("headers", local_mcp_encode_headers(req.headers)),
+    ("timeoutMs", base_codec::json_int64(req.timeout_ms)),
+  ])
+  let _ = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, MCP_LOCAL_TOK_FETCH, fid),
+    "fetch",
+    base_codec::json_stringify(fetch_args),
+    req.body,
+  )
+  fid
+}
+
+pub fn LocalAsyncMcpState::handle_role_done(
+  self : LocalAsyncMcpState,
+  kind : Int,
+  fid : Int64,
+  d : host_shim::ShellDone,
+) -> Bool {
+  if kind != MCP_LOCAL_TOK_FETCH {
+    return false
+  }
+  match self.fetches.get(fid) {
+    Some(entry) => {
+      self.fetches.remove(fid)
+      (entry.on_done)(d)
+    }
+    None => ()
+  }
+  true
+}
+
+fn local_mcp_truncate_reply(s : String, suffix : String) -> String {
+  if s.length() <= 60000 {
+    s
+  } else {
+    s.slice(0, 60000) + suffix
+  }
+}
+
+/// Dispatch local offloaded MCP intents (`local_session_history`, `local_search` via `station_pool`
+/// interactive worker; `local_slack_api`, `local_feishu_api` via non-blocking `ctx.mux_role` `"fetch"`).
+pub fn dispatch_local_async_mcp(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  connects : station_whole::ConnectsOsRuntime,
+  local_async : LocalAsyncMcpState,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  intent : station_whole::DeferredMcpIntent,
+  now_mono : Int64,
+  submit_interactive : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]],
+) -> Bool {
+  // 1) `local_session_history` -> `station_pool` interactive worker (`op = "timeline"`)
+  if intent.tool == "local_session_history" {
+    let req_gen = mcp_pending.register(intent.conn_id, intent.rpc_id, intent.session, intent.caller_ws, "session_history", now_mono, timeout_ms=25000L)
+    let target = csm_str(intent.args, "target")
+    let before = match dm_json_int(intent.args, "before") { Some(n) => n, None => 2147483647 }
+    let limit = match dm_json_int(intent.args, "limit") { Some(n) => n, None => 40 }
+    let max_chars = match dm_json_int(intent.args, "max_chars") { Some(n) => n, None => 1500 }
+    let runtime = csm_str(intent.args, "runtime")
+    let model_opt = match base_codec::json_get(intent.args, "model") {
+      Some(base_codec::Json::Str(m)) if m.length() > 0 => Some(m)
+      _ => None
+    }
+    let ask_text = base_codec::json_stringify(
+      base_codec::json_obj([
+        (
+          "args",
+          base_codec::json_obj([
+            ("key", base_codec::json_str(target)),
+            ("before", base_codec::json_str(before.to_string())),
+            ("limit", base_codec::json_str(limit.to_string())),
+          ]),
+        ),
+      ]),
+    )
+    match submit_interactive {
+      Some(sub) => match sub("timeline", ask_text, now_mono + 25000L, fn(d : station_pool::Done) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        let reply = if d.ok && d.body.starts_with("o") {
+          match base_codec::json_parse(d.body.slice(1, d.body.length())) {
+            base_codec::JsonParseResult::Ok(tl) => station_whole::format_session_history_timeline(target, runtime, model_opt, before, max_chars, tl)
+            _ => station_tools::error_reply("session_history failed: invalid timeline worker reply")
+          }
+        } else {
+          station_tools::error_reply("session_history failed: " + d.body)
+        }
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+      }) {
+        Some(_) => ()
+        None => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("session_history busy: read queue full"))
+      }
+      None => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("session_history read worker unavailable"))
+    }
+    return true
+  }
+
+  // 2) `local_search` -> `station_pool` interactive worker (`op = "mcp_sql_search"`)
+  if intent.tool == "local_search" {
+    let req_gen = mcp_pending.register(intent.conn_id, intent.rpc_id, intent.session, intent.caller_ws, "search", now_mono, timeout_ms=25000L)
+    let ask_text = base_codec::json_stringify(intent.args)
+    let non_sql_groups : Array[base_codec::Json] = match base_codec::json_get(intent.args, "non_sql_groups") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    let non_sql_hits : Array[base_codec::Json] = match base_codec::json_get(intent.args, "non_sql_hits") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    match submit_interactive {
+      Some(sub) => match sub("mcp_sql_search", ask_text, now_mono + 25000L, fn(d : station_pool::Done) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        let merged_groups : Array[base_codec::Json] = []
+        let merged_hits : Array[base_codec::Json] = []
+        if d.ok && d.body.starts_with("o") {
+          match base_codec::json_parse(d.body.slice(1, d.body.length())) {
+            base_codec::JsonParseResult::Ok(rj) => {
+              match base_codec::json_get(rj, "groups") {
+                Some(base_codec::Json::Arr(gs)) => {
+                  for i in 0..<gs.length() { merged_groups.push(gs[i]) }
+                }
+                _ => ()
+              }
+              match base_codec::json_get(rj, "hits") {
+                Some(base_codec::Json::Arr(hs)) => {
+                  for i in 0..<hs.length() { merged_hits.push(hs[i]) }
+                }
+                _ => ()
+              }
+            }
+            _ => ()
+          }
+        }
+        for i in 0..<non_sql_groups.length() { merged_groups.push(non_sql_groups[i]) }
+        for i in 0..<non_sql_hits.length() { merged_hits.push(non_sql_hits[i]) }
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("groups", base_codec::json_arr(merged_groups)),
+          ("hits", base_codec::json_arr(merged_hits)),
+        ]))
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
+      }) {
+        Some(_) => ()
+        None => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("search busy: read queue full"))
+      }
+      None => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("search read worker unavailable"))
+    }
+    return true
+  }
+
+  // 3) `local_slack_api` -> non-blocking `ctx.mux_role` `"fetch"`
+  if intent.tool == "local_slack_api" {
+    let req_gen = mcp_pending.register(intent.conn_id, intent.rpc_id, intent.session, intent.caller_ws, "slack_api", now_mono, timeout_ms=30000L)
+    let connect_id = csm_str(intent.args, "connect_id")
+    let method = csm_str(intent.args, "method")
+    let params = match base_codec::json_get(intent.args, "params") { Some(p) => p, None => base_codec::json_obj([]) }
+    let is_write = csm_bool(intent.args, "is_write")
+    let channel_opt = match base_codec::json_get(intent.args, "channel") {
+      Some(base_codec::Json::Str(c)) if c.length() > 0 => Some(c)
+      _ => None
+    }
+    let resolved_thread_ts = match base_codec::json_get(intent.args, "resolved_thread_ts") {
+      Some(base_codec::Json::Str(r)) if r.length() > 0 => Some(r)
+      _ => None
+    }
+    let resolved_surface = csm_str(intent.args, "resolved_surface")
+    let posted_text = csm_str(intent.args, "posted_text")
+    let http_req = match connects.prepare_slack_api_fetch(connect_id, method, params) {
+      Ok(r) => r
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+    }
+    let _ = local_async.start_fetch(ctx, intent.conn_id, req_gen, http_req, fn(d : host_shim::ShellDone) -> Unit {
+      if !mcp_pending.is_active(intent.conn_id, req_gen) {
+        return
+      }
+      let resp = local_mcp_shell_done_to_http_resp(d)
+      let reply = match station_connects::parse_slack_api_response(method, resp) {
+        station_connects::SlackApiOutcome::Ok(j) => {
+          let raw = base_codec::json_stringify(j)
+          if is_write {
+            match core.store.require_open() {
+              Ok(st_db) => station_whole::record_slack_api_write(
+                st_db,
+                intent.session,
+                connect_id,
+                resolved_surface,
+                method,
+                channel_opt,
+                resolved_thread_ts,
+                posted_text,
+                raw,
+                host_shim::wall_ms(),
+              )
+              Err(_) => ()
+            }
+          }
+          station_tools::text_reply(local_mcp_truncate_reply(raw, "… (cut at 60000 characters; ask for less, e.g. a smaller limit)"))
+        }
+        station_connects::SlackApiOutcome::RateLimited(sec) => {
+          station_tools::error_reply("slack " + method + ": rate_limited (retry after " + sec.to_string() + "s)")
+        }
+        station_connects::SlackApiOutcome::ApiError(e) => station_tools::error_reply(e)
+      }
+      complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+    })
+    return true
+  }
+
+  // 4) `local_feishu_api` -> non-blocking `ctx.mux_role` `"fetch"` (with async tenant token refresh if expired)
+  if intent.tool == "local_feishu_api" {
+    let req_gen = mcp_pending.register(intent.conn_id, intent.rpc_id, intent.session, intent.caller_ws, "feishu_api", now_mono, timeout_ms=30000L)
+    let verb = csm_str(intent.args, "verb")
+    let clean_path = csm_str(intent.args, "clean_path")
+    let raw_query = csm_str(intent.args, "raw_query")
+    let params = match base_codec::json_get(intent.args, "params") { Some(p) => p, None => base_codec::json_obj([]) }
+    let via_opt = match base_codec::json_get(intent.args, "via") {
+      Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
+      _ => None
+    }
+    let home_ws = match ctx.cloud.home() { Some(h) => h, None => core.config.home_workspace }
+    let (allowed_ids, _, _) = station_whole::collect_ws_connect_meta_from_config(
+      live_config_raw(core, ctx.cfg_raw),
+      Map::new(),
+      home_ws,
+      intent.caller_ws,
+      "feishu",
+    )
+    let (cid, eff_verb, url, body_opt, tok_opt, refresh_req) = match connects.prepare_feishu_api_fetch(
+      allowed_ids,
+      via_opt,
+      verb,
+      clean_path,
+      raw_query,
+      params,
+      host_shim::wall_ms(),
+    ) {
+      Ok(tup) => tup
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+    }
+    let send_api = fn(tok : String) -> Unit {
+      let api_req = station_connects::HttpRequest::new(
+        eff_verb,
+        url,
+        [
+          ("authorization", "Bearer " + tok),
+          ("content-type", "application/json; charset=utf-8"),
+        ],
+        body_opt,
+        30000L,
+      )
+      let _ = local_async.start_fetch(ctx, intent.conn_id, req_gen, api_req, fn(d : host_shim::ShellDone) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        let resp = local_mcp_shell_done_to_http_resp(d)
+        let reply = match resp.error {
+          Some(e) => station_tools::error_reply("feishu " + eff_verb + " " + clean_path + ": " + e)
+          None => {
+            let body_s = resp.body.to_string()
+            match base_codec::json_parse(body_s) {
+              base_codec::JsonParseResult::Ok(j) => {
+                let code = match base_codec::json_get(j, "code") {
+                  Some(base_codec::Json::Num(n, _)) => n.to_int()
+                  _ => 0
+                }
+                if code != 0 {
+                  let emsg = match base_codec::json_get(j, "msg") { Some(base_codec::Json::Str(m)) => m, _ => "feishu api error" }
+                  station_tools::error_reply("feishu " + eff_verb + " " + clean_path + ": " + emsg + " (code=" + code.to_string() + ")")
+                } else {
+                  station_tools::text_reply(local_mcp_truncate_reply(base_codec::json_stringify(j), "… (cut at 60000 characters; ask for less, e.g. a smaller page_size)"))
+                }
+              }
+              _ => station_tools::error_reply("feishu " + eff_verb + " " + clean_path + ": invalid JSON response (HTTP " + resp.status.to_string() + ")")
+            }
+          }
+        }
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+      })
+    }
+    match tok_opt {
+      Some(tok) => send_api(tok)
+      None => {
+        let _ = local_async.start_fetch(ctx, intent.conn_id, req_gen, refresh_req, fn(td : host_shim::ShellDone) -> Unit {
+          if !mcp_pending.is_active(intent.conn_id, req_gen) {
+            return
+          }
+          let resp = local_mcp_shell_done_to_http_resp(td)
+          match resp.error {
+            Some(e) => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("feishu tenant_access_token: " + e))
+            None => match base_codec::json_parse(resp.body.to_string()) {
+              base_codec::JsonParseResult::Ok(tj) => {
+                let code = match base_codec::json_get(tj, "code") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
+                let tok = match base_codec::json_get(tj, "tenant_access_token") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                let exp = match base_codec::json_get(tj, "expire") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 7200L }
+                if code != 0 || tok.length() == 0 {
+                  complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("feishu tenant_access_token failed (code=" + code.to_string() + ")"))
+                } else {
+                  connects.store_feishu_token(cid, tok, exp, host_shim::wall_ms())
+                  send_api(tok)
+                }
+              }
+              _ => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("feishu tenant_access_token: invalid JSON"))
+            }
+          }
+        })
+      }
     }
     return true
   }

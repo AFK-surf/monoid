@@ -4944,3 +4944,144 @@ test "queued small remote task returns non-null queued job + queue info on start
     panic("stopped task must not have queue field")
   }
 }
+
+test "B1b: inbound dirsync sync.begin/put/commit/changes offload via station_pool bulk worker" {
+  let now = [950000L]
+  let fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-b1b")),
+      ("key", base_codec::json_str("k-offload")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("offload sync")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("/repo")),
+        ("mirror", base_codec::json_str("repo-b1b")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    950001L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("task.prepare failed: " + e)
+  }
+  let mut pool_jobs_run = 0
+  let inline_client = station_pool::Client::inline(fn(job : station_pool::Job) -> station_pool::Done {
+    pool_jobs_run = pool_jobs_run + 1
+    run_dirsync_pool_job(core.remote.fs, hooks, job)
+  })
+  let submit_bulk = fn(op : String, args : String, deadline : Int64, cb : (station_pool::Done) -> Unit) -> Option[Int64] {
+    inline_client.submit(op, args, true, deadline, cb)
+  }
+  let run_offloaded = fn(req : base_codec::Json, bin : Option[Bytes], now : Int64) -> Result[PeerDispatchReply, String] {
+    let mut got : Option[Result[PeerDispatchReply, String]] = None
+    let handled = try_offload_whole_peer_sync_rpc(
+      core,
+      "ws-main",
+      "peer-1",
+      req,
+      bin,
+      now,
+      now,
+      submit_bulk,
+      fn(r : Result[PeerDispatchReply, String]) -> Unit { got = Some(r) },
+    )
+    if !handled {
+      panic("expected sync RPC to be offloaded")
+    }
+    match got {
+      Some(r) => r
+      None => panic("inline pool callback did not fire")
+    }
+  }
+  // 1. sync.begin offloaded
+  let begin_rep = match run_offloaded(
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-b1b")),
+      ("key", base_codec::json_str("k-offload")),
+    ]),
+    None,
+    950002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("offloaded sync.begin failed: " + e)
+  }
+  let sid = json_str_field(begin_rep.json, "id")
+  if sid.length() == 0 {
+    panic("sync.begin missing id")
+  }
+  // 2. sync.put offloaded
+  let payload = "hello-offloaded-dirsync".to_bytes()
+  let phash = w17f1_git_blob_sha1(payload)
+  let put_rep = match run_offloaded(
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-b1b")),
+      ("key", base_codec::json_str("k-offload")),
+      ("id", base_codec::json_str(sid)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(phash),
+          base_codec::json_int(payload.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(payload.length()),
+        ]),
+      ])),
+    ]),
+    Some(payload),
+    950003L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("offloaded sync.put failed: " + e)
+  }
+  if json_int_field(put_rep.json, "pieces", fallback=0) != 1 {
+    panic("offloaded sync.put expected pieces=1")
+  }
+  // 3. sync.commit offloaded
+  let commit_rep = match run_offloaded(
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-b1b")),
+      ("key", base_codec::json_str("k-offload")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("hello.txt"),
+          base_codec::json_str(phash),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    950004L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("offloaded sync.commit failed: " + e)
+  }
+  if !json_bool_field(commit_rep.json, "synced") || json_int_field(commit_rep.json, "written", fallback=0) != 1 {
+    panic("offloaded sync.commit did not report synced=true, written=1")
+  }
+  if pool_jobs_run != 3 {
+    panic("expected 3 offloaded pool jobs, got " + pool_jobs_run.to_string())
+  }
+  // Verify file landed in mirror
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-b1b", "k-offload") {
+    Some(r) => r
+    None => panic("missing task rec")
+  }
+  let mdir = core.remote.task_base_dir(rec)
+  if match (core.remote.fs.read_file)(mdir + "/hello.txt") { Some(s) => s; None => "" } != "hello-offloaded-dirsync" {
+    panic("offloaded sync.commit did not write hello.txt to mirror")
+  }
+}

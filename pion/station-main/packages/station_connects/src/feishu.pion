@@ -533,6 +533,12 @@ pub fn FeishuTokenCache::cached(self : FeishuTokenCache, now_ms : Int64) -> Opti
   }
 }
 
+pub fn FeishuTokenCache::store_token(self : FeishuTokenCache, tok : String, expire_secs : Int64, now_ms : Int64) -> Unit {
+  let ttl_s = if expire_secs > 300L { expire_secs - 300L } else { 60L }
+  self.token = tok
+  self.valid_until_ms = now_ms + ttl_s * 1000L
+}
+
 pub fn feishu_tenant_token_request(
   base_url : String,
   app_id : String,
@@ -2255,6 +2261,76 @@ pub fn FeishuConnector::download_file(
 
 /// Call a Feishu/Lark OpenAPI method using already-validated `(verb, clean_path, raw_query)` components,
 /// retrying once on token expiry. Never re-parses a raw `method` string.
+/// Pure request builder for non-blocking `feishu_api` execution over `ctx.mux_role` `"fetch"`.
+/// Returns `Ok((verb, url, req_body, cached_token_opt, token_refresh_req))`.
+pub fn FeishuConnector::prepare_api_http_request(
+  self : FeishuConnector,
+  verb : String,
+  clean_path : String,
+  raw_query : String,
+  params : base_codec::Json,
+  now_ms : Int64,
+) -> Result[(String, String, Option[Bytes], Option[String], HttpRequest), String] {
+  if !str_starts_with(clean_path, "/open-apis/") {
+    return Err("feishu path must start with /open-apis/, got " + clean_path)
+  }
+  let base_path = if raw_query.length() > 0 { clean_path + "?" + raw_query } else { clean_path }
+  let query_pairs : Array[(String, String)] = []
+  let body_fields : Array[(String, base_codec::Json)] = []
+  match params {
+    base_codec::Json::Obj(fields) => {
+      if verb == "GET" || verb == "DELETE" {
+        for i in 0..<fields.length() {
+          let (k, v) = fields[i]
+          let sv = match v {
+            base_codec::Json::Str(s) => s
+            base_codec::Json::Null => continue
+            other => base_codec::json_stringify(other)
+          }
+          query_pairs.push((k, sv))
+        }
+      } else {
+        for i in 0..<fields.length() {
+          let (k, v) = fields[i]
+          if k == "query" {
+            match v {
+              base_codec::Json::Obj(qf) => {
+                for qi in 0..<qf.length() {
+                  let (qk, qv) = qf[qi]
+                  let sv = match qv {
+                    base_codec::Json::Str(s) => s
+                    base_codec::Json::Null => continue
+                    other => base_codec::json_stringify(other)
+                  }
+                  query_pairs.push((qk, sv))
+                }
+              }
+              _ => ()
+            }
+          } else {
+            body_fields.push((k, v))
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let qs = if query_pairs.length() > 0 {
+    let sep = if raw_query.length() > 0 { "&" } else { "?" }
+    sep + encode_form_params(query_pairs)
+  } else {
+    ""
+  }
+  let url = feishu_base_url(self.domain) + base_path + qs
+  let req_body : Option[Bytes] = if verb == "GET" || verb == "HEAD" {
+    None
+  } else {
+    Some(base_codec::json_stringify(base_codec::json_obj(body_fields)).to_bytes())
+  }
+  let refresh_req = feishu_tenant_token_request(self.tokens.base_url, self.tokens.app_id, self.tokens.app_secret)
+  Ok((verb, url, req_body, self.tokens.cached(now_ms), refresh_req))
+}
+
 pub fn FeishuConnector::call_api_parsed(
   self : FeishuConnector,
   transport : ConnectTransport,

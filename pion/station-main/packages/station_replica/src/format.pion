@@ -182,26 +182,56 @@ pub fn str_cmp(a : String, b : String) -> Int {
 }
 
 pub fn sort_strings(xs : Array[String]) -> Array[String] {
-  let out : Array[String] = []
-  for i in 0..<xs.length() {
-    out.push(xs[i])
+  let n = xs.length()
+  let mut src : Array[String] = []
+  for i in 0..<n {
+    src.push(xs[i])
   }
-  // Insertion / shell sort for deterministic zero-closure sorting.
-  let n = out.length()
-  let mut gap = n / 2
-  while gap > 0 {
-    for i in gap..<n {
-      let key = out[i]
-      let mut j = i
-      while j >= gap && str_cmp(out[j - gap], key) > 0 {
-        out[j] = out[j - gap]
-        j = j - gap
+  if n <= 1 {
+    return src
+  }
+  // Deterministic O(N log N) iterative bottom-up merge sort (zero closures, stable).
+  let mut dst : Array[String] = []
+  for i in 0..<n {
+    dst.push(src[i])
+  }
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      let mut k = left
+      while i < mid && j < right {
+        if str_cmp(src[i], src[j]) <= 0 {
+          dst[k] = src[i]
+          i = i + 1
+        } else {
+          dst[k] = src[j]
+          j = j + 1
+        }
+        k = k + 1
       }
-      out[j] = key
+      while i < mid {
+        dst[k] = src[i]
+        i = i + 1
+        k = k + 1
+      }
+      while j < right {
+        dst[k] = src[j]
+        j = j + 1
+        k = k + 1
+      }
+      left = left + width * 2
     }
-    gap = gap / 2
+    let tmp = src
+    src = dst
+    dst = tmp
+    width = width * 2
   }
-  out
+  src
 }
 
 pub fn dedup_strings(xs : Array[String]) -> Array[String] {

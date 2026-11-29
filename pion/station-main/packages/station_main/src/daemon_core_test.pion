@@ -507,3 +507,22 @@ test "whole_daemon: ensure_darwin_no_keychain_stub_with skips matching 0755, rep
   assert_str_eq(renamed_to, sec_path)
   assert_true(ops.length() == 4 && ops[0] == "mkdir:" + priv_dir && ops[3] == "rename", "must perform mkdir -> write tmp -> chmod -> rename strictly inside private dir")
 }
+
+test "build_front_conn_close_ask uses conn.close op and never endpoint close" {
+  let (op, args) = build_front_conn_close_ask(42L, 0, "v2 bytes done")
+  assert_str_eq(op, "conn.close")
+  assert_true(args.length() == 3, "conn.close must have conn, code, reason args")
+  let obj = base_codec::json_obj(args)
+  match base_codec::json_get(obj, "conn") {
+    Some(base_codec::Json::Num(n, _)) => assert_true(n.to_int64() == 42L, "conn id preserved")
+    _ => panic("expected conn int64")
+  }
+  match base_codec::json_get(obj, "code") {
+    Some(base_codec::Json::Num(n, _)) => assert_true(n.to_int() == 0, "code preserved")
+    _ => panic("expected code int")
+  }
+  match base_codec::json_get(obj, "reason") {
+    Some(base_codec::Json::Str(r)) => assert_str_eq(r, "v2 bytes done")
+    _ => panic("expected reason string")
+  }
+}

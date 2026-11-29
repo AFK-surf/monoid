@@ -627,3 +627,85 @@ test "whole_daemon_replica: R3 P0-1 sources_missing, P1-2 streaming S3 SFB1, P1-
   r.complete_target_err(ws, "peer:" + p_to, "peer v2 bytes RPC timed out", 10000L)
   wdr_assert(r.peer_offline.contains(ws + "\u{0000}" + p_to), "timeout error marks peer offline")
 }
+
+test "whole_daemon_replica: B1b O(N) ReplicaLineBuf, cached manifest planning, and O(1) sources skip" {
+  // 1. ReplicaLineBuf handles split UTF-8, CRLF, multi-chunk large lines, and overflow cap in O(N)
+  let lb = ReplicaLineBuf::new()
+  let utf8_line = "{\"msg\":\"你好世界\"}\r\n".to_bytes()
+  // Split right inside multi-byte UTF-8 character
+  let (l1, ov1) = lb.push_and_drain(slice_bytes_local(utf8_line, 0, 10), 1024)
+  wdr_assert(!ov1 && l1.length() == 0 && lb.pending_bytes == 10, "partial UTF-8 buffered without flush")
+  let (l2, ov2) = lb.push_and_drain(slice_bytes_local(utf8_line, 10, utf8_line.length()), 1024)
+  wdr_assert(!ov2 && l2.length() == 1 && l2[0] == "{\"msg\":\"你好世界\"}" && lb.pending_bytes == 0, "multi-chunk UTF-8 + CRLF assembled cleanly")
+
+  // Overflow detection
+  let (_, ov3) = lb.push_and_drain("0123456789abcdef".to_bytes(), 8)
+  wdr_assert(ov3 && lb.pending_bytes == 0, "line exceeding max_line_bytes triggers overflow and clears buffer")
+
+  // 2. Cached manifest + sorted keys: read_manifest_obj is invoked ONCE across 5 targets for the same head_key
+  let tf_map : Map[String, Int64] = Map::new()
+  let h_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let h_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  tf_map.set(h_a, 100L)
+  tf_map.set(h_b, 200L)
+  let enc = match station_replica::encode_transcript_manifest(tf_map) {
+    Ok(e) => e
+    Err(e) => panic("encode_transcript_manifest failed: " + e)
+  }
+  let objs : Map[String, Bytes] = Map::new()
+  objs.set(enc.root_hash, enc.root_bytes)
+  let lks = enc.leaves.keys()
+  for i in 0..<lks.length() {
+    let lh = lks[i]
+    match enc.leaves.get(lh) {
+      Some(leaf) => objs.set(lh, leaf.bytes)
+      None => ()
+    }
+  }
+  let mut manifest_reads = 0
+  let reader = Some(fn(h : String, _max : Int) -> Result[Option[Bytes], String] {
+    manifest_reads = manifest_reads + 1
+    Ok(objs.get(h))
+  })
+  let ws = "ws_b1b"
+  let origin = "1111111111111111111111111111111111111111111111111111111111111111"
+  let gen = "1700000000000-01234567"
+  let batch = "0000000001-0000000001-01234567.ndjson.zst"
+  let fh = "3333333333333333333333333333333333333333333333333333333333333333"
+  let base_h = wdr_make_head(ws, origin, gen, 1000L, batch, fh, h_a)
+  let compact_h = station_replica::Head::{
+    ..base_h,
+    transcript_files: None,
+    transcript_manifest: Some(enc.root_hash),
+  }
+  let runner = ReplicaDaemonRunner::new()
+  let hk = replica_head_identity_key(compact_h)
+  let cache = runner.get_head_plan_cache(hk, compact_h)
+  for _t in 0..<5 {
+    match replica_plan_upload_items_with_manifest(compact_h, Map::new(), true, read_manifest_obj=reader, cache=Some(cache)) {
+      Ok((items, rtf)) => {
+        wdr_assert(items.length() == 6, "1 file + 1 batch + partial_head + 2 transcript chunks + head")
+        wdr_assert(rtf is Some(_), "resolved transcript files returned from cache")
+      }
+      Err(e) => panic("cached manifest plan failed: " + e)
+    }
+  }
+  let expected_reads = 1 + enc.buckets.length()
+  wdr_assert(manifest_reads == expected_reads, "manifest read from disk only once across 5 targets, got " + manifest_reads.to_string())
+
+  // 3. collect_unqueried_source_hashes caches checked head_key in O(1) once resolved/missing
+  let u1 = runner.collect_unqueried_source_hashes(hk, compact_h)
+  wdr_assert(u1.length() == 1 && u1[0] == fh, "first call reports unqueried attachment hash")
+  wdr_assert(!runner.sources_checked_heads.contains(hk), "not marked checked while unqueried hashes remain")
+  runner.resolved_sources.set(fh, "/tmp/att")
+  let u2 = runner.collect_unqueried_source_hashes(hk, compact_h)
+  wdr_assert(u2.length() == 0 && runner.sources_checked_heads.contains(hk), "marked checked once all hashes resolved")
+  let u3 = runner.collect_unqueried_source_hashes(hk, compact_h)
+  wdr_assert(u3.length() == 0, "subsequent ticks skip in O(1)")
+
+  // Superseding head prunes old cache & checked entries
+  let next_h = station_replica::Head::{ ..compact_h, to: 2000L, made: 2000L }
+  runner.finish_export_ok([next_h], 2000L)
+  wdr_assert(!runner.head_plan_cache.contains(hk), "superseded head_plan_cache pruned")
+  wdr_assert(!runner.sources_checked_heads.contains(hk), "superseded sources_checked_heads pruned")
+}

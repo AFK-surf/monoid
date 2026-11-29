@@ -140,6 +140,26 @@ pub fn run_offloaded_read(
       readops_views::thread_of(db, client, data_dir, sep, ask)
     } else if name == "open_jobs" {
       readops_views::open_jobs(db, client, data_dir, sep, readops_core::ReadSignals::new(), ask)
+    } else if name == "mcp_sql_search" {
+      let home_ws = match base_codec::json_get(ask, "home_ws") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let caller_ws = match base_codec::json_get(ask, "caller_ws") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let q = match base_codec::json_get(ask, "query") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let limit = match base_codec::json_get(ask, "limit") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 5 }
+      let kinds : Array[String] = []
+      match base_codec::json_get(ask, "kinds") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            match xs[i] {
+              base_codec::Json::Str(k) => kinds.push(k)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      let words = station_api::search_terms(q)
+      let (groups, flat_hits) = run_local_sql_search(db, home_ws, caller_ws, words, kinds, limit)
+      Ok(base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("hits", base_codec::json_arr(flat_hits))]))
     } else {
       Err(readops_core::ReadError::App("no such offloaded read: " + name))
     }

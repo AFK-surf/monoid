@@ -2442,6 +2442,7 @@ struct WholeRuntimeState {
   mcp_srv : station_http::HttpServer
   mcp_cb : station_http::ServerCallbacks
   mcp_pending : station_whole::McpPendingTable
+  local_async_mcp : LocalAsyncMcpState
   remote_outbox : station_whole::RemoteTaskOutbox
   active_dirsyncs : ActiveDirsyncTable
   serve : station_mesh::ServeEndpoint
@@ -8317,6 +8318,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         if replica_daemon_handle_role_done(ctx, st, kind, sid, d) {
           return
         }
+        if st.local_async_mcp.handle_role_done(kind, sid, d) {
+          return
+        }
         // Async `GET /link-preview` stream.open completion (Wave 17D-3).
         if kind == LINK_PREVIEW_TOK_OPEN {
           match st.admin_streams.get(sid) {
@@ -9843,6 +9847,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           Err(e) => Err(e)
         }
       })
+      core.agents.async_http_mcp_enabled = true
       core.agents.on_feishu_api = Some(fn(
         caller_ws : String,
         _session : String,
@@ -10613,6 +10618,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         mcp_srv: mcp_srv,
         mcp_cb: mcp_cb,
         mcp_pending: mcp_pending,
+        local_async_mcp: LocalAsyncMcpState::new(),
         remote_outbox: remote_outbox,
         active_dirsyncs: ActiveDirsyncTable::new(),
         serve: station_mesh::ServeEndpoint::new(),
@@ -11241,12 +11247,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             handle_daemon_retire_rpc(ctx, st, sid, bin_opt, auth, v2_bytes, is_front)
             return
           }
+          // Peer sent an authenticated RPC in `ws`: immediately clear any offline memory-sync backoff for it.
+          st.memory_sync.on_peer_online(ws, auth.remote_id)
+
           if method == "share.changed" {
-            // The share protocol retains responsibility for accepting moves and updating profiles.
-            // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
-            let changed_id = json_str_field(req, "id")
-            st.copilot.forget(auth.remote_id, changed_id)
-            st.live_runners.forget_lent_claude_by_share(auth.remote_id, changed_id)
+            match handle_inbound_share_changed_rpc(ctx.cloud, st.copilot, st.live_runners, auth.remote_id, ws, req, (now_w / 1000L).to_double()) {
+              Ok(ans) => {
+                ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(ans, false, v2_bytes), None, v2_bytes, is_front)
+              }
+              Err(msg) => {
+                ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(msg, v2_bytes), None, v2_bytes, is_front)
+              }
+            }
+            return
           }
           if method == "share.autoChats" || method == "share.copilotInvalidate" {
             if method == "share.autoChats" {
@@ -11658,9 +11671,17 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             return
           }
 
-          // Wave 17F-1: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
+          // Wave 17F-1 / B1b: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
+          // Heavy inbound `sync.*` disk work is offloaded onto `read_pool`'s dedicated bulk worker thread.
           if is_whole_peer_task_method(method) {
-            handle_whole_peer_task_rpc_request(ctx, st.core, sid, line, bin_opt, auth, v2_bytes, is_front)
+            let submit_bulk = if read_workers_active {
+              Some(fn(op : String, args : String, deadline : Int64, cb : (station_pool::Done) -> Unit) -> Option[Int64] {
+                read_client.submit(op, args, true, deadline, cb)
+              })
+            } else {
+              None
+            }
+            handle_whole_peer_task_rpc_request(ctx, st.core, sid, line, bin_opt, auth, v2_bytes, is_front, submit_bulk=submit_bulk)
             return
           }
 
@@ -12457,8 +12478,21 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             })
             w = w + 1
           }
+          // Dedicated FIFO bulk worker thread for inbound dirsync (`sync.begin`/`sync.put`/`sync.commit`/`sync.changes`),
+          // keeping heavy mirror scans/hashing/writes off the main loop without blocking interactive reads.
+          spawn(s, fn() -> Unit {
+            let bulk_fs = station_jobs::sys_fs(sep)
+            let bulk_hooks = whole_peer_os_dispatch_hooks()
+            let bulk_symlink = Some(fn(target : String, dst : String) -> Bool {
+              station_sys::symlink(target, dst, is_dir=false)
+            })
+            read_pool.serve(true, station_pool::HostBell::new(), fn(job : station_pool::Job) -> station_pool::Done {
+              run_dirsync_pool_job(bulk_fs, bulk_hooks, job, symlink_fn=bulk_symlink)
+            })
+          })
           read_workers_active = true
-          let _ = host_shim::write_stderr_line("[whole] read workers: " + interactive.to_string() + " threads")
+          st.core.agents.async_pool_mcp_enabled = true
+          let _ = host_shim::write_stderr_line("[whole] read workers: " + interactive.to_string() + " interactive + 1 bulk dirsync thread")
           let stream_waiting = fn(sid : Int64) -> Bool {
             if sid == 0L {
               return true
@@ -12737,7 +12771,27 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             DaemonExtraEvent::SysEvent(_, _) => ()
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
-              flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound, st.active_dirsyncs)
+              let submit_interactive = if read_workers_active {
+                Some(fn(op : String, args : String, deadline : Int64, cb : (station_pool::Done) -> Unit) -> Option[Int64] {
+                  read_client.submit(op, args, false, deadline, cb)
+                })
+              } else {
+                None
+              }
+              flush_deferred_mcp_starts(
+                ctx,
+                st.core,
+                st.core.agents.jobs.fs,
+                st.mcp_srv,
+                st.mcp_cb,
+                st.mcp_pending,
+                st.remote_outbox,
+                st.peer_inbound,
+                st.active_dirsyncs,
+                connects=Some(st.connects),
+                local_async=Some(st.local_async_mcp),
+                submit_interactive=submit_interactive,
+              )
             }
             DaemonExtraEvent::RoleDone(tok, d) => {
               if !copilot_stream_done(ctx, st, tok, d) { handle_proxy_role_done(ctx, st, tok, d) }
@@ -12887,7 +12941,27 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           tick_peer_inbound(ctx, st, wall)
           st.memory_sync.tick(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), now, wall)
-          flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound, st.active_dirsyncs)
+          let submit_interactive = if read_workers_active {
+            Some(fn(op : String, args : String, deadline : Int64, cb : (station_pool::Done) -> Unit) -> Option[Int64] {
+              read_client.submit(op, args, false, deadline, cb)
+            })
+          } else {
+            None
+          }
+          flush_deferred_mcp_starts(
+            ctx,
+            st.core,
+            st.core.agents.jobs.fs,
+            st.mcp_srv,
+            st.mcp_cb,
+            st.mcp_pending,
+            st.remote_outbox,
+            st.peer_inbound,
+            st.active_dirsyncs,
+            connects=Some(st.connects),
+            local_async=Some(st.local_async_mcp),
+            submit_interactive=submit_interactive,
+          )
           tick_active_dirsyncs(st.mcp_srv, st.mcp_cb, st.mcp_pending, st.core.agents.jobs.fs, st.active_dirsyncs, now)
           sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
           dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)

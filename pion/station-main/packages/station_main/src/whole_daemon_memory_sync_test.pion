@@ -1013,3 +1013,64 @@ test "a3b: disjoint memory watch event_id segment [19 << 32, 20 << 32)" {
   ms_assert(!is_memory_watch_event_id(MEMORY_WATCH_EV_BASE - 1L), "below base excluded")
   ms_assert(!is_memory_watch_event_id(MEMORY_WATCH_EV_END), "end excluded")
 }
+
+test "B1b: memory_sync offline peer backoff 30s->60s->120s->300s->600s, log suppression, and online reset" {
+  // 1. Backoff ladder unit check
+  ms_assert(memory_offline_backoff_ms(0L) == 30000L, "step 1 = 30s")
+  ms_assert(memory_offline_backoff_ms(30000L) == 60000L, "step 2 = 60s")
+  ms_assert(memory_offline_backoff_ms(60000L) == 120000L, "step 3 = 120s")
+  ms_assert(memory_offline_backoff_ms(120000L) == 300000L, "step 4 = 300s")
+  ms_assert(memory_offline_backoff_ms(300000L) == 600000L, "step 5 = 600s")
+  ms_assert(memory_offline_backoff_ms(600000L) == 600000L, "capped at 600s")
+
+  // 2. Persistent offline peer: logs ONLY on first failure, suppresses repeats, resets on peer online
+  let id_off = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let net = SimNet::new()
+  let a = net.add_node("host-a", "ws-1", [(id_off, "afkprover2")])
+  let a_ops = a.fs.as_ops()
+  let logs : Array[String] = []
+  let mut fail_rpc = true
+  let transport = MemoryRpcTransport::{
+    ask: fn(_peer : String, _ws : String, _req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Int64 {
+      net.total_rpcs = net.total_rpcs + 1
+      if fail_rpc {
+        cb(Err("peer offline: dial timed out"))
+      } else {
+        cb(Ok(base_codec::json_obj([("files", base_codec::json_obj([]))])))
+      }
+      1L
+    },
+    cancel: fn(_id : Int64) -> Unit { () },
+    log: fn(m : String) -> Unit { logs.push(m) },
+    now_ms: fn() -> Int64 { net.clock.now_ms },
+    wall_ms: fn() -> Int64 { net.clock.wall_ms },
+  }
+  a.mgr.start_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
+  ms_assert(logs.length() == 1, "first failure must log once, got " + logs.length().to_string())
+  let rpcs_after_1 = net.total_rpcs
+
+  // Advance 20s (< 30s backoff): must NOT retry yet
+  net.clock.now_ms = net.clock.now_ms + 20000L
+  net.clock.wall_ms = net.clock.wall_ms + 20000L
+  a.mgr.tick_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
+  ms_assert(net.total_rpcs == rpcs_after_1, "must wait full 30s before second attempt")
+
+  // Advance +10s (at 30s): retries, fails with same error -> MUST NOT spam log! Next wait is 60s.
+  net.clock.now_ms = net.clock.now_ms + 10000L
+  net.clock.wall_ms = net.clock.wall_ms + 10000L
+  a.mgr.tick_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
+  ms_assert(net.total_rpcs == rpcs_after_1 + 1, "retried at 30s")
+  ms_assert(logs.length() == 1, "repeated identical offline failure must be suppressed, got " + logs.length().to_string())
+
+  // Advance +50s (< 60s): still backed off
+  net.clock.now_ms = net.clock.now_ms + 50000L
+  net.clock.wall_ms = net.clock.wall_ms + 50000L
+  a.mgr.tick_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
+  ms_assert(net.total_rpcs == rpcs_after_1 + 1, "must wait 60s before third attempt")
+
+  // Peer comes online -> immediately clears backoff and suppressed log state!
+  fail_rpc = false
+  a.mgr.on_peer_online("ws-1", id_off)
+  a.mgr.look_all_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
+  ms_assert(net.total_rpcs > rpcs_after_1 + 1, "on_peer_online must allow immediate sync without waiting 60s")
+}

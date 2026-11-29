@@ -213,6 +213,19 @@ test "wave_a3 P0-G3: turn state validation (done/need/waiting), card validation,
   wa3_assert(base_codec::json_get(merged, "send").is_none(), "merged strips send key")
   core.agents.delete_held_post("s1", hid)
   wa3_assert(core.agents.find_held_post("s1", hid).is_none(), "deleted held post is gone")
+
+  // B1b: `actor.unreadIn` tracks mid-turn steered messages and clears on turn end / new prompt
+  let act = core.agents.hub.ensure_actor("s1", "claude")
+  act.record_unread(42L, 7L, "1700000007.000100")
+  act.record_unread(42L, 9L, "1700000009.000200")
+  act.record_unread(99L, 3L, "1700000003.000300")
+  wa3_assert(act.has_unread(), "actor has unread after record_unread")
+  let u_before_8 = act.unread_in(42L, 8L)
+  wa3_assert(u_before_8.length() == 1 && u_before_8[0] == "1700000007.000100", "unread_in filters by thread and before_n")
+  let u_all = act.unread_in(42L, 9223372036854775807L)
+  wa3_assert(u_all.length() == 2, "unread_in returns both unread ts in thread 42")
+  act.clear_unread()
+  wa3_assert(!act.has_unread() && act.unread_in(42L, 9223372036854775807L).length() == 0, "clear_unread empties actor unread list")
 }
 
 test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu path & write guards, cross-station link scope" {

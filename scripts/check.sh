@@ -565,6 +565,7 @@ if part ts; then
       const sqlTxRe = /^\s*(?:BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE))?(?:\s+TRANSACTION)?|COMMIT(?:\s+TRANSACTION)?|END(?:\s+TRANSACTION)?|ROLLBACK(?:\s+TRANSACTION)?(?:\s+TO(?:\s+SAVEPOINT)?\s+\S+)?|SAVEPOINT\s+\S+|RELEASE(?:\s+SAVEPOINT)?\s+\S+)\s*$/i;
       const triggerRe = /\bCREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\b/i;
       const listenCallRe = /(?:\b(?:tcp_listen|udp_bind)\s*\(|(?:"tcp\.listen"|"udp\.bind"))/g;
+      const frontCloseRe = /\b(?:front_send_ask|front_ctrl\.build_ask)\s*\(\s*"close"\s*,/g;
       const listenAllowedRe = /(?:\\?")(?:127\.0\.0\.1(?::\d+)?|::1|localhost(?::\d+)?)(?:\\?")|\{\s*(?:\\?")?fd(?:\\?")?\s*:/;
       const nonLocalBindRe = /(?:\\?")(?:0\.0\.0\.0(?::\d+)?|::(?::\d+)?)(?:\\?")/;
       const explicitHostKeyRe = /(?:\\?")host(?:\\?")\s*:/;
@@ -672,6 +673,13 @@ if part ts; then
           const isEphemeralUdpBind = file === "pion/station-main/packages/station_whole/src/devices_os.pion" && /\budp_bind\s*\(/.test(token) && /,\s*"0\.0\.0\.0"\s*,\s*0\s*\)$/.test(call);
           if (!isEphemeralUdpBind && (nonLocalBindRe.test(call) || (!isShellTcpListen && !listenAllowedRe.test(call)))) {
             violations.push(`${file}:${ln}: listeners on this machine only (${rawLines[ln - 1].trim()})`);
+          }
+        }
+        for (const m of code.matchAll(frontCloseRe)) {
+          const call = callTextFrom(code, m.index, m[0]);
+          const ln = code.slice(0, m.index).split("\n").length;
+          if (/"conn"/.test(call)) {
+            violations.push(`${file}:${ln}: front_send_ask("close", ...) with "conn" tears down the station endpoint; use build_front_conn_close_ask / "conn.close" (${rawLines[ln - 1].trim()})`);
           }
         }
       }

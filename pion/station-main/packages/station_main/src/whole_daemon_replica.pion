@@ -293,7 +293,27 @@ pub fn replica_wire_head_for_target(
   }
 }
 
-/// Build the ordered list of objects to upload for `head`:
+/// Cached resolved manifest + sorted key arrays for a single `head_key` so multiple targets
+/// (up to 5 keepers + S3) never re-read/re-hash/re-parse/re-sort 20,000+ chunks per tick.
+pub struct ReplicaHeadPlanCache {
+  pub head_key : String
+  pub sorted_file_keys : Array[String]
+  pub mut manifest_loaded : Bool
+  pub mut resolved_tf : Option[Map[String, Int64]]
+  pub mut sorted_tr_keys : Array[String]
+}
+
+pub fn ReplicaHeadPlanCache::new(head_key : String, head : station_replica::Head) -> ReplicaHeadPlanCache {
+  ReplicaHeadPlanCache::{
+    head_key: head_key,
+    sorted_file_keys: station_replica::sort_strings(head.files.keys()),
+    manifest_loaded: false,
+    resolved_tf: head.transcript_files,
+    sorted_tr_keys: [],
+  }
+}
+
+/// Build the ordered list of objects to upload for `head`, reusing `cache` when provided:
 /// 1. Chat attachment files (`head.files`) + batches (`<gen>/log/<b>`)
 /// 2. If `include_transcripts == true` and there are pending transcript chunks (from inline
 ///    `transcriptFiles` OR expanded from compact `transcriptManifest`), emit `PartialHeadObj` first,
@@ -304,9 +324,13 @@ pub fn replica_plan_upload_items_with_manifest(
   uploaded_objects : Map[String, Bool],
   include_transcripts : Bool,
   read_manifest_obj : Option[(String, Int) -> Result[Option[Bytes], String]] = None,
+  cache : Option[ReplicaHeadPlanCache] = None,
 ) -> Result[(Array[ReplicaUploadItem], Option[Map[String, Int64]]), String] {
   let out : Array[ReplicaUploadItem] = []
-  let fkeys = station_replica::sort_strings(head.files.keys())
+  let fkeys = match cache {
+    Some(c) => c.sorted_file_keys
+    None => station_replica::sort_strings(head.files.keys())
+  }
   for i in 0..<fkeys.length() {
     let h = fkeys[i]
     if !uploaded_objects.contains("file:" + h) {
@@ -321,41 +345,65 @@ pub fn replica_plan_upload_items_with_manifest(
   }
   let mut resolved_tf_opt : Option[Map[String, Int64]] = head.transcript_files
   if include_transcripts {
-    let pending_tr : Array[String] = []
-    let seen_tr : Map[String, Bool] = Map::new()
-    match head.transcript_manifest {
-      Some(root_hash) => match read_manifest_obj {
-        Some(reader) => match station_replica::load_transcript_manifest(root_hash, reader) {
-          Ok(loaded) => {
-            resolved_tf_opt = Some(loaded.files)
-            let ckeys = station_replica::sort_strings(loaded.files.keys())
-            for i in 0..<ckeys.length() {
-              let ch = ckeys[i]
-              if !uploaded_objects.contains("file:" + ch) && !seen_tr.contains(ch) {
+    let all_tr_keys : Array[String] = match cache {
+      Some(c) if c.manifest_loaded => {
+        resolved_tf_opt = c.resolved_tf
+        c.sorted_tr_keys
+      }
+      _ => {
+        let merged_tr : Array[String] = []
+        let seen_tr : Map[String, Bool] = Map::new()
+        match head.transcript_manifest {
+          Some(root_hash) => match read_manifest_obj {
+            Some(reader) => match station_replica::load_transcript_manifest(root_hash, reader) {
+              Ok(loaded) => {
+                resolved_tf_opt = Some(loaded.files)
+                let ckeys = station_replica::sort_strings(loaded.files.keys())
+                for i in 0..<ckeys.length() {
+                  let ch = ckeys[i]
+                  if !seen_tr.contains(ch) {
+                    seen_tr.set(ch, true)
+                    merged_tr.push(ch)
+                  }
+                }
+              }
+              // P1-3: Never silently degrade to an incomplete head without transcripts on manifest error.
+              Err(e) => return Err("transcriptManifest load failed: " + e)
+            }
+            None => return Err("transcriptManifest present but no manifest reader provided")
+          }
+          None => ()
+        }
+        match head.transcript_files {
+          Some(tf) => {
+            let tkeys = station_replica::sort_strings(tf.keys())
+            for i in 0..<tkeys.length() {
+              let ch = tkeys[i]
+              if !seen_tr.contains(ch) {
                 seen_tr.set(ch, true)
-                pending_tr.push(ch)
+                merged_tr.push(ch)
               }
             }
           }
-          // P1-3: Never silently degrade to an incomplete head without transcripts on manifest error.
-          Err(e) => return Err("transcriptManifest load failed: " + e)
+          None => ()
         }
-        None => return Err("transcriptManifest present but no manifest reader provided")
-      }
-      None => ()
-    }
-    match head.transcript_files {
-      Some(tf) => {
-        let tkeys = station_replica::sort_strings(tf.keys())
-        for i in 0..<tkeys.length() {
-          let ch = tkeys[i]
-          if !uploaded_objects.contains("file:" + ch) && !seen_tr.contains(ch) {
-            seen_tr.set(ch, true)
-            pending_tr.push(ch)
+        match cache {
+          Some(c) => {
+            c.resolved_tf = resolved_tf_opt
+            c.sorted_tr_keys = merged_tr
+            c.manifest_loaded = true
           }
+          None => ()
         }
+        merged_tr
       }
-      None => ()
+    }
+    let pending_tr : Array[String] = []
+    for i in 0..<all_tr_keys.length() {
+      let ch = all_tr_keys[i]
+      if !uploaded_objects.contains("file:" + ch) {
+        pending_tr.push(ch)
+      }
     }
     if pending_tr.length() > 0 {
       out.push(ReplicaUploadItem::PartialHeadObj(head.gen))
@@ -435,6 +483,98 @@ pub fn replica_open_s3_object(
   let (_, logical_path, aad_origin) = replica_s3_key_and_aad(enc_key, ws, origin, item)
   let ctx = station_replica::Sfb1Context::{ ws: ws, origin: aad_origin, logical_path: logical_path }
   station_replica::sfb1_open(enc_key, ctx, cipher)
+}
+
+/// Chunked O(N) newline-delimited byte buffer: stores incoming chunks in `Array[Bytes]`,
+/// scans ONLY the newly arrived chunk for `\n`, and flattens each complete line once.
+pub struct ReplicaLineBuf {
+  pub chunks : Array[Bytes]
+  pub mut pending_bytes : Int
+}
+
+pub fn ReplicaLineBuf::new() -> ReplicaLineBuf {
+  ReplicaLineBuf::{ chunks: [], pending_bytes: 0 }
+}
+
+pub fn ReplicaLineBuf::clear(self : ReplicaLineBuf) -> Unit {
+  self.chunks.clear()
+  self.pending_bytes = 0
+}
+
+fn replica_assemble_line(chunks : Array[Bytes], tail : Bytes, tail_start : Int, tail_end : Int, total_len : Int) -> String {
+  let mut actual_len = total_len
+  // Strip single trailing '\r' (13) if present.
+  if tail_end > tail_start {
+    if (tail[tail_end - 1].to_int() & 0xFF) == 13 {
+      actual_len = actual_len - 1
+    }
+  } else if chunks.length() > 0 {
+    let last_c = chunks[chunks.length() - 1]
+    if last_c.length() > 0 && (last_c[last_c.length() - 1].to_int() & 0xFF) == 13 {
+      actual_len = actual_len - 1
+    }
+  }
+  if actual_len <= 0 {
+    return ""
+  }
+  let out = Bytes::new(actual_len)
+  let mut pos = 0
+  for ci in 0..<chunks.length() {
+    let c = chunks[ci]
+    let clen = c.length()
+    let take = if pos + clen > actual_len { actual_len - pos } else { clen }
+    for bi in 0..<take {
+      out[pos + bi] = c[bi]
+    }
+    pos = pos + take
+  }
+  if pos < actual_len {
+    let rem = actual_len - pos
+    for bi in 0..<rem {
+      out[pos + bi] = tail[tail_start + bi]
+    }
+  }
+  out.to_string()
+}
+
+/// Push `chunk` and drain all complete `\n`-delimited lines in O(chunk.length() + completed_line_bytes).
+/// Returns `(lines, overflow)`.
+pub fn ReplicaLineBuf::push_and_drain(
+  self : ReplicaLineBuf,
+  chunk : Bytes,
+  max_line_bytes : Int,
+) -> (Array[String], Bool) {
+  let lines : Array[String] = []
+  let n = chunk.length()
+  let mut chunk_start = 0
+  for i in 0..<n {
+    if (chunk[i].to_int() & 0xFF) == 10 {
+      let line_len = self.pending_bytes + (i - chunk_start)
+      if line_len > max_line_bytes {
+        self.clear()
+        return (lines, true)
+      }
+      if line_len > 0 {
+        let s = replica_assemble_line(self.chunks, chunk, chunk_start, i, line_len)
+        if s.length() > 0 {
+          lines.push(s)
+        }
+      }
+      self.clear()
+      chunk_start = i + 1
+    }
+  }
+  if chunk_start < n {
+    let rem_len = n - chunk_start
+    if self.pending_bytes + rem_len > max_line_bytes {
+      self.clear()
+      return (lines, true)
+    }
+    let tail_slice = if chunk_start == 0 { chunk } else { slice_bytes_local(chunk, chunk_start, n) }
+    self.chunks.push(tail_slice)
+    self.pending_bytes = self.pending_bytes + rem_len
+  }
+  (lines, false)
 }
 
 /// Split complete `\n`-delimited lines from a raw byte buffer without corrupting multi-byte UTF-8
@@ -585,7 +725,9 @@ pub struct ReplicaDaemonRunner {
   pub mut sources_requested_head : String
   pub sources_requested_hashes : Array[String]
   pub sources_missing : Map[String, Bool]
-  pub mut export_out_buf : Bytes
+  pub sources_checked_heads : Map[String, Bool]
+  pub head_plan_cache : Map[String, ReplicaHeadPlanCache]
+  pub export_out_buf : ReplicaLineBuf
   pub mut export_busy : Bool
   pub mut export_pending_chat : Bool
   pub mut export_pending_transcript : Bool
@@ -624,7 +766,9 @@ pub fn ReplicaDaemonRunner::new() -> ReplicaDaemonRunner {
     sources_requested_head: "",
     sources_requested_hashes: [],
     sources_missing: Map::new(),
-    export_out_buf: Bytes::new(0),
+    sources_checked_heads: Map::new(),
+    head_plan_cache: Map::new(),
+    export_out_buf: ReplicaLineBuf::new(),
     export_busy: false,
     export_pending_chat: false,
     export_pending_transcript: false,
@@ -799,8 +943,9 @@ pub fn ReplicaDaemonRunner::finish_export_ok(
     let h = heads[i]
     self.latest_heads.set(h.workspace, h)
   }
-  // P2: Prune `sources_missing` entries belonging to superseded heads so it never grows unbounded.
-  if heads.length() > 0 && self.sources_missing.keys().length() > 0 {
+  // P2: Prune `sources_missing`, `sources_checked_heads`, and `head_plan_cache` entries belonging
+  // to superseded heads so they never grow unbounded.
+  if heads.length() > 0 {
     let active_head_keys : Map[String, Bool] = Map::new()
     let lws = self.latest_heads.keys()
     for i in 0..<lws.length() {
@@ -809,19 +954,35 @@ pub fn ReplicaDaemonRunner::finish_export_ok(
         None => ()
       }
     }
-    let mkeys = self.sources_missing.keys()
-    for i in 0..<mkeys.length() {
-      let mk = mkeys[i]
-      let mut nul = -1
-      for ci in 0..<mk.length() {
-        if mk.code_unit_at(ci) == 0 {
-          nul = ci
-          break
+    if self.sources_missing.keys().length() > 0 {
+      let mkeys = self.sources_missing.keys()
+      for i in 0..<mkeys.length() {
+        let mk = mkeys[i]
+        let mut nul = -1
+        for ci in 0..<mk.length() {
+          if mk.code_unit_at(ci) == 0 {
+            nul = ci
+            break
+          }
+        }
+        let hk = if nul > 0 { mk.slice(0, nul) } else { "" }
+        if !active_head_keys.contains(hk) {
+          self.sources_missing.remove(mk)
         }
       }
-      let hk = if nul > 0 { mk.slice(0, nul) } else { "" }
+    }
+    let ckeys = self.sources_checked_heads.keys()
+    for i in 0..<ckeys.length() {
+      let hk = ckeys[i]
       if !active_head_keys.contains(hk) {
-        self.sources_missing.remove(mk)
+        self.sources_checked_heads.remove(hk)
+      }
+    }
+    let pkeys = self.head_plan_cache.keys()
+    for i in 0..<pkeys.length() {
+      let hk = pkeys[i]
+      if !active_head_keys.contains(hk) {
+        self.head_plan_cache.remove(hk)
       }
     }
   }
@@ -976,20 +1137,44 @@ pub fn replica_is_peer_offline_error(err : String) -> Bool {
   || lo.contains("eof")
 }
 
+/// Return (or initialize) the cached sorted file keys & resolved manifest for `head_key`.
+pub fn ReplicaDaemonRunner::get_head_plan_cache(
+  self : ReplicaDaemonRunner,
+  head_key : String,
+  head : station_replica::Head,
+) -> ReplicaHeadPlanCache {
+  match self.head_plan_cache.get(head_key) {
+    Some(c) => c
+    None => {
+      let created = ReplicaHeadPlanCache::new(head_key, head)
+      self.head_plan_cache.set(head_key, created)
+      created
+    }
+  }
+}
+
 /// Collect attachment hashes in `head.files` that have neither been resolved nor previously
 /// reported missing for `head_key` (P0-1: prevents infinite `sources` IPC loop).
+/// Once a `head_key` has been checked with zero unqueried hashes, subsequent ticks skip in O(1).
 pub fn ReplicaDaemonRunner::collect_unqueried_source_hashes(
   self : ReplicaDaemonRunner,
   head_key : String,
   head : station_replica::Head,
 ) -> Array[String] {
+  if self.sources_checked_heads.contains(head_key) {
+    return []
+  }
+  let cache = self.get_head_plan_cache(head_key, head)
   let out : Array[String] = []
-  let hfks = station_replica::sort_strings(head.files.keys())
+  let hfks = cache.sorted_file_keys
   for i in 0..<hfks.length() {
     let h = hfks[i]
     if !self.resolved_sources.contains(h) && !self.sources_missing.contains(head_key + "\u{0000}" + h) {
       out.push(h)
     }
+  }
+  if out.length() == 0 {
+    self.sources_checked_heads.set(head_key, true)
   }
   out
 }
@@ -1395,7 +1580,7 @@ fn kill_replica_export_worker(st : WholeRuntimeState) -> Unit {
   }
   st.replica_runner.export_proc = None
   st.replica_runner.export_ev_id = 0L
-  st.replica_runner.export_out_buf = Bytes::new(0)
+  st.replica_runner.export_out_buf.clear()
   st.replica_runner.places_sent = false
   st.replica_runner.sources_in_flight_id = 0
   st.replica_runner.sources_deadline_ms = 0L
@@ -1440,7 +1625,7 @@ fn ensure_replica_export_worker(ctx : DaemonCtx, st : WholeRuntimeState) -> Resu
     Ok(child) => {
       st.replica_runner.export_proc = Some(child)
       st.replica_runner.export_ev_id = ev_id
-      st.replica_runner.export_out_buf = Bytes::new(0)
+      st.replica_runner.export_out_buf.clear()
       st.replica_runner.places_sent = false
       Ok(child)
     }
@@ -2187,8 +2372,12 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
     read_local_manifest_obj(ctx.data, ctx.sep, h, max_b)
   })
 
+  let mut planned_this_tick = 0
   let ws_keys = st.replica_runner.latest_heads.keys()
   for wi in 0..<ws_keys.length() {
+    if planned_this_tick >= 1 {
+      return
+    }
     let ws = ws_keys[wi]
     let head = match st.replica_runner.latest_heads.get(ws) {
       Some(h) => h
@@ -2204,8 +2393,13 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       continue
     }
 
-    // 1. S3 targets
+    let head_cache = st.replica_runner.get_head_plan_cache(head_key, head)
+
+    // 1. S3 targets (at most 1 target planned per tick to keep main-loop tick latency < 20ms)
     for si in 0..<cfg.s3.length() {
+      if planned_this_tick >= 1 {
+        return
+      }
       let target = cfg.s3[si]
       let tkey = "s3:" + target.id
       if !st.replica_runner.try_claim_target(ws, tkey, head_key, false, now_ms) {
@@ -2222,13 +2416,21 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         Some(ts) => ts.uploaded_objects
         None => Map::new()
       }
-      let (items, resolved_tf) = match replica_plan_upload_items_with_manifest(head, uploaded, target.include_transcripts, read_manifest_obj=manifest_reader) {
+      let (items, resolved_tf) = match replica_plan_upload_items_with_manifest(
+        head,
+        uploaded,
+        target.include_transcripts,
+        read_manifest_obj=manifest_reader,
+        cache=Some(head_cache),
+      ) {
         Ok(pair) => pair
         Err(e) => {
           st.replica_runner.complete_target_err(ws, tkey, e, now_ms)
+          planned_this_tick = planned_this_tick + 1
           continue
         }
       }
+      planned_this_tick = planned_this_tick + 1
       let jid = st.replica_runner.alloc_job_id()
       let job = ActiveS3UploadJob::{
         job_id: jid,
@@ -2275,6 +2477,9 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
     }
     let keepers = st.replica_runner.select_keepers_for_ws(ws, ctx.station_key.id, roster_ids, cfg, st.replica_rpc.peer_accept_copies)
     for ki in 0..<keepers.length() {
+      if planned_this_tick >= 1 {
+        return
+      }
       let peer = keepers[ki]
       let tkey = "peer:" + peer
       if !st.replica_runner.try_claim_target(ws, tkey, head_key, false, now_ms) {
@@ -2284,13 +2489,21 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         Some(ts) => ts.uploaded_objects
         None => Map::new()
       }
-      let (items, resolved_tf) = match replica_plan_upload_items_with_manifest(head, uploaded, true, read_manifest_obj=manifest_reader) {
+      let (items, resolved_tf) = match replica_plan_upload_items_with_manifest(
+        head,
+        uploaded,
+        true,
+        read_manifest_obj=manifest_reader,
+        cache=Some(head_cache),
+      ) {
         Ok(pair) => pair
         Err(e) => {
           st.replica_runner.complete_target_err(ws, tkey, e, now_ms)
+          planned_this_tick = planned_this_tick + 1
           continue
         }
       }
+      planned_this_tick = planned_this_tick + 1
       let job_key = ws + "\u{0000}" + peer
       st.replica_runner.active_peer_jobs.set(
         job_key,
@@ -2394,9 +2607,7 @@ pub fn replica_daemon_handle_sys_event(
   if st.replica_runner.export_ev_id == ev_id && st.replica_runner.export_proc is Some(_) {
     match sev {
       station_sys::SysEvent::ProcStdout(chunk) => {
-        let combined = concat_bytes_local(st.replica_runner.export_out_buf, chunk)
-        let (lines, rest, overflow) = replica_drain_byte_lines(combined, REPLICA_EXPORT_MAX_LINE_BYTES)
-        st.replica_runner.export_out_buf = rest
+        let (lines, overflow) = st.replica_runner.export_out_buf.push_and_drain(chunk, REPLICA_EXPORT_MAX_LINE_BYTES)
         if overflow {
           kill_replica_export_worker(st)
           if st.replica_runner.export_busy {

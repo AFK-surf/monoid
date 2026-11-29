@@ -23,6 +23,22 @@ import "station_whole"
 pub let MEMORY_WATCH_EV_BASE : Int64 = 19L << 32
 pub let MEMORY_WATCH_EV_END : Int64 = 20L << 32
 let MEMORY_RPC_TIMEOUT_MS : Int64 = 30000L
+pub let MEMORY_OFFLINE_BACKOFF_INITIAL_MS : Int64 = 30000L
+
+/// Per-peer offline backoff ladder: `30s -> 60s -> 120s -> 300s -> 600s`.
+pub fn memory_offline_backoff_ms(prev_wait_ms : Int64) -> Int64 {
+  if prev_wait_ms <= 0L {
+    30000L
+  } else if prev_wait_ms < 60000L {
+    60000L
+  } else if prev_wait_ms < 120000L {
+    120000L
+  } else if prev_wait_ms < 300000L {
+    300000L
+  } else {
+    600000L
+  }
+}
 
 pub fn is_memory_watch_event_id(ev_id : Int64) -> Bool {
   ev_id >= MEMORY_WATCH_EV_BASE && ev_id < MEMORY_WATCH_EV_END
@@ -257,6 +273,8 @@ pub struct WholeMemorySyncManager {
   going : Map[String, ActivePairSync]
   /// Exponential backoff retries per `ws|peer`.
   retries : Map[String, MemoryRetryState]
+  /// Last logged error per `ws|peer` so persistent offline peers only log on first failure or error change.
+  peer_fail_logged : Map[String, String]
   /// Previously observed `ws|peer` pairs so newly joined/returned peers sync immediately.
   known_peers : Map[String, Bool]
   /// Diagnostic counters (also verified by unit tests).
@@ -294,6 +312,7 @@ pub fn WholeMemorySyncManager::new(
     level_at: Map::new(),
     going: Map::new(),
     retries: Map::new(),
+    peer_fail_logged: Map::new(),
     known_peers: Map::new(),
     rpc_sent_count: 0,
     watch_events_suppressed: 0,
@@ -712,20 +731,74 @@ fn WholeMemorySyncManager::schedule_pair_retry(
   self : WholeMemorySyncManager,
   pair_key : String,
   now_ms : Int64,
-  first_wait_ms : Int64 = station_whole::MEMORY_RETRY_MS,
-) -> Unit {
+  first_wait_ms : Int64 = MEMORY_OFFLINE_BACKOFF_INITIAL_MS,
+) -> Int64 {
   if !self.is_active() {
-    return
+    return 0L
   }
-  let next_wait = match self.retries.get(pair_key) {
-    Some(prev) => {
-      let d = prev.wait_ms * 2L
-      if d > station_whole::MEMORY_RETRY_MOST_MS { station_whole::MEMORY_RETRY_MOST_MS } else { d }
+  let next_wait = if first_wait_ms == MEMORY_OFFLINE_BACKOFF_INITIAL_MS {
+    match self.retries.get(pair_key) {
+      Some(prev) => memory_offline_backoff_ms(prev.wait_ms)
+      None => MEMORY_OFFLINE_BACKOFF_INITIAL_MS
     }
-    None => first_wait_ms
+  } else {
+    match self.retries.get(pair_key) {
+      Some(prev) => {
+        let d = prev.wait_ms * 2L
+        if d > station_whole::MEMORY_RETRY_MOST_MS { station_whole::MEMORY_RETRY_MOST_MS } else { d }
+      }
+      None => first_wait_ms
+    }
   }
   // timer: retry failed or dirty-skipped peer memory sync with exponential backoff
   self.retries.set(pair_key, MemoryRetryState::{ wait_ms: next_wait, next_at_ms: now_ms + next_wait })
+  next_wait
+}
+
+/// Log a peer sync failure ONLY on first failure or when the error string changes, suppressing
+/// repeated log spam for persistently offline peers (e.g. `afkprover2`).
+fn WholeMemorySyncManager::log_peer_failure_once(
+  self : WholeMemorySyncManager,
+  pair_key : String,
+  op : String,
+  peer : String,
+  ws : String,
+  err : String,
+  next_wait_ms : Int64,
+  transport : MemoryRpcTransport,
+) -> Unit {
+  let prev = self.peer_fail_logged.get(pair_key)
+  let should_log = match prev {
+    Some(prev_err) => prev_err != err
+    None => true
+  }
+  if should_log {
+    self.peer_fail_logged.set(pair_key, err)
+    (transport.log)(
+      "[memory-sync] " +
+      op +
+      " failed for " +
+      peer +
+      " in " +
+      ws +
+      ": " +
+      err +
+      " (retry in " +
+      (next_wait_ms / 1000L).to_string() +
+      "s)",
+    )
+  }
+}
+
+/// Immediately clear offline backoff and suppressed-log state when a peer comes back online.
+pub fn WholeMemorySyncManager::on_peer_online(
+  self : WholeMemorySyncManager,
+  ws : String,
+  peer : String,
+) -> Unit {
+  let pair_key = ws + "|" + peer
+  self.retries.remove(pair_key)
+  self.peer_fail_logged.remove(pair_key)
 }
 
 fn WholeMemorySyncManager::send_put_batch_with(
@@ -765,13 +838,14 @@ fn WholeMemorySyncManager::send_put_batch_with(
       // Persistent `DirtySkip` (e.g. case-insensitive FS) MUST go through `schedule_pair_retry`
       // (2s initial settle, then exponential backoff) instead of tight-looping `look_all_with` (fixes P1-A).
       if apply_dirty_retry {
-        self.schedule_pair_retry(pair_key, now_ms, first_wait_ms=station_whole::MEMORY_SETTLE_MS)
+        let _ = self.schedule_pair_retry(pair_key, now_ms, first_wait_ms=station_whole::MEMORY_SETTLE_MS)
       } else {
-        self.schedule_pair_retry(pair_key, now_ms)
+        let _ = self.schedule_pair_retry(pair_key, now_ms)
       }
     } else {
       self.level_at.set(pair_key, synced_word)
       self.retries.remove(pair_key)
+      self.peer_fail_logged.remove(pair_key)
       if applied_changed {
         self.ws_dirty.set(ws, true)
       }
@@ -821,9 +895,10 @@ fn WholeMemorySyncManager::send_put_batch_with(
         if station_whole::memory_is_before_error(err) {
           self.level_at.set(pair_key, synced_word)
           self.retries.remove(pair_key)
+          self.peer_fail_logged.remove(pair_key)
         } else {
-          (transport.log)("[memory-sync] memory.put failed for " + peer + " in " + ws + ": " + err)
-          self.schedule_pair_retry(pair_key, cb_now)
+          let wait_ms = self.schedule_pair_retry(pair_key, cb_now)
+          self.log_peer_failure_once(pair_key, "memory.put", peer, ws, err, wait_ms, transport)
         }
       }
     }
@@ -874,8 +949,8 @@ fn WholeMemorySyncManager::finish_pull_and_push_with(
     Ok(r) => r
     Err(e) => {
       self.going.remove(pair_key)
-      (transport.log)("[memory-sync] apply_memory_records failed in " + ws + ": " + e)
-      self.schedule_pair_retry(pair_key, now_ms)
+      let wait_ms = self.schedule_pair_retry(pair_key, now_ms)
+      self.log_peer_failure_once(pair_key, "apply_memory_records", peer, ws, e, wait_ms, transport)
       return
     }
   }
@@ -1017,9 +1092,10 @@ fn WholeMemorySyncManager::fetch_blobs_batch_with(
           let w = match self.ws_word.get(ws) { Some(v) => v, None => "" }
           self.level_at.set(pair_key, w)
           self.retries.remove(pair_key)
+          self.peer_fail_logged.remove(pair_key)
         } else {
-          (transport.log)("[memory-sync] memory.blobs failed for " + peer + " in " + ws + ": " + err)
-          self.schedule_pair_retry(pair_key, cb_now)
+          let wait_ms = self.schedule_pair_retry(pair_key, cb_now)
+          self.log_peer_failure_once(pair_key, "memory.blobs", peer, ws, err, wait_ms, transport)
         }
       }
     }
@@ -1087,7 +1163,7 @@ fn WholeMemorySyncManager::bring_peer_with(
           Some(r) => r
           None => {
             self.going.remove(pair_key)
-            self.schedule_pair_retry(pair_key, cb_now)
+            let _ = self.schedule_pair_retry(pair_key, cb_now)
             return
           }
         }
@@ -1125,9 +1201,10 @@ fn WholeMemorySyncManager::bring_peer_with(
         if station_whole::memory_is_before_error(err) {
           self.level_at.set(pair_key, cur_word)
           self.retries.remove(pair_key)
+          self.peer_fail_logged.remove(pair_key)
         } else {
-          (transport.log)("[memory-sync] memory.get failed for " + peer + " in " + ws + ": " + err)
-          self.schedule_pair_retry(pair_key, cb_now)
+          let wait_ms = self.schedule_pair_retry(pair_key, cb_now)
+          self.log_peer_failure_once(pair_key, "memory.get", peer, ws, err, wait_ms, transport)
         }
       }
     }
@@ -1295,6 +1372,7 @@ pub fn WholeMemorySyncManager::on_cloud_changed_with(
   }
   if reconnected {
     self.retries.clear()
+    self.peer_fail_logged.clear()
     self.level_at.clear()
   }
   self.look_all_with(cfg, ops, cloud, transport, on_projects_changed, now_ms, wall_ms)

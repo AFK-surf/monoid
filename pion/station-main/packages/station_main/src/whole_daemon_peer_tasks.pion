@@ -14,6 +14,7 @@ import "nodepath"
 import "station_cloud"
 import "station_jobs"
 import "station_mesh"
+import "station_pool"
 import "station_rig"
 import "station_rules_bridge"
 import "station_store"
@@ -696,27 +697,16 @@ pub fn dispatch_whole_peer_readonly_rpc(
   Err("unsupported peer rpc method: " + method)
 }
 
-/// Compute `sync.changes` 1:1 with `station/mb/src/reader/dirsync.mbt:575-607` & `remote_target.mbt:353-360`.
-pub fn compute_sync_changes_reply(
-  remote : station_jobs::RemoteManager,
+/// Pure disk-I/O body of `sync.changes` (safe to run on a `station_pool` bulk worker thread).
+pub fn sync_changes_disk_exec(
+  fs : station_jobs::FsPort,
   hooks : RigDispatchHooks,
-  rec : station_jobs::RemoteTaskRecord,
+  rec_key : String,
   mname : String,
   manifest_path : String,
   mirror_dir : String,
 ) -> Result[base_codec::Json, String] {
-  if rec.job_id is None {
-    return Err("the task has not finished")
-  }
-  match rec.state {
-    station_jobs::RemoteTaskState::Running => return Err("the task has not finished")
-    station_jobs::RemoteTaskState::Stopping => return Err("the task has not finished")
-    station_jobs::RemoteTaskState::Queued => return Err("the task has not finished")
-    station_jobs::RemoteTaskState::Prepared => return Err("the task has not finished")
-    station_jobs::RemoteTaskState::Syncing => return Err("the task has not finished")
-    _ => ()
-  }
-  let kept_map : Map[String, base_codec::Json] = match (remote.fs.read_file)(manifest_path) {
+  let kept_map : Map[String, base_codec::Json] = match (fs.read_file)(manifest_path) {
     Some(mraw) => match base_codec::json_parse(mraw) {
       base_codec::JsonParseResult::Ok(mj) => match base_codec::json_get(mj, "files") {
         Some(fv) => parse_files_map_from_json(fv)
@@ -729,7 +719,7 @@ pub fn compute_sync_changes_reply(
     }
     None => Map::new()
   }
-  let actual_map = match scan_tracked_files_map(remote.fs, hooks, mirror_dir, kept_map) {
+  let actual_map = match scan_tracked_files_map(fs, hooks, mirror_dir, kept_map) {
     Ok(m) => m
     Err(e) => return Err(e)
   }
@@ -756,8 +746,8 @@ pub fn compute_sync_changes_reply(
     let (new_hash, new_mode) = match cur_hm {
       Some((h, m)) => {
         if m == DIRSYNC_LINK_MODE {
-          let abs = nodepath::join(remote.fs.sep, [mirror_dir, p])
-          link_target = Some(match (remote.fs.readlink)(abs) { Some(t) => t; None => "" })
+          let abs = nodepath::join(fs.sep, [mirror_dir, p])
+          link_target = Some(match (fs.readlink)(abs) { Some(t) => t; None => "" })
         }
         (base_codec::json_str(h), base_codec::json_str(m))
       }
@@ -777,11 +767,928 @@ pub fn compute_sync_changes_reply(
     changes.push(base_codec::json_obj(fields))
   }
   Ok(base_codec::json_obj([
-    ("key", base_codec::json_str(rec.key)),
+    ("key", base_codec::json_str(rec_key)),
     ("base", base_codec::json_str(mname)),
     ("changes", base_codec::json_arr(changes)),
     ("more", base_codec::json_bool(more)),
   ]))
+}
+
+/// Compute `sync.changes` 1:1 with `station/mb/src/reader/dirsync.mbt:575-607` & `remote_target.mbt:353-360`.
+pub fn compute_sync_changes_reply(
+  remote : station_jobs::RemoteManager,
+  hooks : RigDispatchHooks,
+  rec : station_jobs::RemoteTaskRecord,
+  mname : String,
+  manifest_path : String,
+  mirror_dir : String,
+) -> Result[base_codec::Json, String] {
+  if rec.job_id is None {
+    return Err("the task has not finished")
+  }
+  match rec.state {
+    station_jobs::RemoteTaskState::Running => return Err("the task has not finished")
+    station_jobs::RemoteTaskState::Stopping => return Err("the task has not finished")
+    station_jobs::RemoteTaskState::Queued => return Err("the task has not finished")
+    station_jobs::RemoteTaskState::Prepared => return Err("the task has not finished")
+    station_jobs::RemoteTaskState::Syncing => return Err("the task has not finished")
+    _ => ()
+  }
+  sync_changes_disk_exec(remote.fs, hooks, rec.key, mname, manifest_path, mirror_dir)
+}
+
+/// Pure disk-I/O body of `sync.begin` (safe to run on a `station_pool` bulk worker thread).
+pub fn sync_begin_disk_exec(
+  fs : station_jobs::FsPort,
+  hooks : RigDispatchHooks,
+  mirror_dir : String,
+  manifests_dir : String,
+  manifest_path : String,
+  sync_dir : String,
+  blobs_dir : String,
+  actual_path : String,
+  base_path : String,
+  plan_path : String,
+  state_path : String,
+  rec_key : String,
+  sid : String,
+) -> Result[(Int, Array[base_codec::Json], Array[base_codec::Json]), String] {
+  let _ = (fs.mkdir_p)(mirror_dir)
+  let _ = (fs.mkdir_p)(manifests_dir)
+  let mut prev_version = 0
+  let mut base_map : Map[String, base_codec::Json] = Map::new()
+  match (fs.read_file)(manifest_path) {
+    Some(mraw) => match base_codec::json_parse(mraw) {
+      base_codec::JsonParseResult::Ok(mj) => {
+        prev_version = json_int_field(mj, "version", fallback=0)
+        match base_codec::json_get(mj, "files") {
+          Some(fv) => base_map = parse_files_map_from_json(fv)
+          None => match base_codec::json_get(mj, "entries") {
+            Some(ev) => base_map = parse_files_map_from_json(ev)
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  // Manifest-driven O(tracked) scan with `(size, mtime, ino)` cache hits (zero full-tree crawl).
+  let actual_map = match scan_tracked_files_map(fs, hooks, mirror_dir, base_map) {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
+  let _ = (fs.remove_dir_all)(sync_dir)
+  if !(fs.mkdir_p)(blobs_dir) {
+    return Err("failed to create sync staging directory")
+  }
+  let (actual_obj, actual_entries) = files_map_to_json_and_entries(actual_map)
+  let (base_obj, base_entries) = files_map_to_json_and_entries(base_map)
+  if !(fs.write_file_mode)(actual_path, base_codec::json_stringify(actual_obj).to_bytes(), 384, false) {
+    return Err("failed to write sync actual.json")
+  }
+  if !(fs.write_file_mode)(base_path, base_codec::json_stringify(base_obj).to_bytes(), 384, false) {
+    return Err("failed to write sync base.json")
+  }
+  if !(fs.write_file_mode)(plan_path, Bytes::new(0), 384, false) {
+    return Err("failed to write sync plan.jsonl")
+  }
+  let st_json = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(sid)),
+    ("key", base_codec::json_str(rec_key)),
+    ("version", base_codec::json_int(prev_version)),
+  ]))
+  if !(fs.write_file_mode)(state_path, st_json.to_bytes(), 384, false) {
+    return Err("failed to write sync state.json")
+  }
+  Ok((prev_version, actual_entries, base_entries))
+}
+
+/// Validate all piece tuples for `sync.put` up front (hash, u64 bounds, offset + length <= size <= 1 GiB).
+pub fn sync_put_validate_pieces(req : base_codec::Json) -> Result[(Array[(String, Int64, Int64, Int)], Int), String] {
+  let pieces_arr = match base_codec::json_get(req, "pieces") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => match base_codec::json_get(req, "blobs") {
+      Some(base_codec::Json::Arr(a)) => a
+      _ => return Err("pieces array is required")
+    }
+  }
+  if pieces_arr.length() > SYNC_MAX_PIECES {
+    return Err("too many pieces in one sync.put request")
+  }
+  let parsed_pieces : Array[(String, Int64, Int64, Int)] = []
+  let mut total_expected = 0
+  for i in 0..<pieces_arr.length() {
+    match pieces_arr[i] {
+      base_codec::Json::Arr(tuple) => {
+        if tuple.length() < 4 {
+          return Err("invalid piece tuple")
+        }
+        let hash = match tuple[0] {
+          base_codec::Json::Str(s) => s
+          _ => return Err("invalid blob hash")
+        }
+        if !is_hex40(hash) {
+          return Err("invalid blob hash: " + hash)
+        }
+        let size = match require_u64_json(tuple[1], "blob size") {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        let offset = match require_u64_json(tuple[2], "blob offset") {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        let plen64 = match require_u64_json(tuple[3], "piece length") {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        if size > station_jobs::REMOTE_MAX_FILE || offset > size || plen64 > size - offset {
+          return Err("bad piece bounds")
+        }
+        if plen64 > (station_jobs::DIRSYNC_RAW_MAX - total_expected).to_int64() {
+          return Err("sync.put payload exceeds 16 MiB limit")
+        }
+        let plen = plen64.to_int()
+        total_expected = total_expected + plen
+        parsed_pieces.push((hash, size, offset, plen))
+      }
+      _ => return Err("invalid piece entry")
+    }
+  }
+  Ok((parsed_pieces, total_expected))
+}
+
+/// Pure disk-I/O body of `sync.put` (safe to run on a `station_pool` bulk worker thread).
+pub fn sync_put_disk_exec(
+  fs : station_jobs::FsPort,
+  hooks : RigDispatchHooks,
+  blobs_dir : String,
+  parsed_pieces : Array[(String, Int64, Int64, Int)],
+  total_expected : Int,
+  raw_data : Bytes,
+) -> Result[Int, String] {
+  if raw_data.length() > station_jobs::DIRSYNC_RAW_MAX {
+    return Err("sync.put payload exceeds 16 MiB limit")
+  }
+  if raw_data.length() != total_expected {
+    return Err("pieces do not match their data")
+  }
+  let _ = (fs.mkdir_p)(blobs_dir)
+  let mut at = 0
+  for i in 0..<parsed_pieces.length() {
+    let (hash, size, offset, plen) = parsed_pieces[i]
+    let piece = slice_bytes_helper(raw_data, at, at + plen)
+    at = at + plen
+    let done_path = nodepath::join(fs.sep, [blobs_dir, hash])
+    if (fs.lstat)(done_path) is Some(_) {
+      continue
+    }
+    let part_rel = hash + ".part"
+    let part_path = nodepath::join(fs.sep, [blobs_dir, part_rel])
+    let has = match (fs.lstat)(part_path) {
+      Some(st) => st.size
+      None => 0L
+    }
+    let end_off = offset + plen.to_int64()
+    if end_off <= has && !(offset == 0L && has == 0L) {
+      continue
+    }
+    if offset != has {
+      return Err("a content's pieces came out of order")
+    }
+    match safe_write_under(fs, hooks, blobs_dir, part_rel, piece, offset, 384, false) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    if end_off == size {
+      match stream_file_blob_id(fs, hooks, blobs_dir, part_rel, size) {
+        Ok(got_hash) => {
+          if got_hash != hash {
+            let _ = (fs.remove_file)(part_path)
+            return Err("a content sent does not match its id")
+          }
+        }
+        Err(_) => {
+          let _ = (fs.remove_file)(part_path)
+          return Err("cannot verify staged blob on the target")
+        }
+      }
+      if !(fs.rename)(part_path, done_path) {
+        let _ = (fs.remove_file)(part_path)
+        return Err("failed to finalize staged blob")
+      }
+    }
+  }
+  Ok(parsed_pieces.length())
+}
+
+/// Pure disk-I/O body of `sync.commit` (safe to run on a `station_pool` bulk worker thread).
+/// Returns `Ok((is_final, written, removed, new_ver, evict_cache))` or `Err((msg, evict_cache))`.
+pub fn sync_commit_disk_exec(
+  fs : station_jobs::FsPort,
+  hooks : RigDispatchHooks,
+  symlink_fn : Option[(String, String) -> Bool],
+  mirror_dir : String,
+  manifest_path : String,
+  sync_dir : String,
+  blobs_dir : String,
+  base_path : String,
+  plan_path : String,
+  dir_label : String,
+  mname : String,
+  prev_ver : Int,
+  req : base_codec::Json,
+  now_ms : Int64,
+) -> Result[(Bool, Int, Int, Int, Bool), (String, Bool)] {
+  let evicted : Array[Bool] = [false]
+  let set_arr = match base_codec::json_get(req, "set") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => []
+  }
+  let rem_arr = match base_codec::json_get(req, "remove") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => []
+  }
+  let part_line = base_codec::json_stringify(base_codec::json_obj([
+    ("set", base_codec::json_arr(set_arr)),
+    ("remove", base_codec::json_arr(rem_arr)),
+  ])) + "\n"
+  let existing_plan = match (fs.read_file)(plan_path) {
+    Some(s) => s
+    None => ""
+  }
+  if !existing_plan.ends_with(part_line) {
+    if !(fs.write_file_mode)(plan_path, part_line.to_bytes(), 384, true) {
+      return Err(("failed to append sync plan", evicted[0]))
+    }
+  }
+  let is_final = json_bool_field(req, "final", fallback=true)
+  if !is_final {
+    return Ok((false, 0, 0, prev_ver, false))
+  }
+  let plan_raw = match (fs.read_file)(plan_path) {
+    Some(s) => s
+    None => return Err(("failed to read sync plan", evicted[0]))
+  }
+  let plan_lines = plan_raw.split("\n")
+  let base_map : Map[String, base_codec::Json] = match (fs.read_file)(base_path) {
+    Some(braw) => match base_codec::json_parse(braw) {
+      base_codec::JsonParseResult::Ok(bj) => match bj {
+        base_codec::Json::Obj(_) | base_codec::Json::Arr(_) => parse_files_map_from_json(bj)
+        _ => return Err(("corrupt sync base manifest", evicted[0]))
+      }
+      _ => return Err(("corrupt sync base manifest", evicted[0]))
+    }
+    None => return Err(("failed to read sync base manifest", evicted[0]))
+  }
+  // Collect all paths touched by `set` / `remove` in the plan so `scan_tracked_files_map`
+  // bypasses `(size, mtime, ino)` stat cache and re-hashes their actual on-disk bytes!
+  let verify_paths : Map[String, Bool] = Map::new()
+  let parsed_plan_objs : Array[base_codec::Json] = []
+  for li in 0..<plan_lines.length() {
+    let ln = plan_lines[li]
+    if ln.length() == 0 {
+      continue
+    }
+    let pj = match base_codec::json_parse(ln) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => return Err(("corrupt sync plan", evicted[0]))
+    }
+    parsed_plan_objs.push(pj)
+    match base_codec::json_get(pj, "remove") {
+      Some(base_codec::Json::Arr(rems)) => {
+        for ri in 0..<rems.length() {
+          match rems[ri] {
+            base_codec::Json::Str(rel) => verify_paths.set(rel, true)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(pj, "set") {
+      Some(base_codec::Json::Arr(sets)) => {
+        for si in 0..<sets.length() {
+          match sets[si] {
+            base_codec::Json::Arr(tuple) if tuple.length() >= 1 => {
+              match tuple[0] {
+                base_codec::Json::Str(rel) => verify_paths.set(rel, true)
+                _ => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let current_map = match scan_tracked_files_map(fs, hooks, mirror_dir, base_map, verify_paths=Some(verify_paths)) {
+    Ok(m) => m
+    Err(e) => return Err((e, evicted[0]))
+  }
+  let by_hash : Map[String, (String, Int64, String)] = Map::new()
+  let cur_keys = current_map.keys()
+  for ci in 0..<cur_keys.length() {
+    let cp = cur_keys[ci]
+    match current_map.get(cp) {
+      Some(base_codec::Json::Arr(ev)) => {
+        if ev.length() >= 3 {
+          match (ev[0], ev[1], ev[2]) {
+            (base_codec::Json::Str(ch), base_codec::Json::Str(cm), base_codec::Json::Num(szd, _)) => {
+              if !by_hash.contains(ch) {
+                by_hash.set(ch, (cp, szd.to_int64(), cm))
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let safe_removes : Array[String] = []
+  let seen_removes : Map[String, Bool] = Map::new()
+  let safe_sets : Array[(String, String, String)] = []
+  let set_idx_by_path : Map[String, Int] = Map::new()
+  let already_satisfied_sets : Array[(String, Int64, String, String)] = []
+  let already_satisfied_paths : Map[String, Bool] = Map::new()
+  let commit_verified_dirs : Map[String, Int] = Map::new()
+  for li in 0..<parsed_plan_objs.length() {
+    let pj = parsed_plan_objs[li]
+    match base_codec::json_get(pj, "remove") {
+      Some(base_codec::Json::Arr(rems)) => {
+        for ri in 0..<rems.length() {
+          match rems[ri] {
+            base_codec::Json::Str(rel) => {
+              let abs_rem = match safe_mirror_leaf_path_cached(fs, mirror_dir, rel, commit_verified_dirs) {
+                Ok(p) => p
+                Err(e) => return Err((e, evicted[0]))
+              }
+              if !base_map.contains(rel) {
+                continue
+              }
+              match (fs.lstat)(abs_rem) {
+                Some(rst) if rst.is_dir() => {
+                  return Err(("sync conflict at " + rel + ": a remote directory exists at target path", evicted[0]))
+                }
+                _ => ()
+              }
+              if current_map.contains(rel) && !same_hash_mode(entry_hash_mode(base_map.get(rel)), entry_hash_mode(current_map.get(rel))) {
+                return Err(("sync conflict at " + rel + ": the remote file changed before removal", evicted[0]))
+              }
+              if !seen_removes.contains(rel) {
+                seen_removes.set(rel, true)
+                safe_removes.push(rel)
+              }
+            }
+            _ => return Err(("invalid remove entry", evicted[0]))
+          }
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(pj, "set") {
+      Some(base_codec::Json::Arr(sets)) => {
+        for si in 0..<sets.length() {
+          match sets[si] {
+            base_codec::Json::Arr(tuple) => {
+              if tuple.length() < 3 {
+                return Err(("invalid set tuple", evicted[0]))
+              }
+              let rel = match tuple[0] {
+                base_codec::Json::Str(s) => s
+                _ => return Err(("invalid set path", evicted[0]))
+              }
+              let hash = match tuple[1] {
+                base_codec::Json::Str(s) => s
+                _ => return Err(("invalid set hash", evicted[0]))
+              }
+              let mode_s = match tuple[2] {
+                base_codec::Json::Str(s) => s
+                _ => return Err(("invalid set mode", evicted[0]))
+              }
+              if !is_hex40(hash) {
+                return Err(("invalid blob hash in plan", evicted[0]))
+              }
+              if mode_s != station_jobs::DIRSYNC_FILE_MODE && mode_s != station_jobs::DIRSYNC_EXEC_MODE && mode_s != DIRSYNC_LINK_MODE {
+                return Err(("unsupported mode in sync plan: " + mode_s, evicted[0]))
+              }
+              // Allow leaf to be an existing symlink (for atomic replacement), while rejecting any parent symlink or traversal.
+              match safe_mirror_leaf_path_cached(fs, mirror_dir, rel, commit_verified_dirs) {
+                Ok(_) => ()
+                Err(e) => return Err((e, evicted[0]))
+              }
+              let before_hm = entry_hash_mode(base_map.get(rel))
+              // For paths NOT in `base_map`, inspect disk directly so untracked remote artifacts are NEVER silently overwritten!
+              let current_hm : Option[(String, String)] = if base_map.contains(rel) {
+                entry_hash_mode(current_map.get(rel))
+              } else {
+                match inspect_single_mirror_path(fs, hooks, mirror_dir, rel, verified_dirs=Some(commit_verified_dirs)) {
+                  Ok(cur_opt) => cur_opt
+                  Err(e) => return Err((e, evicted[0]))
+                }
+              }
+              let wanted_hm = Some((hash, mode_s))
+              // If disk already holds the exact verified content hash + mode (e.g. previous attempt's
+              // zero-copy rename succeeded before manifest write failed), skip rewriting and record
+              // into `already_satisfied_sets` so retry converges without needing consumed `blobs/<hash>`!
+              if same_hash_mode(current_hm, wanted_hm) {
+                if !same_hash_mode(before_hm, wanted_hm) && !already_satisfied_paths.contains(rel) {
+                  let cur_sz = match safe_mirror_leaf_path_cached(fs, mirror_dir, rel, commit_verified_dirs) {
+                    Ok(abs) => match (fs.lstat)(abs) { Some(st) => st.size; None => 0L }
+                    Err(_) => 0L
+                  }
+                  already_satisfied_paths.set(rel, true)
+                  already_satisfied_sets.push((rel, cur_sz, hash, mode_s))
+                }
+                continue
+              }
+              if same_hash_mode(before_hm, wanted_hm) && !same_hash_mode(before_hm, current_hm) {
+                continue
+              }
+              if !same_hash_mode(before_hm, current_hm) && !same_hash_mode(current_hm, wanted_hm) {
+                return Err(("sync conflict at " + rel + ": source and remote both changed; preserve the remote result and reconcile the files", evicted[0]))
+              }
+              match set_idx_by_path.get(rel) {
+                Some(idx) => safe_sets[idx] = (rel, hash, mode_s)
+                None => {
+                  set_idx_by_path.set(rel, safe_sets.length())
+                  safe_sets.push((rel, hash, mode_s))
+                }
+              }
+            }
+            _ => return Err(("invalid set entry", evicted[0]))
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let stage_dir = nodepath::join(fs.sep, [sync_dir, "stage"])
+  let mut stage_dir_ready = false
+  // Count remaining `blobs/<hash>` references so the final (or sole) consumer moves in O(1) via zero-copy `rename`,
+  // while earlier consumers of a multi-target blob copy into private `stage/c_<i>.tmp`!
+  let blob_remaining : Map[String, Int] = Map::new()
+  // Each item: `(rel, plan_kind, src_ref, src_sz, fmode, hash, mode_s, symlink_target_opt)`.
+  // `plan_kind`: 0 = symlink, 2 = verified `blobs/<hash>` (zero-copy rename on last ref, copy before), 3 = staged `by_hash` rename.
+  let staged_items : Array[(String, Int, String, Int64, Int, String, String, Option[String])] = []
+  let set_paths : Map[String, Bool] = Map::new()
+  for ai in 0..<already_satisfied_sets.length() {
+    let (arel, _, _, _) = already_satisfied_sets[ai]
+    set_paths.set(arel, true)
+  }
+  for si in 0..<safe_sets.length() {
+    let (srel, _, _) = safe_sets[si]
+    set_paths.set(srel, true)
+  }
+  for si in 0..<safe_sets.length() {
+    let (rel, hash, mode_s) = safe_sets[si]
+    let blob_path = nodepath::join(fs.sep, [blobs_dir, hash])
+    if mode_s == DIRSYNC_LINK_MODE {
+      let target_str : String = match (fs.lstat)(blob_path) {
+        Some(bst) => {
+          if !bst.is_file() || bst.is_symlink() {
+            return Err(("invalid symlink blob for " + rel, evicted[0]))
+          }
+          if bst.size > SYNC_MAX_SYMLINK_BYTES {
+            return Err(("symlink target exceeds 4 KiB limit: " + rel, evicted[0]))
+          }
+          match (fs.read_bytes)(blob_path) {
+            Some(b) => bytes_to_str_helper(b)
+            None => return Err(("failed to read symlink blob for " + rel, evicted[0]))
+          }
+        }
+        None => match by_hash.get(hash) {
+          Some((src_rel, _, src_mode)) if src_mode == DIRSYNC_LINK_MODE => {
+            let src_abs = nodepath::join(fs.sep, [mirror_dir, src_rel])
+            match (fs.readlink)(src_abs) {
+              Some(t) => t
+              None => return Err(("the symlink target of " + rel + " was not sent", evicted[0]))
+            }
+          }
+          _ => return Err(("the symlink target of " + rel + " was not sent", evicted[0]))
+        }
+      }
+      if target_str.to_bytes().length().to_int64() > SYNC_MAX_SYMLINK_BYTES {
+        return Err(("symlink target exceeds 4 KiB limit: " + rel, evicted[0]))
+      }
+      if text_blob_sha1(target_str) != hash {
+        return Err(("symlink target hash mismatch for " + rel, evicted[0]))
+      }
+      if !link_inside(rel, target_str) {
+        return Err(("symlink target escapes mirror root: " + rel, evicted[0]))
+      }
+      staged_items.push((rel, 0, "", target_str.to_bytes().length().to_int64(), 420, hash, mode_s, Some(target_str)))
+      set_paths.set(rel, true)
+      continue
+    }
+    let fmode = if mode_s == station_jobs::DIRSYNC_EXEC_MODE { 493 } else { 420 }
+    match (fs.lstat)(blob_path) {
+      Some(bst) => {
+        if !bst.is_file() || bst.is_symlink() || bst.size > station_jobs::REMOTE_MAX_FILE {
+          return Err(("invalid staged blob for " + rel, evicted[0]))
+        }
+        let prev_c = match blob_remaining.get(hash) { Some(c) => c; None => 0 }
+        blob_remaining.set(hash, prev_c + 1)
+        staged_items.push((rel, 2, hash, bst.size, fmode, hash, mode_s, None))
+      }
+      None => match by_hash.get(hash) {
+        Some((src_rel, existing_sz, src_mode)) if src_mode != DIRSYNC_LINK_MODE => {
+          match stream_file_blob_id(fs, hooks, mirror_dir, src_rel, existing_sz) {
+            Ok(got_h) => if got_h != hash { return Err(("reused blob hash mismatch for " + rel, evicted[0])) }
+            Err(e) => return Err((e, evicted[0]))
+          }
+          if set_paths.contains(src_rel) {
+            // `src_rel` will be overwritten by another `safe_set` in this commit: preserve its
+            // content into private `blobs/<hash>` BEFORE any overwrite so retries never lose it!
+            let _ = (fs.mkdir_p)(blobs_dir)
+            let part_rel = hash + ".part"
+            match stream_copy_file(fs, hooks, mirror_dir, src_rel, blobs_dir, part_rel, existing_sz, 384) {
+              Ok(_) => {
+                let part_abs = nodepath::join(fs.sep, [blobs_dir, part_rel])
+                match stream_file_blob_id(fs, hooks, blobs_dir, part_rel, existing_sz) {
+                  Ok(copied_h) if copied_h == hash => ()
+                  _ => {
+                    let _ = (fs.remove_file)(part_abs)
+                    return Err(("copied reused blob hash mismatch for " + rel, evicted[0]))
+                  }
+                }
+                if !(fs.rename)(part_abs, blob_path) {
+                  let _ = (fs.remove_file)(part_abs)
+                  return Err(("failed to preserve reused source blob for " + rel, evicted[0]))
+                }
+                let prev_c = match blob_remaining.get(hash) { Some(c) => c; None => 0 }
+                blob_remaining.set(hash, prev_c + 1)
+                staged_items.push((rel, 2, hash, existing_sz, fmode, hash, mode_s, None))
+              }
+              Err(e) => return Err((e, evicted[0]))
+            }
+          } else {
+            if !stage_dir_ready {
+              if !(fs.mkdir_p)(stage_dir) {
+                return Err(("failed to create sync stage directory", evicted[0]))
+              }
+              stage_dir_ready = true
+            }
+            let stage_name = "s_" + si.to_string()
+            match stream_copy_file(fs, hooks, mirror_dir, src_rel, stage_dir, stage_name, existing_sz, 384) {
+              Ok(_) => {
+                let stage_abs = nodepath::join(fs.sep, [stage_dir, stage_name])
+                match stream_file_blob_id(fs, hooks, stage_dir, stage_name, existing_sz) {
+                  Ok(copied_h) if copied_h == hash => ()
+                  _ => {
+                    let _ = (fs.remove_file)(stage_abs)
+                    return Err(("copied reused blob hash mismatch for " + rel, evicted[0]))
+                  }
+                }
+                staged_items.push((rel, 3, stage_abs, existing_sz, fmode, hash, mode_s, None))
+              }
+              Err(e) => return Err((e, evicted[0]))
+            }
+          }
+        }
+        _ => return Err(("the content of " + rel + " was not sent", evicted[0]))
+      }
+    }
+    set_paths.set(rel, true)
+  }
+  // Pre-flight 100k manifest cap BEFORE modifying any files in `mirror_dir`.
+  let mut projected_count = base_map.length()
+  for ri in 0..<safe_removes.length() {
+    let rel = safe_removes[ri]
+    if !set_paths.contains(rel) && base_map.contains(rel) {
+      projected_count = projected_count - 1
+    }
+  }
+  for si in 0..<staged_items.length() {
+    let (rel, _, _, _, _, _, _, _) = staged_items[si]
+    if !base_map.contains(rel) {
+      projected_count = projected_count + 1
+    }
+  }
+  if projected_count > SYNC_MAX_TRACKED_FILES {
+    return Err(("mirror exceeds maximum tracked file limit (" + SYNC_MAX_TRACKED_FILES.to_string() + ")", evicted[0]))
+  }
+  let applied_removes : Array[String] = []
+  let applied_sets : Array[(String, Int64, String, String)] = []
+  for ai in 0..<already_satisfied_sets.length() {
+    applied_sets.push(already_satisfied_sets[ai])
+  }
+  let persist_manifest_subset = fn(ver : Int, update_base : Bool) -> Bool {
+    let next_files : Map[String, base_codec::Json] = Map::new()
+    let bks = base_map.keys()
+    for bi in 0..<bks.length() {
+      match base_map.get(bks[bi]) {
+        Some(v) => next_files.set(bks[bi], v)
+        None => ()
+      }
+    }
+    for ri in 0..<applied_removes.length() {
+      next_files.remove(applied_removes[ri])
+    }
+    for si in 0..<applied_sets.length() {
+      let (rel, src_sz, hash, mode_s) = applied_sets[si]
+      let abs = nodepath::join(fs.sep, [mirror_dir, rel])
+      let (mtime, ino) = match (fs.lstat)(abs) {
+        Some(st) => (st.mtime_ms, st.ino)
+        None => (now_ms, 0L)
+      }
+      next_files.set(
+        rel,
+        base_codec::json_arr([
+          base_codec::json_str(hash),
+          base_codec::json_str(mode_s),
+          base_codec::json_int64(src_sz),
+          base_codec::json_int64(mtime),
+          base_codec::json_int64(ino),
+          base_codec::json_int64(mtime),
+        ]),
+      )
+    }
+    // dir_label passed in
+    let m_fields : Array[(String, base_codec::Json)] = [
+      ("dir", base_codec::json_str(dir_label)),
+      ("name", base_codec::json_str(mname)),
+      ("version", base_codec::json_int(ver)),
+      ("files", files_map_to_json_obj(next_files)),
+    ]
+    match base_codec::json_get(req, "submodules") {
+      Some(base_codec::Json::Arr(subs)) => m_fields.push(("submodules", base_codec::json_arr(subs)))
+      _ => ()
+    }
+    let m_json = base_codec::json_stringify(base_codec::json_obj(m_fields))
+    let m_tmp = manifest_path + ".tmp"
+    let ok = (fs.write_file_mode)(m_tmp, m_json.to_bytes(), 384, false)
+    && (fs.rename)(m_tmp, manifest_path)
+    if !ok {
+      let _ = (fs.remove_file)(m_tmp)
+      return false
+    }
+    if update_base {
+      evicted[0] = true
+      let b_tmp = base_path + ".tmp"
+      let bok = (fs.write_file_mode)(b_tmp, base_codec::json_stringify(files_map_to_json_obj(next_files)).to_bytes(), 384, false)
+      && (fs.rename)(b_tmp, base_path)
+      if !bok {
+        let _ = (fs.remove_file)(b_tmp)
+        return false
+      }
+    }
+    true
+  }
+  let fail_after_partial = fn(msg : String) -> Result[(Bool, Int, Int, Int, Bool), (String, Bool)] {
+    if applied_removes.length() > 0 || applied_sets.length() > 0 {
+      if !persist_manifest_subset(prev_ver, true) {
+        return Err((msg + "; also failed to persist partial manifest checkpoint", evicted[0]))
+      }
+    }
+    Err((msg, evicted[0]))
+  }
+  let is_posix = fs.sep != "\\"
+  // Execute ALL `safe_set` writes BEFORE `safe_remove` deletions so if a `by_hash` reuse fails
+  // mid-apply, the source file in `mirror_dir` has not been removed yet and retries converge 100%!
+  let mut written = 0
+  for si in 0..<staged_items.length() {
+    let (rel, plan_kind, src_ref, src_sz, fmode, hash, mode_s, link_opt) = staged_items[si]
+    let dst_abs = match safe_mirror_leaf_path(fs, mirror_dir, rel, true) {
+      Ok(p) => p
+      Err(e) => return fail_after_partial(e)
+    }
+    if plan_kind == 0 {
+      if !stage_dir_ready {
+        if !(fs.mkdir_p)(stage_dir) {
+          return fail_after_partial("failed to create sync stage directory")
+        }
+        stage_dir_ready = true
+      }
+      let tmp_abs = nodepath::join(fs.sep, [stage_dir, "l_" + si.to_string() + ".tmp"])
+      let target_str = match link_opt { Some(t) => t; None => "" }
+      let ok = match symlink_fn {
+        Some(f) => {
+          let _ = (fs.remove_file)(tmp_abs)
+          if f(target_str, tmp_abs) {
+            if (fs.rename)(tmp_abs, dst_abs) {
+              true
+            } else {
+              let _ = (fs.remove_file)(tmp_abs)
+              false
+            }
+          } else {
+            false
+          }
+        }
+        None => return fail_after_partial("symlink creation not wired")
+      }
+      if !ok {
+        return fail_after_partial("failed to atomically replace symlink: " + rel)
+      }
+      written = written + 1
+      applied_sets.push((rel, src_sz, hash, mode_s))
+    } else if plan_kind == 3 {
+      if is_posix {
+        let _ = (fs.chmod)(src_ref, fmode)
+      }
+      if !(fs.rename)(src_ref, dst_abs) {
+        return fail_after_partial("failed to atomically replace " + rel)
+      }
+      written = written + 1
+      applied_sets.push((rel, src_sz, hash, mode_s))
+    } else {
+      let rem = match blob_remaining.get(hash) { Some(c) => c; None => 1 }
+      blob_remaining.set(hash, if rem > 0 { rem - 1 } else { 0 })
+      if rem <= 1 {
+        // Zero-copy O(1) atomic rename for single-use (or final remaining) verified blob!
+        let blob_abs = nodepath::join(fs.sep, [blobs_dir, src_ref])
+        if is_posix {
+          let _ = (fs.chmod)(blob_abs, fmode)
+        }
+        if !(fs.rename)(blob_abs, dst_abs) {
+          return fail_after_partial("failed to atomically replace " + rel)
+        }
+        written = written + 1
+        applied_sets.push((rel, src_sz, hash, mode_s))
+      } else {
+        // Earlier uses of a multi-target blob copy into private `stage/c_<i>.tmp`, chmod, then atomic rename.
+        if !stage_dir_ready {
+          if !(fs.mkdir_p)(stage_dir) {
+            return fail_after_partial("failed to create sync stage directory")
+          }
+          stage_dir_ready = true
+        }
+        let tmp_name = "c_" + si.to_string() + ".tmp"
+        let tmp_abs = nodepath::join(fs.sep, [stage_dir, tmp_name])
+        match stream_copy_file(fs, hooks, blobs_dir, src_ref, stage_dir, tmp_name, src_sz, fmode) {
+          Ok(_) => {
+            if is_posix {
+              let _ = (fs.chmod)(tmp_abs, fmode)
+            }
+            if !(fs.rename)(tmp_abs, dst_abs) {
+              let _ = (fs.remove_file)(tmp_abs)
+              return fail_after_partial("failed to atomically replace " + rel)
+            }
+            written = written + 1
+            applied_sets.push((rel, src_sz, hash, mode_s))
+          }
+          Err(e) => return fail_after_partial(e)
+        }
+      }
+    }
+  }
+  let mut removed = 0
+  // Track ALL paths committed in `applied_sets` (both `120000` symlinks and regular files)
+  // plus case-folded aliases of ALL surviving manifest paths (`(base_map \ removing) ∪ applied_sets`)
+  // for keys touched by `safe_removes`, so the remove phase:
+  // 1. skips `remove d/x` ONLY when a strict ancestor `d` was committed as a non-dir entry
+  //    (symlink or regular file) in this commit (never swallowing mirror-root loss or external attacks),
+  // 2. skips unlinking `Foo` on case-insensitive FS (APFS/Windows) when ANY surviving path (`foo` —
+  //    whether newly set OR already checkpointed in `base_map` on retry / fresh `sync.begin`)
+  //    resolves to the same physical `(dev, ino)` inode (`ino != 0`).
+  // Note: Unicode NFC/NFD-only APFS renames are not folded by `jscase::lower` and remain separate.
+  let committed_set_paths : Map[String, Bool] = Map::new()
+  for ai in 0..<applied_sets.length() {
+    let (srel, _, _, _) = applied_sets[ai]
+    committed_set_paths.set(srel, true)
+  }
+  let removing_raw : Map[String, Bool] = Map::new()
+  let removing_folded : Map[String, Bool] = Map::new()
+  for ri in 0..<safe_removes.length() {
+    let rel = safe_removes[ri]
+    if !set_paths.contains(rel) {
+      removing_raw.set(rel, true)
+      removing_folded.set(jscase::lower(rel), true)
+    }
+  }
+  let retained_by_folded : Map[String, Array[String]] = Map::new()
+  if removing_folded.length() > 0 {
+    let seen_retained : Map[String, Bool] = Map::new()
+    let bks_ret = base_map.keys()
+    for bi in 0..<bks_ret.length() {
+      let k = bks_ret[bi]
+      if !removing_raw.contains(k) {
+        let fk = jscase::lower(k)
+        if removing_folded.contains(fk) {
+          seen_retained.set(k, true)
+          match retained_by_folded.get(fk) {
+            Some(arr) => arr.push(k)
+            None => retained_by_folded.set(fk, [k])
+          }
+        }
+      }
+    }
+    for ai in 0..<applied_sets.length() {
+      let (srel, _, _, _) = applied_sets[ai]
+      if !seen_retained.contains(srel) {
+        let fk = jscase::lower(srel)
+        if removing_folded.contains(fk) {
+          seen_retained.set(srel, true)
+          match retained_by_folded.get(fk) {
+            Some(arr) => arr.push(srel)
+            None => retained_by_folded.set(fk, [srel])
+          }
+        }
+      }
+    }
+  }
+  let has_committed_set_ancestor = fn(rel : String) -> Bool {
+    let mut cur = nodepath::dirname("/", rel)
+    while cur.length() > 0 && cur != "." && cur != "/" {
+      if committed_set_paths.contains(cur) {
+        return true
+      }
+      let next = nodepath::dirname("/", cur)
+      if next == cur {
+        break
+      }
+      cur = next
+    }
+    false
+  }
+  for ri in 0..<safe_removes.length() {
+    let rel = safe_removes[ri]
+    if set_paths.contains(rel) {
+      continue
+    }
+    // Re-validate ancestor directories uncached AFTER the `set` phase so a newly-created
+    // symlink or regular file replacing `d` (e.g. `set d -> symlink e` or `set d (100644)` +
+    // `remove d/x`) never follows symlinks or deadlocks.
+    let abs = match safe_mirror_leaf_path(fs, mirror_dir, rel, false) {
+      Ok(p) => p
+      Err(e) => {
+        let replaced_ancestor_err = e == "file path contains a symbolic link" || e == "parent path is not a directory: " + rel
+        if replaced_ancestor_err && has_committed_set_ancestor(rel) {
+          applied_removes.push(rel)
+          continue
+        }
+        return fail_after_partial("failed to remove " + rel + ": " + e)
+      }
+    }
+    // Distinguish ENOENT/ENOTDIR (`-2`) from EACCES/EIO via `lstat_err` so permission errors
+    // never silently drop still-existing files from the manifest.
+    let rem_stat_opt : Option[station_jobs::FsStat] = match fs.lstat_err {
+      Some(f) => match f(abs) {
+        Ok(st) => Some(st)
+        Err(-2) => None
+        Err(code) => {
+          return fail_after_partial("failed to stat " + rel + " before removal (err " + code.to_string() + ")")
+        }
+      }
+      None => (fs.lstat)(abs)
+    }
+    match rem_stat_opt {
+      None => applied_removes.push(rel)
+      Some(rem_st) => {
+        let mut same_inode_set_alias = false
+        if rem_st.ino != 0L {
+          match retained_by_folded.get(jscase::lower(rel)) {
+            Some(cands) => {
+              for ci in 0..<cands.length() {
+                let srel = cands[ci]
+                match safe_mirror_leaf_path(fs, mirror_dir, srel, false) {
+                  Ok(sabs) => {
+                    let cand_st_opt : Option[station_jobs::FsStat] = match fs.lstat_err {
+                      Some(f) => match f(sabs) {
+                        Ok(sst) => Some(sst)
+                        Err(-2) => None
+                        Err(code) => {
+                          return fail_after_partial("failed to stat alias candidate " + srel + " before removing " + rel + " (err " + code.to_string() + ")")
+                        }
+                      }
+                      None => (fs.lstat)(sabs)
+                    }
+                    match cand_st_opt {
+                      Some(sst) if sst.dev == rem_st.dev && sst.ino == rem_st.ino => {
+                        same_inode_set_alias = true
+                        break
+                      }
+                      _ => ()
+                    }
+                  }
+                  Err(_) => ()
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        if same_inode_set_alias {
+          applied_removes.push(rel)
+        } else if (fs.remove_file)(abs) {
+          removed = removed + 1
+          applied_removes.push(rel)
+        } else {
+          return fail_after_partial("failed to remove " + rel)
+        }
+      }
+    }
+  }
+  let new_ver = prev_ver + 1
+  if !persist_manifest_subset(new_ver, false) {
+    return Err(("failed to persist mirror manifest", evicted[0]))
+  }
+  let _ = (fs.remove_dir_all)(sync_dir)
+  Ok((true, written, removed, new_ver, evicted[0]))
 }
 
 /// Active streaming `file.put` state with atomic temp file staging + abort cleanup + EOF re-auth context.
@@ -1398,63 +2305,28 @@ pub fn dispatch_whole_peer_task_rpc(
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      let _ = (remote.fs.mkdir_p)(mirror_dir)
-      let _ = (remote.fs.mkdir_p)(manifests_dir)
-      let mut prev_version = 0
-      let mut base_map : Map[String, base_codec::Json] = Map::new()
-      match (remote.fs.read_file)(manifest_path) {
-        Some(mraw) => match base_codec::json_parse(mraw) {
-          base_codec::JsonParseResult::Ok(mj) => {
-            prev_version = json_int_field(mj, "version", fallback=0)
-            match base_codec::json_get(mj, "files") {
-              Some(fv) => base_map = parse_files_map_from_json(fv)
-              None => match base_codec::json_get(mj, "entries") {
-                Some(ev) => base_map = parse_files_map_from_json(ev)
-                None => ()
-              }
-            }
-          }
-          _ => ()
-        }
-        None => ()
-      }
-      // Manifest-driven O(tracked) scan with `(size, mtime, ino)` cache hits (zero full-tree crawl).
-      let actual_map = match scan_tracked_files_map(remote.fs, hooks, mirror_dir, base_map) {
-        Ok(m) => m
+      let sid = station_jobs::remote_task_id(ws, peer, session, rec.key + ":" + now_ms.to_string())
+      remote.evict_sync_entries_cache(sync_dir)
+      let (prev_version, actual_entries, base_entries) = match sync_begin_disk_exec(
+        remote.fs,
+        hooks,
+        mirror_dir,
+        manifests_dir,
+        manifest_path,
+        sync_dir,
+        blobs_dir,
+        actual_path,
+        base_path,
+        plan_path,
+        state_path,
+        rec.key,
+        sid,
+      ) {
+        Ok(res) => res
         Err(e) => {
           remote.invalidate_mirror_sync(rec.room_id, mname)
           return Err(e)
         }
-      }
-      let sid = station_jobs::remote_task_id(ws, peer, session, rec.key + ":" + now_ms.to_string())
-      remote.evict_sync_entries_cache(sync_dir)
-      let _ = (remote.fs.remove_dir_all)(sync_dir)
-      if !(remote.fs.mkdir_p)(blobs_dir) {
-        remote.invalidate_mirror_sync(rec.room_id, mname)
-        return Err("failed to create sync staging directory")
-      }
-      let (actual_obj, actual_entries) = files_map_to_json_and_entries(actual_map)
-      let (base_obj, base_entries) = files_map_to_json_and_entries(base_map)
-      if !(remote.fs.write_file_mode)(actual_path, base_codec::json_stringify(actual_obj).to_bytes(), 384, false) {
-        remote.invalidate_mirror_sync(rec.room_id, mname)
-        return Err("failed to write sync actual.json")
-      }
-      if !(remote.fs.write_file_mode)(base_path, base_codec::json_stringify(base_obj).to_bytes(), 384, false) {
-        remote.invalidate_mirror_sync(rec.room_id, mname)
-        return Err("failed to write sync base.json")
-      }
-      if !(remote.fs.write_file_mode)(plan_path, Bytes::new(0), 384, false) {
-        remote.invalidate_mirror_sync(rec.room_id, mname)
-        return Err("failed to write sync plan.jsonl")
-      }
-      let st_json = base_codec::json_stringify(base_codec::json_obj([
-        ("id", base_codec::json_str(sid)),
-        ("key", base_codec::json_str(rec.key)),
-        ("version", base_codec::json_int(prev_version)),
-      ]))
-      if !(remote.fs.write_file_mode)(state_path, st_json.to_bytes(), 384, false) {
-        remote.invalidate_mirror_sync(rec.room_id, mname)
-        return Err("failed to write sync state.json")
       }
       remote.put_sync_entries_cache(sync_dir, sid, "actual", actual_entries)
       remote.put_sync_entries_cache(sync_dir, sid, "base", base_entries)
@@ -1495,56 +2367,9 @@ pub fn dispatch_whole_peer_task_rpc(
       ])))
     }
     if method == "sync.put" {
-      let pieces_arr = match base_codec::json_get(req, "pieces") {
-        Some(base_codec::Json::Arr(a)) => a
-        _ => match base_codec::json_get(req, "blobs") {
-          Some(base_codec::Json::Arr(a)) => a
-          _ => return Err("pieces array is required")
-        }
-      }
-      if pieces_arr.length() > SYNC_MAX_PIECES {
-        return Err("too many pieces in one sync.put request")
-      }
-      // Validate ALL piece tuples up front (hash, u64 integer bounds, offset + length <= size <= 1 GiB).
-      let parsed_pieces : Array[(String, Int64, Int64, Int)] = []
-      let mut total_expected = 0
-      for i in 0..<pieces_arr.length() {
-        match pieces_arr[i] {
-          base_codec::Json::Arr(tuple) => {
-            if tuple.length() < 4 {
-              return Err("invalid piece tuple")
-            }
-            let hash = match tuple[0] {
-              base_codec::Json::Str(s) => s
-              _ => return Err("invalid blob hash")
-            }
-            if !is_hex40(hash) {
-              return Err("invalid blob hash: " + hash)
-            }
-            let size = match require_u64_json(tuple[1], "blob size") {
-              Ok(v) => v
-              Err(e) => return Err(e)
-            }
-            let offset = match require_u64_json(tuple[2], "blob offset") {
-              Ok(v) => v
-              Err(e) => return Err(e)
-            }
-            let plen64 = match require_u64_json(tuple[3], "piece length") {
-              Ok(v) => v
-              Err(e) => return Err(e)
-            }
-            if size > station_jobs::REMOTE_MAX_FILE || offset > size || plen64 > size - offset {
-              return Err("bad piece bounds")
-            }
-            if plen64 > (station_jobs::DIRSYNC_RAW_MAX - total_expected).to_int64() {
-              return Err("sync.put payload exceeds 16 MiB limit")
-            }
-            let plen = plen64.to_int()
-            total_expected = total_expected + plen
-            parsed_pieces.push((hash, size, offset, plen))
-          }
-          _ => return Err("invalid piece entry")
-        }
+      let (parsed_pieces, total_expected) = match sync_put_validate_pieces(req) {
+        Ok(p) => p
+        Err(e) => return Err(e)
       }
       let raw_data : Bytes = match binary_tail {
         Some(b) => b
@@ -1556,766 +2381,67 @@ pub fn dispatch_whole_peer_task_rpc(
           }
         }
       }
-      if raw_data.length() > station_jobs::DIRSYNC_RAW_MAX {
-        return Err("sync.put payload exceeds 16 MiB limit")
+      let n_pieces = match sync_put_disk_exec(remote.fs, hooks, blobs_dir, parsed_pieces, total_expected, raw_data) {
+        Ok(n) => n
+        Err(e) => return Err(e)
       }
-      if raw_data.length() != total_expected {
-        return Err("pieces do not match their data")
-      }
-      let _ = (remote.fs.mkdir_p)(blobs_dir)
-      let mut at = 0
-      for i in 0..<parsed_pieces.length() {
-        let (hash, size, offset, plen) = parsed_pieces[i]
-        let piece = slice_bytes_helper(raw_data, at, at + plen)
-        at = at + plen
-        let done_path = nodepath::join(remote.fs.sep, [blobs_dir, hash])
-        if (remote.fs.lstat)(done_path) is Some(_) {
-          continue
-        }
-        let part_rel = hash + ".part"
-        let part_path = nodepath::join(remote.fs.sep, [blobs_dir, part_rel])
-        let has = match (remote.fs.lstat)(part_path) {
-          Some(st) => st.size
-          None => 0L
-        }
-        let end_off = offset + plen.to_int64()
-        if end_off <= has && !(offset == 0L && has == 0L) {
-          continue
-        }
-        if offset != has {
-          return Err("a content's pieces came out of order")
-        }
-        match safe_write_under(remote.fs, hooks, blobs_dir, part_rel, piece, offset, 384, false) {
+      return Ok(reply_json(base_codec::json_obj([("pieces", base_codec::json_int(n_pieces))])))
+    }
+    if method == "sync.commit" {
+      let is_final = json_bool_field(req, "final", fallback=true)
+      if is_final {
+        match station_whole::refuse_mirror_busy(remote, ws, peer, session, rec.key, mname) {
           Ok(_) => ()
           Err(e) => return Err(e)
         }
-        if end_off == size {
-          match stream_file_blob_id(remote.fs, hooks, blobs_dir, part_rel, size) {
-            Ok(got_hash) => {
-              if got_hash != hash {
-                let _ = (remote.fs.remove_file)(part_path)
-                return Err("a content sent does not match its id")
-              }
-            }
-            Err(_) => {
-              let _ = (remote.fs.remove_file)(part_path)
-              return Err("cannot verify staged blob on the target")
-            }
+      }
+      let dir_label = match rec.dir_source { Some(d) => d; None => mname }
+      match sync_commit_disk_exec(
+        remote.fs,
+        hooks,
+        symlink_fn,
+        mirror_dir,
+        manifest_path,
+        sync_dir,
+        blobs_dir,
+        base_path,
+        plan_path,
+        dir_label,
+        mname,
+        prev_ver,
+        req,
+        now_ms,
+      ) {
+        Ok((did_final, written, removed, new_ver, evict_cache)) => {
+          if evict_cache {
+            remote.evict_sync_entries_cache(sync_dir)
           }
-          if !(remote.fs.rename)(part_path, done_path) {
-            let _ = (remote.fs.remove_file)(part_path)
-            return Err("failed to finalize staged blob")
+          if !did_final {
+            return Ok(reply_json(base_codec::json_obj([
+              ("key", base_codec::json_str(rec.key)),
+              ("planned", base_codec::json_bool(true)),
+            ])))
           }
+          match remote.mark_task_synced(rec) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+          remote.end_mirror_sync(rec, now_ms)
+          return Ok(reply_json(base_codec::json_obj([
+            ("key", base_codec::json_str(rec.key)),
+            ("synced", base_codec::json_bool(true)),
+            ("written", base_codec::json_int(written)),
+            ("removed", base_codec::json_int(removed)),
+            ("version", base_codec::json_int(new_ver)),
+          ])))
+        }
+        Err((msg, evict_cache)) => {
+          if evict_cache {
+            remote.evict_sync_entries_cache(sync_dir)
+          }
+          return Err(msg)
         }
       }
-      return Ok(reply_json(base_codec::json_obj([("pieces", base_codec::json_int(parsed_pieces.length()))])))
-    }
-    if method == "sync.commit" {
-      let set_arr = match base_codec::json_get(req, "set") {
-        Some(base_codec::Json::Arr(a)) => a
-        _ => []
-      }
-      let rem_arr = match base_codec::json_get(req, "remove") {
-        Some(base_codec::Json::Arr(a)) => a
-        _ => []
-      }
-      let part_line = base_codec::json_stringify(base_codec::json_obj([
-        ("set", base_codec::json_arr(set_arr)),
-        ("remove", base_codec::json_arr(rem_arr)),
-      ])) + "\n"
-      let existing_plan = match (remote.fs.read_file)(plan_path) {
-        Some(s) => s
-        None => ""
-      }
-      if !existing_plan.ends_with(part_line) {
-        if !(remote.fs.write_file_mode)(plan_path, part_line.to_bytes(), 384, true) {
-          return Err("failed to append sync plan")
-        }
-      }
-      let is_final = json_bool_field(req, "final", fallback=true)
-      if !is_final {
-        return Ok(reply_json(base_codec::json_obj([
-          ("key", base_codec::json_str(rec.key)),
-          ("planned", base_codec::json_bool(true)),
-        ])))
-      }
-      match station_whole::refuse_mirror_busy(remote, ws, peer, session, rec.key, mname) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      let plan_raw = match (remote.fs.read_file)(plan_path) {
-        Some(s) => s
-        None => return Err("failed to read sync plan")
-      }
-      let plan_lines = plan_raw.split("\n")
-      let base_map : Map[String, base_codec::Json] = match (remote.fs.read_file)(base_path) {
-        Some(braw) => match base_codec::json_parse(braw) {
-          base_codec::JsonParseResult::Ok(bj) => match bj {
-            base_codec::Json::Obj(_) | base_codec::Json::Arr(_) => parse_files_map_from_json(bj)
-            _ => return Err("corrupt sync base manifest")
-          }
-          _ => return Err("corrupt sync base manifest")
-        }
-        None => return Err("failed to read sync base manifest")
-      }
-      // Collect all paths touched by `set` / `remove` in the plan so `scan_tracked_files_map`
-      // bypasses `(size, mtime, ino)` stat cache and re-hashes their actual on-disk bytes!
-      let verify_paths : Map[String, Bool] = Map::new()
-      let parsed_plan_objs : Array[base_codec::Json] = []
-      for li in 0..<plan_lines.length() {
-        let ln = plan_lines[li]
-        if ln.length() == 0 {
-          continue
-        }
-        let pj = match base_codec::json_parse(ln) {
-          base_codec::JsonParseResult::Ok(j) => j
-          _ => return Err("corrupt sync plan")
-        }
-        parsed_plan_objs.push(pj)
-        match base_codec::json_get(pj, "remove") {
-          Some(base_codec::Json::Arr(rems)) => {
-            for ri in 0..<rems.length() {
-              match rems[ri] {
-                base_codec::Json::Str(rel) => verify_paths.set(rel, true)
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-        match base_codec::json_get(pj, "set") {
-          Some(base_codec::Json::Arr(sets)) => {
-            for si in 0..<sets.length() {
-              match sets[si] {
-                base_codec::Json::Arr(tuple) if tuple.length() >= 1 => {
-                  match tuple[0] {
-                    base_codec::Json::Str(rel) => verify_paths.set(rel, true)
-                    _ => ()
-                  }
-                }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-      let current_map = match scan_tracked_files_map(remote.fs, hooks, mirror_dir, base_map, verify_paths=Some(verify_paths)) {
-        Ok(m) => m
-        Err(e) => return Err(e)
-      }
-      let by_hash : Map[String, (String, Int64, String)] = Map::new()
-      let cur_keys = current_map.keys()
-      for ci in 0..<cur_keys.length() {
-        let cp = cur_keys[ci]
-        match current_map.get(cp) {
-          Some(base_codec::Json::Arr(ev)) => {
-            if ev.length() >= 3 {
-              match (ev[0], ev[1], ev[2]) {
-                (base_codec::Json::Str(ch), base_codec::Json::Str(cm), base_codec::Json::Num(szd, _)) => {
-                  if !by_hash.contains(ch) {
-                    by_hash.set(ch, (cp, szd.to_int64(), cm))
-                  }
-                }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-      let safe_removes : Array[String] = []
-      let seen_removes : Map[String, Bool] = Map::new()
-      let safe_sets : Array[(String, String, String)] = []
-      let set_idx_by_path : Map[String, Int] = Map::new()
-      let already_satisfied_sets : Array[(String, Int64, String, String)] = []
-      let already_satisfied_paths : Map[String, Bool] = Map::new()
-      let commit_verified_dirs : Map[String, Int] = Map::new()
-      for li in 0..<parsed_plan_objs.length() {
-        let pj = parsed_plan_objs[li]
-        match base_codec::json_get(pj, "remove") {
-          Some(base_codec::Json::Arr(rems)) => {
-            for ri in 0..<rems.length() {
-              match rems[ri] {
-                base_codec::Json::Str(rel) => {
-                  let abs_rem = match safe_mirror_leaf_path_cached(remote.fs, mirror_dir, rel, commit_verified_dirs) {
-                    Ok(p) => p
-                    Err(e) => return Err(e)
-                  }
-                  if !base_map.contains(rel) {
-                    continue
-                  }
-                  match (remote.fs.lstat)(abs_rem) {
-                    Some(rst) if rst.is_dir() => {
-                      return Err("sync conflict at " + rel + ": a remote directory exists at target path")
-                    }
-                    _ => ()
-                  }
-                  if current_map.contains(rel) && !same_hash_mode(entry_hash_mode(base_map.get(rel)), entry_hash_mode(current_map.get(rel))) {
-                    return Err("sync conflict at " + rel + ": the remote file changed before removal")
-                  }
-                  if !seen_removes.contains(rel) {
-                    seen_removes.set(rel, true)
-                    safe_removes.push(rel)
-                  }
-                }
-                _ => return Err("invalid remove entry")
-              }
-            }
-          }
-          _ => ()
-        }
-        match base_codec::json_get(pj, "set") {
-          Some(base_codec::Json::Arr(sets)) => {
-            for si in 0..<sets.length() {
-              match sets[si] {
-                base_codec::Json::Arr(tuple) => {
-                  if tuple.length() < 3 {
-                    return Err("invalid set tuple")
-                  }
-                  let rel = match tuple[0] {
-                    base_codec::Json::Str(s) => s
-                    _ => return Err("invalid set path")
-                  }
-                  let hash = match tuple[1] {
-                    base_codec::Json::Str(s) => s
-                    _ => return Err("invalid set hash")
-                  }
-                  let mode_s = match tuple[2] {
-                    base_codec::Json::Str(s) => s
-                    _ => return Err("invalid set mode")
-                  }
-                  if !is_hex40(hash) {
-                    return Err("invalid blob hash in plan")
-                  }
-                  if mode_s != station_jobs::DIRSYNC_FILE_MODE && mode_s != station_jobs::DIRSYNC_EXEC_MODE && mode_s != DIRSYNC_LINK_MODE {
-                    return Err("unsupported mode in sync plan: " + mode_s)
-                  }
-                  // Allow leaf to be an existing symlink (for atomic replacement), while rejecting any parent symlink or traversal.
-                  match safe_mirror_leaf_path_cached(remote.fs, mirror_dir, rel, commit_verified_dirs) {
-                    Ok(_) => ()
-                    Err(e) => return Err(e)
-                  }
-                  let before_hm = entry_hash_mode(base_map.get(rel))
-                  // For paths NOT in `base_map`, inspect disk directly so untracked remote artifacts are NEVER silently overwritten!
-                  let current_hm : Option[(String, String)] = if base_map.contains(rel) {
-                    entry_hash_mode(current_map.get(rel))
-                  } else {
-                    match inspect_single_mirror_path(remote.fs, hooks, mirror_dir, rel, verified_dirs=Some(commit_verified_dirs)) {
-                      Ok(cur_opt) => cur_opt
-                      Err(e) => return Err(e)
-                    }
-                  }
-                  let wanted_hm = Some((hash, mode_s))
-                  // If disk already holds the exact verified content hash + mode (e.g. previous attempt's
-                  // zero-copy rename succeeded before manifest write failed), skip rewriting and record
-                  // into `already_satisfied_sets` so retry converges without needing consumed `blobs/<hash>`!
-                  if same_hash_mode(current_hm, wanted_hm) {
-                    if !same_hash_mode(before_hm, wanted_hm) && !already_satisfied_paths.contains(rel) {
-                      let cur_sz = match safe_mirror_leaf_path_cached(remote.fs, mirror_dir, rel, commit_verified_dirs) {
-                        Ok(abs) => match (remote.fs.lstat)(abs) { Some(st) => st.size; None => 0L }
-                        Err(_) => 0L
-                      }
-                      already_satisfied_paths.set(rel, true)
-                      already_satisfied_sets.push((rel, cur_sz, hash, mode_s))
-                    }
-                    continue
-                  }
-                  if same_hash_mode(before_hm, wanted_hm) && !same_hash_mode(before_hm, current_hm) {
-                    continue
-                  }
-                  if !same_hash_mode(before_hm, current_hm) && !same_hash_mode(current_hm, wanted_hm) {
-                    return Err("sync conflict at " + rel + ": source and remote both changed; preserve the remote result and reconcile the files")
-                  }
-                  match set_idx_by_path.get(rel) {
-                    Some(idx) => safe_sets[idx] = (rel, hash, mode_s)
-                    None => {
-                      set_idx_by_path.set(rel, safe_sets.length())
-                      safe_sets.push((rel, hash, mode_s))
-                    }
-                  }
-                }
-                _ => return Err("invalid set entry")
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-      let stage_dir = nodepath::join(remote.fs.sep, [sync_dir, "stage"])
-      let mut stage_dir_ready = false
-      // Count remaining `blobs/<hash>` references so the final (or sole) consumer moves in O(1) via zero-copy `rename`,
-      // while earlier consumers of a multi-target blob copy into private `stage/c_<i>.tmp`!
-      let blob_remaining : Map[String, Int] = Map::new()
-      // Each item: `(rel, plan_kind, src_ref, src_sz, fmode, hash, mode_s, symlink_target_opt)`.
-      // `plan_kind`: 0 = symlink, 2 = verified `blobs/<hash>` (zero-copy rename on last ref, copy before), 3 = staged `by_hash` rename.
-      let staged_items : Array[(String, Int, String, Int64, Int, String, String, Option[String])] = []
-      let set_paths : Map[String, Bool] = Map::new()
-      for ai in 0..<already_satisfied_sets.length() {
-        let (arel, _, _, _) = already_satisfied_sets[ai]
-        set_paths.set(arel, true)
-      }
-      for si in 0..<safe_sets.length() {
-        let (srel, _, _) = safe_sets[si]
-        set_paths.set(srel, true)
-      }
-      for si in 0..<safe_sets.length() {
-        let (rel, hash, mode_s) = safe_sets[si]
-        let blob_path = nodepath::join(remote.fs.sep, [blobs_dir, hash])
-        if mode_s == DIRSYNC_LINK_MODE {
-          let target_str : String = match (remote.fs.lstat)(blob_path) {
-            Some(bst) => {
-              if !bst.is_file() || bst.is_symlink() {
-                return Err("invalid symlink blob for " + rel)
-              }
-              if bst.size > SYNC_MAX_SYMLINK_BYTES {
-                return Err("symlink target exceeds 4 KiB limit: " + rel)
-              }
-              match (remote.fs.read_bytes)(blob_path) {
-                Some(b) => bytes_to_str_helper(b)
-                None => return Err("failed to read symlink blob for " + rel)
-              }
-            }
-            None => match by_hash.get(hash) {
-              Some((src_rel, _, src_mode)) if src_mode == DIRSYNC_LINK_MODE => {
-                let src_abs = nodepath::join(remote.fs.sep, [mirror_dir, src_rel])
-                match (remote.fs.readlink)(src_abs) {
-                  Some(t) => t
-                  None => return Err("the symlink target of " + rel + " was not sent")
-                }
-              }
-              _ => return Err("the symlink target of " + rel + " was not sent")
-            }
-          }
-          if target_str.to_bytes().length().to_int64() > SYNC_MAX_SYMLINK_BYTES {
-            return Err("symlink target exceeds 4 KiB limit: " + rel)
-          }
-          if text_blob_sha1(target_str) != hash {
-            return Err("symlink target hash mismatch for " + rel)
-          }
-          if !link_inside(rel, target_str) {
-            return Err("symlink target escapes mirror root: " + rel)
-          }
-          staged_items.push((rel, 0, "", target_str.to_bytes().length().to_int64(), 420, hash, mode_s, Some(target_str)))
-          set_paths.set(rel, true)
-          continue
-        }
-        let fmode = if mode_s == station_jobs::DIRSYNC_EXEC_MODE { 493 } else { 420 }
-        match (remote.fs.lstat)(blob_path) {
-          Some(bst) => {
-            if !bst.is_file() || bst.is_symlink() || bst.size > station_jobs::REMOTE_MAX_FILE {
-              return Err("invalid staged blob for " + rel)
-            }
-            let prev_c = match blob_remaining.get(hash) { Some(c) => c; None => 0 }
-            blob_remaining.set(hash, prev_c + 1)
-            staged_items.push((rel, 2, hash, bst.size, fmode, hash, mode_s, None))
-          }
-          None => match by_hash.get(hash) {
-            Some((src_rel, existing_sz, src_mode)) if src_mode != DIRSYNC_LINK_MODE => {
-              match stream_file_blob_id(remote.fs, hooks, mirror_dir, src_rel, existing_sz) {
-                Ok(got_h) => if got_h != hash { return Err("reused blob hash mismatch for " + rel) }
-                Err(e) => return Err(e)
-              }
-              if set_paths.contains(src_rel) {
-                // `src_rel` will be overwritten by another `safe_set` in this commit: preserve its
-                // content into private `blobs/<hash>` BEFORE any overwrite so retries never lose it!
-                let _ = (remote.fs.mkdir_p)(blobs_dir)
-                let part_rel = hash + ".part"
-                match stream_copy_file(remote.fs, hooks, mirror_dir, src_rel, blobs_dir, part_rel, existing_sz, 384) {
-                  Ok(_) => {
-                    let part_abs = nodepath::join(remote.fs.sep, [blobs_dir, part_rel])
-                    match stream_file_blob_id(remote.fs, hooks, blobs_dir, part_rel, existing_sz) {
-                      Ok(copied_h) if copied_h == hash => ()
-                      _ => {
-                        let _ = (remote.fs.remove_file)(part_abs)
-                        return Err("copied reused blob hash mismatch for " + rel)
-                      }
-                    }
-                    if !(remote.fs.rename)(part_abs, blob_path) {
-                      let _ = (remote.fs.remove_file)(part_abs)
-                      return Err("failed to preserve reused source blob for " + rel)
-                    }
-                    let prev_c = match blob_remaining.get(hash) { Some(c) => c; None => 0 }
-                    blob_remaining.set(hash, prev_c + 1)
-                    staged_items.push((rel, 2, hash, existing_sz, fmode, hash, mode_s, None))
-                  }
-                  Err(e) => return Err(e)
-                }
-              } else {
-                if !stage_dir_ready {
-                  if !(remote.fs.mkdir_p)(stage_dir) {
-                    return Err("failed to create sync stage directory")
-                  }
-                  stage_dir_ready = true
-                }
-                let stage_name = "s_" + si.to_string()
-                match stream_copy_file(remote.fs, hooks, mirror_dir, src_rel, stage_dir, stage_name, existing_sz, 384) {
-                  Ok(_) => {
-                    let stage_abs = nodepath::join(remote.fs.sep, [stage_dir, stage_name])
-                    match stream_file_blob_id(remote.fs, hooks, stage_dir, stage_name, existing_sz) {
-                      Ok(copied_h) if copied_h == hash => ()
-                      _ => {
-                        let _ = (remote.fs.remove_file)(stage_abs)
-                        return Err("copied reused blob hash mismatch for " + rel)
-                      }
-                    }
-                    staged_items.push((rel, 3, stage_abs, existing_sz, fmode, hash, mode_s, None))
-                  }
-                  Err(e) => return Err(e)
-                }
-              }
-            }
-            _ => return Err("the content of " + rel + " was not sent")
-          }
-        }
-        set_paths.set(rel, true)
-      }
-      // Pre-flight 100k manifest cap BEFORE modifying any files in `mirror_dir`.
-      let mut projected_count = base_map.length()
-      for ri in 0..<safe_removes.length() {
-        let rel = safe_removes[ri]
-        if !set_paths.contains(rel) && base_map.contains(rel) {
-          projected_count = projected_count - 1
-        }
-      }
-      for si in 0..<staged_items.length() {
-        let (rel, _, _, _, _, _, _, _) = staged_items[si]
-        if !base_map.contains(rel) {
-          projected_count = projected_count + 1
-        }
-      }
-      if projected_count > SYNC_MAX_TRACKED_FILES {
-        return Err("mirror exceeds maximum tracked file limit (" + SYNC_MAX_TRACKED_FILES.to_string() + ")")
-      }
-      let applied_removes : Array[String] = []
-      let applied_sets : Array[(String, Int64, String, String)] = []
-      for ai in 0..<already_satisfied_sets.length() {
-        applied_sets.push(already_satisfied_sets[ai])
-      }
-      let persist_manifest_subset = fn(ver : Int, update_base : Bool) -> Bool {
-        let next_files : Map[String, base_codec::Json] = Map::new()
-        let bks = base_map.keys()
-        for bi in 0..<bks.length() {
-          match base_map.get(bks[bi]) {
-            Some(v) => next_files.set(bks[bi], v)
-            None => ()
-          }
-        }
-        for ri in 0..<applied_removes.length() {
-          next_files.remove(applied_removes[ri])
-        }
-        for si in 0..<applied_sets.length() {
-          let (rel, src_sz, hash, mode_s) = applied_sets[si]
-          let abs = nodepath::join(remote.fs.sep, [mirror_dir, rel])
-          let (mtime, ino) = match (remote.fs.lstat)(abs) {
-            Some(st) => (st.mtime_ms, st.ino)
-            None => (now_ms, 0L)
-          }
-          next_files.set(
-            rel,
-            base_codec::json_arr([
-              base_codec::json_str(hash),
-              base_codec::json_str(mode_s),
-              base_codec::json_int64(src_sz),
-              base_codec::json_int64(mtime),
-              base_codec::json_int64(ino),
-              base_codec::json_int64(mtime),
-            ]),
-          )
-        }
-        let dir_label = match rec.dir_source { Some(d) => d; None => mname }
-        let m_fields : Array[(String, base_codec::Json)] = [
-          ("dir", base_codec::json_str(dir_label)),
-          ("name", base_codec::json_str(mname)),
-          ("version", base_codec::json_int(ver)),
-          ("files", files_map_to_json_obj(next_files)),
-        ]
-        match base_codec::json_get(req, "submodules") {
-          Some(base_codec::Json::Arr(subs)) => m_fields.push(("submodules", base_codec::json_arr(subs)))
-          _ => ()
-        }
-        let m_json = base_codec::json_stringify(base_codec::json_obj(m_fields))
-        let m_tmp = manifest_path + ".tmp"
-        let ok = (remote.fs.write_file_mode)(m_tmp, m_json.to_bytes(), 384, false)
-        && (remote.fs.rename)(m_tmp, manifest_path)
-        if !ok {
-          let _ = (remote.fs.remove_file)(m_tmp)
-          return false
-        }
-        if update_base {
-          remote.evict_sync_entries_cache(sync_dir)
-          let b_tmp = base_path + ".tmp"
-          let bok = (remote.fs.write_file_mode)(b_tmp, base_codec::json_stringify(files_map_to_json_obj(next_files)).to_bytes(), 384, false)
-          && (remote.fs.rename)(b_tmp, base_path)
-          if !bok {
-            let _ = (remote.fs.remove_file)(b_tmp)
-            return false
-          }
-        }
-        true
-      }
-      let fail_after_partial = fn(msg : String) -> Result[PeerDispatchReply, String] {
-        if applied_removes.length() > 0 || applied_sets.length() > 0 {
-          if !persist_manifest_subset(prev_ver, true) {
-            return Err(msg + "; also failed to persist partial manifest checkpoint")
-          }
-        }
-        Err(msg)
-      }
-      let is_posix = remote.fs.sep != "\\"
-      // Execute ALL `safe_set` writes BEFORE `safe_remove` deletions so if a `by_hash` reuse fails
-      // mid-apply, the source file in `mirror_dir` has not been removed yet and retries converge 100%!
-      let mut written = 0
-      for si in 0..<staged_items.length() {
-        let (rel, plan_kind, src_ref, src_sz, fmode, hash, mode_s, link_opt) = staged_items[si]
-        let dst_abs = match safe_mirror_leaf_path(remote.fs, mirror_dir, rel, true) {
-          Ok(p) => p
-          Err(e) => return fail_after_partial(e)
-        }
-        if plan_kind == 0 {
-          if !stage_dir_ready {
-            if !(remote.fs.mkdir_p)(stage_dir) {
-              return fail_after_partial("failed to create sync stage directory")
-            }
-            stage_dir_ready = true
-          }
-          let tmp_abs = nodepath::join(remote.fs.sep, [stage_dir, "l_" + si.to_string() + ".tmp"])
-          let target_str = match link_opt { Some(t) => t; None => "" }
-          let ok = match symlink_fn {
-            Some(f) => {
-              let _ = (remote.fs.remove_file)(tmp_abs)
-              if f(target_str, tmp_abs) {
-                if (remote.fs.rename)(tmp_abs, dst_abs) {
-                  true
-                } else {
-                  let _ = (remote.fs.remove_file)(tmp_abs)
-                  false
-                }
-              } else {
-                false
-              }
-            }
-            None => return fail_after_partial("symlink creation not wired")
-          }
-          if !ok {
-            return fail_after_partial("failed to atomically replace symlink: " + rel)
-          }
-          written = written + 1
-          applied_sets.push((rel, src_sz, hash, mode_s))
-        } else if plan_kind == 3 {
-          if is_posix {
-            let _ = (remote.fs.chmod)(src_ref, fmode)
-          }
-          if !(remote.fs.rename)(src_ref, dst_abs) {
-            return fail_after_partial("failed to atomically replace " + rel)
-          }
-          written = written + 1
-          applied_sets.push((rel, src_sz, hash, mode_s))
-        } else {
-          let rem = match blob_remaining.get(hash) { Some(c) => c; None => 1 }
-          blob_remaining.set(hash, if rem > 0 { rem - 1 } else { 0 })
-          if rem <= 1 {
-            // Zero-copy O(1) atomic rename for single-use (or final remaining) verified blob!
-            let blob_abs = nodepath::join(remote.fs.sep, [blobs_dir, src_ref])
-            if is_posix {
-              let _ = (remote.fs.chmod)(blob_abs, fmode)
-            }
-            if !(remote.fs.rename)(blob_abs, dst_abs) {
-              return fail_after_partial("failed to atomically replace " + rel)
-            }
-            written = written + 1
-            applied_sets.push((rel, src_sz, hash, mode_s))
-          } else {
-            // Earlier uses of a multi-target blob copy into private `stage/c_<i>.tmp`, chmod, then atomic rename.
-            if !stage_dir_ready {
-              if !(remote.fs.mkdir_p)(stage_dir) {
-                return fail_after_partial("failed to create sync stage directory")
-              }
-              stage_dir_ready = true
-            }
-            let tmp_name = "c_" + si.to_string() + ".tmp"
-            let tmp_abs = nodepath::join(remote.fs.sep, [stage_dir, tmp_name])
-            match stream_copy_file(remote.fs, hooks, blobs_dir, src_ref, stage_dir, tmp_name, src_sz, fmode) {
-              Ok(_) => {
-                if is_posix {
-                  let _ = (remote.fs.chmod)(tmp_abs, fmode)
-                }
-                if !(remote.fs.rename)(tmp_abs, dst_abs) {
-                  let _ = (remote.fs.remove_file)(tmp_abs)
-                  return fail_after_partial("failed to atomically replace " + rel)
-                }
-                written = written + 1
-                applied_sets.push((rel, src_sz, hash, mode_s))
-              }
-              Err(e) => return fail_after_partial(e)
-            }
-          }
-        }
-      }
-      let mut removed = 0
-      // Track ALL paths committed in `applied_sets` (both `120000` symlinks and regular files)
-      // plus case-folded aliases of ALL surviving manifest paths (`(base_map \ removing) ∪ applied_sets`)
-      // for keys touched by `safe_removes`, so the remove phase:
-      // 1. skips `remove d/x` ONLY when a strict ancestor `d` was committed as a non-dir entry
-      //    (symlink or regular file) in this commit (never swallowing mirror-root loss or external attacks),
-      // 2. skips unlinking `Foo` on case-insensitive FS (APFS/Windows) when ANY surviving path (`foo` —
-      //    whether newly set OR already checkpointed in `base_map` on retry / fresh `sync.begin`)
-      //    resolves to the same physical `(dev, ino)` inode (`ino != 0`).
-      // Note: Unicode NFC/NFD-only APFS renames are not folded by `jscase::lower` and remain separate.
-      let committed_set_paths : Map[String, Bool] = Map::new()
-      for ai in 0..<applied_sets.length() {
-        let (srel, _, _, _) = applied_sets[ai]
-        committed_set_paths.set(srel, true)
-      }
-      let removing_raw : Map[String, Bool] = Map::new()
-      let removing_folded : Map[String, Bool] = Map::new()
-      for ri in 0..<safe_removes.length() {
-        let rel = safe_removes[ri]
-        if !set_paths.contains(rel) {
-          removing_raw.set(rel, true)
-          removing_folded.set(jscase::lower(rel), true)
-        }
-      }
-      let retained_by_folded : Map[String, Array[String]] = Map::new()
-      if removing_folded.length() > 0 {
-        let seen_retained : Map[String, Bool] = Map::new()
-        let bks_ret = base_map.keys()
-        for bi in 0..<bks_ret.length() {
-          let k = bks_ret[bi]
-          if !removing_raw.contains(k) {
-            let fk = jscase::lower(k)
-            if removing_folded.contains(fk) {
-              seen_retained.set(k, true)
-              match retained_by_folded.get(fk) {
-                Some(arr) => arr.push(k)
-                None => retained_by_folded.set(fk, [k])
-              }
-            }
-          }
-        }
-        for ai in 0..<applied_sets.length() {
-          let (srel, _, _, _) = applied_sets[ai]
-          if !seen_retained.contains(srel) {
-            let fk = jscase::lower(srel)
-            if removing_folded.contains(fk) {
-              seen_retained.set(srel, true)
-              match retained_by_folded.get(fk) {
-                Some(arr) => arr.push(srel)
-                None => retained_by_folded.set(fk, [srel])
-              }
-            }
-          }
-        }
-      }
-      let has_committed_set_ancestor = fn(rel : String) -> Bool {
-        let mut cur = nodepath::dirname("/", rel)
-        while cur.length() > 0 && cur != "." && cur != "/" {
-          if committed_set_paths.contains(cur) {
-            return true
-          }
-          let next = nodepath::dirname("/", cur)
-          if next == cur {
-            break
-          }
-          cur = next
-        }
-        false
-      }
-      for ri in 0..<safe_removes.length() {
-        let rel = safe_removes[ri]
-        if set_paths.contains(rel) {
-          continue
-        }
-        // Re-validate ancestor directories uncached AFTER the `set` phase so a newly-created
-        // symlink or regular file replacing `d` (e.g. `set d -> symlink e` or `set d (100644)` +
-        // `remove d/x`) never follows symlinks or deadlocks.
-        let abs = match safe_mirror_leaf_path(remote.fs, mirror_dir, rel, false) {
-          Ok(p) => p
-          Err(e) => {
-            let replaced_ancestor_err = e == "file path contains a symbolic link" || e == "parent path is not a directory: " + rel
-            if replaced_ancestor_err && has_committed_set_ancestor(rel) {
-              applied_removes.push(rel)
-              continue
-            }
-            return fail_after_partial("failed to remove " + rel + ": " + e)
-          }
-        }
-        // Distinguish ENOENT/ENOTDIR (`-2`) from EACCES/EIO via `lstat_err` so permission errors
-        // never silently drop still-existing files from the manifest.
-        let rem_stat_opt : Option[station_jobs::FsStat] = match remote.fs.lstat_err {
-          Some(f) => match f(abs) {
-            Ok(st) => Some(st)
-            Err(-2) => None
-            Err(code) => {
-              return fail_after_partial("failed to stat " + rel + " before removal (err " + code.to_string() + ")")
-            }
-          }
-          None => (remote.fs.lstat)(abs)
-        }
-        match rem_stat_opt {
-          None => applied_removes.push(rel)
-          Some(rem_st) => {
-            let mut same_inode_set_alias = false
-            if rem_st.ino != 0L {
-              match retained_by_folded.get(jscase::lower(rel)) {
-                Some(cands) => {
-                  for ci in 0..<cands.length() {
-                    let srel = cands[ci]
-                    match safe_mirror_leaf_path(remote.fs, mirror_dir, srel, false) {
-                      Ok(sabs) => {
-                        let cand_st_opt : Option[station_jobs::FsStat] = match remote.fs.lstat_err {
-                          Some(f) => match f(sabs) {
-                            Ok(sst) => Some(sst)
-                            Err(-2) => None
-                            Err(code) => {
-                              return fail_after_partial("failed to stat alias candidate " + srel + " before removing " + rel + " (err " + code.to_string() + ")")
-                            }
-                          }
-                          None => (remote.fs.lstat)(sabs)
-                        }
-                        match cand_st_opt {
-                          Some(sst) if sst.dev == rem_st.dev && sst.ino == rem_st.ino => {
-                            same_inode_set_alias = true
-                            break
-                          }
-                          _ => ()
-                        }
-                      }
-                      Err(_) => ()
-                    }
-                  }
-                }
-                None => ()
-              }
-            }
-            if same_inode_set_alias {
-              applied_removes.push(rel)
-            } else if (remote.fs.remove_file)(abs) {
-              removed = removed + 1
-              applied_removes.push(rel)
-            } else {
-              return fail_after_partial("failed to remove " + rel)
-            }
-          }
-        }
-      }
-      let new_ver = prev_ver + 1
-      if !persist_manifest_subset(new_ver, false) {
-        return Err("failed to persist mirror manifest")
-      }
-      match remote.mark_task_synced(rec) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      remote.end_mirror_sync(rec, now_ms)
-      let _ = (remote.fs.remove_dir_all)(sync_dir)
-      return Ok(reply_json(base_codec::json_obj([
-        ("key", base_codec::json_str(rec.key)),
-        ("synced", base_codec::json_bool(true)),
-        ("written", base_codec::json_int(written)),
-        ("removed", base_codec::json_int(removed)),
-        ("version", base_codec::json_int(new_ver)),
-      ])))
     }
     return Err("unsupported sync method: " + method)
   }
@@ -2579,8 +2705,440 @@ pub fn dispatch_whole_peer_task_rpc(
   }
 }
 
+/// Worker-thread entrypoint for `station_pool` bulk lane (`bulk = true`): runs heavy inbound
+/// `sync.begin` / `sync.put` / `sync.commit` / `sync.changes` disk scans, SHA-1 hashing, staging,
+/// and atomic writes off the main event loop while keeping all `*_under_nofollow` & path invariants.
+pub fn run_dirsync_pool_job(
+  fs : station_jobs::FsPort,
+  hooks : RigDispatchHooks,
+  job : station_pool::Job,
+  symlink_fn : Option[(String, String) -> Bool] = None,
+) -> station_pool::Done {
+  let arg_j = match base_codec::json_parse(job.args) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return station_pool::Done::failed(job.id, "invalid dirsync pool job args")
+  }
+  if job.op == "sync.changes" {
+    let rec_key = json_str_field(arg_j, "rec_key")
+    let mname = json_str_field(arg_j, "mname")
+    let manifest_path = json_str_field(arg_j, "manifest_path")
+    let mirror_dir = json_str_field(arg_j, "mirror_dir")
+    match sync_changes_disk_exec(fs, hooks, rec_key, mname, manifest_path, mirror_dir) {
+      Ok(res) => return station_pool::Done::{ id: job.id, ok: true, body: base_codec::json_stringify(res) }
+      Err(e) => return station_pool::Done::failed(job.id, e)
+    }
+  }
+  if job.op == "sync.begin" {
+    let mirror_dir = json_str_field(arg_j, "mirror_dir")
+    let manifests_dir = json_str_field(arg_j, "manifests_dir")
+    let manifest_path = json_str_field(arg_j, "manifest_path")
+    let sync_dir = json_str_field(arg_j, "sync_dir")
+    let blobs_dir = json_str_field(arg_j, "blobs_dir")
+    let actual_path = json_str_field(arg_j, "actual_path")
+    let base_path = json_str_field(arg_j, "base_path")
+    let plan_path = json_str_field(arg_j, "plan_path")
+    let state_path = json_str_field(arg_j, "state_path")
+    let rec_key = json_str_field(arg_j, "rec_key")
+    let sid = json_str_field(arg_j, "sid")
+    match sync_begin_disk_exec(
+      fs,
+      hooks,
+      mirror_dir,
+      manifests_dir,
+      manifest_path,
+      sync_dir,
+      blobs_dir,
+      actual_path,
+      base_path,
+      plan_path,
+      state_path,
+      rec_key,
+      sid,
+    ) {
+      Ok((prev_version, actual_entries, base_entries)) => {
+        let out = base_codec::json_obj([
+          ("version", base_codec::json_int(prev_version)),
+          ("actual_entries", base_codec::json_arr(actual_entries)),
+          ("base_entries", base_codec::json_arr(base_entries)),
+        ])
+        return station_pool::Done::{ id: job.id, ok: true, body: base_codec::json_stringify(out) }
+      }
+      Err(e) => return station_pool::Done::failed(job.id, e)
+    }
+  }
+  if job.op == "sync.put" {
+    let blobs_dir = json_str_field(arg_j, "blobs_dir")
+    let req = match base_codec::json_get(arg_j, "req") {
+      Some(r) => r
+      None => return station_pool::Done::failed(job.id, "missing sync.put req")
+    }
+    let (parsed_pieces, total_expected) = match sync_put_validate_pieces(req) {
+      Ok(p) => p
+      Err(e) => return station_pool::Done::failed(job.id, e)
+    }
+    let data_b64 = json_str_field(arg_j, "data_b64")
+    let raw_data = match base64::decode(data_b64) {
+      Ok(b) => b
+      Err(_) => return station_pool::Done::failed(job.id, "invalid base64 sync.put data")
+    }
+    match sync_put_disk_exec(fs, hooks, blobs_dir, parsed_pieces, total_expected, raw_data) {
+      Ok(n) => {
+        let out = base_codec::json_obj([("pieces", base_codec::json_int(n))])
+        return station_pool::Done::{ id: job.id, ok: true, body: base_codec::json_stringify(out) }
+      }
+      Err(e) => return station_pool::Done::failed(job.id, e)
+    }
+  }
+  if job.op == "sync.commit" {
+    let mirror_dir = json_str_field(arg_j, "mirror_dir")
+    let manifest_path = json_str_field(arg_j, "manifest_path")
+    let sync_dir = json_str_field(arg_j, "sync_dir")
+    let blobs_dir = json_str_field(arg_j, "blobs_dir")
+    let base_path = json_str_field(arg_j, "base_path")
+    let plan_path = json_str_field(arg_j, "plan_path")
+    let dir_label = json_str_field(arg_j, "dir_label")
+    let mname = json_str_field(arg_j, "mname")
+    let prev_ver = json_int_field(arg_j, "prev_ver", fallback=0)
+    let now_ms = match base_codec::json_get(arg_j, "now_ms") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => 0L
+    }
+    let req = match base_codec::json_get(arg_j, "req") {
+      Some(r) => r
+      None => return station_pool::Done::failed(job.id, "missing sync.commit req")
+    }
+    match sync_commit_disk_exec(
+      fs,
+      hooks,
+      symlink_fn,
+      mirror_dir,
+      manifest_path,
+      sync_dir,
+      blobs_dir,
+      base_path,
+      plan_path,
+      dir_label,
+      mname,
+      prev_ver,
+      req,
+      now_ms,
+    ) {
+      Ok((did_final, written, removed, new_ver, evict_cache)) => {
+        let out = base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)),
+          ("did_final", base_codec::json_bool(did_final)),
+          ("written", base_codec::json_int(written)),
+          ("removed", base_codec::json_int(removed)),
+          ("version", base_codec::json_int(new_ver)),
+          ("evict_cache", base_codec::json_bool(evict_cache)),
+        ])
+        return station_pool::Done::{ id: job.id, ok: true, body: base_codec::json_stringify(out) }
+      }
+      Err((msg, evict_cache)) => {
+        let out = base_codec::json_obj([
+          ("ok", base_codec::json_bool(false)),
+          ("error", base_codec::json_str(msg)),
+          ("evict_cache", base_codec::json_bool(evict_cache)),
+        ])
+        return station_pool::Done::{ id: job.id, ok: true, body: base_codec::json_stringify(out) }
+      }
+    }
+  }
+  station_pool::Done::failed(job.id, "unsupported dirsync pool op: " + job.op)
+}
+
+/// Offload heavy inbound `sync.begin`/`sync.put`/`sync.commit`/`sync.changes` disk work onto the
+/// `station_pool` bulk worker while performing fast auth, mirror-lock, and state transitions on the
+/// main loop. Returns `true` if handled (either offloaded or answered immediately with an error).
+fn try_offload_whole_peer_sync_rpc(
+  core : station_whole::WholeCore,
+  ws : String,
+  peer : String,
+  req : base_codec::Json,
+  binary_tail : Option[Bytes],
+  now_mono : Int64,
+  now_w : Int64,
+  submit_bulk : (String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64],
+  send_reply : (Result[PeerDispatchReply, String]) -> Unit,
+) -> Bool {
+  let method = json_str_field(req, "method")
+  if method != "sync.begin" && method != "sync.put" && method != "sync.commit" && method != "sync.changes" {
+    return false
+  }
+  let remote = core.remote
+  let session = match require_session(req) {
+    Ok(s) => s
+    Err(e) => {
+      send_reply(Err(e))
+      return true
+    }
+  }
+  let key = match require_key(req) {
+    Ok(k) => k
+    Err(e) => {
+      send_reply(Err(e))
+      return true
+    }
+  }
+  let rec = match remote.get_scoped(ws, peer, session, key) {
+    Some(t) => t
+    None => {
+      send_reply(Err("unknown remote task: " + key))
+      return true
+    }
+  }
+  let mname = match rec.mirror_name {
+    Some(m) => m
+    None => {
+      send_reply(Err("this task has no directory to sync"))
+      return true
+    }
+  }
+  let room_dir = nodepath::join(remote.fs.sep, [remote.root, "sessions", rec.room_id])
+  let sync_dir = nodepath::join(remote.fs.sep, [room_dir, "sync", mname])
+  let blobs_dir = nodepath::join(remote.fs.sep, [sync_dir, "blobs"])
+  let state_path = nodepath::join(remote.fs.sep, [sync_dir, "state.json"])
+  let actual_path = nodepath::join(remote.fs.sep, [sync_dir, "actual.json"])
+  let base_path = nodepath::join(remote.fs.sep, [sync_dir, "base.json"])
+  let plan_path = nodepath::join(remote.fs.sep, [sync_dir, "plan.jsonl"])
+  let manifests_dir = nodepath::join(remote.fs.sep, [room_dir, "mirrors"])
+  let manifest_path = nodepath::join(remote.fs.sep, [manifests_dir, mname + ".json"])
+  let mirror_dir = remote.task_base_dir(rec)
+  let deadline = now_mono + 120000L
+
+  if method == "sync.changes" {
+    if rec.job_id is None {
+      send_reply(Err("the task has not finished"))
+      return true
+    }
+    match rec.state {
+      station_jobs::RemoteTaskState::Running
+      | station_jobs::RemoteTaskState::Stopping
+      | station_jobs::RemoteTaskState::Queued
+      | station_jobs::RemoteTaskState::Prepared
+      | station_jobs::RemoteTaskState::Syncing => {
+        send_reply(Err("the task has not finished"))
+        return true
+      }
+      _ => ()
+    }
+    let job_args = base_codec::json_stringify(base_codec::json_obj([
+      ("rec_key", base_codec::json_str(rec.key)),
+      ("mname", base_codec::json_str(mname)),
+      ("manifest_path", base_codec::json_str(manifest_path)),
+      ("mirror_dir", base_codec::json_str(mirror_dir)),
+    ]))
+    match submit_bulk("sync.changes", job_args, deadline, fn(d : station_pool::Done) -> Unit {
+      if !d.ok {
+        send_reply(Err(d.body))
+        return
+      }
+      match base_codec::json_parse(d.body) {
+        base_codec::JsonParseResult::Ok(res) => send_reply(Ok(reply_json(res)))
+        _ => send_reply(Err("invalid sync.changes worker reply"))
+      }
+    }) {
+      Some(_) => ()
+      None => send_reply(Err("busy: too many sync jobs queued"))
+    }
+    return true
+  }
+
+  if method == "sync.begin" {
+    match station_whole::refuse_mirror_busy(remote, ws, peer, session, rec.key, mname, for_sync_begin=true) {
+      Ok(_) => ()
+      Err(e) => {
+        send_reply(Err(e))
+        return true
+      }
+    }
+    match remote.begin_mirror_sync(rec, now_w) {
+      Ok(_) => ()
+      Err(e) => {
+        send_reply(Err(e))
+        return true
+      }
+    }
+    let sid_str = station_jobs::remote_task_id(ws, peer, session, rec.key + ":" + now_w.to_string())
+    remote.evict_sync_entries_cache(sync_dir)
+    let job_args = base_codec::json_stringify(base_codec::json_obj([
+      ("mirror_dir", base_codec::json_str(mirror_dir)),
+      ("manifests_dir", base_codec::json_str(manifests_dir)),
+      ("manifest_path", base_codec::json_str(manifest_path)),
+      ("sync_dir", base_codec::json_str(sync_dir)),
+      ("blobs_dir", base_codec::json_str(blobs_dir)),
+      ("actual_path", base_codec::json_str(actual_path)),
+      ("base_path", base_codec::json_str(base_path)),
+      ("plan_path", base_codec::json_str(plan_path)),
+      ("state_path", base_codec::json_str(state_path)),
+      ("rec_key", base_codec::json_str(rec.key)),
+      ("sid", base_codec::json_str(sid_str)),
+    ]))
+    let room_id = rec.room_id
+    let rec_key = rec.key
+    match submit_bulk("sync.begin", job_args, deadline, fn(d : station_pool::Done) -> Unit {
+      if !d.ok {
+        remote.invalidate_mirror_sync(room_id, mname)
+        send_reply(Err(d.body))
+        return
+      }
+      match base_codec::json_parse(d.body) {
+        base_codec::JsonParseResult::Ok(j) => {
+          let prev_version = json_int_field(j, "version", fallback=0)
+          match base_codec::json_get(j, "actual_entries") {
+            Some(base_codec::Json::Arr(ae)) => remote.put_sync_entries_cache(sync_dir, sid_str, "actual", ae)
+            _ => ()
+          }
+          match base_codec::json_get(j, "base_entries") {
+            Some(base_codec::Json::Arr(be)) => remote.put_sync_entries_cache(sync_dir, sid_str, "base", be)
+            _ => ()
+          }
+          send_reply(Ok(reply_json(base_codec::json_obj([
+            ("key", base_codec::json_str(rec_key)),
+            ("id", base_codec::json_str(sid_str)),
+            ("dir", base_codec::json_str(mname)),
+            ("version", base_codec::json_int(prev_version)),
+            ("safe", base_codec::json_int(1)),
+          ]))))
+        }
+        _ => {
+          remote.invalidate_mirror_sync(room_id, mname)
+          send_reply(Err("invalid sync.begin worker reply"))
+        }
+      }
+    }) {
+      Some(_) => ()
+      None => {
+        remote.invalidate_mirror_sync(room_id, mname)
+        send_reply(Err("busy: too many sync jobs queued"))
+      }
+    }
+    return true
+  }
+
+  let req_sid = json_str_field(req, "id")
+  let prev_ver = match remote.verify_sync_owner(rec, req_sid) {
+    Ok(v) => v
+    Err(e) => {
+      send_reply(Err(e))
+      return true
+    }
+  }
+
+  if method == "sync.put" {
+    match sync_put_validate_pieces(req) {
+      Ok(_) => ()
+      Err(e) => {
+        send_reply(Err(e))
+        return true
+      }
+    }
+    let data_b64 = match binary_tail {
+      Some(b) => base64::encode(b)
+      None => json_str_field(req, "data")
+    }
+    let job_args = base_codec::json_stringify(base_codec::json_obj([
+      ("blobs_dir", base_codec::json_str(blobs_dir)),
+      ("req", req),
+      ("data_b64", base_codec::json_str(data_b64)),
+    ]))
+    match submit_bulk("sync.put", job_args, deadline, fn(d : station_pool::Done) -> Unit {
+      if !d.ok {
+        send_reply(Err(d.body))
+        return
+      }
+      match base_codec::json_parse(d.body) {
+        base_codec::JsonParseResult::Ok(j) => send_reply(Ok(reply_json(j)))
+        _ => send_reply(Err("invalid sync.put worker reply"))
+      }
+    }) {
+      Some(_) => ()
+      None => send_reply(Err("busy: too many sync jobs queued"))
+    }
+    return true
+  }
+
+  // method == "sync.commit"
+  let is_final = json_bool_field(req, "final", fallback=true)
+  if is_final {
+    match station_whole::refuse_mirror_busy(remote, ws, peer, session, rec.key, mname) {
+      Ok(_) => ()
+      Err(e) => {
+        send_reply(Err(e))
+        return true
+      }
+    }
+  }
+  let dir_label = match rec.dir_source { Some(d) => d; None => mname }
+  let job_args = base_codec::json_stringify(base_codec::json_obj([
+    ("mirror_dir", base_codec::json_str(mirror_dir)),
+    ("manifest_path", base_codec::json_str(manifest_path)),
+    ("sync_dir", base_codec::json_str(sync_dir)),
+    ("blobs_dir", base_codec::json_str(blobs_dir)),
+    ("base_path", base_codec::json_str(base_path)),
+    ("plan_path", base_codec::json_str(plan_path)),
+    ("dir_label", base_codec::json_str(dir_label)),
+    ("mname", base_codec::json_str(mname)),
+    ("prev_ver", base_codec::json_int(prev_ver)),
+    ("now_ms", base_codec::json_int64(now_w)),
+    ("req", req),
+  ]))
+  let rec_key = rec.key
+  match submit_bulk("sync.commit", job_args, deadline, fn(d : station_pool::Done) -> Unit {
+    if !d.ok {
+      send_reply(Err(d.body))
+      return
+    }
+    match base_codec::json_parse(d.body) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let evict_cache = json_bool_field(j, "evict_cache", fallback=false)
+        if evict_cache {
+          remote.evict_sync_entries_cache(sync_dir)
+        }
+        let ok_flag = json_bool_field(j, "ok", fallback=false)
+        if !ok_flag {
+          send_reply(Err(json_str_field(j, "error")))
+          return
+        }
+        let did_final = json_bool_field(j, "did_final", fallback=false)
+        if !did_final {
+          send_reply(Ok(reply_json(base_codec::json_obj([
+            ("key", base_codec::json_str(rec_key)),
+            ("planned", base_codec::json_bool(true)),
+          ]))))
+          return
+        }
+        let written = json_int_field(j, "written", fallback=0)
+        let removed = json_int_field(j, "removed", fallback=0)
+        let new_ver = json_int_field(j, "version", fallback=prev_ver + 1)
+        match remote.mark_task_synced(rec) {
+          Ok(_) => ()
+          Err(e) => {
+            send_reply(Err(e))
+            return
+          }
+        }
+        remote.end_mirror_sync(rec, now_w)
+        send_reply(Ok(reply_json(base_codec::json_obj([
+          ("key", base_codec::json_str(rec_key)),
+          ("synced", base_codec::json_bool(true)),
+          ("written", base_codec::json_int(written)),
+          ("removed", base_codec::json_int(removed)),
+          ("version", base_codec::json_int(new_ver)),
+        ]))))
+      }
+      _ => send_reply(Err("invalid sync.commit worker reply"))
+    }
+  }) {
+    Some(_) => ()
+    None => send_reply(Err("busy: too many sync jobs queued"))
+  }
+  true
+}
+
 /// Entrypoint called from `whole_daemon.pion`'s `on_peer_rpc` for `is_whole_peer_task_method(method)`.
 /// Authorizes BEFORE zstd decompression, uses live `ctx.cloud` workspace role routing,
+/// offloads heavy inbound `sync.*` disk work onto `station_pool` bulk worker when available,
 /// and replies with zero-copy single-fd `StreamFilePlan` for `file.get`.
 pub fn handle_whole_peer_task_rpc_request(
   ctx : DaemonCtx,
@@ -2591,6 +3149,7 @@ pub fn handle_whole_peer_task_rpc_request(
   auth : PeerAuthInfo,
   v2_bytes : Bool,
   is_front : Bool,
+  submit_bulk : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]] = None,
 ) -> Unit {
   let ws = auth.env.workspace
   let peer = auth.remote_id
@@ -2645,6 +3204,22 @@ pub fn handle_whole_peer_task_rpc_request(
             let now_w = host_shim::wall_ms()
             let now_s2 = (now_w / 1000L).to_double()
             let live_r2 = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_s2) })
+            match submit_bulk {
+              Some(sub) => {
+                match authorize_whole_peer_task(core, ws, peer, method, req, live_role_fn=live_r2) {
+                  Ok(_) => {
+                    if try_offload_whole_peer_sync_rpc(core, ws, peer, req, Some(plain), host_shim::now_ms(), now_w, sub, send_reply) {
+                      return
+                    }
+                  }
+                  Err(msg) => {
+                    send_reply(Err(msg))
+                    return
+                  }
+                }
+              }
+              None => ()
+            }
             let peer_ok2 = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_s2) })
             send_reply(
               dispatch_whole_peer_task_rpc(
@@ -2671,6 +3246,14 @@ pub fn handle_whole_peer_task_rpc_request(
     }
     None => {
       let now_w = host_shim::wall_ms()
+      match submit_bulk {
+        Some(sub) => {
+          if try_offload_whole_peer_sync_rpc(core, ws, peer, req, bin_opt, host_shim::now_ms(), now_w, sub, send_reply) {
+            return
+          }
+        }
+        None => ()
+      }
       let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_secs) })
       send_reply(
         dispatch_whole_peer_task_rpc(

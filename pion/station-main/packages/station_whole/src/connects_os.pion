@@ -2794,6 +2794,63 @@ pub fn ConnectsOsRuntime::resolve_slack_connect(
   Err("this chat has no Slack bot of its own: give bot= one of: " + named_list())
 }
 
+pub fn ConnectsOsRuntime::prepare_slack_api_fetch(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  method : String,
+  params : base_codec::Json,
+) -> Result[station_connects::HttpRequest, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => Ok(s.prepare_api_http_request(method, params))
+    _ => Err("connect " + connect_id + " is not a Slack bot")
+  }
+}
+
+pub fn ConnectsOsRuntime::prepare_feishu_api_fetch(
+  self : ConnectsOsRuntime,
+  allowed_ids : Array[String],
+  connect_id : Option[String],
+  verb : String,
+  clean_path : String,
+  raw_query : String,
+  params : base_codec::Json,
+  now_ms : Int64,
+) -> Result[(String, String, String, Option[Bytes], Option[String], station_connects::HttpRequest), String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  let cid = match connect_id {
+    Some(c) if c.length() > 0 => c
+    _ => return Err("this session has no Feishu conversation: give to= one of your Feishu chats")
+  }
+  if !str_arr_contains(allowed_ids, cid) {
+    return Err("this session has no Feishu conversation: give to= one of your Feishu chats")
+  }
+  match self.connectors.get(cid) {
+    Some(ConnectorEntry::Feishu(f)) => match f.prepare_api_http_request(verb, clean_path, raw_query, params, now_ms) {
+      Ok((v, url, body_opt, tok_opt, refresh_req)) => Ok((cid, v, url, body_opt, tok_opt, refresh_req))
+      Err(e) => Err(e)
+    }
+    _ => Err("this Feishu connect is not connected")
+  }
+}
+
+pub fn ConnectsOsRuntime::store_feishu_token(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  tok : String,
+  expire_secs : Int64,
+  now_ms : Int64,
+) -> Unit {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Feishu(f)) => f.tokens.store_token(tok, expire_secs, now_ms)
+    _ => ()
+  }
+}
+
 pub fn ConnectsOsRuntime::call_slack_api(
   self : ConnectsOsRuntime,
   connect_id : String,
