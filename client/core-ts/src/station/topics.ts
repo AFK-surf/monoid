@@ -24,7 +24,7 @@ import { screenCard, screensChanged, screensView } from "../screens.ts";
 import { terminalCard, terminalsChanged, terminalsView } from "../terminals.ts";
 import { isStationAuthor } from "../titles.ts";
 import { down, downWords, isLetter, members } from "../views/views.ts";
-import { type Link, MEMORY, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
+import { type Link, MEMORY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
 import * as logins from "./machine-logins.ts";
 import { laterSleep } from "../runtime.ts";
 import { timed } from "../spent.ts";
@@ -68,7 +68,7 @@ export function packetsSince(was: LinkNet["packets"], now: LinkNet["packets"]): 
   return { sent: now.sent - was.sent, lost: now.lost - was.lost };
 }
 
-const STATION_TOPICS = new Set(["link", "overview", "sessions", "host", "hostLive", "net", "way", "threads", "chatRows", "jobs", "archivedRows", "stationUsage", "stationWorkload", "stationRates", "stationResources", "session", "live", "thread", "letters", "slackApp", "jobLog", "job", "drive", "screens", "terminals", "screenCard", "terminalCard", "machineLogins", "machineLogin", "machineLoginScreen", "stationSearch", "memory", "presets", "profilePace", "stationMove", "linkPreview", "filePeek", "messagePeek"]);
+const STATION_TOPICS = new Set(["link", "overview", "sessions", "host", "hostLive", "net", "way", "threads", "chatRows", "jobs", "archivedRows", "stationUsage", "stationWorkload", "stationRates", "stationResources", "session", "live", "thread", "letters", "slackApp", "jobLog", "job", "drive", "screens", "terminals", "screenCard", "terminalCard", "machineLogins", "machineLogin", "machineLoginScreen", "stationSearch", "memory", "presets", "profilePace", "stationMove", "linkPreview", "filePeek", "messagePeek", "chatPeek"]);
 
 const u64 = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
 
@@ -83,7 +83,7 @@ export function placeKey(station: string, thread: number): string {
 }
 
 /// The station topics made from how its link is (up, down, why): made again as it changes.
-const LINKED = new Set(["link", "live", "stationRates", "stationWorkload", "screens", "terminals", "screenCard", "terminalCard", "drive", "presets", "profilePace", "memory", "stationMove", "linkPreview", "filePeek", "messagePeek", "job", "machineLogins", "machineLogin"]);
+const LINKED = new Set(["link", "live", "stationRates", "stationWorkload", "screens", "terminals", "screenCard", "terminalCard", "drive", "presets", "profilePace", "memory", "stationMove", "linkPreview", "filePeek", "messagePeek", "chatPeek", "job", "machineLogins", "machineLogin"]);
 
 export class StationTopics implements Owner {
   readonly #core: Inner;
@@ -276,6 +276,20 @@ export class StationTopics implements Owner {
     if (topic.topic === "filePeek") this.#sync.filePeekShown(station, topic.key as string, topic.path as string, typeof topic.line === "number" ? topic.line : null);
     // One message of a chat a link names: read each time its card shows, the same.
     if (topic.topic === "messagePeek") this.#sync.messagePeekShown(station, topic.thread as number, topic.seq as number);
+    // One chat's row (archived or unlisted) a link names: read on demand unless this run already cached an archived
+    // row in the link's memory or the device already holds its archived record locally.
+    if (topic.topic === "chatPeek") {
+      const session = topic.session as string;
+      const link = this.#sync.link(station);
+      const kept = chatPeekKey(session);
+      const cached = link?.memory.get(kept);
+      const haveFreshArchived = link?.memory.fresh(kept) === true && isObject(cached) && isObject(cached.row) && cached.archived === true;
+      const local = this.#core.data.chatNamed(station, session);
+      const haveLocalArchived = local !== undefined && local.archived === true;
+      if (!haveFreshArchived && !haveLocalArchived) {
+        this.#sync.chatPeekShown(station, session);
+      }
+    }
     if (topic.topic === "live") {
       if (this.#sync.isSparing(station)) this.#sync.channels.bring(transcriptOf(station, topic.key as string), Priority.shown, "latest");
       this.#sync.openEvents(station, false);
@@ -285,6 +299,10 @@ export class StationTopics implements Owner {
 
   idle(topic: Topic): void {
     if (topic.topic === "stationSearch") this.#sync.searchPaused(topic);
+    if (topic.topic === "chatPeek") {
+      const station = this.#stationOf(topic);
+      if (station !== null) this.#sync.link(station)?.errors.delete(topicKey(topic));
+    }
     if (topic.topic === "live" || topic.topic === "stationRates" || topic.topic === "hostLive" || topic.topic === "host" || topic.topic === "net") {
       const station = this.#stationOf(topic);
       if (station !== null) this.#sync.openEvents(station, false);
@@ -302,6 +320,7 @@ export class StationTopics implements Owner {
     if (topic.topic === "stationSearch") this.#sync.searchHidden(topic);
     if (topic.topic === "stationUsage") this.#sync.usageHidden(station);
     if (topic.topic === "net" || topic.topic === "way") this.#unsampleNet(station, topic.topic);
+    if (topic.topic === "chatPeek") this.#sync.link(station)?.errors.delete(key);
     this.#core.scheduler.prioritize(key, null);
     this.#windows.delete(key);
     this.#bringing.delete(key);
@@ -486,6 +505,22 @@ export class StationTopics implements Owner {
           : filePeekKey(topic.key as string, topic.path as string, typeof topic.line === "number" ? topic.line : null);
         const v = link?.memory.get(kept);
         if (v !== undefined) return { ok: v };
+        if (link && down(link.state)) return { err: new CoreError("offline", downWords(link.state, this.#core.views.stationName(station))) };
+        return error ? { err: error } : undefined;
+      }
+      case "chatPeek": {
+        const session = topic.session as string;
+        const v = link?.memory.get(chatPeekKey(session));
+        if (isObject(v) && isObject(v.row)) {
+          const shaped = this.#core.views.peekChatRow(station, v.row, v.archived === true);
+          return { ok: shaped };
+        }
+        const local = this.#core.data.chatNamed(station, session);
+        if (local !== undefined) {
+          const shaped = this.#core.views.peekChatRow(station, local.row, local.archived);
+          if (shaped !== null) return { ok: shaped };
+        }
+        if (isObject(v) && "row" in v && v.row === null) return { ok: null };
         if (link && down(link.state)) return { err: new CoreError("offline", downWords(link.state, this.#core.views.stationName(station))) };
         return error ? { err: error } : undefined;
       }

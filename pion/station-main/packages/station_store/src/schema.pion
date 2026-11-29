@@ -941,6 +941,57 @@ fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   })
 }
 
+/// Install `said_other_n` / `said_other_known` on `thread_state`, `said_state_guard`, and the `said_after_insert_v2` /
+/// `said_rowid_v2` triggers matching `station/src/store/said-state.ts` `installSaidState`.
+fn add_said_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let has_guard = match db.has_schema("table", "said_state_guard") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let has_col_n = match has_column(db, "thread_state", "said_other_n") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let has_col_known = match has_column(db, "thread_state", "said_other_known") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let has_v2 = match db.first(
+    "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'thread_state_add' AND sql LIKE '%said_after_insert_v2%'",
+    [],
+  ) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e)
+  }
+  if has_guard && has_col_n && has_col_known && has_v2 {
+    return Ok(())
+  }
+  let add_state =
+  "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN -- said_after_insert_v2\nINSERT INTO thread_state (thread, last_n, said_n, person_n, letters, said_other_known) VALUES (NEW.thread, NEW.n, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL AND NOT EXISTS (SELECT 1 FROM entries INDEXED BY entries_said WHERE thread = NEW.thread AND kind = 'message' AND letter IS NULL AND n != NEW.n LIMIT 1) THEN 1 ELSE 0 END) ON CONFLICT (thread) DO UPDATE SET last_n = MAX(last_n, excluded.last_n), said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END, person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END, letters = letters + excluded.letters, (said_other_known,said_other_n) = (WITH previous AS MATERIALIZED (SELECT (SELECT n FROM entries INDEXED BY entries_said WHERE thread=NEW.thread AND n != NEW.n AND kind='message' AND letter IS NULL ORDER BY n DESC LIMIT 1) AS n, 1 AS known), previous_context AS MATERIALIZED (SELECT previous.n, previous.known, EXISTS (SELECT 1 FROM entries p WHERE p.thread=NEW.thread AND p.n=previous.n AND p.author_kind='person' AND p.author=NEW.author) AS same FROM previous) SELECT said_other_known, said_other_n WHERE NOT (NEW.kind = 'message' AND NEW.letter IS NULL) UNION ALL SELECT CASE WHEN p.known=0 THEN 0 WHEN p.n IS NOT NULL AND NEW.n <= p.n THEN 0 WHEN NEW.author_kind != 'person' OR p.n IS NULL OR NOT p.same THEN 1 WHEN said_n = p.n THEN said_other_known ELSE 0 END, CASE WHEN p.known=0 THEN said_other_n WHEN p.n IS NOT NULL AND NEW.n <= p.n THEN said_other_n WHEN NEW.author_kind != 'person' OR p.n IS NULL THEN NULL WHEN NOT p.same THEN p.n WHEN said_n = p.n THEN said_other_n ELSE NULL END FROM previous_context p WHERE NEW.kind = 'message' AND NEW.letter IS NULL); INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person' ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n); END;"
+  let before_insert =
+  "CREATE TRIGGER said_state_before_insert BEFORE INSERT ON entries WHEN NEW.kind = 'message' AND NEW.letter IS NULL OR (EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.n = NEW.n) OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.ts = NEW.ts))) OR EXISTS (SELECT thread FROM entries WHERE rowid=NEW.rowid AND kind='message' AND letter IS NULL) BEGIN -- said_after_insert_v2\nDELETE FROM said_state_guard WHERE thread = NEW.thread AND ((EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.n = NEW.n) OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.ts = NEW.ts))) OR (NEW.kind = 'message' AND NEW.letter IS NULL AND NOT COALESCE((NEW.kind = 'message' AND NEW.letter IS NULL AND NEW.author_kind = 'person' AND NEW.n > (SELECT n FROM entries INDEXED BY entries_said WHERE thread = NEW.thread AND kind = 'message' AND letter IS NULL ORDER BY n DESC LIMIT 1) AND EXISTS (SELECT 1 FROM entries p WHERE p.thread = NEW.thread AND p.n = (SELECT n FROM entries INDEXED BY entries_said WHERE thread = NEW.thread AND kind = 'message' AND letter IS NULL ORDER BY n DESC LIMIT 1) AND p.author_kind = 'person' AND p.author = NEW.author)), 0))); UPDATE thread_state SET said_other_known=0 WHERE thread=NEW.thread AND (EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.n = NEW.n) OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.ts = NEW.ts))); DELETE FROM said_state_guard WHERE thread = (SELECT thread FROM entries WHERE rowid=NEW.rowid AND kind='message' AND letter IS NULL); UPDATE thread_state SET said_other_known=0 WHERE thread = (SELECT thread FROM entries WHERE rowid=NEW.rowid AND kind='message' AND letter IS NULL); END;"
+  let before_delete =
+  "CREATE TRIGGER said_state_before_delete BEFORE DELETE ON entries BEGIN DELETE FROM said_state_guard WHERE thread = OLD.thread; UPDATE thread_state SET said_other_known = 0 WHERE thread = OLD.thread; END;"
+  let before_update =
+  "CREATE TRIGGER said_state_before_update BEFORE UPDATE OF thread,n,rowid,_rowid_,oid,kind,author_kind,author,letter,ts ON entries WHEN OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.rowid IS NOT NEW.rowid OR OLD.kind IS NOT NEW.kind OR OLD.author_kind IS NOT NEW.author_kind OR OLD.author IS NOT NEW.author OR OLD.letter IS NOT NEW.letter OR OLD.ts IS NOT NEW.ts BEGIN -- said_rowid_v2\nDELETE FROM said_state_guard WHERE thread IN (OLD.thread, NEW.thread); UPDATE thread_state SET said_other_known = 0 WHERE thread IN (OLD.thread, NEW.thread); DELETE FROM said_state_guard WHERE thread = (SELECT thread FROM entries WHERE rowid=NEW.rowid AND kind='message' AND letter IS NULL AND OLD.rowid IS NOT NEW.rowid); UPDATE thread_state SET said_other_known=0 WHERE thread = (SELECT thread FROM entries WHERE rowid=NEW.rowid AND kind='message' AND letter IS NULL AND OLD.rowid IS NOT NEW.rowid); END;"
+  with_write_tx(db, "st_said_state", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let col_n = match has_column(t, "thread_state", "said_other_n") { Ok(v) => v, Err(e) => return Err(e) }
+    if !col_n {
+      match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_n INTEGER;") { Ok(_) => (), Err(e) => return Err(e) }
+    }
+    let col_known = match has_column(t, "thread_state", "said_other_known") { Ok(v) => v, Err(e) => return Err(e) }
+    if !col_known {
+      match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_known INTEGER NOT NULL DEFAULT 0;") { Ok(_) => (), Err(e) => return Err(e) }
+    }
+    t.exec(
+      "CREATE TABLE IF NOT EXISTS said_state_guard(thread INTEGER PRIMARY KEY, token TEXT NOT NULL, author TEXT, other_n INTEGER, ready INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
+      "DROP TRIGGER IF EXISTS thread_state_add; DROP TRIGGER IF EXISTS said_state_before_insert; DROP TRIGGER IF EXISTS said_state_before_delete; DROP TRIGGER IF EXISTS said_state_before_update;" +
+      add_state + before_insert + before_delete + before_update,
+    )
+  })
+}
+
 fn add_derived_state_tables(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   // pending_cards + pending_system_cards
   let has_pending = match db.has_schema("table", "pending_cards_from") {
@@ -1367,6 +1418,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match add_remaining_columns_and_indexes(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_letters_table(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_list_state(db) { Ok(_) => (), Err(e) => return Err(e) }
+  match add_said_state(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_derived_state_tables(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
   match install_usage_15m(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
   match install_active_watches(db) { Ok(_) => (), Err(e) => return Err(e) }

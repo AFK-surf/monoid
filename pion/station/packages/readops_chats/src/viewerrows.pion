@@ -286,8 +286,9 @@ fn viewer_chats(
   words : base_codec::Json,
   archived : Bool,
   chat_scope : Option[ChatScope],
+  skip_said : Bool = false,
 ) -> Result[Array[base_codec::Json], readops_core::ReadError] {
-  let raw_rows = match shared_rows(db, known, chat_scope, archived=archived) {
+  let raw_rows = match shared_rows(db, known, chat_scope, archived=archived, skip_said=skip_said) {
     Ok(rs) => rs
     Err(e) => return Err(e)
   }
@@ -604,17 +605,23 @@ pub fn viewer_chat_rows(
     Some(base_codec::Json::Arr(t)) => t
     _ => []
   }
-  let chat_scope = match scope_of(db, sessions, threads) {
+  let archived = match readops_core::json_val(args, "archived") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let viewer = readops_core::json_val_or_null(args, "viewer")
+  let chat_scope = match scope_of_for_viewer(db, viewer, sessions, threads) {
     Ok(sc) => sc
     Err(e) => return Err(e)
   }
   let rows = match viewer_chats(
     db,
     known,
-    readops_core::json_val_or_null(args, "viewer"),
+    viewer,
     readops_core::json_val_or_null(args, "words"),
-    false,
+    archived,
     Some(chat_scope),
+    skip_said=archived,
   ) {
     Ok(rs) => rs
     Err(e) => return Err(e)

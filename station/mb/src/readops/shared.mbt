@@ -78,6 +78,84 @@ fn unique_keys(lists : Array[Array[String]]) -> Array[String] {
 }
 
 ///|
+fn filter_visible_sessions(db : @sql.Db, viewer : Json, keys : Array[String]) -> Array[String] raise {
+  if keys.length() == 0 {
+    return []
+  }
+  let rows = db.all("SELECT key, ws FROM sessions WHERE key IN (SELECT value FROM json_each(?1))", [ids_json(keys.map(Json::string))])
+  let ws_by_key : Map[String, Json] = Map([])
+  for r in rows {
+    ws_by_key[js_text(field(r, "key"))] = field(r, "ws")
+  }
+  let out : Array[String] = []
+  let seen : Set[String] = Set::new()
+  for k in keys {
+    let allow = match ws_by_key.get(k) {
+      Some(ws) => sees(viewer, ws)
+      None => false
+    }
+    if allow && !seen.contains(k) {
+      seen.add(k)
+      out.push(k)
+    }
+  }
+  out
+}
+
+///|
+/// Viewer-authorized thread filter matching `sees_thread_of`: a thread is visible iff at least one
+/// existing member session satisfies `sees(viewer, s.ws)`, or it has no members and `sees(viewer, null)`.
+fn filter_visible_threads(db : @sql.Db, viewer : Json, tids : Array[Json]) -> Array[Json] raise {
+  if tids.length() == 0 {
+    return []
+  }
+  let rows = db.all(
+    "SELECT t.id, ts.session AS member_key, s.key AS session_key, s.ws AS session_ws FROM threads t LEFT JOIN thread_sessions ts ON ts.thread = t.id LEFT JOIN sessions s ON s.key = ts.session WHERE t.id IN (SELECT value FROM json_each(?1))",
+    [ids_json(tids)],
+  )
+  let allowed : Set[String] = Set::new()
+  for r in rows {
+    let ok = match field(r, "member_key") {
+      Null => sees(viewer, Json::null())
+      _ =>
+        match field(r, "session_key") {
+          Null => false
+          _ => sees(viewer, field(r, "session_ws"))
+        }
+    }
+    if ok {
+      allowed.add(field(r, "id").stringify())
+    }
+  }
+  let out : Array[Json] = []
+  let seen : Set[String] = Set::new()
+  for t in tids {
+    let k = t.stringify()
+    if allowed.contains(k) && !seen.contains(k) {
+      seen.add(k)
+      out.push(t)
+    }
+  }
+  out
+}
+
+///|
+/// Viewer-authorized `scope_of`: enforces `sees(viewer, ws)` before expanding thread/session members while
+/// echoing explicitly requested input `sessions` uniformly so unknown and unauthorized keys are indistinguishable.
+fn scope_of_for_viewer(db : @sql.Db, viewer : Json, sessions : Array[String], threads : Array[Json]) -> Scope raise {
+  let req_existing = filter_visible_sessions(db, viewer, sessions)
+  let touched = filter_visible_threads(db, viewer, unique_ids([threads, threads_of_sessions(db, req_existing)]))
+  let mem0 = filter_visible_sessions(db, viewer, members_of(db, touched))
+  let visible_rows = unique_keys([req_existing, mem0])
+  let rows = unique_keys([sessions, mem0])
+  let theirs = filter_visible_threads(db, viewer, threads_of_sessions(db, visible_rows))
+  let mem1 = filter_visible_sessions(db, viewer, members_of(db, theirs))
+  let agents = unique_keys([visible_rows, mem1])
+  let ts2 = filter_visible_threads(db, viewer, threads_of_sessions(db, agents))
+  { rows, sessions: agents, threads: unique_ids([touched, theirs, ts2]) }
+}
+
+///|
 /// views.ts `scopeOf`.
 fn scope_of(db : @sql.Db, sessions : Array[String], threads : Array[Json]) -> Scope raise {
   let touched = unique_ids([threads, threads_of_sessions(db, sessions)])
@@ -344,7 +422,7 @@ fn need_view(db : @sql.Db, thread : Json, agents : Array[Json], names : Names, d
 
 ///|
 /// views.ts `sharedChats(station, false, scope)`: the rows shown (of `scope`, its rows alone).
-fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = false) -> Array[Json] raise {
+fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = false, skip_said? : Bool = false) -> Array[Json] raise {
   let (_, reviews) = known.config()
   // The sessions the rows are made of: those shown, else those of the scope, the latest active first.
   let sessions = match scope {
@@ -537,30 +615,32 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
     carded_set.add(c.stringify())
   }
   require_card_posts(db, carded)
-  let legacy = has_legacy_said(db)
   let said_by : Map[String, Json] = Map([])
   let need_said : Array[Json] = []
-  if !legacy && item_threads.length() > 0 {
-    let (batch_said, batch_need) = said_of_batch(db, item_threads.map(t => field(t.thread, "id")))
-    for k, v in batch_said {
-      said_by[k] = v
-    }
-    need_said.append(batch_need)
-  } else {
-    for t in item_threads {
-      let id = field(t.thread, "id")
-      let said = try { Some(said_of(db, legacy, id)) } catch {
-        Refused(503, m) if m.has_prefix(said_pending) => {
-          let more : Json = @json.parse(m.view(start_offset=said_pending.length()).to_owned()) catch { _ => Json::array([]) }
-          if more is Array(xs) {
-            need_said.append(xs)
-          }
-          None
-        }
-        e => raise e
+  if !skip_said {
+    let legacy = has_legacy_said(db)
+    if !legacy && item_threads.length() > 0 {
+      let (batch_said, batch_need) = said_of_batch(db, item_threads.map(t => field(t.thread, "id")))
+      for k, v in batch_said {
+        said_by[k] = v
       }
-      if said is Some(s) {
-        said_by[id.stringify()] = s
+      need_said.append(batch_need)
+    } else {
+      for t in item_threads {
+        let id = field(t.thread, "id")
+        let said = try { Some(said_of(db, legacy, id)) } catch {
+          Refused(503, m) if m.has_prefix(said_pending) => {
+            let more : Json = @json.parse(m.view(start_offset=said_pending.length()).to_owned()) catch { _ => Json::array([]) }
+            if more is Array(xs) {
+              need_said.append(xs)
+            }
+            None
+          }
+          e => raise e
+        }
+        if said is Some(s) {
+          said_by[id.stringify()] = s
+        }
       }
     }
   }
@@ -1023,7 +1103,7 @@ pub fn shared_chats(db : @sql.Db, host : @host.Host, data : String, sep : String
   let known = Known::of(host, data, sep, ask)
   match (keys_arg(args.value("sessions")), args.value("threads")) {
     (Some(sessions), Some(Array(threads))) => {
-      let scope = scope_of(db, sessions, threads)
+      let scope = scope_of_for_viewer(db, viewer, sessions, threads)
       { "rows": seen(shared_rows(db, known, Some(scope))), "scope": Json::array(scope.rows.map(Json::string)) }
     }
     _ => seen(shared_rows(db, known, None))

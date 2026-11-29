@@ -328,6 +328,70 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       ]))
       None => ()
     }
+  } else if stmt == store::sql_chat_by_session_any() {
+    let st = p_str(p, 0)
+    let sess = p_str(p, 1)
+    let mut best : Option[SimChatRow] = None
+    for i in 0..<self.chat_order.length() {
+      match self.chats.get(self.chat_order[i]) {
+        Some(c) => {
+          let sess_match = match c.session {
+            Some(s) => s == sess
+            None => false
+          }
+          if c.station == st && sess_match {
+            if c.archived == 0 {
+              best = Some(c)
+              break
+            } else if best.is_none() {
+              best = Some(c)
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    match best {
+      Some(c) => rows.push(base_codec::json_arr([
+        base_codec::json_str(c.station),
+        base_codec::json_int(c.archived),
+        base_codec::json_str(c.id),
+        base_codec::json_str(c.json),
+      ]))
+      None => ()
+    }
+  } else if stmt == store::sql_chat_by_thread_any() {
+    let st = p_str(p, 0)
+    let th = p_int(p, 1)
+    let mut best : Option[SimChatRow] = None
+    for i in 0..<self.chat_order.length() {
+      match self.chats.get(self.chat_order[i]) {
+        Some(c) => {
+          let th_match = match c.thread {
+            Some(t) => t == th
+            None => false
+          }
+          if c.station == st && th_match {
+            if c.archived == 0 {
+              best = Some(c)
+              break
+            } else if best.is_none() {
+              best = Some(c)
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    match best {
+      Some(c) => rows.push(base_codec::json_arr([
+        base_codec::json_str(c.station),
+        base_codec::json_int(c.archived),
+        base_codec::json_str(c.id),
+        base_codec::json_str(c.json),
+      ]))
+      None => ()
+    }
   } else if stmt == store::sql_chat_by_session() {
     let st = p_str(p, 0)
     let sess = p_str(p, 1)
@@ -1150,7 +1214,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       self.chat_order.clear()
       for i in 0..<next_ord.length() { self.chat_order.push(next_ord[i]) }
       changed = 1
-    } else if stmt == "DELETE FROM chat WHERE station = ? AND session = ?" {
+    } else if stmt == "DELETE FROM chat WHERE station = ? AND session = ?" || stmt == "DELETE FROM chat WHERE station = ? AND (id = ? OR session = ?)" {
       let st = p_str(p, 0)
       let sk = p_str(p, 1)
       let next_ord : Array[String] = []
@@ -1160,6 +1224,27 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
           Some(c) => {
             let sm = match c.session { Some(s) => s == sk; None => false }
             if c.station == st && (sm || c.id == sk) {
+              self.chats.remove(k)
+              changed += 1
+            } else {
+              next_ord.push(k)
+            }
+          }
+          None => ()
+        }
+      }
+      self.chat_order.clear()
+      for i in 0..<next_ord.length() { self.chat_order.push(next_ord[i]) }
+    } else if stmt == "DELETE FROM chat WHERE station = ? AND thread = ?" {
+      let st = p_str(p, 0)
+      let th = p_int(p, 1)
+      let next_ord : Array[String] = []
+      for i in 0..<self.chat_order.length() {
+        let k = self.chat_order[i]
+        match self.chats.get(k) {
+          Some(c) => {
+            let tm = match c.thread { Some(t) => t == th; None => false }
+            if c.station == st && tm {
               self.chats.remove(k)
               changed += 1
             } else {
@@ -1187,6 +1272,8 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       self.chat_order.clear()
       for i in 0..<next_ord.length() { self.chat_order.push(next_ord[i]) }
+    } else if stmt == "SELECT thread FROM thread_member WHERE station = ? AND session = ?" || stmt == "DELETE FROM session WHERE station = ? AND key = ?" || stmt == "DELETE FROM thread_member WHERE station = ? AND session = ?" || stmt == "DELETE FROM transcript WHERE station = ? AND session = ?" || stmt == "UPDATE job SET open = 0 WHERE station = ? AND open = 1 AND session = ?" || stmt == "DELETE FROM thread WHERE station = ? AND id = ?" || stmt == "DELETE FROM thread_member WHERE station = ? AND thread = ?" {
+      ()
     } else if stmt == "DELETE FROM entry WHERE station = ? AND thread = ?" {
       self.entries.remove(p_str(p, 0) + " " + p_int(p, 1).to_string())
       changed = 1
@@ -1304,6 +1391,8 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     } else {
       changed = 1
     }
+  } else if stmt == "SELECT thread FROM thread_member WHERE station = ? AND session = ?" || stmt == "UPDATE job SET open = 0 WHERE station = ? AND open = 1 AND session = ?" {
+    ()
   } else if stmt == "SELECT coalesce(sum(size), 0), count(*) FROM md_kept" {
     let mut total = 0
     let mks = self.md.keys()
@@ -1332,6 +1421,70 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         }
         None => ()
       }
+    }
+  } else if stmt == store::sql_chat_by_session_any() {
+    let st = p_str(p, 0)
+    let sess = p_str(p, 1)
+    let mut best : Option[SimChatRow] = None
+    for i in 0..<self.chat_order.length() {
+      match self.chats.get(self.chat_order[i]) {
+        Some(c) => {
+          let sess_match = match c.session {
+            Some(s) => s == sess
+            None => false
+          }
+          if c.station == st && sess_match {
+            if c.archived == 0 {
+              best = Some(c)
+              break
+            } else if best.is_none() {
+              best = Some(c)
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    match best {
+      Some(c) => rows.push(base_codec::json_arr([
+        base_codec::json_str(c.station),
+        base_codec::json_int(c.archived),
+        base_codec::json_str(c.id),
+        base_codec::json_str(c.json),
+      ]))
+      None => ()
+    }
+  } else if stmt == store::sql_chat_by_thread_any() {
+    let st = p_str(p, 0)
+    let th = p_int(p, 1)
+    let mut best : Option[SimChatRow] = None
+    for i in 0..<self.chat_order.length() {
+      match self.chats.get(self.chat_order[i]) {
+        Some(c) => {
+          let th_match = match c.thread {
+            Some(t) => t == th
+            None => false
+          }
+          if c.station == st && th_match {
+            if c.archived == 0 {
+              best = Some(c)
+              break
+            } else if best.is_none() {
+              best = Some(c)
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    match best {
+      Some(c) => rows.push(base_codec::json_arr([
+        base_codec::json_str(c.station),
+        base_codec::json_int(c.archived),
+        base_codec::json_str(c.id),
+        base_codec::json_str(c.json),
+      ]))
+      None => ()
     }
   } else if stmt == store::sql_chat_by_session() {
     let st = p_str(p, 0)
