@@ -2317,7 +2317,8 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
       None => rest
     }
   }
-  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig) {
+  let passwords = f.mode.has_prefix("chat-passwords-")
+  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !passwords && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig) {
     return v
   }
   match v {
@@ -2376,17 +2377,20 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
         all.push(vault_post(f.mode == "chat-vault-typed", file=f.mode == "chat-vault-file", use_secret=f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key", timed=f.mode == "chat-vault-timeout", describe=f.mode == "chat-vault-describe", remove=f.mode == "chat-vault-remove", oauth=f.mode == "chat-vault-oauth", off=f.mode == "chat-vault-off", no_key=f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key"))
       }
       // chat-passwords-*: third-party password manager card states
-      if f.mode.has_prefix("chat-passwords-") {
+      if passwords {
         let pm = f.mode.unsafe_substring(start="chat-passwords-".length(), end=f.mode.length())
+        let is_stripe = pm == "nomatch" || pm == "denied"
+        let host = if is_stripe { "api.stripe.com" } else { "api.github.com" }
         let pw_ask : Map[String, Json] = {
           "request": Json::string("p_01J00000000000000000000099"),
-          "query": Json::string(if pm == "nomatch" || pm == "denied" { "Stripe Prod Key" } else { "GitHub Deploy Token" }),
-          "uri": Json::string(if pm == "nomatch" || pm == "denied" { "https://api.stripe.com" } else { "https://api.github.com" }),
+          "query": Json::string(if is_stripe { "Stripe Prod Key" } else { "GitHub Deploy Token" }),
+          "uri": Json::string("https://" + host),
           "kind": Json::string("token"),
-          "reason": Json::string(if pm == "nomatch" || pm == "denied" { "拉取本月账单明细进行核对" } else { "发布 v1.4.0 Release 并上传构建产物" }),
+          "reason": Json::string(if is_stripe { "拉取本月账单明细进行核对" } else { "发布 v1.4.0 Release 并上传构建产物" }),
           "mode": Json::string("proxy"),
-          "hosts": Json::array([Json::string(if pm == "nomatch" || pm == "denied" { "api.stripe.com" } else { "api.github.com" })]),
-          "command": Json::string(if pm == "nomatch" || pm == "denied" { "curl -sS -H \"Authorization: Bearer $STILLFAIL_SECRET\" https://api.stripe.com/v1/invoices" } else { "gh release create v1.4.0 --notes-file NOTES.md" }),
+          "hosts": Json::array([Json::string(host)]),
+          "howText": Json::string("代理 · 限 " + host),
+          "command": Json::string(if is_stripe { "curl -sS -H \"Authorization: Bearer $STILLFAIL_SECRET\" https://api.stripe.com/v1/invoices" } else { "gh release create v1.4.0 --notes-file NOTES.md" }),
         }
         let mut resolved = false
         match pm {

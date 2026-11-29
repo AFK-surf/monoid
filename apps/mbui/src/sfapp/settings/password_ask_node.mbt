@@ -46,6 +46,10 @@ let pw_card_foot : @ui.Style = @ui.css("row w=Full gap=S2 align=ACenter")
 
 ///|
 // kept across runs: immutable styles
+let pw_card_foot_col : @ui.Style = @ui.css("w=Full gap=S1_5")
+
+///|
+// kept across runs: immutable styles
 let pw_detail_strong : @ui.TextStyle = @ui.text_style(size=Ui, leading=L5, weight=Medium, color=Fg, w=Full)
 
 ///|
@@ -132,6 +136,7 @@ pub fn password_card_node(
         fn(p, mode) {
           match mode {
             "approve" => {
+              @sf.style_node(p, fn() { pw_card_foot }, in_row=true)
               let busy = fn() { pw_pending.contains(ask().request) }
               @sf.button_node(
                 p,
@@ -203,6 +208,7 @@ pub fn password_card_node(
               )
               |> ignore
             "notFound" => {
+              @sf.style_node(p, fn() { pw_card_foot_col })
               @sf.words_node(p, fn() { tr("web-pages.passwords.card.notFound") }, fn() { pw_detail_muted }) |> ignore
               @sf.button_node(
                 p,
