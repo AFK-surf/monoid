@@ -3944,6 +3944,12 @@ pub struct DeferredSessionFile {
   pub upload_name : String
 }
 
+let MAX_AGENT_FILE_BYTES : Int64 = 52428800L // 50 MiB
+
+fn probe_image_dimensions(b : Bytes) -> Option[(Int, Int)] {
+  station_sessions::parse_image_size(b)
+}
+
 fn sniff_image_format(bytes : Bytes) -> (String, String) {
   let n = bytes.length()
   if n >= 8 && bytes[0].to_int() == 0x89 && bytes[1].to_int() == 0x50 && bytes[2].to_int() == 0x4E && bytes[3].to_int() == 0x47 {
