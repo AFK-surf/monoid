@@ -104,6 +104,14 @@ function world() {
   put(join(aws, "rs-out", "debug", "app"));
   put(join(aws, "other-cache", "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n# another program's\n");
   put(join(aws, "other-cache", ".rustc_info.json"), "{}");
+  for (const at of ["py-venv", "a/b/c/d/deep-venv"]) {
+    put(join(aws, at, "pyvenv.cfg"), "home = /usr/bin\nversion = 3.12\n");
+    put(join(aws, at, "bin", "python"), "bin");
+    put(join(aws, at, "lib", "site.py"), "lib");
+  }
+  put(join(aws, "not-venv", "pyvenv.cfg"), "version = 3.12\n");
+  put(join(aws, "not-venv", "bin", "kept.py"), "no home: kept");
+  put(join(aws, "not-venv", "lib", "kept.py"), "no home: kept");
   // what it cannot read
   mkdirSync(join(aws, "closed"));
   writeFileSync(join(aws, "closed", "in.txt"), "behind a closed door");
@@ -314,8 +322,8 @@ test("the program gathers what the worker thread gathered: the same lists, index
   for (const want of ["\u{1F600}.txt", "run-1/subagents/agent-x.jsonl", "run-b.jsonl.zst", "rollout-2026-11-15T00-00-00-cdx-1.jsonl", "session.v2.jsonl", "lone/target/kept.txt", "repo/.git/HEAD", "repo/inner/i.txt", "wt/y.txt", "workspace.tar.zst", "pic-link", "dangling", "conversations/agy-1.db", "conversations/agy-1.db-wal", "annotations/agy-1.pbtxt", "brain/agy-1/notes/plan.md"]) {
     assert.ok(listed.some((p) => p.endsWith(want)), want);
   }
-  for (const not of ["made.bin", "ignored.log", "node_modules", "archive.lock", ".writing", "mine.txt", "session.v1.jsonl", "ex/_build", "ex/deps", "mb/_build", "mb/.mooncakes", "ios-dd/", "rs-out/", "agy-1.db-shm", "other-1", "implicit", "oauth", "agy-2"]) assert.ok(!listed.some((p) => p.includes(not)), not);
-  for (const kept of ["bare/_build/kept-too.txt", "bare/deps/kept.txt", "a/b/c/d/dd/Build/Products/app", "only-products/Build/Products/kept.app", "other-cache/.rustc_info.json"]) assert.ok(listed.some((p) => p.endsWith(kept)), kept);
+  for (const not of ["made.bin", "ignored.log", "node_modules", "archive.lock", ".writing", "mine.txt", "session.v1.jsonl", "ex/_build", "ex/deps", "mb/_build", "mb/.mooncakes", "ios-dd/", "rs-out/", "py-venv/", "agy-1.db-shm", "other-1", "implicit", "oauth", "agy-2"]) assert.ok(!listed.some((p) => p.includes(not)), not);
+  for (const kept of ["bare/_build/kept-too.txt", "bare/deps/kept.txt", "a/b/c/d/dd/Build/Products/app", "a/b/c/d/deep-venv/lib/site.py", "only-products/Build/Products/kept.app", "other-cache/.rustc_info.json", "not-venv/bin/kept.py"]) assert.ok(listed.some((p) => p.endsWith(kept)), kept);
   assert.ok(!listed.includes(join(wt, ".git")), "a linked worktree's .git is made again there, not carried");
   // JavaScript's order, not the bytes': 😀 (U+D83D…) before Ａ (U+FF21)
   assert.ok(listed.indexOf(join(aws, "\u{1F600}.txt")) < listed.indexOf(join(aws, "Ａ.txt")));

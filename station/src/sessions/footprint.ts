@@ -52,6 +52,18 @@ const MANIFEST_UP = 8;
 /// What Cargo writes in its target directory's CACHEDIR.TAG (the standard's signature, then its own line).
 export const CARGO_TAG = ["Signature: 8a477f597d28d172789f06886806bc55", "# This file is a cache directory tag created by cargo."];
 
+/// Whether the head of a `pyvenv.cfg` carries PEP 405's `home = <path>` entry (split at `\r?\n`, ASCII spaces/tabs
+/// trimmed around `=`): a bare `pyvenv.cfg` without a non-empty `home` value is not a Python virtual environment.
+export function pyvenvSaid(text: string): boolean {
+  for (const line of text.split(/\r?\n/)) {
+    const eq = line.indexOf("=");
+    if (eq < 0) continue;
+    if (line.slice(0, eq).replace(/^[ \t]+|[ \t]+$/g, "") !== "home") continue;
+    if (line.slice(eq + 1).replace(/^[ \t]+|[ \t]+$/g, "").length > 0) return true;
+  }
+  return false;
+}
+
 export function* decide(dir: string): Generator<Probe, Rebuilt | null, Answer> {
   const name = fileName(dir);
   if (name === null) return null;
@@ -87,13 +99,23 @@ export function* decide(dir: string): Generator<Probe, Rebuilt | null, Answer> {
       if (yield* beside("moon.mod.json", "moon.mod", "moon.work")) return "found";
       break;
   }
-  // Of any name: Xcode's derived data (its products and intermediates), and a Cargo target directory elsewhere
-  // (CARGO_TARGET_DIR, --target-dir): its CACHEDIR.TAG says Cargo, and Cargo's own files are in it.
+  // Of any name: Xcode's derived data (its products and intermediates), a Cargo target directory elsewhere
+  // (CARGO_TARGET_DIR, --target-dir), and a Python virtual environment (PEP 405 `pyvenv.cfg` with `home = ...`,
+  // plus standard `bin`/`Scripts` and `lib`/`Lib` directories).
   if ((yield { dir: join(dir, "Build", "Products") }) === true && (yield { dir: join(dir, "Build", "Intermediates.noindex") }) === true) return "found";
   const tag = yield { head: join(dir, "CACHEDIR.TAG") };
   if (typeof tag === "string" && CARGO_TAG.every((line) => tag.split(/\r?\n/).includes(line))) {
     if ((yield { there: join(dir, ".rustc_info.json") }) === true) return "found";
     for (const profile of ["debug", "release"]) for (const own of ["deps", ".fingerprint"]) if ((yield { dir: join(dir, profile, own) }) === true) return "found";
+  }
+  const pyvenv = yield { head: join(dir, "pyvenv.cfg") };
+  if (
+    typeof pyvenv === "string" &&
+    pyvenvSaid(pyvenv) &&
+    ((yield { dir: join(dir, "bin") }) === true || (yield { dir: join(dir, "Scripts") }) === true) &&
+    ((yield { dir: join(dir, "lib") }) === true || (yield { dir: join(dir, "Lib") }) === true)
+  ) {
+    return "found";
   }
   return null;
 }
@@ -142,9 +164,10 @@ const answerSoon = async (p: Probe): Promise<Answer> => {
 
 /// How a directory is one a build or an install makes again (null: it is not): node_modules, a Cargo target, a Gradle
 /// build and its cache, Next's and Turbo's caches, Python's bytecode by name; Elixir's and MoonBit's builds and
-/// dependencies, Xcode's derived data and a Cargo target of any name by what is in or beside them (`found`). Never by a
-/// bare name alone: what it is, is seen. Its looks at the disk off the thread (the synchronous one of before, and the
-/// gathering's by the listings, are the tests' references: test/footprint-reference.ts).
+/// dependencies, Xcode's derived data, a Cargo target and a Python virtual environment of any name by what is in or
+/// beside them (`found`). Never by a bare name alone: what it is, is seen. Its looks at the disk off the thread (the
+/// synchronous one of before, and the gathering's by the listings, are the tests' references:
+/// test/footprint-reference.ts).
 export async function rebuildableSoon(dir: string): Promise<Rebuilt | null> {
   const g = decide(dir);
   for (let r = g.next(); ; ) {

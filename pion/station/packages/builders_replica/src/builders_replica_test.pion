@@ -560,3 +560,13 @@ test "a chat's entry: kind falls back to message, cut from its text or its lengt
     "{\"n\":4,\"kind\":\"edit\",\"target\":3,\"author_kind\":\"agent\",\"author\":null,\"text\":\"ok\",\"cut\":true,\"at\":null,\"files\":[]}",
   )
 }
+
+test "pyvenv_said requires a PEP 405 home key with a non-empty value" {
+  expect_true(pyvenv_said("home = /usr/bin\ninclude-system-site-packages = false\n"), "posix lf")
+  expect_true(pyvenv_said("version = 3.12\r\nhome = C:\\Python312\r\n"), "windows crlf")
+  expect_true(pyvenv_said("home=/opt/python/bin"), "no spaces or trailing newline")
+  expect_true(!pyvenv_said("version = 3.12\n"), "missing home")
+  expect_true(!pyvenv_said("home =  \t \n"), "empty home")
+  expect_true(!pyvenv_said("# home = /usr/bin\n"), "commented home")
+  expect_true(!pyvenv_said("myhome = /usr/bin\n"), "prefixed key")
+}

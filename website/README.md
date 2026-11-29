@@ -7,6 +7,7 @@ python3 -m http.server -d website 4173      # or any static server: the folder w
 node website/build.mjs                      # → dist/website: monoid.build (a page per language + assets + sitemap.xml, robots.txt, _headers)
 node website/build.mjs --site still.fail --out dist/site   # classic single-page still.fail (youdid.wtf: --site youdid.wtf --out dist/site-beta)
 bash website/stillfail/shots.sh             # recapture real apps/mbui offscreen WebP screenshots for still.fail / youdid.wtf
+bash website/stillfail/phone.sh             # its phone: the app on an iPhone model, rendered (Blender, Chromium; a Mac for the capture)
 node website/og.mjs [site…]                 # the share cards again (Chrome, playwright-core)
 node website/build.mjs --check              # translations: missing, extra, stale, markup, glyphs (exit 1 on any)
 ```

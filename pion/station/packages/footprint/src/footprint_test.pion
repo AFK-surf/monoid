@@ -43,6 +43,19 @@ test "cargo_said requires both exact Cargo CACHEDIR.TAG lines with LF or CRLF" {
   expect(!cargo_said(substring_only), "substring must not match")
 }
 
+test "pyvenv_said requires a PEP 405 home key with a non-empty value" {
+  expect(pyvenv_said("home = /usr/bin\ninclude-system-site-packages = false\n"), "posix lf")
+  expect(pyvenv_said("include-system-site-packages = false\r\nhome = C:\\Python312\r\n"), "windows crlf")
+  expect(pyvenv_said("home=/opt/python/bin"), "no spaces or trailing newline")
+  expect(pyvenv_said("  \t home \t = \t /opt/py=3/bin \t "), "tabs spaces and value with equals")
+  expect(!pyvenv_said("version = 3.12\n"), "missing home")
+  expect(!pyvenv_said("home = \t \n"), "empty home")
+  expect(!pyvenv_said("home="), "empty home at eof")
+  expect(!pyvenv_said("# home = /usr/bin\n"), "commented home")
+  expect(!pyvenv_said("myhome = /usr/bin\n"), "prefixed key must not match")
+  expect(!pyvenv_said(""), "empty text")
+}
+
 test "parse_ask validates JSON errors and optional fields" {
   match parse_ask("{not valid json") {
     ParseAskResult::Err(msg, code) => {

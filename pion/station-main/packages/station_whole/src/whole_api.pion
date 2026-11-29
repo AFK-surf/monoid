@@ -152,6 +152,7 @@ pub fn handle_hub_session_create_with(
   now_ms : Int64,
   create_fn : (String, String, Option[String], String, String, Option[String], String) -> Result[(String, Int64), String],
   discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let key = match json_field_str(body, "key") {
     Some(k) => if k.length() > 0 {
@@ -193,7 +194,15 @@ pub fn handle_hub_session_create_with(
     Ok(_) => ()
     Err(msg) => return Err(station_api::ApiError::new(400, msg))
   }
-  let profile = match agents.resolve_profile_for_create(requested_profile, runtime, Some(req.viewer.workspace), model, now_ms, discovered_models=discovered_models) {
+  let profile = match agents.resolve_profile_for_create(
+    requested_profile,
+    runtime,
+    Some(req.viewer.workspace),
+    model,
+    now_ms,
+    discovered_models=discovered_models,
+    allowed_models=allowed_models,
+  ) {
     Ok(p) => p
     Err(msg) => return Err(station_api::ApiError::new(400, msg))
   }
@@ -418,6 +427,7 @@ pub fn build_overview_with_counts(
   mcp_servers_in : Array[station_api::McpServerOverviewInput] = [],
   profile_quotas : Map[String, base_codec::Json] = Map::new(),
   profile_checked_models : Map[String, Array[String]] = Map::new(),
+  profile_allowed_models : Map[String, Array[String]] = Map::new(),
   profile_login_of : Option[(String, Bool) -> Option[base_codec::Json]] = None,
   drive_root_views : Option[Array[station_api::DriveRootOverviewInput]] = None,
   drive_home : String = "",
@@ -515,44 +525,59 @@ pub fn build_overview_with_counts(
     // union explicit `config.json` `models[]` with any probed/checked `models[]` stored in cache/quota (empty `[]` when unset; NEVER fabricate!).
     let pmodels : Array[String] = []
     let seen_models : Map[String, Bool] = Map::new()
+    let cfg_models : Array[String] = []
     match base_codec::json_get(pe, "models") {
       Some(base_codec::Json::Arr(xs)) => {
         for xi in 0..<xs.length() {
           match xs[xi] {
-            base_codec::Json::Str(s) => {
-              let trimmed = s.trim()
-              if trimmed.length() > 0 && !seen_models.contains(trimmed) {
-                seen_models.set(trimmed, true)
-                pmodels.push(trimmed)
-              }
-            }
+            base_codec::Json::Str(s) => cfg_models.push(s)
             _ => ()
           }
         }
       }
       _ => ()
     }
+    // A subscription runs only what its tier's check lists of the models it names; each model once in any spelling
+    // (`hubConfig` 1:1).
+    let tier = station_sessions::tier_named_models(
+      acc_kind == "subscription",
+      cfg_models,
+      pmodel,
+      match profile_checked_models.get(pid) { Some(xs) => xs, None => [] },
+      match profile_allowed_models.get(pid) { Some(xs) => xs, None => [] },
+    )
+    let pmodel = tier.model
+    for xi in 0..<tier.named.length() {
+      let trimmed = tier.named[xi].trim()
+      if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
+        seen_models.set(station_sessions::model_key(trimmed), true)
+        pmodels.push(trimmed)
+      }
+    }
     match profile_checked_models.get(pid) {
       Some(xs) => {
         for xi in 0..<xs.length() {
           let trimmed = xs[xi].trim()
-          if trimmed.length() > 0 && !seen_models.contains(trimmed) {
-            seen_models.set(trimmed, true)
+          if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
+            seen_models.set(station_sessions::model_key(trimmed), true)
             pmodels.push(trimmed)
           }
         }
       }
       None => ()
     }
-    match profile_quotas.get(pid) {
+    // An allowance's models of before say nothing of a tier its check listed (`hubConfig` runs named and found alone).
+    let tier_listed = acc_kind == "subscription" &&
+    (match profile_checked_models.get(pid) { Some(xs) => xs.length() > 0, None => false })
+    match (if tier_listed { None } else { profile_quotas.get(pid) }) {
       Some(qj) => match base_codec::json_get(qj, "models") {
         Some(base_codec::Json::Arr(xs)) => {
           for xi in 0..<xs.length() {
             match xs[xi] {
               base_codec::Json::Str(s) => {
                 let trimmed = s.trim()
-                if trimmed.length() > 0 && !seen_models.contains(trimmed) {
-                  seen_models.set(trimmed, true)
+                if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
+                  seen_models.set(station_sessions::model_key(trimmed), true)
                   pmodels.push(trimmed)
                 }
               }
@@ -689,6 +714,7 @@ fn build_whole_overview(
   }
   let profile_quotas = load_all_profile_quotas_sql(whole_store)
   let profile_checked_models = load_all_profile_checked_models_sql(whole_store)
+  let profile_allowed_models = load_all_profile_allowed_models_sql(whole_store)
   let drive_root_views : Array[station_api::DriveRootOverviewInput] = []
   for ri in 0..<viewer_drive_roots.length() {
     drive_root_views.push(probe_drive_root_view(viewer_drive_roots[ri]))
@@ -712,6 +738,7 @@ fn build_whole_overview(
     mcp_servers_in=mcp_servers_in,
     profile_quotas=profile_quotas,
     profile_checked_models=profile_checked_models,
+    profile_allowed_models=profile_allowed_models,
     profile_login_of=hooks.profile_login_of,
     drive_root_views=Some(drive_root_views),
     drive_home=station_sys::homedir(),
@@ -2185,6 +2212,10 @@ pub fn WholeApi::new(
         Ok(st_db) => read_profile_status_models_from_db(st_db.db)
         Err(_) => Map::new()
       }
+      let allowed_models : Map[String, Array[String]] = match whole_store.require_open() {
+        Ok(st_db) => read_profile_status_allowed_from_db(st_db.db)
+        Err(_) => Map::new()
+      }
       let created = handle_hub_session_create_with(
         agents,
         body,
@@ -2214,6 +2245,7 @@ pub fn WholeApi::new(
           )
         },
         discovered_models=disc_models,
+        allowed_models=allowed_models,
       )
       match created {
         Ok(j) => {

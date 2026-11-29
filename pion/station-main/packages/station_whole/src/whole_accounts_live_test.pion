@@ -721,3 +721,48 @@ test "sample_host_json_from_parts emits full Host schema with cache and cpuBusy 
     panic("second Host sample should compute cpuBusy delta: " + j2)
   }
 }
+
+test "tier models: the overview lists a Free subscription's tier models once each, without its Pro ones or stale allowance models" {
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let cfg_fs = station_ops::MemFs::new()
+  let _ = cfg_fs.put_text(
+    "/cfg/config.json",
+    "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"model\":\"gpt-6.2-astra\",\"models\":[\"gpt-6-luna\",\"gpt-6.2-astra\",\"openai/gpt-6-luna\"]}]}",
+    384,
+  )
+  let cfg_file = match station_ops::ConfigFile::open(cfg_fs.ops(), "/cfg", sep="/") {
+    Ok(c) => c
+    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
+  }
+  let checked : Map[String, Array[String]] = Map::new()
+  checked.set("cx", ["gpt-6-luna", "GPT-6-LUNA", "gpt-5.6-terra"])
+  let quotas : Map[String, base_codec::Json] = Map::new()
+  quotas.set("cx", base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra")])),
+  ]))
+  let ov = base_codec::json_stringify(
+    build_overview_with_counts(
+      "st-1",
+      "ws-main",
+      [],
+      Some(cfg_file),
+      [],
+      0,
+      0,
+      0,
+      owner,
+      station_api::Lang::En,
+      profile_quotas=quotas,
+      profile_checked_models=checked,
+      profile_allowed_models=checked,
+    ),
+  )
+  if !ov.contains("\"models\":[\"gpt-6-luna\",\"gpt-5.6-terra\"]") {
+    panic("expected the Free tier's models once each: " + ov)
+  }
+  // (the allowance itself is shown as read; its models are not the profile's)
+  if !ov.contains("\"model\":null") || ov.contains("\"model\":\"gpt-6.2-astra\"") {
+    panic("a Pro default must not show on a Free tier: " + ov)
+  }
+}
