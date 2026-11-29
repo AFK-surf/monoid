@@ -13,6 +13,7 @@ import "base_codec"
 import "crypto"
 import "station_api"
 import "station_jobs"
+import "station_sessions"
 import "station_store"
 import "station_sys"
 
@@ -891,4 +892,15 @@ test "r3_p1_1_restarts0_respawn_ran_at_p1_3_sweep_disk507_and_p2_3_backoff" {
     Err((code, _)) => waj_assert(code == 507, "save_staged_upload_part low disk returns 507")
     Ok(_) => waj_assert(false, "low disk part upload must return 507")
   }
+
+  // --- R3-P1-1: `SessionActor` open-turn adoption + deferred `enqueue_internal_notice` invariant ---
+  let hub = station_sessions::SessionHub::new()
+  let actor = hub.ensure_actor("s-open-turn", "claude")
+  actor.phase = station_sessions::ActorPhase::Running
+  actor.enqueue_internal_notice("Job \"build\" (job_1) ended while the station was stopped.")
+  waj_assert(actor.started_entries.length() == 0, "notice must NOT inject started_entries into active open turn")
+  waj_assert(actor.pending_internal_notices.length() == 1, "notice buffered in pending_internal_notices while Running")
+  actor.record_state(station_sessions::TurnDeclared::AllDone("finished prior turn"))
+  let _ = actor.on_turn_ended(false, clock_ms + 100L)
+  waj_assert(actor.started_entries.length() == 1 && actor.pending_internal_notices.length() == 0, "buffered job notice starts new turn only after adopted open turn finishes")
 }

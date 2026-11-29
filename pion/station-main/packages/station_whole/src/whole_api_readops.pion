@@ -4601,21 +4601,183 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     "{\"id\":\"job_smoke_tok1\",\"token\":\"tok-right-0123456789abcdef\",\"state\":\"stopping\",\"pgid\":66666}".to_bytes(),
     384,
   )
+  // Positive `pgid+token`-matched `Stopping` state file: dead job MUST restore `Stopping` and finalize to `Stopped`!
+  let smoke_stop_job = station_jobs::JobRecord::{
+    ..smoke_job,
+    id: "job_smoke_stop_match",
+    token: "tok-stop-match-0123456789ab",
+    pgid: Some(77778),
+    log_path: tmp + "/jobs/logs/job_smoke_stop_match.log",
+  }
+  match store.persist_job(smoke_stop_job) {
+    Ok(_) => ()
+    Err(e) => return Err("smoke persist_job stop_match failed: " + e)
+  }
+  let _ = station_sys::write_file_atomic(
+    tmp + "/jobs/state/job_smoke_stop_match.json",
+    "{\"id\":\"job_smoke_stop_match\",\"token\":\"tok-stop-match-0123456789ab\",\"state\":\"stopping\",\"pgid\":77778}".to_bytes(),
+    384,
+  )
   match station_store::list_adoptable_jobs(st.db) {
-    Ok(rows) => if rows.length() == 0 { return Err("list_adoptable_jobs indexed UNION ALL returned 0 rows") }
+    Ok(rows) => if rows.length() < 2 { return Err("list_adoptable_jobs indexed UNION ALL returned < 2 rows") }
     Err(e) => return Err("list_adoptable_jobs indexed UNION ALL failed: " + e.message)
   }
   let _ = store.adopt_active_jobs(agents.jobs, 1700000007000L)
   match agents.jobs.get("job_smoke_tok1") {
     Some(adopted_j) => {
-      // Because stale state file had mismatched pgid (66666 != 77777), it must NOT be treated as Stopping->Stopped;
-      // dead port service adopts as Queued for restart!
-      if adopted_j.state is station_jobs::JobState::Stopped {
-        return Err("stale state file with mismatched pgid wrongly restored Stopping->Stopped")
+      // Mismatched pgid (66666 != 77777) MUST NOT restore Stopping; dead port service adopts as Queued!
+      if !(adopted_j.state is station_jobs::JobState::Queued) {
+        return Err("stale state file with mismatched pgid expected Queued, got " + station_jobs::job_state_to_str(adopted_j.state))
       }
     }
     None => return Err("job_smoke_tok1 was not adopted")
   }
+  match agents.jobs.get("job_smoke_stop_match") {
+    Some(stopped_j) => {
+      // Matched token + pgid (77778 == 77778) MUST restore Stopping and finalize dead process to Stopped!
+      if !(stopped_j.state is station_jobs::JobState::Stopped) {
+        return Err("matched token+pgid stopping state file expected Stopped, got " + station_jobs::job_state_to_str(stopped_j.state))
+      }
+    }
+    None => return Err("job_smoke_stop_match was not adopted")
+  }
+
+  // 13f. Real SQLite `edit` row via `load_thread_entry_view` preserves `kind:"edit"`, `target`, `ts:null`, attachments & quotes (P1-7/P1-8)
+  let _ = st.db.run(
+    "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, 99, 'edit', NULL, 'person', 'a@x.com', 'edited text', '[{\"name\":\"smoke.png\",\"path\":\"/tmp/x\",\"size\":24}]', '[{\"author\":\"Bob\",\"text\":\"quoted\",\"comment\":\"\"}]', 1, 1700000006500)",
+    [sql_db::int64_to_json(chat_tid)],
+  )
+  let edit_view_s = base_codec::json_stringify(
+    load_thread_entry_view(st, agents, tmp, chat_tid, 99L, Some(station_api::Viewer::{ email: "a@x.com", sub: "u-a", name: "A", workspace: "ws-main", home: true, role: "owner", device: Some("d1"), lock_base: None, lock_proof: None }), base_codec::json_null()),
+  )
+  if !edit_view_s.contains("\"kind\":\"edit\"") || !edit_view_s.contains("\"target\":1") || !edit_view_s.contains("\"ts\":null") || !edit_view_s.contains("\"smoke.png\"") || !edit_view_s.contains("\"quoted\"") {
+    return Err("load_thread_entry_view edit row mismatch: " + edit_view_s)
+  }
+
+  // 13g. Real SQLite R3-P1-1: `WholeCore` startup queues dead-job notices during `adopt_active_jobs`
+  //      WITHOUT waking idle actors prematurely before live-runner adoption sets `Running` + `current_turn_id`,
+  //      and skips archived sessions when `release_job_notices()` runs!
+  let r3_dir = root_tmp + "/r3-notify-core"
+  let _ = station_sys::mkdir_p(r3_dir + "/sessions/s-live/workspace")
+  let _ = station_sys::mkdir_p(r3_dir + "/sessions/s-arch-n/workspace")
+  let r3_core = WholeCore::init_pre_handover(
+    WholeCoreConfig::{
+      station_id: "st-r3-notify",
+      station_build: "9.9.9",
+      home_workspace: "ws-main",
+      allowed_workspaces: ["ws-main"],
+      rig_workspaces: [],
+      rig_owner_email: "a@x.com",
+      rig_owner_name: "A",
+      rig_person_lock_id: "",
+      data_dir: r3_dir,
+      assets_dir: r3_dir + "/assets",
+      runner_bin: "/usr/bin/true",
+      mcp_port: 0,
+      drive_roots: [r3_dir],
+      drive_protected: [],
+    },
+    use_mem_rig_log=true,
+  )
+  // Seed SQLite DB BEFORE `open_after_predecessor_gone` with an active session (`s-live`),
+  // an archived session (`s-arch-n`), and two dead non-port jobs so `adopt_active_jobs` emits notices.
+  match station_store::Store::open(r3_dir + "/stillfail.db") {
+    Ok(seed_st) => {
+      let _ = seed_st.db.run(
+        "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s-live', 'chat', 'chat', ?1, 'tok-sl', 'claude', 'default', 1, 1000, 1000, 'ws-main')",
+        [base_codec::json_str(r3_dir + "/sessions/s-live/workspace")],
+      )
+      let _ = seed_st.db.run(
+        "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, archived_at, ws) VALUES ('s-arch-n', 'chat', 'chat', ?1, 'tok-sa', 'claude', 'default', 0, 1000, 1000, 2000, 'ws-main')",
+        [base_codec::json_str(r3_dir + "/sessions/s-arch-n/workspace")],
+      )
+      let _ = station_store::insert_job(
+        seed_st.db,
+        station_store::JobRecord::{
+          id: "job_died_live",
+          session_key: "s-live",
+          name: "build",
+          command: "make",
+          cwd: r3_dir,
+          port: None,
+          token: "tok-jl",
+          state: "running",
+          pgid: Some(88881L),
+          exit_code: None,
+          started_at: 1000L,
+          ended_at: None,
+          restarts: 0L,
+          log: r3_dir + "/jobs/logs/job_died_live.log",
+          watch: false,
+          queued: None,
+          screen: None,
+          size: None,
+          small: None,
+          ran_at: Some(1000L),
+        },
+      )
+      let _ = station_store::insert_job(
+        seed_st.db,
+        station_store::JobRecord::{
+          id: "job_died_arch",
+          session_key: "s-arch-n",
+          name: "old",
+          command: "make",
+          cwd: r3_dir,
+          port: None,
+          token: "tok-ja",
+          state: "running",
+          pgid: Some(88882L),
+          exit_code: None,
+          started_at: 1000L,
+          ended_at: None,
+          restarts: 0L,
+          log: r3_dir + "/jobs/logs/job_died_arch.log",
+          watch: false,
+          queued: None,
+          screen: None,
+          size: None,
+          small: None,
+          ran_at: Some(1000L),
+        },
+      )
+      seed_st.close()
+    }
+    Err(e) => return Err("seed r3_core db failed: " + e.message)
+  }
+  // Open with NO Pion handover snapshot (Node->Pion cutover path!):
+  match r3_core.open_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, now_ms=1700000008000L) {
+    Ok(_) => ()
+    Err(e) => return Err("r3_core open_after_predecessor_gone failed: " + e)
+  }
+  // BEFORE `release_job_notices()`, `s-live` actor MUST NOT have been woken yet (`started_entries` empty)!
+  if r3_core.agents.hub.actors.contains("s-live") {
+    return Err("r3_core must NOT wake s-live actor before runner adoption + release_job_notices")
+  }
+  // Simulate `adopt_live_runner_outcome` finding an in-flight open turn on `s-live`:
+  let live_actor = r3_core.agents.hub.ensure_actor("s-live", "claude")
+  live_actor.phase = station_sessions::ActorPhase::Running
+  // Now release queued job notices (as `whole_daemon` does right before `mark_role_ready()`):
+  let delivered_n = r3_core.release_job_notices()
+  if delivered_n != 1 {
+    return Err("release_job_notices expected 1 (s-live only, s-arch-n skipped), got " + delivered_n.to_string())
+  }
+  if live_actor.started_entries.length() != 0 {
+    return Err("in-flight open turn actor must NOT have premature started_entries after release_job_notices")
+  }
+  if live_actor.pending_internal_notices.length() != 1 {
+    return Err("in-flight open turn actor must buffer dead-job notice in pending_internal_notices")
+  }
+  // Once the adopted open turn finishes (`all_done`), `on_turn_ended` pops the buffered notice into `started_entries`!
+  live_actor.record_state(station_sessions::TurnDeclared::AllDone("finished prior turn"))
+  let _ = live_actor.on_turn_ended(false, 1700000008500L)
+  if live_actor.started_entries.length() != 1 || live_actor.pending_internal_notices.length() != 0 {
+    return Err("on_turn_ended must promote buffered dead-job notice into a new turn")
+  }
+  if r3_core.agents.hub.actors.contains("s-arch-n") {
+    return Err("archived session s-arch-n must NOT be woken by job notice")
+  }
+  r3_core.shutdown()
 
   let _ = (agents.jobs.fs.remove_dir_all)(root_tmp)
   host_shim::stop()
