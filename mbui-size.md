@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d536ee5d0](https://github.com/AFK-surf/monoid/commit/d536ee5d02ecf50c56bc60c39e79b8e6f219ca10) feat(mbui,ui): redesign Medium/Large viewer top ba | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.26 | 129.29 |
 | [77675ed38](https://github.com/AFK-surf/monoid/commit/77675ed38adc966ad633a77d8aa8cf3c69218dcc) fix(station,pion-station): match client overview/h | 2.99 | 4.09 | 17.39 | 39.68 | 61.97 | 34.86 | 71.36 | 113.2 | 135.83 |
 | [6348c4b79](https://github.com/AFK-surf/monoid/commit/6348c4b790613b048b039db48f63226aad842a8c) feat(core,mbui,station): drop Report and offer Con | 2.99 | 4.09 | 17.39 | 39.68 | 61.97 | 34.86 | 71.36 | 113.2 | 135.83 |
 | [d9ecc53e7](https://github.com/AFK-surf/monoid/commit/d9ecc53e7b8553d3c7c1e986d23bb17dedac730f) ci(station): weight 4-worker lock/rules tests by c | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.48 | 132.89 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4db9ed903](https://github.com/AFK-surf/monoid/commit/4db9ed903be31ec9b9034037028790b904631ef7) fix(mbui): stabilize narrow Profiles Manage table  | 2.77 | 3.75 | 15.57 | 38.75 | 60.09 | 33.92 | 69.49 | 105.1 | 117.23 |
 | [902a1c851](https://github.com/AFK-surf/monoid/commit/902a1c8517db8c1c652067eb7e2c2aa35521c9c5) feat(vault): first-time personal vault setup TOFU  | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
 | [4d00f60e0](https://github.com/AFK-surf/monoid/commit/4d00f60e033dc1e14e241efee2b0bba1b2a4680b) fix(station): create deferred_files upload_name in | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
-| [3d9f97c76](https://github.com/AFK-surf/monoid/commit/3d9f97c76a1b29f22b97020af94f8d591a122fac) fix(pion-station): wire whole-daemon peer sync rou | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d536ee5d0](https://github.com/AFK-surf/monoid/commit/d536ee5d02ecf50c56bc60c39e79b8e6f219ca10) feat(mbui,ui): redesign Medium/Large viewer top ba | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [77675ed38](https://github.com/AFK-surf/monoid/commit/77675ed38adc966ad633a77d8aa8cf3c69218dcc) fix(station,pion-station): match client overview/h | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.75 |
 | [6348c4b79](https://github.com/AFK-surf/monoid/commit/6348c4b790613b048b039db48f63226aad842a8c) feat(core,mbui,station): drop Report and offer Con | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.92 |
 | [d9ecc53e7](https://github.com/AFK-surf/monoid/commit/d9ecc53e7b8553d3c7c1e986d23bb17dedac730f) ci(station): weight 4-worker lock/rules tests by c | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.98 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4db9ed903](https://github.com/AFK-surf/monoid/commit/4db9ed903be31ec9b9034037028790b904631ef7) fix(mbui): stabilize narrow Profiles Manage table  | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 59.07 |
 | [902a1c851](https://github.com/AFK-surf/monoid/commit/902a1c8517db8c1c652067eb7e2c2aa35521c9c5) feat(vault): first-time personal vault setup TOFU  | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.79 |
 | [4d00f60e0](https://github.com/AFK-surf/monoid/commit/4d00f60e033dc1e14e241efee2b0bba1b2a4680b) fix(station): create deferred_files upload_name in | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.75 |
-| [3d9f97c76](https://github.com/AFK-surf/monoid/commit/3d9f97c76a1b29f22b97020af94f8d591a122fac) fix(pion-station): wire whole-daemon peer sync rou | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.85 |
