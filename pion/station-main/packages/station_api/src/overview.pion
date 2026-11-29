@@ -277,6 +277,7 @@ pub struct ProfileOverviewInput {
   pub model : Option[String]
   pub home : String
   pub serves : Bool
+  pub login_command : String
 }
 
 pub fn ProfileOverviewInput::minimal(
@@ -307,6 +308,7 @@ pub fn ProfileOverviewInput::minimal(
     model: None,
     home: "homes/" + id,
     serves: true,
+    login_command: "",
   }
 }
 
@@ -411,6 +413,7 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
       ("machine", base_codec::json_bool(p.machine)),
       ("enabled", base_codec::json_bool(p.enabled)),
       ("serves", base_codec::json_bool(p.serves)),
+      ("loginCommand", base_codec::json_str(p.login_command)),
       ("hasKey", base_codec::json_bool(has_key)),
     ]
     if has_key {
@@ -514,6 +517,41 @@ pub fn sanitize_backup_s3(targets : Array[BackupS3OverviewInput]) -> base_codec:
   base_codec::json_arr(out)
 }
 
+pub struct DriveRootOverviewInput {
+  pub path : String
+  pub name : String
+  pub state : String
+}
+
+/// Derive display name for a drive root path (matching Node `station/src/drive/drive.ts` `rootName`).
+pub fn drive_root_name(path : String) -> String {
+  let mut end = path.length()
+  while end > 1 {
+    let b = path.to_bytes()[end - 1].to_int() & 0xFF
+    if b == 47 || b == 92 {
+      end = end - 1
+    } else {
+      break
+    }
+  }
+  let trimmed = path.slice(0, end)
+  let bytes = trimmed.to_bytes()
+  let mut last_sep = -1
+  let mut i = 0
+  while i < bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    if b == 47 || b == 92 {
+      last_sep = i
+    }
+    i = i + 1
+  }
+  if last_sep >= 0 && last_sep + 1 < trimmed.length() {
+    trimmed.slice(last_sep + 1, trimmed.length())
+  } else {
+    trimmed
+  }
+}
+
 pub struct OverviewInput {
   pub cloud : Option[StatusCloudState]
   pub reached : Bool
@@ -539,6 +577,7 @@ pub struct OverviewInput {
   pub search_personal : Bool
   pub has_spotlight : Bool
   pub drive_roots : Array[String]
+  pub drive_root_views : Option[Array[DriveRootOverviewInput]]
   pub drive_home : String
 }
 
@@ -568,6 +607,7 @@ pub fn OverviewInput::minimal() -> OverviewInput {
     search_personal: false,
     has_spotlight: false,
     drive_roots: [],
+    drive_root_views: None,
     drive_home: "",
   }
 }
@@ -684,10 +724,35 @@ pub fn build_overview_in_round(
 
   let drive_json = round_cached(round, "drv:view:" + ws_scope + "\u{0}" + ro_scope, fn() -> base_codec::Json {
     let roots_arr : Array[base_codec::Json] = []
-    let mut ri = 0
-    while ri < input.drive_roots.length() {
-      roots_arr.push(base_codec::json_obj([("path", base_codec::json_str(input.drive_roots[ri]))]))
-      ri = ri + 1
+    match input.drive_root_views {
+      Some(views) => {
+        let mut ri = 0
+        while ri < views.length() {
+          let rv = views[ri]
+          roots_arr.push(
+            base_codec::json_obj([
+              ("path", base_codec::json_str(rv.path)),
+              ("name", base_codec::json_str(rv.name)),
+              ("state", base_codec::json_str(rv.state)),
+            ]),
+          )
+          ri = ri + 1
+        }
+      }
+      None => {
+        let mut ri = 0
+        while ri < input.drive_roots.length() {
+          let rp = input.drive_roots[ri]
+          roots_arr.push(
+            base_codec::json_obj([
+              ("path", base_codec::json_str(rp)),
+              ("name", base_codec::json_str(drive_root_name(rp))),
+              ("state", base_codec::json_str("ok")),
+            ]),
+          )
+          ri = ri + 1
+        }
+      }
     }
     let drive_fields : Array[(String, base_codec::Json)] = [("roots", base_codec::json_arr(roots_arr))]
     if !viewer.is_read_only() && viewer.home {
@@ -767,6 +832,10 @@ pub fn build_overview_in_round(
     ("mesh", mesh_json),
     ("connects", visible_connects_json),
     ("profiles", profiles_json),
+    ("processes", base_codec::json_arr([])),
+    ("slackUsers", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])),
+    ("logins", base_codec::json_arr([])),
     ("sessionRuntimeChange", base_codec::json_bool(true)),
     ("connectRuntimeChange", base_codec::json_bool(true)),
     ("accountSubsets", base_codec::json_bool(true)),

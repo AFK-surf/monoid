@@ -10,7 +10,7 @@ import { Clock, Duration, Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
 import { error, input, ok, Refused, segment } from "../api/request.ts";
 import { type Inbox, NoLink, Refused as Declined } from "../mesh/bus.ts";
-import { mayHaveRun } from "../mesh/peer.ts";
+import { PeerStopped, mayHaveRun } from "../mesh/peer.ts";
 import { log } from "../ops/log.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { Agents } from "../sessions/agents.ts";
@@ -403,7 +403,7 @@ export class WorkspaceConnects {
     const moved = this.d.hub().movedTo(id, thread.channel, thread.threadTs);
     if (moved !== null && moved !== this.d.here()) {
       try {
-        await this.d.bus.ask(moved, { method: EVENT, workspace, connect: known, described: d, event });
+        await this.askEvent(moved, { method: EVENT, workspace, connect: known, described: d, event }, event.type !== "loginCode");
       } catch (e) {
         // Preserve post-write ambiguity across the relay hop so the connect's station pins instead of failing over.
         if (mayHaveTaken(e)) throw new Error(`${AMBIGUOUS_RELAY} — query the same task key`);
@@ -528,10 +528,23 @@ export class WorkspaceConnects {
     await this.doneMoving(id);
   }
 
+  /// Ask another station to take a connect event; where its process stopped or handed over to its next as it was asked
+  /// (`PeerStopped`), ask again once on a freshly dialed connection for idempotent events (every kind except `loginCode`:
+  /// `message` dedupes by `(thread, ts)`, `changed`/`stop`/`ownNotice` are idempotent).
+  private async askEvent(station: string, request: Json, idempotent: boolean): Promise<Json> {
+    try {
+      return await this.d.bus.ask(station, request);
+    } catch (e) {
+      if (!(e instanceof PeerStopped) || !idempotent) throw e;
+      log.info("connects", "a connect event met the other station's process stopping or handing over: asked again once, dialed anew", { station: station.slice(0, 12) });
+      return await this.d.bus.ask(station, request);
+    }
+  }
+
   private async forward(station: string, id: string, ws: string, event: ChatEvent) {
     const d = this.described(id);
     if (d === null) throw new Error("the connect is not connected");
-    await this.d.bus.ask(station, { method: EVENT, workspace: ws, connect: knownOf(id, this.d.here()), described: d, event });
+    await this.askEvent(station, { method: EVENT, workspace: ws, connect: knownOf(id, this.d.here()), described: d, event }, event.type !== "loginCode");
   }
 
   /// Of each connect moved here that is not routed, the chats of it still on their way here (`move`'s `awaiting`),
@@ -620,7 +633,7 @@ export class WorkspaceConnects {
     if (handed !== undefined) {
       const to = await handed.to;
       // (only while it is not this station's: one of that id here again, added anew by a person, is this one's)
-      if (to !== null && (this.entryOf(id) === undefined || this.asking.has(id))) return void (await this.d.bus.ask(to, { method: EVENT, workspace: handed.ws, connect: knownOf(id, this.d.here()), kept: true, event }));
+      if (to !== null && (this.entryOf(id) === undefined || this.asking.has(id))) return void (await this.askEvent(to, { method: EVENT, workspace: handed.ws, connect: knownOf(id, this.d.here()), kept: true, event }, event.type !== "loginCode"));
       if (to !== null && this.handing.get(id) === handed) this.handing.delete(id);
     }
     const hub = this.d.hub();

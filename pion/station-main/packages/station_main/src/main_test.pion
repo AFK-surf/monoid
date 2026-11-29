@@ -3971,3 +3971,13 @@ test "format_enveloped_message_body_includes_attached_and_unfetched_deferred_fil
   assert_true(files_only.starts_with("Unfetched files"), "empty text with deferred file emits Unfetched files directly")
   assert_true(files_only.contains("- id=f1 (shot.png)"), "zero size omits bytes suffix")
 }
+
+test "should_retry_connect_event_on_peer_stopped_predicate" {
+  let msg_ev = base_codec::json_obj([("type", base_codec::json_str("message"))])
+  let stop_ev = base_codec::json_obj([("type", base_codec::json_str("stop"))])
+  let login_ev = base_codec::json_obj([("type", base_codec::json_str("loginCode"))])
+  assert_true(should_retry_connect_event_on_peer_stopped(msg_ev, "station stopping"), "message retries on station stopping")
+  assert_true(should_retry_connect_event_on_peer_stopped(stop_ev, "the other station's process stopped or handed over"), "stop retries on handover")
+  assert_true(!should_retry_connect_event_on_peer_stopped(login_ev, "station stopping"), "loginCode never retries")
+  assert_true(!should_retry_connect_event_on_peer_stopped(msg_ev, "peer request timed out"), "timeout does not retry")
+}

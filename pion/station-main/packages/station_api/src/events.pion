@@ -1065,6 +1065,8 @@ pub struct EventsHub {
   overview_soon_reasons : Array[String]
   mut workload_told_at : Int64
   mut workload_dirty : Bool
+  mut host_told_at : Int64
+  mut last_host_key : String
   mut shared_initialized : Bool
   mut handed : Bool
   mut last_opened : Option[EventsOpenResult]
@@ -1097,6 +1099,8 @@ pub fn EventsHub::new(run : String, keeps : EventKeeps) -> EventsHub {
     overview_soon_reasons: [],
     workload_told_at: -1000000000000L,
     workload_dirty: false,
+    host_told_at: -1000000000000L,
+    last_host_key: "",
     shared_initialized: true,
     handed: false,
     last_opened: None,
@@ -1135,6 +1139,8 @@ pub fn EventsHub::with_visibility(
     overview_soon_reasons: [],
     workload_told_at: -1000000000000L,
     workload_dirty: false,
+    host_told_at: -1000000000000L,
+    last_host_key: "",
     shared_initialized: true,
     handed: false,
     last_opened: None,
@@ -1839,12 +1845,79 @@ pub fn EventsHub::flush_overviews(
   }
 }
 
+pub let HOST_PUSH_MS : Int64 = 10000L
+
+fn host_dedup_key(info : base_codec::Json) -> String {
+  match info {
+    base_codec::Json::Obj(fs) => {
+      let shown : Array[(String, base_codec::Json)] = []
+      let mut i = 0
+      while i < fs.length() {
+        let (k, v) = fs[i]
+        if k != "checkedAt" && k != "uptimeSec" {
+          shown.push((k, v))
+        }
+        i = i + 1
+      }
+      base_codec::json_stringify(base_codec::json_obj(shown))
+    }
+    _ => base_codec::json_stringify(info)
+  }
+}
+
+/// Periodically push `event: host` (every `HOST_PUSH_MS`) to SSE clients subscribed with `?host=1`
+/// whenever the visible host telemetry (excluding `checkedAt`/`uptimeSec`) changes (`station/src/api/events.ts:1306`).
+pub fn EventsHub::flush_host(
+  self : EventsHub,
+  now_ms : Int64,
+  sample : () -> Option[base_codec::Json],
+) -> Int {
+  let mut has_host_client = false
+  let mut i = 0
+  while i < self.clients.length() {
+    if !self.clients[i].closed && self.clients[i].host {
+      has_host_client = true
+      break
+    }
+    i = i + 1
+  }
+  if !has_host_client {
+    self.last_host_key = ""
+    return 0
+  }
+  if now_ms - self.host_told_at < HOST_PUSH_MS {
+    return 0
+  }
+  self.host_told_at = now_ms
+  match sample() {
+    None => 0
+    Some(info) => {
+      let key = host_dedup_key(info)
+      if key == self.last_host_key {
+        return 0
+      }
+      self.last_host_key = key
+      let mut pushed = 0
+      let mut ci = 0
+      while ci < self.clients.length() {
+        if !self.clients[ci].closed && self.clients[ci].host {
+          self.clients[ci].push_event("host", info)
+          pushed = pushed + 1
+        }
+        ci = ci + 1
+      }
+      pushed
+    }
+  }
+}
+
 /// Open a new SSE stream for `(viewer, lang)` with full resume / `missed` / `heldWaits` / `overviewPatch` semantics.
 pub fn EventsHub::open_stream(
   self : EventsHub,
   viewer : Viewer,
   lang : Lang,
   opts : EventsOpenOptions,
+  initial_host : Option[base_codec::Json] = None,
 ) -> EventsOpenResult {
   let cid = self.next_id
   self.next_id = self.next_id + 1
@@ -1978,6 +2051,13 @@ pub fn EventsHub::open_stream(
     }
     match opts.spare {
       Some(_) => headers.push(http1::Header::new(EVENTS_SPARED_HEADER, "1"))
+      None => ()
+    }
+  }
+
+  if opts.host {
+    match initial_host {
+      Some(info) => client.push_event("host", info)
       None => ()
     }
   }
