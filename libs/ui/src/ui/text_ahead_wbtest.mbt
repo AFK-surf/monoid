@@ -1129,3 +1129,239 @@ test "words_ahead retries exact phased keys at same origin_x without glyph_moves
   assert_eq(asked, first, msg="expected explicit words_ahead retry to re-dispatch exact phased keys")
   fake_ahead.val = None
 }
+
+///|
+test "mid-paint view_rephase dispatches batch glyphs_ahead on Windows only and skips unchanged kept glyphs" {
+  let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: false }
+  let sample = "缓存块平移子像素重排批量预热验证"
+  let shift_x = @signals.signal(16.0)
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=120.0, scale=2.0, platform=3)
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(400.0))).padding(By(fn() { (shift_x.get(), 0.0, 0.0, 0.0) })) |> ignore
+      p.box(fn(v) { v.words(Is(sample), look~) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  // Shift by +0.25px (+0.125pt at scale=2.0): triggers view_rephase on cached ViewBlock without rebuilding text layout.
+  let asked : Array[Int] = []
+  fake_ahead.val = Some(asked)
+  shift_x.set(16.0 + 0.25 / 2.0)
+  t.draw()
+  let first_rephase_n = asked.length()
+  assert_true(first_rephase_n >= 10, msg="expected view_rephase mid-paint batch prewarm >= 10, got \{first_rephase_n}")
+  let seen : Map[Int, Bool] = Map([])
+  for k in asked {
+    assert_true(!seen.contains(k), msg="duplicate key dispatched in view_rephase prewarm: \{k}")
+    seen[k] = true
+  }
+  let (placed, hit, _) = ahead_hits(asked)
+  assert_true(placed >= first_rephase_n)
+  assert_eq(hit, first_rephase_n, msg="expected every mid-paint prewarmed view_rephase key to be placed")
+  // Subsequent frame at the exact same shifted origin_x has all phased keys cached -> zero new dispatches.
+  asked.clear()
+  t.draw()
+  fake_ahead.val = None
+  assert_eq(asked.length(), 0, msg="expected zero dispatches when view_rephase glyphs are already cached")
+}
+
+///|
+test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blocks on Windows with zero duplicates" {
+  let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: true }
+  let asked : Array[Int] = []
+  fake_ahead.val = Some(asked)
+  let t = Tester::new(fn(_c) {  }, w=361.0, h=240.0, scale=2.0, platform=3)
+  t.latin_advances(
+    FixedArray::makei(95, fn(i) { 0.45 + (i % 7).to_double() * 0.037 }),
+    FixedArray::makei(95, fn(i) { 0.48 + (i % 5).to_double() * 0.041 }),
+  )
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(361.0))) |> ignore
+      // Centered plain text: painted ox + dx differs from left-aligned layout origin prediction.
+      p.box(fn(v) {
+        v
+        .width(Is(Some(361.0)))
+        .words_centered(Is(true))
+        .words(
+          Is("居中对齐普通文本在绘制期补齐缺失相位abcdefgh"),
+          look~,
+        )
+        |> ignore
+      })
+      |> ignore
+      // Centered rich text: painted ox + dx differs from left-aligned layout origin prediction.
+      p.box(fn(v) {
+        v
+        .width(Is(Some(361.0)))
+        .words_centered(Is(true))
+        .words_runs(
+          Is([
+            @view.words_run("居中富文本前半段"),
+            @view.words_run("粗体后半段xyz123", weight=700),
+          ]),
+          look~,
+        )
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  fake_ahead.val = None
+  // Every single painted glyph phase must have been prewarmed (layout + mid-paint combined) with ZERO duplicates.
+  let seen : Map[Int, Bool] = Map([])
+  for k in asked {
+    assert_true(!seen.contains(k), msg="duplicate (key, phase) across layout + mid-paint prewarm: \{k}")
+    seen[k] = true
+  }
+  let (placed, hit, _) = ahead_hits(asked)
+  assert_true(placed > 30, msg="expected > 30 placed glyphs, got \{placed}")
+  assert_eq(hit, placed, msg="expected 100% painted glyphs prewarmed including centered lines (\{hit}/\{placed})")
+}
+
+///|
+test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, and undoes tiny (< 4) marks" {
+  let look = { ..@view.words_plain, size: 15.0, line: 22.0, wrap: false }
+  let asked : Array[Int] = []
+  let seen_indices : Array[Int] = []
+  let t = Tester::new(fn(_c) {  }, w=300.0, h=120.0, scale=2.0, platform=3)
+  // 1. Tiny batch (< 4) undoes optimistic paint_ahead_asked marks so a larger block later in the frame can batch them;
+  //    batch >= 4 dispatches in reverse order so workers meet UI scan in the middle.
+  fake_ahead.val = Some(asked)
+  paint_ahead_clear()
+  paint_ahead_push(101)
+  paint_ahead_push(102)
+  paint_ahead_flush()
+  assert_eq(asked.length(), 0)
+  paint_ahead_push(101)
+  paint_ahead_push(102)
+  paint_ahead_push(103)
+  paint_ahead_push(104)
+  paint_ahead_flush()
+  assert_eq(asked, [104, 103, 102, 101])
+  paint_ahead_clear()
+  asked.clear()
+
+  // 2. View::glyphs_by (glyph_look is Some) must see exact 0..N-1 indices without double-advancing glyph_n.
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(300.0))) |> ignore
+      p.box(fn(v) {
+        v
+        .width(Is(Some(300.0)))
+        .words_centered(Is(true))
+        .glyphs_by(Is(0), fn(_, at) {
+          seen_indices.push(at.index)
+          { alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0 }
+        })
+        .words(Is("逐字回调索引验证"), look~)
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  fake_ahead.val = None
+  assert_eq(seen_indices, [0, 1, 2, 3, 4, 5, 6, 7])
+}
+
+///|
+test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole, zoom, carried, and glyphs_forget" {
+  let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: false }
+  // 1. Non-Windows platforms (macOS=0, iOS=1, Android=2, Linux=5) must keep paint_ahead_able() == false.
+  for plat in [0, 1, 2, 5] {
+    let asked : Array[Int] = []
+    fake_ahead.val = Some(asked)
+    let _t = Tester::new(fn(_c) {  }, w=360.0, h=120.0, scale=2.0, platform=plat)
+    assert_false(paint_ahead_able(), msg="platform \{plat}: expected paint_ahead_able == false")
+    fake_ahead.val = None
+  }
+  // Verify macOS does not emit mid-paint h_glyphs_ahead AND leaves paint_ahead_asked completely untouched.
+  let shift_x = @signals.signal(16.0)
+  let t_mac = Tester::new(fn(_c) {  }, w=400.0, h=120.0, scale=2.0, platform=0)
+  paint_ahead_clear()
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(400.0))).padding(By(fn() { (shift_x.get(), 0.0, 0.0, 0.0) })) |> ignore
+      p.box(fn(v) { v.words(Is("非Windows平台不触发绘制期补预热"), look~) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t_mac.draw()
+  assert_true(paint_ahead_asked.is_empty(), msg="expected zero paint_ahead_asked writes on macOS")
+  let mac_asked : Array[Int] = []
+  fake_ahead.val = Some(mac_asked)
+  shift_x.set(16.0 + 0.25 / 2.0)
+  t_mac.draw()
+  fake_ahead.val = None
+  assert_eq(mac_asked.length(), 0, msg="expected zero mid-paint dispatches on macOS")
+  assert_true(paint_ahead_asked.is_empty(), msg="expected zero paint_ahead_asked writes on macOS rephase")
+
+  // 2. Windows: paint_ahead_able == true, glyphs_forget clears paint_ahead_asked, rec_whole suppresses prewarm
+  //    (with positive control rec_whole == false), glyphs_carried[0] != 0 matches exact painted phase, and zoomed shot
+  //    prewarms the exact zoomed painted keys.
+  let asked : Array[Int] = []
+  fake_ahead.val = Some(asked)
+  let t_win = Tester::new(fn(_c) {  }, w=360.0, h=120.0, scale=2.0, platform=3)
+  assert_true(paint_ahead_able())
+  paint_ahead_note(777)
+  assert_true(paint_ahead_asked.contains(777))
+  glyphs_forget()
+  assert_false(paint_ahead_asked.contains(777))
+
+  // rec_whole == true suppresses emit_text mid-paint prewarm; positive control rec_whole == false dispatches >= 4.
+  let tl = layout_text("整行录制跳过预扫测试文字", 15.3, 400, 320.0, false)
+  glyphs_ahead()
+  paint_ahead_clear()
+  asked.clear()
+  let prev_phase = paint_phase.val
+  let prev_rec = rec_whole.val
+  let prev_carried = glyphs_carried[0]
+  paint_phase.val = 1
+  rec_whole.val = true
+  g().emit_text(tl, 0.25 / 2.0, 0.0, 0xFF000000L, 1.0)
+  assert_eq(asked.length(), 0, msg="expected rec_whole == true to skip mid-paint prewarm")
+
+  // Positive control with rec_whole == false and non-zero glyphs_carried[0] (+0.5px carried shift -> new phases).
+  rec_whole.val = false
+  glyphs_carried[0] = 0.5 / 2.0
+  g().emit_text(tl, 0.25 / 2.0, 0.0, 0xFF000000L, 1.0)
+  glyphs_carried[0] = prev_carried
+  rec_whole.val = prev_rec
+  paint_phase.val = prev_phase
+  assert_true(asked.length() >= 8, msg="expected rec_whole == false positive control to dispatch >= 8, got \{asked.length()}")
+  let (placed_c, hit_c, _) = ahead_hits(asked)
+  assert_true(placed_c >= asked.length() && hit_c == asked.length(), msg="expected carried emit_text prewarmed keys to match placed phases (\{hit_c}/\{asked.length()})")
+
+  // take_picture (words_zoom != 1.0: shot scale=3.0 on window scale=2.0) prewarms exact painted zoomed keys.
+  glyphs_forget()
+  let shot_asked : Array[Int] = []
+  fake_ahead.val = Some(shot_asked)
+  let got_shot : Ref[Bool] = Ref(false)
+  take_picture("perf70_win_shot", 240.0, fn(b) {
+    b.box(fn(v) {
+      v
+      .width(Is(Some(240.0)))
+      .words_centered(Is(true))
+      .words(Is("截图缩放居中绘制期补预热"), look~)
+      |> ignore
+    })
+    |> ignore
+  }, fn(_png) { got_shot.val = true }, scale=3.0)
+  t_win.draw()
+  fake_ahead.val = None
+  assert_true(got_shot.val)
+  assert_true(shot_asked.length() >= 8, msg="expected non-empty shot_asked for zoomed Windows shot, got \{shot_asked.length()}")
+  let seen_shot : Map[Int, Bool] = Map([])
+  for k in shot_asked {
+    assert_true(!seen_shot.contains(k), msg="duplicate key in zoomed Windows shot: \{k}")
+    seen_shot[k] = true
+  }
+  let (placed_s, hit_s, _) = ahead_hits(shot_asked)
+  assert_true(placed_s >= 8, msg="expected >= 8 placed zoomed glyphs, got \{placed_s}")
+  assert_eq(hit_s, placed_s, msg="expected every zoomed shot painted glyph to hit prewarmed keys (\{hit_s}/\{placed_s})")
+}

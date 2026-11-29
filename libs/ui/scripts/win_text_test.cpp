@@ -265,7 +265,10 @@ static void drain_ahead_queues_test(void) {
     Ahead *a = NULL;
     bool free_it = false;
     EnterCriticalSection(&ahead_lock);
-    if (ahead_first.n > 0) {
+    if (ahead_paint.n > 0) {
+      a = queue_pop(&ahead_paint);
+      free_it = ahead_unref(a);
+    } else if (ahead_first.n > 0) {
       a = queue_pop(&ahead_first);
       free_it = ahead_unref(a);
     } else if (ahead_rest.n > 0) {
@@ -351,8 +354,19 @@ static void test_ahead_single_phase_and_nonblocking(void) {
   CHECK(k2 >= ahead_of_cap || ahead_of[k2] == NULL);
   CHECK(ahead_rest.n == rest_before);
 
-  // 6. rasterize() on the same glyph at a 2nd distinct phase (phase 3): enqueues remaining {0, 2} into ahead_rest.
+  // 6. rasterize() on the same glyph at a 2nd distinct phase (phase 3): records into fg_pending without touching
+  //    ahead_rest mid-paint and sets ahead_in_paint; mb_text_flush_ahead() enqueues {0, 2} into ahead_rest and clears
+  //    ahead_in_paint.
   rasterize(k2 | (3 << 26));
+  CHECK(entries[k2].subs_queued == (uint8_t)((1 << 1) | (1 << 3)));
+  CHECK(ahead_in_paint_local);
+  CHECK(ahead_in_paint);
+  CHECK(n_fg_pending == 1);
+  CHECK(ahead_rest.n == rest_before);
+  mb_text_flush_ahead();
+  CHECK(!ahead_in_paint_local);
+  CHECK(!ahead_in_paint);
+  CHECK(n_fg_pending == 0);
   CHECK(entries[k2].subs_queued == 0x0F);
   Ahead *a2 = k2 < ahead_of_cap ? ahead_of[k2] : NULL;
   CHECK(a2 != NULL);
@@ -847,15 +861,689 @@ static void test_order_slot_o1_cleanup(void) {
   for (int i = 0; i < order_cap; i++) CHECK(ahead_order[i] == NULL);
 }
 
+static void test_ahead_lookahead_pop_and_fg_flush(void) {
+  ahead_forget();
+  drain_ahead_queues_test();
+  text_scale = 2.0;
+
+  // 1. queue_pop_at preserves exact order across offset 0, middle, back, and circular buffer wrap-around.
+  AheadQueue q = {};
+  Ahead dummy[8] = {};
+  for (int i = 0; i < 8; i++) dummy[i].key = i;
+  for (int i = 0; i < 6; i++) queue_push(&q, &dummy[i]);  // [0, 1, 2, 3, 4, 5]
+  CHECK(queue_pop_at(&q, 2) == &dummy[2]);                 // -> [0, 1, 3, 4, 5]
+  CHECK(queue_pop_at(&q, 0) == &dummy[0]);                 // -> [1, 3, 4, 5]
+  CHECK(queue_pop_at(&q, 3) == &dummy[5]);                 // -> [1, 3, 4]
+  CHECK(queue_pop(&q) == &dummy[1]);                       // -> [3, 4]
+  CHECK(queue_pop(&q) == &dummy[3]);                       // -> [4]
+  CHECK(queue_pop(&q) == &dummy[4]);                       // -> []
+  CHECK(q.n == 0);
+  // Advance head near end of cap to exercise wrap-around.
+  q.head = q.cap - 2;
+  queue_push(&q, &dummy[0]);
+  queue_push(&q, &dummy[1]);
+  queue_push(&q, &dummy[2]);
+  queue_push(&q, &dummy[3]);
+  queue_push(&q, &dummy[4]);  // wraps around cap boundary: [0, 1, 2, 3, 4]
+  CHECK(queue_pop_at(&q, 3) == &dummy[3]);  // -> [0, 1, 2, 4]
+  CHECK(queue_pop(&q) == &dummy[0]);
+  CHECK(queue_pop(&q) == &dummy[1]);
+  CHECK(queue_pop(&q) == &dummy[2]);
+  CHECK(queue_pop(&q) == &dummy[4]);
+  CHECK(q.n == 0);
+  free(q.at);
+
+  // 2. If a 3rd distinct phase is also rasterized mid-paint before mb_text_flush_ahead(), only the 4th phase is queued.
+  wchar_t sT[] = L"T";
+  int kt = mb_host_text_key(sT, 16.0, 400, 0);
+  CHECK(kt >= 0);
+  rasterize(kt | (0 << 26));
+  CHECK(ahead_in_paint_local && n_fg_pending == 0);
+
+  // 2b. While ahead_in_paint_local is true, mb_host_glyphs_ahead routes new items to ahead_paint (not ahead_first).
+  wchar_t sP[] = L"P";
+  int kp = mb_host_text_key(sP, 16.0, 400, 0);
+  CHECK(kp >= 0);
+  int32_t req_p[1] = {kp | (0 << 26)};
+  int first_before = ahead_first.n;
+  int paint_before = ahead_paint.n;
+  mb_host_glyphs_ahead(req_p, 1);
+  CHECK(ahead_paint.n == paint_before + 1);
+  CHECK(ahead_first.n == first_before);
+
+  rasterize(kt | (1 << 26));
+  CHECK(n_fg_pending == 1);
+  rasterize(kt | (2 << 26));
+  CHECK(n_fg_pending == 2);
+  CHECK(entries[kt].subs_queued == 0x07);
+  mb_text_flush_ahead();
+  CHECK(!ahead_in_paint_local && !ahead_in_paint && n_fg_pending == 0);
+  CHECK(entries[kt].subs_queued == 0x0F);
+  Ahead *at = kt < ahead_of_cap ? ahead_of[kt] : NULL;
+  CHECK(at != NULL);
+  if (at) {
+    CHECK(at->want_mask == (1 << 3));
+    CHECK(at->first_mask == 0);
+  }
+
+  // 3. mb_host_atlas_generation() acts as frame-start fallback flush if rasterize() ran outside present.
+  wchar_t sG[] = L"G";
+  int kg = mb_host_text_key(sG, 16.0, 400, 0);
+  CHECK(kg >= 0);
+  rasterize(kg | (0 << 26));
+  rasterize(kg | (1 << 26));
+  CHECK(ahead_in_paint_local && n_fg_pending == 1);
+  (void)mb_host_atlas_generation();
+  CHECK(!ahead_in_paint_local && !ahead_in_paint && n_fg_pending == 0);
+  CHECK(entries[kg].subs_queued == 0x0F);
+
+  // 4. ahead_finish_phase_ex propagates d.bounds into a->bounds and supports fused unref.
+  if (at) {
+    EnterCriticalSection(&ahead_lock);
+    at->want_mask = 0;
+    at->drawing_mask = (1 << 3);
+    at->bounds = {};
+    int refs_before = at->refs;
+    at->refs++;
+    LeaveCriticalSection(&ahead_lock);
+    Drawn d = {};
+    d.pw = 2;
+    d.ph = 2;
+    d.px = (uint8_t *)calloc(2 * 2, 4);
+    d.bounds.valid = true;
+    d.bounds.box_w = 12.5;
+    d.bounds.box_h = 18.0;
+    bool free_it = false;
+    ahead_finish_phase_ex(at, 3, true, d, true, &free_it);
+    CHECK(!free_it);
+    EnterCriticalSection(&ahead_lock);
+    CHECK(at->refs == refs_before);
+    CHECK(at->bounds.valid && at->bounds.box_w == 12.5 && at->bounds.box_h == 18.0);
+    CHECK((at->have_mask & (1 << 3)) != 0);
+    LeaveCriticalSection(&ahead_lock);
+  }
+
+  // 5. ahead_forget() clears ahead_in_paint and pending fg_pending cleanly.
+  rasterize(kt | (3 << 26));
+  ahead_forget();
+  drain_ahead_queues_test();
+  CHECK(!ahead_in_paint_local && !ahead_in_paint && n_fg_pending == 0);
+  free(held_px);
+  held_px = NULL;
+  held_key = -1;
+}
+
+// Reference pre-Perf-70 measure_bounds (Draw with RefColorProbe BEFORE GetMetrics/SetMaxWidth/SetMaxHeight).
+static void ref_measure_bounds_old(IDWriteTextLayout *l, int weight, ClusterBounds *cb) {
+  RefColorProbe probe;
+  l->Draw(NULL, &probe, 0, 0);
+  DWRITE_TEXT_METRICS tm;
+  DWRITE_LINE_METRICS lm;
+  UINT32 nl = 0;
+  l->GetMetrics(&tm);
+  l->GetLineMetrics(&lm, 1, &nl);
+  l->SetMaxWidth(tm.widthIncludingTrailingWhitespace);
+  l->SetMaxHeight(tm.height);
+  DWRITE_OVERHANG_METRICS om;
+  l->GetOverhangMetrics(&om);
+  double x0 = -om.left, y0 = -om.top;
+  double x1 = tm.widthIncludingTrailingWhitespace + om.right, y1 = tm.height + om.bottom;
+  if (probe.color || x1 - x0 <= 0 || y1 - y0 <= 0) {
+    x0 = 0;
+    y0 = 0;
+    x1 = tm.widthIncludingTrailingWhitespace;
+    y1 = tm.height;
+  }
+  cb->x0 = x0;
+  cb->y0 = y0;
+  cb->x1 = x1;
+  cb->y1 = y1;
+  cb->base = nl ? lm.baseline : 0;
+  cb->box_w = tm.widthIncludingTrailingWhitespace;
+  cb->box_h = tm.height;
+  cb->color = probe.color;
+  cb->static_weight = (weight > 400 && weight < 700) ? probe.static_weight : 0;
+  cb->valid = true;
+}
+
+static void ref_fine_downsample_nogrow_old(const uint8_t *src, UINT stride, int pw, int ph, uint8_t *px) {
+  for (int y = 0; y < ph; y++) {
+    const uint8_t *row0 = src + (size_t)(y * FINE) * stride;
+    for (int x = 0; x < pw; x++) {
+      int inv = 0;
+      const uint8_t *cell = row0 + (size_t)(x * FINE) * 4;
+      for (int j = 0; j < FINE; j++) {
+        const uint8_t *s = cell + (size_t)j * stride;
+        for (int k = 0; k < FINE; k++) inv += s[k * 4 + 1];
+      }
+      uint8_t c = fine_cover_from_sum(255 * FINE * FINE - inv);
+      uint8_t *o = px + ((size_t)y * pw + x) * 4;
+      o[0] = o[1] = o[2] = o[3] = c;
+    }
+  }
+}
+
+static void test_measure_bounds_reorder_and_nogrow_parity(void) {
+  init();
+  if (!dw || !d2d || !wic) return;
+
+  // 1. Multi-pixel fine_downsample_nogrow with non-tight padded stride must be byte-exact against old loop.
+  {
+    const int pw = 7, ph = 5;
+    const int fw = pw * FINE, fh = ph * FINE;
+    const UINT stride = (UINT)(fw * 4 + 28);
+    uint8_t *src = (uint8_t *)malloc((size_t)fh * stride);
+    for (int y = 0; y < fh; y++) {
+      uint8_t *row = src + (size_t)y * stride;
+      for (UINT b = 0; b < stride; b++) row[b] = (uint8_t)((y * 73 + (int)b * 31) & 0xFF);
+    }
+    uint8_t *got = (uint8_t *)calloc((size_t)pw * ph, 4);
+    uint8_t *want = (uint8_t *)calloc((size_t)pw * ph, 4);
+    fine_downsample_nogrow(src, stride, pw, ph, got);
+    ref_fine_downsample_nogrow_old(src, stride, pw, ph, want);
+    CHECK(memcmp(got, want, (size_t)pw * ph * 4) == 0);
+    free(src);
+    free(got);
+    free(want);
+  }
+
+  // 2. Verify reordered measure_bounds (SetMax before Draw) is bit-exact against old Draw-first RefColorProbe across
+  //    ClearType (<1.25x), small gray (<15px), fine gray (>=15px), styles (regular/italic/mono/serif), weights, emoji.
+  const WCHAR s_a[] = {L'A', 0};
+  const WCHAR s_han[] = {0x4E2D, 0};
+  const WCHAR s_emoji[] = {0xD83D, 0xDE00, 0};
+  const WCHAR s_keycap[] = {L'1', 0xFE0F, 0x20E3, 0};
+  const WCHAR *samples[4] = {s_a, s_han, s_emoji, s_keycap};
+  const int lens[4] = {1, 1, 2, 3};
+  const double sizes[3] = {14.0, 10.0, 15.0};
+  const double scales[3] = {1.0, 1.25, 2.0};
+  const int styles[4] = {0, 1, 2, 4};
+  const int weights[3] = {400, 500, 700};
+
+  Target t1 = {}, t2 = {};
+  t1.d2d = d2d;
+  t1.wic = wic;
+  t2.d2d = d2d;
+  t2.wic = wic;
+  for (int mode = 0; mode < 3; mode++) {
+    double sz = sizes[mode], sc = scales[mode];
+    for (int st_i = 0; st_i < 4; st_i++) {
+      int st = styles[st_i];
+      for (int si = 0; si < 4; si++) {
+        for (int wi = 0; wi < 3; wi++) {
+          int w = weights[wi];
+          IDWriteTextLayout *l1 = make_layout(samples[si], lens[si], sz, w, st);
+          IDWriteTextLayout *l2 = make_layout(samples[si], lens[si], sz, w, st);
+          CHECK(l1 != NULL && l2 != NULL);
+          if (!l1 || !l2) {
+            if (l1) l1->Release();
+            if (l2) l2->Release();
+            continue;
+          }
+          ClusterBounds cb_new = {}, cb_old = {};
+          measure_bounds(l1, w, &cb_new);
+          ref_measure_bounds_old(l2, w, &cb_old);
+          CHECK(cb_new.valid && cb_old.valid);
+          CHECK(cb_new.color == cb_old.color);
+          CHECK(cb_new.static_weight == cb_old.static_weight);
+          CHECK(cb_new.x0 == cb_old.x0 && cb_new.y0 == cb_old.y0);
+          CHECK(cb_new.x1 == cb_old.x1 && cb_new.y1 == cb_old.y1);
+          CHECK(cb_new.box_w == cb_old.box_w && cb_new.box_h == cb_old.box_h);
+          Drawn d1 = {}, d2 = {};
+          draw_cluster(l1, &cb_new, sc, 0.0, sz, w, &t1, &d1);
+          draw_cluster(l2, &cb_old, sc, 0.0, sz, w, &t2, &d2);
+          CHECK(d1.pw == d2.pw && d1.ph == d2.ph && d1.color == d2.color);
+          if (d1.px && d2.px && d1.pw == d2.pw && d1.ph == d2.ph) {
+            CHECK(memcmp(d1.px, d2.px, (size_t)d1.pw * (size_t)d1.ph * 4) == 0);
+          }
+          free(d1.px);
+          free(d2.px);
+          l1->Release();
+          l2->Release();
+        }
+      }
+    }
+  }
+  target_release_test(&t1);
+  target_release_test(&t2);
+}
+
+struct BenchWorkerCfg {
+  bool use_perf70;
+  bool stop;
+  int expected_workers;
+  LONG workers_ready;
+  HANDLE ready_evt;
+  LONG worker_drawn;
+  LONG worker_skipped;
+};
+
+static BenchWorkerCfg g_bench_cfg;
+
+static DWORD WINAPI bench_worker_thread(void *) {
+  CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  Target t = {};
+  D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), NULL, (void **)&t.d2d);
+  CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), (void **)&t.wic);
+  if (InterlockedIncrement(&g_bench_cfg.workers_ready) == g_bench_cfg.expected_workers && g_bench_cfg.ready_evt) {
+    SetEvent(g_bench_cfg.ready_evt);
+  }
+  for (;;) {
+    EnterCriticalSection(&ahead_lock);
+    Ahead *a = NULL;
+    uint8_t claim = 0;
+    for (;;) {
+      while (!g_bench_cfg.stop && ahead_paint.n == 0 && ahead_first.n == 0 &&
+             ((g_bench_cfg.use_perf70 && ahead_in_paint) || ahead_rest.n == 0)) {
+        SleepConditionVariableCS(&ahead_more, &ahead_lock, INFINITE);
+      }
+      if (g_bench_cfg.stop) {
+        LeaveCriticalSection(&ahead_lock);
+        ID2D1Factory *d2d_local = t.d2d;
+        IWICImagingFactory *wic_local = t.wic;
+        target_release_test(&t);
+        if (d2d_local) d2d_local->Release();
+        if (wic_local) wic_local->Release();
+        CoUninitialize();
+        return 0;
+      }
+      if (ahead_paint.n) {
+        a = queue_pop(&ahead_paint);
+        uint8_t f = (uint8_t)(a->want_mask & a->first_mask);
+        claim = (uint8_t)(f & -f);
+      } else if (ahead_first.n) {
+        if (g_bench_cfg.use_perf70 && ahead_in_paint) {
+          Ahead *h = ahead_first.at[ahead_first.head];
+          if (h->dropped || (h->want_mask & h->first_mask) == 0) {
+            queue_pop(&ahead_first);
+            if (ahead_unref(h)) {
+              LeaveCriticalSection(&ahead_lock);
+              ahead_free(h);
+              EnterCriticalSection(&ahead_lock);
+            }
+            continue;
+          }
+          int off = ahead_first.n > PAINT_LOOKAHEAD ? PAINT_LOOKAHEAD : 0;
+          a = queue_pop_at(&ahead_first, off);
+        } else {
+          a = queue_pop(&ahead_first);
+        }
+        uint8_t f = (uint8_t)(a->want_mask & a->first_mask);
+        claim = (uint8_t)(f & -f);
+      } else {
+        a = queue_pop(&ahead_rest);
+        claim = (uint8_t)(a->want_mask & ~a->first_mask);
+      }
+      if (a->dropped) claim = 0;
+      if (claim) break;
+      if (ahead_unref(a)) {
+        LeaveCriticalSection(&ahead_lock);
+        ahead_free(a);
+        EnterCriticalSection(&ahead_lock);
+      }
+    }
+    a->want_mask &= (uint8_t)~claim;
+    a->first_mask &= (uint8_t)~claim;
+    a->drawing_mask |= claim;
+    ClusterBounds cb = a->bounds;
+    LeaveCriticalSection(&ahead_lock);
+    IDWriteTextLayout *l = t.d2d && t.wic ? layout_with(a->text, a->len, a->format, a->typography) : NULL;
+    if (l) measure_bounds(l, a->weight, &cb);
+    int last_s = -1;
+    for (int s = 0; s < SUB_COUNT; s++) {
+      if (claim & (1 << s)) last_s = s;
+    }
+    bool unreffed = false;
+    bool free_it = false;
+    for (int s = 0; s < SUB_COUNT; s++) {
+      uint8_t bit = (uint8_t)(1 << s);
+      if (!(claim & bit)) continue;
+      if (!ahead_begin_phase(a, s)) {
+        InterlockedIncrement(&g_bench_cfg.worker_skipped);
+        continue;
+      }
+      Drawn d = {};
+      bool built = l != NULL;
+      if (built) draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, &t, &d);
+      bool do_unref = (s == last_s);
+      EnterCriticalSection(&ahead_lock);
+      a->drawing_mask &= (uint8_t)~bit;
+      bool skipped = (a->skip_mask & bit) != 0;
+      a->skip_mask &= (uint8_t)~bit;
+      if (built && !a->dropped && !skipped) {
+        if (g_bench_cfg.use_perf70 && d.bounds.valid && !a->bounds.valid) a->bounds = d.bounds;
+        a->drawn[s] = d;
+        a->have_mask |= bit;
+        InterlockedIncrement(&g_bench_cfg.worker_drawn);
+      } else {
+        free(d.px);
+        if (skipped) InterlockedIncrement(&g_bench_cfg.worker_skipped);
+      }
+      if (do_unref) {
+        free_it = ahead_unref(a);
+        unreffed = true;
+      }
+      LeaveCriticalSection(&ahead_lock);
+    }
+    if (l) l->Release();
+    if (!unreffed) {
+      EnterCriticalSection(&ahead_lock);
+      free_it = ahead_unref(a);
+      LeaveCriticalSection(&ahead_lock);
+    }
+    if (free_it) ahead_free(a);
+  }
+}
+
+static double now_ms(LARGE_INTEGER freq) {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return (double)t.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+
+static int cmp_double(const void *a, const void *b) {
+  double da = *(const double *)a, db = *(const double *)b;
+  return da < db ? -1 : (da > db ? 1 : 0);
+}
+
+static double median_of(double *v, int n) {
+  double tmp[16];
+  for (int i = 0; i < n; i++) tmp[i] = v[i];
+  qsort(tmp, (size_t)n, sizeof(double), cmp_double);
+  return tmp[n / 2];
+}
+
+// Simulates baseline (pre-Perf-70) foreground rasterize() on a single glyph: immediate mid-paint ahead_rest wake on
+// moved, without setting ahead_in_paint.
+static bool rasterize_baseline_bench(int full_key) {
+  int key = full_key & 0x03FFFFFF;
+  int sub = (full_key >> 26) & 7;
+  if (sub >= SUB_COUNT) sub = 0;
+  free(held_px);
+  held_px = NULL;
+  held_key = -1;
+  Drawn d = {};
+  uint8_t bit = (uint8_t)(1 << sub);
+  glyph_entry *e = &entries[key];
+  bool moved = e->subs_queued != 0 && (e->subs_queued & bit) == 0;
+  bool hit = drawn_ahead(key, sub, &d);
+  if (!hit) {
+    IDWriteTextLayout *l = main_layout_for(key);
+    measure_bounds(l, e->weight, &e->bounds);
+    draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target, &d);
+  } else if (!e->bounds.valid && d.bounds.valid) {
+    e->bounds = d.bounds;
+  }
+  e->subs_queued |= bit;
+  if (moved) {
+    uint8_t rem = (uint8_t)(SUB_ALL & ~e->subs_queued);
+    if (rem && ahead_enqueue_phases(key, rem, 0)) WakeAllConditionVariable(&ahead_more);
+  }
+  free(d.px);
+  return hit;
+}
+
+static bool rasterize_perf70_bench(int full_key) {
+  int key = full_key & 0x03FFFFFF;
+  int sub = (full_key >> 26) & 7;
+  if (sub >= SUB_COUNT) sub = 0;
+  free(held_px);
+  held_px = NULL;
+  held_key = -1;
+  Drawn d = {};
+  uint8_t bit = (uint8_t)(1 << sub);
+  glyph_entry *e = &entries[key];
+  bool moved = e->subs_queued != 0 && (e->subs_queued & bit) == 0;
+  bool hit = drawn_ahead(key, sub, &d);
+  if (!hit) {
+    if (!ahead_in_paint_local) {
+      ahead_in_paint_local = true;
+      if (ahead_started) {
+        EnterCriticalSection(&ahead_lock);
+        ahead_in_paint = true;
+        LeaveCriticalSection(&ahead_lock);
+      }
+    }
+    IDWriteTextLayout *l = main_layout_for(key);
+    measure_bounds(l, e->weight, &e->bounds);
+    draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target, &d);
+  } else if (!e->bounds.valid && d.bounds.valid) {
+    e->bounds = d.bounds;
+  }
+  e->subs_queued |= bit;
+  if (moved) {
+    uint8_t rem = (uint8_t)(SUB_ALL & ~e->subs_queued);
+    if (rem) fg_pending_push(key);
+  }
+  free(d.px);
+  return hit;
+}
+
+static void start_bench_workers(HANDLE *th, int nt, bool opt) {
+  g_bench_cfg = {};
+  g_bench_cfg.use_perf70 = opt;
+  g_bench_cfg.expected_workers = nt;
+  g_bench_cfg.ready_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+  for (int w = 0; w < nt; w++) th[w] = CreateThread(NULL, 0, bench_worker_thread, NULL, 0, NULL);
+  if (g_bench_cfg.ready_evt) {
+    WaitForSingleObject(g_bench_cfg.ready_evt, INFINITE);
+    CloseHandle(g_bench_cfg.ready_evt);
+    g_bench_cfg.ready_evt = NULL;
+  }
+}
+
+static void stop_bench_workers(HANDLE *th, int nt) {
+  EnterCriticalSection(&ahead_lock);
+  g_bench_cfg.stop = true;
+  WakeAllConditionVariable(&ahead_more);
+  LeaveCriticalSection(&ahead_lock);
+  WaitForMultipleObjects((DWORD)nt, th, TRUE, INFINITE);
+  for (int w = 0; w < nt; w++) CloseHandle(th[w]);
+}
+
+static void test_perf70_ab_bench(void) {
+  init();
+  if (!dw || !d2d || !wic) return;
+  ahead_ensure_started();
+  text_scale = 2.0;
+  LARGE_INTEGER freq;
+  QueryPerformanceFrequency(&freq);
+
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  int n_workers = (int)si.dwNumberOfProcessors - 1;
+  if (n_workers < 1) n_workers = 1;
+  if (n_workers > 4) n_workers = 4;
+
+  // Build 240 genuinely distinct CJK + ASCII glyphs (verified unique).
+  const int TOTAL = 240;
+  const int N = 160;
+  const int V = 120;
+  const int M = 120;
+  int keys[TOTAL];
+  int32_t req0[TOTAL];
+  int32_t req1[M];
+  int32_t req1_rev[M];
+  int ascii_i = 0;
+  for (int i = 0; i < TOTAL; i++) {
+    WCHAR ch[2] = {0, 0};
+    if (i % 4 == 0 && ascii_i < 60) {
+      ch[0] = (WCHAR)(L'!' + ascii_i);
+      ascii_i++;
+    } else {
+      ch[0] = (WCHAR)(0x4E00 + i * 7);
+    }
+    keys[i] = mb_host_text_key(ch, 15.0, 400, 0);
+    CHECK(keys[i] >= 0);
+    for (int j = 0; j < i; j++) CHECK(keys[i] != keys[j]);
+    req0[i] = keys[i] | ((i & 3) << 26);
+  }
+  for (int i = 0; i < M; i++) {
+    req1[i] = keys[i] | (((i + 1) & 3) << 26);
+    req1_rev[M - 1 - i] = req1[i];
+  }
+
+  const int PAIRS = 7;
+
+  // --- Bench 1a: Prewarmed batch (O=0, 160 visible glyphs) ---
+  double b1_base[PAIRS], b1_opt[PAIRS];
+  long b1_base_hits = 0, b1_opt_hits = 0, b1_base_skip = 0, b1_opt_skip = 0;
+  for (int p = 0; p < PAIRS; p++) {
+    for (int mode = 0; mode < 2; mode++) {
+      bool opt = ((p + mode) & 1) != 0;
+      ahead_forget();
+      drain_ahead_queues_test();
+      layout_cache_clear();
+      for (int i = 0; i < N; i++) {
+        entries[keys[i]].bounds = {};
+        entries[keys[i]].subs_queued = 0;
+      }
+      HANDLE th[4] = {};
+      start_bench_workers(th, n_workers, opt);
+
+      mb_host_glyphs_ahead(req0, N);
+      double t0 = now_ms(freq);
+      int hits = 0;
+      for (int i = 0; i < N; i++) {
+        if (opt ? rasterize_perf70_bench(req0[i]) : rasterize_baseline_bench(req0[i])) hits++;
+      }
+      if (opt) mb_text_flush_ahead();
+      double elapsed = now_ms(freq) - t0;
+
+      stop_bench_workers(th, n_workers);
+      ahead_forget();
+      drain_ahead_queues_test();
+
+      if (opt) {
+        b1_opt[p] = elapsed;
+        b1_opt_hits += hits;
+        b1_opt_skip += g_bench_cfg.worker_skipped;
+      } else {
+        b1_base[p] = elapsed;
+        b1_base_hits += hits;
+        b1_base_skip += g_bench_cfg.worker_skipped;
+      }
+    }
+  }
+
+  // --- Bench 1b: Mixed queue [120 visible V ... 120 offscreen O] (P1-1 regression guard) ---
+  double b1m_base[PAIRS], b1m_opt[PAIRS];
+  long b1m_base_hits = 0, b1m_opt_hits = 0, b1m_base_skip = 0, b1m_opt_skip = 0;
+  long b1m_base_off = 0, b1m_opt_off = 0;
+  for (int p = 0; p < PAIRS; p++) {
+    for (int mode = 0; mode < 2; mode++) {
+      bool opt = ((p + mode) & 1) != 0;
+      ahead_forget();
+      drain_ahead_queues_test();
+      layout_cache_clear();
+      for (int i = 0; i < TOTAL; i++) {
+        entries[keys[i]].bounds = {};
+        entries[keys[i]].subs_queued = 0;
+      }
+      HANDLE th[4] = {};
+      start_bench_workers(th, n_workers, opt);
+
+      mb_host_glyphs_ahead(req0, TOTAL);
+      double t0 = now_ms(freq);
+      int hits = 0;
+      for (int i = 0; i < V; i++) {
+        if (opt ? rasterize_perf70_bench(req0[i]) : rasterize_baseline_bench(req0[i])) hits++;
+      }
+      if (opt) mb_text_flush_ahead();
+      double elapsed = now_ms(freq) - t0;
+
+      stop_bench_workers(th, n_workers);
+      int off_done = 0;
+      for (int i = V; i < TOTAL; i++) {
+        Ahead *a = keys[i] < ahead_of_cap ? ahead_of[keys[i]] : NULL;
+        if (a && a->have_mask != 0) off_done++;
+      }
+      ahead_forget();
+      drain_ahead_queues_test();
+
+      if (opt) {
+        b1m_opt[p] = elapsed;
+        b1m_opt_hits += hits;
+        b1m_opt_skip += g_bench_cfg.worker_skipped;
+        b1m_opt_off += off_done;
+      } else {
+        b1m_base[p] = elapsed;
+        b1m_base_hits += hits;
+        b1m_base_skip += g_bench_cfg.worker_skipped;
+        b1m_base_off += off_done;
+      }
+    }
+  }
+
+  // --- Bench 2: Unprewarmed 2nd-phase view_rephase block (120 glyphs, reversed mid-paint prewarm) ---
+  double b2_base[PAIRS], b2_opt[PAIRS];
+  long b2_opt_hits = 0, b2_opt_skip = 0;
+  for (int p = 0; p < PAIRS; p++) {
+    for (int mode = 0; mode < 2; mode++) {
+      bool opt = ((p + mode) & 1) != 0;
+      ahead_forget();
+      drain_ahead_queues_test();
+      layout_cache_clear();
+      for (int i = 0; i < M; i++) {
+        entries[keys[i]].bounds = {};
+        // Simulate phase already drawn previously so phase 2 triggers `moved == true`.
+        entries[keys[i]].subs_queued = (uint8_t)(1 << (i & 3));
+      }
+      HANDLE th[4] = {};
+      start_bench_workers(th, n_workers, opt);
+
+      double t0 = now_ms(freq);
+      if (opt) mb_host_glyphs_ahead(req1_rev, M);
+      int hits = 0;
+      for (int i = 0; i < M; i++) {
+        if (opt ? rasterize_perf70_bench(req1[i]) : rasterize_baseline_bench(req1[i])) hits++;
+      }
+      if (opt) mb_text_flush_ahead();
+      double elapsed = now_ms(freq) - t0;
+
+      stop_bench_workers(th, n_workers);
+      ahead_forget();
+      drain_ahead_queues_test();
+
+      if (opt) {
+        b2_opt[p] = elapsed;
+        b2_opt_hits += hits;
+        b2_opt_skip += g_bench_cfg.worker_skipped;
+      } else {
+        b2_base[p] = elapsed;
+      }
+    }
+  }
+
+  double m1_b = median_of(b1_base, PAIRS), m1_o = median_of(b1_opt, PAIRS);
+  double m1m_b = median_of(b1m_base, PAIRS), m1m_o = median_of(b1m_opt, PAIRS);
+  double m2_b = median_of(b2_base, PAIRS), m2_o = median_of(b2_opt, PAIRS);
+  printf(
+      "perf70-bench (cpus=%lu, workers=%d, pairs=%d, distinct=%d):\n"
+      "  prewarmed_paint_160: base=%.2fms opt=%.2fms delta=%+.2fms (%+.1f%%) hits=%ld->%ld/%d skips=%ld->%ld\n"
+      "  mixed_vis120_off120: base=%.2fms opt=%.2fms delta=%+.2fms (%+.1f%%) vis_hits=%ld->%ld/%d off_done=%ld->%ld skips=%ld->%ld\n"
+      "  rephase_block_120:   base=%.2fms opt=%.2fms delta=%+.2fms (%+.1f%%) opt_hits=%ld/%d opt_skips=%ld\n",
+      (unsigned long)si.dwNumberOfProcessors, n_workers, PAIRS, TOTAL,
+      m1_b, m1_o, m1_o - m1_b, (m1_o - m1_b) * 100.0 / m1_b, b1_base_hits, b1_opt_hits, N * PAIRS,
+      b1_base_skip, b1_opt_skip,
+      m1m_b, m1m_o, m1m_o - m1m_b, (m1m_o - m1m_b) * 100.0 / m1m_b, b1m_base_hits, b1m_opt_hits, V * PAIRS,
+      b1m_base_off, b1m_opt_off, b1m_base_skip, b1m_opt_skip,
+      m2_b, m2_o, m2_o - m2_b, (m2_o - m2_b) * 100.0 / m2_b, b2_opt_hits, M * PAIRS, b2_opt_skip);
+  fflush(stdout);
+}
+
 int main(void) {
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
   test_ahead_single_phase_and_nonblocking();
+  test_ahead_lookahead_pop_and_fg_flush();
   test_ahead_reenqueue_after_eviction();
   test_order_slot_o1_cleanup();
   test_color_probe_and_weight();
+  test_measure_bounds_reorder_and_nogrow_parity();
   test_lazy_target_and_failure_zero();
   test_cross_phase_bounds_reuse();
+  test_perf70_ab_bench();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;
