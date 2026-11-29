@@ -130,8 +130,9 @@ pub const STREAMS: u64 = 8;
 /// front (its shell's iroh streams, its allocator's settings) that a front kept across updates would otherwise never
 /// take up. Recorded when it starts (`state`'s `generation`; none recorded: 0), and a front from before a raise is
 /// replaced once by the launcher that takes it up (`current`), its devices dialing again. 1: `MALLOC_ARENA_MAX` for
-/// Linux fronts (#9279) and stream buffers released while idle and handles dropped as Node's socket goes (#9304).
-pub const GENERATION: u64 = 1;
+/// Linux fronts (#9279) and stream buffers released while idle and handles dropped as Node's socket goes (#9304);
+/// 2: `front_wire` typed ask validation rejecting dangerous `close`+`conn` and missing-`conn` `conn.close` frames.
+pub const GENERATION: u64 = 2;
 
 /// Metadata stamp of a Pion binary that failed probing or startup, so subsequent `SIGUSR2`/`renew` handovers keep
 /// the healthy fallback MB front until the Pion binary actually changes on disk or config switches away and back.
