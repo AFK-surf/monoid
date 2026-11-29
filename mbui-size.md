@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8d67574bd](https://github.com/AFK-surf/monoid/commit/8d67574bd497ba67ef679c1cef1e1646fa03c463) fix(pion-station): persist queued remote tasks and | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 104.91 | 130.89 |
 | [cf17e3a4e](https://github.com/AFK-surf/monoid/commit/cf17e3a4eeba49d0e80284a2335946c308482065) fix(mesh): remove Incoming stream head-of-line blo | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 104.91 | 130.89 |
 | [bad86b37c](https://github.com/AFK-surf/monoid/commit/bad86b37cd67afe90f1e482d69aab09311340e70) fix(pion-station): fix thread SSE fields, agent at | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 105.1 | 137.19 |
 | [774921c64](https://github.com/AFK-surf/monoid/commit/774921c64ed4d9846cb87148d636bede9764ba46) feat(mbui,ui): port Comma GlassTabBar overflow men | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 105.1 | 137.19 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [71f89c31b](https://github.com/AFK-surf/monoid/commit/71f89c31bb4767b7aef7643efe29ad25f277cce9) feat(mbui,core): reveal downloaded files in folder | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.88 | 69.36 | 105.37 | 131.89 |
 | [fe3eb8bd3](https://github.com/AFK-surf/monoid/commit/fe3eb8bd393f0c5b1b63dfc5889419585157fe9c) feat(mbui,core): add personal and workspace scope  | 2.76 | 3.74 | 15.52 | 38.64 | 59.9 | 33.88 | 69.36 | 105.37 | 124.14 |
 | [845143c1b](https://github.com/AFK-surf/monoid/commit/845143c1b693cfb91f62c6734bfeb17a90500bd4) feat(usage): add synchronized concurrency and mach | 2.76 | 3.74 | 15.52 | 38.64 | 59.89 | 33.82 | 69.24 | 104.78 | 106.7 |
-| [77b735672](https://github.com/AFK-surf/monoid/commit/77b73567245d4554b6100035fc9b31e0c2700cb3) [Wave 17H] Implement share.lend and eliminate defa | 2.75 | 3.73 | 15.48 | 38.59 | 59.74 | 33.82 | 69.24 | 104.78 | 131.49 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8d67574bd](https://github.com/AFK-surf/monoid/commit/8d67574bd497ba67ef679c1cef1e1646fa03c463) fix(pion-station): persist queued remote tasks and | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.93 |
 | [cf17e3a4e](https://github.com/AFK-surf/monoid/commit/cf17e3a4eeba49d0e80284a2335946c308482065) fix(mesh): remove Incoming stream head-of-line blo | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.95 |
 | [bad86b37c](https://github.com/AFK-surf/monoid/commit/bad86b37cd67afe90f1e482d69aab09311340e70) fix(pion-station): fix thread SSE fields, agent at | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.69 |
 | [774921c64](https://github.com/AFK-surf/monoid/commit/774921c64ed4d9846cb87148d636bede9764ba46) feat(mbui,ui): port Comma GlassTabBar overflow men | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.77 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [71f89c31b](https://github.com/AFK-surf/monoid/commit/71f89c31bb4767b7aef7643efe29ad25f277cce9) feat(mbui,core): reveal downloaded files in folder | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.67 |
 | [fe3eb8bd3](https://github.com/AFK-surf/monoid/commit/fe3eb8bd393f0c5b1b63dfc5889419585157fe9c) feat(mbui,core): add personal and workspace scope  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.84 |
 | [845143c1b](https://github.com/AFK-surf/monoid/commit/845143c1b693cfb91f62c6734bfeb17a90500bd4) feat(usage): add synchronized concurrency and mach | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.36 |
-| [77b735672](https://github.com/AFK-surf/monoid/commit/77b73567245d4554b6100035fc9b31e0c2700cb3) [Wave 17H] Implement share.lend and eliminate defa | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.66 |
