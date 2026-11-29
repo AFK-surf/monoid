@@ -473,11 +473,19 @@ final class CoreHost {
                 secureSetDevice(key, bytes);
                 return new Answer("{}", null);
             }
-            case "secure.delete":
-                new File(new File(dataDir, "secure"), hex(key.getBytes(StandardCharsets.UTF_8))).delete();
-                new File(new File(dataDir, "secure-user"), hex(key.getBytes(StandardCharsets.UTF_8))).delete();
-                former(key).delete();
+            case "secure.delete": {
+                File[] targets = new File[] {
+                    new File(new File(dataDir, "secure"), hex(key.getBytes(StandardCharsets.UTF_8))),
+                    new File(new File(dataDir, "secure-user"), hex(key.getBytes(StandardCharsets.UTF_8))),
+                    former(key),
+                };
+                String failed = null;
+                for (File f : targets) {
+                    if (f.exists() && !f.delete()) failed = f.getName();
+                }
+                if (failed != null) throw new IllegalStateException("secure.delete failed: " + failed);
                 return new Answer("{}", null);
+            }
             default:
                 throw new Unsupported();
         }

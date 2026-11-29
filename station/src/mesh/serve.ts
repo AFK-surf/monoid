@@ -22,7 +22,9 @@ import { AT_ODDS } from "./person-chains.ts";
 import { MarkRefusal, stationMarksOf } from "./station-marks.ts";
 import { WaysRefusal, setRelays, setWay, waysOf as workspaceWaysOf } from "./ways.ts";
 import { join } from "node:path";
-import { FORK, NOT_GIVEN, meshDir, personChainsOf, seenDevicesOf } from "../cloud/state.ts";
+import { FORK, NOT_GIVEN, deviceKeysOf, meshDir, personChainsOf, seenDevicesOf } from "../cloud/state.ts";
+import { TOFU_MAX_BODY_BYTES } from "../../../shared/tofu-form.ts";
+import { verifyPreRegRecord } from "./device-keys.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
 import { type Entry, LockRefusal, admit, admitPerson, asEntry, endpointProof, fold, lowerRole, personFold } from "../../../shared/lock.ts";
 import type { Connection, Stream } from "./native.ts";
@@ -36,7 +38,7 @@ import { Traces, parseParent, route } from "./traces.ts";
 import { FrameReader, SocketRefused, openSocket, previewTarget, pumpSocket } from "../jobs/preview.ts";
 import { type Admit, door } from "./door.ts";
 import { SLOW_REPLY_BYTES, pathsOf, slowly } from "./reply-watch.ts";
-import { type Answer, type Asked, HOP, Reader, send, writeLine } from "./wire.ts";
+import { type Answer, type Asked, BodyTooLargeError, HOP, Reader, send, writeLine } from "./wire.ts";
 import type { Served } from "./served.ts";
 
 export const ALPN = Buffer.from("stillfail/admin/1");
@@ -395,7 +397,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     // (`heads`: the logs and bodies a device is given read by their heads first, GET /lock/heads, and only those it
     // lacks asked, POST /lock/given: a core hands over a chain binding more than LOGS_BEFORE logs only once each station
     // it names says it, as those of before keep no more)
-    return [200, { head: lockHead(cloud, ws), entries: cloud.lockAfter(from, ws), ...atHash, takes: ["person"], serves: ["person", "devices", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
+    return [200, { head: lockHead(cloud, ws), entries: cloud.lockAfter(from, ws), ...atHash, takes: ["person"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
   }
   if (method !== "POST") return [405, { error: "GET or POST" }];
   let entries: (Entry | null)[];
@@ -549,7 +551,7 @@ export function lockPartRoute(cloud: Cloud, part: string, method: string, body: 
     const chains = personChainsOf(cloud);
     // (with what this station serves of the person's logs and the builds of the app devices on the asker's own log, as
     // seen here: what their core reads before it writes a kind an older station or app refuses, device-builds.ts)
-    if (method === "GET") return [200, { chains: ownChainsOf(cloud, viewer.sub, viewer.workspace).map(([genesis, entries]) => ({ genesis, entries })), serves: ["logs", "builds", "carried", "bind", "rootout"], builds: deviceBuildsOf(cloud).of(personDeviceIds(cloud, viewer.sub)) }];
+    if (method === "GET") return [200, { chains: ownChainsOf(cloud, viewer.sub, viewer.workspace).map(([genesis, entries]) => ({ genesis, entries })), serves: ["logs", "builds", "carried", "bind", "rootout", "device-keys"], builds: deviceBuildsOf(cloud).of(personDeviceIds(cloud, viewer.sub)) }];
     if (method !== "POST") return [405, { error: "GET or POST" }];
     let said: any;
     try {
@@ -621,7 +623,83 @@ export function lockPartRoute(cloud: Cloud, part: string, method: string, body: 
     const manages = viewer.role === "owner" || viewer.role === "admin";
     return [200, { devices: seenDevicesOf(cloud).of(viewer.workspace, nowSecs(), viewer.sub, manages) }];
   }
+  if (part === "device-keys") {
+    const wsKey = viewer.workspace && viewer.workspace !== cloud.home() ? viewer.workspace : null;
+    const lk = cloud.locked(wsKey);
+    const inSafeMode = (lk !== null && lk.state?.disabled !== true) || cloud.membership(viewer.workspace)?.locked === true;
+    const hasPersonal = personChainsOf(cloud).of(viewer.sub).length > 0;
+    if (method === "GET") {
+      if (inSafeMode) return [200, { devices: [], revoked: [] }];
+      const now = nowSecs();
+      const store = deviceKeysOf(cloud);
+      if (hasPersonal) {
+        if (store.of(viewer.workspace, viewer.sub, now).length > 0 || store.revokedOf(viewer.workspace, viewer.sub, now).length > 0) {
+          void store.clearSub(viewer.sub).catch(() => {});
+        }
+        return [200, { devices: [], revoked: [] }];
+      }
+      return [200, { devices: store.of(viewer.workspace, viewer.sub, now), revoked: store.revokedOf(viewer.workspace, viewer.sub, now) }];
+    }
+    if (method === "PUT" || method === "DELETE") {
+      return [500, { error: "PUT/DELETE /lock/device-keys must use lockDeviceKeysDurable" }];
+    }
+    return [405, { error: "GET, PUT or DELETE" }];
+  }
   return [404, { error: "no such route" }];
+}
+
+/// Transactional `/lock/device-keys` handler: reads committed state on `GET`, and executes serialized copy-on-write
+/// commits on `PUT`/`DELETE` (disk write succeeds BEFORE committed state swaps; returns 500 without mutating memory
+/// or pruning other slots on write failure).
+export async function lockDeviceKeysDurable(cloud: Cloud, method: string, body: Buffer, viewer: Admitted["viewer"]): Promise<[number, unknown]> {
+  if (method === "GET") return lockPartRoute(cloud, "device-keys", method, body, viewer);
+  if (method !== "PUT" && method !== "DELETE") return [405, { error: "GET, PUT or DELETE" }];
+  const wsKey = viewer.workspace && viewer.workspace !== cloud.home() ? viewer.workspace : null;
+  const lk = cloud.locked(wsKey);
+  const inSafeMode = (lk !== null && lk.state?.disabled !== true) || cloud.membership(viewer.workspace)?.locked === true;
+  const hasPersonal = personChainsOf(cloud).of(viewer.sub).length > 0;
+  const proof = viewer.lockDevice;
+  const base = proof && endpointProof(viewer.workspace, proof.base, viewer.device, proof.proof) ? proof.base : null;
+  if (base === null) return [403, { error: "a valid endpoint base proof is required" }];
+  if (body.byteLength > TOFU_MAX_BODY_BYTES) return [413, { error: "pre-registration payload is too large" }];
+  if (method === "DELETE") {
+    let minAt: number | undefined;
+    if (body.byteLength > 0) {
+      let said: unknown;
+      try {
+        said = JSON.parse(body.toString("utf8"));
+      } catch {
+        return [400, { error: "invalid JSON" }];
+      }
+      const at = (said as { at?: unknown } | null)?.at;
+      if (typeof at === "number" && Number.isSafeInteger(at) && at >= 0) minAt = at;
+    }
+    try {
+      await deviceKeysOf(cloud).remove(viewer.workspace, viewer.sub, base, nowSecs(), minAt);
+      return [200, { ok: true }];
+    } catch (e) {
+      return [500, { error: `not kept on this station, try again: ${(e as Error).message}` }];
+    }
+  }
+  if (inSafeMode) return [409, { error: "workspace is in security mode" }];
+  if (hasPersonal) return [409, { error: "personal lock already exists" }];
+  let said: unknown;
+  try {
+    said = JSON.parse(body.toString("utf8") || "{}");
+  } catch {
+    return [400, { error: "invalid JSON" }];
+  }
+  const now = nowSecs();
+  const why = verifyPreRegRecord(said, { ws: viewer.workspace, sub: viewer.sub, base, nowSecs: now });
+  if (why !== null) return [400, { error: why }];
+  try {
+    const res = await deviceKeysOf(cloud).put(said as Parameters<ReturnType<typeof deviceKeysOf>["put"]>[0], now);
+    if (res.status === "conflict") return [409, { error: "conflicting pre-registration at the same timestamp" }];
+    if (res.status === "revoked") return [409, { error: "pre-registration was revoked", code: "prereg_revoked", revokedAt: res.revokedAt }];
+    return [200, { device: res.record }];
+  } catch (e) {
+    return [500, { error: `not kept on this station, try again: ${(e as Error).message}` }];
+  }
 }
 
 /// The person logs of `ws` a device is given (`Cloud.logsOf`, each as kept here), those of `only` alone where it says.
@@ -1026,7 +1104,15 @@ async function answerRequest(m: Members, stream: Stream, reader: Reader, head: a
     if (readOnly(viewer)) return answer(403, { error: "read-only members cannot change this station" });
     return socket(m, stream, reader, head, path);
   }
-  const body = await reader.rest();
+  const pathOnly = path.split("?")[0] ?? path;
+  const maxBody = pathOnly === "/admin/api/lock/device-keys" ? TOFU_MAX_BODY_BYTES : undefined;
+  let body: Buffer;
+  try {
+    body = await reader.rest(maxBody);
+  } catch (e) {
+    if (e instanceof BodyTooLargeError) return answer(413, { error: "pre-registration payload is too large" });
+    throw e;
+  }
   if (path === "/admin/api/mesh/leaf/events" && method === "GET") {
     if (!m.leaves) return answer(404,{error:"no leaf transport"});
     await writeLine(stream,{status:200,headers:{"content-type":"application/x-ndjson"}});
@@ -1107,8 +1193,12 @@ async function handledOf(m: Members, method: string, path: string, head: any, bo
     const [status, said] = stationMarksRoute(m.cloud, method, body, viewer, route === "/station-mark");
     return { handled: json(status, said), headers, rest, plain: true };
   }
-  const lockPart = /^\/lock\/(person|devices|bodies|logs|heads|given)$/.exec(route);
+  const lockPart = /^\/lock\/(person|devices|device-keys|bodies|logs|heads|given)$/.exec(route);
   if (lockPart) {
+    if (lockPart[1] === "device-keys" && (method === "PUT" || method === "DELETE")) {
+      const [status, said] = await lockDeviceKeysDurable(m.cloud, method, body, viewer);
+      return { handled: json(status, said), headers, rest, plain: true };
+    }
     const [status, said] = lockPartRoute(m.cloud, lockPart[1]!, method, body, viewer);
     return { handled: await kept(status, said), headers, rest, plain: true };
   }

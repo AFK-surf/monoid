@@ -2226,3 +2226,469 @@ test "hasRecovery=true shows existing-recovery warning for both none (vault.crea
   assert_eq(off_calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 1, msg="off+hasRecovery must call vault.setup once")
   assert_eq(off_calls.filter(fn(c) { c.0 == "vault.create" }).length(), 0)
 }
+
+///|
+test "TOFU setup checklist shows pre-registered devices default-checked, toggles selection, sends snapshotId + trustDevices, and passes audit in zh/en" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Vault, 1280.0, platform=0, mode="settings-vault-own-tofu-setup", over=fn(base) {
+    {
+      ..base,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (base.call)(name, params, done)
+      },
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  // Off card stays clean without showing 16-char device codes
+  assert_true(t.find("K7M4-PX2N-9QRT-8VW3") is None, msg="off card must not clutter with 16-char device code")
+  t.click(Button, label="开启密钥库")
+  t.frame()
+  presented_in(t)
+  assert_true(@sf.presenting(), msg="TOFU setup confirm dialog must open")
+  assert_eq(calls.filter(fn(c) { c.0 == "vault.setupPreview" }).length(), 1)
+  for words in [
+    "同时授权你的其他设备",
+    "Pixel 9 · still.fail Android",
+    "10 分钟前",
+    "iPad Pro · still.fail iOS",
+    "12 天前",
+    "Chrome · 网页版",
+    "网页端，需开启后单独批准",
+    "旧 MacBook Air",
+    "密钥记录冲突，需开启后面对面批准",
+    "已选 1 台设备将同步获得密钥库钥匙，未勾选的可稍后批准。",
+  ] {
+    assert_true(t.find(words) is Some(_), msg="TOFU setup dialog missing: \{words}")
+  }
+  assert_true(t.find("K7M4-PX2N-9QRT-8VW3") is None, msg="distinguishable devices must NOT display 16-char code")
+  assert_true(t.find("开启后仅已授权设备可解密") is None, msg="selected TOFU dialog must not show contradictory body")
+  for drawn in t.words() {
+    assert_true(!drawn.0.contains("个人锁") && !drawn.0.contains("web-pages."), msg="TOFU setup bad text: \{drawn.0}")
+  }
+  let f0 = t.audit()
+  assert_true(f0.is_empty(), msg="TOFU setup dialog desktop audit: " + f0.join(" | "))
+  // Toggle iPad Pro on (selected count -> 2), then toggle Pixel 9 off (selected count -> 1: only iPad Pro)
+  tap_words(t, "iPad Pro · still.fail iOS")
+  t.frame()
+  assert_true(t.find("已选 2 台设备将同步获得密钥库钥匙，未勾选的可稍后批准。") is Some(_), msg="selecting iPad should update count to 2")
+  tap_words(t, "Pixel 9 · still.fail Android")
+  t.frame()
+  assert_true(t.find("已选 1 台设备将同步获得密钥库钥匙，未勾选的可稍后批准。") is Some(_), msg="deselecting Pixel 9 should update count to 1")
+  // Confirm -> sends snapshotId + only iPad Pro in trustDevices
+  t.click(Button, label="确认开启")
+  t.run_for(@ui.move_most_ms)
+  let setups = calls.filter(fn(c) { c.0 == "vault.setup" })
+  assert_eq(setups.length(), 1)
+  assert_eq(text(Some(setups[0].1), "snapshotId"), "snap-tofu-1")
+  let trusted = items(Some(setups[0].1), "trustDevices")
+  assert_eq(trusted.length(), 1, msg="expected only iPad Pro in trustDevices")
+  assert_eq(text(Some(trusted[0]), "base"), "base-ipad")
+  assert_eq(text(Some(trusted[0]), "digest"), "dig-ipad")
+  // Loading blocks confirm until setupPreview settles; error shows retry and recovers cleanly
+  let delayed_calls : Array[(String, Json)] = []
+  let preview_cbs : Array[(Result[Json, Json]) -> Unit] = []
+  let tl = setting_tester(Vault, 1280.0, platform=0, mode="settings-vault-own-tofu-setup", over=fn(base) {
+    {
+      ..base,
+      call: fn(name, params, done) {
+        delayed_calls.push((name, params))
+        if name == "vault.setupPreview" {
+          preview_cbs.push(done)
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  tl.run_for(@ui.move_most_ms)
+  tl.click(Button, label="开启密钥库")
+  tl.frame()
+  presented_in(tl)
+  assert_true(tl.find("正在检查同账号其他设备…") is Some(_), msg="loading state must be visible")
+  tl.click(Button, label="确认开启")
+  tl.frame()
+  assert_eq(delayed_calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 0, msg="confirm must be disabled while setupPreview is loading")
+  // Simulate preview failure -> shows error + retry button
+  preview_cbs[0](Err(obj([("message", str("offline"))])))
+  tl.frame()
+  tl.run_for(@ui.move_most_ms)
+  assert_true(tl.find("未能获取其他设备的预登记列表") is Some(_), msg="preview error message must be shown")
+  tl.click(Button, label="重试")
+  tl.frame()
+  tl.run_for(@ui.move_most_ms)
+  assert_eq(preview_cbs.length(), 2, msg="retry must call vault.setupPreview again")
+  @sf.close_presented()
+  tl.run_for(@ui.move_most_ms)
+  // Audit open TOFU setup dialog at phone 390, narrow 320 @ 1.3x, and desktop in zh and en
+  for lang in [None, Some("en")] {
+    for size in [(390.0, 844.0, 2, 1.0), (320.0, 640.0, 2, 1.3), (1280.0, 800.0, 0, 1.0)] {
+      let (w, h, platform, scale) = size
+      let td = setting_tester(Vault, w, platform~, mode="settings-vault-own-tofu-setup", h~, host=fn(_) {
+        @sf.set_language(lang)
+      })
+      td.set_font_scale(scale)
+      td.frame()
+      td.run_for(@ui.move_most_ms)
+      let turn_on = if lang is Some("en") { "Turn on secrets" } else { "开启密钥库" }
+      td.click(Button, label=turn_on)
+      td.frame()
+      presented_in(td)
+      let fd = td.audit()
+      let lang_tag = lang.unwrap_or("zh")
+      assert_true(fd.is_empty(), msg="TOFU setup \{lang_tag} \{w}×\{h} @\{scale}: " + fd.join(" | "))
+    }
+  }
+  @sf.set_language(None)
+}
+
+///|
+test "TOFU Device B confirmation card shows lock code, handles accept/reject, disables accept on multipleCandidates, and passes audit in zh/en" {
+  // 1. Accept flow -> calls vault.acceptTofu with root/head/digest and unlocks library with thisLockCode row
+  let accept_calls : Array[(String, Json)] = []
+  let t = setting_tester(Vault, 1280.0, platform=0, mode="settings-vault-own-tofu-confirm", over=fn(base) {
+    {
+      ..base,
+      call: fn(name, params, done) {
+        accept_calls.push((name, params))
+        (base.call)(name, params, done)
+      },
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  for words in [
+    "确认加入个人密钥库",
+    "你的设备「林的 MacBook Pro」开启了个人密钥库，并将本设备设为受信任设备。",
+    "7J3K-M9PQ-2WXR-4TV8",
+    "请与发起设备「密钥」页上的核对码比对一致后再确认。",
+    "确认并解锁",
+    "不是我的操作",
+  ] {
+    assert_true(t.find(words) is Some(_), msg="TOFU B confirm missing: \{words}")
+  }
+  for drawn in t.words() {
+    assert_true(!drawn.0.contains("个人锁") && !drawn.0.contains("web-pages."), msg="TOFU B bad text: \{drawn.0}")
+  }
+  let f0 = t.audit()
+  assert_true(f0.is_empty(), msg="TOFU B confirm desktop audit: " + f0.join(" | "))
+  t.click(Button, label="确认并解锁")
+  t.run_for(@ui.move_most_ms)
+  let acc = accept_calls.filter(fn(c) { c.0 == "vault.acceptTofu" })
+  assert_eq(acc.length(), 1)
+  assert_eq(text(Some(acc[0].1), "genesis"), "1111111111111111111111111111111111111111111111111111111111111111")
+  assert_eq(text(Some(acc[0].1), "head"), "2222222222222222222222222222222222222222222222222222222222222222")
+  assert_eq(text(Some(acc[0].1), "lockCodeDigest"), "3333333333333333333333333333333333333333333333333333333333333333")
+  // After acceptance, unlocked library displays thisLockCode row
+  scrolled_to(t, 1280.0, "密钥库核对码")
+  assert_true(t.find("7J3K-M9PQ-2WXR-4TV8") is Some(_), msg="unlocked library must display thisLockCode")
+  // 2. Reject flow -> calls vault.rejectTofu with genesis and falls back to personal-lock screen
+  let reject_calls : Array[(String, Json)] = []
+  let tr = setting_tester(Vault, 1280.0, platform=0, mode="settings-vault-own-tofu-confirm", over=fn(base) {
+    {
+      ..base,
+      call: fn(name, params, done) {
+        reject_calls.push((name, params))
+        (base.call)(name, params, done)
+      },
+    }
+  })
+  tr.run_for(@ui.move_most_ms)
+  tr.click(Button, label="不是我的操作")
+  tr.run_for(@ui.move_most_ms)
+  let rej = reject_calls.filter(fn(c) { c.0 == "vault.rejectTofu" })
+  assert_eq(rej.length(), 1)
+  assert_eq(text(Some(rej[0].1), "genesis"), "1111111111111111111111111111111111111111111111111111111111111111")
+  assert_true(tr.find("此设备尚未获批") is Some(_), msg="rejecting TOFU must fall back to personal-lock screen")
+  // 3. Competing roots (multipleCandidates=true) shows red warning and blocks acceptTofu
+  let multi_calls : Array[(String, Json)] = []
+  let tm = setting_tester(Vault, 1280.0, platform=0, mode="settings-vault-own-tofu-confirm-multi", over=fn(base) {
+    {
+      ..base,
+      call: fn(name, params, done) {
+        multi_calls.push((name, params))
+        (base.call)(name, params, done)
+      },
+    }
+  })
+  tm.run_for(@ui.move_most_ms)
+  assert_true(tm.find("检测到多个互相冲突的个人密钥库") is Some(_), msg="multiCandidates must show warning")
+  tm.click(Button, label="确认并解锁")
+  tm.run_for(@ui.move_most_ms)
+  assert_eq(multi_calls.filter(fn(c) { c.0 == "vault.acceptTofu" }).length(), 0, msg="disabled accept must not emit vault.acceptTofu")
+  // 4. Audit B confirmation card across phone 390, 320 @ 1.3x, and desktop in zh and en
+  for lang in [None, Some("en")] {
+    for mode in ["settings-vault-own-tofu-confirm", "settings-vault-own-tofu-confirm-multi"] {
+      for size in [(390.0, 844.0, 2, 1.0), (320.0, 640.0, 2, 1.3), (1280.0, 800.0, 0, 1.0)] {
+        let (w, h, platform, scale) = size
+        let td = setting_tester(Vault, w, platform~, mode~, h~, host=fn(_) {
+          @sf.set_language(lang)
+        })
+        td.set_font_scale(scale)
+        td.frame()
+        td.run_for(@ui.move_most_ms)
+        let fd = td.audit()
+        let lang_tag = lang.unwrap_or("zh")
+        assert_true(fd.is_empty(), msg="TOFU B \{mode} \{lang_tag} \{w}×\{h} @\{scale}: " + fd.join(" | "))
+      }
+    }
+  }
+  @sf.set_language(None)
+}
+
+///|
+test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) and pending recovery requires explicit reveal + confirmRecovery" {
+  // 1. Codex P1 #2: setupPending="resume" with hasRecovery=true and empty vaults -> clicking 开启 calls vault.setup, NOT vault.create.
+  let resume_calls : Array[(String, Json)] = []
+  let tr = setting_tester(Vault, 1280.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        let read = (base.topic_read)(name, params)
+        if name == "vaults" {
+          {
+            ..read,
+            value: Some(
+              obj([
+                ("available", Json::boolean(true)),
+                ("locked", Json::boolean(false)),
+                ("canSign", Json::boolean(true)),
+                ("setUp", Json::boolean(true)),
+                ("hasRecovery", Json::boolean(true)),
+                ("setupPending", str("resume")),
+                ("thisDeviceText", str("MacBook Pro")),
+                ("vaults", Json::array([])),
+                ("requests", Json::array([])),
+                ("refused", Json::array([])),
+              ]),
+            ),
+            error: None,
+          }
+        } else {
+          read
+        }
+      },
+      call: fn(name, params, done) {
+        resume_calls.push((name, params))
+        if name == "vault.setup" {
+          done(Ok(obj([("words", str("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega"))])))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  tr.run_for(@ui.move_most_ms)
+  tr.click(Button, label="开启密钥库")
+  tr.run_for(@ui.move_most_ms)
+  tr.click(Button, label="确认开启")
+  tr.run_for(@ui.move_most_ms)
+  assert_eq(resume_calls.filter(fn(c) { c.0 == "vault.create" }).length(), 0, msg="resume setup must NOT call vault.create")
+  assert_eq(resume_calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 1, msg="resume setup must call vault.setup")
+
+  // 2. Codex P1 #1 + Opus P1-2: setupPending="confirm_recovery" shows explicit reveal card without auto-reading recovery,
+  // explicit tap calls vault.revealPendingRecovery, and confirming close calls vault.confirmRecovery.
+  let rec_calls : Array[(String, Json)] = []
+  let confirmed = @signals.signal(false)
+  let tp = setting_tester(Vault, 1280.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        let read = (base.topic_read)(name, params)
+        if name == "vaults" {
+          let fields : Array[(String, Json)] = [
+            ("available", Json::boolean(true)),
+            ("locked", Json::boolean(false)),
+            ("canSign", Json::boolean(true)),
+            ("setUp", Json::boolean(true)),
+            ("hasRecovery", Json::boolean(true)),
+            ("thisDeviceText", str("MacBook Pro")),
+            ("vaults", Json::array([obj([("id", str("v1")), ("name", str("个人密钥库")), ("keyed", Json::boolean(true)), ("mine", Json::boolean(true)), ("items", Json::number(0.0))])])),
+            ("requests", Json::array([])),
+            ("refused", Json::array([])),
+          ]
+          if !confirmed.get() {
+            fields.push(("setupPending", str("confirm_recovery")))
+          }
+          { ..read, value: Some(obj(fields)), error: None }
+        } else {
+          read
+        }
+      },
+      call: fn(name, params, done) {
+        rec_calls.push((name, params))
+        if name == "vault.revealPendingRecovery" {
+          done(Ok(obj([("words", str("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega")), ("recoveryId", str("x25519:rec-committed-1"))])))
+        } else if name == "vault.confirmRecovery" {
+          confirmed.set(true)
+          done(Ok(obj([("ok", Json::boolean(true))])))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  tp.run_for(@ui.move_most_ms)
+  assert_eq(rec_calls.filter(fn(c) { c.0 == "vault.revealPendingRecovery" }).length(), 0, msg="must NOT auto-reveal recovery words on mount")
+  assert_true(tp.find("尚未确认保存恢复码") is Some(_), msg="pending-recovery card must be visible")
+  let f_pr = tp.audit()
+  assert_true(f_pr.is_empty(), msg="pending-recovery card audit: " + f_pr.join(" | "))
+  tp.click(Button, label="验证并查看恢复词")
+  tp.run_for(@ui.move_most_ms)
+  assert_eq(rec_calls.filter(fn(c) { c.0 == "vault.revealPendingRecovery" }).length(), 1, msg="clicking button must call vault.revealPendingRecovery")
+  assert_true(tp.find("alpha") is Some(_), msg="revealed recovery words must render")
+  tp.click(Button, label="我已保存")
+  tp.run_for(@ui.move_most_ms)
+  tp.click(Button, label="确认关闭")
+  tp.run_for(@ui.move_most_ms)
+  let c1 = rec_calls.filter(fn(c) { c.0 == "vault.confirmRecovery" })
+  assert_eq(c1.length(), 1, msg="confirming close must call vault.confirmRecovery")
+  assert_eq(text(Some(c1[0].1), "recoveryId"), "x25519:rec-committed-1", msg="confirmRecovery must pass exact recoveryId")
+  assert_true(tp.find("尚未确认保存恢复码") is None, msg="pending-recovery card must disappear once confirmed")
+
+  // 3. Opus/Codex R10: vault.setup returning recoveryLost=true surfaces a clear toast explaining no recovery key is available.
+  let tl = setting_tester(Vault, 1280.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        let read = (base.topic_read)(name, params)
+        if name == "vaults" {
+          {
+            ..read,
+            value: Some(
+              obj([
+                ("available", Json::boolean(true)),
+                ("locked", Json::boolean(false)),
+                ("canSign", Json::boolean(true)),
+                ("setUp", Json::boolean(true)),
+                ("hasRecovery", Json::boolean(false)),
+                ("setupPending", str("resume")),
+                ("thisDeviceText", str("MacBook Pro")),
+                ("vaults", Json::array([])),
+                ("requests", Json::array([])),
+                ("refused", Json::array([])),
+              ]),
+            ),
+            error: None,
+          }
+        } else {
+          read
+        }
+      },
+      call: fn(name, params, done) {
+        if name == "vault.setup" {
+          done(Ok(obj([("words", Json::null()), ("recoveryLost", Json::boolean(true))])))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  tl.run_for(@ui.move_most_ms)
+  tl.click(Button, label="开启密钥库")
+  tl.run_for(@ui.move_most_ms)
+  tl.click(Button, label="确认开启")
+  tl.run_for(@ui.move_most_ms)
+  assert_eq(@sfbase.toast_words(), @sf.t("web-pages.vault.recoveryLost"), msg="recoveryLost=true must surface toast notice")
+
+  // 4. Codex R11 P1 #4: after root replacement/forget (`canSign: false`), pending-recovery card STILL appears above
+  // `personal-lock` for both `confirm_recovery` and `confirm_recovery_unverified`, allowing reveal + confirmRecovery.
+  let replaced_calls : Array[(String, Json)] = []
+  let replaced_confirmed = @signals.signal(false)
+  let tr2 = setting_tester(Vault, 1280.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        let read = (base.topic_read)(name, params)
+        if name == "vaults" {
+          let fields : Array[(String, Json)] = [
+            ("available", Json::boolean(true)),
+            ("locked", Json::boolean(false)),
+            ("canSign", Json::boolean(false)),
+            ("setUp", Json::boolean(false)),
+            ("thisDeviceText", str("MacBook Pro")),
+            ("vaults", Json::array([])),
+            ("requests", Json::array([])),
+            ("refused", Json::array([])),
+          ]
+          if !replaced_confirmed.get() {
+            fields.push(("setupPending", str("confirm_recovery_unverified")))
+          }
+          { ..read, value: Some(obj(fields)), error: None }
+        } else {
+          read
+        }
+      },
+      call: fn(name, params, done) {
+        replaced_calls.push((name, params))
+        if name == "vault.revealPendingRecovery" {
+          done(Ok(obj([("words", str("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega")), ("recoveryId", str("x25519:rec-unverified-2")), ("unverified", Json::boolean(true))])))
+        } else if name == "vault.confirmRecovery" {
+          replaced_confirmed.set(true)
+          done(Ok(obj([("ok", Json::boolean(true))])))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  tr2.run_for(@ui.move_most_ms)
+  assert_true(tr2.find("尚未确认保存恢复码") is Some(_), msg="canSign=false must still render pending-recovery card")
+  assert_true(tr2.find("无法确认对应的密钥库是否已写入 station") is Some(_), msg="unverified state must show unverified body")
+  let f_rep = tr2.audit()
+  assert_true(f_rep.is_empty(), msg="canSign=false pending-recovery audit: " + f_rep.join(" | "))
+  tr2.click(Button, label="验证并查看恢复词")
+  tr2.run_for(@ui.move_most_ms)
+  assert_eq(replaced_calls.filter(fn(c) { c.0 == "vault.revealPendingRecovery" }).length(), 1, msg="canSign=false reveal button must call vault.revealPendingRecovery")
+  assert_true(tr2.find("alpha") is Some(_), msg="canSign=false revealed words must render")
+  tr2.click(Button, label="我已保存")
+  tr2.run_for(@ui.move_most_ms)
+  tr2.click(Button, label="确认关闭")
+  tr2.run_for(@ui.move_most_ms)
+  let c2 = replaced_calls.filter(fn(c) { c.0 == "vault.confirmRecovery" })
+  assert_eq(c2.length(), 1, msg="canSign=false confirm must call vault.confirmRecovery")
+  assert_eq(text(Some(c2[0].1), "recoveryId"), "x25519:rec-unverified-2", msg="canSign=false confirmRecovery must pass exact recoveryId")
+  assert_true(tr2.find("尚未确认保存恢复码") is None, msg="canSign=false pending-recovery card must disappear after confirm")
+
+  // 5. Opus R12 P1 + Codex R12 P1 #4: persistent recoveryLost notice on library view when `recoveryLost: true`,
+  // and dismissing words returned WITHOUT a `recoveryId` must NOT call `vault.confirmRecovery` on an unrelated keep.
+  let no_id_calls : Array[(String, Json)] = []
+  let t5 = setting_tester(Vault, 1280.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        let read = (base.topic_read)(name, params)
+        if name == "vaults" {
+          {
+            ..read,
+            value: Some(
+              obj([
+                ("available", Json::boolean(true)),
+                ("locked", Json::boolean(false)),
+                ("canSign", Json::boolean(true)),
+                ("setUp", Json::boolean(true)),
+                ("hasRecovery", Json::boolean(false)),
+                ("recoveryLost", Json::boolean(true)),
+                ("setupPending", str("confirm_recovery_unverified")),
+                ("thisDeviceText", str("MacBook Pro")),
+                ("vaults", Json::array([obj([("id", str("v1")), ("name", str("个人密钥库")), ("keyed", Json::boolean(true)), ("mine", Json::boolean(true)), ("items", Json::number(0.0))])])),
+                ("requests", Json::array([])),
+                ("refused", Json::array([])),
+              ]),
+            ),
+            error: None,
+          }
+        } else {
+          read
+        }
+      },
+      call: fn(name, params, done) {
+        no_id_calls.push((name, params))
+        (base.call)(name, params, done)
+      },
+    }
+  })
+  t5.run_for(@ui.move_most_ms)
+  assert_true(t5.find("这个个人密钥库目前没有可用的恢复码") is Some(_), msg="recoveryLost=true must surface persistent notice on library page")
+  let f_t5 = t5.audit()
+  assert_true(f_t5.is_empty(), msg="recoveryLost library audit: " + f_t5.join(" | "))
+}

@@ -48,5 +48,18 @@ plantp "a device approves a key it was shown no code of" approved_only_as_shown 
   "In(<pkNew, wk>), !Shown(h(<pkNew, wk>)) ]" "In(<pkNew, wk>) ]"
 plantp "a device approves a signer the code it was shown was not of" approved_only_as_shown \
   "In(<pkNew, wk>), !Shown(h(<pkNew, wk>)) ]" "In(<pkNew, wk>), !Shown(h(<pkNew, other>)) ]"
+plantp "TOFU approval omits key/sign_key/box binding in base_sig (station replays real base_sig with swapped keys)" tofu_tuple_is_bases \
+  "sign(<'tbase', \$ws, \$sub, pk(skNew), pk(swNew), boxPub>, sbNew)" "sign(<'tbase', \$ws, \$sub, otherK, otherW, otherBx>, sbNew)"
+plantp "TOFU approval omits ws/sub binding in base_sig (cross-workspace/account replay)" tofu_tuple_is_bases \
+  "sign(<'tbase', \$ws, \$sub, pk(skNew), pk(swNew), boxPub>, sbNew)" "sign(<'tbase', otherWs, otherSub, pk(skNew), pk(swNew), boxPub>, sbNew)"
+plantp "TOFU approval accepts unsigned/unverified base_sig" tofu_tuple_is_bases \
+  "In(sign(<'tsign', \$ws, \$sub, pk(sbNew), boxPub>, swNew)),
+      In(sign(<'tbase', \$ws, \$sub, pk(skNew), pk(swNew), boxPub>, sbNew)) ]" \
+  "In(sign(<'tsign', \$ws, \$sub, pk(sbNew), boxPub>, swNew)) ]"
+plantp "B confirms compared root without !ShownRoot (unauthenticated genesis)" pinned_compared_is_begun \
+  "sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>),
+      !ShownRoot(h(<pk(sa), pk(saBase), pk(sa), pkAW>)) ]" "sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>) ]"
+plantp "B confirms compared root without verifying B's approval entry on that root" pinned_compared_was_approved \
+  "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa), sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>)," "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa)>),"
 rm -rf "$work"
 exit $bad

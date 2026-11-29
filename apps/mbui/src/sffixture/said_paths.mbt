@@ -1527,6 +1527,7 @@ pub let said_paths : Map[String, Array[String]] = {
     "availableWorkspaceVaults.*.ownerName",
     "availableWorkspaceVaults.*.requestedAtText",
     "thisDeviceText",
+    "tofuCandidate.initiatorLabel",
   ],
   "workspaceMarks": [
     "workspaces.*.workspaceName",

@@ -243,6 +243,8 @@ type Part = {
   /// The stations that said they keep what a device brings as another keeper's (`serves` `forks`): what this device
   /// keeps that one lacks is brought it (`carry`).
   forks: Set<string>;
+  /// The stations that advertised `"device-keys"` in `GET /lock` `serves` (pre-registered TOFU device keys).
+  deviceKeys: Set<string>;
   /// The entries of the lock a station showed this device or took from it this run, by hash: only those are carried.
   shown: Set<string>;
   /// What was carried to each station this run (`station/what is kept`): once each.
@@ -377,7 +379,10 @@ export function live<D extends { exp?: unknown }>(d: D | undefined, at: number):
 }
 
 const part = (inner: Inner, ws: string): Part =>
-  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
+  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
+
+/// Whether `station` in `ws` advertised `"device-keys"` in `GET /lock` `serves`.
+export const servesDeviceKeys = (inner: Inner, ws: string, station: string): boolean => part(inner, ws).deviceKeys.has(station);
 
 /// This device's base key known: kept for every workspace.
 const knowBase = (inner: Inner, ws: string, base: string) => {
@@ -920,6 +925,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           else p.serving.delete(id);
           if (r._tag === "Success" && arr(get(r.success, "serves")).includes("forks")) p.forks.add(id);
           else p.forks.delete(id);
+          if (r._tag === "Success" && arr(get(r.success, "serves")).includes("device-keys")) p.deviceKeys.add(id);
+          else p.deviceKeys.delete(id);
           if (r._tag === "Success") keepServes(inner, ws, id, SERVES_MOVED.every((x) => arr(get(r.success, "serves")).includes(x)), arr(get(r.success, "serves")).includes("rootout"), arr(get(r.success, "serves")).includes("heads"));
           if (r._tag !== "Success" || !p.serving.has(id)) return null;
           const head = readHead(get(r.success, "head"));
@@ -1714,7 +1721,7 @@ export function offOwnLock(inner: Inner, ws: string): boolean {
   // (only until the person's lock here has heard of one: then it says, `standing` below)
   const told = inner.adb.personal().standing(sub) === "none" ? (refusedChains.get(inner)?.get(sub) ?? []) : [];
   if (told.length > 0) {
-    const me = inner.adb.personal().keyId();
+    const me = inner.adb.personal().keyId(sub);
     if (!told.some((c) => me !== null && checkChain(c, sub)?.devices.has(me) === true)) return true;
   }
   // The chain as it moved not held here yet (an app just signed in, its links opened before the lock was read: none
@@ -2478,6 +2485,8 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
 
 /// The stations that answered a read of each person's own lock this run (`personalStations`), by id, per core.
 const answeredOf = new WeakMap<Inner, Map<string, Set<string>>>();
+/// Whether every recent station answered during the most recent fresh read of `sub`'s own lock.
+const freshAnsweredOf = new WeakMap<Inner, Map<string, boolean>>();
 /// Of each person's own lock, per core (`personalStations` `carry`): what each station showed at its last read (by its
 /// address, the hashes of the chains it keeps), the entries a station showed or took this run, what was carried where.
 const personShown = new WeakMap<Inner, { last: Map<string, Map<string, Set<string>>>; shown: Map<string, Set<string>>; carried: Set<string> }>();
@@ -2520,6 +2529,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
     read: (sub, only) => {
       const asked = personStations(inner, sub).filter((at) => only === undefined || at.toString() === only);
       const heard = heardOf(sub);
+      const answeredNow = new Set<string>();
       const m = personShownOf(inner);
       const last = m.last.get(sub) ?? new Map<string, Set<string>>();
       m.last.set(sub, last);
@@ -2527,6 +2537,12 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       m.shown.set(sub, shown);
       // (what it keeps, for `carry`: the entries of every chain it answered with)
       const kept = (at: StationAddr, answer: unknown) => Effect.sync(() => {
+        const rawServes = get(answer, "serves");
+        if (Array.isArray(rawServes) && typeof inner.workspaces?.of === "function") {
+          const dk = part(inner, at.workspace).deviceKeys;
+          if (rawServes.includes("device-keys")) dk.add(at.station);
+          else dk.delete(at.station);
+        }
         const has = new Set<string>();
         for (const c of arr(get(answer, "chains"))) for (const e of arr(get(c, "entries"))) {
           try {
@@ -2540,6 +2556,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       });
       const ask = (at: StationAddr) => {
         const noted = Effect.sync(() => {
+          answeredNow.add(at.station);
           if (heard.has(at.station)) return;
           const before = answered(sub);
           heard.add(at.station);
@@ -2550,6 +2567,21 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         return Effect.tapError(Effect.tap(inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true }), (answer) => Effect.andThen(noted, kept(at, answer))), (e) => (e.code === "lock_unconfirmed" ? noted : Effect.void));
       };
       return Effect.map(answersOf(inner, asked.map(ask), () => OTHERS_MS, asked.map(String)), (answers) => {
+        if (only === undefined) {
+          let fm = freshAnsweredOf.get(inner);
+          if (fm === undefined) freshAnsweredOf.set(inner, (fm = new Map()));
+          let allRecent = answeredNow.size > 0;
+          const atSec = now(inner);
+          for (const [ws, owner] of inner.workspaces.owned()) {
+            if (owner !== sub) continue;
+            for (const s of arr(get(view(inner, ws), "stations"))) {
+              if (typeof s?.id === "string" && typeof s.last_seen === "number" && atSec - s.last_seen <= SEEN_SECS && !answeredNow.has(s.id)) {
+                allRecent = false;
+              }
+            }
+          }
+          fm.set(sub, allRecent);
+        }
         const ok = answers.filter((r) => r._tag === "Success");
         const refused = answers.some((r) => r._tag === "Failure" && r.failure.code === "lock_unconfirmed");
         // What the refusals told of it (this device not let in there yet), not the cloud's: alone where all refused, else
@@ -2561,6 +2593,31 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       });
     },
     answered,
+    freshAnswered: (sub) => freshAnsweredOf.get(inner)?.get(sub) === true,
+    bringBatch: (sub, chain, within) => {
+      const asked = personStations(inner, sub);
+      const answering = answersOf(
+        inner,
+        asked.map((at) => Effect.map(inner.stations.requests.call(at, "POST", "/lock/person", { chain }, { quiet: true }), () => at.toString())),
+        tookOrRefused,
+        asked.map(String),
+      );
+      const decide = (answers: Result.Result<string, CoreError>[]) => {
+        const took = answers.flatMap((r) => (r._tag === "Success" ? [r.success] : []));
+        if (took.length > 0) {
+          const shown = personShownOf(inner).shown.get(sub) ?? new Set<string>();
+          personShownOf(inner).shown.set(sub, shown);
+          for (const e of chain) shown.add(hashOf(e));
+        }
+        const refusedRes = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
+        const refused = refusedRes !== undefined && refusedRes._tag === "Failure"
+          ? new CoreError("lock_refused", refusedRes.failure.message, 409)
+          : null;
+        return Effect.succeed({ took, asked: asked.length, refused });
+      };
+      if (within === undefined) return Effect.flatMap(answering, decide);
+      return Effect.flatMap(within.first(answering), (r) => ("now" in r ? decide(r.now) : Effect.flatMap(r.later, decide)));
+    },
     bring: (sub, chain, within, stated) => {
       if (stated !== undefined) return bringStated(inner, sub, chain, within, stated);
       const asked = personStations(inner, sub);
@@ -3518,7 +3575,7 @@ export function roster(inner: Inner, sub: string, ws: string, what: Roster): Eff
 function sayMoved(inner: Inner, sub: string, ws: string, meant: Said[], shown: { act: Act | null; name: string; role?: string }, reason: string): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const personal = inner.adb.personal();
-    const own = personal.root(sub), key = personal.keyId();
+    const own = personal.root(sub), key = personal.keyId(sub);
     const force = inForceOf(inner, ws);
     const root = force.root;
     const notAllowed = () => new CoreError("forbidden", t("core-misc.lock.notAllowed"));
@@ -3567,7 +3624,7 @@ function sayMoved(inner: Inner, sub: string, ws: string, meant: Said[], shown: {
 /// nobody asked): views/pair.ts asks it before a newcomer's code is shown.
 export function movedWorks(inner: Inner, ws: string, sub: string, meant: Said[]): boolean {
   const personal = inner.adb.personal();
-  const own = personal.root(sub), key = personal.keyId();
+  const own = personal.root(sub), key = personal.keyId(sub);
   const root = inForceOf(inner, ws).root;
   if (own === null || key === null || root === null || personal.standing(sub) !== "member") return false;
   const chains = new Map(logsOf(inner, ws, false));
@@ -3878,7 +3935,7 @@ export function handOver(inner: Inner, sub: string, ws: string): Effect.Effect<u
     if (movedHere(inner, ws)) return null;
     yield* within.wait(readBound(inner, ws));
     const signer = yield* Signer.load(inner.host);
-    const own = personal.root(sub), key = personal.keyId();
+    const own = personal.root(sub), key = personal.keyId(sub);
     if (signer === null || own === null || key === null || personal.standing(sub) !== "member") return yield* Effect.fail(notAllowed());
     const base = yield* new Lock(inner, ws, sub, null).base();
     const who = { sub, genesis: own, key, base, signer: signer.id };
@@ -3919,7 +3976,7 @@ export function handingOver(inner: Inner, ws: string, sub: string): boolean {
 /// signer as the lock last read them): null where any of it is not known, or this device is not on its person's log.
 function whoHere(inner: Inner, sub: string): Who | null {
   const personal = inner.adb.personal();
-  const own = personal.root(sub), key = personal.keyId(), base = bases.get(inner) ?? null, signer = signerOf(inner);
+  const own = personal.root(sub), key = personal.keyId(sub), base = bases.get(inner) ?? null, signer = signerOf(inner);
   if (own === null || key === null || base === null || signer === null || personal.standing(sub) !== "member") return null;
   return { sub, genesis: own, key, base, signer };
 }
@@ -4081,7 +4138,7 @@ function saysOnOff(inner: Inner, ws: string, own: string): boolean {
 /// is signed there, as before statements (`lockMoved`), whatever the change.
 function saysHere(inner: Inner, sub: string): boolean {
   const personal = inner.adb.personal();
-  return personal.root(sub) !== null && personal.keyId() !== null && personal.standing(sub) === "member";
+  return personal.root(sub) !== null && personal.keyId(sub) !== null && personal.standing(sub) === "member";
 }
 
 /// `roster`'s change where the chain moved: a member out (`member.remove`), a member's role (`member.remove`, then

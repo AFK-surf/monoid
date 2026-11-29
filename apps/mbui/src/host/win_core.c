@@ -318,13 +318,21 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
   return ok;
 }
 
-// Both values under `key`, whichever there is.
-static void secure_delete(const char *key) {
+// Both values under `key`, whichever there is. Missing files are idempotent; real deletion failures propagate.
+static int secure_delete(const char *key, char *why, size_t wl) {
+  int ok = 1;
   for (int user = 0; user < 2; user++) {
     WCHAR *path = secure_path(key, user);
-    DeleteFileW(path);
+    if (!DeleteFileW(path)) {
+      DWORD e = GetLastError();
+      if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) {
+        if (ok && why && wl) snprintf(why, wl, "secure.delete: error %lu", (unsigned long)e);
+        ok = 0;
+      }
+    }
     free(path);
   }
+  return ok;
 }
 
 // What secure_get reads, else, none here in still.fail's desktop app's place, that app's, the first time asked, sealed
@@ -629,8 +637,8 @@ static void core_secure(uint64_t id, const char *op, const char *json, const uin
     if (secure_set(key, user, bytes ? bytes : &none, bytes ? blen : 0, why, sizeof why)) answer(id, "{}", NULL, NULL, 0);
     else answer(id, NULL, why, NULL, 0);
   } else if (strcmp(op, "secure.delete") == 0) {
-    secure_delete(key);
-    answer(id, "{}", NULL, NULL, 0);
+    if (secure_delete(key, why, sizeof why)) answer(id, "{}", NULL, NULL, 0);
+    else answer(id, NULL, why, NULL, 0);
   } else {
     answer(id, NULL, "unsupported", NULL, 0);
   }
@@ -652,8 +660,8 @@ static void secure_test(void) {
   int apart = secure_get("mbui-secure-test", 1, &out, &len, why, sizeof why) == 0;
   free(out);
   out = NULL;
-  secure_delete("mbui-secure-test");
-  int gone = secure_get("mbui-secure-test", 0, &out, &len, why, sizeof why) == 0;
+  int del_ok = secure_delete("mbui-secure-test", why, sizeof why);
+  int gone = del_ok && secure_get("mbui-secure-test", 0, &out, &len, why, sizeof why) == 0;
   free(out);
   fprintf(stderr, "SECURE_TEST %s (set %d, read back %d, apart %d, deleted %d)%s%s\n", set && same && apart && gone ? "ok" : "FAILED", set,
           same, apart, gone, why[0] ? ": " : "", why);

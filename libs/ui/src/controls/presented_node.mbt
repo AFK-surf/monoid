@@ -241,7 +241,7 @@ pub fn presented_nodes(root : @view.View, loc~ : SourceLoc) -> Unit {
             },
           )
         }
-        Confirm(title, words, warning, action, danger, run, facts, body) =>
+        Confirm(title, words, warning, action, danger, run, facts, body, disabled) =>
           confirm_node(
             row,
             open,
@@ -254,6 +254,7 @@ pub fn presented_nodes(root : @view.View, loc~ : SourceLoc) -> Unit {
             warning~,
             facts~,
             body?,
+            disabled~,
             shown~,
             gone~,
             dims~,

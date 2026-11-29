@@ -71,6 +71,9 @@ priv struct SettingsFixture {
   /// the workspace in no safe mode, the vault its person's own (settings-vault-own-…): "" in safe mode; "off" not turned on
   /// yet (开启 begins their own lock); "on" turned on here; "outside" this device to be approved by another of theirs
   mut vault_own : String
+  /// first-time personal vault TOFU fixture mode: "" none, "setup" device A preview with candidates, "confirm" device B
+  /// confirmation card, "confirm-multi" device B competing-roots fail-closed, "done" unlocked with lock code
+  mut vault_tofu : String
   /// shared workspace vault fixture mode: "" none, "create" admin can create one, "has" workspace vault exists
   mut vault_workspace : String
   /// members of the workspace vault in the fixture
@@ -247,6 +250,7 @@ let fx : SettingsFixture = {
   plain_left: 0,
   vault_waits: false,
   vault_own: "",
+  vault_tofu: "",
   vault_workspace: "",
   vault_workspace_members: ["u1", "u2", "u3"],
   vault_workspace_requests: [],
@@ -684,6 +688,7 @@ fn fixture_reset() -> Unit {
   fx.plain_left = 0
   fx.vault_waits = false
   fx.vault_own = ""
+  fx.vault_tofu = ""
   fx.vault_workspace = ""
   fx.vault_workspace_members.clear()
   fx.vault_workspace_members.append(["u1", "u2", "u3"])
@@ -1340,6 +1345,35 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_off = true
       fx.plain_left = 2
     }
+    "settings-vault-own-off-dialog" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.plain_left = 2
+      fixture_open.desk = "vault-setup-confirm"
+    }
+    "settings-vault-own-tofu-setup" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_tofu = "setup"
+      fx.plain_left = 2
+    }
+    "settings-vault-own-tofu-setup-dialog" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_tofu = "setup"
+      fx.plain_left = 2
+      fixture_open.desk = "vault-setup-confirm"
+    }
+    "settings-vault-own-tofu-confirm" => {
+      fx.vault_own = "outside"
+      fx.vault_tofu = "confirm"
+      fx_adb.val = "lock-outside"
+    }
+    "settings-vault-own-tofu-confirm-multi" => {
+      fx.vault_own = "outside"
+      fx.vault_tofu = "confirm-multi"
+      fx_adb.val = "lock-outside"
+    }
     "settings-vault-own-on" => {
       fx.vault_own = "on"
       fx.plain_left = 2
@@ -1510,7 +1544,7 @@ pub fn fixture_page(mode : String) -> String {
     | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits"
     | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog"
-    | "settings-vault-own-off" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced"
+    | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced"
     | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced"
     | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
@@ -4958,6 +4992,27 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           [("hasRecovery", Json::boolean(!fx.vault_off))]
         }) +
         (if fx.this_device_code != "" { [("thisDeviceCode", str(fx.this_device_code))] } else { [] }) +
+        (if fx.vault_tofu == "setup" { [("thisDeviceTofuCode", str("K7M4-PX2N-9QRT-8VW3"))] } else { [] }) +
+        (if fx.vault_tofu == "done" { [("thisLockCode", str("7J3K-M9PQ-2WXR-4TV8"))] } else { [] }) +
+        (if fx.vault_tofu == "confirm" || fx.vault_tofu == "confirm-multi" {
+          [
+            (
+              "tofuCandidate",
+              obj([
+                ("genesis", str("1111111111111111111111111111111111111111111111111111111111111111")),
+                ("head", str("2222222222222222222222222222222222222222222222222222222222222222")),
+                ("initiatorBase", str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+                ("initiatorLabel", str("林的 MacBook Pro")),
+                ("lockCode", str("7J3K-M9PQ-2WXR-4TV8")),
+                ("lockCodeDigest", str("3333333333333333333333333333333333333333333333333333333333333333")),
+                ("multipleCandidates", Json::boolean(fx.vault_tofu == "confirm-multi")),
+                ("allStationsAnswered", Json::boolean(true)),
+              ]),
+            ),
+          ]
+        } else {
+          []
+        }) +
         (match fx.lock_case {
           // (not signing for a reason of its own: the core's words, and 验证 where a press ends it)
           "confirm" | "replaced-was" => [("stateText", str("此设备需完成一次验证后才能使用密钥库")), ("confirmText", str("验证"))]
@@ -5297,14 +5352,97 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
           ]),
         ),
       )
+    "vault.setupPreview" =>
+      if fx.vault_tofu == "setup" {
+        Some(
+          Ok(
+            obj([
+              ("snapshotId", str("snap-tofu-1")),
+              ("allStationsAnswered", Json::boolean(true)),
+              (
+                "devices",
+                Json::array([
+                  obj([
+                    ("base", str("base-pixel9")),
+                    ("label", str("Pixel 9 · still.fail Android")),
+                    ("code", str("K7M4-PX2N-9QRT-8VW3")),
+                    ("digest", str("dig-pixel9")),
+                    ("at", Json::number(1700000100.0)),
+                    ("atText", str("10 分钟前")),
+                    ("status", str("ready")),
+                    ("defaultChecked", Json::boolean(true)),
+                  ]),
+                  obj([
+                    ("base", str("base-ipad")),
+                    ("label", str("iPad Pro · still.fail iOS")),
+                    ("code", str("D2F6-HJ8K-3MNP-5QR7")),
+                    ("digest", str("dig-ipad")),
+                    ("at", Json::number(1699000000.0)),
+                    ("atText", str("12 天前")),
+                    ("status", str("ready")),
+                    ("defaultChecked", Json::boolean(false)),
+                  ]),
+                  obj([
+                    ("base", str("base-web")),
+                    ("label", str("Chrome · 网页版")),
+                    ("code", str("")),
+                    ("digest", str("")),
+                    ("at", Json::number(0.0)),
+                    ("atText", str("")),
+                    ("status", str("web")),
+                    ("defaultChecked", Json::boolean(false)),
+                  ]),
+                  obj([
+                    ("base", str("base-conflict")),
+                    ("label", str("旧 MacBook Air")),
+                    ("code", str("")),
+                    ("digest", str("")),
+                    ("at", Json::number(0.0)),
+                    ("atText", str("")),
+                    ("status", str("conflict")),
+                    ("defaultChecked", Json::boolean(false)),
+                  ]),
+                ]),
+              ),
+            ]),
+          ),
+        )
+      } else {
+        Some(
+          Ok(
+            obj([
+              ("snapshotId", str("")),
+              ("allStationsAnswered", Json::boolean(true)),
+              ("devices", Json::array([])),
+            ]),
+          ),
+        )
+      }
+    "vault.acceptTofu" => {
+      fx.vault_own = "on"
+      fx.vault_tofu = "done"
+      fx.vault_off = false
+      fx.plain_left = 0
+      fx_changed()
+      Some(Ok(obj([("accepted", Json::boolean(true))])))
+    }
+    "vault.rejectTofu" => {
+      fx.vault_tofu = ""
+      fx_adb.val = "lock-outside"
+      fx_changed()
+      Some(Ok(obj([("rejected", Json::boolean(true))])))
+    }
     // 开启 with no safe mode (settings-vault-own-off): lin's own lock begun with this device on it, the vault made, the
     // recovery words to write down, what was plain from before moved in (views/vault.ts `setup`)
     "vault.setup" if fx.vault_own == "off" => {
       fx.vault_own = "on"
+      if fx.vault_tofu == "setup" {
+        fx.vault_tofu = "done"
+      }
       fx.vault_off = false
       fx.plain_left = 0
       fx_changed()
-      Some(Ok(obj([("words", str(fx_words().join(" "))), ("device", str("d1")), ("stations", ["st1"]), ("made", str("v1"))])))
+      Some(Ok(obj([("words", str(fx_words().join(" "))), ("device", str("d1")), ("stations", ["st1"]), ("made", str("v1")), ("lockCode", str("7J3K-M9PQ-2WXR-4TV8"))])))
     }
     // this device asking to be approved by another trusted device of lin's (settings-vault-own-outside): the code it
     // shows typed in here next; typed, approved, on lin's own lock (the vault 开启 here next)

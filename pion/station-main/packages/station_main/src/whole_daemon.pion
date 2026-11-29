@@ -65,6 +65,9 @@ let WHOLE_MAX_UPLOAD_BODY : Int64 = 52428800L // 50 MiB (`POST /uploads`)
 let WHOLE_MAX_UPLOAD_PART_BODY : Int64 = 16777216L // 16 MiB (`POST /uploads/parts`)
 
 pub fn admin_max_body_bytes(method : String, norm_path : String) -> Int64 {
+  if norm_path == "/lock/device-keys" {
+    return station_vault::TOFU_MAX_BODY_BYTES.to_int64()
+  }
   if method == "POST" && norm_path == "/uploads" {
     return WHOLE_MAX_UPLOAD_BODY
   }
@@ -2417,6 +2420,8 @@ struct WholeRuntimeState {
   connect_meta : Map[String, ConnectMeta]
   remote_connects : Map[String, RemoteConnectRecord]
   remote_connects_path : String
+  device_keys : station_vault::PreRegDeviceKeys
+  device_keys_path : String
   comma_notifier : station_connects::PeerChangeNotifier
   dns_streams : Map[Int64, Int64]
   mut next_dns_ev_id : Int64
@@ -3274,12 +3279,406 @@ fn find_kept_person_chain(cloud : station_cloud::CloudStore, pin : String) -> Op
   None
 }
 
-/// Transactionally upsert `(pin, entries)` into `CloudStore::person_chains` and persist to disk.
-/// Rolls back in-memory state and returns `Err` if `save_person_chains()` fails.
+/// Persist `PreRegDeviceKeys` atomically to `<meshDir>/device-keys.json` (private mode).
+fn save_device_keys_file(
+  ops_fs : station_ops::OpsFs,
+  path : String,
+  store : station_vault::PreRegDeviceKeys,
+  pid : Int,
+  sep : String,
+) -> Result[Unit, String] {
+  let body = store.to_json_text() + "\n"
+  match station_ops::write_private(ops_fs, path, body.to_bytes(), pid, 1, sep=sep) {
+    Ok(_) => Ok(())
+    Err(_) => Err("failed to persist pre-registration device keys")
+  }
+}
+
+/// Bounds matching Node `station/src/mesh/person-chains.ts` (`CHAIN_MOST = 1024`, `CHAINS_A_PERSON = 4`).
+let PERSON_CHAIN_MAX_LEN : Int = 1024
+let PERSON_CHAINS_MAX_PER_SUB : Int = 4
+
+fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
+  if entries.length() == 0 {
+    return None
+  }
+  match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {
+    Some(form::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
+}
+
+fn is_workspace_needed_person_chain(
+  cloud : station_cloud::CloudStore,
+  pin : String,
+  sub : String,
+  now_secs : Int64,
+) -> Bool {
+  let check_ws = fn(ws_opt : Option[String]) -> Bool {
+    match cloud.chain(ws=ws_opt) {
+      Some(kl) => match kl.state {
+        Some(st) => {
+          match st.moved {
+            Some(root) if root == pin => return true
+            _ => ()
+          }
+          match st.persons.get(sub) {
+            Some(bound) if bound == pin => return true
+            _ => ()
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+    match cloud.locked(now_secs.to_double(), ws=ws_opt) {
+      Some(eff) => match eff.state {
+        Some(st) => match st.persons.get(sub) {
+          Some(bound) if bound == pin => true
+          _ => false
+        }
+        None => false
+      }
+      None => false
+    }
+  }
+  if check_ws(None) {
+    return true
+  }
+  match cloud.state {
+    Some(st) => {
+      for i in 0..<st.joined.length() {
+        if check_ws(Some(st.joined[i].workspace)) {
+          return true
+        }
+      }
+    }
+    None => ()
+  }
+  false
+}
+
+/// Whether `cloud` currently holds any personal lock chain whose genesis names `sub`.
+fn cloud_has_personal_chain(cloud : station_cloud::CloudStore, sub : String) -> Bool {
+  for i in 0..<cloud.person_chains.length() {
+    let (_, entries) = cloud.person_chains[i]
+    if entries.length() > 0 {
+      match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {
+        Some(form::Json::Str(s)) if s == sub => return true
+        _ => ()
+      }
+    }
+  }
+  false
+}
+
+/// Clear all pre-registration device keys for the account named by `entries`'s genesis entry.
+fn clear_device_keys_for_chain(
+  device_keys : station_vault::PreRegDeviceKeys,
+  entries : Array[form::Json],
+) -> Bool {
+  if entries.length() == 0 {
+    return false
+  }
+  match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {
+    Some(form::Json::Str(sub)) if sub.length() > 0 => device_keys.clear_sub(sub) > 0
+    _ => false
+  }
+}
+
+/// Route-specific streaming HTTP request body cap (bytes), aligned with Node `station/src/mesh/serve.ts`.
+fn whole_http_body_limit(raw_path : String) -> Int64 {
+  let norm_raw = station_whole::normalize_api_path(raw_path)
+  let (norm_path, _, _) = station_http::parse_request_target(norm_raw)
+  admin_max_body_bytes("", norm_path)
+}
+
+/// Handle `GET`/`POST /lock/person` on Pion full station (`dispatch_admin_request`):
+/// - `GET`: returns the caller's own personal chains and ONLY `serves: ["device-keys"]` (honest capability
+///   advertisement; unimplemented `logs`/`builds`/`carried`/`bind`/`rootout` are NOT claimed).
+/// - `POST`: refuses `keep: true` or non-empty `bodies` with `501`, enforces `PERSON_CHAIN_MAX_LEN = 1024`
+///   and `PERSON_CHAINS_MAX_PER_SUB = 4` (matching Node `CHAINS_A_PERSON = 4`, preserving workspace-bound roots), merges `{chain}` via `lock::person_chain`,
+///   persists via `upsert_and_save_person_chain` (auto-pruning any pre-registration device keys for `v.sub`), and answers `{genesis, length}`.
+fn handle_whole_lock_person(
+  cloud : station_cloud::CloudStore,
+  device_keys : station_vault::PreRegDeviceKeys,
+  method : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  read_only_handover : Bool,
+  now_secs : Int64 = 0L,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
+) -> (station_http::HttpResponse, Bool) {
+  if method == "GET" {
+    let chains_arr : Array[form::Json] = []
+    for i in 0..<cloud.person_chains.length() {
+      let (genesis, entries) = cloud.person_chains[i]
+      if entries.length() > 0 {
+        match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {
+          Some(form::Json::Str(s)) if s == v.sub => {
+            chains_arr.push(
+              form::Json::Obj([
+                ("genesis", form::Json::Str(genesis)),
+                ("entries", form::Json::Arr(entries)),
+              ]),
+            )
+          }
+          _ => ()
+        }
+      }
+    }
+    let resp = form::Json::Obj([
+      ("chains", form::Json::Arr(chains_arr)),
+      ("serves", form::Json::Arr([form::Json::Str("device-keys")])),
+      ("builds", form::Json::Obj([])),
+    ])
+    return (station_http::HttpResponse::json(200, form::json_stringify(resp)), false)
+  }
+  if method != "POST" {
+    return (station_api::json_error(405, "GET or POST"), false)
+  }
+  if read_only_handover {
+    return (station_api::json_error(403, "station is in read-only handover mode"), false)
+  }
+  let text = body.to_string()
+  let parsed = match base_codec::json_parse(if text == "" { "{}" } else { text }) {
+    base_codec::JsonParseResult::Ok(j) => station_rules_bridge::base_to_form(j)
+    base_codec::JsonParseResult::Err(_) => return (station_api::json_error(400, "invalid JSON"), false)
+  }
+  // Explicitly refuse unsupported `keep: true` or non-empty `bodies` rather than silently dropping them with 200.
+  match form::json_field(Some(parsed), "keep") {
+    Some(form::Json::Bool(true)) => return (station_api::json_error(501, "keep forks on /lock/person is not yet implemented on this station"), false)
+    _ => ()
+  }
+  match form::json_field(Some(parsed), "bodies") {
+    Some(form::Json::Arr(arr)) if arr.length() > 0 =>
+    return (station_api::json_error(501, "statement bodies on /lock/person are not yet implemented on this station"), false)
+    _ => ()
+  }
+  let incoming : Array[form::Json] = match form::json_field(Some(parsed), "chain") {
+    Some(form::Json::Arr(arr)) if arr.length() > 0 => arr
+    _ => return (station_api::json_error(409, "chain: expected non-empty entry array"), false)
+  }
+  if incoming.length() > PERSON_CHAIN_MAX_LEN {
+    return (station_api::json_error(409, "personal chain exceeds maximum length"), false)
+  }
+  match form::json_field(form::json_field(Some(incoming[0]), "body"), "sub") {
+    Some(form::Json::Str(s)) if s == v.sub => ()
+    _ => return (station_api::json_error(409, "personal chain is for another account"), false)
+  }
+  let crypto_adapter = station_rules_bridge::lock_crypto()
+  let genesis = match station_rules_bridge::entry_hash(incoming[0]) {
+    Ok(h) => h
+    Err(_) => return (station_api::json_error(409, "invalid genesis entry"), false)
+  }
+  let combined : Array[form::Json] = []
+  match find_kept_person_chain(cloud, genesis) {
+    Some(kept) => {
+      for i in 0..<kept.length() {
+        combined.push(kept[i])
+      }
+    }
+    None => ()
+  }
+  for i in 0..<incoming.length() {
+    combined.push(incoming[i])
+  }
+  let chosen = match lock::person_chain(combined, genesis, crypto_adapter) {
+    Ok(ch) => ch.entries
+    Err(_) => return (station_api::json_error(409, "invalid personal chain"), false)
+  }
+  if chosen.length() > PERSON_CHAIN_MAX_LEN {
+    return (station_api::json_error(409, "personal chain exceeds maximum length"), false)
+  }
+  let last_in = match station_rules_bridge::entry_hash(incoming[incoming.length() - 1]) {
+    Ok(h) => h
+    Err(_) => ""
+  }
+  let mut on_chosen = false
+  for i in 0..<chosen.length() {
+    match station_rules_bridge::entry_hash(chosen[i]) {
+      Ok(h) if h == last_in => on_chosen = true
+      _ => ()
+    }
+  }
+  let mut cleared_dk = false
+  let save_cb : (station_vault::PreRegDeviceKeys) -> Bool = fn(cand) {
+    match on_device_keys_cleared {
+      Some(cb) => {
+        let ok = cb(cand)
+        if ok {
+          cleared_dk = true
+        }
+        ok
+      }
+      None => {
+        cleared_dk = true
+        true
+      }
+    }
+  }
+  match upsert_and_save_person_chain(
+    cloud,
+    genesis,
+    chosen,
+    device_keys=Some(device_keys),
+    on_device_keys_cleared=Some(save_cb),
+    now_secs=now_secs,
+  ) {
+    Ok(_) => ()
+    Err(e) => return (station_api::json_error(500, e), false)
+  }
+  if !on_chosen {
+    let head_hash = if chosen.length() > 0 {
+      match station_rules_bridge::entry_hash(chosen[chosen.length() - 1]) {
+        Ok(h) => form::Json::Str(h)
+        Err(_) => form::Json::Null
+      }
+    } else {
+      form::Json::Null
+    }
+    let conflict = form::Json::Obj([
+      ("error", form::Json::Str("this chain is at odds with what this station keeps")),
+      (
+        "head",
+        form::Json::Obj([
+          ("seq", form::Json::Num((chosen.length() - 1).to_double())),
+          ("hash", head_hash),
+        ]),
+      ),
+    ])
+    return (station_http::HttpResponse::json(409, form::json_stringify(conflict)), cleared_dk)
+  }
+  let ok_body = form::Json::Obj([
+    ("genesis", form::Json::Str(genesis)),
+    ("length", form::Json::Num(chosen.length().to_double())),
+  ])
+  (station_http::HttpResponse::json(200, form::json_stringify(ok_body)), cleared_dk)
+}
+
+/// Handle `GET`/`PUT`/`DELETE /lock/device-keys` on Pion full station (`dispatch_admin_request`).
+fn handle_whole_lock_device_keys(
+  cloud : station_cloud::CloudStore,
+  device_keys : station_vault::PreRegDeviceKeys,
+  method : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  now_secs : Int64,
+  read_only_handover : Bool,
+) -> (station_http::HttpResponse, Bool) {
+  if read_only_handover && method != "GET" {
+    return (station_api::json_error(403, "station is in read-only handover mode"), false)
+  }
+  let home_ws = match cloud.home() {
+    Some(h) => h
+    None => ""
+  }
+  let joined_ws : Option[String] = if v.workspace == home_ws { None } else { Some(v.workspace) }
+  let chain_locked = match cloud.locked(now_secs.to_double(), ws=joined_ws) {
+    None => false
+    Some(eff) => match eff.state {
+      None => true
+      Some(s) => !s.disabled
+    }
+  }
+  let membership_locked = match cloud.membership(v.workspace, now_secs.to_double()) {
+    Some(m) => m.locked
+    None => false
+  }
+  let in_safe_mode = chain_locked || membership_locked
+  let has_personal = cloud_has_personal_chain(cloud, v.sub)
+  let (status, resp_body, mutated) = station_vault::handle_lock_device_keys_request(
+    device_keys,
+    method,
+    body,
+    v.workspace,
+    v.sub,
+    v.device,
+    v.lock_base,
+    v.lock_proof,
+    in_safe_mode,
+    has_personal,
+    now_secs,
+    verify_fn=cloud.verify_fn,
+  )
+  (station_http::HttpResponse::json(status, resp_body), mutated)
+}
+
+/// Transactional copy-on-write wrapper for `/lock/device-keys`: `GET` reads committed state directly; `PUT`/`DELETE`
+/// mutate and prune a cloned candidate, persist `device-keys.json` BEFORE publishing, and swap into the live store
+/// ONLY on disk commit success (returning 500 without touching committed rows or other slots' tombstones on error).
+fn reconcile_device_keys_with_person_chains(
+  cloud : station_cloud::CloudStore,
+  device_keys : station_vault::PreRegDeviceKeys,
+  ops_fs : station_ops::OpsFs,
+  path : String,
+  pid : Int,
+  sep : String,
+) -> Bool {
+  let candidate = device_keys.clone()
+  let mut changed = false
+  for i in 0..<cloud.person_chains.length() {
+    let (_, entries) = cloud.person_chains[i]
+    if clear_device_keys_for_chain(candidate, entries) {
+      changed = true
+    }
+  }
+  if !changed {
+    return false
+  }
+  match save_device_keys_file(ops_fs, path, candidate, pid, sep) {
+    Ok(_) => {
+      device_keys.replace_from(candidate)
+      true
+    }
+    Err(_) => false
+  }
+}
+
+fn handle_whole_lock_device_keys_durable(
+  cloud : station_cloud::CloudStore,
+  device_keys : station_vault::PreRegDeviceKeys,
+  ops_fs : station_ops::OpsFs,
+  path : String,
+  pid : Int,
+  sep : String,
+  method : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  now_secs : Int64,
+  read_only_handover : Bool,
+) -> station_http::HttpResponse {
+  if method == "PUT" || method == "DELETE" {
+    let candidate = device_keys.clone()
+    let (resp, mutated) = handle_whole_lock_device_keys(cloud, candidate, method, body, v, now_secs, read_only_handover)
+    if mutated {
+      match save_device_keys_file(ops_fs, path, candidate, pid, sep) {
+        Ok(_) => {
+          device_keys.replace_from(candidate)
+          return resp
+        }
+        Err(e) => return station_api::json_error(500, e)
+      }
+    }
+    return resp
+  }
+  if method == "GET" && cloud_has_personal_chain(cloud, v.sub) {
+    let _ = reconcile_device_keys_with_person_chains(cloud, device_keys, ops_fs, path, pid, sep)
+  }
+  let (resp, _) = handle_whole_lock_device_keys(cloud, device_keys, method, body, v, now_secs, read_only_handover)
+  resp
+}
+
+/// Transactionally upsert `(pin, entries)` into `CloudStore::person_chains` (enforcing per-`sub` root bounds while
+/// preserving workspace-bound roots) and persist to disk. Rolls back in-memory state and returns `Err` if `save_person_chains()` fails.
+/// When `device_keys` is supplied, automatically prunes pre-registration records for that account once persisted.
 fn upsert_and_save_person_chain(
   cloud : station_cloud::CloudStore,
   pin : String,
   entries : Array[form::Json],
+  device_keys : Option[station_vault::PreRegDeviceKeys] = None,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
+  now_secs : Int64 = 0L,
 ) -> Result[Unit, String] {
   let prev = cloud.person_chains
   let updated : Array[(String, Array[form::Json])] = []
@@ -3287,18 +3686,62 @@ fn upsert_and_save_person_chain(
   for i in 0..<prev.length() {
     let (g, es) = prev[i]
     if g == pin {
-      updated.push((pin, entries))
       found = true
     } else {
       updated.push((g, es))
     }
   }
-  if !found {
-    updated.push((pin, entries))
+  updated.push((pin, entries))
+  let _ = found
+  // Bound non-needed roots per `sub` to `PERSON_CHAINS_MAX_PER_SUB` (evict oldest first, never workspace-bound roots).
+  match whole_person_chain_sub(entries) {
+    Some(sub) => {
+      let evictable : Array[String] = []
+      for i in 0..<updated.length() {
+        let (g, es) = updated[i]
+        if g != pin {
+          match whole_person_chain_sub(es) {
+            Some(s) if s == sub && !is_workspace_needed_person_chain(cloud, g, sub, now_secs) => evictable.push(g)
+            _ => ()
+          }
+        }
+      }
+      let total_evictable_plus_new = evictable.length() + 1
+      if total_evictable_plus_new > PERSON_CHAINS_MAX_PER_SUB {
+        let drop_n = total_evictable_plus_new - PERSON_CHAINS_MAX_PER_SUB
+        let drop_set : Map[String, Bool] = Map::new()
+        for i in 0..<drop_n {
+          drop_set.set(evictable[i], true)
+        }
+        let bounded : Array[(String, Array[form::Json])] = []
+        for i in 0..<updated.length() {
+          if !drop_set.contains(updated[i].0) {
+            bounded.push(updated[i])
+          }
+        }
+        cloud.set_person_chains(bounded)
+      } else {
+        cloud.set_person_chains(updated)
+      }
+    }
+    None => cloud.set_person_chains(updated)
   }
-  cloud.set_person_chains(updated)
   match cloud.save_person_chains() {
-    Ok(_) => Ok(())
+    Ok(_) => {
+      match device_keys {
+        Some(dk) => {
+          let candidate = dk.clone()
+          if clear_device_keys_for_chain(candidate, entries) {
+            match on_device_keys_cleared {
+              Some(save_ok) => if save_ok(candidate) { dk.replace_from(candidate) }
+              None => dk.replace_from(candidate)
+            }
+          }
+        }
+        None => ()
+      }
+      Ok(())
+    }
     Err(e) => {
       cloud.set_person_chains(prev)
       Err("failed to persist personal lock chain: " + e)
@@ -3319,6 +3762,8 @@ fn verify_on_personal_lock(
   lock_proof : Option[String],
   hello_opt : Option[base_codec::Json],
   crypto_adapter : lock::Crypto,
+  device_keys : Option[station_vault::PreRegDeviceKeys] = None,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
 ) -> Result[String, String] {
   let pin = match ls.persons.get(sub) {
     Some(p) => p
@@ -3379,7 +3824,13 @@ fn verify_on_personal_lock(
     Ok((_, lock_role, _)) => {
       // Transactionally persist the winning fork-choice chain before admitting `hello`!
       if brought_opt is Some(_) {
-        match upsert_and_save_person_chain(cloud, pin, chosen) {
+        match upsert_and_save_person_chain(
+          cloud,
+          pin,
+          chosen,
+          device_keys=device_keys,
+          on_device_keys_cleared=on_device_keys_cleared,
+        ) {
           Ok(_) => ()
           Err(e) => return Err(e)
         }
@@ -3483,6 +3934,8 @@ fn bring_waiting_lock(
   hello : base_codec::Json,
   ws : String,
   now_secs : Double,
+  device_keys : Option[station_vault::PreRegDeviceKeys] = None,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
 ) -> Bool {
   let home_ws = match cloud.home() {
     Some(h) => h
@@ -3566,7 +4019,13 @@ fn bring_waiting_lock(
   }
   match cand_chain {
     Some(entries) => {
-      match upsert_and_save_person_chain(cloud, root, entries) {
+      match upsert_and_save_person_chain(
+        cloud,
+        root,
+        entries,
+        device_keys=device_keys,
+        on_device_keys_cleared=on_device_keys_cleared,
+      ) {
         Ok(_) => any = true
         Err(_) => return false
       }
@@ -3586,6 +4045,8 @@ fn verify_member_lock(
   lock_proof : Option[String],
   hello_opt : Option[base_codec::Json],
   now_secs : Double,
+  device_keys : Option[station_vault::PreRegDeviceKeys] = None,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
 ) -> Result[Option[String], String] {
   let home_ws = match cloud.home() {
     Some(h) => h
@@ -3612,7 +4073,18 @@ fn verify_member_lock(
                 None => false
               }
               if dev.kind == "app" && ls.persons.contains(sub) && !is_by_chain {
-                match verify_on_personal_lock(cloud, ls, sub, endpoint, lock_base, lock_proof, hello_opt, crypto_adapter) {
+                match verify_on_personal_lock(
+                  cloud,
+                  ls,
+                  sub,
+                  endpoint,
+                  lock_base,
+                  lock_proof,
+                  hello_opt,
+                  crypto_adapter,
+                  device_keys=device_keys,
+                  on_device_keys_cleared=on_device_keys_cleared,
+                ) {
                   Ok(person_role) => Ok(Some(person_role))
                   Err(e) => Err(e)
                 }
@@ -3623,7 +4095,18 @@ fn verify_member_lock(
             Err(_) => {
               // Fallback to personal lock when device is only listed on the person's own lock.
               if ls.persons.contains(sub) {
-                match verify_on_personal_lock(cloud, ls, sub, endpoint, lock_base, lock_proof, hello_opt, crypto_adapter) {
+                match verify_on_personal_lock(
+                  cloud,
+                  ls,
+                  sub,
+                  endpoint,
+                  lock_base,
+                  lock_proof,
+                  hello_opt,
+                  crypto_adapter,
+                  device_keys=device_keys,
+                  on_device_keys_cleared=on_device_keys_cleared,
+                ) {
                   Ok(person_role) => Ok(Some(person_role))
                   Err(e) => Err(e)
                 }
@@ -3660,6 +4143,8 @@ fn verify_member_credential(
   remote_id : String,
   now_secs : Double,
   prior_lock : Option[(String, String)] = None,
+  device_keys : Option[station_vault::PreRegDeviceKeys] = None,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
 ) -> Result[VerifiedMember, mesh_door::Refusal] {
   let refuse = fn(msg : String, code : Int, reason : String) -> Result[VerifiedMember, mesh_door::Refusal] {
     Err(mesh_door::Refusal::{
@@ -3901,7 +4386,16 @@ fn verify_member_credential(
       }
     },
     is_waiting_ws,
-    fn(h : base_codec::Json, w : String) -> Bool { bring_waiting_lock(cloud, h, w, now_secs) },
+    fn(h : base_codec::Json, w : String) -> Bool {
+      bring_waiting_lock(
+        cloud,
+        h,
+        w,
+        now_secs,
+        device_keys=device_keys,
+        on_device_keys_cleared=on_device_keys_cleared,
+      )
+    },
     fn(_sub : String) -> Unit { () },
     fn(_sess : station_mesh::MemberSession) -> Unit { () },
     fn(sess : station_mesh::MemberSession, h : base_codec::Json) -> Result[(station_mesh::MemberSession, base_codec::Json), (station_mesh::RefusalKind, Array[(String, base_codec::Json)])] {
@@ -3909,7 +4403,18 @@ fn verify_member_credential(
         Some(v) => v
         None => return Err((station_mesh::RefusalKind::CredentialError("missing verified member"), []))
       }
-      match verify_member_lock(cloud, sess.workspace, sess.user_sub, remote_id, vm.lock_base, vm.lock_proof, Some(h), now_secs) {
+      match verify_member_lock(
+        cloud,
+        sess.workspace,
+        sess.user_sub,
+        remote_id,
+        vm.lock_base,
+        vm.lock_proof,
+        Some(h),
+        now_secs,
+        device_keys=device_keys,
+        on_device_keys_cleared=on_device_keys_cleared,
+      ) {
         Err(why) => Err((station_mesh::RefusalKind::LockRefusal(why), []))
         Ok(Some(lock_role)) => {
           let eff_role = if member_role_rank(lock_role) < member_role_rank(sess.role) { lock_role } else { sess.role }
@@ -5862,6 +6367,60 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           send_admin_resp_and_finish(ctx, astream.sid, station_api::json_ok(view_j))
           return
         }
+        if norm_path == "/lock/person" {
+          match check_oldest_core_fast(st, head.method, head.path, head.headers) {
+            Some(old_resp) => {
+              astream.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+              return
+            }
+            None => ()
+          }
+          let (resp, _) = handle_whole_lock_person(
+            ctx.cloud,
+            st.device_keys,
+            head.method,
+            body,
+            v,
+            st.core.api.read_only_handover,
+            now_secs=now_w / 1000L,
+            on_device_keys_cleared=Some(fn(cand : station_vault::PreRegDeviceKeys) -> Bool {
+              match save_device_keys_file(ctx.ops_fs, st.device_keys_path, cand, ctx.self_pid, ctx.sep) {
+                Ok(_) => true
+                Err(_) => false
+              }
+            }),
+          )
+          astream.mode = AdminStreamMode::Done
+          send_admin_resp_and_finish(ctx, astream.sid, resp)
+          return
+        }
+        if norm_path == "/lock/device-keys" {
+          match check_oldest_core_fast(st, head.method, head.path, head.headers) {
+            Some(old_resp) => {
+              astream.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+              return
+            }
+            None => ()
+          }
+          let resp = handle_whole_lock_device_keys_durable(
+            ctx.cloud,
+            st.device_keys,
+            ctx.ops_fs,
+            st.device_keys_path,
+            ctx.self_pid,
+            ctx.sep,
+            head.method,
+            body,
+            v,
+            now_w / 1000L,
+            st.core.api.read_only_handover,
+          )
+          astream.mode = AdminStreamMode::Done
+          send_admin_resp_and_finish(ctx, astream.sid, resp)
+          return
+        }
         let is_project_write_route = head.method == "POST"
         && (norm_path == "/projects/rename" || norm_path == "/projects/merge")
         let is_live_async_route = is_project_write_route
@@ -6879,7 +7438,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         chunk,
         now_w,
         fn(hello : base_codec::Json, rid : String) -> Result[(station_mesh::MemberSession, base_codec::Json), mesh_door::Refusal] {
-          match verify_member_credential(ctx.cloud, hello, rid, now_s) {
+          let save_dk = fn(cand : station_vault::PreRegDeviceKeys) -> Bool {
+            match save_device_keys_file(ctx.ops_fs, st.device_keys_path, cand, ctx.self_pid, ctx.sep) {
+              Ok(_) => true
+              Err(_) => false
+            }
+          }
+          match verify_member_credential(
+            ctx.cloud,
+            hello,
+            rid,
+            now_s,
+            device_keys=Some(st.device_keys),
+            on_device_keys_cleared=Some(save_dk),
+          ) {
             Ok(vm) => {
               aconn.iat = vm.iat
               aconn.sid_claim = vm.sid_claim
@@ -6912,7 +7484,21 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             (Some(b), Some(p)) => Some((b, p))
             _ => None
           }
-          match verify_member_credential(ctx.cloud, line, aconn.remote_id, now_s, prior_lock=prior_lock) {
+          let save_dk = fn(cand : station_vault::PreRegDeviceKeys) -> Bool {
+            match save_device_keys_file(ctx.ops_fs, st.device_keys_path, cand, ctx.self_pid, ctx.sep) {
+              Ok(_) => true
+              Err(_) => false
+            }
+          }
+          match verify_member_credential(
+            ctx.cloud,
+            line,
+            aconn.remote_id,
+            now_s,
+            prior_lock=prior_lock,
+            device_keys=Some(st.device_keys),
+            on_device_keys_cleared=Some(save_dk),
+          ) {
             Ok(vm) => {
               aconn.iat = vm.iat
               aconn.sid_claim = vm.sid_claim
@@ -8805,6 +9391,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       let connect_meta : Map[String, ConnectMeta] = Map::new()
       let remote_connects : Map[String, RemoteConnectRecord] = Map::new()
       let remote_connects_path = nodepath::join(ctx.sep, [ctx.data, "remote-connects.json"])
+      let device_keys = station_vault::PreRegDeviceKeys::new()
+      let device_keys_path = nodepath::join(ctx.sep, [station_cloud::mesh_dir(ctx.data, sep=ctx.sep), "device-keys.json"])
       let connect_bridge = station_whole::ConnectMuxBridge::with_hub(ctx.edge_hub, ctx.ops_fs)
       let connects_cell : Array[Option[station_whole::ConnectsOsRuntime]] = [None]
       let live_runners_cell : Array[Option[LiveRunnerManager]] = [None]
@@ -9774,6 +10362,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         connect_meta: connect_meta,
         remote_connects: remote_connects,
         remote_connects_path: remote_connects_path,
+        device_keys: device_keys,
+        device_keys_path: device_keys_path,
         comma_notifier: comma_notifier,
         dns_streams: Map::new(),
         next_dns_ev_id: 30064771072L, // 7 << 32 (disjoint from jobs/browser/terminals/logins/adb/restore)
@@ -10062,6 +10652,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 st.connect_meta,
                 home_ws,
               )
+              match ctx.ops_fs.read_text(st.device_keys_path) {
+                Ok(raw) => {
+                  st.device_keys.load_json_text(raw)
+                  let _ = reconcile_device_keys_with_person_chains(
+                    ctx.cloud,
+                    st.device_keys,
+                    ctx.ops_fs,
+                    st.device_keys_path,
+                    ctx.self_pid,
+                    ctx.sep,
+                  )
+                }
+                Err(_) => ()
+              }
               load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
               st.managed_mcp.start(live_config_raw(st.core, ctx.cfg_raw), host_shim::now_ms())
               let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
@@ -12716,4 +13320,450 @@ test "R5: commits_to_body enforces CHAIN_MOST = 1024 boundary (1025-entry chain 
   test_wd_assert(ok_1025.length() == 1 && ok_1025[0].chain.length() == 1025, "expected 1025-entry chain to succeed")
   let rej_1026 = commits_to_body([(root_h, entries)], None, target_h_1026)
   test_wd_assert(rej_1026.length() == 0, "expected 1026-entry chain to stop before genesis and return empty")
+}
+
+test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handover refusal, and auto-prune on upsert_and_save_person_chain" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let now = 1795890000L
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let cloud = station_cloud::CloudStore::open("/d", fs)
+  let dk = station_vault::PreRegDeviceKeys::new()
+
+  let mk_seed = fn(tag : Int) -> Bytes {
+    let b = Bytes::new(32)
+    for i in 0..<32 {
+      b[i] = ((tag * 37 + i * 13) % 256).to_byte()
+    }
+    b
+  }
+  let ed_pub_hex = fn(seed : Bytes) -> String {
+    match crypto::ed25519_public_key(seed) {
+      Ok(pk) => base_codec::hex_encode(pk)
+      Err(_) => panic("ed25519_public_key failed")
+    }
+  }
+  let x_pub_hex = fn(seed : Bytes) -> String {
+    match crypto::x25519_public_key(seed) {
+      Ok(pk) => base_codec::hex_encode(pk)
+      Err(_) => panic("x25519_public_key failed")
+    }
+  }
+  let ed_sign_hex = fn(seed : Bytes, msg : Bytes) -> String {
+    match crypto::ed25519_sign(seed, msg) {
+      Ok(sig) => base_codec::hex_encode(sig)
+      Err(_) => panic("ed25519_sign failed")
+    }
+  }
+  let base_s = mk_seed(61)
+  let key_s = mk_seed(62)
+  let sign_s = mk_seed(63)
+  let box_s = mk_seed(64)
+  let ep_s = mk_seed(65)
+  let base_hex = ed_pub_hex(base_s)
+  let key_id = "ed25519:" + ed_pub_hex(key_s)
+  let sign_id = "ed25519:" + ed_pub_hex(sign_s)
+  let box_pub = "x25519:" + x_pub_hex(box_s)
+  let ep_hex = ed_pub_hex(ep_s)
+  let ep_proof = ed_sign_hex(base_s, station_rules_bridge::endpoint_bytes(ws, ep_hex))
+  let tagged_sig = fn(seed : Bytes, tag : String, j : form::Json) -> String {
+    let txt = match form::canonical(j) {
+      Ok(s) => s
+      Err(e) => panic(e)
+    }
+    let h = station_rules_bridge::sha256_bytes(txt.to_bytes())
+    let tb = (tag + "\u{0}").to_bytes()
+    let msg = Bytes::new(tb.length() + h.length())
+    for i in 0..<tb.length() {
+      msg[i] = tb[i]
+    }
+    for i in 0..<h.length() {
+      msg[tb.length() + i] = h[i]
+    }
+    ed_sign_hex(seed, msg)
+  }
+  let at = now - 30L
+  let key_form = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+  ])
+  let bind_form = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("MacBook")),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let cert_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(base_hex)),
+    ("box", form::Json::Str(box_pub)),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let box_cert = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(base_hex)),
+    ("box", form::Json::Str(box_pub)),
+    ("at", form::Json::Num(at.to_double())),
+    (
+      "sig",
+      form::Json::Obj([
+        ("key", form::Json::Str(sign_id)),
+        ("alg", form::Json::Str("Ed25519")),
+        ("sig", form::Json::Str(tagged_sig(sign_s, "stillfail-vault-box/1", cert_body))),
+      ]),
+    ),
+  ])
+  let rec = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("MacBook")),
+    ("at", form::Json::Num(at.to_double())),
+    ("key_sig", form::Json::Str(tagged_sig(key_s, station_vault::TAG_TOFU_KEY, key_form))),
+    ("sign_sig", form::Json::Str(tagged_sig(sign_s, station_vault::TAG_TOFU_SIGN, bind_form))),
+    ("base_sig", form::Json::Str(tagged_sig(base_s, station_vault::TAG_TOFU_BASE, bind_form))),
+    ("box_cert", box_cert),
+  ])
+  let body = form::json_stringify(rec).to_bytes()
+  let alice_v = station_api::Viewer::{
+    email: "alice@x.com",
+    sub: "alice",
+    name: "Alice",
+    workspace: ws,
+    home: true,
+    role: "owner",
+    device: Some(ep_hex),
+    lock_base: Some(base_hex),
+    lock_proof: Some(ep_proof),
+  }
+  let bob_v = station_api::Viewer::{
+    email: "bob@x.com",
+    sub: "bob",
+    name: "Bob",
+    workspace: ws,
+    home: true,
+    role: "owner",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+
+  // 8 KiB streaming cap helper applies to /lock/device-keys (with or without /admin/api prefix)
+  test_wd_assert(whole_http_body_limit("/lock/device-keys") == 8192L, "direct /lock/device-keys must cap at 8192")
+  test_wd_assert(whole_http_body_limit("/admin/api/lock/device-keys") == 8192L, "admin /lock/device-keys must cap at 8192")
+
+  // GET /lock/person advertises ONLY "device-keys" (never unimplemented logs/builds/carried/bind/rootout)
+  let (r_p0, _) = handle_whole_lock_person(cloud, dk, "GET", Bytes::new(0), alice_v, false, now_secs=now)
+  let p0_body = r_p0.body.to_string()
+  test_wd_assert(
+    r_p0.status == 200 && p0_body.contains("\"serves\":[\"device-keys\"]") && !p0_body.contains("\"logs\""),
+    "GET /lock/person must advertise only device-keys",
+  )
+
+  // POST /lock/person explicitly refuses keep:true and non-empty bodies with 501 (never silently drops with 200)
+  let keep_body = form::json_stringify(form::Json::Obj([("keep", form::Json::Bool(true)), ("chain", form::Json::Arr([]))])).to_bytes()
+  let (r_keep, _) = handle_whole_lock_person(cloud, dk, "POST", keep_body, alice_v, false, now_secs=now)
+  test_wd_assert(r_keep.status == 501, "POST /lock/person with keep:true must return 501")
+  let bodies_body = form::json_stringify(form::Json::Obj([("bodies", form::Json::Arr([form::Json::Obj([])])), ("chain", form::Json::Arr([]))])).to_bytes()
+  let (r_bodies, _) = handle_whole_lock_person(cloud, dk, "POST", bodies_body, alice_v, false, now_secs=now)
+  test_wd_assert(r_bodies.status == 501, "POST /lock/person with non-empty bodies must return 501")
+
+  // Handover read-only refuses PUT with 403
+  let (r_ro, m_ro) = handle_whole_lock_device_keys(cloud, dk, "PUT", body, alice_v, now, true)
+  test_wd_assert(r_ro.status == 403 && !m_ro, "read-only handover must refuse PUT")
+
+  // Normal PUT stores record; GET returns it for alice only
+  let (r_put, m_put) = handle_whole_lock_device_keys(cloud, dk, "PUT", body, alice_v, now, false)
+  test_wd_assert(r_put.status == 200 && m_put, "valid PUT must return 200 and mutate")
+  let (r_ga, _) = handle_whole_lock_device_keys(cloud, dk, "GET", Bytes::new(0), alice_v, now, false)
+  test_wd_assert(r_ga.status == 200 && r_ga.body.to_string().contains(base_hex), "alice GET must include her record")
+  let (r_gb, _) = handle_whole_lock_device_keys(cloud, dk, "GET", Bytes::new(0), bob_v, now, false)
+  test_wd_assert(
+    r_gb.status == 200 && r_gb.body.to_string() == "{\"devices\":[],\"revoked\":[]}",
+    "bob GET must not see alice's record",
+  )
+
+  // DELETE persists revocation tombstone and rejects late PUT with at <= revokedAt (409)
+  let (r_del, m_del) = handle_whole_lock_device_keys(cloud, dk, "DELETE", Bytes::new(0), alice_v, now, false)
+  test_wd_assert(r_del.status == 200 && m_del, "DELETE must succeed and persist tombstone")
+  let (r_ga_del, _) = handle_whole_lock_device_keys(cloud, dk, "GET", Bytes::new(0), alice_v, now, false)
+  test_wd_assert(r_ga_del.body.to_string().contains("\"revoked\"") && r_ga_del.body.to_string().contains(base_hex), "GET after DELETE must expose tombstone")
+  let (r_late, _) = handle_whole_lock_device_keys(cloud, dk, "PUT", body, alice_v, now, false)
+  test_wd_assert(r_late.status == 409, "late PUT at <= revokedAt must be rejected with 409")
+
+  // Fresh PUT at now+1 supersedes tombstone
+  let fresh_at = now + 1L
+  let fresh_bind = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("MacBook Pro")),
+    ("at", form::Json::Num(fresh_at.to_double())),
+  ])
+  let fresh_cert_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(base_hex)),
+    ("box", form::Json::Str(box_pub)),
+    ("at", form::Json::Num(fresh_at.to_double())),
+  ])
+  let fresh_cert_sig = tagged_sig(sign_s, "stillfail-vault-box/1", fresh_cert_body)
+  let fresh_cert = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(base_hex)),
+    ("box", form::Json::Str(box_pub)),
+    ("at", form::Json::Num(fresh_at.to_double())),
+    ("sig", form::Json::Obj([("key", form::Json::Str(sign_id)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(fresh_cert_sig))])),
+  ])
+  let fresh_rec = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("MacBook Pro")),
+    ("at", form::Json::Num(fresh_at.to_double())),
+    ("key_sig", form::Json::Str(tagged_sig(key_s, station_vault::TAG_TOFU_KEY, key_form))),
+    ("sign_sig", form::Json::Str(tagged_sig(sign_s, station_vault::TAG_TOFU_SIGN, fresh_bind))),
+    ("base_sig", form::Json::Str(tagged_sig(base_s, station_vault::TAG_TOFU_BASE, fresh_bind))),
+    ("box_cert", fresh_cert),
+  ])
+  let (r_fresh, m_fresh) = handle_whole_lock_device_keys(cloud, dk, "PUT", form::json_stringify(fresh_rec).to_bytes(), alice_v, fresh_at, false)
+  test_wd_assert(r_fresh.status == 200 && m_fresh, "fresh PUT at > revokedAt must supersede tombstone")
+
+  // Device A commits a 2-entry TOFU batch via POST /lock/person -> persists, auto-prunes device_keys, and B reads it via GET /lock/person
+  let a_key_s = mk_seed(71)
+  let a_base_s = mk_seed(72)
+  let a_sign_s = mk_seed(73)
+  let a_key_hex = ed_pub_hex(a_key_s)
+  let a_key_id = "ed25519:" + a_key_hex
+  let a_base_hex = ed_pub_hex(a_base_s)
+  let a_sign_id = "ed25519:" + ed_pub_hex(a_sign_s)
+  let gen_s = test_wd_sign_entry(a_key_s, a_key_hex, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(fresh_at.to_double())),
+    ("kind", form::Json::Str("genesis")),
+    (
+      "body",
+      form::Json::Obj([
+        ("sub", form::Json::Str("alice")),
+        (
+          "device",
+          form::Json::Obj([
+            ("key", form::Json::Str(a_key_id)),
+            ("id", form::Json::Str(a_base_hex)),
+            ("label", form::Json::Str("Device A")),
+            ("sign_key", form::Json::Str(a_sign_id)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  let pin = test_wd_entry_hash(gen_s)
+  let dev_s = test_wd_sign_entry(a_key_s, a_key_hex, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(pin)),
+    ("at", form::Json::Num(fresh_at.to_double())),
+    ("kind", form::Json::Str("device")),
+    (
+      "body",
+      form::Json::Obj([
+        ("key", form::Json::Str(key_id)),
+        ("id", form::Json::Str(base_hex)),
+        ("label", form::Json::Str("MacBook Pro")),
+        ("sign_key", form::Json::Str(sign_id)),
+      ]),
+    ),
+  ])
+  let batch_body = form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([gen_s, dev_s]))])).to_bytes()
+  let (r_post, cleared_dk) = handle_whole_lock_person(cloud, dk, "POST", batch_body, alice_v, false)
+  test_wd_assert(r_post.status == 200 && cleared_dk, "POST /lock/person batch must return 200 and auto-prune device_keys")
+  test_wd_assert(r_post.body.to_string().contains("\"length\":2") && r_post.body.to_string().contains(pin), "POST /lock/person must confirm genesis and length=2")
+  test_wd_assert(dk.of(ws, "alice", fresh_at).length() == 0, "pre-reg records must be cleared after POST /lock/person")
+  let (r_p1, _) = handle_whole_lock_person(cloud, dk, "GET", Bytes::new(0), alice_v, false)
+  test_wd_assert(r_p1.status == 200 && r_p1.body.to_string().contains(pin) && r_p1.body.to_string().contains(key_id), "GET /lock/person must return committed TOFU batch to device B")
+  let (r_after, _) = handle_whole_lock_device_keys(cloud, dk, "PUT", form::json_stringify(fresh_rec).to_bytes(), alice_v, fresh_at, false)
+  test_wd_assert(r_after.status == 409, "PUT must return 409 once personal chain exists")
+
+  // Durable wrapper rolls back mutated key and returns 500 if write_private fails on disk
+  let fail_fs = station_ops::OpsFs::{
+    read_bytes: fn(_p : String) -> Result[Bytes, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    write_bytes: fn(_p : String, _d : Bytes, _m : Int) -> Result[Unit, station_ops::FsErr] { Err(station_ops::FsErr::Other("disk full")) },
+    stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    readlink: fn(_p : String) -> Result[String, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) },
+    mkdir_p: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    rename: fn(_a : String, _b : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    remove: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    truncate: fn(_p : String, _n : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] { Ok([]) },
+    rotate_in_place_native: None,
+  }
+  let dk_fail = station_vault::PreRegDeviceKeys::new()
+  let cloud_fail = station_cloud::CloudStore::open("/d2", fs)
+  let r_fail = handle_whole_lock_device_keys_durable(
+    cloud_fail,
+    dk_fail,
+    fail_fs,
+    "/d2/mesh/device-keys.json",
+    1,
+    "/",
+    "PUT",
+    body,
+    alice_v,
+    now,
+    false,
+  )
+  test_wd_assert(r_fail.status == 500 && dk_fail.of(ws, "alice", now).length() == 0, "disk write failure must return 500 and leave committed device_keys untouched")
+
+  // At capacity (TOFU_PER_SUB_MAX tombstones), a failing DELETE on a new base must NOT evict another base's committed tombstone.
+  let dk_cap = station_vault::PreRegDeviceKeys::new()
+  let mut oldest_base = ""
+  let cap_n = station_vault::TOFU_PER_SUB_MAX
+  for idx in 0..<cap_n {
+    let ob = ed_pub_hex(mk_seed(200 + idx))
+    if idx == 0 {
+      oldest_base = ob
+    }
+    let _ = dk_cap.remove(ws, "alice", ob, now - 100L + idx.to_int64())
+  }
+  test_wd_assert(dk_cap.revoked_of(ws, "alice", now).length() == cap_n, "setup TOFU_PER_SUB_MAX committed tombstones")
+  let r_del_fail = handle_whole_lock_device_keys_durable(
+    cloud_fail, dk_cap, fail_fs, "/d2/mesh/device-keys.json", 42, "/", "DELETE", "".to_bytes(), alice_v, now, false,
+  )
+  test_wd_assert(r_del_fail.status == 500, "failed DELETE at capacity must return 500")
+  let mut oldest_still_there = false
+  let revs_after_fail = dk_cap.revoked_of(ws, "alice", now)
+  for ri in 0..<revs_after_fail.length() {
+    if revs_after_fail[ri].0 == oldest_base {
+      oldest_still_there = true
+    }
+  }
+  test_wd_assert(revs_after_fail.length() == cap_n && oldest_still_there, "failed DELETE at capacity must preserve every other base's committed tombstone")
+
+  // Per-sub root cap evicts oldest non-bound roots beyond PERSON_CHAINS_MAX_PER_SUB (4, matching Node CHAINS_A_PERSON)
+  for k in 0..<10 {
+    let ks = mk_seed(100 + k)
+    let khex = ed_pub_hex(ks)
+    let kid = "ed25519:" + khex
+    let g = test_wd_sign_entry(ks, khex, [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str("person:bob")),
+      ("seq", form::Json::Num(0.0)),
+      ("prev", form::Json::Null),
+      ("at", form::Json::Num((fresh_at + k.to_int64()).to_double())),
+      ("kind", form::Json::Str("genesis")),
+      (
+        "body",
+        form::Json::Obj([
+          ("sub", form::Json::Str("bob")),
+          (
+            "device",
+            form::Json::Obj([
+              ("key", form::Json::Str(kid)),
+              ("id", form::Json::Str(khex)),
+              ("label", form::Json::Str("Bob Dev")),
+              ("sign_key", form::Json::Str(kid)),
+            ]),
+          ),
+        ]),
+      ),
+    ])
+    let bbody = form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([g]))])).to_bytes()
+    let (rb, _) = handle_whole_lock_person(cloud, dk, "POST", bbody, bob_v, false, now_secs=fresh_at)
+    test_wd_assert(rb.status == 200, "bob genesis post must succeed")
+  }
+  let mut bob_roots = 0
+  for i in 0..<cloud.person_chains.length() {
+    match whole_person_chain_sub(cloud.person_chains[i].1) {
+      Some(s) if s == "bob" => bob_roots = bob_roots + 1
+      _ => ()
+    }
+  }
+  test_wd_assert(bob_roots == PERSON_CHAINS_MAX_PER_SUB, "bob roots must be bounded to PERSON_CHAINS_MAX_PER_SUB")
+
+  // Codex P1 #2: Directory rewriting label on a validly signed pre-reg record MUST fail verification
+  let bad_label_rec = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("Spoofed Name")),
+    ("at", form::Json::Num(at.to_double())),
+    ("key_sig", form::Json::Str(tagged_sig(key_s, station_vault::TAG_TOFU_KEY, key_form))),
+    ("sign_sig", form::Json::Str(tagged_sig(sign_s, station_vault::TAG_TOFU_SIGN, bind_form))),
+    ("base_sig", form::Json::Str(tagged_sig(base_s, station_vault::TAG_TOFU_BASE, bind_form))),
+    ("box_cert", box_cert),
+  ])
+  match station_vault::verify_prereg_record(bad_label_rec, ws, "alice", base_hex, now) {
+    Err(_) => ()
+    Ok(_) => test_wd_assert(false, "tampered label must fail verify_prereg_record")
+  }
+
+  // Codex P2 #2: Failed device-keys disk persistence after personal chain save leaves committed store untouched (COW),
+  // and `reconcile_device_keys_with_person_chains` clears it atomically once disk writes succeed (startup/GET recovery).
+  let dk_cow = station_vault::PreRegDeviceKeys::new()
+  let (r_seed, _) = handle_whole_lock_device_keys(cloud_fail, dk_cow, "PUT", body, alice_v, now, false)
+  test_wd_assert(r_seed.status == 200 && dk_cow.of(ws, "alice", now).length() == 1, "seed dk_cow with alice record")
+  let (_, cleared_on_fail) = handle_whole_lock_person(
+    cloud,
+    dk_cow,
+    "POST",
+    form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([gen_s]))])).to_bytes(),
+    alice_v,
+    false,
+    now_secs=fresh_at,
+    on_device_keys_cleared=Some(fn(cand : station_vault::PreRegDeviceKeys) -> Bool {
+      match save_device_keys_file(fail_fs, "/d2/mesh/device-keys.json", cand, 42, "/") {
+        Ok(_) => true
+        Err(_) => false
+      }
+    }),
+  )
+  test_wd_assert(!cleared_on_fail && dk_cow.of(ws, "alice", now).length() == 1, "failed device-keys persist must NOT mutate committed dk_cow in memory")
+  let ok_fs = station_ops::OpsFs::{
+    read_bytes: fn(_p : String) -> Result[Bytes, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    write_bytes: fn(_p : String, _d : Bytes, _m : Int) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    readlink: fn(_p : String) -> Result[String, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) },
+    mkdir_p: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    rename: fn(_a : String, _b : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    remove: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    truncate: fn(_p : String, _n : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] { Ok([]) },
+    rotate_in_place_native: None,
+  }
+  let reconciled = reconcile_device_keys_with_person_chains(cloud, dk_cow, ok_fs, "/d3/mesh/device-keys.json", 42, "/")
+  test_wd_assert(reconciled && dk_cow.of(ws, "alice", now).length() == 0, "reconcile_device_keys_with_person_chains must COW-clear stale records once disk is writable")
 }

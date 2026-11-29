@@ -25,7 +25,7 @@ fn sheet_panel_now(p : Presented) -> PanelOf {
 fn sheet_shows_panel(p : Presented) -> PanelOf {
   let serial = p.serial
   match p.shows {
-    Confirm(title, words, warning, action, danger, run, facts, body) =>
+    Confirm(title, words, warning, action, danger, run, facts, body, disabled) =>
       sheet_nodes_panel(title, 0.0, fn(col, close) {
         sheet_confirm_node(
           col,
@@ -40,6 +40,7 @@ fn sheet_shows_panel(p : Presented) -> PanelOf {
           },
           facts~,
           body?,
+          disabled~,
         )
       })
     Ask(title, value, placeholder, action, hint, secret, empty, run) =>
@@ -136,6 +137,7 @@ fn sheet_confirm_node(
   confirm : () -> Unit,
   facts? : Array[(String, String)] = [],
   body? : (@view.View) -> Unit,
+  disabled? : () -> Bool = fn() { false },
   loc~ : SourceLoc,
 ) -> Unit {
   col.box(made_for=loc, fn(b) {
@@ -161,10 +163,10 @@ fn sheet_confirm_node(
     sheet_actions_node(b, fn(f) {
       button_node(f, fn() { t("common.cancel") }, cancel) |> ignore
       // (its action the default where it can be undone, as the dialog's: confirm_panel's)
-      button_node(f, fn() { action }, confirm, tone=if danger { DangerSolid } else { Primary }, default_on?=if danger {
+      button_node(f, fn() { action }, confirm, tone=if danger { DangerSolid } else { Primary }, disabled~, default_on?=if danger {
         None
       } else {
-        Some(fn() { true })
+        Some(fn() { !disabled() })
       })
       |> ignore
     })

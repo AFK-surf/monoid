@@ -96,7 +96,7 @@ import * as transferCalls from "./views/transfers.ts";
 import * as browseCalls from "./views/browse.ts";
 import * as downloads from "./views/downloads.ts";
 import * as fill from "./fill.ts";
-import { get, isObject, sha256 } from "./util.ts";
+import { get, hex, isObject, sha256 } from "./util.ts";
 
 /// Where a device's member credentials are kept (`credential/<account>/<workspace>`), and how long one serves.
 export const CREDENTIAL_KEY = "credential";
@@ -555,6 +555,7 @@ export class Core {
           early,
           cloud: (sub, method, path, body) => inner.provider.request(sub, method, path, body),
           device: () => Effect.map(inner.mesh(), (m) => m.deviceId()),
+          signBase: (bytes) => Effect.flatMap(inner.mesh(), (m) => (typeof m.sign === "function" ? Effect.succeed(hex(m.sign(bytes).signature)) : Effect.fail(new CoreError("personal_no_key", "mesh signer unavailable")))),
           label: () => prefs.deviceName(inner.data) ?? "",
           signKey: () => signerOf(inner),
           makeSignKey: () => (inner.host.appKeys ? Effect.map(Effect.orElseSucceed(Signer.make(inner.host), () => null), (signer) => {
@@ -1353,7 +1354,7 @@ function callAuthTarget(
   switch (call.kind) {
     case "vault": {
       const action = call.name;
-      const readOnly = action === "state" || action === "prompts";
+      const readOnly = action === "state" || action === "prompts" || action === "setupPreview";
       const ws = call.workspace;
       const v = typeof call.params.vault === "string" && call.params.vault.length > 0 ? call.params.vault : undefined;
       return {

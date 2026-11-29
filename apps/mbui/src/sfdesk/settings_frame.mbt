@@ -54,6 +54,14 @@ pub fn settings_fixture(src : Source, core : Core) -> Unit {
         targets=[("v1", "林的库"), ("v-ws", @sf.t("web-pages.vault.workspaceVault"))],
       )
     "vault-recover" => @sfpages.vault_recover_dialog(core, "ws1")
+    "vault-setup-confirm" => {
+      let here = @settings.here_of(core, "ws1", "星火工作室")
+      let v = match (core.topic)("vaults", { "workspace": str("ws1") }).get().value {
+        Some(_) as cur => cur
+        None => Some(Json::object({ "thisDeviceText": str("林的 MacBook Pro") }))
+      }
+      @sfpages.vault_setup_confirm(core, here, v, create_only=false)
+    }
     "copies-confirm" =>
       match items(@settings.fixture_copies(), "offers") {
         [copy, ..] => @sfpages.copies_restore_confirm(core, "ws1/st1", Some(copy))

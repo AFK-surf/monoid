@@ -17,6 +17,7 @@ import { AGAIN_MOST, type LogRules, againOf, hashOf, keep } from "./lock-keep.ts
 import { type Kind as RigKind, type Signed as RigSigned, signedBytes as rigBytes } from "./rig-form.ts";
 import type { Runner } from "./runtime.ts";
 import { fromUtf8, hex, parseJson, sha256, utf8 } from "./util.ts";
+import { signTofuKeyPop, tofuGenesisBaseBytes, tofuLockCode, tofuLockCodeDigest, verifyTofuGenesisBaseSig } from "./tofu.ts";
 import { ed25519Ok } from "./vault/verified.ts";
 import type { Asked } from "./views/lock.ts";
 import { type Act, CLOUD_WRITE_MS, PENDING_MOST, cloudSilent, type Pending, type PendingRow, bounded, pastBound, pendingFields, pendingRow, repeats } from "./lock-pending.ts";
@@ -53,6 +54,96 @@ const statedAs = (sub: string) => `personal-lock-stated-${hex(utf8(sub))}`;
 const STATED_KEPT = 64;
 /// The roots (genesis hashes) of the chains this device left behind when it began the lock anew, kept beside it.
 const leftAs = (sub: string) => `personal-lock-left-${hex(utf8(sub))}`;
+/// Per-account pre-registration Ed25519 seed (sealed with `{ user: true }`) and its public metadata for first-time
+/// personal vault TOFU. Kept strictly separate from global `KEY`/`KEY_ID` so pre-registration never touches `#myKey`
+/// or `mayBeginQuietly`.
+const preregSecretAs = (sub: string) => `personal-prereg-${hex(utf8(sub))}`;
+const preregMetaAs = (sub: string) => `personal-prereg-meta-${hex(utf8(sub))}`;
+/// Genesis hashes of TOFU candidate personal locks this device explicitly rejected (persisted without deleting the
+/// pre-reg slot so a malicious station cannot DoS legitimate setup).
+const rejectedTofuAs = (sub: string) => `personal-tofu-rejected-${hex(utf8(sub))}`;
+/// Write-ahead log for an in-flight batch TOFU genesis + vault setup (`prepared -> publishing -> chain_taken ->
+/// cert_published`), preventing duplicate roots, split-brain vault keys, or lost `exactRecipients` across crashes.
+/// ALWAYS deleted once the personal vault commits (handing off to `tofuRecoveryKeepAs`) or the root is retired/forgotten.
+const tofuWalAs = (sub: string) => `personal-tofu-wal-${hex(utf8(sub))}`;
+/// Durable record of locally-generated recovery words waiting for explicit user save confirmation (`committed` vs
+/// `unverified` delivery), completely decoupled from `tofuWalAs` (carries NO `root`/`chain`/`certs` so `beginBatch`
+/// and `#heard` can NEVER resurrect a forgotten, restarted, or replaced lock).
+const tofuRecoveryKeepAs = (sub: string) => `personal-tofu-rec-keep-${hex(utf8(sub))}`;
+/// Sealed recovery entropy kept in secure storage (`user: true`) ONLY while an in-flight TOFU setup WAL or an
+/// unconfirmed `TofuRecoveryKeep` is active; deleted atomically once confirmed or aborted.
+const tofuRecoveryAs = (sub: string) => `personal-tofu-rec-${hex(utf8(sub))}`;
+const tofuRecoverySlotAs = (sub: string, pub: string) => `personal-tofu-rec-${hex(utf8(sub))}-${pub.slice(-16)}`;
+const REJECTED_TOFU_MAX = 32;
+const CANDIDATE_ROOTS_MAX = 32;
+const CANDIDATE_CACHE_MAX = 64;
+
+export type PreRegMeta = {
+  v: 1;
+  sub: string;
+  base: string;
+  key: string;
+  key_sig: string;
+  claimed?: true;
+  claimedRoot?: string;
+  claimedHead?: string;
+  claimedCodeDigest?: string;
+  claimedChain?: Entry[];
+};
+
+export type TofuWalStage = "prepared" | "publishing" | "chain_taken" | "cert_published" | "cleanup_pending";
+
+export type TofuWalSelected = {
+  base: string;
+  digest: string;
+  at: number;
+};
+
+export type TofuWal = {
+  v: 1;
+  sub: string;
+  ws: string;
+  root: string;
+  chain: Entry[];
+  certs: Record<string, unknown>;
+  selected?: TofuWalSelected[];
+  chainStations: string[];
+  stage: TofuWalStage;
+  /// Public key of recovery entropy generated and sealed locally by THIS device for THIS WAL.
+  /// Never set when borrowing an existing recovery pubkey from another device's cert.
+  localRecoveryPub?: string;
+  /// Secure-storage key holding the 32-byte recovery entropy (defaults to `tofuRecoveryAs(sub)`).
+  recoverySlot?: string;
+  plannedVaultId?: string;
+  plannedVault?: unknown;
+};
+
+export type TofuRecoveryKeepStatus = "committed" | "unverified" | "cleanup_pending";
+
+export type TofuRecoveryKeep = {
+  v: 1;
+  sub: string;
+  ws: string;
+  localRecoveryPub: string;
+  status: TofuRecoveryKeepStatus;
+  vaultId?: string;
+  plannedVault?: unknown;
+  recoverySlot: string;
+};
+
+export type TofuCandidate = {
+  genesis: string;
+  head: string;
+  chainLength: number;
+  initiatorBase: string;
+  initiatorLabel: string;
+  initiatorKey: string;
+  initiatorSignKey: string;
+  lockCode: string;
+  lockCodeDigest: string;
+  allStationsAnswered: boolean;
+  multipleCandidates: boolean;
+};
 /// The form of the key a device signs workspaces' locks with (its signer, views/lock.ts `signerOf`).
 const SIGN_KEY = /^ed25519:[0-9a-f]{64}$/;
 const unhex = (h: string) => (/^([0-9a-f]{2})*$/.test(h) ? Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16)) : new Uint8Array());
@@ -193,7 +284,7 @@ export class EarlyReads {
   readonly #reads = new Map<string, Effect.Effect<Uint8Array | null>>();
 
   constructor(host: Host, runner: Runner, subs: readonly string[]) {
-    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub)])];
+    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
     for (const key of keys) this.#reads.set(key, Fiber.join(runner.fork(Effect.orElseSucceed(host.storageGet(key), () => null))));
   }
 
@@ -217,6 +308,8 @@ export type PersonalEnv = {
   cloud: (sub: string, method: string, path: string, body: unknown) => Effect.Effect<unknown, CoreError>;
   /// This device's base key (as a pairing dials it), and its name.
   device: () => Effect.Effect<string, CoreError>;
+  /// Signs `bytes` with this device's endpoint base key (`mesh.sign`), returning lowercase 128-hex signature.
+  signBase?: (bytes: Uint8Array) => Effect.Effect<string, CoreError>;
   label: () => string;
   changed: () => void;
   /// The key this device signs workspaces' locks with (its signer), none while it has none: its entry on the chain
@@ -260,6 +353,9 @@ export type PersonalEnv = {
   stations?: {
     read: (sub: string, at?: string) => Effect.Effect<Entry[][] | null>;
     bring: (sub: string, chain: Entry[], within?: Asked, bodies?: Stated) => Effect.Effect<number | null | { later: Effect.Effect<number | null, CoreError> }, CoreError>;
+    /// Bring a freshly signed batch chain (`seq=0..N`) to the person's stations, returning the station IDs that
+    /// accepted it (for targeting subsequent vault creation) and any 409 conflict refusal.
+    bringBatch?: (sub: string, chain: Entry[], within?: Asked) => Effect.Effect<{ took: string[]; asked: number; refused: CoreError | null }, CoreError>;
     kept?: (ws: string, bodies: readonly unknown[]) => void;
     bodyOf?: (e: Entry) => { ws: string; body: unknown } | null;
     /// The body a statement of this device's that lost its place is signed again with after `after` (the chain pinned
@@ -269,6 +365,8 @@ export type PersonalEnv = {
     restated?: (e: Entry, after: readonly Entry[]) => { ws: string; body: unknown } | null;
     wsNames?: (ws: string) => string[];
     answered?: (sub: string) => boolean;
+    /// Whether every recent station answered during the most recent fresh read of `sub`'s personal lock.
+    freshAnswered?: (sub: string) => boolean;
     carry?: (sub: string, chain: Entry[]) => void;
     /// The names of the person's stations, as their workspaces' views name them: what a pending entry waits for.
     names?: (sub: string) => string[];
@@ -345,6 +443,24 @@ export class PersonalLock {
   /// People whose pinned chain is currently being brought to the stations (`#bringPinned`): prevents a station's
   /// refusal of that POST from triggering recursive concurrent POSTs.
   readonly #bringing = new Set<string>();
+  /// Per-account pre-registration metadata (unclaimed until `acceptTofu` succeeds; never touches `#myKey`).
+  readonly #prereg = new Map<string, PreRegMeta>();
+  readonly #preregLocks = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
+  /// Rejected TOFU candidate genesis hashes per account.
+  readonly #rejectedTofu = new Map<string, Set<string>>();
+  /// Active in-flight TOFU batch-setup WAL per account (never holds committed or retired roots).
+  readonly #tofuWal = new Map<string, TofuWal>();
+  /// Unconfirmed local recovery-word keep records per account, decoupled from lock roots & WALs.
+  readonly #tofuRecoveryKeeps = new Map<string, TofuRecoveryKeep[]>();
+  /// Per-account mutex serializing all `TofuWal` / `TofuRecoveryKeep` state transitions (append, promote, confirm,
+  /// retire, clear) so concurrent workspace setups and recovery confirmations can never clobber each other.
+  readonly #recoveryLocks = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
+  /// Valid chains heard before `#best` collapses them (only populated when no chain is pinned yet).
+  readonly #candidates = new Map<string, Entry[][]>();
+  /// Bounded memoized candidate parse results keyed by `sub|genesis|head|slotKey|slotBase`.
+  readonly #candidateCache = new Map<string, (Omit<TofuCandidate, "allStationsAnswered" | "multipleCandidates"> & { chain: Entry[] }) | null>();
+  /// Whether all recent stations answered during the latest fresh read for `sub`.
+  readonly #freshAnswered = new Map<string, boolean>();
 
   constructor(env: PersonalEnv) {
     this.#env = env;
@@ -393,8 +509,8 @@ export class PersonalLock {
         // (read together, not one after another: at a start each waits its turn on the host's disk behind whatever else is
         // read or written then, and the vaults' pages and cards wait on all of them; core.start `own_lock_ms`)
         const read = (key: string) => this.#read(key);
-        const [kept, asideKept, left, pendingKept, statedKept, id] = yield* Effect.all(
-          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID)],
+        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept] = yield* Effect.all(
+          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub))],
           { concurrency: "unbounded" },
         );
         // (another refresh of this person read and took them meanwhile, and may have taken newer since: what was read here
@@ -417,6 +533,117 @@ export class PersonalLock {
             this.#stated.set(sub, kept.slice(-STATED_KEPT));
             for (const [h, as] of kept) if (!this.#shown.has(h)) this.#shown.set(h, as);
           }
+          const pm = parseJson(preregKept) as J;
+          if (pm && typeof pm === "object" && pm.v === 1 && pm.sub === sub && typeof pm.base === "string" && typeof pm.key === "string" && typeof pm.key_sig === "string") {
+            const loadedPinned = this.#pinned.get(sub) ?? [];
+            const onPinned = loadedPinned.length > 0 && checkChain(loadedPinned, sub)?.devices.has(pm.key) === true;
+            let boundRoot = typeof pm.claimedRoot === "string" ? pm.claimedRoot : undefined;
+            let boundHead = typeof pm.claimedHead === "string" ? pm.claimedHead : undefined;
+            let boundDigest = typeof pm.claimedCodeDigest === "string" ? pm.claimedCodeDigest : undefined;
+            if (onPinned && (boundRoot === undefined || boundDigest === undefined)) {
+              const g0 = loadedPinned[0]!;
+              const dev0 = g0.kind === "genesis" ? (g0.body as J)?.device : null;
+              boundRoot = entryHash(g0);
+              boundHead = entryHash(loadedPinned[loadedPinned.length - 1]!);
+              if (typeof dev0?.id === "string" && typeof dev0?.key === "string" && typeof dev0?.sign_key === "string") {
+                boundDigest = tofuLockCodeDigest({ sub, root: boundRoot, base: dev0.id, key: dev0.key, sign_key: dev0.sign_key });
+              }
+            }
+            const loadedClaimedChain =
+              Array.isArray(pm.claimedChain) && pm.claimedChain.length >= 2 && checkChain(pm.claimedChain as Entry[], sub) !== null && entryHash((pm.claimedChain as Entry[])[0]!) === boundRoot
+                ? (pm.claimedChain as Entry[])
+                : onPinned && loadedPinned.length >= 2
+                  ? loadedPinned
+                  : undefined;
+            const meta: PreRegMeta = {
+              v: 1,
+              sub,
+              base: pm.base,
+              key: pm.key,
+              key_sig: pm.key_sig,
+              ...(pm.claimed === true || onPinned ? { claimed: true as const } : {}),
+              ...(boundRoot !== undefined ? { claimedRoot: boundRoot } : {}),
+              ...(boundHead !== undefined ? { claimedHead: boundHead } : {}),
+              ...(boundDigest !== undefined ? { claimedCodeDigest: boundDigest } : {}),
+              ...(loadedClaimedChain !== undefined ? { claimedChain: loadedClaimedChain } : {}),
+            };
+            this.#prereg.set(sub, meta);
+            if (onPinned && (pm.claimed !== true || pm.claimedRoot !== boundRoot)) {
+              this.#env.runner.fork(Effect.ignore(this.#write(preregMetaAs(sub), utf8(JSON.stringify(meta)))));
+            }
+          }
+          const rej = parseJson(rejectedKept) as unknown;
+          if (Array.isArray(rej)) {
+            const keptRej = rej.filter((r): r is string => typeof r === "string").slice(-REJECTED_TOFU_MAX);
+            this.#rejectedTofu.set(sub, new Set(keptRej));
+          }
+          const recKeepRaw = parseJson(recKeepKept) as unknown;
+          const loadedKeeps: TofuRecoveryKeep[] = (Array.isArray(recKeepRaw) ? recKeepRaw : recKeepRaw ? [recKeepRaw] : [])
+            .filter(
+              (k): k is TofuRecoveryKeep =>
+                Boolean(k)
+                && typeof k === "object"
+                && (k as J).v === 1
+                && (k as J).sub === sub
+                && typeof (k as J).ws === "string"
+                && typeof (k as J).localRecoveryPub === "string"
+                && ((k as J).status === "committed" || (k as J).status === "unverified" || (k as J).status === "cleanup_pending"),
+            )
+            .map((k) => ({
+              ...k,
+              recoverySlot: typeof k.recoverySlot === "string" && k.recoverySlot !== "" ? k.recoverySlot : tofuRecoveryAs(sub),
+            }));
+          if (loadedKeeps.length > 0) {
+            this.#tofuRecoveryKeeps.set(sub, loadedKeeps);
+            if (loadedKeeps.some((k) => k.status === "cleanup_pending")) {
+              this.#env.runner.fork(this.clearTofuRecovery(sub));
+            }
+          }
+          const wal = parseJson(walKept) as J;
+          if (wal && typeof wal === "object" && wal.v === 1 && wal.sub === sub && typeof wal.ws === "string" && typeof wal.root === "string" && Array.isArray(wal.chain) && typeof wal.stage === "string") {
+            const loadedPinned = this.#pinned.get(sub) ?? [];
+            const rawStage = wal.stage as string;
+            if (rawStage === "vault_committed" || rawStage === "vault_made") {
+              // Legacy committed WAL migration: move recovery keep into decoupled `tofuRecoveryKeepAs` and delete WAL.
+              if (typeof wal.localRecoveryPub === "string") {
+                const slot = typeof wal.recoverySlot === "string" && wal.recoverySlot !== "" ? wal.recoverySlot : tofuRecoveryAs(sub);
+                const migrated: TofuRecoveryKeep = {
+                  v: 1,
+                  sub,
+                  ws: wal.ws,
+                  localRecoveryPub: wal.localRecoveryPub,
+                  status: "committed",
+                  ...(typeof wal.madeVaultId === "string" ? { vaultId: wal.madeVaultId } : typeof wal.plannedVaultId === "string" ? { vaultId: wal.plannedVaultId } : {}),
+                  recoverySlot: slot,
+                };
+                const existing = this.#tofuRecoveryKeeps.get(sub) ?? [];
+                if (!existing.some((k) => k.localRecoveryPub === migrated.localRecoveryPub)) {
+                  const nextKeeps = [...existing, migrated];
+                  this.#tofuRecoveryKeeps.set(sub, nextKeeps);
+                  this.#env.runner.fork(Effect.ignore(this.#write(tofuRecoveryKeepAs(sub), utf8(JSON.stringify(nextKeeps)))));
+                }
+              }
+              this.#env.runner.fork(Effect.ignore(this.#write(tofuWalAs(sub), null)));
+            } else {
+              const stage: TofuWalStage = rawStage === "signed" ? "publishing" : (rawStage as TofuWalStage);
+              const alreadyMigrated =
+                typeof wal.localRecoveryPub === "string"
+                && loadedKeeps.some((k) => k.localRecoveryPub === wal.localRecoveryPub);
+              const normalized: TofuWal = {
+                ...(wal as TofuWal),
+                stage: alreadyMigrated ? "cleanup_pending" : stage,
+                ...(typeof wal.localRecoveryPub === "string" ? { localRecoveryPub: wal.localRecoveryPub } : {}),
+                ...(typeof wal.recoverySlot === "string" ? { recoverySlot: wal.recoverySlot } : {}),
+              };
+              this.#tofuWal.set(sub, normalized);
+              if (normalized.stage === "cleanup_pending") {
+                this.#env.runner.fork(this.clearTofuWal(sub));
+              } else if (loadedPinned.length > 0 && entryHash(loadedPinned[0]!) !== wal.root) {
+                // Root changed since WAL was written: retire WAL (preserving any unverified plannedVault recovery keep).
+                this.#env.runner.fork(this.retireTofuWal(sub));
+              }
+            }
+          }
           if (id !== null) this.#myKey = fromUtf8(id);
           this.#loaded.add(sub);
           const waiting = this.#loads.get(sub);
@@ -435,8 +662,10 @@ export class PersonalLock {
       const kept = stations === undefined ? false : yield* step(Effect.gen({ self: this }, function* () {
         const chains = yield* stations.read(sub, at);
         if (chains !== null) {
+          this.#freshAnswered.set(sub, stations.freshAnswered?.(sub) ?? stations.answered?.(sub) ?? false);
+          this.#recordCandidates(sub, chains, at === undefined);
           const { chain, more } = this.#best(sub, chains);
-          yield* this.#heard(sub, chain, true, more);
+          yield* this.#heard(sub, chain, true, more, chains);
           stations.carry?.(sub, this.#pinned.get(sub) ?? []);
         }
         return chains !== null;
@@ -444,7 +673,9 @@ export class PersonalLock {
       if (kept !== false) return;
       yield* step(Effect.gen({ self: this }, function* () {
         const said = (yield* env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null;
-        yield* this.#heard(sub, Array.isArray(said?.entries) ? said.entries : []);
+        const entries = Array.isArray(said?.entries) ? said.entries : [];
+        if (entries.length > 0) this.#recordCandidates(sub, [entries], false);
+        yield* this.#heard(sub, entries);
       }));
     });
   }
@@ -459,8 +690,59 @@ export class PersonalLock {
   /// (before, the next read takes them: the stations' refusals are what it reads then).
   heardFrom(sub: string, chains: Entry[][]): Effect.Effect<void, CoreError> {
     if (chains.length === 0 || !this.#loaded.has(sub)) return Effect.void;
+    this.#recordCandidates(sub, chains, false);
     const { chain, more } = this.#best(sub, chains);
-    return this.#heard(sub, chain, true, more);
+    return this.#heard(sub, chain, true, more, chains);
+  }
+
+  /// Merge two valid chains sharing the same genesis `root` using the rules' fork-choice (`personRules`),
+  /// so a `device.remove` branch always wins over a longer pre-removal fork.
+  #mergeSameRoot(sub: string, root: string, a: Entry[], b: Entry[]): Entry[] {
+    try {
+      const merged = keep({ entries: a, aside: [] }, b, personRules(sub, root));
+      return merged.kept.entries.length > 0 ? merged.kept.entries : a;
+    } catch {
+      return a.length >= b.length ? a : b;
+    }
+  }
+
+  #clearCandidateCache(sub: string): void {
+    const prefix = `${sub}|`;
+    for (const k of this.#candidateCache.keys()) {
+      if (k.startsWith(prefix)) this.#candidateCache.delete(k);
+    }
+  }
+
+  /// Record valid chains seen across stations/refusals before `#best` collapses them, so `tofuCandidate(sub)` detects
+  /// multiple competing candidate roots and fails closed on ambiguity. Only replaces previously seen roots when EVERY
+  /// station answered a full read (`replace && allAnswered`), and merges same-root forks via `personRules`.
+  #recordCandidates(sub: string, chains: Entry[][], replace: boolean): void {
+    if ((this.#pinned.get(sub)?.length ?? 0) > 0) {
+      this.#candidates.delete(sub);
+      this.#clearCandidateCache(sub);
+      return;
+    }
+    const allAnswered = this.#freshAnswered.get(sub) === true;
+    const prev = replace && allAnswered ? [] : (this.#candidates.get(sub) ?? []);
+    const byKey = new Map<string, Entry[]>();
+    const add = (c: Entry[]) => {
+      if (c.length === 0 || this.#isLeft(sub, c) || checkChain(c, sub) === null) return;
+      const g = entryHash(c[0]!);
+      if (this.#rejectedTofu.get(sub)?.has(g)) return;
+      const cur = byKey.get(g);
+      if (cur === undefined) {
+        if (byKey.size >= CANDIDATE_ROOTS_MAX) return;
+        byKey.set(g, c);
+      } else {
+        byKey.set(g, this.#mergeSameRoot(sub, g, cur, c));
+      }
+    };
+    for (const c of prev) add(c);
+    for (const c of chains) add(c);
+    const list = [...byKey.values()];
+    if (list.length === 0) this.#candidates.delete(sub);
+    else this.#candidates.set(sub, list);
+    this.#clearCandidateCache(sub);
   }
 
   /// The roots of the chains this device left behind, as kept on it (none kept, or unreadable: none).
@@ -516,7 +798,7 @@ export class PersonalLock {
   /// the rules' choice among them (src/lock-keep.ts): a branch of the same lock is no lock begun anew (`replaced`, which
   /// only a chain of another genesis is). Where this device's own entry lost its place, it is not on the chain pinned:
   /// `outside` until it is put on again.
-  #heard(sub: string, heard: Entry[], stations = false, more: Entry[] = []): Effect.Effect<void, CoreError> {
+  #heard(sub: string, heard: Entry[], stations = false, more: Entry[] = [], stationChains: readonly Entry[][] = []): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       // (a chain this device left behind as it began anew: none heard, so the one pinned is brought where it is not)
       const entries = this.#isLeft(sub, heard) ? [] : heard;
@@ -529,10 +811,29 @@ export class PersonalLock {
       // elsewhere: taken for one, the person was warned their devices had been set anew, by one station's being late.
       const behind = entries.length > 0 && entries.length < pinned.length && entries.every((e, i) => entryHash(e) === entryHash(pinned[i]!));
       const ofPinned = pinned.length > 0 && entries.length > 0 && entryHash(entries[0]!) === entryHash(pinned[0]!);
+      const pinnedRoot = pinned[0] !== undefined ? entryHash(pinned[0]) : null;
+      const activeInitWal = this.#tofuWal.get(sub);
+      const hasActiveInitWal = activeInitWal !== undefined && activeInitWal.stage !== "cleanup_pending";
+      const rejected = this.#rejectedTofu.get(sub);
+      // Preserve same-read competing roots on an already-pinned lock when an initiator WAL is active OR this device
+      // is already in `replaced` standing (and never resurrect a root this device explicitly rejected via `rejectTofu`,
+      // so Device B stays `member`).
+      const competingInRead =
+        pinnedRoot !== null && stations && (hasActiveInitWal || this.standing(sub) === "replaced")
+          ? (stationChains.find(
+              (c) =>
+                c.length > 0
+                && !this.#isLeft(sub, c)
+                && entryHash(c[0]!) !== pinnedRoot
+                && !(rejected?.has(entryHash(c[0]!)) ?? false)
+                && checkChain(c, sub) !== null,
+            ) ?? null)
+          : null;
       if ((ofPinned && !grows && !behind) || (pinned.length > 0 && more.length > 0)) {
         const t = this.#chosen(sub, [...(ofPinned ? entries : []), ...more]);
         if (t !== null && t.changed) yield* this.#pin(sub, t.kept.entries, t.kept.aside);
-        this.#seen.delete(sub);
+        if (competingInRead !== null) this.#seen.set(sub, competingInRead);
+        else this.#seen.delete(sub);
         // (who was read behind on the chain pinned, or keeping none of it: brought it, as below)
         if (behind || entries.length === 0) {
           const now = this.#pinned.get(sub) ?? [];
@@ -540,16 +841,102 @@ export class PersonalLock {
           else this.#env.runner.fork(Effect.ignore(this.#env.cloud(sub, "POST", PATH, { entries: now })));
         }
       } else if (grows) {
-        this.#seen.delete(sub);
+        if (competingInRead !== null) this.#seen.set(sub, competingInRead);
+        else this.#seen.delete(sub);
         if (entries.length > pinned.length) yield* this.#pin(sub, entries);
       } else if (pinned.length > 0 && (entries.length === 0 || behind)) {
         // (the cloud, or the stations, lost it, never had it, or are behind on it: brought back)
         if (stations) yield* this.#bringPinned(sub, pinned, heard);
         // (forked, never waited on: what the cloud keeps is for the devices from before, and counts for nothing here)
         else this.#env.runner.fork(Effect.ignore(this.#env.cloud(sub, "POST", PATH, { entries: pinned })));
+      } else if (
+        holds
+        && stations
+        && entries.length > 0
+        && pinned.length === 0
+        && this.#tofuWal.get(sub)?.root === entryHash(entries[0]!)
+        && this.#tofuWal.get(sub)?.stage !== "cleanup_pending"
+        && !this.#hasCompetingCandidate(sub, entryHash(entries[0]!))
+      ) {
+        // Station-confirmed recovery for an in-flight `beginBatch` WAL: merge ONLY chains from THIS station read
+        // (`stationChains`, never cached cloud fallback entries in `#candidates`) under `personRules` so cloud/cached
+        // state can veto via `#hasCompetingCandidate` but can NEVER supply station commit proof. Promote only when the
+        // live station chains prove the full batch tail or a fork-choice-dominating `device.remove` successor.
+        const wal = this.#tofuWal.get(sub)!;
+        let reconciled = entries;
+        for (const cand of stationChains) {
+          if (cand.length > 0 && entryHash(cand[0]!) === wal.root && !this.#isLeft(sub, cand) && checkChain(cand, sub) !== null) {
+            reconciled = this.#mergeSameRoot(sub, wal.root, reconciled, cand);
+          }
+        }
+        if (this.#walBatchCoveredBy(sub, wal.chain, reconciled)) {
+          yield* this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+            const curWal = this.#tofuWal.get(sub);
+            if (
+              curWal === undefined
+              || curWal.stage === "cleanup_pending"
+              || curWal.root !== wal.root
+              || (this.#pinned.get(sub)?.length ?? 0) > 0
+              || this.#hasCompetingCandidate(sub, curWal.root)
+            ) {
+              return;
+            }
+            yield* this.#pin(sub, reconciled);
+            if (curWal.stage === "prepared" || curWal.stage === "publishing") {
+              yield* Effect.ignore(this.#commitTofuWal(sub, { ...curWal, stage: "chain_taken" }));
+            }
+            this.#seen.delete(sub);
+            this.#candidates.delete(sub);
+          }));
+        } else {
+          this.#seen.set(sub, reconciled);
+        }
+      } else if (
+        holds
+        && entries.length > 0
+        && stations
+        && pinned.length === 0
+        && this.#prereg.get(sub)?.claimed === true
+        && typeof this.#prereg.get(sub)?.claimedRoot === "string"
+        && typeof this.#prereg.get(sub)?.claimedCodeDigest === "string"
+      ) {
+        // Crash recovery between `claimed: true` (bound to exact confirmed `claimedRoot`, `claimedHead`,
+        // `claimedCodeDigest`, and `claimedChain`) and `#pin` during `acceptTofu`: ONLY accept a station-sourced chain
+        // matching the exact confirmed genesis, merged with `claimedChain` via `personRules` so a stale station serving
+        // an older pre-revocation prefix can NEVER roll back `claimedHead` or resurrect a revoked device.
+        const slot = this.#prereg.get(sub)!;
+        const pool = [...(this.#candidates.get(sub) ?? []), entries];
+        let matchedChain: Entry[] | null = null;
+        for (const c of pool) {
+          if (c.length === 0 || this.#isLeft(sub, c)) continue;
+          const g = entryHash(c[0]!);
+          if (g !== slot.claimedRoot) continue;
+          matchedChain = matchedChain === null ? c : this.#mergeSameRoot(sub, g, matchedChain, c);
+        }
+        if (matchedChain !== null && Array.isArray(slot.claimedChain) && slot.claimedChain.length >= 2) {
+          matchedChain = this.#mergeSameRoot(sub, slot.claimedRoot!, slot.claimedChain, matchedChain);
+        }
+        const coversHead =
+          slot.claimedHead === undefined
+          || (Array.isArray(slot.claimedChain) && slot.claimedChain.length >= 2)
+          || (matchedChain !== null && matchedChain.some((e) => entryHash(e) === slot.claimedHead));
+        const verified = matchedChain !== null && coversHead ? this.#validTofuCandidateFrom(sub, matchedChain, slot) : null;
+        if (
+          verified !== null
+          && verified.genesis === slot.claimedRoot
+          && verified.lockCodeDigest === slot.claimedCodeDigest
+        ) {
+          yield* this.#pin(sub, verified.chain);
+          this.#seen.delete(sub);
+          this.#candidates.delete(sub);
+          this.#clearCandidateCache(sub);
+        } else {
+          this.#seen.set(sub, entries);
+        }
       } else if (holds && entries.length > 0 && stations && pinned.length === 0 && (yield* this.#putOnBy(sub, entries))) {
         yield* this.#pin(sub, entries);
         this.#seen.delete(sub);
+        this.#candidates.delete(sub);
       } else if (holds && entries.length > 0) this.#seen.set(sub, entries);
       else if (stations) this.#seen.delete(sub);
       // Told only when it changed: what is told retries the stations that refused this device, and each refusal brings
@@ -591,12 +978,53 @@ export class PersonalLock {
     const env = this.#env;
     return Effect.gen({ self: this }, function* () {
       const vouchers = env.vouchers?.(sub);
-      const mine = this.#myKey === null ? undefined : checkChain(entries, sub)?.devices.get(this.#myKey);
+      const chain = checkChain(entries, sub);
+      const slot = this.#prereg.get(sub);
+      const claimedKey = slot?.claimed === true ? slot.key : null;
+      const mine = (this.#myKey !== null ? chain?.devices.get(this.#myKey) : undefined)
+        ?? (claimedKey !== null ? chain?.devices.get(claimedKey) : undefined);
       if (vouchers === undefined || vouchers.size === 0 || mine === undefined) return false;
       const id = yield* Effect.orElseSucceed(env.device(), () => null);
       if (mine.id !== id) return false;
       return entries.some((e) => typeof e.sig?.key === "string" && vouchers.has(e.sig.key));
     });
+  }
+
+  /// Chain-derived active personal signer key for `sub`: chooses from `{ claimedPreReg(sub), #myKey }` whichever is on
+  /// `sub`'s currently pinned chain (newest entry if both appear on the chain). Never returns an unclaimed pre-reg key.
+  #keyOf(sub: string): string | null {
+    const slot = this.#prereg.get(sub);
+    const claimedKey = slot?.claimed === true ? slot.key : null;
+    const pinned = this.#pinned.get(sub) ?? [];
+    if (pinned.length > 0) {
+      const chain = checkChain(pinned, sub);
+      if (chain !== null) {
+        const hasMain = this.#myKey !== null && chain.devices.has(this.#myKey);
+        const hasClaimed = claimedKey !== null && chain.devices.has(claimedKey);
+        if (hasMain && hasClaimed) {
+          for (let i = pinned.length - 1; i >= 0; i--) {
+            const e = pinned[i]!;
+            const said = e.kind === "genesis" ? (e.body as J)?.device : e.kind === "device" ? e.body : null;
+            if (said?.key === claimedKey) return claimedKey;
+            if (said?.key === this.#myKey) return this.#myKey;
+          }
+        }
+        if (hasClaimed) return claimedKey;
+        if (hasMain) return this.#myKey;
+      }
+      return claimedKey ?? this.#myKey;
+    }
+    return this.#myKey;
+  }
+
+  /// Secure-storage key name holding the 32-byte Ed25519 seed for `#keyOf(sub)`.
+  #secretKeyOf(sub: string): string {
+    const slot = this.#prereg.get(sub);
+    const active = this.#keyOf(sub);
+    if (slot?.claimed === true && active === slot.key && slot.key !== this.#myKey) {
+      return preregSecretAs(sub);
+    }
+    return KEY;
   }
 
   /// The lock pinned with `brought` kept (src/lock-keep.ts): the chain the rules choose among it, what is aside and
@@ -628,6 +1056,17 @@ export class PersonalLock {
     const off = aside ?? (same ? had.filter((e) => !on.has(hashOf(e))) : []);
     this.#pinned.set(sub, entries);
     this.#aside.set(sub, off);
+    const pinnedRoot = entries[0] === undefined ? null : entryHash(entries[0]);
+    const activeWal = this.#tofuWal.get(sub);
+    if (activeWal !== undefined && pinnedRoot !== null && activeWal.root !== pinnedRoot) {
+      this.#env.runner.fork(this.retireTofuWal(sub));
+    }
+    const slot = this.#prereg.get(sub);
+    if (slot !== undefined && slot.claimed !== true && entries.length > 0 && checkChain(entries, sub)?.devices.has(slot.key) === true) {
+      const claimed: PreRegMeta = { ...slot, claimed: true };
+      this.#prereg.set(sub, claimed);
+      this.#env.runner.fork(Effect.ignore(this.#write(preregMetaAs(sub), utf8(JSON.stringify(claimed)))));
+    }
     // (what was pending and is on the chain now: a station took it; the cloud sent it then, never waited on)
     const pending = this.#pending.get(sub) ?? [];
     if (pending.some((x) => on.has(hashOf(x.entry)))) {
@@ -691,7 +1130,8 @@ export class PersonalLock {
   /// And then the bindings of moved workspaces this device is to say (`#addBinds`), with the same seed.
   #restate(sub: string, seed: Uint8Array, within?: Asked): Effect.Effect<void> {
     const signKey = this.#mySignKey();
-    const mine = this.#myKey === null ? undefined : this.#lastSaid(sub).get(this.#myKey);
+    const myKey = this.#keyOf(sub);
+    const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
     if (signKey === null || mine === undefined || mine.said?.sign_key === signKey) return this.#addBinds(sub, seed, within);
     const { key, id, label } = mine.device;
     return Effect.andThen(Effect.ignore(this.#append(sub, seed, "device", { key, id, label, sign_key: signKey }, true, within), { log: "Unhandled", message: "personal lock: this device said again" }), this.#addBinds(sub, seed, within));
@@ -717,7 +1157,8 @@ export class PersonalLock {
   /// that signer alone, so it is no signer there, its vaults closed to it, until `#restate` or `confirmSigner` says it.
   signerUnsaid(sub: string): boolean {
     const signKey = this.#mySignKey();
-    const mine = this.#myKey === null ? undefined : this.#lastSaid(sub).get(this.#myKey);
+    const myKey = this.#keyOf(sub);
+    const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
     return signKey !== null && mine !== undefined && mine.said?.sign_key !== signKey;
   }
 
@@ -729,11 +1170,12 @@ export class PersonalLock {
     return Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       if (!this.signerUnsaid(sub)) return null;
-      const seed = yield* this.#unseal(reason);
+      const seed = yield* this.#unseal(sub, reason);
       const within = this.asked();
       // (what lost its place signed again first, with the seed in hand: it may have said this device again already)
       yield* this.#signAgain(sub, seed, within);
-      const mine = this.#myKey === null ? undefined : this.#lastSaid(sub).get(this.#myKey);
+      const myKey = this.#keyOf(sub);
+      const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
       const signKey = this.#mySignKey();
       // (said meanwhile, as the person was asked, or as what lost its place was signed again)
       if (mine === undefined || signKey === null || mine.said?.sign_key === signKey) {
@@ -774,7 +1216,8 @@ export class PersonalLock {
         const chain = checkChain(entries, sub);
         if (chain === null) return;
         const ever = { ids: new Set<string>(), keys: new Set<string>() };
-        const signed = new Set<string>(this.#myKey === null ? [] : [this.#myKey]);
+        const myKey = this.#keyOf(sub);
+        const signed = new Set<string>(myKey === null ? [] : [myKey]);
         for (const e of entries) {
           const said = e.kind === "genesis" ? (e.body as J)?.device : e.kind === "device" ? e.body : null;
           if (typeof said?.id === "string") ever.ids.add(said.id);
@@ -800,7 +1243,10 @@ export class PersonalLock {
   standing(sub: string): Standing {
     const pinned = this.chain(sub);
     if (this.#seen.has(sub) && (this.#pinned.get(sub)?.length ?? 0) > 0) return "replaced";
-    if (pinned !== null && (this.#pinned.get(sub)?.length ?? 0) > 0) return this.#myKey !== null && pinned.devices.has(this.#myKey) ? "member" : "outside";
+    if (pinned !== null && (this.#pinned.get(sub)?.length ?? 0) > 0) {
+      const myKey = this.#keyOf(sub);
+      return myKey !== null && pinned.devices.has(myKey) ? "member" : "outside";
+    }
     return this.#seen.has(sub) ? "outside" : "none";
   }
 
@@ -828,34 +1274,44 @@ export class PersonalLock {
   }
 
   /// The key's seed: the person asked, as reading it takes.
-  #unseal(reason: string): Effect.Effect<Uint8Array, CoreError> {
+  #unsealKey(storageKey: string, reason: string): Effect.Effect<Uint8Array, CoreError> {
     const { host } = this.#env;
     return Effect.gen(function* () {
       if (!host.secureGet) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
-      const seed = yield* Effect.mapError(host.secureGet(KEY, { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key"));
+      const seed = yield* Effect.mapError(host.secureGet(storageKey, { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key"));
       if (seed === null || seed.length !== 32) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
       return seed;
     });
   }
 
-  /// The key's seed together with `extraKeys` in a single biometric prompt (`secureGetMany` when available).
-  #unsealWith(reason: string, extraKeys: readonly string[]): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[] }, CoreError> {
+  /// The active key's seed for `sub` (either global `KEY` or claimed per-`sub` pre-reg key).
+  #unseal(sub: string, reason: string): Effect.Effect<Uint8Array, CoreError> {
+    return this.#unsealKey(this.#secretKeyOf(sub), reason);
+  }
+
+  /// A specific storage key's seed together with `extraKeys` in a single biometric prompt (`secureGetMany` when available).
+  #unsealKeyWith(storageKey: string, reason: string, extraKeys: readonly string[]): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[] }, CoreError> {
     const { host } = this.#env;
-    if (extraKeys.length === 0) return Effect.map(this.#unseal(reason), (seed) => ({ seed, extra: [] }));
+    if (extraKeys.length === 0) return Effect.map(this.#unsealKey(storageKey, reason), (seed) => ({ seed, extra: [] }));
     return Effect.gen({ self: this }, function* () {
       if (host.secureGetMany) {
-        const values = yield* Effect.mapError(host.secureGetMany([KEY, ...extraKeys], { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key"));
+        const values = yield* Effect.mapError(host.secureGetMany([storageKey, ...extraKeys], { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key"));
         const seed = values[0] ?? null;
         if (seed === null || seed.length !== 32) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
         return { seed, extra: values.slice(1) };
       }
-      const seed = yield* this.#unseal(reason);
+      const seed = yield* this.#unsealKey(storageKey, reason);
       const extra: (Uint8Array | null)[] = [];
       for (const k of extraKeys) {
         extra.push(yield* Effect.mapError(host.secureGet!(k, { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key")));
       }
       return { seed, extra };
     });
+  }
+
+  /// The active key's seed for `sub` together with `extraKeys` in a single biometric prompt (`secureGetMany` when available).
+  #unsealWith(sub: string, reason: string, extraKeys: readonly string[]): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[] }, CoreError> {
+    return this.#unsealKeyWith(this.#secretKeyOf(sub), reason, extraKeys);
   }
 
   #entry(sub: string, seed: Uint8Array, key: string, kind: string, body: unknown, before: readonly Entry[] = this.#pinned.get(sub) ?? []): Entry {
@@ -919,6 +1375,17 @@ export class PersonalLock {
     this.#env.changed();
   }
 
+  /// Durable pending persistence (write-before-publish): writes `pendingAs(sub)` to disk FIRST and updates `#pending`
+  /// only after storage succeeds, so callers never observe a `"pending"` acknowledgement for an unpersisted batch.
+  #putPendingDurable(sub: string, items: readonly Pending[]): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const kept = bounded(items);
+      yield* Effect.mapError(this.#write(pendingAs(sub), kept.length === 0 ? null : utf8(JSON.stringify(kept))), asCoreError);
+      this.#pending.set(sub, kept);
+      this.#env.changed();
+    });
+  }
+
   /// What is pending of `sub`'s lock, as rows of a topic (`AdbPersonal` `pending`): what a person did, not the core's own.
   pending(sub: string): PendingRow[] {
     return this.pendingShown(sub).map((x) => x.row);
@@ -938,13 +1405,14 @@ export class PersonalLock {
   #lostStated(sub: string): Pending[] {
     const pinned = this.#pinned.get(sub) ?? [];
     const aside = this.#aside.get(sub) ?? [];
+    const myKey = this.#keyOf(sub);
     return aside.flatMap((e): Pending[] => {
-      if (e.kind !== "ws" || e.sig?.key !== this.#myKey || this.#handled.has(hashOf(e))) return [];
+      if (e.kind !== "ws" || e.sig?.key !== myKey || this.#handled.has(hashOf(e))) return [];
       const as = this.#shownOf(e);
       const id = this.#actsOf(e).at(-1)!;
       if (as === null || as.act === null || this.#dismissed.has(id)) return [];
       // (to be signed again, or let be for what someone else said since; not what this device's own later act decided)
-      const how = this.#how(pinned, aside, e, undefined, (x) => (x !== e && x.sig?.key === this.#myKey ? null : this.#subject(x)));
+      const how = this.#how(pinned, aside, e, undefined, (x) => (x !== e && x.sig?.key === myKey ? null : this.#subject(x)));
       if (how !== "sign" && how !== "otherwise") return [];
       return [{ id, entry: e, act: as.act, name: as.name, ...(as.role !== undefined ? { role: as.role } : {}), at: e.at * 1000, state: "failed", as: "trusted" }];
     });
@@ -1022,7 +1490,8 @@ export class PersonalLock {
     const key = (e.body as J)?.key;
     const label = [...this.#lastSaid(sub).values()].find((d) => d.device.key === key)?.device.label ?? (e.body as J)?.label;
     const name = typeof label === "string" && label !== "" ? label : t("web-pages.security.appDevice");
-    const act = as !== undefined ? (shown ? as.act : null) : !shown || key === this.#myKey ? null : e.kind === "device.remove" ? "removeDevice" : e.kind === "device" ? "approve" : null;
+    const myKey = this.#keyOf(sub);
+    const act = as !== undefined ? (shown ? as.act : null) : !shown || key === myKey ? null : e.kind === "device.remove" ? "removeDevice" : e.kind === "device" ? "approve" : null;
     const made: Pending = had !== undefined ? { ...had, entry: e, state: "waiting", ...(tries > 0 ? { tries } : {}) } : { id, entry: e, act, name: as?.name ?? name, ...(as?.role !== undefined ? { role: as.role } : {}), at: this.#env.host.nowMs(), state: "waiting", ...(tries > 0 ? { tries } : {}) };
     this.#putPending(sub, had !== undefined ? items.map((x) => (x.id === id ? made : x)) : [...items, made]);
     return made;
@@ -1146,7 +1615,8 @@ export class PersonalLock {
       const stated = typeof said === "function" ? (said as (after: readonly Entry[]) => { ws: string; body: unknown } | null)(after) : null;
       if (typeof said === "function" && stated === null) return yield* Effect.fail(new CoreError("lock_unkept", "the body of a statement signed again is not kept here"));
       const body = stated === null ? said : { t: rules.ws_tag_js(stated.ws, entryHash(after[0]!), crypto) as string, h: rules.body_hash_js(stated.body, crypto) as string };
-      const e = this.#entry(sub, seed, this.#myKey!, kind, body, after);
+      const signingKey = kind === "genesis" ? this.#myKey! : (this.#keyOf(sub) ?? this.#myKey!);
+      const e = this.#entry(sub, seed, signingKey, kind, body, after);
       const chain = [...(e.seq === 0 ? [] : after), e];
       // (signed again: only where the rules still take it after the head; else the lock changed meanwhile)
       if (tries > 0 && checkChain(chain, sub) === null) return yield* Effect.fail(this.#changed(sub, e));
@@ -1262,7 +1732,8 @@ export class PersonalLock {
     return Effect.gen({ self: this }, function* () {
       // (a statement of a workspace too, as the model's `resign` signs one again, `again=batch`: by what its body is
       // about, with the same body where its `prev` is still before it, `#again_`)
-      const lost = [...(this.#aside.get(sub) ?? [])].sort((a, b) => a.seq - b.seq).filter((e) => e.seq > 0 && e.sig?.key === this.#myKey && !this.#handled.has(hashOf(e)));
+      const myKey = this.#keyOf(sub);
+      const lost = [...(this.#aside.get(sub) ?? [])].sort((a, b) => a.seq - b.seq).filter((e) => e.seq > 0 && e.sig?.key === myKey && !this.#handled.has(hashOf(e)));
       for (let i = 0; i < lost.length; i++) {
         const e = lost[i]!;
         this.#handled.add(hashOf(e));
@@ -1275,7 +1746,7 @@ export class PersonalLock {
           const aside = this.#aside.get(sub) ?? [];
           const how = this.#how(pinned, aside, e, before);
           // (decided otherwise since by this device's own later acts alone: what the person did last stands)
-          const others = () => this.#how(pinned, aside, e, before, (x) => (x !== e && x.sig?.key === this.#myKey ? null : this.#subject(x))) === "otherwise";
+          const others = () => this.#how(pinned, aside, e, before, (x) => (x !== e && x.sig?.key === myKey ? null : this.#subject(x))) === "otherwise";
           if (how === "otherwise") return Effect.as(Effect.sync(() => others() && this.#letBe(sub, e, {})), Effect.succeed(null));
           if (how !== "sign") return none;
           if (tries >= AGAIN_MOST) return Effect.as(Effect.sync(() => this.#letBe(sub, e, {})), Effect.succeed(null));
@@ -1290,7 +1761,7 @@ export class PersonalLock {
           const pinned = this.#pinned.get(sub) ?? [];
           const now = (this.#pending.get(sub) ?? []).find((x) => x.id === item.id);
           const e = now?.entry;
-          if (now === undefined || now.state !== "waiting" || e === undefined || pinned.length === 0 || (e.seq === pinned.length && e.prev === entryHash(pinned[pinned.length - 1]!))) return Effect.succeed(Effect.succeed(null));
+          if (now === undefined || now.state !== "waiting" || e === undefined || pinned.length === 0 || this.#pendingTail(sub).some((x) => hashOf(x) === hashOf(e))) return Effect.succeed(Effect.succeed(null));
           const how = this.#how(pinned, this.#aside.get(sub) ?? [], e);
           const drop = (how: Partial<Pending> | null) => Effect.sync(() => this.#putPending(sub, (this.#pending.get(sub) ?? []).flatMap((x) => (x.id !== item.id ? [x] : how === null ? [] : [{ ...x, ...how }]))));
           if (how === "done") return Effect.as(drop(null), Effect.succeed(null));
@@ -1310,7 +1781,8 @@ export class PersonalLock {
     const key = (e.body as J)?.key;
     // (a statement, by what the person did: one said with it, a take-over's, is not told by itself)
     const as = e.kind === "ws" ? this.#shownOf(e) : null;
-    const act = e.kind === "ws" ? (as?.act ?? null) : key === this.#myKey ? null : e.kind === "device.remove" ? "removeDevice" : e.kind === "device" ? "approve" : null;
+    const myKey = this.#keyOf(sub);
+    const act = e.kind === "ws" ? (as?.act ?? null) : key === myKey ? null : e.kind === "device.remove" ? "removeDevice" : e.kind === "device" ? "approve" : null;
     if (act === null) return;
     const acts = this.#actsOf(e);
     const id = acts[acts.length - 1]!;
@@ -1345,7 +1817,7 @@ export class PersonalLock {
       let seed: Uint8Array;
       let extra: (Uint8Array | null)[] = [];
       if (made === null) {
-        const unsealed = yield* this.#unsealWith(reason, extraKeys);
+        const unsealed = yield* this.#unsealKeyWith(KEY, reason, extraKeys);
         seed = unsealed.seed;
         extra = unsealed.extra;
       } else {
@@ -1365,8 +1837,11 @@ export class PersonalLock {
       // a newcomer's says it, its signer made as it asks, round 24 of apps/mbui/e2e/locks-moved.ts, 2026-11-14)
       if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
       const signKey = this.#mySignKey();
+      const baseSig = signKey !== null && this.#env.signBase !== undefined
+        ? yield* Effect.orElseSucceed(this.#env.signBase(tofuGenesisBaseBytes({ sub, base: id, key, sign_key: signKey })), () => null)
+        : null;
       // (its wait made after the key's prompt: its time begins at the stations)
-      yield* this.#append(sub, seed, "genesis", { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } }, false, this.asked());
+      yield* this.#append(sub, seed, "genesis", { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) } }, false, this.asked());
       yield* this.#leave(sub, leaving);
       // (the chain seen where it stood outside is one it left: no lock begun elsewhere to this device, which began this
       // one. A device still on the one left goes on hearing it was replaced, `#heard`.)
@@ -1381,7 +1856,7 @@ export class PersonalLock {
   /// theirs. What it read of the stations is `beginQuietly`'s to say.
   mayBeginQuietly(sub: string): boolean {
     const { host } = this.#env;
-    return host.appKeys === true && host.secureSet !== undefined && this.#loaded.has(sub) && this.#myKey === null && this.standing(sub) === "none";
+    return host.appKeys === true && host.secureSet !== undefined && this.#loaded.has(sub) && this.#myKey === null && this.#prereg.get(sub)?.claimed !== true && !this.#tofuWal.has(sub) && this.standing(sub) === "none";
   }
 
   /// The person's lock begun here with no one asked, where the caller found this device the one to (views/lock.ts
@@ -1435,13 +1910,13 @@ export class PersonalLock {
       if (read._tag === "Failure" && standing === "none") return yield* Effect.fail(read.failure);
       if (standing === "outside") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       if (standing === "replaced") return yield* Effect.fail(new CoreError("personal_replaced", t("core-misc.personal.replaced")));
-      const seed = standing === "none" ? yield* this.begin(sub, reason) : yield* this.#unseal(reason);
+      const seed = standing === "none" ? yield* this.begin(sub, reason) : yield* this.#unseal(sub, reason);
       const within = this.asked();
       yield* this.#signAgain(sub, seed, within);
       yield* this.#restate(sub, seed, within);
       yield* this.#addApproved(sub, seed, within);
       const whole: GrantBody = { v: 1, sub, ...body };
-      return { body: whole, sig: { key: this.#myKey!, sig: hex(ed25519.sign(grantBytes(whole), seed)) } };
+      return { body: whole, sig: { key: this.#keyOf(sub)!, sig: hex(ed25519.sign(grantBytes(whole), seed)) } };
     });
   }
 
@@ -1455,13 +1930,13 @@ export class PersonalLock {
       // (a rig pinned its person's lock as it was added: with none known here, this device is not on the one it pinned)
       if (standing === "none" || standing === "outside") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       if (standing === "replaced") return yield* Effect.fail(new CoreError("personal_replaced", t("core-misc.personal.replaced")));
-      const seed = yield* this.#unseal(reason);
+      const seed = yield* this.#unseal(sub, reason);
       // (as `signGrant`: with the seed in hand, the lock put right first; the rig is given the chain after, rigs.ts)
       const after = this.asked();
       yield* this.#signAgain(sub, seed, after);
       yield* this.#restate(sub, seed, after);
       yield* this.#addApproved(sub, seed, after);
-      return { body, sig: { key: this.#myKey!, sig: hex(ed25519.sign(rigBytes(kind, body, sha256), seed)) } };
+      return { body, sig: { key: this.#keyOf(sub)!, sig: hex(ed25519.sign(rigBytes(kind, body, sha256), seed)) } };
     });
   }
 
@@ -1469,14 +1944,15 @@ export class PersonalLock {
   signGrants(sub: string, bodies: Omit<GrantBody, "v" | "sub">[], reason: string): Effect.Effect<SignedGrant[], CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
-      const seed = yield* this.#unseal(reason);
+      const seed = yield* this.#unseal(sub, reason);
       const within = this.asked();
       yield* this.#signAgain(sub, seed, within);
       yield* this.#restate(sub, seed, within);
       yield* this.#addApproved(sub, seed, within);
+      const myKey = this.#keyOf(sub)!;
       return bodies.map((body) => {
         const whole: GrantBody = { v: 1, sub, ...body };
-        return { body: whole, sig: { key: this.#myKey!, sig: hex(ed25519.sign(grantBytes(whole), seed)) } };
+        return { body: whole, sig: { key: myKey, sig: hex(ed25519.sign(grantBytes(whole), seed)) } };
       });
     });
   }
@@ -1490,14 +1966,15 @@ export class PersonalLock {
       if (standing === "replaced") return yield* Effect.fail(new CoreError("personal_replaced", t("core-misc.personal.replaced")));
       if (standing !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       if (bodies.length === 0) return [];
-      const seed = yield* this.#unseal(reason);
+      const seed = yield* this.#unseal(sub, reason);
       const within = this.asked();
       yield* this.#signAgain(sub, seed, within);
       yield* this.#restate(sub, seed, within);
       yield* this.#addApproved(sub, seed, within);
+      const myKey = this.#keyOf(sub)!;
       return bodies.map((body) => {
         const whole: RevokeBody = { v: 1, sub, ...body };
-        return { body: whole, sig: { key: this.#myKey!, sig: hex(ed25519.sign(revokeBytes(whole), seed)) } };
+        return { body: whole, sig: { key: myKey, sig: hex(ed25519.sign(revokeBytes(whole), seed)) } };
       });
     });
   }
@@ -1538,7 +2015,7 @@ export class PersonalLock {
         }
       }
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
-      return yield* this.#unsealWith(reason, extraKeys);
+      return yield* this.#unsealWith(sub, reason, extraKeys);
     });
   }
 
@@ -1549,7 +2026,7 @@ export class PersonalLock {
 
   /// A new device let in here, face to face, signed with `seed` (else the person is asked now): the whole lock then, for
   /// it to pin. `device.sign_key`, the key it signs workspaces' locks with as its hello said, goes into its entry.
-  addDevice(sub: string, device: Device, reason: string, seed: Uint8Array | null = null): Effect.Effect<Entry[], CoreError> {
+  addDevice(sub: string, device: Device, reason: string, seed: Uint8Array | null = null, supersedeSameId = false): Effect.Effect<Entry[], CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (!this.#mayAct(sub)) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       const signed = seed ?? (yield* this.seedFor(sub, reason));
@@ -1559,34 +2036,175 @@ export class PersonalLock {
       yield* this.#signAgain(sub, signed, within);
       yield* this.#restate(sub, signed, within);
       const { key, id, label, sign_key } = device;
+      const myKey = this.#keyOf(sub);
+      const stale = supersedeSameId
+        ? [...(this.chain(sub)?.devices.values() ?? [])].filter((d) => d.id === id && d.key !== key && d.key !== myKey).map((d) => d.key)
+        : [];
       // (a key not of the form is not written: nothing would read it, `signKeys`)
       const pending = yield* this.#append(sub, signed, "device", { key, id, label, ...(sign_key !== undefined && SIGN_KEY.test(sign_key) ? { sign_key } : {}) }, false, within);
+      const queuedEntries: Entry[] = [];
+      if (pending !== null) queuedEntries.push(pending.entry);
+      // Multi-key same-id hygiene: when face-to-face pairing (`supersedeSameId`) adds a new key for a device id that
+      // already stood on the chain under an earlier key (e.g. a TOFU pre-reg key), queue persistent `device.remove` for
+      // every superseded key even if stations are currently offline (`pending !== null`).
+      for (const oldKey of stale) {
+        const remPending = yield* this.#append(sub, signed, "device.remove", { key: oldKey }, false, within);
+        if (remPending !== null) queuedEntries.push(remPending.entry);
+      }
       const pinned = this.#pinned.get(sub) ?? [];
-      if (pending === null) {
+      if (queuedEntries.length === 0) {
         yield* this.#addApproved(sub, signed, within);
         return this.#pinned.get(sub) ?? [];
       }
-      // Pending (no station of theirs up): the new device is given the chain with its entry on, which it pins and brings
-      // to the stations itself as one is next up (it goes on from what they keep, signed by a device on the lock), as
-      // this device does (`#deliver`). Given the chain without it, it was told it was not let in, face to face.
-      const e = pending.entry;
-      return e.seq === pinned.length && e.prev === (pinned.length === 0 ? null : entryHash(pinned[pinned.length - 1]!)) ? [...pinned, e] : pinned;
+      // Pending (no station of theirs up): the new device is given the chain with its newly signed entries appended in order.
+      const out = [...pinned];
+      for (const e of queuedEntries) {
+        const prev = out.length === 0 ? null : entryHash(out[out.length - 1]!);
+        if (e.seq === out.length && e.prev === prev) out.push(e);
+      }
+      return out;
     });
   }
 
   /// A device taken off: null, or, no station of theirs up, `{pending}`, its row (as the topic shows it).
+  /// When a device has sibling keys sharing the same base id (e.g. TOFU pre-reg + main key), checks pending capacity
+  /// and signs/enqueues/commits the entire removal batch atomically inside one `#turn(sub)` critical section.
   removeDevice(sub: string, key: string, reason: string): Effect.Effect<{ pending: PendingRow } | null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
-      const seed = yield* this.#unseal(reason);
+      const myKey = this.#keyOf(sub);
+      const targetId = this.chain(sub)?.devices.get(key)?.id ?? null;
+      const seed = yield* this.#unseal(sub, reason);
       const within = this.asked();
       // (not said again where it takes itself off, nor what it lost signed again)
-      if (key !== this.#myKey) yield* this.#signAgain(sub, seed, within);
-      if (key !== this.#myKey) yield* this.#restate(sub, seed, within);
-      const pending = yield* this.#append(sub, seed, "device.remove", { key }, false, within);
-      if (key !== this.#myKey && pending === null) yield* this.#addApproved(sub, seed, within);
+      if (key !== myKey) yield* this.#signAgain(sub, seed, within);
+      if (key !== myKey) yield* this.#restate(sub, seed, within);
+      const firstPending = yield* Effect.flatMap(
+        this.#turn(sub).withPermits(1)(this.#removeDeviceBatchInTurn(sub, seed, key, myKey, targetId, within)),
+        (rest) => rest,
+      );
+      if (key !== myKey && firstPending === null) {
+        yield* this.#addApproved(sub, seed, within);
+      }
       this.#env.told?.(sub, this.#pinned.get(sub) ?? []);
-      return pending === null ? null : { pending: pendingRow(pending, this.#env.stations?.names?.(sub) ?? []) };
+      return firstPending === null ? null : { pending: pendingRow(firstPending, this.#env.stations?.names?.(sub) ?? []) };
+    });
+  }
+
+  /// Inside `#turn(sub)`: atomically resolves all active keys sharing `targetId`, verifies pending capacity,
+  /// and signs/commits/enqueues all `device.remove` entries together so multi-key revocation never splits mid-batch.
+  #removeDeviceBatchInTurn(
+    sub: string,
+    seed: Uint8Array,
+    primaryKey: string,
+    myKey: string | null,
+    targetId: string | null,
+    within: Asked | undefined,
+    tries = 0,
+  ): Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const pinned = this.#pinned.get(sub) ?? [];
+      if (pinned.length === 0) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
+      const currentChain = checkChain(pinned, sub);
+      const siblingKeys = primaryKey !== myKey && targetId !== null
+        ? [...(currentChain?.devices.values() ?? [])].filter((d) => d.id === targetId && d.key !== primaryKey && d.key !== myKey).map((d) => d.key)
+        : [];
+      const keysToRemove = [primaryKey, ...siblingKeys];
+      const waitingNow = (this.#pending.get(sub) ?? []).filter((x) => x.state === "waiting");
+      const existing = keysToRemove
+        .map((k) => waitingNow.find((x) => repeats(x, "device.remove", { key: k })))
+        .filter((x): x is Pending => x !== undefined);
+      const toSign = keysToRemove.filter((k) => !waitingNow.some((x) => repeats(x, "device.remove", { key: k })));
+      if (toSign.length === 0) return Effect.succeed(existing[0] ?? null);
+      if (waitingNow.length + toSign.length > PENDING_MOST) {
+        return yield* Effect.fail(new CoreError("lock_pending_full", pastBound(this.#env.stations?.names?.(sub) ?? [])));
+      }
+      if (toSign.length === 1 && existing.length === 0) {
+        return yield* this.#signHere(sub, seed, "device.remove", { key: toSign[0]! }, false, within, 0, null);
+      }
+      return yield* this.#signBatchHere(
+        sub,
+        seed,
+        toSign.map((remKey) => ({ kind: "device.remove" as const, body: { key: remKey } })),
+        myKey,
+        existing[0] ?? null,
+        within,
+        tries,
+        () => this.#removeDeviceBatchInTurn(sub, seed, primaryKey, myKey, targetId, within, tries + 1),
+      );
+    });
+  }
+
+  /// Unified multi-entry signing & delivery helper inside `#turn(sub)` (used solely for atomic sibling `device.remove`
+  /// batches): shares `#entry`, `checkChain`, station `bring` + refusal retry, cloud mirror, `#tookAll`, and durable
+  /// `#putPendingDurable` (persisting the full batch to disk BEFORE returning `Pending` when stations are offline).
+  #signBatchHere(
+    sub: string,
+    seed: Uint8Array,
+    ops: readonly { kind: "device.remove"; body: { key: string } }[],
+    myKey: string | null,
+    existingFirst: Pending | null,
+    within: Asked | undefined,
+    tries: number,
+    retryInTurn: () => Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError>,
+  ): Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const pinned = this.#pinned.get(sub) ?? [];
+      const after = [...pinned, ...this.#pendingTail(sub)];
+      const signingKey = this.#keyOf(sub) ?? this.#myKey!;
+      let chain = after;
+      const entries: Entry[] = [];
+      for (const op of ops) {
+        const e = this.#entry(sub, seed, signingKey, op.kind, op.body, chain);
+        entries.push(e);
+        chain = [...chain, e];
+      }
+      if (checkChain(chain, sub) === null) return yield* Effect.fail(new CoreError("lock_invalid", t("core-misc.lock.chainInvalid")));
+      const toCloud = this.#env.cloud(sub, "POST", PATH, { entries });
+      const cloudTakes = Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
+      const brought = this.#env.stations ? yield* Effect.result(this.#env.stations.bring(sub, chain, within)) : null;
+      if (brought !== null && brought._tag === "Failure") {
+        if (brought.failure.code !== "lock_refused") return yield* Effect.fail(brought.failure);
+        for (const e of entries) this.#handled.add(hashOf(e));
+        yield* Effect.ignore(this.refresh(sub), { log: "Unhandled", message: "personal lock read after batch removal refusal" });
+        const now = this.#pinned.get(sub) ?? [];
+        const moved = now.length !== pinned.length || (now.length > 0 && entryHash(now[now.length - 1]!) !== entryHash(pinned[pinned.length - 1]!));
+        if (moved && tries < AGAIN_MOST) {
+          return yield* retryInTurn();
+        }
+        return yield* Effect.fail(brought.failure);
+      }
+      const taken = brought === null ? null : brought.success;
+      if (typeof taken === "number" && taken > 0) {
+        this.#env.runner.fork(Effect.ignore(toCloud));
+        yield* this.#tookAll(sub, chain);
+        return Effect.succeed(null);
+      }
+      if (taken === null) {
+        const inTime = within === undefined ? cloudTakes : Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent())));
+        return Effect.andThen(inTime, Effect.as(this.#turn(sub).withPermits(1)(this.#tookAll(sub, chain)), null));
+      }
+      // Stations unreachable/timed out: durably persist ALL sibling removals in ONE write BEFORE returning `Pending`.
+      const items = [...(this.#pending.get(sub) ?? [])];
+      const shown = within !== undefined;
+      let firstMade: Pending | null = existingFirst;
+      const nowMs = this.#env.host.nowMs();
+      const lastSaid = this.#lastSaid(sub);
+      for (const e of entries) {
+        const id = entryHash(e);
+        const remKey = (e.body as J)?.key as string;
+        const label = [...lastSaid.values()].find((d) => d.device.key === remKey)?.device.label;
+        const name = typeof label === "string" && label !== "" ? label : t("web-pages.security.appDevice");
+        const act = !shown || remKey === myKey ? null : ("removeDevice" as const);
+        const made: Pending = { id, entry: e, act, name, at: nowMs, state: "waiting" };
+        items.push(made);
+        if (firstMade === null) firstMade = made;
+      }
+      yield* this.#putPendingDurable(sub, items);
+      if (typeof taken === "object") {
+        this.#env.runner.fork(Effect.ignore(Effect.flatMap(taken.later, (n) => (n !== null && n > 0 ? this.#turn(sub).withPermits(1)(this.#tookAll(sub, chain)) : Effect.void))));
+      }
+      return Effect.succeed(firstMade);
     });
   }
 
@@ -1649,7 +2267,7 @@ export class PersonalLock {
   say(sub: string, ws: string, make: Statements, reason: string): Effect.Effect<{ pending: PendingRow } | null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
-      const seed = yield* this.#unseal(reason);
+      const seed = yield* this.#unseal(sub, reason);
       const within = this.asked();
       yield* this.#signAgain(sub, seed, within);
       yield* this.#restate(sub, seed, within);
@@ -1679,10 +2297,11 @@ export class PersonalLock {
       if (made instanceof CoreError) return yield* Effect.fail(made);
       const root = entryHash(pinned[0]!);
       let chain = after;
+      const myKey = this.#keyOf(sub)!;
       // (what goes with them, before them: shown as nothing of its own)
       const also: Entry[] = [];
       for (const x of made.also ?? []) {
-        const e = this.#entry(sub, seed, this.#myKey!, x.kind, x.body, chain);
+        const e = this.#entry(sub, seed, myKey, x.kind, x.body, chain);
         also.push(e);
         chain = [...chain, e];
       }
@@ -1691,7 +2310,7 @@ export class PersonalLock {
         // (its commitment: the workspace's tag in this log, the body's hash, rules/src/lock/body.mbt)
         const h: string = rules.body_hash_js(b, crypto);
         if (h.startsWith("!")) return yield* Effect.fail(new CoreError("lock_invalid", h.slice(1)));
-        const e = this.#entry(sub, seed, this.#myKey!, "ws", { t: rules.ws_tag_js(ws, root, crypto) as string, h }, chain);
+        const e = this.#entry(sub, seed, myKey, "ws", { t: rules.ws_tag_js(ws, root, crypto) as string, h }, chain);
         entries.push(e);
         chain = [...chain, e];
       }
@@ -1764,9 +2383,13 @@ export class PersonalLock {
   joined(sub: string, entries: Entry[]): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const chain = checkChain(entries, sub);
-      if (chain === null || this.#myKey === null || !chain.devices.has(this.#myKey)) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
+      const slot = this.#prereg.get(sub);
+      const claimedKey = slot?.claimed === true ? slot.key : null;
+      const hasMine = chain !== null && ((this.#myKey !== null && chain.devices.has(this.#myKey)) || (claimedKey !== null && chain.devices.has(claimedKey)));
+      if (!hasMine) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
       yield* this.#pin(sub, entries);
       this.#seen.delete(sub);
+      this.#candidates.delete(sub);
       this.#env.changed();
     });
   }
@@ -1782,12 +2405,17 @@ export class PersonalLock {
   recoverJoined(sub: string, trustedRoots: ReadonlySet<string>, within?: Asked): Effect.Effect<Entry[] | null, CoreError> {
     const env = this.#env;
     return Effect.gen({ self: this }, function* () {
-      if (trustedRoots.size === 0 || this.#myKey === null) return null;
+      const slot = this.#prereg.get(sub);
+      const claimedKey = slot?.claimed === true ? slot.key : null;
+      if (trustedRoots.size === 0 || (this.#myKey === null && claimedKey === null)) return null;
       const id = yield* env.device();
-      const key = this.#myKey;
       const verified = (entries: readonly Entry[] | undefined): Entry[] | null => {
         if (entries === undefined || entries.length === 0 || !trustedRoots.has(entryHash(entries[0]!))) return null;
-        return checkChain(entries, sub)?.devices.get(key)?.id === id ? [...entries] : null;
+        const c = checkChain(entries, sub);
+        if (c === null) return null;
+        const okMain = this.#myKey !== null && c.devices.get(this.#myKey)?.id === id;
+        const okClaimed = claimedKey !== null && c.devices.get(claimedKey)?.id === id;
+        return okMain || okClaimed ? [...entries] : null;
       };
       const bounded = <A>(work: Effect.Effect<A>): Effect.Effect<A | undefined> => (within === undefined ? work : within.wait(work));
       yield* bounded(Effect.ignore(this.refresh(sub, undefined, within), { log: "Unhandled", message: "pairing personal lock read" }));
@@ -1803,22 +2431,44 @@ export class PersonalLock {
   }
 
   /// A lock the person says they began anew elsewhere: this device leaves the one pinned, and joins it or begins again.
+  /// Durably retires any active `TofuWal` (`cleanup_pending` persisted on disk BEFORE clearing `keptAs`) so a crash or
+  /// storage delete failure can never leave an active unpinned WAL on disk that `#heard` would silently re-pin on reboot.
   forget(sub: string, reason: string): Effect.Effect<null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (this.#env.host.secureAsk) yield* Effect.catch(this.#env.host.secureAsk(reason), (e) => (e.message === "no_device_lock" ? Effect.void : Effect.fail(CoreError.refused(e, "lock_refused"))));
-      this.#pinned.delete(sub);
-      this.#aside.delete(sub);
-      yield* Effect.mapError(this.#write(keptAs(sub), null), asCoreError);
-      yield* Effect.ignore(this.#write(asideAs(sub), null));
-      this.#env.changed();
+      // Serialize WAL retirement + pin/storage wipe under `#recoveryLock(sub)` so a late `beginBatch` receipt can
+      // never interleave `#tookAll` / `#pin` after `forget()` clears `#pinned` and retires the WAL.
+      yield* this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+        yield* this.#retireTofuWalDurableUnlocked(sub);
+        this.#pinned.delete(sub);
+        this.#aside.delete(sub);
+        // Clear any claimed TOFU pre-registration binding so `#heard` can never silently re-pin the forgotten lock
+        // or an adversary root carrying this device's old pre-registration public key.
+        this.#prereg.delete(sub);
+        this.#candidates.delete(sub);
+        this.#clearCandidateCache(sub);
+        yield* Effect.mapError(this.#write(keptAs(sub), null), asCoreError);
+        yield* Effect.ignore(this.#write(asideAs(sub), null));
+        yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
+        this.#env.changed();
+      }));
       return null;
     });
   }
 
   /// All this person's devices lost but this one or a new one: a new lock, in the place of the one the cloud has. The
   /// devices that pinned that one do not follow it by themselves (`replaced`).
+  /// Only clears an existing TOFU pre-registration binding/WAL AFTER `this.begin` succeeds, so cancelling the
+  /// biometric prompt leaves a TOFU-joined device intact as `member`.
   restart(sub: string, reason: string): Effect.Effect<null, CoreError> {
-    return Effect.map(this.begin(sub, reason), () => null);
+    return Effect.gen({ self: this }, function* () {
+      yield* this.begin(sub, reason);
+      this.#prereg.delete(sub);
+      yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
+      yield* this.retireTofuWal(sub);
+      this.#env.changed();
+      return null;
+    });
   }
 
   /// The accounts here this device is not on the lock of, of those signed in (`subs`), one asked first.
@@ -1829,7 +2479,8 @@ export class PersonalLock {
   /// Who may let this device in: the devices on the lock the cloud has, as it says.
   approvers(sub: string): Device[] {
     const entries = this.#seen.get(sub) ?? this.#pinned.get(sub) ?? [];
-    return [...(checkChain(entries, sub)?.devices.values() ?? [])].filter((d) => d.key !== this.#myKey);
+    const myKey = this.#keyOf(sub);
+    return [...(checkChain(entries, sub)?.devices.values() ?? [])].filter((d) => d.key !== myKey);
   }
 
   /// An act's statements left pending (`say`'s `{pending}`, its `id`) whose part past the lock then failed (the cloud's
@@ -1863,8 +2514,930 @@ export class PersonalLock {
     return [...(this.#pinned.get(sub) ?? []), ...this.#pendingTail(sub)];
   }
 
-  keyId(): string | null {
-    return this.#myKey;
+  keyId(sub?: string): string | null {
+    return sub !== undefined ? this.#keyOf(sub) : this.#myKey;
+  }
+
+  // ── First-time personal vault TOFU (per-account pre-registration, batch genesis WAL, B-side confirmation) ──
+
+  #preregLock(sub: string): ReturnType<typeof Semaphore.makeUnsafe> {
+    let lock = this.#preregLocks.get(sub);
+    if (lock === undefined) this.#preregLocks.set(sub, (lock = Semaphore.makeUnsafe(1)));
+    return lock;
+  }
+
+  /// Current per-account pre-registration metadata (unclaimed or claimed), read without asking the user.
+  preRegMeta(sub: string): PreRegMeta | null {
+    return this.#prereg.get(sub) ?? null;
+  }
+
+  /// Lazily generate (once per account) an isolated per-account pre-registration Ed25519 key in secure storage
+  /// (`personal-prereg-<hex(sub)>`) without touching global `KEY`/`#myKey` or `mayBeginQuietly`.
+  ensurePreReg(sub: string): Effect.Effect<PreRegMeta | null, CoreError> {
+    return this.#preregLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const { host } = this.#env;
+      if (!host.appKeys || !host.secureSet) return null;
+      if (!this.#loaded.has(sub) || this.standing(sub) !== "none") return null;
+      const base = yield* this.#env.device();
+      const existing = this.#prereg.get(sub);
+      if (existing !== undefined && existing.claimed === true) return null;
+      if (existing !== undefined && existing.base === base) return existing;
+      const seed = new Uint8Array(32);
+      host.randomBytes(seed);
+      const key = `ed25519:${hex(ed25519.getPublicKey(seed))}`;
+      const key_sig = signTofuKeyPop(seed, { sub, base, key });
+      yield* Effect.mapError(host.secureSet(preregSecretAs(sub), seed, { user: true }), (e) => CoreError.refused(e, "personal_no_key"));
+      seed.fill(0);
+      const meta: PreRegMeta = { v: 1, sub, base, key, key_sig };
+      yield* Effect.mapError(this.#write(preregMetaAs(sub), utf8(JSON.stringify(meta))), asCoreError);
+      this.#prereg.set(sub, meta);
+      this.#env.changed();
+      return meta;
+    }));
+  }
+
+  /// Remove an UNCLAIMED per-account pre-registration slot (e.g. on account sign-out). Never deletes a claimed key.
+  clearUnclaimedPreReg(sub: string): Effect.Effect<void> {
+    return this.#preregLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const slot = this.#prereg.get(sub);
+      if (slot === undefined || slot.claimed === true) return;
+      this.#prereg.delete(sub);
+      yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
+      if (this.#env.host.secureDelete) yield* Effect.ignore(this.#env.host.secureDelete(preregSecretAs(sub)));
+      this.#env.changed();
+    }));
+  }
+
+  /// Reset an unclaimed pre-registration slot whose sealed key was invalidated by the OS keystore.
+  resetInvalidPreReg(sub: string): Effect.Effect<void> {
+    return this.clearUnclaimedPreReg(sub);
+  }
+
+  /// Deterministic 80-bit Lock Verification Code (`XXXX-XXXX-XXXX-XXXX`) for `sub`'s pinned personal lock root,
+  /// displayed on the initiating device so a TOFU-enrolled device B can verify the root before pinning.
+  lockRootCode(sub: string): string | null {
+    const pinned = this.#pinned.get(sub);
+    if (!pinned || pinned.length === 0) return null;
+    const g = pinned[0]!;
+    const dev = g.kind === "genesis" ? (g.body as J)?.device : null;
+    if (typeof dev?.id !== "string" || typeof dev?.key !== "string" || typeof dev?.sign_key !== "string") return null;
+    if (!SIGN_KEY.test(dev.key) || !SIGN_KEY.test(dev.sign_key)) return null;
+    return tofuLockCode({ sub, root: entryHash(g), base: dev.id, key: dev.key, sign_key: dev.sign_key });
+  }
+
+  #validTofuCandidateFrom(sub: string, chain: Entry[], slot: PreRegMeta): (Omit<TofuCandidate, "allStationsAnswered" | "multipleCandidates"> & { chain: Entry[] }) | null {
+    if (chain.length < 2 || this.#isLeft(sub, chain)) return null;
+    const g = chain[0]!;
+    const genesis = entryHash(g);
+    if (this.#rejectedTofu.get(sub)?.has(genesis)) return null;
+    const head = entryHash(chain[chain.length - 1]!);
+    const cacheKey = `${sub}|${genesis}|${head}|${slot.key}|${slot.base}`;
+    const cached = this.#candidateCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const store = (val: (Omit<TofuCandidate, "allStationsAnswered" | "multipleCandidates"> & { chain: Entry[] }) | null) => {
+      if (this.#candidateCache.size >= CANDIDATE_CACHE_MAX) {
+        const oldest = this.#candidateCache.keys().next().value;
+        if (oldest !== undefined) this.#candidateCache.delete(oldest);
+      }
+      this.#candidateCache.set(cacheKey, val);
+      return val;
+    };
+    const folded = checkChain(chain, sub);
+    if (folded === null) return store(null);
+    const mine = folded.devices.get(slot.key);
+    if (mine === undefined || mine.id !== slot.base) return store(null);
+    const dev = g.kind === "genesis" ? (g.body as J)?.device : null;
+    if (typeof dev?.id !== "string" || typeof dev?.key !== "string" || typeof dev?.sign_key !== "string") return store(null);
+    if (!SIGN_KEY.test(dev.key) || !SIGN_KEY.test(dev.sign_key)) return store(null);
+    if (!verifyTofuGenesisBaseSig({ sub, base: dev.id, key: dev.key, sign_key: dev.sign_key, base_sig: dev.base_sig })) return store(null);
+    const lockCode = tofuLockCode({ sub, root: genesis, base: dev.id, key: dev.key, sign_key: dev.sign_key });
+    const lockCodeDigest = tofuLockCodeDigest({ sub, root: genesis, base: dev.id, key: dev.key, sign_key: dev.sign_key });
+    return store({
+      genesis,
+      head,
+      chainLength: chain.length,
+      initiatorBase: dev.id,
+      initiatorLabel: typeof dev.label === "string" ? dev.label : "",
+      initiatorKey: dev.key,
+      initiatorSignKey: dev.sign_key,
+      lockCode,
+      lockCodeDigest,
+      chain,
+    });
+  }
+
+  #collectTofuCandidates(sub: string, slot: PreRegMeta): (Omit<TofuCandidate, "allStationsAnswered" | "multipleCandidates"> & { chain: Entry[] })[] {
+    const raw: Entry[][] = [...(this.#candidates.get(sub) ?? [])];
+    const seen = this.#seen.get(sub);
+    if (seen !== undefined && seen.length > 0) raw.push(seen);
+    // Merge same-root branches using rules fork choice (`personRules`) BEFORE validating, so a revocation branch
+    // always beats an earlier pre-removal branch regardless of length.
+    const mergedByRoot = new Map<string, Entry[]>();
+    for (const c of raw) {
+      if (c.length === 0 || this.#isLeft(sub, c) || checkChain(c, sub) === null) continue;
+      const g = entryHash(c[0]!);
+      if (this.#rejectedTofu.get(sub)?.has(g)) continue;
+      const cur = mergedByRoot.get(g);
+      mergedByRoot.set(g, cur === undefined ? c : this.#mergeSameRoot(sub, g, cur, c));
+    }
+    const out: (Omit<TofuCandidate, "allStationsAnswered" | "multipleCandidates"> & { chain: Entry[] })[] = [];
+    for (const c of mergedByRoot.values()) {
+      const parsed = this.#validTofuCandidateFrom(sub, c, slot);
+      if (parsed !== null) out.push(parsed);
+    }
+    return out.sort((a, b) => (b.chain[0]!.at - a.chain[0]!.at) || (a.genesis < b.genesis ? -1 : 1));
+  }
+
+  /// Pending TOFU personal lock candidate waiting for explicit user confirmation on this device (when `standing` is
+  /// `"outside"` and an unclaimed pre-reg slot is active on a valid `base_sig`-verified chain).
+  tofuCandidate(sub: string): TofuCandidate | null {
+    if (!this.#loaded.has(sub) || this.standing(sub) !== "outside") return null;
+    const slot = this.#prereg.get(sub);
+    if (slot === undefined || slot.claimed === true) return null;
+    const valid = this.#collectTofuCandidates(sub, slot);
+    if (valid.length === 0) return null;
+    const first = valid[0]!;
+    return {
+      genesis: first.genesis,
+      head: first.head,
+      chainLength: first.chainLength,
+      initiatorBase: first.initiatorBase,
+      initiatorLabel: first.initiatorLabel,
+      initiatorKey: first.initiatorKey,
+      initiatorSignKey: first.initiatorSignKey,
+      lockCode: first.lockCode,
+      lockCodeDigest: first.lockCodeDigest,
+      allStationsAnswered: this.#freshAnswered.get(sub) === true,
+      multipleCandidates: valid.length > 1,
+    };
+  }
+
+  /// Explicitly adopt and pin a TOFU candidate personal lock on Device B after fresh re-read, exact root/head/digest
+  /// verification (re-checked AFTER biometric unseal to close TOCTOU against concurrent revocation/rejectTofu/auth-change),
+  /// and a single biometric unseal of `[preregSecretAs(sub), ...extraKeys]`.
+  acceptTofu(
+    sub: string,
+    opts: { genesis: string; head: string; lockCodeDigest: string; reason: string; extraKeys?: readonly string[]; validate?: () => boolean },
+  ): Effect.Effect<{ chain: Entry[]; extra: (Uint8Array | null)[] }, CoreError> {
+    return this.#turn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const checkReady = (): Effect.Effect<{ slot: PreRegMeta; cand: Omit<TofuCandidate, "allStationsAnswered" | "multipleCandidates"> & { chain: Entry[] } }, CoreError> =>
+        Effect.gen({ self: this }, function* () {
+          if (opts.validate?.() === false) {
+            return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
+          }
+          if ((this.#pinned.get(sub)?.length ?? 0) > 0) {
+            return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+          }
+          const slot = this.#prereg.get(sub);
+          if (slot === undefined || slot.claimed === true) {
+            return yield* Effect.fail(new CoreError("tofu_no_slot", t("core-misc.personal.noKey"), 409));
+          }
+          if (this.#rejectedTofu.get(sub)?.has(opts.genesis)) {
+            return yield* Effect.fail(new CoreError("tofu_no_candidate", t("core-misc.personal.outside"), 409));
+          }
+          const valid = this.#collectTofuCandidates(sub, slot);
+          if (valid.length === 0) {
+            return yield* Effect.fail(new CoreError("tofu_no_candidate", t("core-misc.personal.outside"), 409));
+          }
+          if (valid.length > 1) {
+            return yield* Effect.fail(new CoreError("tofu_multiple_candidates", t("core-misc.personal.replaced"), 409));
+          }
+          const cand = valid[0]!;
+          if (cand.genesis !== opts.genesis || cand.lockCodeDigest !== opts.lockCodeDigest) {
+            return yield* Effect.fail(new CoreError("tofu_mismatch", t("core-misc.personal.replaced"), 409));
+          }
+          // Require exact current head (not merely an ancestor) so concurrent revocation/updates force re-review.
+          if (cand.head !== opts.head) {
+            return yield* Effect.fail(new CoreError("tofu_head_changed", t("core-misc.personal.replaced"), 409));
+          }
+          return { slot, cand };
+        });
+
+      yield* Effect.ignore(this.refresh(sub, undefined, this.asked()), { log: "Unhandled", message: "personal lock refresh before TOFU accept" });
+      yield* checkReady();
+
+      const unsealed = yield* Effect.tapError(
+        this.#unsealKeyWith(preregSecretAs(sub), opts.reason, opts.extraKeys ?? []),
+        (err) => (err.message.includes("key_invalidated") ? this.resetInvalidPreReg(sub) : Effect.void),
+      );
+      const zeroExtra = () => {
+        for (const b of unsealed.extra) b?.fill(0);
+      };
+      try {
+        // Re-check all preconditions AFTER awaiting host biometric prompt so concurrent revocation, `rejectTofu`,
+        // competing root arrival, or sign-out/auth change can NEVER slip past confirmation.
+        const post = yield* Effect.result(checkReady());
+        if (post._tag === "Failure") {
+          zeroExtra();
+          return yield* Effect.fail(post.failure);
+        }
+        const { slot, cand } = post.success;
+        const derivedKey = `ed25519:${hex(ed25519.getPublicKey(unsealed.seed))}`;
+        if (derivedKey !== slot.key) {
+          zeroExtra();
+          return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+        }
+        // Mark claimed on disk WITH the exact user-confirmed genesis/head/lockCodeDigest/chain BEFORE pinning;
+        // `#heard` & `refresh` merge `claimedChain` with station reads via `personRules` so a stale station can never
+        // roll back `claimedHead` or revive a revoked device if a crash occurs between writes.
+        const claimed: PreRegMeta = {
+          ...slot,
+          claimed: true,
+          claimedRoot: cand.genesis,
+          claimedHead: cand.head,
+          claimedCodeDigest: cand.lockCodeDigest,
+          claimedChain: cand.chain,
+        };
+        yield* Effect.mapError(this.#write(preregMetaAs(sub), utf8(JSON.stringify(claimed))), asCoreError);
+        this.#prereg.set(sub, claimed);
+        yield* this.#pin(sub, cand.chain);
+        this.#seen.delete(sub);
+        this.#candidates.delete(sub);
+        this.#clearCandidateCache(sub);
+        // If this device's workspace signing key rotated since pre-registration, restate it using the seed already in hand.
+        const signKey = this.#mySignKey();
+        const mine = this.#lastSaid(sub).get(claimed.key);
+        if (signKey !== null && mine !== undefined && mine.said?.sign_key !== signKey) {
+          const within = this.asked();
+          yield* Effect.ignore(
+            this.#signHere(sub, unsealed.seed, "device", { key: mine.device.key, id: mine.device.id, label: mine.device.label, sign_key: signKey }, true, within, 0, null),
+            { log: "Unhandled", message: "personal lock: restate sign_key after TOFU accept" },
+          );
+        }
+        this.#env.changed();
+        return { chain: this.#pinned.get(sub) ?? cand.chain, extra: unsealed.extra };
+      } finally {
+        unsealed.seed.fill(0);
+      }
+    }));
+  }
+
+  /// Explicitly reject a TOFU candidate personal lock root without deleting the pre-registration slot.
+  rejectTofu(sub: string, genesis: string): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const rej = new Set(this.#rejectedTofu.get(sub) ?? []);
+      rej.delete(genesis);
+      rej.add(genesis);
+      while (rej.size > REJECTED_TOFU_MAX) {
+        const oldest = rej.values().next().value;
+        if (oldest !== undefined) rej.delete(oldest);
+      }
+      this.#rejectedTofu.set(sub, rej);
+      yield* Effect.mapError(this.#write(rejectedTofuAs(sub), utf8(JSON.stringify([...rej]))), asCoreError);
+      const cands = (this.#candidates.get(sub) ?? []).filter((c) => c[0] !== undefined && entryHash(c[0]) !== genesis);
+      if (cands.length === 0) this.#candidates.delete(sub);
+      else this.#candidates.set(sub, cands);
+      this.#clearCandidateCache(sub);
+      this.#env.changed();
+    });
+  }
+
+  tofuWal(sub: string): TofuWal | null {
+    const w = this.#tofuWal.get(sub);
+    return w !== undefined && w.stage !== "cleanup_pending" ? w : null;
+  }
+
+  hasTofuCleanupPending(sub: string): boolean {
+    return this.#tofuWal.get(sub)?.stage === "cleanup_pending";
+  }
+
+  /// Active unconfirmed recovery-word keep record for `sub` (optionally scoped to `ws`), completely decoupled
+  /// from `TofuWal` and lock roots. Never returns `"cleanup_pending"` entries.
+  tofuRecoveryKeep(sub: string, ws?: string): TofuRecoveryKeep | null {
+    const list = this.#tofuRecoveryKeeps.get(sub);
+    if (!list) return null;
+    for (const k of list) {
+      if (k.status === "cleanup_pending") continue;
+      if (ws !== undefined && k.ws !== ws) continue;
+      return k;
+    }
+    return null;
+  }
+
+  hasTofuRecoveryCleanupPending(sub: string, ws?: string): boolean {
+    const list = this.#tofuRecoveryKeeps.get(sub);
+    if (!list) return false;
+    return list.some((k) => k.status === "cleanup_pending" && (ws === undefined || k.ws === ws));
+  }
+
+  #commitTofuRecoveryKeeps(sub: string, next: TofuRecoveryKeep[]): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* Effect.mapError(
+        this.#write(tofuRecoveryKeepAs(sub), next.length === 0 ? null : utf8(JSON.stringify(next))),
+        asCoreError,
+      );
+      if (next.length === 0) this.#tofuRecoveryKeeps.delete(sub);
+      else this.#tofuRecoveryKeeps.set(sub, next);
+      this.#env.changed();
+    });
+  }
+
+  #hasCompetingCandidate(sub: string, ownRoot: string | null): boolean {
+    const cands = this.#candidates.get(sub);
+    if (cands === undefined) return false;
+    for (const c of cands) {
+      if (c.length === 0 || this.#isLeft(sub, c)) continue;
+      if (checkChain(c, sub) === null) continue;
+      const g = entryHash(c[0]!);
+      if (ownRoot === null || g !== ownRoot) return true;
+    }
+    return false;
+  }
+
+  #hasCompetingSeen(sub: string, ownRoot: string | null): boolean {
+    const seen = this.#seen.get(sub);
+    if (seen === undefined || seen.length === 0) return false;
+    if (ownRoot === null) return true;
+    return entryHash(seen[0]!) !== ownRoot;
+  }
+
+  /// Whether a station-returned valid chain `stationChain` proves that `walChain`'s full batch was committed
+  /// (either containing `walChain`'s exact tail entry, OR strictly dominating `walChain` under `personRules`
+  /// fork-choice via a post-revocation successor on the same genesis root). A genesis-only prefix of a multi-entry
+  /// batch returns `false` so unconfirmed device authorizations cannot bypass live revocation checks.
+  #walBatchCoveredBy(sub: string, walChain: readonly Entry[], stationChain: readonly Entry[]): boolean {
+    if (walChain.length === 0 || stationChain.length === 0) return false;
+    const root = entryHash(walChain[0]!);
+    if (entryHash(stationChain[0]!) !== root) return false;
+    const walTail = entryHash(walChain[walChain.length - 1]!);
+    if (stationChain.some((e) => entryHash(e) === walTail)) return true;
+    if (!stationChain.some((e) => e.kind === "device.remove")) return false;
+    const merged = this.#mergeSameRoot(sub, root, [...stationChain], [...walChain]);
+    return merged.length === stationChain.length
+      && merged.every((e, i) => entryHash(e) === entryHash(stationChain[i]!));
+  }
+
+  #recoveryLock(sub: string) {
+    let lock = this.#recoveryLocks.get(sub);
+    if (lock === undefined) this.#recoveryLocks.set(sub, (lock = Semaphore.makeUnsafe(1)));
+    return lock;
+  }
+
+  /// Single persist-before-publish commit for `TofuWal`: writes `tofuWalAs(sub)` to disk FIRST, and updates
+  /// `#tofuWal` + notifies views ONLY after storage succeeds. A write failure never leaks an unpersisted WAL into
+  /// memory, guaranteeing that no retry can broadcast an unpersisted chain or skip durable WAL writes.
+  #commitTofuWal(sub: string, next: TofuWal): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* Effect.mapError(this.#write(tofuWalAs(sub), utf8(JSON.stringify(next))), asCoreError);
+      this.#tofuWal.set(sub, next);
+      this.#env.changed();
+    });
+  }
+
+  setTofuWalStage(
+    sub: string,
+    stage: TofuWalStage,
+    patch?: string[] | { expectedRoot?: string; chainStations?: string[]; localRecoveryPub?: string; recoverySlot?: string; plannedVaultId?: string; plannedVault?: unknown | null },
+  ): Effect.Effect<void, CoreError> {
+    return this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const cur = this.#tofuWal.get(sub);
+      // Terminal state guard: a WAL marked `cleanup_pending` (e.g. by concurrent `forget()` whose `storageDelete`
+      // failed with EIO) MUST NEVER transition back into an active stage, nor may a late caller from another root
+      // mutate a newer WAL.
+      if (cur === undefined || cur.stage === "cleanup_pending") return;
+      const fields = Array.isArray(patch) ? { chainStations: patch } : (patch ?? {});
+      if (fields.expectedRoot !== undefined && cur.root !== fields.expectedRoot) return;
+      const next: TofuWal = {
+        ...cur,
+        stage,
+        ...(fields.chainStations !== undefined ? { chainStations: fields.chainStations } : {}),
+        ...(fields.localRecoveryPub !== undefined ? { localRecoveryPub: fields.localRecoveryPub } : {}),
+        ...(fields.recoverySlot !== undefined ? { recoverySlot: fields.recoverySlot } : {}),
+        ...(fields.plannedVaultId !== undefined ? { plannedVaultId: fields.plannedVaultId } : {}),
+        ...(fields.plannedVault !== undefined && fields.plannedVault !== null ? { plannedVault: fields.plannedVault } : {}),
+      };
+      if (fields.plannedVault === null) delete next.plannedVault;
+      yield* this.#commitTofuWal(sub, next);
+    }));
+  }
+
+  /// Fail-closed persistence of TOFU WAL recovery entropy under `{ user: true }` ONLY for an incomplete TOFU setup
+  /// transaction (`prepared` / `publishing` / `chain_taken` / `cert_published`). Allocates a distinct slot if the
+  /// default `tofuRecoveryAs(sub)` slot is already occupied by an unconfirmed `TofuRecoveryKeep` for a different key.
+  saveTofuWalRecovery(sub: string, entropy: Uint8Array, pub?: string): Effect.Effect<string, CoreError> {
+    return this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const { host } = this.#env;
+      const defaultSlot = tofuRecoveryAs(sub);
+      const keeps = this.#tofuRecoveryKeeps.get(sub) ?? [];
+      const occupied = keeps.some((k) => k.recoverySlot === defaultSlot && (pub === undefined || k.localRecoveryPub !== pub));
+      const slot = occupied && pub !== undefined ? tofuRecoverySlotAs(sub, pub) : defaultSlot;
+      if (host.secureSet) {
+        yield* Effect.mapError(host.secureSet(slot, entropy, { user: true }), (e) => CoreError.refused(e, "vault_refused"));
+      }
+      return slot;
+    }));
+  }
+
+  /// Read previously sealed TOFU recovery entropy (32 bytes) behind `{ user: true, reason }` when the user explicitly
+  /// retries an interrupted TOFU setup or taps "reveal pending recovery". Never called automatically on page load.
+  loadTofuWalRecovery(sub: string, reason: string, slot?: string): Effect.Effect<Uint8Array | null, CoreError> {
+    const { host } = this.#env;
+    if (!host.secureGet) return Effect.succeed(null);
+    const key = slot ?? this.#tofuWal.get(sub)?.recoverySlot ?? tofuRecoveryAs(sub);
+    return Effect.map(
+      Effect.mapError(host.secureGet(key, { user: true, reason }), (e) => CoreError.refused(e, "vault_refused")),
+      (v) => (v !== null && v.length === 32 ? v : null),
+    );
+  }
+
+  /// Transition a verified personal-vault commit out of the in-flight `TofuWal`:
+  /// 1. Durably persist a decoupled `TofuRecoveryKeep { status: "committed" }` (NO `root`/`chain`/`certs`) FIRST.
+  /// 2. Delete `tofuWalAs(sub)` from disk and memory so `beginBatch`/`#heard` can NEVER resurrect this root after
+  ///    `forget()`, `restart()`, or `replaced`.
+  commitTofuRecovery(
+    sub: string,
+    opts: { ws: string; localRecoveryPub: string; vaultId: string; recoverySlot?: string },
+  ): Effect.Effect<void, CoreError> {
+    return this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const wal = this.#tofuWal.get(sub);
+      const slot = opts.recoverySlot ?? wal?.recoverySlot ?? tofuRecoveryAs(sub);
+      const keeps = (this.#tofuRecoveryKeeps.get(sub) ?? []).filter((k) => k.localRecoveryPub !== opts.localRecoveryPub);
+      const entry: TofuRecoveryKeep = {
+        v: 1,
+        sub,
+        ws: opts.ws,
+        localRecoveryPub: opts.localRecoveryPub,
+        status: "committed",
+        vaultId: opts.vaultId,
+        recoverySlot: slot,
+      };
+      yield* this.#commitTofuRecoveryKeeps(sub, [...keeps, entry]);
+      if (wal !== undefined) {
+        yield* Effect.mapError(this.#write(tofuWalAs(sub), null), asCoreError);
+        this.#tofuWal.delete(sub);
+        this.#env.changed();
+      }
+    }));
+  }
+
+  /// Persist an `"unverified"` `TofuRecoveryKeep` before `PUT /vault/vaults` on non-TOFU setup paths so a crash or
+  /// lost receipt after the station commits the personal vault never loses the 24 recovery words.
+  stageUnverifiedTofuRecovery(
+    sub: string,
+    opts: { ws: string; localRecoveryPub: string; vaultId: string; plannedVault: unknown; recoverySlot: string },
+  ): Effect.Effect<void, CoreError> {
+    return this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const existing = (this.#tofuRecoveryKeeps.get(sub) ?? []).filter((k) => k.localRecoveryPub !== opts.localRecoveryPub);
+      const entry: TofuRecoveryKeep = {
+        v: 1,
+        sub,
+        ws: opts.ws,
+        localRecoveryPub: opts.localRecoveryPub,
+        status: "unverified",
+        vaultId: opts.vaultId,
+        plannedVault: opts.plannedVault,
+        recoverySlot: opts.recoverySlot,
+      };
+      yield* this.#commitTofuRecoveryKeeps(sub, [...existing, entry]);
+    }));
+  }
+
+  /// Promote an `"unverified"` `TofuRecoveryKeep` to `"committed"` once live station reconciliation proves via
+  /// `openSeal` (or `self.create` response) that the vault sealed to `localRecoveryPub` actually landed.
+  promoteTofuRecoveryKeep(sub: string, localRecoveryPub: string, vaultId: string): Effect.Effect<void, CoreError> {
+    return this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const list = this.#tofuRecoveryKeeps.get(sub);
+      if (!list) return;
+      let hit = false;
+      const next: TofuRecoveryKeep[] = list.map((k) => {
+        if (k.localRecoveryPub !== localRecoveryPub || k.status !== "unverified") return k;
+        hit = true;
+        const promoted: TofuRecoveryKeep = {
+          v: 1,
+          sub: k.sub,
+          ws: k.ws,
+          localRecoveryPub: k.localRecoveryPub,
+          status: "committed",
+          vaultId,
+          recoverySlot: k.recoverySlot,
+        };
+        return promoted;
+      });
+      if (hit) yield* this.#commitTofuRecoveryKeeps(sub, next);
+    }));
+  }
+
+  /// Two-step durable cleanup for a confirmed or lost `TofuRecoveryKeep` (serialized per account via `#recoveryLock`):
+  /// 1. Mark targeted keep(s) `status: "cleanup_pending"` on disk FIRST so restarts never resurrect the card.
+  /// 2. Delete `{ user: true }` sealed recovery entropy for each targeted slot (unless still owned by another active
+  ///    record), propagating deletion errors.
+  /// 3. Re-read current `#tofuRecoveryKeeps` and remove ONLY the cleaned entries by identity so no concurrent record
+  ///    can ever be lost.
+  confirmAndClearTofuRecovery(sub: string, opts?: { ws?: string; localRecoveryPub?: string }): Effect.Effect<void, CoreError> {
+    return this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      const list = this.#tofuRecoveryKeeps.get(sub);
+      if (!list || list.length === 0) return;
+      const matches = (k: TofuRecoveryKeep): boolean => {
+        if (k.status === "cleanup_pending") return true;
+        if (opts?.localRecoveryPub !== undefined) return k.localRecoveryPub === opts.localRecoveryPub;
+        if (opts?.ws !== undefined) return k.ws === opts.ws;
+        return false;
+      };
+      // If neither `localRecoveryPub` nor `ws` is specified, only sweep already-`cleanup_pending` entries.
+      const toClean = list.filter(matches);
+      if (toClean.length === 0) return;
+      const toCleanPubs = new Set(toClean.map((k) => k.localRecoveryPub));
+      const marked = list.map((k) => (toCleanPubs.has(k.localRecoveryPub) && k.status !== "cleanup_pending" ? { ...k, status: "cleanup_pending" as const } : k));
+      if (marked.some((k, i) => k !== list[i])) {
+        yield* this.#commitTofuRecoveryKeeps(sub, marked);
+      }
+      const activeWal = this.#tofuWal.get(sub);
+      const activeWalSlot = activeWal && activeWal.stage !== "cleanup_pending" ? (activeWal.recoverySlot ?? tofuRecoveryAs(sub)) : null;
+      const remainingBeforeDelete = (this.#tofuRecoveryKeeps.get(sub) ?? []).filter((k) => !toCleanPubs.has(k.localRecoveryPub));
+      if (this.#env.host.secureDelete) {
+        const deletedSlots = new Set<string>();
+        for (const k of toClean) {
+          if (deletedSlots.has(k.recoverySlot)) continue;
+          const stillOwned = remainingBeforeDelete.some((r) => r.recoverySlot === k.recoverySlot) || activeWalSlot === k.recoverySlot;
+          if (!stillOwned) {
+            yield* Effect.mapError(this.#env.host.secureDelete(k.recoverySlot), asCoreError);
+          }
+          deletedSlots.add(k.recoverySlot);
+        }
+      }
+      const remaining = (this.#tofuRecoveryKeeps.get(sub) ?? []).filter((k) => !toCleanPubs.has(k.localRecoveryPub));
+      yield* this.#commitTofuRecoveryKeeps(sub, remaining);
+    }));
+  }
+
+  /// Best-effort sweep of `cleanup_pending` (or specified) recovery keeps; errors leave `cleanup_pending` on disk.
+  clearTofuRecovery(sub: string, opts?: { ws?: string; localRecoveryPub?: string }): Effect.Effect<void> {
+    return Effect.ignore(this.confirmAndClearTofuRecovery(sub, opts));
+  }
+
+  /// Unlocked body of `confirmAndClearTofuWal` (caller MUST hold `#recoveryLock(sub)`).
+  #confirmAndClearTofuWalUnlocked(sub: string): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const cur = this.#tofuWal.get(sub);
+      if (cur === undefined) return;
+      if (cur.stage !== "cleanup_pending") {
+        yield* this.#commitTofuWal(sub, { ...cur, stage: "cleanup_pending" });
+      }
+      const slot = cur.recoverySlot ?? tofuRecoveryAs(sub);
+      const keepOwnsSlot = (this.#tofuRecoveryKeeps.get(sub) ?? []).some((k) => k.recoverySlot === slot);
+      if (this.#env.host.secureDelete && !keepOwnsSlot) {
+        yield* Effect.mapError(this.#env.host.secureDelete(slot), asCoreError);
+      }
+      yield* Effect.mapError(this.#write(tofuWalAs(sub), null), asCoreError);
+      this.#tofuWal.delete(sub);
+      this.#env.changed();
+    });
+  }
+
+  /// Two-step durable cleanup for an aborted or obsolete in-flight `TofuWal`:
+  /// 1. Persist `stage: "cleanup_pending"` first so restarts never resume an aborted WAL.
+  /// 2. Delete `{ user: true }` sealed recovery entropy for its slot ONLY if no `TofuRecoveryKeep` owns that slot.
+  /// 3. Delete `tofuWalAs(sub)` from ordinary storage only after secure deletion succeeds, then remove from memory.
+  confirmAndClearTofuWal(sub: string): Effect.Effect<void, CoreError> {
+    return this.#recoveryLock(sub).withPermits(1)(this.#confirmAndClearTofuWalUnlocked(sub));
+  }
+
+  /// Best-effort wrapper around `confirmAndClearTofuWal` for internal abort/reconciliation paths; if deletion fails
+  /// partway, `cleanup_pending` stays durably on disk and is swept idempotently on the next `refresh`.
+  clearTofuWal(sub: string): Effect.Effect<void> {
+    return Effect.ignore(this.confirmAndClearTofuWal(sub));
+  }
+
+  /// Unlocked body of `retireTofuWalDurable` (caller MUST hold `#recoveryLock(sub)`).
+  #retireTofuWalDurableUnlocked(sub: string): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const cur = this.#tofuWal.get(sub);
+      if (cur === undefined) return;
+      if (cur.stage !== "cleanup_pending" && typeof cur.localRecoveryPub === "string" && cur.plannedVault !== undefined) {
+        const slot = cur.recoverySlot ?? tofuRecoveryAs(sub);
+        const existing = (this.#tofuRecoveryKeeps.get(sub) ?? []).filter((k) => k.localRecoveryPub !== cur.localRecoveryPub);
+        const unverified: TofuRecoveryKeep = {
+          v: 1,
+          sub,
+          ws: cur.ws,
+          localRecoveryPub: cur.localRecoveryPub,
+          status: "unverified",
+          ...(cur.plannedVaultId !== undefined ? { vaultId: cur.plannedVaultId } : {}),
+          plannedVault: cur.plannedVault,
+          recoverySlot: slot,
+        };
+        yield* this.#commitTofuRecoveryKeeps(sub, [...existing, unverified]);
+      }
+      if (cur.stage !== "cleanup_pending") {
+        yield* this.#commitTofuWal(sub, { ...cur, stage: "cleanup_pending" });
+      }
+      // Best-effort final sweep (failures leave durable `cleanup_pending` on disk, swept safely on next refresh).
+      yield* Effect.ignore(this.#confirmAndClearTofuWalUnlocked(sub));
+    });
+  }
+
+  /// Fail-closed durable WAL retirement (used BEFORE clearing `keptAs` in `forget()`):
+  /// 1. If the WAL had a signed `plannedVault` + `localRecoveryPub`, durably persist `TofuRecoveryKeep { status: "unverified" }` FIRST.
+  /// 2. Durably persist `stage: "cleanup_pending"` on `tofuWalAs(sub)` BEFORE deleting `tofuWalAs(sub)` so even if
+  ///    `storageDelete` fails or crashes, restarts never treat the WAL as active and `#heard` can NEVER re-pin the old root.
+  /// 3. Clean up `tofuWalAs(sub)` (and its `recoverySlot` ONLY when no `TofuRecoveryKeep` owns that slot).
+  retireTofuWalDurable(sub: string): Effect.Effect<void, CoreError> {
+    return this.#recoveryLock(sub).withPermits(1)(this.#retireTofuWalDurableUnlocked(sub));
+  }
+
+  /// Best-effort wrapper around `retireTofuWalDurable` for non-throwing internal paths (`#pin`, cold start, `beginBatch`).
+  retireTofuWal(sub: string): Effect.Effect<void> {
+    return Effect.ignore(this.retireTofuWalDurable(sub));
+  }
+
+  /// Atomically sign a personal lock genesis (`seq = 0`, carrying A's `base_sig`) plus `seq = 1..N` TOFU-trusted
+  /// devices in a single biometric prompt, persisted as `"prepared"` BEFORE transitioning to `"publishing"` and
+  /// broadcasting to stations (`POST /lock/person` accepts the full batch `seq = 0..N` in one request).
+  /// On resume of an unconfirmed `"prepared"`/`"publishing"` WAL, reconciles exact roots from stations first,
+  /// rejects any known competing root (`#pinned` / `#seen` / `#candidates`), enforces original workspace & capability,
+  /// and re-runs live selected-device revocation checks (`beforeResumePublish`) before any potentially first broadcast.
+  beginBatch(
+    sub: string,
+    opts: {
+      ws: string;
+      devices: readonly { id: string; key: string; label: string; sign_key: string }[];
+      certs: Record<string, unknown>;
+      selected?: readonly TofuWalSelected[];
+      reason: string;
+      beforeSign?: () => Effect.Effect<void, CoreError>;
+      beforeResumePublish?: (selected: readonly TofuWalSelected[]) => Effect.Effect<void, CoreError>;
+      isCapValid?: () => boolean;
+    },
+  ): Effect.Effect<{ chain: Entry[]; root: string; chainStations: string[]; walWs: string; certs: Record<string, unknown> }, CoreError> {
+    return this.#turn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+      if (this.#tofuWal.get(sub)?.stage === "cleanup_pending") {
+        yield* this.clearTofuWal(sub);
+      }
+      let wal = this.tofuWal(sub) ?? undefined;
+      let pinned = this.#pinned.get(sub) ?? [];
+      if (wal !== undefined) {
+        if (wal.chain.length === 0 || checkChain(wal.chain, sub) === null) {
+          yield* this.clearTofuWal(sub);
+          wal = undefined;
+        } else {
+          // Unified WAL reconciliation entry (all in-flight stages): check already-known `replaced` / competing-root
+          // evidence BEFORE `refresh` so a stale station returning `wal.root` can never clear `#seen` first, then
+          // refresh live station state and re-check (`#heard` preserves any competing root returned in the same read).
+          // On abort, `retireTofuWal` deletes `tofuWalAs(sub)` and moves any `plannedVault` to `TofuRecoveryKeep`.
+          const abortReplaced = (): Effect.Effect<never, CoreError> =>
+            Effect.gen({ self: this }, function* () {
+              yield* this.retireTofuWal(sub);
+              return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+            });
+          if (
+            this.standing(sub) === "replaced"
+            || (pinned.length > 0 && entryHash(pinned[0]!) !== wal.root)
+            || this.#hasCompetingSeen(sub, wal.root)
+            || this.#hasCompetingCandidate(sub, wal.root)
+          ) {
+            return yield* abortReplaced();
+          }
+          yield* Effect.ignore(this.refresh(sub, undefined, this.asked()));
+          wal = this.tofuWal(sub) ?? undefined;
+          pinned = this.#pinned.get(sub) ?? [];
+          if (wal === undefined) {
+            return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+          }
+          if (
+            this.standing(sub) === "replaced"
+            || (pinned.length > 0 && entryHash(pinned[0]!) !== wal.root)
+            || this.#hasCompetingSeen(sub, wal.root)
+            || this.#hasCompetingCandidate(sub, wal.root)
+          ) {
+            return yield* abortReplaced();
+          }
+          if (
+            (wal.stage === "chain_taken" || wal.stage === "cert_published")
+            && pinned.length > 0
+            && entryHash(pinned[0]!) === wal.root
+          ) {
+            // Committed batch confirmed on this device with zero competing/replaced root: use ONLY live `pinned`
+            // (preserving any post-commit revocations and never re-applying `wal.chain` or clearing `#seen`).
+            const curChain = pinned;
+            let chainStations = wal.chainStations;
+            if (wal.ws !== opts.ws && this.#env.stations?.bringBatch) {
+              const extra = yield* this.#env.stations.bringBatch(sub, curChain, this.asked());
+              if (extra.took.length > 0) {
+                chainStations = [...new Set([...chainStations, ...extra.took])];
+                yield* Effect.ignore(this.setTofuWalStage(sub, wal.stage, { chainStations }));
+              }
+            }
+            return { chain: curChain, root: wal.root, chainStations, walWs: wal.ws, certs: wal.certs };
+          }
+          // Still unconfirmed ("prepared"/"publishing", station held only an incomplete prefix, or unpinned):
+          // refuse cross-workspace broadcast, enforce capability, require live-verification targets for all added
+          // devices, and re-verify live selected-device records & tombstones before any POST /lock/person.
+          if (wal.ws !== opts.ws) {
+            return yield* Effect.fail(new CoreError("tofu_other_workspace", t("core-misc.personal.outside"), 409));
+          }
+          if (opts.isCapValid !== undefined && !opts.isCapValid()) {
+            return yield* Effect.fail(new CoreError("vault_auth_changed", t("core-misc.personal.outside"), 409));
+          }
+          const addedBases = wal.chain
+            .slice(1)
+            .filter((e) => e.kind === "device" && typeof (e.body as J)?.id === "string")
+            .map((e) => (e.body as J).id as string);
+          if (addedBases.length > 0) {
+            const selectedBases = new Set((wal.selected ?? []).map((s) => s.base));
+            if (wal.selected === undefined || addedBases.some((id) => !selectedBases.has(id))) {
+              // Unconfirmed batch carrying device authorizations without full `selected` verification targets
+              // (e.g., legacy pre-R6 `"signed"` WAL): fail closed and require fresh preview & approval.
+              yield* this.clearTofuWal(sub);
+              return yield* Effect.fail(new CoreError("tofu_snapshot_stale", t("core-misc.lock.changedMeanwhile", { what: opts.ws }), 409));
+            }
+            if (opts.beforeResumePublish !== undefined) {
+              const checked = yield* Effect.result(opts.beforeResumePublish(wal.selected));
+              if (checked._tag === "Failure") {
+                if (checked.failure.code === "tofu_snapshot_stale") {
+                  yield* this.clearTofuWal(sub);
+                }
+                return yield* Effect.fail(checked.failure);
+              }
+            }
+          }
+          if (opts.isCapValid !== undefined && !opts.isCapValid()) {
+            return yield* Effect.fail(new CoreError("vault_auth_changed", t("core-misc.personal.outside"), 409));
+          }
+          if (
+            this.standing(sub) === "replaced"
+            || (this.#pinned.get(sub)?.length ?? 0) > 0
+            || this.#hasCompetingSeen(sub, wal.root)
+            || this.#hasCompetingCandidate(sub, wal.root)
+          ) {
+            yield* this.clearTofuWal(sub);
+            return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+          }
+          if (wal.stage === "prepared") {
+            const publishingWal: TofuWal = { ...wal, stage: "publishing" };
+            yield* this.#commitTofuWal(sub, publishingWal);
+            if (
+              this.standing(sub) === "replaced"
+              || (this.#pinned.get(sub)?.length ?? 0) > 0
+              || this.#hasCompetingSeen(sub, wal.root)
+              || this.#hasCompetingCandidate(sub, wal.root)
+              || (opts.isCapValid !== undefined && !opts.isCapValid())
+            ) {
+              yield* this.clearTofuWal(sub);
+              return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+            }
+            wal = publishingWal;
+          }
+        }
+      } else if (pinned.length > 0 || this.standing(sub) !== "none" || this.#seen.has(sub) || this.#hasCompetingCandidate(sub, null)) {
+        // Refuse to fork a second genesis when a pinned lock OR a valid unpinned competing root (`outside`) already exists.
+        return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+      }
+
+      if (wal === undefined) {
+        const { id: key, seed: made } = yield* this.#madeKey(opts.reason);
+        const seed = made ?? (yield* this.#unsealKey(KEY, opts.reason));
+        try {
+          if ((this.#pinned.get(sub)?.length ?? 0) > 0 || this.standing(sub) !== "none" || this.#seen.has(sub) || this.#hasCompetingCandidate(sub, null)) {
+            return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+          }
+          if (opts.beforeSign !== undefined) yield* opts.beforeSign();
+          const base = yield* this.#env.device();
+          if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
+          const signKey = this.#mySignKey();
+          if (signKey === null) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+          const baseSig = this.#env.signBase !== undefined
+            ? yield* this.#env.signBase(tofuGenesisBaseBytes({ sub, base, key, sign_key: signKey }))
+            : null;
+          // Synchronous final guard AFTER all async checks & signatures (zero awaits before signing entries):
+          // if a competing valid root arrived on `#heard` or auth changed during `beforeSign`/`signBase`, abort cleanly.
+          if (opts.isCapValid !== undefined && !opts.isCapValid()) {
+            return yield* Effect.fail(new CoreError("vault_auth_changed", t("core-misc.personal.outside"), 409));
+          }
+          if ((this.#pinned.get(sub)?.length ?? 0) > 0 || this.standing(sub) !== "none" || this.#seen.has(sub) || this.#hasCompetingCandidate(sub, null)) {
+            return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+          }
+          const g = this.#entry(
+            sub,
+            seed,
+            key,
+            "genesis",
+            { sub, device: { key, id: base, label: this.#env.label(), sign_key: signKey, ...(baseSig !== null ? { base_sig: baseSig } : {}) } },
+            [],
+          );
+          const chain: Entry[] = [g];
+          const seenKeys = new Set<string>([key]);
+          const seenIds = new Set<string>([base]);
+          for (const d of opts.devices) {
+            if (seenKeys.has(d.key) || seenIds.has(d.id)) continue;
+            seenKeys.add(d.key);
+            seenIds.add(d.id);
+            chain.push(this.#entry(sub, seed, key, "device", { key: d.key, id: d.id, label: d.label, sign_key: d.sign_key }, chain));
+          }
+          if (checkChain(chain, sub) === null) {
+            return yield* Effect.fail(new CoreError("lock_invalid", t("core-misc.lock.chainInvalid")));
+          }
+          const root = entryHash(g);
+          const preparedWal: TofuWal = {
+            v: 1,
+            sub,
+            ws: opts.ws,
+            root,
+            chain,
+            certs: opts.certs,
+            ...(opts.selected !== undefined && opts.selected.length > 0 ? { selected: [...opts.selected] } : {}),
+            chainStations: [],
+            stage: "prepared",
+          };
+          // Persist-before-publish: disk write ("prepared") MUST succeed before `#tofuWal` publishes or any network POST runs.
+          yield* this.#commitTofuWal(sub, preparedWal);
+          // Re-verify after the storage yield BEFORE moving to "publishing" or broadcasting: if a competing root arrived
+          // during `#write`, discard the unbroadcast local WAL and abort cleanly with zero network POSTs.
+          if (
+            (this.#pinned.get(sub)?.length ?? 0) > 0
+            || this.#seen.has(sub)
+            || this.#hasCompetingCandidate(sub, root)
+            || (opts.isCapValid !== undefined && !opts.isCapValid())
+          ) {
+            yield* this.clearTofuWal(sub);
+            return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+          }
+          // Transition durably from "prepared" -> "publishing" immediately before issuing `POST /lock/person`.
+          const publishingWal: TofuWal = { ...preparedWal, stage: "publishing" };
+          yield* this.#commitTofuWal(sub, publishingWal);
+          if (
+            (this.#pinned.get(sub)?.length ?? 0) > 0
+            || this.#seen.has(sub)
+            || this.#hasCompetingCandidate(sub, root)
+            || (opts.isCapValid !== undefined && !opts.isCapValid())
+          ) {
+            yield* this.clearTofuWal(sub);
+            return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+          }
+          wal = publishingWal;
+        } finally {
+          seed.fill(0);
+        }
+      }
+
+      const within = this.asked();
+      const stations = this.#env.stations;
+      let chainStations: string[] = [];
+      let tookByStations = false;
+      if (stations?.bringBatch) {
+        const res = yield* stations.bringBatch(sub, wal.chain, within);
+        if (res.refused !== null && res.took.length === 0) {
+          yield* this.clearTofuWal(sub);
+          return yield* Effect.fail(res.refused);
+        }
+        chainStations = res.took;
+        tookByStations = res.took.length > 0;
+        if (!tookByStations && res.asked > 0) {
+          // Stations were reachable/configured but none accepted within timeout: fail cleanly while retaining WAL for safe retry.
+          return yield* Effect.fail(cloudSilent());
+        }
+      } else if (stations) {
+        const brought = yield* Effect.result(stations.bring(sub, wal.chain, within));
+        if (brought._tag === "Failure") {
+          if (brought.failure.code === "lock_refused") yield* this.clearTofuWal(sub);
+          return yield* Effect.fail(brought.failure);
+        }
+        tookByStations = typeof brought.success === "number" && brought.success > 0;
+      }
+
+      const toCloud = this.#env.cloud(sub, "POST", PATH, { entries: wal.chain });
+      if (!tookByStations) {
+        const cloudTakes = Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
+        const inTime = within === undefined ? cloudTakes : Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent())));
+        yield* inTime;
+      } else {
+        this.#env.runner.fork(Effect.ignore(toCloud));
+      }
+
+      // Atomically verify under `#recoveryLock(sub)` that this WAL transaction was NOT retired (`forget()`, root
+      // replacement, competing root, or auth change) while awaiting `bringBatch`, THEN merge via `#tookAll` and
+      // commit `stage: "chain_taken"` in the same critical section so a late receipt can NEVER re-pin a forgotten root.
+      const commitOutcome = yield* this.#recoveryLock(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
+        const curWal = this.#tofuWal.get(sub);
+        if (curWal === undefined || curWal.stage === "cleanup_pending" || curWal.root !== wal.root) {
+          return "retired" as const;
+        }
+        if (opts.isCapValid !== undefined && !opts.isCapValid()) {
+          return "auth_stale" as const;
+        }
+        if (
+          this.standing(sub) === "replaced"
+          || this.#hasCompetingSeen(sub, wal.root)
+          || this.#hasCompetingCandidate(sub, wal.root)
+        ) {
+          yield* this.#retireTofuWalDurableUnlocked(sub);
+          return "competing" as const;
+        }
+        yield* this.#tookAll(sub, wal.chain);
+        this.#seen.delete(sub);
+        this.#candidates.delete(sub);
+        this.#clearCandidateCache(sub);
+        yield* this.#commitTofuWal(sub, { ...curWal, stage: "chain_taken", chainStations });
+        return "ok" as const;
+      }));
+      if (commitOutcome === "auth_stale") {
+        return yield* Effect.fail(new CoreError("vault_auth_changed", t("core-misc.personal.outside"), 409));
+      }
+      if (commitOutcome !== "ok") {
+        return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+      }
+      this.#env.changed();
+      return { chain: this.#pinned.get(sub) ?? wal.chain, root: wal.root, chainStations, walWs: wal.ws, certs: wal.certs };
+    }));
   }
 
   /// A statement taken that did not do what the person meant (someone decided otherwise meanwhile): told as a pending
@@ -1888,10 +3461,11 @@ export class PersonalLock {
   /// What `adbShare` says of it.
   view(sub: string): J {
     const pinned = this.chain(sub);
+    const myKey = this.#keyOf(sub);
     return {
       standing: this.standing(sub),
       sub,
-      devices: [...(pinned?.devices.values() ?? [])].map((d) => ({ key: d.key, label: d.label, me: d.key === this.#myKey })),
+      devices: [...(pinned?.devices.values() ?? [])].map((d) => ({ key: d.key, label: d.label, me: d.key === myKey })),
       ...pendingFields(this.pending(sub)),
     };
   }
