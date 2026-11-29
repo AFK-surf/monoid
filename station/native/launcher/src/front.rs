@@ -126,6 +126,13 @@ struct ConfigReaders {
 /// that does not come with an update, as it is kept across them.
 pub const STREAMS: u64 = 8;
 
+/// The front program's own generation, apart from how it hands streams (`STREAMS`): raised for a fix inside the
+/// front (its shell's iroh streams, its allocator's settings) that a front kept across updates would otherwise never
+/// take up. Recorded when it starts (`state`'s `generation`; none recorded: 0), and a front from before a raise is
+/// replaced once by the launcher that takes it up (`current`), its devices dialing again. 1: `MALLOC_ARENA_MAX` for
+/// Linux fronts (#9279) and stream buffers released while idle and handles dropped as Node's socket goes (#9304).
+pub const GENERATION: u64 = 1;
+
 /// Metadata stamp of a Pion binary that failed probing or startup, so subsequent `SIGUSR2`/`renew` handovers keep
 /// the healthy fallback MB front until the Pion binary actually changes on disk or config switches away and back.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +247,8 @@ pub struct Front {
     started: Option<Instant>,
     /// How it hands Node streams (`STREAMS`).
     streams: u64,
+    /// The front's generation when it started (`GENERATION`).
+    generation: u64,
     /// Which engine actually runs this front (`"mb"` or `"pion"`).
     engine: String,
     /// Which engine was requested when this front was started or last evaluated (`"mb"` or `"pion"`).
@@ -665,6 +674,7 @@ impl Front {
             "input": self.input.as_raw_fd(),
             "socket": self.socket,
             "streams": self.streams,
+            "generation": self.generation,
             "engine": self.engine,
             "requested": self.requested,
         });
@@ -726,6 +736,7 @@ impl Front {
         Some(Front {
             pid, input: unsafe { OwnedFd::from_raw_fd(input) }, socket, pid_file, started: None,
             streams: state["streams"].as_u64().unwrap_or(1),
+            generation: state["generation"].as_u64().unwrap_or(0),
             engine,
             requested,
             spawn_source,
@@ -814,8 +825,8 @@ impl Front {
             log::warn(&format!("the front (pid {}) was started by another launcher identity: ending it so macOS can match its local network permission", self.pid));
         } else if self.streams < STREAMS {
             log::warn(&format!("the front (pid {}) hands streams as {} and this release as {STREAMS}: ending it for the release's", self.pid, self.streams));
-        } else if front_runs_without_arena_cap(self.pid) {
-            log::warn(&format!("the front (pid {}) was started without MALLOC_ARENA_MAX: ending it once so the next keeps its memory down", self.pid));
+        } else if self.generation < GENERATION {
+            log::warn(&format!("the front (pid {}) is of generation {} and this release's {GENERATION}: ending it once for the release's", self.pid, self.generation));
         } else {
             return match self.decide_transition_with(
                 app,
@@ -888,48 +899,6 @@ const ENDS_WITHIN: Duration = Duration::from_secs(1);
 /// How long a front left from before is waited for to be gone once killed.
 const ORPHAN_GONE_WITHIN: Duration = Duration::from_secs(2);
 
-/// Whether a running front on Linux was started before fronts got `MALLOC_ARENA_MAX`: its glibc arenas (one per tokio
-/// thread) hold 200-350 MiB on 8-16 core machines, so it is replaced once (its devices reconnect) rather than kept until
-/// the machine restarts. Only a process running a front's program (`stillfail-pion` or `stillfail-reader`, by
-/// `/proc/<pid>/exe`) counts, and its environment is read from `/proc/<pid>/environ`; one that cannot be read is kept.
-fn front_runs_without_arena_cap(pid: i32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let runs_front = std::fs::read_link(format!("/proc/{pid}/exe"))
-            .ok()
-            .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .is_some_and(|name| is_front_program_name(&name));
-        if !runs_front {
-            return false;
-        }
-        match std::fs::read(format!("/proc/{pid}/environ")) {
-            Ok(env) => !env_has_arena_cap(&env),
-            Err(_) => false,
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        false
-    }
-}
-
-/// Whether `/proc/<pid>/exe`'s last part names a front's program. A front kept across updates runs a binary since
-/// replaced (`app` moved to `app.old`, then deleted), which Linux shows as `<name> (deleted)`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn is_front_program_name(name: &str) -> bool {
-    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
-    name == "stillfail-pion" || name == "stillfail-reader"
-}
-
-/// Whether a NUL-separated environment sets `MALLOC_ARENA_MAX` to a value (empty counts as unset, as in
-/// `front_malloc_arena_max`).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn env_has_arena_cap(env: &[u8]) -> bool {
-    const KEY: &[u8] = b"MALLOC_ARENA_MAX=";
-    env.split(|b| *b == 0).any(|kv| kv.len() > KEY.len() && kv.starts_with(KEY))
-}
-
 /// Default glibc arena cap for the Linux mesh front when `MALLOC_ARENA_MAX` is unset or empty.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn front_malloc_arena_max(existing: Option<&std::ffi::OsStr>) -> Option<&'static str> {
@@ -992,6 +961,7 @@ fn spawn_front(
             log::info(&format!("the front listens (pid {pid}, engine {engine}, {}): {}", program.display(), socket.display()));
             Some(Front {
                 pid, input, socket, pid_file, started: Some(Instant::now()), streams,
+                generation: GENERATION,
                 engine: engine.to_string(),
                 requested: requested.to_string(),
                 spawn_source,
@@ -2214,7 +2184,7 @@ fn connect_now(socket: &Path) -> Option<std::os::unix::net::UnixStream> {
 mod engine_tests {
     use super::{
         ConfigReaders, CurrentFront, DEFAULT_BREAKER_THRESHOLD, DEFAULT_BREAKER_WINDOW_MS,
-        ENGINE_MB, ENGINE_PION, Front, FrontDecision, PION_DEFAULT_TARGETS_BY_CHANNEL,
+        ENGINE_MB, ENGINE_PION, Front, FrontDecision, GENERATION, PION_DEFAULT_TARGETS_BY_CHANNEL,
         PROBE_STDOUT_LIMIT, PionStamp, ProbeError, ResolvedProgram, STREAMS, SelectSource,
         clear_probe_timeout_backoff, current_reader_target, default_engine_for,
         infer_engine_from_args, is_default_pion_demoted, listening, mb_program_with,
@@ -2495,6 +2465,7 @@ mod engine_tests {
             pid_file: run.join("front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_MB.to_string(),
             requested: ENGINE_PION.to_string(),
             spawn_source: Some(SelectSource::Config),
@@ -2511,6 +2482,7 @@ mod engine_tests {
         assert_eq!(serialized["requested"], json!("pion"));
         assert_eq!(serialized["spawnSource"], json!("config"));
         assert_eq!(serialized["fallbackSource"], json!("config"));
+        assert_eq!(serialized["generation"], json!(GENERATION));
         let Front { input, .. } = front;
         let _leaked = input.into_raw_fd();
         let resumed = Front::resumed(&serialized).expect("resumed front");
@@ -2520,6 +2492,7 @@ mod engine_tests {
         assert_eq!(resumed.fallback_source, Some(SelectSource::Config));
         assert_eq!(resumed.fallback_pion_stamp, Some(stamp));
         assert_eq!(resumed.pid, 4242);
+        assert_eq!(resumed.generation, GENERATION);
         drop(resumed);
 
         // Old launcher state without "engine"/"requested"/"spawnSource" defaults safely to "mb" and leaves spawn_source = None (NEVER Default).
@@ -2536,6 +2509,7 @@ mod engine_tests {
         assert_eq!(resumed_old.spawn_source, None);
         assert_eq!(resumed_old.fallback_source, None);
         assert_eq!(resumed_old.fallback_pion_stamp, None);
+        assert_eq!(resumed_old.generation, 0, "a front from before generations were recorded is of generation 0");
         drop(resumed_old);
 
         // Legacy inference from argv[0] recognizes stillfail-pion.
@@ -2577,6 +2551,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_PION.to_string(),
             requested: ENGINE_PION.to_string(),
             spawn_source: Some(SelectSource::Config),
@@ -2595,6 +2570,35 @@ mod engine_tests {
         assert_eq!(kept.pid, pid1);
         kept.end();
 
+        // 1b. The same front of a generation before this release's is ended once (its devices dial again), without
+        //     probing anything, so the release's front starts in its place.
+        let (pid1b, input1b) = spawn_cat();
+        let older = Front {
+            pid: pid1b,
+            input: input1b,
+            socket: data.join("run/front.sock"),
+            pid_file: data.join("run/front.pid"),
+            started: None,
+            streams: STREAMS,
+            generation: GENERATION - 1,
+            engine: ENGINE_PION.to_string(),
+            requested: ENGINE_PION.to_string(),
+            spawn_source: Some(SelectSource::Config),
+            fallback_source: None,
+            program_stamp: None,
+            fallback_pion_stamp: None,
+            #[cfg(target_os = "macos")]
+            launcher_uuid: super::executable_uuid(),
+            #[cfg(target_os = "macos")]
+            uuid_recorded: true,
+        };
+        assert!(matches!(
+            older.current_with(&app, Some(&data), &cfg_mesh(&cfg_pion), None, None, None, None, None, current_reader_target(), PION_DEFAULT_TARGETS_BY_CHANNEL),
+            CurrentFront::Ended
+        ));
+        // SAFETY: signal 0 only asks whether the pid is there; `current_with` killed and reaped it.
+        assert_eq!(unsafe { libc::kill(pid1b, 0) }, -1, "the older generation's front is gone");
+
         // 2. Mismatched engine ("mb" while config wants "pion" with valid Pion binary) is cleanly ended and returns SwitchTo.
         let (pid2, input2) = spawn_cat();
         let old = Front {
@@ -2604,6 +2608,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_MB.to_string(),
             requested: ENGINE_MB.to_string(),
             spawn_source: Some(SelectSource::Default),
@@ -2632,6 +2637,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_MB.to_string(),
             requested: ENGINE_MB.to_string(),
             spawn_source: Some(SelectSource::Default),
@@ -2662,6 +2668,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_PION.to_string(),
             requested: ENGINE_PION.to_string(),
             spawn_source: Some(SelectSource::Config),
@@ -2692,6 +2699,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_MB.to_string(),
             requested: ENGINE_MB.to_string(),
             spawn_source: Some(SelectSource::Default),
@@ -2736,6 +2744,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_MB.to_string(),
             requested: ENGINE_MB.to_string(),
             spawn_source: Some(SelectSource::Default),
@@ -2776,6 +2785,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_MB.to_string(),
             requested: ENGINE_PION.to_string(),
             spawn_source: Some(SelectSource::Config),
@@ -2811,6 +2821,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS - 1,
+            generation: GENERATION,
             engine: ENGINE_MB.to_string(),
             requested: ENGINE_MB.to_string(),
             spawn_source: Some(SelectSource::Default),
@@ -2867,6 +2878,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_MB.to_string(),
             requested: ENGINE_MB.to_string(),
             spawn_source: Some(SelectSource::Default),
@@ -3096,6 +3108,7 @@ mod engine_tests {
                 pid_file: data.join("run/front.pid"),
                 started: Some(Instant::now()),
                 streams: STREAMS,
+                generation: GENERATION,
                 engine: ENGINE_PION.to_string(),
                 requested: ENGINE_PION.to_string(),
                 spawn_source: Some(SelectSource::Default),
@@ -3161,6 +3174,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_MB.to_string(),
             requested: ENGINE_PION.to_string(),
             spawn_source: Some(SelectSource::Default),
@@ -3197,6 +3211,7 @@ mod engine_tests {
             pid_file: data.join("run/front.pid"),
             started: None,
             streams: STREAMS,
+            generation: GENERATION,
             engine: ENGINE_PION.to_string(),
             requested: ENGINE_PION.to_string(),
             spawn_source: Some(SelectSource::Config),
@@ -3378,6 +3393,7 @@ mod engine_tests {
                 pid_file: data.join("run/front.pid"),
                 started: None,
                 streams,
+                generation: GENERATION,
                 engine: ENGINE_MB.to_string(),
                 requested: ENGINE_MB.to_string(),
                 spawn_source: Some(SelectSource::Default),
@@ -3749,56 +3765,6 @@ mod engine_tests {
         clear_probe_timeout_backoff(Some(&data), &slow_pion_9c2);
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_front_started_without_the_arena_cap_is_replaced_once() {
-        let dir = temp_dir("arena-cap");
-        // A stand-in for the front's program: `sleep` under the front's name, so `/proc/<pid>/exe` names it.
-        // Copied by `/bin/cp` (a child process) rather than `std::fs::copy` so this test binary never holds a writable
-        // fd to `front_bin` across concurrent tests' `fork()` calls (which otherwise fails `execve` with `ETXTBSY`).
-        let front_bin = dir.join("stillfail-pion");
-        let status = Command::new("/bin/cp")
-            .arg("/bin/sleep")
-            .arg(&front_bin)
-            .status()
-            .expect("cp sleep");
-        assert!(status.success(), "cp sleep failed: {status}");
-        let running = |child: &std::process::Child| {
-            // The child has exec'd once its exe is the stand-in (before that, it is still this test's fork).
-            let exe = format!("/proc/{}/exe", child.id());
-            while std::fs::read_link(&exe).map(|p| p != front_bin).unwrap_or(true) {
-                std::thread::yield_now();
-            }
-        };
-        let mut capped = Command::new(&front_bin).arg("30").env("MALLOC_ARENA_MAX", "2").spawn().expect("spawn capped");
-        let mut uncapped = Command::new(&front_bin).arg("30").env_remove("MALLOC_ARENA_MAX").spawn().expect("spawn uncapped");
-        let mut other = Command::new("/bin/sleep").arg("30").env_remove("MALLOC_ARENA_MAX").spawn().expect("spawn other");
-        running(&capped);
-        running(&uncapped);
-        assert!(!super::front_runs_without_arena_cap(capped.id() as i32), "a capped front is kept");
-        assert!(super::front_runs_without_arena_cap(uncapped.id() as i32), "an uncapped front is replaced");
-        assert!(!super::front_runs_without_arena_cap(other.id() as i32), "a process that is not a front is never touched");
-        assert!(!super::front_runs_without_arena_cap(i32::MAX), "a pid that cannot be read is kept");
-        for c in [&mut capped, &mut uncapped, &mut other] {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_front_program_is_known_by_its_name_also_once_its_binary_was_replaced() {
-        assert!(super::is_front_program_name("stillfail-pion"));
-        assert!(super::is_front_program_name("stillfail-reader"));
-        assert!(super::is_front_program_name("stillfail-pion (deleted)"));
-        assert!(super::is_front_program_name("stillfail-reader (deleted)"));
-        assert!(!super::is_front_program_name("sleep"));
-        assert!(!super::is_front_program_name("stillfail-pion-old"));
-        assert!(super::env_has_arena_cap(b"A=1\0MALLOC_ARENA_MAX=2\0"));
-        assert!(!super::env_has_arena_cap(b"A=1\0MALLOC_ARENA_MAX=\0"));
-        assert!(!super::env_has_arena_cap(b"A=1\0B=2\0"));
     }
 
     #[test]
