@@ -9536,6 +9536,57 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         Some(cs) => cs.name.trim()
         None => ""
       }
+      core.agents.chat_link_fn = Some(fn(ws : String, session_key : String) -> String {
+        if ctx.station_key.id.length() == 0 || ws.length() == 0 || session_key.length() == 0 {
+          return ""
+        }
+        let raw_origin = match ctx.cloud.state {
+          Some(cs) => cs.origin.trim()
+          None => ""
+        }
+        let origin = if raw_origin.length() > 0 {
+          if raw_origin.ends_with("/") { raw_origin.slice(0, raw_origin.length() - 1) } else { raw_origin }
+        } else {
+          "https://app.still.fail"
+        }
+        origin +
+        "/o/" +
+        station_whole::ps_percent_encode_segment(ws) +
+        "/" +
+        station_whole::ps_percent_encode_segment(ctx.station_key.id) +
+        "/" +
+        station_whole::ps_percent_encode_segment(session_key)
+      })
+      core.agents.agent_home_override = Some(
+        station_whole::resolve_agent_home_ops(
+          ctx.ops_fs,
+          ctx.data,
+          ctx.sep,
+          config_path_override=match core.config_file { Some(cf) => Some(cf.path), None => None },
+        ),
+      )
+      core.agents.on_clear_remote_mirror = Some(fn(peer_station : String, ws : String, child_session : String) -> Unit {
+        if peer_station.length() == 0 || ws.length() == 0 || child_session.length() == 0 {
+          return
+        }
+        match verify_peer_in_full_memberships(ctx, ws, peer_station, allow_rig=false) {
+          Ok(_) => {
+            let req = base_codec::json_obj([
+              ("method", base_codec::json_str("session.configure")),
+              ("workspace", base_codec::json_str(ws)),
+              ("leadMirror", base_codec::json_obj([("child", base_codec::json_str(child_session))])),
+            ])
+            let _ = ctx.ask_peer_rpc_cancellable(
+              peer_station,
+              ws,
+              req,
+              fn(_res : Result[base_codec::Json, String]) -> Unit { () },
+              timeout_ms=15000L,
+            )
+          }
+          Err(_) => ()
+        }
+      })
       core.agents.on_resolve_slack_connect = Some(fn(
         caller_ws : String,
         via : Option[String],
@@ -12327,7 +12378,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             DaemonExtraEvent::SysEvent(_, _) => ()
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
-              flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+              flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
             }
             DaemonExtraEvent::RoleDone(tok, d) => {
               if !copilot_stream_done(ctx, st, tok, d) { handle_proxy_role_done(ctx, st, tok, d) }
@@ -12454,7 +12505,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           tick_peer_inbound(ctx, st, wall)
           st.memory_sync.tick(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), now, wall)
-          flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+          flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
           sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
           dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
           dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, now)

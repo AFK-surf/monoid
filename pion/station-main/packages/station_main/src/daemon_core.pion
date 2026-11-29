@@ -2641,9 +2641,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     if ob.cancelled {
       return
     }
-    // PR #9132 / #9184: never auto-retry outbound `connect.call` or `login.call` RPCs after payload has been written
-    // (prevents duplicate chat posts or duplicate login processes on the target), while still allowing pre-send failures to retry.
-    if (ob.method == "connect.call" || ob.method == "login.call") && ob.sent {
+    // PR #9132 / #9184 / #9344: never auto-retry non-idempotent outbound write RPCs after payload has been written
+    // (prevents duplicate posts/messages/creates/logins), while still allowing pre-send failures to retry.
+    if is_no_retry_after_send_method(ob.method) && ob.sent {
       match ob.on_ask_done {
         Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after send (no auto-retry)"))
         None => ()

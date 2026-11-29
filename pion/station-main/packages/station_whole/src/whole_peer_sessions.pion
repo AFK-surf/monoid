@@ -31,7 +31,7 @@ import "station_sys"
 pub let PEER_SESSION_CHUNK_BYTES : Int = 262144 // 256 KiB
 pub let PEER_SESSION_MAX_SENT_BYTES : Int64 = 52428800L // 50 MiB
 pub let PEER_SESSION_MAX_FILES : Int = 10
-pub let PEER_SESSION_MAX_TEXT_CHARS : Int = 65536
+pub let PEER_SESSION_MAX_TEXT_CHARS : Int = 200000
 pub let PEER_SESSION_STAGED_MS : Int64 = 86400000L // 24 h
 pub let PEER_MEMORY_FILE_MOST : Int = 524288 // 512 KiB
 pub let PEER_MEMORY_BATCH_BYTES : Int = 614400 // 600 KiB
@@ -1179,7 +1179,7 @@ fn handle_session_message(
   let target = match ps_str(req, "to") { Some(s) => s, None => "" }
   let from = match ps_str(req, "session") { Some(s) => s, None => "" }
   if text.length() == 0 || target.length() == 0 || from.length() == 0 || utf8_codepoint_len(text) > PEER_SESSION_MAX_TEXT_CHARS {
-    return PeerSessionRpcOutcome::Err("a message needs to, session and text (at most 65536 characters)")
+    return PeerSessionRpcOutcome::Err("a message needs to, session and text (at most 200000 characters)")
   }
   let home_ws = core.config.home_workspace
   let target_row = match st.get_session(target) {
@@ -1197,24 +1197,27 @@ fn handle_session_message(
   if is_thread_manually_archived(st, tid) {
     return PeerSessionRpcOutcome::Err("that chat was archived by hand: it takes no messages until someone restores it")
   }
-  // P0-4: NEVER blindly trust `req.opened == true`! Verify `opened_chats` matches `(peer, from)`.
+  // Verify `opened_chats` matches `(peer, from)` and read `led` (1:1 with TS `messages.ts:179`:
+  // if `opened` does not match the recorded opener, degrade cleanly to an ordinary letter).
   let req_opened = ps_bool(req, "opened") == Some(true)
-  let opened = if req_opened {
+  let mut opened = false
+  let mut opened_led : Option[Bool] = None
+  if req_opened {
     match st.db.first(
-      "SELECT parent_station, parent FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+      "SELECT parent_station, parent, led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
       [base_codec::json_str(target)],
     ) {
       Ok(Some(op_row)) => {
         if ps_row_str(op_row, "parent_station") == peer && ps_row_str(op_row, "parent") == from {
-          true
-        } else {
-          return PeerSessionRpcOutcome::Err("opened flag refused: caller is not the opener of session " + target)
+          opened = true
+          opened_led = match ps_row_opt_i64(op_row, "led") {
+            Some(v) => Some(v != 0L)
+            None => None
+          }
         }
       }
-      _ => return PeerSessionRpcOutcome::Err("opened flag refused: session " + target + " has no matching opener")
+      _ => ()
     }
-  } else {
-    false
   }
   let targets = thread_sessions_list(st, tid)
   let deliver_targets = if targets.length() > 0 { targets } else { [target] }
@@ -1274,10 +1277,7 @@ fn handle_session_message(
     None => None
   }
   let author = peer + "/" + from
-  let header = match from_link {
-    Some(l) => "From [" + from_title + "](" + l + "):"
-    None => "From " + from_title + ":"
-  }
+  let header = cs_format_message_header(from_title, from_link, opened, opened_led)
   let full_text = header + "\n\n" + text
   let atts_str : Option[String] = if claimed_atts.length() > 0 {
     Some(base_codec::json_stringify(base_codec::json_arr(claimed_atts)))
@@ -1470,56 +1470,16 @@ fn handle_session_notice(
   }
   let link = ps_row_opt_str(rec, "link")
   let words = ps_trim_nonempty(req, "words")
-  let led = match ps_row_opt_i64(rec, "led") { Some(v) => v != 0L, None => false }
-  let chat_label = match link {
-    Some(l) => "\"" + title + "\" (" + l + ")"
-    None => "\"" + title + "\""
-  }
-  let said = match words { Some(w) => ": " + w, None => "" }
-  let ended = if led {
-    if state == "need_human" { "asks you" + said }
-    else if state == "failed" { "stopped with an error" + said }
-    else if state == "stopped" { "was stopped by a person" }
-    else { "ended its turn all_done" + said }
-  } else {
-    if state == "need_human" { "needs a person" + said }
-    else if state == "failed" { "stopped with an error" + said }
-    else if state == "stopped" { "was stopped by a person" }
-    else { "ended its turn all_done" + said }
-  }
-  let prefix = if led { "The chat you lead, " } else { "The chat you opened, " }
-  let notice_text = prefix + chat_label + ", " + ended + "."
+  let led = ps_row_opt_i64(rec, "led") == Some(1L)
+  let notice_text = cs_format_leader_notice(title, link, state, words, led)
   match st.get_session(parent) {
     Ok(Some(prow)) => {
       let actor = core.agents.hub.ensure_actor(parent, prow.runtime)
-      let _ = actor.submit_input(notice_text, handed=[])
-      match session_home_or_latest_thread(st, parent) {
-        Ok((ptid, _, _, _, _)) => {
-          let _ = st.insert_message(
-            station_store::NewMessage::{
-              thread: ptid,
-              ts: None,
-              author_kind: "station",
-              author: "station",
-              agent_identity: None,
-              text: Some(notice_text),
-              attachments: None,
-              quotes: None,
-              declared: None,
-              client: None,
-              card: None,
-              options: None,
-              proposal: None,
-              at: now_ms,
-            },
-            deliver_to=[parent],
-          )
-        }
-        Err(_) => ()
-      }
+      actor.enqueue_internal_notice(notice_text)
     }
     _ => ()
   }
+  let _ = now_ms
   PeerSessionRpcOutcome::Ok(base_codec::json_obj([("told", base_codec::json_bool(true))]), None)
 }
 
@@ -2179,6 +2139,12 @@ fn describe_session_row_json(st : station_store::Store, row : station_store::Ses
   ])
 }
 
+/// Pure guard: only clear a remote leader's `led` mirror when leadership moved away from a
+/// DIFFERENT remote station (`prev_ps != peer`), preventing out-of-order `leadMirror` races.
+pub fn ps_should_clear_remote_mirror(prev_ps : String, peer : String) -> Bool {
+  prev_ps.length() > 0 && prev_ps != peer
+}
+
 fn handle_session_configure(
   core : WholeCore,
   peer : String,
@@ -2262,13 +2228,8 @@ fn handle_session_configure(
     Some(base_codec::Json::Obj(_)) => base_codec::json_get(req, "lead")
     _ => None
   }
-  let req_proj = ps_str(req, "project")
-  let req_tags_opt : Option[Array[String]] = match base_codec::json_get(req, "tags") {
-    Some(base_codec::Json::Arr(_)) => Some(ps_str_array(req, "tags"))
-    _ => None
-  }
   let lnk = ps_chat_link(core, ws, target_key, hooks)
-  if change_opt.is_none() && lead_opt.is_none() && req_proj.is_none() && req_tags_opt.is_none() {
+  if change_opt.is_none() && lead_opt.is_none() {
     return PeerSessionRpcOutcome::Ok(
       base_codec::json_obj([
         ("text", base_codec::json_str(base_codec::json_stringify(before_j))),
@@ -2279,6 +2240,63 @@ fn handle_session_configure(
       ]),
       None,
     )
+  }
+  // P2: Validate `lead` BEFORE committing `change`, so a refused `lead` never leaves a partial `change`.
+  let mut validated_lead_mode : Option[String] = None
+  let mut validated_lead_parent = ""
+  let mut validated_lead_ptitle : Option[String] = None
+  match lead_opt {
+    Some(ld) => {
+      let mode = match ps_str(ld, "mode") { Some(m) => m, None => "" }
+      if mode == "person" {
+        validated_lead_mode = Some("person")
+      } else if mode == "me" {
+        let parent = match ps_trim_nonempty(ld, "parent") {
+          Some(p) => p
+          None => return PeerSessionRpcOutcome::Err("lead.parent is required")
+        }
+        if peer.length() == 0 {
+          return PeerSessionRpcOutcome::Err("caller station is required for cross-station lead")
+        }
+        match st.get_thread(tid) {
+          Ok(Some(tr)) => if tr.surface != "chat" {
+            return PeerSessionRpcOutcome::Err("only still.fail chats can be led as sub-chats")
+          }
+          _ => return PeerSessionRpcOutcome::Err("only still.fail chats can be led as sub-chats")
+        }
+        let here_st = core.config.station_id
+        if here_st.length() > 0 {
+          match base_codec::json_get(ld, "parentAncestors") {
+            Some(base_codec::Json::Arr(ancs)) => {
+              let max_anc = if ancs.length() > CROSS_MAX_ANCESTOR_HOPS { CROSS_MAX_ANCESTOR_HOPS } else { ancs.length() }
+              for ai in 0..<max_anc {
+                let ast = match ps_str(ancs[ai], "station") { Some(s) => s, None => "" }
+                let asess = match ps_str(ancs[ai], "session") { Some(s) => s, None => "" }
+                if ast == here_st && asess.length() > 0 {
+                  if asess == target_key {
+                    return PeerSessionRpcOutcome::Err("cannot lead a chat that already leads this one")
+                  }
+                  let local_ancs = cs_local_ancestors(st, asess)
+                  for bi in 0..<local_ancs.length() {
+                    let (bst, bsess) = local_ancs[bi]
+                    if bst.length() == 0 && bsess == target_key {
+                      return PeerSessionRpcOutcome::Err("cannot lead a chat that already leads this one")
+                    }
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        validated_lead_mode = Some("me")
+        validated_lead_parent = parent
+        validated_lead_ptitle = ps_trim_nonempty(ld, "parentTitle")
+      } else {
+        return PeerSessionRpcOutcome::Err("for must be \"me\" or \"person\"")
+      }
+    }
+    None => ()
   }
   let mut updated = false
   match change_opt {
@@ -2400,51 +2418,45 @@ fn handle_session_configure(
     None => ()
   }
   let mut lead_changed = false
-  match lead_opt {
-    Some(ld) => {
-      let mode = match ps_str(ld, "mode") { Some(m) => m, None => "" }
+  match validated_lead_mode {
+    Some(mode) => {
       if mode == "person" {
-        match st.db.run("UPDATE opened_chats SET led = 0 WHERE child_station = '' AND child = ?1 AND COALESCE(led, 1) != 0", [base_codec::json_str(target_key)]) {
-          Ok(n) => if n > 0 { lead_changed = true }
-          Err(_) => ()
+        match cs_set_opened_led_false(st, "", target_key) {
+          Ok((chg, prev)) => if chg {
+            lead_changed = true
+            let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Handed back to people.", now_ms)
+            match prev {
+              Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
+                Some(cb) => cb(prev_ps, ws, target_key)
+                None => ()
+              }
+              _ => ()
+            }
+          }
+          Err(e) => return PeerSessionRpcOutcome::Err("session.configure lead update failed: " + e)
         }
-      } else if mode == "me" {
-        let parent = match ps_trim_nonempty(ld, "parent") {
-          Some(p) => p
-          None => return PeerSessionRpcOutcome::Err("lead.parent is required")
-        }
-        let ptitle = ps_trim_nonempty(ld, "parentTitle")
-        let _ = st.db.run(
-          "INSERT OR REPLACE INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
-          " VALUES ('', ?1, ?2, ?3, '', NULL, ?4, ?5, ?6, 1)",
-          [
-            base_codec::json_str(target_key),
-            base_codec::json_str(peer),
-            base_codec::json_str(parent),
-            if lnk.length() > 0 { base_codec::json_str(lnk) } else { base_codec::json_null() },
-            sql_db::int64_to_json(now_ms),
-            match ptitle { Some(s) => base_codec::json_str(s), None => base_codec::json_null() },
-          ],
-        )
-        lead_changed = true
       } else {
-        return PeerSessionRpcOutcome::Err("for must be \"me\" or \"person\"")
+        let lnk_opt = if lnk.length() > 0 { Some(lnk) } else { None }
+        match cs_adopt_opened_chat(st, "", target_key, peer, validated_lead_parent, None, lnk_opt, validated_lead_ptitle, now_ms) {
+          Ok((chg, prev)) => {
+            lead_changed = chg
+            if chg {
+              let who = match validated_lead_ptitle { Some(t) => t, None => validated_lead_parent }
+              let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Now led by " + who + ".", now_ms)
+              match prev {
+                Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
+                  Some(cb) => cb(prev_ps, ws, target_key)
+                  None => ()
+                }
+                _ => ()
+              }
+            }
+          }
+          Err(e) => return PeerSessionRpcOutcome::Err("session.configure lead update failed: " + e)
+        }
       }
     }
     None => ()
-  }
-  if (req_proj.is_some() || req_tags_opt.is_some()) && tid > 0L {
-    let clean_proj : Option[String] = match req_proj {
-      Some(raw_p) => match station_api::normalize_project_name(raw_p) {
-        Ok(cp) => Some(cp)
-        Err(e) => return PeerSessionRpcOutcome::Err(e)
-      }
-      None => None
-    }
-    match st.update_thread_metadata(tid, None, clean_proj, None, req_tags_opt) {
-      Ok(chg) => if chg { updated = true }
-      Err(e) => return PeerSessionRpcOutcome::Err("session.configure failed: " + e.message)
-    }
   }
   let after_row = match st.get_session(target_key) { Ok(Some(sr)) => sr, _ => before_row }
   let after_j = describe_session_row_json(st, after_row, tid)
@@ -3619,12 +3631,21 @@ pub fn handle_whole_peer_sessions_rpc(
     return handle_session_file(core, ws, req, v2_bytes)
   }
   if method == "session.put" {
+    if core.api.read_only_handover {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_put(core, peer, ws, req, bin_opt, now_ms)
   }
   if method == "session.message" {
+    if core.api.read_only_handover {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_message(core, peer, ws, req, now_ms, hooks)
   }
   if method == "session.notice" {
+    if core.api.read_only_handover {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_notice(core, peer, ws, req, now_ms)
   }
   if method == "session.create" ||
@@ -3632,12 +3653,21 @@ pub fn handle_whole_peer_sessions_rpc(
   method == "session.create.speed" ||
   method == "session.create.preset.speed" ||
   method == "session.create.preset.tui" {
+    if core.api.read_only_handover {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_create(core, peer, ws, method, req, now_ms, hooks)
   }
   if method == "session.archive" {
+    if core.api.read_only_handover {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_archive(core, ws, req, now_ms, hooks)
   }
   if method == "session.configure" {
+    if core.api.read_only_handover && (base_codec::json_get(req, "change").is_some() || base_codec::json_get(req, "lead").is_some() || base_codec::json_get(req, "leadMirror").is_some() || base_codec::json_get(req, "project").is_some() || base_codec::json_get(req, "tags").is_some()) {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_configure(core, peer, ws, req, now_ms, hooks)
   }
   if method == "search.query" {

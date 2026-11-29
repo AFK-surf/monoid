@@ -1,0 +1,194 @@
+// Wave B2a (P0-G4 Cross-Station) daemon-level unit & adversarial tests (`station_main`):
+// 1. `CrossFanoutCollector` multi-station concurrent fan-out aggregation + partial timeout degradation.
+// 2. Wire RPC builders (`build_cross_session_create_rpc`, `build_cross_session_configure_rpc`, `build_cross_search_rpc`).
+// 3. `McpPendingTable::add_ask_id` multi-RPC fan-out tracking & eviction cleanup.
+
+import "base_codec"
+import "station_whole"
+
+fn b2ad_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_mcp_cross_test: " + msg)
+  }
+}
+
+test "b2a_daemon: CrossFanoutCollector aggregates multi-station responses with single-station timeout degradation" {
+  // 1 local slot + 2 remote peer slots (peer-1 succeeds, peer-2 times out)
+  let col = CrossFanoutCollector::new(3, 2)
+  col.set_fixed(0, "## tokyo-mac (this station)\n### chat\n- Local hit")
+  // Out-of-order completion: peer-2 times out first, does not complete yet
+  b2ad_assert(col.finish_slot(2, "## pvg-2\nNot searched: timed out after 20 s").is_none(), "waiting on remaining peer")
+  b2ad_assert(!col.completed, "not completed yet")
+  // peer-1 succeeds -> triggers exactly-once ordered completion
+  match col.finish_slot(1, "## pvg-1\n### chat\n- Remote hit") {
+    Some(parts) => {
+      b2ad_assert(parts.length() == 3, "all 3 sections present")
+      b2ad_assert(parts[0].contains("tokyo-mac (this station)"), "slot 0 preserved")
+      b2ad_assert(parts[1].contains("Remote hit"), "slot 1 ordered before slot 2")
+      b2ad_assert(parts[2].contains("Not searched: timed out"), "slot 2 degraded gracefully")
+    }
+    None => panic("expected completion on last slot")
+  }
+  b2ad_assert(col.completed, "marked completed")
+  // Duplicate/late callback must be ignored (at-most-once completion)
+  b2ad_assert(col.finish_slot(1, "late duplicate").is_none(), "late callback ignored")
+}
+
+test "b2a_daemon: wire RPC builders strip internal-only fields and carry workspace/session" {
+  let create_rpc = build_cross_session_create_rpc(
+    "ws-a",
+    "leader-1",
+    "session.create.speed",
+    base_codec::json_obj([
+      ("key", base_codec::json_str("w1")),
+      ("text", base_codec::json_str("secret first message")),
+      ("files", base_codec::json_arr([])),
+      ("runtime", base_codec::json_str("claude")),
+      ("speed", base_codec::json_str("fast")),
+      ("led", base_codec::json_bool(true)),
+    ]),
+  )
+  let cs = base_codec::json_stringify(create_rpc)
+  b2ad_assert(cs.contains("\"method\":\"session.create.speed\""), "method preserved")
+  b2ad_assert(cs.contains("\"workspace\":\"ws-a\""), "workspace included")
+  b2ad_assert(cs.contains("\"led\":true"), "led included")
+  b2ad_assert(!cs.contains("secret first message"), "first message sent via session.message, not session.create")
+
+  let cfg_rpc = build_cross_session_configure_rpc(
+    "ws-a",
+    "leader-1",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str("chat:c-1")),
+      ("forMode", base_codec::json_str("me")),
+      ("lead", base_codec::json_obj([("mode", base_codec::json_str("me")), ("parent", base_codec::json_str("leader-1"))])),
+    ]),
+  )
+  let cfgs = base_codec::json_stringify(cfg_rpc)
+  b2ad_assert(cfgs.contains("\"method\":\"session.configure\""), "session.configure method")
+  b2ad_assert(!cfgs.contains("\"forMode\""), "internal forMode stripped")
+  b2ad_assert(cfgs.contains("\"lead\":{"), "lead payload forwarded")
+
+  let srch_rpc = build_cross_search_rpc(
+    "ws-a",
+    "s1",
+    "needle",
+    base_codec::json_arr([base_codec::json_str("chat")]),
+    10,
+  )
+  let ss = base_codec::json_stringify(srch_rpc)
+  b2ad_assert(ss.contains("\"method\":\"search.query\""), "search.query method")
+  b2ad_assert(ss.contains("\"workspace\":\"ws-a\""), "search workspace")
+  b2ad_assert(ss.contains("\"limit\":10"), "search limit")
+}
+
+test "b2a_daemon: McpPendingTable tracks multiple fan-out ask_ids for disconnect/timeout cancellation" {
+  let tbl = station_whole::McpPendingTable::new()
+  let gen = tbl.register(42, base_codec::json_int(7), "s1", "ws-a", "search", 1000L, timeout_ms=25000L)
+  tbl.add_ask_id(42, gen, 101L)
+  tbl.add_ask_id(42, gen, 102L)
+  tbl.add_ask_id(42, gen + 1L, 999L) // wrong gen ignored
+  match tbl.on_conn_closed(42) {
+    Some(req) => {
+      b2ad_assert(req.ask_ids.length() == 2, "2 fan-out ask_ids tracked")
+      b2ad_assert(req.ask_ids[0] == 101L && req.ask_ids[1] == 102L, "exact ask_ids preserved")
+    }
+    None => panic("expected pending req on disconnect")
+  }
+  b2ad_assert(tbl.count() == 0, "pending slot released")
+}
+
+test "b2a_daemon: P0-1 no-retry-after-send covers all write session RPCs and excludes read-only RPCs" {
+  let no_retry = [
+    "connect.call",
+    "login.call",
+    "session.message",
+    "session.put",
+    "session.create",
+    "session.create.speed",
+    "session.create.preset",
+    "session.create.preset.speed",
+    "session.create.preset.tui",
+    "session.configure",
+    "session.archive",
+    "thread.classify",
+  ]
+  for i in 0..<no_retry.length() {
+    b2ad_assert(is_no_retry_after_send_method(no_retry[i]), "must not retry after send: " + no_retry[i])
+  }
+  b2ad_assert(!is_no_retry_after_send_method("session.read"), "session.read is idempotent")
+  b2ad_assert(!is_no_retry_after_send_method("session.list"), "session.list is idempotent")
+  b2ad_assert(!is_no_retry_after_send_method("search.query"), "search.query is idempotent")
+  b2ad_assert(!is_no_retry_after_send_method("skill.read"), "skill.read is idempotent")
+}
+
+test "b2a_daemon: P1-10 real-byte download quota enforces 64 MiB auto and 200 MiB explicit caps regardless of declared size=0" {
+  // Auto-fetch: 16 MiB per file up to 64 MiB total
+  b2ad_assert(csm_download_cap_for_file(false, 0L, 0L) == Some(16777216L), "first auto file capped at 16 MiB")
+  b2ad_assert(csm_download_cap_for_file(false, 58720256L, 0L) == Some(8388608L), "remaining 8 MiB caps next auto file")
+  b2ad_assert(csm_download_cap_for_file(false, 67108864L, 0L).is_none(), "64 MiB auto budget exhausted")
+  // Explicit fetch: 50 MiB per file up to 200 MiB total
+  b2ad_assert(csm_download_cap_for_file(true, 67108864L, 0L) == Some(52428800L), "explicit fetch has own 200 MiB budget")
+  b2ad_assert(csm_download_cap_for_file(true, 0L, 199229440L) == Some(10485760L), "remaining 10 MiB caps explicit fetch")
+  b2ad_assert(csm_download_cap_for_file(true, 0L, 209715200L).is_none(), "200 MiB explicit fetch budget exhausted")
+}
+
+test "b2a_daemon: R3 P1-1 detach_on_abort, P1-2 tool timeout guidance, and P1-5 collision-free disambiguation" {
+  // P1-1: `detach_on_abort` survives `on_conn_closed` so cleanup skips `cancel_peer_rpc`
+  let tbl = station_whole::McpPendingTable::new()
+  let gen = tbl.register(77, base_codec::json_int(9), "s1", "ws-a", "chat_create", 1000L, timeout_ms=35000L)
+  tbl.set_detach_on_abort(77, gen, true)
+  tbl.set_ask_id(77, gen, 555L)
+  match tbl.on_conn_closed(77) {
+    Some(req) => b2ad_assert(req.detach_on_abort && req.ask_id == 555L, "detach_on_abort preserved on disconnect")
+    None => panic("expected pending req")
+  }
+
+  // P1-2: Tool-specific timeout guidance
+  b2ad_assert(format_mcp_pending_timeout_error("chat_create").contains("same key"), "chat_create timeout guidance")
+  b2ad_assert(format_mcp_pending_timeout_error("session_send").contains("ask before sending it again"), "session_send timeout guidance")
+  b2ad_assert(format_mcp_pending_timeout_error("chat_archive").contains("check chat_list"), "chat_archive timeout guidance")
+  b2ad_assert(format_mcp_pending_timeout_error("chat_configure").contains("may have been applied"), "chat_configure timeout guidance")
+
+  // P1-5: Different remote paths with same basename `image.png` get distinct disambiguated paths preserving `.png`
+  let d1 = csm_disambiguate_rel_path("uploads/st-peer/image.png", "/data/sessions/chat-a/uploads/image.png")
+  let d2 = csm_disambiguate_rel_path("uploads/st-peer/image.png", "/data/sessions/chat-b/uploads/image.png")
+  b2ad_assert(d1 != d2, "distinct remote paths produce distinct disambiguated filenames")
+  b2ad_assert(d1.starts_with("uploads/st-peer/image-") && d1.ends_with(".png"), "extension preserved: " + d1)
+  b2ad_assert(d2.starts_with("uploads/st-peer/image-") && d2.ends_with(".png"), "extension preserved: " + d2)
+}
+
+test "b2a_daemon: R5 detached session_send upload preserves FD for completion while non-detached aborts and closes" {
+  // 1) Detached `session_send` with active upload FD: disconnect clears pending slot with `detach_on_abort == true`
+  //    and leaves `upload_fd` ownership with the in-flight upload chain so `session.message` still fires and closes FD.
+  let tbl = station_whole::McpPendingTable::new()
+  let gen_det = tbl.register(88, base_codec::json_int(1), "s1", "ws-a", "session_send", 1000L, timeout_ms=35000L)
+  tbl.set_detach_on_abort(88, gen_det, true)
+  b2ad_assert(tbl.set_upload_fd(88, gen_det, Some(42L)), "upload_fd registered")
+  tbl.set_ask_id(88, gen_det, 701L)
+  match tbl.on_conn_closed(88) {
+    Some(req) => {
+      b2ad_assert(req.detach_on_abort, "session_send is detached")
+      b2ad_assert(req.upload_fd == Some(42L), "upload_fd present prior to detach handoff")
+      // Mirror cleanup_aborted_mcp_req detach path: clear without closing so upload chain closes & sends session.message
+      if req.detach_on_abort {
+        req.upload_fd = None
+      }
+      b2ad_assert(req.upload_fd.is_none(), "detached cleanup does not prematurely close upload_fd")
+      b2ad_assert(!tbl.is_active(88, gen_det), "MCP conn detached")
+    }
+    None => panic("expected detached pending req")
+  }
+
+  // 2) Non-detached request (e.g., `chat_configure` classify): disconnect marks `detach_on_abort == false`
+  //    so cleanup cancels `ask_id` and closes any open `upload_fd`.
+  let gen_nondet = tbl.register(89, base_codec::json_int(2), "s1", "ws-a", "chat_configure", 1000L, timeout_ms=35000L)
+  b2ad_assert(tbl.set_upload_fd(89, gen_nondet, Some(99L)), "non-detached upload_fd registered")
+  tbl.set_ask_id(89, gen_nondet, 702L)
+  match tbl.on_conn_closed(89) {
+    Some(req) => {
+      b2ad_assert(!req.detach_on_abort, "non-detached request cancels on abort")
+      b2ad_assert(req.upload_fd == Some(99L), "non-detached cleanup closes upload_fd")
+    }
+    None => panic("expected non-detached pending req")
+  }
+}

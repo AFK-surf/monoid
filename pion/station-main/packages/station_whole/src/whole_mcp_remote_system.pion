@@ -320,6 +320,7 @@ pub struct PendingFsyncEntry {
   pub local_rel : String
   pub local_path : String
   pub total_bytes : Int64
+  pub on_done : Option[(Int) -> Unit]
 }
 
 pub struct McpPendingReq {
@@ -332,6 +333,7 @@ pub struct McpPendingReq {
   pub created_at_mono_ms : Int64
   pub mut deadline_mono_ms : Int64
   pub mut ask_id : Int64
+  pub ask_ids : Array[Int64]
   pub mut rescue_dial_id : Int64
   pub mut rescue_fetch_id : Int64
   pub mut fsync_ev_id : Int64
@@ -340,6 +342,7 @@ pub struct McpPendingReq {
   pub mut part_root : Option[String]
   pub mut part_rel : Option[String]
   pub mut part_path : Option[String]
+  pub mut detach_on_abort : Bool
 }
 
 pub struct McpPendingTable {
@@ -425,6 +428,7 @@ pub fn McpPendingTable::register(
       created_at_mono_ms: now_mono_ms,
       deadline_mono_ms: now_mono_ms + eff_timeout,
       ask_id: 0L,
+      ask_ids: [],
       rescue_dial_id: 0L,
       rescue_fetch_id: 0L,
       fsync_ev_id: 0L,
@@ -433,9 +437,22 @@ pub fn McpPendingTable::register(
       part_root: None,
       part_rel: None,
       part_path: None,
+      detach_on_abort: false,
     },
   )
   g
+}
+
+pub fn McpPendingTable::set_detach_on_abort(
+  self : McpPendingTable,
+  conn_id : Int,
+  req_gen : Int64,
+  detach : Bool,
+) -> Unit {
+  match self.by_conn.get(conn_id) {
+    Some(r) => if r.req_gen == req_gen { r.detach_on_abort = detach }
+    None => ()
+  }
 }
 
 pub fn McpPendingTable::touch(
@@ -503,6 +520,16 @@ pub fn McpPendingTable::take_part_fd(self : McpPendingTable, conn_id : Int, req_
 pub fn McpPendingTable::set_ask_id(self : McpPendingTable, conn_id : Int, req_gen : Int64, ask_id : Int64) -> Unit {
   match self.by_conn.get(conn_id) {
     Some(r) => if r.req_gen == req_gen { r.ask_id = ask_id }
+    None => ()
+  }
+}
+
+pub fn McpPendingTable::add_ask_id(self : McpPendingTable, conn_id : Int, req_gen : Int64, ask_id : Int64) -> Unit {
+  if ask_id <= 0L {
+    return
+  }
+  match self.by_conn.get(conn_id) {
+    Some(r) => if r.req_gen == req_gen { r.ask_ids.push(ask_id) }
     None => ()
   }
 }

@@ -1,0 +1,2765 @@
+// Wave B2a (P0-G4 Cross-Station): Cross-station & `for="me"` session orchestration MCP tools
+// (`chat_create`, `chat_configure`, `session_send`, `chat_read`, `chat_list`, `chat_archive`)
+// and cross-station read-only queries (`search`, `skill_read`, `session_history`).
+//
+// 1:1 aligned with Node TS Station:
+//   `station/src/sessions/{opened,chat-configure,messages,others,chat-archive,peer-files,projects}.ts`,
+//   `station/src/search/{tool,skills}.ts`.
+//
+// Security & architecture invariants:
+// - Strictly workspace-isolated: cross-workspace `/o/<ws>/<st>/<key>` or `/w/<ws>/s/<st>/chats/<key>`
+//   links are immediately rejected; every remote station lookup is bounded strictly to `caller_ws`.
+// - Non-blocking: cross-station RPCs capture a `DeferredMcpIntent` into `DeferredMcpCapture` and
+//   return via `HandlerAction::Defer`, never blocking the single-threaded event loop.
+// - Attachment path safety: remote attachment downloads reject `..`, slashes, NUL, control chars,
+//   symlinks, and enforce 16 MiB auto-fetch / 64 MiB total auto-fetch / 50 MiB explicit fetch caps.
+// - Comma-managed sessions strictly block workspace skills/memory before any peer RPC.
+// - Write MCP tools refuse cleanly during `read_only_handover`.
+
+import "base_codec"
+import "crypto"
+import "jscase"
+import "nodepath"
+import "sql_db"
+import "station_api"
+import "station_drivers"
+import "station_jobs"
+import "station_replica"
+import "station_sessions"
+import "station_store"
+import "station_sys"
+import "station_tools"
+
+pub let CROSS_CHAT_READ_AUTO_FETCH_BYTES : Int64 = 16777216L // 16 MiB
+pub let CROSS_CHAT_READ_AUTO_BUDGET_BYTES : Int64 = 67108864L // 64 MiB
+pub let CROSS_CHAT_MAX_TEXT_CHARS : Int = 200000
+pub let CROSS_MAX_ANCESTOR_HOPS : Int = 16
+pub let CROSS_PEER_TIMEOUT_MS : Int64 = 20000L
+
+// ---------------------------------------------------------------------------
+// 1. Link Parsing, Station Resolution & Security Helpers
+// ---------------------------------------------------------------------------
+
+pub struct ParsedChatLink {
+  pub workspace : Option[String]
+  pub station : Option[String]
+  pub session_key : String
+  pub entry : Option[Int]
+}
+
+fn cs_find_sub(hay : String, needle : String) -> Int {
+  ps_find_sub(hay, needle)
+}
+
+fn cs_seg_end(s : String) -> Int {
+  ps_seg_end(s)
+}
+
+fn cs_percent_decode(s : String) -> String {
+  ps_percent_decode(s)
+}
+
+fn cs_trim_nonempty(j : base_codec::Json, key : String) -> Option[String] {
+  ps_trim_nonempty(j, key)
+}
+
+fn cs_bool(j : base_codec::Json, key : String) -> Option[Bool] {
+  ps_bool(j, key)
+}
+
+fn cs_int(j : base_codec::Json, key : String, fallback : Int) -> Int {
+  ps_int(j, key, fallback)
+}
+
+fn cs_str_array(j : base_codec::Json, key : String) -> Array[String] {
+  ps_str_array(j, key)
+}
+
+fn cs_has_ctl_or_nul(s : String) -> Bool {
+  let bs = s.to_bytes()
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if c < 32 || c == 127 {
+      return true
+    }
+  }
+  false
+}
+
+/// Strip `?query` / `#fragment` from a chat link (`/o/...`, `/w/...`, `/chats/...`) so
+/// `chat_archive` and `chat_configure` never accidentally target a `?history=<other>` session.
+pub fn cs_strip_query_if_link(raw : String) -> String {
+  let trimmed = raw.trim()
+  if !trimmed.contains("/o/") && !trimmed.contains("/chats/") && !trimmed.contains("/w/") {
+    return trimmed
+  }
+  let q_idx = cs_find_sub(trimmed, "?")
+  let h_idx = cs_find_sub(trimmed, "#")
+  let mut end = trimmed.length()
+  if q_idx >= 0 && q_idx < end {
+    end = q_idx
+  }
+  if h_idx >= 0 && h_idx < end {
+    end = h_idx
+  }
+  trimmed.slice(0, end)
+}
+
+/// Distinguish uncertain post-send / timeout transport failures from explicit peer refusals.
+pub fn cs_is_uncertain_transport_error(err : String) -> Bool {
+  let lo = jscase::lower(err)
+  lo.contains("timed out") ||
+  lo.contains("after send") ||
+  lo.contains("failed after retries") ||
+  lo.contains("disconnected") ||
+  lo.contains("connection closed") ||
+  lo.contains("closed before reply")
+}
+
+/// Parse a chat link in any supported form (1:1 with TS `others.ts` `linkedSession`/`linkedStation`/`linkedWorkspace`):
+/// - `.../o/<ws>/<station>/<key>` (with optional `?history=<key>&entry=<n>`)
+/// - `.../w/<ws>/s/<station>/chats/<key>` (with optional `?history=<key>&entry=<n>`)
+/// - `.../chats/<key>`
+/// - `?history=<key>&entry=<n>`
+pub fn parse_chat_link_parts(reference : String) -> Option[ParsedChatLink] {
+  let raw = reference.trim()
+  if raw.length() == 0 {
+    return None
+  }
+  let mut ws_opt : Option[String] = None
+  let mut st_opt : Option[String] = None
+  let mut key_opt : Option[String] = None
+  let mut entry_opt : Option[Int] = None
+
+  // Check `/w/<ws>/s/<station>/chats/<key>`
+  let w_idx = cs_find_sub(raw, "/w/")
+  if w_idx >= 0 {
+    let rest = raw.slice(w_idx + 3, raw.length())
+    let s1 = cs_find_sub(rest, "/s/")
+    if s1 > 0 {
+      let ws_seg = rest.slice(0, s1)
+      let after_s = rest.slice(s1 + 3, rest.length())
+      let s2 = cs_find_sub(after_s, "/chats/")
+      if s2 > 0 {
+        let st_seg = after_s.slice(0, s2)
+        let after_c = after_s.slice(s2 + 7, after_s.length())
+        let k_raw = after_c.slice(0, cs_seg_end(after_c))
+        let k = cs_percent_decode(k_raw)
+        if !ws_seg.contains("/") && !st_seg.contains("/") && ws_seg.length() > 0 && st_seg.length() > 0 && k.length() > 0 {
+          ws_opt = Some(cs_percent_decode(ws_seg))
+          st_opt = Some(cs_percent_decode(st_seg))
+          key_opt = Some(k)
+        }
+      }
+    }
+  }
+
+  // Check `/o/<ws>/<station>/<key>`
+  if key_opt.is_none() {
+    let o_idx = cs_find_sub(raw, "/o/")
+    if o_idx >= 0 {
+      let rest = raw.slice(o_idx + 3, raw.length())
+      let s1 = cs_find_sub(rest, "/")
+      if s1 > 0 {
+        let ws_seg = rest.slice(0, s1)
+        let after1 = rest.slice(s1 + 1, rest.length())
+        let s2 = cs_find_sub(after1, "/")
+        if s2 > 0 {
+          let st_seg = after1.slice(0, s2)
+          let after2 = after1.slice(s2 + 1, after1.length())
+          let k_raw = after2.slice(0, cs_seg_end(after2))
+          let k = cs_percent_decode(k_raw)
+          if ws_seg.length() > 0 && st_seg.length() > 0 && k.length() > 0 {
+            ws_opt = Some(cs_percent_decode(ws_seg))
+            st_opt = Some(cs_percent_decode(st_seg))
+            key_opt = Some(k)
+          }
+        }
+      }
+    }
+  }
+
+  // Check `?history=<key>&entry=<n>` (overrides session key for history links, keeping ws/station if present)
+  match parse_linked_session(raw) {
+    Some((lk, ent)) => {
+      if cs_find_sub(raw, "history=") >= 0 {
+        key_opt = Some(lk)
+        entry_opt = ent
+      } else if key_opt.is_none() {
+        key_opt = Some(lk)
+        entry_opt = ent
+      }
+    }
+    None => ()
+  }
+
+  match key_opt {
+    Some(k) => Some(ParsedChatLink::{
+      workspace: ws_opt,
+      station: st_opt,
+      session_key: k,
+      entry: entry_opt,
+    })
+    None => None
+  }
+}
+
+/// Extract safe basename from a Unix or Windows remote attachment path (1:1 with TS `anyBaseName`),
+/// rejecting `..` traversal, empty names, control chars, and invalid characters.
+pub fn cs_safe_remote_attachment_basename(remote_path : String) -> Result[String, String] {
+  let raw = remote_path.trim()
+  if raw.length() == 0 {
+    return Err("empty attachment path")
+  }
+  if cs_has_ctl_or_nul(raw) {
+    return Err("attachment path contains control characters")
+  }
+  if ps_has_dotdot(raw) {
+    return Err("attachment path traversal rejected: " + raw)
+  }
+  // Find last `/` or `\`
+  let bs = raw.to_bytes()
+  let mut last_sep = -1
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if c == 47 || c == 92 {
+      last_sep = i
+    }
+  }
+  let base = if last_sep >= 0 {
+    raw.slice(last_sep + 1, raw.length())
+  } else {
+    raw
+  }
+  if base.length() == 0 || base == "." || base == ".." || base.contains("/") || base.contains("\\") {
+    return Err("invalid attachment filename: " + raw)
+  }
+  if base.length() > 180 {
+    return Err("attachment filename too long")
+  }
+  let clean = ps_sanitize_filename(base)
+  if clean.length() == 0 || clean == "." || clean == ".." {
+    return Err("invalid attachment filename: " + raw)
+  }
+  Ok(clean)
+}
+
+/// Build a safe relative path `uploads/<station_prefix>/<safe_name>` inside the caller's session workspace.
+pub fn cs_remote_attachment_rel_path(station_id : String, remote_path : String) -> Result[String, String] {
+  let safe_name = match cs_safe_remote_attachment_basename(remote_path) {
+    Ok(n) => n
+    Err(e) => return Err(e)
+  }
+  let sb = StringBuilder::new()
+  let bs = station_id.to_bytes()
+  let mut taken = 0
+  for i in 0..<bs.length() {
+    if taken >= 12 {
+      break
+    }
+    let c = bs[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+    if ok {
+      sb.write_byte(bs[i])
+      taken = taken + 1
+    }
+  }
+  let prefix = sb.to_string()
+  if prefix.length() == 0 {
+    return Err("invalid station id for attachment directory")
+  }
+  Ok("uploads/" + prefix + "/" + safe_name)
+}
+
+/// Check if `agents` is currently in `read_only_handover` mode (refuses write MCP tools).
+pub fn cs_check_read_only_handover(agents : WholeAgents) -> Option[station_tools::ToolReply] {
+  if agents.read_only_handover {
+    return Some(station_tools::error_reply("station is in read-only handover mode; write operations are temporarily refused"))
+  }
+  None
+}
+
+/// Resolve a target station strictly within `caller_ws`.
+/// Returns `Ok(None)` if `station_ref` is empty / `"this station"` / refers to this station.
+/// Rejects stations outside `caller_ws` or rig-only stations when `allow_rig == false`.
+pub fn cs_resolve_peer_station(
+  agents : WholeAgents,
+  caller_ws : String,
+  station_ref : String,
+  allow_rig : Bool = false,
+  strict_unique : Bool = false,
+) -> Result[Option[McpStationPeer], String] {
+  let q = station_ref.trim()
+  if q.length() == 0 {
+    return Ok(None)
+  }
+  let ql = jscase::lower(q)
+  if ql == "this station" {
+    return Ok(None)
+  }
+  if agents.this_station_id.length() > 0 && jscase::lower(agents.this_station_id) == ql {
+    return Ok(None)
+  }
+  if agents.this_station_name.length() > 0 && jscase::lower(agents.this_station_name) == ql {
+    return Ok(None)
+  }
+  let port = match agents.remote_system_port {
+    Some(p) => p
+    None => return Err("other stations cannot be reached from this one yet")
+  }
+  let stations = (port.list_stations)(caller_ws)
+  let matches : Array[McpStationPeer] = []
+  let names : Array[String] = []
+  for i in 0..<stations.length() {
+    let s = stations[i]
+    if s.workspace != caller_ws {
+      continue
+    }
+    let is_rig = s.mode == "tasks" || s.mode == "rig"
+    if !allow_rig && is_rig {
+      continue
+    }
+    names.push(if s.name.length() > 0 { s.name } else { s.id })
+    if s.id == q || jscase::lower(s.id) == ql {
+      if s.is_self {
+        return Ok(None)
+      }
+      return Ok(Some(s))
+    }
+    if s.name.length() > 0 && jscase::lower(s.name) == ql {
+      matches.push(s)
+    }
+  }
+  if matches.length() == 1 {
+    if matches[0].is_self {
+      return Ok(None)
+    }
+    return Ok(Some(matches[0]))
+  }
+  if matches.length() > 1 {
+    if strict_unique {
+      return Err("Station name is ambiguous; use the station id from search")
+    }
+    if matches[0].is_self {
+      return Ok(None)
+    }
+    return Ok(Some(matches[0]))
+  }
+  let avail = if names.length() > 0 { "; its stations: " + names.join(", ") } else { "" }
+  Err("no station " + q + " in this workspace" + avail)
+}
+
+/// List all non-self full peers in `caller_ws` from `remote_system_port`.
+pub fn cs_list_remote_peers(
+  agents : WholeAgents,
+  caller_ws : String,
+  allow_rig : Bool = false,
+) -> Array[McpStationPeer] {
+  let out : Array[McpStationPeer] = []
+  match agents.remote_system_port {
+    None => out
+    Some(port) => {
+      let stations = (port.list_stations)(caller_ws)
+      for i in 0..<stations.length() {
+        let s = stations[i]
+        if s.workspace != caller_ws || s.is_self || s.id.length() == 0 {
+          continue
+        }
+        let is_rig = s.mode == "tasks" || s.mode == "rig"
+        if !allow_rig && is_rig {
+          continue
+        }
+        out.push(s)
+      }
+      out
+    }
+  }
+}
+
+/// Capture a cross-station `DeferredMcpIntent` into `remote_system_port.defer_capture`.
+fn cs_capture_deferred_intent(
+  agents : WholeAgents,
+  caller_ws : String,
+  session : String,
+  tool : String,
+  peer_id : String,
+  peer_name : String,
+  action : String,
+  args : base_codec::Json,
+  ws_root : String = "",
+) -> Result[station_tools::ToolReply, String] {
+  let port = match agents.remote_system_port {
+    Some(p) => p
+    None => return Err("other stations cannot be reached from this one yet")
+  }
+  match port.defer_capture {
+    None => Err("cross-station async transport is not wired on this station")
+    Some(cap) => {
+      match cap.cur_rpc_id {
+        None => Err("cross-station " + tool + " requires an active JSON-RPC request id")
+        Some(rpc_id) => {
+          cap.pending = Some(DeferredMcpIntent::{
+            conn_id: cap.cur_conn_id,
+            rpc_id: rpc_id,
+            caller_ws: caller_ws,
+            session: session,
+            tool: tool,
+            peer_id: peer_id,
+            peer_name: peer_name,
+            action: action,
+            args: args,
+            ws_root: ws_root,
+            local_rel: "",
+            local_path: "",
+            file_size: 0L,
+            remote_path: "",
+            task_key: "",
+            starter_email: "",
+            starter_name: "",
+            chat_title: None,
+            prepared_spec: None,
+          })
+          Ok(station_tools::text_reply("deferred"))
+        }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Local `opened_chats`, Sender Metadata & Formatting Helpers
+// ---------------------------------------------------------------------------
+
+pub fn cs_sender_info(
+  agents : WholeAgents,
+  st : station_store::Store,
+  caller_ws : String,
+  session : String,
+) -> (String, Option[String]) {
+  let mut title = session
+  match st.get_session(session) {
+    Ok(Some(sr)) => {
+      match sr.title {
+        Some(t) if t.trim().length() > 0 => title = t.trim()
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  match session_home_or_latest_thread(st, session) {
+    Ok((tid, _, _, _, _)) => {
+      match st.get_thread(tid) {
+        Ok(Some(tr)) => {
+          match tr.title {
+            Some(t) if t.trim().length() > 0 => title = t.trim()
+            _ => match tr.auto_title {
+              Some(a) if a.trim().length() > 0 => title = a.trim()
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    Err(_) => ()
+  }
+  let link : Option[String] = match agents.chat_link_fn {
+    Some(lf) => {
+      let l = lf(caller_ws, session)
+      if l.length() > 0 { Some(l) } else { None }
+    }
+    None => None
+  }
+  (title, link)
+}
+
+pub fn cs_starter_of(st : station_store::Store, session : String) -> String {
+  match session_home_or_latest_thread(st, session) {
+    Ok((tid, _, _, _, _)) => {
+      match st.get_thread(tid) {
+        Ok(Some(tr)) => {
+          match tr.created_by {
+            Some(cb) if cb.trim().length() > 0 => return cb.trim()
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    Err(_) => ()
+  }
+  match st.get_session(session) {
+    Ok(Some(sr)) => match sr.created_by {
+      Some(cb) if cb.trim().length() > 0 => return cb.trim()
+      _ => ()
+    }
+    _ => ()
+  }
+  "local"
+}
+
+pub fn cs_local_ancestors(st : station_store::Store, start : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  seen.set(start, true)
+  let mut cur = start
+  for _ in 0..<CROSS_MAX_ANCESTOR_HOPS {
+    match st.db.first(
+      "SELECT parent_station, parent, led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+      [base_codec::json_str(cur)],
+    ) {
+      Ok(Some(r)) => {
+        let led_off = match ps_row_opt_i64(r, "led") {
+          Some(v) => v == 0L
+          None => false
+        }
+        if led_off {
+          break
+        }
+        let pst = ps_row_str(r, "parent_station")
+        let p = ps_row_str(r, "parent")
+        if p.length() == 0 {
+          break
+        }
+        out.push((pst, p))
+        if pst.length() > 0 || seen.contains(p) {
+          break
+        }
+        seen.set(p, true)
+        cur = p
+      }
+      _ => break
+    }
+  }
+  out
+}
+
+pub fn cs_is_led_child(st : station_store::Store, session : String) -> Bool {
+  match st.db.first(
+    "SELECT led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(Some(r)) => match ps_row_opt_i64(r, "led") {
+      Some(v) => v != 0L
+      None => true
+    }
+    _ => false
+  }
+}
+
+pub fn cs_handed_to_station(st : station_store::Store, session_key : String) -> Option[String] {
+  match st.db.first(
+    "SELECT station FROM handed_over WHERE session = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => {
+      let s = ps_row_str(r, "station").trim()
+      if s.length() > 0 { Some(s) } else { None }
+    }
+    _ => None
+  }
+}
+
+pub fn cs_format_message_header(
+  title : String,
+  link : Option[String],
+  opened : Bool,
+  led : Option[Bool],
+) -> String {
+  let who = match link {
+    Some(l) => "[" + title + "](" + l + ")"
+    None => title
+  }
+  if !opened {
+    return "From " + who + ":"
+  }
+  match led {
+    Some(true) => "Led by " + who + ":"
+    Some(false) => "Opened for you by " + who + ":"
+    None => "Opened by " + who + ":"
+  }
+}
+
+pub fn cs_format_opened_reply(
+  child_session : String,
+  link : Option[String],
+  thread_addr : String,
+  station_opt : Option[String],
+  again : Bool,
+  led : Bool,
+) -> String {
+  let where_str = match station_opt {
+    Some(s) if s.length() > 0 => "station " + s
+    _ => "this station"
+  }
+  let target_ref = match link {
+    Some(l) if l.length() > 0 => l
+    _ => child_session
+  }
+  let first = if again {
+    "This key already opened " + target_ref + " (" + thread_addr + " on " + where_str + "); nothing new was opened or sent."
+  } else {
+    "Opened " + target_ref + " (" + thread_addr + " on " + where_str + "); its agent is " + child_session + "."
+  }
+  if !led {
+    return first + " It is your person's chat now: they work with it there, what it asks goes to them and you are told nothing of it. Say where it is in your chat and do not take up or pass on its work."
+  }
+  first + " You lead it: put it in your goal ledger (the direction it is of, what counts as done, the evidence it is to bring: skill stillfail-leading). Each time a turn there ends all_done or need_human (or fails), you are told here: wait for it by ending your turn waiting. What it asks is yours to decide, or to take to your person yourself. Write to its agent with session_send to its link; read it with chat_read."
+}
+
+pub fn cs_format_leader_notice(
+  title : String,
+  link : Option[String],
+  state : String,
+  words : Option[String],
+  led : Bool,
+) -> String {
+  let chat = match link {
+    Some(l) if l.length() > 0 => "\"" + title + "\" (" + l + ")"
+    _ => "\"" + title + "\""
+  }
+  let said = match words {
+    Some(w) if w.trim().length() > 0 => ": " + w.trim()
+    _ => ""
+  }
+  if led {
+    let ended = if state == "need_human" {
+      "asks you" + said + ". It is yours to decide (session_send it your answer), or to take to your person in your own chat, with what you checked; no person was asked"
+    } else if state == "failed" {
+      "stopped with an error" + said
+    } else if state == "stopped" {
+      "was stopped by a person"
+    } else {
+      "ended its turn all_done" + said
+    }
+    return "The chat you lead, " + chat + ", " + ended + ". Its words are its claims: check against your goal ledger before you tell anyone, yourself in the code or data any it gives up, finds no gain in or says needs your person, and anything against your person's rules (skill stillfail-leading). Read it with chat_read; write to its agent with session_send to its link."
+  }
+  let ended = if state == "need_human" {
+    "needs a person" + said + ". They are asked there; help if you can, or wait"
+  } else if state == "failed" {
+    "stopped with an error" + said
+  } else if state == "stopped" {
+    "was stopped by a person"
+  } else {
+    "ended its turn all_done" + said
+  }
+  "The chat you opened, " + chat + ", " + ended + ". Read it with chat_read; write to its agent with session_send to its link."
+}
+
+/// Adopt or update a led `opened_chats` row without clobbering existing `key`, `created_at`,
+/// `state`, `title`, `link`, or `opener_title` (1:1 with TS `opened.ts` `adoptChat`).
+/// Returns `Ok((changed, prev_leader))` where `prev_leader` is `Some((parent_station, parent))`
+/// when leadership transferred away from a different active leader.
+pub fn cs_adopt_opened_chat(
+  st : station_store::Store,
+  child_station : String,
+  child : String,
+  parent_station : String,
+  parent : String,
+  title_opt : Option[String],
+  link_opt : Option[String],
+  opener_title_opt : Option[String],
+  now_ms : Int64,
+) -> Result[(Bool, Option[(String, String)]), String] {
+  let existing = match st.db.first(
+    "SELECT parent_station, parent, led FROM opened_chats WHERE child_station = ?1 AND child = ?2 LIMIT 1",
+    [base_codec::json_str(child_station), base_codec::json_str(child)],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(e.message)
+  }
+  match existing {
+    Some(r) => {
+      let prev_ps = ps_row_str(r, "parent_station")
+      let prev_p = ps_row_str(r, "parent")
+      let prev_led = ps_row_opt_i64(r, "led") == Some(1L)
+      if prev_ps == parent_station && prev_p == parent && prev_led {
+        return Ok((false, None))
+      }
+      match st.db.run(
+        "UPDATE opened_chats SET parent_station = ?1, parent = ?2," +
+        " title = COALESCE(?3, title), link = COALESCE(?4, link), opener_title = ?5, led = 1" +
+        " WHERE child_station = ?6 AND child = ?7",
+        [
+          base_codec::json_str(parent_station),
+          base_codec::json_str(parent),
+          match title_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+          match link_opt { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+          match opener_title_opt { Some(o) => base_codec::json_str(o), None => base_codec::json_null() },
+          base_codec::json_str(child_station),
+          base_codec::json_str(child),
+        ],
+      ) {
+        Ok(_) => {
+          let prev = if prev_led && prev_p.length() > 0 && (prev_ps != parent_station || prev_p != parent) {
+            Some((prev_ps, prev_p))
+          } else {
+            None
+          }
+          Ok((true, prev))
+        }
+        Err(e) => Err(e.message)
+      }
+    }
+    None => {
+      match st.db.run(
+        "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)",
+        [
+          base_codec::json_str(child_station),
+          base_codec::json_str(child),
+          base_codec::json_str(parent_station),
+          base_codec::json_str(parent),
+          base_codec::json_str("adopt:" + child),
+          match title_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+          match link_opt { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+          sql_db::int64_to_json(now_ms),
+          match opener_title_opt { Some(o) => base_codec::json_str(o), None => base_codec::json_null() },
+        ],
+      ) {
+        Ok(_) => Ok((true, None))
+        Err(e) => Err(e.message)
+      }
+    }
+  }
+}
+
+/// Hand a led chat back to people (`led = 0`) without deleting its `opened_chats` metadata.
+pub fn cs_set_opened_led_false(
+  st : station_store::Store,
+  child_station : String,
+  child : String,
+) -> Result[(Bool, Option[(String, String)]), String] {
+  let existing = match st.db.first(
+    "SELECT parent_station, parent, led FROM opened_chats WHERE child_station = ?1 AND child = ?2 LIMIT 1",
+    [base_codec::json_str(child_station), base_codec::json_str(child)],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(e.message)
+  }
+  match existing {
+    Some(r) => {
+      let prev_led = match ps_row_opt_i64(r, "led") {
+        Some(v) => v != 0L
+        None => true
+      }
+      if !prev_led {
+        return Ok((false, None))
+      }
+      let prev_ps = ps_row_str(r, "parent_station")
+      let prev_p = ps_row_str(r, "parent")
+      match st.db.run(
+        "UPDATE opened_chats SET led = 0 WHERE child_station = ?1 AND child = ?2",
+        [base_codec::json_str(child_station), base_codec::json_str(child)],
+      ) {
+        Ok(_) => Ok((true, if prev_p.length() > 0 { Some((prev_ps, prev_p)) } else { None }))
+        Err(e) => Err(e.message)
+      }
+    }
+    None => Ok((false, None))
+  }
+}
+
+/// Insert a visible station notice entry into a chat thread and push live SSE via `on_thread_entry`.
+pub fn cs_insert_lead_notice(
+  agents : WholeAgents,
+  st : station_store::Store,
+  ws : String,
+  tid : Int64,
+  text : String,
+  now_ms : Int64,
+) -> Unit {
+  let msg = station_store::NewMessage::{
+    thread: tid,
+    ts: None,
+    author_kind: "station",
+    author: "station",
+    agent_identity: None,
+    text: Some(text),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now_ms,
+  }
+  match st.insert_message(msg, deliver_to=[]) {
+    Ok((n, _)) => {
+      let posted_ts = station_store::format_message_ts(now_ms, n)
+      match agents.on_thread_entry {
+        Some(cb) => {
+          let fallback_entry = build_thread_entry_json(tid, n, posted_ts, "station", "station", Some(text), now_ms)
+          let entry_j = load_thread_entry_view(st, agents, agents.config.data_dir, tid, n, None, fallback_entry)
+          cb(ws, tid, entry_j, now_ms)
+        }
+        None => ()
+      }
+    }
+    Err(_) => ()
+  }
+}
+
+/// Upsert a remote `opened_chats` row for `chat_create` without clobbering `state` or `created_at`
+/// if a row for `(child_station, child)` already exists.
+pub fn cs_record_remote_opened_chat(
+  st : station_store::Store,
+  child_station : String,
+  child : String,
+  parent : String,
+  key : String,
+  title_opt : Option[String],
+  link_opt : Option[String],
+  led : Bool,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  let existing = match st.db.first(
+    "SELECT 1 FROM opened_chats WHERE child_station = ?1 AND child = ?2 LIMIT 1",
+    [base_codec::json_str(child_station), base_codec::json_str(child)],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(e.message)
+  }
+  match existing {
+    Some(_) => {
+      match st.db.run(
+        "UPDATE opened_chats SET parent_station = '', parent = ?1, key = COALESCE(NULLIF(key, ''), ?2)," +
+        " title = COALESCE(?3, title), link = COALESCE(?4, link), led = ?5" +
+        " WHERE child_station = ?6 AND child = ?7",
+        [
+          base_codec::json_str(parent),
+          base_codec::json_str(key),
+          match title_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+          match link_opt { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+          base_codec::json_int(if led { 1 } else { 0 }),
+          base_codec::json_str(child_station),
+          base_codec::json_str(child),
+        ],
+      ) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    }
+    None => {
+      match st.db.run(
+        "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
+        " VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
+        [
+          base_codec::json_str(child_station),
+          base_codec::json_str(child),
+          base_codec::json_str(parent),
+          base_codec::json_str(key),
+          match title_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+          match link_opt { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+          sql_db::int64_to_json(now_ms),
+          base_codec::json_int(if led { 1 } else { 0 }),
+        ],
+      ) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    }
+  }
+}
+
+/// Validate local files to be sent along with `chat_create` or `session_send` (max 10, <= 50 MiB, regular files).
+pub fn cs_validate_sendable_files(
+  fs : station_jobs::FsPort,
+  caller_workspace : String,
+  raw_paths : Array[String],
+) -> Result[Array[(String, String, Int64)], String] {
+  if raw_paths.length() > PEER_SESSION_MAX_FILES {
+    return Err("at most " + PEER_SESSION_MAX_FILES.to_string() + " files per message")
+  }
+  let out : Array[(String, String, Int64)] = []
+  let sep = fs.sep
+  for i in 0..<raw_paths.length() {
+    let g = raw_paths[i].trim()
+    if g.length() == 0 {
+      continue
+    }
+    if cs_has_ctl_or_nul(g) {
+      return Err("invalid file path: " + g)
+    }
+    let full = if g.starts_with("/") || (g.length() >= 3 && g.slice(1, 2) == ":") {
+      g
+    } else {
+      nodepath::join(sep, [caller_workspace, g])
+    }
+    match (fs.lstat)(full) {
+      None => return Err("no such file: " + g)
+      Some(st) => {
+        if !st.is_file() {
+          return Err("not a regular file: " + g)
+        }
+        if st.size > PEER_SESSION_MAX_SENT_BYTES {
+          return Err("too large (over 50 MB): " + g)
+        }
+        let bname = nodepath::basename(sep, full)
+        out.push((full, bname, st.size))
+      }
+    }
+  }
+  Ok(out)
+}
+
+/// Format search groups for a single station (1:1 with TS `station/src/search/tool.ts:70-78`).
+pub fn cs_format_search_station_section(
+  station_label : String,
+  groups : Array[base_codec::Json],
+  station_id : String,
+) -> String {
+  if groups.length() == 0 {
+    return "## " + station_label + "\nNothing found."
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("## " + station_label)
+  for gi in 0..<groups.length() {
+    let g = groups[gi]
+    let kind = match ps_str(g, "kind") { Some(k) => k, None => "item" }
+    sb.write_string("\n### " + kind)
+    let hits = match base_codec::json_get(g, "hits") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    for hi in 0..<hits.length() {
+      let h = hits[hi]
+      let title = match ps_str(h, "title") { Some(t) if t.length() > 0 => t + ": ", _ => "" }
+      let text = match ps_str(h, "text") { Some(t) => ps_flatten_line(t, 200), None => "" }
+      let where_parts : Array[String] = []
+      match ps_trim_nonempty(h, "chatTitle") {
+        Some(ct) => where_parts.push("in \"" + ct + "\"")
+        None => ()
+      }
+      match ps_trim_nonempty(h, "link") {
+        Some(l) => where_parts.push(l)
+        None => ()
+      }
+      match ps_i64(h, "seq") {
+        Some(sq) => where_parts.push("message #" + sq.to_string())
+        None => match ps_i64(h, "n") {
+          Some(nn) => where_parts.push("message #" + nn.to_string())
+          None => ()
+        }
+      }
+      match ps_i64(h, "index") {
+        Some(ix) => where_parts.push("history #" + ix.to_string())
+        None => ()
+      }
+      match ps_trim_nonempty(h, "job") {
+        Some(jb) => where_parts.push("job " + jb)
+        None => ()
+      }
+      match ps_trim_nonempty(h, "path") {
+        Some(pt) => where_parts.push(pt)
+        None => ()
+      }
+      if ps_bool(h, "archived") == Some(true) {
+        where_parts.push("archived")
+      }
+      let mut line = "\n- " + title + text
+      if where_parts.length() > 0 {
+        line = line + " — " + where_parts.join(", ")
+      }
+      if kind == "skill" {
+        match ps_trim_nonempty(h, "skill") {
+          Some(sk) => {
+            let hint = base_codec::json_stringify(
+              base_codec::json_obj([
+                ("station", base_codec::json_str(station_id)),
+                ("name", base_codec::json_str(sk)),
+              ]),
+            )
+            line = line + " — read with skill_read " + hint
+          }
+          None => ()
+        }
+      }
+      sb.write_string(line)
+    }
+    if ps_bool(g, "more") == Some(true) {
+      sb.write_string("\n- … more: ask with kinds=[\"" + kind + "\"] and a higher limit")
+    }
+  }
+  sb.to_string()
+}
+
+/// Format local `chat_list` text matching TS `chatListHere` (`station/src/sessions/others.ts:307-428`).
+pub fn cs_format_local_chat_list_text(
+  agents : WholeAgents,
+  st : station_store::Store,
+  session : String,
+  caller_ws : String,
+  home_ws : String,
+  args : base_codec::Json,
+) -> Result[String, String] {
+  let compact = ps_bool(args, "compact") == Some(true)
+  let max_limit = if compact { 500 } else { 100 }
+  let raw_limit = cs_int(args, "limit", if compact { 200 } else { 20 })
+  let limit = if raw_limit < 1 { 1 } else if raw_limit > max_limit { max_limit } else { raw_limit }
+  let raw_offset = cs_int(args, "offset", 0)
+  let offset = if raw_offset < 0 { 0 } else { raw_offset }
+  let query = match ps_str(args, "query") { Some(s) => s.trim(), None => "" }
+  let model = cs_trim_nonempty(args, "model")
+  let created_by : Option[String] = match cs_trim_nonempty(args, "created_by") {
+    Some(cb) => {
+      if jscase::lower(cb) == "me" {
+        let s = cs_starter_of(st, session)
+        if s == "local" {
+          return Err("cannot determine who started this chat: pass an email in created_by")
+        }
+        Some(s)
+      } else {
+        Some(cb)
+      }
+    }
+    None => None
+  }
+  let archived = ps_bool(args, "archived")
+  let project = ps_str(args, "project")
+  let filter = station_store::ChatListFilter::{
+    model: model,
+    created_by: created_by,
+    archived: archived,
+    project: project,
+    offset: offset,
+  }
+  let (threads, total) = match st.search_chat_threads(Some(caller_ws), Some(home_ws), query, filter, limit) {
+    Ok(res) => res
+    Err(e) => return Err("chat_list failed: " + e.message)
+  }
+  if threads.length() == 0 {
+    let empty = if query.length() == 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && offset == 0 {
+      "No conversations on this station."
+    } else if query.length() > 0 && model.is_none() && created_by.is_none() && archived.is_none() && project.is_none() && offset == 0 {
+      "No conversation matches \"" + query + "\"."
+    } else {
+      "No conversation matches the filter."
+    }
+    return Ok(empty)
+  }
+  let lines : Array[String] = []
+  for i in 0..<threads.length() {
+    let t = threads[i]
+    let address = t.channel + "/" + t.thread_ts
+    let title = match t.title {
+      Some(s) if s.trim().length() > 0 => ps_flatten_line(s, 80)
+      _ => match t.auto_title {
+        Some(a) if a.trim().length() > 0 => ps_flatten_line(a, 80)
+        _ => "(untitled)"
+      }
+    }
+    let proj_name = match t.project { Some(p) => p, None => "" }
+    if compact {
+      let meta = if proj_name.length() > 0 { proj_name } else { "unclassified" }
+      lines.push("- " + address + " \"" + title + "\" [" + meta + "]")
+      continue
+    }
+    let members = thread_sessions_list(st, t.id)
+    let place = if t.surface == "chat" { "still.fail chat" } else { "Slack thread" }
+    let hidden = if t.hidden_at.is_some() { ", archived" } else { "" }
+    let agents_str = if members.length() == 0 { "none" } else { members.join(", ") }
+    let mut entry = "- " + address + " (" + place + hidden + ") \"" + title + "\"\n  agents: " + agents_str
+    if proj_name.length() > 0 {
+      entry = entry + "\n  project: " + proj_name
+    }
+    if members.length() > 0 {
+      match agents.chat_link_fn {
+        Some(lf) => {
+          let lnk = lf(caller_ws, members[0])
+          if lnk.length() > 0 {
+            entry = entry + "\n  link: " + lnk
+          }
+        }
+        None => ()
+      }
+    }
+    lines.push(entry)
+  }
+  let mut out = lines.join("\n")
+  let remaining = total - offset - lines.length()
+  if remaining > 0 {
+    if compact || offset > 0 {
+      out = out + "\n(" + remaining.to_string() + " more of " + total.to_string() + "; next offset=" + (offset + lines.length()).to_string() + ")"
+    } else {
+      out = out + "\n(" + remaining.to_string() + " more; raise limit or narrow query)"
+    }
+  }
+  Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// 3. MCP Tool Handlers (Local + Cross-Station Deferred Dispatch)
+// ---------------------------------------------------------------------------
+
+/// `chat_create`: supports `for: "me" | "person"`, `station` (cross-station), `key` idempotency,
+/// `runtime`/`model`/`effort`/`speed`/`fast`/`context`/`files`, and `opened_chats` leader tracking.
+pub fn mcp_handle_chat_create(
+  agents : WholeAgents,
+  whole_store : WholeStore,
+  st : station_store::Store,
+  session : String,
+  caller_ws : String,
+  home_ws : String,
+  args : base_codec::Json,
+  now_ms : Int64,
+) -> station_tools::ToolReply {
+  match cs_check_read_only_handover(agents) {
+    Some(r) => return r
+    None => ()
+  }
+  let caller_row = match st.get_session(session) {
+    Ok(Some(sr)) => sr
+    Ok(None) => return station_tools::error_reply("unknown session")
+    Err(e) => return station_tools::error_reply("session lookup failed: " + e.message)
+  }
+  // Led sub-chats cannot open further sub-chats (1:1 with TS `opened.ts:281`).
+  if cs_is_led_child(st, session) {
+    return station_tools::error_reply("this chat was opened by another agent, and opens none itself: ask its opener (session_send) or a person to open more")
+  }
+  let for_raw = cs_trim_nonempty(args, "for")
+  let led = match for_raw {
+    Some(f) => {
+      if f == "me" {
+        true
+      } else if f == "person" {
+        false
+      } else {
+        return station_tools::error_reply("for must be \"me\" or \"person\"")
+      }
+    }
+    None => return station_tools::error_reply("for is required, \"me\" or \"person\"")
+  }
+  let req_key = match cs_trim_nonempty(args, "key") {
+    Some(k) => k
+    None => return station_tools::error_reply("key is required: a name of your choosing for this chat")
+  }
+  if utf8_codepoint_len(req_key) > 120 {
+    return station_tools::error_reply("chat_create key must be at most 120 characters")
+  }
+  let text = match cs_trim_nonempty(args, "text") {
+    Some(t) => t
+    None => return station_tools::error_reply("text is required: the first message, what the new chat's agent is to do, standing on its own")
+  }
+  if utf8_codepoint_len(text) > CROSS_CHAT_MAX_TEXT_CHARS {
+    return station_tools::error_reply("text is too long (at most 200000 characters): put the rest in a file and attach it")
+  }
+  let title_opt = cs_trim_nonempty(args, "title")
+  match title_opt {
+    Some(t) => if utf8_codepoint_len(t) > 120 {
+      return station_tools::error_reply("title is too long (at most 120 characters)")
+    }
+    None => ()
+  }
+  let runtime_arg = cs_trim_nonempty(args, "runtime")
+  match runtime_arg {
+    Some(rt) => {
+      if station_drivers::runtime_kind_from_str(rt).is_none() {
+        return station_tools::error_reply("unsupported runtime: " + rt)
+      }
+    }
+    None => ()
+  }
+  let eff_runtime = match runtime_arg {
+    Some(rt) => rt
+    None => if caller_row.runtime.length() > 0 { caller_row.runtime } else { "claude" }
+  }
+  let model_opt = cs_trim_nonempty(args, "model")
+  let effort_opt = cs_trim_nonempty(args, "effort")
+  let speed_opt = cs_trim_nonempty(args, "speed")
+  match speed_opt {
+    Some(sp) => {
+      if sp != "standard" && sp != "fast" && sp != "ultrafast" {
+        return station_tools::error_reply("speed must be standard, fast or ultrafast")
+      }
+    }
+    None => ()
+  }
+  match cs_trim_nonempty(args, "preset") {
+    Some(_) => return station_tools::error_reply("preset is not supported on this station yet")
+    None => ()
+  }
+  let fast_opt = cs_bool(args, "fast")
+  let context_opt = ps_i64(args, "context")
+  let file_paths = cs_str_array(args, "files")
+  let sendable_files = match cs_validate_sendable_files(agents.jobs.fs, caller_row.workspace, file_paths) {
+    Ok(fs) => fs
+    Err(e) => return station_tools::error_reply(e)
+  }
+  let station_arg = match cs_trim_nonempty(args, "station") {
+    Some(s) => s
+    None => ""
+  }
+  let peer_opt = if station_arg.length() > 0 {
+    match cs_resolve_peer_station(agents, caller_ws, station_arg, allow_rig=false) {
+      Ok(p) => p
+      Err(e) => return station_tools::error_reply(e)
+    }
+  } else {
+    None
+  }
+  let created_by = cs_starter_of(st, session)
+  let (from_title, from_link) = cs_sender_info(agents, st, caller_ws, session)
+
+  // Cross-station path
+  match peer_opt {
+    Some(peer) => {
+      // Check local `opened_chats` idempotency for `(parent=session, key=req_key, child_station=peer.id)`
+      let prior = match st.db.first(
+        "SELECT child, link, state, led FROM opened_chats WHERE parent_station = '' AND parent = ?1 AND key = ?2 AND child_station = ?3 LIMIT 1",
+        [base_codec::json_str(session), base_codec::json_str(req_key), base_codec::json_str(peer.id)],
+      ) {
+        Ok(r) => r
+        Err(_) => None
+      }
+      match prior {
+        Some(pr) => {
+          let prev_state = ps_row_opt_str(pr, "state")
+          if prev_state.is_some() {
+            let prev_child = ps_row_str(pr, "child")
+            let prev_link = ps_row_opt_str(pr, "link")
+            let prev_led = match ps_row_opt_i64(pr, "led") { Some(v) => v != 0L, None => true }
+            return station_tools::text_reply(
+              cs_format_opened_reply(prev_child, prev_link, prev_child, Some(peer.id), true, prev_led),
+            )
+          }
+        }
+        None => ()
+      }
+      let files_json : Array[base_codec::Json] = []
+      for i in 0..<sendable_files.length() {
+        let (fpath, fname, fsize) = sendable_files[i]
+        files_json.push(
+          base_codec::json_obj([
+            ("path", base_codec::json_str(fpath)),
+            ("name", base_codec::json_str(fname)),
+            ("size", base_codec::json_int64(fsize)),
+          ]),
+        )
+      }
+      let payload_fields : Array[(String, base_codec::Json)] = [
+        ("key", base_codec::json_str(req_key)),
+        ("text", base_codec::json_str(text)),
+        ("runtime", base_codec::json_str(eff_runtime)),
+        ("runtimeGiven", base_codec::json_bool(runtime_arg.is_some())),
+        ("choose", base_codec::json_bool(model_opt.is_none())),
+        ("createdBy", base_codec::json_str(created_by)),
+        ("led", base_codec::json_bool(led)),
+        (
+          "from",
+          base_codec::json_obj([
+            ("title", base_codec::json_str(from_title)),
+            ("link", match from_link { Some(l) => base_codec::json_str(l), None => base_codec::json_null() }),
+          ]),
+        ),
+        ("files", base_codec::json_arr(files_json)),
+      ]
+      match title_opt { Some(t) => payload_fields.push(("title", base_codec::json_str(t))), None => () }
+      match model_opt { Some(m) => payload_fields.push(("model", base_codec::json_str(m))), None => () }
+      match effort_opt { Some(e) => payload_fields.push(("effort", base_codec::json_str(e))), None => () }
+      match speed_opt { Some(s) => payload_fields.push(("speed", base_codec::json_str(s))), None => () }
+      match fast_opt { Some(b) => payload_fields.push(("fast", base_codec::json_bool(b))), None => () }
+      match context_opt { Some(c) => if c > 0L { payload_fields.push(("context", base_codec::json_int64(c))) }, None => () }
+      match prior {
+        Some(pr) => {
+          payload_fields.push(("priorChild", base_codec::json_str(ps_row_str(pr, "child"))))
+          match ps_row_opt_str(pr, "link") {
+            Some(l) => payload_fields.push(("priorLink", base_codec::json_str(l)))
+            None => ()
+          }
+        }
+        None => ()
+      }
+      match cs_capture_deferred_intent(
+        agents,
+        caller_ws,
+        session,
+        "cross_chat_create",
+        peer.id,
+        peer.name,
+        if speed_opt.is_some() { "session.create.speed" } else { "session.create" },
+        base_codec::json_obj(payload_fields),
+        ws_root=caller_row.workspace,
+      ) {
+        Ok(r) => return r
+        Err(e) => return station_tools::error_reply(e)
+      }
+    }
+    None => ()
+  }
+
+  // Local path: check `opened_chats` idempotency first (including half-built retry if first message never landed)
+  match st.db.first(
+    "SELECT child, link, led FROM opened_chats WHERE parent_station = '' AND parent = ?1 AND key = ?2 AND child_station = '' LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(req_key)],
+  ) {
+    Ok(Some(existing)) => {
+      let child_key = ps_row_str(existing, "child")
+      match session_effective_ws(st, child_key, home_ws) {
+        Ok(Some(cws)) => {
+          if cws != caller_ws {
+            return station_tools::error_reply("access denied: session key belongs to another workspace")
+          }
+          let (ex_tid, _, ex_ch, ex_tts, _) = match session_home_or_latest_thread(st, child_key) {
+            Ok(t) => t
+            Err(e) => return station_tools::error_reply(e)
+          }
+          let ex_link = ps_row_opt_str(existing, "link")
+          let ex_led = match ps_row_opt_i64(existing, "led") { Some(v) => v != 0L, None => true }
+          let already_said = match st.db.first(
+            "SELECT 1 FROM entries WHERE thread = ?1 AND kind = 'message' AND author = ?2 LIMIT 1",
+            [sql_db::int64_to_json(ex_tid), base_codec::json_str(session)],
+          ) {
+            Ok(Some(_)) => true
+            _ => false
+          }
+          if already_said {
+            return station_tools::text_reply(
+              cs_format_opened_reply(child_key, ex_link, ex_ch + "/" + ex_tts, None, true, ex_led),
+            )
+          }
+          // Half-built retry: session + opened_chats exist but first message never landed; send it once now.
+          let ex_row = match st.get_session(child_key) {
+            Ok(Some(sr)) => sr
+            _ => return station_tools::error_reply("unknown session " + child_key)
+          }
+          let retry_header = cs_format_message_header(from_title, from_link, true, Some(ex_led))
+          let retry_full_text = retry_header + "\n\n" + text
+          let retry_attached = if file_paths.length() > 0 && caller_row.workspace.length() > 0 && ex_row.workspace.length() > 0 {
+            match attach_agent_files(agents.jobs.fs, agents.random_bytes_fn, caller_row.workspace, ex_row.workspace, file_paths, now_ms) {
+              Ok(items) => items
+              Err(e) => return station_tools::error_reply(e)
+            }
+          } else {
+            []
+          }
+          let retry_att_json = attachments_to_json(retry_attached)
+          let retry_att_opt = attachments_to_opt_json_str(retry_attached)
+          let retry_msg = station_store::NewMessage::{
+            thread: ex_tid,
+            ts: None,
+            author_kind: "agent",
+            author: session,
+            agent_identity: None,
+            text: Some(retry_full_text),
+            attachments: retry_att_opt,
+            quotes: None,
+            declared: None,
+            client: None,
+            card: None,
+            options: None,
+            proposal: None,
+            at: now_ms,
+          }
+          match st.insert_message(retry_msg, deliver_to=[child_key]) {
+            Ok((n, _)) => {
+              let posted_ts = station_store::format_message_ts(now_ms, n)
+              match agents.on_thread_entry {
+                Some(cb) => {
+                  let fallback_entry = build_thread_entry_json(
+                    ex_tid,
+                    n,
+                    posted_ts,
+                    "agent",
+                    session,
+                    Some(retry_full_text),
+                    now_ms,
+                    attachments=retry_att_json,
+                  )
+                  let entry_j = load_thread_entry_view(st, agents, agents.config.data_dir, ex_tid, n, None, fallback_entry)
+                  cb(caller_ws, ex_tid, entry_j, now_ms)
+                }
+                None => ()
+              }
+              let actor = agents.hub.ensure_actor(child_key, ex_row.runtime)
+              let _ = actor.submit_input(retry_full_text, handed=[(ex_tid, n, false)])
+            }
+            Err(e) => return station_tools::error_reply("chat_create first message failed: " + e.message)
+          }
+          return station_tools::text_reply(
+            cs_format_opened_reply(child_key, ex_link, ex_ch + "/" + ex_tts, None, false, ex_led),
+          )
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+
+  match agents.check_runtime_enabled_tr(eff_runtime) {
+    Ok(_) => ()
+    Err(msg) => return station_tools::error_reply(msg)
+  }
+  let raw_id = match (agents.random_bytes_fn)(5) {
+    Ok(b) => crypto::bytes_to_hex(b)
+    Err(e) => return station_tools::error_reply("CSPRNG failed: " + e)
+  }
+  let child_key = ps_format_chat_session_key(raw_id)
+  let profile = match cs_trim_nonempty(args, "profile") { Some(p) => p, None => "" }
+  let max_chat_ts = match st.db.first(
+    "SELECT MAX(thread_ts) AS max_ts FROM threads WHERE surface = 'chat' AND channel = 'CHAT'",
+    [],
+  ) {
+    Ok(Some(r)) => ps_row_str(r, "max_ts")
+    _ => ""
+  }
+  let chat_thread_ts = ps_next_monotonic_ts(now_ms / 1000L, (now_ms % 1000L) * 1000L, max_chat_ts)
+  let header = cs_format_message_header(from_title, from_link, true, Some(led))
+  let full_text = header + "\n\n" + text
+
+  let (_, tid) = match agents.create_session(
+    whole_store,
+    child_key,
+    "chat",
+    title_opt,
+    Some(created_by),
+    eff_runtime,
+    profile,
+    model_opt,
+    agents.config.data_dir,
+    Some(caller_ws),
+    now_ms,
+    initial_msg=None,
+    thread_ts=Some(chat_thread_ts),
+  ) {
+    Ok(res) => res
+    Err(e) => return station_tools::error_reply(e)
+  }
+  let child_link : Option[String] = match agents.chat_link_fn {
+    Some(lf) => {
+      let l = lf(caller_ws, child_key)
+      if l.length() > 0 { Some(l) } else { None }
+    }
+    None => None
+  }
+  let child_ws_dir = match st.get_session(child_key) {
+    Ok(Some(sr)) => sr.workspace
+    _ => ""
+  }
+  let attached = if file_paths.length() > 0 && caller_row.workspace.length() > 0 && child_ws_dir.length() > 0 {
+    match attach_agent_files(agents.jobs.fs, agents.random_bytes_fn, caller_row.workspace, child_ws_dir, file_paths, now_ms) {
+      Ok(items) => items
+      Err(e) => {
+        let _ = agents.archive_session(whole_store, child_key, "manual", now_ms)
+        return station_tools::error_reply(e)
+      }
+    }
+  } else {
+    []
+  }
+  let att_json_arr = attachments_to_json(attached)
+  let att_opt = attachments_to_opt_json_str(attached)
+  match st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match effort_opt {
+      Some(ef) => { let _ = t.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [base_codec::json_str(ef), base_codec::json_str(child_key)]) }
+      None => ()
+    }
+    match speed_opt {
+      Some(sp) => { let _ = t.run("UPDATE sessions SET speed = ?1 WHERE key = ?2", [base_codec::json_str(sp), base_codec::json_str(child_key)]) }
+      None => ()
+    }
+    match fast_opt {
+      Some(fb) => { let _ = t.run("UPDATE sessions SET fast = ?1 WHERE key = ?2", [base_codec::json_int(if fb { 1 } else { 0 }), base_codec::json_str(child_key)]) }
+      None => ()
+    }
+    match context_opt {
+      Some(cn) => if cn > 0L {
+        let _ = t.run("UPDATE sessions SET context = ?1 WHERE key = ?2", [sql_db::int64_to_json(cn), base_codec::json_str(child_key)])
+      }
+      None => ()
+    }
+    match t.run(
+      "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
+      " VALUES ('', ?1, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+      [
+        base_codec::json_str(child_key),
+        base_codec::json_str(session),
+        base_codec::json_str(req_key),
+        match title_opt { Some(s) => base_codec::json_str(s), None => base_codec::json_null() },
+        match child_link { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+        sql_db::int64_to_json(now_ms),
+        base_codec::json_str(from_title),
+        base_codec::json_int(if led { 1 } else { 0 }),
+      ],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  }) {
+    Ok(()) => ()
+    Err(e) => {
+      let _ = agents.archive_session(whole_store, child_key, "manual", now_ms)
+      return station_tools::error_reply("chat_create metadata failed: " + e.message)
+    }
+  }
+  let msg = station_store::NewMessage::{
+    thread: tid,
+    ts: None,
+    author_kind: "agent",
+    author: session,
+    agent_identity: None,
+    text: Some(full_text),
+    attachments: att_opt,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now_ms,
+  }
+  match st.insert_message(msg, deliver_to=[child_key]) {
+    Ok((n, _)) => {
+      let posted_ts = station_store::format_message_ts(now_ms, n)
+      match agents.on_thread_entry {
+        Some(cb) => {
+          let fallback_entry = build_thread_entry_json(
+            tid,
+            n,
+            posted_ts,
+            "agent",
+            session,
+            Some(full_text),
+            now_ms,
+            attachments=att_json_arr,
+          )
+          let entry_j = load_thread_entry_view(st, agents, agents.config.data_dir, tid, n, None, fallback_entry)
+          cb(caller_ws, tid, entry_j, now_ms)
+        }
+        None => ()
+      }
+      let actor = agents.hub.ensure_actor(child_key, eff_runtime)
+      let _ = actor.submit_input(full_text, handed=[(tid, n, false)])
+    }
+    Err(e) => return station_tools::error_reply("chat_create first message failed: " + e.message)
+  }
+  station_tools::text_reply(
+    cs_format_opened_reply(child_key, child_link, "CHAT/" + chat_thread_ts, None, false, led),
+  )
+}
+
+/// `chat_configure`: local + cross-station (`session.configure` / `thread.classify`),
+/// including `for: "me" | "person"` with cycle detection, `fast`, `context`, `tags_add`, `tags_remove`.
+pub fn mcp_handle_chat_configure(
+  agents : WholeAgents,
+  whole_store : WholeStore,
+  st : station_store::Store,
+  session : String,
+  caller_ws : String,
+  home_ws : String,
+  args : base_codec::Json,
+  now_ms : Int64,
+) -> station_tools::ToolReply {
+  let chat_raw = match ps_str(args, "chat") { Some(s) => cs_strip_query_if_link(s), None => "" }
+  let is_self = chat_raw.length() == 0 || jscase::lower(chat_raw) == "self"
+  let has_proj = base_codec::json_get(args, "project").is_some()
+  let has_tags = base_codec::json_get(args, "tags").is_some()
+  let has_tags_add = base_codec::json_get(args, "tags_add").is_some()
+  let has_tags_rem = base_codec::json_get(args, "tags_remove").is_some()
+  let has_class = has_proj || has_tags || has_tags_add || has_tags_rem
+  let has_model_or_for =
+  base_codec::json_get(args, "runtime").is_some() ||
+  base_codec::json_get(args, "model").is_some() ||
+  base_codec::json_get(args, "effort").is_some() ||
+  base_codec::json_get(args, "speed").is_some() ||
+  base_codec::json_get(args, "fast").is_some() ||
+  base_codec::json_get(args, "context").is_some() ||
+  base_codec::json_get(args, "preset").is_some() ||
+  base_codec::json_get(args, "repick").is_some() ||
+  base_codec::json_get(args, "for").is_some()
+  if has_class && has_model_or_for {
+    return station_tools::error_reply("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately")
+  }
+  if has_class || has_model_or_for {
+    match cs_check_read_only_handover(agents) {
+      Some(r) => return r
+      None => ()
+    }
+  }
+  match cs_trim_nonempty(args, "preset") {
+    Some(_) => return station_tools::error_reply("preset is not supported on this station yet")
+    None => ()
+  }
+  let repick_flag : Bool = match base_codec::json_get(args, "repick") {
+    None | Some(base_codec::Json::Null) => false
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return station_tools::error_reply("repick must be a boolean")
+  }
+  let for_mode : Option[String] = match base_codec::json_get(args, "for") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(s)) => {
+      let t = s.trim()
+      if t == "me" || t == "person" { Some(t) } else { return station_tools::error_reply("for must be \"me\" or \"person\"") }
+    }
+    _ => return station_tools::error_reply("for must be \"me\" or \"person\"")
+  }
+
+  // Check if `chat_raw` points to another station (via link or `handed_over`)
+  let mut remote_station : Option[String] = None
+  let mut target_chat = chat_raw
+  if !is_self {
+    match parse_chat_link_parts(chat_raw) {
+      Some(lnk) => {
+        match lnk.workspace {
+          Some(lws) if lws != caller_ws => {
+            return station_tools::error_reply("access denied: target chat belongs to another workspace")
+          }
+          _ => ()
+        }
+        match lnk.station {
+          Some(lst) => {
+            if agents.other_station_arg(Some(lst)).is_some() {
+              remote_station = Some(lst)
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+    if remote_station.is_none() {
+      let ref_key = match parse_chat_link_parts(chat_raw) {
+        Some(lnk) => lnk.session_key
+        None => chat_raw
+      }
+      match cs_handed_to_station(st, ref_key) {
+        Some(hs) => {
+          remote_station = Some(hs)
+          target_chat = ref_key
+        }
+        None => ()
+      }
+    }
+  }
+
+  match remote_station {
+    Some(st_ref) => {
+      let peer = match cs_resolve_peer_station(agents, caller_ws, st_ref, allow_rig=false) {
+        Ok(Some(p)) => p
+        Ok(None) => return station_tools::error_reply("no station " + st_ref + " in this workspace")
+        Err(e) => return station_tools::error_reply(e)
+      }
+      if has_class {
+        let fields : Array[(String, base_codec::Json)] = [("chat", base_codec::json_str(target_chat))]
+        match ps_str(args, "project") {
+          Some(p) => match station_api::normalize_project_name(p) {
+            Ok(cp) => fields.push(("project", base_codec::json_str(cp)))
+            Err(e) => return station_tools::error_reply(e)
+          }
+          None => ()
+        }
+        match base_codec::json_get(args, "tags") {
+          Some(base_codec::Json::Arr(_)) => {
+            let tgs = cs_str_array(args, "tags")
+            let arr : Array[base_codec::Json] = []
+            for i in 0..<tgs.length() { arr.push(base_codec::json_str(tgs[i])) }
+            fields.push(("tags", base_codec::json_arr(arr)))
+          }
+          _ => ()
+        }
+        match base_codec::json_get(args, "tags_add") {
+          Some(base_codec::Json::Arr(_)) => {
+            let tgs = cs_str_array(args, "tags_add")
+            let arr : Array[base_codec::Json] = []
+            for i in 0..<tgs.length() { arr.push(base_codec::json_str(tgs[i])) }
+            fields.push(("tags_add", base_codec::json_arr(arr)))
+          }
+          _ => ()
+        }
+        match base_codec::json_get(args, "tags_remove") {
+          Some(base_codec::Json::Arr(_)) => {
+            let tgs = cs_str_array(args, "tags_remove")
+            let arr : Array[base_codec::Json] = []
+            for i in 0..<tgs.length() { arr.push(base_codec::json_str(tgs[i])) }
+            fields.push(("tags_remove", base_codec::json_arr(arr)))
+          }
+          _ => ()
+        }
+        match cs_capture_deferred_intent(
+          agents,
+          caller_ws,
+          session,
+          "cross_thread_classify",
+          peer.id,
+          peer.name,
+          "thread.classify",
+          base_codec::json_obj(fields),
+        ) {
+          Ok(r) => return r
+          Err(e) => return station_tools::error_reply(e)
+        }
+      }
+      // Build `change` & `lead` payloads for `session.configure`
+      let change_kvs : Array[(String, base_codec::Json)] = []
+      match base_codec::json_get(args, "runtime") {
+        Some(base_codec::Json::Str(rt)) => {
+          let r = rt.trim()
+          if station_drivers::runtime_kind_from_str(r).is_none() {
+            return station_tools::error_reply("unsupported runtime: " + r)
+          }
+          change_kvs.push(("runtime", base_codec::json_str(r)))
+        }
+        _ => ()
+      }
+      match base_codec::json_get(args, "model") {
+        Some(v) => change_kvs.push(("model", v))
+        None => ()
+      }
+      match base_codec::json_get(args, "effort") {
+        Some(v) => change_kvs.push(("effort", v))
+        None => ()
+      }
+      match base_codec::json_get(args, "speed") {
+        Some(base_codec::Json::Str(sp)) => {
+          let spt = sp.trim()
+          if spt.length() > 0 && spt != "standard" && spt != "fast" && spt != "ultrafast" {
+            return station_tools::error_reply("speed must be standard, fast or ultrafast")
+          }
+          change_kvs.push(("speed", if spt.length() == 0 { base_codec::json_null() } else { base_codec::json_str(spt) }))
+        }
+        Some(base_codec::Json::Null) => change_kvs.push(("speed", base_codec::json_null()))
+        _ => ()
+      }
+      match base_codec::json_get(args, "fast") {
+        Some(v) => change_kvs.push(("fast", v))
+        None => ()
+      }
+      match base_codec::json_get(args, "context") {
+        Some(v) => change_kvs.push(("context", v))
+        None => ()
+      }
+      match base_codec::json_get(args, "repick") {
+        Some(base_codec::Json::Bool(true)) => change_kvs.push(("repick", base_codec::json_bool(true)))
+        _ => ()
+      }
+      let rpc_fields : Array[(String, base_codec::Json)] = [("chat", base_codec::json_str(target_chat))]
+      if change_kvs.length() > 0 {
+        rpc_fields.push(("change", base_codec::json_obj(change_kvs)))
+      }
+      match for_mode {
+        Some(fm) => {
+          rpc_fields.push(("forMode", base_codec::json_str(fm)))
+          if fm == "person" {
+            rpc_fields.push(("lead", base_codec::json_obj([("mode", base_codec::json_str("person"))])))
+          } else {
+            let (from_title, _) = cs_sender_info(agents, st, caller_ws, session)
+            let ancestors = cs_local_ancestors(st, session)
+            let target_ref = match parse_chat_link_parts(target_chat) { Some(l) => l.session_key, None => target_chat }
+            let anc_arr : Array[base_codec::Json] = []
+            for ai in 0..<ancestors.length() {
+              let (ast, asess) = ancestors[ai]
+              if ast == peer.id && asess == target_ref {
+                return station_tools::error_reply("cannot lead a chat that already leads this one")
+              }
+              anc_arr.push(
+                base_codec::json_obj([
+                  ("station", base_codec::json_str(ast)),
+                  ("session", base_codec::json_str(asess)),
+                ]),
+              )
+            }
+            rpc_fields.push(
+              (
+                "lead",
+                base_codec::json_obj([
+                  ("mode", base_codec::json_str("me")),
+                  ("parent", base_codec::json_str(session)),
+                  ("parentTitle", base_codec::json_str(from_title)),
+                  ("parentAncestors", base_codec::json_arr(anc_arr)),
+                ]),
+              ),
+            )
+          }
+        }
+        None => ()
+      }
+      match cs_capture_deferred_intent(
+        agents,
+        caller_ws,
+        session,
+        "cross_chat_configure",
+        peer.id,
+        peer.name,
+        "session.configure",
+        base_codec::json_obj(rpc_fields),
+      ) {
+        Ok(r) => return r
+        Err(e) => return station_tools::error_reply(e)
+      }
+    }
+    None => ()
+  }
+
+  // Local `chat_configure`
+  if has_class {
+    let target_chat_opt : Option[String] = if is_self { None } else { Some(target_chat) }
+    let tid = match resolve_scoped_thread_id(st, session, target_chat_opt, caller_ws, home_ws) {
+      Ok(id) => id
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let cur_thread = match st.get_thread(tid) {
+      Ok(Some(t)) => t
+      _ => return station_tools::error_reply("unknown thread")
+    }
+    let mut needs_remote_project_check : Option[String] = None
+    let req_proj_opt : Option[String] = match base_codec::json_get(args, "project") {
+      None | Some(base_codec::Json::Null) => None
+      Some(base_codec::Json::Str(raw_p)) => match station_api::normalize_project_name(raw_p) {
+        Ok(clean) => {
+          if clean.length() > 0 {
+            // P1-4: Authoritative known-project check aligned with API/A3b:
+            // 1) active unarchived threads (`has_active_project_in_workspace_sql`),
+            // 2) `PROJECTS.jsonl` (`workspace_projects_jsonl_path` + `parse_projects_jsonl`),
+            // 3) cross-station `projects.names { check }` if remote peers exist.
+            let mut is_known = has_active_project_in_workspace_sql(whole_store, caller_ws, home_ws, clean)
+            if !is_known {
+              let agent_home = match agents.agent_home_override {
+                Some(ah) if ah.trim().length() > 0 => ah.trim()
+                _ => nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "agent"])
+              }
+              match workspace_projects_jsonl_path(agent_home, caller_ws, home_ws, agents.jobs.fs.sep) {
+                Ok(jpath) => match (agents.jobs.fs.read_file)(jpath) {
+                  Some(txt) => match station_api::parse_projects_jsonl(txt, false) {
+                    Ok(parsed) => {
+                      for ei in 0..<parsed.entries.length() {
+                        if parsed.entries[ei].name == clean {
+                          is_known = true
+                          break
+                        }
+                      }
+                    }
+                    Err(_) => ()
+                  }
+                  None => ()
+                }
+                Err(_) => ()
+              }
+            }
+            if !is_known {
+              needs_remote_project_check = Some(clean)
+            }
+          }
+          Some(clean)
+        }
+        Err(e) => return station_tools::error_reply(e)
+      }
+      _ => return station_tools::error_reply("project must be a string")
+    }
+    if has_tags && (has_tags_add || has_tags_rem) {
+      return station_tools::error_reply("cannot combine tags with tags_add or tags_remove")
+    }
+    let parse_strict_str_array = fn(field : String) -> Result[Option[Array[String]], String] {
+      match base_codec::json_get(args, field) {
+        None | Some(base_codec::Json::Null) => Ok(None)
+        Some(base_codec::Json::Arr(xs)) => {
+          let out : Array[String] = []
+          for i in 0..<xs.length() {
+            match xs[i] {
+              base_codec::Json::Str(s) => out.push(s)
+              _ => return Err(field + " must be an array of strings")
+            }
+          }
+          Ok(Some(out))
+        }
+        _ => Err(field + " must be an array of strings")
+      }
+    }
+    let raw_tags_opt = match parse_strict_str_array("tags") {
+      Ok(v) => v
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let raw_add_opt = match parse_strict_str_array("tags_add") {
+      Ok(v) => v
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let raw_rem_opt = match parse_strict_str_array("tags_remove") {
+      Ok(v) => v
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let tags_opt : Option[Array[String]] = match raw_tags_opt {
+      Some(xs) => match station_store::normalize_tags(xs, strict=true) {
+        Ok(norm) => Some(norm)
+        Err(e) => return station_tools::error_reply(e)
+      }
+      None => if raw_add_opt.is_some() || raw_rem_opt.is_some() {
+        let remove_set : Map[String, Bool] = Map::new()
+        match raw_rem_opt {
+          Some(rems) => {
+            for i in 0..<rems.length() { remove_set.set(rems[i].trim(), true) }
+          }
+          None => ()
+        }
+        let next : Array[String] = []
+        for i in 0..<cur_thread.tags.length() {
+          if !remove_set.contains(cur_thread.tags[i]) { next.push(cur_thread.tags[i]) }
+        }
+        match raw_add_opt {
+          Some(adds) => {
+            for i in 0..<adds.length() { next.push(adds[i]) }
+          }
+          None => ()
+        }
+        match station_store::normalize_tags(next, strict=true) {
+          Ok(norm) => Some(norm)
+          Err(e) => return station_tools::error_reply(e)
+        }
+      } else {
+        None
+      }
+    }
+    // P1-3: When `project_locked`, explicitly refuse ANY `project` or `tags` change by an agent (1:1 with TS).
+    if cur_thread.project_locked && (req_proj_opt.is_some() || tags_opt.is_some()) {
+      return station_tools::error_reply("this chat's project classification is locked by a person and cannot be changed by an agent")
+    }
+    // P1-4: If project not known locally, fan out `projects.names { check }` across workspace peers if available.
+    match needs_remote_project_check {
+      Some(check_name) => {
+        let peers = cs_list_remote_peers(agents, caller_ws, allow_rig=false)
+        let can_defer = match agents.remote_system_port {
+          Some(p) => p.defer_capture.is_some()
+          None => false
+        }
+        if peers.length() > 0 && can_defer {
+          let peers_j : Array[base_codec::Json] = []
+          for pi in 0..<peers.length() {
+            peers_j.push(base_codec::json_obj([("id", base_codec::json_str(peers[pi].id))]))
+          }
+          let payload_kvs : Array[(String, base_codec::Json)] = [
+            ("tid", base_codec::json_int64(tid)),
+            ("project", base_codec::json_str(check_name)),
+            ("peers", base_codec::json_arr(peers_j)),
+          ]
+          match tags_opt {
+            Some(tgs) => {
+              let tj : Array[base_codec::Json] = []
+              for ti in 0..<tgs.length() { tj.push(base_codec::json_str(tgs[ti])) }
+              payload_kvs.push(("tags", base_codec::json_arr(tj)))
+            }
+            None => ()
+          }
+          match cs_capture_deferred_intent(
+            agents,
+            caller_ws,
+            session,
+            "cross_local_classify_check",
+            "",
+            "all",
+            "projects.names",
+            base_codec::json_obj(payload_kvs),
+          ) {
+            Ok(r) => return r
+            Err(e) => return station_tools::error_reply(e)
+          }
+        }
+        return station_tools::error_reply(
+          "unknown project \"" + check_name + "\": classify into an existing project or propose a new one with project_manage",
+        )
+      }
+      None => ()
+    }
+    let mut changed = false
+    if req_proj_opt.is_some() || tags_opt.is_some() {
+      match st.update_thread_metadata(tid, None, req_proj_opt, None, tags_opt) {
+        Ok(ch) => changed = ch
+        Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
+      }
+    }
+    let after_t = match st.get_thread(tid) { Ok(Some(t)) => t, _ => cur_thread }
+    let tgs_j : Array[base_codec::Json] = []
+    for i in 0..<after_t.tags.length() { tgs_j.push(base_codec::json_str(after_t.tags[i])) }
+    return station_tools::text_reply(
+      base_codec::json_stringify(
+        base_codec::json_obj([
+          ("updated", base_codec::json_bool(changed)),
+          ("thread", base_codec::json_int64(tid)),
+          ("project", match after_t.project { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
+          ("projectLocked", base_codec::json_bool(after_t.project_locked)),
+          ("tags", base_codec::json_arr(tgs_j)),
+        ]),
+      ),
+    )
+  }
+
+  // Resolve target session & thread (P1-1: honor explicit session key directly without folding to thread home;
+  // if a thread address has >1 active agents in `caller_ws` and no `home`, refuse unambiguously).
+  let (target_sess, tid) : (String, Int64) = if is_self {
+    let t = match resolve_scoped_thread_id(st, session, None, caller_ws, home_ws) {
+      Ok(id) => id
+      Err(e) => return station_tools::error_reply(e)
+    }
+    (session, t)
+  } else {
+    let explicit_key_cand = match parse_chat_link_parts(target_chat) {
+      Some(lnk) => lnk.session_key
+      None => target_chat
+    }
+    let mut direct_sess : Option[String] = None
+    match st.get_session(explicit_key_cand) {
+      Ok(Some(_)) => {
+        match session_effective_ws(st, explicit_key_cand, home_ws) {
+          Ok(Some(sws)) => {
+            if sws != caller_ws {
+              return station_tools::error_reply("access denied: target session belongs to another workspace")
+            }
+            direct_sess = Some(explicit_key_cand)
+          }
+          Ok(None) => ()
+          Err(e) => return station_tools::error_reply(e)
+        }
+      }
+      _ => ()
+    }
+    match direct_sess {
+      Some(sk) => {
+        let t = match resolve_scoped_thread_id(st, sk, None, caller_ws, home_ws) {
+          Ok(id) => id
+          Err(e) => return station_tools::error_reply(e)
+        }
+        (sk, t)
+      }
+      None => {
+        let t = match resolve_scoped_thread_id(st, session, Some(target_chat), caller_ws, home_ws) {
+          Ok(id) => id
+          Err(e) => return station_tools::error_reply(e)
+        }
+        let mut found : Option[String] = None
+        match st.get_thread(t) {
+          Ok(Some(tr)) => match tr.home {
+            Some(h) if h.length() > 0 => match session_effective_ws(st, h, home_ws) {
+              Ok(Some(hws)) if hws == caller_ws => found = Some(h)
+              _ => ()
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+        if found.is_none() {
+          let members = thread_sessions_list(st, t)
+          let ws_members : Array[String] = []
+          for i in 0..<members.length() {
+            match session_effective_ws(st, members[i], home_ws) {
+              Ok(Some(mws)) if mws == caller_ws => ws_members.push(members[i])
+              _ => ()
+            }
+          }
+          if ws_members.length() > 1 {
+            return station_tools::error_reply(
+              target_chat + " has several agents; pass one session key as chat: " + ws_members.join(", "),
+            )
+          }
+          if ws_members.length() == 1 {
+            found = Some(ws_members[0])
+          }
+        }
+        match found {
+          Some(sk) => (sk, t)
+          None => return station_tools::error_reply("no session in workspace " + caller_ws + " bound to thread " + t.to_string())
+        }
+      }
+    }
+  }
+  let before_row = match st.get_session(target_sess) {
+    Ok(Some(sr)) => sr
+    _ => return station_tools::error_reply("unknown session " + target_sess)
+  }
+  let before_j = describe_session_row_json(st, before_row, tid)
+  if !has_model_or_for {
+    return station_tools::text_reply(base_codec::json_stringify(before_j))
+  }
+
+  let rt_opt = cs_trim_nonempty(args, "runtime")
+  match rt_opt {
+    Some(rt) => {
+      if station_drivers::runtime_kind_from_str(rt).is_none() {
+        return station_tools::error_reply("unsupported runtime: " + rt)
+      }
+      match agents.check_runtime_enabled_tr(rt) {
+        Ok(_) => ()
+        Err(msg) => return station_tools::error_reply(msg)
+      }
+    }
+    None => ()
+  }
+  let sp_opt = ps_str(args, "speed")
+  match sp_opt {
+    Some(sp) => {
+      let spt = sp.trim()
+      if spt.length() > 0 && spt != "standard" && spt != "fast" && spt != "ultrafast" {
+        return station_tools::error_reply("speed must be standard, fast or ultrafast")
+      }
+    }
+    None => ()
+  }
+  match for_mode {
+    Some(fm) if fm == "me" => {
+      if target_sess == session {
+        return station_tools::error_reply("cannot lead your own chat")
+      }
+      match st.get_thread(tid) {
+        Ok(Some(tr)) => if tr.surface != "chat" {
+          return station_tools::error_reply("only still.fail chats can be led as sub-chats")
+        }
+        _ => return station_tools::error_reply("only still.fail chats can be led as sub-chats")
+      }
+      let ancs = cs_local_ancestors(st, session)
+      for ai in 0..<ancs.length() {
+        let (ast, asess) = ancs[ai]
+        if ast.length() == 0 && asess == target_sess {
+          return station_tools::error_reply("cannot lead a chat that already leads this one")
+        }
+      }
+    }
+    _ => ()
+  }
+
+  let mut updated = false
+  match st.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let mut cnt = 0
+    match rt_opt {
+      Some(rt) => { let _ = t.run("UPDATE sessions SET runtime = ?1 WHERE key = ?2", [base_codec::json_str(rt), base_codec::json_str(target_sess)]); cnt = cnt + 1 }
+      None => ()
+    }
+    match base_codec::json_get(args, "model") {
+      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET model = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
+      Some(base_codec::Json::Str(m)) => {
+        let mp = if m.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(m.trim()) }
+        let _ = t.run("UPDATE sessions SET model = ?1 WHERE key = ?2", [mp, base_codec::json_str(target_sess)])
+        cnt = cnt + 1
+      }
+      _ => ()
+    }
+    match base_codec::json_get(args, "effort") {
+      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET effort = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
+      Some(base_codec::Json::Str(ef)) => {
+        let ep = if ef.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(ef.trim()) }
+        let _ = t.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [ep, base_codec::json_str(target_sess)])
+        cnt = cnt + 1
+      }
+      _ => ()
+    }
+    match base_codec::json_get(args, "speed") {
+      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET speed = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
+      Some(base_codec::Json::Str(sp)) => {
+        let spp = if sp.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(sp.trim()) }
+        let _ = t.run("UPDATE sessions SET speed = ?1 WHERE key = ?2", [spp, base_codec::json_str(target_sess)])
+        cnt = cnt + 1
+      }
+      _ => ()
+    }
+    match base_codec::json_get(args, "fast") {
+      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET fast = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
+      Some(base_codec::Json::Bool(fb)) => { let _ = t.run("UPDATE sessions SET fast = ?1 WHERE key = ?2", [base_codec::json_int(if fb { 1 } else { 0 }), base_codec::json_str(target_sess)]); cnt = cnt + 1 }
+      _ => ()
+    }
+    match base_codec::json_get(args, "context") {
+      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET context = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
+      Some(base_codec::Json::Num(n, _)) => {
+        let cv = n.to_int64()
+        let cp = if cv <= 0L { base_codec::json_null() } else { sql_db::int64_to_json(cv) }
+        let _ = t.run("UPDATE sessions SET context = ?1 WHERE key = ?2", [cp, base_codec::json_str(target_sess)])
+        cnt = cnt + 1
+      }
+      _ => ()
+    }
+    if repick_flag {
+      let _ = t.run("UPDATE sessions SET profile_pinned = 0 WHERE key = ?1", [base_codec::json_str(target_sess)])
+      cnt = cnt + 1
+    }
+    Ok(cnt)
+  }) {
+    Ok(n) => {
+      updated = n > 0
+      match rt_opt {
+        Some(rt) => {
+          agents.session_runtimes.set(target_sess, rt)
+          agents.hub.set_actor_runtime(target_sess, rt)
+        }
+        None => ()
+      }
+    }
+    Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
+  }
+  // Apply `for: "me" | "person"` preserving `opened_chats` columns + inserting visible lead notice (P1-3, P1-6).
+  match for_mode {
+    Some(fm) => {
+      if fm == "person" {
+        match cs_set_opened_led_false(st, "", target_sess) {
+          Ok((chg, prev)) => if chg {
+            updated = true
+            cs_insert_lead_notice(agents, st, caller_ws, tid, "Handed back to people.", now_ms)
+            match prev {
+              Some((prev_ps, _)) if prev_ps.length() > 0 => match agents.on_clear_remote_mirror {
+                Some(cb) => cb(prev_ps, caller_ws, target_sess)
+                None => ()
+              }
+              _ => ()
+            }
+          }
+          Err(e) => return station_tools::error_reply("chat_configure lead update failed: " + e)
+        }
+      } else {
+        let (from_title, _) = cs_sender_info(agents, st, caller_ws, session)
+        let tlink : Option[String] = match agents.chat_link_fn {
+          Some(lf) => { let l = lf(caller_ws, target_sess); if l.length() > 0 { Some(l) } else { None } }
+          None => None
+        }
+        match cs_adopt_opened_chat(st, "", target_sess, "", session, None, tlink, Some(from_title), now_ms) {
+          Ok((chg, prev)) => if chg {
+            updated = true
+            cs_insert_lead_notice(agents, st, caller_ws, tid, "Now led by " + from_title + ".", now_ms)
+            match prev {
+              Some((prev_ps, _)) if prev_ps.length() > 0 => match agents.on_clear_remote_mirror {
+                Some(cb) => cb(prev_ps, caller_ws, target_sess)
+                None => ()
+              }
+              _ => ()
+            }
+          }
+          Err(e) => return station_tools::error_reply("chat_configure lead update failed: " + e)
+        }
+      }
+    }
+    None => ()
+  }
+  let after_row = match st.get_session(target_sess) { Ok(Some(sr)) => sr, _ => before_row }
+  let after_j = describe_session_row_json(st, after_row, tid)
+  station_tools::text_reply(
+    base_codec::json_stringify(
+      base_codec::json_obj([
+        ("updated", base_codec::json_bool(updated)),
+        ("session", base_codec::json_str(target_sess)),
+        ("thread", base_codec::json_int64(tid)),
+        ("before", before_j),
+        ("after", after_j),
+      ]),
+    ),
+  )
+}
+
+/// `session_send`: local + cross-station (`session.put` + `session.message`), with `From [title](link):`
+/// header, workspace isolation, `handed_over` forwarding, and `read_only_handover` guard.
+pub fn mcp_handle_session_send_cross(
+  agents : WholeAgents,
+  st : station_store::Store,
+  session : String,
+  caller_ws : String,
+  args : base_codec::Json,
+) -> Option[station_tools::ToolReply] {
+  match cs_check_read_only_handover(agents) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+  let to_raw = match cs_trim_nonempty(args, "to") {
+    Some(t) => t
+    None => return Some(station_tools::error_reply("to is required"))
+  }
+  let text = match cs_trim_nonempty(args, "text") {
+    Some(t) => t
+    None => match cs_trim_nonempty(args, "message") {
+      Some(m) => m
+      None => return Some(station_tools::error_reply("text is required"))
+    }
+  }
+  if utf8_codepoint_len(text) > CROSS_CHAT_MAX_TEXT_CHARS {
+    return Some(station_tools::error_reply("text is too long (at most 200000 characters): put the rest in a file and name its path"))
+  }
+  let mut target_station : Option[String] = None
+  let mut target_key : Option[String] = None
+  match parse_chat_link_parts(to_raw) {
+    Some(lnk) => {
+      match lnk.workspace {
+        Some(lws) if lws != caller_ws => {
+          return Some(station_tools::error_reply("access denied: target session belongs to another workspace"))
+        }
+        _ => ()
+      }
+      match lnk.station {
+        Some(lst) => {
+          if agents.other_station_arg(Some(lst)).is_some() {
+            target_station = Some(lst)
+            target_key = Some(lnk.session_key)
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  if target_station.is_none() {
+    let cand_key = match parse_chat_link_parts(to_raw) { Some(l) => l.session_key, None => to_raw }
+    match cs_handed_to_station(st, cand_key) {
+      Some(hs) => {
+        target_station = Some(hs)
+        target_key = Some(cand_key)
+      }
+      None => ()
+    }
+  }
+  let (st_ref, tkey) = match (target_station, target_key) {
+    (Some(sr), Some(tk)) => (sr, tk)
+    _ => return None // Local session_send
+  }
+  let peer = match cs_resolve_peer_station(agents, caller_ws, st_ref, allow_rig=false) {
+    Ok(Some(p)) => p
+    Ok(None) => return None // Resolved to self
+    Err(e) => return Some(station_tools::error_reply(e))
+  }
+  let caller_ws_dir = match st.get_session(session) {
+    Ok(Some(sr)) => sr.workspace
+    _ => ""
+  }
+  let file_paths = cs_str_array(args, "files")
+  let sendable = match cs_validate_sendable_files(agents.jobs.fs, caller_ws_dir, file_paths) {
+    Ok(fs) => fs
+    Err(e) => return Some(station_tools::error_reply(e))
+  }
+  let files_json : Array[base_codec::Json] = []
+  for i in 0..<sendable.length() {
+    let (fpath, fname, fsize) = sendable[i]
+    files_json.push(
+      base_codec::json_obj([
+        ("path", base_codec::json_str(fpath)),
+        ("name", base_codec::json_str(fname)),
+        ("size", base_codec::json_int64(fsize)),
+      ]),
+    )
+  }
+  let (from_title, from_link) = cs_sender_info(agents, st, caller_ws, session)
+  let payload = base_codec::json_obj([
+    ("to", base_codec::json_str(tkey)),
+    ("rawTo", base_codec::json_str(to_raw)),
+    ("text", base_codec::json_str(text)),
+    (
+      "from",
+      base_codec::json_obj([
+        ("title", base_codec::json_str(from_title)),
+        ("link", match from_link { Some(l) => base_codec::json_str(l), None => base_codec::json_null() }),
+      ]),
+    ),
+    ("files", base_codec::json_arr(files_json)),
+  ])
+  match cs_capture_deferred_intent(
+    agents,
+    caller_ws,
+    session,
+    "cross_session_send",
+    peer.id,
+    peer.name,
+    "session.message",
+    payload,
+    ws_root=caller_ws_dir,
+  ) {
+    Ok(r) => Some(r)
+    Err(e) => Some(station_tools::error_reply(e))
+  }
+}
+
+/// `chat_read` cross-station routing (returns `None` for local chats).
+pub fn mcp_handle_chat_read_cross(
+  agents : WholeAgents,
+  st : station_store::Store,
+  session : String,
+  caller_ws : String,
+  args : base_codec::Json,
+) -> Option[station_tools::ToolReply] {
+  let chat_raw = match cs_trim_nonempty(args, "chat") {
+    Some(c) => c
+    None => return None
+  }
+  let lnk = match parse_chat_link_parts(chat_raw) {
+    Some(l) => l
+    None => return None
+  }
+  match lnk.workspace {
+    Some(lws) if lws != caller_ws => {
+      return Some(station_tools::error_reply("access denied: target chat belongs to another workspace"))
+    }
+    _ => ()
+  }
+  let st_ref = match lnk.station {
+    Some(s) => s
+    None => return None
+  }
+  if agents.other_station_arg(Some(st_ref)).is_none() {
+    return None
+  }
+  let peer = match cs_resolve_peer_station(agents, caller_ws, st_ref, allow_rig=false) {
+    Ok(Some(p)) => p
+    Ok(None) => return None
+    Err(e) => return Some(station_tools::error_reply(e))
+  }
+  // Pre-validate explicit `fetch` paths against path traversal before hitting network
+  let wanted = cs_str_array(args, "fetch")
+  let wanted_json : Array[base_codec::Json] = []
+  for i in 0..<wanted.length() {
+    match cs_safe_remote_attachment_basename(wanted[i]) {
+      Ok(_) => wanted_json.push(base_codec::json_str(wanted[i]))
+      Err(e) => return Some(station_tools::error_reply(e))
+    }
+  }
+  let caller_ws_dir = match st.get_session(session) {
+    Ok(Some(sr)) => sr.workspace
+    _ => ""
+  }
+  let read_args : Array[(String, base_codec::Json)] = [("chat", base_codec::json_str(chat_raw))]
+  match cs_trim_nonempty(args, "before") { Some(b) => read_args.push(("before", base_codec::json_str(b))), None => () }
+  match base_codec::json_get(args, "limit") { Some(l) => read_args.push(("limit", l)), None => () }
+  let payload = base_codec::json_obj([
+    ("args", base_codec::json_obj(read_args)),
+    ("fetch", base_codec::json_arr(wanted_json)),
+  ])
+  match cs_capture_deferred_intent(
+    agents,
+    caller_ws,
+    session,
+    "cross_chat_read",
+    peer.id,
+    peer.name,
+    "session.read",
+    payload,
+    ws_root=caller_ws_dir,
+  ) {
+    Ok(r) => Some(r)
+    Err(e) => Some(station_tools::error_reply(e))
+  }
+}
+
+/// `chat_list` cross-station routing (`station: "all"` or specific peer; returns `None` for local).
+pub fn mcp_handle_chat_list_cross(
+  agents : WholeAgents,
+  st : station_store::Store,
+  session : String,
+  caller_ws : String,
+  home_ws : String,
+  args : base_codec::Json,
+) -> Option[station_tools::ToolReply] {
+  let station_raw = match cs_trim_nonempty(args, "station") {
+    Some(s) => s
+    None => return None
+  }
+  let resolved_creator : Option[String] = match cs_trim_nonempty(args, "created_by") {
+    Some(cb) => {
+      if jscase::lower(cb) == "me" {
+        let s = cs_starter_of(st, session)
+        if s == "local" {
+          return Some(station_tools::error_reply("cannot determine who started this chat: pass an email in created_by"))
+        }
+        Some(s)
+      } else {
+        Some(cb)
+      }
+    }
+    None => None
+  }
+  let fwd_kvs : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(args, "query") { Some(v) => fwd_kvs.push(("query", v)), None => () }
+  match base_codec::json_get(args, "model") { Some(v) => fwd_kvs.push(("model", v)), None => () }
+  match resolved_creator { Some(c) => fwd_kvs.push(("created_by", base_codec::json_str(c))), None => () }
+  match base_codec::json_get(args, "archived") { Some(v) => fwd_kvs.push(("archived", v)), None => () }
+  match base_codec::json_get(args, "project") { Some(v) => fwd_kvs.push(("project", v)), None => () }
+  match base_codec::json_get(args, "offset") { Some(v) => fwd_kvs.push(("offset", v)), None => () }
+  match base_codec::json_get(args, "compact") { Some(v) => fwd_kvs.push(("compact", v)), None => () }
+  match base_codec::json_get(args, "limit") { Some(v) => fwd_kvs.push(("limit", v)), None => () }
+  let fwd_args = base_codec::json_obj(fwd_kvs)
+
+  if jscase::lower(station_raw) == "all" {
+    let local_text = match cs_format_local_chat_list_text(agents, st, session, caller_ws, home_ws, fwd_args) {
+      Ok(t) => t
+      Err(e) => return Some(station_tools::error_reply(e))
+    }
+    let self_name = if agents.this_station_name.length() > 0 { agents.this_station_name } else { "this station" }
+    let peers = cs_list_remote_peers(agents, caller_ws, allow_rig=false)
+    if peers.length() == 0 {
+      return Some(station_tools::text_reply("## " + self_name + " (this station)\n" + local_text))
+    }
+    let peers_j : Array[base_codec::Json] = []
+    for i in 0..<peers.length() {
+      peers_j.push(
+        base_codec::json_obj([
+          ("id", base_codec::json_str(peers[i].id)),
+          ("name", base_codec::json_str(peers[i].name)),
+        ]),
+      )
+    }
+    let payload = base_codec::json_obj([
+      ("mode", base_codec::json_str("all")),
+      ("selfName", base_codec::json_str(self_name)),
+      ("localText", base_codec::json_str(local_text)),
+      ("peers", base_codec::json_arr(peers_j)),
+      ("args", fwd_args),
+    ])
+    match cs_capture_deferred_intent(agents, caller_ws, session, "cross_chat_list", "", "all", "all", payload) {
+      Ok(r) => return Some(r)
+      Err(e) => return Some(station_tools::error_reply(e))
+    }
+  }
+  let peer = match cs_resolve_peer_station(agents, caller_ws, station_raw, allow_rig=false) {
+    Ok(Some(p)) => p
+    Ok(None) => return None // Local station
+    Err(e) => return Some(station_tools::error_reply(e))
+  }
+  let payload = base_codec::json_obj([
+    ("mode", base_codec::json_str("one")),
+    ("args", fwd_args),
+  ])
+  match cs_capture_deferred_intent(agents, caller_ws, session, "cross_chat_list", peer.id, peer.name, "one", payload) {
+    Ok(r) => Some(r)
+    Err(e) => Some(station_tools::error_reply(e))
+  }
+}
+
+/// `chat_archive` cross-station routing (returns `None` for local chats).
+pub fn mcp_handle_chat_archive_cross(
+  agents : WholeAgents,
+  session : String,
+  caller_ws : String,
+  args : base_codec::Json,
+) -> Option[station_tools::ToolReply] {
+  match cs_check_read_only_handover(agents) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+  let chat_raw = match cs_trim_nonempty(args, "chat") {
+    Some(c) => cs_strip_query_if_link(c)
+    None => return Some(station_tools::error_reply("chat is required"))
+  }
+  let lnk = match parse_chat_link_parts(chat_raw) {
+    Some(l) => l
+    None => return None
+  }
+  match lnk.workspace {
+    Some(lws) if lws != caller_ws => {
+      return Some(station_tools::error_reply("access denied: target chat belongs to another workspace"))
+    }
+    _ => ()
+  }
+  let st_ref = match lnk.station {
+    Some(s) => s
+    None => return None
+  }
+  if agents.other_station_arg(Some(st_ref)).is_none() {
+    return None
+  }
+  let peer = match cs_resolve_peer_station(agents, caller_ws, st_ref, allow_rig=false) {
+    Ok(Some(p)) => p
+    Ok(None) => return None
+    Err(e) => return Some(station_tools::error_reply(e))
+  }
+  let payload = base_codec::json_obj([("chat", base_codec::json_str(chat_raw))])
+  match cs_capture_deferred_intent(
+    agents,
+    caller_ws,
+    session,
+    "cross_chat_archive",
+    peer.id,
+    peer.name,
+    "session.archive",
+    payload,
+  ) {
+    Ok(r) => Some(r)
+    Err(e) => Some(station_tools::error_reply(e))
+  }
+}
+
+/// `session_history` cross-station routing (returns `None` for local sessions).
+pub fn mcp_handle_session_history_cross(
+  agents : WholeAgents,
+  session : String,
+  caller_ws : String,
+  args : base_codec::Json,
+) -> Option[station_tools::ToolReply] {
+  let chat_raw = match cs_trim_nonempty(args, "chat") {
+    Some(c) => c
+    None => return None
+  }
+  let lnk = match parse_chat_link_parts(chat_raw) {
+    Some(l) => l
+    None => return None
+  }
+  match lnk.workspace {
+    Some(lws) if lws != caller_ws => {
+      return Some(station_tools::error_reply("access denied: target session belongs to another workspace"))
+    }
+    _ => ()
+  }
+  let st_ref = match lnk.station {
+    Some(s) => s
+    None => return None
+  }
+  if agents.other_station_arg(Some(st_ref)).is_none() {
+    return None
+  }
+  let peer = match cs_resolve_peer_station(agents, caller_ws, st_ref, allow_rig=false) {
+    Ok(Some(p)) => p
+    Ok(None) => return None
+    Err(e) => return Some(station_tools::error_reply(e))
+  }
+  let hist_args : Array[(String, base_codec::Json)] = [("chat", base_codec::json_str(chat_raw))]
+  match base_codec::json_get(args, "before") { Some(v) => hist_args.push(("before", v)), None => () }
+  match base_codec::json_get(args, "limit") { Some(v) => hist_args.push(("limit", v)), None => () }
+  match base_codec::json_get(args, "max_chars") { Some(v) => hist_args.push(("max_chars", v)), None => () }
+  let payload = base_codec::json_obj([("args", base_codec::json_obj(hist_args))])
+  match cs_capture_deferred_intent(
+    agents,
+    caller_ws,
+    session,
+    "cross_session_history",
+    peer.id,
+    peer.name,
+    "session.read",
+    payload,
+  ) {
+    Ok(r) => Some(r)
+    Err(e) => Some(station_tools::error_reply(e))
+  }
+}
+
+/// `skill_read` cross-station routing (strictly enforces Comma isolation before any peer lookup;
+/// returns `None` when targeting local station).
+pub fn mcp_handle_skill_read_cross(
+  agents : WholeAgents,
+  session : String,
+  caller_ws : String,
+  args : base_codec::Json,
+  comma_managed : Bool,
+) -> Option[station_tools::ToolReply] {
+  let name = match cs_trim_nonempty(args, "name") {
+    Some(n) => n
+    None => return Some(station_tools::error_reply("name is required: use a skill name returned by search"))
+  }
+  let file = match ps_str(args, "file") {
+    Some(f) => {
+      if f.length() == 0 {
+        return Some(station_tools::error_reply("file must be a listed Markdown filename"))
+      }
+      f
+    }
+    None => "SKILL.md"
+  }
+  if !is_safe_skill_component(name) {
+    return Some(station_tools::error_reply("invalid skill name"))
+  }
+  if !is_safe_skill_component(file) || !file.ends_with(".md") {
+    return Some(station_tools::error_reply("file must be a listed Markdown filename"))
+  }
+  if comma_managed {
+    if !is_builtin_skill(name) {
+      return Some(station_tools::error_reply("Skill \"" + name + "\" is unavailable in this Comma Task because Comma manages memory for this Task"))
+    }
+    // Comma-managed sessions always read builtin skills from local release assets only (never remote).
+    return None
+  }
+  let st_ref = match cs_trim_nonempty(args, "station") {
+    Some(s) => s
+    None => return None
+  }
+  let peer = match cs_resolve_peer_station(agents, caller_ws, st_ref, allow_rig=true, strict_unique=true) {
+    Ok(Some(p)) => p
+    Ok(None) => return None
+    Err(e) => return Some(station_tools::error_reply(e))
+  }
+  let payload = base_codec::json_obj([
+    ("name", base_codec::json_str(name)),
+    ("file", base_codec::json_str(file)),
+  ])
+  match cs_capture_deferred_intent(
+    agents,
+    caller_ws,
+    session,
+    "cross_skill_read",
+    peer.id,
+    peer.name,
+    "skill.read",
+    payload,
+  ) {
+    Ok(r) => Some(r)
+    Err(e) => Some(station_tools::error_reply(e))
+  }
+}
+
+/// `search` cross-station routing & fan-out trigger.
+/// - When `station` names a remote peer: captures single-station `cross_search`.
+/// - When `station` is omitted AND remote peers exist in `caller_ws` with `defer_capture`:
+///   pre-formats local results and captures fan-out `cross_search` across all workspace peers.
+/// - Returns `None` when purely local (falls back cleanly to existing single-station JSON response).
+pub fn mcp_handle_search_cross(
+  agents : WholeAgents,
+  session : String,
+  caller_ws : String,
+  query : String,
+  kinds : Array[String],
+  limit : Int,
+  station_arg : Option[String],
+  local_groups_fn : () -> Array[base_codec::Json],
+) -> Option[station_tools::ToolReply] {
+  let kinds_j : Array[base_codec::Json] = []
+  for i in 0..<kinds.length() { kinds_j.push(base_codec::json_str(kinds[i])) }
+  match station_arg {
+    Some(st_ref) if st_ref.trim().length() > 0 => {
+      let peer = match cs_resolve_peer_station(agents, caller_ws, st_ref, allow_rig=true) {
+        Ok(Some(p)) => p
+        Ok(None) => return None // Local station only
+        Err(e) => return Some(station_tools::error_reply(e))
+      }
+      let payload = base_codec::json_obj([
+        ("mode", base_codec::json_str("one")),
+        ("query", base_codec::json_str(query)),
+        ("kinds", base_codec::json_arr(kinds_j)),
+        ("limit", base_codec::json_int(limit)),
+      ])
+      match cs_capture_deferred_intent(
+        agents,
+        caller_ws,
+        session,
+        "cross_search",
+        peer.id,
+        peer.name,
+        "one",
+        payload,
+      ) {
+        Ok(r) => return Some(r)
+        Err(e) => return Some(station_tools::error_reply(e))
+      }
+    }
+    _ => ()
+  }
+  // Omitted `station`: fan out across all workspace peers if remote peers + defer_capture are wired.
+  let peers = cs_list_remote_peers(agents, caller_ws, allow_rig=true)
+  if peers.length() == 0 {
+    return None
+  }
+  match agents.remote_system_port {
+    Some(port) => {
+      if port.defer_capture.is_none() {
+        return None
+      }
+    }
+    None => return None
+  }
+  let self_name = if agents.this_station_name.length() > 0 { agents.this_station_name } else { "this station" }
+  let self_id = if agents.this_station_id.length() > 0 { agents.this_station_id } else { self_name }
+  let local_groups = local_groups_fn()
+  let local_section = cs_format_search_station_section(self_name + " (this station)", local_groups, self_id)
+  let peers_j : Array[base_codec::Json] = []
+  for i in 0..<peers.length() {
+    peers_j.push(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(peers[i].id)),
+        ("name", base_codec::json_str(peers[i].name)),
+      ]),
+    )
+  }
+  let payload = base_codec::json_obj([
+    ("mode", base_codec::json_str("all")),
+    ("query", base_codec::json_str(query)),
+    ("kinds", base_codec::json_arr(kinds_j)),
+    ("limit", base_codec::json_int(limit)),
+    ("localSection", base_codec::json_str(local_section)),
+    ("peers", base_codec::json_arr(peers_j)),
+  ])
+  match cs_capture_deferred_intent(agents, caller_ws, session, "cross_search", "", "all", "all", payload) {
+    Ok(r) => Some(r)
+    Err(e) => Some(station_tools::error_reply(e))
+  }
+}
