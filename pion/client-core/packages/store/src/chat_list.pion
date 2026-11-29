@@ -66,8 +66,16 @@ pub fn sql_chat_by_thread() -> String {
   "SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"
 }
 
+pub fn sql_chat_by_thread_any() -> String {
+  "SELECT station, archived, id, json FROM chat WHERE station = ? AND thread = ? ORDER BY archived, ord, id LIMIT 1"
+}
+
 pub fn sql_chat_by_session() -> String {
   "SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND session = ? ORDER BY ord, id LIMIT 1"
+}
+
+pub fn sql_chat_by_session_any() -> String {
+  "SELECT station, archived, id, json FROM chat WHERE station = ? AND session = ? ORDER BY archived, ord, id LIMIT 1"
 }
 
 pub fn sql_outbox_one() -> String {
@@ -295,9 +303,49 @@ pub fn get_chat_by_thread(db : sql::Sql, station : String, thread : Int) -> sql:
   }
 }
 
+/// Fetch one chat (active preferred, then archived) by `(station, thread)` via `chat_thread`.
+pub fn get_chat_by_thread_any(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ChatRecord]] {
+  match db.all(sql_chat_by_thread_any(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() > 0 {
+        let r = rows[0]
+        sql::SqlResult::Ok(Some(ChatRecord::{
+          station: sql::col_text(r, 0),
+          archived: sql::col_int(r, 1),
+          id: sql::col_text(r, 2),
+          json: sql::col_text(r, 3),
+        }))
+      } else {
+        sql::SqlResult::Ok(None)
+      }
+    }
+  }
+}
+
 /// Fetch one listed chat by `(station, session)` via `chat_session`.
 pub fn get_chat_by_session(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[ChatRecord]] {
   match db.all(sql_chat_by_session(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() > 0 {
+        let r = rows[0]
+        sql::SqlResult::Ok(Some(ChatRecord::{
+          station: sql::col_text(r, 0),
+          archived: sql::col_int(r, 1),
+          id: sql::col_text(r, 2),
+          json: sql::col_text(r, 3),
+        }))
+      } else {
+        sql::SqlResult::Ok(None)
+      }
+    }
+  }
+}
+
+/// Fetch one chat (active preferred, then archived) by `(station, session)` via `chat_session`.
+pub fn get_chat_by_session_any(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[ChatRecord]] {
+  match db.all(sql_chat_by_session_any(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       if rows.length() > 0 {

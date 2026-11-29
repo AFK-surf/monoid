@@ -36,12 +36,14 @@ fn desk_tool_x(from_end : Int) -> Double {
 }
 
 ///|
-test "desk: an image on the canvas under the bar, back to its chat by name, which of two, its size and kind, no zoom's tools in it (zoomed by the hand and the keys); → steps, Esc closes" {
+test "desk: an image on the canvas under the bar, back to its chat by name, compact counter pill with details in info popover, no zoom's tools in it (zoomed by the hand and the keys); → steps, Esc closes" {
   let t = desk_tester("chat-preview-step")
   assert_true(@sfdesk.is_wide(t.ctx()))
-  assert_true(t.find("界面草图.png") is Some(_))
-  // (its size in pixels as its message says it)
-  assert_true(t.find("1 / 2 · 18 KB · 图片 · 600×400") is Some(_))
+  // Top bar keeps center clear for images: compact "1 / 2" counter beside back button, full filename + metadata in ⓘ popover
+  assert_true(t.find("界面草图.png") is None)
+  assert_true(t.find("1 / 2") is Some(_))
+  assert_true(t.query(Image, label="界面草图.png") is Some(_))
+  assert_true(t.query(Button, label=@sf.t("web-main.preview.info")) is Some(_))
   // no zoom's tools in the bar (−, its per cent, +, 1:1: the user, 2026-11-01), its close the way back (named by the chat)
   for k in ["web-main.preview.zoomOutKey", "web-main.preview.fitKey", "web-main.preview.zoomInKey", "web-main.preview.actualKey"] {
     assert_eq(t.all(Button, label=@sf.t(k)).length(), 0, msg="no zoom's tool in the bar: \{k}")
@@ -51,12 +53,12 @@ test "desk: an image on the canvas under the bar, back to its chat by name, whic
   // → the one after
   t.key(@ui.key_code_right)
   assert_eq(viewer.get().unwrap().file.name, "第二版.png")
-  assert_true(t.find("2 / 2 · 21 KB · 图片 · 400×560") is Some(_))
+  assert_true(t.find("2 / 2") is Some(_))
   // Esc: gone at once, only drawn fading out
   t.key(@ui.key_escape)
   assert_true(viewer.get() is None)
   t.run_for(pv_fade_ms)
-  assert_true(t.find("第二版.png") is None)
+  assert_true(t.find("2 / 2") is None)
 }
 
 ///|

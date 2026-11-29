@@ -333,6 +333,7 @@ test "overview_never_leaks_plaintext_secrets" {
     search_personal: false,
     has_spotlight: false,
     drive_roots: ["/data"],
+    drive_root_views: None,
     drive_home: "/home/monoid",
   }
   let viewer = Viewer::owner("a@example.com", "ws-1")
@@ -1226,4 +1227,82 @@ test "waiting_tracker_incremental_and_skills_routes" {
   let viewer = Viewer::owner("a@example.com", "ws-1")
   assert(unwrap_resp(api.handle_http(make_req("GET", "/skills?runtime=claude", [], ""), viewer, 1000L)).status == 200)
   assert(unwrap_resp(api.handle_http(make_req("GET", "/sessions/s-1/skills", [], ""), viewer, 1000L)).status == 200)
+}
+
+test "overview_schema_required_fields_and_sse_host_events" {
+  let ov_in = OverviewInput::{
+    ..OverviewInput::minimal(),
+    profiles: [
+      ProfileOverviewInput::{
+        ..ProfileOverviewInput::minimal("p-1", "claude", "Main Claude", "ok", ["claude-opus-5-5"]),
+        login_command: "CLAUDE_CONFIG_DIR=homes/p-1 claude auth login",
+      },
+    ],
+    drive_roots: ["/data/projects", "/"],
+    drive_home: "/home/monoid",
+  }
+  let viewer = Viewer::owner("a@example.com", "ws-1")
+  let ov_str = base_codec::json_stringify(build_overview(ov_in, viewer, Lang::En))
+  assert(ov_str.contains("\"processes\":[]"))
+  assert(ov_str.contains("\"slackUsers\":[]"))
+  assert(ov_str.contains("\"slackTeams\":[]"))
+  assert(ov_str.contains("\"logins\":[]"))
+  assert(ov_str.contains("\"loginCommand\":\"CLAUDE_CONFIG_DIR=homes/p-1 claude auth login\""))
+  assert(ov_str.contains("\"path\":\"/data/projects\",\"name\":\"projects\",\"state\":\"ok\""))
+  assert(ov_str.contains("\"path\":\"/\",\"name\":\"/\",\"state\":\"ok\""))
+  assert(drive_root_name("/data/projects/") == "projects")
+
+  // SSE GET /events?host=1 pushes initial host event and periodic deduplicated updates.
+  let hub = EventsHub::new("run-host", EventKeeps::default())
+  let h1 = base_codec::json_obj([
+    ("hostname", base_codec::json_str("box")),
+    ("load", base_codec::json_num(0.1)),
+    ("uptimeSec", base_codec::json_int64(100L)),
+    ("checkedAt", base_codec::json_int64(1000L)),
+  ])
+  let opened = hub.open_stream(
+    viewer,
+    Lang::En,
+    EventsOpenOptions::{
+      host: true,
+      since: None,
+      brief: false,
+      running: false,
+      spare: None,
+      held_keys: [],
+      supports_live_rates: true,
+      overview_patch: true,
+    },
+    initial_host=Some(h1),
+  )
+  let mut saw_initial_host = false
+  let mut fi = 0
+  while fi < opened.initial_frames.length() {
+    if opened.initial_frames[fi].contains("event: host\n") && opened.initial_frames[fi].contains("\"hostname\":\"box\"") {
+      saw_initial_host = true
+    }
+    fi = fi + 1
+  }
+  assert(saw_initial_host)
+
+  // First flush pushes when due.
+  assert(hub.flush_host(20000L, fn() { Some(h1) }) == 1)
+  // Within HOST_PUSH_MS, throttled.
+  assert(hub.flush_host(25000L, fn() { Some(h1) }) == 0)
+  // After HOST_PUSH_MS with only uptimeSec/checkedAt changed, deduplicated.
+  let h1_tick = base_codec::json_obj([
+    ("hostname", base_codec::json_str("box")),
+    ("load", base_codec::json_num(0.1)),
+    ("uptimeSec", base_codec::json_int64(120L)),
+    ("checkedAt", base_codec::json_int64(35000L)),
+  ])
+  assert(hub.flush_host(35000L, fn() { Some(h1_tick) }) == 0)
+  // Visible field change pushes again.
+  let h2 = base_codec::json_obj([
+    ("hostname", base_codec::json_str("box")),
+    ("load", base_codec::json_num(0.5)),
+    ("uptimeSec", base_codec::json_int64(140L)),
+    ("checkedAt", base_codec::json_int64(50000L)),
+  ])
+  assert(hub.flush_host(50000L, fn() { Some(h2) }) == 1)
 }

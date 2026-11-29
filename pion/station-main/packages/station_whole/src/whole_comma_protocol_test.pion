@@ -1,0 +1,203 @@
+// Wave B3b (P0-G9): Pure Pion adversarial & protocol unit tests for `whole_comma_protocol.pion`
+// and `ConnectsOsRuntime::read_only_handover` guard (zero C FFI so `pionc test` links cleanly).
+
+import "base_codec"
+import "station_connects"
+import "station_ops"
+
+test "Wave B3b: comma_path_strictly_within & path traversal guards" {
+  if !comma_path_strictly_within("/data/sess/uploads/report.txt", "/data/sess/uploads", "/") {
+    panic("valid file inside uploads must pass")
+  }
+  if comma_path_strictly_within("/data/sess/uploads-evil/report.txt", "/data/sess/uploads", "/") {
+    panic("sibling prefix directory must be rejected")
+  }
+  if comma_path_strictly_within("/data/sess/secret.txt", "/data/sess/uploads", "/") {
+    panic("parent file outside uploads must be rejected")
+  }
+  if !wc_has_path_traversal("../secret.txt") || !wc_has_path_traversal("a/b.txt") || !wc_has_path_traversal("a\\b.txt") || !wc_has_path_traversal("..") || !wc_has_path_traversal("") {
+    panic("traversal filenames must be rejected")
+  }
+  if wc_has_path_traversal("report-2026.png") {
+    panic("normal filename must be accepted")
+  }
+}
+
+test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields from config profiles" {
+  let meta = station_connects::CommaWorkspaceMeta::{
+    id: "ws-home",
+    name: "Main",
+    station: "box-1",
+    emoji: None,
+    icon: None,
+    stations: [station_connects::CommaWorkspaceStation::{ id: "st-1", name: "box-1" }],
+  }
+  // Empty config -> empty task_models (never hardcoded defaults)
+  let empty_models = build_comma_task_models_from_config(base_codec::json_obj([]))
+  if empty_models.length() != 0 {
+    panic("empty config must produce empty task_models")
+  }
+  let cfg_j = match base_codec::json_parse("{\"profiles\":{\"default\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4\"},\"fast\":{\"runtime\":\"codex\",\"model\":\"gpt-5\"}}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad config json")
+  }
+  let models = build_comma_task_models_from_config(cfg_j)
+  let caps = build_comma_capabilities_for_core(
+    models,
+    Some(meta),
+    Some("owner@cue.surf"),
+    Some(1700000045123L),
+    true,
+    stats_enabled=true,
+    read_file_enabled=true,
+  )
+  let frame = station_connects::comma_build_metadata_frame("box-1", caps)
+  let s = base_codec::json_stringify(frame)
+  if !s.contains("\"comma_memory\":1") || !s.contains("\"stats_index\":1") || !s.contains("\"task_index\":1") || !s.contains("\"task_say_cas\":1") || !s.contains("\"task_read_file\":1") {
+    panic("missing expected capability fields: " + s)
+  }
+  if !s.contains("\"claude-opus-4\"") || !s.contains("\"gpt-5\"") {
+    panic("missing config-derived task_models: " + s)
+  }
+  if !s.contains("\"stillfail_owner_active_at\":1700000040000") {
+    panic("expected quantized owner active_at: " + s)
+  }
+  if comma_utc_day_string(1700000045123L) != "2023-11-14" {
+    panic("unexpected UTC day string: " + comma_utc_day_string(1700000045123L))
+  }
+}
+
+test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes & mirrors WholeCore" {
+  let mem = station_ops::MemFs::new()
+  let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  rt.set_read_only_handover(true)
+  let tref = station_connects::ThreadRef::new("C1", "1.1")
+  match rt.send_message("s1", tref, "hi") {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("send_message must fail during read_only_handover")
+  }
+  match rt.edit_message("s1", tref, "1.2", "edit") {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("edit_message must fail during read_only_handover")
+  }
+  match rt.close_card("s1", tref, "1.2", "q", "Closed") {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("close_card must fail during read_only_handover")
+  }
+  match rt.update_working("s1", tref, None, "Thinking", None, 1000L) {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("update_working must fail during read_only_handover")
+  }
+  match rt.update_stands_at("s1", tref, Some("done"), Some("ok")) {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("update_stands_at must fail during read_only_handover")
+  }
+  let pg = station_connects::comma_probe_page("ep-1.gc1", 0L)
+  match rt.comma_send_index_page("cm-1", "task.index", pg) {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("comma_send_index_page must fail during read_only_handover")
+  }
+  // Verify clearing handover releases the barrier
+  rt.set_read_only_handover(false)
+  if rt.read_only_handover {
+    panic("read_only_handover must clear when set_read_only_handover(false)")
+  }
+}
+
+test "Wave B3b R3: download_flights always released on Comma error & task_models filters enabled/withheld/allowedIn" {
+  // P1-1: Comma download failure MUST release download_flights so retry is never stuck
+  let mem = station_ops::MemFs::new()
+  let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  rt.register_comma("cm-1", "https://comma.example.com", "tok_12345678", "box", "inst-1")
+  let bad_file = station_connects::InboundFile::{
+    id: "f-err-1",
+    name: "a.bin",
+    size: 128L,
+    url: Some("https://invalid.not-comma/file"),
+    thumb_url: None,
+    width: None,
+    height: None,
+  }
+  match rt.download_file("cm-1", bad_file) {
+    Err(e) => if !e.contains("no such file of the Task") { panic("unexpected err: " + e) }
+    Ok(_) => panic("invalid comma file url must fail")
+  }
+  if rt.is_download_in_flight("cm-1", "f-err-1") {
+    panic("download_flights leaked after early Err return")
+  }
+  // Second attempt must run again (not fail with 'download already in flight')
+  match rt.download_file("cm-1", bad_file) {
+    Err(e) => if e.contains("already in flight") { panic("retry was blocked by leaked download_flights") }
+    Ok(_) => panic("invalid comma file url must still fail")
+  }
+
+  // P2-6: build_comma_task_models_from_config filters enabled/withheld/allowedIn & prioritizes preferred_runtime
+  let cfg_j = match base_codec::json_parse("{\"profiles\":[{\"runtime\":\"claude\",\"model\":\"m-ok\",\"enabled\":true},{\"runtime\":\"claude\",\"model\":\"m-off\",\"enabled\":false},{\"runtime\":\"claude\",\"model\":\"m-held\",\"withheld\":true},{\"runtime\":\"gemini\",\"model\":\"g-slack\",\"allowedIn\":[\"slack\"]},{\"runtime\":\"codex\",\"model\":\"gpt-5\",\"allowedIn\":[\"comma\"]}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  let models = build_comma_task_models_from_config(cfg_j, preferred_runtime="codex")
+  if models.length() != 2 {
+    panic("expected 2 runtimes (codex, claude), got " + models.length().to_string())
+  }
+  let (first_rt, _) = models[0]
+  let (second_rt, second_ms) = models[1]
+  if first_rt != "codex" || second_rt != "claude" || second_ms.length() != 1 || second_ms[0] != "m-ok" {
+    panic("unexpected filtered/ordered task_models")
+  }
+}
+
+test "Wave B3b R5: Comma index ask timeout cleans comma_index_asks, resets inflight, marks dirty, and allows retry" {
+  let mem = station_ops::MemFs::new()
+  let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  rt.register_comma("cm-1", "https://comma.example.com", "tok_12345678", "box", "inst-1")
+  // Simulate an open WS handle on the Comma connector so `comma_send_index_page` transmits and records `comma_index_asks`.
+  match rt.connectors.get("cm-1") {
+    Some(ConnectorEntry::Comma(c)) => c.ws_handle = Some(42L)
+    _ => panic("expected comma connector")
+  }
+  let sync_st = station_connects::CommaIndexSyncState::new("task.index", "ep.gc1", 1L)
+  sync_st.dirty = false
+  let err_seen : Array[String] = []
+  rt.set_on_comma_index_reply(fn(_cid, method, res) {
+    if method == "task.index" {
+      match res {
+        Err(e) => {
+          err_seen.push(e)
+          let _ = sync_st.on_error(e, 50000L)
+        }
+        Ok(_) => ()
+      }
+    }
+  })
+  let pg = station_connects::comma_probe_page("ep.gc1", 0L)
+  match rt.comma_send_index_page("cm-1", "task.index", pg) {
+    Ok(_) => sync_st.inflight = true
+    Err(e) => panic("comma_send_index_page failed: " + e)
+  }
+  if rt.comma_index_asks_count() != 1 || !sync_st.inflight {
+    panic("expected 1 tracked comma_index_ask and inflight=true")
+  }
+  // Advance clock past COMMA_ASK_DEFAULT_TIMEOUT_MS so `poll_expired_asks` expires the page ask.
+  let _ = rt.tick(1000L + station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS + 1000L)
+  if rt.comma_index_asks_count() != 0 {
+    panic("expired comma_index_asks entry leaked")
+  }
+  if err_seen.length() != 1 || sync_st.inflight || !sync_st.dirty {
+    panic("timeout must invoke on_comma_index_reply(Err), clear inflight, and mark dirty")
+  }
+  // Retry page send succeeds cleanly after timeout recovery.
+  match rt.comma_send_index_page("cm-1", "task.index", pg) {
+    Ok(_) => sync_st.inflight = true
+    Err(e) => panic("retry comma_send_index_page failed: " + e)
+  }
+  if rt.comma_index_asks_count() != 1 || !sync_st.inflight {
+    panic("expected retry page tracked")
+  }
+}

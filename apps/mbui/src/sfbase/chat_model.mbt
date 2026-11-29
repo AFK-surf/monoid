@@ -478,6 +478,8 @@ pub(all) struct Message {
   notice_retry_session : String
   /// the agent whose failed turn this notice can try again (重试), while that turn is where it stands
   notice_again_session : String
+  /// the agent whose external-limit/refusal turn this notice can resume now (继续), while that turn is where it stands
+  notice_continue_session : String
   /// the agent whose failed turn, its allowance showing a limit, this notice can move to another account (重新分配账号),
   /// while that turn is where it stands
   notice_reassign_session : String
@@ -730,6 +732,7 @@ pub fn message_of(m : Json) -> Message {
     notice_md: field(field(s, "notice"), "md"),
     notice_retry_session: text(field(s, "notice"), "retrySession"),
     notice_again_session: text(field(s, "notice"), "againSession"),
+    notice_continue_session: text(field(s, "notice"), "continueSession"),
     notice_reassign_session: text(field(s, "notice"), "reassignSession"),
     notice_detail: text(field(s, "notice"), "detail"),
     notice_count: match opt_number(field(s, "notice"), "count") {

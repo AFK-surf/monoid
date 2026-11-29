@@ -3011,6 +3011,8 @@ pub fn ActorsGen::called_k(
                             "RESUME_AFTER_RESTART"
                           } else if given_up(last) {
                             "GO_ON_AFTER_UNANSWERED"
+                          } else if failed_continue(last) {
+                            "GO_ON_AFTER_CONTINUE"
                           } else {
                             "GO_ON_AFTER_FAILED"
                           }
@@ -3019,7 +3021,15 @@ pub fn ActorsGen::called_k(
                               effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
                               effect::Exit::Succeeded(words) => {
-                                self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, true, tk)
+                                self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, true, fn(
+                                  ex_st : effect::Exit[Unit],
+                                ) -> Unit {
+                                  if is_some(a.turn) {
+                                    a.refill = None
+                                    self.cancel_actor_timer(a, "refill")
+                                  }
+                                  tk(ex_st)
+                                })
                               }
                             }
                           })

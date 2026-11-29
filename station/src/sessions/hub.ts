@@ -49,7 +49,7 @@ import { isNotice, markNotice } from "./chat.ts";
 import { runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
-import { AccountCapError, Accounts, type RunOn } from "./accounts.ts";
+import { AccountCapError, Accounts, formatOverageCreditsNotice, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
 
 /// Cross-station concurrency coordinator (`Sharing`) wired into `Hub`.
@@ -484,6 +484,10 @@ export class Hub {
   private inFlightClaims = new Map<string, string>();
   /// Profile of each session whose actor runs now, as last synced (`syncActiveSlots`): counted without a store read.
   private runningProfiles = new Map<string, string>();
+  /// Last overage-credit epoch (`${accountKey}\0${epochKey}`) already announced in each session's chat.
+  #overageTold = new Map<string, string>();
+  /// In-flight `runChanged` notice per session so an overage-credits notice always orders after `已切换账号`.
+  #pendingMoveNotice = new Map<string, Promise<void>>();
   onBilledFallback: ((info: BilledFallback) => void) | null = null;
   readonly deps: SessionDeps;
 
@@ -555,6 +559,8 @@ export class Hub {
         this.live.running(change.key, false);
         if (this.interruptedByRestart.delete(change.key)) this.interruptedHook?.();
         this.sessionProjectSig.delete(change.key);
+        this.#overageTold.delete(change.key);
+        this.#pendingMoveNotice.delete(change.key);
         this.localProjectsCache.clear();
         this.syncActiveSlots(change.key, null);
       } else if (change.type === "thread" && change.entries.length === 0) {
@@ -2047,6 +2053,10 @@ export class Hub {
   /// A manual allowance reset lets every waiting session on the same account, or left to the station and able to move
   /// to it, go on now.
   allowanceReset(profile: string) {
+    const resetAccountKey = this.accounts.accountKeyOf(profile);
+    for (const [k, sig] of this.#overageTold) {
+      if (sig.startsWith(`${resetAccountKey}\0`)) this.#overageTold.delete(k);
+    }
     this.accounts.resetAllowance(profile);
     const waiting = [...this.actors.values()].filter((actor) => {
       const row = this.store.getSession(actor.key);
@@ -2056,6 +2066,22 @@ export class Hub {
       log.warn("hub", "could not resume a session after its allowance was reset", { session: actor.key, error: (error as Error).message });
     });
     this.drainCapQueue();
+  }
+
+  /// A profile's allowance was updated: clears overage-credit memory when its windows refill, or notifies sessions
+  /// actively running a turn on it when its windows just crossed 100% into overage credits.
+  quotaUpdated(profile: string) {
+    const acctKey = this.accounts.accountKeyOf(profile);
+    if (this.accounts.isWithinWindows(profile)) {
+      for (const [k, sig] of this.#overageTold) {
+        if (sig.startsWith(`${acctKey}\0`)) this.#overageTold.delete(k);
+      }
+      return;
+    }
+    for (const [sessionKey, runningProfile] of this.activeProfileEntries()) {
+      if (this.accounts.accountKeyOf(runningProfile) !== acctKey) continue;
+      void this.noteOverageCredits(sessionKey).catch(() => {});
+    }
   }
 
   /// What every runtime process starts with changed (the station's variables for its agents, ops/agent-env.ts): each
@@ -2596,11 +2622,64 @@ export class Hub {
     const now = this.store.getSession(key);
     // (one handed to another station as this one was retired says nothing here: it goes on there)
     if (!now || this.handedOver(key)) return;
+    if (now.profile !== was.profile && !this.accounts.sameAccount(was.profile, now.profile)) {
+      this.#overageTold.delete(key);
+    }
     const named = (id: string) => {
       const name = this.accounts.profile(id)?.name;
       return typeof name === "string" ? name : null;
     };
-    void this.actor(now).runChanged({ was: runShown(was, named), now: runShown(now, named) }).catch(() => {});
+    const p: Promise<void> = this.actor(now)
+      .runChanged({ was: runShown(was, named), now: runShown(now, named) })
+      .catch(() => {})
+      .finally(() => {
+        if (this.#pendingMoveNotice.get(key) === p) this.#pendingMoveNotice.delete(key);
+      });
+    this.#pendingMoveNotice.set(key, p);
+  }
+
+  /// Posts a one-time notice in `key`'s chat when its subscription profile enters overage-credit spending.
+  async noteOverageCredits(key: string, knownRow?: SessionRow | null): Promise<void> {
+    const row = knownRow !== undefined ? knownRow : this.store.getSession(key);
+    if (!row || !row.profile) return;
+    if (this.#overageTold.has(key)) {
+      const curAcct = this.accounts.accountKeyOf(row.profile);
+      const prev = this.#overageTold.get(key);
+      if (prev !== undefined && !prev.startsWith(`${curAcct}\0`)) {
+        this.#overageTold.delete(key);
+      }
+    }
+    const info = this.accounts.overageNoticeOf(row);
+    if (!info) {
+      if (this.#overageTold.has(key) && this.accounts.isWithinWindows(row.profile)) this.#overageTold.delete(key);
+      return;
+    }
+    const sig = `${info.accountKey}\0${info.epochKey}`;
+    if (this.#overageTold.get(key) === sig) return;
+    if (this.handedOver(key)) return;
+    const latest = this.store.latestThread(key);
+    if (!latest) return;
+    // Wait for any in-flight `已切换账号` notice so account switch always precedes the overage-credits notice.
+    const pendingMove = this.#pendingMoveNotice.get(key);
+    if (pendingMove) {
+      if (this.#overageTold.get(key) === sig) return;
+      this.#overageTold.set(key, sig);
+      await pendingMove;
+      if (this.handedOver(key)) return;
+      if (this.store.hasOverageNoticeSince(key, latest.thread.id, info.sameAccountIds, info.sinceMs)) return;
+      const text = formatOverageCreditsNotice(stationLang(), info.profileName, info.credits);
+      const posted = await postNotice(this.deps, key, text, info.profileId);
+      if (!posted && this.#overageTold.get(key) === sig) this.#overageTold.delete(key);
+      return;
+    }
+    if (this.store.hasOverageNoticeSince(key, latest.thread.id, info.sameAccountIds, info.sinceMs)) {
+      this.#overageTold.set(key, sig);
+      return;
+    }
+    this.#overageTold.set(key, sig);
+    const text = formatOverageCreditsNotice(stationLang(), info.profileName, info.credits);
+    const posted = await postNotice(this.deps, key, text, info.profileId);
+    if (!posted && this.#overageTold.get(key) === sig) this.#overageTold.delete(key);
   }
 
   /// The profile `key` counts against now (running, else holding an in-flight claim).
@@ -2837,6 +2916,7 @@ export class Hub {
       canAuthRetry: (key, failedProfile, tried) => this.accounts.canAuthRetry(key, failedProfile, Array.isArray(tried) ? tried.filter((t): t is string => typeof t === "string") : []),
       limitAfter: (profile, model) => this.accounts.limitAfter(profile, model),
       toolsUnreachable: (key, ranOn, runtime) => this.toolsUnreachable(key, ranOn, runtime),
+      noteOverageCredits: (key, knownRow) => this.noteOverageCredits(key, knownRow),
       mcpUrl: () => (typeof this.options.mcpUrl === "string" ? this.options.mcpUrl : this.options.mcpUrl()),
       ...(this.options.toolsHeard ? { toolsHeard: this.options.toolsHeard } : {}),
       reposDir: () => this.reposDir(),

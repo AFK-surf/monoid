@@ -1568,3 +1568,383 @@ test "wave_a3 SlackConnector::call_api and FeishuConnector::call_api" {
   debug_assert(str_contains(fm.http_reqs[3].url, "/open-apis/im/v1/chats/oc_123?user_id_type=open_id"), "feishu GET query encoded")
   debug_assert(fs.call_api_parsed(ftr, "GET", "/not-open-apis/x", "", base_codec::json_obj([])) is Err(_), "feishu rejects non-/open-apis/ path")
 }
+
+// ---------------------------------------------------------------------------
+// 11. Wave B3b: Comma metadata/capabilities, stats.index/task.index, task.read/task.say,
+//     Slack block_actions/close_card/edit//sf fast ACK, Feishu CardKit status card & edit
+// ---------------------------------------------------------------------------
+
+test "Wave B3b: Comma metadata capabilities, OwnerActivity, stats.index/task.index, and task.read/task.say" {
+  let mock = MockNet::new(1700000045000L)
+  let tr = mock.transport()
+  let c = CommaConnector::new("cm-b3b", "https://comma.example", "tok", "station-a", "inst-1", Some("ws-1"))
+  let cfg = CommaCapabilitiesConfig::default()
+  let models : Map[String, Array[String]] = Map::new()
+  models.set("claude", ["claude-opus-5-5"])
+  models.set("codex", ["gpt-6.2-astra"])
+  cfg.task_models = models
+  cfg.stats_index = true
+  cfg.task_index = true
+  cfg.owner_email = Some("  Alice@Cue.Surf ")
+  cfg.owner_active_at = Some(1700000045123L)
+  cfg.workspace_meta = Some(
+    CommaWorkspaceMeta::{
+      id: "ws-1",
+      name: "Core",
+      station: "station-a",
+      emoji: Some("🚀"),
+      icon: None,
+      stations: [CommaWorkspaceStation::{ id: "st-1", name: "station-a" }],
+    },
+  )
+  c.set_capabilities_config(cfg)
+  let _ = c.connect(tr)
+
+  // On `connected`, connector MUST send `metadata` BEFORE `task.hello`.
+  match c.handle_frame(tr, WsFrame::Text("{\"type\":\"connected\",\"device_id\":\"dev-1\"}")) {
+    CommaStep::Connected(did) => debug_assert(did == "dev-1", "connected device_id")
+    _ => debug_assert(false, "expected Connected")
+  }
+  debug_assert(mock.ws_sent.length() == 2, "metadata + task.hello sent on connected")
+  match mock.ws_sent[0] {
+    WsFrame::Text(s) => {
+      debug_assert(str_contains(s, "\"type\":\"metadata\""), "metadata frame sent first")
+      debug_assert(str_contains(s, "\"comma_memory\":1"), "comma_memory advertised")
+      debug_assert(str_contains(s, "\"stats_index\":1"), "stats_index advertised")
+      debug_assert(str_contains(s, "\"task_index\":1"), "task_index advertised")
+      debug_assert(str_contains(s, "\"task_models\":"), "task_models advertised")
+      debug_assert(str_contains(s, "\"stillfail_owner_email\":\"alice@cue.surf\""), "owner email normalized")
+      debug_assert(str_contains(s, "\"stillfail_owner_active_at\":1700000040000"), "owner active_at quantized to 30s")
+      debug_assert(str_contains(s, "\"stillfail_workspace\":"), "workspace meta included")
+    }
+    _ => debug_assert(false, "expected text metadata frame")
+  }
+  // Repeated send_metadata(force=false) deduplicates unchanged payload
+  debug_assert(!c.send_metadata(tr, force=false), "unchanged metadata deduplicated")
+  debug_assert(mock.ws_sent.length() == 2, "no extra metadata frame sent")
+
+  // CommaOwnerActivity quantization + +5m future skew cap
+  let act = CommaOwnerActivity::new()
+  debug_assert(act.record_local(Some("Alice@Cue.Surf"), 1700000045000L), "local activity recorded")
+  debug_assert(act.get(Some("alice@cue.surf")) == Some(1700000040000L), "quantized 30s bucket")
+  let skewed = base_codec::json_obj([("at", base_codec::json_int64(1700000045000L + 600000L))])
+  debug_assert(!act.merge_peer(skewed, 1700000045000L), "future skew > 5m rejected")
+
+  // stats.index & task.index wire encoding & paging
+  let srow = CommaIndexRow::{
+    key: "stillfail\u{0000}usage\u{0000}2026-11-29",
+    source: COMMA_SOURCE,
+    kind: "usage",
+    rev: i64(1),
+    removed: false,
+    json: "{\"day\":\"2026-11-29\",\"calls\":3}",
+  }
+  match comma_stats_wire(srow) {
+    Some(j) => debug_assert(str_starts_with(json_str_field(j, "key"), "sf1:"), "stats key hashed as sf1:<sha256>")
+    None => debug_assert(false, "stats wire encoded")
+  }
+  let trow = CommaIndexRow::{
+    key: "42@st-2",
+    source: COMMA_SOURCE,
+    kind: "task",
+    rev: i64(2),
+    removed: false,
+    json: "{\"task\":\"42@st-2\",\"title\":\"Fix bug\",\"status\":\"needs_review\",\"attention\":\"need\",\"card\":\"options\",\"router_connects\":[\"st-1/cm-b3b\"],\"participants\":[\"alice@cue.surf\"]}",
+  }
+  match comma_task_wire(trow, connect_id=Some("cm-b3b"), station_id=Some("st-1")) {
+    Some(j) => {
+      debug_assert(json_bool_field(j, "router"), "router matched connect scope")
+      debug_assert(str_contains(base_codec::json_stringify(j), "\"card:options\""), "card label included")
+    }
+    None => debug_assert(false, "task wire encoded")
+  }
+  let held = match comma_held_from(base_codec::json_obj([("epoch", base_codec::json_str("old")), ("through", base_codec::json_int(0))])) {
+    Some(h) => h
+    None => { debug_assert(false, "held parsed"); return }
+  }
+  match comma_build_next_index_page("ep-1.gc1", i64(2), i64(0), held, [trow], fn(r) { comma_task_wire(r) }) {
+    Some(pg) => {
+      debug_assert(pg.reset, "epoch mismatch triggers reset page")
+      debug_assert(pg.rows.length() == 1, "1 task row in page")
+      debug_assert(c.send_index_page(tr, "task.index", pg) is Ok(_), "send_index_page succeeds")
+    }
+    None => debug_assert(false, "expected reset page")
+  }
+
+  // Inbound task.read & task.say parsing and validation
+  let tr_frame = "{\"id\":\"r1\",\"type\":\"request\",\"method\":\"task.read\",\"params\":{\"task\":\"42@st-2\",\"after\":5,\"limit\":999}}"
+  match c.handle_frame(tr, WsFrame::Text(tr_frame)) {
+    CommaStep::TaskRead(req) => {
+      debug_assert(req.req_id == "r1" && req.task == "42@st-2" && req.after == i64(5) && req.limit == 100, "task.read parsed & limit clamped to 100")
+    }
+    _ => debug_assert(false, "expected CommaStep::TaskRead")
+  }
+  let ts_frame = "{\"id\":\"s1\",\"type\":\"request\",\"method\":\"task.say\",\"params\":{\"task\":\"42\",\"text\":\"Approved\",\"key\":\"k1\",\"requester_name\":\"Bob\",\"requester_email\":\"Bob@Cue.Surf\",\"close_card\":true,\"expected_card_seq\":7}}"
+  match c.handle_frame(tr, WsFrame::Text(ts_frame)) {
+    CommaStep::TaskSay(req) => {
+      debug_assert(req.req_id == "s1" && req.task == "42" && req.text == "Approved" && req.requester == "Bob" && req.requester_email == Some("bob@cue.surf") && req.close_card && req.expected_card_seq == Some(i64(7)), "task.say parsed")
+    }
+    _ => debug_assert(false, "expected CommaStep::TaskSay")
+  }
+  // Empty text & invalid expected_card_seq refused
+  let sent_before = mock.ws_sent.length()
+  let _ = c.handle_frame(tr, WsFrame::Text("{\"id\":\"s2\",\"type\":\"request\",\"method\":\"task.say\",\"params\":{\"task\":\"42\",\"text\":\"   \"}}"))
+  let _ = c.handle_frame(tr, WsFrame::Text("{\"id\":\"s3\",\"type\":\"request\",\"method\":\"task.say\",\"params\":{\"task\":\"42\",\"text\":\"hi\",\"expected_card_seq\":0}}"))
+  debug_assert(mock.ws_sent.length() == sent_before + 2, "invalid task.say requests refused with error frames")
+}
+
+test "Wave B3b: Slack block_actions fast ACK + dedupe, /sf fast ACK, close_card, and edit_message" {
+  let mock = MockNet::new(i64(20000))
+  let tr = mock.transport()
+  let sc = match SlackConnector::new("xapp-1", "xoxb-1", "https://slack.test/api") {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true,\"url\":\"wss://slack.test/ws\"}"))
+  let _ = sc.connect(tr)
+
+  // `/sf` slash command: fast ACKed immediately and deduplicated on same trigger_id
+  let slash_raw = "{\"type\":\"slash_commands\",\"envelope_id\":\"env-sf-1\",\"payload\":{\"command\":\"/sf\",\"trigger_id\":\"trig-1\",\"channel_id\":\"C1\",\"text\":\"hello\"}}"
+  match sc.handle_frame(tr, WsFrame::Text(slash_raw)) {
+    SlackStep::SlashCommand(eid, p) => {
+      debug_assert(eid == "env-sf-1" && slack_is_sf_slash_command(p), "/sf parsed")
+      debug_assert(mock.ws_sent.length() == 1, "/sf fast ACKed immediately")
+    }
+    _ => debug_assert(false, "expected SlackStep::SlashCommand")
+  }
+  match sc.handle_frame(tr, WsFrame::Text(slash_raw)) {
+    SlackStep::DuplicateIgnored(_, _) => ()
+    _ => debug_assert(false, "duplicate /sf trigger_id must be ignored")
+  }
+
+  // `block_actions` card answer: fast ACKed immediately, parsed, and deduplicated on action_ts
+  let act_raw = "{\"type\":\"interactive\",\"envelope_id\":\"env-act-1\",\"payload\":{\"type\":\"block_actions\",\"trigger_id\":\"t2\",\"user\":{\"id\":\"U1\"},\"channel\":{\"id\":\"C1\"},\"message\":{\"ts\":\"1700.2\",\"thread_ts\":\"1700.1\"},\"actions\":[{\"action_id\":\"sf_answer\",\"action_ts\":\"1700.99\",\"value\":\"{\\\"l\\\":[\\\"Option A\\\",\\\"Option B\\\"]}\"}],\"state\":{\"values\":{\"b1\":{\"sf_pick\":{\"selected_option\":{\"value\":\"1\",\"text\":{\"text\":\"Option B\"}}}}}}}}"
+  match sc.handle_frame(tr, WsFrame::Text(act_raw)) {
+    SlackStep::Interactive(_, payload) => {
+      match slack_parse_block_action(payload) {
+        Some(ans) => {
+          debug_assert(ans.channel == "C1" && ans.thread_ts == "1700.1" && ans.message_ts == "1700.2" && ans.user == "U1" && ans.said == "Option B" && !ans.is_login, "sf_answer radio parsed")
+        }
+        None => debug_assert(false, "expected SlackCardAnswer")
+      }
+    }
+    _ => debug_assert(false, "expected SlackStep::Interactive")
+  }
+  match sc.handle_frame(tr, WsFrame::Text(act_raw)) {
+    SlackStep::DuplicateIgnored(_, _) => ()
+    _ => debug_assert(false, "duplicate block_actions action_ts must be ignored")
+  }
+
+  // close_card (chat.update) + dedupe + edit_message
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.close_card(tr, "C1", "1700.2", "Pick one", "Closed") is Ok(()), "close_card succeeded")
+  // Second close_card on same ts is a no-op (no HTTP call)
+  let http_before = mock.http_reqs.length()
+  debug_assert(sc.close_card(tr, "C1", "1700.2", "Pick one", "Closed") is Ok(()), "duplicate close_card is no-op")
+  debug_assert(mock.http_reqs.length() == http_before, "duplicate close_card did not call HTTP")
+
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.edit_message(tr, ThreadRef::new("C1", "1700.1"), "1700.3", "Updated text") == Ok(true), "edit_message succeeded")
+}
+
+test "Wave B3b: Feishu CardKit status card lifecycle, fallback, close_card, and edit_message" {
+  let mock = MockNet::new(i64(30000))
+  let tr = mock.transport()
+  let fc = match FeishuConnector::new("cli_1", "sec_1", FeishuDomain::Feishu) {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  fc.was_called("om_user_1")
+  fc.was_said("om_user_1")
+  let tref = ThreadRef::new("oc_chat_1", "om_root_1")
+
+  // 1. Open CardKit entity + send interactive card message
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"tenant_access_token\":\"tok1\",\"expire\":7200}"))
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"card_id\":\"card_77\"}}"))
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"message_id\":\"om_status_1\"}}"))
+  debug_assert(fc.update_status_card(tr, tref, Some("om_user_1"), "Running tests", None, i64(30000)) is Ok(()), "CardKit status card opened")
+  match fc.get_status_card(tref) {
+    Some(sc) => debug_assert(sc.card_id == Some("card_77") && sc.message_id == Some("om_status_1") && sc.sequence == 0, "status card state tracked")
+    None => debug_assert(false, "expected status card tracked")
+  }
+
+  // 2. Update CardKit entity increments sequence
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
+  debug_assert(fc.update_status_card(tr, tref, Some("om_user_1"), "Building", None, i64(32000)) is Ok(()), "CardKit status card updated")
+  match fc.get_status_card(tref) {
+    Some(sc) => debug_assert(sc.sequence == 1, "sequence incremented to 1")
+    None => debug_assert(false, "expected status card still tracked")
+  }
+
+  // 3. Mark spoke -> finish with doneCard (PUT sequence=2)
+  fc.mark_status_spoke(tref)
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
+  debug_assert(fc.update_status_card(tr, tref, Some("om_user_1"), "", Some("https://app.still.fail/h"), i64(35000)) is Ok(()), "CardKit done card updated")
+  debug_assert(fc.get_status_card(tref) is None, "status card cleared after finish")
+
+  // 4. close_card & edit_message
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
+  debug_assert(fc.close_card(tr, "om_card_9", "Choose", "Closed") is Ok(()), "feishu close_card succeeded")
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
+  debug_assert(fc.edit_message(tr, "om_msg_9", "Edited content") == Ok(true), "feishu edit_message succeeded")
+}
+
+test "Wave B3b R2: CommaIndexSyncState multi-page & rate_limited, comma_stats_row_key, outflow.read validation" {
+  // P1-4: stats row key matches TS stats.ts:104 with person & account
+  let k1 = comma_stats_row_key(None, "2026-11-29", "sess-1", "alice@cue.surf", "acct-1", "claude", "opus")
+  debug_assert(k1 == "stillfail\u{0000}usage\u{0000}2026-11-29\u{0000}sess-1\u{0000}alice@cue.surf\u{0000}acct-1\u{0000}claude\u{0000}opus", "local stats key: " + k1)
+  let k2 = comma_stats_row_key(Some("st-2"), "2026-11-29", "sess-1", "", "", "codex", "gpt-5")
+  debug_assert(k2 == "stillfail\u{0000}usage\u{0000}@st-2\u{0000}2026-11-29\u{0000}sess-1\u{0000}\u{0000}\u{0000}codex\u{0000}gpt-5", "remote stats key: " + k2)
+
+  // P0-2: outflow.read page validation (valid, non-monotonic, missing more when messagesOnly)
+  let ok_page = match base_codec::json_parse("{\"messages\":[{\"kind\":\"message\",\"n\":4,\"authorKind\":\"user\",\"author\":\"a\",\"text\":\"hi\",\"at\":100},{\"kind\":\"message\",\"n\":5,\"authorKind\":\"bot\",\"author\":\"b\",\"text\":\"yo\",\"at\":101}],\"last\":5,\"more\":false,\"messagesOnly\":true}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  match comma_validate_outflow_messages_page(ok_page, 3L, 10) {
+    Ok((msgs, last, more)) => debug_assert(msgs.length() == 2 && last == 5L && !more, "valid outflow page")
+    Err(e) => panic("expected valid outflow page: " + e)
+  }
+  let bad_mono = match base_codec::json_parse("{\"messages\":[{\"kind\":\"message\",\"n\":5,\"text\":\"a\"},{\"kind\":\"message\",\"n\":4,\"text\":\"b\"}],\"last\":5,\"more\":false,\"messagesOnly\":true}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  debug_assert(comma_validate_outflow_messages_page(bad_mono, 3L, 10) is Err(_), "non-monotonic n must fail")
+  let bad_more = match base_codec::json_parse("{\"messages\":[],\"last\":3,\"messagesOnly\":true}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  debug_assert(comma_validate_outflow_messages_page(bad_more, 3L, 10) is Err(_), "missing boolean more must fail")
+
+  // P1-3: CommaIndexSyncState multi-page paging & rate_limited 1s backoff
+  let st = CommaIndexSyncState::new("task.index", "ep.gc1", 3L)
+  st.page_rows = 2
+  match st.on_error("rate_limited", 10000L) {
+    CommaIndexSyncAction::RateLimited(ms) => debug_assert(ms == 1000L && st.rate_limit_until_ms == 11000L, "rate_limited sets 1s backoff")
+    _ => panic("expected RateLimited")
+  }
+  let rows = [
+    CommaIndexRow::{ source: "", kind: "task", key: "k1", rev: 1L, removed: false, json: "{\"title\":\"T1\"}" },
+    CommaIndexRow::{ source: "", kind: "task", key: "k2", rev: 2L, removed: false, json: "{\"title\":\"T2\"}" },
+    CommaIndexRow::{ source: "", kind: "task", key: "k3", rev: 3L, removed: false, json: "{\"title\":\"T3\"}" },
+  ]
+  let wire = fn(r : CommaIndexRow) -> Option[base_codec::Json] {
+    Some(base_codec::json_obj([("key", base_codec::json_str(r.key))]))
+  }
+  let ans1 = match base_codec::json_parse("{\"epoch\":\"ep.gc1\",\"through\":1}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  match st.on_answer(ans1, rows, wire) {
+    CommaIndexSyncAction::SendPage(pg) => debug_assert(pg.through == 3L && pg.rows.length() == 2, "next page advances from held.through=1")
+    _ => panic("expected SendPage")
+  }
+  let ans2 = match base_codec::json_parse("{\"epoch\":\"ep.gc1\",\"through\":3}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  match st.on_answer(ans2, rows, wire) {
+    CommaIndexSyncAction::CaughtUp => ()
+    _ => panic("expected CaughtUp when held.through == rev")
+  }
+}
+
+test "Wave B3b R2: Slack standsAt in-place/delete, close_card retry on failure, Feishu i18n idle" {
+  let mock = MockNet::new(i64(40000))
+  let tr = mock.transport()
+  let sc = match SlackConnector::new("xapp-1-a", "xoxb-1", "https://slack.test/api") {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let tref = ThreadRef::new("C1", "1700.1")
+
+  // P1-6: standsAt initial post, in-place chat.update, and None chat.delete
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true,\"ts\":\"1700.99\"}"))
+  debug_assert(sc.update_stands_at(tr, tref, Some("waiting"), Some("CI build"), lang="en") is Ok(()), "standsAt initial post")
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.update_stands_at(tr, tref, Some("need_human"), Some("Approve"), lang="zh") is Ok(()), "standsAt update in place")
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.update_stands_at(tr, tref, None, None) is Ok(()), "standsAt None deletes status msg")
+  debug_assert(mock.http_reqs[2].url.contains("chat.delete"), "None must call chat.delete")
+
+  // P1-7: close_card failure must NOT mark answered_cards, allowing retry to succeed
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":false,\"error\":\"rate_limited\"}"))
+  debug_assert(sc.close_card(tr, "C1", "1700.5", "Q?", "Closed") is Err(_), "first close_card fails")
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.close_card(tr, "C1", "1700.5", "Q?", "Closed") is Ok(()), "retry close_card succeeds")
+
+  // P1-7: Feishu i18n idle detection & mark_status_spoke before card open
+  debug_assert(feishu_is_idle_status("Thinking…"), "en Thinking… is idle")
+  debug_assert(feishu_is_idle_status("正在思考…"), "zh 正在思考… is idle")
+  debug_assert(feishu_is_idle_status("Custom Catalog Idle", extra_idle=["Custom Catalog Idle"]), "extra_idle catalog string matched")
+  debug_assert(!feishu_is_idle_status("Running tests"), "active status is not idle")
+}
+
+test "Wave B3b R3: CommaIndexSyncState monotonic rev on same-count content edit, tombstone, rate_limit_ready, Slack/Feishu lookup_person" {
+  // P1-2: same row count with modified content MUST advance rev; removed row emits tombstone
+  let st = CommaIndexSyncState::new("task.index", "ep.gc1", 0L)
+  let snap1 = [
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t1", rev: 0L, removed: false, json: "{\"title\":\"v1\"}" },
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t2", rev: 0L, removed: false, json: "{\"title\":\"a1\"}" },
+  ]
+  let r1 = st.apply_snapshot(snap1)
+  debug_assert(st.rev == 2L && r1.length() == 2 && !st.dirty, "initial snapshot assigns rev 1..2")
+  // Same count (2 rows), t1 content changed -> rev MUST advance to 3L!
+  let snap2 = [
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t1", rev: 0L, removed: false, json: "{\"title\":\"v2\"}" },
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t2", rev: 0L, removed: false, json: "{\"title\":\"a1\"}" },
+  ]
+  let r2 = st.apply_snapshot(snap2)
+  debug_assert(st.rev == 3L && r2.length() == 2, "same-count content edit advances rev to 3")
+  debug_assert(r2[0].key == "t2" && r2[0].rev == 2L && r2[1].key == "t1" && r2[1].rev == 3L, "rows ordered by monotonic rev")
+  // Removing t2 emits a tombstone at rev 4
+  let snap3 = [
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t1", rev: 0L, removed: false, json: "{\"title\":\"v2\"}" },
+  ]
+  let r3 = st.apply_snapshot(snap3)
+  debug_assert(st.rev == 4L && r3.length() == 2 && r3[1].removed && r3[1].key == "t2", "deleted row emits tombstone at rev 4")
+  // rate_limited deadline & is_rate_limit_ready
+  let _ = st.on_error("rate_limited", 5000L)
+  debug_assert(!st.is_rate_limit_ready(5500L), "not ready before 1s backoff")
+  debug_assert(st.is_rate_limit_ready(6000L), "ready once 1s backoff elapses")
+  st.clear_rate_limit()
+  debug_assert(!st.is_rate_limit_ready(7000L), "cleared rate_limit is no longer pending")
+
+  // P1-3: Slack lookup_person returns (name, email) & caches
+  let smock = MockNet::new(i64(50000))
+  let str = smock.transport()
+  let sc = match SlackConnector::new("xapp-1-a", "xoxb-1", "https://slack.test/api") {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  smock.push_http(HttpResponse::ok_text(200, "{\"ok\":true,\"user\":{\"name\":\"alice\",\"profile\":{\"display_name\":\"Alice\",\"email\":\"alice@cue.surf\"}}}"))
+  match sc.lookup_person(str, "U1") {
+    Ok(Some((n, em))) => debug_assert(n == "Alice" && em == "alice@cue.surf", "slack person name+email")
+    _ => panic("expected slack person")
+  }
+  // Cached hit makes zero additional HTTP requests
+  let reqs_before = smock.http_reqs.length()
+  match sc.lookup_person(str, "U1") {
+    Ok(Some((n, em))) => debug_assert(n == "Alice" && em == "alice@cue.surf" && smock.http_reqs.length() == reqs_before, "slack person cached")
+    _ => panic("expected cached slack person")
+  }
+
+  // P1-3: Feishu lookup_person returns (name, email) via Contact v3 API & caches
+  let fmock = MockNet::new(i64(60000))
+  let ftr = fmock.transport()
+  let fc = match FeishuConnector::new("cli_1", "sec_1", FeishuDomain::Feishu) {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  fmock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"tenant_access_token\":\"tok\",\"expire\":7200}"))
+  fmock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"user\":{\"name\":\"Bob\",\"email\":\"bob@cue.surf\"}}}"))
+  match fc.lookup_person(ftr, "ou_bob") {
+    Ok(Some((n, em))) => debug_assert(n == "Bob" && em == "bob@cue.surf", "feishu person name+email")
+    _ => panic("expected feishu person")
+  }
+  let freqs_before = fmock.http_reqs.length()
+  match fc.lookup_person(ftr, "ou_bob") {
+    Ok(Some((n, em))) => debug_assert(n == "Bob" && em == "bob@cue.surf" && fmock.http_reqs.length() == freqs_before, "feishu person cached")
+    _ => panic("expected cached feishu person")
+  }
+}

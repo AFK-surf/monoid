@@ -99,6 +99,61 @@ pub fn vf_title(vw : Viewer) -> String {
 }
 
 ///|
+/// Where this image sits among those it steps through (`"5 / 5"`), or `""` when alone or not an image.
+pub fn vf_place(vw : Viewer, src : Source) -> String {
+  let (at, count) = viewer_place(vw, src)
+  if count > 1 && at >= 0 {
+    "\{at + 1} / \{count}"
+  } else {
+    ""
+  }
+}
+
+///|
+/// Byte size of the file shown in `vw` (0 when unknown).
+pub fn vf_file_size(vw : Viewer) -> Double {
+  if vw.file.size > 0.0 {
+    vw.file.size
+  } else {
+    match vw.bytes.get() {
+      Some(b) => b.length().to_double()
+      None => 0.0
+    }
+  }
+}
+
+///|
+/// Pixel dimensions `(width, height)` of an image viewer when known, else `None`.
+pub fn vf_image_dims(vw : Viewer) -> (Int, Int)? {
+  if vw.shown_kind() != Some(KImage) {
+    return None
+  }
+  let (w, h) = if vw.file.width > 0.0 && vw.file.height > 0.0 {
+    (vw.file.width, vw.file.height)
+  } else if vw.image != "" {
+    @ui.image_natural(vw.image).unwrap_or((0.0, 0.0))
+  } else {
+    (0.0, 0.0)
+  }
+  if w > 0.0 && h > 0.0 {
+    Some((w.to_int(), h.to_int()))
+  } else {
+    None
+  }
+}
+
+///|
+/// Concise format label for the file info panel: uppercase extension (`JPG`, `PNG`, `PDF`), falling back to kind label.
+pub fn vf_format_label(vw : Viewer) -> String {
+  let ext = @sf.file_ext(vw.file.name)
+  if ext != "" {
+    ext
+  } else {
+    vf_kind_label(vw.shown_kind())
+  }
+}
+
+///|
 /// The line under the name: which of how many, its size, its kind; an image's size in pixels
 /// after them, as its message says it (the station read it from its header), else as its whole picture was decoded.
 /// (A film's and a song's are their player's bar's: player.mbt; a `.mbui` mini-program has none.)

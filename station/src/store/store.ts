@@ -4034,6 +4034,57 @@ export class Store {
     );
   }
 
+  /// Whether `thread` already recorded a non-failure station notice for one of `profileIds` at or after `sinceMs`,
+  /// without switching or running a turn on another account since then.
+  hasOverageNoticeSince(sessionKey: string, thread: number, profileIds: readonly string[], sinceMs: number): boolean {
+    if (profileIds.length === 0) return false;
+    const set = new Set(profileIds);
+    let cutoffMs = Math.trunc(sinceMs);
+    const recentTurns = this.#all(
+      "SELECT profile, started_at FROM turns WHERE session_key = ? AND started_at >= ? ORDER BY started_at DESC, rowid DESC",
+      sessionKey,
+      cutoffMs,
+    );
+    let latestOwnStart: number | null = null;
+    for (const t of recentTurns) {
+      const prof = typeof t.profile === "string" ? t.profile : "";
+      const at = Number(t.started_at);
+      if (prof !== "" && set.has(prof)) {
+        if (latestOwnStart === null && Number.isFinite(at)) latestOwnStart = Math.trunc(at);
+        continue;
+      }
+      if (prof !== "" && !set.has(prof)) {
+        if (Number.isFinite(at)) {
+          const nextCut = latestOwnStart !== null ? Math.min(Math.trunc(at) + 1, latestOwnStart) : Math.trunc(at) + 1;
+          if (nextCut > cutoffMs) cutoffMs = nextCut;
+        }
+        break;
+      }
+    }
+    const rows = this.#all(
+      "SELECT author_kind, profile, text, change FROM entries WHERE thread = ? AND n > COALESCE((SELECT n FROM entries WHERE thread = ? AND at < ? ORDER BY n DESC LIMIT 1), 0) AND (change IS NOT NULL OR author_kind IN ('ember', 'station')) ORDER BY n DESC",
+      thread,
+      thread,
+      cutoffMs,
+    );
+    for (const r of rows) {
+      if (typeof r.change === "string" && r.change !== "") {
+        try {
+          const ch = JSON.parse(r.change);
+          const wasProfile = typeof ch?.was?.profile === "string" ? ch.was.profile : "";
+          const nowProfile = typeof ch?.now?.profile === "string" ? ch.now.profile : "";
+          if ((wasProfile !== "" && !set.has(wasProfile)) || (nowProfile !== "" && !set.has(nowProfile))) return false;
+        } catch {}
+        continue;
+      }
+      if ((r.author_kind === "ember" || r.author_kind === "station") && typeof r.profile === "string" && set.has(r.profile)) {
+        const text = typeof r.text === "string" ? r.text : "";
+        if (!text.startsWith("⚠️")) return true;
+      }
+    }
+    return false;
+  }
+
   /// Entries from n = `from` to n = `to`, both included: a gap.
   entriesBetween(thread: number, from: number | bigint, to: number | bigint): EntryRow[] {
     return this.#applyProposalOutcomes(

@@ -22,7 +22,7 @@ import { current as currentLang, t } from "../i18n.ts";
 import { encode, type Effect as OpEffect, type Request } from "../ops.ts";
 import { topicKey, type Topic } from "../protocol.ts";
 import { Kind, type SpanContext } from "../trace.ts";
-import { equal, get, isObject, parseJson } from "../util.ts";
+import { deepFreeze, equal, get, isObject, parseJson } from "../util.ts";
 import { Priority } from "../sync/scheduler.ts";
 import * as present from "../present.ts";
 import { activity as historyActivity } from "../history.ts";
@@ -32,7 +32,7 @@ import { digest } from "../digest.ts";
 import { logged } from "../log-lines.ts";
 import { type Channel, Channels } from "../channels/channels.ts";
 import { ENTRIES, LETTERS, PAGE, TRANSCRIPT, TRANSCRIPT_PAGE, entriesOf, heldIn, lettersOf, transcriptOf } from "./channel-kinds.ts";
-import { type HistoryRead, type Link, Links, type LiveView, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
+import { type HistoryRead, type Link, Links, type LiveView, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, CHAT_PEEK_KEY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
 import { concat, readAll, replyHeader, type StationWire } from "./wire.ts";
 import { SseParser } from "../sse.ts";
 import * as logins from "./machine-logins.ts";
@@ -780,6 +780,8 @@ export class StationsSync {
       else if (topic.topic === "stationWorkload" && this.#core.store.inUse(topic)) this.workloadShown(topic);
       else if (topic.topic === "jobLog" && this.#core.store.inUse(topic) && typeof topic.job === "string" && typeof topic.lines === "number") {
         this.readLog(address, topic.job, topic.lines);
+      } else if (topic.topic === "chatPeek" && this.#core.store.inUse(topic) && typeof topic.session === "string") {
+        this.chatPeekShown(address, topic.session);
       }
     }
   }
@@ -1289,6 +1291,97 @@ export class StationsSync {
   /// its card shows it (cardShown).
   messagePeekShown(address: string, thread: number, seq: number): void {
     this.#cardShown(address, { topic: "messagePeek", station: address, thread, seq }, `/threads/${thread}/entries?from=${seq}&to=${seq}`, messagePeekKey(thread, seq));
+  }
+
+  /// Per-`(address, session)` version token for `chatPeekShown` (same start-time version capture model as
+  /// `checkRestores`): positive versions represent queued/running fetches; `-1` marks an in-flight fetch whose card
+  /// closed and was invalidated mid-flight so stale responses are discarded and entries cleaned up via `ensuring`.
+  readonly #chatPeekVersion = new Map<string, number>();
+  #chatPeekSeq = 0;
+
+  /// One chat's row (archived or unlisted) a link names (`chatPeek` topic), read on demand as its hover card shows:
+  /// tries `GET /chats?archived=1&session=<key>` (or `thread=<id>` for numeric / `t:<id>` keys), falling back on older
+  /// stations that ignore `archived=1` to `GET /sessions/<key>?turns=0&jobs=now` (or `GET /threads/<id>`).
+  chatPeekShown(address: string, session: string): void {
+    const topic: Topic = { topic: "chatPeek", station: address, session };
+    const key = topicKey(topic);
+    const kept = chatPeekKey(session);
+    const ws = ofAddress(address);
+    const pk = join([address, session]);
+    this.#chatPeekVersion.set(pk, ++this.#chatPeekSeq);
+    this.#enqueue(address, key, Priority.shown, Effect.suspend(() => {
+      let captured: number | undefined;
+      return Effect.gen({ self: this }, function* () {
+        captured = this.#chatPeekVersion.get(pk);
+        if (captured === undefined || captured < 0) {
+          if (captured !== undefined) this.#chatPeekVersion.delete(pk);
+          return;
+        }
+        const runVersion = captured;
+        const startGen = this.#core.store.authGen.workspaceAuthGen(ws);
+        const stale = () =>
+          this.#core.store.authGen.workspaceAuthGen(ws) !== startGen ||
+          this.#chatPeekVersion.get(pk) !== runVersion;
+        const link = this.#links.get(address);
+        if (!link || !this.reachable(address) || stale()) return;
+        const threadMatch = /^(?:t:)?(\d+)$/.exec(session);
+        const path = threadMatch
+          ? `/chats?archived=1&thread=${threadMatch[1]}`
+          : `/chats?archived=1&session=${encode(session)}`;
+        const answer = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, { quiet: true }));
+        if (stale()) return;
+        if (answer._tag === "Success") {
+          const rows = Array.isArray(get(answer.success, "rows")) ? (get(answer.success, "rows") as Record<string, any>[]) : [];
+          const matched = rows.find((r) => isObject(r) && (r.id === session || r.session === session || (threadMatch !== null && String(r.thread) === threadMatch[1]))) ?? rows[0];
+          if (isObject(matched)) {
+            link.errors.delete(key);
+            const entry = { row: matched, archived: Boolean(matched.archived) };
+            deepFreeze(entry);
+            link.memory.set(kept, entry);
+            this.onChange(address, "log", key);
+            return;
+          }
+          // Empty rows: either the chat doesn't exist, or an older station ignored `archived=1` on scoped `/chats`.
+          const fallbackPath = threadMatch === null
+            ? `/sessions/${encode(session)}?turns=0&jobs=now`
+            : `/threads/${threadMatch[1]}`;
+          const fallback = yield* Effect.result(this.requests.call(link.addr, "GET", fallbackPath, null, { quiet: true }));
+          if (stale()) return;
+          if (fallback._tag === "Success") {
+            const synthesized = threadMatch === null
+              ? chatRowFromSession(fallback.success, session)
+              : chatRowFromThread(fallback.success, Number(threadMatch[1]), session);
+            link.errors.delete(key);
+            const entry = synthesized !== null ? { row: synthesized, archived: Boolean(synthesized.archived) } : { row: null, archived: false };
+            deepFreeze(entry);
+            link.memory.set(kept, entry);
+            this.onChange(address, "log", key);
+            return;
+          }
+          if (fallback.failure.status === 404) {
+            link.errors.delete(key);
+            const entry = { row: null, archived: false };
+            deepFreeze(entry);
+            link.memory.set(kept, entry);
+            this.onChange(address, "log", key);
+            return;
+          }
+          if (fallback.failure.status !== undefined && !link.memory.hasLoaded(kept) && this.#core.store.inUse(topic)) {
+            link.errors.set(key, fallback.failure);
+            this.onChange(address, "errors", key);
+          }
+          return;
+        } else if (answer.failure.status !== undefined && !link.memory.hasLoaded(kept) && this.#core.store.inUse(topic)) {
+          link.errors.set(key, answer.failure);
+          this.onChange(address, "errors", key);
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => {
+        const cur = this.#chatPeekVersion.get(pk);
+        if (cur !== undefined && (cur === captured || cur < 0)) {
+          this.#chatPeekVersion.delete(pk);
+        }
+      })));
+    }));
   }
 
   /// What a link in a message is, for its card (`topic`, the station's `path`), read each time the card shows it (a pull
@@ -2318,7 +2411,62 @@ export class StationsSync {
   }
 
   /// A thread gone from its station: its row and its entries go, and its topic says so.
+  /// Invalidates cached or in-flight `chatPeek` entries matching affected `sessions` or `threads` (on delete,
+  /// archive/restore, hidden, or move) without reading SQLite for unpeeked sessions, and refreshes any open card.
+  #dropChatPeek(address: string, match: { sessions?: readonly string[]; threads?: readonly number[] }, purgePersisted = false): void {
+    const link = this.#links.get(address);
+    if (!link) return;
+    const targets = new Set<string>();
+    for (const s of match.sessions ?? []) {
+      if (s) targets.add(s);
+    }
+    const threadSet = new Set<number>(match.threads ?? []);
+    for (const tid of threadSet) {
+      targets.add(String(tid));
+      targets.add(`t:${tid}`);
+    }
+    // Also match bounded (<= 30) already-loaded in-memory `chatPeek` entries whose cached row belongs to an affected
+    // thread or session (pure in-memory scan: never calls `memory.has()` / SQLite keeper read).
+    for (const mk of [...link.memory.keys()]) {
+      if (!mk.startsWith(CHAT_PEEK_KEY)) continue;
+      const key = mk.slice(CHAT_PEEK_KEY.length);
+      if (targets.has(key)) continue;
+      const v = link.memory.get(mk);
+      if (!isObject(v) || !isObject(v.row)) continue;
+      const rThread = u64(get(v.row, "thread"));
+      const rSession = str(get(v.row, "session"));
+      const rId = str(get(v.row, "id"));
+      if ((rThread !== null && threadSet.has(rThread)) || (rSession !== null && targets.has(rSession)) || (rId !== null && targets.has(rId))) {
+        targets.add(key);
+      }
+    }
+    for (const k of targets) {
+      const kept = chatPeekKey(k);
+      const pk = join([address, k]);
+      const topicObj: Topic = { topic: "chatPeek", station: address, session: k };
+      const topic = topicKey(topicObj);
+      const hadMem = link.memory.hasLoaded(kept);
+      const hadErr = link.errors.delete(topic);
+      const hasPending = this.#chatPeekVersion.has(pk);
+      const inUse = this.#core.store.inUse(topicObj);
+      if (hadMem) {
+        link.memory.delete(kept);
+      } else if (purgePersisted) {
+        link.memory.clearKey(kept);
+      }
+      if (hadMem || hadErr || hasPending || inUse) {
+        this.onChange(address, "log", topic);
+        if (inUse) {
+          this.chatPeekShown(address, k);
+        } else if (hasPending) {
+          this.#chatPeekVersion.set(pk, -1);
+        }
+      }
+    }
+  }
+
   #threadGone(address: string, id: number): void {
+    this.#dropChatPeek(address, { threads: [id] }, true);
     this.#core.data.dropThread(address, id);
     this.#remake(address, { threads: [id] });
     const link = this.#links.get(address);
@@ -2368,6 +2516,10 @@ export class StationsSync {
         if (name === "chat-shared-removed") core.views.local.activateRestoreGuards(address, { row });
         this.checkRestores(address, { row, waitingOnly: name === "chat-shared" });
       }
+    } else if (name === "chat-moved") {
+      const session = str(get(data, "session"));
+      const thread = u64(get(data, "thread"));
+      this.#dropChatPeek(address, { sessions: session ? [session] : [], threads: thread !== null ? [thread] : [] });
     }
     if (RETOLD.has(name)) {
       this.#retold.told(address, name, data, effectiveReadGen);
@@ -2583,6 +2735,7 @@ export class StationsSync {
         const thread = u64(get(data, "thread"));
         const hidden = get(data, "hidden");
         if (thread === null || typeof hidden !== "boolean") return;
+        this.#dropChatPeek(address, { threads: [thread] });
         const link = this.#links.get(address);
         if (link?.own) {
           const whole = link.own.threadMark("hidden", thread, hidden);
@@ -2668,6 +2821,7 @@ export class StationsSync {
         // A row of the chat list as it is now, as the station made it for everyone who sees it.
         const id = str(get(data, "id"));
         const link = this.#links.get(address);
+        if (id !== null) this.#dropChatPeek(address, { sessions: [id] });
         if (id === null || !link?.sharedRows) return;
         this.#sharedPut(link, id, data as Record<string, any>);
         return this.#remake(address, { ids: [id] });
@@ -2675,6 +2829,7 @@ export class StationsSync {
       case "chat-shared-removed": {
         const id = str(get(data, "id"));
         const link = this.#links.get(address);
+        if (id !== null) this.#dropChatPeek(address, { sessions: [id] });
         if (id === null || !link?.sharedRows) return;
         this.#sharedPut(link, id, undefined);
         return this.#remake(address, { ids: [id] });
@@ -2683,6 +2838,7 @@ export class StationsSync {
         // What changes which rows there are and what they say, and only the station can say (a chat's sessions, its
         // settings, who the viewer is on Slack): those of a chat read again, or all of them.
         const thread = u64(get(data, "thread"));
+        if (thread !== null) this.#dropChatPeek(address, { threads: [thread] });
         if (this.#links.get(address)?.own) {
           // Its sessions or shares changed: its summary and marks read again; or anything (settings): all the marks.
           if (thread === null) return this.#marksRead(address, { whole: true });
@@ -2763,6 +2919,7 @@ export class StationsSync {
   #onSession(address: string, summary: unknown, details = true): void {
     const key = str(get(summary, "key"));
     if (!key) return;
+    this.#dropChatPeek(address, { sessions: [key] });
     const again = this.#core.data.putSummary(address, summary);
     // (a station makes its list apart: the detail of a session nobody has open waits behind what is shown, ahead of
     // the background; opened, it is raised as any is, topics.ts `#raise`)
@@ -3229,6 +3386,7 @@ export class StationsSync {
   /// A chat's row of a station made again of what is held of it (views/moved.ts: one it may list again, its chat back on
   /// it or another station's row of it gone): by its id (a row's id is its agent's session).
   remakeRows(address: string, session: string): void {
+    this.#dropChatPeek(address, { sessions: [session] });
     this.#remake(address, { ids: [session] });
   }
 
@@ -3240,6 +3398,10 @@ export class StationsSync {
 
   #onSessionRemoved(address: string, key: string): void {
     const core = this.#core;
+    const threads = core.data.chatsOf(address, { session: key })
+      .map((r) => u64(get(r, "thread")))
+      .filter((n): n is number => n !== null);
+    this.#dropChatPeek(address, { sessions: [key], threads }, true);
     core.data.dropSession(address, key);
     // (its jobs go with it: no longer among the station's open ones)
     core.data.closeSessionJobs(address, key);
@@ -3923,6 +4085,7 @@ export class StationsSync {
 
   /// Lets go of every link (the core closes).
   close(): void {
+    this.#chatPeekVersion.clear();
     this.relays.close();
     this.#links.close();
   }
@@ -3931,4 +4094,119 @@ export class StationsSync {
   static scope = Scope;
   static exit = Exit;
   static join = join;
+}
+
+/// Synthesizes a minimal raw chat row from `GET /sessions/<key>?turns=0&jobs=now` when an older station ignores
+/// `archived=1` on scoped `GET /chats?archived=1&session=<key>`, so archived hover previews work without upgrading.
+function chatRowFromSession(detail: unknown, fallbackKey: string): Record<string, any> | null {
+  if (!isObject(detail) || !isObject(detail.session)) return null;
+  const s = detail.session as Record<string, any>;
+  const id = typeof s.key === "string" && s.key !== "" ? s.key : fallbackKey;
+  const threads = Array.isArray(detail.threads) ? (detail.threads as Record<string, any>[]) : [];
+  const own = threads.find((t) => isObject(t) && (t.surface === "chat" || t.surface === "stillfail" || t.surface === "ember")) ?? threads[0];
+  const lm = isObject(own?.lastMessage) ? (own.lastMessage as Record<string, any>) : null;
+  let last: Record<string, any> | null = null;
+  if (lm !== null) {
+    const text0 = typeof lm.text === "string" ? lm.text.trim() : "";
+    const quotedOnly = text0 === "" && Array.isArray(lm.quotes) && lm.quotes.length > 0;
+    last = {
+      seq: typeof lm.seq === "number" ? lm.seq : 0,
+      authorKind: lm.authorKind ?? "agent",
+      author: lm.author ?? id,
+      authorName: lm.authorName ?? "",
+      text: typeof lm.text === "string" ? text0.slice(0, 200) : null,
+      createdAt: typeof lm.createdAt === "number" ? lm.createdAt : 0,
+      ...(quotedOnly ? { quotedOnly: true } : {}),
+    };
+  }
+  const named = isObject(own)
+    ? { thread: own, firstText: typeof own.firstText === "string" ? own.firstText : null, channelName: typeof own.channelName === "string" ? own.channelName : null }
+    : undefined;
+  const title = typeof own?.title === "string" && own.title.trim() !== ""
+    ? own.title.trim()
+    : typeof own?.autoTitle === "string" && own.autoTitle.trim() !== ""
+      ? own.autoTitle.trim()
+      : typeof s.title === "string" && s.title.trim() !== ""
+        ? s.title.trim()
+        : "";
+  const lastActiveAt = Math.max(
+    typeof s.lastActiveAt === "number" ? s.lastActiveAt : 0,
+    typeof lm?.createdAt === "number" ? lm.createdAt : 0,
+    typeof own?.createdAt === "number" ? own.createdAt : 0,
+  );
+  const archived = (s.archivedAt !== null && s.archivedAt !== undefined)
+    ? { at: s.archivedAt, by: s.archivedBy ?? "manual", alone: false }
+    : (own?.hiddenAt !== null && own?.hiddenAt !== undefined)
+      ? { at: own.hiddenAt, by: own.hiddenBy ?? "manual", alone: false }
+      : undefined;
+  const agent = {
+    key: id,
+    runtime: typeof s.runtime === "string" ? s.runtime : "claude",
+    model: s.model ?? null,
+    effort: s.effort ?? null,
+    process: typeof s.process === "string" ? s.process : "cold",
+    pending: typeof s.pending === "number" ? s.pending : 0,
+    lastTurn: s.lastTurn ?? null,
+  };
+  return {
+    id,
+    session: id,
+    ...(typeof own?.id === "number" ? { thread: own.id } : {}),
+    title,
+    ...(named !== undefined ? { named } : {}),
+    agents: [agent],
+    last,
+    unread: false,
+    lastActiveAt,
+    ...(archived !== undefined ? { archived } : {}),
+    ...(own?.creator !== undefined ? { creator: own.creator } : s.creator !== undefined ? { creator: s.creator } : {}),
+    ...(Array.isArray(own?.people) ? { people: own.people } : {}),
+  };
+}
+
+/// Synthesizes a `ChatRow` for `chatPeek` from a legacy `GET /threads/<id>` response when an older station ignored
+/// `archived=1` on scoped `/chats?archived=1&thread=<id>`.
+function chatRowFromThread(view: unknown, threadId: number, fallbackKey: string): Record<string, any> | null {
+  if (!isObject(view)) return null;
+  const id = typeof view.home === "string" && view.home !== "" ? view.home : fallbackKey;
+  const lm = isObject(view.lastMessage) ? (view.lastMessage as Record<string, any>) : null;
+  let last: Record<string, any> | null = null;
+  if (lm !== null) {
+    const text0 = typeof lm.text === "string" ? lm.text.trim() : "";
+    const quotedOnly = text0 === "" && Array.isArray(lm.quotes) && lm.quotes.length > 0;
+    last = {
+      seq: typeof lm.seq === "number" ? lm.seq : 0,
+      authorKind: lm.authorKind ?? "agent",
+      author: lm.author ?? id,
+      authorName: lm.authorName ?? "",
+      text: typeof lm.text === "string" ? text0.slice(0, 200) : null,
+      createdAt: typeof lm.createdAt === "number" ? lm.createdAt : 0,
+      ...(quotedOnly ? { quotedOnly: true } : {}),
+    };
+  }
+  const title = typeof view.title === "string" && view.title.trim() !== ""
+    ? view.title.trim()
+    : typeof view.autoTitle === "string" && view.autoTitle.trim() !== ""
+      ? view.autoTitle.trim()
+      : "";
+  const lastActiveAt = Math.max(
+    typeof lm?.createdAt === "number" ? lm.createdAt : 0,
+    typeof view.createdAt === "number" ? view.createdAt : 0,
+  );
+  const archived = (view.hiddenAt !== null && view.hiddenAt !== undefined)
+    ? { at: view.hiddenAt, by: view.hiddenBy ?? "manual", alone: false }
+    : undefined;
+  return {
+    id,
+    ...(typeof view.home === "string" && view.home !== "" ? { session: view.home } : {}),
+    thread: typeof view.id === "number" ? view.id : threadId,
+    title,
+    agents: Array.isArray(view.agents) ? view.agents : [],
+    last,
+    unread: false,
+    lastActiveAt,
+    ...(archived !== undefined ? { archived } : {}),
+    ...(view.creator !== undefined ? { creator: view.creator } : {}),
+    ...(Array.isArray(view.people) ? { people: view.people } : {}),
+  };
 }

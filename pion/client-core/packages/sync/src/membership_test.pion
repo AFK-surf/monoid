@@ -1517,7 +1517,701 @@ test "Slice 2B-1 R3: outbound outbox & registry scrub on 401/switch, member demo
     }
   }
   debug_assert(saw_sub77_null && !saw_sub77_waiting && !saw_sub77_leak, "opened moved chatRow sub MUST auto-reproject to Value(null) on target ws revocation")
+
+  // 4. `chatPeek` shares the same safe-mode PendingAuthConfirm gate & cross-ws moved-target revocation:
+  let (sim_p, db_p) = make_sim_db(rt)
+  let pcore = ClientCore::new(ULID_WS1, ULID_WS1 + "/st-1", rt, db_p, core_offline_transport(), fn() -> Unit {})
+  let _ = pcore.set_db_account_sub("u-alice")
+  pcore.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = pcore.commit_cloud_me(
+    mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner"), (ULID_WS2, "W2", "owner")]),
+    req_seq=1L,
+  )
+  let _ = pcore.membership.bind_station_checked(ULID_WS1, "st-1")
+  let _ = pcore.membership.bind_station_checked(ULID_WS2, "st-2")
+  sim_p.chats.set(ULID_WS1 + "/st-1:1:sess-arch-1", SimChatRow::{
+    station: ULID_WS1 + "/st-1",
+    archived: 1,
+    id: "sess-arch-1",
+    ord: 1.0,
+    thread: Some(55),
+    session: Some("sess-arch-1"),
+    pinned_at: None,
+    last_active: 1500L,
+    unread: 0,
+    tone: None,
+    asks: 0,
+    json: "{\"id\":\"sess-arch-1\",\"title\":\"Archived Secret Title\",\"thread\":55,\"session\":\"sess-arch-1\",\"archived\":true}",
+  })
+  sim_p.chat_order.push(ULID_WS1 + "/st-1:1:sess-arch-1")
+  // Confirm initial state -> chatPeek returns archived row.
+  let pk_init = mt_expect_val_json(
+    mt_sub(pcore, 88L, "chatPeek", [("station", base_codec::json_str(ULID_WS1 + "/st-1")), ("session", base_codec::json_str("sess-arch-1"))]),
+    "confirmed archived chatPeek",
+  )
+  debug_assert(base_codec::json_stringify(pk_init).contains("Archived Secret Title"), "confirmed chatPeek projects archived title")
+  // Role downgrade / safe mode installs PendingAuthConfirm -> chatPeek MUST gate behind Waiting until chats:<st> confirms!
+  let _ = pcore.commit_cloud_me(
+    mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "member"), (ULID_WS2, "W2", "owner")]),
+    req_seq=2L,
+  )
+  debug_assert(
+    mt_is_waiting(mt_sub(pcore, 89L, "chatPeek", [("station", base_codec::json_str(ULID_WS1 + "/st-1")), ("session", base_codec::json_str("sess-arch-1"))])),
+    "chatPeek MUST wait under PendingAuthConfirm downgrade",
+  )
+  // Cross-workspace moved chatPeek auto-reprojects to Value(null) when target W2 is revoked:
+  sim_p.moved_rows.set(
+    ULID_WS1 + "/st-1:sess-arch-mv",
+    (ULID_WS1 + "/st-1", "sess-arch-mv", ULID_WS2 + "/st-2", Some(60), Some(61), Some(2000L), 0),
+  )
+  sim_p.chats.set(ULID_WS2 + "/st-2:1:sess-arch-mv", SimChatRow::{
+    station: ULID_WS2 + "/st-2",
+    archived: 1,
+    id: "sess-arch-mv",
+    ord: 2.0,
+    thread: Some(61),
+    session: Some("sess-arch-mv"),
+    pinned_at: None,
+    last_active: 2000L,
+    unread: 0,
+    tone: None,
+    asks: 0,
+    json: "{\"id\":\"sess-arch-mv\",\"title\":\"Moved Archived Secret\",\"thread\":61,\"session\":\"sess-arch-mv\",\"archived\":true}",
+  })
+  sim_p.chat_order.push(ULID_WS2 + "/st-2:1:sess-arch-mv")
+  let mv_pk = mt_expect_val_json(
+    mt_sub(pcore, 90L, "chatPeek", [("station", base_codec::json_str(ULID_WS1 + "/st-1")), ("session", base_codec::json_str("sess-arch-mv"))]),
+    "initial moved chatPeek sub",
+  )
+  debug_assert(base_codec::json_stringify(mv_pk).contains("Moved Archived Secret"), "initial moved chatPeek projects target W2 archived row")
+  let emitted_p : Array[String] = []
+  pcore.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { emitted_p.push(j) })
+  match pcore.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "member")]), req_seq=3L) {
+    Ok(true) => ()
+    _ => panic("revoke W2 for moved chatPeek failed")
+  }
+  let mut saw_sub90_null = false
+  let mut saw_sub90_leak = false
+  for i in 0..<emitted_p.length() {
+    let s = emitted_p[i]
+    if s.contains("\"id\":90") {
+      if s.contains("\"value\":null") {
+        saw_sub90_null = true
+      }
+      if s.contains("Moved Archived Secret") {
+        saw_sub90_leak = true
+      }
+    }
+  }
+  debug_assert(saw_sub90_null && !saw_sub90_leak, "opened moved chatPeek MUST auto-reproject to Value(null) on target ws revocation")
   let _ = sim_a
+}
+
+test "chatPeek cold-cache scoped GET fetches archived row once, supports thread keys & member aliases, confirms misses via legacy fallback, and obeys authGen" {
+  let rt = effect::Runtime::new()
+  let (sim, db) = make_sim_db(rt)
+  let reqs : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(method_s : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      reqs.push(method_s + " " + path)
+      if method_s == "GET" && path == "/chats?archived=1&session=sess-cold-arch" {
+        let body = "{\"rows\":[{\"id\":\"sess-cold-arch\",\"session\":\"sess-cold-arch\",\"thread\":42,\"title\":\"Cold Archived Title\",\"archived\":{\"at\":1700000,\"by\":\"manual\",\"alone\":false},\"lastActiveAt\":1700000}],\"scope\":[\"sess-cold-arch\"]}"
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      } else if method_s == "GET" && path == "/chats?archived=1&thread=88" {
+        let body = "{\"rows\":[{\"id\":\"sess-th-88\",\"session\":\"sess-th-88\",\"thread\":88,\"title\":\"Thread Archived Title\",\"archived\":{\"at\":1700088,\"by\":\"manual\",\"alone\":false},\"lastActiveAt\":1700088}],\"scope\":[\"sess-th-88\"]}"
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      } else if method_s == "GET" && path == "/chats?archived=1&session=sess-member-99" {
+        let body = "{\"rows\":[{\"id\":\"sess-primary-99\",\"session\":\"sess-primary-99\",\"thread\":99,\"title\":\"Primary Archived Title\",\"archived\":{\"at\":1700099,\"by\":\"manual\",\"alone\":false},\"lastActiveAt\":1700099}],\"scope\":[\"sess-member-99\",\"sess-primary-99\"]}"
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      } else if method_s == "GET" && path == "/chats?archived=1&session=sess-really-gone" {
+        let body = "{\"rows\":[],\"scope\":[\"sess-really-gone\"]}"
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      } else {
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+      }
+    },
+    stream_k: core_offline_transport().stream_k,
+  }
+  let st_addr = ULID_WS1 + "/st-cold"
+  let core = ClientCore::new(ULID_WS1, st_addr, rt, db, tr, fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = core.commit_cloud_me(
+    mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]),
+    req_seq=1L,
+  )
+  let _ = core.membership.bind_station_checked(ULID_WS1, "st-cold")
+  let emitted : Array[String] = []
+  core.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { emitted.push(j) })
+
+  // 1. Cold session hover -> initial Waiting (NOT Value(null)), exactly 1 scoped GET, wire emits archived card, 0 SQLite chat writes.
+  let ev1 = mt_sub(core, 101L, "chatPeek", [("station", base_codec::json_str(st_addr)), ("session", base_codec::json_str("sess-cold-arch"))])
+  debug_assert(mt_is_waiting(ev1), "cold chatPeek MUST start in Waiting instead of immediate Value(null)")
+  let _ = rt.run_ready()
+  debug_assert(reqs.length() == 1 && reqs[0] == "GET /chats?archived=1&session=sess-cold-arch", "cold chatPeek MUST issue exactly 1 scoped GET")
+  let mut saw_101_val = false
+  for i in 0..<emitted.length() {
+    if emitted[i].contains("\"id\":101") && emitted[i].contains("Cold Archived Title") && emitted[i].contains("\"archived\":true") {
+      saw_101_val = true
+    }
+  }
+  debug_assert(saw_101_val, "cold chatPeek wire sink MUST receive rendered archived card")
+  debug_assert(sim.chats.get(st_addr + ":0:sess-cold-arch").is_none() && sim.chats.get(st_addr + ":1:sess-cold-arch").is_none(), "cold chatPeek MUST NOT mutate SQLite chat table")
+
+  // Re-subscribing now hits in-memory ChatPeekStore directly with 0 extra HTTP requests.
+  let ev1_hot = mt_expect_val_json(
+    mt_sub(core, 102L, "chatPeek", [("station", base_codec::json_str(st_addr)), ("session", base_codec::json_str("sess-cold-arch"))]),
+    "warm chatPeek after cold fetch",
+  )
+  debug_assert(base_codec::json_stringify(ev1_hot).contains("Cold Archived Title"), "warm chatPeek projects cached archived title")
+  debug_assert(reqs.length() == 1, "warm chatPeek MUST NOT trigger extra network GET")
+
+  // 2. Cold thread-key hover (`t:88`) -> 1 scoped thread GET, renders archived card.
+  let ev2 = mt_sub(core, 103L, "chatPeek", [("station", base_codec::json_str(st_addr)), ("session", base_codec::json_str("t:88"))])
+  debug_assert(mt_is_waiting(ev2), "cold thread chatPeek MUST start in Waiting")
+  let _ = rt.run_ready()
+  debug_assert(reqs.length() == 2 && reqs[1] == "GET /chats?archived=1&thread=88", "thread chatPeek MUST issue GET /chats?archived=1&thread=88")
+  let mut saw_103_val = false
+  for i in 0..<emitted.length() {
+    if emitted[i].contains("\"id\":103") && emitted[i].contains("Thread Archived Title") && emitted[i].contains("\"archived\":true") {
+      saw_103_val = true
+    }
+  }
+  debug_assert(saw_103_val, "thread chatPeek MUST render archived row by thread id")
+
+  // 3. Member session alias (`sess-member-99` -> primary `sess-primary-99`) -> 1 GET, zero refetch loop!
+  let ev3 = mt_sub(core, 104L, "chatPeek", [("station", base_codec::json_str(st_addr)), ("session", base_codec::json_str("sess-member-99"))])
+  debug_assert(mt_is_waiting(ev3), "cold member alias chatPeek MUST start in Waiting")
+  let _ = rt.run_ready()
+  debug_assert(reqs.length() == 3 && reqs[2] == "GET /chats?archived=1&session=sess-member-99", "member alias chatPeek MUST issue exactly 1 scoped GET")
+  let mut saw_104_val = false
+  for i in 0..<emitted.length() {
+    if emitted[i].contains("\"id\":104") && emitted[i].contains("Primary Archived Title") && emitted[i].contains("\"archived\":true") {
+      saw_104_val = true
+    }
+  }
+  debug_assert(saw_104_val, "member alias chatPeek MUST resolve primary archived row")
+
+  // 4. Confirmed missing session (`rows: []` + `/sessions/...` 404) -> Waiting -> Value(null), cached for same authGen, invalidated on authGen bump.
+  let ev4 = mt_sub(core, 105L, "chatPeek", [("station", base_codec::json_str(st_addr)), ("session", base_codec::json_str("sess-really-gone"))])
+  debug_assert(mt_is_waiting(ev4), "missing chatPeek MUST start in Waiting before server confirmation")
+  let _ = rt.run_ready()
+  debug_assert(
+    reqs.length() == 5 &&
+    reqs[3] == "GET /chats?archived=1&session=sess-really-gone" &&
+    reqs[4] == "GET /sessions/sess-really-gone?turns=0&jobs=now",
+    "missing chatPeek confirms via scoped GET + legacy /sessions 404",
+  )
+  let mut saw_105_null = false
+  for i in 0..<emitted.length() {
+    if emitted[i].contains("\"id\":105") && emitted[i].contains("\"value\":null") {
+      saw_105_null = true
+    }
+  }
+  debug_assert(saw_105_null, "confirmed missing chatPeek MUST emit Value(null)")
+  let ev4_cached = mt_expect_val_json(
+    mt_sub(core, 106L, "chatPeek", [("station", base_codec::json_str(st_addr)), ("session", base_codec::json_str("sess-really-gone"))]),
+    "cached missing chatPeek at same authGen",
+  )
+  debug_assert(base_codec::json_stringify(ev4_cached) == "null" && reqs.length() == 5, "cached missing chatPeek returns null without refetching")
+
+  // Bump authGen -> miss cache invalidates and re-fetches `sess-really-gone` once (deduped across sub 105 & 106)!
+  let before_bump = reqs.length()
+  let _ = core.auth.bump_workspace(ULID_WS1)
+  let _ = rt.run_ready()
+  let mut gone_refetches = 0
+  let mut gone_fb_refetches = 0
+  for i in before_bump..<reqs.length() {
+    if reqs[i] == "GET /chats?archived=1&session=sess-really-gone" { gone_refetches += 1 }
+    if reqs[i] == "GET /sessions/sess-really-gone?turns=0&jobs=now" { gone_fb_refetches += 1 }
+  }
+  debug_assert(gone_refetches == 1 && gone_fb_refetches == 1, "authGen bump MUST invalidate confirmed miss and re-fetch once (deduped)")
+  core.stop()
+}
+
+test "chatPeek R7 regressions: threadless session-removed, late HTTP after thread-removed, offline fail + reconnect convergence, and legacy station fallback" {
+  let rt = effect::Runtime::new()
+
+  // 1. P1-1a: Cached threadless archived chat in SQLite deleted by SSE `session-removed` -> SQLite cleared & active sub flips to Value(null).
+  let (sim1, db1) = make_sim_db(rt)
+  let st1 = ULID_WS1 + "/st-del"
+  let c1 = ClientCore::new(ULID_WS1, st1, rt, db1, core_offline_transport(), fn() -> Unit {})
+  let _ = c1.set_db_account_sub("u-alice")
+  c1.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = c1.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=1L)
+  let _ = c1.membership.bind_station_checked(ULID_WS1, "st-del")
+  sim1.chats.set(st1 + ":1:sess-threadless", SimChatRow::{
+    station: st1,
+    archived: 1,
+    id: "sess-threadless",
+    ord: 1.0,
+    thread: None,
+    session: Some("sess-threadless"),
+    pinned_at: None,
+    last_active: 1000L,
+    unread: 0,
+    tone: None,
+    asks: 0,
+    json: "{\"id\":\"sess-threadless\",\"session\":\"sess-threadless\",\"title\":\"Threadless Archived\",\"archived\":true}",
+  })
+  sim1.chat_order.push(st1 + ":1:sess-threadless")
+  let em1 : Array[String] = []
+  c1.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { em1.push(j) })
+  let init1 = mt_expect_val_json(
+    mt_sub(c1, 201L, "chatPeek", [("station", base_codec::json_str(st1)), ("session", base_codec::json_str("sess-threadless"))]),
+    "initial cached threadless chatPeek",
+  )
+  debug_assert(base_codec::json_stringify(init1).contains("Threadless Archived"), "initial threadless row renders")
+  match c1.events.apply_sse_batch([wire::Event::{ id: Some("e-del-1"), name: "session-removed", data: "{\"key\":\"sess-threadless\"}" }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("session-removed failed: " + e.to_string())
+  }
+  debug_assert(sim1.chats.get(st1 + ":1:sess-threadless").is_none(), "session-removed MUST delete threadless archived chat from SQLite")
+  let mut saw_201_null = false
+  for i in 0..<em1.length() {
+    if em1[i].contains("\"id\":201") && em1[i].contains("\"value\":null") { saw_201_null = true }
+  }
+  debug_assert(saw_201_null, "session-removed MUST flip active threadless chatPeek sub to Value(null)")
+  c1.stop()
+
+  // 2. P1-1b: In-flight HTTP reply arriving AFTER SSE `thread-removed` MUST be discarded (zero resurrection in memory or SQLite).
+  let (sim2, db2) = make_sim_db(rt)
+  let st2 = ULID_WS1 + "/st-race"
+  let held_reply : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
+  let tr2 = StationTransport::{
+    request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if path == "/chats?archived=1&session=sess-race-77" {
+        held_reply[0] = Some(rk)
+      } else {
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+      }
+    },
+    stream_k: core_offline_transport().stream_k,
+  }
+  let c2 = ClientCore::new(ULID_WS1, st2, rt, db2, tr2, fn() -> Unit {})
+  let _ = c2.set_db_account_sub("u-alice")
+  c2.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = c2.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=1L)
+  let _ = c2.membership.bind_station_checked(ULID_WS1, "st-race")
+  let em2 : Array[String] = []
+  c2.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { em2.push(j) })
+  let ev_race = mt_sub(c2, 202L, "chatPeek", [("station", base_codec::json_str(st2)), ("session", base_codec::json_str("sess-race-77"))])
+  debug_assert(mt_is_waiting(ev_race), "in-flight race starts in Waiting")
+  let _ = rt.run_ready()
+  debug_assert(held_reply[0].is_some(), "HTTP request is now in flight")
+  // Deliver SSE `thread-removed` BEFORE the HTTP reply returns!
+  match c2.events.apply_sse_batch([wire::Event::{ id: Some("e-del-2"), name: "thread-removed", data: "{\"id\":77}" }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("thread-removed failed: " + e.to_string())
+  }
+  // Now deliver the late stale HTTP 200 containing `{id: "sess-race-77", thread: 77}`!
+  match held_reply[0] {
+    Some(rk) => {
+      let body = "{\"rows\":[{\"id\":\"sess-race-77\",\"session\":\"sess-race-77\",\"thread\":77,\"title\":\"Zombie Archived\",\"archived\":{\"at\":1700077,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-race-77\"]}"
+      rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    }
+    None => panic("missing held_reply")
+  }
+  let _ = rt.run_ready()
+  let mut saw_zombie = false
+  let mut saw_202_null = false
+  for i in 0..<em2.length() {
+    if em2[i].contains("Zombie Archived") { saw_zombie = true }
+    if em2[i].contains("\"id\":202") && em2[i].contains("\"value\":null") { saw_202_null = true }
+  }
+  debug_assert(!saw_zombie && saw_202_null, "late HTTP reply after thread-removed MUST NOT resurrect deleted preview")
+  debug_assert(sim2.chats.get(st2 + ":1:sess-race-77").is_none(), "late HTTP reply MUST NOT write to SQLite")
+  c2.stop()
+
+  // 3. P1-2: Offline / transport failure terminates with explicit Err (not stuck Waiting), and reconnect converges ONLY open subs.
+  let (_sim3, db3) = make_sim_db(rt)
+  let st3 = ULID_WS1 + "/st-off"
+  let c3 = ClientCore::new(ULID_WS1, st3, rt, db3, core_offline_transport(), fn() -> Unit {})
+  let _ = c3.set_db_account_sub("u-alice")
+  c3.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = c3.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=1L)
+  let _ = c3.membership.bind_station_checked(ULID_WS1, "st-off")
+  let em3 : Array[String] = []
+  c3.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { em3.push(j) })
+  let ev_off_open = mt_sub(c3, 203L, "chatPeek", [("station", base_codec::json_str(st3)), ("session", base_codec::json_str("sess-open-retry"))])
+  let ev_off_closed = mt_sub(c3, 204L, "chatPeek", [("station", base_codec::json_str(st3)), ("session", base_codec::json_str("sess-closed-no-retry"))])
+  debug_assert(mt_is_waiting(ev_off_open) && mt_is_waiting(ev_off_closed), "offline cold previews start in Waiting")
+  let _ = rt.run_ready()
+  let mut saw_203_err = false
+  for i in 0..<em3.length() {
+    if em3[i].contains("\"id\":203") && em3[i].contains("\"error\":") { saw_203_err = true }
+  }
+  debug_assert(saw_203_err, "offline transport failure MUST emit explicit error rather than hanging in Waiting")
+  // Close sub 204 BEFORE reconnect so reconnect ONLY retries still-open sub 203!
+  let _ = c3.handle_request(protocol::CoreRequest::Unsubscribe(204L, false, false))
+  let rec_reqs : Array[String] = []
+  let tr_live = StationTransport::{
+    request_k: fn(method_s : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      rec_reqs.push(method_s + " " + path)
+      if path == "/chats?archived=1&session=sess-open-retry" {
+        let body = "{\"rows\":[{\"id\":\"sess-open-retry\",\"session\":\"sess-open-retry\",\"thread\":303,\"title\":\"Recovered After Reconnect\",\"archived\":{\"at\":1700303,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-open-retry\"]}"
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      } else {
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+      }
+    },
+    stream_k: core_offline_transport().stream_k,
+  }
+  c3.attach_station_transport(st3, tr_live, workspace=ULID_WS1)
+  let _ = rt.run_ready()
+  let mut saw_203_recovered = false
+  for i in 0..<em3.length() {
+    if em3[i].contains("\"id\":203") && em3[i].contains("Recovered After Reconnect") && em3[i].contains("\"archived\":true") {
+      saw_203_recovered = true
+    }
+  }
+  debug_assert(saw_203_recovered, "reconnect MUST converge open chatPeek sub to archived card")
+  debug_assert(
+    rec_reqs.length() == 1 && rec_reqs[0] == "GET /chats?archived=1&session=sess-open-retry",
+    "reconnect MUST ONLY refetch still-open chatPeek subscriptions (not closed sub 204)",
+  )
+  c3.stop()
+
+  // 4. P1-3: Legacy station ignores `archived=1` and returns `200 {"rows":[]}` -> fallback to `/sessions/<key>` and `/threads/<id>` succeeds!
+  let (_sim4, db4) = make_sim_db(rt)
+  let st4 = ULID_WS1 + "/st-legacy"
+  let leg_reqs : Array[String] = []
+  let tr_leg = StationTransport::{
+    request_k: fn(method_s : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      leg_reqs.push(method_s + " " + path)
+      if path.starts_with("/chats?archived=1&") {
+        let body = "{\"rows\":[],\"scope\":[]}"
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      } else if path == "/sessions/sess-legacy-arch?turns=0&jobs=now" {
+        let body = "{\"session\":{\"key\":\"sess-legacy-arch\",\"title\":\"Legacy Session Title\",\"runtime\":\"claude\",\"archivedAt\":1700500,\"archivedBy\":\"manual\",\"lastActiveAt\":1700500},\"threads\":[{\"id\":500,\"surface\":\"chat\",\"title\":\"Legacy Session Title\",\"lastMessage\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"sess-legacy-arch\",\"authorName\":\"Claude\",\"text\":\"legacy summary\",\"createdAt\":1700500}}]}"
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      } else if path == "/threads/501" {
+        let body = "{\"id\":501,\"home\":\"sess-legacy-th\",\"title\":\"Legacy Thread Title\",\"hiddenAt\":1700501,\"hiddenBy\":\"manual\",\"createdAt\":1700501,\"lastMessage\":{\"seq\":1,\"authorKind\":\"person\",\"author\":\"alice\",\"authorName\":\"Alice\",\"text\":\"thread note\",\"createdAt\":1700501}}"
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      } else {
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+      }
+    },
+    stream_k: core_offline_transport().stream_k,
+  }
+  let c4 = ClientCore::new(ULID_WS1, st4, rt, db4, tr_leg, fn() -> Unit {})
+  let _ = c4.set_db_account_sub("u-alice")
+  c4.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = c4.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=1L)
+  let _ = c4.membership.bind_station_checked(ULID_WS1, "st-legacy")
+  let em4 : Array[String] = []
+  c4.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { em4.push(j) })
+  let ev_ls = mt_sub(c4, 205L, "chatPeek", [("station", base_codec::json_str(st4)), ("session", base_codec::json_str("sess-legacy-arch"))])
+  let ev_lt = mt_sub(c4, 206L, "chatPeek", [("station", base_codec::json_str(st4)), ("session", base_codec::json_str("t:501"))])
+  debug_assert(mt_is_waiting(ev_ls) && mt_is_waiting(ev_lt), "legacy fallback subs start in Waiting")
+  let _ = rt.run_ready()
+  let mut saw_205 = false
+  let mut saw_206 = false
+  for i in 0..<em4.length() {
+    if em4[i].contains("\"id\":205") && em4[i].contains("Legacy Session Title") && em4[i].contains("\"archived\":true") { saw_205 = true }
+    if em4[i].contains("\"id\":206") && em4[i].contains("Legacy Thread Title") && em4[i].contains("\"archived\":true") { saw_206 = true }
+  }
+  debug_assert(saw_205 && saw_206, "legacy station empty scoped rows MUST fall back to /sessions and /threads and render archived cards")
+  c4.stop()
+}
+
+test "chatPeek R8 regressions: bulk deletion tombstone truncation floor, coalesced single-flight chat-changed (2 GETs), and same-conn 503 close/reopen recovery" {
+  let rt = effect::Runtime::new()
+
+  // 1. P1-1: Bulk >128 thread-removed events truncate tombstone log while session fetch is in flight ->
+  //    late HTTP 200 MUST NOT resurrect deleted chat; triggers fresh re-read which confirms gone (Value(null)).
+  let (_sim1, db1) = make_sim_db(rt)
+  let st1 = ULID_WS1 + "/st-bulk"
+  let bulk_calls = [0]
+  let held_bulk : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
+  let tr1 = StationTransport::{
+    request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if path == "/chats?archived=1&session=sess-bulk-77" {
+        bulk_calls[0] = bulk_calls[0] + 1
+        if bulk_calls[0] == 1 {
+          held_bulk[0] = Some(rk)
+        } else {
+          // Authoritative post-delete server state: gone!
+          rk(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+        }
+      } else {
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+      }
+    },
+    stream_k: core_offline_transport().stream_k,
+  }
+  let c1 = ClientCore::new(ULID_WS1, st1, rt, db1, tr1, fn() -> Unit {})
+  let _ = c1.set_db_account_sub("u-alice")
+  c1.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = c1.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=1L)
+  let _ = c1.membership.bind_station_checked(ULID_WS1, "st-bulk")
+  let em1 : Array[String] = []
+  c1.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { em1.push(j) })
+  let ev_b = mt_sub(c1, 301L, "chatPeek", [("station", base_codec::json_str(st1)), ("session", base_codec::json_str("sess-bulk-77"))])
+  debug_assert(mt_is_waiting(ev_b), "bulk-delete test starts in Waiting")
+  let _ = rt.run_ready()
+  debug_assert(held_bulk[0].is_some(), "initial fetch is suspended")
+  // Delete thread 77, then push 130 more thread-removed events across batches to force >128 truncation!
+  let _ = c1.events.apply_sse_batch([wire::Event::{ id: Some("bd-0"), name: "thread-removed", data: "{\"id\":77}" }])
+  for n in 1..<131 {
+    let tid = 1000 + n
+    let _ = c1.events.apply_sse_batch([wire::Event::{ id: Some("bd-" + n.to_string()), name: "thread-removed", data: "{\"id\":" + tid.to_string() + "}" }])
+  }
+  // Now fire the late pre-delete HTTP 200 carrying thread 77!
+  match held_bulk[0] {
+    Some(rk) => {
+      let body = "{\"rows\":[{\"id\":\"sess-bulk-77\",\"session\":\"sess-bulk-77\",\"thread\":77,\"title\":\"Bulk Zombie\",\"archived\":{\"at\":1700077,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-bulk-77\"]}"
+      rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    }
+    None => panic("missing held_bulk")
+  }
+  let _ = rt.run_ready()
+  let mut saw_bulk_zombie = false
+  let mut saw_301_null = false
+  for i in 0..<em1.length() {
+    if em1[i].contains("Bulk Zombie") { saw_bulk_zombie = true }
+    if em1[i].contains("\"id\":301") && em1[i].contains("\"value\":null") { saw_301_null = true }
+  }
+  debug_assert(!saw_bulk_zombie && saw_301_null && bulk_calls[0] == 2, "truncated deletion floor MUST discard late response and re-read to confirm null")
+  c1.stop()
+
+  // 2. P1-2: First request suspended + two separate `chat-changed` SSE batches -> coalesced into EXACTLY 2 GETs total!
+  let (_sim2, db2) = make_sim_db(rt)
+  let st2 = ULID_WS1 + "/st-coal"
+  let coal_calls = [0]
+  let held_coal : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
+  let tr2 = StationTransport::{
+    request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if path == "/chats?archived=1&thread=600" {
+        coal_calls[0] = coal_calls[0] + 1
+        if coal_calls[0] == 1 {
+          held_coal[0] = Some(rk)
+        } else {
+          let body = "{\"rows\":[{\"id\":\"sess-600\",\"session\":\"sess-600\",\"thread\":600,\"title\":\"Fresh Coalesced Title\",\"archived\":{\"at\":1700600,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-600\"]}"
+          rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+        }
+      } else {
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+      }
+    },
+    stream_k: core_offline_transport().stream_k,
+  }
+  let c2 = ClientCore::new(ULID_WS1, st2, rt, db2, tr2, fn() -> Unit {})
+  let _ = c2.set_db_account_sub("u-alice")
+  c2.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = c2.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=1L)
+  let _ = c2.membership.bind_station_checked(ULID_WS1, "st-coal")
+  let em2 : Array[String] = []
+  c2.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { em2.push(j) })
+  let ev_c = mt_sub(c2, 302L, "chatPeek", [("station", base_codec::json_str(st2)), ("session", base_codec::json_str("t:600"))])
+  debug_assert(mt_is_waiting(ev_c), "coalesce test starts in Waiting")
+  let _ = rt.run_ready()
+  debug_assert(coal_calls[0] == 1 && held_coal[0].is_some(), "1st GET in flight")
+  // Two separate SSE `chat-changed` batches while 1st GET is suspended -> MUST NOT queue extra concurrent GETs!
+  let _ = c2.events.apply_sse_batch([wire::Event::{ id: Some("cc-1"), name: "chat-changed", data: "{\"thread\":600}" }])
+  let _ = rt.run_ready()
+  let _ = c2.events.apply_sse_batch([wire::Event::{ id: Some("cc-2"), name: "chat-changed", data: "{\"thread\":600}" }])
+  let _ = rt.run_ready()
+  debug_assert(coal_calls[0] == 1, "two chat-changed invalidations while loading MUST coalesce without queueing extra GETs")
+  // Complete 1st GET -> triggers exactly 1 coalesced refetch (total 2 GETs) and renders latest title!
+  match held_coal[0] {
+    Some(rk) => {
+      let body = "{\"rows\":[{\"id\":\"sess-600\",\"session\":\"sess-600\",\"thread\":600,\"title\":\"Stale First Title\",\"archived\":{\"at\":1700599,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-600\"]}"
+      rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    }
+    None => panic("missing held_coal")
+  }
+  let _ = rt.run_ready()
+  let mut saw_stale_first = false
+  let mut saw_fresh_coal = false
+  for i in 0..<em2.length() {
+    if em2[i].contains("Stale First Title") { saw_stale_first = true }
+    if em2[i].contains("\"id\":302") && em2[i].contains("Fresh Coalesced Title") { saw_fresh_coal = true }
+  }
+  debug_assert(coal_calls[0] == 2 && !saw_stale_first && saw_fresh_coal, "suspended GET + 2 chat-changed batches MUST issue exactly 2 GETs and render latest title")
+  c2.stop()
+
+  // 3. P1-3: Transient 503 on same connection -> close & reopen card retries and recovers;
+  //    AND closing while 503 is in flight leaves zero orphaned Failed slot.
+  let (_sim3, db3) = make_sim_db(rt)
+  let st3 = ULID_WS1 + "/st-503"
+  let calls_503 = [0]
+  let calls_late_503 = [0]
+  let held_503 : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
+  let tr3 = StationTransport::{
+    request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if path == "/chats?archived=1&session=sess-flaky-503" {
+        calls_503[0] = calls_503[0] + 1
+        if calls_503[0] == 1 {
+          rk(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: Bytes::new(0) }))
+        } else {
+          let body = "{\"rows\":[{\"id\":\"sess-flaky-503\",\"session\":\"sess-flaky-503\",\"thread\":701,\"title\":\"Recovered On Reopen\",\"archived\":{\"at\":1700701,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-flaky-503\"]}"
+          rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+        }
+      } else if path == "/chats?archived=1&session=sess-closed-before-503" {
+        calls_late_503[0] = calls_late_503[0] + 1
+        if calls_late_503[0] == 1 {
+          held_503[0] = Some(rk)
+        } else {
+          let body = "{\"rows\":[{\"id\":\"sess-closed-before-503\",\"session\":\"sess-closed-before-503\",\"thread\":702,\"title\":\"Recovered After Closed 503\",\"archived\":{\"at\":1700702,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-closed-before-503\"]}"
+          rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+        }
+      } else {
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+      }
+    },
+    stream_k: core_offline_transport().stream_k,
+  }
+  let c3 = ClientCore::new(ULID_WS1, st3, rt, db3, tr3, fn() -> Unit {})
+  let _ = c3.set_db_account_sub("u-alice")
+  c3.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = c3.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=1L)
+  let _ = c3.membership.bind_station_checked(ULID_WS1, "st-503")
+  let em3 : Array[String] = []
+  c3.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { em3.push(j) })
+
+  // (a) 503 while open -> emits Err -> close -> reopen on SAME connection -> retries and renders 200!
+  let ev_f1 = mt_sub(c3, 303L, "chatPeek", [("station", base_codec::json_str(st3)), ("session", base_codec::json_str("sess-flaky-503"))])
+  debug_assert(mt_is_waiting(ev_f1), "flaky 503 starts in Waiting")
+  let _ = rt.run_ready()
+  let mut saw_303_err = false
+  for i in 0..<em3.length() {
+    if em3[i].contains("\"id\":303") && em3[i].contains("\"error\":") { saw_303_err = true }
+  }
+  debug_assert(saw_303_err && calls_503[0] == 1, "503 emits terminal Err")
+  let _ = c3.handle_request(protocol::CoreRequest::Unsubscribe(303L, false, false))
+  let ev_f2 = mt_sub(c3, 304L, "chatPeek", [("station", base_codec::json_str(st3)), ("session", base_codec::json_str("sess-flaky-503"))])
+  debug_assert(mt_is_waiting(ev_f2), "reopen after 503 close MUST NOT replay stale Err and MUST start fresh Waiting")
+  let _ = rt.run_ready()
+  let mut saw_304_ok = false
+  for i in 0..<em3.length() {
+    if em3[i].contains("\"id\":304") && em3[i].contains("Recovered On Reopen") { saw_304_ok = true }
+  }
+  debug_assert(calls_503[0] == 2 && saw_304_ok, "reopen on same connection MUST recover cleanly after transient 503")
+
+  // (b) Close BEFORE 503 returns -> late 503 leaves zero Failed slot -> reopen retries and recovers!
+  let ev_c1 = mt_sub(c3, 305L, "chatPeek", [("station", base_codec::json_str(st3)), ("session", base_codec::json_str("sess-closed-before-503"))])
+  debug_assert(mt_is_waiting(ev_c1), "closed-before-503 starts in Waiting")
+  let _ = rt.run_ready()
+  let _ = c3.handle_request(protocol::CoreRequest::Unsubscribe(305L, false, false))
+  match held_503[0] {
+    Some(rk) => rk(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: Bytes::new(0) }))
+    None => panic("missing held_503")
+  }
+  let _ = rt.run_ready()
+  let ev_c2 = mt_sub(c3, 306L, "chatPeek", [("station", base_codec::json_str(st3)), ("session", base_codec::json_str("sess-closed-before-503"))])
+  debug_assert(mt_is_waiting(ev_c2), "late 503 on closed sub MUST NOT leave orphaned Failed slot")
+  let _ = rt.run_ready()
+  let mut saw_306_ok = false
+  for i in 0..<em3.length() {
+    if em3[i].contains("\"id\":306") && em3[i].contains("Recovered After Closed 503") { saw_306_ok = true }
+  }
+  debug_assert(calls_late_503[0] == 2 && saw_306_ok, "reopen after late 503 on closed sub MUST recover cleanly")
+  c3.stop()
+
+  // 4. R9 P1: Session-keyed cold fetch (`session=sess-600`) suspended while `chat-changed {thread: 600}` arrives ->
+  //    (a) open card discards stale response, coalesces 2 SSE batches into EXACTLY 2 GETs, renders fresh title,
+  //        and close + reopen serves fresh title with 0 extra GETs;
+  //    (b) closed-before-response-returns card discards stale response (0 extra GET while closed), and reopen fetches fresh title!
+  let (_sim4, db4) = make_sim_db(rt)
+  let st4 = ULID_WS1 + "/st-sess-chg"
+  let sc_open_calls = [0]
+  let sc_close_calls = [0]
+  let held_sc_open : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
+  let held_sc_close : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
+  let tr4 = StationTransport::{
+    request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if path == "/chats?archived=1&session=sess-600" {
+        sc_open_calls[0] = sc_open_calls[0] + 1
+        if sc_open_calls[0] == 1 {
+          held_sc_open[0] = Some(rk)
+        } else {
+          let body = "{\"rows\":[{\"id\":\"sess-600\",\"session\":\"sess-600\",\"thread\":600,\"title\":\"Fresh Session Title\",\"archived\":{\"at\":1700602,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-600\"]}"
+          rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+        }
+      } else if path == "/chats?archived=1&session=sess-601" {
+        sc_close_calls[0] = sc_close_calls[0] + 1
+        if sc_close_calls[0] == 1 {
+          held_sc_close[0] = Some(rk)
+        } else {
+          let body = "{\"rows\":[{\"id\":\"sess-601\",\"session\":\"sess-601\",\"thread\":601,\"title\":\"Fresh Reopened Session Title\",\"archived\":{\"at\":1700603,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-601\"]}"
+          rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+        }
+      } else {
+        rk(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: Bytes::new(0) }))
+      }
+    },
+    stream_k: core_offline_transport().stream_k,
+  }
+  let c4 = ClientCore::new(ULID_WS1, st4, rt, db4, tr4, fn() -> Unit {})
+  let _ = c4.set_db_account_sub("u-alice")
+  c4.set_viewer("alice@still.fail", sub="u-alice", role="owner")
+  let _ = c4.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=1L)
+  let _ = c4.membership.bind_station_checked(ULID_WS1, "st-sess-chg")
+  let em4 : Array[String] = []
+  c4.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { em4.push(j) })
+
+  // (a) Open card with session key + 2 separate `chat-changed {thread: 600}` batches while 1st GET in flight
+  let ev_sc1 = mt_sub(c4, 307L, "chatPeek", [("station", base_codec::json_str(st4)), ("session", base_codec::json_str("sess-600"))])
+  debug_assert(mt_is_waiting(ev_sc1), "session-keyed change test starts in Waiting")
+  let _ = rt.run_ready()
+  debug_assert(sc_open_calls[0] == 1 && held_sc_open[0].is_some(), "1st session GET in flight")
+  let _ = c4.events.apply_sse_batch([wire::Event::{ id: Some("sc-1"), name: "chat-changed", data: "{\"thread\":600}" }])
+  let _ = rt.run_ready()
+  let _ = c4.events.apply_sse_batch([wire::Event::{ id: Some("sc-2"), name: "chat-changed", data: "{\"thread\":600}" }])
+  let _ = rt.run_ready()
+  debug_assert(sc_open_calls[0] == 1, "cross-key thread changes MUST coalesce without extra in-flight GETs")
+  match held_sc_open[0] {
+    Some(rk) => {
+      let body = "{\"rows\":[{\"id\":\"sess-600\",\"session\":\"sess-600\",\"thread\":600,\"title\":\"Stale Session Title\",\"archived\":{\"at\":1700600,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-600\"]}"
+      rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    }
+    None => panic("missing held_sc_open")
+  }
+  let _ = rt.run_ready()
+  let mut saw_stale_sess = false
+  let mut saw_fresh_sess = false
+  for i in 0..<em4.length() {
+    if em4[i].contains("Stale Session Title") { saw_stale_sess = true }
+    if em4[i].contains("\"id\":307") && em4[i].contains("Fresh Session Title") { saw_fresh_sess = true }
+  }
+  debug_assert(sc_open_calls[0] == 2 && !saw_stale_sess && saw_fresh_sess, "session-keyed cold fetch MUST discard stale response on cross-key thread change and refetch once")
+  let _ = c4.handle_request(protocol::CoreRequest::Unsubscribe(307L, false, false))
+  let ev_sc_reopen = mt_sub(c4, 308L, "chatPeek", [("station", base_codec::json_str(st4)), ("session", base_codec::json_str("sess-600"))])
+  let reopen_has_fresh = match ev_sc_reopen {
+    protocol::CoreEvent::Value(_, j, _) => base_codec::json_stringify(j).contains("Fresh Session Title")
+    _ => false
+  }
+  debug_assert(reopen_has_fresh && sc_open_calls[0] == 2, "close + reopen MUST immediately show fresh title with 0 extra GETs")
+  let _ = c4.handle_request(protocol::CoreRequest::Unsubscribe(308L, false, false))
+
+  // (b) Close BEFORE stale 1st GET returns after `chat-changed {thread: 601}` -> stale row MUST NOT be cached, reopen fetches fresh title!
+  let ev_sc2 = mt_sub(c4, 309L, "chatPeek", [("station", base_codec::json_str(st4)), ("session", base_codec::json_str("sess-601"))])
+  debug_assert(mt_is_waiting(ev_sc2), "closed session-keyed change test starts in Waiting")
+  let _ = rt.run_ready()
+  let _ = c4.events.apply_sse_batch([wire::Event::{ id: Some("sc-3"), name: "chat-changed", data: "{\"thread\":601}" }])
+  let _ = rt.run_ready()
+  let _ = c4.handle_request(protocol::CoreRequest::Unsubscribe(309L, false, false))
+  match held_sc_close[0] {
+    Some(rk) => {
+      let body = "{\"rows\":[{\"id\":\"sess-601\",\"session\":\"sess-601\",\"thread\":601,\"title\":\"Stale Closed Session Title\",\"archived\":{\"at\":1700600,\"by\":\"manual\",\"alone\":false}}],\"scope\":[\"sess-601\"]}"
+      rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    }
+    None => panic("missing held_sc_close")
+  }
+  let _ = rt.run_ready()
+  debug_assert(sc_close_calls[0] == 1, "closed sub MUST NOT eagerly refetch in background")
+  let ev_sc3 = mt_sub(c4, 310L, "chatPeek", [("station", base_codec::json_str(st4)), ("session", base_codec::json_str("sess-601"))])
+  debug_assert(mt_is_waiting(ev_sc3), "reopen after discarded stale closed response MUST start fresh Waiting instead of serving stale cached title")
+  let _ = rt.run_ready()
+  let mut saw_stale_closed = false
+  let mut saw_fresh_reopened = false
+  for i in 0..<em4.length() {
+    if em4[i].contains("Stale Closed Session Title") { saw_stale_closed = true }
+    if em4[i].contains("\"id\":310") && em4[i].contains("Fresh Reopened Session Title") { saw_fresh_reopened = true }
+  }
+  debug_assert(sc_close_calls[0] == 2 && !saw_stale_closed && saw_fresh_reopened, "reopen after closed cross-key invalidation MUST fetch and render fresh title")
+  c4.stop()
 }
 
 // ── Test 11 (R4 Items 2, 3, 4, 6): In-flight auth.complete cancel/begin CAS rollback, staged retry_pending_purges emit_boundary=false, notify isolation/filtering, and outbox per-station authorization gate ──

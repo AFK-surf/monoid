@@ -3465,3 +3465,32 @@ pub fn live_profile_allowed_in_ws(
   }
   station_drivers::allowed_in(p, ws_opt, home_opt)
 }
+
+/// Formats the localized chat notice when a subscription profile enters overage-credit spending (`accounts.ts` `formatOverageCreditsNotice` 1:1).
+pub fn format_overage_credits_notice(
+  lang : station_ops::Lang,
+  profile_name : String,
+  unlimited : Bool,
+  balance : Option[String],
+) -> String {
+  if unlimited {
+    return station_ops::tr(lang, "station.notice.overageCreditsUnlimited", args=[("profile", profile_name)])
+  }
+  let raw = match balance {
+    Some(b) if b.trim().length() > 0 => b.trim()
+    _ => "0"
+  }
+  let credits_text = match station_drivers::extract_cu_amount(raw) {
+    Some(num) => station_drivers::format_credits_decimal(num) + " CU"
+    None => station_ops::tr(
+      lang,
+      "station.notice.creditsBalance",
+      args=[("balance", station_drivers::format_credits_decimal(raw))],
+    )
+  }
+  station_ops::tr(
+    lang,
+    "station.notice.overageCredits",
+    args=[("profile", profile_name), ("credits", credits_text)],
+  )
+}

@@ -81,6 +81,11 @@ export class Memory {
     return this.get(key) !== undefined;
   }
 
+  /// Pure in-memory presence check without reading `#keeper` or growing `#looked`.
+  hasLoaded(key: string): boolean {
+    return this.#values.has(key);
+  }
+
   /// Said by the station since this core started.
   fresh(key: string): boolean {
     return this.#fresh.has(key);

@@ -6,7 +6,7 @@
 #   MBUI_MEDIA_RUNTIME  Optional path to a prebuilt sffilm executable (skips wasm-film-build.sh).
 set -euo pipefail
 
-export PATH="$HOME/.moon/bin:/opt/homebrew/bin:$PATH"
+export PATH="/opt/homebrew/bin:$PATH:$HOME/.moon/bin"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MBUI="$ROOT/apps/mbui"
@@ -26,6 +26,19 @@ wait 1200
 exit
 EOF
 
+# Scroll chat-md up slightly so the first message header sits cleanly below the
+# floating Liquid Glass top bar without pulling the preceding message behind it,
+# then wait past scrollbar_hold_ms (900ms) + scrollbar_fade_ms (200ms) so the
+# scrollbar has fully faded out.
+DRIVE_CHAT="$WORK/drive-chat"
+cat > "$DRIVE_CHAT" <<'EOF'
+timeout 10000
+wait 800
+wheelat -12 对比了三种做法
+wait 1500
+exit
+EOF
+
 if [ -n "${MBUI_MEDIA_RUNTIME:-}" ]; then
   RUNTIME="$MBUI_MEDIA_RUNTIME"
 else
@@ -34,7 +47,9 @@ else
 fi
 
 mkdir -p "$OUT"
-rm -f "$OUT"/*.webp "$OUT/sizes.txt"
+find "$OUT" -name '*.webp' ! -name 'mobile-*' -delete
+grep '^mobile-' "$OUT/sizes.txt" > "$WORK/mobile-sizes" 2>/dev/null || true
+rm -f "$OUT/sizes.txt"
 
 encode_pair() {
   local name=$1 src_png=$2 half_w=$3 fixture=$4
@@ -52,6 +67,7 @@ encode_pair() {
 
 capture() {
   local name=$1 fixture=$2 dark=$3 win=$4 scale=$5 platform=$6 input=$7 half_w=$8
+  local drive=${9:-$DRIVE}
   local png="$WORK/${name}.png"
   echo "→ capturing $name (fixture=$fixture dark=$dark win=$win @${scale}x)"
   env MBUI_MEDIA_RUNTIME="$RUNTIME" \
@@ -63,7 +79,7 @@ capture() {
     MBUI_FILM_SCALE="$scale" \
     MBUI_FILM_PLATFORM="$platform" \
     MBUI_NATIVE_INPUT="$input" \
-    bash "$MBUI/scripts/media.sh" picture "$png" "$DRIVE" >/dev/null
+    bash "$MBUI/scripts/media.sh" picture "$png" "$drive" >/dev/null
   encode_pair "$name" "$png" "$half_w" "$fixture"
 }
 
@@ -87,8 +103,8 @@ capture_right_crop() {
 }
 
 # 1. Hero Tab 1: chat-md (1120x700 @2x = 2240x1400, 1x = 1120w)
-capture "chat-dark"     "chat-md"              1 "1120x700" 2 0 "mouse" 1120
-capture "chat-light"    "chat-md"              0 "1120x700" 2 0 "mouse" 1120
+capture "chat-dark"     "chat-md"              1 "1120x700" 2 0 "mouse" 1120 "$DRIVE_CHAT"
+capture "chat-light"    "chat-md"              0 "1120x700" 2 0 "mouse" 1120 "$DRIVE_CHAT"
 
 # 2. Hero Tab 2: chat-view-side-mbui (1120x700 @2x = 2240x1400, 1x = 1120w)
 capture "viz-dark"      "chat-view-side-mbui"  1 "1120x700" 2 0 "mouse" 1120
@@ -106,8 +122,8 @@ capture_right_crop "crop-terminal-light" "chat-terminal-side" 0 "1160x620" "714:
 capture_right_crop "crop-station-dark"   "chat-station-side"  1 "1160x620" "714:1240:1606:0" 357
 capture_right_crop "crop-station-light"  "chat-station-side"  0 "1160x620" "714:1240:1606:0" 357
 
-# 6. Mobile phone shots: webdemo (390x720 @3x = 1170x2160, 1x = 390w)
-capture "mobile-dark"   "webdemo"              1 "390x720"  3 1 "finger" 390
-capture "mobile-light"  "webdemo"              0 "390x720"  3 1 "finger" 390
+# (mobile-dark / mobile-light, the phone in its shell, are made by website/stillfail/phone.sh)
+
+cat "$WORK/mobile-sizes" >> "$OUT/sizes.txt"
 
 echo "✓ done: $OUT/sizes.txt"

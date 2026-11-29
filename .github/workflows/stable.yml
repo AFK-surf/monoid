@@ -682,6 +682,9 @@ jobs:
   station-natives-mac:
     needs: plan
     runs-on: [self-hosted, macos-ci]
+    # (the releases bucket's token, for --publish-store: `gh release upload` from Shanghai's self-hosted Macs was cut at
+    # the job's 5 minutes, as main's natives-mac was)
+    environment: production
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets
@@ -697,7 +700,22 @@ jobs:
       - if: steps.missing.outputs.list != ''
         uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc' }
-      - *station-natives-ensure
+      - name: Build and publish what neither has
+        if: steps.missing.outputs.list != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MISSING: ${{ steps.missing.outputs.list }}
+        run: |
+          r=$(printf '%s\n' $MISSING | grep -c '^reader:' || true)
+          [ "$r" -ge 1 ] || r=1
+          [ "$r" -le 3 ] || r=3
+          # shellcheck disable=SC2086 # part:target words
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            STILLFAIL_NATIVE_READERS=$r node scripts/native.ts ensure --publish-store $MISSING
+          else
+            STILLFAIL_NATIVE_READERS=$r node scripts/native.ts ensure --publish $MISSING
+          fi
 
   # Offer compatible apps before making the station update available. Built and signed as the pipeline's station job
   # builds the beta's, on GitHub's Mac (on Mini1, its uploads over the home line were cut at five minutes, 2026-11-17),

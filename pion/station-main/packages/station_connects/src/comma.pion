@@ -24,6 +24,14 @@ pub let COMMA_UNREAD_RETRY_MAX_ATTEMPTS : Int = 6
 pub let COMMA_PEER_READ_FILE : String = "comma.read_file"
 pub let COMMA_PEER_CHANGED : String = "comma.changed"
 pub let COMMA_PEER_SAY : String = "comma.say"
+pub let COMMA_PEER_READ : String = "outflow.read"
+pub let COMMA_MAX_WORKSPACE_STATIONS : Int = 100
+pub let COMMA_OWNER_ACTIVE_BUCKET_MS : Int64 = 30000.to_int64()
+pub let COMMA_MAX_PEER_ACTIVE_SKEW_MS : Int64 = 300000.to_int64()
+pub let COMMA_MAX_ACTIVE_VIEWERS : Int = 32
+pub let COMMA_INDEX_PAGE_ROWS : Int = 200
+pub let COMMA_INDEX_PAGE_BYTES : Int = 61440
+pub let COMMA_SOURCE : String = "stillfail"
 
 // ---------------------------------------------------------------------------
 // URL (origin-only, matching `new URL("/v1/connect", server)`), Auth & Helpers
@@ -299,6 +307,215 @@ pub struct CommaReadFileReq {
   pub offset : Int64
 }
 
+pub struct CommaReadReq {
+  pub req_id : String
+  pub task : String
+  pub after : Int64
+  pub limit : Int
+}
+
+pub struct CommaSayReq {
+  pub req_id : String
+  pub task : String
+  pub text : String
+  pub key : String
+  pub requester : String
+  pub requester_email : Option[String]
+  pub close_card : Bool
+  pub expected_card_seq : Option[Int64]
+}
+
+pub struct CommaWorkspaceStation {
+  pub id : String
+  pub name : String
+}
+
+pub struct CommaWorkspaceMeta {
+  pub id : String
+  pub name : String
+  pub station : String
+  pub emoji : Option[String]
+  pub icon : Option[String]
+  pub stations : Array[CommaWorkspaceStation]
+}
+
+pub struct CommaCapabilitiesConfig {
+  pub mut task_models : Map[String, Array[String]]
+  pub mut stats_index : Bool
+  pub mut task_index : Bool
+  pub mut task_say_cas : Bool
+  pub mut task_read_file : Bool
+  pub mut owner_email : Option[String]
+  pub mut owner_active_at : Option[Int64]
+  pub mut workspace_meta : Option[CommaWorkspaceMeta]
+  pub mut in_scope : Bool
+  pub mut os : String
+  pub mut arch : String
+}
+
+pub fn CommaCapabilitiesConfig::default() -> CommaCapabilitiesConfig {
+  CommaCapabilitiesConfig::{
+    task_models: Map::new(),
+    stats_index: false,
+    task_index: false,
+    task_say_cas: true,
+    task_read_file: true,
+    owner_email: None,
+    owner_active_at: None,
+    workspace_meta: None,
+    in_scope: true,
+    os: "linux",
+    arch: "x64",
+  }
+}
+
+pub fn comma_quantize_owner_active_at(at : Option[Int64]) -> Option[Int64] {
+  match at {
+    Some(v) => {
+      if v <= 0.to_int64() {
+        return None
+      }
+      let bucket = (v / COMMA_OWNER_ACTIVE_BUCKET_MS) * COMMA_OWNER_ACTIVE_BUCKET_MS
+      if bucket > 0.to_int64() { Some(bucket) } else { None }
+    }
+    None => None
+  }
+}
+
+pub fn comma_workspace_meta_to_json(meta : CommaWorkspaceMeta) -> base_codec::Json {
+  let st_arr : Array[base_codec::Json] = []
+  let cap = if meta.stations.length() > COMMA_MAX_WORKSPACE_STATIONS {
+    COMMA_MAX_WORKSPACE_STATIONS
+  } else {
+    meta.stations.length()
+  }
+  for i in 0..<cap {
+    let s = meta.stations[i]
+    st_arr.push(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(s.id)),
+        ("name", base_codec::json_str(s.name)),
+      ]),
+    )
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(meta.id)),
+    ("name", base_codec::json_str(meta.name)),
+    ("station", base_codec::json_str(meta.station)),
+  ]
+  match meta.emoji {
+    Some(e) => if e != "" { fields.push(("emoji", base_codec::json_str(e))) }
+    None => ()
+  }
+  match meta.icon {
+    Some(ic) => if ic != "" { fields.push(("icon", base_codec::json_str(ic))) }
+    None => ()
+  }
+  fields.push(("stations", base_codec::json_arr(st_arr)))
+  base_codec::json_obj(fields)
+}
+
+/// Validates and normalizes an email for Comma (`trimmed lowercase`, `a@b`, `<= 200`, no `:`).
+pub fn comma_valid_requester_email(raw : String) -> Option[String] {
+  let email = str_to_lower_ascii(str_trim(raw))
+  let bs = email.to_bytes()
+  if bs.length() == 0 || bs.length() > 200 {
+    return None
+  }
+  let mut at_idx = -1
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if c <= 32 || c == 58 {
+      return None
+    }
+    if c == 64 {
+      if at_idx >= 0 {
+        return None
+      }
+      at_idx = i
+    }
+  }
+  if at_idx <= 0 || at_idx + 1 >= bs.length() {
+    return None
+  }
+  Some(email)
+}
+
+pub fn comma_build_capabilities(cfg : CommaCapabilitiesConfig) -> base_codec::Json {
+  let model_fields : Array[(String, base_codec::Json)] = []
+  let rt_keys = cfg.task_models.keys()
+  for i in 0..<rt_keys.length() {
+    let rt = rt_keys[i]
+    match cfg.task_models.get(rt) {
+      Some(ms) => {
+        let arr : Array[base_codec::Json] = []
+        for j in 0..<ms.length() {
+          arr.push(base_codec::json_str(ms[j]))
+        }
+        model_fields.push((rt, base_codec::json_arr(arr)))
+      }
+      None => ()
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("scope", base_codec::json_str("")),
+    ("persistent_processes", base_codec::json_bool(false)),
+    ("computer_use_tool", base_codec::json_bool(false)),
+    ("host_access_required", base_codec::json_bool(false)),
+    ("execution_boundary", base_codec::json_str("stillfail-connect")),
+    ("runtime_probe", base_codec::json_bool(false)),
+    ("tasks", base_codec::json_int(COMMA_TASKS_VERSION)),
+    ("comma_memory", base_codec::json_int(1)),
+    ("task_models", base_codec::json_obj(model_fields)),
+  ]
+  if cfg.stats_index {
+    fields.push(("stats_index", base_codec::json_int(1)))
+  }
+  if cfg.task_index {
+    fields.push(("task_index", base_codec::json_int(1)))
+  }
+  if cfg.task_say_cas {
+    fields.push(("task_say_cas", base_codec::json_int(1)))
+  }
+  if cfg.task_read_file {
+    fields.push(("task_read_file", base_codec::json_int(1)))
+  }
+  match cfg.owner_email {
+    Some(em) => match comma_valid_requester_email(em) {
+      Some(valid) => fields.push(("stillfail_owner_email", base_codec::json_str(valid)))
+      None => ()
+    }
+    None => ()
+  }
+  if cfg.in_scope {
+    match comma_quantize_owner_active_at(cfg.owner_active_at) {
+      Some(bucket) => fields.push(("stillfail_owner_active_at", base_codec::json_int64(bucket)))
+      None => ()
+    }
+    match cfg.workspace_meta {
+      Some(meta) => fields.push(("stillfail_workspace", comma_workspace_meta_to_json(meta)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+pub fn comma_build_metadata_frame(name : String, cfg : CommaCapabilitiesConfig) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("metadata")),
+    ("capabilities", comma_build_capabilities(cfg)),
+    ("skills", base_codec::json_arr([])),
+    (
+      "system_info",
+      base_codec::json_obj([
+        ("os", base_codec::json_str(cfg.os)),
+        ("arch", base_codec::json_str(cfg.arch)),
+        ("hostname", base_codec::json_str(name)),
+      ]),
+    ),
+  ])
+}
+
 pub struct CommaConnector {
   pub connect_id : String
   pub server : String
@@ -312,6 +529,10 @@ pub struct CommaConnector {
   pub mut dedupe : InboundDedupe
   pub mut unread_retry : CommaUnreadRetry
   pub mut supports_read_file : Bool
+  pub mut supports_task_read : Bool
+  pub mut supports_task_say : Bool
+  pub mut caps_config : CommaCapabilitiesConfig
+  mut last_metadata_json : Option[String]
   mut tasks : Map[String, CommaTaskState]
   mut task_order : Array[String]
   mut by_thread : Map[String, String]
@@ -345,6 +566,10 @@ pub fn CommaConnector::new(
     dedupe: InboundDedupe::new(),
     unread_retry: CommaUnreadRetry::new(),
     supports_read_file: true,
+    supports_task_read: true,
+    supports_task_say: true,
+    caps_config: CommaCapabilitiesConfig::default(),
+    last_metadata_json: None,
     tasks: Map::new(),
     task_order: [],
     by_thread: Map::new(),
@@ -353,6 +578,38 @@ pub fn CommaConnector::new(
     pending_asks: Map::new(),
     next_req_id: 1.to_int64(),
   }
+}
+
+pub fn CommaConnector::set_capabilities_config(
+  self : CommaConnector,
+  cfg : CommaCapabilitiesConfig,
+) -> Unit {
+  self.caps_config = cfg
+  self.supports_read_file = cfg.task_read_file
+}
+
+/// Sends a `metadata` frame over the active Comma socket (deduplicated unless `force=true`).
+pub fn CommaConnector::send_metadata(
+  self : CommaConnector,
+  transport : ConnectTransport,
+  force : Bool = false,
+) -> Bool {
+  match self.ws_handle {
+    None => return false
+    Some(_) => ()
+  }
+  self.caps_config.task_read_file = self.supports_read_file
+  let frame = comma_build_metadata_frame(self.name, self.caps_config)
+  let raw = base_codec::json_stringify(frame)
+  if !force {
+    match self.last_metadata_json {
+      Some(prev) => if prev == raw { return false }
+      None => ()
+    }
+  }
+  self.last_metadata_json = Some(raw)
+  comma_send_json(self, transport, frame)
+  true
 }
 
 pub fn CommaConnector::connect(
@@ -548,6 +805,10 @@ pub enum CommaStep {
   TaskInvited(String, String)
   /// Caller MUST process `batch.events` and then call `commit_put(transport, batch)`.
   TaskPut(CommaPutBatch)
+  /// Caller reads messages of a chat in the Task index and replies via `respond_result`.
+  TaskRead(CommaReadReq)
+  /// Caller writes a Router message in a chat of the Task index and replies via `respond_result`.
+  TaskSay(CommaSayReq)
   /// Caller reads bounded chunk of recorded chat upload and replies via `respond_read_file`.
   TaskReadFile(CommaReadFileReq)
   TaskLeft(String)
@@ -576,6 +837,7 @@ pub fn CommaConnector::handle_frame(
         None => {}
       }
       let _ = self.close_asks()
+      self.last_metadata_json = None
       let err = if reason != "" { Some(reason) } else { None }
       self.machine.on_close(now, err)
       CommaStep::Closed(err)
@@ -588,6 +850,7 @@ pub fn CommaConnector::handle_frame(
       let ftype = json_str_field(j, "type")
       if ftype == "connected" {
         let device_id = json_str_field(j, "device_id")
+        let _ = self.send_metadata(transport, force=true)
         comma_send_json(self, transport, comma_build_hello(self))
         return CommaStep::Connected(device_id)
       }
@@ -1041,8 +1304,93 @@ pub fn CommaConnector::handle_frame(
         return CommaStep::NoOp
       }
 
+      if method == "task.read" {
+        if !self.supports_task_read || !self.caps_config.in_scope {
+          self.respond_error(transport, id, "task.read is not something this station does in this workspace")
+          return CommaStep::NoOp
+        }
+        let after = match json_safe_count_field(params, "after") {
+          Some(v) => v
+          None => 0.to_int64()
+        }
+        let limit = match json_safe_count_field(params, "limit") {
+          Some(v) => {
+            if v <= 0.to_int64() {
+              100
+            } else if v > 100.to_int64() {
+              100
+            } else {
+              v.to_int()
+            }
+          }
+          None => 100
+        }
+        let task = str_trim(json_str_field(params, "task"))
+        return CommaStep::TaskRead(
+          CommaReadReq::{
+            req_id: id,
+            task: task,
+            after: after,
+            limit: limit,
+          },
+        )
+      }
+
+      if method == "task.say" {
+        if !self.supports_task_say || !self.caps_config.in_scope {
+          self.respond_error(transport, id, "task.say is not something this station does in this workspace")
+          return CommaStep::NoOp
+        }
+        let said = str_trim(json_str_field(params, "text"))
+        if said == "" {
+          self.respond_error(transport, id, "text is required")
+          return CommaStep::NoOp
+        }
+        let expected_card_seq : Option[Int64] = match base_codec::json_get(params, "expected_card_seq") {
+          None | Some(base_codec::Json::Null) => None
+          Some(raw_seq) => match json_safe_count(raw_seq) {
+            Some(v) => {
+              if v <= 0.to_int64() {
+                self.respond_error(transport, id, "expected_card_seq must be a positive integer")
+                return CommaStep::NoOp
+              }
+              Some(v)
+            }
+            None => {
+              self.respond_error(transport, id, "expected_card_seq must be a positive integer")
+              return CommaStep::NoOp
+            }
+          }
+        }
+        let req_name = str_trim(json_str_field(params, "requester_name"))
+        let req_fallback = str_trim(json_str_field(params, "requester"))
+        let who = if req_name != "" {
+          req_name
+        } else if req_fallback != "" {
+          req_fallback
+        } else {
+          "Router"
+        }
+        let requester_email = comma_valid_requester_email(json_str_field(params, "requester_email"))
+        let task = str_trim(json_str_field(params, "task"))
+        let key = str_trim(json_str_field(params, "key"))
+        let close_card = json_bool_field(params, "close_card")
+        return CommaStep::TaskSay(
+          CommaSayReq::{
+            req_id: id,
+            task: task,
+            text: said,
+            key: key,
+            requester: who,
+            requester_email: requester_email,
+            close_card: close_card,
+            expected_card_seq: expected_card_seq,
+          },
+        )
+      }
+
       if method == "task.read_file" {
-        if !self.supports_read_file {
+        if !self.supports_read_file || !self.caps_config.in_scope {
           comma_send_json(
             self,
             transport,
@@ -1426,7 +1774,7 @@ pub fn CommaConnector::poll_expired_asks(
   expired
 }
 
-pub fn CommaConnector::respond_read_file(
+pub fn CommaConnector::respond_result(
   self : CommaConnector,
   transport : ConnectTransport,
   req_id : String,
@@ -1441,6 +1789,42 @@ pub fn CommaConnector::respond_read_file(
       ("result", result),
     ]),
   )
+}
+
+pub fn CommaConnector::respond_read_file(
+  self : CommaConnector,
+  transport : ConnectTransport,
+  req_id : String,
+  result : base_codec::Json,
+) -> Unit {
+  self.respond_result(transport, req_id, result)
+}
+
+/// Sends a `stats.index` or `task.index` page request over the active Comma socket.
+pub fn CommaConnector::send_index_page(
+  self : CommaConnector,
+  transport : ConnectTransport,
+  method : String,
+  page : CommaIndexPage,
+) -> Result[String, String] {
+  match self.ws_handle {
+    None => return Err("Comma is not connected")
+    Some(_) => ()
+  }
+  let req_id = "req-" + self.next_req_id.to_string()
+  self.next_req_id = self.next_req_id + 1.to_int64()
+  self.register_ask(req_id, method, (transport.now_ms)(), COMMA_ASK_DEFAULT_TIMEOUT_MS)
+  comma_send_json(
+    self,
+    transport,
+    base_codec::json_obj([
+      ("id", base_codec::json_str(req_id)),
+      ("type", base_codec::json_str("request")),
+      ("method", base_codec::json_str(method)),
+      ("params", comma_index_page_to_json(page)),
+    ]),
+  )
+  Ok(req_id)
 }
 
 pub fn CommaConnector::respond_error(
@@ -1763,4 +2147,796 @@ pub fn CommaUnreadRetry::rebuild_if_unread(self : CommaUnreadRetry) -> Bool {
 pub fn CommaUnreadRetry::close(self : CommaUnreadRetry) -> Unit {
   self.closed = true
   self.next_retry_ms = None
+}
+
+// ---------------------------------------------------------------------------
+// Comma Stats & Task Index Wire Protocol (`stats.index`, `task.index`, `chatRef`)
+// 1:1 with `station/src/comma/stats.ts`
+// ---------------------------------------------------------------------------
+
+pub struct CommaChatRef {
+  pub thread : Int64
+  pub station : Option[String]
+}
+
+pub fn comma_chat_ref(thread : Int64, station : Option[String] = None) -> String {
+  match station {
+    Some(s) => if s != "" { thread.to_string() + "@" + s } else { thread.to_string() }
+    None => thread.to_string()
+  }
+}
+
+/// Parses `<thread>` or `<thread>@<station>` (strictly positive integer thread id).
+pub fn comma_chat_of(ref_str : String) -> Option[CommaChatRef] {
+  let s = str_trim(ref_str)
+  if s == "" {
+    return None
+  }
+  let at = str_index_of(s, "@", 0)
+  let (num_str, st_opt) = if at >= 0 {
+    let st = str_slice(s, at + 1, s.to_bytes().length())
+    if st == "" {
+      return None
+    }
+    (str_slice(s, 0, at), Some(st))
+  } else {
+    (s, None)
+  }
+  let nb = num_str.to_bytes()
+  if nb.length() == 0 {
+    return None
+  }
+  for i in 0..<nb.length() {
+    let c = nb[i].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return None
+    }
+  }
+  match base_codec::parse_int64_str(num_str) {
+    Some(tid) => if tid > 0.to_int64() { Some(CommaChatRef::{ thread: tid, station: st_opt }) } else { None }
+    None => None
+  }
+}
+
+pub fn comma_connect_scope(station_id : Option[String], connect_id : String) -> String {
+  match station_id {
+    Some(sid) => if sid != "" { sid + "/" + connect_id } else { connect_id }
+    None => connect_id
+  }
+}
+
+pub fn comma_connect_matches(entry : String, connect_id : String, station_id : Option[String] = None) -> Bool {
+  if str_contains(entry, "/") {
+    match station_id {
+      Some(sid) => sid != "" && entry == sid + "/" + connect_id
+      None => false
+    }
+  } else {
+    entry == connect_id
+  }
+}
+
+pub struct CommaIndexRow {
+  pub key : String
+  pub source : String
+  pub kind : String
+  pub rev : Int64
+  pub removed : Bool
+  pub json : String
+}
+
+pub struct CommaIndexHeld {
+  pub epoch : Option[String]
+  pub through : Int64
+}
+
+pub struct CommaIndexPage {
+  pub epoch : String
+  pub reset : Bool
+  pub since : Int64
+  pub through : Int64
+  pub rows : Array[base_codec::Json]
+}
+
+pub fn comma_index_page_to_json(p : CommaIndexPage) -> base_codec::Json {
+  base_codec::json_obj([
+    ("epoch", base_codec::json_str(p.epoch)),
+    ("reset", base_codec::json_bool(p.reset)),
+    ("since", base_codec::json_int64(p.since)),
+    ("through", base_codec::json_int64(p.through)),
+    ("rows", base_codec::json_arr(p.rows)),
+  ])
+}
+
+pub fn comma_probe_page(epoch : String, rev : Int64) -> CommaIndexPage {
+  CommaIndexPage::{
+    epoch: epoch,
+    reset: false,
+    since: rev,
+    through: rev,
+    rows: [],
+  }
+}
+
+pub fn comma_held_from(res : base_codec::Json) -> Option[CommaIndexHeld] {
+  match res {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let epoch_opt : Option[String] = match base_codec::json_get(res, "epoch") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => return None
+  }
+  let through = match json_safe_count_field(res, "through") {
+    Some(v) => v
+    None => 0.to_int64()
+  }
+  Some(CommaIndexHeld::{ epoch: epoch_opt, through: through })
+}
+
+pub fn comma_stats_wire(row : CommaIndexRow) -> Option[base_codec::Json] {
+  let key = "sf1:" + crypto::sha256_hex(row.key.to_bytes())
+  if row.removed {
+    return Some(
+      base_codec::json_obj([
+        ("key", base_codec::json_str(key)),
+        ("source", base_codec::json_str(row.source)),
+        ("kind", base_codec::json_str(row.kind)),
+        ("rev", base_codec::json_int64(row.rev)),
+        ("removed", base_codec::json_bool(true)),
+      ]),
+    )
+  }
+  match base_codec::json_parse(row.json) {
+    base_codec::JsonParseResult::Ok(parsed) => {
+      Some(
+        base_codec::json_obj([
+          ("key", base_codec::json_str(key)),
+          ("source", base_codec::json_str(row.source)),
+          ("kind", base_codec::json_str(row.kind)),
+          ("rev", base_codec::json_int64(row.rev)),
+          ("row", parsed),
+        ]),
+      )
+    }
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+fn comma_is_valid_card_kind(k : String) -> Bool {
+  k == "options"
+  || k == "text"
+  || k == "login"
+  || k == "secret"
+  || k == "device"
+  || k == "rig"
+  || k == "signin"
+}
+
+pub fn comma_task_wire(
+  row : CommaIndexRow,
+  connect_id : Option[String] = None,
+  station_id : Option[String] = None,
+) -> Option[base_codec::Json] {
+  if row.removed {
+    return Some(
+      base_codec::json_obj([
+        ("thread", base_codec::json_str(row.key)),
+        ("rev", base_codec::json_int64(row.rev)),
+        ("removed", base_codec::json_bool(true)),
+      ]),
+    )
+  }
+  let t = match base_codec::json_parse(row.json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  let attn = json_str_field(t, "attention")
+  let card = json_str_field(t, "card")
+  let labels : Array[base_codec::Json] = []
+  if attn == "need" && comma_is_valid_card_kind(card) {
+    labels.push(base_codec::json_str("card:" + card))
+  }
+  let router = match connect_id {
+    Some(cid) => {
+      match base_codec::json_get(t, "router_connects") {
+        Some(base_codec::Json::Arr(rc)) => {
+          let mut matched = false
+          for i in 0..<rc.length() {
+            match rc[i] {
+              base_codec::Json::Str(e) => if comma_connect_matches(e, cid, station_id=station_id) { matched = true; break }
+              _ => ()
+            }
+          }
+          matched
+        }
+        _ => json_bool_field(t, "router")
+      }
+    }
+    None => json_bool_field(t, "router")
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("thread", base_codec::json_str(row.key)),
+    ("rev", base_codec::json_int64(row.rev)),
+    ("task", match base_codec::json_get(t, "task") { Some(v) => v, None => base_codec::json_str(row.key) }),
+    ("title", base_codec::json_str(json_str_field(t, "title"))),
+    ("status", base_codec::json_str(json_str_field(t, "status"))),
+    ("created_by", match base_codec::json_get(t, "created_by") { Some(v) => v, None => base_codec::json_null() }),
+    ("created_at", match base_codec::json_get(t, "created_at") { Some(v) => v, None => base_codec::json_int(0) }),
+    ("last_activity_at", match base_codec::json_get(t, "last_activity_at") { Some(v) => v, None => base_codec::json_int(0) }),
+    ("runtime", match base_codec::json_get(t, "runtime") { Some(v) => v, None => base_codec::json_null() }),
+    ("model", match base_codec::json_get(t, "model") { Some(v) => v, None => base_codec::json_null() }),
+    ("labels", base_codec::json_arr(labels)),
+  ]
+  if attn != "" {
+    fields.push(("attention", base_codec::json_str(attn)))
+    match base_codec::json_get(t, "waits_for") {
+      Some(base_codec::Json::Arr(wf)) => if wf.length() > 0 { fields.push(("waits_for", base_codec::json_arr(wf))) }
+      _ => ()
+    }
+    match base_codec::json_get(t, "note") {
+      Some(base_codec::Json::Str(nt)) => fields.push(("note", base_codec::json_str(nt)))
+      _ => ()
+    }
+  }
+  match base_codec::json_get(t, "url") {
+    Some(base_codec::Json::Str(u)) => if str_starts_with(u, "https://") { fields.push(("url", base_codec::json_str(u))) }
+    _ => ()
+  }
+  if router {
+    fields.push(("router", base_codec::json_bool(true)))
+  }
+  let merged_parts : Array[base_codec::Json] = []
+  let seen_parts : Map[String, Bool] = Map::new()
+  let add_part = fn(raw : String) -> Unit {
+    match comma_valid_requester_email(raw) {
+      Some(em) => {
+        if !seen_parts.contains(em) && merged_parts.length() < 32 {
+          seen_parts.set(em, true)
+          merged_parts.push(base_codec::json_str(em))
+        }
+      }
+      None => ()
+    }
+  }
+  match base_codec::json_get(t, "participants") {
+    Some(base_codec::Json::Arr(ps)) => {
+      for i in 0..<ps.length() {
+        match ps[i] {
+          base_codec::Json::Str(s) => add_part(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match connect_id {
+    Some(cid) => {
+      match base_codec::json_get(t, "connect_participants") {
+        Some(base_codec::Json::Obj(entries)) => {
+          for i in 0..<entries.length() {
+            let (ek, ev) = entries[i]
+            if !comma_connect_matches(ek, cid, station_id=station_id) {
+              continue
+            }
+            match ev {
+              base_codec::Json::Arr(list) => {
+                for j in 0..<list.length() {
+                  match list[j] {
+                    base_codec::Json::Str(s) => add_part(s)
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  if merged_parts.length() > 0 {
+    fields.push(("participants", base_codec::json_arr(merged_parts)))
+  }
+  Some(base_codec::json_obj(fields))
+}
+
+/// Builds the next bounded `stats.index` or `task.index` page given `epoch`, `rev`,
+/// `pruned_floor`, `held`, and `rows` (ordered by `rev > since`).
+pub fn comma_build_next_index_page(
+  epoch : String,
+  rev : Int64,
+  pruned_floor : Int64,
+  held : CommaIndexHeld,
+  rows_after_since : Array[CommaIndexRow],
+  wire : (CommaIndexRow) -> Option[base_codec::Json],
+  page_rows : Int = COMMA_INDEX_PAGE_ROWS,
+  page_bytes : Int = COMMA_INDEX_PAGE_BYTES,
+) -> Option[CommaIndexPage] {
+  let eff_floor = if pruned_floor > rev { rev } else { pruned_floor }
+  let same_epoch = match held.epoch {
+    Some(e) => e == epoch
+    None => false
+  }
+  let reset = !same_epoch || held.through > rev || held.through < eff_floor
+  let since = if reset { 0.to_int64() } else { held.through }
+  if !reset && since >= rev {
+    return None
+  }
+  let limit = if page_rows > 0 && page_rows <= COMMA_INDEX_PAGE_ROWS { page_rows } else { COMMA_INDEX_PAGE_ROWS }
+  let out_rows : Array[base_codec::Json] = []
+  let mut bytes = 2
+  let mut taken = 0
+  let mut last = since
+  let mut has_more = false
+  for i in 0..<rows_after_since.length() {
+    let row = rows_after_since[i]
+    if row.rev <= since {
+      continue
+    }
+    if taken >= limit {
+      has_more = true
+      break
+    }
+    let encoded_opt = wire(row)
+    let sz = match encoded_opt {
+      Some(j) => base_codec::json_stringify(j).to_bytes().length() + 1
+      None => 0
+    }
+    if out_rows.length() > 0 && bytes + sz > page_bytes {
+      has_more = true
+      break
+    }
+    match encoded_opt {
+      Some(j) => out_rows.push(j)
+      None => ()
+    }
+    bytes = bytes + sz
+    taken = taken + 1
+    last = row.rev
+  }
+  let through = if has_more { last } else { rev }
+  Some(
+    CommaIndexPage::{
+      epoch: epoch,
+      reset: reset,
+      since: since,
+      through: through,
+      rows: out_rows,
+    },
+  )
+}
+
+/// Tracks quantized 30s owner activity buckets from local reads & workspace peers
+/// without re-gossiping peer data (1:1 with `station/src/comma/surface.ts` `OwnerActivity`).
+pub struct CommaOwnerActivity {
+  local_by_viewer : Map[String, Int64]
+  mut local_latest_at : Option[Int64]
+  merged_by_viewer : Map[String, Int64]
+  mut unattributed_active_at : Option[Int64]
+  mut merged_latest_at : Option[Int64]
+}
+
+pub fn CommaOwnerActivity::new() -> CommaOwnerActivity {
+  CommaOwnerActivity::{
+    local_by_viewer: Map::new(),
+    local_latest_at: None,
+    merged_by_viewer: Map::new(),
+    unattributed_active_at: None,
+    merged_latest_at: None,
+  }
+}
+
+fn comma_set_bounded_max(m : Map[String, Int64], key : String, bucket : Int64) -> Bool {
+  match m.get(key) {
+    Some(prev) => if bucket <= prev { return false }
+    None => ()
+  }
+  m.set(key, bucket)
+  if m.length() > COMMA_MAX_ACTIVE_VIEWERS {
+    let keys = m.keys()
+    let mut oldest_key = ""
+    let mut oldest_at = 9223372036854775807L
+    for i in 0..<keys.length() {
+      let k = keys[i]
+      match m.get(k) {
+        Some(v) => {
+          if v < oldest_at {
+            oldest_at = v
+            oldest_key = k
+          }
+        }
+        None => ()
+      }
+    }
+    if oldest_key != "" && oldest_key != key {
+      m.remove(oldest_key)
+    }
+  }
+  true
+}
+
+pub fn CommaOwnerActivity::record_local(
+  self : CommaOwnerActivity,
+  viewer : Option[String],
+  at : Int64,
+) -> Bool {
+  let bucket = match comma_quantize_owner_active_at(Some(at)) {
+    Some(b) => b
+    None => return false
+  }
+  let norm = match viewer {
+    Some(v) => str_to_lower_ascii(str_trim(v))
+    None => ""
+  }
+  let mut moved = false
+  if norm != "" {
+    let _ = comma_set_bounded_max(self.local_by_viewer, norm, bucket)
+    if comma_set_bounded_max(self.merged_by_viewer, norm, bucket) {
+      moved = true
+    }
+  } else {
+    match self.unattributed_active_at {
+      Some(prev) => if bucket > prev { self.unattributed_active_at = Some(bucket); moved = true }
+      None => { self.unattributed_active_at = Some(bucket); moved = true }
+    }
+  }
+  match self.local_latest_at {
+    Some(prev) => if bucket > prev { self.local_latest_at = Some(bucket) }
+    None => self.local_latest_at = Some(bucket)
+  }
+  match self.merged_latest_at {
+    Some(prev) => if bucket > prev { self.merged_latest_at = Some(bucket); moved = true }
+    None => { self.merged_latest_at = Some(bucket); moved = true }
+  }
+  moved
+}
+
+pub fn CommaOwnerActivity::merge_peer(
+  self : CommaOwnerActivity,
+  raw : base_codec::Json,
+  now_ms : Int64,
+) -> Bool {
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  let max_allowed = if now_ms > 0.to_int64() { Some(now_ms + COMMA_MAX_PEER_ACTIVE_SKEW_MS) } else { None }
+  let accept = fn(v : Option[Int64]) -> Option[Int64] {
+    match comma_quantize_owner_active_at(v) {
+      Some(b) => match max_allowed {
+        Some(lim) => if b > lim { None } else { Some(b) }
+        None => Some(b)
+      }
+      None => None
+    }
+  }
+  let mut moved = false
+  let mut has_by_viewer = false
+  match base_codec::json_get(raw, "byViewer") {
+    Some(base_codec::Json::Obj(entries)) => {
+      has_by_viewer = true
+      let cap = if entries.length() > COMMA_MAX_ACTIVE_VIEWERS { COMMA_MAX_ACTIVE_VIEWERS } else { entries.length() }
+      for i in 0..<cap {
+        let (rk, rv) = entries[i]
+        let viewer = str_to_lower_ascii(str_trim(rk))
+        if viewer == "" { continue }
+        match accept(json_safe_count(rv)) {
+          Some(b) => {
+            if comma_set_bounded_max(self.merged_by_viewer, viewer, b) { moved = true }
+            match self.merged_latest_at {
+              Some(prev) => if b > prev { self.merged_latest_at = Some(b); moved = true }
+              None => { self.merged_latest_at = Some(b); moved = true }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match accept(json_safe_count_field(raw, "at")) {
+    Some(b) => {
+      if !has_by_viewer {
+        match self.unattributed_active_at {
+          Some(prev) => if b > prev { self.unattributed_active_at = Some(b); moved = true }
+          None => { self.unattributed_active_at = Some(b); moved = true }
+        }
+      }
+      match self.merged_latest_at {
+        Some(prev) => if b > prev { self.merged_latest_at = Some(b); moved = true }
+        None => { self.merged_latest_at = Some(b); moved = true }
+      }
+    }
+    None => ()
+  }
+  moved
+}
+
+pub fn CommaOwnerActivity::get(self : CommaOwnerActivity, owner : Option[String]) -> Option[Int64] {
+  let norm = match owner {
+    Some(o) => str_to_lower_ascii(str_trim(o))
+    None => ""
+  }
+  if norm == "" {
+    return self.merged_latest_at
+  }
+  match (self.merged_by_viewer.get(norm), self.unattributed_active_at) {
+    (None, u) => u
+    (Some(k), None) => Some(k)
+    (Some(k), Some(u)) => Some(if k >= u { k } else { u })
+  }
+}
+
+/// Canonical `stats.index` row key matching `station/src/comma/stats.ts:104`:
+/// `[SOURCE, "usage", ...("@" + station), day, session, person, account, runtime, model].join("\0")`.
+pub fn comma_stats_row_key(
+  station_id : Option[String],
+  day : String,
+  session : String,
+  person : String,
+  account : String,
+  runtime : String,
+  model : String,
+) -> String {
+  let st_seg = match station_id {
+    Some(sid) => if sid != "" { "\u{0000}@" + sid } else { "" }
+    None => ""
+  }
+  COMMA_SOURCE
+  + "\u{0000}usage"
+  + st_seg
+  + "\u{0000}"
+  + day
+  + "\u{0000}"
+  + session
+  + "\u{0000}"
+  + person
+  + "\u{0000}"
+  + account
+  + "\u{0000}"
+  + runtime
+  + "\u{0000}"
+  + model
+}
+
+/// Validates an `outflowMessages` JSON response 1:1 with `station/src/comma/chats.ts:69-90`:
+/// requires array `messages`, non-negative integer `last`, boolean `more` when `messagesOnly`,
+/// and strictly monotonic `n > cursor && n <= last`.
+pub fn comma_validate_outflow_messages_page(
+  got : base_codec::Json,
+  cursor : Int64,
+  limit : Int,
+) -> Result[(Array[base_codec::Json], Int64, Bool), String] {
+  let raw_msgs = match base_codec::json_get(got, "messages") {
+    Some(base_codec::Json::Arr(arr)) => arr
+    _ => return Err("that station's message answer is incomplete")
+  }
+  let last = match json_safe_count_field(got, "last") {
+    Some(v) => v
+    None => return Err("that station's message answer is incomplete")
+  }
+  let more_opt : Option[Bool] = match base_codec::json_get(got, "more") {
+    None => None
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => return Err("that station's message answer is incomplete")
+  }
+  let msgs_only = json_bool_field(got, "messagesOnly")
+  let more = match more_opt {
+    Some(b) => b
+    None => {
+      if msgs_only {
+        return Err("that station's message answer is incomplete")
+      }
+      false
+    }
+  }
+  if msgs_only && more && raw_msgs.length() == 0 {
+    return Err("that station's message answer is incomplete")
+  }
+  let out : Array[base_codec::Json] = []
+  let mut prev = cursor
+  for i in 0..<raw_msgs.length() {
+    let entry = raw_msgs[i]
+    let n = match json_safe_count_field(entry, "n") {
+      Some(v) => v
+      None => return Err("that station's message answer is incomplete")
+    }
+    if n <= prev || n > last {
+      return Err("that station's message answer is incomplete")
+    }
+    let kind = json_str_field(entry, "kind")
+    if msgs_only && kind != "message" {
+      return Err("that station's message answer is incomplete")
+    }
+    prev = n
+    if kind == "message" && out.length() < limit {
+      out.push(entry)
+    }
+  }
+  Ok((out, last, more))
+}
+
+/// Multi-page `stats.index` / `task.index` sync state machine (1:1 with TS `IndexSync` + `sendIndex`).
+pub enum CommaIndexSyncAction {
+  SendPage(CommaIndexPage)
+  RateLimited(Int64)
+  CaughtUp
+  Stop(String)
+}
+
+pub struct CommaIndexSyncState {
+  pub method : String
+  pub epoch : String
+  pub mut rev : Int64
+  pub mut pruned_floor : Int64
+  pub mut resetting : Bool
+  pub mut reset_floor : Int64
+  pub mut page_rows : Int
+  pub mut last_held : Option[CommaIndexHeld]
+  pub mut rate_limit_until_ms : Int64
+  pub mut dirty : Bool
+  pub mut inflight : Bool
+  pub mut row_hashes : Map[String, String]
+  pub mut row_revs : Map[String, Int64]
+  pub mut cached_rows : Array[CommaIndexRow]
+}
+
+pub fn CommaIndexSyncState::new(method : String, epoch : String, rev : Int64, pruned_floor : Int64 = 0L) -> CommaIndexSyncState {
+  CommaIndexSyncState::{
+    method: method,
+    epoch: epoch,
+    rev: rev,
+    pruned_floor: pruned_floor,
+    resetting: false,
+    reset_floor: 0L,
+    page_rows: COMMA_INDEX_PAGE_ROWS,
+    last_held: None,
+    rate_limit_until_ms: 0L,
+    dirty: true,
+    inflight: false,
+    row_hashes: Map::new(),
+    row_revs: Map::new(),
+    cached_rows: [],
+  }
+}
+
+/// Applies a fresh snapshot of `raw_rows`, assigning strictly monotonic `rev` values whenever a
+/// row is added, modified (even when total row count is unchanged), or removed (tombstone).
+/// Stores the resulting rev-ordered rows in `self.cached_rows` and clears `self.dirty`.
+pub fn CommaIndexSyncState::apply_snapshot(
+  self : CommaIndexSyncState,
+  raw_rows : Array[CommaIndexRow],
+) -> Array[CommaIndexRow] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[CommaIndexRow] = []
+  for i in 0..<raw_rows.length() {
+    let r = raw_rows[i]
+    seen.set(r.key, true)
+    let changed = match self.row_hashes.get(r.key) {
+      Some(prev) => prev != r.json
+      None => true
+    }
+    let assigned_rev = if changed {
+      self.rev = self.rev + 1.to_int64()
+      self.row_hashes.set(r.key, r.json)
+      self.row_revs.set(r.key, self.rev)
+      self.rev
+    } else {
+      match self.row_revs.get(r.key) {
+        Some(rv) => rv
+        None => {
+          self.rev = self.rev + 1.to_int64()
+          self.row_revs.set(r.key, self.rev)
+          self.rev
+        }
+      }
+    }
+    out.push(
+      CommaIndexRow::{
+        source: r.source,
+        kind: r.kind,
+        key: r.key,
+        rev: assigned_rev,
+        removed: r.removed,
+        json: r.json,
+      },
+    )
+  }
+  // Emit tombstones for keys that disappeared from the window.
+  let prev_keys = self.row_hashes.keys()
+  for i in 0..<prev_keys.length() {
+    let k = prev_keys[i]
+    if !seen.contains(k) {
+      self.row_hashes.remove(k)
+      self.row_revs.remove(k)
+      self.rev = self.rev + 1.to_int64()
+      out.push(
+        CommaIndexRow::{
+          source: COMMA_SOURCE,
+          kind: if self.method == "stats.index" { "usage" } else { "task" },
+          key: k,
+          rev: self.rev,
+          removed: true,
+          json: "null",
+        },
+      )
+    }
+  }
+  // Insertion-sort by ascending `rev` so incremental paging is strictly monotonic.
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && out[j - 1].rev > cur.rev {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = cur
+  }
+  self.cached_rows = out
+  self.dirty = false
+  out
+}
+
+pub fn CommaIndexSyncState::mark_dirty(self : CommaIndexSyncState) -> Unit {
+  self.dirty = true
+}
+
+pub fn CommaIndexSyncState::is_rate_limit_ready(self : CommaIndexSyncState, now_ms : Int64) -> Bool {
+  self.rate_limit_until_ms > 0.to_int64() && now_ms >= self.rate_limit_until_ms
+}
+
+pub fn CommaIndexSyncState::clear_rate_limit(self : CommaIndexSyncState) -> Unit {
+  self.rate_limit_until_ms = 0.to_int64()
+}
+
+pub fn CommaIndexSyncState::on_error(self : CommaIndexSyncState, err : String, now_ms : Int64) -> CommaIndexSyncAction {
+  self.inflight = false
+  self.dirty = true
+  if err == "rate_limited" {
+    self.rate_limit_until_ms = now_ms + 1000L
+    return CommaIndexSyncAction::RateLimited(1000L)
+  }
+  CommaIndexSyncAction::Stop(err)
+}
+
+pub fn CommaIndexSyncState::on_answer(
+  self : CommaIndexSyncState,
+  res : base_codec::Json,
+  rows_after_since : Array[CommaIndexRow],
+  wire : (CommaIndexRow) -> Option[base_codec::Json],
+) -> CommaIndexSyncAction {
+  self.inflight = false
+  let held = match comma_held_from(res) {
+    Some(h) => h
+    None => return CommaIndexSyncAction::Stop("invalid held answer")
+  }
+  self.last_held = Some(held)
+  let eff_floor = if self.pruned_floor > self.rev { self.rev } else { self.pruned_floor }
+  let same_epoch = match held.epoch {
+    Some(e) => e == self.epoch
+    None => false
+  }
+  let forced_reset = same_epoch && (held.through > self.rev || (held.through < eff_floor && (!self.resetting || eff_floor > self.reset_floor)))
+  let effective_held = if forced_reset {
+    CommaIndexHeld::{ epoch: None, through: 0L }
+  } else {
+    held
+  }
+  match comma_build_next_index_page(self.epoch, self.rev, eff_floor, effective_held, rows_after_since, wire, page_rows=self.page_rows) {
+    Some(page) => {
+      if page.reset {
+        self.resetting = true
+        self.reset_floor = eff_floor
+      }
+      CommaIndexSyncAction::SendPage(page)
+    }
+    None => {
+      self.resetting = false
+      CommaIndexSyncAction::CaughtUp
+    }
+  }
 }

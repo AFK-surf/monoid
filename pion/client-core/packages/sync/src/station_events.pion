@@ -757,6 +757,7 @@ pub struct StationEvents {
   mut on_thread_dirty : (Int) -> Unit
   mut on_admission_needed : (String) -> Unit
   mut on_workload_changed : () -> Unit
+  mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
   mut auth : Option[AuthGenTracker]
   mut admitted_gate : Option[() -> Bool]
   mut serving_link_getter : Option[() -> (Int, Int64)]
@@ -813,6 +814,7 @@ pub fn StationEvents::new(
     on_thread_dirty: fn(_th : Int) -> Unit {},
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
+    on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
     auth: None,
     admitted_gate: None,
     serving_link_getter: None,
@@ -906,6 +908,13 @@ pub fn StationEvents::set_serving_link_getter(
 
 pub fn StationEvents::set_account_epoch_getter(self : StationEvents, getter : () -> Int64) -> Unit {
   self.account_epoch_getter = Some(getter)
+}
+
+pub fn StationEvents::set_chat_peek_invalidate_hook(
+  self : StationEvents,
+  cb : (Array[String], Array[Int], Bool) -> Unit,
+) -> Unit {
+  self.on_chat_peek_invalidate = cb
 }
 
 fn StationEvents::current_account_epoch(self : StationEvents) -> Int64 {
@@ -1535,7 +1544,12 @@ fn upsert_chat_shared_in_burst(
 /// - Derives `running`, `tone`, and `asks` when omitted so `chat_marks` index stays accurate.
 fn upsert_chat_in_burst(b : sql::Burst, station : String, payload : base_codec::Json) -> sql::SqlResult[String] {
   let cid = j_str(payload, "id")
-  let archived = if j_bool(payload, "archived") { 1 } else { j_int(payload, "archived") }
+  let archived = match base_codec::json_get(payload, "archived") {
+    Some(base_codec::Json::Bool(true)) => 1
+    Some(base_codec::Json::Obj(_)) => 1
+    Some(base_codec::Json::Num(v, _)) => if v != 0.0 { 1 } else { 0 }
+    _ => 0
+  }
   let existing = match b.all(
     "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat WHERE station = ? AND archived = ? AND id = ?",
     params=[base_codec::json_str(station), base_codec::json_int(archived), base_codec::json_str(cid)],
@@ -2872,6 +2886,14 @@ fn StationEvents::apply_sse_session_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  match b.run("DELETE FROM chat WHERE station = ? AND (id = ? OR session = ?)", params=[
+    base_codec::json_str(self.station),
+    base_codec::json_str(key),
+    base_codec::json_str(key),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
   match b.run("UPDATE job SET open = 0 WHERE station = ? AND open = 1 AND session = ?", params=[
     base_codec::json_str(self.station),
     base_codec::json_str(key),
@@ -3507,6 +3529,10 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
   let workload_flag : Array[Bool] = [false]
+  let removed_peek_sessions : Array[String] = []
+  let removed_peek_threads : Array[Int] = []
+  let changed_peek_sessions : Array[String] = []
+  let changed_peek_threads : Array[Int] = []
   let mut pending_last_event_id : Option[String] = None
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
@@ -3547,6 +3573,42 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
           applied += n
           if n > 0 && (ev.name == "job" || ev.name == "job-removed" || ev.name == "session" || ev.name == "session-removed") {
             workload_flag[0] = true
+          }
+          if n > 0 {
+            if ev.name == "session-removed" {
+              match j_opt_str(payload, "key") {
+                Some(k) => if k.length() > 0 { removed_peek_sessions.push(k) }
+                None => ()
+              }
+            } else if ev.name == "thread-removed" {
+              match j_opt_u64(payload, "id") {
+                Some(th) => removed_peek_threads.push(th.to_int())
+                None => ()
+              }
+            } else if ev.name == "chat-shared" || ev.name == "chat-shared-removed" || ev.name == "chat-changed" || ev.name == "chat-mark" || ev.name == "said" || ev.name == "made" || ev.name == "session" || ev.name == "thread" {
+              match j_opt_str(payload, "id") {
+                Some(s) => if s.length() > 0 { changed_peek_sessions.push(s) }
+                None => ()
+              }
+              match j_opt_str(payload, "session") {
+                Some(s) => if s.length() > 0 { changed_peek_sessions.push(s) }
+                None => ()
+              }
+              match j_opt_str(payload, "key") {
+                Some(s) => if s.length() > 0 { changed_peek_sessions.push(s) }
+                None => ()
+              }
+              match j_opt_u64(payload, "thread") {
+                Some(th) => changed_peek_threads.push(th.to_int())
+                None => ()
+              }
+              if ev.name == "thread" || ev.name == "chat-changed" || ev.name == "said" || ev.name == "made" {
+                match j_opt_u64(payload, "id") {
+                  Some(th) => changed_peek_threads.push(th.to_int())
+                  None => ()
+                }
+              }
+            }
           }
         }
       }
@@ -3589,6 +3651,14 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       if workload_flag[0] {
         let cb = self.on_workload_changed
         cb()
+      }
+      if removed_peek_sessions.length() > 0 || removed_peek_threads.length() > 0 {
+        let cb = self.on_chat_peek_invalidate
+        cb(removed_peek_sessions, removed_peek_threads, true)
+      }
+      if changed_peek_sessions.length() > 0 || changed_peek_threads.length() > 0 {
+        let cb = self.on_chat_peek_invalidate
+        cb(changed_peek_sessions, changed_peek_threads, false)
       }
       sql::SqlResult::Ok(applied)
     }

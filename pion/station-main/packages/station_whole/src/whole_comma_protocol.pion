@@ -1,0 +1,744 @@
+// Wave B3b (P0-G9): Transport-independent Comma protocol core for `WholeCore`:
+// - `build_comma_capabilities_for_core`: builds `metadata` / `capabilities` (`comma_memory`,
+//   `task_models`, `stats_index`, `task_index`, `task_say_cas`, `task_read_file`,
+//   `stillfail_owner_email`, `stillfail_owner_active_at`, `stillfail_workspace`)
+// - `handle_comma_task_read_local`: workspace-isolated `task.read` over `readops_usage::outflow_messages`
+// - `handle_comma_task_say_local`: workspace-isolated `task.say` delegating to transactional `comma.say`
+// - `handle_comma_read_file_local`: workspace-isolated, anti-symlink, anti-traversal, 50 MiB bounded
+//   chunk reader for `task.read_file` & `comma.read_file`
+// - `build_comma_task_index_rows` / `build_comma_stats_index_rows`: builds `CommaIndexRow` arrays
+//   for `task.index` and `stats.index`
+
+import "base_codec"
+import "builders_core"
+import "nodepath"
+import "readops_core"
+import "readops_usage"
+import "sql_db"
+import "station_connects"
+import "station_sys"
+
+fn wc_read_err(e : readops_core::ReadError) -> String {
+  match e {
+    readops_core::ReadError::Refused(_, m) => m
+    readops_core::ReadError::Sql(se) => se.message
+    readops_core::ReadError::App(m) => m
+  }
+}
+
+fn wc_row_str(row : Map[String, base_codec::Json], key : String) -> String {
+  match row.get(key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn wc_row_i64(row : Map[String, base_codec::Json], key : String) -> Int64 {
+  match row.get(key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+}
+
+fn wc_str_field(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn wc_has_path_traversal(name : String) -> Bool {
+  if name == "" || name == "." || name == ".." {
+    return true
+  }
+  if name.contains("/") || name.contains("\\") || name.contains("\u{0000}") {
+    return true
+  }
+  false
+}
+
+/// Checks whether resolved `candidate` lies strictly inside `root_dir` on `sep`.
+pub fn comma_path_strictly_within(candidate : String, root_dir : String, sep : String) -> Bool {
+  if candidate.length() == 0 || root_dir.length() == 0 {
+    return false
+  }
+  let clean_root = if root_dir.ends_with(sep) { root_dir } else { root_dir + sep }
+  candidate.starts_with(clean_root)
+}
+
+/// Builds `CommaCapabilitiesConfig` from `WholeCore` runtime profiles, workspace roster, and owner activity.
+pub fn build_comma_capabilities_for_core(
+  runtimes : Array[(String, Array[String])],
+  workspace_meta : Option[station_connects::CommaWorkspaceMeta],
+  owner_email : Option[String],
+  owner_active_at : Option[Int64],
+  in_scope : Bool,
+  stats_enabled : Bool = true,
+  read_file_enabled : Bool = true,
+  os : String = "linux",
+  arch : String = "x64",
+) -> station_connects::CommaCapabilitiesConfig {
+  let cfg = station_connects::CommaCapabilitiesConfig::default()
+  let models_map : Map[String, Array[String]] = Map::new()
+  for i in 0..<runtimes.length() {
+    let (rt, ms) = runtimes[i]
+    if rt.length() > 0 {
+      models_map.set(rt, ms)
+    }
+  }
+  cfg.task_models = models_map
+  cfg.stats_index = stats_enabled
+  cfg.task_index = stats_enabled
+  cfg.task_say_cas = true
+  cfg.task_read_file = read_file_enabled
+  cfg.owner_email = owner_email
+  cfg.owner_active_at = owner_active_at
+  cfg.workspace_meta = workspace_meta
+  cfg.in_scope = in_scope
+  cfg.os = os
+  cfg.arch = arch
+  cfg
+}
+
+/// Dynamically derives `task_models` from real configured `profiles` in `config.json`
+/// (1:1 with TS `hub.modelsFor`: filters `enabled == false`, `withheld == true`, and `allowedIn`
+/// excluding `"comma"`, placing `preferred_runtime` first when present).
+pub fn build_comma_task_models_from_config(
+  cfg_raw : base_codec::Json,
+  preferred_runtime : String = "",
+) -> Array[(String, Array[String])] {
+  let by_rt : Map[String, Array[String]] = Map::new()
+  let rt_order : Array[String] = []
+  let add_profile = fn(p : base_codec::Json) -> Unit {
+    match base_codec::json_get(p, "enabled") {
+      Some(base_codec::Json::Bool(false)) => return
+      _ => ()
+    }
+    match base_codec::json_get(p, "withheld") {
+      Some(base_codec::Json::Bool(true)) => return
+      _ => ()
+    }
+    match base_codec::json_get(p, "allowedIn") {
+      Some(base_codec::Json::Arr(allowed)) => {
+        if allowed.length() > 0 {
+          let mut ok_comma = false
+          for ai in 0..<allowed.length() {
+            match allowed[ai] {
+              base_codec::Json::Str(s) => if s == "comma" || s == "*" { ok_comma = true; break }
+              _ => ()
+            }
+          }
+          if !ok_comma {
+            return
+          }
+        }
+      }
+      _ => ()
+    }
+    let rt = wc_str_field(p, "runtime").trim()
+    if rt.length() == 0 {
+      return
+    }
+    let arr = match by_rt.get(rt) {
+      Some(a) => a
+      None => {
+        let fresh : Array[String] = []
+        by_rt.set(rt, fresh)
+        rt_order.push(rt)
+        fresh
+      }
+    }
+    let m = wc_str_field(p, "model").trim()
+    if m.length() > 0 {
+      let mut seen = false
+      for j in 0..<arr.length() {
+        if arr[j] == m {
+          seen = true
+          break
+        }
+      }
+      if !seen {
+        arr.push(m)
+      }
+    }
+  }
+  match base_codec::json_get(cfg_raw, "profiles") {
+    Some(base_codec::Json::Arr(profs)) => {
+      for i in 0..<profs.length() {
+        add_profile(profs[i])
+      }
+    }
+    Some(base_codec::Json::Obj(pairs)) => {
+      for i in 0..<pairs.length() {
+        let (_, p) = pairs[i]
+        add_profile(p)
+      }
+    }
+    _ => ()
+  }
+  let out : Array[(String, Array[String])] = []
+  let pref = preferred_runtime.trim()
+  if pref.length() > 0 {
+    match by_rt.get(pref) {
+      Some(ms) => out.push((pref, ms))
+      None => ()
+    }
+  }
+  for i in 0..<rt_order.length() {
+    let rt = rt_order[i]
+    if rt == pref {
+      continue
+    }
+    match by_rt.get(rt) {
+      Some(ms) => out.push((rt, ms))
+      None => ()
+    }
+  }
+  out
+}
+
+/// Computes `YYYY-MM-DD` UTC date string for `ms` (for 31-day `BUILD_DAYS` stats window).
+pub fn comma_utc_day_string(ms : Int64) -> String {
+  let secs = if ms >= 0L { ms / 1000L } else { 0L }
+  let z = (secs / 86400L) + 719468L
+  let era = (if z >= 0L { z } else { z - 146096L }) / 146097L
+  let doe = z - era * 146097L
+  let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+  let y = yoe + era * 400L
+  let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+  let mp = (5L * doy + 2L) / 153L
+  let d = doy - (153L * mp + 2L) / 5L + 1L
+  let m = mp + (if mp < 10L { 3L } else { -9L })
+  let year = y + (if m <= 2L { 1L } else { 0L })
+  let pad2 = fn(n : Int64) -> String {
+    if n < 10L { "0" + n.to_string() } else { n.to_string() }
+  }
+  year.to_string() + "-" + pad2(m) + "-" + pad2(d)
+}
+
+/// Workspace-isolated local `task.read` handler (1:1 with `station/src/comma/chats.ts` `routerReads`).
+pub fn handle_comma_task_read_local(
+  core : WholeCore,
+  ws : String,
+  thread_id : Int64,
+  after : Int64,
+  limit : Int,
+) -> Result[base_codec::Json, String] {
+  if thread_id <= 0L {
+    return Err("no such chat")
+  }
+  let eff_after = if after < 0L { 0L } else { after }
+  let eff_limit = if limit <= 0 { 100 } else if limit > 100 { 100 } else { limit }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let home_ws = core.config.home_workspace
+  let visible = match thread_visible_in_ws(st, thread_id, ws, home_ws) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !visible {
+    return Err("no such chat of the workspace")
+  }
+  let title = match st.get_thread(thread_id) {
+    Ok(Some(t)) => match t.title {
+      Some(s) => if s.trim().length() > 0 { s.trim() } else {
+        match t.auto_title { Some(a) => a.trim(), None => "" }
+      }
+      None => match t.auto_title { Some(a) => a.trim(), None => "" }
+    }
+    Ok(None) => return Err("no such chat of the workspace")
+    Err(e) => return Err(e.message)
+  }
+  let args = base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(thread_id)),
+    ("after", sql_db::int64_to_json(eff_after)),
+    ("limit", base_codec::json_int(eff_limit)),
+    ("messagesOnly", base_codec::json_bool(true)),
+    (
+      "ws",
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("home", base_codec::json_bool(ws == home_ws)),
+      ]),
+    ),
+  ])
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let client = builders_core::ShellClient::new()
+  let got = match readops_usage::outflow_messages(st.db, client, core.config.data_dir, sep, args) {
+    Ok(base_codec::Json::Null) => return Err("no such chat of the workspace")
+    Ok(j) => j
+    Err(e) => return Err("task.read failed: " + wc_read_err(e))
+  }
+  let msgs_out : Array[base_codec::Json] = []
+  match base_codec::json_get(got, "messages") {
+    Some(base_codec::Json::Arr(arr)) => {
+      let cap = if arr.length() < eff_limit { arr.length() } else { eff_limit }
+      for i in 0..<cap {
+        let m = arr[i]
+        let author_name = match base_codec::json_get(m, "person") {
+          Some(p) => {
+            let nm = wc_str_field(p, "name")
+            if nm.length() > 0 {
+              nm
+            } else {
+              let em = wc_str_field(p, "email")
+              if em.length() > 0 { em } else { wc_str_field(m, "author") }
+            }
+          }
+          None => wc_str_field(m, "author")
+        }
+        let mfields : Array[(String, base_codec::Json)] = [
+          ("seq", match base_codec::json_get(m, "n") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("author_kind", base_codec::json_str(wc_str_field(m, "authorKind"))),
+          ("author", base_codec::json_str(author_name)),
+          ("text", base_codec::json_str(wc_str_field(m, "text"))),
+          ("at", match base_codec::json_get(m, "at") { Some(v) => v, None => base_codec::json_int(0) }),
+        ]
+        match base_codec::json_get(m, "card") {
+          Some(base_codec::Json::Obj(cf)) => mfields.push(("card", base_codec::Json::Obj(cf)))
+          _ => ()
+        }
+        match base_codec::json_get(m, "files") {
+          Some(base_codec::Json::Arr(fl)) => if fl.length() > 0 { mfields.push(("files", base_codec::Json::Arr(fl))) }
+          _ => ()
+        }
+        msgs_out.push(base_codec::json_obj(mfields))
+      }
+    }
+    _ => ()
+  }
+  let through = match base_codec::json_get(got, "last") {
+    Some(v) => v
+    None => sql_db::int64_to_json(eff_after)
+  }
+  Ok(
+    base_codec::json_obj([
+      ("title", base_codec::json_str(title)),
+      ("messages", base_codec::json_arr(msgs_out)),
+      ("through", through),
+    ]),
+  )
+}
+
+/// Workspace-isolated local `task.say` handler delegating to transactional `comma.say`.
+pub fn handle_comma_task_say_local(
+  core : WholeCore,
+  station_id : String,
+  ws : String,
+  connect_id : String,
+  thread_id : Int64,
+  req : station_connects::CommaSayReq,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  if thread_id <= 0L {
+    return Err("no such chat")
+  }
+  let scoped_key = if req.key.length() > 0 { connect_id + ":" + req.key } else { "" }
+  let say_fields : Array[(String, base_codec::Json)] = [
+    ("thread", sql_db::int64_to_json(thread_id)),
+    ("text", base_codec::json_str(req.text)),
+    ("key", base_codec::json_str(scoped_key)),
+    ("requester", base_codec::json_str(req.requester)),
+    ("connect", base_codec::json_str(connect_id)),
+  ]
+  match req.requester_email {
+    Some(em) => say_fields.push(("requesterEmail", base_codec::json_str(em)))
+    None => ()
+  }
+  if req.close_card {
+    say_fields.push(("closeCard", base_codec::json_bool(true)))
+  }
+  match req.expected_card_seq {
+    Some(ecs) => say_fields.push(("expectedCardSeq", sql_db::int64_to_json(ecs)))
+    None => ()
+  }
+  let rpc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("comma.say")),
+    ("workspace", base_codec::json_str(ws)),
+    ("say", base_codec::json_obj(say_fields)),
+  ])
+  match handle_whole_peer_sessions_rpc(core, station_id, ws, "comma.say", rpc_req, None, false, now_ms) {
+    PeerSessionRpcOutcome::Ok(ans, _) => Ok(ans)
+    PeerSessionRpcOutcome::Err(e) => Err(e)
+    PeerSessionRpcOutcome::NotHandled => Err("comma.say not handled")
+  }
+}
+
+/// Workspace-isolated, anti-symlink, anti-traversal, 50 MiB bounded local `task.read_file`
+/// and `comma.read_file` chunk reader (1:1 with `station/src/comma/chats.ts` `routerReadFile`).
+pub fn handle_comma_read_file_local(
+  core : WholeCore,
+  ws : String,
+  thread_id : Int64,
+  seq : Int64,
+  file_name : String,
+  offset : Int64,
+) -> Result[base_codec::Json, String] {
+  if thread_id <= 0L {
+    return Err("no such chat")
+  }
+  if seq <= 0L {
+    return Err("seq must be a positive integer")
+  }
+  let clean_name = file_name.trim()
+  if clean_name.length() == 0 {
+    return Err("file is required")
+  }
+  if wc_has_path_traversal(clean_name) {
+    return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  if offset < 0L {
+    return Err("offset must be a non-negative integer")
+  }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let home_ws = core.config.home_workspace
+  let visible = match thread_visible_in_ws(st, thread_id, ws, home_ws) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !visible {
+    return Err("no such chat of the workspace")
+  }
+  let att_raw = match st.db.first(
+    "SELECT attachments FROM entries WHERE thread = ?1 AND ((n = ?2 AND kind = 'message') OR (target = ?2 AND kind = 'edit')) ORDER BY n DESC LIMIT 1",
+    [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(seq)],
+  ) {
+    Ok(Some(row)) => wc_row_str(row, "attachments")
+    _ => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  if att_raw.length() < 2 {
+    return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  let parsed = match base_codec::json_parse(att_raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
+    _ => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  let mut found_path = ""
+  for i in 0..<parsed.length() {
+    let item = parsed[i]
+    if wc_str_field(item, "name") == clean_name {
+      let pt = wc_str_field(item, "path")
+      if pt.length() > 0 {
+        found_path = pt
+        break
+      }
+    }
+  }
+  if found_path.length() == 0 {
+    return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  // Reject symlinks directly via `lstat_raw` (`O_NOFOLLOW` parity).
+  match station_sys::lstat_raw(found_path) {
+    Some(lraw) => {
+      let parts = lraw.split("|")
+      if parts.length() == 0 || parts[0] != "file" {
+        return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+      }
+    }
+    None => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no longer on its station"))]))
+  }
+  // Fail closed if `realpath` fails; verify strictly inside one of the thread's sessions' `uploads` dirs.
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let norm_att = match station_sys::realpath(found_path) {
+    Some(rp) => rp
+    None => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no longer on its station"))]))
+  }
+  let mut within_uploads = false
+  match st.db.all(
+    "SELECT s.workspace AS workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let sw = wc_row_str(rows[i], "workspace")
+        if sw.length() == 0 { continue }
+        let up_dir = nodepath::join(sep, [sw, "uploads"])
+        match station_sys::realpath(up_dir) {
+          Some(rup) => {
+            if comma_path_strictly_within(norm_att, rup, sep) {
+              within_uploads = true
+              break
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  if !within_uploads {
+    return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  match station_sys::read_range_meta(norm_att, offset, station_connects::COMMA_FILE_PART_BYTES.to_int64()) {
+    Ok((chunk, total_size, _mtime)) => {
+      if total_size > station_connects::COMMA_READ_FILE_MAX_BYTES {
+        return Ok(base_codec::json_obj([("missing", base_codec::json_str("file too large"))]))
+      }
+      if offset > total_size {
+        return Ok(base_codec::json_obj([("missing", base_codec::json_str("offset past end"))]))
+      }
+      Ok(
+        base_codec::json_obj([
+          ("name", base_codec::json_str(clean_name)),
+          ("size", sql_db::int64_to_json(total_size)),
+          ("offset", sql_db::int64_to_json(offset)),
+          ("data", base_codec::json_str(base_codec::base64_encode(chunk))),
+        ]),
+      )
+    }
+    Err(_) => Ok(base_codec::json_obj([("missing", base_codec::json_str("no longer on its station"))]))
+  }
+}
+
+/// Builds workspace-scoped `task.index` rows from `readops_usage::outflow_chats`.
+pub fn build_comma_task_index_rows(
+  core : WholeCore,
+  ws : String,
+  from_ms : Int64,
+  to_ms : Int64,
+  station_id : Option[String] = None,
+) -> Result[Array[station_connects::CommaIndexRow], String] {
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let home_ws = core.config.home_workspace
+  let args = base_codec::json_obj([
+    ("from", sql_db::int64_to_json(from_ms)),
+    ("to", sql_db::int64_to_json(to_ms)),
+    (
+      "ws",
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("home", base_codec::json_bool(ws == home_ws)),
+      ]),
+    ),
+  ])
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let client = builders_core::ShellClient::new()
+  let ask_j = base_codec::json_obj([("op", base_codec::json_str("outflowChats")), ("args", args)])
+  let chats = match readops_usage::outflow_chats(st.db, client, core.config.data_dir, sep, ask_j) {
+    Ok(base_codec::Json::Arr(arr)) => arr
+    Ok(_) => return Ok([])
+    Err(e) => return Err("outflow_chats failed: " + wc_read_err(e))
+  }
+  let rows : Array[station_connects::CommaIndexRow] = []
+  let mut rev = 1L
+  for i in 0..<chats.length() {
+    let c = chats[i]
+    let tid = match base_codec::json_get(c, "thread") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => continue
+    }
+    if tid <= 0L { continue }
+    let ref_key = station_connects::comma_chat_ref(tid, station=station_id)
+    let archived = match base_codec::json_get(c, "archived") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let state_s = wc_str_field(c, "state")
+    let status = if archived {
+      "archived"
+    } else if state_s == "need_human" {
+      "needs_review"
+    } else if state_s == "all_done" || state_s == "ended" {
+      "done"
+    } else {
+      "in_progress"
+    }
+    let creator_val : base_codec::Json = match base_codec::json_get(c, "creator") {
+      Some(cr) => {
+        let em = wc_str_field(cr, "email")
+        let nm = wc_str_field(cr, "name")
+        let rf = wc_str_field(cr, "ref")
+        let who = if em.length() > 0 { em } else if nm.length() > 0 { nm } else { rf }
+        if who.length() > 0 { base_codec::json_str(who) } else { base_codec::json_null() }
+      }
+      None => base_codec::json_null()
+    }
+    let (rt_val, model_val) = match base_codec::json_get(c, "agents") {
+      Some(base_codec::Json::Arr(ags)) if ags.length() > 0 => {
+        let rt = wc_str_field(ags[0], "runtime")
+        let md = wc_str_field(ags[0], "model")
+        (
+          if rt.length() > 0 { base_codec::json_str(rt) } else { base_codec::json_null() },
+          if md.length() > 0 { base_codec::json_str(md) } else { base_codec::json_null() },
+        )
+      }
+      _ => (base_codec::json_null(), base_codec::json_null())
+    }
+    let row_fields : Array[(String, base_codec::Json)] = [
+      ("task", base_codec::json_str(ref_key)),
+      ("title", base_codec::json_str(wc_str_field(c, "title"))),
+      ("status", base_codec::json_str(status)),
+      ("surface", base_codec::json_str(if wc_str_field(c, "surface") != "" { wc_str_field(c, "surface") } else { "unknown" })),
+      ("created_by", creator_val),
+      ("created_at", match base_codec::json_get(c, "createdAt") { Some(v) => v, None => base_codec::json_int(0) }),
+      ("last_activity_at", match base_codec::json_get(c, "lastActiveAt") { Some(v) => v, None => base_codec::json_int(0) }),
+      ("runtime", rt_val),
+      ("model", model_val),
+    ]
+    match station_id {
+      Some(sid) => if sid.length() > 0 { row_fields.push(("station", base_codec::json_str(sid))) }
+      None => ()
+    }
+    if !archived {
+      match base_codec::json_get(c, "attention") {
+        Some(a) => {
+          let ak = wc_str_field(a, "kind")
+          if ak == "need" || ak == "done" || ak == "failed" {
+            row_fields.push(("attention", base_codec::json_str(ak)))
+            match base_codec::json_get(a, "waitsFor") {
+              Some(base_codec::Json::Arr(wf)) if wf.length() > 0 => row_fields.push(("waits_for", base_codec::json_arr(wf)))
+              _ => ()
+            }
+            let nt = wc_str_field(a, "note").trim()
+            if nt.length() > 0 {
+              row_fields.push(("note", base_codec::json_str(nt)))
+            }
+            let ck = wc_str_field(a, "card")
+            if ak == "need" && ck.length() > 0 {
+              row_fields.push(("card", base_codec::json_str(ck)))
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    match base_codec::json_get(c, "router") {
+      Some(base_codec::Json::Bool(true)) => row_fields.push(("router", base_codec::json_bool(true)))
+      _ => ()
+    }
+    match base_codec::json_get(c, "routerConnects") {
+      Some(base_codec::Json::Arr(rc)) if rc.length() > 0 => row_fields.push(("router_connects", base_codec::json_arr(rc)))
+      _ => ()
+    }
+    match base_codec::json_get(c, "participants") {
+      Some(base_codec::Json::Arr(ps)) if ps.length() > 0 => row_fields.push(("participants", base_codec::json_arr(ps)))
+      _ => ()
+    }
+    match base_codec::json_get(c, "connectParticipants") {
+      Some(base_codec::Json::Obj(cp)) if cp.length() > 0 => row_fields.push(("connect_participants", base_codec::Json::Obj(cp)))
+      _ => ()
+    }
+    match base_codec::json_get(c, "url") {
+      Some(base_codec::Json::Str(u)) => if u.starts_with("https://") { row_fields.push(("url", base_codec::json_str(u))) }
+      _ => ()
+    }
+    rows.push(
+      station_connects::CommaIndexRow::{
+        key: ref_key,
+        source: station_connects::COMMA_SOURCE,
+        kind: "task",
+        rev: rev,
+        removed: false,
+        json: base_codec::json_stringify(base_codec::json_obj(row_fields)),
+      },
+    )
+    rev = rev + 1L
+  }
+  Ok(rows)
+}
+
+/// Builds workspace-scoped `stats.index` rows from `readops_usage::outflow_usage`.
+pub fn build_comma_stats_index_rows(
+  core : WholeCore,
+  ws : String,
+  from_day : String,
+  to_day : String,
+  station_id : Option[String] = None,
+) -> Result[Array[station_connects::CommaIndexRow], String] {
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let home_ws = core.config.home_workspace
+  let args = base_codec::json_obj([
+    ("from", base_codec::json_str(from_day)),
+    ("to", base_codec::json_str(to_day)),
+    (
+      "ws",
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("home", base_codec::json_bool(ws == home_ws)),
+      ]),
+    ),
+  ])
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let client = builders_core::ShellClient::new()
+  let rstate = readops_core::ReaderState::new(client, sep)
+  let ask_j = base_codec::json_obj([("op", base_codec::json_str("outflowUsage")), ("args", args)])
+  let parsed = match readops_usage::outflow_usage(st.db, rstate, core.config.data_dir, ask_j) {
+    Ok(j) => j
+    Err(e) => return Err("outflow_usage failed: " + wc_read_err(e))
+  }
+  let rows : Array[station_connects::CommaIndexRow] = []
+  let mut rev = 1L
+  let people_obj = match base_codec::json_get(parsed, "people") {
+    Some(p) => p
+    None => base_codec::json_obj([])
+  }
+  match base_codec::json_get(parsed, "rows") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        let r = arr[i]
+        let day = wc_str_field(r, "day")
+        let sess = wc_str_field(r, "session")
+        if day.length() == 0 || sess.length() == 0 || day < from_day {
+          continue
+        }
+        let person_ref = wc_str_field(r, "person")
+        let account = wc_str_field(r, "account")
+        let runtime = wc_str_field(r, "runtime")
+        let model = wc_str_field(r, "model")
+        let who_person = match base_codec::json_get(people_obj, person_ref) {
+          Some(pobj) => {
+            let em = wc_str_field(pobj, "email")
+            let nm = wc_str_field(pobj, "name")
+            if em.length() > 0 { em } else if nm.length() > 0 { nm } else { person_ref }
+          }
+          None => person_ref
+        }
+        let row_fields : Array[(String, base_codec::Json)] = [
+          ("day", base_codec::json_str(day)),
+          ("session", base_codec::json_str(sess)),
+          ("thread", match base_codec::json_get(r, "thread") { Some(v) => v, None => base_codec::json_null() }),
+          ("person", if who_person.length() > 0 { base_codec::json_str(who_person) } else { base_codec::json_null() }),
+          ("personRef", if person_ref.length() > 0 { base_codec::json_str(person_ref) } else { base_codec::json_null() }),
+          ("account", if account.length() > 0 { base_codec::json_str(account) } else { base_codec::json_null() }),
+          ("runtime", base_codec::json_str(runtime)),
+          ("model", if model.length() > 0 { base_codec::json_str(model) } else { base_codec::json_null() }),
+          ("calls", match base_codec::json_get(r, "calls") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("input", match base_codec::json_get(r, "input") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("cacheRead", match base_codec::json_get(r, "cacheRead") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("cacheWrite", match base_codec::json_get(r, "cacheWrite") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("output", match base_codec::json_get(r, "output") { Some(v) => v, None => base_codec::json_int(0) }),
+          ("cost", match base_codec::json_get(r, "cost") { Some(v) => v, None => base_codec::json_null() }),
+        ]
+        match station_id {
+          Some(sid) => if sid.length() > 0 { row_fields.push(("station", base_codec::json_str(sid))) }
+          None => ()
+        }
+        let key = station_connects::comma_stats_row_key(station_id, day, sess, person_ref, account, runtime, model)
+        rows.push(
+          station_connects::CommaIndexRow::{
+            key: key,
+            source: station_connects::COMMA_SOURCE,
+            kind: "usage",
+            rev: rev,
+            removed: false,
+            json: base_codec::json_stringify(base_codec::json_obj(row_fields)),
+          },
+        )
+        rev = rev + 1L
+      }
+    }
+    _ => ()
+  }
+  Ok(rows)
+}

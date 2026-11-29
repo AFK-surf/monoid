@@ -1738,19 +1738,19 @@ fn wide_bar_top(t : @ui.Tester) -> Double? {
     Some(v) => v.file.name
     _ => ""
   }
-  if title != "" {
-    let all = tree.drawn_held()
-    for e in all {
-      let (d, up, _) = e
-      if d.words == title && d.alpha > 0.0 {
-        let mut h = up
-        while h >= 0 {
-          let (hd, hu, _) = all[h]
-          if hd.w == 1280.0 && hd.h < 100.0 && hd.y <= 0.0 {
-            return Some(hd.y)
-          }
-          h = hu
+  let all = tree.drawn_held()
+  for i = all.length() - 1; i >= 0; i = i - 1 {
+    let (d, up, _) = all[i]
+    let is_title = title != "" && d.words == title
+    let is_back = d.w == @sf.viewer_back_icon && d.h == @sf.viewer_back_icon && !d.shapes.is_empty()
+    if (is_title || is_back) && d.alpha > 0.0 {
+      let mut h = up
+      while h >= 0 {
+        let (hd, hu, _) = all[h]
+        if hd.w == 1280.0 && hd.h < 100.0 && hd.y <= 0.0 {
+          return Some(hd.y)
         }
+        h = hu
       }
     }
   }
@@ -1952,19 +1952,20 @@ fn wide_name_middle(t : @ui.Tester, name : String) -> Double {
 }
 
 ///|
-test "viewer on the tree, a wide window, the bar across the top: its file's name in the window's middle, coming and whole, however wide the way back and the tools are" {
+test "viewer on the tree, a wide window, the bar across the top: an image keeps the center clear coming and whole, with the back button anchored steadily on the left" {
   let given : Map[String, () -> Unit] = Map([])
   let t = held_wide_preview(given)
   let v = viewer.get().unwrap()
   assert_true(v.coming(), msg="coming")
-  let old = wide_name_middle(t, v.file.name)
+  assert_true(wide_name_middle(t, v.file.name) < 0.0, msg="coming: image bar omits center filename")
+  let back_coming = t.get(Button, label=v.desk_back(preview_src.val.unwrap())).rect.0
   (given.get(v.file.name).unwrap())()
   t.draw()
   t.run_for(@motion.progress_known_ms)
   assert_true(@sfbase.bar_as_nodes(v, 1280.0), msg="whole: the bar its nodes")
-  let node = wide_name_middle(t, v.file.name)
-  assert_true(old > 0.0 && (old - 640.0).abs() < 1.0, msg="coming: in the middle: \{old}")
-  assert_true((node - old).abs() < 0.5, msg="whole: where it was while it came: \{node} and \{old}")
+  assert_true(wide_name_middle(t, v.file.name) < 0.0, msg="whole: image bar omits center filename")
+  let back_whole = t.get(Button, label=v.desk_back(preview_src.val.unwrap())).rect.0
+  assert_true((back_whole - back_coming).abs() < 0.5, msg="whole: back button stays anchored where it was while coming: \{back_whole} and \{back_coming}")
 }
 
 ///|

@@ -1294,3 +1294,44 @@ test("connect.event on a quieted (retiring) station refuses immediately before l
   assert.ok(s2.rig.store.getSession(sessionKey(`cl@${H}`, m.channel, m.threadTs)));
   await close();
 });
+
+test("connect.event retries once on PeerStopped during peer handover without posting stationAway", async () => {
+  const { h, s, close } = workspace();
+  h.rig.raw.connects.find((c: Json) => c.id === "cl").station = S;
+  const first = message({ text: "<@UBOT> start on S", threadTs: "5401.1", ts: "5401.1" });
+  await h.connects.receive("cl", { type: "message", message: first });
+  await settle();
+  const thread = s.rig.store.threadAt("slack:T1", first.channel, first.threadTs)!;
+  assert.ok(thread);
+
+  // Simulate peer handover closing the cached connection with PeerStopped on the first forward attempt,
+  // while the successor process answers on the freshly dialed retry.
+  const origAsk = h.bus.ask.bind(h.bus);
+  let eventCalls = 0;
+  h.bus.ask = async (station, request) => {
+    if (station === S && request?.method === "connect.event") {
+      eventCalls++;
+      if (eventCalls === 1) throw new PeerStopped();
+    }
+    return origAsk(station, request);
+  };
+  const postedBefore = h.rig.chat.texts().length;
+  await h.connects.receive("cl", { type: "message", message: reply(first, "5401.2", "during handover", { addressed: false }) });
+  await settle();
+  assert.equal(eventCalls, 2, "idempotent connect.event retries once on PeerStopped");
+  assert.deepEqual(s.rig.said(thread.id).map((m) => m.text), ["<@UBOT> start on S", "during handover"]);
+  assert.equal(h.rig.chat.texts().length, postedBefore, "must not post stationAway when retry succeeds");
+
+  // Non-idempotent loginCode must NOT be retried on PeerStopped.
+  let loginCalls = 0;
+  h.bus.ask = async (station, request) => {
+    if (station === S && request?.method === "connect.event") {
+      loginCalls++;
+      throw new PeerStopped();
+    }
+    return origAsk(station, request);
+  };
+  await h.connects.receive("cl", { type: "loginCode", channel: first.channel, threadTs: first.threadTs, ts: "5401.3", user: "U1", code: "123456" });
+  assert.equal(loginCalls, 1, "loginCode must not retry on PeerStopped");
+  await close();
+});

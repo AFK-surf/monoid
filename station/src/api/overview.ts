@@ -243,6 +243,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     accountSubsets: true,
     modelSpeeds: true,
     claudeTui: true,
+    continueFailed: true,
     modelMakers: profileBundle.modelMakers,
     contextCaps: profileBundle.contextCaps,
     processes,

@@ -1,5 +1,6 @@
 // The Rust core's views.rs tests, ported: a store whose topics the test sets, the views routed as core.ts does.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Choose } from "../src/choose.ts";
 import { applyKeyed } from "../src/collections.ts";
@@ -8,6 +9,7 @@ import { apply as applyOps } from "../src/delta.ts";
 import * as format from "../src/format.ts";
 import { holdLanguage, t as words } from "../src/i18n.ts";
 import { merge } from "../src/entries.ts";
+import { isExternalFailure } from "../src/notice.ts";
 import { topicKey, type Topic } from "../src/protocol.ts";
 import { EVICT_AFTER_MS } from "../src/store.ts";
 import { attention, choices, models, quotaFor, runnableOn } from "../src/views/models.ts";
@@ -2418,6 +2420,165 @@ test("a_failure_notice_is_offered_to_report_where_the_station_takes_bug_reports"
   assert.deepEqual(reportable(), [[1, false], [2, true], [3, false]]);
 });
 
+test("external_failure_notices_are_never_reportable_and_offer_continue_when_current", async () => {
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, chatTopic("ws/a", 7));
+  const now = t.host.nowMs();
+  const ember = (n: number, text: string, profile?: string): J => ({ ...entry(n, text), authorKind: "ember", author: "ember", ...(profile ? { profile } : {}) });
+  const externalTexts = [
+    "⚠️ 额度已用完，恢复后自动继续",
+    "⚠️ Fable 自身限额已用完（非账号额度），恢复后自动继续",
+    "⚠️ Out of quota; continues when it refills",
+    "⚠️ 这个账号的 Opus 额度已用完",
+    "⚠️ 没有别的账号能接手，额度恢复后自动继续。想现在继续，可以在对话设置里换一个模型，或在账号页加一个账号",
+    "⚠️ 这个对话固定在这个账号上，没有换号，额度恢复后自动继续。想现在继续，在对话设置里把账号改成「自动分配」或换一个账号",
+    "⚠️ 模型满载，自动重试，与额度无关",
+    "⚠️ 与模型服务的连接中断，回复即可重试",
+    "⚠️ 对话超出上下文上限，压缩后再试",
+    "⚠️ 模型服务的防火墙拦截了此 station 的网络出口，换一个出口后重试",
+    "⚠️ 模型服务拒绝了请求（403），未说明原因",
+    "⚠️ 账号认证失败：重新登录",
+    "⚠️ 模型服务不支持此 station 所在地区：设置代理",
+    "⚠️ 账号 cc1（Claude Code · st1）登录已失效，请重新登录",
+    "⚠️ 无法启动 agent：账号认证失败",
+    "⚠️ 无法压缩上下文：对话内容太少",
+    "⚠️ 当前任务运行中，停止后再试",
+    "⚠️ Claude Code 不支持压缩上下文",
+    "⚠️ 这个对话在「s1」上暂停了：它在等「s2」，而「s2」在「s3」上。要继续，把「s2」迁回这里，或把这个对话迁到「s3」（station_move 或迁移页面）。你说的话已保留，继续时会交给 agent。",
+    "⚠️ 此 Profile 使用的 Codex 与软件设置中的安装不同，无法在此更新",
+  ];
+  const reportableTexts = [
+    "⚠️ 本轮出错：workspace routing discovery timed out",
+    "⚠️ This turn failed: Concurrency limit reached",
+    "⚠️ 无法启动 agent：与模型服务的连接中断",
+    "⚠️ agent 进程意外退出，回复即可恢复",
+    "⚠️ 模型服务出错，回复即可重试",
+    "⚠️ 无法启动 agent",
+    "⚠️ 启动超时，回复即可重试",
+    "⚠️ 本轮未产出结果即停止，回复即可继续",
+    "⚠️ station 重启导致本轮中断，回复即可继续",
+  ];
+  const entries = [
+    entry(1, "开始吧"),
+    ...externalTexts.map((txt, i) => ember(i + 2, txt)),
+    ...reportableTexts.map((txt, i) => ember(i + 2 + externalTexts.length, txt)),
+  ];
+  const rateTurn = { kind: "input", outcome: "failed", declared: null, detail: "rate_limit: usage limit reached", startedAt: 1, endedAt: 2, about: { thread: 7, seq: 2, ts: "2.0" } };
+  t.set(sessions("ws/a"), [fullSession("k", { connect: "ember", process: "warm", lastTurn: rateTurn })]);
+  t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { lastTurn: rateTurn }), threads: [thread(7, ["k"], now)], turns: [] });
+  t.set(threads("ws/a"), [thread(7, ["k"], now)]);
+  // Older station (no continueFailed flag): still removes · 上报, and does not offer a dead · 继续 button.
+  t.set(overview("ws/a"), { ...overviewOf([], []), feedback: true });
+  t.set(pageOf("ws/a", 7), { first: 1, last: entries.length, entries, thread: null });
+  const r = { ...row("k", now), thread: 7 };
+  r.agents[0].lastTurn = rateTurn;
+  r.agents[0].process = "warm";
+  t.set(rows("ws/a"), [r]);
+  await t.read(u, 1);
+  assert.equal(u.value.messages[1].notice.continueSession, undefined, "older station without continueFailed must not offer dead 继续");
+  assert.equal(u.value.messages[1].reportable, undefined, "older station still hides 上报 on external failure");
+  // Updated station (continueFailed: true): offers · 继续 and keeps · 上报 off.
+  t.set(overview("ws/a"), { ...overviewOf([], []), feedback: true, continueFailed: true });
+  await t.read(u, 1);
+  for (let i = 0; i < externalTexts.length; i++) {
+    const m = u.value.messages[i + 1];
+    assert.equal(m.reportable ?? false, false, `external notice must not be reportable: ${externalTexts[i]}`);
+  }
+  for (let i = 0; i < reportableTexts.length; i++) {
+    const m = u.value.messages[i + 1 + externalTexts.length];
+    assert.equal(m.reportable ?? false, true, `potentially still.fail notice stays reportable: ${reportableTexts[i]}`);
+  }
+  // Current rate_limit turn offers continueSession (· 继续) and no reportable.
+  assert.equal(u.value.messages[1].notice.continueSession, "k");
+  assert.equal(u.value.messages[1].notice.againSession, undefined);
+  assert.equal(u.value.messages[1].reportable, undefined);
+  // Blocked, denied, context also offer continueSession when current.
+  for (const [idx, detail] of [[10, "blocked: cloudflare"], [11, "denied: 403"], [9, "context: too long"]] as const) {
+    const seq = idx + 1;
+    const turn = { kind: "input", outcome: "failed", declared: null, detail, startedAt: 3, endedAt: 4, about: { thread: 7, seq, ts: `${seq}.0` } };
+    t.set(sessions("ws/a"), [fullSession("k", { connect: "ember", process: "warm", lastTurn: turn })]);
+    t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { lastTurn: turn }), threads: [thread(7, ["k"], now)], turns: [] });
+    r.agents[0].lastTurn = turn;
+    t.set(rows("ws/a"), [{ ...r, agents: [...r.agents] }]);
+    await t.read(u, 1);
+    assert.equal(u.value.messages[idx].notice.continueSession, "k", detail);
+    assert.equal(u.value.messages[idx].reportable, undefined, detail);
+    assert.equal(u.value.messages[1].notice.continueSession, undefined, "older rate_limit loses continueSession");
+    assert.equal(u.value.messages[1].reportable, undefined, "older rate_limit stays non-reportable");
+  }
+});
+
+test("isExternalFailure_matches_all_five_i18n_catalogs_without_false_positives", () => {
+  const fill = (tpl: string, vars: Record<string, string>) =>
+    Object.entries(vars).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, v), tpl);
+  const externalKeys: [string, Record<string, string>][] = [
+    ["station.notice.rateLimit", {}],
+    ["station.notice.modelLimit", { model: "Opus 5.5" }],
+    ["station.notice.limitShown", { model: "Opus 5.5" }],
+    ["station.notice.limitShownAccount", {}],
+    ["station.notice.reassignNone", {}],
+    ["station.notice.reassignPinned", {}],
+    ["station.notice.auth", {}],
+    ["station.notice.refused", {}],
+    ["station.notice.blocked", {}],
+    ["station.notice.denied", {}],
+    ["station.notice.overloaded", {}],
+    ["station.notice.network", {}],
+    ["station.notice.context", {}],
+    ["station.notice.codexDifferentPath", {}],
+    ["station.notice.profileLogin", { profile: "cc1", runtime: "Claude Code", station: "st1" }],
+    ["station.notice.profileRestricted", { profile: "cc1", runtime: "Claude Code", station: "st1" }],
+    ["station.context.busy", {}],
+    ["station.context.held", {}],
+    ["station.context.empty", {}],
+    ["station.context.cannotCompact", { name: "Claude Code" }],
+    ["station.move.stoppedChat", { here: "st1", item: "job-1", there: "st2" }],
+    ["station.move.stoppedChatHere", { here: "st1", item: "job-1" }],
+  ];
+  const reportableKeys: [string, Record<string, string>][] = [
+    ["station.notice.failed", {}],
+    ["station.notice.failedWhy", { why: "Concurrency limit reached" }],
+    ["station.notice.model", {}],
+    ["station.notice.modelWhy", { why: "workspace relay registration limit reached" }],
+    ["station.notice.exited", {}],
+    ["station.notice.cannotStart", {}],
+    ["station.notice.openTimedOut", {}],
+    ["station.notice.noResult", {}],
+    ["station.notice.noResultSaid", {}],
+    ["station.notice.toolsOutOfReach", { runtime: "Claude Code", profile: "cc1" }],
+    ["station.notice.cutOffRestart", {}],
+  ];
+  const externalStartReasons = ["auth", "refused", "blocked", "denied", "rateLimit", "overloaded", "context"];
+  for (const lang of ["zh", "en", "zh-TW", "ja", "ko"]) {
+    const cat = JSON.parse(readFileSync(new URL(`../../i18n/catalog/${lang}/station.json`, import.meta.url), "utf8")) as Record<string, string>;
+    for (const [k, vars] of externalKeys) {
+      const parsed = noticeOf(`⚠️ ${fill(cat[k]!, vars)}`, false);
+      assert.equal(isExternalFailure(parsed.words, parsed.profileAction), true, `${lang} ${k} must be external: ${parsed.words}`);
+    }
+    for (const [k, vars] of reportableKeys) {
+      const parsed = noticeOf(`⚠️ ${fill(cat[k]!, vars)}`, false);
+      assert.equal(isExternalFailure(parsed.words, parsed.profileAction), false, `${lang} ${k} must stay reportable: ${parsed.words}`);
+    }
+    // cannotStartWhy: external reasons except network stay external; network stays reportable (local startup timeout).
+    for (const r of externalStartReasons) {
+      const parsed = noticeOf(`⚠️ ${fill(cat["station.notice.cannotStartWhy"]!, { why: cat[`station.failure.${r}`]! })}`, false);
+      assert.equal(isExternalFailure(parsed.words, parsed.profileAction), true, `${lang} cannotStartWhy(${r}) must be external`);
+    }
+    const startNet = noticeOf(`⚠️ ${fill(cat["station.notice.cannotStartWhy"]!, { why: cat["station.failure.network"]! })}`, false);
+    assert.equal(isExternalFailure(startNet.words, startNet.profileAction), false, `${lang} cannotStartWhy(network) must stay reportable`);
+    // compactFailed: tooShort + external reasons (excluding network) stay external; network & unknown stay reportable.
+    for (const why of [cat["station.context.tooShort"]!, cat["station.failure.rateLimit"]!]) {
+      const parsed = noticeOf(`⚠️ ${fill(cat["station.notice.compactFailed"]!, { why })}`, false);
+      assert.equal(isExternalFailure(parsed.words, parsed.profileAction), true, `${lang} compactFailed(${why}) must be external`);
+    }
+    for (const why of [cat["station.failure.network"]!, "unexpected EOF"]) {
+      const parsed = noticeOf(`⚠️ ${fill(cat["station.notice.compactFailed"]!, { why })}`, false);
+      assert.equal(isExternalFailure(parsed.words, parsed.profileAction), false, `${lang} compactFailed(${why}) must stay reportable`);
+    }
+  }
+});
+
 test("a_profiles_notice_names_its_profile_as_its_station_names_it_and_ends_in_what_to_do", async () => {
   const t = setup();
   const u = ui();
@@ -4011,10 +4172,10 @@ test("failures_said_alike_one_after_another_fold_into_one_acted_on_and_read_by_t
   const u = ui();
   t.subscribe(1, chatTopic("ws/a", 7));
   const now = t.host.nowMs();
-  const words = "与模型服务的连接中断，回复即可重试";
+  const words = "agent 进程意外退出，回复即可恢复";
   // Eleven, each its own request: the same closed, their details apart; the last of them with none.
-  const lost = (n: number): J => ({ ...entry(n, `⚠️ ${words}${n < 12 ? `\n\n\`\`\`\nrequest r${n}: ECONNRESET\n\`\`\`` : ""}`), authorKind: "ember", author: "ember", at: n * 1000 });
-  const failed = (seq: number) => ({ kind: "input", outcome: "failed", declared: null, detail: "network: fetch failed", startedAt: 1, endedAt: 2, about: { thread: 7, seq, ts: `${seq}.0` } });
+  const lost = (n: number): J => ({ ...entry(n, `⚠️ ${words}${n < 12 ? `\n\n\`\`\`\nexit code ${n}\n\`\`\`` : ""}`), authorKind: "ember", author: "ember", at: n * 1000 });
+  const failed = (seq: number) => ({ kind: "input", outcome: "failed", declared: null, detail: "exited: signal SIGKILL", startedAt: 1, endedAt: 2, about: { thread: 7, seq, ts: `${seq}.0` } });
   t.set(sessions("ws/a"), [fullSession("k", { connect: "ember", process: "warm", lastTurn: failed(12) })]);
   t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { lastTurn: failed(12) }), threads: [thread(7, ["k"], now)], turns: [] });
   t.set(threads("ws/a"), [thread(7, ["k"], now)]);
@@ -4030,7 +4191,7 @@ test("failures_said_alike_one_after_another_fold_into_one_acted_on_and_read_by_t
   assert.deepEqual(shown(), [[1, "1.0", undefined, undefined], [2, "2.0", 11, 12]]);
   let folded = u.value.messages[1];
   // The last's time and failure in words, what may be done of it (重试, 上报), as one.
-  assert.deepEqual([folded.notice.words, folded.notice.detail, folded.notice.againSession, folded.createdAt, folded.reportable], [words, "request r11: ECONNRESET", "k", 12000, true]);
+  assert.deepEqual([folded.notice.words, folded.notice.detail, folded.notice.againSession, folded.createdAt, folded.reportable], [words, "exit code 11", "k", 12000, true]);
   // Its turn's failure is in the chat (the last of the folded), so the end says nothing more of it; nor of one of them.
   assert.equal(u.value.stateText, undefined);
   for (const about of [2, 7]) {
@@ -4463,6 +4624,24 @@ test("still.fail's notice is shown as a line: a failure's mark taken off, no clo
   assert.deepEqual(noticeOf("已切换模型", false), { failed: false, words: "已切换模型" });
   assert.deepEqual(noticeOf("⚠️ 登录 Work 失败：令牌过期。 ", true), { failed: true, words: "登录 Work 失败：令牌过期", linkAt: 11 });
   assert.deepEqual(noticeOf("登录失败", true), { failed: false, words: "登录失败" });
+  assert.deepEqual(
+    noticeOf("账号「jiachen@cue.surf」已开始使用积分，当前剩余 60,822.81 积分", true, "jiachen@cue.surf"),
+    {
+      failed: false,
+      words: "「jiachen@cue.surf」已开始使用积分 · 剩余 60,822.81 积分",
+      short: "已开始使用积分 · 剩余 60,822.81 积分",
+      lines: ["账号「jiachen@cue.surf」已开始使用积分，当前剩余 60,822.81 积分"],
+    },
+  );
+  assert.deepEqual(
+    noticeOf("Account “jiachen@cue.surf” is now using credits (60,822.81 credits remaining)", true, "jiachen@cue.surf"),
+    {
+      failed: false,
+      words: "“jiachen@cue.surf” · using credits (60,822.81 left)",
+      short: "Using credits (60,822.81 left)",
+      lines: ["Account “jiachen@cue.surf” is now using credits (60,822.81 credits remaining)"],
+    },
+  );
   // What failed said, under what it means: apart, shown when opened.
   assert.deepEqual(noticeOf("⚠️ 模型服务拒绝了请求（403），未说明原因\n\n```\nunexpected status 403 Forbidden: Unknown error\n```", false), { failed: true, words: "模型服务拒绝了请求（403），未说明原因", detail: "unexpected status 403 Forbidden: Unknown error" });
   // English ones link after their ": " too.

@@ -1342,6 +1342,7 @@ fn PreviewOut::as_moving(self : PreviewOut) -> @ui.Moving {
 /// The viewer gone at once (the one open and the one going), what it holds let go (its player stopped, its page and
 /// PDF closed).
 pub fn close_now() -> Unit {
+  close_viewer_info()
   marks_leave()
   // (closed at once: nothing of its strip goes on)
   pv_strip.leaving = None
@@ -2077,6 +2078,7 @@ pub fn Viewer::set_out(self : Viewer, c : @ui.Ctx, at : Double) -> Unit {
 pub fn Viewer::shut(self : Viewer, c : @ui.Ctx) -> Unit {
   if !self.closing {
     self.closing = true
+    close_viewer_info(serial=self.serial)
     // closed at once: the one going is only drawn (what was going before it, gone)
     marks_leave()
     leaving_done()
@@ -2303,6 +2305,31 @@ fn Viewer::zoomed_now(self : Viewer) -> Bool {
 }
 
 ///|
+/// Serial of the viewer whose file-info popover/sheet is currently open (`0` when none).
+// kept across runs: reset by file_viewer_reset
+let pv_info_open : @signals.Signal[Int] = @signals.signal(0, same=fn(a, b) { a == b })
+
+///|
+/// Presented panel serial of the currently open file-info popover/sheet (`0` when none), so closing always targets
+/// this exact panel (`@sf.close_presented_of`) rather than whatever overlay happens to sit on top.
+// kept across runs: reset by file_viewer_reset
+let pv_info_panel : Ref[Int] = Ref(0)
+
+///|
+/// Close the viewer's file-info popover/sheet (when open for `serial`, or unconditionally when `serial == 0`).
+pub fn close_viewer_info(serial? : Int = 0) -> Unit {
+  let cur = pv_info_open.untracked()
+  if cur != 0 && (serial == 0 || cur == serial) {
+    let panel = pv_info_panel.val
+    pv_info_panel.val = 0
+    pv_info_open.set(0)
+    if panel != 0 {
+      @sf.close_presented_of(panel)
+    }
+  }
+}
+
+///|
 /// Whether the bars are locked visible (a click hides them not while any lock holds).
 pub fn Viewer::bars_locked(self : Viewer) -> Bool {
   self.awake_told.get() |> ignore
@@ -2314,6 +2341,7 @@ pub fn Viewer::bars_locked(self : Viewer) -> Bool {
   @ui.screen_reader_on() ||
   ((self.shown_kind() != Some(KImage) || !self.manual_hidden) && self.near_bar) ||
   self.menu_open ||
+  pv_info_open.get() == self.serial ||
   self.bar_focused
 }
 
@@ -2343,7 +2371,7 @@ pub fn Viewer::step_shown(self : Viewer, dir : Int) -> Bool {
   if self.manual_hidden {
     return false
   }
-  if self.awake || self.menu_open || self.bar_focused {
+  if self.awake || self.menu_open || pv_info_open.get() == self.serial || self.bar_focused {
     return true
   }
   if dir < 0 {
@@ -3039,6 +3067,7 @@ pub fn Viewer::go(self : Viewer, c : @ui.Ctx, src : Source, dir : Int, velocity 
   match to {
     None => strip.go(0.0, @motion.carousel_spring, at~, velocity~)
     Some(n) => {
+      close_viewer_info(serial=self.serial)
       let width = self.zoom.bw + slide_gap
       let from = strip.value_at(at)
       // (as it shows: its stand-in while its whole is not decoded)
@@ -3450,6 +3479,8 @@ pub fn runs_by_line(runs : Array[@ui.Run]) -> Array[Array[@ui.Run]] {
 ///|
 /// What the viewer keeps put back as the app begins anew (sfbase's reset).
 pub fn file_viewer_reset() -> Unit {
+  pv_info_panel.val = 0
+  pv_info_open.set(0)
   close_now()
   whole_given.clear()
   pv_previews_gone.clear()

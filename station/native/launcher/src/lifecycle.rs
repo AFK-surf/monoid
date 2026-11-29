@@ -65,6 +65,11 @@ pub struct Times {
     /// How often the front is asked whether it answers (a line on its socket answered): FRONT_MISSES in a row that are
     /// not, and it is killed (then started again as after any end of it).
     pub front_probe: Duration,
+    /// After a Node is sent SIGKILL, how long its end may take to be seen before it is let go (a process stuck in the
+    /// kernel, Linux's uninterruptible `D` state, does not end on SIGKILL): its slot freed so a handover, a restart or
+    /// the launcher's exit is not held for it for good (Node waits `exit` + this for the process before it:
+    /// station/src/ops/previous.ts PREVIOUS_LIMIT_MS).
+    pub kill_grace: Duration,
 }
 
 /// What a Node serves once it has taken over the station: the agents' door (after the sessions are taken up) and the
@@ -92,7 +97,7 @@ const REASON_MOST: usize = 240;
 impl Times {
     pub fn of_env() -> Times {
         let s = Duration::from_secs;
-        let mut times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(60), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30) };
+        let mut times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(60), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10) };
         for pair in std::env::var("STILLFAIL_LAUNCHER_TIMES").unwrap_or_default().split(',') {
             let Some((key, ms)) = pair.split_once('=') else { continue };
             let Ok(ms) = ms.trim().parse::<u64>() else { continue };
@@ -111,6 +116,7 @@ impl Times {
                 "heartbeat" => &mut times.heartbeat,
                 "front_retry" => &mut times.front_retry,
                 "front_probe" => &mut times.front_probe,
+                "kill_grace" => &mut times.kill_grace,
                 _ => continue,
             };
             *slot = Duration::from_millis(ms);
@@ -242,6 +248,8 @@ pub struct Node<P> {
     hung: bool,
     /// Whether this Node was started linked to a running front (`STILLFAIL_MESH_FRONT`).
     linked_front: bool,
+    /// Sent SIGKILL as the one serving: by when its end must be seen, else it is let go (Times::kill_grace).
+    kill_by: Option<Instant>,
 }
 
 impl<P> Node<P> {
@@ -265,10 +273,10 @@ pub struct Lifecycle<O: Os> {
     current: Option<Node<O::Node>>,
     /// Starting for a handover: until when it may take to be ready, and whether it was given up (handoff-failed).
     next: Option<(Node<O::Node>, Instant, bool)>,
-    /// Told to hand over: until when it may take to exit.
-    retiring: Option<(Node<O::Node>, Instant)>,
-    /// Stopping: until when the Nodes may take to exit.
-    stopping: Option<Instant>,
+    /// Told to hand over: until when it may take to exit (killed: to be seen ended), and whether it was killed.
+    retiring: Option<(Node<O::Node>, Instant, bool)>,
+    /// Stopping: until when the Nodes may take to exit (killed: to be seen ended), and whether they were killed.
+    stopping: Option<(Instant, bool)>,
     restart_at: Option<Instant>,
     failures: u32,
     backoff_step: u32,
@@ -340,7 +348,7 @@ impl<O: Os> Lifecycle<O> {
     }
 
     fn node(process: O::Node, linked_front: bool) -> Node<O::Node> {
-        Node { process, ready: None, version: String::new(), served: vec![], take_by: None, taken: false, handed: false, given_up: false, heartbeats: false, heartbeat_at: None, hung: false, linked_front }
+        Node { process, ready: None, version: String::new(), served: vec![], take_by: None, taken: false, handed: false, given_up: false, heartbeats: false, heartbeat_at: None, hung: false, linked_front, kill_by: None }
     }
 
     /// The Node serving has taken over once it serves every entrance and the one before it is gone: station.json says
@@ -350,7 +358,8 @@ impl<O: Os> Lifecycle<O> {
             return;
         }
         let Some(node) = self.current.as_mut() else { return };
-        if node.taken || node.ready.is_none() || !node.serves_all() {
+        // (one being ended takes over nothing)
+        if node.taken || node.given_up || node.kill_by.is_some() || node.ready.is_none() || !node.serves_all() {
             return;
         }
         node.taken = true;
@@ -376,9 +385,11 @@ impl<O: Os> Lifecycle<O> {
             self.handoff_failed(&format!("the new station did not take over: {why}"));
             self.restart_floor = Some(self.os.now() + self.times.rollback);
         }
+        let by = self.os.now() + self.times.kill_grace;
         let Lifecycle { os, current, .. } = self;
         if let Some(node) = current.as_mut() {
             os.kill(&mut node.process);
+            node.kill_by = Some(by);
         }
     }
 
@@ -405,7 +416,7 @@ impl<O: Os> Lifecycle<O> {
         }
         let now = self.os.now();
         let linked_front = self.os.has_front();
-        self.current = Some(Node { process, ready: Some(now), version, served, take_by: None, taken: true, handed: false, given_up: false, heartbeats, heartbeat_at: heartbeats.then_some(now), hung: false, linked_front });
+        self.current = Some(Node { process, ready: Some(now), version, served, take_by: None, taken: true, handed: false, given_up: false, heartbeats, heartbeat_at: heartbeats.then_some(now), hung: false, linked_front, kill_by: None });
     }
 
     /// Marks that `resume()` ended the adopted Node's old front without starting a replacement, so if the subsequent
@@ -747,7 +758,7 @@ impl<O: Os> Lifecycle<O> {
             Some(old) => {
                 log::info(&format!("handing over from Node {} to Node {}", old.process.pid(), self.current.as_ref().map_or(0, |n| n.process.pid())));
                 old.process.tell("handover");
-                self.retiring = Some((old, self.os.now() + self.times.exit));
+                self.retiring = Some((old, self.os.now() + self.times.exit, false));
             }
             // The old one had crashed meanwhile: nothing to wait for.
             None => self.check_taken(),
@@ -978,7 +989,7 @@ impl<O: Os> Lifecycle<O> {
             return;
         }
         self.restart_at = None;
-        self.stopping = Some(self.os.now() + self.times.stop);
+        self.stopping = Some((self.os.now() + self.times.stop, false));
         if let Some(node) = &self.current {
             node.process.tell("stop");
         }
@@ -1079,15 +1090,29 @@ impl<O: Os> Lifecycle<O> {
     /// What is due by now: a handover given up, a Node killed, a restart, the parent gone.
     pub fn tick(&mut self) {
         let now = self.os.now();
+        let grace = self.times.kill_grace;
         if let Some((node, by, given_up)) = &mut self.next
-            && !*given_up
             && now >= *by
         {
-            *given_up = true;
-            let pid = node.process.pid();
-            self.os.kill(&mut node.process);
-            let why = format!("the new station (pid {pid}) was not ready within {} s", self.times.ready.as_secs_f32());
-            self.handoff_failed(&why);
+            if !*given_up {
+                *given_up = true;
+                *by = now + grace;
+                let pid = node.process.pid();
+                self.os.kill(&mut node.process);
+                let why = format!("the new station (pid {pid}) was not ready within {} s", self.times.ready.as_secs_f32());
+                self.handoff_failed(&why);
+            } else {
+                // Killed, and its end not seen: stuck in the kernel (`D`). Let go, as one that ended.
+                let (node, _, _) = self.next.take().unwrap();
+                log::error(&format!("Node {} (starting beside) is still alive {} s after SIGKILL; abandoning handover slot", node.process.pid(), grace.as_secs_f32()));
+                drop(node);
+                if self.front_gone && self.stopping.is_none() && self.current.is_some() {
+                    self.schedule_front_gone_backoff();
+                }
+                if self.current.is_none() && self.stopping.is_none() && self.restart_at.is_none() {
+                    self.schedule_restart();
+                }
+            }
         }
         if self.stopping.is_none()
             && let Some(by) = self.current.as_ref().and_then(|n| n.take_by)
@@ -1095,25 +1120,81 @@ impl<O: Os> Lifecycle<O> {
         {
             self.take_failed(&format!("not within {} s", self.times.take.as_secs_f32()));
         }
-        if let Some((node, by)) = &mut self.retiring
+        if self.stopping.is_none() && self.current.as_ref().and_then(|n| n.kill_by).is_some_and(|by| now >= by) {
+            // Killed (hung, or not taking over), and its end not seen: let go, and one started in its place.
+            let node = self.current.take().unwrap();
+            self.reroute(&node.served);
+            log::error(&format!("Node {} is still alive {} s after SIGKILL; abandoning it and starting another", node.process.pid(), grace.as_secs_f32()));
+            self.crashed(node, "did not exit after SIGKILL");
+        }
+        if let Some((node, by, killed)) = &mut self.retiring
             && now >= *by
         {
-            log::warn(&format!("Node {} did not exit within {} s of handing over; killed", node.process.pid(), self.times.exit.as_secs_f32()));
-            *by = now + Duration::from_secs(3600);
-            self.os.kill(&mut node.process);
-            let fields = serde_json::json!({ "pid": node.process.pid(), "version": node.version, "exitTimeoutMs": self.times.exit.as_millis() as u64 });
-            self.record("retiring_killed", fields, false);
+            if !*killed {
+                log::warn(&format!("Node {} did not exit within {} s of handing over; killed", node.process.pid(), self.times.exit.as_secs_f32()));
+                *killed = true;
+                *by = now + grace;
+                self.os.kill(&mut node.process);
+                let fields = serde_json::json!({ "pid": node.process.pid(), "version": node.version, "exitTimeoutMs": self.times.exit.as_millis() as u64 });
+                self.record("retiring_killed", fields, false);
+            } else {
+                // Killed, and its end not seen (2026-11-29: one in the kernel's `D` state held the Node after it from
+                // taking over, which was ended every 90 s, and then the launcher's exit): let go, so the station goes on.
+                let (node, _, _) = self.retiring.take().unwrap();
+                let pid = node.process.pid();
+                let diag = self.os.diagnose_hung(&node.process);
+                let mut summary = String::new();
+                if let Some(state) = diag.get("procState").and_then(Value::as_str) {
+                    summary.push_str(&format!(" (state={state}"));
+                    if let Some(wchan) = diag.get("wchan").and_then(Value::as_str) {
+                        summary.push_str(&format!(" wchan={wchan}"));
+                    }
+                    summary.push(')');
+                }
+                log::error(&format!("Node {pid} is still alive {} s after SIGKILL{summary}; abandoning retiring slot so the station can go on", grace.as_secs_f32()));
+                let mut fields = serde_json::json!({ "pid": pid, "version": node.version, "exitTimeoutMs": self.times.exit.as_millis() as u64 });
+                if let Some(obj) = fields.as_object_mut() {
+                    obj.extend(diag);
+                }
+                self.record("retiring_abandoned", fields, false);
+                drop(node);
+                self.check_taken();
+            }
         }
-        if let Some(by) = self.stopping
+        if let Some((by, killed)) = self.stopping
             && now >= by
         {
-            let stop = self.times.stop.as_secs_f32();
-            let Lifecycle { os, current, next, retiring, .. } = self;
-            for node in [current.as_mut(), next.as_mut().map(|n| &mut n.0), retiring.as_mut().map(|n| &mut n.0)].into_iter().flatten() {
-                log::warn(&format!("Node {} did not stop within {stop} s; killed", node.process.pid()));
-                os.kill(&mut node.process);
+            if !killed {
+                let stop = self.times.stop.as_secs_f32();
+                let Lifecycle { os, current, next, retiring, .. } = self;
+                if let Some(node) = current.as_mut().filter(|n| n.kill_by.is_none()) {
+                    log::warn(&format!("Node {} did not stop within {stop} s; killed", node.process.pid()));
+                    os.kill(&mut node.process);
+                    node.kill_by = Some(now + grace);
+                }
+                if let Some((node, by, given_up)) = next.as_mut().filter(|n| !n.2) {
+                    log::warn(&format!("Node {} did not stop within {stop} s; killed", node.process.pid()));
+                    os.kill(&mut node.process);
+                    *given_up = true;
+                    *by = now + grace;
+                }
+                if let Some((node, by, killed)) = retiring.as_mut().filter(|n| !n.2) {
+                    log::warn(&format!("Node {} did not stop within {stop} s; killed", node.process.pid()));
+                    os.kill(&mut node.process);
+                    *killed = true;
+                    *by = now + grace;
+                }
+                self.stopping = Some((now + grace, true));
+            } else if self.running() {
+                let pids: Vec<String> = self.processes_mut().into_iter().map(|(_, n)| n.pid().to_string()).collect();
+                log::error(&format!("Node {} still alive {} s after SIGKILL; abandoning them so the launcher can exit", pids.join(", "), grace.as_secs_f32()));
+                if let Some(node) = self.current.take() {
+                    self.reroute(&node.served);
+                }
+                self.next = None;
+                self.retiring = None;
+                self.stopping = Some((now + Duration::from_secs(3600), true));
             }
-            self.stopping = Some(now + Duration::from_secs(3600));
         }
         if self.restart_at.is_some_and(|at| now >= at) && self.stopping.is_none() {
             self.start();
@@ -1168,6 +1249,7 @@ impl<O: Os> Lifecycle<O> {
             let Lifecycle { os, current, .. } = self;
             if let Some(node) = current.as_mut() {
                 os.kill(&mut node.process);
+                node.kill_by = Some(now + grace);
             }
         }
         if self.front_retry_due().is_some_and(|at| now >= at) {
@@ -1236,10 +1318,11 @@ impl<O: Os> Lifecycle<O> {
     /// When something is due next (what tick does).
     pub fn next_due(&self) -> Option<Instant> {
         [
-            self.next.as_ref().filter(|n| !n.2).map(|n| n.1),
+            self.next.as_ref().map(|n| n.1),
             self.retiring.as_ref().map(|n| n.1),
             self.current.as_ref().and_then(|n| n.take_by).filter(|_| self.stopping.is_none()),
-            self.stopping,
+            self.current.as_ref().and_then(|n| n.kill_by).filter(|_| self.stopping.is_none()),
+            self.stopping.filter(|_| self.running()).map(|(by, _)| by),
             self.restart_at,
             self.drained_at.map(|at| at + self.times.drained),
             self.parent_at,
@@ -1432,7 +1515,7 @@ mod tests {
         let run = data.join("run");
         std::fs::create_dir_all(&run).unwrap();
         let fake = Fake { dir: data, now: Instant::now(), pid: 100, told: vec![], killed: vec![], parent_gone: false, routes: vec![], renewed: vec![], takes_place: false, renew_ends_front: false, front: false, front_starts: vec![], started_fronts: 0, probed: vec![], front_killed: 0, restarted_fronts: 0, front_switch: FrontSwitch::NoChange, front_switches: 0, reconcile_front: FrontSwitch::NoChange, reconcile_calls: 0, fail_spawns: 0, spawn_attempts: 0, installers: vec![], hung_diag: serde_json::Map::new(), diagnosed_before_kill: vec![] };
-        let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30) };
+        let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10) };
         let mut station = Lifecycle::new(fake, times, run, with_parent);
         station.start();
         station
@@ -2065,8 +2148,8 @@ mod tests {
         station.pass(MS);
         assert_eq!(station.os.killed, [node]);
         assert!(station.told(node).is_empty(), "not asked anything");
-        // Killed once, however long its end takes to be seen.
-        station.pass(s(3600));
+        // Killed once; its end seen within kill_grace.
+        station.pass(s(10) - MS);
         assert_eq!(station.os.killed, [node]);
         station.ended(node, KILLED);
         // Started again as after a crash of one that served: no handover's failure, the first backoff.
@@ -2733,5 +2816,176 @@ mod tests {
         assert!(!station.front_gone);
         station.pass(s(10));
         assert_eq!(station.last(), direct2);
+    }
+
+    #[test]
+    fn unkillable_retiring_node_is_abandoned_after_kill_grace_and_new_node_takes_over() {
+        // 2026-11-29: the Node handing over stuck in the kernel (`D`), SIGKILL or not; the new one, healthy, was never let
+        // take over and was ended every 90 s, and then the launcher never exited.
+        let mut station = station("unkillableretiring", false);
+        station.os.hung_diag.insert("procState".into(), "D".into());
+        station.os.hung_diag.insert("wchan".into(), "io_schedule".into());
+        let old = station.last();
+        station.up(Slot::Current, "0.1.11902", 5000);
+        station.start_next();
+        let new = station.last();
+        station.said(Slot::Next, ready("0.1.12183"));
+        assert_eq!(station.told(old), ["handover"]);
+        station.serves(Slot::Current, 6000);
+        assert_eq!(station.station_json()["version"], "0.1.11902", "not taken over while the old one is there");
+        station.pass(s(30));
+        assert_eq!(station.os.killed, [old]);
+        assert_eq!(station.events().pop().unwrap()["kind"], "retiring_killed");
+        assert!(!station.current.as_ref().unwrap().taken);
+        // Its end not seen within kill_grace: let go, and the new one takes over at once.
+        station.pass(s(10) - MS);
+        assert!(station.retiring.is_some());
+        assert_eq!(station.next_due(), Some(station.os.now + MS), "woken for it");
+        station.pass(MS);
+        assert!(station.retiring.is_none());
+        let e = station.events().pop().unwrap();
+        assert_eq!((e["kind"].as_str(), e["level"].as_str(), e["pid"].as_u64(), e["version"].as_str(), e["exitTimeoutMs"].as_u64()), (Some("retiring_abandoned"), Some("warn"), Some(old as u64), Some("0.1.11902"), Some(30_000)));
+        assert_eq!((e["procState"].as_str(), e["wchan"].as_str()), (Some("D"), Some("io_schedule")));
+        assert_eq!(station.serving(), new);
+        assert!(station.current.as_ref().unwrap().taken);
+        assert_eq!(station.station_json()["version"], "0.1.12183");
+        // Never ended for not taking over.
+        station.pass(s(90));
+        station.pass(s(90));
+        assert_eq!(station.os.killed, [old]);
+        assert!(station.file("handoff-failed").is_none());
+        assert_eq!(station.serving(), new);
+        // Its end seen late is no Node's.
+        station.ended(old, KILLED);
+        assert_eq!(station.serving(), new);
+        assert!(station.restart_at.is_none() && station.stopping.is_none());
+        assert_eq!(station.events().len(), 2, "no crash");
+        // A later handover works.
+        station.start_next();
+        let again = station.last();
+        assert_ne!(again, new);
+        station.said(Slot::Next, ready("0.1.12200"));
+        assert_eq!(station.told(new), ["handover"]);
+        station.ended(new, EXITED_0);
+        station.serves(Slot::Current, 7000);
+        assert_eq!(station.station_json()["version"], "0.1.12200");
+    }
+
+    #[test]
+    fn unkillable_next_node_is_abandoned_after_kill_grace() {
+        let mut station = station("unkillablenext", false);
+        let old = station.last();
+        station.said(Slot::Current, heartbeat());
+        station.up(Slot::Current, "0.1.0", 5000);
+        station.start_next();
+        let new = station.last();
+        station.pass(s(60));
+        assert_eq!(station.os.killed, [new]);
+        assert!(station.file("handoff-failed").unwrap().contains("not ready"));
+        // Still there: the handover is under way, the one serving not held to its word.
+        station.start_next();
+        assert_eq!(station.last(), new);
+        assert!(station.heartbeat_by().is_none());
+        station.pass(s(10) - MS);
+        assert!(station.next.is_some());
+        assert_eq!(station.next_due(), Some(station.os.now + MS), "woken for it");
+        station.pass(MS);
+        assert!(station.next.is_none());
+        assert_eq!(station.serving(), old);
+        assert!(station.restart_at.is_none());
+        assert!(station.heartbeat_by().is_some(), "held to its word again");
+        // Its end seen late is no Node's, and no failed handover again.
+        std::fs::remove_file(station.run.join("handoff-failed")).unwrap();
+        station.ended(new, KILLED);
+        assert!(station.file("handoff-failed").is_none());
+        assert_eq!(station.serving(), old);
+        // Another handover starts at once.
+        station.said(Slot::Current, heartbeat());
+        station.start_next();
+        let again = station.last();
+        assert_ne!(again, new);
+        station.said(Slot::Next, ready("0.2.0"));
+        assert_eq!(station.told(old), ["handover"]);
+        assert_eq!(station.serving(), again);
+        assert_eq!(station.os.killed, [new]);
+    }
+
+    #[test]
+    fn unkillable_hung_current_node_is_abandoned_and_replaced() {
+        let mut station = station("unkillablehung", false);
+        let node = station.last();
+        station.said(Slot::Current, heartbeat());
+        station.up(Slot::Current, "0.1.0", 5000);
+        station.pass(s(90));
+        assert_eq!(station.os.killed, [node]);
+        station.pass(s(10) - MS);
+        assert_eq!(station.serving(), node);
+        assert_eq!(station.next_due(), Some(station.os.now + MS), "woken for it");
+        station.pass(MS);
+        assert!(station.current.is_none());
+        let kinds: Vec<String> = station.events().iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect();
+        assert_eq!(kinds, ["node_hung_killed"], "recorded once, as hung");
+        assert_eq!(routes(&mut station).last(), Some(&to("mcp", None)), "its entrances wait for the next one");
+        // Started again after the first backoff, as after a crash of one that served.
+        station.pass(s(1));
+        let again = station.last();
+        assert_ne!(again, node);
+        station.said(Slot::Current, heartbeat());
+        station.up(Slot::Current, "0.1.0", 6000);
+        assert_eq!(station.serving(), again);
+        // Its end seen late is no Node's.
+        station.ended(node, KILLED);
+        assert_eq!(station.serving(), again);
+        assert_eq!(station.events().len(), 1);
+        assert_eq!(station.os.killed, [node]);
+        assert!(station.stopping.is_none());
+    }
+
+    #[test]
+    fn unkillable_node_during_stop_is_abandoned_so_launcher_exits() {
+        let mut stopping = station("unkillablestop", false);
+        let node = stopping.last();
+        stopping.up(Slot::Current, "0.1.0", 5000);
+        stopping.stop();
+        stopping.pass(s(30));
+        assert_eq!(stopping.os.killed, [node]);
+        assert_eq!(stopping.finished(), None);
+        stopping.pass(s(10) - MS);
+        assert_eq!(stopping.finished(), None);
+        assert_eq!(stopping.next_due(), Some(stopping.os.now + MS), "woken for it");
+        stopping.pass(MS);
+        assert!(!stopping.running());
+        assert_eq!(stopping.finished(), Some(0));
+        stopping.ended(node, KILLED);
+        assert_eq!(stopping.finished(), Some(0));
+        assert_eq!(stopping.os.killed, [node], "killed once");
+
+        // A stop during a handover whose old Node was killed already: each killed once, all let go.
+        let mut handing = station("unkillablestophandover", false);
+        let old = handing.last();
+        handing.up(Slot::Current, "0.1.0", 5000);
+        handing.start_next();
+        let new = handing.last();
+        handing.said(Slot::Next, ready("0.2.0"));
+        handing.pass(s(20));
+        handing.stop();
+        handing.pass(s(10));
+        assert_eq!(handing.os.killed, [old]);
+        handing.pass(s(20));
+        assert_eq!(handing.os.killed, [old, new]);
+        assert_eq!(handing.finished(), None);
+        handing.pass(s(10));
+        assert_eq!(handing.finished(), Some(0));
+        assert_eq!(handing.os.killed, [old, new]);
+
+        // One let go that never took over is a start that failed: the last of START_FAILURES, the launcher exits with 1.
+        let mut giving_up = station("unkillablegiveup", false);
+        giving_up.failures = START_FAILURES - 1;
+        giving_up.said(Slot::Current, ready("0.1.0"));
+        giving_up.pass(s(90));
+        assert_eq!(giving_up.os.killed, [giving_up.last()]);
+        giving_up.pass(s(10));
+        assert!(!giving_up.running());
+        assert_eq!(giving_up.finished(), Some(1));
     }
 }

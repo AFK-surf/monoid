@@ -673,13 +673,15 @@ pub fn build_bind_alpns_json() -> base_codec::Json {
   base_codec::json_arr(arr)
 }
 
-/// Build `front` `connect` arguments with explicit ALPN (`PEER_ALPN` or `PEER_BYTES_ALPN`).
+/// Build `front` `connect` arguments with an explicit primary ALPN (`PEER_ALPN` or `PEER_BYTES_ALPN`)
+/// and optional fallback ALPN list (`additional`, defaulting to `[]`).
 pub fn build_front_connect_args_with_alpn(
   peer : String,
   relays : Array[String],
   disabled_relays : Array[String],
   ips : Array[String],
   alpn : String,
+  additional : Array[String] = [],
 ) -> Array[(String, base_codec::Json)] {
   let relays_j : Array[base_codec::Json] = []
   for i in 0..<relays.length() {
@@ -701,10 +703,14 @@ pub fn build_front_connect_args_with_alpn(
     }
     addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
   }
+  let add_arr : Array[base_codec::Json] = []
+  for i in 0..<additional.length() {
+    add_arr.push(base_codec::json_str(base_codec::hex_encode(additional[i].to_bytes())))
+  }
   [
     ("addr", base_codec::json_obj(addr_fields)),
     ("alpn", base_codec::json_str(base_codec::hex_encode(alpn.to_bytes()))),
-    ("additional", base_codec::json_arr([])),
+    ("additional", base_codec::json_arr(add_arr)),
   ]
 }
 

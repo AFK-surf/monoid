@@ -590,8 +590,8 @@ test "Track P R4: a tap shows or hides the bars and the ways beside at once, no 
   td.move_to(cx, cy)
   td.draw()
   assert_true(vd.bars_shown(), msg="desktop: bars shown before click")
-  let bar_seen = fn() { td.glyphs_seen().iter().any(fn(g) { g.1 < 40.0 }) }
-  assert_true(bar_seen(), msg="desktop: the bar's words seen before click")
+  let bar_seen = fn() { !td.locate("icon:download").is_empty() }
+  assert_true(bar_seen(), msg="desktop: the bar's tools drawn before click")
   td.tap(cx, cy)
   td.draw()
   assert_true(!vd.bars_shown(), msg="desktop: click hides bars at once")
@@ -632,4 +632,101 @@ test "Track P R4: a click on a bar's button sets no focus lock: a click on the p
   t.tap(rx + rw / 2.0, ry + rh / 2.0)
   t.draw()
   assert_true(!v.bars_shown(), msg="a click on the picture hides the bars")
+}
+
+///|
+test "viewer bar redesign: wide image hides center title pill, shows compact counter beside back for multi-image, and exposes anchored file info popover" {
+  // 1. Single image: no title or meta drawn in the top bar, center stays unobstructed, screen reader still gets filename
+  let (t, v) = open_settled_desk_image("image")
+  assert_true(t.find(v.file.name) is None, msg="single image bar must not draw filename in top bar")
+  assert_true(t.query(Image, label=v.file.name) is Some(_), msg="single image stage keeps accessible filename for screen readers")
+  let info_label = @sf.t("web-main.preview.info")
+  let info_btn = t.get(Button, label=info_label)
+  assert_eq(t.audit(), [])
+
+  // Clicking ⓘ opens the anchored file-info popover with full filename, dimensions, size, format, and copyable path, locking bars
+  let (ix, iy, iw, ih) = info_btn.rect
+  t.tap(ix + iw / 2.0, iy + ih / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(v.bars_locked() && v.bars_shown(), msg="open file-info popover locks top bars")
+  assert_true(t.find(info_label) is Some(_), msg="popover shows fixed title 文件信息")
+  assert_true(t.find(v.file.name) is Some(_), msg="popover shows full filename")
+  assert_true(t.find("600 × 400") is Some(_), msg="popover shows image dimensions")
+  assert_true(t.find("PNG") is Some(_), msg="popover shows uppercase format")
+  assert_true(t.find(v.file.path) is Some(_), msg="popover shows file path")
+  assert_eq(t.audit(), [])
+
+  // Clicking the path row copies path to clipboard
+  let copy_path_btn = t.get(Button, label=@sf.t("web-main.preview.copyPath"))
+  let (px, py, pw, ph) = copy_path_btn.rect
+  t.tap(px + pw / 2.0, py + ph / 2.0)
+  t.draw()
+  assert_eq(t.clipboard(), v.file.path)
+
+  // Esc dismisses the popover and releases the bar lock (without closing the viewer)
+  t.key(@ui.key_escape)
+  t.run_for(@ui.move_most_ms)
+  assert_true(viewer.get() is Some(_), msg="Esc closes file-info popover without closing the viewer")
+  assert_true(t.find(v.file.name) is None, msg="Esc closes file-info popover")
+  assert_true(!v.bars_locked(), msg="closing file-info popover releases bar lock")
+
+  // Re-opening ⓘ and clicking ⓘ a second time closes only the info popover cleanly
+  let info_btn2 = t.get(Button, label=info_label)
+  let (i2x, i2y, i2w, i2h) = info_btn2.rect
+  t.tap(i2x + i2w / 2.0, i2y + i2h / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(v.bars_locked() && t.find(v.file.name) is Some(_), msg="second open shows popover")
+  t.tap(i2x + i2w / 2.0, i2y + i2h / 2.0)
+  t.move_to(640.0, 400.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(viewer.get() is Some(_), msg="toggling ⓘ off keeps viewer open")
+  assert_true(t.find(v.file.name) is None && t.find(info_label) is None, msg="toggling ⓘ off closes popover")
+  assert_true(!v.bars_locked(), msg="toggling ⓘ off unlocks bars once pointer leaves top bar")
+
+  // Programmatic close_now() while file-info popover is open closes the popover cleanly with no dangling overlay
+  t.tap(i2x + i2w / 2.0, i2y + i2h / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(v.file.name) is Some(_), msg="popover open before close_now")
+  @ui.view_tree().unwrap().event(t.time(), fn() { @sfbase.close_now() })
+  t.run_for(@ui.move_most_ms)
+  assert_true(viewer.get() is None && t.find(v.file.name) is None && t.find(info_label) is None, msg="close_now dismisses dangling file-info popover")
+
+  // 2. Multi-image ("step"): bar shows compact counter beside back button, never puts filename in center, and stepping auto-closes file-info popover
+  let (tl, vl) = open_settled_desk_image("step")
+  assert_true(tl.find(vl.file.name) is None, msg="multi-image bar hides long filename from top bar")
+  let place = @sfbase.vf_place(vl, preview_src.val.unwrap())
+  assert_true(place != "", msg="multi-image fixture has non-empty place counter")
+  let (cx, _, cw, _) = tl.rect_of(place).unwrap()
+  let back_rect = tl.get(Button, label=vl.desk_back(preview_src.val.unwrap())).rect
+  assert_true(
+    cx > back_rect.0 + back_rect.2 && cx + cw < 420.0,
+    msg="counter pill sits compactly beside back button with center open: counter=(\{cx},\{cw}) back=\{Repr(back_rect)}",
+  )
+  // Opening ⓘ then stepping to the adjacent image via v.go auto-closes the old viewer's popover
+  let info_l = tl.get(Button, label=info_label).rect
+  tl.tap(info_l.0 + info_l.2 / 2.0, info_l.1 + info_l.3 / 2.0)
+  tl.move_to(640.0, 400.0)
+  tl.run_for(@ui.move_most_ms)
+  let info_panel_serial = @sf.last_presented()
+  assert_true(vl.bars_locked() && tl.find(vl.file.name) is Some(_) && @sf.presented_open_of(info_panel_serial), msg="multi-image popover opens")
+  @ui.view_tree().unwrap().event(tl.time(), fn() { vl.go(@ui.current(), preview_src.val.unwrap(), 1, 0.0) })
+  tl.run_for(@ui.move_most_ms)
+  let vl2 = viewer.get().unwrap()
+  assert_true(vl2.serial != vl.serial, msg="stepping moved to next image viewer")
+  assert_true(!@sf.presented_open_of(info_panel_serial) && tl.find(vl.file.name) is None && tl.find(info_label) is None, msg="stepping auto-closes previous image's file-info popover")
+  assert_true(!vl2.bars_locked(), msg="new image viewer does not inherit stale info popover lock")
+  assert_eq(tl.audit(), [])
+
+  // 3. Non-image code viewer: left-aligned frameless title beside back button + ⓘ file-info popover
+  let tc = preview_tester("code", w=1280.0, platform=0)
+  tc.run_for(@ui.move_most_ms)
+  let vc = viewer.get().unwrap()
+  let back_c = tc.get(Button, label=vc.desk_back(preview_src.val.unwrap())).rect
+  let (tx, _, _, _) = tc.rect_of("list.ts").unwrap()
+  assert_true(
+    tx > back_c.0 + back_c.2 && tx < back_c.0 + back_c.2 + 40.0,
+    msg="code viewer title sits left-aligned beside back button: tx=\{tx} back=\{Repr(back_c)}",
+  )
+  assert_true(tc.query(Button, label=info_label) is Some(_), msg="code viewer exposes 文件信息 button")
+  assert_eq(tc.audit(), [])
 }

@@ -73,6 +73,34 @@ export type SpendPaused = { paused: "session_cap"; profile: string; profileId: s
 /// Returned by `spend` when a billed-per-use API key hit a 402/credits error that may be transient (retry same key first).
 export type SpendRetry = { retry: number; credit: true };
 
+/// Active overage-credit state of a session's current subscription profile, for posting a one-time notice per overage window.
+export type OverageNoticeInfo = {
+  profileId: string;
+  profileName: string;
+  accountKey: string;
+  sameAccountIds: string[];
+  epochKey: string;
+  sinceMs: number;
+  credits: { unlimited: boolean; balance: string | null };
+};
+
+export function formatCreditsDecimal(text: string): string {
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(text.trim());
+  if (!m) return text.trim();
+  const whole = m[2]!.replace(/^0+(?=\d)/, "").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const fraction = (m[3] ?? "").slice(0, 2).replace(/0+$/, "");
+  const sign = m[1] && (whole !== "0" || fraction) ? "-" : "";
+  return `${sign}${whole}${fraction ? `.${fraction}` : ""}`;
+}
+
+export function formatOverageCreditsNotice(lang: Lang, profileName: string, credits: { unlimited: boolean; balance: string | null }): string {
+  if (credits.unlimited) return tr(lang, "station.notice.overageCreditsUnlimited", { profile: profileName });
+  const raw = credits.balance?.trim() ?? "0";
+  const cuMatch = /^(-?\d+(?:\.\d+)?)\s*CU$/i.exec(raw);
+  const creditsText = cuMatch ? `${formatCreditsDecimal(cuMatch[1]!)} CU` : tr(lang, "station.notice.creditsBalance", { balance: formatCreditsDecimal(raw) });
+  return tr(lang, "station.notice.overageCredits", { profile: profileName, credits: creditsText });
+}
+
 const withSpelling = (p: Profile): RunOn => ({ ...p, spelling: (model: string) => spelling(p, model) });
 
 export type AccountsDeps = {
@@ -950,6 +978,50 @@ export class Accounts {
   /// left to the station, on one it could move to, another runtime's too.
   goesOnWith(row: SessionRow, id: string): boolean {
     return this.sameAccount(id, row.profile) || [...this.others(row), ...this.acrossOthers(row)].some((p) => this.sameAccount(id, p.id));
+  }
+
+  /// Whether `id`'s base windows are currently within their included allowance (`usedPercent < 100`).
+  isWithinWindows(id: string): boolean {
+    const quota = this.healthOf(id).quota;
+    return quota?.state === "ok" && withinWindows(quota, this.deps.clock.currentTimeMillisUnsafe());
+  }
+
+  /// Active overage-credit state for session `keyOrRow` when its subscription profile has full window(s) and usable credits.
+  overageNoticeOf(keyOrRow: string | SessionRow | null | undefined): OverageNoticeInfo | null {
+    const row = typeof keyOrRow === "string" ? this.deps.store.getSession(keyOrRow) : keyOrRow;
+    if (!row || !row.profile) return null;
+    const config = this.deps.config();
+    const profile = config.profiles.find((p) => p.id === row.profile);
+    if (!profile || billedPerUse(profile)) return null;
+    const now = this.deps.clock.currentTimeMillisUnsafe();
+    const health = this.healthFor(profile.id, row.model);
+    if (!usable(health, now) || withinWindows(health.quota, now) || !overageCredits(health.quota)) return null;
+    const quota = health.quota;
+    const full = windowsOf(quota).filter((w) => Number(w?.usedPercent) >= 100 && !(typeof w?.resetsAt === "number" && w.resetsAt <= now));
+    if (full.length === 0) return null;
+    const resets = full.map((w) => (typeof w?.resetsAt === "number" ? String(Math.trunc(w.resetsAt)) : `${w?.label ?? "w"}:none`)).sort();
+    const starts = full.map((w) =>
+      typeof w?.resetsAt === "number" && typeof w?.minutes === "number" && w.minutes > 0
+        ? Math.min(now, Math.max(0, Math.trunc(w.resetsAt - w.minutes * 60_000)))
+        : Math.max(0, now - 24 * 60 * 60_000),
+    );
+    const sinceMs = Math.max(...starts);
+    const acctKey = this.accountKey(profile.id, health);
+    const sameAccountIds = config.profiles.filter((p) => this.accountKey(p.id) === acctKey).map((p) => p.id);
+    if (!sameAccountIds.includes(profile.id)) sameAccountIds.push(profile.id);
+    const c = quota?.credits;
+    return {
+      profileId: profile.id,
+      profileName: profile.name || profile.id,
+      accountKey: acctKey,
+      sameAccountIds,
+      epochKey: resets.join(","),
+      sinceMs,
+      credits: {
+        unlimited: c?.unlimited === true,
+        balance: typeof c?.balance === "string" ? c.balance : typeof c?.balance === "number" ? String(c.balance) : null,
+      },
+    };
   }
 
   /// The reasoning levels every eligible account that has said offers for a model (a pinned account or chosen subset may

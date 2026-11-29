@@ -807,11 +807,11 @@ test "w17e3a-failed-detail-normalization: runner start/socket failures become re
     ("auth: token expired", false),
     ("quota: limit reached", false),
     ("refused: live policy revoked or drifted before prompt", false),
-    ("blocked: safety", false),
-    ("denied: forbidden", false),
-    ("rate_limit: 429", false),
+    ("blocked: safety", true),
+    ("denied: forbidden", true),
+    ("rate_limit: 429", true),
     ("overloaded: 529", false),
-    ("context: too long", false),
+    ("context: too long", true),
   ]
   for i in 0..<preserved.length() {
     let (d, want_retryable) = preserved[i]

@@ -125,9 +125,22 @@ fn file_link_card(
 }
 
 ///|
+/// Display title extracted from a chat link's visible text: strips a leading `@` and ignores bare URLs.
+fn chat_link_label(words : String) -> String {
+  let s = words.trim().to_owned()
+  let clean = if s.has_prefix("@") { s.exact_view(start=1).trim().to_owned() } else { s }
+  if clean == "" || clean.has_prefix("http://") || clean.has_prefix("https://") {
+    ""
+  } else {
+    clean
+  }
+}
+
+///|
 /// A chat's card (chat_peek's) of link `l` to `href`, read in a chat of station `here` (`linked`, the chat as its
 /// message says it): the chat it names asked of the core as the pointer comes onto it, and its whole row held from
-/// then where it is of this workspace.
+/// then where it is of this workspace. `chatPeek` is held only once the hover card opens (`chat_card_node`) so sweeping
+/// the pointer across links never triggers an on-demand network burst.
 fn chat_link_card(l : @sf.LinkOf, src : Source, here : String, href : String, linked : LinkedChat?) -> @sf.LinkCard {
   peek_cards.val = peek_cards.val + 1
   let scope = "chat-peek-node/" + peek_cards.val.to_string()
@@ -150,5 +163,10 @@ fn chat_link_card(l : @sf.LinkOf, src : Source, here : String, href : String, li
   )
   l.node.reacts(l.reading, at_start=false, fn(on) { if !on { @sfbase.let_go(src, scope) } })
   l.node.owns(fn() { @sfbase.let_go(src, scope) }) |> ignore
-  { tile: false, body: fn(b) { chat_card_node(b, src, scope, here, fn() { href }, fn() { linked }) } }
+  {
+    tile: false,
+    body: fn(b) {
+      chat_card_node(b, src, scope, here, fn() { href }, fn() { linked }, link_label=fn() { chat_link_label((l.words)()) })
+    },
+  }
 }

@@ -2181,8 +2181,8 @@ void mb_host_back_enabled(int32_t on) { back_on = on; }
 static void (*state_cb)(int32_t);
 static void tell_state(void) {
   UIApplicationState a = UIApplication.sharedApplication.applicationState;
-  int shown = a != UIApplicationStateBackground;
-  int front = a == UIApplicationStateActive;
+  int shown = !app_in_background();
+  int front = shown && a == UIApplicationStateActive;
   if (shown) {
     mb_render_foreground();
     if (the_view.wantFrame) [the_view requestFrame];
