@@ -8,10 +8,10 @@
 // current, an edit is taken and told at once and written behind it (`updateSoon`), and what the system says changed is
 // read off the thread. `update` and the reads of an unwatched one stay synchronous for the command line and the
 // short-lived processes beside the station.
-import { type FSWatcher, mkdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
+import { type FSWatcher, mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { writePrivateSoon } from "./files.ts";
+import { renameSyncRetrying, writePrivateSoon } from "./files.ts";
 import { setStationLang } from "./i18n.ts";
 import { parseJsonText } from "./json-file.ts";
 
@@ -108,8 +108,13 @@ export class ConfigFile {
     const text = `${JSON.stringify(next, null, 2)}\n`;
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path.replace(/\.json$/, "")}.json.tmp-${process.pid}`;
-    writeFileSync(tmp, text, { mode: 0o600 }); // sync: the command line's edit; the station's is `updateSoon`
-    renameSync(tmp, this.path);
+    try {
+      writeFileSync(tmp, text, { mode: 0o600 }); // sync: the command line's edit; the station's is `updateSoon`
+      renameSyncRetrying(tmp, this.path);
+    } catch (error) {
+      try { rmSync(tmp, { force: true }); } catch {} // sync: remove the command line's failed config temp file
+      throw error;
+    }
     this.value = next;
     this.#lastWrittenText = text;
     this.#edits++;
