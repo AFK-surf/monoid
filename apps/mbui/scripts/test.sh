@@ -135,16 +135,21 @@ for t in $targets; do
     light="$light ${p#stillfail/}/$n.internal_test ${p#stillfail/}/$n.blackbox_test ${p#stillfail/}/$n.whitebox_test"
   done
   export MBC_LIGHT_TESTS="$light"
-  # (release/*: a whole app's program built alone keeps mbui's and the library's units at its own level (mbc's
-  # MBC_LIGHT_KEEP), which run in every frame of its tests, at -O0 2.5 times as long, 44243493008. Leave
-  # sfapp_pages_test and sfreplay/flows light: release/* runs them at the default rate alone (~44-86 s across 4 cores,
-  # well under 5 minutes even unoptimised), while cold-compiling ui_/stillfail_sfgraphic_ at -O2 on 4-core runners
-  # added ~60 s and pushed pages test build (46025875592) and replay build (46160393323) past their 234 s cuts;
-  # unchanged units still hit main's -O2 store via mbc's alt_argv.)
+  # (release/*: sfapp keeps mbui's and sfgraphic's units at -O1 via MBC_LIGHT_KEEP_OPT (unchanged units still hit
+  # main's -O2 store via alt_argv): at -O0 its app shards ran 2.5 times as long (44243493008), while cold-compiling
+  # ui_/stillfail_sfgraphic_ at -O2 pushed app build past its 233 s cut on release/2026-11-30 (46279845435). Leave
+  # sfapp_realsize, sfapp_pages_test and sfreplay/flows light: release/* runs them at the default rate alone (~44-126 s
+  # across 4 cores, well under 5 minutes even unoptimised), while cold-compiling ui_/stillfail_sfgraphic_ at -O2 on
+  # 4-core runners pushed pages test build (46025875592), replay build (46160393323) and realsize build (46279845435)
+  # past their 234-245 s cuts; unchanged units still hit main's -O2 store via mbc's alt_argv.)
   if [ "$release_light" = 1 ]; then
     case " $light " in
-      *" sfapp/sfapp.whitebox_test "*) [ "$pkgs" = "-p stillfail/sfapp" ] && export MBC_LIGHT_KEEP="ui_ stillfail_sfgraphic_" ;;
-      *" sfapp_realsize/sfapp_realsize.blackbox_test "*) [ -n "${REALSIZE_BUILD_OUT:-}" ] && export MBC_LIGHT_KEEP="ui_ stillfail_sfgraphic_" ;;
+      *" sfapp/sfapp.whitebox_test "*)
+        if [ "$pkgs" = "-p stillfail/sfapp" ]; then
+          export MBC_LIGHT_KEEP="ui_ stillfail_sfgraphic_"
+          export MBC_LIGHT_KEEP_OPT="-O1"
+        fi
+        ;;
     esac
   fi
   # A test's functions (its *_test.mbt's, *_wbtest.mbt's) in units of their own (mbc's test.<unit>), compiled at -O1 in
