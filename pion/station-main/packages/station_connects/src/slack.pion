@@ -1272,3 +1272,24 @@ pub fn SlackConnector::download_file(
   }
   Err("slack download: too many redirects")
 }
+
+/// Call any Slack Web API method using this connector's bot token.
+pub fn SlackConnector::call_api(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  method : String,
+  params : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  let url = trim_trailing_slash(self.base_url) + "/" + method
+  let body = base_codec::json_stringify(params).to_bytes()
+  let headers : Array[(String, String)] = [
+    ("authorization", "Bearer " + self.bot_token),
+    ("content-type", "application/json; charset=utf-8"),
+  ]
+  let resp = (transport.fetch)(HttpRequest::new("POST", url, headers, Some(body), 30000.to_int64()))
+  match parse_slack_api_response(method, resp) {
+    SlackApiOutcome::Ok(j) => Ok(j)
+    SlackApiOutcome::RateLimited(sec) => Err("slack " + method + ": rate_limited (retry after " + sec.to_string() + "s)")
+    SlackApiOutcome::ApiError(e) => Err(e)
+  }
+}

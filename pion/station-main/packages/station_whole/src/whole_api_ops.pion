@@ -552,7 +552,7 @@ pub fn WholeApiRuntimePort::production(
     set_thread_title: fn(tid : Int64, title : String) -> Unit {
       match whole_store.require_open() {
         Ok(st) => {
-          let _ = st.update_thread_metadata(tid, Some(title), None, None, None)
+          let _ = st.update_thread_metadata(tid, Some(title), None, None, None, manual_title=true)
         }
         Err(_) => ()
       }

@@ -410,7 +410,7 @@ test "whole_agents_mcp_token_lifecycle_wired_catalog_and_strict_state_validation
     "cross-site Origin -> 403",
   )
 
-  // Valid tools/list returns ONLY genuinely wired tools (no fake unwired tools like browser/slack_api).
+  // Valid tools/list returns ONLY genuinely wired tools (no fake unwired tools like browser).
   let ok_list = core.agents.handle_mcp_http_with_handlers(
     "POST",
     "/mcp",
@@ -422,16 +422,23 @@ test "whole_agents_mcp_token_lifecycle_wired_catalog_and_strict_state_validation
   )
   wc_assert(ok_list.status == 200, "valid tools/list must return 200")
   wc_assert(ok_list.body.contains("\"name\":\"chat_post\""), "wired chat_post must be listed")
+  wc_assert(ok_list.body.contains("\"name\":\"chat_leave\""), "wired chat_leave must be listed")
+  wc_assert(ok_list.body.contains("\"name\":\"skill_read\""), "wired skill_read must be listed")
+  wc_assert(ok_list.body.contains("\"name\":\"slack_api\""), "wired slack_api must be listed")
+  wc_assert(ok_list.body.contains("\"name\":\"feishu_api\""), "wired feishu_api must be listed")
   wc_assert(ok_list.body.contains("\"name\":\"project_manage\""), "wired project_manage must be listed")
   wc_assert(ok_list.body.contains("\"name\":\"secret_list\""), "wired secret_list must be listed")
   wc_assert(ok_list.body.contains("\"name\":\"secret_run\""), "wired secret_run must be listed")
   wc_assert(!ok_list.body.contains("\"name\":\"browser\""), "unwired browser tool must NOT be advertised")
-  wc_assert(!ok_list.body.contains("\"name\":\"slack_api\""), "unwired slack_api tool must NOT be advertised")
 
-  // Strict `parse_turn_declared` rejects invalid `kind`.
-  wc_assert(parse_turn_declared("all_done", base_codec::json_obj([])).is_ok(), "all_done valid")
-  wc_assert(parse_turn_declared("need_human", base_codec::json_obj([])).is_ok(), "need_human valid")
-  wc_assert(parse_turn_declared("waiting", base_codec::json_obj([])).is_ok(), "waiting valid")
+  // Strict `parse_turn_declared` validates required fields and rejects empty/generic values.
+  wc_assert(parse_turn_declared("all_done", base_codec::json_obj([("done", base_codec::json_str("merged to main abc12345 and verified"))])).is_ok(), "all_done valid")
+  wc_assert(parse_turn_declared("all_done", base_codec::json_obj([])).is_err(), "all_done without done must fail")
+  wc_assert(parse_turn_declared("all_done", base_codec::json_obj([("done", base_codec::json_str("做完了"))])).is_err(), "all_done with generic done must fail")
+  wc_assert(parse_turn_declared("need_human", base_codec::json_obj([("need", base_codec::json_str("please confirm merge"))])).is_ok(), "need_human valid")
+  wc_assert(parse_turn_declared("need_human", base_codec::json_obj([])).is_err(), "need_human without need must fail")
+  wc_assert(parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI run finishing"))])).is_ok(), "waiting valid")
+  wc_assert(parse_turn_declared("waiting", base_codec::json_obj([])).is_err(), "waiting without for must fail")
   wc_assert(parse_turn_declared("bogus_kind", base_codec::json_obj([])).is_err(), "bogus_kind must fail")
 
   // Revoke token -> subsequent request immediately returns 401.

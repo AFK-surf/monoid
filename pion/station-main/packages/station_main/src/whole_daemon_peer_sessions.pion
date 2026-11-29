@@ -1404,6 +1404,17 @@ pub fn handle_daemon_peer_sessions_rpc(
   }
   match station_whole::handle_whole_peer_sessions_rpc(st.core, peer, ws, method, req, bin_opt, v2_bytes, now_w, hooks=hooks) {
     station_whole::PeerSessionRpcOutcome::Ok(ans, opt_bin) => {
+      if method == "memory.put" {
+        let changed = match base_codec::json_get(ans, "changed") {
+          Some(base_codec::Json::Bool(true)) => true
+          _ => false
+        }
+        let word = match base_codec::json_get(ans, "word") {
+          Some(base_codec::Json::Str(w)) => w
+          _ => ""
+        }
+        st.memory_sync.on_inbound_memory_put(ws, peer, changed, word, host_shim::now_ms())
+      }
       pi_reply_ok(ctx, sid, ans, opt_bin, v2_bytes, is_front)
       return true
     }

@@ -544,14 +544,20 @@ pub fn Store::update_thread_metadata(
   project : Option[String],
   project_locked : Option[Bool],
   tags : Option[Array[String]],
+  manual_title : Bool = false,
 ) -> Result[Bool, sql_db::SqlError] {
   let tags_json = match tags {
     Some(arr) => Some(json_str_arr(arr))
     None => None
   }
+  let title_expr = if manual_title {
+    "COALESCE(?1, title)"
+  } else {
+    "CASE WHEN ?1 IS NOT NULL AND (title IS NULL OR trim(title) = '') THEN ?1 ELSE title END"
+  }
   with_write_tx(self.db, "st_update_thread_meta", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match t.run(
-      "UPDATE threads SET title = COALESCE(?1, title), project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags) WHERE id = ?5",
+      "UPDATE threads SET title = " + title_expr + ", project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags) WHERE id = ?5",
       [
         opt_str_to_json(title),
         opt_str_to_json(project),
@@ -564,6 +570,195 @@ pub fn Store::update_thread_metadata(
       Err(e) => Err(e)
     }
   })
+}
+
+/// Set an agent-proposed `auto_title` on `thread_id`. Never overwrites a manually set `threads.title`
+/// (returns `Ok(false)` if people already named this chat or the thread does not exist).
+pub fn Store::set_auto_title(
+  self : Store,
+  thread_id : Int64,
+  title : String,
+) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(self.db, "st_set_auto_title", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let row = match t.first(
+      "SELECT title, auto_title FROM threads WHERE id = ?1 LIMIT 1",
+      [sql_db::int64_to_json(thread_id)],
+    ) {
+      Ok(Some(r)) => r
+      Ok(None) => return Ok(false)
+      Err(e) => return Err(e)
+    }
+    match row_str_opt(row, "title") {
+      Some(manual) => if manual.trim().length() > 0 { return Ok(false) }
+      None => ()
+    }
+    let changed = match row_str_opt(row, "auto_title") {
+      Some(prev) => if prev == title { 0 } else { 1 }
+      None => 0
+    }
+    let last_n = match t.first(
+      "SELECT COALESCE(MAX(n), 0) AS n FROM entries WHERE thread = ?1",
+      [sql_db::int64_to_json(thread_id)],
+    ) {
+      Ok(Some(nr)) => row_i64(nr, "n")
+      Ok(None) => 0L
+      Err(e) => return Err(e)
+    }
+    match t.run(
+      "UPDATE threads SET auto_title = ?1, auto_title_n = ?2, auto_title_changes = auto_title_changes + ?3 WHERE id = ?4",
+      [
+        base_codec::json_str(title),
+        sql_db::int64_to_json(last_n),
+        base_codec::json_int(changed),
+        sql_db::int64_to_json(thread_id),
+      ],
+    ) {
+      Ok(n) => Ok(n > 0)
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Mark a session as having left a thread (`left_at = at_ms`), stopping inbound messages until mentioned again.
+pub fn Store::leave_thread(
+  self : Store,
+  thread_id : Int64,
+  session_key : String,
+  at_ms : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(self.db, "st_leave_thread", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    match t.run(
+      "UPDATE thread_sessions SET left_at = ?1 WHERE thread = ?2 AND session = ?3 AND left_at IS NULL",
+      [sql_db::int64_to_json(at_ms), sql_db::int64_to_json(thread_id), base_codec::json_str(session_key)],
+    ) {
+      Ok(n) => Ok(n > 0)
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Message `ts` values in `thread_id` before entry `before_n` that `session_key` has not yet been delivered.
+pub fn Store::pending_before(
+  self : Store,
+  session_key : String,
+  thread_id : Int64,
+  before_n : Int64,
+) -> Result[Array[String], sql_db::SqlError] {
+  match self.db.all(
+    "SELECT m.ts FROM deliveries d INDEXED BY deliveries_pending" +
+    " JOIN entries m ON m.thread = d.thread AND m.n = d.n AND m.kind = 'message'" +
+    " JOIN threads t ON t.id = d.thread" +
+    " JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session" +
+    " WHERE d.session = ?1 AND d.delivered_at IS NULL AND d.thread = ?2 AND d.n < ?3 ORDER BY d.rowid",
+    [base_codec::json_str(session_key), sql_db::int64_to_json(thread_id), sql_db::int64_to_json(before_n)],
+  ) {
+    Ok(rows) => {
+      let out : Array[String] = []
+      for i in 0..<rows.length() {
+        out.push(row_str(rows[i], "ts"))
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// Return the raw `card` JSON string on the message at `(thread_id, ts)`, if any.
+pub fn Store::card_at(
+  self : Store,
+  thread_id : Int64,
+  ts : String,
+) -> Result[Option[String], sql_db::SqlError] {
+  match self.db.first(
+    "SELECT card FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' AND card IS NOT NULL LIMIT 1",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(ts)],
+  ) {
+    Ok(Some(r)) => Ok(row_str_opt(r, "card"))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Withdraw one exact card posted by `agent` at `(thread_id, ts)` by inserting into `closed_cards`.
+/// SQLite triggers remove it from `pending_cards` / `pending_system_cards`.
+pub fn Store::withdraw_card(
+  self : Store,
+  agent : String,
+  thread_id : Int64,
+  ts : String,
+  at_ms : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(self.db, "st_withdraw_card", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let row = match t.first(
+      "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' AND author_kind = 'agent' AND author = ?3 AND (card IS NOT NULL OR options IS NOT NULL) LIMIT 1",
+      [sql_db::int64_to_json(thread_id), base_codec::json_str(ts), base_codec::json_str(agent)],
+    ) {
+      Ok(Some(r)) => r
+      Ok(None) => return Ok(false)
+      Err(e) => return Err(e)
+    }
+    let msg_n = row_i64(row, "n")
+    match t.run(
+      "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+      [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(msg_n), base_codec::json_str(agent), sql_db::int64_to_json(at_ms)],
+    ) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Whether `thread_id` currently has an open pending card (system card or conversational card).
+pub fn Store::has_pending_card(
+  self : Store,
+  thread_id : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  match self.db.first(
+    "SELECT 1 AS ok FROM pending_system_cards WHERE thread = ?1 UNION ALL SELECT 1 AS ok FROM pending_cards WHERE thread = ?1 LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+/// Whether `thread_id` has a visible message with `ts`.
+pub fn Store::has_visible_message(
+  self : Store,
+  thread_id : Int64,
+  ts : String,
+) -> Result[Bool, sql_db::SqlError] {
+  match self.db.first(
+    "SELECT 1 AS ok FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(ts)],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+/// Recent thread IDs joined by `session_key` (bounded to `limit`).
+pub fn Store::session_thread_ids(
+  self : Store,
+  session_key : String,
+  limit : Int = 64,
+) -> Result[Array[Int64], sql_db::SqlError] {
+  let eff = if limit < 1 { 1 } else if limit > 256 { 256 } else { limit }
+  match self.db.all(
+    "SELECT thread FROM thread_sessions WHERE session = ?1 ORDER BY joined_at DESC, rowid DESC LIMIT ?2",
+    [base_codec::json_str(session_key), base_codec::json_int(eff)],
+  ) {
+    Ok(rows) => {
+      let out : Array[Int64] = []
+      for i in 0..<rows.length() {
+        out.push(row_i64(rows[i], "thread"))
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e)
+  }
 }
 
 // ── Entries & Deliveries ──

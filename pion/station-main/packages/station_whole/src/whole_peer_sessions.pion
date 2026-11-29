@@ -3559,6 +3559,7 @@ fn handle_memory_rpc(
       }
     }
     let mut clock = clock0
+    let mut mem_changed = false
     let theirs : Array[(String, MemRec)] = []
     match base_codec::json_get(req, "files") {
       Some(base_codec::Json::Obj(entries)) => {
@@ -3678,6 +3679,7 @@ fn handle_memory_rpc(
       match outcome {
         station_replica::MemDecideOutcome::Keep => ()
         station_replica::MemDecideOutcome::Take => {
+          mem_changed = true
           if trec.hash.length() == 0 {
             match station_sys::unlink_under_nofollow(agent_home, ws_rel + path) {
               Ok(()) => {
@@ -3725,6 +3727,7 @@ fn handle_memory_rpc(
           }
         }
         station_replica::MemDecideOutcome::Merge(mdec, beside_opt) => {
+          mem_changed = true
           let mrec = mem_from_decide_rec(mdec)
           let mbytes_opt = match given.get(mrec.hash) {
             Some(b) => Some(b)
@@ -3779,7 +3782,14 @@ fn handle_memory_rpc(
         }
       }
     }
-    return PeerSessionRpcOutcome::Ok(base_codec::json_obj([("taken", base_codec::json_bool(true))]), None)
+    return PeerSessionRpcOutcome::Ok(
+      base_codec::json_obj([
+        ("taken", base_codec::json_bool(true)),
+        ("changed", base_codec::json_bool(mem_changed)),
+        ("word", base_codec::json_str(memory_records_word(files))),
+      ]),
+      None,
+    )
   }
   PeerSessionRpcOutcome::Err("unknown memory method")
 }

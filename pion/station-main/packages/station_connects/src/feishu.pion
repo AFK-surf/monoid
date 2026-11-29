@@ -2232,6 +2232,130 @@ pub fn FeishuConnector::download_file(
   Err("feishu resource: failed after token refresh")
 }
 
+/// Call a Feishu/Lark OpenAPI method (`"GET /open-apis/..."`, `"POST /open-apis/..."`, etc.)
+/// using this connector's tenant_access_token, retrying once on token expiry.
+pub fn FeishuConnector::call_api(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  method : String,
+  params : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  let trimmed = str_trim(method)
+  let sp = str_index_of(trimmed, " ", 0)
+  if sp <= 0 {
+    return Err("feishu method must be \"VERB /open-apis/...\", got " + trimmed)
+  }
+  let raw_verb = str_trim(str_slice(trimmed, 0, sp))
+  let vb = raw_verb.to_bytes()
+  let up_abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  let vsb = StringBuilder::new()
+  for vi in 0..<vb.length() {
+    let c = vb[vi].to_int() & 0xFF
+    if c >= 97 && c <= 122 {
+      vsb.write_string(up_abc.slice(c - 97, c - 96))
+    } else {
+      vsb.write_string(raw_verb.slice(vi, vi + 1))
+    }
+  }
+  let verb = vsb.to_string()
+  let raw_path = str_trim(str_slice(trimmed, sp + 1, trimmed.to_bytes().length()))
+  if !str_starts_with(raw_path, "/open-apis/") {
+    return Err("feishu path must start with /open-apis/, got " + raw_path)
+  }
+  let query_pairs : Array[(String, String)] = []
+  let body_fields : Array[(String, base_codec::Json)] = []
+  match params {
+    base_codec::Json::Obj(fields) => {
+      if verb == "GET" || verb == "DELETE" {
+        for i in 0..<fields.length() {
+          let (k, v) = fields[i]
+          let sv = match v {
+            base_codec::Json::Str(s) => s
+            base_codec::Json::Null => continue
+            other => base_codec::json_stringify(other)
+          }
+          query_pairs.push((k, sv))
+        }
+      } else {
+        for i in 0..<fields.length() {
+          let (k, v) = fields[i]
+          if k == "query" {
+            match v {
+              base_codec::Json::Obj(qf) => {
+                for qi in 0..<qf.length() {
+                  let (qk, qv) = qf[qi]
+                  let sv = match qv {
+                    base_codec::Json::Str(s) => s
+                    base_codec::Json::Null => continue
+                    other => base_codec::json_stringify(other)
+                  }
+                  query_pairs.push((qk, sv))
+                }
+              }
+              _ => ()
+            }
+          } else {
+            body_fields.push((k, v))
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let qs = if query_pairs.length() > 0 {
+    let sep = if str_index_of(raw_path, "?", 0) >= 0 { "&" } else { "?" }
+    sep + encode_form_params(query_pairs)
+  } else {
+    ""
+  }
+  let url = feishu_base_url(self.domain) + raw_path + qs
+  let req_body : Option[Bytes] = if verb == "GET" || verb == "HEAD" {
+    None
+  } else {
+    Some(base_codec::json_stringify(base_codec::json_obj(body_fields)).to_bytes())
+  }
+  for attempt in 0..<2 {
+    let tok = match self.tokens.get_or_refresh(transport) {
+      Ok(t) => t
+      Err(e) => return Err(e)
+    }
+    let headers : Array[(String, String)] = [("authorization", "Bearer " + tok)]
+    if req_body.is_some() {
+      headers.push(("content-type", "application/json; charset=utf-8"))
+    }
+    let resp = (transport.fetch)(HttpRequest::new(verb, url, headers, req_body, 30000.to_int64()))
+    match resp.error {
+      Some(err_msg) => return Err("feishu " + method + ": " + err_msg)
+      None => ()
+    }
+    let body_str = bytes_to_string(resp.body)
+    match base_codec::json_parse(body_str) {
+      base_codec::JsonParseResult::Ok(j) => {
+        match json_int64_field(j, "code") {
+          Some(code) => {
+            if is_feishu_token_expired_code(code) && attempt == 0 {
+              self.tokens.invalidate()
+              continue
+            }
+          }
+          None => ()
+        }
+        if resp.status >= 200 && resp.status < 300 {
+          return Ok(j)
+        }
+        return Err("feishu " + method + ": HTTP " + resp.status.to_string() + " " + body_str)
+      }
+      base_codec::JsonParseResult::Err(_) => {
+        if resp.status >= 200 && resp.status < 300 {
+          return Ok(base_codec::json_obj([("status", base_codec::json_int(resp.status)), ("body", base_codec::json_str(body_str))]))
+        }
+        return Err("feishu " + method + ": HTTP " + resp.status.to_string())
+      }
+    }
+  }
+  Err("feishu " + method + ": failed after token refresh")
+}
+
 // ---------------------------------------------------------------------------
 // Feishu `called` / `said` Tracking & Status Card Gating (#9052)
 // ---------------------------------------------------------------------------

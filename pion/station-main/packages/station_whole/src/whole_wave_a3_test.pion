@@ -1,0 +1,295 @@
+// Wave A3 pure-Pion unit tests (zero C FFI dependencies so `pionc test --json` links cleanly):
+// 1. P0-G3: `parse_turn_declared` (`done`/`need`/`waiting` validation), `validate_chat_post_card`
+//    (`options`/`text`/`login`/`assignee`), `clean_chat_title`, `WholeAgents` `held`/`send` state machine.
+// 2. P0-G4: `wired_mcp_tool_names`, `is_builtin_skill`, `is_valid_slack_method`, `is_slack_write_method`,
+//    `truncate_api_reply`, `format_timeline_entry`.
+// 3. P0-G5: `memory_records_word`, `ActiveMemorySync` (`mark_dirty`, `mark_all_dirty`,
+//    `on_inbound_memory_put` echo prevention, exponential backoff & recovery), `ShareOsSync::merge_and_save_memory`.
+
+import "base_codec"
+import "station_ops"
+import "station_sessions"
+
+fn wa3_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wave_a3_test failed: " + msg)
+  }
+}
+
+test "wave_a3 P0-G3: turn state validation (done/need/waiting), card validation, clean_chat_title, held/send state machine" {
+  // 1) `all_done` validation: rejects empty/generic `done` and cross-kind `need`.
+  wa3_assert(parse_turn_declared("all_done", base_codec::json_obj([])).is_err(), "all_done requires done")
+  wa3_assert(parse_turn_declared("all_done", base_codec::json_obj([("done", base_codec::json_str("done"))])).is_err(), "all_done rejects 'done'")
+  wa3_assert(parse_turn_declared("all_done", base_codec::json_obj([("done", base_codec::json_str("做完了"))])).is_err(), "all_done rejects '做完了'")
+  wa3_assert(parse_turn_declared("all_done", base_codec::json_obj([("done", base_codec::json_str("已完成"))])).is_err(), "all_done rejects '已完成'")
+  wa3_assert(
+    parse_turn_declared(
+      "all_done",
+      base_codec::json_obj([
+        ("done", base_codec::json_str("已合进 main 82f108a5，单测全绿")),
+        ("need", base_codec::json_str("extra")),
+      ]),
+    ).is_err(),
+    "all_done rejects need",
+  )
+  wa3_assert(
+    parse_turn_declared(
+      "all_done",
+      base_codec::json_obj([("done", base_codec::json_str("已合进 main 82f108a5，单测全绿"))]),
+    ).is_ok(),
+    "all_done accepts concrete evidence",
+  )
+
+  // 2) `need_human` validation: rejects empty `need`, `is_no_need`, and cross-kind `done`.
+  wa3_assert(parse_turn_declared("need_human", base_codec::json_obj([])).is_err(), "need_human requires need")
+  wa3_assert(parse_turn_declared("need_human", base_codec::json_obj([("need", base_codec::json_str("无需操作"))])).is_err(), "need_human rejects 无需操作")
+  wa3_assert(parse_turn_declared("need_human", base_codec::json_obj([("need", base_codec::json_str("no action needed"))])).is_err(), "need_human rejects no action needed")
+  wa3_assert(parse_turn_declared("need_human", base_codec::json_obj([("need", base_codec::json_str("无需操作，请确认合并"))])).is_ok(), "need_human allows ask after 无需操作")
+  wa3_assert(
+    parse_turn_declared(
+      "need_human",
+      base_codec::json_obj([("need", base_codec::json_str("请提供测试 key")), ("done", base_codec::json_str("bad"))]),
+    ).is_err(),
+    "need_human rejects done",
+  )
+
+  // 3) `waiting` validation: requires `for`, clamps `seconds` to [10, 3600], gates `watch: true`.
+  wa3_assert(parse_turn_declared("waiting", base_codec::json_obj([])).is_err(), "waiting requires for")
+  wa3_assert(
+    parse_turn_declared(
+      "waiting",
+      base_codec::json_obj([("for", base_codec::json_str("CI running")), ("watch", base_codec::json_bool(true))]),
+      has_active_watch=false,
+    ).is_err(),
+    "waiting watch=true requires active watch job",
+  )
+  match parse_turn_declared(
+    "waiting",
+    base_codec::json_obj([("for", base_codec::json_str("CI running")), ("seconds", base_codec::json_int(2))]),
+  ) {
+    Ok(station_sessions::TurnDeclared::Waiting(_, sc, wt)) => wa3_assert(sc == 10 && !wt, "seconds clamped to min 10")
+    _ => panic("expected Waiting")
+  }
+  match parse_turn_declared(
+    "waiting",
+    base_codec::json_obj([("for", base_codec::json_str("CI running")), ("seconds", base_codec::json_int(99999))]),
+  ) {
+    Ok(station_sessions::TurnDeclared::Waiting(_, sc, _)) => wa3_assert(sc == 3600, "seconds clamped to max 3600")
+    _ => panic("expected Waiting")
+  }
+
+  // 4) Card validation: options (1..6, unique labels, <=1 recommended, action, assignee), text, login.
+  let valid_opts = base_codec::json_obj([
+    (
+      "card",
+      base_codec::json_obj([
+        ("type", base_codec::json_str("options")),
+        ("assignee", base_codec::json_str("Alice@Example.com")),
+        (
+          "options",
+          base_codec::json_arr([
+            base_codec::json_obj([("label", base_codec::json_str("Deploy")), ("recommended", base_codec::json_bool(true))]),
+            base_codec::json_obj([("label", base_codec::json_str("Skip")), ("action", base_codec::json_str("close"))]),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  match validate_chat_post_card(valid_opts) {
+    Ok(Some(cj)) => {
+      wa3_assert(mcp_arg_str(cj, "assignee") == Some("alice@example.com"), "assignee normalized lowercase")
+    }
+    _ => panic("valid options card should succeed")
+  }
+  // Reject 0 options, 7 options, duplicate labels, 2 recommended, bad assignee, invalid type.
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([]))]))]),
+    ).is_err(),
+    "0 options rejected",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([
+        (
+          "card",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("options")),
+            (
+              "options",
+              base_codec::json_arr([
+                base_codec::json_obj([("label", base_codec::json_str("A")), ("recommended", base_codec::json_bool(true))]),
+                base_codec::json_obj([("label", base_codec::json_str("B")), ("recommended", base_codec::json_bool(true))]),
+              ]),
+            ),
+          ]),
+        ),
+      ]),
+    ).is_err(),
+    "2 recommended rejected",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([
+        (
+          "card",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("options")),
+            (
+              "options",
+              base_codec::json_arr([
+                base_codec::json_obj([("label", base_codec::json_str("Dup"))]),
+                base_codec::json_obj([("label", base_codec::json_str("Dup"))]),
+              ]),
+            ),
+          ]),
+        ),
+      ]),
+    ).is_err(),
+    "duplicate labels rejected",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([
+        ("card", base_codec::json_obj([("type", base_codec::json_str("text")), ("assignee", base_codec::json_str("Alice"))])),
+      ]),
+    ).is_err(),
+    "non-email assignee rejected",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([("card", base_codec::json_obj([("type", base_codec::json_str("login")), ("login", base_codec::json_str("abc123"))]))]),
+    ).is_ok(),
+    "valid login card accepted",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([("card", base_codec::json_obj([("type", base_codec::json_str("bogus"))]))]),
+    ).is_err(),
+    "unknown card type rejected",
+  )
+
+  // 5) `clean_chat_title` collapses whitespace, strips trailing periods, caps at 30 chars.
+  wa3_assert(clean_chat_title("  Hello   world.。 ") == "Hello world", "clean_chat_title trims and strips periods")
+  wa3_assert(utf8_codepoints(clean_chat_title("12345678901234567890123456789012345")).length() == 30, "clean_chat_title caps at 30 chars")
+
+  // 6) `held` / `send` state machine on `WholeAgents`.
+  let rng = DetRng::new()
+  let clock = TestClock::{ now_ms: 1700000000000L }
+  let core = make_test_core("/mem/wa3-held/data", "/mem/wa3-held/drive", rng, clock)
+  let raw_post = base_codec::json_obj([
+    ("to", base_codec::json_str("CHAT/1700.1")),
+    ("text", base_codec::json_str("Original text")),
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str("merged commit abc12345")),
+  ])
+  let hid = core.agents.store_held_post("s1", None, raw_post)
+  wa3_assert(hid == "held-1", "first held id is held-1")
+  let stored = match core.agents.find_held_post("s1", hid) {
+    Some(p) => p
+    None => panic("held-1 must be stored")
+  }
+  wa3_assert(base_codec::json_get(stored, "kind").is_none(), "stored held post strips kind")
+  wa3_assert(mcp_arg_str(stored, "text") == Some("Original text"), "stored held post keeps text")
+  let merged = merge_held_with_state(
+    stored,
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700.1")),
+      ("send", base_codec::json_str("held-1")),
+      ("kind", base_codec::json_str("waiting")),
+      ("for", base_codec::json_str("CI")),
+    ]),
+  )
+  wa3_assert(mcp_arg_str(merged, "text") == Some("Original text"), "merged keeps held text")
+  wa3_assert(mcp_arg_str(merged, "kind") == Some("waiting"), "merged takes new state kind")
+  wa3_assert(base_codec::json_get(merged, "send").is_none(), "merged strips send key")
+  core.agents.delete_held_post("s1", hid)
+  wa3_assert(core.agents.find_held_post("s1", hid).is_none(), "deleted held post is gone")
+}
+
+test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu guards, timeline formatter" {
+  let names = wired_mcp_tool_names()
+  let mut has_leave = false
+  let mut has_skill = false
+  let mut has_slack = false
+  let mut has_feishu = false
+  let mut has_search = false
+  let mut has_hist = false
+  for i in 0..<names.length() {
+    if names[i] == "chat_leave" { has_leave = true }
+    if names[i] == "skill_read" { has_skill = true }
+    if names[i] == "slack_api" { has_slack = true }
+    if names[i] == "feishu_api" { has_feishu = true }
+    if names[i] == "search" { has_search = true }
+    if names[i] == "session_history" { has_hist = true }
+  }
+  wa3_assert(has_leave && has_skill && has_slack && has_feishu && has_search && has_hist, "all P0-G4 tools must be in wired_mcp_tool_names")
+
+  wa3_assert(is_builtin_skill("stillfail-chats"), "stillfail-chats is builtin")
+  wa3_assert(is_builtin_skill("stillfail-jobs"), "stillfail-jobs is builtin")
+  wa3_assert(!is_builtin_skill("team-deploy"), "team-deploy is not builtin")
+
+  wa3_assert(is_valid_slack_method("conversations.history"), "valid Slack method")
+  wa3_assert(is_valid_slack_method("chat.postMessage"), "valid Slack write method")
+  wa3_assert(!is_valid_slack_method("nodot"), "Slack method requires dot")
+  wa3_assert(!is_valid_slack_method("bad method"), "Slack method rejects spaces")
+  wa3_assert(is_slack_write_method("chat.postMessage"), "chat.postMessage is write")
+  wa3_assert(!is_slack_write_method("conversations.history"), "conversations.history is read")
+
+  let fmt = format_timeline_entry(3, base_codec::json_obj([("kind", base_codec::json_str("tool")), ("text", base_codec::json_str("hello world"))]), 5)
+  wa3_assert(fmt == "#3 [tool] hello…", "format_timeline_entry truncates to max_chars: " + fmt)
+}
+
+test "wave_a3 P0-G5: ActiveMemorySync state digest, echo loop prevention, backoff, and ShareOsSync 3-way merge" {
+  // 1) Deterministic `memory_records_word` independent of map insertion order.
+  let m1 : Map[String, MemRec] = Map::new()
+  m1.set("MEMORY.md", MemRec::{ hash: "aaa", prev: [], at: 1L, by: "s1", mode: 420, size: 3, origin: false })
+  m1.set("skills/a/SKILL.md", MemRec::{ hash: "bbb", prev: [], at: 2L, by: "s1", mode: 420, size: 3, origin: false })
+  let m2 : Map[String, MemRec] = Map::new()
+  m2.set("skills/a/SKILL.md", MemRec::{ hash: "bbb", prev: [], at: 2L, by: "s1", mode: 420, size: 3, origin: false })
+  m2.set("MEMORY.md", MemRec::{ hash: "aaa", prev: [], at: 1L, by: "s1", mode: 420, size: 3, origin: false })
+  let w1 = memory_records_word(m1)
+  let w2 = memory_records_word(m2)
+  wa3_assert(w1 == w2 && w1.length() == 64, "memory_records_word must be order-independent SHA-256")
+  m2.set("MEMORY.md", MemRec::{ hash: "ccc", prev: ["aaa"], at: 3L, by: "s1", mode: 420, size: 3, origin: false })
+  wa3_assert(memory_records_word(m2) != w1, "memory_records_word must change when any hash changes")
+
+  // 2) `ActiveMemorySync` debounce, inbound echo-loop prevention, and exponential backoff.
+  let memfs = station_ops::MemFs::new()
+  let share = ShareOsSync::new(memfs.ops(), "st-local")
+  let sync = ActiveMemorySync::new(share)
+  let peer_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+  // Inbound `memory.put` from peer_a with `changed=true` marks ws dirty AND levels peer_a at `w1` (no echo loop!).
+  sync.on_inbound_memory_put("ws-1", peer_a, true, w1, 10000L)
+  wa3_assert(sync.level_at.get("ws-1|" + peer_a) == Some(w1), "inbound sender peer_a marked level at w1")
+  wa3_assert(sync.level_at.get("ws-1|" + peer_b).is_none(), "other peer_b not yet leveled so it will receive propagation")
+  wa3_assert(sync.dirty_due_ms.get("ws-1") == Some(11000L), "ws-1 debounced to now + 1000ms")
+
+  // Exponential backoff on failure, cleared on success.
+  let pk = "ws-1|" + peer_b
+  sync.going.set(pk, true)
+  sync.record_peer_failure(pk, 20000L)
+  wa3_assert(!sync.going.contains(pk), "failure clears going")
+  wa3_assert(sync.retry_wait_ms.get(pk) == Some(5000L) && sync.retry_after_ms.get(pk) == Some(25000L), "first failure sets 5s backoff")
+  sync.record_peer_failure(pk, 25000L)
+  wa3_assert(sync.retry_wait_ms.get(pk) == Some(10000L) && sync.retry_after_ms.get(pk) == Some(35000L), "second failure doubles to 10s backoff")
+  sync.record_peer_success(pk, w1)
+  wa3_assert(sync.retry_wait_ms.get(pk).is_none() && sync.level_at.get(pk) == Some(w1), "success clears backoff and records level_at")
+
+  // 3) `ShareOsSync::merge_and_save_memory` 3-way merge keeps non-overlapping edits from both stations!
+  match share.merge_and_save_memory(
+    "/mem/agent/MEMORY.md",
+    "# Rules\n- base rule\n",
+    "# Rules\n- base rule\n- peer rule\n",
+    "# Rules\n- base rule\n- local rule\n",
+    Some("peer-a"),
+    Some("st-local"),
+  ) {
+    Ok(merged) => {
+      wa3_assert(merged.contains("base rule") && merged.contains("peer rule") && merged.contains("local rule"), "3-way merge preserves all rules: " + merged)
+    }
+    Err(e) => panic("merge_and_save_memory failed: " + e)
+  }
+}

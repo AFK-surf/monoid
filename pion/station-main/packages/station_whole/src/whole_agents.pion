@@ -222,6 +222,7 @@ pub fn wired_mcp_tool_names() -> Array[String] {
   [
     "chat_post",
     "chat_state",
+    "chat_leave",
     "chat_history",
     "chat_list",
     "chat_read",
@@ -230,6 +231,9 @@ pub fn wired_mcp_tool_names() -> Array[String] {
     "chat_configure",
     "session_send",
     "session_history",
+    "slack_api",
+    "feishu_api",
+    "skill_read",
     "search",
     "job_start",
     "job_list",
@@ -375,6 +379,16 @@ pub struct WholeAgents {
   pub mut on_thread_entry : Option[(String, Int64, base_codec::Json, Int64) -> Unit]
   pub mut on_external_post : Option[(ExternalPostRequest) -> Result[Option[String], String]]
   pub mut on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]]
+  pub mut on_slack_api : Option[(String, String, base_codec::Json, Option[String], Option[String], Bool) -> Result[String, String]]
+  pub mut on_feishu_api : Option[(String, String, base_codec::Json, Option[String]) -> Result[String, String]]
+  pub mut agent_home_override : Option[String]
+  pub mut assets_dir_override : Option[String]
+  pub mut comma_memory_managed_fn : Option[(String) -> Bool]
+  pub mut profiles_json_fn : Option[() -> Array[base_codec::Json]]
+  pub mut chat_link_fn : Option[(String, String) -> String]
+  pub mut session_history_fn : Option[(String, Int, Int, Int) -> Result[String, String]]
+  held_posts : Map[String, Array[(String, base_codec::Json)]]
+  mut held_counter : Int64
 }
 
 /// Pure dependency-injected `WholeAgents` constructor (no OS FFI references).
@@ -448,6 +462,16 @@ pub fn WholeAgents::new_with_deps(
     on_thread_entry: None,
     on_external_post: None,
     on_platform_download: None,
+    on_slack_api: None,
+    on_feishu_api: None,
+    agent_home_override: None,
+    assets_dir_override: None,
+    comma_memory_managed_fn: None,
+    profiles_json_fn: None,
+    chat_link_fn: None,
+    session_history_fn: None,
+    held_posts: Map::new(),
+    held_counter: 0L,
   }
 }
 
@@ -2585,35 +2609,810 @@ fn mcp_arg_bool(args : base_codec::Json, key : String) -> Option[Bool] {
   }
 }
 
+fn is_builtin_skill(name : String) -> Bool {
+  let builtins : Array[String] = [
+    "stillfail-chats",
+    "stillfail-jobs",
+    "stillfail-show",
+    "stillfail-viz",
+    "stillfail-browser",
+    "stillfail-login",
+    "stillfail-vault",
+    "stillfail-cron",
+    "stillfail-github-ci",
+    "stillfail-move",
+    "stillfail-leading",
+    "stillfail-projects",
+    "stillfail-feedback",
+  ]
+  for i in 0..<builtins.length() {
+    if builtins[i] == name {
+      return true
+    }
+  }
+  false
+}
+
+fn WholeAgents::is_comma_memory_managed(self : WholeAgents, session : String) -> Bool {
+  match self.comma_memory_managed_fn {
+    Some(f) => f(session)
+    None => false
+  }
+}
+
+fn is_valid_slack_method(method : String) -> Bool {
+  if method.length() < 3 {
+    return false
+  }
+  let b = method.to_bytes()
+  let mut has_dot = false
+  let mut seg_len = 0
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 46 {
+      if seg_len == 0 { return false }
+      has_dot = true
+      seg_len = 0
+    } else {
+      let is_alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      let is_alnum = is_alpha || (c >= 48 && c <= 57) || c == 95
+      if seg_len == 0 && !is_alpha { return false }
+      if !is_alnum { return false }
+      seg_len = seg_len + 1
+    }
+  }
+  has_dot && seg_len > 0
+}
+
+fn is_slack_write_method(method : String) -> Bool {
+  method == "chat.postMessage" ||
+  method == "chat.postEphemeral" ||
+  method == "chat.update" ||
+  method == "chat.delete" ||
+  method == "chat.scheduleMessage" ||
+  method == "reactions.add" ||
+  method == "reactions.remove" ||
+  method == "pins.add" ||
+  method == "pins.remove"
+}
+
+fn truncate_api_reply(text : String, suffix : String) -> String {
+  let cps = utf8_codepoints(text)
+  if cps.length() <= 60000 {
+    return text
+  }
+  utf8_take_chars(text, 60000) + suffix
+}
+
+fn format_timeline_entry(idx : Int, entry : base_codec::Json, max_chars : Int) -> String {
+  let kind = match mcp_arg_str(entry, "kind") {
+    Some(k) => k
+    None => match mcp_arg_str(entry, "type") { Some(t) => t, None => "entry" }
+  }
+  let raw_text = match mcp_arg_str(entry, "text") {
+    Some(s) => s
+    None => match mcp_arg_str(entry, "summary") {
+      Some(s) => s
+      None => match mcp_arg_str(entry, "output") {
+        Some(s) => s
+        None => base_codec::json_stringify(entry)
+      }
+    }
+  }
+  let cut = if utf8_codepoints(raw_text).length() > max_chars {
+    utf8_take_chars(raw_text, max_chars) + "…"
+  } else {
+    raw_text
+  }
+  "#" + idx.to_string() + " [" + kind + "] " + cut
+}
+
+fn search_workspace_files_bounded(
+  root : String,
+  sep : String,
+  words : Array[String],
+  limit : Int,
+) -> (Array[base_codec::Json], Bool) {
+  let hits : Array[base_codec::Json] = []
+  let mut more = false
+  if root.length() == 0 {
+    return (hits, false)
+  }
+  let queue : Array[String] = [""]
+  let mut qi = 0
+  let mut visited = 0
+  let max_visited = 256
+  while qi < queue.length() && visited < max_visited {
+    let rel_dir = queue[qi]
+    qi = qi + 1
+    let full_dir = if rel_dir.length() == 0 { root } else { nodepath::join(sep, [root, rel_dir]) }
+    let names = match station_sys::read_dir(full_dir) {
+      Some(ns) => ns
+      None => continue
+    }
+    for i in 0..<names.length() {
+      if visited >= max_visited { break }
+      let name = names[i]
+      if name == ".git" || name == "node_modules" || name == ".DS_Store" || name.starts_with(".") {
+        continue
+      }
+      let rel = if rel_dir.length() == 0 { name } else { rel_dir + "/" + name }
+      let full = nodepath::join(sep, [root, rel])
+      match station_sys::lstat_raw(full) {
+        Some(raw) => {
+          let (kind, size, _, mode) = ps_parse_stat_pipe(raw)
+          if station_replica::is_private_mode(mode) { continue }
+          if kind == "dir" {
+            if queue.length() < 64 {
+              queue.push(rel)
+            }
+          } else if kind == "file" {
+            visited = visited + 1
+            let mut matched = station_api::has_all_terms(rel, words)
+            let mut excerpt = rel
+            if !matched && size > 0L && size <= 65536L {
+              match station_sys::read_under_nofollow(root, rel, 0L, 65536L) {
+                Some((bytes, _)) => {
+                  let text = bytes.to_string()
+                  if station_api::has_all_terms(rel + " " + text, words) {
+                    matched = true
+                    excerpt = station_api::make_excerpt(text, words)
+                  }
+                }
+                None => ()
+              }
+            }
+            if matched {
+              if hits.length() >= limit {
+                more = true
+                return (hits, more)
+              }
+              hits.push(
+                base_codec::json_obj([
+                  ("title", base_codec::json_str(name)),
+                  ("text", base_codec::json_str(excerpt)),
+                  ("path", base_codec::json_str(full)),
+                ]),
+              )
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  (hits, more)
+}
+
+let HELD_KEPT : Int = 20
+
+let NEED_VISIBLE_QUESTION : String = "need_human requires a visible question: post what you need with chat_post kind=need_human, or give about pointing to your question (a pending answer card is used by default). need alone is not a message to the person"
+
+fn utf8_codepoints(s : String) -> Array[Int] {
+  let b = s.to_bytes()
+  let n = b.length()
+  let out : Array[Int] = []
+  let mut i = 0
+  while i < n {
+    let b0 = b[i].to_int() & 0xFF
+    if b0 < 0x80 {
+      out.push(b0)
+      i = i + 1
+    } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+      let b1 = b[i + 1].to_int() & 0x3F
+      out.push(((b0 & 0x1F) << 6) | b1)
+      i = i + 2
+    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      let b1 = b[i + 1].to_int() & 0x3F
+      let b2 = b[i + 2].to_int() & 0x3F
+      out.push(((b0 & 0x0F) << 12) | (b1 << 6) | b2)
+      i = i + 3
+    } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+      let b1 = b[i + 1].to_int() & 0x3F
+      let b2 = b[i + 2].to_int() & 0x3F
+      let b3 = b[i + 3].to_int() & 0x3F
+      out.push(((b0 & 0x07) << 18) | (b1 << 12) | (b2 << 6) | b3)
+      i = i + 4
+    } else {
+      out.push(0xFFFD)
+      i = i + 1
+    }
+  }
+  out
+}
+
+fn utf8_take_chars(s : String, max_chars : Int) -> String {
+  let b = s.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  let mut count = 0
+  while i < n && count < max_chars {
+    let b0 = b[i].to_int() & 0xFF
+    let step = if b0 < 0x80 {
+      1
+    } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+      2
+    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      3
+    } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+      4
+    } else {
+      1
+    }
+    i = i + step
+    count = count + 1
+  }
+  s.slice(0, i)
+}
+
+fn is_valid_done_reason(done : String) -> Bool {
+  let lower = jscase::lower(done)
+  let b = lower.to_bytes()
+  let n = b.length()
+  let sb = StringBuilder::new()
+  let mut count = 0
+  let mut i = 0
+  while i < n {
+    let b0 = b[i].to_int() & 0xFF
+    let (cp, step) = if b0 < 0x80 {
+      (b0, 1)
+    } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+      (((b0 & 0x1F) << 6) | (b[i + 1].to_int() & 0x3F), 2)
+    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      (((b0 & 0x0F) << 12) | ((b[i + 1].to_int() & 0x3F) << 6) | (b[i + 2].to_int() & 0x3F), 3)
+    } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+      (((b0 & 0x07) << 18) | ((b[i + 1].to_int() & 0x3F) << 12) | ((b[i + 2].to_int() & 0x3F) << 6) | (b[i + 3].to_int() & 0x3F), 4)
+    } else {
+      (0xFFFD, 1)
+    }
+    if jscase::is_word_point(cp) {
+      sb.write_string(lower.slice(i, i + step))
+      count = count + 1
+    }
+    i = i + step
+  }
+  let bare = sb.to_string()
+  if count < 6 {
+    return false
+  }
+  let empty_words : Array[String] = [
+    "做完了",
+    "已完成",
+    "全部完成",
+    "都完成了",
+    "done",
+    "ok",
+    "alldone",
+    "finished",
+    "allfinished",
+  ]
+  for ei in 0..<empty_words.length() {
+    if bare == empty_words[ei] {
+      return false
+    }
+  }
+  true
+}
+
+fn is_no_need_text(need : String) -> Bool {
+  let lower = jscase::lower(need.trim())
+  if lower.length() == 0 {
+    return false
+  }
+  if lower.contains("请") || lower.contains("只需") || lower.contains("只要") || lower.contains("需要") || lower.contains("确认") || lower.contains("please") {
+    return false
+  }
+  let exact_none : Array[String] = ["无", "暂无", "none", "n/a", "无。", "暂无。"]
+  for i in 0..<exact_none.length() {
+    if lower == exact_none[i] {
+      return true
+    }
+  }
+  let prefixes : Array[String] = [
+    "无需操作",
+    "无须操作",
+    "不需要操作",
+    "不用操作",
+    "无需人工",
+    "不需要人工",
+    "无需介入",
+    "无需决定",
+    "无需回复",
+    "暂时无需",
+    "目前无需",
+    "no action needed",
+    "no human action",
+    "no user action",
+    "nothing needed",
+    "nothing to do",
+    "no input needed",
+  ]
+  for i in 0..<prefixes.length() {
+    if lower.starts_with(prefixes[i]) {
+      return true
+    }
+  }
+  false
+}
+
+fn clean_chat_title(raw : String) -> String {
+  let parts = jscase::split_by(raw, jscase::is_space)
+  let sb = StringBuilder::new()
+  let mut first = true
+  for i in 0..<parts.length() {
+    let p = parts[i]
+    if p.length() == 0 { continue }
+    if !first { sb.write_string(" ") }
+    sb.write_string(p)
+    first = false
+  }
+  let mut s = sb.to_string().trim()
+  while s.ends_with(".") || s.ends_with("。") {
+    if s.ends_with(".") {
+      s = s.slice(0, s.length() - 1).trim()
+    } else if s.ends_with("。") {
+      s = s.slice(0, s.length() - 3).trim()
+    }
+  }
+  let cps = utf8_codepoints(s)
+  if cps.length() <= 30 {
+    return s
+  }
+  utf8_take_chars(s, 30).trim()
+}
+
+fn is_lower_alnum_login_id(s : String) -> Bool {
+  if s.length() < 1 || s.length() > 40 { return false }
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 122)
+    if !ok { return false }
+  }
+  true
+}
+
+fn is_hex64_str(s : String) -> Bool {
+  if s.length() != 64 { return false }
+  let b = s.to_bytes()
+  for i in 0..<64 {
+    let c = b[i].to_int()
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+fn validate_card_options(raw : base_codec::Json) -> Result[Option[Array[base_codec::Json]], String] {
+  let parsed : base_codec::Json = match raw {
+    base_codec::Json::Null => return Ok(None)
+    base_codec::Json::Str(s) => {
+      let tr = s.trim()
+      if tr.length() == 0 { return Ok(None) }
+      match base_codec::json_parse(tr) {
+        Ok(j) => j
+        Err(_) => return Err("options must be an array of {label, detail?, recommended?}")
+      }
+    }
+    other => other
+  }
+  let xs = match parsed {
+    base_codec::Json::Arr(a) => a
+    _ => return Err("options must be an array of {label, detail?, recommended?}")
+  }
+  if xs.length() == 0 || xs.length() > 6 {
+    return Err("options must have 1 to 6 answers, got " + xs.length().to_string())
+  }
+  let out : Array[base_codec::Json] = []
+  let labels : Array[String] = []
+  let mut rec_count = 0
+  for i in 0..<xs.length() {
+    let item = xs[i]
+    let obj = match item {
+      base_codec::Json::Str(s) => base_codec::json_obj([("label", base_codec::json_str(s))])
+      base_codec::Json::Obj(_) => item
+      _ => return Err("options[" + i.to_string() + "] must be an object {label, detail?, recommended?}")
+    }
+    let label = match mcp_arg_str(obj, "label") {
+      Some(s) => s.trim()
+      None => ""
+    }
+    if label.length() == 0 {
+      return Err("options[" + i.to_string() + "].label is empty: a short phrase that reads on its own")
+    }
+    for li in 0..<labels.length() {
+      if labels[li] == label {
+        return Err("options[" + i.to_string() + "].label repeats \"" + label + "\": each answer says something else")
+      }
+    }
+    labels.push(label)
+    let kept : Array[(String, base_codec::Json)] = [("label", base_codec::json_str(label))]
+    match mcp_arg_str(obj, "detail") {
+      Some(d) => {
+        let dt = d.trim()
+        if dt.length() > 0 { kept.push(("detail", base_codec::json_str(dt))) }
+      }
+      None => ()
+    }
+    let is_rec = match base_codec::json_get(obj, "recommended") {
+      Some(base_codec::Json::Bool(true)) => true
+      Some(base_codec::Json::Str("true")) => true
+      _ => false
+    }
+    if is_rec {
+      rec_count = rec_count + 1
+      kept.push(("recommended", base_codec::json_bool(true)))
+    }
+    match base_codec::json_get(obj, "action") {
+      None | Some(base_codec::Json::Null) => ()
+      Some(base_codec::Json::Str("reply")) => kept.push(("action", base_codec::json_str("reply")))
+      Some(base_codec::Json::Str("close")) => kept.push(("action", base_codec::json_str("close")))
+      _ => return Err("options[" + i.to_string() + "].action must be reply or close")
+    }
+    out.push(base_codec::json_obj(kept))
+  }
+  if rec_count > 1 {
+    return Err("only one option may be recommended")
+  }
+  Ok(Some(out))
+}
+
+fn validate_chat_post_card(args : base_codec::Json) -> Result[Option[base_codec::Json], String] {
+  let shape = "card must be an object: {\"type\": \"options\", \"options\": [{label, detail?, recommended?}]}, {\"type\": \"text\", \"placeholder\"?} or {\"type\": \"login\", \"login\": \"<id>\"}"
+  let legacy_opts = match base_codec::json_get(args, "options") {
+    Some(o) => match validate_card_options(o) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    None => None
+  }
+  let raw_card = match base_codec::json_get(args, "card") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(s)) => {
+      let tr = s.trim()
+      if tr.length() == 0 {
+        None
+      } else {
+        match base_codec::json_parse(tr) {
+          Ok(j) => Some(j)
+          Err(_) => return Err(shape)
+        }
+      }
+    }
+    Some(other) => Some(other)
+  }
+  let card_obj : base_codec::Json = match raw_card {
+    None => match legacy_opts {
+      None => return Ok(None)
+      Some(opts) => return Ok(Some(base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr(opts))])))
+    }
+    Some(c) => {
+      if legacy_opts.is_some() {
+        return Err("give the options in card ({\"type\": \"options\", \"options\": [...]}), not also as options")
+      }
+      match c {
+        base_codec::Json::Obj(_) => c
+        _ => return Err(shape)
+      }
+    }
+  }
+  let kind = match mcp_arg_str(card_obj, "type") {
+    Some(k) => k.trim()
+    None => ""
+  }
+  let kept : Array[(String, base_codec::Json)] = []
+  if kind == "options" {
+    let opts_raw = match base_codec::json_get(card_obj, "options") {
+      Some(v) => v
+      None => return Err("an options card has options: 1 to 6 answers {label, detail?, recommended?}")
+    }
+    let opts = match validate_card_options(opts_raw) {
+      Ok(Some(v)) => v
+      Ok(None) => return Err("an options card has options: 1 to 6 answers {label, detail?, recommended?}")
+      Err(e) => return Err(e)
+    }
+    kept.push(("type", base_codec::json_str("options")))
+    kept.push(("options", base_codec::json_arr(opts)))
+  } else if kind == "text" {
+    kept.push(("type", base_codec::json_str("text")))
+    match mcp_arg_str(card_obj, "placeholder") {
+      Some(p) => {
+        let pt = p.trim()
+        if utf8_codepoints(pt).length() > 80 {
+          return Err("a text card's placeholder is at most 80 characters: a hint of what to write")
+        }
+        if pt.length() > 0 {
+          kept.push(("placeholder", base_codec::json_str(pt)))
+        }
+      }
+      None => ()
+    }
+  } else if kind == "login" {
+    let login = match mcp_arg_str(card_obj, "login") {
+      Some(l) => l.trim()
+      None => ""
+    }
+    if !is_lower_alnum_login_id(login) {
+      return Err("a login card names the login: {\"type\": \"login\", \"login\": \"<the id login start answered>\"}")
+    }
+    kept.push(("type", base_codec::json_str("login")))
+    kept.push(("login", base_codec::json_str(login)))
+    match base_codec::json_get(card_obj, "station") {
+      None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str("")) => ()
+      Some(base_codec::Json::Str(st_key)) => {
+        if !is_hex64_str(st_key) {
+          return Err("card.station: the key of the station the login runs on, when it is another station")
+        }
+        kept.push(("station", base_codec::json_str(st_key)))
+      }
+      _ => return Err("card.station: the key of the station the login runs on, when it is another station")
+    }
+  } else if kind.length() == 0 {
+    return Err("a card says its type: one of options, text, login")
+  } else {
+    return Err("unknown card type \"" + kind + "\": the types known are options, text, login")
+  }
+  match base_codec::json_get(card_obj, "assignee") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Str(raw_a)) => {
+      let v = raw_a.trim()
+      let at = v.index_of("@")
+      let mut has_ws = false
+      let vc = utf8_codepoints(v)
+      for i in 0..<vc.length() {
+        if jscase::is_space(vc[i]) { has_ws = true; break }
+      }
+      let second_at = if at >= 0 && at + 1 < v.length() { v.slice(at + 1, v.length()).index_of("@") } else { -1 }
+      let ok = at > 0 && at + 1 < v.length() && second_at < 0 && !has_ws && v.to_bytes().length() <= 254
+      if !ok {
+        return Err("card.assignee must be the decision maker's email, not a display name")
+      }
+      kept.push(("assignee", base_codec::json_str(jscase::lower(v))))
+    }
+    _ => return Err("card.assignee must be the decision maker's email, not a display name")
+  }
+  Ok(Some(base_codec::json_obj(kept)))
+}
+
+fn is_send_allowed_key(k : String) -> Bool {
+  k == "to" || k == "send" || k == "kind" || k == "need" || k == "done" || k == "about" || k == "for" || k == "seconds" || k == "watch"
+}
+
+fn is_state_only_key(k : String) -> Bool {
+  k == "kind" || k == "need" || k == "done" || k == "about" || k == "for" || k == "seconds" || k == "watch"
+}
+
+fn strip_state_keys(args : base_codec::Json) -> base_codec::Json {
+  match args {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        if !is_state_only_key(k) {
+          out.push((k, v))
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
+fn merge_held_with_state(held : base_codec::Json, state_args : base_codec::Json) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let overridden : Map[String, Bool] = Map::new()
+  match state_args {
+    base_codec::Json::Obj(sf) => {
+      for i in 0..<sf.length() {
+        let (k, _) = sf[i]
+        if k != "send" {
+          overridden.set(k, true)
+        }
+      }
+    }
+    _ => ()
+  }
+  match held {
+    base_codec::Json::Obj(hf) => {
+      for i in 0..<hf.length() {
+        let (k, v) = hf[i]
+        if !overridden.contains(k) {
+          out.push((k, v))
+        }
+      }
+    }
+    _ => ()
+  }
+  match state_args {
+    base_codec::Json::Obj(sf) => {
+      for i in 0..<sf.length() {
+        let (k, v) = sf[i]
+        if k != "send" {
+          out.push((k, v))
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj(out)
+}
+
+fn WholeAgents::store_held_post(
+  self : WholeAgents,
+  session : String,
+  existing_id : Option[String],
+  post_args : base_codec::Json,
+) -> String {
+  let clean_post = strip_state_keys(post_args)
+  let list = match self.held_posts.get(session) {
+    Some(l) => l
+    None => []
+  }
+  match existing_id {
+    Some(id) => {
+      let next : Array[(String, base_codec::Json)] = []
+      let mut updated = false
+      for i in 0..<list.length() {
+        if list[i].0 == id {
+          next.push((id, clean_post))
+          updated = true
+        } else {
+          next.push(list[i])
+        }
+      }
+      if !updated {
+        let start = if next.length() >= HELD_KEPT { next.length() - HELD_KEPT + 1 } else { 0 }
+        let trimmed : Array[(String, base_codec::Json)] = []
+        for i in start..<next.length() {
+          trimmed.push(next[i])
+        }
+        trimmed.push((id, clean_post))
+        self.held_posts.set(session, trimmed)
+        return id
+      }
+      self.held_posts.set(session, next)
+      id
+    }
+    None => {
+      let start = if list.length() >= HELD_KEPT { list.length() - HELD_KEPT + 1 } else { 0 }
+      let next : Array[(String, base_codec::Json)] = []
+      for i in start..<list.length() {
+        next.push(list[i])
+      }
+      self.held_counter = self.held_counter + 1L
+      let id = "held-" + self.held_counter.to_string()
+      next.push((id, clean_post))
+      self.held_posts.set(session, next)
+      id
+    }
+  }
+}
+
+fn WholeAgents::find_held_post(self : WholeAgents, session : String, id : String) -> Option[base_codec::Json] {
+  match self.held_posts.get(session) {
+    Some(list) => {
+      for i in 0..<list.length() {
+        if list[i].0 == id {
+          return Some(list[i].1)
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+fn WholeAgents::delete_held_post(self : WholeAgents, session : String, id : String) -> Unit {
+  match self.held_posts.get(session) {
+    Some(list) => {
+      let next : Array[(String, base_codec::Json)] = []
+      for i in 0..<list.length() {
+        if list[i].0 != id {
+          next.push(list[i])
+        }
+      }
+      self.held_posts.set(session, next)
+    }
+    None => ()
+  }
+}
+
+fn WholeAgents::has_active_watch_job(self : WholeAgents, session : String) -> Bool {
+  let list = self.jobs.list(session_opt=Some(session))
+  for i in 0..<list.length() {
+    if list[i].watch && list[i].state == station_jobs::JobState::Running {
+      return true
+    }
+  }
+  false
+}
+
 fn parse_turn_declared(
   kind : String,
   args : base_codec::Json,
+  has_active_watch : Bool = false,
 ) -> Result[station_sessions::TurnDeclared, String] {
-  if kind == "all_done" {
-    let d = match mcp_arg_str(args, "done") {
-      Some(s) => s
-      None => "done"
+  let need_opt : Option[String] = match mcp_arg_str(args, "need") {
+    Some(s) => {
+      let tr = s.trim()
+      if tr.length() > 0 { Some(tr) } else { None }
+    }
+    None => None
+  }
+  let done_opt : Option[String] = match mcp_arg_str(args, "done") {
+    Some(s) => {
+      let tr = s.trim()
+      if tr.length() > 0 { Some(tr) } else { None }
+    }
+    None => None
+  }
+  if kind == "all_done" || kind == "final" {
+    if need_opt.is_some() {
+      return Err("need goes only with kind \"need_human\"")
+    }
+    let d = match done_opt {
+      Some(s) => {
+        if !is_valid_done_reason(s) {
+          return Err("done must say why nothing in the chat is left, so people can trust it: what was finished and where it landed or how it was confirmed (a commit, a release, a person's confirmation, the answer given), e.g. 已合进 main 82f108a5，测试版 1389 已发，你确认过滑动可以; not just that it is done")
+        }
+        s
+      }
+      None => {
+        if kind == "all_done" {
+          return Err("done is required for all_done: why nothing in the chat is left, with the evidence (e.g. 已合进 main 82f108a5，测试版 1389 已发，你确认过滑动可以)")
+        }
+        "done"
+      }
     }
     Ok(station_sessions::TurnDeclared::AllDone(d))
-  } else if kind == "need_human" {
-    let nd = match mcp_arg_str(args, "need") {
-      Some(s) => s
-      None => "input needed"
+  } else if kind == "need_human" || kind == "need_help" || kind == "block" || kind == "need_decision" {
+    if done_opt.is_some() {
+      return Err("done goes only with kind \"all_done\"")
+    }
+    let nd = match need_opt {
+      Some(s) => {
+        if is_no_need_text(s) {
+          return Err("need must say what a person has to give, do or decide. With nothing needed of anyone, only your own work still running: kind \"waiting\" with for and seconds; nothing left at all: kind \"all_done\" with done")
+        }
+        s
+      }
+      None => {
+        if kind == "need_human" || kind == "need_help" {
+          return Err("need is required for need_human: what the person has to give, do or decide, in one sentence")
+        }
+        "input needed"
+      }
     }
     Ok(station_sessions::TurnDeclared::NeedHuman(nd))
   } else if kind == "waiting" {
-    let fw = match mcp_arg_str(args, "for") {
-      Some(s) => s
-      None => "work"
+    if need_opt.is_some() {
+      return Err("need goes only with kind \"need_human\"")
     }
-    let sc = mcp_arg_int(args, "seconds", 60)
+    if done_opt.is_some() {
+      return Err("done goes only with kind \"all_done\"")
+    }
+    let fw = match mcp_arg_str(args, "for") {
+      Some(s) => {
+        let tr = s.trim()
+        if tr.length() == 0 {
+          return Err("for is required for waiting: what you wait for, in a few words people read under your name")
+        }
+        tr
+      }
+      None => return Err("for is required for waiting: what you wait for, in a few words people read under your name")
+    }
     let wt = match mcp_arg_bool(args, "watch") {
       Some(b) => b
       None => false
     }
+    if wt && !has_active_watch {
+      return Err("watch: true is for waiting on a watch of yours that runs (job_start with watch); none does: leave it out, or start the watch first")
+    }
+    let raw_sc = mcp_arg_int(args, "seconds", 60)
+    let sc = if raw_sc < 10 { 10 } else if raw_sc > 3600 { 3600 } else { raw_sc }
     Ok(station_sessions::TurnDeclared::Waiting(fw, sc, wt))
   } else {
-    Err("invalid turn state kind: " + kind + " (expected all_done, need_human, or waiting)")
+    Err("kind must be \"all_done\", \"need_human\" or \"waiting\", got \"" + kind + "\"")
   }
 }
 
@@ -2791,33 +3590,130 @@ fn WholeAgents::build_domain_handlers(
       Err(e) => return station_tools::error_reply(e)
     }
     if tool == "chat_post" {
-      let text = match mcp_arg_str(args, "text") {
+      // 1) `withdraw` path: withdraw one exact answer card without posting or ending the turn.
+      match base_codec::json_get(args, "withdraw") {
+        Some(w_val) => {
+          match args {
+            base_codec::Json::Obj(fields) => {
+              for i in 0..<fields.length() {
+                let (k, _) = fields[i]
+                if k != "to" && k != "withdraw" {
+                  return station_tools::error_reply("withdraw uses only to and withdraw; post updates and record your ending separately")
+                }
+              }
+            }
+            _ => ()
+          }
+          let w_ts = match w_val {
+            base_codec::Json::Str(s) => s.trim()
+            _ => ""
+          }
+          if w_ts.length() == 0 {
+            return station_tools::error_reply("withdraw must be your question's message ts")
+          }
+          let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+            Ok(id) => id
+            Err(e) => return station_tools::error_reply(e)
+          }
+          match st.card_at(tid, w_ts) {
+            Ok(Some(raw_card)) => {
+              match base_codec::json_parse(raw_card) {
+                Ok(cj) => match base_codec::json_get(cj, "vault") {
+                  Some(vj) => match mcp_arg_str(vj, "request") {
+                    Some(req_id) => return station_tools::error_reply("That card is the vault request " + req_id + ": withdraw it with secret_cancel {request: \"" + req_id + "\"}, which closes its card too.")
+                    None => ()
+                  }
+                  None => ()
+                }
+                Err(_) => ()
+              }
+            }
+            Ok(None) => ()
+            Err(e) => return station_tools::error_reply("card_at failed: " + e.message)
+          }
+          match st.withdraw_card(session, tid, w_ts, now_ms) {
+            Ok(true) => return station_tools::text_reply("Withdrew the answer card; its message is kept. Continue your work and record the appropriate ending state.")
+            Ok(false) => return station_tools::error_reply("withdraw must name your own message with a card in this conversation")
+            Err(e) => return station_tools::error_reply("withdraw_card failed: " + e.message)
+          }
+        }
+        None => ()
+      }
+
+      // 2) `send` unhold path: restore held post verbatim with this call's turn state.
+      let mut held_id_opt : Option[String] = None
+      let eff_args : base_codec::Json = match base_codec::json_get(args, "send") {
+        Some(base_codec::Json::Null) | None => args
+        Some(send_v) => {
+          match args {
+            base_codec::Json::Obj(fields) => {
+              for i in 0..<fields.length() {
+                if !is_send_allowed_key(fields[i].0) {
+                  return station_tools::error_reply("send takes only to, send and the state (kind and what goes with it, about): the held post goes as it was written")
+                }
+              }
+            }
+            _ => ()
+          }
+          let sid = match send_v {
+            base_codec::Json::Str(s) => s
+            other => base_codec::json_stringify(other)
+          }
+          let held_post = match self.find_held_post(session, sid) {
+            Some(hp) => hp
+            None => return station_tools::error_reply("no held post " + sid + ": it was sent already, or the station restarted since; write the post again")
+          }
+          let given_to = match mcp_arg_str(args, "to") { Some(s) => s, None => "" }
+          let held_to = match mcp_arg_str(held_post, "to") { Some(s) => s, None => "" }
+          if given_to != held_to {
+            return station_tools::error_reply("held post " + sid + " goes to " + held_to)
+          }
+          held_id_opt = Some(sid)
+          merge_held_with_state(held_post, args)
+        }
+      }
+
+      let text = match mcp_arg_str(eff_args, "text") {
         Some(s) => s
         None => ""
       }
-      let title_opt = mcp_arg_str(args, "title")
-      let kind_opt = mcp_arg_str(args, "kind")
+      let title_opt = mcp_arg_str(eff_args, "title")
+      let kind_opt = mcp_arg_str(eff_args, "kind")
       let parsed_decl : Option[station_sessions::TurnDeclared] = match kind_opt {
-        Some(k) => match parse_turn_declared(k, args) {
+        Some(k) => match parse_turn_declared(k, eff_args, has_active_watch=self.has_active_watch_job(session)) {
           Ok(d) => Some(d)
           Err(e) => return station_tools::error_reply(e)
         }
         None => None
       }
-      let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
-        Ok(id) => id
+      let card_val_opt : Option[base_codec::Json] = match validate_chat_post_card(eff_args) {
+        Ok(c) => c
         Err(e) => return station_tools::error_reply(e)
       }
-      let card_val_opt : Option[base_codec::Json] = match base_codec::json_get(args, "card") {
-        Some(base_codec::Json::Null) | None => None
-        Some(c) => Some(c)
+      if card_val_opt.is_some() {
+        match parsed_decl {
+          Some(station_sessions::TurnDeclared::Waiting(_, _, _)) => {
+            return station_tools::error_reply("a card waits on a person: end with kind \"need_human\"")
+          }
+          _ => ()
+        }
+        if text.trim().length() == 0 {
+          return station_tools::error_reply("text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone")
+        }
+      }
+      if kind_opt == Some("need_decision") && card_val_opt.is_none() {
+        return station_tools::error_reply("need_decision carries options: a card {\"type\": \"options\", \"options\": [...]} people pick from (or end with kind \"need_human\" and say in need what they have to decide)")
       }
       let card_json_opt : Option[String] = match card_val_opt {
         Some(c) => Some(base_codec::json_stringify(c))
         None => None
       }
+      let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
+        Ok(id) => id
+        Err(e) => return station_tools::error_reply(e)
+      }
       let raw_files : Array[String] = []
-      match base_codec::json_get(args, "files") {
+      match base_codec::json_get(eff_args, "files") {
         Some(base_codec::Json::Arr(xs)) => {
           for fi in 0..<xs.length() {
             match xs[fi] {
@@ -2859,7 +3755,7 @@ fn WholeAgents::build_domain_handlers(
           _ => ""
         }
       }
-      let reply_to_opt : Option[String] = match mcp_arg_str(args, "reply_to") {
+      let reply_to_opt : Option[String] = match mcp_arg_str(eff_args, "reply_to") {
         Some(s) => {
           let tr = s.trim()
           if tr.length() > 0 { Some(tr) } else { None }
@@ -2872,6 +3768,47 @@ fn WholeAgents::build_domain_handlers(
       }
       let mut final_text = text
       let mut resolved_paths = raw_files
+      let has_payload_pre = final_text.length() > 0 || card_json_opt is Some(_) || resolved_paths.length() > 0
+
+      // 3) `held` concurrency guard: if there are unseen human messages in this thread, hold the post back.
+      if has_payload_pre {
+        match st.pending_before(session, tid, 9223372036854775807L) {
+          Ok(unseen) => {
+            if unseen.length() > 0 {
+              let hid = self.store_held_post(session, held_id_opt, eff_args)
+              let one = unseen.length() == 1
+              let sb_ts = StringBuilder::new()
+              for ui in 0..<unseen.length() {
+                if ui > 0 { sb_ts.write_string(", ") }
+                sb_ts.write_string(unseen[ui])
+              }
+              let addr = thread_channel + "/" + thread_ts_val
+              let msg = "Not posted: " +
+              (if one { "a message" } else { "messages" }) +
+              " you had not read came in " +
+              addr +
+              " (ts " +
+              sb_ts.to_string() +
+              "), and " +
+              (if one { "it comes" } else { "they come" }) +
+              " to you next; no state was recorded. Held as " +
+              hid +
+              ". After reading " +
+              (if one { "it" } else { "them" }) +
+              ", if this post still stands as written, call chat_post with to, send=\"" +
+              hid +
+              "\" and the state the turn now ends with (kind and what goes with it, about), without writing it again; otherwise post what fits now."
+              return station_tools::text_reply(msg)
+            }
+          }
+          Err(_) => ()
+        }
+      }
+      match held_id_opt {
+        Some(hid) => self.delete_held_post(session, hid)
+        None => ()
+      }
+
       if is_stillfail_surface && sess_workspace.length() > 0 && (final_text.length() > 0 || resolved_paths.length() > 0) {
         match prepare_local_links(self.jobs.fs, final_text, resolved_paths, sess_workspace) {
           Ok((rewritten, expanded_paths)) => {
@@ -2926,13 +3863,16 @@ fn WholeAgents::build_domain_handlers(
           None => ()
         }
       }
-      // Update thread title only after link/file validation & external platform post succeed so failed posts never half-mutate metadata.
+      // Update agent `auto_title` only after link/file validation & external platform post succeed.
+      // Never overwrites a manually set `threads.title` (manual title lock guard).
+      let mut title_updated = false
       match title_opt {
         Some(t) => {
-          if t.length() > 0 {
-            match st.update_thread_metadata(tid, Some(t), None, None, None) {
-              Ok(_) => ()
-              Err(e) => return station_tools::error_reply("update_thread_metadata failed: " + e.message)
+          let cleaned = clean_chat_title(t)
+          if cleaned.length() > 0 {
+            match st.set_auto_title(tid, cleaned) {
+              Ok(changed) => title_updated = changed
+              Err(e) => return station_tools::error_reply("set_auto_title failed: " + e.message)
             }
           }
         }
@@ -3015,24 +3955,123 @@ fn WholeAgents::build_domain_handlers(
           Err(e) => return station_tools::error_reply("chat_post insert_message failed: " + e.message)
         }
       }
-      return station_tools::text_reply(
-        base_codec::json_stringify(
-          base_codec::json_obj([
-            ("thread", base_codec::json_int64(tid)),
-            ("updated", base_codec::json_bool(true)),
-            ("session", base_codec::json_str(session)),
-          ]),
-        ),
+      // Title-only or `to + title + kind` call without message payload: record `parsed_decl` if supplied.
+      let ends_no_payload = match parsed_decl {
+        Some(decl) => {
+          match decl {
+            station_sessions::TurnDeclared::NeedHuman(_) => {
+              if kind_opt != Some("block") {
+                let about_ok = match mcp_arg_str(eff_args, "about") {
+                  Some(ats) => {
+                    let tr = ats.trim()
+                    if tr.length() > 0 {
+                      match st.has_visible_message(tid, tr) {
+                        Ok(b) => b
+                        Err(_) => false
+                      }
+                    } else {
+                      false
+                    }
+                  }
+                  None => false
+                }
+                let card_ok = match st.has_pending_card(tid) {
+                  Ok(b) => b
+                  Err(_) => false
+                }
+                if !about_ok && !card_ok {
+                  return station_tools::error_reply(NEED_VISIBLE_QUESTION)
+                }
+              }
+            }
+            _ => ()
+          }
+          let rt = match self.session_runtimes.get(session) { Some(r) => r, None => "claude" }
+          let actor = self.hub.ensure_actor(session, rt)
+          actor.record_state(decl)
+          true
+        }
+        None => false
+      }
+      let out_payload = base_codec::json_stringify(
+        base_codec::json_obj([
+          ("thread", base_codec::json_int64(tid)),
+          ("updated", base_codec::json_bool(title_updated || ends_no_payload)),
+          ("session", base_codec::json_str(session)),
+        ]),
       )
+      if ends_no_payload {
+        return station_tools::text_reply_ending_turn(out_payload)
+      }
+      return station_tools::text_reply(out_payload)
     }
     if tool == "chat_state" {
       let kind = match mcp_arg_str(args, "kind") {
         Some(k) => k
         None => return station_tools::error_reply("kind is required")
       }
-      let decl = match parse_turn_declared(kind, args) {
+      if kind == "need_decision" {
+        return station_tools::error_reply("need_decision is posted with chat_post: the question in the text, its options in a card; then the turn ends need_human")
+      }
+      let decl = match parse_turn_declared(kind, args, has_active_watch=self.has_active_watch_job(session)) {
         Ok(d) => d
         Err(e) => return station_tools::error_reply(e)
+      }
+      let state_tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+        Ok(id) => id
+        Err(_) => 0L
+      }
+      // For `need_human`, require either `about` pointing to a visible message or a pending answer card.
+      match decl {
+        station_sessions::TurnDeclared::NeedHuman(_) => {
+          if kind != "block" {
+            let candidate_tids : Array[Int64] = match st.session_thread_ids(session, limit=64) {
+              Ok(ids) => ids
+              Err(_) => []
+            }
+            if state_tid > 0L {
+              let mut seen = false
+              for i in 0..<candidate_tids.length() {
+                if candidate_tids[i] == state_tid { seen = true; break }
+              }
+              if !seen { candidate_tids.push(state_tid) }
+            }
+            let about_ts_opt : Option[String] = match mcp_arg_str(args, "about") {
+              Some(s) => {
+                let tr = s.trim()
+                if tr.length() > 0 { Some(tr) } else { None }
+              }
+              None => None
+            }
+            match about_ts_opt {
+              Some(ats) => {
+                let mut found_msg = false
+                for i in 0..<candidate_tids.length() {
+                  match st.has_visible_message(candidate_tids[i], ats) {
+                    Ok(true) => { found_msg = true; break }
+                    _ => ()
+                  }
+                }
+                if !found_msg {
+                  return station_tools::error_reply("about must be the ts of a message in one of your conversations (or leave it out), got " + ats)
+                }
+              }
+              None => {
+                let mut has_card = false
+                for i in 0..<candidate_tids.length() {
+                  match st.has_pending_card(candidate_tids[i]) {
+                    Ok(true) => { has_card = true; break }
+                    _ => ()
+                  }
+                }
+                if !has_card {
+                  return station_tools::error_reply(NEED_VISIBLE_QUESTION)
+                }
+              }
+            }
+          }
+        }
+        _ => ()
       }
       let actor = match self.hub.actors.get(session) {
         Some(a) => a
@@ -3042,10 +4081,6 @@ fn WholeAgents::build_domain_handlers(
         }
       }
       actor.record_state(decl)
-      let state_tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
-        Ok(id) => id
-        Err(_) => 0L
-      }
       return station_tools::text_reply_ending_turn(
         base_codec::json_stringify(
           base_codec::json_obj([
@@ -3997,10 +5032,241 @@ fn WholeAgents::build_domain_handlers(
         Err(e) => return station_tools::error_reply("session_send failed: " + e.message)
       }
     }
+    if tool == "chat_leave" {
+      let to_str = match mcp_arg_str(args, "to") {
+        Some(s) => {
+          let tr = s.trim()
+          if tr.length() == 0 {
+            return station_tools::error_reply("to is required: CHANNEL/THREAD_TS of the thread to leave")
+          }
+          tr
+        }
+        None => return station_tools::error_reply("to is required: CHANNEL/THREAD_TS of the thread to leave")
+      }
+      let tid = match resolve_scoped_thread_id(st, session, Some(to_str), caller_ws, home_ws) {
+        Ok(id) => id
+        Err(e) => return station_tools::error_reply(e)
+      }
+      let surface = match st.get_thread(tid) {
+        Ok(Some(tr)) => tr.surface
+        Ok(None) => return station_tools::error_reply("unknown thread")
+        Err(e) => return station_tools::error_reply("get_thread failed: " + e.message)
+      }
+      if surface == station_store::STILLFAIL_SURFACE {
+        return station_tools::error_reply(to_str + " is a still.fail chat: it cannot be left. Only Slack, Feishu and group threads can.")
+      }
+      match st.leave_thread(tid, session, now_ms) {
+        Ok(_) => return station_tools::text_reply("Left " + to_str + ": its messages no longer reach you until someone mentions you there; chat_history still reads it and chat_post still posts there.")
+        Err(e) => return station_tools::error_reply("chat_leave failed: " + e.message)
+      }
+    }
+    if tool == "slack_api" {
+      let method = match mcp_arg_str(args, "method") {
+        Some(s) => s.trim()
+        None => ""
+      }
+      if !is_valid_slack_method(method) {
+        return station_tools::error_reply("not a Slack method: \"" + method + "\"")
+      }
+      if method.starts_with("admin.") || method.starts_with("apps.") || method.starts_with("oauth.") || method == "auth.revoke" {
+        return station_tools::error_reply(method + " is not for agents: it manages the Slack app itself")
+      }
+      let params = match base_codec::json_get(args, "params") {
+        Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
+        _ => base_codec::json_obj([])
+      }
+      let via_connect : Option[String] = match mcp_arg_str(args, "to") {
+        Some(to_raw) => {
+          let tr = to_raw.trim()
+          if tr.length() > 0 {
+            let tid = match resolve_scoped_thread_id(st, session, Some(tr), caller_ws, home_ws) {
+              Ok(id) => id
+              Err(e) => return station_tools::error_reply(e)
+            }
+            match st.db.first(
+              "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
+              [sql_db::int64_to_json(tid), base_codec::json_str(session)],
+            ) {
+              Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => Some(c), _ => None }
+              _ => None
+            }
+          } else {
+            None
+          }
+        }
+        None => match st.get_session(session) {
+          Ok(Some(sr)) => if sr.connect.length() > 0 && sr.connect != "internal" { Some(sr.connect) } else { None }
+          _ => None
+        }
+      }
+      let bot_opt : Option[String] = match mcp_arg_str(args, "bot") {
+        Some(b) => {
+          let tr = b.trim()
+          if tr.length() > 0 { Some(tr) } else { None }
+        }
+        None => None
+      }
+      let save_files = match mcp_arg_bool(args, "save_files") {
+        Some(b) => b
+        None => false
+      }
+      // Enforce Slack write-thread ownership guard before delegating.
+      if is_slack_write_method(method) {
+        let channel_opt = match mcp_arg_str(params, "channel") {
+          Some(c) => Some(c)
+          None => mcp_arg_str(params, "channel_id")
+        }
+        let thread_ts_opt = match mcp_arg_str(params, "thread_ts") {
+          Some(t) => Some(t)
+          None => match mcp_arg_str(params, "ts") {
+            Some(t) => Some(t)
+            None => mcp_arg_str(params, "timestamp")
+          }
+        }
+        match (channel_opt, thread_ts_opt, via_connect) {
+          (Some(ch), Some(tts), Some(cid)) => {
+            match st.db.first(
+              "SELECT ts.session FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE t.channel = ?1 AND t.thread_ts = ?2 AND ts.connect = ?3 AND ts.session != ?4 LIMIT 1",
+              [base_codec::json_str(ch), base_codec::json_str(tts), base_codec::json_str(cid), base_codec::json_str(session)],
+            ) {
+              Ok(Some(_)) => return station_tools::error_reply(ch + "/" + tts + " is another session's conversation: this session cannot write there")
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      match self.on_slack_api {
+        Some(cb) => match cb(session, method, params, via_connect, bot_opt, save_files) {
+          Ok(reply) => return station_tools::text_reply(truncate_api_reply(reply, "… (cut at 60000 characters; ask for less, e.g. a smaller limit)"))
+          Err(e) => return station_tools::error_reply(e)
+        }
+        None => return station_tools::error_reply("this station has no Slack bot in this chat's workspace")
+      }
+    }
+    if tool == "feishu_api" {
+      let method = match mcp_arg_str(args, "method") {
+        Some(s) => s.trim()
+        None => ""
+      }
+      let parts = jscase::split_by(method, jscase::is_space)
+      let verb = if parts.length() >= 1 {
+        let v = parts[0]
+        let b = v.to_bytes()
+        let up_abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        let sb = StringBuilder::new()
+        for i in 0..<b.length() {
+          let c = b[i].to_int() & 0xFF
+          if c >= 97 && c <= 122 {
+            sb.write_string(up_abc.slice(c - 97, c - 96))
+          } else {
+            sb.write_string(v.slice(i, i + 1))
+          }
+        }
+        sb.to_string()
+      } else {
+        ""
+      }
+      let path = if parts.length() >= 2 { parts[1] } else { "" }
+      if path.starts_with("/open-apis/auth/") || path.starts_with("/open-apis/application/") || path.starts_with("/open-apis/app_engine/") {
+        return station_tools::error_reply(path + " is not for agents: it manages the Feishu app itself")
+      }
+      if verb != "GET" && path.starts_with("/open-apis/im/v1/messages") && !path.contains("/reactions") {
+        return station_tools::error_reply("send, answer and change messages with chat_post (it keeps what is said in the conversation); feishu_api reads messages and adds reactions")
+      }
+      let params = match base_codec::json_get(args, "params") {
+        Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
+        _ => base_codec::json_obj([])
+      }
+      let via_connect : Option[String] = match mcp_arg_str(args, "to") {
+        Some(to_raw) => {
+          let tr = to_raw.trim()
+          if tr.length() > 0 {
+            let tid = match resolve_scoped_thread_id(st, session, Some(tr), caller_ws, home_ws) {
+              Ok(id) => id
+              Err(e) => return station_tools::error_reply(e)
+            }
+            match st.db.first(
+              "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
+              [sql_db::int64_to_json(tid), base_codec::json_str(session)],
+            ) {
+              Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => Some(c), _ => None }
+              _ => None
+            }
+          } else {
+            None
+          }
+        }
+        None => match st.get_session(session) {
+          Ok(Some(sr)) => if sr.connect.length() > 0 && sr.connect != "internal" { Some(sr.connect) } else { None }
+          _ => None
+        }
+      }
+      match self.on_feishu_api {
+        Some(cb) => match cb(session, method, params, via_connect) {
+          Ok(reply) => return station_tools::text_reply(truncate_api_reply(reply, "… (cut at 60000 characters; ask for less, e.g. a smaller page_size)"))
+          Err(e) => return station_tools::error_reply(e)
+        }
+        None => return station_tools::error_reply("this session has no Feishu conversation: give to= one of your Feishu chats")
+      }
+    }
     if tool == "session_history" {
-      let target = match mcp_arg_str(args, "chat") {
-        Some(c) => if c.length() > 0 { c } else { session }
-        None => session
+      let raw_ref = match mcp_arg_str(args, "chat") {
+        Some(c) => c.trim()
+        None => ""
+      }
+      let mut target = if raw_ref.length() > 0 { raw_ref } else { session }
+      let mut entry_hint : Option[Int] = None
+      match parse_linked_session(target) {
+        Some((k, ent_opt)) => {
+          target = k
+          entry_hint = ent_opt
+        }
+        None => {
+          // Support CHANNEL/THREAD_TS when the thread has exactly one agent session.
+          let slash = target.index_of("/")
+          if slash > 0 && !target.starts_with("http://") && !target.starts_with("https://") {
+            let ch = target.slice(0, slash)
+            let tts = target.slice(slash + 1, target.length())
+            match st.db.first(
+              "SELECT id FROM threads WHERE channel = ?1 AND thread_ts = ?2 LIMIT 1",
+              [base_codec::json_str(ch), base_codec::json_str(tts)],
+            ) {
+              Ok(Some(tr)) => match tr.get("id") {
+                Some(base_codec::Json::Num(tid_n, _)) => {
+                  let tid = tid_n.to_int64()
+                  match st.db.all(
+                    "SELECT session FROM thread_sessions WHERE thread = ?1 ORDER BY joined_at, rowid",
+                    [sql_db::int64_to_json(tid)],
+                  ) {
+                    Ok(srows) => {
+                      if srows.length() == 0 {
+                        return station_tools::error_reply(raw_ref + " has no agent, so no execution history")
+                      }
+                      if srows.length() > 1 {
+                        let names : Array[String] = []
+                        for si in 0..<srows.length() {
+                          match srows[si].get("session") {
+                            Some(base_codec::Json::Str(sn)) => names.push(sn)
+                            _ => ()
+                          }
+                        }
+                        return station_tools::error_reply(raw_ref + " has several agents; give one of them as chat: " + names.join(", "))
+                      }
+                      match srows[0].get("session") {
+                        Some(base_codec::Json::Str(sn)) => target = sn
+                        _ => ()
+                      }
+                    }
+                    Err(_) => ()
+                  }
+                }
+                _ => ()
+              }
+              _ => ()
+            }
+          }
+        }
       }
       match session_effective_ws(st, target, home_ws) {
         Ok(Some(tws)) => {
@@ -4011,47 +5277,82 @@ fn WholeAgents::build_domain_handlers(
         Ok(None) => return station_tools::error_reply("unknown session " + target)
         Err(e) => return station_tools::error_reply(e)
       }
-      let limit = mcp_arg_int(args, "limit", 20)
-      match st.db.all(
-        "SELECT id, started_at, ended_at, declared FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT ?2",
-        [base_codec::json_str(target), base_codec::json_int(limit)],
-      ) {
-        Ok(rows) => {
-          let turns : Array[base_codec::Json] = []
-          for i in 0..<rows.length() {
-            let r = rows[i]
-            let id_j = match r.get("id") { Some(v) => v, None => base_codec::json_null() }
-            let st_j = match r.get("started_at") { Some(v) => v, None => base_codec::json_int(0) }
-            let en_j = match r.get("ended_at") { Some(v) => v, None => base_codec::json_null() }
-            let dc_j = match r.get("declared") { Some(v) => v, None => base_codec::json_null() }
-            turns.push(
-              base_codec::json_obj([
-                ("id", id_j),
-                ("startedAt", st_j),
-                ("endedAt", en_j),
-                ("declared", dc_j),
-              ]),
-            )
-          }
-          return station_tools::text_reply(
-            base_codec::json_stringify(
-              base_codec::json_obj([
-                ("session", base_codec::json_str(target)),
-                ("turns", base_codec::json_arr(turns)),
-              ]),
-            ),
-          )
+      let raw_limit = mcp_arg_int(args, "limit", 40)
+      let limit = if raw_limit < 1 { 1 } else if raw_limit > 200 { 200 } else { raw_limit }
+      let raw_max_chars = mcp_arg_int(args, "max_chars", 1500)
+      let max_chars = if raw_max_chars < 100 { 100 } else if raw_max_chars > 4000 { 4000 } else { raw_max_chars }
+      let before : Int = match base_codec::json_get(args, "before") {
+        Some(base_codec::Json::Num(n, _)) => {
+          let v = n.to_int()
+          if v < 0 { 0 } else { v }
         }
+        Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s.trim()) {
+          Some(v) => if v < 0L { 0 } else if v > 2147483647L { 2147483647 } else { v.to_int() }
+          None => 0
+        }
+        _ => match entry_hint {
+          Some(eh) => eh + 1 + (limit / 2)
+          None => 2147483647
+        }
+      }
+      match self.session_history_fn {
+        Some(cb) => match cb(target, before, limit, max_chars) {
+          Ok(txt) => return station_tools::text_reply(txt)
+          Err(e) => return station_tools::error_reply(e)
+        }
+        None => ()
+      }
+      let row = match st.get_session(target) {
+        Ok(Some(r)) => r
+        Ok(None) => return station_tools::error_reply("unknown session " + target)
         Err(e) => return station_tools::error_reply("session_history failed: " + e.message)
+      }
+      let sep = self.jobs.fs.sep
+      let reader_state = readops_core::ReaderState::new(builders_core::ShellClient::new(), sep)
+      let ask = base_codec::json_obj([
+        (
+          "args",
+          base_codec::json_obj([
+            ("key", base_codec::json_str(target)),
+            ("before", base_codec::json_str(before.to_string())),
+            ("limit", base_codec::json_str(limit.to_string())),
+          ]),
+        ),
+      ])
+      match readops_local::timeline(st.db, reader_state, self.config.data_dir, ask) {
+        Ok(tl) => {
+          let start = match base_codec::json_get(tl, "start") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
+          let total = match base_codec::json_get(tl, "e" + "nd") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
+          let entries : Array[base_codec::Json] = match base_codec::json_get(tl, "entries") {
+            Some(base_codec::Json::Arr(xs)) => xs
+            _ => []
+          }
+          if total == 0 {
+            return station_tools::text_reply("Session " + target + " has no execution history yet.")
+          }
+          if entries.length() == 0 {
+            return station_tools::text_reply("Session " + target + " has " + total.to_string() + " entries of execution history; none before #" + before.to_string() + ".")
+          }
+          let model_suffix = match row.model {
+            Some(m) => if m.length() > 0 { ", " + m } else { "" }
+            None => ""
+          }
+          let older_suffix = if start > 0 { " Older ones: before=" + start.to_string() + "." } else { "" }
+          let sb = StringBuilder::new()
+          sb.write_string("Session " + target + " (" + row.runtime + model_suffix + "): entries #" + start.to_string() + "–#" + (start + entries.length() - 1).to_string() + " of " + total.to_string() + "." + older_suffix + "\n\n")
+          for ei in 0..<entries.length() {
+            if ei > 0 { sb.write_string("\n") }
+            sb.write_string(format_timeline_entry(start + ei, entries[ei], max_chars))
+          }
+          return station_tools::text_reply(sb.to_string())
+        }
+        Err(e) => return station_tools::error_reply("session_history failed: " + readops_core::read_error_message(e))
       }
     }
     station_tools::error_reply("unsupported chat tool: " + tool)
   }
 
   let search_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
-    if tool != "search" {
-      return station_tools::error_reply("unsupported search tool: " + tool)
-    }
     let st = match whole_store.require_open() {
       Ok(s) => s
       Err(e) => return station_tools::error_reply(e)
@@ -4060,78 +5361,431 @@ fn WholeAgents::build_domain_handlers(
       Ok(w) => w
       Err(e) => return station_tools::error_reply(e)
     }
-    let q = match mcp_arg_str(args, "query") {
-      Some(s) => s
-      None => return station_tools::error_reply("query is required")
+    let sep = self.jobs.fs.sep
+    let agent_home = match self.agent_home_override {
+      Some(ah) => if ah.length() > 0 { ah } else { nodepath::join(sep, [self.config.data_dir, "agent"]) }
+      None => nodepath::join(sep, [self.config.data_dir, "agent"])
     }
-    let raw_limit = mcp_arg_int(args, "limit", 5)
-    let limit = if raw_limit <= 0 { 5 } else if raw_limit > 200 { 200 } else { raw_limit }
-    let words = station_api::search_terms(q)
-    let hits : Array[base_codec::Json] = []
-    if words.length() == 0 {
-      return station_tools::text_reply(
-        base_codec::json_stringify(base_codec::json_obj([("hits", base_codec::json_arr(hits))])),
-      )
-    }
-    // Strictly scoped to `caller_ws` with exact deterministic SQLite `instr(js_lower(...), ?k) > 0` + `LIMIT`.
-    let (like_sql, like_params) = build_like_clauses(
-      "COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')",
-      words,
-      3,
-    )
-    let arch_clause = match mcp_arg_bool(args, "archived") {
-      Some(true) => ""
-      _ => " AND t.archived_at IS NULL"
-    }
-    let sql_params : Array[base_codec::Json] = [
-      base_codec::json_str(home_ws),
-      base_codec::json_str(caller_ws),
-    ]
-    for pi in 0..<like_params.length() {
-      sql_params.push(like_params[pi])
-    }
-    let lim_param_idx = 3 + like_params.length()
-    sql_params.push(base_codec::json_int(limit))
-    match st.db.all(
-      "SELECT e.thread, e.n, e.text, e.at, t.title FROM entries e" +
-      " JOIN threads t ON t.id = e.thread" +
-      " LEFT JOIN sessions h ON h.key = t.home" +
-      " WHERE e.kind = 'message' AND CASE" +
-      "  WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
-      "  WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
-      "  ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END" +
-      arch_clause +
-      like_sql +
-      " ORDER BY e.at DESC, e.rowid DESC LIMIT ?" + lim_param_idx.to_string(),
-      sql_params,
-    ) {
-      Ok(rows) => {
-        for i in 0..<rows.length() {
-          if hits.length() >= limit {
-            break
+    let comma_managed = self.is_comma_memory_managed(session)
+    if tool == "skill_read" {
+      let name = match mcp_arg_str(args, "name") {
+        Some(s) => s.trim()
+        None => ""
+      }
+      if name.length() == 0 {
+        return station_tools::error_reply("name is required: use a skill name returned by search")
+      }
+      let file = match mcp_arg_str(args, "file") {
+        Some(f) => {
+          if f.length() == 0 {
+            return station_tools::error_reply("file must be a listed Markdown filename")
           }
-          let r = rows[i]
-          let txt = match r.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let ttl = match r.get("title") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          if station_api::has_all_terms(ttl + " " + txt, words) {
-            let tid_j = match r.get("thread") { Some(v) => v, None => base_codec::json_int(0) }
-            let n_j = match r.get("n") { Some(v) => v, None => base_codec::json_int(0) }
-            hits.push(
-              base_codec::json_obj([
-                ("kind", base_codec::json_str("message")),
-                ("thread", tid_j),
-                ("n", n_j),
-                ("title", base_codec::json_str(ttl)),
-                ("excerpt", base_codec::json_str(station_api::make_excerpt(txt, words))),
-              ]),
-            )
-          }
+          f
+        }
+        None => "SKILL.md"
+      }
+      if !is_safe_skill_component(name) {
+        return station_tools::error_reply("invalid skill name")
+      }
+      if !is_safe_skill_component(file) || !file.ends_with(".md") {
+        return station_tools::error_reply("file must be a listed Markdown filename")
+      }
+      if comma_managed && !is_builtin_skill(name) {
+        return station_tools::error_reply("Skill \"" + name + "\" is unavailable in this Comma Task because Comma manages memory for this Task")
+      }
+      let ws_rel = match ps_ws_rel_prefix_checked(caller_ws, home_ws) {
+        Ok(r) => r
+        Err(e) => return station_tools::error_reply(e)
+      }
+      let found = match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
+        Some(res) => Some(res)
+        None => match self.assets_dir_override {
+          Some(ad) => if ad.length() > 0 { read_skill_from_root_nofollow(ad, "", name, file, sep) } else { None }
+          None => None
         }
       }
-      Err(e) => return station_tools::error_reply("search failed: " + e.message)
+      match found {
+        Some((content, avail)) => {
+          let sb = StringBuilder::new()
+          sb.write_string("Skill \"" + name + "\", file \"" + file + "\"\nAvailable files: ")
+          for i in 0..<avail.length() {
+            if i > 0 { sb.write_string(", ") }
+            sb.write_string("\"" + avail[i] + "\"")
+          }
+          sb.write_string("\n\n")
+          sb.write_string(content)
+          return station_tools::text_reply(sb.to_string())
+        }
+        None => return station_tools::error_reply("No skill \"" + name + "\" or file \"" + file + "\" in this workspace on this station")
+      }
     }
+    if tool != "search" {
+      return station_tools::error_reply("unsupported search tool: " + tool)
+    }
+    let q = match mcp_arg_str(args, "query") {
+      Some(s) => s.trim()
+      None => return station_tools::error_reply("query is required")
+    }
+    if q.length() == 0 {
+      return station_tools::error_reply("query is required")
+    }
+    if utf8_codepoints(q).length() > 200 {
+      return station_tools::error_reply("a search is at most 200 characters")
+    }
+    let all_kinds : Array[String] = ["chat", "message", "history", "job", "skill", "memory", "profile", "file"]
+    let asked_kinds = parse_str_array_field(args, "kinds")
+    let raw_kinds = if asked_kinds.length() > 0 { asked_kinds } else { all_kinds }
+    let kinds : Array[String] = []
+    for ki in 0..<raw_kinds.length() {
+      let k = raw_kinds[ki]
+      if comma_managed && (k == "memory" || k == "skill") {
+        continue
+      }
+      kinds.push(k)
+    }
+    if comma_managed && kinds.length() == 0 {
+      return station_tools::text_reply("This Comma Task uses Comma memory; local workspace memory and skills are not searched.")
+    }
+    let raw_limit = mcp_arg_int(args, "limit", 5)
+    let limit = if raw_limit < 1 { 1 } else if raw_limit > 50 { 50 } else { raw_limit }
+    let words = station_api::search_terms(q)
+    let groups : Array[base_codec::Json] = []
+    let flat_hits : Array[base_codec::Json] = []
+    if words.length() == 0 {
+      return station_tools::text_reply(
+        base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups)), ("hits", base_codec::json_arr(flat_hits))])),
+      )
+    }
+    let ws_scope_sql =
+    " CASE WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?1) = ?2" +
+    " WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?1 = ?2" +
+    " ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?1) = ?2) END"
+
+    // 1) `chat`
+    if kind_requested(kinds, "chat") {
+      let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(t.auto_title, '') || ' ' || COALESCE(t.home, '')", words, 3)
+      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
+      for i in 0..<like_params.length() { params.push(like_params[i]) }
+      let lim_idx = 3 + like_params.length()
+      params.push(base_codec::json_int(limit + 1))
+      match st.db.all(
+        "SELECT t.id, t.title, t.auto_title, t.home, t.created_at, t.archived_at, t.hidden_at FROM threads t" +
+        " LEFT JOIN sessions h ON h.key = t.home WHERE" + ws_scope_sql + like_sql +
+        " ORDER BY t.created_at DESC LIMIT ?" + lim_idx.to_string(),
+        params,
+      ) {
+        Ok(rows) => {
+          let hits : Array[base_codec::Json] = []
+          let more = rows.length() > limit
+          let n = if more { limit } else { rows.length() }
+          for i in 0..<n {
+            let r = rows[i]
+            let title = match ps_row_opt_str(r, "title") {
+              Some(s) => s
+              None => match ps_row_opt_str(r, "auto_title") { Some(a) => a, None => "(untitled)" }
+            }
+            let chat_key = ps_row_str(r, "home")
+            let fields : Array[(String, base_codec::Json)] = [
+              ("kind", base_codec::json_str("chat")),
+              ("title", base_codec::json_str(title)),
+              ("text", base_codec::json_str(title)),
+              ("at", base_codec::json_int64(ps_row_i64(r, "created_at"))),
+            ]
+            if chat_key.length() > 0 {
+              fields.push(("chat", base_codec::json_str(chat_key)))
+              match self.chat_link_fn {
+                Some(lf) => {
+                  let lnk = lf(caller_ws, chat_key)
+                  if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
+                }
+                None => ()
+              }
+            }
+            if ps_row_opt_i64(r, "archived_at").is_some() || ps_row_opt_i64(r, "hidden_at").is_some() {
+              fields.push(("archived", base_codec::json_bool(true)))
+            }
+            let hj = base_codec::json_obj(fields)
+            hits.push(hj)
+            flat_hits.push(hj)
+          }
+          if hits.length() > 0 {
+            groups.push(base_codec::json_obj([("kind", base_codec::json_str("chat")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+          }
+        }
+        Err(_) => ()
+      }
+    }
+
+    // 2) `message`
+    if kind_requested(kinds, "message") {
+      let (like_sql, like_params) = build_like_clauses("COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')", words, 3)
+      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
+      for i in 0..<like_params.length() { params.push(like_params[i]) }
+      let lim_idx = 3 + like_params.length()
+      params.push(base_codec::json_int(limit + 1))
+      match st.db.all(
+        "SELECT e.thread, e.n, e.text, e.at, t.title, t.home FROM entries e" +
+        " JOIN threads t ON t.id = e.thread LEFT JOIN sessions h ON h.key = t.home" +
+        " WHERE e.kind = 'message' AND" + ws_scope_sql + like_sql +
+        " ORDER BY e.at DESC, e.rowid DESC LIMIT ?" + lim_idx.to_string(),
+        params,
+      ) {
+        Ok(rows) => {
+          let hits : Array[base_codec::Json] = []
+          let more = rows.length() > limit
+          let n = if more { limit } else { rows.length() }
+          for i in 0..<n {
+            let r = rows[i]
+            let txt = ps_row_str(r, "text")
+            let ttl = ps_row_str(r, "title")
+            let chat_key = ps_row_str(r, "home")
+            let excerpt = station_api::make_excerpt(txt, words)
+            let fields : Array[(String, base_codec::Json)] = [
+              ("kind", base_codec::json_str("message")),
+              ("thread", base_codec::json_int64(ps_row_i64(r, "thread"))),
+              ("n", base_codec::json_int64(ps_row_i64(r, "n"))),
+              ("title", base_codec::json_str(ttl)),
+              ("text", base_codec::json_str(excerpt)),
+              ("excerpt", base_codec::json_str(excerpt)),
+              ("seq", base_codec::json_int64(ps_row_i64(r, "n"))),
+              ("at", base_codec::json_int64(ps_row_i64(r, "at"))),
+            ]
+            if ttl.length() > 0 { fields.push(("chatTitle", base_codec::json_str(ttl))) }
+            if chat_key.length() > 0 {
+              fields.push(("chat", base_codec::json_str(chat_key)))
+              match self.chat_link_fn {
+                Some(lf) => {
+                  let lnk = lf(caller_ws, chat_key)
+                  if lnk.length() > 0 { fields.push(("link", base_codec::json_str(lnk))) }
+                }
+                None => ()
+              }
+            }
+            let hj = base_codec::json_obj(fields)
+            hits.push(hj)
+            flat_hits.push(hj)
+          }
+          if hits.length() > 0 {
+            groups.push(base_codec::json_obj([("kind", base_codec::json_str("message")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+          }
+        }
+        Err(_) => ()
+      }
+    }
+
+    // 3) `history`
+    if kind_requested(kinds, "history") {
+      let (like_sql, like_params) = build_like_clauses("COALESCE(tu.detail, '') || ' ' || COALESCE(tu.declared, '')", words, 3)
+      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
+      for i in 0..<like_params.length() { params.push(like_params[i]) }
+      let lim_idx = 3 + like_params.length()
+      params.push(base_codec::json_int(limit + 1))
+      match st.db.all(
+        "SELECT tu.session_key, tu.started_at, tu.detail, tu.declared, s.title FROM turns tu" +
+        " JOIN sessions s ON s.key = tu.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
+        " ORDER BY tu.started_at DESC LIMIT ?" + lim_idx.to_string(),
+        params,
+      ) {
+        Ok(rows) => {
+          let hits : Array[base_codec::Json] = []
+          let more = rows.length() > limit
+          let n = if more { limit } else { rows.length() }
+          for i in 0..<n {
+            let r = rows[i]
+            let skey = ps_row_str(r, "session_key")
+            let det = ps_row_str(r, "detail")
+            let dec = ps_row_str(r, "declared")
+            let txt = if det.length() > 0 { det } else { dec }
+            let fields : Array[(String, base_codec::Json)] = [
+              ("kind", base_codec::json_str("history")),
+              ("title", base_codec::json_str(ps_row_str(r, "title"))),
+              ("text", base_codec::json_str(station_api::make_excerpt(txt, words))),
+              ("chat", base_codec::json_str(skey)),
+              ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
+            ]
+            let hj = base_codec::json_obj(fields)
+            hits.push(hj)
+            flat_hits.push(hj)
+          }
+          if hits.length() > 0 {
+            groups.push(base_codec::json_obj([("kind", base_codec::json_str("history")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+          }
+        }
+        Err(_) => ()
+      }
+    }
+
+    // 4) `job`
+    if kind_requested(kinds, "job") {
+      let (like_sql, like_params) = build_like_clauses("COALESCE(j.name, '') || ' ' || COALESCE(j.command, '')", words, 3)
+      let params : Array[base_codec::Json] = [base_codec::json_str(home_ws), base_codec::json_str(caller_ws)]
+      for i in 0..<like_params.length() { params.push(like_params[i]) }
+      let lim_idx = 3 + like_params.length()
+      params.push(base_codec::json_int(limit + 1))
+      match st.db.all(
+        "SELECT j.id, j.session_key, j.name, j.command, j.port, j.started_at FROM jobs j" +
+        " JOIN sessions s ON s.key = j.session_key WHERE COALESCE(s.ws, ?1) = ?2" + like_sql +
+        " ORDER BY j.started_at DESC LIMIT ?" + lim_idx.to_string(),
+        params,
+      ) {
+        Ok(rows) => {
+          let hits : Array[base_codec::Json] = []
+          let more = rows.length() > limit
+          let n = if more { limit } else { rows.length() }
+          for i in 0..<n {
+            let r = rows[i]
+            let fields : Array[(String, base_codec::Json)] = [
+              ("kind", base_codec::json_str("job")),
+              ("title", base_codec::json_str(ps_row_str(r, "name"))),
+              ("text", base_codec::json_str(ps_row_str(r, "command"))),
+              ("job", base_codec::json_str(ps_row_str(r, "id"))),
+              ("chat", base_codec::json_str(ps_row_str(r, "session_key"))),
+              ("at", base_codec::json_int64(ps_row_i64(r, "started_at"))),
+            ]
+            match ps_row_opt_i64(r, "port") {
+              Some(p) => fields.push(("port", base_codec::json_int64(p)))
+              None => ()
+            }
+            let hj = base_codec::json_obj(fields)
+            hits.push(hj)
+            flat_hits.push(hj)
+          }
+          if hits.length() > 0 {
+            groups.push(base_codec::json_obj([("kind", base_codec::json_str("job")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+          }
+        }
+        Err(_) => ()
+      }
+    }
+
+    // 5) `memory` & `skill`
+    if kind_requested(kinds, "memory") || kind_requested(kinds, "skill") {
+      match station_sessions::workspace_agent_home_path(agent_home, Some(caller_ws), Some(home_ws)) {
+        Ok(ws_home) => {
+          match ps_ws_rel_prefix_checked(caller_ws, home_ws) {
+            Ok(ws_rel) => {
+              if kind_requested(kinds, "memory") {
+                match station_sys::read_under_nofollow(agent_home, ws_rel + "MEMORY.md", 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
+                  Some((bytes, _)) => {
+                    let text = bytes.to_string()
+                    if station_api::has_all_terms(text, words) {
+                      let hj = base_codec::json_obj([
+                        ("kind", base_codec::json_str("memory")),
+                        ("title", base_codec::json_str("MEMORY.md")),
+                        ("text", base_codec::json_str(station_api::make_excerpt(text, words))),
+                        ("path", base_codec::json_str(nodepath::join(sep, [ws_home, "MEMORY.md"]))),
+                      ])
+                      flat_hits.push(hj)
+                      groups.push(base_codec::json_obj([("kind", base_codec::json_str("memory")), ("hits", base_codec::json_arr([hj])), ("more", base_codec::json_bool(false))]))
+                    }
+                  }
+                  None => ()
+                }
+              }
+              if kind_requested(kinds, "skill") {
+                let skills_dir = nodepath::join(sep, [ws_home, "skills"])
+                match station_sys::read_dir(skills_dir) {
+                  Some(names) => {
+                    let hits : Array[base_codec::Json] = []
+                    let mut more = false
+                    for i in 0..<names.length() {
+                      let sname = names[i]
+                      if !is_safe_skill_component(sname) { continue }
+                      match read_skill_from_root_nofollow(agent_home, ws_rel, sname, "SKILL.md", sep) {
+                        Some((text, _)) => {
+                          if station_api::has_all_terms(sname + " " + text, words) {
+                            if hits.length() >= limit {
+                              more = true
+                              break
+                            }
+                            let hj = base_codec::json_obj([
+                              ("kind", base_codec::json_str("skill")),
+                              ("title", base_codec::json_str(sname)),
+                              ("skill", base_codec::json_str(sname)),
+                              ("text", base_codec::json_str(station_api::make_excerpt(text, words))),
+                            ])
+                            hits.push(hj)
+                            flat_hits.push(hj)
+                          }
+                        }
+                        None => ()
+                      }
+                    }
+                    if hits.length() > 0 {
+                      groups.push(base_codec::json_obj([("kind", base_codec::json_str("skill")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+                    }
+                  }
+                  None => ()
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        Err(_) => ()
+      }
+    }
+
+    // 6) `profile`
+    if kind_requested(kinds, "profile") {
+      match self.profiles_json_fn {
+        Some(get_profs) => {
+          let profs = get_profs()
+          let hits : Array[base_codec::Json] = []
+          let mut more = false
+          for i in 0..<profs.length() {
+            let p = profs[i]
+            if !profile_visible_in_ws(p, caller_ws, home_ws) { continue }
+            let pname = match mcp_arg_str(p, "name") { Some(s) => s, None => "" }
+            let prt = match mcp_arg_str(p, "runtime") { Some(s) => s, None => "" }
+            let pemail = match mcp_arg_str(p, "email") { Some(s) => s, None => "" }
+            let hay = pname + " " + prt + " " + pemail
+            if station_api::has_all_terms(hay, words) {
+              if hits.length() >= limit {
+                more = true
+                break
+              }
+              let hj = base_codec::json_obj([
+                ("kind", base_codec::json_str("profile")),
+                ("title", base_codec::json_str(pname)),
+                ("text", base_codec::json_str(prt + (if pemail.length() > 0 { " (" + pemail + ")" } else { "" }))),
+              ])
+              hits.push(hj)
+              flat_hits.push(hj)
+            }
+          }
+          if hits.length() > 0 {
+            groups.push(base_codec::json_obj([("kind", base_codec::json_str("profile")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
+          }
+        }
+        None => ()
+      }
+    }
+
+    // 7) `file`
+    if kind_requested(kinds, "file") {
+      let sess_ws = match st.get_session(session) {
+        Ok(Some(sr)) => sr.workspace
+        _ => ""
+      }
+      if sess_ws.length() > 0 {
+        let (fhits, fmore) = search_workspace_files_bounded(sess_ws, sep, words, limit)
+        if fhits.length() > 0 {
+          for fi in 0..<fhits.length() {
+            flat_hits.push(fhits[fi])
+          }
+          groups.push(base_codec::json_obj([("kind", base_codec::json_str("file")), ("hits", base_codec::json_arr(fhits)), ("more", base_codec::json_bool(fmore))]))
+        }
+      }
+    }
+
     station_tools::text_reply(
-      base_codec::json_stringify(base_codec::json_obj([("hits", base_codec::json_arr(hits))])),
+      base_codec::json_stringify(
+        base_codec::json_obj([
+          ("groups", base_codec::json_arr(groups)),
+          ("hits", base_codec::json_arr(flat_hits)),
+        ]),
+      ),
     )
   }
 
