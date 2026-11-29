@@ -27,13 +27,15 @@ exit
 EOF
 
 # Scroll chat-md up slightly so the first message header sits cleanly below the
-# floating Liquid Glass top bar without triggering the jump-to-bottom pill.
+# floating Liquid Glass top bar without pulling the preceding message behind it,
+# then wait past scrollbar_hold_ms (900ms) + scrollbar_fade_ms (200ms) so the
+# scrollbar has fully faded out.
 DRIVE_CHAT="$WORK/drive-chat"
 cat > "$DRIVE_CHAT" <<'EOF'
-timeout 8000
+timeout 10000
 wait 800
-wheelat -28 对比了三种做法
-wait 600
+wheelat -12 对比了三种做法
+wait 1500
 exit
 EOF
 
