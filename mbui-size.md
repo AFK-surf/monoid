@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c343932c9](https://github.com/AFK-surf/monoid/commit/c343932c9a95314b31aa3a6197e304ebbf4e1502) fix(ui): restore iOS 27 45pt lifted lens overhang  | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 | [f093e1991](https://github.com/AFK-surf/monoid/commit/f093e1991848c8a4caa7f96267df580a657a317c) feat(mbui,core): remove chats and usage hover card | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 106.01 | 134.62 |
 | [4c61afc6f](https://github.com/AFK-surf/monoid/commit/4c61afc6feb6c33872a1f51f22d3a934698398d2) fix(mbui): use CFEqual for Apple primary-font fast | 2.77 | 3.76 | 15.6 | 38.89 | 60.18 | 34.06 | 69.58 | 105.96 | 133.22 |
 | [154a1b835](https://github.com/AFK-surf/monoid/commit/154a1b835502932265c12873871d477c133daafc) fix(ui,mbui): accelerate content_lens blur pyramid | 2.77 | 3.76 | 15.6 | 38.89 | 60.18 | 34.06 | 69.58 | 105.96 | 133.22 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [96b514d7e](https://github.com/AFK-surf/monoid/commit/96b514d7ea0d8c05740f70cc2fcc0a94ea7cf3ac) perf(ui): cut view tree walk/build/origin_x and fl | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [2b44856f8](https://github.com/AFK-surf/monoid/commit/2b44856f8230555c9a3b7d7120020896a1e75f9a) feat(mbui): add libs/ui to AFK-surf/invar sync pip | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [99345a14d](https://github.com/AFK-surf/monoid/commit/99345a14d9d9089c27318433e370833eba7bab32) test(launcher): eliminate Linux ETXTBSY race by cr | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
-| [edbba054d](https://github.com/AFK-surf/monoid/commit/edbba054d0ab9ef8f24bd0cc2a5e37f295bedfd3) fix(station): replace a Linux front started withou | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c343932c9](https://github.com/AFK-surf/monoid/commit/c343932c9a95314b31aa3a6197e304ebbf4e1502) fix(ui): restore iOS 27 45pt lifted lens overhang  | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.87 |
 | [f093e1991](https://github.com/AFK-surf/monoid/commit/f093e1991848c8a4caa7f96267df580a657a317c) feat(mbui,core): remove chats and usage hover card | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 59.02 |
 | [4c61afc6f](https://github.com/AFK-surf/monoid/commit/4c61afc6feb6c33872a1f51f22d3a934698398d2) fix(mbui): use CFEqual for Apple primary-font fast | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.69 |
 | [154a1b835](https://github.com/AFK-surf/monoid/commit/154a1b835502932265c12873871d477c133daafc) fix(ui,mbui): accelerate content_lens blur pyramid | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.77 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [96b514d7e](https://github.com/AFK-surf/monoid/commit/96b514d7ea0d8c05740f70cc2fcc0a94ea7cf3ac) perf(ui): cut view tree walk/build/origin_x and fl | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.98 |
 | [2b44856f8](https://github.com/AFK-surf/monoid/commit/2b44856f8230555c9a3b7d7120020896a1e75f9a) feat(mbui): add libs/ui to AFK-surf/invar sync pip | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.64 |
 | [99345a14d](https://github.com/AFK-surf/monoid/commit/99345a14d9d9089c27318433e370833eba7bab32) test(launcher): eliminate Linux ETXTBSY race by cr | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.9 |
-| [edbba054d](https://github.com/AFK-surf/monoid/commit/edbba054d0ab9ef8f24bd0cc2a5e37f295bedfd3) fix(station): replace a Linux front started withou | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.74 |
