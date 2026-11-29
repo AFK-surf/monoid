@@ -1891,7 +1891,7 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
 /// node: taken out of what holds it (View::park) and kept till the change is committed whole, then let go of, or kept
 /// as the copy of what flies (Tree::pairs_now). Whether it was so kept.
 fn Tree::departs(self : Tree, holder : View, v : View) -> Bool {
-  guard self.sharing() && self.in_change() && v.live() is Some(n) && n.left_at < 0.0 else {
+  guard self.sharing() && self.in_change() && holder.live() is Some(_) && v.live() is Some(n) && n.parent == holder.at && n.left_at < 0.0 else {
     return false
   }
   let found = self.departs_of(v)
@@ -1902,7 +1902,13 @@ fn Tree::departs(self : Tree, holder : View, v : View) -> Bool {
     return false
   }
   holder.park(v) |> ignore
-  true
+  if v.alive() && self.nodes[v.at].parent < 0 {
+    true
+  } else {
+    let held_id = v.id()
+    self.departures.retain(fn(d) { d.held != held_id })
+    false
+  }
 }
 
 ///|
@@ -2273,6 +2279,9 @@ fn Tree::paired(
         Some(i) => self.nodes[p].kids.remove(i) |> ignore
         None => ()
       }
+      if g.inputs_in != 0 {
+        self.inputs_count(p, -g.inputs_in)
+      }
     }
     g.parent = -1
     self.reparent_invalidate()
@@ -2462,6 +2471,9 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
       match self.nodes[p].kids.search(at) {
         Some(i) => self.nodes[p].kids.remove(i) |> ignore
         None => ()
+      }
+      if g.inputs_in != 0 {
+        self.inputs_count(p, -g.inputs_in)
       }
     }
     g.parent = -1

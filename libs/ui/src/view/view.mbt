@@ -3778,6 +3778,11 @@ fn Tree::order_spliced(self : Tree) -> Bool {
   for o in self.order_outs {
     let (at, _, _) = o
     let p = self.order_of[at]
+    if p < 0 {
+      // (already removed as part of an enclosing ancestor's run earlier in this loop, e.g. a sibling `lives_with` tip
+      // dropped during its ancestor's teardown)
+      continue
+    }
     let e = self.order_end[p]
     let d = e - p
     let hi = self.order_holder[p]
@@ -10419,9 +10424,6 @@ fn Tree::effective_sleep(self : Tree, at : Int) -> (Bool, Bool) {
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
     let n = self.nodes[i]
-    if !n.live {
-      break
-    }
     if rest_bit_has(book.root_bits, i) {
       match book.roots.get(i) {
         Some(scope) if scope.gen == n.gen && !scope.disposed => {
@@ -10438,6 +10440,9 @@ fn Tree::effective_sleep(self : Tree, at : Int) -> (Bool, Bool) {
         _ => ()
       }
     }
+    if !n.live {
+      break
+    }
     i = n.parent
   }
   (has_covered, has_deep)
@@ -10450,18 +10455,56 @@ fn Tree::effective_frozen(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
     let n = self.nodes[i]
-    if !n.live {
-      break
-    }
     if rest_bit_has(book.root_bits, i) {
       match book.roots.get(i) {
         Some(scope) if scope.gen == n.gen && !scope.disposed && scope.frozen > 0 => return true
         _ => ()
       }
     }
+    if !n.live {
+      break
+    }
     i = n.parent
   }
   false
+}
+
+///|
+/// Preserve an enclosing ancestor's active sleep/freeze state on `(at, gen)` before detaching `parent = -1` during
+/// teardown so descendants waking mid-teardown still see the enclosing sleep state until `rest_scope_dispose(at, gen)`.
+fn Tree::inherit_ancestor_sleep(self : Tree, at : Int, gen : Int, parent : Int) -> Unit {
+  guard parent >= 0 && self.rest_book_opt() is Some(book) && book.roots.length() > 0 else { return }
+  let (cov, deep) = self.effective_sleep(parent)
+  let frz = self.effective_frozen(parent)
+  if !cov && !deep && !frz {
+    return
+  }
+  match book.roots.get(at) {
+    Some(scope) if scope.gen == gen && !scope.disposed => {
+      if cov {
+        scope.covered += 1
+      }
+      if deep {
+        scope.deep += 1
+      }
+      if frz {
+        scope.frozen += 1
+      }
+    }
+    _ => {
+      book.sleep_gen += 1
+      book.roots[at] = {
+        gen,
+        covered: if cov { 1 } else { 0 },
+        deep: if deep { 1 } else { 0 },
+        frozen: if frz { 1 } else { 0 },
+        sleep_gen: book.sleep_gen,
+        disposed: false,
+      }
+      rest_bit_set(book.root_bits, at)
+      book.epoch += 1
+    }
+  }
 }
 
 ///|
@@ -10861,19 +10904,46 @@ fn View::let_go(self : View) -> Unit {
       None => ()
     }
   }
-  guard self.live() is Some(n) else { return }
+  guard self.live() is Some(_) else { return }
   // (on a flight's way, or one of an id: that flight over, its id counted no more, shared.mbt)
   self.tree.share_let_go(self.at)
+  guard self.live() is Some(_) else { return }
   // (what the pointer is over let go of, it or one it holds: pointed at what holds it that takes the pointer there
   // instead, or no more where none does, View::pointed_in; what it is over then the host's to find again, as what takes
   // it changed)
   if !in_subtree && self.tree.pointed_within_at(self.at) {
     self.tree.pointed_to(self.tree.pointed_fallback_above(self.at))
   }
+  guard self.live() is Some(_) else { return }
   // (the focus on it or any descendant: let go of before kids clear n.parent, what has it told once)
   if !in_subtree {
     self.tree.focus_lost_in(self.at)
   }
+  guard self.live() is Some(n) else { return }
+  // (mark dead and detach from its live parent before running any child/owner/drop callbacks: a callback such as a
+  // closing menu's `gone` may synchronously tear down this node's parent and recycle that slot into an unrelated live
+  // subtree, so `inputs_count`, `marked_up` and `order_taken_out` must run against the real parent first, and `n.live`
+  // must already be false so no callback can re-enter `let_go` on this node)
+  n.live = false
+  let parent = n.parent
+  self.tree.inherit_ancestor_sleep(self.at, self.gen, parent)
+  if !in_subtree {
+    if parent >= 0 {
+      match self.tree.nodes[parent].kids.search(self.at) {
+        Some(i) => self.tree.nodes[parent].kids.remove(i) |> ignore
+        None => ()
+      }
+      if n.inputs_in != 0 {
+        self.tree.inputs_count(parent, -n.inputs_in)
+      }
+      self.tree.marked_up(parent, true, true, false, false, true)
+    }
+    self.tree.order_taken_out(self.at, self.gen, parent)
+    self.tree.hits_bump()
+  }
+  n.parent = -1
+  n.inputs_own = false
+  n.inputs_in = 0
   // (what it holds as this begins, each by its handle: one's going may take another out of it (View::lives_with, the
   // tip of a row held beside it in one layer), which is then let go already, its handle on nothing)
   if n.kids.length() == 1 {
@@ -10892,7 +10962,6 @@ fn View::let_go(self : View) -> Unit {
     }
     self.tree.letting.pop() |> ignore
   }
-  n.live = false
   if n.on_back is Some(_) || n.on_back_step is Some(_) {
     match self.tree.backs.search(self.at) {
       Some(i) => self.tree.backs.remove(i) |> ignore
@@ -11044,11 +11113,6 @@ fn View::let_go(self : View) -> Unit {
   n.drag_captures = false
   n.drag_said = n.drag_said + 1
   n.takes = None
-  // (what holds it holds one taking a point the fewer: what it held let go of already, each so)
-  if n.inputs_own {
-    n.inputs_own = false
-    self.tree.inputs_count(self.at, -1)
-  }
   // (held: let go of with it, nothing more told it, nothing of it handed to what is made in its place)
   match self.tree.held {
     Some(h) if h.at == self.at && h.gen == self.gen => self.tree.held_to(None)
@@ -11060,11 +11124,6 @@ fn View::let_go(self : View) -> Unit {
   n.flex.holds_gone = false
   self.tree.rest_scope_dispose(self.at, self.gen)
   self.tree.press_shown_drop(self.at, self.gen)
-  let parent = n.parent
-  if !in_subtree && parent >= 0 {
-    self.tree.marked_up(parent, true, true, false, false, true)
-  }
-  n.parent = -1
   n.content = None
   self.tree.draws_rev = self.tree.draws_rev + 1
   self.tree.draws_any_rev = self.tree.draws_any_rev + 1
@@ -11078,24 +11137,33 @@ fn View::let_go(self : View) -> Unit {
   n.let_go_held()
   self.tree.removed.push({ at: self.at, gen: self.gen })
   self.tree.free.push(self.at)
-  // (its run taken out of the order by itself, the rest as it was; one held by what is being let go, none: its run goes
-  // with that one's. Not by how deep in letting go this is: what a scope let go of as it stopped, in another layer, is
-  // held by none of those and goes by itself)
-  if !in_subtree {
-    self.tree.order_taken_out(self.at, self.gen, parent)
-  }
   self.tree.work.let_go = self.tree.work.let_go + 1
-  if !in_subtree {
-    self.tree.hits_bump()
-  }
 }
 
 ///|
-/// Phase 1 of deferred EachKept eviction: post-order teardown of live subscriptions, `stop`/`props`/`drops` (`View::owns`
-/// and topic releases), and tree-level counters, deferring heavy slot/flex/host cleanup to `Tree::drain_parked_garbage`.
+/// Phase 1 of deferred EachKept / pick_kept eviction (called on already-parked roots and recursively their children):
+/// post-order teardown of live subscriptions, `stop`/`props`/`drops` (`View::owns` and topic releases), and tree-level
+/// counters, deferring heavy slot/flex/host cleanup to `Tree::drain_parked_garbage`.
 fn View::retire_parked(self : View) -> Unit {
-  guard self.live() is Some(n) else { return }
+  guard self.live() is Some(_) else { return }
   self.tree.share_let_go(self.at)
+  guard self.live() is Some(n) else { return }
+  n.live = false
+  let parent = n.parent
+  self.tree.inherit_ancestor_sleep(self.at, self.gen, parent)
+  if parent >= 0 && self.tree.nodes[parent].live {
+    let p = self.tree.nodes[parent]
+    match p.kids.search(self.at) {
+      Some(i) => p.kids.remove(i) |> ignore
+      None => ()
+    }
+    if n.inputs_in != 0 {
+      self.tree.inputs_count(parent, -n.inputs_in)
+    }
+  }
+  n.parent = -1
+  n.inputs_own = false
+  n.inputs_in = 0
   if n.kids.length() == 1 {
     let k = self.tree.handle(n.kids[0])
     n.kids.clear()
@@ -11107,7 +11175,6 @@ fn View::retire_parked(self : View) -> Unit {
       k.retire_parked()
     }
   }
-  n.live = false
   if n.on_back is Some(_) || n.on_back_step is Some(_) {
     match self.tree.backs.search(self.at) {
       Some(i) => self.tree.backs.remove(i) |> ignore
@@ -11186,10 +11253,6 @@ fn View::retire_parked(self : View) -> Unit {
   }
   n.bones = 0L
   self.drag_ended()
-  if n.inputs_own {
-    n.inputs_own = false
-    self.tree.inputs_count(self.at, -1)
-  }
   match self.tree.held {
     Some(h) if h.at == self.at && h.gen == self.gen => self.tree.held_to(None)
     _ => ()
@@ -11199,7 +11262,6 @@ fn View::retire_parked(self : View) -> Unit {
   }
   self.tree.rest_scope_dispose(self.at, self.gen)
   self.tree.press_shown_drop(self.at, self.gen)
-  n.parent = -1
   self.tree.parked_garbage.push((self.at, self.gen))
 }
 
@@ -11526,7 +11588,7 @@ fn View::drop(self : View, v : View) -> Unit {
 /// them, and nothing of it worked out again meanwhile; what this gives wakes it as it is held again, each binding that
 /// let go of what it read, or whose reads changed meanwhile, worked out anew.
 fn View::park(self : View, v : View, rest? : Bool = true) -> () -> Unit {
-  guard self.live() is Some(n) && v.live() is Some(m) else { return fn() {  } }
+  guard self.live() is Some(_) && v.live() is Some(m) && m.parent == self.at else { return fn() {  } }
   let wake = if rest { self.tree.rest_begin(v.at, drop_holds=true) } else { fn() {  } }
   // (laid out nowhere while held by nothing: no size told, as one just made, till it is laid out where it is held next;
   // so what reads it there reads that one, not the one it had here)
@@ -11541,6 +11603,11 @@ fn View::park(self : View, v : View, rest? : Bool = true) -> () -> Unit {
   self.tree.focus_lost_in(v.at)
   self.tree.back_lost_in(v.at)
   self.tree.forward_lost_in(v.at)
+  // (re-verify parent link after signals above: a reaction may have already detached or let go of `v` or `self`)
+  guard self.live() is Some(n) && v.live() is Some(m) && m.parent == self.at else {
+    answering(fn() { wake() })
+    return fn() {  }
+  }
   match n.kids.search(v.at) {
     Some(i) => n.kids.remove(i) |> ignore
     None => ()
@@ -12454,7 +12521,9 @@ fn View::pick_by(
             }
             if keeps && v.alive() && is_kept(was) {
               let wake = slot.park(v)
-              parked.push((was, v, wake))
+              if v.alive() && slot.tree.nodes[v.at].parent < 0 {
+                parked.push((was, v, wake))
+              }
             } else {
               // (going in another's place or keep_if == false: tell leaving, then drop)
               slot.tree.tell_leaving(v.at)
@@ -18130,6 +18199,9 @@ pub fn Tree::moves_window(self : Tree, id : NodeId) -> Bool {
 /// counts it among those it holds (Node's `inputs_in`).
 fn Tree::inputs_own_said(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
+  if !n.live {
+    return
+  }
   let own = n.on_press is Some(_) ||
     n.on_drag is Some(_) ||
     n.hosted ||
