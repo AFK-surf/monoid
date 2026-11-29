@@ -295,8 +295,8 @@ TS
 core_station='^station/test/fake-control-plane\.ts$|^shared/(lock|moved-from|release-keys|rules-runtime|station-busy)\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$'
 # The core's tests read these (core_test_paths: scripts/plan.sh reads it from this line for CI's check-core; one line,
 # in single quotes) and are remembered by these (core_test_inputs).
-core_test_paths='^station/test/fake-control-plane\.ts$|^client/core-ts/|^client/i18n/|^web/src/core/|^web/public/avatars/|^station/native/mesh/|^station/mb/src/(rigs_mode|api_routes|session_chats|cloud_lock|mesh_door|mesh_scopes|reader_harness)/|^vendor/|^rules/js/|^pion/rules/js/|^shared/(lock|moved-from|release-keys|rules-runtime|station-busy)\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$|^scripts/native\.ts$'
-core_test_inputs="client/core-ts client/i18n web/src/core web/public/avatars station/native/mesh station/mb/src/rigs_mode station/mb/src/api_routes station/mb/src/session_chats station/mb/src/cloud_lock station/mb/src/mesh_door station/mb/src/mesh_scopes station/mb/src/reader_harness vendor rules/js pion/rules/js shared/lock.ts shared/rules-runtime.ts shared/moved-from.ts shared/release-keys.ts shared/station-busy.ts station/test/fake-control-plane.ts station/test/lock-chains.ts station/test/lock-fork-choice-model.ts station/test/lock-fork-pool.ts station/test/lock-moved-world.ts station/test/lock-oracle.ts station/test/lock-roster-model.ts station/test/lock-roster4-model.ts station/test/lock-world-sim.ts scripts/native.ts"
+core_test_paths='^station/test/fake-control-plane\.ts$|^client/core-ts/|^client/i18n/|^web/src/core/|^web/public/avatars/|^station/native/mesh/|^station/mb/src/(rigs_mode|api_routes|session_chats|cloud_lock|mesh_door|mesh_scopes|reader_harness)/|^vendor/|^rules/js/|^pion/rules/js/|^shared/(lock|moved-from|release-keys|rules-runtime|station-busy)\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$|^scripts/native\.ts$|^scripts/core-slice\.sh$'
+core_test_inputs="client/core-ts client/i18n web/src/core web/public/avatars station/native/mesh station/mb/src/rigs_mode station/mb/src/api_routes station/mb/src/session_chats station/mb/src/cloud_lock station/mb/src/mesh_door station/mb/src/mesh_scopes station/mb/src/reader_harness vendor rules/js pion/rules/js shared/lock.ts shared/rules-runtime.ts shared/moved-from.ts shared/release-keys.ts shared/station-busy.ts station/test/fake-control-plane.ts station/test/lock-chains.ts station/test/lock-fork-choice-model.ts station/test/lock-fork-pool.ts station/test/lock-moved-world.ts station/test/lock-oracle.ts station/test/lock-roster-model.ts station/test/lock-roster4-model.ts station/test/lock-world-sim.ts scripts/native.ts scripts/core-slice.sh"
 
 if part ts; then
   ts_root='^(scripts|test|spike|shared|bin)/.*\.ts$|^(tsconfig\.json|package\.json|pnpm-lock\.yaml)$'
@@ -805,16 +805,17 @@ if [ $full = 1 ]; then
   # (client/i18n) broke them on main unseen (2026-10-17, a28f78496).
   # (core-ts's tests import the station's (test/rigs.test.ts its rig's grants, which import effect): its deps too, or a
   # change that runs core-ts's tests alone fails rigs.test.ts at its import, #5386's check-linux 42962214582, 2026-11-11)
-  # One slice of them, or all (STILLFAIL_CORE_SHARD="<i>/<n>": the files in order, every n-th from the i-th). CI runs
-  # them in slices on Linux runners of their own (pipeline.yml, check-core), as the station's: in check-linux beside the
-  # rest of ts they went from 3.5 to past its five minutes as files were added (179 files; main 6045382883 cancelled at
-  # 5:05, 43272321433, 2026-11-12), each file small and none worth cutting (212 s of CPU in all on a Mac, the most 17).
+  # One slice of them, or all (STILLFAIL_CORE_SHARD="<i>/<n>": the files dealt by what each costs, the longest first,
+  # each onto the slice with the least: scripts/core-slice.sh). CI runs them in slices on Linux runners of their own
+  # (pipeline.yml, check-core), as the station's: in check-linux beside the rest of ts they went from 3.5 to past its
+  # five minutes as files were added (179 files; main 6045382883 cancelled at 5:05, 43272321433, 2026-11-12).
   # (core_test_paths and core_test_inputs: above, beside what the core imports of the station's)
   if part core-tests && touches "$core_test_paths"; then
     prep core deps client/core-ts; prep station deps station
     slice=${STILLFAIL_CORE_SHARD:-}
+    # Node --test sorts its file arguments; run-files preserves the slice's longest-first order.
     # shellcheck disable=SC2016 # the command's own variables, expanded by its shell
-    remembered "tests: core-ts${slice:+ $slice}" "$core_test_inputs" after core after station env CORE_SLICE="$slice" sh -c 'cd client/core-ts && files=$(ls test/*.test.ts | awk -v s="${CORE_SLICE:-0/1}" '"'"'BEGIN { split(s, a, "/") } NR % a[2] == a[1]'"'"') && [ -n "$files" ] && node ../../scripts/native.ts run mesh reader-harness -- node --import ./test/setup-env.mjs --test --test-force-exit $files'
+    remembered "tests: core-ts${slice:+ $slice}" "$core_test_inputs" after core after station env CORE_SLICE="$slice" sh -c 'cd client/core-ts && files=$(sh ../../scripts/core-slice.sh "${CORE_SLICE:-0/1}") && [ -n "$files" ] && node ../../scripts/native.ts run mesh reader-harness -- node ./test/run-files.mjs $files'
   fi
   if part ts && touches "$ts_cloud"; then remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'; fi
   # The station: it and its tests run whenever it, one of its native parts (the Pion reader's sources and the shell's
