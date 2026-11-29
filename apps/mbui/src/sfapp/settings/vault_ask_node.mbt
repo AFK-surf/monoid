@@ -835,6 +835,11 @@ fn vault_asked_notes_text(ask : Asked, request : String) -> String {
 fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, request? : () -> String = fn() { "" }) -> Unit {
   v.box(fn(w) {
     @sf.style_node(w, fn() { @sf.ask_what })
+    if !full_command {
+      // Tighten top visual padding inside ask_card_node (24 -> 18pt) without disturbing
+      // sign-in cards' concentric top-right corner buttons.
+      w.margin(Is((0.0, -6.0, 0.0, 0.0))) |> ignore
+    }
     // (one the person signs in to a service for: its mark, what it connects and the item's name, in place of the title)
     w.show(fn() { ask().oauth != "" }, fn(s) { vault_oauth_head_node(s, ask) })
     w.show(fn() { ask().oauth == "" }, fn(s) {
