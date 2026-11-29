@@ -1604,6 +1604,117 @@ pub fn CloudStore::locked(
   }
 }
 
+/// What `ws`'s signed list says, on or off (1:1 with `Cloud.list` in `station/src/cloud/state.ts`):
+/// where its chain moved, returns the state made of the bodies for BOTH `"on"` and `"off"`
+/// (or `waiting: true` where there is none yet), else its chain's state.
+pub fn CloudStore::list(
+  self : CloudStore,
+  now_secs : Double,
+  ws : Option[String] = None,
+) -> Option[EffectiveLock] {
+  let kl = match self.chain(ws=ws) {
+    Some(l) => l
+    None => return None
+  }
+  let st = match kl.state {
+    Some(s) => s
+    None => return Some(EffectiveLock::{ state: None, waiting: false })
+  }
+  match st.moved {
+    None => Some(EffectiveLock::{ state: Some(st), waiting: false })
+    Some(root) => {
+      let id = self.id_of(ws)
+      let chains : Array[Array[form::Json]] = []
+      let mut i = 0
+      while i < self.person_chains.length() {
+        chains.push(self.person_chains[i].1)
+        i = i + 1
+      }
+      let kept_bodies = self.bodies(ws=ws).values()
+      let s4 = station_rules_bridge::state4_moved(id, kl.entries, chains, kept_bodies, now_secs, verify_fn=self.verify_fn)
+      if s4.on == "on" || s4.on == "off" {
+        Some(EffectiveLock::{ state: Some(s4.lock), waiting: false })
+      } else {
+        let wait_s4 = station_rules_bridge::state4(id, root, [], [], now_secs, verify_fn=self.verify_fn)
+        Some(EffectiveLock::{ state: Some(wait_s4.lock), waiting: true })
+      }
+    }
+  }
+}
+
+/// The person logs `ws`'s state is made of where its chain moved (1:1 with `Cloud.needs` in
+/// `station/src/cloud/state.ts`): empty when no lock is pinned, disabled, or unmoved; otherwise
+/// contains `root`, every person log bound in the effective `state4_moved` state, and every kept
+/// personal log carrying a `kind == "ws"` statement tagged for `(ws_id, genesis)`.
+pub fn CloudStore::needs(
+  self : CloudStore,
+  now_secs : Double,
+  ws : Option[String] = None,
+) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let kl = match self.lock_of(ws) {
+    Some(l) => l
+    None => return out
+  }
+  let st = match kl.state {
+    Some(s) => s
+    None => return out
+  }
+  if st.disabled {
+    return out
+  }
+  let root = match st.moved {
+    Some(r) => r
+    None => return out
+  }
+  let id = self.id_of(ws)
+  let chains : Array[Array[form::Json]] = []
+  let mut i = 0
+  while i < self.person_chains.length() {
+    chains.push(self.person_chains[i].1)
+    i = i + 1
+  }
+  let kept_bodies = self.bodies(ws=ws).values()
+  let s4 = station_rules_bridge::state4_moved(id, kl.entries, chains, kept_bodies, now_secs, verify_fn=self.verify_fn)
+  out.set(root, true)
+  let pkeys = s4.lock.persons.keys()
+  i = 0
+  while i < pkeys.length() {
+    match s4.lock.persons.get(pkeys[i]) {
+      Some(pin) => if pin.length() > 0 { out.set(pin, true) }
+      None => ()
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < self.person_chains.length() {
+    let (g, es) = self.person_chains[i]
+    let tag = station_rules_bridge::ws_tag(id, g)
+    let mut ei = 0
+    while ei < es.length() {
+      let e = es[ei]
+      let is_ws_kind = match form::json_field(Some(e), "kind") {
+        Some(form::Json::Str("ws")) => true
+        _ => false
+      }
+      if is_ws_kind {
+        match form::json_field(form::json_field(Some(e), "body"), "t") {
+          Some(form::Json::Str(t)) => {
+            if t == tag {
+              out.set(g, true)
+              break
+            }
+          }
+          _ => ()
+        }
+      }
+      ei = ei + 1
+    }
+    i = i + 1
+  }
+  out
+}
+
 /// Effective roster state for `ws`: while a moved workspace is `waiting`, falls back to the pinned
 /// pre-move chain's roster so stations can still sync logs and bodies (`Cloud.rosterOf`).
 pub fn CloudStore::roster_of(
@@ -1808,14 +1919,34 @@ pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -
   if any_locked { Some("home") } else { None }
 }
 
-fn home_membership(s : CloudState) -> Membership {
+/// Re-filter home `state.peers` and `state.gateway_keys` in place against the active home lock
+/// (1:1 with `Cloud.refilter` in `station/src/cloud/state.ts`). Snapshots unfiltered plane lists
+/// first when not already set so a subsequent fork or lock disable can restore previously filtered peers.
+pub fn CloudStore::refilter(self : CloudStore, now_secs : Double) -> Unit {
+  match self.state {
+    Some(s) => {
+      if self.plane_peers is None {
+        self.plane_peers = Some(s.peers)
+      }
+      if self.plane_gateways is None {
+        self.plane_gateways = s.gateway_keys
+      }
+      let (f_peers, f_gws) = self.filtered(s, now_secs)
+      s.peers = f_peers
+      s.gateway_keys = f_gws
+    }
+    None => ()
+  }
+}
+
+fn home_membership(s : CloudState, peers : Array[base_codec::Json]) -> Membership {
   Membership::{
     workspace: s.workspace,
     workspace_name: s.workspace_name,
     workspace_emoji: s.workspace_emoji,
     workspace_icon: s.workspace_icon,
     name: s.name,
-    peers: s.peers,
+    peers: peers,
     revocations: s.revocations,
     locked: false,
     rigs: if s.rigs.length() > 0 { Some(s.rigs) } else { None },
@@ -1882,7 +2013,8 @@ pub fn CloudStore::memberships(self : CloudStore, now_secs : Double) -> Array[Me
   if s.workspace == "" || self.removed() {
     return []
   }
-  let out : Array[Membership] = [home_membership(s)]
+  let (home_peers, _) = self.filtered(s, now_secs)
+  let out : Array[Membership] = [home_membership(s, home_peers)]
   let mut i = 0
   while i < s.joined.length() {
     match self.joined_membership(s.joined[i], s.workspace, now_secs) {
@@ -2213,6 +2345,7 @@ pub fn CloudStore::keep_lock(
   }
   let mut taken = 0
   let mut changed = false
+  let mut pending_off_clear : Option[OffRecord] = None
   let rest : Array[form::Json] = []
   let mut off : Array[OffChain] = []
   match state_opt {
@@ -2244,10 +2377,7 @@ pub fn CloudStore::keep_lock(
                 gi = gi + 1
               }
               was_off.logs.remove(first_hash)
-              match write_off(path, OffRecord::{ genesis: next_gen, logs: was_off.logs }, self.fs) {
-                Ok(_) => ()
-                Err(e) => return Err(e)
-              }
+              pending_off_clear = Some(OffRecord::{ genesis: next_gen, logs: was_off.logs })
               state_opt = Some(re_st)
               kept = re_kept
               taken = re_taken
@@ -2443,6 +2573,15 @@ pub fn CloudStore::keep_lock(
         }
       }
     } else {
+      match pending_off_clear {
+        Some(next_off) => {
+          match write_off(path, next_off, self.fs) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        None => ()
+      }
       let kl = KeptLock::{ entries: kept.entries, aside: kept.aside, state: Some(state) }
       if home {
         self.lock = Some(kl)
@@ -2452,6 +2591,13 @@ pub fn CloudStore::keep_lock(
           None => self.lock = Some(kl)
         }
       }
+    }
+    if home {
+      let eff_now = match now_secs {
+        Some(n) => n
+        None => 0.0
+      }
+      self.refilter(eff_now)
     }
   }
   Ok(LockTook::{ taken: taken, off: off, refusal: refusal })

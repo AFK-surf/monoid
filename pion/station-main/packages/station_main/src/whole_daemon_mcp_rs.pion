@@ -465,29 +465,32 @@ fn ways_to_mcp_view(ctx : DaemonCtx, ways : station_mesh::WaysStore, ws : String
     seen_off.set(v.off[i], true)
     off.push(v.off[i])
   }
-  // Merge configured workspace relays/off from live `CloudStore` membership.
-  let now_secs = (host_shim::wall_ms() / 1000L).to_double()
-  match ctx.cloud.membership(ws, now_secs) {
-    Some(m) => {
-      match m.ways {
-        Some(w) => {
-          for i in 0..<w.relays.length() {
-            if !seen.contains(w.relays[i]) {
-              seen.set(w.relays[i], true)
-              own.push(station_whole::McpRelayEntry::{ url: w.relays[i], by: None })
+  // Fall back to cloud membership `m.ways` ONLY when no synced record is kept yet for `ws`
+  // (1:1 with `effective_ways_store` and Node `ways.ts`, so stale cloud `off` never reappears).
+  if ways.record(ws) is None {
+    let now_secs = (host_shim::wall_ms() / 1000L).to_double()
+    match ctx.cloud.membership(ws, now_secs) {
+      Some(m) => {
+        match m.ways {
+          Some(w) => {
+            for i in 0..<w.relays.length() {
+              if !seen.contains(w.relays[i]) {
+                seen.set(w.relays[i], true)
+                own.push(station_whole::McpRelayEntry::{ url: w.relays[i], by: None })
+              }
+            }
+            for i in 0..<w.off.length() {
+              if !seen_off.contains(w.off[i]) {
+                seen_off.set(w.off[i], true)
+                off.push(w.off[i])
+              }
             }
           }
-          for i in 0..<w.off.length() {
-            if !seen_off.contains(w.off[i]) {
-              seen_off.set(w.off[i], true)
-              off.push(w.off[i])
-            }
-          }
+          None => ()
         }
-        None => ()
       }
+      None => ()
     }
-    None => ()
   }
   station_whole::McpRelaysView::{
     workspace: ws,
