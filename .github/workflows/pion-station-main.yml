@@ -529,7 +529,7 @@ jobs:
         timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0${{ steps.build.outcome == 'success' && '' || format('-{0}-{1}', github.run_id, github.run_attempt) }}
+          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -688,7 +688,7 @@ jobs:
         timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0${{ steps.build.outcome == 'success' && '' || format('-{0}-{1}', github.run_id, github.run_attempt) }}
+          key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -847,7 +847,7 @@ jobs:
         timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0${{ steps.build.outcome == 'success' && '' || format('-{0}-{1}', github.run_id, github.run_attempt) }}
+          key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
