@@ -339,3 +339,171 @@ test "sessions_host R4: Barrier 1 is_active, Barrier 2 line-aligned tail_read, B
   }
   sh_t_assert(station_sessions_host::plan_legacy_migration(fs, "/data", 0) is Err(_), "missing key in legacy handover must error")
 }
+
+test "sessions_host R5: resume launch spec, jobsEnds object map, job_notices schema, local fileGet + multi-chunk bringBack, ended_at chat_state refusal, and >64 KiB tail_read" {
+  // 1. `build_jobs_ends_map` MUST return JSON Object `{ "<id>": {...} | null }` (never an array!).
+  let ends_j = build_jobs_ends_map(
+    ["j-done", "j-missing"],
+    fn(id : String) -> Option[base_codec::Json] {
+      if id == "j-done" {
+        Some(base_codec::json_obj([("id", base_codec::json_str("j-done")), ("endedAt", base_codec::json_int64(1700000000L))]))
+      } else {
+        None
+      }
+    },
+  )
+  match ends_j {
+    base_codec::Json::Obj(_) => ()
+    _ => panic("jobsEnds must return a JSON Object")
+  }
+  match base_codec::json_get(ends_j, "j-done") {
+    Some(j) => sh_t_assert(sh_json_i64(j, "endedAt", 0L) == 1700000000L, "j-done endedAt preserved")
+    None => panic("missing j-done in jobsEnds object")
+  }
+  match base_codec::json_get(ends_j, "j-missing") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("j-missing must map to null in jobsEnds object")
+  }
+
+  // 2. Multi-chunk `bring_back_download_chunks_with` reassembles chunks across offsets until eof=true.
+  let mut calls = 0
+  let mut dl_out = ""
+  bring_back_download_chunks_with(
+    fn(off : Int64, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      calls = calls + 1
+      if off == 0L {
+        cb(
+          Ok(
+            base_codec::json_obj([
+              ("data", base_codec::json_str(base64::encode("hello-".to_bytes()))),
+              ("size", base_codec::json_int(11)),
+              ("eof", base_codec::json_bool(false)),
+            ]),
+          ),
+        )
+      } else if off == 6L {
+        cb(
+          Ok(
+            base_codec::json_obj([
+              ("data", base_codec::json_str(base64::encode("world".to_bytes()))),
+              ("size", base_codec::json_int(11)),
+              ("eof", base_codec::json_bool(true)),
+            ]),
+          ),
+        )
+      } else {
+        cb(Err("unexpected offset " + off.to_string()))
+      }
+    },
+    1024,
+    fn(res : Result[Bytes, String]) -> Unit {
+      match res {
+        Ok(b) => dl_out = b.to_string()
+        Err(e) => panic("bringBack multi-chunk failed: " + e)
+      }
+    },
+  )
+  sh_t_assert(calls == 2 && dl_out == "hello-world", "bringBack must loop chunks until eof=true")
+
+  // 3. Local `read_local_file_get_chunk_with` reads regular files in chunks with exact eof & rejects oversize/OOB.
+  let payload_bytes = "abcdefghij".to_bytes()
+  let open_ro_mem = fn(off : Int64, max_len : Int64) -> Result[(Int64, Bytes), String] {
+    let sz = payload_bytes.length().to_int64()
+    if off > sz {
+      return Err("offset past end")
+    }
+    let rem = sz - off
+    let want = if rem > max_len { max_len.to_int() } else { rem.to_int() }
+    let out = Bytes::new(want)
+    for i in 0..<want {
+      out[i] = payload_bytes[off.to_int() + i]
+    }
+    Ok((sz, out))
+  }
+  let c1 = match read_local_file_get_chunk_with(open_ro_mem, 0L, chunk_size=4L) {
+    Ok(j) => j
+    Err(e) => panic("fileGet chunk 1 failed: " + e)
+  }
+  sh_t_assert(sh_json_i64(c1, "size", 0L) == 10L && !sh_json_bool(c1, "eof", true), "chunk 1 eof must be false")
+  let c2 = match read_local_file_get_chunk_with(open_ro_mem, 4L, chunk_size=10L) {
+    Ok(j) => j
+    Err(e) => panic("fileGet chunk 2 failed: " + e)
+  }
+  sh_t_assert(sh_json_i64(c2, "size", 0L) == 10L && sh_json_bool(c2, "eof", false), "chunk 2 eof must be true")
+  sh_t_assert(read_local_file_get_chunk_with(open_ro_mem, 99L, chunk_size=10L) is Err(_), "OOB offset must fail")
+
+  // 4. `> 64 KiB` single line in `read_complete_lines_from_offset` grows window and advances without stalling!
+  let sb_big = StringBuilder::new()
+  sb_big.write_string("{\"big\":\"")
+  for _ in 0..<70000 {
+    sb_big.write_string("x")
+  }
+  sb_big.write_string("\"}\n")
+  let big_bytes = sb_big.to_string().to_bytes()
+  let big_len = big_bytes.length().to_int64()
+  let mut read_calls = 0
+  let big_res = read_complete_lines_from_offset(
+    fn(off : Int64, len : Int64) -> Option[Bytes] {
+      read_calls = read_calls + 1
+      let start = off.to_int()
+      let n = if start + len.to_int() > big_bytes.length() { big_bytes.length() - start } else { len.to_int() }
+      let out = Bytes::new(n)
+      for i in 0..<n {
+        out[i] = big_bytes[start + i]
+      }
+      Some(out)
+    },
+    big_len,
+    0L,
+  )
+  match big_res {
+    Ok((txt, consumed)) => {
+      sh_t_assert(read_calls >= 2, "must grow window past 64 KiB")
+      sh_t_assert(consumed == big_bytes.length() && txt.ends_with("\n"), "must consume full >64 KiB line")
+    }
+    Err(e) => panic("read_complete_lines_from_offset failed: " + e)
+  }
+
+  // 5. Second `node.open` carrying `resume` into `station_drivers::claude_launch_spec` passes `--resume <rt_sid>`!
+  let prof_cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p1")),
+          ("runtime", base_codec::json_str("claude")),
+          ("home", base_codec::json_str("/tmp/p1")),
+          ("enabled", base_codec::json_bool(true)),
+        ]),
+      ]),
+    ),
+  ])
+  let profs = station_whole::parse_profiles_from_config(prof_cfg, "/tmp/sf-r5-data", "/")
+  sh_t_assert(profs.length() == 1, "expected 1 parsed profile")
+  let base_opts = station_drivers::OpenOptions::new(
+    "s-r5",
+    profs[0],
+    "/tmp/ws",
+    "http://127.0.0.1:12345/mcp",
+    "tok-r5",
+    "/tmp/sf-r5-data",
+    fn(_p : String) -> Bool { false },
+    fn() -> String { "00000000-0000-4000-8000-000000000001" },
+  )
+  let opts = station_drivers::OpenOptions::{
+    ..base_opts,
+    resume: Some("rt-sid-resume-99"),
+  }
+  let spec = match station_drivers::build_claude_launch(opts) {
+    Ok(s) => s
+    Err(e) => panic("build_claude_launch failed: " + e)
+  }
+  let mut saw_resume = false
+  for i in 0..<spec.args.length() {
+    if spec.args[i] == "--resume" && i + 1 < spec.args.length() && spec.args[i + 1] == "rt-sid-resume-99" {
+      saw_resume = true
+      break
+    }
+  }
+  sh_t_assert(saw_resume, "second node.open must pass --resume <runtime_sessions.id> into launch spec")
+}

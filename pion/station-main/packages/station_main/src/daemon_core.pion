@@ -4208,6 +4208,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     (hooks.on_carried)(ctx, v)
   })
   control.on("handover", fn() -> Unit {
+    if async_handover_pending {
+      return
+    }
     let start_res = (hooks.on_handover_start)(ctx)
     if async_handover_pending && start_res is Ok(_) {
       return

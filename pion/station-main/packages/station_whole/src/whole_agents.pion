@@ -8020,6 +8020,7 @@ pub fn WholeAgents::validate_and_persist_turn_state(
   args : base_codec::Json,
   caller_ws : String,
   home_ws : String,
+  deadline_ms : Int64 = 0L,
 ) -> Result[Unit, (Bool, String)] {
   let kind = match mcp_arg_str(args, "kind") {
     Some(k) => k
@@ -8147,12 +8148,30 @@ pub fn WholeAgents::validate_and_persist_turn_state(
     Some(s) => base_codec::json_str(s)
     None => base_codec::json_null()
   }
-  // Temporarily set busy_timeout=0 so SQLite lock contention immediately surfaces `SQLITE_BUSY`
-  // (`StateWriteBusy`) for `ActorsHost` async retry without blocking the main event loop for 5s!
-  let _ = st.db.exec("PRAGMA busy_timeout = 0")
+  // Read & save original `PRAGMA busy_timeout` before switching to 0 so SQLite lock contention
+  // immediately surfaces `SQLITE_BUSY` (`StateWriteBusy`) for `ActorsHost` async retry without
+  // blocking the main event loop, then restore the exact saved value on exit.
+  let saved_busy_ms = match st.db.first("PRAGMA busy_timeout", []) {
+    Ok(Some(row)) => match row.get("timeout") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => match row.get("busy_timeout") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => 5000
+      }
+    }
+    Ok(None) => 5000
+    Err(e) => return Err((sql_db::is_busy(e), "failed to read busy_timeout: " + e.message))
+  }
+  match st.db.exec("PRAGMA busy_timeout = 0") {
+    Ok(_) => ()
+    Err(e) => return Err((sql_db::is_busy(e), "failed to set busy_timeout=0: " + e.message))
+  }
   let tx_res = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if deadline_ms > 0L && host_shim::now_ms() >= deadline_ms {
+      return Err(sql_db::SqlError::{ code: 0, message: "stateWrite deadline exceeded before commit" })
+    }
     match t.run(
-      "UPDATE turns SET declared = ?1, wait_seconds = ?2, wait_for = ?3, need = ?4, about_ts = ?5, wait_watch = ?6 WHERE id = ?7 AND session_key = ?8",
+      "UPDATE turns SET declared = ?1, wait_seconds = ?2, wait_for = ?3, need = ?4, about_ts = ?5, wait_watch = ?6 WHERE id = ?7 AND session_key = ?8 AND ended_at IS NULL",
       [
         base_codec::json_str(decl_str),
         wait_secs_j,
@@ -8171,6 +8190,9 @@ pub fn WholeAgents::validate_and_persist_turn_state(
       }
       Err(e) => return Err(e)
     }
+    if deadline_ms > 0L && host_shim::now_ms() >= deadline_ms {
+      return Err(sql_db::SqlError::{ code: 0, message: "stateWrite deadline exceeded before commit" })
+    }
     match t.run(
       "UPDATE sessions SET running = ?1 WHERE key = ?2",
       [base_codec::json_int(if is_waiting { 1 } else { 0 }), base_codec::json_str(session)],
@@ -8179,7 +8201,7 @@ pub fn WholeAgents::validate_and_persist_turn_state(
       Err(e) => Err(e)
     }
   })
-  let _ = st.db.exec("PRAGMA busy_timeout = 5000")
+  let _ = st.db.exec("PRAGMA busy_timeout = " + saved_busy_ms.to_string())
   match tx_res {
     Ok(_) => {
       match self.hub.actors.get(session) {

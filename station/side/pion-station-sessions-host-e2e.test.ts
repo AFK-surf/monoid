@@ -513,21 +513,48 @@ function postMcp(name, args) {
     req.end(body);
   });
 }
+let waitingSteerTo = "";
 rl.on("line", async (line) => {
   log("stdin=" + line);
   try {
     const msg = JSON.parse(line);
-    const text = msg?.message?.content?.[0]?.text || msg?.message?.content || "";
-    const m = /thread="([^"]+)"/.exec(String(text));
+    const text = String(msg?.message?.content?.[0]?.text || msg?.message?.content || "");
+    if (waitingSteerTo) {
+      log("received_steer=" + text);
+      await postMcp("chat_post", { to: waitingSteerTo, text: "steered-ok: " + text.slice(0, 60) });
+      await postMcp("chat_state", { kind: "all_done", done: "handled steer" });
+      waitingSteerTo = "";
+      process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "steered" }] } }) + "\\n");
+      process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "steered", session_id: "mock-rt-sid" }) + "\\n");
+      return;
+    }
+    const m = /thread="([^"]+)"/.exec(text);
     const to = m ? m[1] : "";
     log("parsed to=" + to);
-    if (to) {
-      await postMcp("chat_post", { to, text: "hello from real runner turn", kind: "all_done", done: "replied in mock claude turn" });
+    if (text.includes("STEER_WAIT_TURN") && to) {
+      waitingSteerTo = to;
+      log("waiting_for_steer");
+      return;
     }
+    if (text.includes("NO_STATE_TURN") && to) {
+      // Intentionally omit kind/chat_state so worker exercises node.cardAsks on turn end!
+      await postMcp("chat_post", { to, text: "no-state-reply" });
+      process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "no-state-done" }] } }) + "\\n");
+      process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "no-state-done", session_id: "mock-rt-sid" }) + "\\n");
+      return;
+    }
+    if (!to) {
+      // Nudge follow-up (after NO_STATE_TURN): record state cleanly and finish turn!
+      await postMcp("chat_state", { kind: "all_done", done: "nudged turn closed cleanly" });
+      process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "nudged-done" }] } }) + "\\n");
+      process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "nudged-done", session_id: "mock-rt-sid" }) + "\\n");
+      return;
+    }
+    await postMcp("chat_post", { to, text: "hello from real runner turn" });
+    await postMcp("chat_state", { kind: "all_done", done: "replied in mock claude turn" });
     process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "done" }] } }) + "\\n");
     process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", session_id: "mock-rt-sid" }) + "\\n");
   } catch (e) { log("line err=" + e.message); }
-  process.exit(0);
 });
 `,
     { mode: 0o755 },
@@ -617,15 +644,54 @@ rl.on("line", async (line) => {
         dbTurn.close();
       }
     }, 6_000);
-    await until("real runner turn recorded in turns table", () => {
+    await until("real runner turn ended with ended_at IS NOT NULL and outcome", () => {
       const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       try {
-        const trow = dbTurn.prepare("SELECT id, outcome FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(sessionKey1) as { id: string; outcome: string | null } | undefined;
-        return !!trow && !!trow.id;
+        const trow = dbTurn.prepare("SELECT id, ended_at, outcome FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(sessionKey1) as { id: string; ended_at: number | null; outcome: string | null } | undefined;
+        return !!trow && !!trow.id && trow.ended_at !== null && typeof trow.outcome === "string" && trow.outcome.length > 0;
       } finally {
         dbTurn.close();
       }
     }, 4_000);
+
+    // Adversarial E2E 1 (Opus R4 P0 regression guard): mock agent calls `chat_post` WITHOUT `kind`/`chat_state`
+    // and exits -> verifies `node.cardAsks` completes turn cleanly and records `turns.ended_at IS NOT NULL`!
+    step = "noStateTurnCardAsks";
+    const noStateResp = await adminCall(adminConn1, "POST", `/threads/${threadId1}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "NO_STATE_TURN" })));
+    assert.ok(noStateResp.status === 200 || noStateResp.status === 201, noStateResp.body);
+    await until("no-state turn replied and ended_at recorded via node.cardAsks (+ nudge settled)", () => {
+      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        const msg = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%no-state-reply%' LIMIT 1").get(threadId1);
+        const cnt = dbTurn.prepare("SELECT COUNT(*) AS c FROM turns WHERE session_key = ? AND ended_at IS NOT NULL").get(sessionKey1) as { c: number } | undefined;
+        const active = dbTurn.prepare("SELECT COUNT(*) AS c FROM turns WHERE session_key = ? AND ended_at IS NULL").get(sessionKey1) as { c: number } | undefined;
+        return !!msg && (cnt?.c ?? 0) >= 3 && (active?.c ?? 0) === 0;
+      } finally {
+        dbTurn.close();
+      }
+    }, 6_000);
+
+    // Adversarial E2E 2 (Opus R4 P0 regression guard): send a second message (`steer`) while a turn is in progress
+    // -> verifies `node.timed` succeeds and steer is delivered to the running mock agent!
+    step = "inFlightSteerNodeTimed";
+    const steerStartResp = await adminCall(adminConn1, "POST", `/threads/${threadId1}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "STEER_WAIT_TURN" })));
+    assert.ok(steerStartResp.status === 200 || steerStartResp.status === 201, steerStartResp.body);
+    await until("mock agent entered waiting_for_steer", () => {
+      const p = join(data, "mock-claude.log");
+      return existsSync(p) && readFileSync(p, "utf8").includes("waiting_for_steer");
+    }, 5_000);
+    const steerMsgResp = await adminCall(adminConn1, "POST", `/threads/${threadId1}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "steer-followup-payload" })));
+    assert.ok(steerMsgResp.status === 200 || steerMsgResp.status === 201, steerMsgResp.body);
+    await until("in-flight steer delivered via node.timed and replied", () => {
+      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        const msg = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%steered-ok%' LIMIT 1").get(threadId1);
+        return !!msg;
+      } finally {
+        dbTurn.close();
+      }
+    }, 6_000);
+
     const afterTurnStatus = JSON.parse((await adminCall(adminConn1, "GET", "/status")).body);
     assert.equal(afterTurnStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey2] ?? 0, k2Before, "unrelated session 2 must still never be woken");
 
@@ -663,10 +729,10 @@ rl.on("line", async (line) => {
     assert.equal(idleState.status, 200, idleState.body);
     assert.ok(idleState.body.includes('"isError":true'), `expected chat_state without active turn to fail, got: ${idleState.body}`);
 
-    // Bypass host pre-check with an explicit non-matching turn ID -> MUST hit worker `Ok(Bool(false))` and return `isError: true`!
+    // Bypass host pre-check with an explicit non-matching turn ID -> MUST hit worker `Ok(Bool(false))` and return distinct worker message!
     const falseState = await mcpCallWithToken(mcpPort1, tokRow2!.token, "chat_state", { turn: "nonexistent-turn-id", kind: "waiting", for: "worker false test", seconds: 60 });
     assert.equal(falseState.status, 200, falseState.body);
-    assert.ok(falseState.body.includes('"isError":true') && falseState.body.includes("no matching active turn"), `expected worker Ok(Bool(false)) rejection, got: ${falseState.body}`);
+    assert.ok(falseState.body.includes('"isError":true') && falseState.body.includes("worker rejected chat_state: no active turn matched"), `expected worker Ok(Bool(false)) rejection, got: ${falseState.body}`);
 
     const jobStart1 = await mcpCall(mcpPort1, "job_start", { command: "echo hello-from-sessions-jobs && sleep 30", name: "e2e-survivor" });
     assert.equal(jobStart1.status, 200, jobStart1.body);
@@ -795,7 +861,13 @@ rl.on("line", async (line) => {
   } catch (err) {
     const mockLogPath = join(data, "mock-claude.log");
     const mockLog = existsSync(mockLogPath) ? readFileSync(mockLogPath, "utf8") : "(no mock-claude.log)";
-    console.error(`[W3-A1 G3 E2E] failed at step=${step}; mockLog:\n${mockLog}\ns1.stderr:\n${s1.stderr()}`);
+    let turnsDump = "(no db)";
+    try {
+      const dbDbg = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      turnsDump = JSON.stringify(dbDbg.prepare("SELECT id, session_key, kind, started_at, ended_at, outcome, declared FROM turns").all());
+      dbDbg.close();
+    } catch {}
+    console.error(`[W3-A1 G3 E2E] failed at step=${step}; turns=${turnsDump}\nmockLog:\n${mockLog}\ns1.stderr:\n${s1.stderr()}`);
     throw err;
   }
 });

@@ -13442,7 +13442,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           if st.handover_exported || !st.core.store.is_primary_open() {
             return Ok(())
           }
-          if st.sessions_host.is_active() {
+          if st.sessions_host.enabled {
             st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
             return st.sessions_host.begin_async_handover(ctx, st)
           }
