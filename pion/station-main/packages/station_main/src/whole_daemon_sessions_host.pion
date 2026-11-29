@@ -4487,19 +4487,15 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       }
     }
   }
-  // Non-overwriting restore: ONLY move `claimed_name` back to `handover.json` if `handover.json`
-  // does NOT exist (`ENOENT`); if a newer `handover.json` exists, preserve BOTH files and keep `adopt_claimed_rel`!
+  // Atomic non-overwriting restore (`linkat`+`unlinkat` / `MoveFileExW(0)`): ONLY move `claimed_name` back
+  // to `handover.json` if `handover.json` does NOT exist (`Err(-7)` preserves BOTH files and keeps `adopt_claimed_rel`!).
   let restore_claimed = fn() -> Unit {
     match self.adopt_claimed_rel {
       Some(rel) => {
-        match station_sys::lstat_raw_err(hp_path) {
-          Err(-2) => {
-            match station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json") {
-              Ok(_) => self.adopt_claimed_rel = None
-              Err(_) => ()
-            }
-          }
-          _ => ()
+        match station_sys::publish_noreplace_under_nofollow(run_dir, rel, "handover.json") {
+          Ok(_) => self.adopt_claimed_rel = None
+          Err(-7) => ctx.log("[sessions-host] handover.json already exists (EEXIST); preserving both " + rel + " and handover.json")
+          Err(rc) => ctx.log("[sessions-host] failed to restore claimed handover (" + rc.to_string() + ")")
         }
       }
       None => ()
@@ -5415,29 +5411,52 @@ pub fn WholeSessionsHostBridge::on_tick(
           self.ho_deadline_ms = now_ms + 1000L
         } else {
           // Worker still did not confirm exit after SIGKILL + 1s: remove ONLY this generation's
-          // `handover.json` (verify `ho_written_stamp` matches before unlinking so we never delete
-          // a newer generation's snapshot!) and clear `handover_written = false` ONLY on `Ok` or `ENOENT`.
+          // `handover.json` by atomically claiming it to a private stale name (`publish_noreplace_under_nofollow`),
+          // verifying `ho_written_stamp` on the claimed file before unlinking (and atomically restoring via
+          // `publish_noreplace_under_nofollow` if a newer generation replaced it in between!), clearing
+          // `handover_written = false` ONLY on `Ok` or `ENOENT`.
           let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
           let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
-          let same_gen = match self.ho_written_stamp {
-            Some(st_s) => station_sys::lstat_raw(hp_path) == Some(st_s)
-            None => false
-          }
-          let unlinked = if same_gen {
-            match station_sys::unlink_under_nofollow(run_dir, "handover.json") {
-              Ok(_) | Err(-2) => true
-              Err(rc) => {
-                ctx.log("[sessions-host] failed to unlink stale handover.json after SIGKILL timeout (" + rc.to_string() + ")")
-                false
+          let unlinked = match self.ho_written_stamp {
+            Some(st_s) => {
+              if station_sys::lstat_raw(hp_path) != Some(st_s) {
+                match station_sys::lstat_raw_err(hp_path) {
+                  Err(-2) => true
+                  _ => {
+                    ctx.log("[sessions-host] skipping unlink of handover.json after SIGKILL: file identity differs from this generation")
+                    false
+                  }
+                }
+              } else {
+                let stale_rel = "handover.stale-" + self.self_pid.to_string() + "-" + now_ms.to_string() + ".json"
+                let stale_path = nodepath::join(self.sep, [run_dir, stale_rel])
+                match station_sys::publish_noreplace_under_nofollow(run_dir, "handover.json", stale_rel) {
+                  Err(-2) => true
+                  Err(rc) => {
+                    ctx.log("[sessions-host] failed to isolate stale handover.json after SIGKILL (" + rc.to_string() + ")")
+                    false
+                  }
+                  Ok(_) => {
+                    if station_sys::lstat_raw(stale_path) == Some(st_s) {
+                      match station_sys::unlink_under_nofollow(run_dir, stale_rel) {
+                        Ok(_) | Err(-2) => true
+                        Err(rc) => {
+                          ctx.log("[sessions-host] failed to unlink stale handover.json after SIGKILL timeout (" + rc.to_string() + ")")
+                          false
+                        }
+                      }
+                    } else {
+                      let _ = station_sys::publish_noreplace_under_nofollow(run_dir, stale_rel, "handover.json")
+                      ctx.log("[sessions-host] restored newer handover.json after SIGKILL race check")
+                      false
+                    }
+                  }
+                }
               }
             }
-          } else {
-            match station_sys::lstat_raw_err(hp_path) {
+            None => match station_sys::lstat_raw_err(hp_path) {
               Err(-2) => true
-              _ => {
-                ctx.log("[sessions-host] skipping unlink of handover.json after SIGKILL: file identity differs from this generation")
-                false
-              }
+              _ => false
             }
           }
           if unlinked {
