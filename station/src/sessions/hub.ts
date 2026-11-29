@@ -88,7 +88,7 @@ import { serves } from "./pool.ts";
 import { archive } from "./lifecycle.ts";
 import { settled } from "./opened.ts";
 import { untitledChat } from "./titles.ts";
-import { shownFactsSoon } from "./image-size.ts";
+import { type Facts, shownFactsSoon } from "./image-size.ts";
 import { sandboxIndexEnabled } from "../store/sandbox-index.ts";
 import { SandboxNameBuilder } from "./sandbox-name-builder.ts";
 import { SessionDirectoryBuilder } from "./session-directory-builder.ts";
@@ -1456,7 +1456,7 @@ export class Hub {
   private readonly quotedIn = new Set<string>();
 
   /// In-flight platform downloads keyed by `${scope}\0${file.id}`, coalescing concurrent fetches on this station.
-  private readonly downloading = new Map<string, Promise<{ name: string; size: number; path: string }>>();
+  private readonly downloading = new Map<string, Promise<{ name: string; size: number; path: string; facts: Facts | null }>>();
   /// In-flight platform thumbnail/poster downloads keyed by `${scope}\0${fileId}\0${thumbUrl}`.
   private readonly downloadingThumbs = new Map<string, Promise<{ path: string; type: string }>>();
 
@@ -1547,7 +1547,8 @@ export class Hub {
         if (readyStat?.isFile()) {
           try {
             await placeDownloadedCopy(ready.path, destPath);
-            return { name: file.name, path: destPath, size: readyStat.size, ...(await shownFactsSoon(destPath)) };
+            const facts = readyStat.size === ready.size ? ready.facts : await shownFactsSoon(destPath);
+            return { name: file.name, path: destPath, size: readyStat.size, ...facts };
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           }
@@ -1569,13 +1570,16 @@ export class Hub {
         await rm(part, { force: true }).catch(() => {});
         throw error;
       }
+      // Probe media facts inside the single-flight work before publishing to `downloaded_files` or waking waiters,
+      // so coalesced callers avoid redundant header probes and cannot beat the leader to `resolveDeferredFile`.
+      const facts = await shownFactsSoon(destPath);
       if (cacheable) this.store.recordDownloadedFile(scope, fileId, file.name, bytes.length, destPath);
-      return { name: file.name, size: bytes.length, path: destPath };
+      return { name: file.name, size: bytes.length, path: destPath, facts };
     })();
     if (cacheable) this.downloading.set(flightKey, work);
     try {
       const done = await work;
-      return { name: file.name, path: done.path, size: done.size, ...(await shownFactsSoon(done.path)) };
+      return { name: file.name, path: done.path, size: done.size, ...done.facts };
     } finally {
       if (cacheable && this.downloading.get(flightKey) === work) this.downloading.delete(flightKey);
     }
