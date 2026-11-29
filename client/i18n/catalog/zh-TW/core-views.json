@@ -38,7 +38,9 @@
   "core-views.admin.feedback.new": "新回饋",
   "core-views.admin.feedback.replied": "待跟進",
   "core-views.admin.feedback.replies": "回覆",
-  "core-views.admin.feedback.reply_count": { "other": "{n} 則回覆" },
+  "core-views.admin.feedback.reply_count": {
+    "other": "{n} 則回覆"
+  },
   "core-views.admin.feedback.reply_hint": "回覆會顯示在發起這則回饋的對話裡，給對話裡的人看，不會傳給 station 或 agent。",
   "core-views.admin.feedback.reporter_side": "回饋方",
   "core-views.admin.feedback.team": "團隊",
@@ -98,7 +100,9 @@
   "core-views.admin.todo.expiring_hint": "尚未使用",
   "core-views.admin.todo.fresh": "{n} 個新回饋",
   "core-views.admin.todo.fresh_hint": "未讀的 bug 報告",
-  "core-views.admin.todo.replied": { "other": "{n} 個回饋待跟進" },
+  "core-views.admin.todo.replied": {
+    "other": "{n} 個回饋待跟進"
+  },
   "core-views.admin.todo.replied_hint": "回饋方回覆了，等你答覆",
   "core-views.admin.todo.outdated": "{n} 台 station 不是最新版",
   "core-views.admin.todo.outdated_hint": "最新版本為 {version}",
@@ -343,8 +347,14 @@
   "core-views.vault.lasts.hour": "1 小時",
   "core-views.vault.lasts.chat": "直到對話封存",
   "core-views.vault.lasts.following": "跟隨預設 · {lasts}",
-  "core-views.vault.waiting": { "one": "{n} 個待核准", "other": "{n} 個待核准" },
-  "core-views.vault.count": { "one": "{n} 筆", "other": "{n} 筆" },
+  "core-views.vault.waiting": {
+    "one": "{n} 個待核准",
+    "other": "{n} 個待核准"
+  },
+  "core-views.vault.count": {
+    "one": "{n} 筆",
+    "other": "{n} 筆"
+  },
   "core-views.vault.off": "未開啟",
   "core-views.vault.field.private_key": "私鑰",
   "core-views.vault.field.public_key": "公鑰",
@@ -960,5 +970,37 @@
   "core-views.usage.workload.reported": "{n}/{m} 台裝置有紀錄",
   "core-views.usage.workload.standing": "不含 {n} 個常駐監控/服務",
   "core-views.usage.workload.host_since": "整機資源自 {date} 起記錄",
-  "core-views.usage.workload.basis": "並行數依留存工作階段與任務紀錄還原，CPU 與記憶體為裝置整機讀數"
+  "core-views.usage.workload.basis": "並行數依留存工作階段與任務紀錄還原，CPU 與記憶體為裝置整機讀數",
+  "core-views.passwords.apiKeyFailed": "Bitwarden API 金鑰登入失败。請前往「設定 › 密碼管理器」檢查金鑰并重新連接。",
+  "core-views.passwords.apiKeyRequired": "請同时輸入 Bitwarden API 的 client_id 与 client_secret。",
+  "core-views.passwords.approveReason": "確認从 Bitwarden 核准「{name}」",
+  "core-views.passwords.authMissing": "缺少 Bitwarden 登入凭据。請前往「設定 › 密碼管理器」重新連接。",
+  "core-views.passwords.biometricReason": "解鎖 Bitwarden 密碼管理器",
+  "core-views.passwords.biometricUnavailable": "此裝置無法读取生物识别金鑰。請輸入 Bitwarden 主密碼解鎖。",
+  "core-views.passwords.connectBeforeApprove": "請先前往「設定 › 密碼管理器」連接 Bitwarden，再核准此請求。",
+  "core-views.passwords.disconnected": "尚未連接密碼管理器。請前往「設定 › 密碼管理器」連接 Bitwarden。",
+  "core-views.passwords.emailRequired": "請輸入你的 Bitwarden 邮箱地址。",
+  "core-views.passwords.enterMasterPassword": "請輸入 Bitwarden 主密碼解鎖。",
+  "core-views.passwords.kindMismatch": "匹配項目「{name}」缺少所需的 {kind} 字段。請在 Bitwarden 中補全该項目或拒绝本次請求。",
+  "core-views.passwords.masterRequired": "請輸入你的 Bitwarden 主密碼。",
+  "core-views.passwords.missingProtectedKey": "Bitwarden 未返回加密用户金鑰。請檢查帳號設定或稍后重試。",
+  "core-views.passwords.missingRequest": "缺少請求編號，請重新整理卡片后重試。",
+  "core-views.passwords.noMatch": "Bitwarden 个人密碼庫中未找到匹配項目。請確認項目存在于个人庫中（暫不支援組織項目），或先拒绝本次請求。",
+  "core-views.passwords.noSigner": "此裝置尚無工作區簽名金鑰。請先在「設定 › 安全模式」中授权此裝置。",
+  "core-views.passwords.pinLockout": "PIN 碼錯誤次數過多，已清除本地 PIN。請輸入 Bitwarden 主密碼解鎖。",
+  "core-views.passwords.pinRequired": "請輸入 PIN 碼以解鎖 Bitwarden。",
+  "core-views.passwords.pinReset": "PIN 存储已重置。請輸入 Bitwarden 主密碼解鎖。",
+  "core-views.passwords.pinTooShort": "請設定至少 4 位字符的 PIN 碼。",
+  "core-views.passwords.pinUnavailable": "PIN 解鎖已鎖定或未設定。請輸入 Bitwarden 主密碼解鎖。",
+  "core-views.passwords.pinWrong": "PIN 碼不正确（還剩 {n} 次機會），請重試或改用主密碼解鎖。",
+  "core-views.passwords.profileFetchFailed": "無法获取 Bitwarden 帳戶信息：{error}。請檢查網路和伺服器地址后重試。",
+  "core-views.passwords.requestNotFound": "此密碼請求已不在 station 待處理列表中（可能已决定或過期）。",
+  "core-views.passwords.sessionExpired": "Bitwarden 登入狀態已過期。請前往「設定 › 密碼管理器」重新登入。",
+  "core-views.passwords.storedKeyInvalid": "本地保存的解鎖金鑰無效。請輸入 Bitwarden 主密碼解鎖。",
+  "core-views.passwords.unavailable": "第三方密碼管理器僅支援原生應用。請打開桌面端或行動端 still.fail 后再试。",
+  "core-views.passwords.unknownCall": "不支援的密碼管理器操作：{name}。請更新應用后重試。",
+  "core-views.passwords.unlockBeforeApprove": "請先在「設定 › 密碼管理器」解鎖 Bitwarden，再核准此請求。",
+  "core-views.passwords.unlockBeforeChange": "請先解鎖 Bitwarden，再變更解鎖方式。",
+  "core-views.passwords.valueRequired": "請填入要使用的值",
+  "core-views.passwords.wrongMasterPassword": "主密碼不正确。請重新輸入 Bitwarden 主密碼后再试。"
 }

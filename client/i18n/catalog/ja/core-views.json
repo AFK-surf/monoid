@@ -38,7 +38,9 @@
   "core-views.admin.feedback.new": "新規",
   "core-views.admin.feedback.replied": "対応待ち",
   "core-views.admin.feedback.replies": "返信",
-  "core-views.admin.feedback.reply_count": { "other": "{n} 件の返信" },
+  "core-views.admin.feedback.reply_count": {
+    "other": "{n} 件の返信"
+  },
   "core-views.admin.feedback.reply_hint": "返信はこのフィードバックが送信されたチャット内のメンバーに表示されます。station や agent には送信されません。",
   "core-views.admin.feedback.reporter_side": "報告者",
   "core-views.admin.feedback.team": "チーム",
@@ -98,7 +100,9 @@
   "core-views.admin.todo.expiring_hint": "未使用",
   "core-views.admin.todo.fresh": "新規フィードバック {n} 件",
   "core-views.admin.todo.fresh_hint": "未読のバグ報告",
-  "core-views.admin.todo.replied": { "other": "対応待ちのフィードバック {n} 件" },
+  "core-views.admin.todo.replied": {
+    "other": "対応待ちのフィードバック {n} 件"
+  },
   "core-views.admin.todo.replied_hint": "報告者から返信あり・返信待ち",
   "core-views.admin.todo.outdated": "旧バージョンの station {n} 台",
   "core-views.admin.todo.outdated_hint": "最新バージョンは {version}",
@@ -343,8 +347,14 @@
   "core-views.vault.lasts.hour": "1 時間",
   "core-views.vault.lasts.chat": "チャットのアーカイブまで",
   "core-views.vault.lasts.following": "デフォルトに従う · {lasts}",
-  "core-views.vault.waiting": { "one": "{n} 件の承認待ち", "other": "{n} 件の承認待ち" },
-  "core-views.vault.count": { "one": "{n} 件", "other": "{n} 件" },
+  "core-views.vault.waiting": {
+    "one": "{n} 件の承認待ち",
+    "other": "{n} 件の承認待ち"
+  },
+  "core-views.vault.count": {
+    "one": "{n} 件",
+    "other": "{n} 件"
+  },
   "core-views.vault.off": "オフ",
   "core-views.vault.field.private_key": "秘密鍵",
   "core-views.vault.field.public_key": "公開鍵",
@@ -960,5 +970,37 @@
   "core-views.usage.workload.reported": "{n}/{m} 台の station に記録あり",
   "core-views.usage.workload.standing": "常駐監視・サービス {n} 件を除く",
   "core-views.usage.workload.host_since": "マシンリソースは {date} から記録",
-  "core-views.usage.workload.basis": "並列数は保持されたセッションとタスク記録から算出。CPU とメモリはマシン全体の計測値です"
+  "core-views.usage.workload.basis": "並列数は保持されたセッションとタスク記録から算出。CPU とメモリはマシン全体の計測値です",
+  "core-views.passwords.apiKeyFailed": "Bitwarden API key sign-in failed. Check your keys and reconnect in Settings > Password manager.",
+  "core-views.passwords.apiKeyRequired": "Enter both Bitwarden API client_id and client_secret.",
+  "core-views.passwords.approveReason": "Approve \"{name}\" from Bitwarden",
+  "core-views.passwords.authMissing": "Bitwarden credentials are missing. Reconnect in Settings > Password manager.",
+  "core-views.passwords.biometricReason": "Unlock Bitwarden password manager",
+  "core-views.passwords.biometricUnavailable": "Biometric key is unavailable on this device. Enter your Bitwarden master password to unlock.",
+  "core-views.passwords.connectBeforeApprove": "Connect Bitwarden in Settings > Password manager before approving.",
+  "core-views.passwords.disconnected": "No password manager is connected. Connect Bitwarden in Settings > Password manager.",
+  "core-views.passwords.emailRequired": "Enter your Bitwarden email address.",
+  "core-views.passwords.enterMasterPassword": "Enter your Bitwarden master password to unlock.",
+  "core-views.passwords.kindMismatch": "Matched item \"{name}\" does not contain the required {kind} fields. Update it in Bitwarden or deny the request.",
+  "core-views.passwords.masterRequired": "Enter your Bitwarden master password.",
+  "core-views.passwords.missingProtectedKey": "Bitwarden did not return an encrypted user key. Check your account settings and try again.",
+  "core-views.passwords.missingRequest": "Missing request id. Refresh the card and try again.",
+  "core-views.passwords.noMatch": "No matching personal item was found in Bitwarden. Check that the item exists in your personal vault (organization items are not supported), or deny the request.",
+  "core-views.passwords.noSigner": "This device has no workspace signing key. Authorize this device in Settings > Security mode.",
+  "core-views.passwords.pinLockout": "Too many incorrect PIN attempts; local PIN was cleared. Enter your Bitwarden master password to unlock.",
+  "core-views.passwords.pinRequired": "Enter your PIN to unlock Bitwarden.",
+  "core-views.passwords.pinReset": "PIN storage was reset. Enter your Bitwarden master password to unlock.",
+  "core-views.passwords.pinTooShort": "Choose a PIN with at least 4 characters.",
+  "core-views.passwords.pinUnavailable": "PIN unlock is locked out or not set. Enter your Bitwarden master password to unlock.",
+  "core-views.passwords.pinWrong": "Incorrect PIN ({n} attempts remaining). Try again or unlock with your master password.",
+  "core-views.passwords.profileFetchFailed": "Could not fetch Bitwarden profile: {error}. Check your network and server URL and try again.",
+  "core-views.passwords.requestNotFound": "This password request is no longer pending on the station.",
+  "core-views.passwords.sessionExpired": "Bitwarden session expired. Sign in again in Settings > Password manager.",
+  "core-views.passwords.storedKeyInvalid": "Stored unlock key is invalid. Enter your Bitwarden master password to unlock.",
+  "core-views.passwords.unavailable": "Third-party password managers require the native app. Open still.fail on desktop or mobile to continue.",
+  "core-views.passwords.unknownCall": "Unknown password manager action: {name}. Update the app and try again.",
+  "core-views.passwords.unlockBeforeApprove": "Unlock Bitwarden in Settings > Password manager before approving this request.",
+  "core-views.passwords.unlockBeforeChange": "Unlock Bitwarden before changing the unlock method.",
+  "core-views.passwords.valueRequired": "使用する値を入力してください",
+  "core-views.passwords.wrongMasterPassword": "Incorrect master password. Re-enter your Bitwarden master password and try again."
 }
