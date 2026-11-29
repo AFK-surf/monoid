@@ -4,7 +4,8 @@
 // to let a regression through is what this refuses. A bar falls, or goes with its row; a new row comes only with the
 // screen or the change it is of (apps/mbui/src/sfapp/fixture_open.mbt, client/core-ts/test/real-size.ts). Anything
 // else raised says why in its commit message, a line of its own: `Budget-raise: <why>` (something new shown, or what an
-// old view built uncounted now made as nodes and counted).
+// old view built uncounted now made as nodes and counted); range checks (`base..head`) also accept a newly added
+// `// Budget-raise: <why>` comment line in each raised table file (preserving the reason across squash-merges).
 //   node scripts/mbui-budgets.ts HEAD index <msg-file>   what is staged against HEAD (.githooks/commit-msg)
 //   node scripts/mbui-budgets.ts <base>..<head>          a range's commits (scripts/check.sh push and full); A...B is
 //                                                        against where B left A (their merge base)
@@ -228,7 +229,8 @@ export function raiseLetBy(messages: string): { ok: boolean; refused: string[] }
 
 /**
  * Newly added `// Budget-raise: <why>` comment lines in a unified diff of a budget table file.
- * Subtracts identical removed lines so moving or re-indenting an older comment does not count as new.
+ * Subtracts identical removed lines (exact trimmed text) so moving or re-indenting an older comment verbatim does not
+ * count as new (rewording an old comment counts as new).
  */
 export function addedCommentReasons(diff: string): string[] {
   const removed = new Map<string, number>();
@@ -246,10 +248,15 @@ export function addedCommentReasons(diff: string): string[] {
   return added;
 }
 
+/** Paths to diff for a budget table file, including any `former` paths so moving a table cancels out old comments. */
+export function budgetDiffPaths(path: string): string[] {
+  const b = BUDGETS.find((x) => x.path === path);
+  return b?.former ? [path, ...b.former] : [path];
+}
+
 /**
- * Fallback for range checks (`base..head`, e.g. after a squash-merge drops an intermediate commit's `Budget-raise:`
- * trailer): lets a raise through only when EVERY raised table file adds at least one valid `// Budget-raise: <why>`
- * comment line in its diff.
+ * Fallback for range checks (`base..head`, push and CI): lets a raise through only when EVERY raised table file adds
+ * at least one valid `// Budget-raise: <why>` comment line in its diff.
  */
 export function raiseLetByTableComments(
   paths: readonly string[],
@@ -360,15 +367,15 @@ if (import.meta.main) {
     console.error(`mbui budgets raised, said why (Budget-raise):\n${found.map((r) => `  ${describe(r)}`).join("\n")}`);
     process.exit(0);
   }
-  // When a multi-commit PR is squash-merged without carrying an inner commit's `Budget-raise:` trailer, still accept
-  // range checks (`base..head`) if every raised table file added a valid `// Budget-raise: <why>` comment in its diff.
-  // Local `.githooks/commit-msg` (`head === "index"`) still requires the commit-message trailer.
+  // Range checks (`base..head`, push and CI) also accept newly added `// Budget-raise: <why>` comments in every raised
+  // table file (including `former` paths in the diff so moved tables cannot reuse old comments). Local
+  // `.githooks/commit-msg` (`head === "index"`) still strictly requires the commit-message trailer.
   const byTable =
     head === "index"
       ? { ok: false, refused: [] as string[] }
       : raiseLetByTableComments(
           found.map((r) => r.path),
-          (path) => git(["diff", "-U0", base, head, "--", path]),
+          (path) => git(["diff", "-U0", base, head, "--", ...budgetDiffPaths(path)]),
         );
   if (byTable.ok) {
     console.error(`mbui budgets raised, said why (// Budget-raise in table diff):\n${found.map((r) => `  ${describe(r)}`).join("\n")}`);
@@ -385,6 +392,7 @@ with the screen or the change it is of (${SCENE_FILES.join(", ")}).
 Only where more is truly shown now, or an old view's build that went uncounted is now made as nodes and counted, say
 why in the commit message, a line of its own:
   Budget-raise: <what is shown or counted now that was not>
-and say it too in the comment over the table's row, as the rows before it do.`);
+and say it too as a \`// Budget-raise: <why>\` comment over the table's row (range checks accept either, so a squash
+merge keeps the reason in the table diff).`);
   process.exit(1);
 }

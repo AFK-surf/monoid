@@ -6,6 +6,7 @@ import {
   addedCommentReasons,
   BUDGETS,
   type Budget,
+  budgetDiffPaths,
   describe,
   judge,
   parseBudget,
@@ -148,4 +149,24 @@ test("range checks accept newly added // Budget-raise comments in every raised t
   assert.equal(bad.ok, false);
   assert.match(bad.refused[0]!, /says nothing of why/);
   assert.deepEqual(raiseLetByTableComments([], () => validDiff), { ok: false, refused: [] });
+
+  // Moved table (`former` -> `path`): diffing both paths cancels old `// Budget-raise:` comments so moving a table
+  // cannot bypass a raise without adding a new reason.
+  assert.deepEqual(budgetDiffPaths(known.path), [known.path, ...known.former!]);
+  const movedTableDiff = [
+    `--- a/${known.former![0]}`,
+    `+++ /dev/null`,
+    `@@ -1,3 +0,0 @@`,
+    `-  // Budget-raise: historical reason from an older migration`,
+    `-  "phone home": (434, 499, 92),`,
+    `--- /dev/null`,
+    `+++ b/${known.path}`,
+    `@@ -0,0 +1,3 @@`,
+    `+  // Budget-raise: historical reason from an older migration`,
+    `+  "phone home": (434, 500, 92),`,
+  ].join("\n");
+  assert.deepEqual(addedCommentReasons(movedTableDiff), []);
+  assert.equal(raiseLetByTableComments([known.path], () => movedTableDiff).ok, false);
+  const movedWithNewReason = `${movedTableDiff}\n+  // Budget-raise: newly displayed status banner on phone home\n`;
+  assert.equal(raiseLetByTableComments([known.path], () => movedWithNewReason).ok, true);
 });
