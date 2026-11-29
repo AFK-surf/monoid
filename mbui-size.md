@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d6ea2ef10](https://github.com/AFK-surf/monoid/commit/d6ea2ef1008f48864b2471b895061f2ac4fe6548) test(station): add sanitized 11-runtime golden cor | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [4af623a89](https://github.com/AFK-surf/monoid/commit/4af623a89c552da3e575262137fb032d87916c92) fix(codex): classify model_unsupported and fail ov | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [5435b2118](https://github.com/AFK-surf/monoid/commit/5435b21181e0a1b28b63b3b82d356f4fb3c44a1c) refactor(station): switch daemon_core to typed fro | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [5da6d0b5d](https://github.com/AFK-surf/monoid/commit/5da6d0b5dfc923e24a03435fcbe6c8aa432268f4) ci(mbui): compile app-layer test units at -O1 via  | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [591763268](https://github.com/AFK-surf/monoid/commit/591763268eb444e50e178c900a5790d7d06f8462) feat(pion-station): wire replica backup runner and | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.43 | 140.27 |
 | [d42211e9a](https://github.com/AFK-surf/monoid/commit/d42211e9a85ff0148dde83f7b02ba1d9e8e2cf3c) fix(mbui,ui): remove sidebar-switch animations exc | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.43 | 140.27 |
 | [7c47fb337](https://github.com/AFK-surf/monoid/commit/7c47fb337e4f63b8650b1d33dff72ee6c9763abc) feat(station-pion): implement cursor, copilot, dsh | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.43 | 140.27 |
-| [fd4392340](https://github.com/AFK-surf/monoid/commit/fd4392340faed6588dddbad73b737eb352b840b9) feat(pion/station): cross-station & for=me session | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.61 | 133.9 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d6ea2ef10](https://github.com/AFK-surf/monoid/commit/d6ea2ef1008f48864b2471b895061f2ac4fe6548) test(station): add sanitized 11-runtime golden cor | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.87 |
 | [4af623a89](https://github.com/AFK-surf/monoid/commit/4af623a89c552da3e575262137fb032d87916c92) fix(codex): classify model_unsupported and fail ov | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.15 |
 | [5435b2118](https://github.com/AFK-surf/monoid/commit/5435b21181e0a1b28b63b3b82d356f4fb3c44a1c) refactor(station): switch daemon_core to typed fro | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.87 |
 | [5da6d0b5d](https://github.com/AFK-surf/monoid/commit/5da6d0b5dfc923e24a03435fcbe6c8aa432268f4) ci(mbui): compile app-layer test units at -O1 via  | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.03 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [591763268](https://github.com/AFK-surf/monoid/commit/591763268eb444e50e178c900a5790d7d06f8462) feat(pion-station): wire replica backup runner and | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.79 |
 | [d42211e9a](https://github.com/AFK-surf/monoid/commit/d42211e9a85ff0148dde83f7b02ba1d9e8e2cf3c) fix(mbui,ui): remove sidebar-switch animations exc | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.8 |
 | [7c47fb337](https://github.com/AFK-surf/monoid/commit/7c47fb337e4f63b8650b1d33dff72ee6c9763abc) feat(station-pion): implement cursor, copilot, dsh | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.8 |
-| [fd4392340](https://github.com/AFK-surf/monoid/commit/fd4392340faed6588dddbad73b737eb352b840b9) feat(pion/station): cross-station & for=me session | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.8 |
