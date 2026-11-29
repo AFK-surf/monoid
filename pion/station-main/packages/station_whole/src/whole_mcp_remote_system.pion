@@ -3016,7 +3016,7 @@ pub struct RemoteTaskOutbox {
   outgoing : Map[String, RemoteOutgoingTask]
   /// Optional `back` relative paths and local session workspace root for each outgoing `push_ref`.
   outgoing_back : Map[String, (Array[String], String)]
-  outgoing_dir : Map[String, Bool]
+  outgoing_dir : Map[String, String]
   /// Presence = in-flight `task.get`; value `true` = dirty (another `task.changed` arrived while in-flight).
   inflight_gets : Map[String, Bool]
   /// Due timestamp (`next_retry_mono_ms`) for scheduled `task.get` retries.
@@ -3262,30 +3262,31 @@ pub fn RemoteTaskOutbox::due_task_get_retries(
 pub fn RemoteTaskOutbox::set_outgoing_dir(
   self : RemoteTaskOutbox,
   push_ref : String,
-  has_dir : Bool,
+  dir_path : String,
 ) -> Unit {
   if push_ref.length() == 0 {
     return
   }
-  if has_dir {
-    self.outgoing_dir.set(push_ref, true)
+  if dir_path.length() > 0 {
+    self.outgoing_dir.set(push_ref, dir_path)
   } else {
     let _ = self.outgoing_dir.remove(push_ref)
   }
 }
 
-pub fn RemoteTaskOutbox::has_outgoing_dir(
+pub fn RemoteTaskOutbox::get_outgoing_dir(
   self : RemoteTaskOutbox,
   push_ref : String,
-) -> Bool {
-  if self.outgoing_dir.contains(push_ref) {
-    return true
+) -> Option[String] {
+  match self.outgoing_dir.get(push_ref) {
+    Some(d) if d.length() > 0 => return Some(d)
+    _ => ()
   }
   if self.data_dir.length() > 0 && station_jobs::is_hex64(push_ref) {
     match (self.fs.read_bytes)(outbox_outgoing_path(self, push_ref)) {
       Some(raw) => match base_codec::json_parse(raw.to_string()) {
-        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "hasDir") {
-          Some(base_codec::Json::Bool(true)) => return true
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "dir") {
+          Some(base_codec::Json::Str(d)) if d.length() > 0 => return Some(d)
           _ => ()
         }
         _ => ()
@@ -3293,7 +3294,14 @@ pub fn RemoteTaskOutbox::has_outgoing_dir(
       None => ()
     }
   }
-  false
+  None
+}
+
+pub fn RemoteTaskOutbox::has_outgoing_dir(
+  self : RemoteTaskOutbox,
+  push_ref : String,
+) -> Bool {
+  self.get_outgoing_dir(push_ref).is_some()
 }
 
 pub fn RemoteTaskOutbox::set_outgoing_back(
@@ -3395,8 +3403,9 @@ pub fn RemoteTaskOutbox::record_outgoing(
       }
       _ => ()
     }
-    if self.outgoing_dir.contains(rec.push_ref) {
-      out_fields.push(("hasDir", base_codec::json_bool(true)))
+    match self.outgoing_dir.get(rec.push_ref) {
+      Some(d) if d.length() > 0 => out_fields.push(("dir", base_codec::json_str(d)))
+      _ => ()
     }
     let body = base_codec::json_stringify(base_codec::json_obj(out_fields))
     let tmp_path = final_path + ".tmp"

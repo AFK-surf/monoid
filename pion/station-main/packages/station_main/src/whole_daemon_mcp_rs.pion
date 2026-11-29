@@ -1132,8 +1132,12 @@ fn dispatch_task_changed_get_now(
           state != "stopping"
           if is_done {
             let (bpaths, ws_root) = remote_outbox.get_outgoing_back(rec.push_ref)
-            let has_dir = remote_outbox.has_outgoing_dir(rec.push_ref)
-            if bpaths.length() > 0 || has_dir {
+            let dir_opt = remote_outbox.get_outgoing_dir(rec.push_ref)
+            if bpaths.length() > 0 || dir_opt.is_some() {
+              if active_dirsyncs.back_notified.contains(rec.push_ref) {
+                let _ = remote_outbox.finish_task_get_inflight(rec.push_ref)
+                return
+              }
               start_back_artifacts_pull(
                 ctx,
                 core,
@@ -1142,14 +1146,14 @@ fn dispatch_task_changed_get_now(
                 active_dirsyncs,
                 rec,
                 bpaths,
-                has_dir,
+                dir_opt,
                 ws_root,
                 state,
                 exit_code,
                 notices,
                 fn() -> Unit {
                   let dirty = remote_outbox.finish_task_get_inflight(rec.push_ref)
-                  if dirty && remote_outbox.lookup_outgoing(rec.push_ref).is_some() {
+                  if dirty && !active_dirsyncs.back_notified.contains(rec.push_ref) && remote_outbox.lookup_outgoing(rec.push_ref).is_some() {
                     if remote_outbox.mark_task_get_inflight(rec.push_ref) {
                       dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
                     }
@@ -1596,7 +1600,7 @@ pub fn flush_deferred_mcp_starts(
               remote_outbox.set_outgoing_back(pref, sp.back, intent.ws_root)
             }
             match sp.dir {
-              Some(d) if d.length() > 0 => remote_outbox.set_outgoing_dir(pref, true)
+              Some(d) if d.length() > 0 => remote_outbox.set_outgoing_dir(pref, d)
               _ => ()
             }
           }
