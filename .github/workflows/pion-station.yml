@@ -689,13 +689,13 @@ jobs:
           path: ~/.cache/pion-station-zig/0.16.0
           key: pion-station-zig-linux-x64-0.16.0
 
-      - name: Cache Zig compilation artifacts
+      - name: Restore Zig sysroot cache (linux-x64)
         id: zig-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
-          key: pion-station-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station/**') }}
-          restore-keys: pion-station-zig-cache-linux-x64-0.16.0-
+          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
+          restore-keys: pion-station-zig-sysroot-v1-linux-x64-0.16.0-
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -848,7 +848,8 @@ jobs:
           echo "has_reader=$has_reader" >> "$GITHUB_OUTPUT"
           echo "shell_missing=false has_reader=$has_reader"
 
-      - name: Build linux-x64 Pion binary, run smoke suite, and stage artifact
+      - id: build
+        name: Build linux-x64 Pion binary, run smoke suite, and stage artifact
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -858,7 +859,7 @@ jobs:
           BIN_PION="$STAGE/stillfail-pion-linux-x64"
           BIN_MB="$STAGE/stillfail-reader-linux-x64"
 
-          bash pion/station/scripts/build.sh linux-x64 "$BIN_PION"
+          ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station/scripts/build.sh linux-x64 "$BIN_PION"
           ls -lh "$BIN_PION"
           ldd "$BIN_PION"
 
@@ -914,13 +915,25 @@ jobs:
           path: ${{ runner.temp }}/pion-station-bins/stillfail-pion-linux-x64
           retention-days: 1
 
-      - name: Save Zig cache
-        if: always() && steps.zig-cache.outputs.cache-hit != 'true'
+      - id: zig-save-budget
+        if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          kb=$(du -sk "$HOME/.cache/zig" 2>/dev/null | awk '{print $1}' || echo 0)
+          if [ "$left" -ge 15 ] && [ "${kb:-0}" -ge 1024 ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Zig sysroot cache (linux-x64)
+        if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
+        timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station/**') }}
+          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1111,13 +1124,18 @@ jobs:
       - if: steps.reader.outputs.missing == 'true'
         uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.cache/stillfail-reader-mbc
-            ~/.cache/zig
-          key: native-reader-v1-linux-x64-branch-${{ github.sha }}
+          path: ~/.cache/zig
+          key: native-zig-cache-v1-linux-x64-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: native-zig-cache-v1-linux-x64-reader-
+
+      - if: steps.reader.outputs.missing == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/stillfail-reader-mbc
+          key: native-reader-mbc-v2-linux-x64-branch-${{ github.sha }}
           restore-keys: |
-            native-reader-v1-linux-x64-branch-
-            native-reader-v1-natives-harness-main-
+            native-reader-mbc-v2-linux-x64-branch-
+            native-reader-mbc-v2-natives-harness-main-
 
       - name: Stage combined Linux binaries artifact
         env:

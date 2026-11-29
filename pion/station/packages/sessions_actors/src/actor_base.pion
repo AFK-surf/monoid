@@ -322,6 +322,7 @@ pub fn failed_again(turn : base_codec::Json) -> Bool {
   let detail = sessions_core::text_of(turn, "detail")
   detail.starts_with("network:") ||
   detail.starts_with("model:") ||
+  detail.starts_with("model_unsupported:") ||
   detail.starts_with("other:") ||
   detail.starts_with("exited:")
 }

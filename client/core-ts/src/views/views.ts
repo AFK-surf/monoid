@@ -89,7 +89,7 @@ const u64 = (v: J): number | null => (typeof v === "number" && Number.isInteger(
 
 /// Database values are frozen all through and can be shared; copy an unfrozen value before a view keeps it.
 /// The reasons a failed turn's notice offers 重试 for (station actor.ts `AGAIN`).
-const AGAIN = ["network", "model", "other", "exited"];
+const AGAIN = ["network", "model", "model_unsupported", "other", "exited"];
 /// The reasons a failed turn's notice offers 继续 for (station actor.ts `CONTINUE`): clearly external limits or
 /// refusals where the person can resume once ready rather than reporting a still.fail bug.
 const CONTINUE = ["rate_limit", "blocked", "denied", "context"];

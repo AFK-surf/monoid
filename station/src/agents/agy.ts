@@ -25,7 +25,23 @@ import { runnerId } from "./process.ts";
 import { accessKind, expandRoute, profileEnv, profileModel, profileVia, vertexKeyFile } from "./profiles.ts";
 import { AGY_REPO_RULES_COMMAND, agyHookCommand } from "./repo-rules.ts";
 import type { RunnerInfo } from "./runner.ts";
-import { cleanEnv, failureOf, uuid, type BackgroundTask, type FailureReason, type OpenOptions, type Profile } from "./runtime.ts";
+import {
+  cleanEnv,
+  credentialLeaseExpired,
+  credentialLeaseLentExpired,
+  credentialLeaseNeedsEviction,
+  driverCapabilities,
+  externalCredentialLease,
+  failureOf,
+  processBoundCredentialLease,
+  uuid,
+  type BackgroundTask,
+  type CredentialLease,
+  type DriverCapabilities,
+  type FailureReason,
+  type OpenOptions,
+  type Profile,
+} from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
 
 type Json = any;
@@ -793,10 +809,10 @@ const AGY_LENT_LEAST_MS = 10 * 60_000;
 /// Margin before a borrowed sign-in's recorded expiry within which an auth failure is taken as that token running out
 /// (covers host/borrower clock skew and early expiry; well below AGY_LENT_LEAST_MS so a freshly opened process does
 /// not match it immediately).
-const AGY_LENT_EXPIRE_MARGIN_MS = 5 * 60_000;
+export const AGY_LENT_EXPIRE_MARGIN_MS = 5 * 60_000;
 /// Minimum time a process must have been open on its borrowed sign-in before another mid-turn expiry reopens it past
 /// the one-shot `auth_retried` guard, so even severe clock skew cannot loop retries.
-const AGY_LENT_MIN_RUN_MS = 5 * 60_000;
+export const AGY_LENT_MIN_RUN_MS = 5 * 60_000;
 
 export class AgyDriver extends AcpDriver<AgySession> {
   protected readonly keepsTranscript = true;
@@ -843,6 +859,10 @@ export class AgyDriver extends AcpDriver<AgySession> {
 
   runtime(): "agy" {
     return "agy";
+  }
+
+  capabilities(): DriverCapabilities {
+    return driverCapabilities("agy");
   }
 
   /// The models a profile's CLI offers, normalized into base models and their thinking levels: a session opened only to ask.
@@ -1013,6 +1033,8 @@ export class AgySession extends AcpSession {
   signInUntil: number | null = null;
   /// When the process opened on its borrowed sign-in (ms); null on a sign-in of this station's own or unknown.
   signInOpenedAt: number | null = null;
+  /// Profile id this session opened on (used to construct its explicit `CredentialLease`).
+  readonly profileId: string;
   private readonly agyDriver: AgyDriver;
   /// Per-process directory where `agy-stop-hook.mjs` writes `<conversationId>.json` (`fullyIdle`).
   #stateDir: string | null;
@@ -1036,6 +1058,7 @@ export class AgySession extends AcpSession {
 
   constructor(driver: AgyDriver, events: Events, options: OpenOptions, stateDir: string | null = null) {
     super(driver, events, new KeptTranscript("agy", join(agyHome(options.profile.home), SESSIONS)));
+    this.profileId = options.profile.id;
     this.agyDriver = driver;
     this.#stateDir = stateDir;
   }
@@ -1245,29 +1268,37 @@ export class AgySession extends AcpSession {
     this.#holdingSince = this.#holding && typeof snapshot.holdingSince === "number" && Number.isFinite(snapshot.holdingSince) ? snapshot.holdingSince : null;
   }
 
+  /// Explicit credential lease bound to this Antigravity CLI process:
+  /// - borrowed sign-ins are `process_bound` (`isCredentialLeaseHotReloadable === false`) because `agy` never re-reads its token file;
+  /// - own sign-ins / API keys are `external` (`isCredentialLeaseHotReloadable === true`, `expiresAtMs: null`).
+  credentialLease(): CredentialLease {
+    if (this.signInUntil !== null) {
+      return processBoundCredentialLease(this.profileId, this.signInUntil, this.signInOpenedAt);
+    }
+    return externalCredentialLease(this.profileId);
+  }
+
   /// Its process's borrowed sign-in has less than AGY_LENT_RENEW_MS left: it takes no turn on it, but is ended and
   /// opened again before the next (on a token lent anew, `renewLent`). Without it a process kept warm for an hour ran
   /// out under every turn, which `agy` told only as "⚠ Agent execution terminated due to error." (1.5.9; its log said
   /// "oauth2: token expired and refresh token is not set"), no sign-in failure `auth_retry` answers: Office-Host-2,
   /// 2026-11-16, five chats failing every turn in 0.1 s.
   outlived() {
-    return this.signInUntil !== null && this.signInUntil - wall.now() < AGY_LENT_RENEW_MS;
+    return credentialLeaseNeedsEviction(this.credentialLease(), wall.now(), AGY_LENT_RENEW_MS);
   }
 
   /// When a turn ends on `AGY_TERMINATED` (1.5.8), whether its process's borrowed sign-in has already run out under the
   /// turn (within AGY_LENT_EXPIRE_MARGIN_MS; 0 when taken up without a known expiry): `actor_run.mbt` then answers it
   /// as `auth`, ending the process and going on in a new one on a sign-in lent anew (`auth_retry`).
   signInExpired() {
-    return this.signInUntil !== null && this.signInUntil - wall.now() <= AGY_LENT_EXPIRE_MARGIN_MS;
+    return credentialLeaseExpired(this.credentialLease(), wall.now(), AGY_LENT_EXPIRE_MARGIN_MS);
   }
 
   /// Whether this process opened on a known borrowed sign-in, ran for at least AGY_LENT_MIN_RUN_MS, and that sign-in
   /// has now reached expiry: lets a long-running turn reopen on a newly lent token across multiple hourly expiries
   /// while stopping immediately on a broken login or severe clock skew.
   lentExpired() {
-    if (this.signInUntil === null || this.signInUntil <= 0 || this.signInOpenedAt === null) return false;
-    const now = wall.now();
-    return this.signInUntil - now <= AGY_LENT_EXPIRE_MARGIN_MS && now - this.signInOpenedAt >= AGY_LENT_MIN_RUN_MS;
+    return credentialLeaseLentExpired(this.credentialLease(), wall.now(), AGY_LENT_EXPIRE_MARGIN_MS, AGY_LENT_MIN_RUN_MS);
   }
 
   protected updated(update: Json, _owner: string | null) {

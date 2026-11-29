@@ -152,12 +152,15 @@ for t in $targets; do
         ;;
     esac
   fi
-  # A test's functions (its *_test.mbt's, *_wbtest.mbt's) in units of their own (mbc's test.<unit>), compiled at -O1 in
-  # every program at its own level (mbc's MBC_TEST_OPT), a branch's as main's, so what a branch compiled is what main
-  # takes from the store once merged: sfapp's 526 test files are 92% of its source, beside its 43, and at -O2 a change
-  # of mbui's took main's app build past five minutes compiling them (44452414116), at -O0 its tests ran 2.5 times as
-  # long (44243493008). The program's own code at its own level, the tests running through it at full speed
+  # A test's functions (its *_test.mbt's, *_wbtest.mbt's) in units of their own (mbc's test.<unit>), plus app-layer
+  # units (MBC_TEST_OPT_UNITS: sfbase/sfpages/sfdesk/sfapp/sfreplay), compile at -O1 in every program at its own level
+  # (mbc's MBC_TEST_OPT), on branches as on main so merged branches' units hit main's store: touching sfbase (e.g.
+  # words.txt/strings_*.mbt) rebuilds ~300-435 app-layer units, which took 106-122 s at -O2 on fast runners and pushed
+  # app build past its 227 s cut on slower runners (fork-pr-9354, 46287107115, 2026-11-29). The hot rendering/layout
+  # framework (ui_ and stillfail_sfgraphic_) stays at -O2 so test runtimes keep full speed, and unchanged app units
+  # still hit existing -O2 store entries via alt_argv.
   export MBC_TEST_OPT=${MBC_TEST_OPT:--O1}
+  export MBC_TEST_OPT_UNITS=${MBC_TEST_OPT_UNITS:-"stillfail_sfbase stillfail_sfpages stillfail_sfdesk stillfail_sfapp stillfail_sfreplay"}
   out=$(mktemp)
   # Built first on its own (TIMES=1, as CI's: each said with how long it took; its errors shown by the run), then run.
   s=$(date +%s)

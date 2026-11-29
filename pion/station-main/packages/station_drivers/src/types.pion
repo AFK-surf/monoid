@@ -406,6 +406,134 @@ pub struct DriverLaunchSpec {
 }
 
 // ---------------------------------------------------------------------------
+// Explicit CredentialLease & DriverCapabilities contracts (1:1 with runtime.ts)
+// ---------------------------------------------------------------------------
+
+/// How a session's runtime process holds its credential, strictly decoupled from concurrency slot leases:
+/// - `HotReloadable`: refreshed on disk or via local door under a running process (borrowed Codex / Copilot).
+/// - `ProcessBound`: read once at process start and never hot-reloaded (borrowed `agy`, Claude TUI machine token).
+/// - `External`: externally managed or CLI self-refreshed credential with no station-enforced process expiry.
+pub enum CredentialLeaseKind {
+  HotReloadable
+  ProcessBound
+  External
+}
+
+pub fn credential_lease_kind_to_str(k : CredentialLeaseKind) -> String {
+  match k {
+    CredentialLeaseKind::HotReloadable => "hot_reloadable"
+    CredentialLeaseKind::ProcessBound => "process_bound"
+    CredentialLeaseKind::External => "external"
+  }
+}
+
+/// Explicit runtime credential lease bound to a session/process (decoupled from concurrency slots).
+/// Hot-reloadability is derived solely from `kind` via `CredentialLease::is_hot_reloadable` so invalid
+/// combinations (`ProcessBound` + hot-reloadable) are unrepresentable.
+/// Note: wired into Pion runtime sessions in W2-B1 / W3-A.
+pub struct CredentialLease {
+  pub profile_id : String
+  pub kind : CredentialLeaseKind
+  pub expires_at_ms : Option[Int64]
+  pub opened_at_ms : Option[Int64]
+}
+
+/// Single source of truth for whether a credential lease can be hot-reloaded without evicting the runtime process.
+pub fn CredentialLease::is_hot_reloadable(self : CredentialLease) -> Bool {
+  match self.kind {
+    CredentialLeaseKind::ProcessBound => false
+    CredentialLeaseKind::HotReloadable => true
+    CredentialLeaseKind::External => true
+  }
+}
+
+pub fn external_credential_lease(profile_id : String) -> CredentialLease {
+  CredentialLease::{
+    profile_id: profile_id,
+    kind: CredentialLeaseKind::External,
+    expires_at_ms: None,
+    opened_at_ms: None,
+  }
+}
+
+pub fn hot_reloadable_credential_lease(
+  profile_id : String,
+  expires_at_ms : Option[Int64],
+  opened_at_ms : Option[Int64],
+) -> CredentialLease {
+  CredentialLease::{
+    profile_id: profile_id,
+    kind: CredentialLeaseKind::HotReloadable,
+    expires_at_ms: expires_at_ms,
+    opened_at_ms: opened_at_ms,
+  }
+}
+
+pub fn process_bound_credential_lease(
+  profile_id : String,
+  expires_at_ms : Option[Int64],
+  opened_at_ms : Option[Int64],
+) -> CredentialLease {
+  CredentialLease::{
+    profile_id: profile_id,
+    kind: CredentialLeaseKind::ProcessBound,
+    expires_at_ms: expires_at_ms,
+    opened_at_ms: opened_at_ms,
+  }
+}
+
+/// Between turns, whether a session's process must be evicted because its non-hot-reloadable credential lease
+/// is within `renew_margin_ms` of expiry (or has unknown expiry `0L` after crash adoption).
+pub fn credential_lease_needs_eviction(lease : CredentialLease, now_ms : Int64, renew_margin_ms : Int64) -> Bool {
+  if lease.is_hot_reloadable() {
+    return false
+  }
+  match lease.expires_at_ms {
+    None => false
+    Some(exp) => exp - now_ms < renew_margin_ms
+  }
+}
+
+/// Whether a credential lease has reached expiry within `expire_margin_ms` (including `0L` after crash adoption).
+pub fn credential_lease_expired(lease : CredentialLease, now_ms : Int64, expire_margin_ms : Int64) -> Bool {
+  match lease.expires_at_ms {
+    None => false
+    Some(exp) => exp - now_ms <= expire_margin_ms
+  }
+}
+
+/// Whether a process-bound borrowed lease opened with a known expiry, ran for at least `min_run_ms`,
+/// and has now reached expiry (anti-loop guard for mid-turn borrowed agy reopens).
+pub fn credential_lease_lent_expired(
+  lease : CredentialLease,
+  now_ms : Int64,
+  expire_margin_ms : Int64,
+  min_run_ms : Int64,
+) -> Bool {
+  if lease.is_hot_reloadable() {
+    return false
+  }
+  let exp = match lease.expires_at_ms {
+    Some(v) => if v <= 0L { return false } else { v }
+    None => return false
+  }
+  let opened = match lease.opened_at_ms {
+    Some(v) => v
+    None => return false
+  }
+  exp - now_ms <= expire_margin_ms && now_ms - opened >= min_run_ms
+}
+
+/// Explicit capability table for a runtime driver (1:1 with `DriverCapabilities` in `station/src/agents/runtime.ts`).
+pub struct DriverCapabilities {
+  pub outlived : Bool
+  pub sign_in_expired : Bool
+  pub set_model : Bool
+  pub opening_meta : Bool
+  pub notice_failure : Bool
+}
+
+// ---------------------------------------------------------------------------
 // Failure classification & speaking-tool guards
 // ---------------------------------------------------------------------------
 
