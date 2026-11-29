@@ -32,7 +32,7 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv);
-const INVAR_SHA = args['invar-sha'] || '339c271e0bd4ea9e2680f13adcec8075d6da9cf3';
+const INVAR_SHA = args['invar-sha'] || '2a9fbd367fc2443042059626c535f4ea42e49a53';
 const MONOID_SHA = execFileSync('git', ['-C', REPO_ROOT, 'log', '-n', '1', '--format=%H', '--', 'libs/ui/src/controls'], { encoding: 'utf8' }).trim();
 
 function loadInvarDoc() {
@@ -1159,7 +1159,7 @@ function main() {
   lines.push(`schema_version = 1`);
   lines.push(`monoid_source_commit = "${MONOID_SHA}"`);
   lines.push(`invar_lock_sha = "${INVAR_SHA}"`);
-  lines.push(`mbt2pion_commit = "6d22ff1f90bd19012a5997f7fdfdc56ee3012408"`);
+  lines.push(`mbt2pion_commit = "${args['mbt2pion-sha'] || '1267d0a8269413bef5ec5b205246d12476296c16'}"`);
   lines.push(`toolchain_lock = "${toolchainLock}"`);
   lines.push(`api_map_sha256 = "${apiMapSha}"`);
   lines.push(`recipes_sha256 = "${recipesSha}"`);

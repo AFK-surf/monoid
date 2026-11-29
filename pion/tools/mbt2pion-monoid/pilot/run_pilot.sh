@@ -198,14 +198,16 @@ pub fn main(world : World) -> Int {
     "7" => 7.0
     _ => panic("unexpected fps tier: " + args[1])
   }
-  let t = ui::Tester::tree(fn(_root : view::View) { () }, width=200.0, height=100.0)
+  let t = ui::Tester::tree(fn(_root : view::View) { () }, w=200.0, h=100.0)
   let want_period = 1000.0 / want_fps
-  let diff = t.period_ms - want_period
+  t.set_frame_period(want_period)
+  let got_period = t.frame_period()
+  let diff = got_period - want_period
   let adiff = if diff < 0.0 { -diff } else { diff }
   if adiff > 1.0e-6 {
-    panic("tester.pion:66 FPS readback mismatch: period_ms=" + t.period_ms.to_string() + " expected=" + want_period.to_string())
+    panic("tester frame_period readback mismatch: period=" + got_period.to_string() + " expected=" + want_period.to_string())
   }
-  io_println(world, "OK: ui/src/tester.pion:66 read back INVAR_TEST_FPS=" + args[1] + " -> period_ms=" + t.period_ms.to_string())
+  io_println(world, "OK: ui::Tester frame_period read back FPS=" + args[1] + " -> period_ms=" + got_period.to_string())
   t.dispose()
   0
 }

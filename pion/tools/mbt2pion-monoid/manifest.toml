@@ -3,13 +3,13 @@
 
 [metadata]
 schema_version = 1
-monoid_source_commit = "f0fb92750e75a8625aa4da34e206fee16f6c96db"
-invar_lock_sha = "339c271e0bd4ea9e2680f13adcec8075d6da9cf3"
-mbt2pion_commit = "6d22ff1f90bd19012a5997f7fdfdc56ee3012408"
-toolchain_lock = "2f2886f685c5f21a8fd33f766a13673d385fbf05b24334da79bcb352fcb11d50"
-api_map_sha256 = "1582a389d7a01f19508df4b56e22a77b7da9e8e6655e8f8a6bc3b614436051a9"
+monoid_source_commit = "6ef00a71b63a0221bab1d9b77220477597aca57e"
+invar_lock_sha = "2a9fbd367fc2443042059626c535f4ea42e49a53"
+mbt2pion_commit = "1267d0a8269413bef5ec5b205246d12476296c16"
+toolchain_lock = "b6cb1be2109b8d59acadb4c9171480a2683168aadc3c65cd76da973f3269e23d"
+api_map_sha256 = "9e5a844f77c68df2ac0c761bd63b7be3d621a581665955fd93a70edbfc33237c"
 recipes_sha256 = "326388adc01e16d447a92e25e0f422e0a005c77bd54df3c55ab94c7d2eb38051"
-blockers_sha256 = "11792b9508b287f81e75368a1bad2221a288616b385473b1fbdd1c81e70f5743"
+blockers_sha256 = "dbdc3fef2ad681fb4b062226e52c4700da7207bcf22dd3e46743df77e58afae4"
 
 [toolchain.versions]
 pionc = "0.1.0"
@@ -38,12 +38,12 @@ math_mac_textrec_bytes = 5363
 math_mac_textrec_sha256 = "eb3197183f1252d7382e30e4e1b20022f7111664f023421a3e844ae88faa2cc1"
 
 [counts]
-production_files = 255
-production_loc = 67628
+production_files = 260
+production_loc = 74720
 app_unreachable_production_files = 4
-wbtest_files = 201
+wbtest_files = 213
 blackbox_test_files = 7
-total_test_files = 208
+total_test_files = 220
 
 [m1_3_frozen_test_matrix]
 tokens = ["contrast_theme_wbtest.mbt", "style_defaults_wbtest.mbt", "style_node_wbtest.mbt", "styled_words_wbtest.mbt"]
@@ -87,14 +87,14 @@ file = "about_mark_node.mbt"
 loc = 77
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "fc862aca0df090c803bb4fbbb87ac037713b6130d88a764cd5f73dc85a2fb521"
+sha256 = "95f17f2c37f0102a79dcced898ab515bb2fc7f8e57fa9d9df5dbdd4a960e3452"
 
 [[production_files]]
 file = "accent_pick.mbt"
-loc = 298
+loc = 421
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "0b29b5c9764809c064e2ef062431d921bdffbb9a83af6fd0a7d3597aa720827e"
+sha256 = "975fe21cf62889d493fcc113d8d1b88ff0b9d70d49ad8526f5e97f9f3dbc08b2"
 
 [[production_files]]
 file = "accordion_node.mbt"
@@ -108,7 +108,7 @@ file = "action_sheet_node.mbt"
 loc = 276
 app_reachable = false
 disposition = "transpile_sf"
-sha256 = "a1e305a4dfc3fb9a9f63c023c81ae6a0c3c32d5685cb8d5e13f587a82d9ef76c"
+sha256 = "1b9c1bdaf4e9efbbe2623aa44b47fdf2f04ceee768d4e8607e397cc77e868489"
 
 [[production_files]]
 file = "address_bar_node.mbt"
@@ -122,7 +122,7 @@ file = "agent_stats_node.mbt"
 loc = 259
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "25e4dc584c7d10cda7928732a5c50b59d8e7f3c81c9c6b67de662fd8df84223c"
+sha256 = "d1e10f622ccd699e360c1167f7f2b8bc5ebb491f230810b861fae83a63e70a7d"
 
 [[production_files]]
 file = "align.mbt"
@@ -154,10 +154,10 @@ sha256 = "861b8a6afc836ca916f3e87d38345f00474a5bc7eee21ff7aa89d018c614397e"
 
 [[production_files]]
 file = "ask_node.mbt"
-loc = 135
+loc = 144
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "cbb134de365dabbb5fce95b9be07835c0d3faed919790549e64a079ea209625b"
+sha256 = "f2e2a8b2bbb4cc4ebed4e1c51c7f7955d5aa23937faf59f6c8a0dcbaeef7deee"
 
 [[production_files]]
 file = "ask_outcome_node.mbt"
@@ -181,6 +181,13 @@ disposition = "transpile_sf"
 sha256 = "460c738765b56e74562c58ef28ddda362f846aeccb965c07950ea5f5a9fa1d71"
 
 [[production_files]]
+file = "bar_menu_node.mbt"
+loc = 214
+app_reachable = true
+disposition = "transpile_sf"
+sha256 = "201a64d4e07692a060dff8444eab5ecfbdf499af74a27b3fe0b01f063bf53688"
+
+[[production_files]]
 file = "bar_meter_button_node.mbt"
 loc = 33
 app_reachable = true
@@ -189,10 +196,10 @@ sha256 = "cc4426fd4817ce21739ecb8971ff7204e20a280856a2498afeafc042272c9bfb"
 
 [[production_files]]
 file = "bar_pill_group_node.mbt"
-loc = 145
+loc = 149
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "17e2f3afadc185768240d849cb3ec25bec110cf42557735b8b89894641758a64"
+sha256 = "5bd7b044253dc4b0f8c9d40ea7e134035c86da1bd8da02d5c42c64811f9ff017"
 
 [[production_files]]
 file = "bar_place_node.mbt"
@@ -220,7 +227,7 @@ file = "button_node.mbt"
 loc = 376
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "d4567b5dbeda8646f2614f9108bf141467b08971bbc321f1aec356307758bba5"
+sha256 = "e6750cae9ca8134c447d2e8652398b6510a5419388be5a2af4d91175bed64140"
 
 [[production_files]]
 file = "button_while_node.mbt"
@@ -238,10 +245,17 @@ sha256 = "3a80d1c98600d3ea29f48342ca391f2f18ab8b0b671df7eb7e0997d8241daec6"
 
 [[production_files]]
 file = "card_piece_node.mbt"
-loc = 231
+loc = 232
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "cecc8a44a3d370f754e863823d03c831cf810ddd3f061bccafca4d6b147affb8"
+sha256 = "3cb539d5160acbe0d4c2df8808bc991ffc1487667579342f5def7798b360a5c1"
+
+[[production_files]]
+file = "card_sep_node.mbt"
+loc = 212
+app_reachable = true
+disposition = "transpile_sf"
+sha256 = "573a5a58c9b0750608f13c4fbcffdd85dfe711ec3bd249fcb07fc28c38e1fd02"
 
 [[production_files]]
 file = "change_node.mbt"
@@ -252,59 +266,59 @@ sha256 = "f24c80299039b3e34855df5647ae82f184870271c767a3dad0960f472a6d6421"
 
 [[production_files]]
 file = "chat_list.mbt"
-loc = 605
+loc = 633
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "5377786796954a26165d431ad974133de74006560ea554a6a8df705567256613"
+sha256 = "7a59504cbb2aa5b123d0d00f547f86b9039686e080080cbb74c15cee0e098642"
 
 [[production_files]]
 file = "chat_notice_pill_node.mbt"
 loc = 521
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "2b58895aa02b1fcdef9b1167d1d336605acd3c3b64bd7d6b2c40a1d05c309d37"
+sha256 = "ceac24b1b035c09782ad8342ca1055db563d6c0775ac593422d895cada7d92e5"
 
 [[production_files]]
 file = "check_node.mbt"
-loc = 121
+loc = 141
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "4f9abde514e02efc22109a9fc18787387971e64fd1402617630f0f758c373c1f"
+sha256 = "63550c2c5c0f817a7dbc1f41b08258e1b6f0f8ea326e9565f5567aba019303be"
 
 [[production_files]]
 file = "check_row_node.mbt"
-loc = 191
+loc = 155
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "ab00f80f733c10e239b75959374978068c6f95028083fecf7c0267b4cb693ab8"
+sha256 = "6b83273aa37a253e78047b827ad5315886e993136b2d625e2dd19d1a37a8052c"
 
 [[production_files]]
 file = "chip_node.mbt"
-loc = 230
+loc = 341
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "09cd43a1a9cccec67033beacac364597bda33964b2b5a25c086b6c3f855b89e4"
+sha256 = "be25adaed07c34ed4fd2c8ded9592cbe3ea1bb1e848338c1b9cc576d90485445"
 
 [[production_files]]
 file = "choice_cards_node.mbt"
-loc = 110
+loc = 117
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "f9b08514b254347d1536532412d4047efa0b178a1e07a7b6e9ae5f41985a1002"
+sha256 = "ac7fca33a1a7d8dad763f4d216e424bbdfc3d3605f33cabd2dfcb65df1ae84f2"
 
 [[production_files]]
 file = "choice_row_node.mbt"
-loc = 259
+loc = 267
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "b45405cd5e2eb2c9c71ddcb9a5179bee7ac666f746f075ef13665b8eb790115a"
+sha256 = "66dba0a283fcceacc6e26aeacb8063d5e7afd07d22b1174e1b672aaeff5c527c"
 
 [[production_files]]
 file = "choices_node.mbt"
-loc = 180
+loc = 192
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "95e9a01d11e88e13dd97756f5440d6a09e74d0c2a824ee06a1b22859afcbd5bf"
+sha256 = "2d720dcd49900fefcdad32617e007418df94c2b8e83a7930bde3f10c12ec8049"
 
 [[production_files]]
 file = "chooser_button_node.mbt"
@@ -318,7 +332,7 @@ file = "chooser_node.mbt"
 loc = 240
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "efd2cdaa2c054795d74900f44a54d3e22883a0b6e2b4162664c6be8c99511d8b"
+sha256 = "38f1f723c5e7b45e4d098726a1bbe93d908149722a0d415cfc08029038212bec"
 
 [[production_files]]
 file = "clock_read_known.mbt"
@@ -336,10 +350,10 @@ sha256 = "cba8b03ac8973b533cbf689da7883bae9c18d28dfff5afa2385ca9bab8302fa3"
 
 [[production_files]]
 file = "confirm_node.mbt"
-loc = 334
+loc = 547
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "632ba6065e0f1d6268e8f9f3732dbca3962b4b8859a8bd9f725b1fa21624cecf"
+sha256 = "4f08a21b2239318715df914919dfd9788659ec3c077d15c6cdc916672594589f"
 
 [[production_files]]
 file = "container_corner_node.mbt"
@@ -350,10 +364,10 @@ sha256 = "308d6160ab67da5799f193bf06a03340bd04a5657aaee324965dfe132df119dc"
 
 [[production_files]]
 file = "control_edge.mbt"
-loc = 15
+loc = 46
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "1ef5fce5c6bba2d6d245c48e218046682a0884dafefdc96f3ab30a77126edc5c"
+sha256 = "5509023bcc1a54598b5e125f24c4818a94dc396afad4ad454a53da619692097a"
 
 [[production_files]]
 file = "control_look_node.mbt"
@@ -364,31 +378,38 @@ sha256 = "c87eda0e23290794b9a500d4619d850ba80a1052dbc8ac89e757fc751d58071f"
 
 [[production_files]]
 file = "corner_remove_node.mbt"
-loc = 74
+loc = 75
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "8d79ae7c4d78f8e52d0c60f4e3805defac193b6a15cc63081d872059c17b3959"
+sha256 = "49f82bb04c08180f2c4f271954604f1197978c2efcaf609c90011ec3de8b5a51"
 
 [[production_files]]
 file = "count_badge_node.mbt"
-loc = 147
+loc = 148
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "443704e73cc5b0b66692f8d478e780aa50a8e99cba09c2b57f6614c277d5d63f"
+sha256 = "7be1ab82446ed1ea51793c8ceb562f08ebb7947bf898c23e364be2d127e97a5f"
 
 [[production_files]]
 file = "countdown_node.mbt"
 loc = 31
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "360cd4bc70526cee867a2a2c67b08b43781000784df9dc737fd9130c82e210ca"
+sha256 = "429ef6bf56b58a0eaf4b3c00b38fdef9e9ea3dea4d97cd5d70397d56695cd92d"
+
+[[production_files]]
+file = "data_table_node.mbt"
+loc = 689
+app_reachable = true
+disposition = "transpile_sf"
+sha256 = "6899a0833eb8f57d2fbe620ce274b149541ff29695e69d0cbc6f1a7c51f34910"
 
 [[production_files]]
 file = "default_words.mbt"
-loc = 356
+loc = 373
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "80f49d454d4bf3c2923e71dd87a809fecee512c1fb76e269e43bfeded22005ba"
+sha256 = "b5b40c273addaef1303f0a87154c3cbd814e926c1afe7fec7354f0af656f0c53"
 
 [[production_files]]
 file = "dialog_foot_rows_node.mbt"
@@ -434,10 +455,10 @@ sha256 = "b06bfa4db5b33e85a721b8e14b95e115ded16a35d5181553e32eb7ead5a13ff0"
 
 [[production_files]]
 file = "empty_state_node.mbt"
-loc = 97
+loc = 98
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "1063ce6968e06b60640a036f367b6eea0795fe32d34ae5074886d60a9c4474ab"
+sha256 = "47c0432b7201c7b46b0474d41fe3651717d5416449ec4a00d68a7617a59d563f"
 
 [[production_files]]
 file = "faces.mbt"
@@ -462,17 +483,17 @@ sha256 = "620ec60e14a51acf6b809981cfaa9a9af00d1c92846802fe68ef467eac2a54a2"
 
 [[production_files]]
 file = "field_node.mbt"
-loc = 355
+loc = 379
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "3c706f4dd999fe643184fef24777d7f28a8fd0652ea0b569b9e13510ee28ec95"
+sha256 = "48a2cfc9ad2fe1d0b66a4578c19469c89fb478fe2508fc66d1bd64bbf2bb6fd7"
 
 [[production_files]]
 file = "file_card_node.mbt"
-loc = 211
+loc = 227
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "eda8dab22ffde8e7bfb5711c3a58880c12d68c2ce393e14db920077fcb3a1be6"
+sha256 = "1a1dc631f3a82c0bb5b12691ebce2bb02075a54baab6b98cf2b47f5816555390"
 
 [[production_files]]
 file = "file_size.mbt"
@@ -483,31 +504,31 @@ sha256 = "a42fd9f30557442b15879e288155c166cb588954a052500cc6fa52341c283e1a"
 
 [[production_files]]
 file = "files.mbt"
-loc = 444
+loc = 506
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "a88f7d3375dab412a565d4ec3b232691c21aafa62d95f66411a4507342f50612"
+sha256 = "d4f57b8a83c398d713cfd024f936907c0130757a0028c866a064f6056794a51a"
 
 [[production_files]]
 file = "fill_chip.mbt"
-loc = 107
+loc = 111
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "3d8b58c24fa2fd1bbf2b8dbb84979174c9ae71b69196b123c538137d72478940"
+sha256 = "61d58280e69f28a08195b8aabaa69fd1fa8ab22e0e3e740e66f308b3a562af22"
 
 [[production_files]]
 file = "filter_pill_node.mbt"
-loc = 373
+loc = 448
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "90a1c03957756b755b253b69b05022f3c11ecccf583a8f6b77a6d1c618cc35ca"
+sha256 = "cf4b01dd634a64ddc3f2a0fd800586907963b2db285f7e37723ee1362a897e89"
 
 [[production_files]]
 file = "float_button_node.mbt"
-loc = 230
+loc = 227
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "8cb270f59c23ae89d43b284b5f113f08cb5c861fada28d7ae5675d0748cc77d3"
+sha256 = "646c1c47421cb83726fdf704633116f751489bc733c7396df897a3bd291c85f9"
 
 [[production_files]]
 file = "float_pill_node.mbt"
@@ -546,24 +567,24 @@ sha256 = "a01bd5ad638d2c5d87159690d94e9c6ce0aafdfcca3c7a377093af40aa5c1e20"
 
 [[production_files]]
 file = "form_swatch_node.mbt"
-loc = 592
+loc = 610
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "70d34c452a31c3b7f618e0f8cb5321933766f5e4cc04f26075bb19969ca4668f"
+sha256 = "77eb026f91ea75b8f059b2f09207f803b91b6ab1b0c4fd87c50b2bf09193cefd"
 
 [[production_files]]
 file = "found.mbt"
-loc = 210
+loc = 223
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "63ee4218e0b317d5aadbc3a39d58a89c43122cf898a2a36b25581c5a182fd6d2"
+sha256 = "533926e9db1e81b996fe774410d5e57ea51083d4771ffa6cb4bb499e254e9c6f"
 
 [[production_files]]
 file = "glass.mbt"
-loc = 305
+loc = 341
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "0a1d8c575d68f327c12021ee9e3273e6d965e910a3974ad54c8e7769d90af992"
+sha256 = "e3f20b32f15bbeb05fbcf37602d69e7967dbb71a2e8ef45249550b14155bdb94"
 
 [[production_files]]
 file = "glass_button_node.mbt"
@@ -577,7 +598,7 @@ file = "glass_capsule_node.mbt"
 loc = 42
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "60077c6294aa3e4aac989528d8b74f2e9523088d416cccc95f7d7aaa45f6b689"
+sha256 = "d628e906bf49e9976c38465ac40f6864f307961dba26231d7ad47fa97b99bb46"
 
 [[production_files]]
 file = "glass_lift_node.mbt"
@@ -588,10 +609,10 @@ sha256 = "44d78e22088d5a9d7f40f19c5df9be6cfc3cfcb8324618567a2e50e9b231e8d6"
 
 [[production_files]]
 file = "glyph.mbt"
-loc = 361
+loc = 365
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "6b71b2783dc45438a6ffa3fb7772edd9ae717d2190b3604659a9b952da06796b"
+sha256 = "25c161e68d3cacadeb5e911d46b60f48aa884e67da8e97ff61f4b0d7c4d21471"
 
 [[production_files]]
 file = "gradient.mbt"
@@ -602,10 +623,10 @@ sha256 = "2455422e3be0c744d8ed2fd703097898fa2dcc5550d1ba5b3a41c174d7816670"
 
 [[production_files]]
 file = "grid_table_node.mbt"
-loc = 52
+loc = 82
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "57554a54da97571b19f15e643b8a4a7864affe1e81d537260cca79d57d1c6e8c"
+sha256 = "ca49357253f484bf24a92cb3c94680b4582473e0a7142023e72755c13880699f"
 
 [[production_files]]
 file = "hand.mbt"
@@ -637,24 +658,24 @@ sha256 = "73007bd20f005dfb92a5f5199c36e2926fec50df8421d8842a8f6ceb19b8ea1e"
 
 [[production_files]]
 file = "icon_button_node.mbt"
-loc = 247
+loc = 259
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "3f891f68ff2f1a4fbbf2eb4a034d4ce894037bd4bcdf89c70c7ce6c0a841d8a3"
+sha256 = "3e20a7428e9b40b2fc0821e41e171f942705de75437692edb5929723b028f38e"
 
 [[production_files]]
 file = "icon_data.mbt"
-loc = 169
+loc = 173
 app_reachable = true
 disposition = "asset_generator_bypass"
-sha256 = "2a39d56672f1033457df4121d7a7e84c4c844003a55e98dc4a06acac2a97518d"
+sha256 = "f2a4dedf35fd648553696ab00d79f2fd26f3df21d289621b6fd02967ea7f821b"
 
 [[production_files]]
 file = "icons.mbt"
-loc = 492
+loc = 545
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "698a6666a9f221f1f0f7a80e7400def178707d9454751bab48970f261b6ac07c"
+sha256 = "7e6ed35693298999a2e478c2f315948543a0326aea181797429f011c3192812a"
 
 [[production_files]]
 file = "image_reveal_node.mbt"
@@ -710,14 +731,14 @@ file = "keys_node.mbt"
 loc = 182
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "3a66b1f5aa5984f8c9dfa515fcfb4a5b973486b17fcaeda34673138d780b1e12"
+sha256 = "697b473c9f2f8fa8320bf6f768e03f511fc3c3a8f10e5b37887898bb2586ef70"
 
 [[production_files]]
 file = "lang.mbt"
-loc = 168
+loc = 187
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "8c9d7b10bb3e4cfb2eeca5db48e4a180ee0ccd843ee9cfc7820798f6f62b03ed"
+sha256 = "a6c31da75b6060164cc223708b982d0a237b8927caa8af1ccf48d09cea8a0277"
 
 [[production_files]]
 file = "lift.mbt"
@@ -735,10 +756,10 @@ sha256 = "0cad3b5e62168de7648c7c9e6368c11c7e617fb76bc6bf75b18e77c02f69e3ed"
 
 [[production_files]]
 file = "link_cards_node.mbt"
-loc = 79
+loc = 87
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "e12401b2561ef5565f528ecfa0ee8f57a958b4420ac479e60118f28ae0c7b45c"
+sha256 = "6f21dc12325ef45a3b82d0b97dce3162eaee950b05b66e881a69af49b5786fcf"
 
 [[production_files]]
 file = "link_node.mbt"
@@ -756,24 +777,24 @@ sha256 = "dcfdd1d96b7caf181d8a576957e42b672d9aab3cde6d8578c4cbc2d1a7782459"
 
 [[production_files]]
 file = "list_row_node.mbt"
-loc = 226
+loc = 260
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "0913626802c09d7b6340b4a0684b3e97c1e7fc6a952f0d67d021330acf3307e0"
+sha256 = "b37de7d4e39e44deb9ae1533da4cba98eef1998710d4a97b340bae2ef94be3d6"
 
 [[production_files]]
 file = "lit_within_node.mbt"
 loc = 24
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "b73991144fa0b5e6a314ff8dfb165e4f7e7e1d1823404efe94168252f367dd7e"
+sha256 = "7ccc36cf004920c1ff4e673af595537183b9fc2e9e6e38cce4449d502b95d18a"
 
 [[production_files]]
 file = "live.mbt"
-loc = 369
+loc = 422
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "ea157285c988f695c02dfc6689ca1590a071003e6228933a7a251fe0c2f33bd9"
+sha256 = "a4b44dd57af1937b307872ff3bbcb4e53953daa4eab72fb67527ab08df4a1639"
 
 [[production_files]]
 file = "loupe_node.mbt"
@@ -805,17 +826,17 @@ sha256 = "a367979b764fe977b5c8d5ec67fd6095a7fbd2ef971c37d8e8ca874bb11bd2c2"
 
 [[production_files]]
 file = "markdown.mbt"
-loc = 699
+loc = 734
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "011d5080d677c46b97280dbcfb8512143071d3dccd3ab3cbaf69b2a9e540c078"
+sha256 = "ec0c92cc5037be8bd98b571ae4a5939338428efc8870468f77a6afabee2dfd4b"
 
 [[production_files]]
 file = "markdown_node.mbt"
-loc = 1796
+loc = 1945
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "f0e446662b82df71bd45fe2921e344eee0e1b41078c1e27fedb2389a6c004e3f"
+sha256 = "8a269ba2483a6bd21bb92f8d10ecf5fae17e7643c020a4a0896da58a53e4da0d"
 
 [[production_files]]
 file = "marked.mbt"
@@ -836,21 +857,21 @@ file = "marks_actions_node.mbt"
 loc = 183
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "5d6effcd85929535ae058a6e18cf32d36589cde56b014ea794a382a85b553e78"
+sha256 = "635941ec308ce5f96d56646e5b59ffee6546cce7d85fd73dfc8b508dd5303888"
 
 [[production_files]]
 file = "marks_node.mbt"
-loc = 354
+loc = 361
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "ca1c284a96c630fce269e155a620a754e0b9415817e46a01269a1322a3aeaf10"
+sha256 = "55740bbfb2aa090f3ef2e211146342d5220de3d97324f84d01c35c979cf275ba"
 
 [[production_files]]
 file = "mask_words.mbt"
 loc = 174
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "81a9467eac453cd595bacb38312e50d2bbe7fbe72f33c4db8615726d554ba8bd"
+sha256 = "4197f5a629d05eefd358abf46465c98606bce0d29dbf4e0ebfb95ee2e12e57c0"
 
 [[production_files]]
 file = "math.mbt"
@@ -882,24 +903,31 @@ sha256 = "416c8c16dd1cfeaa4025a64d51e28fe182ad6070ef3b117ecb2d0bb33dbb9e85"
 
 [[production_files]]
 file = "md_core.mbt"
-loc = 352
+loc = 359
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "1f61eb8cfd1910dcccd734f7f9bac54b64d808dbf81c079805b2b446a26a69bb"
+sha256 = "4cea38fd695dbba19c6b837758e609dc467048e1a3e80f6d1905c39e9640467a"
 
 [[production_files]]
 file = "media.mbt"
-loc = 132
+loc = 139
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "fe3c4ad215017350e0fa4c3ba91edc91d978dba3f26462bd331a570e7a7bb1b5"
+sha256 = "ba0441df1df0fc9f4470f85a05ccb99209d9ef25ed9fb1fd09bf50c6193db03a"
+
+[[production_files]]
+file = "media_badge_node.mbt"
+loc = 102
+app_reachable = true
+disposition = "transpile_sf"
+sha256 = "11c818d7adab84250a97cd1f2b50d464398ad24e72294863fef4bf1d7fe62dc6"
 
 [[production_files]]
 file = "menu_node.mbt"
-loc = 1058
+loc = 1819
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "9544fc7a5322f5e8c627eda285ab8f2b41b3bd91c915b16fd27c1e7c729369f8"
+sha256 = "3abbf9bdecd449af900536c3118616b2403c899735c30a0aa68e8b95b8144e18"
 
 [[production_files]]
 file = "menu_presses_node.mbt"
@@ -910,10 +938,10 @@ sha256 = "fc35299e8bd8a3bc919ae59840486872849149e298c0c81e4bd811a3a845d727"
 
 [[production_files]]
 file = "meter_atoms_node.mbt"
-loc = 394
+loc = 406
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "78a9f0bbd643f3481f3eabb96ec967981c72d9e14002831b9da56a0c1ed225bb"
+sha256 = "96db66ab1c101b056b1f8232d6523090eaef305372bc8c21e0e7e4dd1845a45f"
 
 [[production_files]]
 file = "meter_chips_brief_node.mbt"
@@ -931,10 +959,10 @@ sha256 = "63dba47bdfeb751570d5c3f3e1a9f007804be2d8f4d9a2717c02aff1b9616a00"
 
 [[production_files]]
 file = "motion.mbt"
-loc = 252
+loc = 249
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "75dd321adbdcd9f9b521bfa9b057e404d8758c3242cef1069d35aca7e6f0162d"
+sha256 = "16614d50b843261b30593e9d885fa2b001865b118cf9c0351e207901bbfa983d"
 
 [[production_files]]
 file = "name_line_node.mbt"
@@ -945,10 +973,10 @@ sha256 = "771bd0c593df0cea5bd832f9d5e0a5ccd75001717a854b802f92d16f1ef7573b"
 
 [[production_files]]
 file = "names.mbt"
-loc = 166
+loc = 177
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "9cc0e78717159e40988b2c8dc536a4fe1bb3258fb0c9b4fa360d281e63db6d27"
+sha256 = "92ecd83f456170c8f31601abe0606dc75b7581c3796b1b5c575fa0c2a3a0e598"
 
 [[production_files]]
 file = "native_bars.mbt"
@@ -966,10 +994,10 @@ sha256 = "707ca7b464850cf2a8bd6b6cfb70b065480b87783240ee67866cf53242f230fc"
 
 [[production_files]]
 file = "nav_item_node.mbt"
-loc = 211
+loc = 323
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "5f83d36a134a852da4795c8ede16376faf49de9c3daa2837391303756d272448"
+sha256 = "20062d8d4b4db289e12a39505f4dc339d22783f2e2a2769323cd9c82b6d59e3b"
 
 [[production_files]]
 file = "node_sp.mbt"
@@ -980,10 +1008,10 @@ sha256 = "b498332dec5f9f91f68465b5b6eeab87541442ffd1430cf706c7646460051fc4"
 
 [[production_files]]
 file = "notify_node.mbt"
-loc = 987
+loc = 992
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "f638d0bded1d299bf3d866300295bea3490c02d1128814d9bf1da471fa5714b6"
+sha256 = "efb012e0a81bcc5c3f3c70ac42071a8541a78b16cd18b59681fa095072540906"
 
 [[production_files]]
 file = "numbers.mbt"
@@ -1018,28 +1046,28 @@ file = "opened_head_node.mbt"
 loc = 127
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "afc2fdc294f2d9d8e2a823a291df6b8e97ab424d741463848a40a74ef2c22f29"
+sha256 = "428d7c32d586db9d675a6e0a0b94e5a308a893ed3ec16b631cc73a9a2e1126df"
 
 [[production_files]]
 file = "options_card_node.mbt"
 loc = 260
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "61183fddabdc0d4dc835f0307efeb6bdbf3fcb744694f28ed867bb4c729fe713"
+sha256 = "5dbc5213d2d05e83b9c98fefaa79ef6b1633e94fcbf34d35024a3e8fec3a03fb"
 
 [[production_files]]
 file = "own_head_node.mbt"
 loc = 340
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "847f62ae1522ee4fc68d3a866b7235e8e84afba58598b057ad6cf254d11a590f"
+sha256 = "74fb7abae9a44aeee13b44661236c14667d7f4b1ab5c9f262ea4a7a0d4c8fcde"
 
 [[production_files]]
 file = "page.mbt"
 loc = 791
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "21e749e21d7ee124f99faff41261cf7a5a1a0f9f35d114e34ba64f29940df855"
+sha256 = "570aab1d4d9d6b494794b4c9c4adc452813929a0640efb4439257674c3c02a5d"
 
 [[production_files]]
 file = "page_add_node.mbt"
@@ -1057,10 +1085,10 @@ sha256 = "d9f738c87856e27f8c96d94c269b9b28049004e8b1bf303726fd34e30624b359"
 
 [[production_files]]
 file = "page_bar_node.mbt"
-loc = 189
+loc = 196
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "73458da969ca3091eea446c29a59a40d49195791eae5fe8d198942d789b1ecf1"
+sha256 = "668fc7e86aa0b0c3819d34024d37852dfd3682015d7db99c9a23ae7cc09e3cbc"
 
 [[production_files]]
 file = "page_find_node.mbt"
@@ -1070,25 +1098,32 @@ disposition = "transpile_sf"
 sha256 = "1fa8742300bf4c8db01d9cd32997ce75afa60bcb73db60a96d501f2abd4dc8e5"
 
 [[production_files]]
-file = "page_node.mbt"
-loc = 3097
+file = "page_fixed_node.mbt"
+loc = 205
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "47ac1edf759dc0b7f31b9bb86c5fd7741fddbb347d01165c5bc54272a1ab46a5"
+sha256 = "dcfe3f9dc7c501edd48a84502ce3bc9bddc455f9e7e30f82a862802f9acc881f"
+
+[[production_files]]
+file = "page_node.mbt"
+loc = 3179
+app_reachable = true
+disposition = "transpile_sf"
+sha256 = "8164e467cad3ad646b4716698e4005e68e1ac41b65bab12a7ee0a75e7a92f96d"
 
 [[production_files]]
 file = "page_skeleton_node.mbt"
-loc = 443
+loc = 459
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "cc10249687a73d823e8ba2424e2a0bdf856454c1ad42c45738658006b88fafde"
+sha256 = "8d6b66c038cb456e5e2e0938e776e235482f805b64a546fd6670cdef97e0fb78"
 
 [[production_files]]
 file = "page_wide_node.mbt"
-loc = 1061
+loc = 1196
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "33ec8b16dbd583cd0f520413b4fa1cddade273b3a8344a9836c596ba71a7590c"
+sha256 = "7241edd651a144619d15e35382b0ff209c97d2834f01ec35c99093cd5e8444aa"
 
 [[production_files]]
 file = "palette_data.mbt"
@@ -1099,45 +1134,45 @@ sha256 = "4f4647f1e90ba0dff8b555da6b325e59a414ab01e45ef316cf6b7c4c23176099"
 
 [[production_files]]
 file = "panel_card_node.mbt"
-loc = 45
+loc = 41
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "420a75f535162750bae69d45e234f55bf9f439b397b8612819c907f50083dfa7"
+sha256 = "abbefc5908954def577fb2c65e95ffed562bbce8267e7f8701e5d7a47a044151"
 
 [[production_files]]
 file = "panel_centred_node.mbt"
-loc = 360
+loc = 383
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "abab30fe973cf5f7b50d43f77d6867b56b0b4f9b804ec40db4f50769d506817d"
+sha256 = "d3a8a9c45495dff9a995e09a680580c61c8c7cff6054c862cf855d97eeb1fddd"
 
 [[production_files]]
 file = "panel_list_node.mbt"
-loc = 113
+loc = 115
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "564edff7199121fdda5ca3041e9f3b10a6319e0b26747abbc952d9722a5c0763"
+sha256 = "242d7b348e21ed80ceaea33d6bd2542b45159dfc7ddb7af7fa02482f521eb0a1"
 
 [[production_files]]
 file = "panel_node.mbt"
-loc = 419
+loc = 423
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "f64b71f5e6b9d201cfcdf34a0433b03ba13132974369ce98f97238a14076487d"
+sha256 = "7cbb35949e11be7b1e4e30f0b4459c20ea386b168aadd93495a43a51a1f37b6a"
 
 [[production_files]]
 file = "panel_parts_node.mbt"
-loc = 705
+loc = 783
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "38f4db0f8b3396d9eddc36b7630d62466a9cbc25cbd5371d8589d7066912c063"
+sha256 = "9c12327ce86cc2e8e207794fb652eaebd2a7a41b23bd94e7b88512ada286829a"
 
 [[production_files]]
 file = "panel_row_in_node.mbt"
 loc = 33
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "700b8f7ad3418f5b24407cc91da55f47c8aea3e449c1f792dab197f562947273"
+sha256 = "fd8b43912ea711a1effd110884ac2863c2e7cfe5a30a393f0ca461c9db691a9f"
 
 [[production_files]]
 file = "panel_rule_node.mbt"
@@ -1148,10 +1183,10 @@ sha256 = "63ed7eeb7b274e5aafd44eeba564f9f2da3f42172acc74f09dc1c557c387cd33"
 
 [[production_files]]
 file = "panel_steps_node.mbt"
-loc = 434
+loc = 438
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "64e6d4b4e726d60fa2b9f2ace825d2f153e8c0c42e8376e66dee03ac81260c0d"
+sha256 = "5306990c4edb0b1ee76917c48860a1442264461d7612bcaf5eddfac34f7ac367"
 
 [[production_files]]
 file = "panel_tip_node.mbt"
@@ -1176,10 +1211,10 @@ sha256 = "d5903be8f24714f390ed98c0fbbd84f25f7985a850343876e9f4d2153326827f"
 
 [[production_files]]
 file = "parts.mbt"
-loc = 1269
+loc = 1356
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "16c42ce99c2e991befce4a3545bee2501cd01628b2b151226734c6e24074930b"
+sha256 = "a370bbcf7c0b5e80631b2d706e9ce531e4daf4cac388a776c21a08ebfaf5442e"
 
 [[production_files]]
 file = "parts_node.mbt"
@@ -1190,24 +1225,24 @@ sha256 = "616e94f8fd625b0c82bc8e2f7b17cd4f2188560625112e49326d6fbd17a510bb"
 
 [[production_files]]
 file = "pick_bar_node.mbt"
-loc = 140
+loc = 286
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "10339295dd261ce359df0d8d34571fbedfec5c7c14c7d5155d9ffdeabd81c4b6"
+sha256 = "3b7137336f9eaf14d3b54bcf7394961c9bab5ddaca5632cada7699da6cda1763"
 
 [[production_files]]
 file = "pick_node.mbt"
-loc = 357
+loc = 359
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "5e02495e553b2f3279fa857e061a8ed4c50ac88072b85c9cdad7231430219833"
+sha256 = "62c94c3169d28b187e15ac0954291ec447f6a711fdf0b56fbaa8091834caf40d"
 
 [[production_files]]
 file = "picture.mbt"
 loc = 300
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "3ac91aa07c2fc952af5a2aa447d0ab87507e85c55b466ad76812a207b6204999"
+sha256 = "564a1e3c3ae86da87d311b580d23588a8194435e1b4c9f7c0fb32d98ac1d870b"
 
 [[production_files]]
 file = "picture_out.mbt"
@@ -1225,52 +1260,52 @@ sha256 = "9a52ac7ad048558eb4967677ad163d1464e1853b220a4064a08762895862018c"
 
 [[production_files]]
 file = "player_list_node.mbt"
-loc = 484
+loc = 497
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "1c8b4d50f26efc1f867da722ab8b0cfe9e4eccfe6e5276239e266c1a4a5f7c16"
+sha256 = "f3ba07f12f0bc0df0d576aaf0488c7e10fe80b82ad2c1db7ec5f27bd771329f0"
 
 [[production_files]]
 file = "player_node.mbt"
-loc = 2797
+loc = 3584
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "3878ed4f19428c9f6ccbcfeecc0e2b3c9407c01349bcb1867e282fb5325a56c5"
+sha256 = "473f5ac60db76ea1ad77e38a7fc5e5097c868e3115fbd0a873c7c5b6d5a27415"
 
 [[production_files]]
 file = "player_parts.mbt"
-loc = 859
+loc = 910
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "7af42fcc16afd122b2cdce5cf500dd52d07e6b342aa8cfa2db233a19bcdc44cf"
+sha256 = "839321f1d7b21b6a75497972864e832301f877dbcf59cbb9d8bae92e149cc7b7"
 
 [[production_files]]
 file = "pointer.mbt"
 loc = 447
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "8a9a511343528a5fa834a59c7cbc58f62d854c6cfa4113d9847740440fe97822"
+sha256 = "c578b2a3a7ff25a8d4755c5c6d688aee676803b626034fdce5b8b690d04559cb"
 
 [[production_files]]
 file = "popover_shell_node.mbt"
-loc = 770
+loc = 801
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "25450985ff235f88adcc71310239692029537f2c212ede94037c18dd4da42f9d"
+sha256 = "3e59c2dba1ad98b1b341fbc6a8f1e48dc0e322ef65af6fdd9ed3d72c0e42723f"
 
 [[production_files]]
 file = "presented_from.mbt"
-loc = 38
+loc = 44
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "79cada88097e7d18c6a9bedc0511ed772bc6ffe9796d8b550e8b8a1f40f61e63"
+sha256 = "6cdc0b23b9e07711d44880d027ef10279e4688f9e90b2197997f751b47483fc9"
 
 [[production_files]]
 file = "presented_node.mbt"
-loc = 518
+loc = 585
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "89780fb13c83deae51380f504da8d0f8bb711ee5141f7083fae03c94bf12de1d"
+sha256 = "dbcf9ac735bc0abd001bda0fb12a2412357bef7664f9ed194d21be49bc461d6b"
 
 [[production_files]]
 file = "presented_open_node.mbt"
@@ -1291,14 +1326,14 @@ file = "presented_windows.mbt"
 loc = 29
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "61a0ea77d8b78158ed5a0c70206cb2a79acf0baa01004a6688ad889f74068f89"
+sha256 = "80b9a1bff949943145b9c77e454554d0b9afea328a7fdcf587f578a7c81317f2"
 
 [[production_files]]
 file = "presenters.mbt"
-loc = 1797
+loc = 2278
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "45dfbf931e50754defa52e8b4fe50451bfb6619fb8af3f16a847954f668eaa86"
+sha256 = "8c86bc425cbe12224fb4a8388c3bdb6762b8942720f0938d176b70d96e7360d2"
 
 [[production_files]]
 file = "press_late.mbt"
@@ -1309,10 +1344,10 @@ sha256 = "3ae033669cf8902700e088c7092e6fa0c1c87ba813378f9d922831e54e7c17ac"
 
 [[production_files]]
 file = "press_look_node.mbt"
-loc = 378
+loc = 377
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "41855870f9842e4ef33b0cfcd3627637c90338347b8cc6d687c7a73414b95583"
+sha256 = "c1e2ec9fbe74904736bd0e442f270f3c7596e10f605e19f00a1e4a0c4d09b1e2"
 
 [[production_files]]
 file = "progress_node.mbt"
@@ -1344,24 +1379,24 @@ sha256 = "5efc539784b1da3c6fec28951bf79a34232414c29e2a6e27a4487bec1acc405a"
 
 [[production_files]]
 file = "quote_card_node.mbt"
-loc = 224
+loc = 272
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "d439f018a9f326505e58ece3a5bf383bba8c261d821cfedfcd5588be982a2e84"
+sha256 = "18770dd02e877e8ba96063d82562996545053e9020027a5661d522b4c1f45df9"
 
 [[production_files]]
 file = "reader.mbt"
-loc = 1326
+loc = 1352
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "b602c42478aa2d4731b3c48ddd6578e776f59a4b214404da6fe09da4e2c0a459"
+sha256 = "346709e7d82d3dc5dc71e4429b81285c20aeafcb8f8ea5da84798ee5c9a5c9cf"
 
 [[production_files]]
 file = "reader_layout_node.mbt"
-loc = 517
+loc = 578
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "4ef0c3ae00cfe0291293e76432a90e200538127ceaaa5c67ca7eb0c5745616cb"
+sha256 = "2578a58be2eca0ea70437124f935ca883eaedb676cd896ec9b915e34411f5d63"
 
 [[production_files]]
 file = "reader_marks.mbt"
@@ -1372,17 +1407,17 @@ sha256 = "6cf81ee0579a3dcd88c1c602438815afa01b4925e48abc0cb5e4f7af03242514"
 
 [[production_files]]
 file = "reader_node.mbt"
-loc = 1736
+loc = 1787
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "288b8b8808f904944d24fdeaaac9a506fd709e517e636f273747b2a2edae7828"
+sha256 = "eed52a2e7041727a7d3c57e8a14dd8f7660624f153110316089c9d6846a7f819"
 
 [[production_files]]
 file = "reader_style.mbt"
-loc = 61
+loc = 66
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "2a0c9dc30a7ec4c631ef427ee62e3cc591e5e27cad0685a36a20712297566954"
+sha256 = "bdb48ab01f5c51060ef0a3c8a53e47c656da292fd58e94aa79284e8751ecb710"
 
 [[production_files]]
 file = "reader_text.mbt"
@@ -1435,17 +1470,17 @@ sha256 = "4928f4079c805d71adb52abab2e6fc4c43d840ab1c9674a9f797b6160a9831b4"
 
 [[production_files]]
 file = "search_input_node.mbt"
-loc = 126
+loc = 278
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "57ba8c32f59807aa546f46ae9e629067c3a6e6a79911e006e12a82d99863eb4d"
+sha256 = "416893f5062449f5c2f75846dacc3c450af3652638176c738cc087132676d811"
 
 [[production_files]]
 file = "secret_field_node.mbt"
-loc = 421
+loc = 425
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "831af63bed467052e9f09708d781631ec4a98bc71371cf7dd9c99693d3b84037"
+sha256 = "c12ffcd900a4a38622181fe1ccb2d5a1d7e23baa0a67e65850f66b17ffe7daef"
 
 [[production_files]]
 file = "seg.mbt"
@@ -1456,10 +1491,10 @@ sha256 = "a92cdca896c01dbf7d5d2d5ed22af7b7c16a21bdbb3d4e757c7e9ddbd3faea4d"
 
 [[production_files]]
 file = "seg_node.mbt"
-loc = 976
+loc = 599
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "da971f7770b8f1ef8c857177e3493a5f7ad713c2e8c74dfcb0e923bd78952109"
+sha256 = "1fe64e4566b9687c9c8e11a63e589af5294b26e21c3705b325b936e43397f4a3"
 
 [[production_files]]
 file = "segment_rule_node.mbt"
@@ -1477,10 +1512,10 @@ sha256 = "e1e72919a4d923288e0e5e9a2a5852803dcd984788df98afa5f48d6136dca23c"
 
 [[production_files]]
 file = "select_node.mbt"
-loc = 96
+loc = 100
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "5bdfd8cb0d6e8b51caac089f115a3d40092d6dee7f4555f4a72878195681f05c"
+sha256 = "9e9694f4423184c6df3676354abcb850b3fb62fc759388f23843c032632a8f0a"
 
 [[production_files]]
 file = "select_ring_node.mbt"
@@ -1501,7 +1536,7 @@ file = "setting_node.mbt"
 loc = 145
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "e51ca5397f87be9e64c494e3f87382331f342e55fc6825fe95e0723733f8e3d3"
+sha256 = "c1f6180cb04803a1d6333c1b2fc67bec07ca5ded840304b7a06e715d98f7a561"
 
 [[production_files]]
 file = "settings_rows_node.mbt"
@@ -1515,14 +1550,14 @@ file = "shadow.mbt"
 loc = 143
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "5ac7e25cbaff355a1fd59844b22046c80f47ca53d8eb2c7b720a32d1b2111a27"
+sha256 = "854a2fe932f98ed5b578397aab6deb6dbd3843e0686598fff35ca9d1b4a366b3"
 
 [[production_files]]
 file = "share_tabs_node.mbt"
-loc = 72
+loc = 133
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "2e73aee04210fee6f65c4d07d8bdc8c8ec0dc94e02842d2b83b79b5309a59d87"
+sha256 = "aa23f4e96e98520a9ec76e8db9c94d6bd81eeb27eb4d40220a9050a48d0f08cc"
 
 [[production_files]]
 file = "sheet_column_node.mbt"
@@ -1533,17 +1568,17 @@ sha256 = "a63dd7776d4a254f9958c8c00dce3741ab022873c4203ba62866266ad909a3d6"
 
 [[production_files]]
 file = "sheet_node.mbt"
-loc = 1600
+loc = 2010
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "477c1df1c228e417b6f2633e1df3266fe1e0c1c191521003935de8140cb91bf3"
+sha256 = "dbedac8112123742e7218f39d0b879da5df23b335c0ff6772bdb9c1f4255fbec"
 
 [[production_files]]
 file = "sheet_shows_node.mbt"
-loc = 518
+loc = 562
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "e8a7448da946547c840b061952f47d5d10f36b24b1e62672769aa0a31b5a6199"
+sha256 = "4c99cabce60b4f4b3574e0dd8acd1b938d64016886cd8d526749f83f3fd3857c"
 
 [[production_files]]
 file = "shortcuts.mbt"
@@ -1561,10 +1596,10 @@ sha256 = "834bf42db37b4338a9cd64c598cdfb243efc5438757b680dd9a248a26394d7d8"
 
 [[production_files]]
 file = "side_rows_node.mbt"
-loc = 376
+loc = 409
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "1771f1b60336a6e8d16eaf9b1ed882b7b96c206dc9d9eb2fe65ec3fee5b49446"
+sha256 = "48b76072fd63ca72a42faf1d24a37147ac5fc575ad076a7b866da21a7595009e"
 
 [[production_files]]
 file = "sized_words_node.mbt"
@@ -1582,24 +1617,24 @@ sha256 = "b646d4c16ea9692715e0e83a7258a61b2b384818bbf3dcf6a6f6d1ca954dccd8"
 
 [[production_files]]
 file = "slider_node.mbt"
-loc = 151
+loc = 153
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "4867da1f459dff92906183ecbd479a0eeb052320656a372efefcd76b224d6149"
+sha256 = "8f00ba15f3243d9f4069fc379e47fd73e29b3ca59288da8b5467572c5ec77340"
 
 [[production_files]]
 file = "small_panel_node.mbt"
-loc = 79
+loc = 134
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "6a183c805c564d3c294a648ecda7214529652c07a7e7514f60a6152432bcbdb0"
+sha256 = "5498c36a0af5d3266faa9f84173d1d1ac0cde2591b6918e9f009dae7ce6d0e70"
 
 [[production_files]]
 file = "stage_node.mbt"
-loc = 117
+loc = 217
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "8b85d5f667b35bf771489a515624b23fd9a3fd67b8f5a40d7cf1f31f6d5fed87"
+sha256 = "582bd50f16d92475764d48fbe4aa64867114e0cebee696a1cd296bcdde413820"
 
 [[production_files]]
 file = "step_circle_node.mbt"
@@ -1610,10 +1645,10 @@ sha256 = "b6e3e0d45abfc4c3c773b1a6d2a9b76ed513fc7add147bcb84b0465df597c00f"
 
 [[production_files]]
 file = "stops_node.mbt"
-loc = 103
+loc = 109
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "f753e8bfa8a10a84cb2065f44733697dbfa4a9819a60366901840afea2003c66"
+sha256 = "f7c51d825c46a83ba20bd7ca31cfc0c66a7a41c1d66da5c1f0d0dfc8b03a6413"
 
 [[production_files]]
 file = "stroke.mbt"
@@ -1627,7 +1662,7 @@ file = "style_node.mbt"
 loc = 494
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "2a462fe5a06f96bb758b08dd8ac0140666a25f1b71b98514164f7f434cc90ed2"
+sha256 = "cd7b9e28083c3442129a2702f042597b8518b59c30e3021b2efdf6a75b73c258"
 
 [[production_files]]
 file = "styles.mbt"
@@ -1648,14 +1683,14 @@ file = "tab_bar_node.mbt"
 loc = 465
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "ba86ddff137379b180ed0ad549f868ba819ed39b58d73fe85702e5073186112b"
+sha256 = "b11989b88fbc534490d543d5f0567cd90f64b506c82e2c6c4d72716d54f1e137"
 
 [[production_files]]
 file = "tab_strip_node.mbt"
 loc = 606
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "7d23f73150edc7adc2404322b2e90a69764982b4111f81c47878e29447a48910"
+sha256 = "bea3354ee27425432879afdc1d2af0ad428919cc1cb5cdc5bce565ecdfc34cf7"
 
 [[production_files]]
 file = "table_copy.mbt"
@@ -1666,24 +1701,24 @@ sha256 = "71b5cb63089f0bce4927a1b8927b38814c7c9bce930c885ab5e2d897dc30c974"
 
 [[production_files]]
 file = "table_node.mbt"
-loc = 818
+loc = 895
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "00f0bb3df0bd13661a003be81b6d90484ea9d17af35a3e07c422702ffbdef0e2"
+sha256 = "c69003578eb780ae8de8f9757433553e5ae6be5401e9fcf18fe71f9820ee15e9"
 
 [[production_files]]
 file = "tabs_node.mbt"
-loc = 415
+loc = 654
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "27b72053de1c8873d9cb5632f681331b5e0d7e0c6633559bfcae81e62d16d748"
+sha256 = "a7ca9e3aa66981030deacd0e3e57bb30368e076280beeb94b442a00e8660b135"
 
 [[production_files]]
 file = "tag_node.mbt"
-loc = 114
+loc = 117
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "10ab5cf341b81935c05ae42fcc157d417495649bb5a9a92d54ec0ff2ba8e98e1"
+sha256 = "49e57fb15c3e2437cd75c069ca04df20ae0722bcd59c39907b250b6f9c00877f"
 
 [[production_files]]
 file = "text_action_node.mbt"
@@ -1697,14 +1732,14 @@ file = "tiles_node.mbt"
 loc = 172
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "a3abf71b8aebbf09919c67cf5569f680aba02e4b182cc74003fcb4c787761f55"
+sha256 = "46b2343f09fd82ff385115a238ff339e50ae601d4bb3af0ef3675292fa90a7df"
 
 [[production_files]]
 file = "tip_node.mbt"
-loc = 727
+loc = 735
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "ff516093f25060f68bc3f7bf5220f5e156af34b1af424baee737565cc0e4608d"
+sha256 = "bf9c6453fee63a7aae4ecfeeedfe270bcbe0481cd043f1a10b51eb745a7c43ff"
 
 [[production_files]]
 file = "title_accent.mbt"
@@ -1725,21 +1760,21 @@ file = "toast_node.mbt"
 loc = 303
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "a9655ea8f8d4f6639a2813a427011696cfbbf9cd641ae5fa726f7de71fa66266"
+sha256 = "4c0bd13bcf374ca6356a12cd62412de1406b646a98cb5f5dcd1a4ff2945d2f57"
 
 [[production_files]]
 file = "toggle_group_node.mbt"
-loc = 184
+loc = 201
 app_reachable = false
 disposition = "transpile_sf"
-sha256 = "4e0d1d3be4d9324769e9cb1f859b004cf4ef415440e06f630a45afc6602c25ff"
+sha256 = "5f1ee7328fdac1e6aa2a5da1215160633cfaae3a64bcd3b5bca2f42147c5dcc7"
 
 [[production_files]]
 file = "tokens.mbt"
-loc = 3027
+loc = 3203
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "51296f22eebf88ce1339f7a2e1d5605b6acc05cd611d45098539d486719ef85b"
+sha256 = "c6580594551d686ef391b914227ad3a19f3f520b9ebc1b95a4e39c4fbf45ed9d"
 
 [[production_files]]
 file = "tokens_data.mbt"
@@ -1760,21 +1795,21 @@ file = "transient_overlay.mbt"
 loc = 256
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "80b22dca3b3e3ed9dcb1bc02af70179a301b9b05a81615b7ed1595fe3dacbb8b"
+sha256 = "f4b4446c1f1795831ed06ecbce550e62c200a02d947b527b88ff97facf7ffe46"
 
 [[production_files]]
 file = "viewer_bar.mbt"
-loc = 123
+loc = 110
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "a777aa265e544a3a9f63ea0e41ad4b894628ffdc0d61fb0b039f2cdec3a95bc5"
+sha256 = "a9d88b4744fb7b54a52f479b63af1a62bf14fafaf9c677b41dc00578c36c566a"
 
 [[production_files]]
 file = "viewer_bar_node.mbt"
-loc = 420
+loc = 597
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "942de2ddf4a87b7e577fb0d9686b558d3a5395d2113ecf866f6c7d991982840e"
+sha256 = "76dee508127d1e776d0f4d92a58df3ec66e21c6f48ad395ac90e1f58969e1bb6"
 
 [[production_files]]
 file = "viewer_file.mbt"
@@ -1785,17 +1820,17 @@ sha256 = "1f84739e121cc54c6f98a3af4a38fe127b82319dbff309ed16432c3919ced8cb"
 
 [[production_files]]
 file = "viewer_frame.mbt"
-loc = 311
+loc = 307
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "153fef5d1b105023c9ee5e53d93885926cabcbe8690d354661336d52b7fd3573"
+sha256 = "4d051bc437305abd89dc93314c261bfcf28f3feed88b43af746f69005fe198fb"
 
 [[production_files]]
 file = "viewer_head_node.mbt"
-loc = 149
+loc = 163
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "8e2cf33cc7baa4a1b096a85869e31c3fe0e6b12ec0260dc15863d1cea5bdfd58"
+sha256 = "c88d3a6fb86697a15638d0ba96a25bd1f09b0d281b6565e85e281290f4aad94e"
 
 [[production_files]]
 file = "viewer_host.mbt"
@@ -1806,10 +1841,10 @@ sha256 = "40f3b25b1afd8660f4255f188d2323879efb8de8e6b9392000d127f886bc06fd"
 
 [[production_files]]
 file = "viewer_steps_node.mbt"
-loc = 123
+loc = 152
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "efa31d29e027cac0c2437ddd354bed8fe49a23a0277cd190b416bed8a834ce6d"
+sha256 = "3636044f8ca94f184d0c5df34190300dfb5856426cc86ccc08259444174bc0b4"
 
 [[production_files]]
 file = "waiting.mbt"
@@ -1834,31 +1869,31 @@ sha256 = "940464e47bc730f6a04f44cd37223e8f9c6a78cdbd569d58fa5908834598d2b4"
 
 [[production_files]]
 file = "way_in_node.mbt"
-loc = 280
+loc = 338
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "40db674d154940c487daec1d8d5fea50b25f8b1d66433d8a18808080a3829ff7"
+sha256 = "afa56d46809f6cd79bfcaf995068a820c01ad010147003f1d1275585dcf64e2d"
 
 [[production_files]]
 file = "way_node.mbt"
 loc = 141
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "0ba4824b396aca139e1ccf9e3f1ac7b0f0c88cbc5b0a0ede2b423655e2f98996"
+sha256 = "9cf59879359f23144e6f25a6e4c0ddb4aae03e326c9532a618c4d568b2f7cdee"
 
 [[production_files]]
 file = "window_keys.mbt"
-loc = 124
+loc = 138
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "1e605552e2ca86200dc40fa2f363f6a6a506d4843002a24ee51760ac3bbe530e"
+sha256 = "ae843cec29abb3dd0305fb1c0a20e048fa26ae85f8b8ea133acc28f8a61e8333"
 
 [[production_files]]
 file = "window_keys_node.mbt"
-loc = 139
+loc = 196
 app_reachable = true
 disposition = "transpile_sf"
-sha256 = "f633ee6928b7fddf1261c41b4d89171f3ba8153274d39140ba4b4f8b0b266e45"
+sha256 = "289aad5e93f09d187f2054ca203f29d8a8e88e99494216d0aa5cf69ebc71bfce"
 
 [[production_files]]
 file = "words_box.mbt"
@@ -1866,6 +1901,13 @@ loc = 46
 app_reachable = true
 disposition = "transpile_sf"
 sha256 = "3f7498ec82e1f23dfad0e7b5799c2dc1326c2988fad2feaef1c2bee9bb093930"
+
+[[test_files]]
+file = "accent_pick_wbtest.mbt"
+kind = "wbtest"
+loc = 224
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
 file = "accordion_node_wbtest.mbt"
@@ -1919,7 +1961,7 @@ disposition = "m1_3_frozen_mandatory"
 [[test_files]]
 file = "bar_pill_group_node_wbtest.mbt"
 kind = "wbtest"
-loc = 520
+loc = 589
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -1989,28 +2031,28 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "check_row_node_wbtest.mbt"
 kind = "wbtest"
-loc = 64
+loc = 136
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
 file = "chip_node_wbtest.mbt"
 kind = "wbtest"
-loc = 34
+loc = 134
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
 file = "choice_row_node_wbtest.mbt"
 kind = "wbtest"
-loc = 371
+loc = 373
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
 
 [[test_files]]
 file = "choices_node_wbtest.mbt"
 kind = "wbtest"
-loc = 33
+loc = 65
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
 
@@ -2024,7 +2066,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "chooser_node_wbtest.mbt"
 kind = "wbtest"
-loc = 49
+loc = 56
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2059,7 +2101,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "consolidated_parts_wbtest.mbt"
 kind = "wbtest"
-loc = 80
+loc = 95
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2080,7 +2122,7 @@ disposition = "m1_3_frozen_mandatory"
 [[test_files]]
 file = "control_edge_wbtest.mbt"
 kind = "wbtest"
-loc = 191
+loc = 261
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2101,7 +2143,14 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "custom_tone_wbtest.mbt"
 kind = "wbtest"
-loc = 30
+loc = 91
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
+file = "data_table_node_wbtest.mbt"
+kind = "wbtest"
+loc = 255
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2109,6 +2158,20 @@ disposition = "m1_3_full_wbtest_migrate"
 file = "default_words_wbtest.mbt"
 kind = "wbtest"
 loc = 85
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
+file = "dialog_head_first_line_wbtest.mbt"
+kind = "wbtest"
+loc = 751
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
+file = "dialog_lead_contrast_wbtest.mbt"
+kind = "wbtest"
+loc = 127
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2122,7 +2185,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "drawer_node_wbtest.mbt"
 kind = "wbtest"
-loc = 253
+loc = 288
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2199,7 +2262,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "filter_pill_node_wbtest.mbt"
 kind = "wbtest"
-loc = 122
+loc = 188
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2213,14 +2276,14 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "foot_keeps_wbtest.mbt"
 kind = "wbtest"
-loc = 152
+loc = 156
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
 file = "foot_place_node_wbtest.mbt"
 kind = "wbtest"
-loc = 144
+loc = 145
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2248,14 +2311,14 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "glass_capsule_node_wbtest.mbt"
 kind = "wbtest"
-loc = 144
+loc = 232
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
 file = "glass_float_controls_wbtest.mbt"
 kind = "wbtest"
-loc = 236
+loc = 439
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2304,7 +2367,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "group_panel_node_wbtest.mbt"
 kind = "wbtest"
-loc = 150
+loc = 153
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2318,7 +2381,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "hover_card_node_wbtest.mbt"
 kind = "wbtest"
-loc = 1831
+loc = 1845
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2395,7 +2458,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "lift_node_wbtest.mbt"
 kind = "wbtest"
-loc = 312
+loc = 322
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2416,7 +2479,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "link_row_card_node_wbtest.mbt"
 kind = "wbtest"
-loc = 125
+loc = 128
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2437,14 +2500,14 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "link_row_panel_node_wbtest.mbt"
 kind = "wbtest"
-loc = 218
+loc = 219
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
 file = "live_wbtest.mbt"
 kind = "wbtest"
-loc = 41
+loc = 112
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2479,7 +2542,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "markdown_node_wbtest.mbt"
 kind = "wbtest"
-loc = 568
+loc = 696
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2533,9 +2596,23 @@ m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
+file = "media_badge_node_wbtest.mbt"
+kind = "wbtest"
+loc = 137
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
 file = "menu_from_node_wbtest.mbt"
 kind = "wbtest"
 loc = 96
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
+file = "menu_level_size_wbtest.mbt"
+kind = "wbtest"
+loc = 731
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2575,6 +2652,13 @@ m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
+file = "motion_overhaul_controls_wbtest.mbt"
+kind = "wbtest"
+loc = 1372
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
 file = "names_wbtest.mbt"
 kind = "wbtest"
 loc = 36
@@ -2592,6 +2676,13 @@ disposition = "m1_3_full_wbtest_migrate"
 file = "nav_bar_node_wbtest.mbt"
 kind = "wbtest"
 loc = 24
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
+file = "nav_item_node_wbtest.mbt"
+kind = "wbtest"
+loc = 98
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2633,7 +2724,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "page_node_wbtest.mbt"
 kind = "wbtest"
-loc = 1171
+loc = 1223
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2668,14 +2759,14 @@ disposition = "m1_3_frozen_mandatory"
 [[test_files]]
 file = "panel_centred_tall_node_wbtest.mbt"
 kind = "wbtest"
-loc = 150
+loc = 151
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
 file = "panel_empty_node_wbtest.mbt"
 kind = "wbtest"
-loc = 238
+loc = 241
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2683,6 +2774,13 @@ disposition = "m1_3_full_wbtest_migrate"
 file = "panel_list_node_wbtest.mbt"
 kind = "wbtest"
 loc = 365
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
+file = "panel_scrolls_under_wbtest.mbt"
+kind = "wbtest"
+loc = 65
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2710,16 +2808,23 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "player_node_wbtest.mbt"
 kind = "wbtest"
-loc = 158
+loc = 653
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
 
 [[test_files]]
 file = "player_parity_wbtest.mbt"
 kind = "wbtest"
-loc = 295
+loc = 294
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
+
+[[test_files]]
+file = "player_redesign_wbtest.mbt"
+kind = "wbtest"
+loc = 987
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
 file = "player_told_wbtest.mbt"
@@ -2731,14 +2836,14 @@ disposition = "m1_3_frozen_mandatory"
 [[test_files]]
 file = "player_wbtest.mbt"
 kind = "wbtest"
-loc = 563
+loc = 660
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
 
 [[test_files]]
 file = "popover_bridge_wbtest.mbt"
 kind = "wbtest"
-loc = 1051
+loc = 1527
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2780,7 +2885,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "presenters_wbtest.mbt"
 kind = "wbtest"
-loc = 1344
+loc = 2108
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2808,7 +2913,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "quote_card_node_wbtest.mbt"
 kind = "wbtest"
-loc = 210
+loc = 280
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2843,7 +2948,14 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "reader_track_wbtest.mbt"
 kind = "wbtest"
-loc = 112
+loc = 293
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
+file = "reader_wide_wbtest.mbt"
+kind = "wbtest"
+loc = 213
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2892,7 +3004,7 @@ disposition = "m1_3_frozen_mandatory"
 [[test_files]]
 file = "search_input_node_wbtest.mbt"
 kind = "wbtest"
-loc = 89
+loc = 276
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -2906,14 +3018,14 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "seg_fill_node_wbtest.mbt"
 kind = "wbtest"
-loc = 380
+loc = 937
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
 
 [[test_files]]
 file = "seg_glass_lens_wbtest.mbt"
 kind = "wbtest"
-loc = 522
+loc = 577
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
 
@@ -2927,7 +3039,7 @@ disposition = "m1_3_frozen_mandatory"
 [[test_files]]
 file = "seg_wbtest.mbt"
 kind = "wbtest"
-loc = 57
+loc = 58
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
 
@@ -2955,14 +3067,14 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "sheet_drag_motion_wbtest.mbt"
 kind = "wbtest"
-loc = 434
+loc = 763
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
 [[test_files]]
 file = "sheet_over_wbtest.mbt"
 kind = "wbtest"
-loc = 33
+loc = 45
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -3018,7 +3130,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "slider_node_wbtest.mbt"
 kind = "wbtest"
-loc = 236
+loc = 341
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
 
@@ -3039,7 +3151,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "stops_wbtest.mbt"
 kind = "wbtest"
-loc = 249
+loc = 359
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -3067,7 +3179,7 @@ disposition = "m1_3_frozen_mandatory"
 [[test_files]]
 file = "switch_node_wbtest.mbt"
 kind = "wbtest"
-loc = 125
+loc = 294
 m1_3_frozen = true
 disposition = "m1_3_frozen_mandatory"
 
@@ -3081,7 +3193,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "table_copy_wbtest.mbt"
 kind = "wbtest"
-loc = 226
+loc = 286
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -3102,7 +3214,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "tabs_node_wbtest.mbt"
 kind = "wbtest"
-loc = 258
+loc = 325
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -3116,7 +3228,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "tip_caps_wbtest.mbt"
 kind = "wbtest"
-loc = 192
+loc = 265
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -3144,7 +3256,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "tip_owner_leaving_wbtest.mbt"
 kind = "wbtest"
-loc = 58
+loc = 99
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -3186,7 +3298,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "toggle_group_node_wbtest.mbt"
 kind = "wbtest"
-loc = 163
+loc = 229
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -3207,7 +3319,7 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "viewer_bar_corner_wbtest.mbt"
 kind = "wbtest"
-loc = 62
+loc = 440
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 
@@ -3221,7 +3333,14 @@ disposition = "m1_3_full_wbtest_migrate"
 [[test_files]]
 file = "viewer_head_node_wbtest.mbt"
 kind = "wbtest"
-loc = 408
+loc = 426
+m1_3_frozen = false
+disposition = "m1_3_full_wbtest_migrate"
+
+[[test_files]]
+file = "viewer_steps_node_wbtest.mbt"
+kind = "wbtest"
+loc = 102
 m1_3_frozen = false
 disposition = "m1_3_full_wbtest_migrate"
 

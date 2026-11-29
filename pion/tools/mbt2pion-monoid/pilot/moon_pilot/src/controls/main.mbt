@@ -172,17 +172,17 @@ fn case_style_css() -> Unit {
     }
     Ok(_) => check("css.err_unclosed_loc", false)
   }
-  // Known Layer 2 blocker: upstream mbui supports AFirstLine; Pion sf::css_read must fail loud (tracked in m1_invar_blockers.json)
+  // Both MoonBit @ui.css_read and Pion sf::css_read support AFirstLine 1:1
   match @ui.css_read("row align=AFirstLine") {
     Ok(st) => {
       let a_ok = match st.base.align {
         Some(@ui.Align::AFirstLine) => true
         _ => false
       }
-      check("css.afirstline_blocker_tracked", a_ok)
-      trace("css.afirstline", "known_invar_blocker:ui::Align::FirstLine")
+      check("css.afirstline_supported", a_ok)
+      trace("css.afirstline", "ok:AFirstLine")
     }
-    Err(_) => check("css.afirstline_blocker_tracked", false)
+    Err(_) => check("css.afirstline_supported", false)
   }
 }
 

@@ -17,8 +17,8 @@ test "cross_workspace_sf_probe_zero_invar_conflict" {
     fn(root : view::View) {
       let _ = sf::sf_probe_badge(root, title_sig)
     },
-    width=400.0,
-    height=200.0,
+    w=400.0,
+    h=200.0,
   )
   t.run_shown(80.0)
   debug_assert(t.find("Invar Vertical Slice").is_some(), "sf_probe_badge rendered app_state title signal")

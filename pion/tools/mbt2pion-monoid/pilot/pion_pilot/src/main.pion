@@ -1,5 +1,5 @@
 // Pure-Pion Vertical Pilot driver running on BOTH `pionc run` (native) and
-// `pionc run --target wasm32` (Node.js), wired to real `invar@339c271e`,
+// `pionc run --target wasm32` (Node.js), wired to real `invar@2a9fbd36`,
 // real `mbt_compat`, real `sf`, AND live `mbt2pion`-generated `pilot_core.pion` + `00_init_order.pion`.
 
 import "mbt_compat" as mc
@@ -21,7 +21,7 @@ fn check(world : World, id : String, ok : Bool) -> Unit {
 
 // --- 1. Real `signals::signal_by` custom tolerance (controls/tab_strip_node.mbt:110) ---
 fn case_signal_by(world : World) -> Unit {
-  let bar_w = signals::signal_by(0.0, fn(a : Double, b : Double) {
+  let bar_w = signals::signal_by(0.0, same=fn(a : Double, b : Double) {
     let d = a - b
     let ad = if d < 0.0 { -d } else { d }
     ad <= 0.5
@@ -148,17 +148,17 @@ fn case_style_css(world : World) -> Unit {
     }
     Ok(_) => check(world, "css.err_unclosed_loc", false)
   }
-  // Known Layer 2 blocker: Pion sf::css_read must fail loudly on AFirstLine (zero silent downgrade to Align::Start)
+  // Both MoonBit @ui.css_read and Pion sf::css_read support AFirstLine 1:1
   match sf::css_read("row align=AFirstLine") {
-    Err(e) => {
-      check(
-        world,
-        "css.afirstline_blocker_tracked",
-        e == "css: unsupported Align AFirstLine (missing in invar ui::Align) at 20 in \"row align=AFirstLine\"",
-      )
-      trace(world, "css.afirstline", "known_invar_blocker:ui::Align::FirstLine")
+    Ok(st) => {
+      let a_ok = match st.base.align {
+        Some(ui::Align::AFirstLine) => true
+        _ => false
+      }
+      check(world, "css.afirstline_supported", a_ok)
+      trace(world, "css.afirstline", "ok:AFirstLine")
     }
-    Ok(_) => check(world, "css.afirstline_blocker_tracked", false)
+    Err(_) => check(world, "css.afirstline_supported", false)
   }
 }
 

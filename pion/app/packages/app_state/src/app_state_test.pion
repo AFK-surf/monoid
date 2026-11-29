@@ -20,7 +20,7 @@ struct TestHarness {
 }
 
 fn new_harness() -> TestHarness {
-  ui::clear_frame_takes()
+  ui::on_frame_take(fn() { () })
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim_db.sh, "acct-headless") {
@@ -94,8 +94,8 @@ test "e2e_1_cold_open_zero_writes_and_first_frame_signals" {
 
   let t = ui::Tester::tree(
     fn(root : view::View) { mount_probe_tree(root, h.ctrl) },
-    width=800.0,
-    height=600.0,
+    w=800.0,
+    h=600.0,
   )
   t.run_shown(100.0)
   debug_assert(t.find("TITLE:Invar Vertical Slice").is_some(), "first-frame title signal bound")
@@ -118,8 +118,8 @@ test "e2e_2_select_chat_preempts_idle_prefetch" {
 
   let t = ui::Tester::tree(
     fn(root : view::View) { mount_probe_tree(root, h.ctrl) },
-    width=800.0,
-    height=600.0,
+    w=800.0,
+    h=600.0,
   )
   t.run_shown(100.0)
   debug_assert(t.find("CONN:Connected").is_some(), "live connection reflected via FrameOutbox")
@@ -157,8 +157,8 @@ test "e2e_3_optimistic_send_and_sse_reconcile_zero_duplicates" {
 
   let t = ui::Tester::tree(
     fn(root : view::View) { mount_probe_tree(root, h.ctrl) },
-    width=800.0,
-    height=600.0,
+    w=800.0,
+    h=600.0,
   )
   t.run_shown(100.0)
 
@@ -213,8 +213,8 @@ test "e2e_4_403_refusal_atomic_rollback_and_recovery_notice" {
 
   let t = ui::Tester::tree(
     fn(root : view::View) { mount_probe_tree(root, h.ctrl) },
-    width=800.0,
-    height=600.0,
+    w=800.0,
+    h=600.0,
   )
   t.run_shown(100.0)
 
@@ -266,8 +266,8 @@ test "e2e_5_native_ed25519_lock_and_decision_card_loop" {
 
   let t = ui::Tester::tree(
     fn(root : view::View) { mount_probe_tree(root, h.ctrl) },
-    width=800.0,
-    height=600.0,
+    w=800.0,
+    h=600.0,
   )
   t.run_shown(100.0)
   debug_assert(t.find("LOCK:Lock Unverified").is_some(), "lock starts unverified")
