@@ -85,6 +85,13 @@ let RESCUE_TOK_FINISH : Int = 4063
 let RESCUE_TOK_READ : Int = 4064
 let RESCUE_TOK_FRONT_WRITE : Int = 4065
 let RESCUE_TOK_FETCH : Int = 4066
+let V2_BYTES_TOK_CONNECT : Int = 4070
+let V2_BYTES_TOK_OPEN_BI : Int = 4071
+let V2_BYTES_TOK_WRITE : Int = 4072
+let V2_BYTES_TOK_FINISH : Int = 4073
+let V2_BYTES_TOK_READ : Int = 4074
+let V2_BYTES_TOK_FRONT_WRITE : Int = 4075
+let V2_BYTES_SLICE_BYTES : Int = 65536
 
 // Hardening caps for inbound mesh connections, streams, and outbound tell retries.
 // Shared stations (e.g. office hosts) maintain dozens of member devices plus multi-ALPN
@@ -586,6 +593,33 @@ pub struct PeerAuthInfo {
   pub alpn : String
   pub route : station_mesh::PeerRouteTarget
   pub env : station_mesh::PeerRequestEnvelope
+}
+
+pub enum PeerBytesSource {
+  InMemory(Bytes)
+  DiskFile(String, Int64)
+}
+
+struct ActiveV2BytesUpload {
+  id : Int64
+  peer : String
+  header : Bytes
+  source : PeerBytesSource
+  mut ro_file : Option[station_sys::ReadOnlyFile]
+  mut offset : Int64
+  mut header_sent : Bool
+  mut eof_sent : Bool
+  mut waiting_pace : Bool
+  mut next_send_ms : Int64
+  mut is_front : Bool
+  mut conn_id : Option[Int64]
+  mut stream_id : Option[Int64]
+  mut sock_id : Option[Int64]
+  mut reply_buf : Bytes
+  timeout_ms : Int64
+  mut deadline_ms : Int64
+  pace_wait_fn : (Int, Int64) -> Int64
+  on_done : (Result[base_codec::Json, String]) -> Unit
 }
 
 pub struct DaemonFileStreamPlan {
@@ -1302,6 +1336,7 @@ pub struct DaemonCtx {
   announce_mcp_port_fn : (Int) -> Bool
   enqueue_tell_fn : (String, String, base_codec::Json) -> Unit
   ask_peer_rpc_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
+  ask_peer_rpc_v2_bytes_fn : (String, String, base_codec::Json, PeerBytesSource, (Int, Int64) -> Int64, Int64, (Result[base_codec::Json, String]) -> Unit) -> Int64
   cancel_peer_rpc_fn : (Int64) -> Bool
   reply_peer_rpc_fn : (Int64, Bytes, Option[DaemonFileStreamPlan], Bool, Bool) -> Unit
   unpack_zstd_fn : (Int64, Bytes, Int, (Result[Bytes, String]) -> Unit) -> Unit
@@ -1565,6 +1600,21 @@ pub fn DaemonCtx::ask_peer_rpc_cancellable(
   timeout_ms : Int64 = 0L,
 ) -> Int64 {
   (self.ask_peer_rpc_fn)(peer, ws, request, on_done, timeout_ms)
+}
+
+/// Send an outbound peer RPC with a binary body over `PEER_BYTES_ALPN` (`stillfail/station/2`),
+/// streaming `source` in 64 KiB paced slices without buffering large files in RAM.
+pub fn DaemonCtx::ask_peer_rpc_v2_bytes(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  source : PeerBytesSource,
+  pace_wait_fn : (Int, Int64) -> Int64,
+  timeout_ms : Int64,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Int64 {
+  (self.ask_peer_rpc_v2_bytes_fn)(peer, ws, request, source, pace_wait_fn, timeout_ms, on_done)
 }
 
 /// Cancel an in-flight or queued peer RPC by `ask_id`, stopping mesh retries and suppressing callbacks.
@@ -2590,6 +2640,286 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       None => false
     }
   }
+
+  // Dedicated `PEER_BYTES_ALPN` (`stillfail/station/2`) streaming binary outbound RPC manager
+  // (used by `replica.put` to stream 64 KiB paced slices directly to Node/Pion keepers).
+  let v2_bytes_uploads : Map[Int64, ActiveV2BytesUpload] = Map::new()
+  let v2_bytes_by_front_stream : Map[Int64, Int64] = Map::new()
+  let v2_bytes_by_front_sock : Map[Int64, Int64] = Map::new()
+  let v2_bytes_seq : Array[Int64] = [1L]
+
+  let close_v2_bytes_upload = fn(uid : Int64, u : ActiveV2BytesUpload) -> Unit {
+    v2_bytes_uploads.remove(uid)
+    match u.ro_file {
+      Some(rf) => {
+        let _ = rf.close()
+        u.ro_file = None
+      }
+      None => ()
+    }
+    match u.sock_id {
+      Some(sk) => {
+        v2_bytes_by_front_sock.remove(sk)
+        front_streams.remove(sk)
+        let _ = mux_mesh.call_async_raw(
+          builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sk),
+          "tcp.close",
+          base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk))])),
+          None,
+        )
+        u.sock_id = None
+      }
+      None => ()
+    }
+    if u.is_front {
+      match u.stream_id {
+        Some(fsid) => {
+          v2_bytes_by_front_stream.remove(fsid)
+          u.stream_id = None
+        }
+        None => ()
+      }
+      match u.conn_id {
+        Some(cid) => {
+          let _ = front_send_ask("close", [("conn", base_codec::json_int64(cid))], "v2b_close", 0L)
+          u.conn_id = None
+        }
+        None => ()
+      }
+    } else {
+      match u.stream_id {
+        Some(sid) => {
+          call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+          u.stream_id = None
+        }
+        None => ()
+      }
+      match u.conn_id {
+        Some(cid) => {
+          call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, cid, mesh_door::direct_conn_close(cid, 0, "done"))
+          u.conn_id = None
+        }
+        None => ()
+      }
+    }
+  }
+
+  let finish_v2_bytes_err = fn(uid : Int64, msg : String) -> Unit {
+    match v2_bytes_uploads.get(uid) {
+      Some(u) => {
+        close_v2_bytes_upload(uid, u)
+        (u.on_done)(Err(msg))
+      }
+      None => ()
+    }
+  }
+
+  let finish_v2_bytes_reply = fn(uid : Int64, raw : Bytes) -> Unit {
+    match v2_bytes_uploads.get(uid) {
+      Some(u) => {
+        close_v2_bytes_upload(uid, u)
+        (u.on_done)(parse_peer_ask_reply(raw.to_string()))
+      }
+      None => ()
+    }
+  }
+
+  let pump_v2_bytes_write = fn(uid : Int64, u : ActiveV2BytesUpload, now_ms : Int64) -> Unit {
+    if u.eof_sent {
+      return
+    }
+    if u.waiting_pace && now_ms < u.next_send_ms {
+      return
+    }
+    u.waiting_pace = false
+    let chunk_res : Result[Bytes, String] = if !u.header_sent {
+      u.header_sent = true
+      Ok(u.header)
+    } else {
+      match u.source {
+        PeerBytesSource::InMemory(buf) => {
+          let off = u.offset.to_int()
+          if off >= buf.length() {
+            Ok(Bytes::new(0))
+          } else {
+            let end = if off + V2_BYTES_SLICE_BYTES < buf.length() { off + V2_BYTES_SLICE_BYTES } else { buf.length() }
+            u.offset = end.to_int64()
+            Ok(slice_bytes_local(buf, off, end))
+          }
+        }
+        PeerBytesSource::DiskFile(_, total_sz) => {
+          if u.offset >= total_sz {
+            Ok(Bytes::new(0))
+          } else {
+            match u.ro_file {
+              None => Err("v2 bytes file handle closed")
+              Some(rf) => {
+                let rem = total_sz - u.offset
+                let take = if rem > V2_BYTES_SLICE_BYTES.to_int64() { V2_BYTES_SLICE_BYTES.to_int64() } else { rem }
+                match rf.pread(u.offset, take) {
+                  Ok(b) => {
+                    u.offset = u.offset + b.length().to_int64()
+                    Ok(b)
+                  }
+                  Err(code) => Err("v2 bytes pread failed (code=" + code.to_string() + ")")
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    match chunk_res {
+      Err(e) => finish_v2_bytes_err(uid, e)
+      Ok(chunk) => {
+        if chunk.length() == 0 {
+          u.deadline_ms = now_ms + u.timeout_ms
+          u.eof_sent = true
+          if u.is_front {
+            match u.sock_id {
+              Some(sk) => {
+                let _ = mux_mesh.call_async_raw(
+                  builders_core::MuxToken::Tagged(0, V2_BYTES_TOK_FRONT_WRITE, uid),
+                  "tcp.write",
+                  base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk))])),
+                  Some(front_encode_end_frame()),
+                )
+              }
+              None => finish_v2_bytes_err(uid, "v2 bytes front socket missing")
+            }
+          } else {
+            match u.stream_id {
+              Some(sid) => call_envelope(mux_mesh, 0, V2_BYTES_TOK_FINISH, uid, mesh_door::direct_istream_finish(sid))
+              None => finish_v2_bytes_err(uid, "v2 bytes stream missing")
+            }
+          }
+        } else {
+          let wait_ms = (u.pace_wait_fn)(chunk.length(), now_ms)
+          // P1-1: Idle/no-progress timeout — renew deadline on every chunk written (plus any pace delay).
+          u.deadline_ms = now_ms + wait_ms + u.timeout_ms
+          if wait_ms > 0L {
+            u.next_send_ms = now_ms + wait_ms
+          }
+          if u.is_front {
+            match u.sock_id {
+              Some(sk) => {
+                let _ = mux_mesh.call_async_raw(
+                  builders_core::MuxToken::Tagged(0, V2_BYTES_TOK_FRONT_WRITE, uid),
+                  "tcp.write",
+                  base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk))])),
+                  Some(front_encode_frames(chunk)),
+                )
+              }
+              None => finish_v2_bytes_err(uid, "v2 bytes front socket missing")
+            }
+          } else {
+            match u.stream_id {
+              Some(sid) => call_envelope(mux_mesh, 0, V2_BYTES_TOK_WRITE, uid, mesh_door::direct_istream_write(sid, chunk))
+              None => finish_v2_bytes_err(uid, "v2 bytes stream missing")
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let ask_peer_rpc_v2_bytes_impl = fn(
+    peer : String,
+    ws : String,
+    request : base_codec::Json,
+    source : PeerBytesSource,
+    pace_wait_fn : (Int, Int64) -> Int64,
+    timeout_ms : Int64,
+    on_done : (Result[base_codec::Json, String]) -> Unit,
+  ) -> Int64 {
+    if peer.length() == 0 || peer == station_key.id {
+      on_done(Err("invalid peer station id"))
+      return 0L
+    }
+    let header = match build_v2_bytes_request_header(ws, request) {
+      Ok(h) => h
+      Err(e) => {
+        on_done(Err(e))
+        return 0L
+      }
+    }
+    let ro_opt : Option[station_sys::ReadOnlyFile] = match source {
+      PeerBytesSource::InMemory(_) => None
+      PeerBytesSource::DiskFile(path, _) => match station_sys::file_open_ro(path) {
+        Ok(rf) => Some(rf)
+        Err(code) => {
+          on_done(Err("v2 bytes open failed (code=" + code.to_string() + ")"))
+          return 0L
+        }
+      }
+    }
+    let uid = v2_bytes_seq[0]
+    v2_bytes_seq[0] = uid + 1L
+    let now_t = host_shim::now_ms()
+    let eff_timeout = if timeout_ms > 0L { timeout_ms } else { 60000L }
+    let is_front_mode = mesh_ep_id is None
+    let u = ActiveV2BytesUpload::{
+      id: uid,
+      peer: peer,
+      header: header,
+      source: source,
+      ro_file: ro_opt,
+      offset: 0L,
+      header_sent: false,
+      eof_sent: false,
+      waiting_pace: false,
+      next_send_ms: now_t,
+      is_front: is_front_mode,
+      conn_id: None,
+      stream_id: None,
+      sock_id: None,
+      reply_buf: Bytes::new(0),
+      timeout_ms: eff_timeout,
+      deadline_ms: now_t + eff_timeout,
+      pace_wait_fn: pace_wait_fn,
+      on_done: on_done,
+    }
+    v2_bytes_uploads.set(uid, u)
+    let ips = match peer_ips.get(peer) {
+      Some(list) => list
+      None => []
+    }
+    let dial_addr = current_peer_dial_addr(peer, if ws.length() > 0 { Some(ws) } else { None })
+    match mesh_ep_id {
+      Some(ep) => {
+        let _ = call_envelope_id(
+          mux_mesh,
+          0,
+          V2_BYTES_TOK_CONNECT,
+          uid,
+          mesh_door::direct_iroh_connect(
+            ep,
+            peer,
+            station_mesh::PEER_BYTES_ALPN,
+            [],
+            dial_addr.relays,
+            ips=ips,
+            disabled_relays=dial_addr.disabled_relays,
+          ),
+        )
+        uid
+      }
+      None => {
+        let req_id = front_send_ask(
+          "connect",
+          build_front_connect_args_with_alpn(peer, dial_addr.relays, dial_addr.disabled_relays, ips, station_mesh::PEER_BYTES_ALPN),
+          "v2b_connect",
+          uid,
+        )
+        if req_id > 0L {
+          uid
+        } else {
+          finish_v2_bytes_err(uid, "failed to send v2 bytes connect to mesh front")
+          0L
+        }
+      }
+    }
+  }
   let rescue_fetches : Map[Int64, (Int64, (Result[(Int, Bytes), String]) -> Unit)] = Map::new()
   let rescue_fetch_seq : Array[Int64] = [1L]
   let fetch_url_once_impl = fn(
@@ -3284,6 +3614,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     },
     enqueue_tell_fn: enqueue_tell,
     ask_peer_rpc_fn: ask_peer_rpc,
+    ask_peer_rpc_v2_bytes_fn: ask_peer_rpc_v2_bytes_impl,
     cancel_peer_rpc_fn: cancel_peer_rpc,
     reply_peer_rpc_fn: write_peer_reply_to_stream,
     unpack_zstd_fn: unpack_zstd_async,
@@ -4302,6 +4633,20 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         (hooks.on_tick)(ctx, now, wall)
 
         let expired_rescues = rescue_dials.sweep_expired(now)
+        let v2b_keys = v2_bytes_uploads.keys()
+        for vi in 0..<v2b_keys.length() {
+          let uid = v2b_keys[vi]
+          match v2_bytes_uploads.get(uid) {
+            Some(u) => {
+              if now >= u.deadline_ms {
+                finish_v2_bytes_err(uid, "peer v2 bytes RPC timed out")
+              } else if u.waiting_pace && now >= u.next_send_ms {
+                pump_v2_bytes_write(uid, u, now)
+              }
+            }
+            None => ()
+          }
+        }
         for ri in 0..<expired_rescues.length() {
           let (rd, rcl) = expired_rescues[ri]
           apply_rescue_dial_cleanup(rcl)
@@ -5950,6 +6295,53 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       }
                                       None => ()
                                     }
+                                  } else if k == "v2b_connect" && oid > 0L {
+                                    let fconn = match base_codec::json_get(ok_val, "conn") {
+                                      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                                      _ => -1L
+                                    }
+                                    match v2_bytes_uploads.get(oid) {
+                                      Some(u) => {
+                                        if fconn >= 0L {
+                                          u.conn_id = Some(fconn)
+                                          let _ = front_send_ask("openBi", [("conn", base_codec::json_int64(fconn))], "v2b_open", oid)
+                                        } else {
+                                          finish_v2_bytes_err(oid, "v2 bytes connect returned invalid connection")
+                                        }
+                                      }
+                                      None => {
+                                        if fconn >= 0L {
+                                          let _ = front_send_ask("close", [("conn", base_codec::json_int64(fconn))], "v2b_close", 0L)
+                                        }
+                                      }
+                                    }
+                                  } else if k == "v2b_open" && oid > 0L {
+                                    let fsid = match ok_val {
+                                      base_codec::Json::Num(n, _) => n.to_int64()
+                                      _ => match base_codec::json_get(ok_val, "stream") {
+                                        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                                        _ => -1L
+                                      }
+                                    }
+                                    match v2_bytes_uploads.get(oid) {
+                                      Some(u) => {
+                                        if fsid >= 0L {
+                                          u.stream_id = Some(fsid)
+                                          match front_early_out_socks.get(fsid) {
+                                            Some((early_sock, _)) => {
+                                              front_early_out_socks.remove(fsid)
+                                              u.sock_id = Some(early_sock)
+                                              v2_bytes_by_front_sock.set(early_sock, oid)
+                                              pump_v2_bytes_write(oid, u, host_shim::now_ms())
+                                            }
+                                            None => v2_bytes_by_front_stream.set(fsid, oid)
+                                          }
+                                        } else {
+                                          finish_v2_bytes_err(oid, "v2 bytes openBi returned invalid stream")
+                                        }
+                                      }
+                                      None => ()
+                                    }
                                   } else if k == "rescue_connect" && oid > 0L {
                                     let fconn = match base_codec::json_get(ok_val, "conn") {
                                       Some(base_codec::Json::Num(n, _)) => n.to_int64()
@@ -6095,6 +6487,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       }
                                       None => ()
                                     }
+                                  } else if k == "v2b_connect" && oid > 0L {
+                                    finish_v2_bytes_err(oid, "v2 bytes connect failed: " + msg)
+                                  } else if k == "v2b_open" && oid > 0L {
+                                    finish_v2_bytes_err(oid, "v2 bytes openBi failed: " + msg)
                                   } else if k == "rescue_connect" && oid > 0L {
                                     match rescue_dials.get(oid) {
                                       Some(rd) => rd.front_connect_req_id = 0L
@@ -6289,7 +6685,23 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                             }
                                           }
                                         }
-                                        None => front_early_out_socks.set(fs.stream_id, (sock_id, host_shim::now_ms()))
+                                        None => match v2_bytes_by_front_stream.get(fs.stream_id) {
+                                          Some(uid) => {
+                                            v2_bytes_by_front_stream.remove(fs.stream_id)
+                                            match v2_bytes_uploads.get(uid) {
+                                              Some(u) => {
+                                                u.sock_id = Some(sock_id)
+                                                v2_bytes_by_front_sock.set(sock_id, uid)
+                                                pump_v2_bytes_write(uid, u, host_shim::now_ms())
+                                              }
+                                              None => {
+                                                front_streams.remove(sock_id)
+                                                front_close_sock(sock_id)
+                                              }
+                                            }
+                                          }
+                                          None => front_early_out_socks.set(fs.stream_id, (sock_id, host_shim::now_ms()))
+                                        }
                                       }
                                     }
                                   }
@@ -6461,6 +6873,17 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                         finish_rescue_dial_err(rid, "rescue stream failed")
                                       } else {
                                         finish_rescue_dial_raw(rid, fs.payload_buf)
+                                      }
+                                      return
+                                    }
+                                    None => ()
+                                  }
+                                  match v2_bytes_by_front_sock.get(sock_id) {
+                                    Some(uid) => {
+                                      if stream_failed {
+                                        finish_v2_bytes_err(uid, "v2 bytes stream failed")
+                                      } else {
+                                        finish_v2_bytes_reply(uid, fs.payload_buf)
                                       }
                                       return
                                     }
@@ -6723,6 +7146,116 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                           }
                         }
                         Ok(_) => ()
+                      }
+                    } else if kind == V2_BYTES_TOK_CONNECT {
+                      let uid = tag
+                      let mut dial_cid = -1L
+                      let mut err_str = "v2 bytes connect failed"
+                      match builders_core::decode_shell_done(d) {
+                        Ok((Some(v), _)) => {
+                          dial_cid = match v {
+                            base_codec::Json::Num(n, _) => n.to_int64()
+                            _ => match base_codec::json_get(v, "id") {
+                              Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                              _ => -1L
+                            }
+                          }
+                        }
+                        Err(e) => err_str = "v2 bytes connect failed: " + e.message
+                        _ => ()
+                      }
+                      match v2_bytes_uploads.get(uid) {
+                        Some(u) => {
+                          if dial_cid >= 0L {
+                            u.conn_id = Some(dial_cid)
+                            call_envelope(mux_mesh, 0, V2_BYTES_TOK_OPEN_BI, uid, mesh_door::direct_conn_open_bi(dial_cid))
+                          } else {
+                            finish_v2_bytes_err(uid, err_str)
+                          }
+                        }
+                        None => if dial_cid >= 0L {
+                          call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, dial_cid, mesh_door::direct_conn_close(dial_cid, 0, "too late"))
+                        }
+                      }
+                    } else if kind == V2_BYTES_TOK_OPEN_BI {
+                      let uid = tag
+                      let mut sid = -1L
+                      let mut err_str = "v2 bytes openBi failed"
+                      match builders_core::decode_shell_done(d) {
+                        Ok((Some(v), _)) => {
+                          sid = match v {
+                            base_codec::Json::Num(n, _) => n.to_int64()
+                            _ => match base_codec::json_get(v, "id") {
+                              Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                              _ => -1L
+                            }
+                          }
+                        }
+                        Err(e) => err_str = "v2 bytes openBi failed: " + e.message
+                        _ => ()
+                      }
+                      match v2_bytes_uploads.get(uid) {
+                        Some(u) => {
+                          if sid >= 0L {
+                            u.stream_id = Some(sid)
+                            pump_v2_bytes_write(uid, u, host_shim::now_ms())
+                          } else {
+                            finish_v2_bytes_err(uid, err_str)
+                          }
+                        }
+                        None => if sid >= 0L {
+                          call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                        }
+                      }
+                    } else if kind == V2_BYTES_TOK_WRITE || kind == V2_BYTES_TOK_FRONT_WRITE {
+                      let uid = tag
+                      match v2_bytes_uploads.get(uid) {
+                        Some(u) => match builders_core::decode_shell_done(d) {
+                          Err(e) => finish_v2_bytes_err(uid, "v2 bytes write failed: " + e.message)
+                          Ok(_) => if !u.eof_sent {
+                            let now_t = host_shim::now_ms()
+                            if now_t < u.next_send_ms {
+                              u.waiting_pace = true
+                            } else {
+                              pump_v2_bytes_write(uid, u, now_t)
+                            }
+                          }
+                        }
+                        None => ()
+                      }
+                    } else if kind == V2_BYTES_TOK_FINISH {
+                      let uid = tag
+                      match v2_bytes_uploads.get(uid) {
+                        Some(u) => match builders_core::decode_shell_done(d) {
+                          Err(e) => finish_v2_bytes_err(uid, "v2 bytes finish failed: " + e.message)
+                          Ok(_) => match u.stream_id {
+                            Some(sid) => call_envelope(mux_mesh, 0, V2_BYTES_TOK_READ, uid, mesh_door::direct_istream_read(sid))
+                            None => finish_v2_bytes_err(uid, "v2 bytes stream missing after finish")
+                          }
+                        }
+                        None => ()
+                      }
+                    } else if kind == V2_BYTES_TOK_READ {
+                      let uid = tag
+                      match v2_bytes_uploads.get(uid) {
+                        Some(u) => match builders_core::decode_shell_done(d) {
+                          Ok((_, Some(chunk))) => {
+                            if chunk.length() == 0 {
+                              finish_v2_bytes_reply(uid, u.reply_buf)
+                            } else if u.reply_buf.length() + chunk.length() > mesh_wire::MAX_PEER_MESSAGE {
+                              finish_v2_bytes_err(uid, "v2 bytes reply exceeded max size")
+                            } else {
+                              u.reply_buf = concat_bytes_local(u.reply_buf, chunk)
+                              match u.stream_id {
+                                Some(sid) => call_envelope(mux_mesh, 0, V2_BYTES_TOK_READ, uid, mesh_door::direct_istream_read(sid))
+                                None => finish_v2_bytes_reply(uid, u.reply_buf)
+                              }
+                            }
+                          }
+                          Ok((_, None)) => finish_v2_bytes_reply(uid, u.reply_buf)
+                          Err(e) => finish_v2_bytes_err(uid, "v2 bytes read failed: " + e.message)
+                        }
+                        None => ()
                       }
                     } else if kind == RESCUE_TOK_CONNECT {
                       let did = tag
@@ -7236,6 +7769,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     close_peer_http_internal(shutdown_ph_ks[i], true)
   }
   let shutdown_rescues = rescue_dials.drain_all(host_shim::now_ms())
+  let shutdown_v2b = v2_bytes_uploads.keys()
+  for svi in 0..<shutdown_v2b.length() {
+    finish_v2_bytes_err(shutdown_v2b[svi], "station shutting down")
+  }
   for i in 0..<shutdown_rescues.length() {
     let (rd, rcl) = shutdown_rescues[i]
     apply_rescue_dial_cleanup(rcl)

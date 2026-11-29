@@ -2405,6 +2405,8 @@ struct WholeRuntimeState {
   copilot : CopilotDoorState
   core : station_whole::WholeCore
   replica : station_whole::ReplicaOsRuntime
+  replica_rpc : station_whole::ReplicaRpcState
+  replica_runner : ReplicaDaemonRunner
   devices : station_whole::DevicesOsRuntime
   terminals : station_whole::TerminalsOsRuntime
   logins : station_whole::LoginsOsRuntime
@@ -8141,6 +8143,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         if w17e4d_handle_role_done(ctx, st, kind, sid, d) {
           return
         }
+        if replica_daemon_handle_role_done(ctx, st, kind, sid, d) {
+          return
+        }
         // Async `GET /link-preview` stream.open completion (Wave 17D-3).
         if kind == LINK_PREVIEW_TOK_OPEN {
           match st.admin_streams.get(sid) {
@@ -10345,6 +10350,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         copilot: copilot_door,
         core: core,
         replica: replica,
+        replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),
+        replica_runner: ReplicaDaemonRunner::new(),
         devices: devices,
         terminals: terminals,
         logins: logins,
@@ -10428,6 +10435,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         w17e4d_reconcile_xshare_host(ctx, st_made, own_ws, host_st, target_ws)
       })
       w17e4d_follow_started_on_boot(ctx, st_made)
+      replica_daemon_wire_hooks(ctx, st_made)
       state_opt = Some(st_made)
       Ok(())
     },
@@ -10944,6 +10952,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             _ => ()
           }
 
+          if method.starts_with("replica.") {
+            handle_daemon_replica_rpc(ctx, st, sid, bin_opt, auth, v2_bytes, is_front)
+            return
+          }
+          if method.starts_with("retire.") {
+            handle_daemon_retire_rpc(ctx, st, sid, bin_opt, auth, v2_bytes, is_front)
+            return
+          }
           if method == "share.changed" {
             // The share protocol retains responsibility for accepting moves and updating profiles.
             // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
@@ -11445,6 +11461,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             )
             return StreamStartAction::Streaming
           }
+          match replica_daemon_on_stream_start(ctx, st, sid, auth) {
+            Some(act) => return act
+            None => ()
+          }
           if method == "sync.put" {
             return StreamStartAction::BufferBinary(station_jobs::DIRSYNC_PACKED_MAX + 65536)
           }
@@ -11495,9 +11515,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 Err(de) => Err(de.message)
               }
             }
-            None => match st.rig_put_streams.get(sid) {
-              Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk, hooks=whole_peer_os_dispatch_hooks())
-              None => Err("streaming upload state missing")
+            None => match replica_daemon_on_stream_chunk(st, sid, chunk) {
+              Some(r) => r
+              None => match st.rig_put_streams.get(sid) {
+                Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk, hooks=whole_peer_os_dispatch_hooks())
+                None => Err("streaming upload state missing")
+              }
             }
           }
         }
@@ -11529,6 +11552,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             }
             None => ()
           }
+          if replica_daemon_on_stream_end(ctx, st, sid, v2_bytes, is_front) {
+            return
+          }
           match st.rig_put_streams.get(sid) {
             Some((put_st, target_rel)) => {
               st.rig_put_streams.remove(sid)
@@ -11544,6 +11570,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           st.drive_rpc_puts.remove(sid)
+          replica_daemon_on_stream_abort(st, sid)
           match st.rig_put_streams.get(sid) {
             Some((put_st, _)) => {
               cleanup_whole_streaming_put(st.core.remote.fs, put_st, hooks=whole_peer_os_dispatch_hooks())
@@ -12186,6 +12213,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         Some(st) => {
           if route_whole_config_fs_event(st.core, ev_id, sev) {
             copilot_recheck_recipients(ctx, st)
+            replica_daemon_on_cloud_changed(st, host_shim::now_ms())
             return
           }
           if handle_peer_inbound_sys_event(ctx, st, ev_id, sev) {
@@ -12195,6 +12223,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             return
           }
           if w17e4d_handle_sys_event(ctx, st, ev_id, sev) {
+            return
+          }
+          if replica_daemon_handle_sys_event(ctx, st, ev_id, sev) {
             return
           }
           match sev {
@@ -12491,6 +12522,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), now, wall)
           let _ = st.managed_mcp.tick(now)
           w17e4d_tick(ctx, st, now)
+          replica_daemon_tick(ctx, st, now, wall)
           st.secret_runs.tick(st.mcp_srv, st.mcp_cb, ctx.mux_role, now, wall)
           let _ = st.core.agents.jobs.poll_followed(wall)
           if ctx.is_role_ready() && st.core.agents.config.mcp_port > 0 {
@@ -12655,6 +12687,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           copilot_recheck_recipients(ctx, st)
+          replica_daemon_on_cloud_changed(st, host_shim::now_ms())
           // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
           let now_s = w_s.to_double()
           let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
@@ -12948,6 +12981,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
 
           w17e4d_shutdown(ctx, st)
+          replica_daemon_shutdown(ctx, st)
           // Background jobs & web services outlive station restarts (`station/mb/src/reader/jobs.mbt:135`):
           // always detach handles without stopping or persisting `stopped` so the next station start adopts them.
           // Live runners detach on `SIGUSR2` handover and stop cleanly on full shutdown.

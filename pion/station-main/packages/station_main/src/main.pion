@@ -1352,6 +1352,18 @@ fn main(world : World) -> Unit {
     }
     return
   }
+  if argv.length() == 2 && argv[1] == "--smoke-replica-delete-sqlite" {
+    match station_whole::run_replica_delete_sqlite_selftest() {
+      Ok(_) => {
+        let _ = host_shim::write_stdout_line("{\"ok\":true,\"replica_delete_sqlite\":true}")
+      }
+      Err(e) => {
+        let _ = host_shim::write_stderr_line("smoke-replica-delete-sqlite: " + e)
+        host_shim::exit_process(1)
+      }
+    }
+    return
+  }
   if argv.length() == 2 && argv[1] == "--smoke-w17c3a-sqlite" {
     match station_whole::run_w17c3a_sqlite_selftest() {
       Ok(_) => match smoke_envelope_deferred_files_sqlite() {
@@ -1390,6 +1402,29 @@ fn main(world : World) -> Unit {
   }
   if argv.length() >= 2 && argv[1] == "--internal-replica-restore" {
     let rc = run_internal_replica_restore(argv)
+    if rc != 0 {
+      host_shim::exit_process(rc)
+    }
+    return
+  }
+  if argv.length() >= 2 && argv[1] == "--internal-replica-export" {
+    let mut db = ""
+    let mut i = 2
+    while i + 1 < argv.length() {
+      if argv[i] == "--db" {
+        db = argv[i + 1]
+        break
+      }
+      i = i + 1
+    }
+    let rc = builders_replica::run_replica_export(argv, db)
+    if rc != 0 {
+      host_shim::exit_process(rc)
+    }
+    return
+  }
+  if argv.length() >= 2 && argv[1] == "--internal-replica-chat" {
+    let rc = builders_replica::run_replica_chat(argv)
     if rc != 0 {
       host_shim::exit_process(rc)
     }
