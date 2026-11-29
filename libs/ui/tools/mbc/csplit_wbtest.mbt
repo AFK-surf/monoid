@@ -148,10 +148,14 @@ test "data and selected units share compile commands across optimization levels"
   assert_false(is_data(b"init.c"))
   assert_eq(c_setenv(env_name, b" \t "), 1)
   assert_false(is_light_unit(b"fixture_4.c"))
-  assert_eq(c_setenv(env_name, b"  demo_\tfixture_\n"), 1)
+  assert_eq(c_setenv(env_name, b"  demo_\tfixture_\tpkg_replay\n"), 1)
   assert_true(is_light_unit(b"demo_1.c"))
   assert_true(is_light_unit(b"fixture_4.c"))
+  assert_false(is_light_unit(b"demo.c"))
   assert_false(is_light_unit(b"other_fixture_4.c"))
+  assert_true(is_light_unit(b"pkg_replay.c"))
+  assert_true(is_light_unit(b"pkg_replay_0.c"))
+  assert_false(is_light_unit(b"pkg_replay2.c"))
 
   let c = prelude_src + "\n" + items_src
   let (files, _) = sp(c)
