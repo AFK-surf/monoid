@@ -1227,7 +1227,33 @@ fn pipes_a_stream_into_a_socket_in_frames() {
         piping.await.unwrap().unwrap();
         assert!(!socket_close.is_closed(), "istream.pipe ownership transfer must not trigger SocketClose");
 
-        // the socket ending without its end resets the stream; the other end's reset is said as what failed it
+        // the other end's reset is said as what failed it
+        let stream = inner.run("conn.openBi", json!({ "id": id }), None).await.unwrap().json["id"].as_u64().unwrap();
+        let (ours, node) = tokio::net::UnixStream::pair().unwrap();
+        let (read, write) = ours.into_split();
+        let socket = inner.keep(Handle::tcp(read, write));
+        let piping = {
+            let inner = inner.clone();
+            tokio::spawn(async move { inner.run("istream.pipe", json!({ "id": stream, "to": socket }), None).await })
+        };
+        let (mut node_read, mut node_write) = node.into_split();
+        node_write.write_all(&[0, 0, 0, 1, 7]).await.unwrap();
+        let (mut send, mut recv) = theirs.accept_bi().await.unwrap();
+        let mut one = [0u8; 1];
+        recv.read_exact(&mut one).await.unwrap();
+        send.reset(5u32.into()).unwrap();
+        let mut head = [0u8; 8];
+        node_read.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head[..4], &PIPE_FAILED.to_be_bytes());
+        let mut words = vec![0u8; u32::from_be_bytes(head[4..8].try_into().unwrap()) as usize];
+        node_read.read_exact(&mut words).await.unwrap();
+        assert!(String::from_utf8_lossy(&words).contains('5'), "{}", String::from_utf8_lossy(&words));
+        node_write.write_all(&PIPE_END.to_be_bytes()).await.unwrap();
+        assert_eq!(recv.read_to_end(1024).await.unwrap(), Vec::<u8>::new());
+        piping.await.unwrap().unwrap();
+
+        // the socket ending without its end (its program gone) resets the stream and stops the other end's sending,
+        // though nothing more comes on it, and the socket is told its end
         let stream = inner.run("conn.openBi", json!({ "id": id }), None).await.unwrap().json["id"].as_u64().unwrap();
         let (ours, node) = tokio::net::UnixStream::pair().unwrap();
         let (read, write) = ours.into_split();
@@ -1243,11 +1269,10 @@ fn pipes_a_stream_into_a_socket_in_frames() {
         recv.read_exact(&mut one).await.unwrap();
         drop(node_write);
         assert!(recv.read_to_end(1024).await.is_err());
-        send.reset(5u32.into()).unwrap();
+        assert!(matches!(send.stopped().await, Ok(Some(_))));
         let mut got = Vec::new();
         node_read.read_to_end(&mut got).await.unwrap();
-        assert_eq!(&got[..4], &PIPE_FAILED.to_be_bytes());
-        assert!(String::from_utf8_lossy(&got[8..]).contains('5'), "{}", String::from_utf8_lossy(&got[8..]));
+        assert!(got.is_empty(), "{got:?}");
         piping.await.unwrap().unwrap();
     });
 }
