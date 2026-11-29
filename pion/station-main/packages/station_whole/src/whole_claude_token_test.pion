@@ -1,0 +1,359 @@
+// Claude `setup-token` sign-in: token form, check outcomes, route refusals, the login kept on disk, the allowance not
+// told and not reset.
+
+import "base_codec"
+import "station_api"
+import "station_jobs"
+import "station_ops"
+
+let CT_TOKEN : String = "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz_0123-ABCD"
+
+fn assert_true(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("assertion failed: " + msg)
+  }
+}
+
+fn assert_str_eq(a : String, b : String) -> Unit {
+  if a != b {
+    panic("expected " + b + " got " + a)
+  }
+}
+
+fn ct_s(o : Option[String]) -> String {
+  match o {
+    Some(s) => s
+    None => panic("expected Some")
+  }
+}
+
+fn ct_j(o : Option[base_codec::Json]) -> base_codec::Json {
+  match o {
+    Some(s) => s
+    None => panic("expected Some")
+  }
+}
+
+fn ct_lang() -> station_ops::Lang {
+  station_ops::Lang::En
+}
+
+fn ct_viewer(role : String) -> station_api::Viewer {
+  make_test_viewer("u@example.com", "u-1", "ws-main", true, role)
+}
+
+fn ct_entry(extra : String) -> base_codec::Json {
+  let txt = "{\"id\":\"p1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\"" + extra + "}"
+  match base_codec::json_parse(txt) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad fixture " + e)
+  }
+}
+
+fn ct_body(t : String) -> base_codec::Json {
+  base_codec::json_obj([("token", base_codec::json_str(t))])
+}
+
+fn ct_port(files : station_jobs::FsPort, locks : Array[String]) -> ClaudeTokenPort {
+  ClaudeTokenPort::{
+    fs: files,
+    write_private: fn(p : String, b : Bytes) -> Bool { (files.write_file_mode)(p, b, 384, false) },
+    lock: fn(p : String) -> Bool {
+      if locks.contains(p) {
+        return false
+      }
+      locks.push(p)
+      true
+    },
+    unlock: fn(p : String) -> Unit {
+      let kept : Array[String] = []
+      for i in 0..<locks.length() {
+        if locks[i] != p {
+          kept.push(locks[i])
+        }
+      }
+      locks.clear()
+      for i in 0..<kept.length() {
+        locks.push(kept[i])
+      }
+    },
+  }
+}
+
+test "claude token: form is sk-ant-oat with 16+ tail characters, whitespace of a wrapped terminal removed" {
+  assert_str_eq(ct_s(claude_token_of(CT_TOKEN)), CT_TOKEN)
+  assert_str_eq(ct_s(claude_token_of("  sk-ant-oat01-abcdefghijkl\n  mnopqrstuvwx \r\n")), "sk-ant-oat01-abcdefghijklmnopqrstuvwx")
+  assert_str_eq(ct_s(claude_token_of("sk-ant-oat-abcdefghijklmnop")), "sk-ant-oat-abcdefghijklmnop")
+  assert_true(claude_token_of("sk-ant-oat01-short").is_none(), "tail under 16")
+  assert_true(claude_token_of("sk-ant-api03-abcdefghijklmnopqrstuvwxyz").is_none(), "API key is not a token")
+  assert_true(claude_token_of("sk-ant-oat01-abcdefghijklmnop!xyz").is_none(), "foreign character")
+  assert_true(claude_token_of("").is_none(), "empty")
+}
+
+test "claude token: Anthropic's answer 200 ok, 401/403 refused 400, 5xx or none unchecked 502" {
+  assert_true(claude_token_check_outcome(Some(200), ct_lang()) is Ok(_), "200 ok")
+  for st in [401, 403] {
+    match claude_token_check_outcome(Some(st), ct_lang()) {
+      Err(e) => assert_true(e.status == 400 && e.message.contains(st.to_string()), "refused " + st.to_string())
+      Ok(_) => panic("refused token accepted")
+    }
+  }
+  for st in [Some(500), Some(429), Some(404), None] {
+    match claude_token_check_outcome(st, ct_lang()) {
+      Err(e) => assert_true(e.status == 502, "unchecked is 502")
+      Ok(_) => panic("unchecked token accepted")
+    }
+  }
+}
+
+test "claude token: creds text has no refreshToken, scopes user:inference and expiresAt a year on" {
+  let now = 1700000000000L
+  let j = match base_codec::json_parse(claude_token_creds_text(CT_TOKEN, now)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let oa = ct_j(base_codec::json_get(j, "claudeAiOauth"))
+  assert_true(base_codec::json_get(oa, "refreshToken").is_none(), "no refresh token")
+  assert_str_eq(base_codec::json_stringify(ct_j(base_codec::json_get(oa, "scopes"))), "[\"user:inference\"]")
+  assert_str_eq(base_codec::json_stringify(ct_j(base_codec::json_get(oa, "expiresAt"))), (now + 365L * 86400000L).to_string())
+  assert_str_eq(base_codec::json_stringify(ct_j(base_codec::json_get(oa, "accessToken"))), "\"" + CT_TOKEN + "\"")
+  assert_true(claude_token_login(oa), "it is a token login")
+  assert_true(!claude_token_login(match base_codec::json_parse("{\"refreshToken\":\"r\",\"scopes\":[\"user:inference\"]}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }), "refresh token: sign-in")
+  assert_true(!claude_token_login(match base_codec::json_parse("{\"scopes\":[\"user:inference\",\"user:profile\"]}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }), "profile scope: sign-in")
+  assert_true(!claude_token_login(match base_codec::json_parse("{\"accessToken\":\"a\"}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }), "no scopes array: not a token")
+  assert_true(claude_token_login(match base_codec::json_parse("{\"refreshToken\":\"\",\"scopes\":[]}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }), "empty refresh token still a token")
+}
+
+test "claude token: routes refuse read-only 403, unknown 404, non-Claude 400, machine 400, borrowed 409, bad token 400" {
+  let member = ct_viewer("member")
+  let ro = ct_viewer("viewer")
+  assert_true(claude_token_precheck_new(ro, ct_body(CT_TOKEN), ct_lang()) is Err(_), "read-only new")
+  match claude_token_precheck_new(member, ct_body(CT_TOKEN), ct_lang()) {
+    Ok(t) => assert_str_eq(t, CT_TOKEN)
+    Err(e) => panic("member (no manages_station) must be let in: " + e.message)
+  }
+  match claude_token_precheck_new(member, ct_body("sk-ant-api03-xxxxxxxxxxxxxxxxxxxx"), ct_lang()) {
+    Err(e) => assert_true(e.status == 400, "not a token 400")
+    Ok(_) => panic("api key taken")
+  }
+  let status = fn(r : Result[String, station_api::ApiError]) -> Int {
+    match r { Ok(_) => 200, Err(e) => e.status }
+  }
+  assert_true(status(claude_token_precheck_give(ro, Some(ct_entry("")), "p1", ct_body(CT_TOKEN), ct_lang())) == 403, "read-only give")
+  assert_true(status(claude_token_precheck_give(member, None, "p1", ct_body(CT_TOKEN), ct_lang())) == 404, "unknown")
+  assert_true(status(claude_token_precheck_give(member, Some(ct_entry("")), "p1", ct_body(CT_TOKEN), ct_lang())) == 200, "member give")
+  assert_true(status(claude_token_precheck_give(member, Some(ct_entry(",\"machine\":true")), "p1", ct_body(CT_TOKEN), ct_lang())) == 400, "machine")
+  assert_true(status(claude_token_precheck_give(member, Some(ct_entry(",\"share\":{\"borrowed\":true}")), "p1", ct_body(CT_TOKEN), ct_lang())) == 409, "borrowed")
+  let codex = match base_codec::json_parse("{\"id\":\"p1\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }
+  assert_true(status(claude_token_precheck_give(member, Some(codex), "p1", ct_body(CT_TOKEN), ct_lang())) == 400, "non-claude")
+  let keyed = match base_codec::json_parse("{\"id\":\"p1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\"}}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }
+  assert_true(status(claude_token_precheck_give(member, Some(keyed), "p1", ct_body(CT_TOKEN), ct_lang())) == 400, "non-subscription")
+  assert_true(status(claude_token_precheck_give(member, Some(ct_entry("")), "p1", ct_body("nope"), ct_lang())) == 400, "bad token")
+}
+
+test "claude token: admin ops answer the refusals before any network (member passes, then honest 501 unhooked)" {
+  let (_, _, api, _, mem_fs, _) = make_mem_whole_api_fixture()
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-own\",\"env\":{}}," +
+  "{\"id\":\"p-bor\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-bor\",\"env\":{},\"share\":{\"borrowed\":true,\"host\":\"s-o\",\"workspaces\":[\"ws-main\"]}}," +
+  "{\"id\":\"p-mach\",\"runtime\":\"claude\",\"machine\":true,\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-mach\",\"env\":{}}," +
+  "{\"id\":\"p-cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-cx\",\"env\":{}}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", cfg, 384)
+  let member = ct_viewer("member")
+  let ro = ct_viewer("viewer")
+  let call = fn(op : String, v : station_api::Viewer, ps : Array[String]) -> Int {
+    match (api.admin.host.call)(op, make_test_api_req_as("POST", "/x", v), ps, ct_body(CT_TOKEN)) {
+      Ok(_) => 200
+      Err(e) => e.status
+    }
+  }
+  assert_true(call("accounts.profiles.claudeToken", ro, []) == 403, "ro new")
+  assert_true(call("accounts.profiles.claudeToken", member, []) == 501, "member new reaches the daemon")
+  assert_true(call("accounts.profiles.login-token", ro, ["p-own"]) == 403, "ro give")
+  assert_true(call("accounts.profiles.login-token", member, ["p-own"]) == 501, "member give reaches the daemon")
+  assert_true(call("accounts.profiles.login-token", member, ["p-bor"]) == 409, "borrowed")
+  assert_true(call("accounts.profiles.login-token", member, ["p-mach"]) == 400, "machine")
+  assert_true(call("accounts.profiles.login-token", member, ["p-cx"]) == 400, "codex")
+  assert_true(call("accounts.profiles.login-token", member, ["nope"]) == 404, "unknown")
+}
+
+test "claude token: kept as .credentials.json under both locks, oauthAccount dropped, locks released; lock held refuses" {
+  let files = mem_job_fs_port(fn() -> Int64 { 1700000000000L })
+  let _ = (files.write_file)("/d/homes/p1/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"old@x\"},\"keep\":1}")
+  let _ = (files.write_file)("/d/homes/p1/claude.json", "{\"keep\":2}")
+  let locks : Array[String] = []
+  match give_claude_token(ct_port(files, locks), "/d/homes/p1", CT_TOKEN, 1700000000000L, "/", ct_lang()) {
+    Ok(_) => ()
+    Err(e) => panic("give failed: " + e.message)
+  }
+  assert_true(locks.length() == 0, "locks released")
+  let creds = ct_s((files.read_file)("/d/homes/p1/.credentials.json"))
+  assert_str_eq(creds, claude_token_creds_text(CT_TOKEN, 1700000000000L))
+  assert_true(claude_token_login_text(creds), "reads back as a token login")
+  let cj = ct_s((files.read_file)("/d/homes/p1/.claude.json"))
+  assert_true(!cj.contains("oauthAccount") && cj.contains("\"keep\":1"), "oauthAccount dropped, rest kept")
+  assert_true(ct_s((files.read_file)("/d/homes/p1/claude.json")).contains("\"keep\":2"), "file without account untouched")
+  // a lock held by another: nothing written, 500
+  let files2 = mem_job_fs_port(fn() -> Int64 { 1700000000000L })
+  let held : Array[String] = ["/d/homes/p2/.oauth_refresh.lock"]
+  match give_claude_token(ct_port(files2, held), "/d/homes/p2", CT_TOKEN, 1L, "/", ct_lang()) {
+    Err(e) => assert_true(e.status == 500, "saveFailed 500")
+    Ok(_) => panic("written under a held lock")
+  }
+  assert_true((files2.read_file)("/d/homes/p2/.credentials.json").is_none(), "nothing written")
+}
+
+test "claude token: allowance not told (403 oauth_scope_insufficient) and not reset (409) for a local token login" {
+  assert_true(claude_usage_scope_insufficient(403, "{\"error\":{\"type\":\"permission_error\",\"message\":\"oauth_scope_insufficient\"}}"), "403 with scope text")
+  assert_true(!claude_usage_scope_insufficient(403, "{\"error\":\"revoked\"}"), "other 403 stays a refusal")
+  assert_true(!claude_usage_scope_insufficient(401, "oauth_scope_insufficient"), "401 stays")
+  let creds = claude_token_creds_text(CT_TOKEN, 1L)
+  match claude_token_no_reset(ct_entry(""), Some(creds), ct_lang()) {
+    Some(e) => assert_true(e.status == 409, "reset refused 409")
+    None => panic("token login reset must be refused")
+  }
+  assert_true(claude_token_no_reset(ct_entry(",\"machine\":true"), Some(creds), ct_lang()).is_none(), "machine not refused here")
+  assert_true(claude_token_no_reset(ct_entry(",\"share\":{\"borrowed\":true}"), Some(creds), ct_lang()).is_none(), "borrowed not refused here")
+  assert_true(claude_token_no_reset(ct_entry(""), Some("{\"claudeAiOauth\":{\"accessToken\":\"a\",\"refreshToken\":\"r\",\"scopes\":[\"user:profile\"]}}"), ct_lang()).is_none(), "a sign-in resets")
+  assert_true(claude_token_no_reset(ct_entry(""), None, ct_lang()).is_none(), "no creds")
+}
+
+let CT_RATE_SAMPLE : String = "{\"status\":\"allowed\",\"resetsAt\":1795960200,\"rateLimitType\":\"five_hour\",\"overageStatus\":\"rejected\",\"overageDisabledReason\":\"org_level_disabled\",\"isUsingOverage\":false,\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.08,\"resetsAt\":1795960200,\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.17,\"resetsAt\":1796313600,\"status\":\"allowed\"}}}"
+
+fn ct_json(txt : String) -> base_codec::Json {
+  match base_codec::json_parse(txt) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad fixture " + e)
+  }
+}
+
+fn ct_told(info : String, before : Option[base_codec::Json]) -> String {
+  match claude_rate_limit_quota(ct_json(info), before, 7L) {
+    Some(q) => base_codec::json_stringify(q)
+    None => panic("expected a quota told")
+  }
+}
+
+test "claude rate limit: the sample tells 5 小时 8% and 每周 17%, resets in ms, extra usage off, read now; a turn's seen now" {
+  assert_str_eq(
+    ct_told(CT_RATE_SAMPLE, None),
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":8,\"resetsAt\":1795960200000,\"minutes\":300},{\"label\":\"每周\",\"usedPercent\":17,\"resetsAt\":1796313600000,\"minutes\":10080}],\"detail\":null,\"checkedAt\":7,\"extraUsage\":false}",
+  )
+  match claude_rate_limit_kept(ct_json(CT_RATE_SAMPLE), None, true, 7L) {
+    Some(q) => assert_true(base_codec::json_stringify(q).contains("\"checkedAt\":7,\"seenAt\":7,\"extraUsage\":false"), "a turn's: seen in a chat")
+    None => panic("told")
+  }
+}
+
+test "claude rate limit: one window told replaces its own and keeps the others as told before, in the table's order" {
+  let before = ct_json(ct_told(CT_RATE_SAMPLE, None))
+  let one = "{\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.5,\"resetsAt\":1795990000}}}"
+  assert_str_eq(
+    ct_told(one, Some(before)),
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":50,\"resetsAt\":1795990000000,\"minutes\":300},{\"label\":\"每周\",\"usedPercent\":17,\"resetsAt\":1796313600000,\"minutes\":10080}],\"detail\":null,\"checkedAt\":7,\"extraUsage\":false}",
+  )
+  // (a week told alone, over a quota with no 5 小时: still before it in the table)
+  let week = "{\"unifiedWindows\":{\"seven_day_opus\":{\"utilization\":0.3},\"seven_day\":{\"utilization\":0.2}}}"
+  let first = ct_json(ct_told(week, None))
+  let five = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.01}}}"
+  assert_str_eq(
+    ct_told(five, Some(first)),
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":1,\"resetsAt\":null,\"minutes\":300},{\"label\":\"每周\",\"usedPercent\":20,\"resetsAt\":null,\"minutes\":10080},{\"label\":\"每周 · Opus\",\"usedPercent\":30,\"resetsAt\":null,\"minutes\":10080}],\"detail\":null,\"checkedAt\":7}",
+  )
+  // Not an ok quota before: nothing kept from it.
+  let unsupported = make_quota_json("unsupported", [], None, 1L)
+  assert_true(!ct_told(five, Some(unsupported)).contains("每周"), "nothing kept from a quota not ok")
+}
+
+test "claude rate limit: told over any ok quota told before, not seen in a chat, nothing of a model's scope kept" {
+  // (a login's that reads /api/oauth/usage is never given it: `ClaudeTokenQuotas::reading`)
+  let before = ct_json(
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":8,\"resetsAt\":null,\"minutes\":300},{\"label\":\"每周\",\"usedPercent\":17,\"resetsAt\":null,\"minutes\":10080},{\"label\":\"每周 · Opus\",\"usedPercent\":40,\"resetsAt\":null,\"minutes\":10080}],\"scoped\":[{\"label\":\"每周 · Fable\",\"usedPercent\":5,\"resetsAt\":null,\"scope\":\"Fable\"}],\"detail\":null,\"checkedAt\":1,\"extraUsage\":true,\"seenAt\":1}",
+  )
+  assert_str_eq(
+    ct_told("{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\",\"utilization\":0.2}", Some(before)),
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":20,\"resetsAt\":null,\"minutes\":300},{\"label\":\"每周\",\"usedPercent\":17,\"resetsAt\":null,\"minutes\":10080},{\"label\":\"每周 · Opus\",\"usedPercent\":40,\"resetsAt\":null,\"minutes\":10080}],\"detail\":null,\"checkedAt\":7,\"extraUsage\":true}",
+  )
+}
+
+test "claude rate limit: utilization clamped to 0..100 and rounded half away from zero" {
+  assert_true(ct_told("{\"unifiedWindows\":{\"five_hour\":{\"utilization\":1.7}}}", None).contains("\"usedPercent\":100"), "over 1 is 100")
+  assert_true(ct_told("{\"unifiedWindows\":{\"five_hour\":{\"utilization\":-0.2}}}", None).contains("\"usedPercent\":0"), "below 0 is 0")
+  assert_true(ct_told("{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.125}}}", None).contains("\"usedPercent\":13"), "12.5 is 13")
+  assert_true(ct_told("{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.5,\"resetsAt\":1795960200123}}}", None).contains("\"resetsAt\":1795960200123"), "ms kept as ms")
+}
+
+test "claude rate limit: an older Claude Code's top-level window, a rejected one used up, extra usage said or kept" {
+  let old = "{\"status\":\"allowed\",\"rateLimitType\":\"seven_day\",\"utilization\":0.42,\"resetsAt\":1796313600}"
+  assert_str_eq(
+    ct_told(old, None),
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":42,\"resetsAt\":1796313600000,\"minutes\":10080}],\"detail\":null,\"checkedAt\":7}",
+  )
+  // The named window refused: 100, though its fraction said less; one rejected with no fraction is 100 too.
+  let refused = "{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.3,\"resetsAt\":1795960200},\"seven_day\":{\"utilization\":0.1}}}"
+  let r = ct_told(refused, None)
+  assert_true(r.contains("{\"label\":\"5 小时\",\"usedPercent\":100,\"resetsAt\":1795960200000,\"minutes\":300}"), "named window refused is 100: " + r)
+  assert_true(r.contains("{\"label\":\"每周\",\"usedPercent\":10,"), "the other window as told")
+  assert_true(ct_told("{\"unifiedWindows\":{\"seven_day\":{\"status\":\"rejected\"}}}", None).contains("\"usedPercent\":100"), "a window rejected is used up")
+  assert_true(ct_told("{\"isUsingOverage\":true,\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.1}}}", None).contains("\"extraUsage\":true"), "in use")
+  assert_true(ct_told("{\"overageStatus\":\"allowed_warning\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.1}}}", None).contains("\"extraUsage\":true"), "allowed")
+  let on = ct_json(ct_told("{\"overageStatus\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.1}}}", None))
+  assert_true(ct_told("{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.2}}}", Some(on)).contains("\"extraUsage\":true"), "kept from before")
+}
+
+test "claude rate limit: nothing told where no window can be read" {
+  let none = [
+    "null", "[]", "\"x\"", "{}", "{\"status\":\"allowed\"}",
+    "{\"unifiedWindows\":{\"overall\":{\"utilization\":0.5},\"__proto__\":{\"utilization\":0.5},\"constructor\":{\"utilization\":0.5}}}",
+    "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":\"0.5\"}}}",
+    "{\"unifiedWindows\":{\"five_hour\":[0.5]}}",
+    "{\"unifiedWindows\":[{\"utilization\":0.5}]}",
+    "{\"rateLimitType\":\"overall\",\"utilization\":0.5}",
+    "{\"rateLimitType\":\"five_hour\"}",
+  ]
+  for i in 0..<none.length() {
+    assert_true(claude_rate_limit_quota(ct_json(none[i]), None, 7L).is_none(), "nothing told by " + none[i])
+  }
+}
+
+test "claude rate limit: only a local token login's turns tell; OAuth, borrowed, machine, other kinds untouched" {
+  let token = claude_token_creds_text(CT_TOKEN, 1L)
+  let oauth = "{\"claudeAiOauth\":{\"accessToken\":\"a\",\"refreshToken\":\"r\",\"scopes\":[\"user:inference\",\"user:profile\"]}}"
+  let creds = fn(t : String) -> () -> Option[String] { fn() -> Option[String] { Some(t) } }
+  let unread = fn() -> Option[String] { panic("credentials read for a profile that cannot be told") }
+  assert_true(claude_rate_limit_told_here(ct_entry(""), creds(token)), "token login told")
+  assert_true(!claude_rate_limit_told_here(ct_entry(""), creds(oauth)), "OAuth login asked as ever")
+  assert_true(!claude_rate_limit_told_here(ct_entry(""), fn() -> Option[String] { None }), "no credentials")
+  assert_true(!claude_rate_limit_told_here(ct_entry(",\"share\":{\"borrowed\":true}"), unread), "borrowed: its host's")
+  assert_true(!claude_rate_limit_told_here(ct_entry(",\"machine\":true"), unread), "machine")
+  assert_true(!claude_rate_limit_told_here(ct_entry(",\"enabled\":false"), unread), "disabled")
+  let key = ct_json("{\"id\":\"p1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"k\"}}")
+  assert_true(!claude_rate_limit_told_here(key, unread), "API key")
+  let codex = ct_json("{\"id\":\"p1\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")
+  assert_true(!claude_rate_limit_told_here(codex, unread), "other runtime")
+}
+
+test "claude rate limit: kept over a told quota of the same login, never over a restricted one; a read leaves it standing" {
+  let one = ct_json("{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.5}}}")
+  let told = ct_json(ct_told(CT_RATE_SAMPLE, None))
+  match claude_rate_limit_kept(one, Some(told), true, 9L) {
+    Some(q) => assert_true(base_codec::json_stringify(q).contains("每周"), "same login: week kept")
+    None => panic("told")
+  }
+  match claude_rate_limit_kept(one, Some(told), false, 9L) {
+    Some(q) => assert_true(!base_codec::json_stringify(q).contains("每周"), "not told of this login: nothing kept")
+    None => panic("told")
+  }
+  let restricted = ct_json("{\"state\":\"blocked\",\"windows\":[],\"detail\":\"x\",\"checkedAt\":1,\"restricted\":true}")
+  assert_true(claude_rate_limit_kept(one, Some(restricted), false, 9L).is_none(), "restricted stays")
+  let q = ClaudeTokenQuotas::new()
+  assert_true(q.reading("p1", 0L, Some(told)).is_some(), "told before a restart stands (generation 0)")
+  assert_true(q.reading("p1", 1L, Some(told)).is_none(), "signed in anew since the restart")
+  q.told("p1", 3L)
+  assert_true(q.reading("p1", 3L, Some(told)).is_some(), "told of the current login stands")
+  assert_true(q.reading("p1", 4L, Some(told)).is_none(), "signed in anew: not told again")
+  let read = ct_json("{\"state\":\"ok\",\"windows\":[],\"detail\":null,\"checkedAt\":1}")
+  assert_true(q.reading("p1", 3L, Some(read)).is_some(), "an ok quota of this login stands, seen in a chat or not")
+  assert_true(q.reading("p1", 3L, Some(make_quota_json("unsupported", [], None, 1L))).is_none(), "not ok")
+  assert_true(q.reading("p1", 3L, None).is_none(), "none")
+}

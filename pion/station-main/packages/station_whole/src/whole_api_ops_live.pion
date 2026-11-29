@@ -1224,6 +1224,31 @@ pub fn dispatch_live_accounts_op(
     }
   }
 
+  // 10. `accounts.profiles.claudeToken` (`POST /profiles/claude-token`) and `accounts.profiles.login-token`
+  // (`POST /profiles/:id/login-token`): any member who is not read-only. The check against Anthropic and the write run
+  // in the daemon's non-blocking interceptor (`try_intercept_async_admin_op`); here only what needs no network is
+  // answered, and an unhooked fixture gets the honest 501 as `createKeyed` does.
+  if op == "accounts.profiles.claudeToken" {
+    match claude_token_precheck_new(req.viewer, body, ops_lang) {
+      Ok(_) => return Some(Err(err_not_implemented(op)))
+      Err(e) => return Some(Err(e))
+    }
+  }
+  if op == "accounts.profiles.login-token" && params.length() >= 1 {
+    let id = params[0]
+    let cur = read_profiles_array(read_config_raw(cfg_opt))
+    let idx = find_profile_index(cur, id)
+    let entry : Option[base_codec::Json] = if idx >= 0 && live_profile_allowed_in_ws(cur[idx], req.viewer.workspace, live_viewer_home_ws(req.viewer)) {
+      Some(cur[idx])
+    } else {
+      None
+    }
+    match claude_token_precheck_give(req.viewer, entry, id, body, ops_lang) {
+      Ok(_) => return Some(Err(err_not_implemented(op)))
+      Err(e) => return Some(Err(e))
+    }
+  }
+
   // `accounts.profiles.login-browser` remains honest 501.
   None
 }

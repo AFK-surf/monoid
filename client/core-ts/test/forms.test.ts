@@ -206,6 +206,10 @@ test("a_vendor_with_a_plan_and_a_key_asks_which_and_one_with_a_key_goes_straight
   let view = flows.value(topic);
   assert.deepEqual([view.step, view.title], ["method", "连接 Anthropic"]);
   assert.equal(view.choices[0].title, "订阅 · Claude");
+  assert.equal(view.choices[0].hint, "Claude Pro / Max，用于运行 Claude Code。在浏览器中登录一次。");
+  s.set(overview, { ok: { claudeTokenSignIn: true, apiProviders: [{ id: "openai" }, { id: "deepseek" }, { id: "azure-openai" }, { id: "custom" }] } });
+  view = flows.value(topic);
+  assert.equal(view.choices[0].hint, "Claude Pro / Max，用于运行 Claude Code。可在浏览器中登录，或粘贴 claude setup-token 令牌。");
   flows.change(topic, 1, "edit", { method: "key" });
   view = flows.value(topic);
   assert.deepEqual([view.step, view.usesLine], ["connect", "添加后可用于：Claude Code"]);

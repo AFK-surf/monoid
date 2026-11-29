@@ -609,6 +609,9 @@ fn Agents::heard(self : Agents, h : Hosted, lines : Array[(Bytes, Int64)]) -> Un
     if renew_asked(frame) is Some(id) {
       events.push(Obj([("type", Str("renew")), ("requestId", Str(id))]))
     }
+    if rate_limit_told(frame) is Some(info) {
+      events.push(Obj([("type", Str("rateLimit")), ("info", info)]))
+    }
     @claude.on_frame(
       frame,
       h.turn,
@@ -815,6 +818,17 @@ fn merge_into(out : Array[@jsjson.JValue], events : Array[@jsjson.JValue]) -> Un
       }
     }
     out.push(e)
+  }
+}
+
+///|
+/// What a frame tells of the account's allowance (`rate_limit_event`): its `rate_limit_info` as it is, read by the
+/// session's owner (claude.ts `took`, accounts quota.ts `claudeRateLimitQuota`).
+fn rate_limit_told(frame : @jsjson.JValue) -> @jsjson.JValue? {
+  guard frame is Obj(_) && frame.get("type") is Some(Str(t)) && t == "rate_limit_event" else { return None }
+  match frame.get("rate_limit_info") {
+    Some(Obj(_) as info) => Some(info)
+    _ => None
   }
 }
 

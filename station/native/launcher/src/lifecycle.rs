@@ -79,6 +79,10 @@ const TAKEN_OVER: [&str; 2] = ["admin", "mcp"];
 /// Starts in a row that end before Node says ready, after which the launcher gives up (the service starts it again).
 pub const START_FAILURES: u32 = 5;
 
+/// G6 crash-loop circuit breaker for `"pion"` engine: K = 3 abnormal crashes within 5 minutes (300 s).
+pub const PION_BREAKER_THRESHOLD: usize = 3;
+pub const PION_BREAKER_WINDOW: Duration = Duration::from_secs(300);
+
 /// Asks of the front in a row that it did not answer, after which it is taken for hung.
 pub const FRONT_MISSES: u32 = 3;
 
@@ -176,6 +180,14 @@ pub trait Os {
     fn engine_label(&self) -> &'static str {
         "Node"
     }
+    /// Three-state status of `stillfail-station-pion` (`Pion(id)` / `ConfiguredNonPion` / `Unavailable`).
+    fn pion_status(&self) -> data::PionStatus {
+        data::PionStatus::ConfiguredNonPion
+    }
+    /// Called when the G6 Pion circuit breaker trips (or loads tripped on startup) so `spawn()` falls back to Node.
+    fn on_pion_breaker_tripped(&mut self, _record: &data::EngineCircuitBreakerRecord) {}
+    /// Called when the G6 Pion circuit breaker resets (e.g. `stillfail-station-pion` upgraded or breaker file cleared).
+    fn on_pion_breaker_reset(&mut self) {}
     /// Connections to the launcher's entrance `name` (mcp, admin) go to `port` from now on (the Node serving's, on
     /// 127.0.0.1); none: none serves, they wait. Where the launcher keeps entrances (Windows: proxy.rs); where Node
     /// listens on sockets handed down to it (Unix), they are its already, and nothing is to be done.
@@ -250,6 +262,154 @@ pub struct Node<P> {
     linked_front: bool,
     /// Sent SIGKILL as the one serving: by when its end must be seen, else it is let go (Times::kill_grace).
     kill_by: Option<Instant>,
+    /// Whether this process was spawned as `"Pion"`.
+    is_pion: bool,
+    /// For a Pion process in `Slot::Current`, deadline to say `{"ready": true}` (startup timeout); `None` for Node.
+    ready_by: Option<Instant>,
+    /// Killed because it did not reach `ready` within `Times::ready` during startup.
+    startup_timed_out: bool,
+}
+
+/// One abnormal Pion crash recorded in the sliding window (monotonic `at` for window math, wall `at_ms` for JSON).
+struct PionCrashSample {
+    at: Instant,
+    at_ms: u64,
+    how: String,
+    pid: u32,
+}
+
+/// G6 crash-loop circuit breaker for `"pion"` (`K = 3 / 5 min` with hysteresis until binary upgrade or reset).
+struct PionBreaker {
+    crashes: Vec<PionCrashSample>,
+    tripped: Option<data::EngineCircuitBreakerRecord>,
+    /// True when `<run>/engine-circuit-breaker.json` was written or loaded from disk (detects manual deletion).
+    persisted: bool,
+}
+
+impl PionBreaker {
+    fn new(run: &std::path::Path, status: &data::PionStatus) -> (Self, bool) {
+        let Some(record) = data::read_engine_circuit_breaker(run) else {
+            return (PionBreaker { crashes: vec![], tripped: None, persisted: false }, false);
+        };
+        match status {
+            data::PionStatus::Pion(id) => {
+                if record.matches_pion(id) {
+                    log::warn(&format!(
+                        "G6 pion circuit breaker is open for stillfail-station-pion {} (trippedAtMs={}: {}); keeping Node fallback",
+                        record.pion_version, record.tripped_at_ms, record.reason
+                    ));
+                    (PionBreaker { crashes: vec![], tripped: Some(record), persisted: true }, true)
+                } else {
+                    log::info(&format!(
+                        "stillfail-station-pion upgraded ({} -> {}); auto-resetting persisted engine circuit breaker",
+                        record.pion_version, id.version
+                    ));
+                    data::clear_engine_circuit_breaker(run);
+                    (PionBreaker { crashes: vec![], tripped: None, persisted: false }, false)
+                }
+            }
+            data::PionStatus::Unavailable => {
+                log::warn(&format!(
+                    "G6 pion circuit breaker is open for stillfail-station-pion {} (pion status unavailable); preserving persisted Node fallback",
+                    record.pion_version
+                ));
+                (PionBreaker { crashes: vec![], tripped: Some(record), persisted: true }, true)
+            }
+            data::PionStatus::ConfiguredNonPion => {
+                (PionBreaker { crashes: vec![], tripped: None, persisted: false }, false)
+            }
+        }
+    }
+
+    fn reconcile(&mut self, run: &std::path::Path, status: &data::PionStatus) -> bool {
+        let Some(record) = &self.tripped else {
+            return false;
+        };
+        match status {
+            data::PionStatus::ConfiguredNonPion => {
+                log::info("station engine explicitly reconfigured away from pion; resetting engine circuit breaker");
+                data::clear_engine_circuit_breaker(run);
+                self.tripped = None;
+                self.crashes.clear();
+                self.persisted = false;
+                true
+            }
+            data::PionStatus::Unavailable => false,
+            data::PionStatus::Pion(id) if !record.matches_pion(id) => {
+                log::info(&format!(
+                    "stillfail-station-pion upgraded ({} -> {}); auto-resetting engine circuit breaker",
+                    record.pion_version, id.version
+                ));
+                data::clear_engine_circuit_breaker(run);
+                self.tripped = None;
+                self.crashes.clear();
+                self.persisted = false;
+                true
+            }
+            data::PionStatus::Pion(_) if self.persisted && !run.join(data::ENGINE_BREAKER_FILE).exists() => {
+                log::info("engine-circuit-breaker.json removed; resetting engine circuit breaker");
+                self.tripped = None;
+                self.crashes.clear();
+                self.persisted = false;
+                true
+            }
+            data::PionStatus::Pion(_) => false,
+        }
+    }
+
+    fn record_crash(
+        &mut self,
+        now: Instant,
+        at_ms: u64,
+        pid: u32,
+        how: &str,
+        pion_id: Option<&data::PionIdentity>,
+        fallback_version: &str,
+    ) -> Option<data::EngineCircuitBreakerRecord> {
+        if self.tripped.is_some() {
+            return None;
+        }
+        self.crashes.retain(|c| now.saturating_duration_since(c.at) < PION_BREAKER_WINDOW);
+        self.crashes.push(PionCrashSample { at: now, at_ms, how: how.to_string(), pid });
+        if self.crashes.len() < PION_BREAKER_THRESHOLD {
+            return None;
+        }
+        let pion_version = pion_id
+            .map(|id| id.version.clone())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| if !fallback_version.is_empty() { fallback_version.to_string() } else { "unknown".to_string() });
+        let pion_stamp = pion_id.and_then(|id| id.stamp.clone());
+        let record = data::EngineCircuitBreakerRecord {
+            tripped_at_ms: at_ms,
+            reason: format!(
+                "stillfail-station-pion crashed {} times within {}s (last: {how})",
+                self.crashes.len(),
+                PION_BREAKER_WINDOW.as_secs()
+            ),
+            crashes: self
+                .crashes
+                .iter()
+                .map(|c| data::BreakerCrash { at_ms: c.at_ms, how: c.how.clone(), pid: c.pid })
+                .collect(),
+            fallback_engine: "node".to_string(),
+            pion_version,
+            pion_stamp,
+        };
+        self.tripped = Some(record.clone());
+        Some(record)
+    }
+}
+
+/// Whether a process exit description `how` represents an abnormal crash (not clean exit 0 or graceful SIGHUP/SIGINT/SIGTERM).
+fn is_abnormal_exit_how(how: &str) -> bool {
+    let trimmed = how.trim();
+    if trimmed == "exited with 0" {
+        return false;
+    }
+    if matches!(trimmed, "was ended by signal 1" | "was ended by signal 2" | "was ended by signal 15") {
+        return false;
+    }
+    true
 }
 
 impl<P> Node<P> {
@@ -308,6 +468,14 @@ pub struct Lifecycle<O: Os> {
     /// This launcher took the place of the one of this pid (Windows' renew): said in station.json (`renewedFrom`), so
     /// the installer takes the pid's change for a handover.
     renewed_from: Option<u32>,
+    /// G6 crash-loop circuit breaker for `"pion"` engine (`K = 3 / 5 min` with hysteresis).
+    pion_breaker: PionBreaker,
+    /// Set when the G6 breaker trips while a previous Pion process is still exiting (`retiring`/`next`/abandoned);
+    /// cold-starts Node as soon as all Pion processes are gone so SQLite is never opened by two engines at once.
+    pending_cold_fallback: bool,
+    /// Pion PIDs abandoned after `kill_grace` without yet receiving `ended(pid)`, paired with their fail-open deadline.
+    /// Cold-start Node fallback waits until every abandoned Pion PID exits OR its bounded deadline expires.
+    abandoned_pion_pids: Vec<(u32, Instant)>,
 }
 
 impl<O: Os> Lifecycle<O> {
@@ -315,9 +483,13 @@ impl<O: Os> Lifecycle<O> {
         self.stopping.is_some()
     }
 
-    pub fn new(os: O, times: Times, run: PathBuf, with_parent: bool) -> Lifecycle<O> {
+    pub fn new(mut os: O, times: Times, run: PathBuf, with_parent: bool) -> Lifecycle<O> {
         let parent_at = with_parent.then(|| os.now() + times.parent);
         let front_probe_at = os.has_front().then(|| os.now() + times.front_probe);
+        let (pion_breaker, tripped_on_load) = PionBreaker::new(&run, &os.pion_status());
+        if tripped_on_load && let Some(record) = &pion_breaker.tripped {
+            os.on_pion_breaker_tripped(record);
+        }
         Lifecycle {
             os,
             times,
@@ -344,11 +516,136 @@ impl<O: Os> Lifecycle<O> {
             probing: None,
             probes: 0,
             front_misses: 0,
+            pion_breaker,
+            pending_cold_fallback: false,
+            abandoned_pion_pids: vec![],
         }
     }
 
-    fn node(process: O::Node, linked_front: bool) -> Node<O::Node> {
-        Node { process, ready: None, version: String::new(), served: vec![], take_by: None, taken: false, handed: false, given_up: false, heartbeats: false, heartbeat_at: None, hung: false, linked_front, kill_by: None }
+    fn node(process: O::Node, linked_front: bool, is_pion: bool, ready_by: Option<Instant>) -> Node<O::Node> {
+        Node {
+            process,
+            ready: None,
+            version: String::new(),
+            served: vec![],
+            take_by: None,
+            taken: false,
+            handed: false,
+            given_up: false,
+            heartbeats: false,
+            heartbeat_at: None,
+            hung: false,
+            linked_front,
+            kill_by: None,
+            is_pion,
+            ready_by,
+            startup_timed_out: false,
+        }
+    }
+
+    /// Reconciles the G6 Pion circuit breaker before spawning: auto-resets if `stillfail-station-pion` upgraded,
+    /// engine was explicitly reconfigured away from `"pion"`, or `<run>/engine-circuit-breaker.json` was manually removed.
+    fn reconcile_pion_breaker(&mut self) {
+        let status = self.os.pion_status();
+        if self.pion_breaker.reconcile(&self.run, &status) {
+            self.os.on_pion_breaker_reset();
+        }
+    }
+
+    /// Records one abnormal Pion crash into the G6 sliding window; returns `true` when this crash trips the breaker.
+    fn record_pion_crash(&mut self, pid: u32, how: &str, node_version: &str, from_next_with_live_current: bool) -> bool {
+        let now = self.os.now();
+        let at_ms = now_ms();
+        let pion_id = match self.os.pion_status() {
+            data::PionStatus::Pion(id) => Some(id),
+            data::PionStatus::ConfiguredNonPion | data::PionStatus::Unavailable => None,
+        };
+        if let Some(record) = self.pion_breaker.record_crash(now, at_ms, pid, how, pion_id.as_ref(), node_version) {
+            match data::write_engine_circuit_breaker(&self.run, &record) {
+                Ok(()) => self.pion_breaker.persisted = true,
+                Err(error) => {
+                    self.pion_breaker.persisted = false;
+                    log::warn(&format!("{} not written: {error}", data::ENGINE_BREAKER_FILE));
+                }
+            }
+            if from_next_with_live_current {
+                log::error(&format!(
+                    "G6 circuit breaker tripped: {}; breaker is now open — current serving process continues, and the next handover or restart will fall back to Node (pionVersion={}, record={})",
+                    record.reason,
+                    record.pion_version,
+                    self.run.join(data::ENGINE_BREAKER_FILE).display()
+                ));
+            } else {
+                log::error(&format!(
+                    "G6 circuit breaker tripped: {}; falling back to cold-start Node (pionVersion={}, record={})",
+                    record.reason,
+                    record.pion_version,
+                    self.run.join(data::ENGINE_BREAKER_FILE).display()
+                ));
+            }
+            self.record("engine_circuit_breaker_tripped", record.to_json_value(), true);
+            self.os.on_pion_breaker_tripped(&record);
+            true
+        } else {
+            if self.pion_breaker.tripped.is_none() {
+                log::warn(&format!(
+                    "Pion {pid} abnormal exit ({how}); crash {}/{} in {}s window",
+                    self.pion_breaker.crashes.len(),
+                    PION_BREAKER_THRESHOLD,
+                    PION_BREAKER_WINDOW.as_secs()
+                ));
+            }
+            false
+        }
+    }
+
+    fn track_abandoned_pion(&mut self, pid: u32) {
+        let deadline = self.os.now() + self.times.kill_grace;
+        if !self.abandoned_pion_pids.iter().any(|(p, _)| *p == pid) {
+            self.abandoned_pion_pids.push((pid, deadline));
+        }
+    }
+
+    /// Drops abandoned Pion PIDs whose bounded wait deadline has expired (fail-open liveness):
+    /// logs an error and records `engine_fallback_abandoned_pion_still_alive` before allowing Node cold-start.
+    fn expire_abandoned_pions(&mut self, report_fallback: bool) {
+        let now = self.os.now();
+        let mut expired = vec![];
+        self.abandoned_pion_pids.retain(|&(pid, by)| {
+            if now >= by {
+                expired.push(pid);
+                false
+            } else {
+                true
+            }
+        });
+        if report_fallback && !expired.is_empty() {
+            log::error(&format!(
+                "G6 cold-start Node fallback fail-open: abandoned Pion pid(s) {expired:?} still alive past {} s wait limit; starting Node",
+                self.times.kill_grace.as_secs_f32()
+            ));
+            self.record("engine_fallback_abandoned_pion_still_alive", serde_json::json!({ "pids": expired }), true);
+        }
+    }
+
+    /// If a G6 cold fallback to Node was waiting for previous Pion process(es) to finish exiting, start Node now
+    /// once all slots are empty and every abandoned Pion PID has either exited or passed its fail-open deadline.
+    fn maybe_run_pending_cold_fallback(&mut self) -> bool {
+        if !self.pending_cold_fallback
+            || self.current.is_some()
+            || self.next.is_some()
+            || self.retiring.is_some()
+            || self.stopping.is_some()
+        {
+            return false;
+        }
+        self.expire_abandoned_pions(true);
+        if !self.abandoned_pion_pids.is_empty() {
+            return false;
+        }
+        self.pending_cold_fallback = false;
+        self.start();
+        true
     }
 
     /// The Node serving has taken over once it serves every entrance and the one before it is gone: station.json says
@@ -416,7 +713,25 @@ impl<O: Os> Lifecycle<O> {
         }
         let now = self.os.now();
         let linked_front = self.os.has_front();
-        self.current = Some(Node { process, ready: Some(now), version, served, take_by: None, taken: true, handed: false, given_up: false, heartbeats, heartbeat_at: heartbeats.then_some(now), hung: false, linked_front, kill_by: None });
+        let is_pion = self.os.engine_label() == "Pion";
+        self.current = Some(Node {
+            process,
+            ready: Some(now),
+            version,
+            served,
+            take_by: None,
+            taken: true,
+            handed: false,
+            given_up: false,
+            heartbeats,
+            heartbeat_at: heartbeats.then_some(now),
+            hung: false,
+            linked_front,
+            kill_by: None,
+            is_pion,
+            ready_by: None,
+            startup_timed_out: false,
+        });
     }
 
     /// Marks that `resume()` ended the adopted Node's old front without starting a replacement, so if the subsequent
@@ -483,11 +798,15 @@ impl<O: Os> Lifecycle<O> {
             }
             FrontSwitch::NoChange => {}
         }
+        self.reconcile_pion_breaker();
         match self.os.spawn() {
             Ok(process) => {
-                log::info(&format!("{} started (pid {})", self.os.engine_label(), process.pid()));
+                let engine = self.os.engine_label();
+                log::info(&format!("{engine} started (pid {})", process.pid()));
                 let linked_front = self.os.has_front();
-                self.current = Some(Self::node(process, linked_front));
+                let is_pion = engine == "Pion";
+                let ready_by = is_pion.then(|| self.os.now() + self.times.ready);
+                self.current = Some(Self::node(process, linked_front, is_pion, ready_by));
             }
             Err(error) => {
                 log::error(&format!("{} did not start: {error}", self.os.program()));
@@ -652,6 +971,7 @@ impl<O: Os> Lifecycle<O> {
                 return;
             }
             node.ready = Some(now);
+            node.ready_by = None;
             node.version = message["version"].as_str().unwrap_or_default().to_string();
             log::info(&format!("Node {} ready (version {})", node.process.pid(), node.version));
             match slot {
@@ -741,6 +1061,7 @@ impl<O: Os> Lifecycle<O> {
     fn hand_over(&mut self) {
         let Some((mut next, _, _)) = self.next.take() else { return };
         self.restart_at = None;
+        self.pending_cold_fallback = false;
         // Only clear `front_gone` when the Node taking over was itself started for direct binding (not linked to a
         // front that died while this handover was in flight).
         if !next.linked_front {
@@ -844,11 +1165,14 @@ impl<O: Os> Lifecycle<O> {
             (renew_ended_front, false)
         };
         let front_before_spawn = self.os.has_front();
+        self.reconcile_pion_breaker();
         match self.os.spawn() {
             Ok(process) => {
-                log::info(&format!("handover: {} {} started beside the one serving", self.os.engine_label(), process.pid()));
+                let engine = self.os.engine_label();
+                log::info(&format!("handover: {engine} {} started beside the one serving", process.pid()));
                 let linked_front = self.os.has_front();
-                self.next = Some((Self::node(process, linked_front), self.os.now() + self.times.ready, false));
+                let is_pion = engine == "Pion";
+                self.next = Some((Self::node(process, linked_front, is_pion, None), self.os.now() + self.times.ready, false));
             }
             Err(error) => {
                 self.handoff_failed(&format!("{} did not start: {error}", self.os.program()));
@@ -989,6 +1313,7 @@ impl<O: Os> Lifecycle<O> {
             return;
         }
         self.restart_at = None;
+        self.pending_cold_fallback = false;
         self.stopping = Some((self.os.now() + self.times.stop, false));
         if let Some(node) = &self.current {
             node.process.tell("stop");
@@ -1017,20 +1342,36 @@ impl<O: Os> Lifecycle<O> {
                 if !given_up && self.stopping.is_none() {
                     self.handoff_failed(&format!("the new station {how} before it was ready"));
                 }
+                if node.is_pion && self.stopping.is_none() && (given_up || is_abnormal_exit_how(how)) {
+                    let from_next_with_live_current = self.current.is_some();
+                    let _ = self.record_pion_crash(pid, how, &node.version, from_next_with_live_current);
+                }
                 drop(node);
+                if self.maybe_run_pending_cold_fallback() {
+                    return;
+                }
                 if self.front_gone && self.stopping.is_none() && self.current.is_some() {
                     self.schedule_front_gone_backoff();
                 }
-                if self.current.is_none() && self.stopping.is_none() && self.restart_at.is_none() {
+                if self.current.is_none() && self.stopping.is_none() && self.restart_at.is_none() && !self.pending_cold_fallback {
                     self.schedule_restart();
                 }
             }
             Some(Slot::Retiring) => {
                 self.retiring = None;
                 log::info(&format!("Node {pid} handed over and {how}"));
+                if self.maybe_run_pending_cold_fallback() {
+                    return;
+                }
                 self.check_taken();
             }
-            None => {}
+            None => {
+                if let Some(pos) = self.abandoned_pion_pids.iter().position(|(p, _)| *p == pid) {
+                    self.abandoned_pion_pids.swap_remove(pos);
+                    log::info(&format!("abandoned Pion {pid} finally {how}"));
+                    self.maybe_run_pending_cold_fallback();
+                }
+            }
         }
     }
 
@@ -1070,6 +1411,38 @@ impl<O: Os> Lifecycle<O> {
             }
             self.record("node_crashed", fields, true);
         }
+        let abnormal_pion = node.is_pion
+            && (node.hung || node.startup_timed_out || node.given_up || is_abnormal_exit_how(how));
+        let crash_how = if node.startup_timed_out {
+            "startup ready timeout"
+        } else if node.hung {
+            "heartbeat timeout (SIGKILL)"
+        } else {
+            how
+        };
+        if abnormal_pion && self.record_pion_crash(node.process.pid(), crash_how, &node.version, false) {
+            self.failures = 0;
+            self.backoff_step = 0;
+            self.restart_at = None;
+            // Ensure no in-flight Pion `next` takes over after the breaker tripped (no dual SQLite writer).
+            if let Some((next_node, by, given_up)) = self.next.as_mut()
+                && next_node.is_pion
+                && !*given_up
+            {
+                *given_up = true;
+                *by = self.os.now() + self.times.kill_grace;
+                self.os.kill(&mut next_node.process);
+            }
+            self.pending_cold_fallback = true;
+            if !self.maybe_run_pending_cold_fallback() && !self.abandoned_pion_pids.is_empty() {
+                let pids: Vec<u32> = self.abandoned_pion_pids.iter().map(|(p, _)| *p).collect();
+                log::warn(&format!(
+                    "G6 cold-start Node fallback waiting up to {} s for abandoned Pion pid(s) {pids:?} to exit before starting Node",
+                    self.times.kill_grace.as_secs_f32()
+                ));
+            }
+            return;
+        }
         // A handover under way brings the next one up.
         if self.next.is_some() {
             return;
@@ -1104,14 +1477,37 @@ impl<O: Os> Lifecycle<O> {
             } else {
                 // Killed, and its end not seen: stuck in the kernel (`D`). Let go, as one that ended.
                 let (node, _, _) = self.next.take().unwrap();
-                log::error(&format!("Node {} (starting beside) is still alive {} s after SIGKILL; abandoning handover slot", node.process.pid(), grace.as_secs_f32()));
+                let pid = node.process.pid();
+                log::error(&format!("Node {pid} (starting beside) is still alive {} s after SIGKILL; abandoning handover slot", grace.as_secs_f32()));
+                if node.is_pion && self.stopping.is_none() {
+                    self.track_abandoned_pion(pid);
+                    let from_next_with_live_current = self.current.is_some();
+                    let _ = self.record_pion_crash(pid, "did not exit after SIGKILL", &node.version, from_next_with_live_current);
+                }
                 drop(node);
+                if self.maybe_run_pending_cold_fallback() {
+                    return;
+                }
                 if self.front_gone && self.stopping.is_none() && self.current.is_some() {
                     self.schedule_front_gone_backoff();
                 }
-                if self.current.is_none() && self.stopping.is_none() && self.restart_at.is_none() {
+                if self.current.is_none() && self.stopping.is_none() && self.restart_at.is_none() && !self.pending_cold_fallback {
                     self.schedule_restart();
                 }
+            }
+        }
+        if self.stopping.is_none()
+            && self.current.as_ref().is_some_and(|n| n.ready.is_none() && !n.given_up && n.kill_by.is_none() && n.ready_by.is_some_and(|by| now >= by))
+        {
+            let pid = self.current.as_ref().unwrap().process.pid();
+            log::warn(&format!("Pion {pid} was not ready within {} s; killing it", self.times.ready.as_secs_f32()));
+            let Lifecycle { os, current, .. } = self;
+            if let Some(node) = current.as_mut() {
+                node.ready_by = None;
+                node.startup_timed_out = true;
+                node.given_up = true;
+                os.kill(&mut node.process);
+                node.kill_by = Some(now + grace);
             }
         }
         if self.stopping.is_none()
@@ -1123,8 +1519,12 @@ impl<O: Os> Lifecycle<O> {
         if self.stopping.is_none() && self.current.as_ref().and_then(|n| n.kill_by).is_some_and(|by| now >= by) {
             // Killed (hung, or not taking over), and its end not seen: let go, and one started in its place.
             let node = self.current.take().unwrap();
+            let pid = node.process.pid();
+            if node.is_pion {
+                self.track_abandoned_pion(pid);
+            }
             self.reroute(&node.served);
-            log::error(&format!("Node {} is still alive {} s after SIGKILL; abandoning it and starting another", node.process.pid(), grace.as_secs_f32()));
+            log::error(&format!("Node {pid} is still alive {} s after SIGKILL; abandoning it and starting another", grace.as_secs_f32()));
             self.crashed(node, "did not exit after SIGKILL");
         }
         if let Some((node, by, killed)) = &mut self.retiring
@@ -1157,7 +1557,13 @@ impl<O: Os> Lifecycle<O> {
                     obj.extend(diag);
                 }
                 self.record("retiring_abandoned", fields, false);
+                if node.is_pion {
+                    self.track_abandoned_pion(pid);
+                }
                 drop(node);
+                if self.maybe_run_pending_cold_fallback() {
+                    return;
+                }
                 self.check_taken();
             }
         }
@@ -1199,6 +1605,7 @@ impl<O: Os> Lifecycle<O> {
         if self.restart_at.is_some_and(|at| now >= at) && self.stopping.is_none() {
             self.start();
         }
+        self.maybe_run_pending_cold_fallback();
         if self.front_gone
             && self.stopping.is_none()
             && self.next.is_none()
@@ -1320,10 +1727,12 @@ impl<O: Os> Lifecycle<O> {
         [
             self.next.as_ref().map(|n| n.1),
             self.retiring.as_ref().map(|n| n.1),
+            self.current.as_ref().and_then(|n| n.ready_by).filter(|_| self.stopping.is_none()),
             self.current.as_ref().and_then(|n| n.take_by).filter(|_| self.stopping.is_none()),
             self.current.as_ref().and_then(|n| n.kill_by).filter(|_| self.stopping.is_none()),
             self.stopping.filter(|_| self.running()).map(|(by, _)| by),
             self.restart_at,
+            self.abandoned_pion_pids.iter().map(|(_, by)| *by).min().filter(|_| self.pending_cold_fallback && self.stopping.is_none()),
             self.drained_at.map(|at| at + self.times.drained),
             self.parent_at,
             self.heartbeat_by(),
@@ -1409,6 +1818,14 @@ mod tests {
         /// Diagnostics returned by `diagnose_hung`, and `(pid, called_before_kill)` calls recorded.
         hung_diag: serde_json::Map<String, Value>,
         diagnosed_before_kill: Vec<(u32, bool)>,
+        /// Configured Pion status when testing `"engine": "pion"` (`ConfiguredNonPion` = default `"node"`).
+        pion_status: data::PionStatus,
+        /// Latched when the G6 Pion circuit breaker trips; cleared on reset.
+        breaker_tripped: bool,
+        /// Engine label recorded on each `spawn()` call (`(pid, "Pion" | "Node")`).
+        spawned_engines: Vec<(u32, &'static str)>,
+        /// When true, `Drop` does not remove `self.dir` (for restart persistence tests).
+        keep_dir_on_drop: bool,
     }
 
     impl Os for Fake {
@@ -1426,6 +1843,8 @@ mod tests {
                 return Err(std::io::Error::other("simulated spawn failure"));
             }
             self.pid += 1;
+            let engine = self.engine_label();
+            self.spawned_engines.push((self.pid, engine));
             let told = Rc::new(RefCell::new(vec![]));
             self.told.push((self.pid, told.clone()));
             Ok(FakeNode { pid: self.pid, told })
@@ -1437,7 +1856,19 @@ mod tests {
             self.parent_gone
         }
         fn program(&self) -> String {
-            "node".into()
+            if self.engine_label() == "Pion" { "stillfail-station-pion".into() } else { "node".into() }
+        }
+        fn engine_label(&self) -> &'static str {
+            if matches!(self.pion_status, data::PionStatus::Pion(_)) && !self.breaker_tripped { "Pion" } else { "Node" }
+        }
+        fn pion_status(&self) -> data::PionStatus {
+            self.pion_status.clone()
+        }
+        fn on_pion_breaker_tripped(&mut self, _record: &data::EngineCircuitBreakerRecord) {
+            self.breaker_tripped = true;
+        }
+        fn on_pion_breaker_reset(&mut self) {
+            self.breaker_tripped = false;
         }
         fn renew(&mut self, serving: &FakeNode, version: &str, served: &[(String, u16)], _heartbeats: bool, _linked_front: bool) -> bool {
             self.renewed.push((serving.pid, version.to_string(), served.to_vec()));
@@ -1495,12 +1926,15 @@ mod tests {
 
     impl Drop for Fake {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            if !self.keep_dir_on_drop {
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
         }
     }
 
     const MS: Duration = Duration::from_millis(1);
     const EXITED_1: &str = "exited with 1";
+    const EXITED_70: &str = "exited with 70";
     const EXITED_0: &str = "exited with 0";
     const KILLED: &str = "was ended by signal 9";
 
@@ -1514,11 +1948,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
         let run = data.join("run");
         std::fs::create_dir_all(&run).unwrap();
-        let fake = Fake { dir: data, now: Instant::now(), pid: 100, told: vec![], killed: vec![], parent_gone: false, routes: vec![], renewed: vec![], takes_place: false, renew_ends_front: false, front: false, front_starts: vec![], started_fronts: 0, probed: vec![], front_killed: 0, restarted_fronts: 0, front_switch: FrontSwitch::NoChange, front_switches: 0, reconcile_front: FrontSwitch::NoChange, reconcile_calls: 0, fail_spawns: 0, spawn_attempts: 0, installers: vec![], hung_diag: serde_json::Map::new(), diagnosed_before_kill: vec![] };
+        let fake = Fake { dir: data, now: Instant::now(), pid: 100, told: vec![], killed: vec![], parent_gone: false, routes: vec![], renewed: vec![], takes_place: false, renew_ends_front: false, front: false, front_starts: vec![], started_fronts: 0, probed: vec![], front_killed: 0, restarted_fronts: 0, front_switch: FrontSwitch::NoChange, front_switches: 0, reconcile_front: FrontSwitch::NoChange, reconcile_calls: 0, fail_spawns: 0, spawn_attempts: 0, installers: vec![], hung_diag: serde_json::Map::new(), diagnosed_before_kill: vec![], pion_status: data::PionStatus::ConfiguredNonPion, breaker_tripped: false, spawned_engines: vec![], keep_dir_on_drop: false };
         let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10) };
         let mut station = Lifecycle::new(fake, times, run, with_parent);
         station.start();
         station
+    }
+
+    /// A launcher configured for `"engine": "pion"` on a given data dir (optionally reusing existing `<data>/run`).
+    fn pion_station_in(data: PathBuf, pion_version: &str, pion_stamp: Option<&str>, with_front: bool, keep_dir_on_drop: bool) -> Lifecycle<Fake> {
+        let run = data.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let fake = Fake {
+            dir: data,
+            now: Instant::now(),
+            pid: 100,
+            told: vec![],
+            killed: vec![],
+            parent_gone: false,
+            routes: vec![],
+            renewed: vec![],
+            takes_place: false,
+            renew_ends_front: false,
+            front: with_front,
+            front_starts: vec![],
+            started_fronts: 0,
+            probed: vec![],
+            front_killed: 0,
+            restarted_fronts: 0,
+            front_switch: FrontSwitch::NoChange,
+            front_switches: 0,
+            reconcile_front: FrontSwitch::NoChange,
+            reconcile_calls: 0,
+            fail_spawns: 0,
+            spawn_attempts: 0,
+            installers: vec![],
+            hung_diag: serde_json::Map::new(),
+            diagnosed_before_kill: vec![],
+            pion_status: data::PionStatus::Pion(data::PionIdentity {
+                version: pion_version.to_string(),
+                stamp: pion_stamp.map(str::to_string),
+            }),
+            breaker_tripped: false,
+            spawned_engines: vec![],
+            keep_dir_on_drop,
+        };
+        let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10) };
+        let mut station = Lifecycle::new(fake, times, run, false);
+        station.start();
+        station
+    }
+
+    fn pion_station(name: &str, pion_version: &str, with_front: bool) -> Lifecycle<Fake> {
+        let data = std::env::temp_dir().join(format!("launcher-lifecycle-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        pion_station_in(data, pion_version, Some("stamp-1"), with_front, false)
     }
 
     fn ready(version: &str) -> Value {
@@ -2987,5 +3471,576 @@ mod tests {
         giving_up.pass(s(10));
         assert!(!giving_up.running());
         assert_eq!(giving_up.finished(), Some(1));
+    }
+
+    #[test]
+    fn g6_pion_two_crashes_do_not_trip_and_third_within_5m_trips_to_cold_start_node_preserving_front() {
+        let mut st = pion_station("g6-trip", "0.1.0", true);
+        let p1 = st.last();
+        assert_eq!(st.os.spawned_engines, [(p1, "Pion")]);
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // Crash #1 at t = 0s (non-zero exit 1) -> restarts Pion, breaker NOT tripped.
+        st.ended(p1, EXITED_1);
+        assert!(data::read_engine_circuit_breaker(&st.run).is_none());
+        assert!(!st.os.breaker_tripped);
+        st.pass(s(1));
+        let p2 = st.last();
+        assert_eq!(st.os.spawned_engines.last(), Some(&(p2, "Pion")));
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // Crash #2 at t = 60s (worker stall exit 70) -> restarts Pion, breaker STILL NOT tripped.
+        st.pass(s(59));
+        st.ended(p2, EXITED_70);
+        assert!(data::read_engine_circuit_breaker(&st.run).is_none());
+        assert!(!st.os.breaker_tripped);
+        st.pass(s(2));
+        let p3 = st.last();
+        assert_eq!(st.os.spawned_engines.last(), Some(&(p3, "Pion")));
+        st.said(Slot::Current, heartbeat());
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // Crash #3 at t = 152s (watchdog heartbeat SIGKILL) -> TRIPS breaker & immediately cold-starts Node!
+        st.pass(s(90));
+        assert_eq!(st.os.killed, [p3]);
+        st.ended(p3, KILLED);
+
+        let fallback = st.last();
+        assert_ne!(fallback, p3);
+        assert_eq!(st.os.spawned_engines.last(), Some(&(fallback, "Node")));
+        assert!(st.os.breaker_tripped);
+        assert!(st.current.as_ref().is_some_and(|n| !n.is_pion && n.process.pid == fallback));
+        assert!(st.stopping.is_none());
+
+        // Front must NOT be killed or restarted during fallback (zero disconnect).
+        assert!(st.os.has_front());
+        assert_eq!(st.os.front_killed, 0);
+        assert_eq!(st.os.restarted_fronts, 0);
+
+        // Persisted structured breaker record on disk.
+        let rec = data::read_engine_circuit_breaker(&st.run).expect("engine-circuit-breaker.json written");
+        assert_eq!(rec.fallback_engine, "node");
+        assert_eq!(rec.pion_version, "0.1.0");
+        assert_eq!(rec.pion_stamp.as_deref(), Some("stamp-1"));
+        assert_eq!(rec.crashes.len(), PION_BREAKER_THRESHOLD);
+        assert_eq!(rec.crashes[0].how, EXITED_1);
+        assert_eq!(rec.crashes[1].how, EXITED_70);
+        assert_eq!(rec.crashes[2].how, "heartbeat timeout (SIGKILL)");
+        assert!(rec.reason.contains("3 times within 300s"));
+
+        // Event recorded in launcher-events.jsonl.
+        let events = st.events();
+        assert!(events.iter().any(|e| e["kind"] == "engine_circuit_breaker_tripped"));
+
+        // Hysteresis: even after 10 minutes + SIGUSR2 handover, stays on Node while pion 0.1.0 has not upgraded.
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.pass(s(600));
+        st.start_next();
+        let next_pid = st.last();
+        assert_eq!(st.os.spawned_engines.last(), Some(&(next_pid, "Node")));
+    }
+
+    #[test]
+    fn g6_pion_sliding_window_expires_old_crashes_after_5m() {
+        let mut st = pion_station("g6-window", "0.1.0", true);
+        let p1 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // Crash #1 at t = 0s.
+        st.ended(p1, EXITED_1);
+        st.pass(s(1));
+        let p2 = st.last();
+        assert_eq!(st.os.spawned_engines.last(), Some(&(p2, "Pion")));
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // Crash #2 at t = 120s.
+        st.pass(s(119));
+        st.ended(p2, EXITED_70);
+        st.pass(s(1));
+        let p3 = st.last();
+        assert_eq!(st.os.spawned_engines.last(), Some(&(p3, "Pion")));
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // Crash #3 at t = 310s -> t=0s slid out of 300s window, so only 2 crashes in window -> NO trip!
+        st.pass(s(189));
+        st.ended(p3, EXITED_1);
+        assert!(!st.os.breaker_tripped, "t=0 crash must have slid out of 5m window at t=310s");
+        assert!(data::read_engine_circuit_breaker(&st.run).is_none());
+        st.pass(s(1));
+        let p4 = st.last();
+        assert_eq!(st.os.spawned_engines.last(), Some(&(p4, "Pion")));
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // Crash #4 at t = 350s -> 3 crashes at [120s, 310s, 350s] all within 300s -> TRIPS now!
+        st.pass(s(39));
+        st.ended(p4, EXITED_1);
+        assert!(st.os.breaker_tripped);
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+    }
+
+    #[test]
+    fn g6_pion_clean_exit_sigusr2_handover_upgrade_and_startup_timeout() {
+        let mut st = pion_station("g6-exclusions", "0.1.0", true);
+        let mut cur = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // 1. Clean exit(0) 5 times in a row must NEVER count as crashes.
+        for _ in 0..5 {
+            st.ended(cur, EXITED_0);
+            assert!(!st.os.breaker_tripped, "exit 0 must never trip G6 breaker");
+            st.pass(s(4));
+            cur = st.last();
+            assert_eq!(st.os.spawned_engines.last(), Some(&(cur, "Pion")));
+            st.up(Slot::Current, "0.1.0", 5000);
+        }
+
+        // 2. SIGUSR2 handover / upgrade exits (Slot::Retiring) 5 times must NEVER count as crashes.
+        for i in 0..5 {
+            st.start_next();
+            let next = st.last();
+            assert_eq!(st.os.spawned_engines.last(), Some(&(next, "Pion")));
+            st.said(Slot::Next, ready(&format!("0.1.{}", i + 1)));
+            // Even if retiring process is killed or exits non-zero during handover, it is Retiring, not a crash.
+            st.ended(cur, if i % 2 == 0 { EXITED_0 } else { KILLED });
+            st.serves(Slot::Current, 5000);
+            cur = next;
+            assert!(!st.os.breaker_tripped, "SIGUSR2 handover must never trip G6 breaker");
+        }
+
+        // 3. Process staying alive with heartbeats (external cloud/network jitter) never trips breaker.
+        st.said(Slot::Current, heartbeat());
+        for _ in 0..10 {
+            st.pass(s(30));
+            st.said(Slot::Current, heartbeat());
+        }
+        assert!(!st.os.breaker_tripped);
+        assert!(data::read_engine_circuit_breaker(&st.run).is_none());
+
+        // 4. Startup ready timeout 3 times within 5m MUST trip breaker and cold-start Node.
+        // Force a clean restart into a Pion that never says ready.
+        st.ended(cur, EXITED_0);
+        st.pass(s(1));
+        for attempt in 0..PION_BREAKER_THRESHOLD {
+            let stuck = st.last();
+            assert_eq!(st.os.spawned_engines.last(), Some(&(stuck, "Pion")));
+            st.pass(s(60));
+            assert!(st.os.killed.contains(&stuck), "startup-hung Pion must be killed after Times::ready");
+            st.ended(stuck, KILLED);
+            if attempt + 1 < PION_BREAKER_THRESHOLD {
+                assert!(!st.os.breaker_tripped);
+                st.pass(s(4));
+            }
+        }
+        assert!(st.os.breaker_tripped, "3 startup timeouts within 5m must trip G6 breaker");
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+        let rec = data::read_engine_circuit_breaker(&st.run).unwrap();
+        assert_eq!(rec.crashes.len(), 3);
+        assert!(rec.crashes.iter().all(|c| c.how == "startup ready timeout"));
+    }
+
+    #[test]
+    fn g6_pion_persisted_hysteresis_survives_restart_and_auto_resets_on_upgrade_or_manual_clear() {
+        let data_dir = std::env::temp_dir().join(format!("launcher-lifecycle-g6-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data_dir);
+
+        // Session 1: trip breaker on Pion 0.1.0 (stamp-1).
+        {
+            let mut st1 = pion_station_in(data_dir.clone(), "0.1.0", Some("stamp-1"), true, true);
+            for attempt in 0..PION_BREAKER_THRESHOLD {
+                let pid = st1.last();
+                st1.ended(pid, EXITED_1);
+                if attempt + 1 < PION_BREAKER_THRESHOLD {
+                    st1.pass(s(4));
+                }
+            }
+            assert!(st1.os.breaker_tripped);
+            assert_eq!(st1.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+            assert!(data::read_engine_circuit_breaker(&st1.run).is_some());
+        }
+
+        // Session 2 (launcher restart): same Pion 0.1.0 (stamp-1) -> stays on Node (persisted hysteresis).
+        {
+            let mut st2 = pion_station_in(data_dir.clone(), "0.1.0", Some("stamp-1"), true, true);
+            assert!(st2.os.breaker_tripped, "restarted launcher must load persisted breaker");
+            assert_eq!(st2.os.spawned_engines, [(101, "Node")]);
+
+            // In-process upgrade to Pion 0.2.0 + SIGUSR2 handover -> auto-resets breaker and spawns Pion!
+            st2.up(Slot::Current, "0.1.0", 5000);
+            st2.os.pion_status = data::PionStatus::Pion(data::PionIdentity { version: "0.2.0".into(), stamp: Some("stamp-2".into()) });
+            st2.start_next();
+            assert!(!st2.os.breaker_tripped, "upgrading pion version must auto-reset breaker");
+            assert_eq!(st2.os.spawned_engines.last(), Some(&(102, "Pion")));
+            assert!(data::read_engine_circuit_breaker(&st2.run).is_none());
+        }
+
+        // Session 3: trip on 0.2.0 (stamp-2), then restart with same 0.2.0 but new stamp-3 -> auto-resets!
+        {
+            let mut st3 = pion_station_in(data_dir.clone(), "0.2.0", Some("stamp-2"), true, true);
+            for attempt in 0..PION_BREAKER_THRESHOLD {
+                let pid = st3.last();
+                st3.ended(pid, EXITED_70);
+                if attempt + 1 < PION_BREAKER_THRESHOLD {
+                    st3.pass(s(4));
+                }
+            }
+            assert!(st3.os.breaker_tripped);
+        }
+        {
+            let st4 = pion_station_in(data_dir.clone(), "0.2.0", Some("stamp-3"), true, true);
+            assert!(!st4.os.breaker_tripped, "stamp change must auto-reset breaker on restart");
+            assert_eq!(st4.os.spawned_engines, [(101, "Pion")]);
+            assert!(data::read_engine_circuit_breaker(&st4.run).is_none());
+        }
+
+        // Session 4: trip, then manual deletion of engine-circuit-breaker.json -> auto-resets on next handover!
+        {
+            let mut st5 = pion_station_in(data_dir.clone(), "0.2.0", Some("stamp-3"), true, false);
+            for attempt in 0..PION_BREAKER_THRESHOLD {
+                let pid = st5.last();
+                st5.ended(pid, EXITED_1);
+                if attempt + 1 < PION_BREAKER_THRESHOLD {
+                    st5.pass(s(4));
+                }
+            }
+            assert!(st5.os.breaker_tripped);
+            st5.up(Slot::Current, "0.2.0", 5000);
+            assert!(data::clear_engine_circuit_breaker(&st5.run));
+            st5.start_next();
+            assert!(!st5.os.breaker_tripped, "manual removal of breaker file must reset breaker");
+            assert_eq!(st5.os.spawned_engines.last().map(|(_, e)| *e), Some("Pion"));
+        }
+    }
+
+    #[test]
+    fn g6_default_node_engine_has_zero_behavior_change() {
+        let mut st = station("g6-node-noop", false);
+        for i in 0..START_FAILURES {
+            let pid = st.last();
+            assert_eq!(st.os.spawned_engines.last(), Some(&(pid, "Node")));
+            st.ended(pid, EXITED_1);
+            assert!(data::read_engine_circuit_breaker(&st.run).is_none());
+            if i + 1 < START_FAILURES {
+                st.pass(s(4));
+            }
+        }
+        assert_eq!(st.finished(), Some(1), "default Node engine keeps START_FAILURES=5 behavior");
+    }
+
+    #[test]
+    fn g6_breaker_waits_for_retiring_pion_before_cold_starting_node() {
+        let mut st = pion_station("g6-no-dual-sqlite", "0.1.0", true);
+        let p1 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // 2 crashes first so next crash will be #3.
+        st.ended(p1, EXITED_1);
+        st.pass(s(1));
+        let p2 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.ended(p2, EXITED_1);
+        st.pass(s(2));
+        let p3 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // Start a handover: p4 becomes Current while p3 is still Retiring.
+        st.start_next();
+        let p4 = st.last();
+        st.said(Slot::Next, ready("0.1.0"));
+        assert!(st.retiring.is_some(), "p3 is still retiring");
+
+        // p4 crashes (crash #3) while p3 is still alive in Retiring -> breaker trips,
+        // MUST NOT spawn Node until p3 finishes exiting (zero dual SQLite write)!
+        let spawns_before = st.os.spawned_engines.len();
+        st.ended(p4, EXITED_70);
+        assert!(st.os.breaker_tripped);
+        assert_eq!(st.os.spawned_engines.len(), spawns_before, "Node must not start while retiring Pion is still alive");
+        assert!(st.current.is_none());
+
+        // Once retiring p3 exits, Node cold-starts immediately!
+        st.ended(p3, EXITED_0);
+        assert_eq!(st.os.spawned_engines.len(), spawns_before + 1);
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+    }
+
+    #[test]
+    fn g6_unavailable_pion_status_never_clears_or_resets_tripped_breaker() {
+        let data_dir = std::env::temp_dir().join(format!("launcher-lifecycle-g6-unavail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data_dir);
+
+        // Trip breaker on Pion 0.1.0.
+        let mut st = pion_station_in(data_dir.clone(), "0.1.0", Some("stamp-1"), true, true);
+        for attempt in 0..PION_BREAKER_THRESHOLD {
+            let pid = st.last();
+            st.ended(pid, EXITED_1);
+            if attempt + 1 < PION_BREAKER_THRESHOLD {
+                st.pass(s(4));
+            }
+        }
+        assert!(st.os.breaker_tripped);
+        assert!(data::read_engine_circuit_breaker(&st.run).is_some());
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // Transient Unavailable (corrupt config.json or failing binary probe) must NOT clear breaker or reset to Pion.
+        st.os.pion_status = data::PionStatus::Unavailable;
+        st.start_next();
+        assert!(st.os.breaker_tripped, "Unavailable must not reset tripped breaker");
+        assert!(data::read_engine_circuit_breaker(&st.run).is_some(), "Unavailable must not delete breaker file");
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+        drop(st);
+
+        // Restarting launcher while status is Unavailable must STILL keep persisted breaker open.
+        let run = data_dir.join("run");
+        let fake = Fake {
+            dir: data_dir,
+            now: Instant::now(),
+            pid: 100,
+            told: vec![],
+            killed: vec![],
+            parent_gone: false,
+            routes: vec![],
+            renewed: vec![],
+            takes_place: false,
+            renew_ends_front: false,
+            front: true,
+            front_starts: vec![],
+            started_fronts: 0,
+            probed: vec![],
+            front_killed: 0,
+            restarted_fronts: 0,
+            front_switch: FrontSwitch::NoChange,
+            front_switches: 0,
+            reconcile_front: FrontSwitch::NoChange,
+            reconcile_calls: 0,
+            fail_spawns: 0,
+            spawn_attempts: 0,
+            installers: vec![],
+            hung_diag: serde_json::Map::new(),
+            diagnosed_before_kill: vec![],
+            pion_status: data::PionStatus::Unavailable,
+            breaker_tripped: false,
+            spawned_engines: vec![],
+            keep_dir_on_drop: false,
+        };
+        let times = Times { ready: s(60), exit: s(30), stop: s(30), backoff: s(1), backoff_max: s(4), stable: s(60), parent: s(2), drained: s(300), take: s(90), rollback: s(10), front: s(10), heartbeat: s(90), front_retry: s(300), front_probe: s(30), kill_grace: s(10) };
+        let mut st2 = Lifecycle::new(fake, times, run, false);
+        st2.start();
+        assert!(st2.os.breaker_tripped, "restarted launcher under Unavailable must stay tripped");
+        assert!(data::read_engine_circuit_breaker(&st2.run).is_some());
+        assert_eq!(st2.os.spawned_engines, [(101, "Node")]);
+    }
+
+    #[test]
+    fn g6_abandoned_pion_blocks_cold_start_node_until_ended() {
+        let mut st = pion_station("g6-abandoned-pion", "0.1.0", true);
+        let p1 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.ended(p1, EXITED_1);
+        st.pass(s(1));
+        let p2 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.ended(p2, EXITED_70);
+        st.pass(s(2));
+
+        // 3rd Pion hangs on heartbeat, is SIGKILLed, and stays unkillable past kill_grace (abandoned).
+        let p3 = st.last();
+        st.said(Slot::Current, heartbeat());
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.pass(s(90));
+        assert_eq!(st.os.killed, [p3]);
+        let spawns_before = st.os.spawned_engines.len();
+
+        // kill_grace expires without ended(p3): breaker trips, p3 recorded in abandoned_pion_pids,
+        // and Node MUST NOT cold-start while p3 has not exited within its bounded wait!
+        st.pass(s(10));
+        assert!(st.os.breaker_tripped);
+        assert_eq!(st.abandoned_pion_pids.len(), 1);
+        assert_eq!(st.abandoned_pion_pids[0].0, p3);
+        assert!(st.current.is_none());
+        assert_eq!(st.os.spawned_engines.len(), spawns_before, "Node must wait while abandoned Pion pid is within wait limit");
+
+        // Advancing less than the bounded wait limit (kill_grace = 10s) still waits for p3.
+        st.pass(s(5));
+        assert_eq!(st.os.spawned_engines.len(), spawns_before);
+
+        // Once p3 exits before the fail-open deadline, Node cold-starts immediately with no fail-open event!
+        st.ended(p3, KILLED);
+        assert!(st.abandoned_pion_pids.is_empty());
+        assert_eq!(st.os.spawned_engines.len(), spawns_before + 1);
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+        assert!(!st.events().iter().any(|e| e["kind"] == "engine_fallback_abandoned_pion_still_alive"));
+    }
+
+    #[test]
+    fn g6_abandoned_pion_fail_open_after_deadline_starts_node_and_records_event() {
+        let mut st = pion_station("g6-abandoned-fail-open", "0.1.0", true);
+        let p1 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.ended(p1, EXITED_1);
+        st.pass(s(1));
+        let p2 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.ended(p2, EXITED_70);
+        st.pass(s(2));
+
+        // Counterexample A: 3rd Pion hangs on heartbeat, is SIGKILLed, and stays in D-state forever.
+        let p3 = st.last();
+        st.said(Slot::Current, heartbeat());
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.pass(s(90));
+        assert_eq!(st.os.killed, [p3]);
+        let spawns_before = st.os.spawned_engines.len();
+
+        // After kill_grace (10s), p3 is abandoned and breaker trips; wait up to kill_grace (10s) before fail-open.
+        st.pass(s(10));
+        assert!(st.os.breaker_tripped);
+        assert!(st.current.is_none());
+        assert_eq!(st.os.spawned_engines.len(), spawns_before);
+        assert_eq!(st.next_due(), Some(st.os.now + s(10)), "scheduler must wake at abandoned fail-open deadline");
+
+        // 1ms before deadline: still waiting.
+        st.pass(s(10) - MS);
+        assert!(st.current.is_none());
+        assert_eq!(st.os.spawned_engines.len(), spawns_before);
+
+        // At exact deadline: fail-open drops p3, records event, and cold-starts Node!
+        st.pass(MS);
+        assert!(st.abandoned_pion_pids.is_empty());
+        assert_eq!(st.os.spawned_engines.len(), spawns_before + 1);
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+        let ev = st
+            .events()
+            .into_iter()
+            .find(|e| e["kind"] == "engine_fallback_abandoned_pion_still_alive")
+            .expect("fail-open event must be recorded");
+        assert_eq!(ev["pids"], json!([p3]));
+
+        // Late ended(p3) after fail-open is a harmless no-op.
+        let node_pid = st.serving();
+        st.ended(p3, KILLED);
+        assert_eq!(st.serving(), node_pid);
+    }
+
+    #[test]
+    fn g6_stale_abandoned_pion_from_earlier_crash_does_not_block_later_fallback() {
+        let mut st = pion_station("g6-stale-abandoned", "0.1.0", true);
+        // Counterexample B: crash #1 (p1) enters D-state and never exits.
+        let p1 = st.last();
+        st.said(Slot::Current, heartbeat());
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.pass(s(90));
+        assert_eq!(st.os.killed, [p1]);
+        st.pass(s(10)); // p1 abandoned at t=100s with fail-open deadline t=110s
+        assert_eq!(st.abandoned_pion_pids.len(), 1);
+        assert_eq!(st.abandoned_pion_pids[0].0, p1);
+        assert!(!st.os.breaker_tripped);
+
+        // Restart p2, run 20s (past p1's deadline), then crash #2 (exit 1).
+        st.pass(s(1));
+        let p2 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.pass(s(20)); // t=121s > p1's deadline 110s
+        st.ended(p2, EXITED_1);
+        assert!(!st.os.breaker_tripped);
+
+        // Restart p3, then crash #3 (exit 1) -> trips breaker; stale p1 must NOT block Node cold-start!
+        st.pass(s(2));
+        let p3 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.ended(p3, EXITED_1);
+        assert!(st.os.breaker_tripped);
+        assert!(st.abandoned_pion_pids.is_empty(), "stale p1 expired and cleared on fail-open");
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+        let ev = st
+            .events()
+            .into_iter()
+            .find(|e| e["kind"] == "engine_fallback_abandoned_pion_still_alive")
+            .expect("stale abandoned p1 must be reported in fail-open event");
+        assert_eq!(ev["pids"], json!([p1]));
+    }
+
+    #[test]
+    fn g6_unwritable_disk_still_latches_breaker_in_memory() {
+        let mut st = pion_station("g6-enospc", "0.1.0", true);
+        // Block engine-circuit-breaker.json with a directory to simulate ENOSPC / read-only disk.
+        std::fs::create_dir_all(st.run.join(data::ENGINE_BREAKER_FILE)).unwrap();
+
+        for attempt in 0..PION_BREAKER_THRESHOLD {
+            let pid = st.last();
+            st.ended(pid, EXITED_1);
+            if attempt + 1 < PION_BREAKER_THRESHOLD {
+                st.pass(s(4));
+            }
+        }
+        assert!(st.os.breaker_tripped, "breaker must still latch in memory when disk write fails");
+        assert!(!st.pion_breaker.persisted);
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+
+        // Subsequent handover must NOT treat unwritable/missing file as manual reset.
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.start_next();
+        assert!(st.os.breaker_tripped);
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+    }
+
+    #[test]
+    fn g6_next_slot_crashes_trip_breaker_while_keeping_healthy_current() {
+        let mut st = pion_station("g6-next-slot", "0.1.0", true);
+        let cur = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+
+        // 3 consecutive handover Next Pion processes crash before ready.
+        for attempt in 0..PION_BREAKER_THRESHOLD {
+            st.start_next();
+            let next = st.last();
+            assert_eq!(st.os.spawned_engines.last(), Some(&(next, "Pion")));
+            st.ended(next, EXITED_70);
+            if attempt + 1 < PION_BREAKER_THRESHOLD {
+                assert!(!st.os.breaker_tripped);
+            }
+        }
+        assert!(st.os.breaker_tripped, "3 Next Pion crashes within 5m must trip G6 breaker");
+        assert_eq!(st.serving(), cur, "healthy current keeps serving");
+
+        // Next handover now falls back to Node.
+        st.start_next();
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+    }
+
+    #[test]
+    fn g6_exact_300s_boundary_expires_first_crash_and_299999ms_trips() {
+        // Case A: crashes at t=0, t=100s, t=300s -> t=0 expires at exact 300s -> does NOT trip.
+        let mut st_exact = pion_station("g6-boundary-exact", "0.1.0", true);
+        let p1 = st_exact.last();
+        st_exact.up(Slot::Current, "0.1.0", 5000);
+        st_exact.ended(p1, EXITED_1);
+        st_exact.pass(s(1));
+        let p2 = st_exact.last();
+        st_exact.up(Slot::Current, "0.1.0", 5000);
+        st_exact.pass(s(99)); // t = 100s
+        st_exact.ended(p2, EXITED_1);
+        st_exact.pass(s(1));
+        let p3 = st_exact.last();
+        st_exact.up(Slot::Current, "0.1.0", 5000);
+        st_exact.pass(s(199)); // t = 300s exact
+        st_exact.ended(p3, EXITED_1);
+        assert!(!st_exact.os.breaker_tripped, "crash at t=0 must expire at exact t=300s");
+
+        // Case B: crashes at t=0, t=100s, t=300s - 1ms -> still within 300s -> TRIPS!
+        let mut st_inside = pion_station("g6-boundary-inside", "0.1.0", true);
+        let q1 = st_inside.last();
+        st_inside.up(Slot::Current, "0.1.0", 5000);
+        st_inside.ended(q1, EXITED_1);
+        st_inside.pass(s(1));
+        let q2 = st_inside.last();
+        st_inside.up(Slot::Current, "0.1.0", 5000);
+        st_inside.pass(s(99)); // t = 100s
+        st_inside.ended(q2, EXITED_1);
+        st_inside.pass(s(1));
+        let q3 = st_inside.last();
+        st_inside.up(Slot::Current, "0.1.0", 5000);
+        st_inside.pass(s(199) - MS); // t = 299.999s
+        st_inside.ended(q3, EXITED_1);
+        assert!(st_inside.os.breaker_tripped, "3 crashes within 299.999s must trip G6 breaker");
+        assert_eq!(st_inside.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
     }
 }

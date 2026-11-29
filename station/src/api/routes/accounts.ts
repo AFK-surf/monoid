@@ -79,6 +79,13 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         return ok({ id, overview: await view(r) });
       }),
     ),
+    // A Claude subscription made of a token `claude setup-token` made, once Anthropic takes it (accounts/claude-token.ts).
+    route("POST", /^\/profiles\/claude-token$/, (r) =>
+      answer(async (a) => {
+        const id = await a.newClaudeTokenProfile(input(r), r.viewer, r.lang);
+        return ok({ id, overview: await view(r) });
+      }),
+    ),
     // A keyed profile, made once its key works.
     route("POST", /^\/profiles$/, (r) =>
       answer(async (a) => {
@@ -187,6 +194,14 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
       }),
     ),
     route("POST", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok({ job: await a.startLogin(segment(id!), r.viewer, r.lang) }))),
+    // Signed in anew by a token `claude setup-token` made, once Anthropic takes it (accounts/claude-token.ts).
+    route("POST", /^\/*profiles\/+([^/]+)\/+login-token\/*$/, (r, [id]) =>
+      answer(async (a) => {
+        const profile = segment(id!);
+        await a.giveClaudeTokenTo(profile, input(r), r.viewer, r.lang);
+        return ok({ id: profile, overview: await view(r) });
+      }),
+    ),
     route("POST", /^\/*profiles\/+([^/]+)\/+login-code(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {
         const i = input(r);

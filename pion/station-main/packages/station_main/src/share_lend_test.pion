@@ -567,3 +567,19 @@ test "W17H: eliminate default profile hardcoding — auto-picks borrowed & local
     Err(e) => panic("empty config should keep default fallback: " + e)
   }
 }
+
+test "claude setup-token login: no refresh token means no renewal source, so oauth_token_refresh is answered refresh_failed" {
+  // A local (not borrowed) token login has no `share.lend` target: `live_runner_handle_claude_oauth_refresh` takes the
+  // `None` branch and sends `encode_claude_oauth_refresh_response(req, None)`; it never asks for a refresh with an
+  // empty token.
+  let local = station_drivers::Profile::{
+    ..station_drivers::Profile::default("p-tok", Some(station_drivers::RuntimeKind::Claude), "/d/homes/p-tok"),
+    access_kind: station_drivers::AccessKind::Subscription,
+  }
+  assert_true(resolve_share_lend_target(local, station_drivers::RuntimeKind::Claude).is_none(), "local token login has no renewal source")
+  let resp = encode_claude_oauth_refresh_response("req-7", None)
+  assert_true(
+    resp.contains("\"request_id\":\"req-7\"") && resp.contains("\"accessToken\":null") && resp.contains("\"reason\":\"refresh_failed\""),
+    "refresh_failed control_response",
+  )
+}

@@ -1,0 +1,343 @@
+// A `claude setup-token` login's allowance told by a probe of a turn of its own (Node `claude-setup-token.test.ts`):
+// the probe's arguments, environment and outcomes; when one is due; what it leaves.
+
+import "base_codec"
+import "station_ops"
+import "station_sys"
+
+let CP_HOUR : Int64 = 3600000L
+let CP_MIN : Int64 = 60000L
+
+/// What Claude Code tells of a five-hour window `used` (a fraction), resetting at `resets` (epoch s), and the week.
+fn cp_five(used : String, resets : String) -> base_codec::Json {
+  ct_json(
+    "{\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":" + used + ",\"resetsAt\":" + resets +
+    ",\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.17,\"resetsAt\":1796313600,\"status\":\"allowed\"}}}",
+  )
+}
+
+fn cp_used(q : Option[base_codec::Json]) -> String {
+  match q {
+    Some(j) => match base_codec::json_get(j, "windows") {
+      Some(base_codec::Json::Arr(ws)) => {
+        let out : Array[String] = []
+        for i in 0..<ws.length() {
+          match base_codec::json_get(ws[i], "usedPercent") {
+            Some(base_codec::Json::Num(d, _)) => out.push(d.to_int().to_string())
+            _ => out.push("?")
+          }
+        }
+        out.join(",")
+      }
+      _ => "-"
+    }
+    None => "none"
+  }
+}
+
+fn cp_has(xs : Array[String], x : String) -> Bool {
+  for i in 0..<xs.length() {
+    if xs[i] == x {
+      return true
+    }
+  }
+  false
+}
+
+fn cp_after(xs : Array[String], flag : String) -> String {
+  for i in 0..<xs.length() - 1 {
+    if xs[i] == flag {
+      return xs[i + 1]
+    }
+  }
+  "<none>"
+}
+
+test "claude probe: one turn of Haiku with no tools, settings, MCP servers or session kept; what it tells is its first rate_limit_event" {
+  let args = claude_probe_args()
+  assert_true(args[0] == "-p" && args[1] == "ok" && args[2] == "--model" && args[3] == CLAUDE_PROBE_MODEL, "one prompt of Haiku")
+  assert_true(CLAUDE_PROBE_MODEL == "claude-haiku-4-5-20251001", "the model")
+  let pairs : Array[(String, String)] = [
+    ("--tools", ""), ("--setting-sources", ""), ("--mcp-config", "{\"mcpServers\":{}}"), ("--max-turns", "1"),
+    ("--output-format", "stream-json"), ("--effort", "low"), ("--system-prompt", "Reply only with ok."),
+  ]
+  for i in 0..<pairs.length() {
+    assert_true(cp_after(args, pairs[i].0) == pairs[i].1, pairs[i].0)
+  }
+  let flags = ["--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--no-chrome", "--verbose"]
+  for i in 0..<flags.length() {
+    assert_true(cp_has(args, flags[i]), flags[i])
+  }
+  let lines = [
+    "{\"type\":\"system\",\"subtype\":\"init\"}",
+    "{\"type\":\"rate_limit_event\"",
+    "{\"type\":\"rate_limit_event\",\"rate_limit_info\":" + CT_RATE_SAMPLE + "}",
+    "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}",
+  ]
+  match claude_probe_told(lines.join("\n")) {
+    Some(info) => assert_str_eq(base_codec::json_stringify(info), base_codec::json_stringify(ct_json(CT_RATE_SAMPLE)))
+    None => panic("told")
+  }
+  assert_true(claude_probe_told(lines[0] + "\n{\"type\":\"result\"}\n").is_none(), "none told")
+}
+
+/// A probe runner over a fake backend: what it spawned, closed and removed.
+struct CpFake {
+  spawned : Array[(Int64, station_sys::SpawnOptions)]
+  stdin_closed : Array[Int64]
+  killed : Array[Int64]
+  closed : Array[Int64]
+  made : Array[String]
+  removed : Array[String]
+  mut refuse : Bool
+  mut no_dir : Bool
+}
+
+fn cp_runner() -> (ClaudeProbeRunner, CpFake) {
+  let f = CpFake::{ spawned: [], stdin_closed: [], killed: [], closed: [], made: [], removed: [], refuse: false, no_dir: false }
+  let backend = ClaudeProbeBackend::{
+    spawn_proc: fn(ev : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      if f.refuse {
+        return Err("ENOENT")
+      }
+      f.spawned.push((ev, opts))
+      Ok(station_sys::ChildProcess::{ handle: ev, pid: 4242 })
+    },
+    close_stdin: fn(ch : station_sys::ChildProcess) -> Bool {
+      f.stdin_closed.push(ch.handle)
+      true
+    },
+    kill: fn(ch : station_sys::ChildProcess, _sig : Int, _group : Bool) -> Int {
+      f.killed.push(ch.handle)
+      0
+    },
+    close: fn(ch : station_sys::ChildProcess) -> Bool {
+      f.closed.push(ch.handle)
+      true
+    },
+    env_all: fn() -> Array[String] {
+      [
+        "PATH=/bin:/usr/bin", "ANTHROPIC_API_KEY=sk-ant-api03-other", "ANTHROPIC_BASE_URL=http://elsewhere",
+        "CLAUDE_CODE_OAUTH_TOKEN=another", "CLAUDE_CONFIG_DIR=/elsewhere", "HOME=/home/u",
+      ]
+    },
+    make_dir: fn() -> Option[String] {
+      if f.no_dir {
+        return None
+      }
+      let d = "/tmp/stillfail-claude-probe-" + f.made.length().to_string()
+      f.made.push(d)
+      Some(d)
+    },
+    remove_dir: fn(d : String) -> Unit { f.removed.push(d) },
+  }
+  (ClaudeProbeRunner::new(backend, timeout_ms=CLAUDE_PROBE_TIMEOUT_MS), f)
+}
+
+fn cp_end(r : ClaudeProbeRunner, ev : Int64, code : Int) -> Unit {
+  let _ = r.handle_sys_event(ev, station_sys::SysEvent::ProcStdoutEof)
+  let _ = r.handle_sys_event(ev, station_sys::SysEvent::ProcStderrEof)
+  let _ = r.handle_sys_event(ev, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: code, signal: 0, signal_name: "" }))
+}
+
+fn cp_outcome(r : ClaudeProbeRunner) -> String {
+  let done = r.take_completed()
+  if done.length() != 1 {
+    return "ended " + done.length().to_string()
+  }
+  let (pid, probe) = done[0]
+  pid + " " + match probe {
+    ClaudeProbe::Told(info) => "told " + base_codec::json_stringify(info)
+    ClaudeProbe::Silent => "silent"
+    ClaudeProbe::Timeout => "timeout"
+    ClaudeProbe::Failed => "failed"
+  }
+}
+
+test "claude probe: runs Claude Code in an empty directory of its own, the token in its environment alone and nothing that would sign it in otherwise; one that fails or says nothing says so" {
+  let (r, f) = cp_runner()
+  assert_true(r.start("cc", "/homes/cc", CT_TOKEN, 1000L), "started")
+  let (ev, opts) = f.spawned[0]
+  assert_true(is_claude_probe_event_id(ev) && ev == CLAUDE_PROBE_EVENT_BASE, "its own event range")
+  assert_true(opts.program == "claude" && opts.args.join(" ") == claude_probe_args().join(" "), "claude -p")
+  assert_true(!cp_has(opts.args, CT_TOKEN), "the token never in its arguments")
+  assert_true(opts.cwd == "/tmp/stillfail-claude-probe-0" && f.made.length() == 1, "an empty directory of its own")
+  assert_true(opts.pipe_stdin && f.stdin_closed.length() == 1, "its stdin closed")
+  let env = match opts.env {
+    Some(e) => e
+    None => panic("explicit env")
+  }
+  for want in ["CLAUDE_CODE_OAUTH_TOKEN=" + CT_TOKEN, "CLAUDE_CONFIG_DIR=/homes/cc", "MAX_THINKING_TOKENS=0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "PATH=/bin:/usr/bin", "HOME=/home/u"] {
+    assert_true(cp_has(env, want), want)
+  }
+  for gone in ["ANTHROPIC_API_KEY=sk-ant-api03-other", "ANTHROPIC_BASE_URL=http://elsewhere", "CLAUDE_CODE_OAUTH_TOKEN=another", "CLAUDE_CONFIG_DIR=/elsewhere"] {
+    assert_true(!cp_has(env, gone), gone)
+  }
+  // Its stream, in pieces cut anywhere: its first rate_limit_event told.
+  let frame = "{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.08}}}}\n"
+  let _ = r.handle_sys_event(ev, station_sys::SysEvent::ProcStdout(frame.slice(0, 50).to_bytes()))
+  let _ = r.handle_sys_event(ev, station_sys::SysEvent::ProcStdout((frame.slice(50, frame.length()) + "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}").to_bytes()))
+  assert_true(r.take_completed().length() == 0, "not ended before it exits")
+  cp_end(r, ev, 0)
+  assert_str_eq(cp_outcome(r), "cc told {\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.08}}}")
+  assert_true(f.removed == ["/tmp/stillfail-claude-probe-0"] && f.closed.length() == 1 && r.running_count() == 0, "its directory removed, its process let go")
+  assert_true(r.handle_sys_event(ev, station_sys::SysEvent::ProcStdoutEof) && r.take_completed().length() == 0, "a late event of it changes nothing")
+  assert_true(!r.handle_sys_event(CLAUDE_PROBE_EVENT_END, station_sys::SysEvent::ProcStdoutEof), "another range's")
+  // Says nothing; ends in an error (its login refused, say); not run at all; no directory for it.
+  assert_true(r.start("cc", "/homes/cc", CT_TOKEN, 1000L), "started")
+  let _ = r.handle_sys_event(f.spawned[1].0, station_sys::SysEvent::ProcStdout("{\"type\":\"result\",\"subtype\":\"success\"}\n".to_bytes()))
+  cp_end(r, f.spawned[1].0, 0)
+  assert_str_eq(cp_outcome(r), "cc silent")
+  assert_true(r.start("cc", "/homes/cc", CT_TOKEN, 1000L), "started")
+  let _ = r.handle_sys_event(f.spawned[2].0, station_sys::SysEvent::ProcStderr("Invalid API key".to_bytes()))
+  cp_end(r, f.spawned[2].0, 1)
+  assert_str_eq(cp_outcome(r), "cc failed")
+  f.refuse = true
+  assert_true(!r.start("cc", "/homes/cc", CT_TOKEN, 1000L), "no Claude Code to run")
+  assert_true(f.removed.length() == 4, "its directory removed")
+  f.no_dir = true
+  assert_true(!r.start("cc", "/homes/cc", CT_TOKEN, 1000L), "no directory")
+}
+
+test "claude probe: one that does not end in time is killed and timed out; shut down, none ends" {
+  let (r, f) = cp_runner()
+  assert_true(r.start("cc", "/homes/cc", CT_TOKEN, 1000L), "started")
+  assert_true(!r.tick(1000L + CLAUDE_PROBE_TIMEOUT_MS - 1L), "not yet")
+  assert_true(r.tick(1000L + CLAUDE_PROBE_TIMEOUT_MS), "its deadline")
+  assert_str_eq(cp_outcome(r), "cc timeout")
+  assert_true(f.killed.length() == 1 && f.closed.length() == 1 && f.removed.length() == 1, "killed, let go, removed")
+  assert_true(r.start("cc", "/homes/cc", CT_TOKEN, 1000L), "started")
+  r.stop_all()
+  assert_true(r.running_count() == 0 && r.take_completed().length() == 0 && f.removed.length() == 2, "stopped")
+}
+
+test "claude probe: due at once for a login none was told of, then once an hour; by hand a minute after; not while a turn of its own runs or a window used up has not reset; never signed out, failing or restricted" {
+  let q = ClaudeTokenQuotas::new()
+  let now = 1795950000000L
+  assert_true(q.probe_due("cc", 0L, false, now, None, None, false), "none told of this login: at once")
+  q.begin_probe("cc", 0L, now)
+  assert_true(!q.probe_due("cc", 0L, true, now + CP_HOUR, None, None, false), "never one on its way already")
+  let told = match q.settle_probe("cc", 0L, true, ClaudeProbe::Told(cp_five("0.08", "1795960200")), None, now) {
+    ClaudeProbeSettled::Told(t) => t
+    _ => panic("told")
+  }
+  assert_true(!base_codec::json_stringify(told).contains("seenAt"), "read now, not seen in a chat")
+  q.told("cc", 0L)
+  let stored = Some(told)
+  // Its rounds and a person asking within the hour: what stands; a person a minute after the last probe: probed.
+  assert_true(!q.probe_due("cc", 0L, false, now + 5L * CP_MIN, stored, None, false), "a round within the hour")
+  assert_true(!q.probe_due("cc", 0L, true, now + CP_MIN - 1L, stored, None, false), "by hand within the minute")
+  assert_true(q.probe_due("cc", 0L, true, now + CP_MIN, stored, None, false), "by hand a minute after")
+  // An hour after what stands was told (or last probed): a round probes it, unless its own turn runs.
+  assert_true(!q.probe_due("cc", 0L, false, now + CP_HOUR - 1L, stored, None, false), "not an hour yet")
+  assert_true(q.probe_due("cc", 0L, false, now + CP_HOUR, stored, None, false), "an hour on")
+  assert_true(!q.probe_due("cc", 0L, false, now + CP_HOUR, stored, None, true), "a turn of its own runs: it tells")
+  // A window used up till a time to come: not probed till then; one used up saying no time: as ever.
+  let full = ct_json(
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":100,\"resetsAt\":" + (now + 3L * CP_HOUR).to_string() +
+    ",\"minutes\":300}],\"detail\":null,\"checkedAt\":" + now.to_string() + "}",
+  )
+  assert_true(!q.probe_due("cc", 0L, false, now + 2L * CP_HOUR, Some(full), None, false), "used up till it resets")
+  assert_true(q.probe_due("cc", 0L, false, now + 3L * CP_HOUR, Some(full), None, false), "reset: probed")
+  let full_no_time = ct_json("{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":100,\"resetsAt\":null,\"minutes\":300}],\"detail\":null,\"checkedAt\":" + now.to_string() + "}")
+  assert_true(q.probe_due("cc", 0L, false, now + CP_HOUR, Some(full_no_time), None, false), "used up with no time it is back: within the hour as ever")
+  // A probe that told nothing: not probed again before the hour, though nothing was told.
+  let n = ClaudeTokenQuotas::new()
+  n.begin_probe("nn", 0L, now)
+  let _ = n.settle_probe("nn", 0L, true, ClaudeProbe::Silent, None, now)
+  assert_true(!n.probe_due("nn", 0L, false, now + 5L * CP_MIN, None, None, false), "nothing told: not again within the hour")
+  assert_true(n.probe_due("nn", 0L, false, now + CP_HOUR, None, None, false), "an hour on")
+  // Signed out, failing its check, restricted: never, by a round or by hand.
+  for s in ["login", "failed"] {
+    assert_true(!n.probe_due("nn", 0L, true, now + CP_HOUR, None, Some(s), false), s)
+    assert_true(!n.probe_due("nn", 0L, false, now + CP_HOUR, None, Some(s), false), s)
+  }
+  assert_true(n.probe_due("nn", 0L, true, now + CP_HOUR, None, Some("ok"), false), "checked ok")
+  let restricted = ct_json("{\"state\":\"blocked\",\"windows\":[],\"detail\":\"x\",\"checkedAt\":1,\"restricted\":true}")
+  assert_true(!n.probe_due("nn", 0L, true, now + CP_HOUR, Some(restricted), None, false), "restricted")
+}
+
+test "claude probe: one that tells nothing leaves what stands, else says it is not told, never unanswered; one that failed has its login checked" {
+  let now = 1795950000000L
+  let zh = station_ops::Lang::Zh
+  for probe in [ClaudeProbe::Silent, ClaudeProbe::Timeout, ClaudeProbe::Failed] {
+    let q = ClaudeTokenQuotas::new()
+    q.begin_probe("cc", 0L, now)
+    let failed = match probe {
+      ClaudeProbe::Failed => true
+      _ => false
+    }
+    match q.settle_probe("cc", 0L, true, probe, None, now) {
+      ClaudeProbeSettled::NotTold(check) => assert_true(check == failed, "checked only when it failed")
+      _ => panic("not told")
+    }
+  }
+  // With nothing of this login told: not told (unsupported, with what to do), never unavailable.
+  match claude_token_not_told(None, now, zh) {
+    Some(nt) => {
+      assert_true(json_field_str(nt, "state") == Some("unsupported"), "unsupported")
+      assert_true(json_field_str(nt, "detail") == Some("还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录"), "its detail")
+    }
+    None => panic("not told")
+  }
+  assert_true(claude_token_not_told(Some(make_quota_json("unsupported", [], None, 1L)), now, zh).is_none(), "kept so once")
+  assert_true(claude_token_not_told(Some(ct_json("{\"state\":\"blocked\",\"windows\":[],\"detail\":\"x\",\"checkedAt\":1,\"restricted\":true}")), now, zh).is_none(), "a restriction stands")
+  // With a reading of this login: it stands.
+  let q = ClaudeTokenQuotas::new()
+  let read = make_quota_json("ok", [make_quota_window_json("5 小时", 8, None, Some(300), None)], None, now)
+  q.told("cc", 0L)
+  q.begin_probe("cc", 0L, now + CP_HOUR)
+  match q.settle_probe("cc", 0L, true, ClaudeProbe::Timeout, Some(read), now + CP_HOUR) {
+    ClaudeProbeSettled::NotTold(_) => assert_true(q.reading("cc", 0L, Some(read)).is_some(), "the reading stands")
+    _ => panic("not told")
+  }
+}
+
+test "claude probe: told over the reading of this login; a probe on its way when its turns tell the allowance, or the login is replaced or gone, is not kept" {
+  let now = 1795950000000L
+  let q = ClaudeTokenQuotas::new()
+  let week = ct_json("{\"status\":\"allowed\",\"unifiedWindows\":{\"seven_day\":{\"utilization\":0.4}}}")
+  // Over the reading of this login: the windows it does not name kept.
+  q.begin_probe("cc", 0L, now)
+  let first = match q.settle_probe("cc", 0L, true, ClaudeProbe::Told(cp_five("0.08", "1795960200")), None, now) {
+    ClaudeProbeSettled::Told(t) => t
+    _ => panic("told")
+  }
+  q.told("cc", 0L)
+  q.begin_probe("cc", 0L, now + CP_HOUR)
+  match q.settle_probe("cc", 0L, true, ClaudeProbe::Told(ct_json("{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.4}}}")), Some(first), now + CP_HOUR) {
+    ClaudeProbeSettled::Told(t) => assert_str_eq(cp_used(Some(t)), "40,17")
+    _ => panic("told")
+  }
+  // Its turns told it while the probe ran: theirs stands.
+  q.begin_probe("cc", 0L, now + 2L * CP_HOUR)
+  q.told("cc", 0L)
+  match q.settle_probe("cc", 0L, true, ClaudeProbe::Told(cp_five("0.9", "1795960200")), Some(first), now + 2L * CP_HOUR) {
+    ClaudeProbeSettled::Stands => ()
+    _ => panic("the turns' told stands")
+  }
+  // Signed in anew while it ran: nothing of the login before; the new one probed at once, its old reading not its own.
+  q.begin_probe("cc", 0L, now + 3L * CP_HOUR)
+  match q.settle_probe("cc", 1L, true, ClaudeProbe::Told(week), Some(first), now + 3L * CP_HOUR) {
+    ClaudeProbeSettled::Stands => ()
+    _ => panic("signed in anew: not kept")
+  }
+  assert_true(q.reading("cc", 1L, Some(first)).is_none(), "nothing of the login before")
+  assert_true(q.probe_due("cc", 1L, false, now + 3L * CP_HOUR, Some(first), None, false), "probed at once for the new login")
+  q.begin_probe("cc", 1L, now + 3L * CP_HOUR)
+  match q.settle_probe("cc", 1L, true, ClaudeProbe::Told(week), Some(first), now + 3L * CP_HOUR) {
+    ClaudeProbeSettled::Told(t) => assert_str_eq(cp_used(Some(t)), "40")
+    _ => panic("told of the new login alone")
+  }
+  // Gone while it ran.
+  q.begin_probe("gone", 0L, now)
+  match q.settle_probe("gone", 0L, false, ClaudeProbe::Told(week), None, now) {
+    ClaudeProbeSettled::Stands => ()
+    _ => panic("gone")
+  }
+  // None on its way: nothing to settle.
+  match q.settle_probe("none", 0L, true, ClaudeProbe::Told(week), None, now) {
+    ClaudeProbeSettled::Stands => ()
+    _ => panic("none")
+  }
+}
