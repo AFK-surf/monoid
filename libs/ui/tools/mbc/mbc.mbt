@@ -1129,6 +1129,14 @@ fn split_jobs(
     Some(t) if !msvc && !lto && alt_flags is None => split_words(strip(t))
     _ => []
   }
+  // MBC_LIGHT_KEEP_OPT (e.g. -O1): the level kept units (is_light_keep) in an MBC_LIGHT_TESTS program compile at
+  // when cold while still preferring the program's own level (alt_flags, -O2) from MBC_STORE first. Cold-compiling
+  // kept framework units at -O2 can push 4-core builds past 5 minutes, whereas -O0 slows tests ~2.5x; -O1 compiles
+  // significantly faster while keeping near--O2 runtime speed.
+  let keep_level = match getenv("MBC_LIGHT_KEEP_OPT") {
+    Some(t) if !msvc && !lto && alt_flags is Some(_) => split_words(strip(t))
+    _ => []
+  }
   let jobs = []
   for name in m.units {
     if !ends(name, b".c") {
@@ -1136,11 +1144,21 @@ fn split_jobs(
     }
     // ThinLTO uses bitcode for every unit except moonbit_init's.
     let unopt = !lto && (is_data(name) || is_light_unit(name))
-    // (a unit MBC_LIGHT_KEEP names in a program of MBC_LIGHT_TESTS: at the program's own level, alt_flags, and nothing
-    // less optimised to fall back on)
-    let kept = match alt_flags {
-      Some(af) if !unopt && !is_init(name) && is_light_keep(name) => Some(af)
-      _ => None
+    // (a unit MBC_LIGHT_KEEP names in a program of MBC_LIGHT_TESTS: at the program's own level, alt_flags, or at
+    // MBC_LIGHT_KEEP_OPT while still trying alt_flags from MBC_STORE first)
+    let (kept, kept_fallback) = match alt_flags {
+      Some(af) if !unopt && !is_init(name) && is_light_keep(name) =>
+        if keep_level.length() > 0 {
+          let f = with_level(af, keep_level)
+          if f != af {
+            (Some(f), Some(af))
+          } else {
+            (Some(af), None)
+          }
+        } else {
+          (Some(af), None)
+        }
+      _ => (None, None)
     }
     let tested = if test_level.length() > 0 && !unopt && !is_init(name) && is_test_unit(name) {
       let f = with_level(flags, test_level)
@@ -1180,7 +1198,7 @@ fn split_jobs(
     let obj = path_join(objdir, cat([b"u_", sub(name, 0, name.length() - 2), ext]))
     let (argv, dep) = compile_args(cc, f, src, obj, msvc)
     let fallback = match alt_flags {
-      _ if kept is Some(_) => None
+      _ if kept is Some(_) => kept_fallback
       None if unopt && base != flags => Some(flags)
       None if tested is Some(_) => Some(flags)
       _ => alt_flags
@@ -2152,7 +2170,14 @@ fn core_obj_key(
     None => buf.write_byte(b'0')
   }
   buf.write_byte(b'\n')
-  for name in ["MBC_GROUP", "MBC_TEST_OPT", "MBC_LIGHT_UNITS", "MBC_LIGHT_KEEP", "MBC_LTO"] {
+  for name in [
+    "MBC_GROUP",
+    "MBC_TEST_OPT",
+    "MBC_LIGHT_UNITS",
+    "MBC_LIGHT_KEEP",
+    "MBC_LIGHT_KEEP_OPT",
+    "MBC_LTO",
+  ] {
     buf.write_bytesview(utf8(name))
     buf.write_byte(b'=')
     match getenv(name) {
