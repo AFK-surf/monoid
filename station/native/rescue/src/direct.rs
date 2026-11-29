@@ -420,7 +420,15 @@ mod tests {
         .unwrap();
         let srv_udp = srv_ep.addr().ip_addrs().next().copied().unwrap();
         let (tx, rx) = watch::channel(ShutdownMode::Running);
-        let srv_task = tokio::spawn(serve(srv_ep, srv_relays, trust, audit, ops, rx));
+        let srv_task = tokio::spawn(serve(
+            srv_ep,
+            srv_relays,
+            trust,
+            audit,
+            ops,
+            rx,
+            crate::mesh::DirectAddrsSyncState::new(),
+        ));
 
         let cli = Endpoint::builder(Minimal)
             .secret_key(peer_key)
@@ -524,7 +532,15 @@ mod tests {
         .unwrap();
         let rogue_udp = rogue_ep.addr().ip_addrs().next().copied().unwrap();
         let (tx, rx) = watch::channel(ShutdownMode::Running);
-        let srv_task = tokio::spawn(serve(rogue_ep, rogue_relays, trust, audit, ops, rx));
+        let srv_task = tokio::spawn(serve(
+            rogue_ep,
+            rogue_relays,
+            trust,
+            audit,
+            ops,
+            rx,
+            crate::mesh::DirectAddrsSyncState::new(),
+        ));
 
         let cli = Endpoint::builder(Minimal)
             .secret_key(peer_key)
