@@ -1010,12 +1010,19 @@ pub fn GroupConnector::take_sse(
               Some(v) => v
               None => 0.to_int64()
             }
+            let (fw, fh) = match (json_int64_field(f, "width"), json_int64_field(f, "height")) {
+              (Some(w), Some(h)) => if w > 0L && h > 0L { (Some(w), Some(h)) } else { (None, None) }
+              _ => (None, None)
+            }
             files.push(
               InboundFile::{
                 id: sha,
                 name: if fname != "" { fname } else { sha },
                 size: fsize,
                 url: Some(space + "/" + sha),
+                thumb_url: None,
+                width: fw,
+                height: fh,
               },
             )
           }

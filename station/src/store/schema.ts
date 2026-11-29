@@ -1,5 +1,6 @@
 // The store's schema (once the Rust station's store.rs `// ── schema`): the tables as CREATE … IF NOT EXISTS, and the
 // columns that came after, added in place on open (add_*_columns).
+import { createHash } from "node:crypto";
 import { ENROLLMENT_TABLES, ANNOUNCEMENT_TABLE, RELAY_RECORD_TABLE } from "./mesh-schema.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { hasLegacySaid, installLegacySaid } from "./legacy-said-build.ts";
@@ -11,6 +12,26 @@ import { COMPACTED_FROM, FORMER_OWN_NAMES, STILLFAIL_CONNECT, STILLFAIL_SURFACE 
 import { CC_SESSION_ORDER } from "./cc-thread-index.ts";
 import { systemCardSql } from "./card-kinds.ts";
 import { incrementalTotalsDecided } from "./usage-totals-source.ts";
+
+/// Deterministic, path-safe filename inside `<workspace>/uploads` for a platform file `(id, name)`.
+export function safeUploadName(id: string, name: string): string {
+  const clean = (s: string) => Array.from(s).map((c) => (c === "\\" || c === "/" || c.codePointAt(0)! < 0x20 ? "_" : c)).join("");
+  const stem = clean(id) || "file";
+  const safeName = clean(name) || "attachment";
+  const full = `${stem}-${safeName}`;
+  if (Buffer.byteLength(full, "utf8") <= 200) return full;
+  const dot = safeName.lastIndexOf(".");
+  const ext = dot > 0 && Buffer.byteLength(safeName.slice(dot), "utf8") <= 24 ? safeName.slice(dot) : "";
+  const hashTag = createHash("sha256").update(full).digest("hex").slice(0, 12);
+  const prefix = `${stem.slice(0, 48)}-${hashTag}`;
+  const room = Math.max(0, 196 - Buffer.byteLength(prefix + ext, "utf8"));
+  let cut = "";
+  for (const ch of safeName.slice(0, dot > 0 ? dot : safeName.length)) {
+    if (Buffer.byteLength(cut + ch, "utf8") > room) break;
+    cut += ch;
+  }
+  return cut ? `${prefix}-${cut}${ext}` : `${prefix}${ext}`;
+}
 
 /// Bump on a change a station before it cannot open. 12 is the Rust station's, brought up on open (store.ts
 /// `#upgradeFrom12`); a database of another version is refused.
@@ -165,7 +186,7 @@ CREATE TABLE IF NOT EXISTS proposal_outcomes (
 CREATE UNIQUE INDEX IF NOT EXISTS entries_ts ON entries (thread, ts) WHERE ts IS NOT NULL;
 -- The first person to answer a card is found by its entry number, without reading intervening agent messages.
 CREATE INDEX IF NOT EXISTS entries_people_by_n ON entries (thread, n) WHERE author_kind = 'person' AND kind = 'message';
--- Platform files (Slack, Feishu, group, Comma) received with a message and fetched on demand by the agent.
+-- Platform files (Slack, Feishu, group, Comma) received with a message and fetched on demand by the agent or viewer.
 CREATE TABLE IF NOT EXISTS deferred_files (
   thread INTEGER NOT NULL,
   n INTEGER NOT NULL,
@@ -175,10 +196,16 @@ CREATE TABLE IF NOT EXISTS deferred_files (
   url TEXT,
   ord INTEGER NOT NULL,
   resolved_at INTEGER,
+  thumb_url TEXT,
+  width INTEGER,
+  height INTEGER,
+  upload_name TEXT,
   PRIMARY KEY (thread, n, file_id)
 );
 CREATE INDEX IF NOT EXISTS deferred_files_by_id ON deferred_files (thread, file_id, n, ord);
 CREATE INDEX IF NOT EXISTS deferred_files_unresolved ON deferred_files (thread, n, ord) WHERE resolved_at IS NULL;
+CREATE INDEX IF NOT EXISTS deferred_files_by_upload_name ON deferred_files (upload_name);
+CREATE INDEX IF NOT EXISTS deferred_files_by_file_id ON deferred_files (file_id);
 -- Station-wide index of platform files already downloaded into a session's uploads, keyed by workspace+surface and file_id.
 CREATE TABLE IF NOT EXISTS downloaded_files (
   scope TEXT NOT NULL,
@@ -1887,6 +1914,34 @@ export function addProjectColumns(db: DatabaseSync): void {
         WHERE po.thread IS NULL AND json_valid(ep.proposal) AND json_extract(ep.proposal, '$.status') = 'pending';
         INSERT OR REPLACE INTO _project_index_meta (key, val) VALUES ('open_proposals_v2', '1');
       `);
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+}
+
+/// Forward-only metadata columns for `deferred_files` (platform thumbnail/poster URLs, intrinsic dimensions, and
+/// deterministic `upload_name` for O(1) session-scoped on-demand client file serving).
+export function addDeferredFileColumns(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deferred_files'").get() === undefined) return;
+  if (!has(db, "deferred_files", "thumb_url")) db.exec("ALTER TABLE deferred_files ADD COLUMN thumb_url TEXT");
+  if (!has(db, "deferred_files", "width")) db.exec("ALTER TABLE deferred_files ADD COLUMN width INTEGER");
+  if (!has(db, "deferred_files", "height")) db.exec("ALTER TABLE deferred_files ADD COLUMN height INTEGER");
+  if (!has(db, "deferred_files", "upload_name")) db.exec("ALTER TABLE deferred_files ADD COLUMN upload_name TEXT");
+  db.exec(`CREATE INDEX IF NOT EXISTS deferred_files_by_upload_name ON deferred_files (upload_name);
+    CREATE INDEX IF NOT EXISTS deferred_files_by_file_id ON deferred_files (file_id);`);
+  const missingNames = db
+    .prepare("SELECT thread, n, file_id, name FROM deferred_files WHERE upload_name IS NULL LIMIT 5000")
+    .all() as { thread: number; n: number; file_id: string; name: string }[];
+  if (missingNames.length > 0) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const upd = db.prepare("UPDATE deferred_files SET upload_name = ? WHERE thread = ? AND n = ? AND file_id = ? AND upload_name IS NULL");
+      for (const r of missingNames) {
+        upd.run(safeUploadName(String(r.file_id), String(r.name)), r.thread, r.n, r.file_id);
+      }
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");

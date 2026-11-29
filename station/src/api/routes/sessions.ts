@@ -65,14 +65,46 @@ async function fromDisk(contentType: string, path: string): Promise<Answer> {
 /// Over this a file is sent as it is read.
 const STREAMED = 8 * 1024 * 1024;
 
+/// Looks up a deferred platform file belonging to one of session `key`'s threads by its upload basename.
+function deferredOf(tools: Tools, key: string, name: string) {
+  const base = name.split(/[/\\]/).at(-1) ?? "";
+  if (base === "" || tools.agents === undefined) return null;
+  return tools.agents.hub.deferredFileForSession(key, base);
+}
+
 /// The bytes of a file sent in a chat, answered as files.rs does; an error as it came. With `thumb`, an image's thumbnail
 /// (made by the image codecs off this thread when it is not yet: drive/thumbs.ts), or the image itself when it gets none
 /// (small already, not an image). With `thumb` 2, its preview for the whole-window viewer, or the image itself where it
 /// gets none: a core tells which by the bytes, the image's size (what a station from before answers too). One packed
 /// with its archived workspace is read out of the archive here, under the room's lock (sessions/archive.ts).
+/// For an unfetched deferred platform file (`deferred_files`): `thumb=1` fetches only the platform thumbnail when
+/// available (never downloading the full original file); opening/previewing/downloading fetches the original on demand.
 async function file(tools: Tools, r: Request, key: string, name: string, thumb: "1" | "2" | null): Promise<Answer> {
-  const found = await uploaded(tools, r, key, name);
-  if ("status" in found) return found;
+  let found = await uploaded(tools, r, key, name);
+  if ("status" in found) {
+    if (found.status !== 404) return found;
+    const deferred = deferredOf(tools, key, name);
+    if (deferred === null) return found;
+    const hub = tools.agents!.hub;
+    if (thumb === "1" && deferred.file.thumbUrl) {
+      try {
+        const remoteThumb = await hub.downloadDeferredThumb(key, deferred.thread, deferred.connect, deferred.file);
+        if (remoteThumb !== null) {
+          const small = tools.data !== undefined && wantedThumb(remoteThumb.path) ? await thumbnail(remoteThumb.path, thumbsDir(tools.data)) : null;
+          return small !== null ? fromDisk(small.type, small.path) : fromDisk(remoteThumb.type, remoteThumb.path);
+        }
+      } catch (e) {
+        return error(502, (e as Error).message);
+      }
+    }
+    try {
+      await hub.fetchDeferredFile(key, deferred.thread, deferred.connect, deferred.file.id);
+    } catch (e) {
+      return error(502, (e as Error).message);
+    }
+    found = await uploaded(tools, r, key, name);
+    if ("status" in found) return found;
+  }
   if ("archived" in found) {
     const { room, path, relative } = found.archived;
     // Restored meanwhile: it is back in its upload directory.
@@ -86,10 +118,22 @@ async function file(tools: Tools, r: Request, key: string, name: string, thumb: 
 
 /// A file of a session on the disk, for a part of it or its poster: one packed with its archived workspace is put back
 /// in its upload directory first (as sending it again does), so its parts are read from there. Its path and type, or the
-/// answer to give instead.
-async function onDisk(tools: Tools, r: Request, key: string, name: string): Promise<{ path: string; type: string } | Answer> {
-  const found = await uploaded(tools, r, key, name);
-  if ("status" in found) return found;
+/// answer to give instead. When `allowDeferred` is true (explicit file/part reads), an unfetched deferred platform file
+/// is downloaded on demand; video posters pass `false` so viewing a chat never downloads an unplayed video.
+async function onDisk(tools: Tools, r: Request, key: string, name: string, allowDeferred = true): Promise<{ path: string; type: string } | Answer> {
+  let found = await uploaded(tools, r, key, name);
+  if ("status" in found) {
+    if (!allowDeferred || found.status !== 404) return found;
+    const deferred = deferredOf(tools, key, name);
+    if (deferred === null) return found;
+    try {
+      await tools.agents!.hub.fetchDeferredFile(key, deferred.thread, deferred.connect, deferred.file.id);
+    } catch (e) {
+      return error(502, (e as Error).message);
+    }
+    found = await uploaded(tools, r, key, name);
+    if ("status" in found) return found;
+  }
   if ("file" in found) return { path: found.file, type: found.contentType };
   const { room, path, relative } = found.archived;
   const back = await withLock(room, async () => {
@@ -152,11 +196,28 @@ async function part(tools: Tools, r: Request, key: string): Promise<Answer> {
 }
 
 /// GET /sessions/:key/poster?name=: a video's poster (drive/posters.ts), a JPEG; 404 when none can be made.
+/// For an unfetched deferred platform video, fetches only the platform cover (`thumbUrl`, e.g. Slack `thumb_video` or
+/// Feishu `image_key`) when available, and returns 404 otherwise without ever downloading the video itself.
 async function posterOf(tools: Tools, r: Request, key: string, dataDir: string | undefined): Promise<Answer> {
   const name = param(r, "name") ?? "";
   if (dataDir === undefined || !wantedPoster(name)) return error(404, "no poster");
-  const found = await onDisk(tools, r, key, name);
-  if ("status" in found) return found;
+  const found = await onDisk(tools, r, key, name, false);
+  if ("status" in found) {
+    if (found.status !== 404) return found;
+    const deferred = deferredOf(tools, key, name);
+    if (deferred?.file.thumbUrl) {
+      try {
+        const cover = await tools.agents!.hub.downloadDeferredThumb(key, deferred.thread, deferred.connect, deferred.file);
+        if (cover !== null) {
+          const small = wantedThumb(cover.path) ? await thumbnail(cover.path, thumbsDir(dataDir)) : null;
+          return small !== null ? fromDisk(small.type, small.path) : fromDisk(cover.type, cover.path);
+        }
+      } catch {
+        return error(404, "no poster");
+      }
+    }
+    return error(404, "no poster");
+  }
   const made = await poster(found.path, thumbsDir(dataDir));
   return made === null ? error(404, "no poster") : fromDisk("image/jpeg", made);
 }

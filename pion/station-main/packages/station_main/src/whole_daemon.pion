@@ -725,8 +725,30 @@ pub fn parse_wire_chat_event(ev : base_codec::Json) -> Option[station_connects::
             let u = get_s(f, "url")
             if u.length() > 0 { Some(u) } else { None }
           }
+          let fthumb = {
+            let u = get_s(f, "thumbUrl")
+            if u.length() > 0 { Some(u) } else { None }
+          }
+          let fwidth = match base_codec::json_get(f, "width") {
+            Some(base_codec::Json::Num(n, _)) => if n > 0.0 { Some(n.to_int64()) } else { None }
+            _ => None
+          }
+          let fheight = match base_codec::json_get(f, "height") {
+            Some(base_codec::Json::Num(n, _)) => if n > 0.0 { Some(n.to_int64()) } else { None }
+            _ => None
+          }
           if fid.length() > 0 || fname.length() > 0 {
-            files.push(station_connects::InboundFile::{ id: fid, name: fname, size: fsize, url: furl })
+            files.push(
+              station_connects::InboundFile::{
+                id: fid,
+                name: fname,
+                size: fsize,
+                url: furl,
+                thumb_url: fthumb,
+                width: fwidth,
+                height: fheight,
+              },
+            )
           }
         }
       }
@@ -1264,8 +1286,32 @@ fn handle_connect_inbound_event_local(
                       Some(u) => base_codec::json_str(u)
                       None => base_codec::json_null()
                     }
+                    let thumb_json = match f.thumb_url {
+                      Some(u) => base_codec::json_str(u)
+                      None => base_codec::json_null()
+                    }
+                    let w_json = match f.width {
+                      Some(w) => if w > 0L { sql_db::int64_to_json(w) } else { base_codec::json_null() }
+                      None => base_codec::json_null()
+                    }
+                    let h_json = match f.height {
+                      Some(h) => if h > 0L { sql_db::int64_to_json(h) } else { base_codec::json_null() }
+                      None => base_codec::json_null()
+                    }
+                    let clean_part = fn(s : String) -> String {
+                      let b = s.to_bytes()
+                      let out = Bytes::new(b.length())
+                      for bi in 0..<b.length() {
+                        let c = b[bi].to_int()
+                        out[bi] = if c == 0x5c || c == 0x2f || c < 0x20 { b'_' } else { b[bi] }
+                      }
+                      out.to_string()
+                    }
+                    let stem = clean_part(fid)
+                    let safe_nm = clean_part(f.name)
+                    let upload_nm = (if stem.length() > 0 { stem } else { "file" }) + "-" + (if safe_nm.length() > 0 { safe_nm } else { "attachment" })
                     match t.run(
-                      "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                      "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord, thumb_url, width, height, upload_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                       [
                         sql_db::int64_to_json(tid),
                         sql_db::int64_to_json(n),
@@ -1274,6 +1320,10 @@ fn handle_connect_inbound_event_local(
                         sql_db::int64_to_json(f.size),
                         url_json,
                         sql_db::int64_to_json(ord),
+                        thumb_json,
+                        w_json,
+                        h_json,
+                        base_codec::json_str(upload_nm),
                       ],
                     ) {
                       Ok(_) => ()

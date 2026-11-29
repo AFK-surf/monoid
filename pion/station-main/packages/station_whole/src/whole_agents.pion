@@ -308,6 +308,16 @@ pub fn WholeAgents::wired_tools(self : WholeAgents) -> Array[station_tools::Tool
   out
 }
 
+pub struct PlatformDownloadRequest {
+  pub workspace : String
+  pub surface : String
+  pub connect_id : String
+  pub file_id : String
+  pub name : String
+  pub size : Int64
+  pub url : Option[String]
+}
+
 /// Full-station agents subsystem: `SessionHub`, `DriversRuntime`, `McpServer`, `JobManager`,
 /// and per-session CSPRNG Bearer token table.
 pub struct WholeAgents {
@@ -339,6 +349,7 @@ pub struct WholeAgents {
   pub mut signin_tool_override : Option[(String, String, base_codec::Json) -> station_tools::ToolReply]
   pub mut wired_extra_tool_names : Array[String]
   pub mut on_session_archived_dsb : Option[(String, Array[String], Int64) -> Unit]
+  pub mut on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]]
 }
 
 /// Pure dependency-injected `WholeAgents` constructor (no OS FFI references).
@@ -386,6 +397,7 @@ pub fn WholeAgents::new_with_deps(
     signin_tool_override: None,
     wired_extra_tool_names: [],
     on_session_archived_dsb: None,
+    on_platform_download: None,
   }
 }
 
@@ -2481,7 +2493,7 @@ fn WholeAgents::build_domain_handlers(
             continue
           }
           let matches = match st.db.all(
-            "SELECT n, file_id, name, size, url, resolved_at FROM deferred_files WHERE thread = ?1 AND file_id = ?2 ORDER BY n, ord LIMIT 50",
+            "SELECT n, file_id, name, size, url, upload_name, resolved_at FROM deferred_files WHERE thread = ?1 AND file_id = ?2 ORDER BY n, ord LIMIT 50",
             [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
           ) {
             Ok(ms) => ms
@@ -2519,9 +2531,13 @@ fn WholeAgents::build_domain_handlers(
             let out = sb.to_string()
             if out.length() == 0 || out == "." || out == ".." { "file" } else { out }
           }
+          let stored_upload_nm = match matches[0].get("upload_name") {
+            Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { "" }
+            _ => ""
+          }
           let safe_fid = sanitize_seg(fid)
           let safe_nm = sanitize_seg(fname)
-          let dest_path = nodepath::join(sep, [uploads_dir, safe_fid + "-" + safe_nm])
+          let dest_path = nodepath::join(sep, [uploads_dir, if stored_upload_nm.length() > 0 { stored_upload_nm } else { safe_fid + "-" + safe_nm }])
           let mut ready_path : Option[String] = None
           let mut ready_size = 0L
           match (self.jobs.fs.lstat)(dest_path) {
@@ -3855,7 +3871,6 @@ pub fn WholeAgents::handle_mcp_http_with_handlers(
     }
   }
 }
-
 /// Handle a local HTTP request to `/mcp` with optional async deferral (`secret_run`).
 pub fn WholeAgents::handle_mcp_http_or_defer(
   self : WholeAgents,
@@ -3915,4 +3930,423 @@ pub fn WholeAgents::handle_mcp_http(
       body: "{\"error\":\"unexpected deferred call\"}",
     }
   }
+}
+
+pub struct DeferredSessionFile {
+  pub thread : Int64
+  pub surface : String
+  pub connect_id : String
+  pub file_id : String
+  pub name : String
+  pub size : Int64
+  pub url : Option[String]
+  pub thumb_url : Option[String]
+  pub upload_name : String
+}
+
+fn sniff_image_format(bytes : Bytes) -> (String, String) {
+  let n = bytes.length()
+  if n >= 8 && bytes[0].to_int() == 0x89 && bytes[1].to_int() == 0x50 && bytes[2].to_int() == 0x4E && bytes[3].to_int() == 0x47 {
+    return ("png", "image/png")
+  }
+  if n >= 12 && bytes[0].to_int() == 0x52 && bytes[1].to_int() == 0x49 && bytes[2].to_int() == 0x46 && bytes[3].to_int() == 0x46 && bytes[8].to_int() == 0x57 && bytes[9].to_int() == 0x45 && bytes[10].to_int() == 0x42 && bytes[11].to_int() == 0x50 {
+    return ("webp", "image/webp")
+  }
+  if n >= 6 && bytes[0].to_int() == 0x47 && bytes[1].to_int() == 0x49 && bytes[2].to_int() == 0x46 && bytes[3].to_int() == 0x38 {
+    return ("gif", "image/gif")
+  }
+  ("jpg", "image/jpeg")
+}
+
+/// Session-scoped indexed lookup of a deferred platform file by its deterministic upload basename (`upload_name`).
+pub fn WholeAgents::deferred_file_for_session(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  upload_name : String,
+) -> Option[DeferredSessionFile] {
+  let _ = self
+  if upload_name.length() == 0 {
+    return None
+  }
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return None
+  }
+  let parse_row = fn(r : Map[String, base_codec::Json]) -> DeferredSessionFile {
+    let tid = match r.get("thread") {
+      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+      _ => 0L
+    }
+    let surf = match r.get("surface") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let cid = match r.get("ts_connect") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let fid = match r.get("df_file_id") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let fname = match r.get("df_name") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => "attachment"
+    }
+    let fsize = match r.get("df_size") {
+      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+      _ => 0L
+    }
+    let furl = match r.get("df_url") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+    let turl = match r.get("df_thumb_url") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+    let unm = match r.get("df_upload_name") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { upload_name }
+      _ => upload_name
+    }
+    DeferredSessionFile::{
+      thread: tid,
+      surface: surf,
+      connect_id: cid,
+      file_id: fid,
+      name: fname,
+      size: fsize,
+      url: furl,
+      thumb_url: turl,
+      upload_name: unm,
+    }
+  }
+  match st.db.first(
+    "SELECT df.thread AS thread, t.surface AS surface, ts.connect AS ts_connect, df.file_id AS df_file_id, df.name AS df_name, df.size AS df_size, df.url AS df_url, df.thumb_url AS df_thumb_url, df.upload_name AS df_upload_name FROM deferred_files df INDEXED BY deferred_files_by_upload_name JOIN thread_sessions ts ON ts.thread = df.thread AND ts.session = ?1 JOIN threads t ON t.id = df.thread WHERE df.upload_name = ?2 ORDER BY df.resolved_at IS NOT NULL, df.n DESC LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(upload_name)],
+  ) {
+    Ok(Some(r)) => return Some(parse_row(r))
+    _ => ()
+  }
+  // Compatibility fallback for rows imported via handover before `upload_name` existed.
+  let bs = upload_name.to_bytes()
+  let mut dash = -1
+  for i in 0..<bs.length() {
+    if bs[i] == b'-' {
+      dash = i
+      break
+    }
+  }
+  if dash <= 0 {
+    return None
+  }
+  let prefix = bs.slice(0, dash).to_string()
+  match st.db.first(
+    "SELECT df.thread AS thread, t.surface AS surface, ts.connect AS ts_connect, df.file_id AS df_file_id, df.name AS df_name, df.size AS df_size, df.url AS df_url, df.thumb_url AS df_thumb_url, df.upload_name AS df_upload_name FROM deferred_files df INDEXED BY deferred_files_by_file_id JOIN thread_sessions ts ON ts.thread = df.thread AND ts.session = ?1 JOIN threads t ON t.id = df.thread WHERE df.file_id = ?2 ORDER BY df.resolved_at IS NOT NULL, df.n DESC LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(prefix)],
+  ) {
+    Ok(Some(r)) => Some(parse_row(r))
+    _ => None
+  }
+}
+
+/// Fetches only a platform-hosted thumbnail or video cover (`def.thumb_url`) into `<data>/thumbs/deferred-<hash>.<ext>`
+/// without downloading the original file or resolving `deferred_files`.
+pub fn WholeAgents::download_deferred_thumb(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+) -> Result[Option[(String, String)], String] {
+  let thumb_url = match def.thumb_url {
+    Some(u) => if u.length() > 0 { u } else { return Ok(None) }
+    None => return Ok(None)
+  }
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return Ok(None)
+  }
+  let caller_ws = match st.get_session(session) {
+    Ok(Some(sr)) => match sr.ws {
+      Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+      None => self.config.home_ws
+    }
+    _ => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let hash_hex = crypto::bytes_to_hex(crypto::sha256((dl_scope + "\u{0000}" + def.file_id + "\u{0000}" + thumb_url).to_bytes()))
+  let hash32 = if hash_hex.length() > 32 { hash_hex.to_bytes().slice(0, 32).to_string() } else { hash_hex }
+  let thumbs_dir = nodepath::join(self.jobs.fs.sep, [self.config.data_dir, "thumbs"])
+  let base = nodepath::join(self.jobs.fs.sep, [thumbs_dir, "deferred-" + hash32])
+  let exts : Array[(String, String)] = [("jpg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp"), ("gif", "image/gif")]
+  for i in 0..<exts.length() {
+    let p = base + "." + exts[i].0
+    match (self.jobs.fs.lstat)(p) {
+      Some(ls) => if ls.is_file() { return Ok(Some((p, exts[i].1))) }
+      None => ()
+    }
+  }
+  let dl_cb = match self.on_platform_download {
+    Some(cb) => cb
+    None => return Err("platform download unavailable for " + def.file_id)
+  }
+  let bytes = match dl_cb(PlatformDownloadRequest::{
+    workspace: caller_ws,
+    surface: def.surface,
+    connect_id: def.connect_id,
+    file_id: def.file_id + ":thumb",
+    name: def.name,
+    size: 0L,
+    url: Some(thumb_url),
+  }) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  let rlen = bytes.length().to_int64()
+  if rlen <= 0L || rlen > MAX_AGENT_FILE_BYTES {
+    return Err("invalid thumbnail size")
+  }
+  let (ext, mime) = sniff_image_format(bytes)
+  let dest_path = base + "." + ext
+  let _ = (self.jobs.fs.mkdir_p)(thumbs_dir)
+  let sfx = match (self.random_bytes_fn)(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(_) => "tmp"
+  }
+  let part = dest_path + ".part-" + sfx
+  if (self.jobs.fs.write_bytes)(part, bytes) && (self.jobs.fs.rename)(part, dest_path) {
+    Ok(Some((dest_path, mime)))
+  } else {
+    let _ = (self.jobs.fs.remove_file)(part)
+    Err("failed to write cached thumbnail")
+  }
+}
+
+/// Downloads an unfetched deferred platform file on demand into `<workspace>/uploads/<upload_name>` with station-level
+/// `downloaded_files` deduplication, then resolves `deferred_files` and attaches it to its thread entries.
+pub fn WholeAgents::fetch_deferred_file_for_session(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+  now_ms : Int64,
+) -> Result[String, String] {
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return Err("store unavailable")
+  }
+  let sess_row = match st.get_session(session) {
+    Ok(Some(sr)) => sr
+    _ => return Err("unknown session: " + session)
+  }
+  let caller_ws = match sess_row.ws {
+    Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+    None => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let uploads_dir = nodepath::join(self.jobs.fs.sep, [sess_row.workspace, "uploads"])
+  let dest_path = nodepath::join(self.jobs.fs.sep, [uploads_dir, def.upload_name])
+  let mut ready_path : Option[String] = None
+  let mut ready_size = 0L
+  match (self.jobs.fs.lstat)(dest_path) {
+    Some(ls) => if ls.is_file() {
+      ready_path = Some(dest_path)
+      ready_size = ls.size
+    }
+    None => ()
+  }
+  if ready_path.is_none() {
+    match st.db.first(
+      "SELECT path, size FROM downloaded_files WHERE scope = ?1 AND file_id = ?2 LIMIT 1",
+      [base_codec::json_str(dl_scope), base_codec::json_str(def.file_id)],
+    ) {
+      Ok(Some(cr)) => match cr.get("path") {
+        Some(base_codec::Json::Str(cpath)) => match (self.jobs.fs.lstat)(cpath) {
+          Some(cs) => if cs.is_file() {
+            if cpath == dest_path {
+              ready_path = Some(dest_path)
+              ready_size = cs.size
+            } else {
+              match (self.jobs.fs.read_bytes)(cpath) {
+                Some(raw_bytes) => {
+                  let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
+                  let sfx = match (self.random_bytes_fn)(4) {
+                    Ok(rb) => crypto::bytes_to_hex(rb)
+                    Err(_) => now_ms.to_string()
+                  }
+                  let part = dest_path + ".part-" + sfx
+                  if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
+                    ready_path = Some(dest_path)
+                    ready_size = raw_bytes.length().to_int64()
+                  } else {
+                    let _ = (self.jobs.fs.remove_file)(part)
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+          None => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  if ready_path.is_none() {
+    if def.size > MAX_AGENT_FILE_BYTES {
+      return Err("over 50 MB")
+    }
+    let dl_cb = match self.on_platform_download {
+      Some(cb) => cb
+      None => return Err("platform download unavailable for " + def.file_id)
+    }
+    let raw_bytes = match dl_cb(PlatformDownloadRequest::{
+      workspace: caller_ws,
+      surface: def.surface,
+      connect_id: def.connect_id,
+      file_id: def.file_id,
+      name: def.name,
+      size: def.size,
+      url: def.url,
+    }) {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    let rlen = raw_bytes.length().to_int64()
+    if rlen > MAX_AGENT_FILE_BYTES {
+      return Err("over 50 MB")
+    }
+    let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
+    let sfx = match (self.random_bytes_fn)(4) {
+      Ok(rb) => crypto::bytes_to_hex(rb)
+      Err(_) => now_ms.to_string()
+    }
+    let part = dest_path + ".part-" + sfx
+    if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
+      ready_path = Some(dest_path)
+      ready_size = rlen
+      let cutoff_ms = now_ms - 30L * 86400L * 1000L
+      let _ = st.db.run(
+        "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        [
+          base_codec::json_str(dl_scope),
+          base_codec::json_str(def.file_id),
+          base_codec::json_str(def.name),
+          sql_db::int64_to_json(rlen),
+          base_codec::json_str(dest_path),
+          sql_db::int64_to_json(now_ms),
+        ],
+      )
+      let _ = st.db.run("DELETE FROM downloaded_files WHERE at < ?1", [sql_db::int64_to_json(cutoff_ms)])
+    } else {
+      let _ = (self.jobs.fs.remove_file)(part)
+      return Err("failed to write downloaded file " + def.file_id)
+    }
+  }
+  let local_path = match ready_path {
+    Some(p) => p
+    None => return Err("platform download unavailable for " + def.file_id)
+  }
+  let att_fields : Array[(String, base_codec::Json)] = [
+    ("name", base_codec::json_str(def.name)),
+    ("path", base_codec::json_str(local_path)),
+    ("size", base_codec::json_int64(ready_size)),
+  ]
+  match (self.jobs.fs.read_range)(local_path, 0L, 65536L) {
+    Some(hdr_bytes) => match probe_image_dimensions(hdr_bytes) {
+      Some((w, h)) => {
+        att_fields.push(("width", base_codec::json_int(w)))
+        att_fields.push(("height", base_codec::json_int(h)))
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let att_obj = base_codec::json_obj(att_fields)
+  let _ = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let unresolved = match t.all(
+      "SELECT DISTINCT n FROM deferred_files WHERE thread = ?1 AND file_id = ?2 AND resolved_at IS NULL ORDER BY n LIMIT 50",
+      [sql_db::int64_to_json(def.thread), base_codec::json_str(def.file_id)],
+    ) {
+      Ok(ns) => ns
+      Err(e) => return Err(e)
+    }
+    for ui in 0..<unresolved.length() {
+      let target_n = match unresolved[ui].get("n") {
+        Some(base_codec::Json::Num(v, _)) => v.to_int64()
+        _ => continue
+      }
+      let msg_row = match t.first(
+        "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
+        [sql_db::int64_to_json(def.thread), sql_db::int64_to_json(target_n)],
+      ) {
+        Ok(Some(mr)) => mr
+        _ => continue
+      }
+      let latest_edit = match t.first(
+        "SELECT text, attachments FROM entries WHERE thread = ?1 AND target = ?2 AND n > ?2 AND kind = 'edit' ORDER BY n DESC LIMIT 1",
+        [sql_db::int64_to_json(def.thread), sql_db::int64_to_json(target_n)],
+      ) {
+        Ok(le) => le
+        Err(_) => None
+      }
+      let cur_text = match latest_edit {
+        Some(le) => match le.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        None => match msg_row.get("text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      }
+      let cur_att_raw = match latest_edit {
+        Some(le) => match le.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
+        None => match msg_row.get("attachments") { Some(base_codec::Json::Str(s)) => s, _ => "[]" }
+      }
+      let att_list : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
+        _ => []
+      }
+      let mut has_path = false
+      for ai in 0..<att_list.length() {
+        match base_codec::json_get(att_list[ai], "path") {
+          Some(base_codec::Json::Str(p)) => if p == local_path { has_path = true }
+          _ => ()
+        }
+      }
+      if !has_path {
+        att_list.push(att_obj)
+        let next_n = match t.first(
+          "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM entries WHERE thread = ?1",
+          [sql_db::int64_to_json(def.thread)],
+        ) {
+          Ok(Some(nr)) => match nr.get("next_n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 1L }
+          _ => 1L
+        }
+        let ak = match msg_row.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "person" }
+        let au = match msg_row.get("author") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let qt = match msg_row.get("quotes") { Some(v) => v, None => base_codec::json_null() }
+        match t.run(
+          "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, ?2, 'edit', NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+          [
+            sql_db::int64_to_json(def.thread),
+            sql_db::int64_to_json(next_n),
+            base_codec::json_str(ak),
+            base_codec::json_str(au),
+            base_codec::json_str(cur_text),
+            base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(att_list))),
+            qt,
+            sql_db::int64_to_json(target_n),
+            sql_db::int64_to_json(now_ms),
+          ],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+    }
+    let _ = t.run(
+      "UPDATE deferred_files SET resolved_at = ?1 WHERE thread = ?2 AND file_id = ?3 AND resolved_at IS NULL",
+      [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(def.thread), base_codec::json_str(def.file_id)],
+    )
+    Ok(())
+  })
+  Ok(local_path)
 }

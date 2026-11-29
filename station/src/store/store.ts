@@ -28,7 +28,7 @@ import {
   byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, LETTER_SQL, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
 } from "./rows.ts";
-import { SCHEMA, SCHEMA_VERSION, addArchiveColumns, addConvColumn, addProjectColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, renameOwnChats } from "./schema.ts";
+import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, renameOwnChats } from "./schema.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
@@ -84,11 +84,45 @@ import { completeCardOutcome, saveWithCardOutcome, type CardEditScan, type CardO
 import { type ChatListFilter, type RecentChatList, recentChatIds, searchChats } from "./chat-list.ts";
 import { dueChatShareRows, lapsedChatShareWorkspaces, liveChatShareRows } from "./chat-share-index.ts";
 
+export { safeUploadName };
+
+/// Stored metadata for an unfetched platform file in `deferred_files`.
+export type DeferredFileRow = {
+  id: string;
+  name: string;
+  size: number;
+  url: string | null;
+  thumbUrl?: string | null;
+  width?: number | null;
+  height?: number | null;
+  uploadName?: string;
+};
+
 /// Stable identifier for a deferred platform file: its platform id when non-empty, else a deterministic SHA-256 prefix
 /// derived from `(url, name, size)` so empty-id attachments are never silently dropped.
 export function deferredFileId(file: { id: string; name: string; size: number; url: string | null }): string {
   if (file.id !== "") return file.id;
   return createHash("sha256").update(`${file.url ?? ""}\0${file.name}\0${file.size}`).digest("hex").slice(0, 16);
+}
+
+function toDeferredFileRow(r: Record<string, unknown>, prefix = ""): DeferredFileRow {
+  const k = (name: string) => `${prefix}${name}`;
+  const id = String(r[k("file_id")]);
+  const name = String(r[k("name")]);
+  const thumbUrl = r[k("thumb_url")];
+  const width = r[k("width")];
+  const height = r[k("height")];
+  const uploadName = r[k("upload_name")];
+  return {
+    id,
+    name,
+    size: Number(r[k("size")]),
+    url: r[k("url")] === null || r[k("url")] === undefined ? null : String(r[k("url")]),
+    ...(typeof thumbUrl === "string" && thumbUrl !== "" ? { thumbUrl } : {}),
+    ...(typeof width === "number" && width > 0 ? { width } : {}),
+    ...(typeof height === "number" && height > 0 ? { height } : {}),
+    uploadName: typeof uploadName === "string" && uploadName !== "" ? uploadName : safeUploadName(id, name),
+  };
 }
 
 /// A profile_quota_hours row as profileHours gives it.
@@ -876,6 +910,7 @@ export class Store {
       addLedColumn(db);
       addLeftColumn(db);
       addProjectColumns(db);
+      addDeferredFileColumns(db);
       addUsageColumns(db);
       installUsageSpan(db);
       addUsageTotals(db);
@@ -3536,16 +3571,20 @@ export class Store {
   }
 
   /// Records unfetched platform files attached to message `n` in `thread`, preserving order and ignoring duplicates.
-  recordDeferredFiles(thread: number, n: number, files: readonly { id: string; name: string; size: number; url: string | null }[]): void {
+  recordDeferredFiles(thread: number, n: number, files: readonly DeferredFileRow[]): void {
     if (files.length === 0) return;
     this.#with((changes) => {
       const existing = this.#one("SELECT COALESCE(MAX(ord), -1) AS max_ord FROM deferred_files WHERE thread = ? AND n = ?", thread, n);
       let ord = Number(existing?.max_ord ?? -1) + 1;
       for (const f of files) {
         const fid = deferredFileId(f);
+        const uploadName = safeUploadName(fid, f.name);
+        const thumbUrl = typeof f.thumbUrl === "string" && f.thumbUrl !== "" ? f.thumbUrl : null;
+        const width = typeof f.width === "number" && Number.isFinite(f.width) && f.width > 0 ? Math.trunc(f.width) : null;
+        const height = typeof f.height === "number" && Number.isFinite(f.height) && f.height > 0 ? Math.trunc(f.height) : null;
         this.#run(
-          "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          thread, n, fid, f.name, f.size, f.url, ord++,
+          "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord, thumb_url, width, height, upload_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          thread, n, fid, f.name, f.size, f.url, ord++, thumbUrl, width, height, uploadName,
         );
       }
       changes.push({ type: "thread", id: thread, entries: [] });
@@ -3553,11 +3592,11 @@ export class Store {
   }
 
   /// Unfetched platform files for the given message numbers in `thread`, in original order (indexed & bounded).
-  deferredFiles(thread: number, ns: readonly number[]): Map<number, { id: string; name: string; size: number; url: string | null }[]> {
-    const out = new Map<number, { id: string; name: string; size: number; url: string | null }[]>();
+  deferredFiles(thread: number, ns: readonly number[]): Map<number, DeferredFileRow[]> {
+    const out = new Map<number, DeferredFileRow[]>();
     if (ns.length === 0) return out;
     const rows = this.#all(
-      "SELECT n, file_id, name, size, url FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500",
+      "SELECT n, file_id, name, size, url, thumb_url, width, height, upload_name FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500",
       thread,
       JSON.stringify(ns),
     );
@@ -3568,22 +3607,68 @@ export class Store {
         list = [];
         out.set(n, list);
       }
-      list.push({ id: String(r.file_id), name: String(r.name), size: Number(r.size), url: r.url === null ? null : String(r.url) });
+      list.push(toDeferredFileRow(r));
     }
     return out;
   }
 
   /// All occurrences of `fileId` recorded for `thread` (resolved or unresolved), in message order (indexed & bounded).
-  deferredFilesById(thread: number, fileId: string): { n: number; resolvedAt: number | null; file: { id: string; name: string; size: number; url: string | null } }[] {
+  deferredFilesById(thread: number, fileId: string): { n: number; resolvedAt: number | null; file: DeferredFileRow }[] {
     return this.#all(
-      "SELECT n, file_id, name, size, url, resolved_at FROM deferred_files WHERE thread = ? AND file_id = ? ORDER BY n, ord LIMIT 500",
+      "SELECT n, file_id, name, size, url, thumb_url, width, height, upload_name, resolved_at FROM deferred_files WHERE thread = ? AND file_id = ? ORDER BY n, ord LIMIT 500",
       thread,
       fileId,
     ).map((r) => ({
       n: Number(r.n),
       resolvedAt: r.resolved_at === null || r.resolved_at === undefined ? null : Number(r.resolved_at),
-      file: { id: String(r.file_id), name: String(r.name), size: Number(r.size), url: r.url === null ? null : String(r.url) },
+      file: toDeferredFileRow(r),
     }));
+  }
+
+  /// O(1) indexed, session-scoped lookup of a deferred platform file by its deterministic upload basename (`safeUploadName`).
+  /// Enforces thread membership via `thread_sessions (thread, session)` so a session can only access files in threads it belongs to.
+  deferredFileForSession(session: string, uploadName: string): { thread: ThreadRow; connect: string; file: DeferredFileRow } | null {
+    if (uploadName === "") return null;
+    const row = this.#one(
+      `SELECT t.*, ts.connect AS ts_connect,
+              df.file_id AS df_file_id, df.name AS df_name, df.size AS df_size, df.url AS df_url,
+              df.thumb_url AS df_thumb_url, df.width AS df_width, df.height AS df_height, df.upload_name AS df_upload_name
+       FROM deferred_files df INDEXED BY deferred_files_by_upload_name
+       JOIN thread_sessions ts ON ts.thread = df.thread AND ts.session = ?1
+       JOIN threads t ON t.id = df.thread
+       WHERE df.upload_name = ?2
+       ORDER BY df.resolved_at IS NOT NULL, df.n DESC
+       LIMIT 1`,
+      session,
+      uploadName,
+    );
+    if (row !== undefined) {
+      return { thread: toThread(row), connect: String(row.ts_connect), file: toDeferredFileRow(row, "df_") };
+    }
+    // Compatibility fallback for rows imported via handover from an older station before `upload_name` existed.
+    const dash = uploadName.indexOf("-");
+    if (dash <= 0) return null;
+    const prefix = uploadName.slice(0, dash);
+    const candidates = this.#all(
+      `SELECT t.*, ts.connect AS ts_connect,
+              df.file_id AS df_file_id, df.name AS df_name, df.size AS df_size, df.url AS df_url,
+              df.thumb_url AS df_thumb_url, df.width AS df_width, df.height AS df_height, df.upload_name AS df_upload_name
+       FROM deferred_files df INDEXED BY deferred_files_by_file_id
+       JOIN thread_sessions ts ON ts.thread = df.thread AND ts.session = ?1
+       JOIN threads t ON t.id = df.thread
+       WHERE df.file_id = ?2
+       ORDER BY df.resolved_at IS NOT NULL, df.n DESC
+       LIMIT 20`,
+      session,
+      prefix,
+    );
+    for (const c of candidates) {
+      const f = toDeferredFileRow(c, "df_");
+      if (safeUploadName(f.id, f.name) === uploadName) {
+        return { thread: toThread(c), connect: String(c.ts_connect), file: f };
+      }
+    }
+    return null;
   }
 
   /// Atomically attaches a downloaded file to every unresolved message in `thread` referencing `fileId` (merging with

@@ -70,8 +70,17 @@ export type InboundMessage = {
 export type ModelChoice = { runtime: string; model: string | null };
 
 /// A file shared with a message, as the platform holds it. `url`: where its bytes are; null where the platform keeps
-/// them back (a file over a free workspace's limit, a deleted one).
-export type InboundFile = { id: string; name: string; size: number; url: string | null };
+/// them back (a file over a free workspace's limit, a deleted one). `thumbUrl`: platform-hosted thumbnail or video
+/// poster URL (when the platform provides one separately from the original file); `width`/`height`: intrinsic pixels.
+export type InboundFile = {
+  id: string;
+  name: string;
+  size: number;
+  url: string | null;
+  thumbUrl?: string | null;
+  width?: number | null;
+  height?: number | null;
+};
 
 /// What a platform tells the station: a new message, an edit, or a request to stop a bot's current turn (deletes are not
 /// taken: the station keeps what was said).

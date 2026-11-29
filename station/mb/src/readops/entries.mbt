@@ -225,6 +225,38 @@ fn entry_json(r : Map[String, Json], letter_log : Bool) -> Json {
 }
 
 ///|
+/// Clean path-safe fallback basename when an older `deferred_files` row lacks `upload_name`.
+fn deferred_fallback_path(file_id : String, name : String) -> String {
+  let clean = (s : String) => {
+    let b = StringBuilder::new()
+    for ch in s {
+      if ch == '\\' || ch == '/' || ch.to_int() < 0x20 {
+        b.write_char('_')
+      } else {
+        b.write_char(ch)
+      }
+    }
+    b.to_string()
+  }
+  let stem = clean(file_id)
+  let safe_name = clean(name)
+  (if stem == "" { "file" } else { stem }) + "-" + (if safe_name == "" { "attachment" } else { safe_name })
+}
+
+///|
+/// Basename of a stored attachment path (after last `/` or `\`).
+fn attachment_basename(path : String) -> String {
+  let mut last = -1
+  let chars = path.to_array()
+  for i = 0; i < chars.length(); i = i + 1 {
+    if chars[i] == '/' || chars[i] == '\\' {
+      last = i
+    }
+  }
+  if last < 0 { path } else { String::from_array(chars[last + 1:].to_array()) }
+}
+
+///|
 /// views.ts `entryViews`: entries with their authors' names, an agent's with its session's model and runtime.
 fn entry_views(db : @sql.Db, known : Known, thread : Json, rows : Array[Map[String, Json]], letter_log : Bool) -> Array[Json] raise {
   let names = known.author_names(db, thread)
@@ -232,14 +264,62 @@ fn entry_views(db : @sql.Db, known : Known, thread : Json, rows : Array[Map[Stri
   let origins : Map[String, Json] = Map([])
   let sidecar_proposals : Map[String, Json] = Map([])
   let outcomes : Map[String, Map[String, Json]] = Map([])
+  let deferred_by_n : Map[String, Array[Json]] = Map([])
   if !letter_log {
     let missing_ns : Array[Json] = []
     let proposal_ns : Array[Json] = []
+    let deferred_ns : Array[Json] = []
+    let deferred_seen : Map[String, Bool] = Map([])
     for r in rows {
       if !(field(r, "proposal") is Null) {
         proposal_ns.push(field(r, "n"))
       } else {
         missing_ns.push(field(r, "n"))
+      }
+      let msg_n = if field(r, "kind") == Json::string("edit") { field(r, "target") } else { field(r, "n") }
+      if !(msg_n is Null) {
+        let mk = js_text(msg_n)
+        if !deferred_seen.contains(mk) {
+          deferred_seen[mk] = true
+          deferred_ns.push(msg_n)
+        }
+      }
+    }
+    if deferred_ns.length() > 0 && exists_in(db, "table", "deferred_files") {
+      let has_meta = one(
+        db,
+        "SELECT 1 AS x FROM pragma_table_info('deferred_files') WHERE name = 'upload_name' LIMIT 1",
+        [],
+      ) is Some(_)
+      let df_sql = if has_meta {
+        "SELECT CAST(n AS TEXT) AS n, file_id, name, size, upload_name, width, height FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500"
+      } else {
+        "SELECT CAST(n AS TEXT) AS n, file_id, name, size FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500"
+      }
+      for df in db.all(df_sql, [thread, ids_json(deferred_ns)]) {
+        let ns = js_text(field(df, "n"))
+        let fid = js_text(field(df, "file_id"))
+        let fname = js_text(field(df, "name"))
+        let up = if has_meta { js_text(field(df, "upload_name")) } else { "" }
+        let path = if up != "" { up } else { deferred_fallback_path(fid, fname) }
+        let att : Map[String, Json] = Map([
+          ("name", Json::string(fname)),
+          ("path", Json::string(path)),
+          ("size", field(df, "size")),
+        ])
+        if has_meta {
+          match (field(df, "width"), field(df, "height")) {
+            (Number(w, ..), Number(h, ..)) if w > 0.0 && h > 0.0 => {
+              att["width"] = Json::number(w)
+              att["height"] = Json::number(h)
+            }
+            _ => ()
+          }
+        }
+        match deferred_by_n.get(ns) {
+          Some(arr) => arr.push(Json::object(att))
+          None => deferred_by_n[ns] = [Json::object(att)]
+        }
       }
     }
     if missing_ns.length() > 0 && exists_in(db, "table", "entry_proposals") {
@@ -284,6 +364,31 @@ fn entry_views(db : @sql.Db, known : Known, thread : Json, rows : Array[Map[Stri
       if v.get("proposal") is Some(p) {
         if outcomes.get(n_key) is Some(outcome) {
           v["proposal"] = merge_proposal_outcome(p, outcome)
+        }
+      }
+      let msg_n = if field(r, "kind") == Json::string("edit") { field(r, "target") } else { field(r, "n") }
+      if !(msg_n is Null) {
+        if deferred_by_n.get(js_text(msg_n)) is Some(defs) {
+          let merged : Array[Json] = []
+          let seen_bases : Map[String, Bool] = Map([])
+          if v.get("attachments") is Some(Array(existing)) {
+            for a in existing {
+              merged.push(a)
+              if a is Object(ao) && ao.get("path") is Some(String(p)) {
+                seen_bases[attachment_basename(p)] = true
+              }
+            }
+          }
+          for d in defs {
+            if d is Object(do_) && do_.get("path") is Some(String(p)) {
+              let b = attachment_basename(p)
+              if !seen_bases.contains(b) {
+                seen_bases[b] = true
+                merged.push(d)
+              }
+            }
+          }
+          v["attachments"] = Json::array(merged)
         }
       }
     }

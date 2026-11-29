@@ -773,6 +773,54 @@ fn run_all_checks(
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
+  // Unresolved deferred_files rows are exposed as client attachment metadata (resolved rows are skipped).
+  match db.exec(
+    "CREATE TABLE deferred_files(thread INTEGER NOT NULL, n INTEGER NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, url TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, resolved_at INTEGER, thumb_url TEXT, width INTEGER, height INTEGER, upload_name TEXT, PRIMARY KEY(thread, n, file_id));" +
+    "CREATE INDEX deferred_files_unresolved ON deferred_files(thread, n, ord) WHERE resolved_at IS NULL;" +
+    "INSERT INTO deferred_files(thread, n, file_id, name, size, url, ord, resolved_at, thumb_url, width, height, upload_name) VALUES(2, 1, 'F_IMG1', 'shot.png', 12345, 'https://files.slack.com/shot.png', 0, NULL, 'https://files.slack.com/thumb.png', 1200, 800, 'F_IMG1-shot.png');" +
+    "INSERT INTO deferred_files(thread, n, file_id, name, size, url, ord, resolved_at, thumb_url, width, height, upload_name) VALUES(2, 1, 'F_DONE', 'done.png', 99, 'https://files.slack.com/done.png', 1, 1700000000000, NULL, NULL, NULL, 'F_DONE-done.png');",
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("deferred_files setup failed: " + e.message)
+  }
+  let ent_def_files = match thread_entries(db, client, data_dir, "/", ask_entries) {
+    Ok(v) => v
+    Err(e) => return Err("thread_entries deferred_files failed: " + readops_core::read_error_message(e))
+  }
+  let def_arr = match readops_core::json_val(ent_def_files, "entries") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Err("deferred entries array missing")
+  }
+  let def_atts = match readops_core::json_val(def_arr[0], "attachments") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Err("deferred entry attachments missing")
+  }
+  let mut saw_def_img = false
+  let mut saw_def_done = false
+  for ai in 0..<def_atts.length() {
+    let ap = readops_core::js_text(readops_core::json_val_or_null(def_atts[ai], "path"))
+    if ap == "F_IMG1-shot.png" {
+      saw_def_img = true
+      match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(def_atts[ai], "name")), "shot.png", "deferred attachment name") {
+        Ok(_) => passed = passed + 1
+        Err(e) => return Err(e)
+      }
+      match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(def_atts[ai], "width")), "1200", "deferred attachment width") {
+        Ok(_) => passed = passed + 1
+        Err(e) => return Err(e)
+      }
+      match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(def_atts[ai], "height")), "800", "deferred attachment height") {
+        Ok(_) => passed = passed + 1
+        Err(e) => return Err(e)
+      }
+    } else if ap == "F_DONE-done.png" {
+      saw_def_done = true
+    }
+  }
+  match assert_true(saw_def_img && !saw_def_done, "entries exposes unresolved deferred_files only") {
+    Ok(_) => passed = passed + 1
+    Err(e) => return Err(e)
+  }
   match parsed_proposal(base_codec::json_str("{\"id\":\"pr4\",\"name\":\"Big\",\"status\":\"accepted\",\"resolvedAt\":9007199254740993}")) {
     Some(p) => {
       match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(p, "resolvedAt")), "9007199254740992", "entries parsed_proposal resolvedAt 9007199254740993 -> 9007199254740992") {

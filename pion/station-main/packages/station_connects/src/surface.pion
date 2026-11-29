@@ -607,6 +607,9 @@ pub struct InboundFile {
   pub name : String
   pub size : Int64
   pub url : Option[String]
+  pub thumb_url : Option[String]
+  pub width : Option[Int64]
+  pub height : Option[Int64]
 }
 
 pub struct OutboundFile {

@@ -14,7 +14,12 @@ import { marksDir, stateOf } from "./reference/transcripts.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { addToThread, autoArchive, archive, archiveBy, archiveChat, bindSingle, configure, deleteSession, newSession, openChat, say as sayIn } from "../src/sessions/lifecycle.ts";
-import { AUTO, MANUAL, Store, archiveLookOf } from "../src/store/store.ts";
+import { AUTO, MANUAL, Store, archiveLookOf, safeUploadName } from "../src/store/store.ts";
+import { Admin } from "../src/api/admin.ts";
+import type { Request } from "../src/api/request.ts";
+import { Readers } from "../src/read/pool.ts";
+import { messageFiles as slackMessageFiles } from "../src/slack/surface.ts";
+import { messageOf as feishuMessageOf } from "../src/feishu/parse.ts";
 import { FakeDriver, Rig, given, matches, message, reply, say, settle, testClock } from "./hub-fakes.ts";
 
 const chat = (runtime: "claude" | "codex" = "claude") => ({ runtime, createdBy: "local" });
@@ -219,6 +224,148 @@ test("concurrent and cross-session fetches of the same platform file coalesce in
     second.close();
   }
   await r.close();
+});
+
+test("deferred platform files expose metadata to clients, serve cached thumbs/posters without fetching originals, and fetch originals on demand", async () => {
+  // 1. Platform connector metadata extraction (Slack thumbs/dimensions & Feishu media cover).
+  const slackFiles = slackMessageFiles({
+    files: [
+      { id: "FIMG", name: "shot.png", size: 4000000, url_private_download: "https://files.slack.com/orig.png", thumb_720: "https://files.slack.com/t720.png", original_w: 1920, original_h: 1080 },
+      { id: "FVID", name: "clip.mp4", size: 20000000, url_private_download: "https://files.slack.com/clip.mp4", thumb_video: "https://files.slack.com/poster.jpg", thumb_video_w: 1280, thumb_video_h: 720 },
+      { id: "FPDF", name: "spec.pdf", size: 90000, url_private_download: "https://files.slack.com/spec.pdf" },
+    ],
+  });
+  assert.deepEqual(slackFiles[0], { id: "FIMG", name: "shot.png", size: 4000000, url: "https://files.slack.com/orig.png", thumbUrl: "https://files.slack.com/t720.png", width: 1920, height: 1080 });
+  assert.deepEqual(slackFiles[1], { id: "FVID", name: "clip.mp4", size: 20000000, url: "https://files.slack.com/clip.mp4", thumbUrl: "https://files.slack.com/poster.jpg", width: 1280, height: 720 });
+  assert.deepEqual(slackFiles[2], { id: "FPDF", name: "spec.pdf", size: 90000, url: "https://files.slack.com/spec.pdf" });
+  const feishuVideo = feishuMessageOf({
+    sender: { sender_type: "user", sender_id: { open_id: "ou_1" } },
+    message: { message_id: "om_1", chat_id: "oc_1", chat_type: "p2p", message_type: "media", content: JSON.stringify({ file_key: "fk_1", image_key: "img_cover_1", file_name: "demo.mp4" }) },
+  }, "ou_bot");
+  assert.equal(feishuVideo?.files[0]?.thumbUrl, "feishu:image:om_1:img_cover_1");
+
+  // 2. End-to-end Hub + Readers + Admin file/thumb/poster/parts routes.
+  const r = new Rig();
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x01]);
+  const jpgHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const fullImg = Buffer.from("ORIGINAL-4K-PNG-BYTES");
+  const fullVideo = Buffer.from("ORIGINAL-VIDEO-BYTES-0123456789");
+  const fullPdf = Buffer.from("%PDF-1.7-SPEC-BYTES");
+  const downloadCalls: string[] = [];
+  r.chat.download = async (f) => {
+    downloadCalls.push(`${f.id}|${f.url ?? ""}`);
+    if (f.url === "https://files.slack.com/t720.png") return new Uint8Array(pngHeader);
+    if (f.url === "https://files.slack.com/poster.jpg") return new Uint8Array(jpgHeader);
+    if (f.id === "FIMG") return new Uint8Array(fullImg);
+    if (f.id === "FVID") return new Uint8Array(fullVideo);
+    if (f.id === "FPDF") return new Uint8Array(fullPdf);
+    throw new Error(`unexpected download: ${f.id}`);
+  };
+  const m = say("<@UBOT> see attachments", {
+    files: [
+      { id: "FIMG", name: "shot.png", size: fullImg.length, url: "https://files.slack.com/orig.png", thumbUrl: "https://files.slack.com/t720.png", width: 1920, height: 1080 },
+      { id: "FVID", name: "clip.mp4", size: fullVideo.length, url: "https://files.slack.com/clip.mp4", thumbUrl: "https://files.slack.com/poster.jpg", width: 1280, height: 720 },
+      { id: "FVID2", name: "nocover.mp4", size: 999999, url: "https://files.slack.com/nocover.mp4" },
+      { id: "FPDF", name: "spec.pdf", size: fullPdf.length, url: "https://files.slack.com/spec.pdf" },
+    ],
+  });
+  await r.accept(m);
+  await settle();
+  assert.deepEqual(downloadCalls, [], "message ingest downloads zero bytes (not even thumbs)");
+
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const tid = r.thread("C1", m.threadTs).id;
+  const readers = new Readers(r.dir, 1);
+  readers.processes = () => r.hub.processes();
+  const admin = new Admin(readers, { store: r.store, agents: { hub: r.hub } as any });
+  const viewer = { sub: "u", email: "a@x", name: "A", role: "member", workspace: "ws", device: "d" };
+  const ask = (method: string, path: string, query: [string, string][] = []) =>
+    admin.handle({ method, path, query, headers: {}, body: Buffer.alloc(0), viewer, lang: "en" } satisfies Request);
+
+  try {
+    // 2a. GET /threads/:id/entries exposes unresolved deferred files as client attachments (with dimensions & deterministic upload_name).
+    const entriesRes = await ask("GET", `/threads/${tid}/entries`);
+    assert.equal(entriesRes.status, 200);
+    const { entries } = JSON.parse(String(entriesRes.body));
+    const atts = entries[0].attachments;
+    assert.equal(atts.length, 4);
+    assert.deepEqual(atts[0], { name: "shot.png", path: safeUploadName("FIMG", "shot.png"), size: fullImg.length, width: 1920, height: 1080 });
+    assert.deepEqual(atts[1], { name: "clip.mp4", path: safeUploadName("FVID", "clip.mp4"), size: fullVideo.length, width: 1280, height: 720 });
+    assert.deepEqual(atts[2], { name: "nocover.mp4", path: safeUploadName("FVID2", "nocover.mp4"), size: 999999 });
+    assert.deepEqual(atts[3], { name: "spec.pdf", path: safeUploadName("FPDF", "spec.pdf"), size: fullPdf.length });
+
+    // 2b. Image bubble thumb=1 fetches ONLY thumbUrl, caches it on disk, and never downloads original image.
+    const imgName = safeUploadName("FIMG", "shot.png");
+    const t1 = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", imgName], ["thumb", "1"]]);
+    assert.equal(t1.status, 200);
+    assert.equal(t1.headers["content-type"], "image/png");
+    assert.deepEqual(t1.body, pngHeader);
+    assert.deepEqual(downloadCalls, ["FIMG:thumb|https://files.slack.com/t720.png"], "thumb=1 fetches only platform thumb");
+    assert.equal(r.store.deferredFiles(tid, [1]).get(1)?.some((d) => d.id === "FIMG"), true, "original image remains deferred");
+
+    // Second thumb=1 hits disk cache with 0 platform downloads.
+    const t2 = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", imgName], ["thumb", "1"]]);
+    assert.equal(t2.status, 200);
+    assert.deepEqual(t2.body, pngHeader);
+    assert.equal(downloadCalls.length, 1, "cached thumb serves without re-downloading");
+
+    // Clicking image to view/download original fetches full image once, then serves from uploads cache.
+    const orig1 = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", imgName]]);
+    assert.equal(orig1.status, 200);
+    assert.deepEqual(orig1.body, fullImg);
+    assert.equal(downloadCalls.length, 2);
+    assert.equal(downloadCalls[1], "FIMG|https://files.slack.com/orig.png");
+    const orig2 = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", imgName]]);
+    assert.equal(orig2.status, 200);
+    assert.deepEqual(orig2.body, fullImg);
+    assert.equal(downloadCalls.length, 2, "cached original serves without re-downloading");
+
+    // 2c. Video poster with thumbUrl fetches ONLY poster cover (cached), never downloads the video.
+    const vidName = safeUploadName("FVID", "clip.mp4");
+    const p1 = await ask("GET", `/sessions/${encodeURIComponent(key)}/poster`, [["name", vidName]]);
+    assert.equal(p1.status, 200);
+    assert.equal(p1.headers["content-type"], "image/jpeg");
+    assert.deepEqual(p1.body, jpgHeader);
+    assert.equal(downloadCalls.length, 3);
+    assert.equal(downloadCalls[2], "FVID:thumb|https://files.slack.com/poster.jpg");
+    const p2 = await ask("GET", `/sessions/${encodeURIComponent(key)}/poster`, [["name", vidName]]);
+    assert.equal(p2.status, 200);
+    assert.equal(downloadCalls.length, 3, "cached video poster serves without re-downloading");
+
+    // Video without thumbUrl returns 404 for poster and NEVER downloads the video.
+    const noCoverName = safeUploadName("FVID2", "nocover.mp4");
+    const pNone = await ask("GET", `/sessions/${encodeURIComponent(key)}/poster`, [["name", noCoverName]]);
+    assert.equal(pNone.status, 404);
+    assert.equal(downloadCalls.length, 3, "video without cover is never downloaded for poster");
+
+    // Clicking play (/parts) downloads the video on demand once, then serves from disk.
+    const part1 = await ask("GET", `/sessions/${encodeURIComponent(key)}/parts`, [["name", vidName], ["offset", "0"], ["length", "8"]]);
+    assert.equal(part1.status, 200);
+    assert.deepEqual(part1.body, fullVideo.subarray(0, 8));
+    assert.equal(downloadCalls.length, 4);
+    assert.equal(downloadCalls[3], "FVID|https://files.slack.com/clip.mp4");
+    const part2 = await ask("GET", `/sessions/${encodeURIComponent(key)}/parts`, [["name", vidName], ["offset", "8"], ["length", "8"]]);
+    assert.equal(part2.status, 200);
+    assert.deepEqual(part2.body, fullVideo.subarray(8, 16));
+    assert.equal(downloadCalls.length, 4, "subsequent video parts serve from disk cache");
+
+    // 2d. Plain file (PDF) was never downloaded until clicked; cross-thread session is refused (404).
+    const other = say("<@UBOT> other thread", { channel: "C9", threadTs: "7777.000100", ts: "7777.000100" });
+    await r.accept(other);
+    await settle();
+    const otherKey = sessionKey("cl", "C9", "7777.000100");
+    const pdfName = safeUploadName("FPDF", "spec.pdf");
+    const denied = await ask("GET", `/sessions/${encodeURIComponent(otherKey)}/files`, [["name", pdfName]]);
+    assert.equal(denied.status, 404, "unrelated session cannot fetch another thread's deferred file");
+    assert.equal(downloadCalls.length, 4, "refused request triggers zero platform downloads");
+    const pdfRes = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", pdfName]]);
+    assert.equal(pdfRes.status, 200);
+    assert.deepEqual(pdfRes.body, fullPdf);
+    assert.equal(downloadCalls.length, 5);
+  } finally {
+    await readers.close();
+    await r.close();
+  }
 });
 
 test("a message during a running turn is steered into it", async () => {
