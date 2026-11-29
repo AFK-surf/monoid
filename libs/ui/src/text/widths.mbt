@@ -15,11 +15,16 @@ priv enum WidthClass {
   Other
   /// spaces, punctuation and symbols: as their neighbours are
   Neutral
+  /// a line terminator (UAX #14 BK, CR, LF, NL): nothing on one line takes its width from the next
+  Hard
 }
 
 ///|
 fn width_class_of(s : String, i : Int) -> WidthClass {
   let c = s.code_unit_at(i).to_int()
+  if is_hard_break(c) {
+    return Hard
+  }
   if c < 0x80 {
     if (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) {
       return Other
@@ -55,6 +60,12 @@ fn width_class_of(s : String, i : Int) -> WidthClass {
 }
 
 ///|
+/// Whether code unit `c` ends a line (UAX #14 BK, CR, LF, NL: LF, CR, VT, FF, NEL, LS, PS).
+fn is_hard_break(c : Int) -> Bool {
+  c == 0x0A || c == 0x0D || c == 0x0B || c == 0x0C || c == 0x85 || c == 0x2028 || c == 0x2029
+}
+
+///|
 /// Whether the code unit at `i` tells a CJK face: a mark every Latin face draws well under an em (the curly quotes, the
 /// middle dots, the ellipsis) and a CJK face a whole em. Not every mark of ambiguous width: a star, an arrow, a dash
 /// may be a whole em in the system's faces too (a Mac's ★).
@@ -66,11 +77,19 @@ pub fn width_mark(s : String, i : Int) -> Bool {
 }
 
 ///|
+/// Whether the code unit before `k` is an ASCII digit.
+fn after_digit(s : String, k : Int) -> Bool {
+  k > 0 && s.code_unit_at(k - 1).to_int() >= 0x30 && s.code_unit_at(k - 1).to_int() <= 0x39
+}
+
+///|
 /// A line's words cut where the width of such marks changes: each piece's start, end, and whether it takes the narrow
 /// forms. One piece, not narrow, where none of them is among other letters (ASCII alone, or every one beside CJK); one
 /// piece, narrow, where there is no CJK in it. A mark (or a run of spaces, punctuation and symbols) is full width where
 /// the letter before it or after it is CJK, else narrow, and a closing quote as its opening one: "我喜欢“Hello”这个词"
-/// and "你“A” ok" keep their quotes full width, "it’s" takes the narrow one.
+/// and "你“A” ok" keep their quotes full width, "it’s" takes the narrow one. An apostrophe within a word ("don’t" in
+/// "他说‘I don’t know’。") closes no quote, a prime or double prime after a digit where no quote is open ("身高5’10”左右") is
+/// narrow, and a hard line break bounds both: no mark takes its width from the line before or after it.
 pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
   let n = s.length()
   let mut ascii = true
@@ -97,6 +116,11 @@ pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
         narrow[i] = true
         i = i + 1
       }
+      // (a terminator in the piece of the line it ends)
+      Hard => {
+        narrow[i] = i > 0 && narrow[i - 1]
+        i = i + 1
+      }
       Neutral => {
         let mut j = i
         while j < n && cls[j] == Neutral {
@@ -112,17 +136,37 @@ pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
       }
     }
   }
-  // a closing quote as its opening one: "你“A” ok" keeps both full width
+  // a closing quote as its opening one: "你“A” ok" keeps both full width; a quote open where a line ends closes none
+  // on the next
   let open_double : Array[Bool] = []
   let open_single : Array[Bool] = []
   for k in 0..<n {
-    match s.code_unit_at(k).to_int() {
+    let c = s.code_unit_at(k).to_int()
+    match c {
       0x201C => open_double.push(narrow[k])
       0x2018 => open_single.push(narrow[k])
-      0x201D => if open_double.pop() is Some(w) { narrow[k] = w }
-      // (an apostrophe where no single quote is open: as its neighbours are)
-      0x2019 => if open_single.pop() is Some(w) { narrow[k] = w }
-      _ => ()
+      0x201D =>
+        if open_double.pop() is Some(w) {
+          narrow[k] = w
+        } else if after_digit(s, k) {
+          // (a double prime: 5’10”, narrow beside CJK too)
+          narrow[k] = true
+        }
+      // (an apostrophe within a word, don’t: closes no quote, narrow as its neighbours are; one where no single quote
+      // is open: as its neighbours are, a prime after a digit narrow)
+      0x2019 =>
+        if k > 0 && k + 1 < n && cls[k - 1] == Other && cls[k + 1] == Other {
+          narrow[k] = true
+        } else if open_single.pop() is Some(w) {
+          narrow[k] = w
+        } else if after_digit(s, k) {
+          narrow[k] = true
+        }
+      _ =>
+        if is_hard_break(c) {
+          open_double.clear()
+          open_single.clear()
+        }
     }
   }
   // whether a mark not ASCII (one a face may draw a whole em wide) is narrow

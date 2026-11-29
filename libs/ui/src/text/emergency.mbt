@@ -1,0 +1,81 @@
+// Where a line of words with no break opportunity in it (UAX #14: a long name, a path, a hash) is cut when it overflows:
+// after a delimiter, else between a word's parts (camelCase, an acronym and the word after it), else between letters and
+// digits, else where it overflows, as close to there as each allows.
+
+///|
+/// Where to cut a line starting at cluster `ls` that overflows at cluster `over` (`over` > `ls`) with no break
+/// opportunity before (`starts` each cluster's UTF-16 offset in `text`): the cluster the next line starts at, the
+/// rightmost in (`ls`, `over`] of the first kind found: after a delimiter (/ \ . - _ : ; , ? & = # % ~ + * | ) ] }) but
+/// not between two of the same (`::`, `//`, `&&` kept whole), between a lower case letter and an upper case one
+/// (`foo|Bar`) or an acronym and the word it starts (`HTTP|Server`), between an ASCII letter and a digit (`sha|256`,
+/// `v2|beta`); else `over`.
+pub fn emergency_break_at(text : String, starts : Array[Int], ls : Int, over : Int) -> Int {
+  let n = starts.length()
+  let len = text.length()
+  let hi = if over < n { over } else { n - 1 }
+  let mut case_at = -1
+  let mut digit_at = -1
+  for k = hi; k > ls && k > 0; k = k - 1 {
+    let at = starts[k]
+    if at <= 0 || at >= len {
+      continue
+    }
+    let prev = text.code_unit_at(at - 1).to_int()
+    let cur = text.code_unit_at(at).to_int()
+    if delimiter(prev) && cur != prev {
+      return k
+    }
+    if case_at < 0 {
+      if is_lower(prev) && is_upper(cur) {
+        case_at = k
+      } else if is_upper(prev) &&
+        is_upper(cur) &&
+        k + 1 < n &&
+        starts[k + 1] < len &&
+        is_lower(text.code_unit_at(starts[k + 1]).to_int()) {
+        case_at = k
+      }
+    }
+    if digit_at < 0 &&
+      ((is_letter(prev) && is_digit(cur)) || (is_digit(prev) && is_letter(cur))) {
+      digit_at = k
+    }
+  }
+  if case_at >= 0 {
+    case_at
+  } else if digit_at >= 0 {
+    digit_at
+  } else {
+    over
+  }
+}
+
+///|
+/// Whether a line may be cut after code unit `c` where it has nowhere else to be cut.
+fn delimiter(c : Int) -> Bool {
+  match c {
+    0x2F | 0x5C | 0x2E | 0x2D | 0x5F | 0x3A | 0x3B | 0x2C | 0x3F | 0x26 | 0x3D | 0x23 | 0x25 | 0x7E | 0x2B | 0x2A | 0x7C
+    | 0x29 | 0x5D | 0x7D => true
+    _ => false
+  }
+}
+
+///|
+fn is_lower(c : Int) -> Bool {
+  c >= 0x61 && c <= 0x7A
+}
+
+///|
+fn is_upper(c : Int) -> Bool {
+  c >= 0x41 && c <= 0x5A
+}
+
+///|
+fn is_digit(c : Int) -> Bool {
+  c >= 0x30 && c <= 0x39
+}
+
+///|
+fn is_letter(c : Int) -> Bool {
+  is_lower(c) || is_upper(c)
+}

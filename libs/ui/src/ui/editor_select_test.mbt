@@ -140,3 +140,77 @@ test "desktop: a field right clicked is told with where (its edit menu's) and fo
   t.draw()
   assert_eq(f.text(), "bye")
 }
+
+///|
+/// The boxes what is picked in a field is drawn in (x, y, w, h, in the window): its selection's colour from the default
+/// caret's (0x0A84FF at 0x40).
+fn picked_boxes(t : @ui.Tester) -> Array[(Double, Double, Double, Double)] {
+  t.drawn_rects().filter(fn(r) { r.4 == 0x0A84FF40L }).map(fn(r) { (r.0, r.1, r.2, r.3) })
+}
+
+///|
+/// Where a field's words start in the window (their first line's top left) and how high a line of them is.
+fn words_origin(f : @ui.Field) -> (Double, Double, Double) {
+  let ((x, y), _) = f.words_at().unwrap()
+  (x, y, f.lines().unwrap().layout.line_h)
+}
+
+///|
+test "right to left words picked: one box over all that is picked, never a sliver at the caret's end" {
+  // "אבגד", a right-to-left paragraph: alef rightmost, dalet leftmost (Hebrew 5 across at size 10)
+  let (f, t) = keys_field("\u{5D0}\u{5D1}\u{5D2}\u{5D3}", 0)
+  let (ox, oy, lh) = words_origin(f)
+  assert_eq(f.lines().unwrap().layout.xs, [15.0, 10.0, 5.0, 0.0])
+  // alef, bet, gimel: 5..20
+  f.pick(0, 3)
+  t.draw()
+  let boxes = picked_boxes(t)
+  assert_eq(boxes, [(ox + 5.0, oy, 15.0, lh)])
+  assert_true(boxes[0].2 > 10.0)
+}
+
+///|
+test "picked across a right-to-left word's edge: a box each side, what is not picked between left as it was" {
+  // "ab אבג": a, b, space left to right, then alef at 25, bet at 20, gimel at 15
+  let (f, t) = keys_field("ab \u{5D0}\u{5D1}\u{5D2}", 0)
+  let (ox, oy, lh) = words_origin(f)
+  assert_eq(f.lines().unwrap().layout.xs, [0.0, 5.0, 10.0, 25.0, 20.0, 15.0])
+  // b, the space and alef: bet and gimel (15..25) not covered
+  f.pick(1, 4)
+  t.draw()
+  assert_eq(picked_boxes(t), [(ox + 5.0, oy, 10.0, lh), (ox + 25.0, oy, 5.0, lh)])
+}
+
+///|
+test "picked over a line's break in words partly right to left: the line's box 4 on past its end, the next line's its own" {
+  // "ab א" then "ב" on the next line
+  let (f, t) = keys_field("ab \u{5D0}\n\u{5D1}", 0)
+  let (ox, oy, lh) = words_origin(f)
+  let lay = f.lines().unwrap().layout
+  assert_eq(lay.line_w[0], 20.0)
+  t.key(@ui.key_code_select_all)
+  t.draw()
+  assert_eq(picked_boxes(t), [(ox, oy, 24.0, lh), (ox, oy + lh, 5.0, lh)])
+}
+
+///|
+test "a long press on the far half of a word's last letter on a line partly right to left picks that word" {
+  // "hello אב": o at 20..25; alef at 35..40, bet (the last read, right to left) at 30..35
+  let (f, t) = android_field("hello \u{5D0}\u{5D1}")
+  let (ox, oy, lh) = words_origin(f)
+  assert_eq(f.lines().unwrap().layout.xs, [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 35.0, 30.0])
+  // o's right half: "hello", not the space after it
+  t.press_at(ox + 24.0, oy + lh / 2.0)
+  t.run_for(@ui.long_press_ms)
+  t.release(ox + 24.0, oy + lh / 2.0)
+  assert_eq(f.selection(), (0, 5))
+  // bet's left half (where it ends, read right to left): the word bet is in, as word_at has it, not the caret alone at
+  // the end past it
+  let words = "hello \u{5D0}\u{5D1}"
+  let (f, t) = android_field(words)
+  t.press_at(ox + 31.0, oy + lh / 2.0)
+  t.run_for(@ui.long_press_ms)
+  t.release(ox + 31.0, oy + lh / 2.0)
+  assert_eq(f.selection(), @ui.word_at(words, 7))
+  assert_true(f.selection().0 < f.selection().1)
+}
