@@ -561,33 +561,52 @@ fn handle_whole_peer_person_lock_sync(
     }
     let already_heard = sync_str_in(person_heard_set_for(cloud.person_chains_heard, genesis), ws) || needed.contains(genesis)
     if !already_heard && had_active.length() > 0 && took.taken == 0 {
-      // Do not expand `heard` across workspaces on unaccepted/fabricated entries.
-      // Only allow marking `ws` heard when every brought entry matches an already-kept entry
-      // (proving the peer already possesses signed entries of this genesis) with zero refusals.
-      let had_hashes : Map[String, Bool] = Map::new()
+      // Deliberate fail-closed hardening beyond Node: do not expand `heard` across workspaces
+      // when zero new entries were accepted unless every brought entry matches an already-verified
+      // kept entry canonically INCLUDING its `sig` (not just unsigned `hash_of_entry`) with zero
+      // refusals, proving the peer already possesses signed entries of this genesis.
+      let had_canonical : Map[String, String] = Map::new()
       for hi in 0..<had_active.length() {
         let h = station_cloud::hash_of_entry(had_active[hi])
         if h.length() > 0 {
-          had_hashes.set(h, true)
+          match form::canonical(had_active[hi]) {
+            Ok(c) => had_canonical.set(h, c)
+            Err(_) => ()
+          }
         }
       }
       for hi in 0..<had_aside.length() {
         let h = station_cloud::hash_of_entry(had_aside[hi])
         if h.length() > 0 {
-          had_hashes.set(h, true)
-        }
-      }
-      let mut all_known = form_entries.length() > 0 && took.off.length() == 0
-      if all_known {
-        for fi in 0..<form_entries.length() {
-          let h = station_cloud::hash_of_entry(form_entries[fi])
-          if h.length() == 0 || !had_hashes.contains(h) {
-            all_known = false
-            break
+          match form::canonical(had_aside[hi]) {
+            Ok(c) => had_canonical.set(h, c)
+            Err(_) => ()
           }
         }
       }
-      if !all_known {
+      let mut all_signed_known = form_entries.length() > 0 && took.off.length() == 0
+      if all_signed_known {
+        for fi in 0..<form_entries.length() {
+          let h = station_cloud::hash_of_entry(form_entries[fi])
+          if h.length() == 0 {
+            all_signed_known = false
+            break
+          }
+          match (had_canonical.get(h), form::canonical(form_entries[fi])) {
+            (Some(exp_c), Ok(got_c)) => {
+              if exp_c != got_c {
+                all_signed_known = false
+                break
+              }
+            }
+            _ => {
+              all_signed_known = false
+              break
+            }
+          }
+        }
+      }
+      if !all_signed_known {
         return Ok((0, [], false))
       }
     }
@@ -1073,8 +1092,11 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
   let allowed_nodes : Array[String] = []
   let min_gens : Map[String, Int64] = Map::new()
   for i in 0..<issuers.length() {
-    if allowed_nodes.length() < MESH_SCOPE_MAX_NODES && !sync_str_in(allowed_nodes, issuers[i]) {
+    if !sync_str_in(allowed_nodes, issuers[i]) {
       allowed_nodes.push(issuers[i])
+      if allowed_nodes.length() > MESH_SCOPE_MAX_NODES {
+        return Err("mesh scope roster exceeds maximum size")
+      }
     }
   }
   let relay_rows = match (store.list_relays)(scope_id) {
@@ -1092,7 +1114,10 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
         if reg.revoked == 0 {
           if sync_str_in(allowed_nodes, reg.node) {
             min_gens.set(reg.node, reg.generation)
-          } else if allowed_nodes.length() < MESH_SCOPE_MAX_NODES {
+          } else {
+            if allowed_nodes.length() >= MESH_SCOPE_MAX_NODES {
+              return Err("mesh scope roster exceeds maximum size")
+            }
             allowed_nodes.push(reg.node)
             min_gens.set(reg.node, reg.generation)
           }

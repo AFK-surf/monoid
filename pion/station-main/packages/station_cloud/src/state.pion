@@ -1286,6 +1286,7 @@ pub struct CloudStore {
   pub mut plane_lock_seqs : Map[String, Option[Int64]]
   pub mut plane_lock_hashes : Map[String, String]
   pub mut plane_parted : Map[String, String]
+  mut plane_ws : Option[String]
   mut plane_peers : Option[Array[base_codec::Json]]
   mut plane_gateways : Option[Array[String]]
   pub mut moved_offered : Map[String, Array[form::Json]]
@@ -1348,6 +1349,7 @@ pub fn CloudStore::open(
     plane_lock_seqs: Map::new(),
     plane_lock_hashes: Map::new(),
     plane_parted: Map::new(),
+    plane_ws: None,
     plane_peers: None,
     plane_gateways: None,
     moved_offered: Map::new(),
@@ -1363,13 +1365,28 @@ pub fn CloudStore::open(
 /// Reload `cloud.json` and pinned lock caches from disk after an external or join update
 /// (1:1 with Node `Cloud.reload(true)`).
 pub fn CloudStore::reload(self : CloudStore) -> Bool {
+  let prev_ws : Option[String] = match self.state {
+    Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
+    None => None
+  }
   let next_state = match read_state(self.data, self.fs, sep=self.sep) {
     Ok(s) => s
     Err(_) => return false
   }
+  let next_ws : Option[String] = match next_state {
+    Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
+    None => None
+  }
   self.state = next_state
   self.lock = read_lock(self.data, self.fs, ws=None, sep=self.sep, verify_fn=self.verify_fn)
   self.joined_locks = Map::new()
+  let home_changed = prev_ws != next_ws
+  if home_changed {
+    self.plane_ws = None
+    self.plane_peers = None
+    self.plane_gateways = None
+    self.peers_current = false
+  }
   let removed = match next_state {
     Some(s) => match s.removed_at {
       Some(_) => true
@@ -1783,6 +1800,10 @@ pub fn CloudStore::set_plane_lists(
   peers : Array[base_codec::Json],
   gateways : Option[Array[String]],
 ) -> Unit {
+  self.plane_ws = match self.state {
+    Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
+    None => None
+  }
   self.plane_peers = Some(peers)
   self.plane_gateways = gateways
 }
@@ -1793,13 +1814,25 @@ pub fn CloudStore::filtered(
   st : CloudState,
   now_secs : Double,
 ) -> (Array[base_codec::Json], Option[Array[String]]) {
-  let peers = match self.plane_peers {
-    Some(p) => p
-    None => st.peers
+  let ws_matches = match self.plane_ws {
+    Some(pw) => pw == st.workspace && pw.length() > 0
+    None => false
   }
-  let gateways = match self.plane_gateways {
-    Some(g) => Some(g)
-    None => st.gateway_keys
+  let peers = if ws_matches {
+    match self.plane_peers {
+      Some(p) => p
+      None => st.peers
+    }
+  } else {
+    st.peers
+  }
+  let gateways = if ws_matches {
+    match self.plane_gateways {
+      Some(g) => Some(g)
+      None => st.gateway_keys
+    }
+  } else {
+    st.gateway_keys
   }
   match self.roster_of(now_secs, ws=None) {
     None => (peers, gateways)
@@ -1921,15 +1954,26 @@ pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -
 
 /// Re-filter home `state.peers` and `state.gateway_keys` in place against the active home lock
 /// (1:1 with `Cloud.refilter` in `station/src/cloud/state.ts`). Snapshots unfiltered plane lists
-/// first when not already set so a subsequent fork or lock disable can restore previously filtered peers.
+/// bound to `s.workspace` first when not already set for this workspace so a subsequent fork or
+/// lock disable can restore previously filtered peers without bleeding across a home switch.
 pub fn CloudStore::refilter(self : CloudStore, now_secs : Double) -> Unit {
   match self.state {
     Some(s) => {
-      if self.plane_peers is None {
-        self.plane_peers = Some(s.peers)
+      let ws_matches = match self.plane_ws {
+        Some(pw) => pw == s.workspace && pw.length() > 0
+        None => false
       }
-      if self.plane_gateways is None {
+      if !ws_matches {
+        self.plane_ws = if s.workspace.length() > 0 { Some(s.workspace) } else { None }
+        self.plane_peers = Some(s.peers)
         self.plane_gateways = s.gateway_keys
+      } else {
+        if self.plane_peers is None {
+          self.plane_peers = Some(s.peers)
+        }
+        if self.plane_gateways is None {
+          self.plane_gateways = s.gateway_keys
+        }
       }
       let (f_peers, f_gws) = self.filtered(s, now_secs)
       s.peers = f_peers
@@ -2384,7 +2428,10 @@ pub fn CloudStore::keep_lock(
               changed = true
             }
             OnAgainResult::KeptAside => {
-              let _ = write_off(path, was_off, self.fs)
+              match write_off(path, was_off, self.fs) {
+                Ok(_) => ()
+                Err(e) => return Err(e)
+              }
               return Err("this lock was turned off by its owner here; it is not taken again")
             }
             OnAgainResult::NotReenabled => {
@@ -2577,7 +2624,10 @@ pub fn CloudStore::keep_lock(
         Some(next_off) => {
           match write_off(path, next_off, self.fs) {
             Ok(_) => ()
-            Err(e) => return Err(e)
+            Err(e) => {
+              let _ = (self.fs.remove_file)(path)
+              return Err(e)
+            }
           }
         }
         None => ()
@@ -2593,11 +2643,10 @@ pub fn CloudStore::keep_lock(
       }
     }
     if home {
-      let eff_now = match now_secs {
-        Some(n) => n
-        None => 0.0
+      match now_secs {
+        Some(eff_now) => self.refilter(eff_now)
+        None => ()
       }
-      self.refilter(eff_now)
     }
   }
   Ok(LockTook::{ taken: taken, off: off, refusal: refusal })

@@ -1452,3 +1452,160 @@ test "peer_sync_r2: moved workspace protects wsTag log from eviction and lock_bo
   }
   ps_assert(find_kept_person_chain(cloud, old_g) is Some(_), "wsTag-needed log must survive CHAINS_A_PERSON eviction")
 }
+
+test "peer_sync_r3: same-hash forged-sig person entry never expands heard, home switch clears plane_peers, and bodies.get enforces byte cap" {
+  // 1. Codex P1-1: Same unsigned entry content (identical `hash_of_entry`) with forged `sig.sig`
+  // must NOT expand `heard` to another workspace!
+  let self_k = ps_make_key(140)
+  let peer_k = ps_make_key(141)
+  let dev_k = ps_make_key(142)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-orig", self_k.id, [peer_k.id], mem)
+
+  let gen = ps_sign_person_genesis(dev_k, "u-sig")
+  let gen_h = station_cloud::hash_of_entry(gen)
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-orig",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.put")),
+      ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(gen)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("ws-orig put failed: " + e)
+  }
+
+  // Construct an entry with identical unsigned fields (`hash_of_entry == gen_h`) but forged `sig.sig`.
+  let forged_gen = match gen {
+    form::Json::Obj(fields) => {
+      let out : Array[(String, form::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        if k == "sig" {
+          out.push((
+            "sig",
+            form::Json::Obj([
+              ("key", form::Json::Str("ed25519:" + dev_k.id)),
+              ("alg", form::Json::Str("Ed25519")),
+              ("sig", form::Json::Str("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")),
+            ]),
+          ))
+        } else {
+          out.push((k, v))
+        }
+      }
+      form::Json::Obj(out)
+    }
+    _ => panic("expected obj")
+  }
+  ps_assert(station_cloud::hash_of_entry(forged_gen) == gen_h, "forged entry must share identical unsigned hash")
+
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-attacker",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.offer")),
+      ("genesis", base_codec::json_str(gen_h)),
+      ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(forged_gen)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      ps_assert(json_int_field(res, "taken") == 0, "forged-sig offer must take 0")
+      match base_codec::json_get(res, "head") {
+        Some(hobj) => ps_assert(json_int_field(hobj, "seq") == -1, "forged-sig offer must not leak seq")
+        None => panic("missing head")
+      }
+    }
+    Err(_) => ()
+  }
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-attacker",
+    peer_k.id,
+    base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      match base_codec::json_get(res, "logs") {
+        Some(base_codec::Json::Obj(fs)) => ps_assert(fs.length() == 0, "ws-attacker must NOT see ws-orig log after forged-sig offer")
+        _ => panic("expected empty logs object")
+      }
+    }
+    Err(e) => panic("ws-attacker kept failed: " + e)
+  }
+
+  // 2. Codex P1-2: Home workspace switch via `reload()` must clear stale `plane_peers` & reset `peers_current`.
+  let old_peer_json = base_codec::json_obj([("id", base_codec::json_str(peer_k.id)), ("name", base_codec::json_str("old-peer"))])
+  cloud.set_plane_lists([old_peer_json], Some(["gw-old"]))
+  ps_assert(cloud.peers_current, "peers_current starts true")
+  // Same-workspace reload preserves `peers_current`.
+  let same_state_json = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("origin", base_codec::json_str("https://app.still.fail")),
+      ("station", base_codec::json_str(self_k.id)),
+      ("workspace", base_codec::json_str("ws-orig")),
+      ("name", base_codec::json_str("self-st")),
+      ("relay_url", base_codec::json_str("https://relay.still.fail")),
+      ("peers", base_codec::json_arr([old_peer_json])),
+    ]),
+  )
+  let _ = (mem.as_fs().write_private_text)(station_cloud::state_path("/tmp/ps-test"), same_state_json)
+  ps_assert(cloud.reload(), "same-home reload ok")
+  ps_assert(cloud.peers_current, "same-home reload preserves peers_current")
+
+  // Now switch home workspace on disk to `ws-new` with empty `peers`.
+  let new_state_json = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("origin", base_codec::json_str("https://app.still.fail")),
+      ("station", base_codec::json_str(self_k.id)),
+      ("workspace", base_codec::json_str("ws-new")),
+      ("name", base_codec::json_str("self-st")),
+      ("relay_url", base_codec::json_str("https://relay.still.fail")),
+      ("peers", base_codec::json_arr([])),
+    ]),
+  )
+  let _ = (mem.as_fs().write_private_text)(station_cloud::state_path("/tmp/ps-test"), new_state_json)
+  ps_assert(cloud.reload(), "new-home reload ok")
+  ps_assert(!cloud.peers_current, "home switch must reset peers_current=false until new roster arrives")
+  match cloud.membership("ws-new", 1700000010.0) {
+    Some(m) => ps_assert(m.peers.length() == 0, "new home membership must NEVER inherit old home plane_peers")
+    None => panic("expected ws-new membership")
+  }
+
+  // 3. Codex P2-1: Over-budget `lock.bodies.get` truncates cleanly below `BODIES_GET_MAX_BYTES`.
+  let big_pad = StringBuilder::new()
+  for _ in 0..<20000 {
+    big_pad.write_byte(97.to_byte())
+  }
+  let pad_s = big_pad.to_string()
+  let given_big : Map[String, base_codec::Json] = Map::new()
+  let want_big : Array[base_codec::Json] = []
+  for bi in 0..<60 {
+    let hk = "body-" + bi.to_string()
+    given_big.set(hk, base_codec::json_obj([("kind", base_codec::json_str("station")), ("pad", base_codec::json_str(pad_s))]))
+    want_big.push(base_codec::json_str(hk))
+  }
+  match station_mesh::answer_bodies(
+    given_big,
+    base_codec::json_obj([("method", base_codec::json_str("lock.bodies.get")), ("hashes", base_codec::json_arr(want_big))]),
+    fn(_bs : Array[base_codec::Json]) -> Result[Int, String] { Ok(0) },
+  ) {
+    Ok(res) => {
+      let wire_bytes = base_codec::json_stringify(res).to_bytes().length()
+      ps_assert(wire_bytes <= station_mesh::BODIES_GET_MAX_BYTES, "lock.bodies.get response must stay within BODIES_GET_MAX_BYTES")
+      match base_codec::json_get(res, "bodies") {
+        Some(base_codec::Json::Arr(bs)) => ps_assert(bs.length() > 0 && bs.length() < 60, "over-budget bodies.get must return non-empty bounded prefix")
+        _ => panic("expected bodies array")
+      }
+    }
+    Err(e) => panic("over-budget answer_bodies failed: " + e)
+  }
+}

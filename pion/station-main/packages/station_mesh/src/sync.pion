@@ -9,6 +9,8 @@ import "mesh_wire"
 pub let SYNC_RETRY_MS : Int64 = 5000.to_int64()
 pub let SYNC_RETRY_MOST_MS : Int64 = 600000.to_int64()
 pub let BODIES_OFFERED_MAX : Int = 4096
+// Bounded response payload cap (768 KiB < 1 MiB peer RPC frame limit). Node's `followPersons`
+// re-runs whenever the received prefix advances local body count, converging across rounds.
 pub let BODIES_GET_MAX_BYTES : Int = 786432
 
 pub fn next_sync_retry_ms(prev_ms : Option[Int64]) -> Int64 {
