@@ -435,6 +435,7 @@ test "chrome_farview: chrome_args, parse_active_port, headful_agent, and farview
   assert_eq_str(h_args[0], "--user-data-dir=/tmp/p")
   assert_eq_str(h_args[4], "--disable-blink-features=AutomationControlled")
   assert_eq_str(h_args[9], "--headless=new")
+  assert_eq_str(h_args[12], "--screen-info={5120x2880}")
   assert_eq_str(h_args[h_args.length() - 1], "--user-agent=Mozilla/5.0 Chrome/156")
 
   assert_eq_str(

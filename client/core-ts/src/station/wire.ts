@@ -109,8 +109,8 @@ export type TerminalAsk = { cols: number; rows: number; control: boolean; taken?
 /// views there (the link may be another's, made for a LAN or a relay); `taken`: its person asked to drive it.
 /// `peek`: a preview (a link's card in a chat): it only looks and is not among those on the screen (a station from
 /// before previews would take it for a view; one is asked only of a screen its list says can be previewed).
-/// `fit`: the stage it is shown on, on a phone or a tablet (its CSS pixels and their scale): a tab of the station's
-/// browser is laid out for it while the view drives it.
+/// `fit`: the stage it is shown on (phone, tablet, or desktop panel), in CSS pixels, scale, and optional `mobile` flag:
+/// a tab of the station's browser is laid out for it while the view drives it.
 /// `quality`: the 画质 chosen (none: 自动): the most the station lets its bit rate go to (a station before it lets it be).
 /// `fps`: the 帧率 chosen (none: 自动): the most frames a second the station sends (a station before it lets it be).
 /// `audio`: the computer's sound; `opus` with it: as Opus where the station's source encodes it (a station before it,
@@ -118,7 +118,7 @@ export type TerminalAsk = { cols: number; rows: number; control: boolean; taken?
 /// `datagrams`: the token its video and audio frames may come under as datagrams (client/shell screen_dgram.rs), taken
 /// already (mesh-wire.ts `screen`); a station that sends them so says `x-screen-dgram` with it (one before it sends them
 /// on the stream).
-export type ScreenAsk = { maxWidth: number; maxHeight: number; codecs: string[]; control: boolean; peek?: boolean; audio?: "pcm_s16le"; opus?: true; quality?: ScreenQuality; bitrate?: number; fps?: ScreenFps; fit?: { width: number; height: number; scale: number }; gamut?: "p3"; passkeys?: boolean; client?: string; app?: string; self?: string; taken?: boolean; datagrams?: number; privateClip?: true; chroma444?: true; gamepadMouse?: true };
+export type ScreenAsk = { maxWidth: number; maxHeight: number; codecs: string[]; control: boolean; peek?: boolean; audio?: "pcm_s16le"; opus?: true; quality?: ScreenQuality; bitrate?: number; fps?: ScreenFps; fit?: { width: number; height: number; scale: number; mobile?: boolean }; gamut?: "p3"; passkeys?: boolean; client?: string; app?: string; self?: string; taken?: boolean; datagrams?: number; privateClip?: true; chroma444?: true; gamepadMouse?: true };
 export type ScreenQuality = "smooth" | "hd" | "qhd" | "uhd" | "original";
 export const SCREEN_BITRATES = [5, 10, 20, 35, 50, 80, 100] as const;
 export type ScreenBitrate = (typeof SCREEN_BITRATES)[number];

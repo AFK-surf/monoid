@@ -14,7 +14,7 @@ import { sizeOf } from "../sessions/image-size.ts";
 export const DEFAULT_BROWSER_BITRATE = 4_000_000;
 export const MIN_BROWSER_BITRATE = 200_000;
 export const MAX_BROWSER_BITRATE = 25_000_000;
-export const DEFAULT_BROWSER_FPS = 30;
+export const DEFAULT_BROWSER_FPS = 60;
 const FFMPEG_BITRATE_CHANGE_RATIO = 0.35;
 const FFMPEG_RESTART_COOLDOWN_MS = 3_000;
 const FFMPEG_AU_FLUSH_MS = 2;
@@ -162,7 +162,7 @@ function clampBitrate(bps: number | undefined): number {
 
 function clampFps(fps: number | undefined): number {
   if (fps === undefined || !Number.isFinite(fps)) return DEFAULT_BROWSER_FPS;
-  return Math.min(60, Math.max(1, Math.round(fps)));
+  return Math.min(120, Math.max(1, Math.round(fps)));
 }
 
 function even(n: number): number {
@@ -680,7 +680,7 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
       "-analyzeduration",
       "0",
       "-threads",
-      "1",
+      "4",
       "-f",
       "image2pipe",
       "-vcodec",
@@ -699,6 +699,8 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
       "ultrafast",
       "-tune",
       "zerolatency",
+      "-x264-params",
+      "sliced-threads=1",
       "-pix_fmt",
       "yuv420p",
       "-profile:v",

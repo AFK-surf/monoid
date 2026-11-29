@@ -1243,15 +1243,34 @@ test "on a phone a page of the station's browser is laid out for the stage it is
 }
 
 ///|
-test "a computer lays nothing out for itself; a screen opened from its list stays once it is gone" {
+test "a computer lays out browser tabs for their panel (mobile=false) and resizes live without reopening, while non-browser screens send no fit; a screen opened from its list stays once it is gone" {
   let r = mouse_rig()
-  assert_true(field(Some(r.told("screen.view")[0]), "fit") is None)
+  let u = r.ui()
+  let fit = field(Some(r.told("screen.view")[0]), "fit")
+  assert_eq(number(fit, "width"), u.box_w.get().round())
+  assert_eq(number(fit, "height"), u.box_h.get().round())
+  assert_eq(field(fit, "mobile"), Some(Json::boolean(false)))
   r.live()
+  // Resizing the desktop window debounces and sends live `{t: "fit"}` in place without reopening stream.
+  r.t.resize(900.0, 700.0)
+  r.t.draw()
+  r.t.run_for(150.0)
+  assert_eq(r.told("screen.view").length(), 1)
+  assert_eq(r.told("screen.bounds").length(), 0)
+  let fits = r.inputs().filter(fn(j) { text(Some(j), "t") == "fit" })
+  assert_eq(fits.length(), 1)
+  assert_eq(number(Some(fits[0]), "width"), 900.0)
+  assert_eq(field(Some(fits[0]), "mobile"), Some(Json::boolean(false)))
   r.state("gone", others=[], message="此屏幕已不存在")
   r.finish()
   nav_rested(r.t)
   assert_true(app.nav.top() is Screen(_))
   mouse_done(r)
+  // Desktop non-browser screen sends no fit.
+  let d = screen_rig(w=1280.0, h=800.0, platform=0, screen="display:0")
+  assert_true(field(Some(d.told("screen.view")[0]), "fit") is None)
+  shut(d)
+  screen_done(d.t)
 }
 
 ///|
@@ -1904,7 +1923,7 @@ test "全屏 and sideways, driving: 左键 and 右键 in a capsule of their own 
 
 ///|
 test "自动 asks again as the stage grows a tenth a side, not as it grows less or shrinks" {
-  let r = screen_rig(w=1200.0, h=800.0, platform=0)
+  let r = screen_rig(w=1200.0, h=800.0, platform=0, screen="display:0")
   r.live()
   let s = r.sess()
   let (w, _) = s.stage_px

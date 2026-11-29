@@ -15,6 +15,7 @@ pub let BROWSER_IDLE_MS : Int64 = 3600000L
 pub let BROWSER_STEADY_MS : Int64 = 60000L
 pub let BROWSER_FIRST_PAUSE_MS : Int64 = 1000L
 pub let BROWSER_MAX_PAUSE_MS : Int64 = 60000L
+pub let DEFAULT_BROWSER_FPS : Int = 60
 
 pub struct ActivePort {
   pub port : Int
@@ -93,7 +94,7 @@ pub fn chrome_args(o : ChromeArgsOptions) -> Array[String] {
     args.push("--headless=new")
     args.push("--window-size=1280,900")
     args.push("--force-device-scale-factor=2")
-    args.push("--screen-info={2880x1800}")
+    args.push("--screen-info={5120x2880}")
   } else {
     args.push("--no-startup-window")
   }

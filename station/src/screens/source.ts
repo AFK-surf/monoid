@@ -66,8 +66,9 @@ export function gamepadReleased(index: number): Gamepad {
 /// `fps`: the most frames a second the view asked (its 帧率; none: 自动, as many as the source makes): a source that
 /// captures and encodes at a rate (the desktop's helpers) does so at it; the view's pace lets no more go whatever the
 /// source.
-/// `fit`: the viewer's own screen (a phone), in its CSS pixels and their scale: a source that lays itself out (a tab of
-/// the browser) does so for it while the view is open, as that phone's browser would; others take no notice.
+/// `fit`: the viewer's stage (phone, tablet, or desktop panel), in its CSS pixels, scale, and optional `mobile` flag
+/// (defaults to true when omitted for older clients): a source that lays itself out (a tab of the browser) does so for
+/// it while the view is open; others take no notice.
 /// `opus`: the viewer decodes Opus too (with `audio`): a source that encodes it sends the sound so (about 64 kbit/s,
 /// where PCM is 1.5 Mbit/s), the others PCM.
 /// `gamut: "p3"`: the viewer shows a video tagged Display P3 as such: a source that has wider colours (this Mac's
@@ -76,7 +77,7 @@ export function gamepadReleased(index: number): Gamepad {
 /// full-chroma video (this Mac's desktop, HEVC Main 4:4:4 where the encoder has it) does; the others as without it.
 /// `agent`: opened for an agent's computer-use tool (never uses Windows' privileged screen service).
 export type ViewOptions = { maxWidth: number; maxHeight: number; codecs: Codec[]; peek?: boolean; agent?: boolean; bitrate?: number; fps?: number; fit?: ViewFit; audio?: boolean; opus?: boolean; gamut?: "p3"; passkeys?: boolean; chroma?: "444"; quality?: "smooth" | "hd" | "qhd" | "uhd" | "original"; gamepadMouse?: boolean };
-export type ViewFit = { width: number; height: number; scale: number };
+export type ViewFit = { width: number; height: number; scale: number; mobile?: boolean };
 
 /// The codec a source that makes `own` (best first) sends a view: the first of them the view takes; for a preview
 /// (`peek`), JPEG where both have it, so a card stays a picture now and then while a source with nothing but a video
@@ -137,6 +138,9 @@ export interface ScreenView {
   /// Its pictures from now on fitted into these bounds (a config first, "Pace"), of `region` of
   /// the screen where it frames a part (`regions`), else of the whole; one without it keeps those it opened with.
   bounds?(maxWidth: number, maxHeight: number, region?: Region | null): void;
+  /// Dynamically updates the responsive layout viewport (CSS pixels, scale, mobile flag) in place without reopening
+  /// the stream; only browser views implement this.
+  fit?(fit: ViewFit): Promise<void> | void;
   /// It frames a part of the screen when `bounds` says one (its configs then say which: `FrameConfig.region`).
   regions?(): boolean;
   /// How its pictures are made (once it opened); none: not said.

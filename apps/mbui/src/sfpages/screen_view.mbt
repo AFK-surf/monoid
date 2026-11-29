@@ -700,17 +700,81 @@ fn screen_life_node(root : @view.View, pg : ScreenPage, src : Source, at : Scree
     }
   }
   let pending : Ref[() -> Unit] = Ref(fn() {  })
+  let fit_pending : Ref[() -> Unit] = Ref(fn() {  })
   let apply = fn() {
     let (shown, bw, bh, phase) = @signals.untracked(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now()) })
     s.own_stream()
     let scale = root.pixel_scale()
-    // on a phone or a tablet, a page of the station's browser is laid out for the stage it is shown on, as this
-    // device's own browser would lay it out (the station takes no notice of it for other screens)
-    if @sf.soft_keyboard() && bw > 0.0 && bh > 0.0 && s.fit is None {
-      s.fit = Some((bw, bh, scale))
+    let is_browser = s.screen.has_prefix("browser:")
+    // Lay out a browser tab for the stage it is shown on:
+    // - On a phone/tablet (soft_keyboard): set once on open with mobile=true (matches native mobile browser layout).
+    // - On a computer: set with mobile=false (responsive desktop layout) and dynamically send debounced `{t: "fit"}`
+    //   when the panel resizes while live & driving a browser screen, without reopening the stream.
+    if @sf.soft_keyboard() {
+      if bw > 0.0 && bh > 0.0 && s.fit is None {
+        s.fit = Some((bw, bh, scale, true))
+        s.fit_sent = Some((bw.round().to_int(), bh.round().to_int(), scale, true))
+      }
+    } else if is_browser && bw >= 200.0 && bh >= 200.0 {
+      let fw = @cmp.minimum(4096, @cmp.maximum(200, bw.round().to_int()))
+      let fh = @cmp.minimum(4096, @cmp.maximum(200, bh.round().to_int()))
+      if s.fit is None || !shown || s.call == 0 {
+        (fit_pending.val)()
+        fit_pending.val = fn() {  }
+        s.fit = Some((fw.to_double(), fh.to_double(), scale, false))
+        s.fit_sent = Some((fw, fh, scale, false))
+      } else if s.input_goes() && text(s.state, "kind") == "browser" {
+        let changed = match s.fit_sent {
+          Some((pw, ph, ps, pm)) =>
+            (fw - pw).abs() >= 4 || (fh - ph).abs() >= 4 || (scale - ps).abs() > 0.01 || pm
+          None => true
+        }
+        if changed {
+          (fit_pending.val)()
+          fit_pending.val = root.at_moment_active(
+            root.cause_at() + 120.0,
+            fn() {
+              fit_pending.val = fn() {  }
+              let (cbw, cbh) = @signals.untracked(fn() { (u.box_w.get(), u.box_h.get()) })
+              if cbw < 200.0 || cbh < 200.0 || !s.input_goes() || text(s.state, "kind") != "browser" {
+                return
+              }
+              let cscale = root.pixel_scale()
+              let cw = @cmp.minimum(4096, @cmp.maximum(200, cbw.round().to_int()))
+              let ch = @cmp.minimum(4096, @cmp.maximum(200, cbh.round().to_int()))
+              let still_changed = match s.fit_sent {
+                Some((pw, ph, ps, pm)) =>
+                  (cw - pw).abs() >= 4 || (ch - ph).abs() >= 4 || (cscale - ps).abs() > 0.01 || pm
+                None => true
+              }
+              if !still_changed {
+                return
+              }
+              s.fit = Some((cw.to_double(), ch.to_double(), cscale, false))
+              s.fit_sent = Some((cw, ch, cscale, false))
+              s.input(
+                src,
+                Json::object({
+                  "t": Json::string("fit"),
+                  "width": Json::number(cw.to_double()),
+                  "height": Json::number(ch.to_double()),
+                  "scale": Json::number(cscale),
+                  "mobile": Json::boolean(false),
+                }),
+              )
+            },
+            later=true,
+            while_covered=true,
+          )
+        }
+      }
+    } else {
+      (fit_pending.val)()
+      fit_pending.val = fn() {  }
     }
-    // 自动 asks for a picture as large as the stage is in this device's pixels
-    if bw > 0.0 && bh > 0.0 {
+    // 自动 asks for a picture as large as the stage is in this device's pixels.
+    // Fitted browser screens resize live in-place via `{t: "fit"}` without reopening via `screen.bounds`.
+    if bw > 0.0 && bh > 0.0 && !(is_browser && s.fit is Some(_) && s.call != 0) {
       s.stage_is((bw * scale).round().to_int(), (bh * scale).round().to_int())
     }
     if shown {
@@ -752,6 +816,8 @@ fn screen_life_node(root : @view.View, pg : ScreenPage, src : Source, at : Scree
       tree_active.val = false
       (pending.val)()
       pending.val = fn() {  }
+      (fit_pending.val)()
+      fit_pending.val = fn() {  }
       sync_lease()
     }
   })
@@ -759,7 +825,12 @@ fn screen_life_node(root : @view.View, pg : ScreenPage, src : Source, at : Scree
   root.reacts(visible_in_host, fn(_) { sync_lease() })
   root.owns(fn() { screen_lease_release(src, key, holder_id) }) |> ignore
   root.reacts(
-    fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), screen_chroma444(src)) },
+    fn() {
+      (
+        (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), s.driving()),
+        (screen_quality(src), screen_fps(src), screen_bitrate(src), screen_chroma444(src)),
+      )
+    },
     fn(_) { schedule_apply() },
   )
   // its screen gone (the login's tab closed as it ended): back to where it was opened from

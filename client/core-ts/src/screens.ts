@@ -120,10 +120,13 @@ export function parseScreen(name: string, params: unknown, bytes?: Uint8Array): 
       const control = get(params, "control");
       // A preview (a link's card in a chat): only looking, whoever drives it.
       const peek = get(params, "peek") === true;
-      // The stage a phone shows it on: a tab of the station's browser laid out for it (none for a preview).
+      // The stage it is shown on (phone, tablet, or desktop panel): a browser tab lays itself out for it (none for a preview).
       const f = get(params, "fit");
-      const [w, h, scale] = [get(f, "width"), get(f, "height"), get(f, "scale")];
-      const fit = !peek && finite(w) && finite(h) && finite(scale) && w > 0 && h > 0 && scale > 0 ? { width: Math.round(w), height: Math.round(h), scale } : null;
+      const [w, h, scale, mobile] = [get(f, "width"), get(f, "height"), get(f, "scale"), get(f, "mobile")];
+      const fit =
+        !peek && finite(w) && finite(h) && finite(scale) && w > 0 && h > 0 && scale > 0
+          ? { width: Math.round(w), height: Math.round(h), scale, ...(typeof mobile === "boolean" ? { mobile } : {}) }
+          : null;
       // The stream resolution, bitrate ceiling, frame rate, 4:4:4 chroma and gamepad mode chosen.
       const quality = peek ? null : qualityOf(get(params, "quality"));
       const bitrate = peek ? null : bitrateOf(get(params, "bitrate"));
@@ -340,6 +343,18 @@ export function checkInput(input: unknown): J {
       }
       if (!b64(input.credential) || !b64(input.authenticatorData) || !b64(input.signature) || (input.userHandle !== undefined && !b64(input.userHandle)) || (input.clientData !== undefined && !b64(input.clientData, PASSKEY_CLIENT_MAX))) throw bad();
       return { t: "passkey", id: input.id, credential: input.credential, authenticatorData: input.authenticatorData, signature: input.signature, ...(input.userHandle !== undefined ? { userHandle: input.userHandle } : {}), ...(input.clientData !== undefined ? { clientData: input.clientData } : {}) };
+    }
+    // Dynamic responsive viewport resize for a browser tab (`{t: "fit", width, height, scale, mobile?}`).
+    case "fit": {
+      const side = (n: unknown): n is number => finite(n) && n >= 200 && n <= 4096;
+      if (!side(input.width) || !side(input.height) || !finite(input.scale) || input.scale < 1 || input.scale > 4) throw bad();
+      return {
+        t: "fit",
+        width: Math.round(input.width),
+        height: Math.round(input.height),
+        scale: input.scale,
+        ...(typeof input.mobile === "boolean" ? { mobile: input.mobile } : {}),
+      };
     }
     // A file dropped into the view, shown in the machine's file manager (a screen whose `drop` says `reveal`).
     case "reveal":
@@ -887,6 +902,22 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
           bounds = { ...bounds };
           if (input.mouse) bounds.gamepadMouse = true;
           else delete bounds.gamepadMouse;
+        } else if (
+          state.control &&
+          input.t === "fit" &&
+          typeof input.width === "number" &&
+          typeof input.height === "number" &&
+          typeof input.scale === "number"
+        ) {
+          bounds = {
+            ...bounds,
+            fit: {
+              width: input.width,
+              height: input.height,
+              scale: input.scale,
+              ...(typeof input.mobile === "boolean" ? { mobile: input.mobile } : {}),
+            },
+          };
         }
         if (state.control || input.t === "window") write(inputFrame(input));
       },
