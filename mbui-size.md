@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c44c16e58](https://github.com/AFK-surf/monoid/commit/c44c16e58f3cd96bd48fe6bf0e10f621198e76b5) feat(launcher): add G6 Pion crash-loop circuit bre | 2.99 | 4.1 | 17.42 | 39.71 | 62.07 | 34.89 | 71.44 | 114 | 139.15 |
 | [6c2767a1c](https://github.com/AFK-surf/monoid/commit/6c2767a1cfed1e8be0fe8cc0e60790a87d24f357) feat(station): sign in a Claude subscription with  | 2.99 | 4.1 | 17.42 | 39.71 | 62.07 | 34.89 | 71.44 | 113.66 | 141.84 |
 | [3d1cc854d](https://github.com/AFK-surf/monoid/commit/3d1cc854dfc701336ca72d98d3eee9b058ade1f2) feat(station): add station_sessions_host package f | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 132.63 |
 | [5eb6694f8](https://github.com/AFK-surf/monoid/commit/5eb6694f802bbd116a10f02ffba3f5dd832083a3) test(station): update codex golden corpus expectat | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 132.63 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ec301a157](https://github.com/AFK-surf/monoid/commit/ec301a1572f0d5ae63186e6513acffa82803ab2b) fix(ui): release dropped MBFrame outside present_m | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.48 | 132.89 |
 | [40ac9e84d](https://github.com/AFK-surf/monoid/commit/40ac9e84da6d981aa80e892ba0d9918b887c3aa0) feat(station-pion): complete Comma protocol, cross | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.66 | 137.25 |
 | [1c39e461d](https://github.com/AFK-surf/monoid/commit/1c39e461d8e0f4d1ad6226164bfd52ff1272f0f4) fix(pion-station): send conn.close instead of endp | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.66 | 137.25 |
-| [2647defc2](https://github.com/AFK-surf/monoid/commit/2647defc2ad2560f7fef193708d816cec5aead3e) fix(station): align Pion side E2E tests with post- | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.66 | 137.25 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c44c16e58](https://github.com/AFK-surf/monoid/commit/c44c16e58f3cd96bd48fe6bf0e10f621198e76b5) feat(launcher): add G6 Pion crash-loop circuit bre | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.08 |
 | [6c2767a1c](https://github.com/AFK-surf/monoid/commit/6c2767a1cfed1e8be0fe8cc0e60790a87d24f357) feat(station): sign in a Claude subscription with  | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.93 |
 | [3d1cc854d](https://github.com/AFK-surf/monoid/commit/3d1cc854dfc701336ca72d98d3eee9b058ade1f2) feat(station): add station_sessions_host package f | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.84 |
 | [5eb6694f8](https://github.com/AFK-surf/monoid/commit/5eb6694f802bbd116a10f02ffba3f5dd832083a3) test(station): update codex golden corpus expectat | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.15 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ec301a157](https://github.com/AFK-surf/monoid/commit/ec301a1572f0d5ae63186e6513acffa82803ab2b) fix(ui): release dropped MBFrame outside present_m | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.75 |
 | [40ac9e84d](https://github.com/AFK-surf/monoid/commit/40ac9e84da6d981aa80e892ba0d9918b887c3aa0) feat(station-pion): complete Comma protocol, cross | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.75 |
 | [1c39e461d](https://github.com/AFK-surf/monoid/commit/1c39e461d8e0f4d1ad6226164bfd52ff1272f0f4) fix(pion-station): send conn.close instead of endp | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.82 |
-| [2647defc2](https://github.com/AFK-surf/monoid/commit/2647defc2ad2560f7fef193708d816cec5aead3e) fix(station): align Pion side E2E tests with post- | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.62 |
