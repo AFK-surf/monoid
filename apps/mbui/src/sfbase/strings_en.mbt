@@ -3886,4 +3886,6 @@ let en : Map[String, String] = {
   "web-pages.passwords.statusUnlockedUntil": "Unlocked · auto-locks at {time}",
   "web-pages.passwords.title": "External passwords",
   "web-pages.passwords.unlockMethodLockedHint": "Unlock to change unlock method",
+  "web-pages.experimental.passwordManagers.title": "Third-party password managers",
+  "web-pages.experimental.passwordManagers.description": "Connect Bitwarden on this device so agents can request one-time credentials with biometric approval, separate from the built-in vault",
 }

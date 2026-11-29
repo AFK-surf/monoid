@@ -3854,4 +3854,6 @@ let zh : Map[String, String] = {
   "web-pages.passwords.statusUnlockedUntil": "已解锁 · {time} 自动锁定",
   "web-pages.passwords.title": "外部密码",
   "web-pages.passwords.unlockMethodLockedHint": "解锁后可更改解锁方式",
+  "web-pages.experimental.passwordManagers.title": "第三方密码管理器",
+  "web-pages.experimental.passwordManagers.description": "在本机连接 Bitwarden，让 agent 经生物识别确认后一次性使用凭据，与内置密钥库完全独立",
 }
