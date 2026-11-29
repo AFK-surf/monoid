@@ -701,6 +701,15 @@ pub fn View::allow_ellipsis(self : View, on : Live[Bool], loc~ : SourceLoc) -> V
 }
 
 ///|
+/// Middle-truncate single-line words to their actual laid-out width (preserving file extensions and UAX #29 grapheme
+/// clusters) instead of tail-ellipsizing at paint time.
+#callsite(autofill(loc))
+pub fn View::cut_middle(self : View, on : Live[Bool], loc~ : SourceLoc) -> View {
+  self.bind(loc~, CutMiddle, on, Layout, fn(v) { self.tree.nodes[self.at].cut_middle = v })
+  self
+}
+
+///|
 /// Whether the app said a node's words may be cut, as an old view's line says it (ui's squeeze.mbt,
 /// Ctx::squeeze_cut_said): the words themselves (View::allow_ellipsis; a share of their holder's width, growing into
 /// its room or giving way along a row: View::width_share, View::grow, View::shrink above 0), or they or what holds

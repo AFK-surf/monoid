@@ -758,6 +758,7 @@ fn reader_desk_chrome(
   })
   let tips_at : Ref[@view.View?] = Ref(None)
   let tips = TipLayer::new(fn() { tips_at.val })
+  viewer_bar_backdrop_lend(parent, fn() { ScrollEdge })
   viewer_bar_node(
     parent,
     back_label,

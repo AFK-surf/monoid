@@ -95,13 +95,12 @@ test "viewer_bar_node: circular left back button (36x36, r=18) and right tools p
     let glass = t.drawn_glass_corners().filter(fn(g) { g.3 >= 30.0 && g.3 <= 40.0 })
     assert_eq(
       glass.length(),
-      3,
-      msg="platform=\{platform} corner=\{corner} inset=\{inset}: expected 3 bar pills (back, title, tools), got \{Repr(glass)}",
+      2,
+      msg="platform=\{platform} corner=\{corner} inset=\{inset}: expected 2 bar pills (back, tools; title is frameless), got \{Repr(glass)}",
     )
     glass.sort_by(fn(a, b) { a.0.compare(b.0) })
     let left_pill = glass[0]
-    let title_pill = glass[1]
-    let right_pill = glass[2]
+    let right_pill = glass[1]
     assert_true(
       (left_pill.2 - 36.0).abs() < 0.01 &&
       (left_pill.3 - 36.0).abs() < 0.01 &&
@@ -109,18 +108,231 @@ test "viewer_bar_node: circular left back button (36x36, r=18) and right tools p
       msg="platform=\{platform} corner=\{corner} inset=\{inset}: back button must be 36x36 circle (r=18), got \{Repr(left_pill)}",
     )
     assert_true(
-      title_pill.3 >= 36.0 && title_pill.3 <= 40.0 && title_pill.4 >= title_pill.3 / 2.0,
-      msg="platform=\{platform} corner=\{corner} inset=\{inset}: title pill must be 36-40pt full capsule, got \{Repr(title_pill)}",
-    )
-    assert_true(
       (right_pill.3 - 36.0).abs() < 0.01 && (right_pill.4 - 18.0).abs() < 0.01,
       msg="platform=\{platform} corner=\{corner} inset=\{inset}: tools pill must be 36pt full capsule (r=18), got \{Repr(right_pill)}",
+    )
+    let (tx, _, _, _) = t.rect_of("a.png").unwrap()
+    assert_true(
+      tx > left_pill.0 + left_pill.2 && tx < left_pill.0 + left_pill.2 + 40.0,
+      msg="platform=\{platform}: frameless title must sit left-aligned beside back button, got tx=\{tx} back_end=\{left_pill.0 + left_pill.2}",
     )
     let faults = t.corner_faults()
     assert_eq(faults, [], msg="platform=\{platform} corner=\{corner} inset=\{inset} at rest:\n" + faults.join("\n"))
     let lit_faults = t.lit_all_faults()
     assert_eq(lit_faults, [], msg="platform=\{platform} corner=\{corner} inset=\{inset} lit:\n" + lit_faults.join("\n"))
   }
+}
+
+///|
+test "viewer_bar_node: counter-only mode renders compact 36pt capsule beside back button with clean center and zero faults" {
+  let ink : ViewerInk = {
+    ground: 0xF7F7FAFFL,
+    ink: 0x111111FFL,
+    muted: 0x666666FFL,
+    line: 0xE0E0E4FFL,
+    hover: 0x2427E70FL,
+    chosen: 0x2427E71FL,
+  }
+  let t = @ui.Tester::new(fn(_c) {  }, w=1280.0, h=800.0, window_corner=16.0, platform=0, corners_held=false)
+  t.set_window_inset(true)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_bar_node(
+      root,
+      fn() { "整理发布清单" },
+      fn() { "" },
+      fn() { "5 / 5" },
+      fn() { "" },
+      fn() { false },
+      fn(_) { 1.0 },
+      fn() { 0.0 },
+      fn() { 1280.0 },
+      fn() { ink },
+      fn(row, tool_corner) {
+        tool_node(
+          row,
+          fn() { { icon: "download", label: "Download", on: false, disabled: false } },
+          fn() { ink },
+          tool_corner,
+          fn() {  },
+          tip=tips,
+        )
+        |> ignore
+      },
+      fn() {  },
+      tips,
+    )
+    |> ignore
+  })
+  t.draw()
+  let glass = t.drawn_glass_corners().filter(fn(g) { g.3 >= 30.0 && g.3 <= 40.0 })
+  assert_eq(glass.length(), 3, msg="counter-only mode: back + counter + tools pills, got \{Repr(glass)}")
+  glass.sort_by(fn(a, b) { a.0.compare(b.0) })
+  let back_pill = glass[0]
+  let counter_pill = glass[1]
+  let tools_pill = glass[2]
+  assert_true(
+    (counter_pill.3 - 36.0).abs() < 0.01 &&
+    counter_pill.4 >= 18.0 &&
+    counter_pill.0 > back_pill.0 + back_pill.2 &&
+    counter_pill.0 + counter_pill.2 < 400.0 &&
+    tools_pill.0 > 1000.0,
+    msg="counter pill must sit compactly beside back button with center open: \{Repr(glass)}",
+  )
+  assert_eq(t.drawn_glass().filter(fn(g) { g.4 == 5 }).length(), 0, msg="counter-only mode emits zero scroll-edge scrims")
+  assert_eq(t.audit(), [])
+}
+
+///|
+fn count_ellipsis(s : String) -> Int {
+  let mut n = 0
+  for ch in s {
+    if ch == '…' {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+test "viewer_bar_node: width-aware cut_middle keeps single ellipsis + .jpg at 600pt narrow width, keeps 42-char names whole at 1280pt, and respects UAX #29 grapheme boundaries" {
+  let ink : ViewerInk = {
+    ground: 0xF7F7FAFFL,
+    ink: 0x111111FFL,
+    muted: 0x666666FFL,
+    line: 0xE0E0E4FFL,
+    hover: 0x2427E70FL,
+    chosen: 0x2427E71FL,
+  }
+  // 1. 600pt narrow medium window with long screenshot filename + 4 tools: single ellipsis, preserves `.jpg`, tools intact
+  let long_shot = "Screenshot_2026-11-29-18-48-39-39_09eb139bad76e8e31cd90bdae6899a38.jpg"
+  let t600 = @ui.Tester::new(fn(_c) {  }, w=600.0, h=800.0, window_corner=16.0, platform=0, corners_held=false)
+  t600.set_window_inset(true)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_bar_node(
+      root,
+      fn() { "整理发布清单" },
+      fn() { long_shot },
+      fn() { "" },
+      fn() { "" },
+      fn() { false },
+      fn(_) { 1.0 },
+      fn() { 0.0 },
+      fn() { 600.0 },
+      fn() { ink },
+      fn(row, corner) {
+        for pair in [("edit", "Edit"), ("copy", "Copy"), ("info", "Info"), ("download", "Download")] {
+          tool_node(row, fn() { { icon: pair.0, label: pair.1, on: false, disabled: false } }, fn() { ink }, corner, fn() {  }, tip=tips)
+          |> ignore
+        }
+      },
+      fn() {  },
+      tips,
+    )
+    |> ignore
+  })
+  t600.draw()
+  let lines_600 = t600.lines_of("Screen")
+  assert_eq(lines_600.length(), 1, msg="600pt narrow window title renders on one line: \{Repr(lines_600)}")
+  let shown_600 = lines_600[0]
+  assert_eq(count_ellipsis(shown_600), 1, msg="600pt narrow window must have exactly one ellipsis: \{shown_600}")
+  assert_true(shown_600.has_prefix("Screen") && shown_600.has_suffix(".jpg"), msg="600pt narrow window must preserve head and .jpg: \{shown_600}")
+  assert_true(t600.get(Button, label="Download").rect.0 + t600.get(Button, label="Download").rect.2 <= 600.0, msg="right tools must stay inside 600pt window")
+  assert_eq(t600.audit(), [])
+
+  // 2. 1280pt wide window: 42-char filename fits inside 420pt title cap without premature truncation
+  let med_name = "release_notes_2026_11_29_final_summary.md"
+  let t1280 = @ui.Tester::new(fn(_c) {  }, w=1280.0, h=800.0, window_corner=16.0, platform=0, corners_held=false)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_bar_node(
+      root,
+      fn() { "返回" },
+      fn() { med_name },
+      fn() { "" },
+      fn() { "" },
+      fn() { false },
+      fn(_) { 1.0 },
+      fn() { 0.0 },
+      fn() { 1280.0 },
+      fn() { ink },
+      fn(_, _) {  },
+      fn() {  },
+      tips,
+    )
+    |> ignore
+  })
+  t1280.draw()
+  let lines_1280 = t1280.lines_of("release_notes")
+  assert_eq(lines_1280, [med_name], msg="42-char filename fits at 1280pt without premature truncation: got \{Repr(lines_1280)}")
+  assert_eq(t1280.drawn_glass().filter(fn(g) { g.4 == 5 }).length(), 0, msg="default viewer_bar_node emits zero scroll-edge glass for standalone callers")
+
+  // 3. macOS NFD combining marks (e + U+0301): grapheme cluster is never split around the ellipsis
+  let nfd_name = "re\u{0301}sume\u{0301}_re\u{0301}sume\u{0301}_re\u{0301}sume\u{0301}_re\u{0301}sume\u{0301}_re\u{0301}sume\u{0301}_re\u{0301}sume\u{0301}_re\u{0301}sume\u{0301}_re\u{0301}sume\u{0301}_final.pdf"
+  let tnfd = @ui.Tester::new(fn(_c) {  }, w=600.0, h=800.0, window_corner=16.0, platform=0, corners_held=false)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_bar_node(
+      root,
+      fn() { "返回" },
+      fn() { nfd_name },
+      fn() { "" },
+      fn() { "" },
+      fn() { false },
+      fn(_) { 1.0 },
+      fn() { 0.0 },
+      fn() { 600.0 },
+      fn() { ink },
+      fn(row, corner) {
+        for pair in [("edit", "Edit"), ("copy", "Copy"), ("info", "Info"), ("download", "Download")] {
+          tool_node(row, fn() { { icon: pair.0, label: pair.1, on: false, disabled: false } }, fn() { ink }, corner, fn() {  }, tip=tips)
+          |> ignore
+        }
+      },
+      fn() {  },
+      tips,
+    )
+    |> ignore
+  })
+  tnfd.draw()
+  let lines_nfd = tnfd.lines_of(".pdf")
+  assert_eq(lines_nfd.length(), 1, msg="NFD name renders on one line: \{Repr(lines_nfd)}")
+  let shown_nfd = lines_nfd[0]
+  assert_eq(count_ellipsis(shown_nfd), 1, msg="NFD name must have 1 ellipsis: \{shown_nfd}")
+  assert_true(shown_nfd.has_suffix(".pdf"), msg="NFD name must keep .pdf: \{shown_nfd}")
+  assert_false(shown_nfd.contains("…\u{0301}"), msg="NFD combining mark must never be orphaned after ellipsis: \{shown_nfd}")
+
+  // 4. Backdrop scoping: DarkScrim uses zero-blur dark fill
+  let tdark = @ui.Tester::new(fn(_c) {  }, w=1280.0, h=800.0, window_corner=16.0, platform=0, corners_held=false)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_bar_backdrop_lend(root, fn() { DarkScrim })
+    viewer_bar_node(
+      root,
+      fn() { "返回" },
+      fn() { "clip.mp4" },
+      fn() { "1080p" },
+      fn() { "" },
+      fn() { false },
+      fn(_) { 1.0 },
+      fn() { 0.0 },
+      fn() { 1280.0 },
+      fn() { ink },
+      fn(_, _) {  },
+      fn() {  },
+      tips,
+    )
+    |> ignore
+  })
+  tdark.draw()
+  assert_eq(tdark.drawn_glass().filter(fn(g) { g.4 == 5 }).length(), 0, msg="DarkScrim emits zero blur scroll-edge glass")
+  assert_true(tdark.drawn_rects().iter().any(fn(r) { r.4 == 0x00000099L }), msg="DarkScrim draws lightweight dark top gradient fill")
 }
 
 ///|
@@ -162,6 +374,46 @@ test "viewer_bar_node: circular back button shows tooltip on hover and touch lon
   t2.run_for(@headless.tooltip_lifted_ms + tip_in_ms + 40.0)
   assert_true(t2.find("整理发布清单") is None, msg="lifting finger dismisses back tooltip after linger")
   assert_false(@ui.view_tree().unwrap().clock_read(), msg="settled touch release reads no clock")
+}
+
+///|
+test "viewer_bar_node: narrow 390pt bar with 3 tools keeps short CJK meta intact while name middle-truncates with zero audit faults" {
+  let ink : ViewerInk = {
+    ground: 0xF7F7FAFFL,
+    ink: 0x111111FFL,
+    muted: 0x666666FFL,
+    line: 0xE0E0E4FFL,
+    hover: 0x2427E70FL,
+    chosen: 0x2427E71FL,
+  }
+  let t = @ui.Tester::new(fn(_c) {  }, w=390.0, h=200.0, platform=4)
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_bar_node(
+      root,
+      fn() { "返回" },
+      fn() { "Mac Studio · 桌面显示屏幕" },
+      fn() { "控制" },
+      fn() { "" },
+      fn() { false },
+      fn(_) { 1.0 },
+      fn() { 0.0 },
+      fn() { 390.0 },
+      fn() { ink },
+      fn(r, corner) {
+        tool_node(r, fn() { { icon: "keycap", label: "组合键", on: false, disabled: false } }, fn() { ink }, corner, fn() {  }, tip=tips) |> ignore
+        tool_node(r, fn() { { icon: "mic", label: "麦克风", on: false, disabled: false } }, fn() { ink }, corner, fn() {  }, tip=tips) |> ignore
+        tool_node(r, fn() { { icon: "sliders", label: "控制中心", on: false, disabled: false } }, fn() { ink }, corner, fn() {  }, tip=tips) |> ignore
+      },
+      fn() {  },
+      tips,
+    )
+    |> ignore
+  })
+  t.draw()
+  assert_eq(t.audit(), [], msg="narrow 390pt bar with short meta must pass audit cleanly")
+  assert_eq(t.lines_of("控制"), ["控制"], msg="short 2-char status meta must remain intact instead of cutting to 1 char")
 }
 
 ///|

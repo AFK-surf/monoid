@@ -96,9 +96,6 @@ pub fn viewer_bar_sides() -> Double {
 }
 
 ///|
-let viewer_none : Double = 0.0
-
-///|
 pub let viewer_back_icon : Double = 20.0
 
 ///|
