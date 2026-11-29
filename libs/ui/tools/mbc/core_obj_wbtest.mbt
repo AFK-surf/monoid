@@ -717,8 +717,10 @@ test "MBC_TEST_OPT_UNITS compiles matching non-test units at MBC_TEST_OPT while 
     }
   }
 
-  // 6. matches_unit_label handles single-chunk (<label>.c), multi-chunk (<label>_*.c),
+  // 6. matches_unit_label handles exact `.c` unit names, single-chunk (<label>.c), multi-chunk (<label>_*.c),
   //    trailing-underscore prefixes, and rejects partial-name false positives.
+  assert_true(matches_unit_label(b"s0.c", b"s0.c"))
+  assert_true(!matches_unit_label(b"s0_1.c", b"s0.c"))
   assert_true(matches_unit_label(b"pkg_replay.c", b"pkg_replay"))
   assert_true(matches_unit_label(b"pkg_replay_0.c", b"pkg_replay"))
   assert_true(!matches_unit_label(b"pkg_replay2.c", b"pkg_replay"))
