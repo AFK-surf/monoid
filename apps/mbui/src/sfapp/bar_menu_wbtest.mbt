@@ -652,3 +652,93 @@ test "bar menu: the menu's rows are made in the frame it opens; no frame of its 
   assert_eq(said(after(closing, shut_at)), "")
   assert_true(work.filter(fn(w) { w.0 > opened_at + 2.0 * 1000.0 / 60.0 + 1.0 && w.2 > 0 }).is_empty(), msg=said(work))
 }
+
+///|
+test "bar width scaling: track height scales down on narrow phones (max 62), keeping edge pills centered and 4th-slot dot on icon" {
+  // 1) Track height scales down by bar width and caps at 62 pt on wide phones.
+  assert_eq(bar_track_at(320.0), 48.0)
+  assert_eq(bar_track_at(346.0), 50.0)
+  assert_eq(bar_track_at(360.0), 53.0)
+  assert_eq(bar_track_at(390.0), 58.0)
+  assert_eq(bar_track_at(416.0), 62.0)
+  assert_eq(bar_track_at(440.0), 62.0)
+  // 2) Across narrow, mid, and wide phones (320..440 pt), resting leftmost and rightmost pills stay strictly centered
+  //    on their tab icons (0.0 pt offset) and concentric inside `[pill_inset, cap_w - pill_inset]`.
+  for win_w in [320.0, 346.0, 360.0, 390.0, 416.0, 440.0] {
+    let w = win_w - 2.0 * bar_inset_edge
+    let laid = bar_laid({
+      ws: "ws1",
+      shown: true,
+      action: "chat",
+      active: Some("chats"),
+      flat: ["chats", "files", "remote", "stations", "connects", "usage"],
+      more: "stations",
+      width: w,
+    })
+    let cap_w = bar_capsule_w(w, 1.0)
+    let cs = bar_centres(w, 1.0, laid.items.length())
+    for slot in [0, 3] {
+      let a : BallAt = {
+        cx: cs[slot],
+        sx: 1.0,
+        sy: 1.0,
+        alpha: 1.0,
+        scale: 1.0,
+        held: 0.0,
+        drag_held: 0.0,
+        k: 1.0,
+        collapse: 0.0,
+      }
+      let (cx, _, sw, sh) = bar_ball_frame(a, laid)
+      assert_true(
+        (cx - cs[slot]).abs() < 0.01,
+        msg="win_w=\{win_w} slot=\{slot}: pill center \{cx} != icon center \{cs[slot]} (sw=\{sw}, sh=\{sh})",
+      )
+      assert_true(
+        cx - sw / 2.0 >= pill_inset - 0.01 && cx + sw / 2.0 <= cap_w - pill_inset + 0.01,
+        msg="win_w=\{win_w} slot=\{slot}: pill [\{cx - sw / 2.0}, \{cx + sw / 2.0}] out of [\{pill_inset}, \{cap_w - pill_inset}]",
+      )
+    }
+  }
+  // 3) Live 346 pt phone (narrow Android) renders the scaled 50 pt capsule and centered leftmost selection pill,
+  //    and places the 4th-slot trouble dot over the station icon's top-right corner rather than over the chevron.
+  let (t, _) = bar_at_rest()
+  t.resize(346.0, 794.0)
+  t.run_shown(@ui.move_most_ms)
+  let laid = bar_laid_now()
+  assert_eq(laid.track, 50.0)
+  assert_eq(bar_menu.height_at(t.time()), 50.0)
+  let cap_346 = t.drawn_glass().filter(fn(g) { (g.0 - bar_inset_edge).abs() < 1.0 && g.1 > 700.0 && g.2 > 150.0 })
+  assert_eq(cap_346.length(), 1, msg="expected 1 glass capsule at 346 pt")
+  assert_true((cap_346[0].3 - 50.0).abs() < 0.5, msg="346 pt glass capsule height \{cap_346[0].3} != 50.0")
+  let cs = bar_centres(laid.w, 1.0, laid.items.length())
+  let sel = t.drawn_rects().filter(fn(r) { r.4 == @sf.tab_selection() && r.1 > 700.0 && r.2 > 40.0 })
+  assert_eq(sel.length(), 1, msg="expected 1 resting selection pill on 346 pt phone")
+  let pill_cx = sel[0].0 - bar_inset_edge + sel[0].2 / 2.0
+  assert_true(
+    (pill_cx - cs[0]).abs() < 0.5,
+    msg="346 pt leftmost pill center \{pill_cx} shifted off slot 0 center \{cs[0]}",
+  )
+  // 4) Resizing upward (346 -> 430 pt) updates resting glass height to 62 pt, and resizing while the menu is open
+  //    (430 -> 390 pt) dismisses the menu cleanly and snaps glass height to 58 pt.
+  t.resize(430.0, 932.0)
+  t.run_shown(@ui.move_most_ms)
+  assert_eq(bar_laid_now().track, 62.0)
+  assert_eq(bar_menu.height_at(t.time()), 62.0)
+  let cap_430 = t.drawn_glass().filter(fn(g) { (g.0 - bar_inset_edge).abs() < 1.0 && g.1 > 800.0 && g.2 > 200.0 })
+  assert_eq(cap_430.length(), 1, msg="expected 1 glass capsule at 430 pt")
+  assert_true((cap_430[0].3 - 62.0).abs() < 0.5, msg="430 pt glass capsule height \{cap_430[0].3} != 62.0")
+  let laid430 = bar_laid_now()
+  let cs430 = bar_centres(laid430.w, 1.0, laid430.items.length())
+  t.tap(bar_inset_edge + cs430[3], 932.0 - bar_inset_edge - 62.0 / 2.0)
+  t.run_shown(300.0)
+  assert_true(bar_menu.open.untracked(), msg="menu should be open before resize")
+  t.resize(390.0, 844.0)
+  t.run_shown(@ui.move_most_ms)
+  assert_false(bar_menu.open.untracked(), msg="menu should dismiss on width resize")
+  assert_eq(bar_laid_now().track, 58.0)
+  assert_eq(bar_menu.height_at(t.time()), 58.0)
+  let cap_390 = t.drawn_glass().filter(fn(g) { (g.0 - bar_inset_edge).abs() < 1.0 && g.1 > 700.0 && g.2 > 180.0 })
+  assert_eq(cap_390.length(), 1, msg="expected 1 glass capsule after resize to 390 pt")
+  assert_true((cap_390[0].3 - 58.0).abs() < 0.5, msg="390 pt glass capsule height \{cap_390[0].3} != 58.0")
+}

@@ -8,7 +8,7 @@ fn bar_places_at() -> (Array[Double], Double) {
 
 ///|
 /// Where the bar's action (令, ＋) is across in a 390 window: the middle of its circle at the bar's right.
-let bar_action_x : Double = 22.0 + (390.0 - 44.0) - act_size / 2.0
+let bar_action_x : Double = 22.0 + (390.0 - 44.0) - bar_track / 2.0
 
 ///|
 test "the bar: a finger held still on it a moment has the ball a lens of liquid glass; a tap none; let go, the ball" {
@@ -49,9 +49,9 @@ test "the bar: holding a place keeps 令 or ＋ beside the capsule, moving too, 
     let x = xs[j]
     // The action's circle of glass at the bar's right is the button (drawn while it is seen at all).
     let disc_alpha = fn() {
-      let x = 22.0 + (390.0 - 44.0) - act_size
+      let x = 22.0 + (390.0 - 44.0) - bar_track
       if t.drawn_glass().any(fn(g) {
-          (g.2 - act_size).abs() < 0.1 && (g.3 - act_size).abs() < 0.1 && (g.0 - x).abs() < 0.1 && g.1 > 600.0
+          (g.2 - bar_track).abs() < 0.1 && (g.3 - bar_track).abs() < 0.1 && (g.0 - x).abs() < 0.1 && g.1 > 600.0
         }) {
         1L
       } else {
@@ -310,7 +310,7 @@ test "the bar is liquid glass: its capsule and 令's circle beside it, each a sh
   let t = tester("home")
   let gs = t.drawn_glass().filter(fn(g) { g.1 > 844.0 - 22.0 - bar_track - 40.0 })
   let capsule = gs.filter(fn(g) { (g.0 - 22.0).abs() < 0.5 && (g.2 - bar_capsule_w(390.0 - 44.0, 1.0)).abs() < 0.5 })
-  let circle = gs.filter(fn(g) { (g.0 - (22.0 + 390.0 - 44.0 - act_size)).abs() < 0.5 && (g.2 - act_size).abs() < 0.5 })
+  let circle = gs.filter(fn(g) { (g.0 - (22.0 + 390.0 - 44.0 - bar_track)).abs() < 0.5 && (g.2 - bar_track).abs() < 0.5 })
   assert_eq((capsule.length(), circle.length()), (1, 1), msg="\{Repr(gs)}")
   assert_true(capsule[0].4 == 6 && circle[0].4 == 6)
   assert_eq(t.drawn_notches().length(), 0)

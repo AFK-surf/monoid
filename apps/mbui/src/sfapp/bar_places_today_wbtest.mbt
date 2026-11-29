@@ -438,7 +438,7 @@ test "bar places today: each place made as nodes left for another and come back 
     assert_eq(mark_y(), left_y, msg="\{place}: its list where it was left")
     assert_eq(what(back), what(left), msg="\{place}: what shows and what is chosen as left")
     match place {
-      "chats" => assert_eq(mark_y(), "[312]", msg="Home's list where it was left")
+      "chats" => assert_eq(mark_y(), "[316]", msg="Home's list where it was left")
       "usage" => {
         // (scrolled as left: not at its top, where 用量 opens on its activity at 340)
         assert_false(left.has_prefix("mid Some((\"Token 活跃度\", 340))"), msg="用量 scrolled before it was left: \{left}")

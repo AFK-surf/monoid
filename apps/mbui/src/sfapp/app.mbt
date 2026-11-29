@@ -1356,7 +1356,7 @@ fn toast_bottom_now(v : @view.View) -> Double {
   if wide {
     @sf.toast_bottom
   } else {
-    bar_room
+    bar_room_for(v.window_w())
   }
 }
 

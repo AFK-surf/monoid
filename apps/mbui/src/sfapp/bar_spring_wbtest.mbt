@@ -236,7 +236,7 @@ test "bar: tab switch obeys capillary contact/break hysteresis" {
   let mut peak_tab_fuse = 0.0
   let mut s = t_tab0
   while s <= t_tab_end {
-    let gap = (act_size + act_gap) * bar.k_at(s) - act_size
+    let gap = (bar_track + act_gap) * bar.k_at(s) - bar_track
     let m = bar_merge_at(s)
     if gap <= bar_bond_contact_gap {
       touched_tab = true
@@ -260,7 +260,7 @@ test "bar: tab switch obeys capillary contact/break hysteresis" {
   let mut tab_snap_zero = false
   let mut c = t_back0
   while c <= t_back_end {
-    let gap = (act_size + act_gap) * bar.k_at(c) - act_size
+    let gap = (bar_track + act_gap) * bar.k_at(c) - bar_track
     let m = bar_merge_at(c)
     if gap >= 2.0 && gap <= 7.5 {
       peak_tab_split = dmax(peak_tab_split, m)
@@ -309,13 +309,13 @@ fn bar_test_sdf_overshoot(t : Double, w : Double, row_top : Double) -> (Double, 
   let clip_top = panel - bar_menu.height_at(t)
   let cap_w = bar_cur_capsule_w(w, k, bar.collapse_at(t))
   let cap_h = panel - clip_top
-  let cap_r = dmin(rad, cap_h * 0.5)
+  let cap_r = dmin(bar_rad(bar_track), cap_h * 0.5)
   let (alpha, sc) = bar_disc_look_at(t)
   let merge = bar_merge_at(t)
   let dx = bar_disc_dx_at(t)
-  let ds = act_size * sc
-  let dcx = w - act_size * 0.5 + dx
-  let dcy = row_top + act_size * 0.5
+  let ds = bar_track * sc
+  let dcx = w - bar_track * 0.5 + dx
+  let dcy = row_top + bar_track * 0.5
   let sd_g = fn(px : Double, py : Double) {
     let da = bar_test_sd_rr(px, py, 0.0, clip_top, cap_w, cap_h, cap_r)
     if alpha <= 0.001 || ds <= 0.001 {

@@ -20,40 +20,68 @@
 // ── geometry (dp) ──────────────────────────────────────────────
 
 ///|
-/// Tab bar height measured directly from real iOS 27.0 `UITabBarController` (`_UITabBarItemPlatterView` = 62.0 pt).
-let bar_track : Double = 62.0
+/// Tab bar height scaled down by bar width (`w = window - 2 * bar_inset_edge`), capped at real iOS 27.0's `62.0 pt`
+/// (`>= 416 pt` wide screens) and floored at `48.0 pt` so narrow phones keep sleek horizontal pill proportions
+/// (`pw / pill_h >= 1.46`) without crowding or pushing edge icons off-center.
+let bar_track_max : Double = 62.0
+
+///|
+let bar_track_min : Double = 48.0
+
+///|
+fn bar_track_for(w : Double) -> Double {
+  if w <= 0.0 {
+    bar_track_max
+  } else {
+    dclamp((w / 6.0).round(), bar_track_min, bar_track_max)
+  }
+}
+
+///|
+fn bar_track_at(win_w : Double) -> Double {
+  if win_w <= 0.0 {
+    bar_track_max
+  } else {
+    bar_track_for(win_w - 2.0 * bar_inset_edge)
+  }
+}
+
+///|
+/// Default 390 pt phone track height (kept for tests whose fixtures run at 390 pt width).
+let bar_track : Double = bar_track_at(390.0)
 
 ///|
 /// How far the pill under the place shown is in from the capsule's edge (real iOS 27.0 `_UITabSelectionView`: 4.0 pt
-/// inset, 54.0 pt tall, 27.0 pt radius).
+/// inset, concentric radius).
 let pill_inset : Double = 4.0
 
 ///|
-/// The pill's height (54.0 pt inside the 62.0 pt capsule, matching real iOS 27.0).
-let pill_h : Double = bar_track - pill_inset * 2.0
+/// The pill's height inside a capsule of height `track`.
+fn bar_pill_h(track : Double) -> Double {
+  track - pill_inset * 2.0
+}
 
 ///|
 /// How far in from the capsule's ends its places start.
 let tab_edge : Double = 8.0
 
 ///|
-/// The action's circle: as high as the capsule, `act_gap` to its right.
-let act_size : Double = bar_track
-
-///|
 let act_gap : Double = 10.0
 
 ///|
 /// Lifted lens height & aspect calibrated to real iOS 27.0 `_UILiquidLensView` slow-drag telemetry (`99.4 × 69.4 pt`,
-/// `w/h = 1.433`, overhang `~3.4 pt` over the `64.4 pt` grown bar): `62.0 × 1.105 × 1.0394 = 71.21 pt` tall and
-/// `102.5 pt` wide (`w/h = 1.44`), preserving sleek horizontal proportions across the `1.407 -> 1.440` lift transition.
+/// `w/h = 1.433`, overhang `~3.4 pt` over the `64.4 pt` grown bar): `track × 1.105 × 1.0394` tall and `w/h = 1.44`,
+/// preserving sleek horizontal proportions across the lift transition at every scaled track height.
 let lens_lift_h : Double = 1.105
 
 ///|
 let lens_lift_aspect : Double = 1.44
 
 ///|
-let rad : Double = bar_track / 2.0
+/// Capsule corner radius for a bar of height `track`.
+fn bar_rad(track : Double) -> Double {
+  track / 2.0
+}
 
 ///|
 /// How long a finger held still on the bar takes the ball (its lens over it), as one sliding does.
@@ -67,13 +95,15 @@ let bar_inset_edge : Double = 22.0
 ///|
 /// Distance from the bottom of the window to the top edge of the small-screen Liquid Glass bottom tab bar.
 fn bar_top_from_foot() -> Double {
-  nav_foot() + bar_inset_edge + bar_track
+  nav_foot() + bar_inset_edge + bar_laid_now().track
 }
 
 ///|
-/// What a place's top page keeps clear at its foot for the bar (Places.kt BAR_ROOM: the bar, its 22 from the foot, a
-/// little air, and the action standing 32 over it).
-let bar_room : Double = bar_track + bar_inset_edge + 16.0 + 32.0
+/// What a place's top page keeps clear at its foot for the bar in a window `win_w` wide (Places.kt BAR_ROOM: the bar,
+/// its 22 from the foot, a little air, and the action standing 32 over it).
+fn bar_room_for(win_w : Double) -> Double {
+  bar_track_at(win_w) + bar_inset_edge + 16.0 + 32.0
+}
 
 ///|
 /// The chats' family of places, whose pages have 令 in the notch.
@@ -84,7 +114,8 @@ let chat_family : Array[String] = ["chats", "archive"]
 /// How wide the capsule is on a bar `w` wide with the notch `k` open: the whole bar, less the action's circle and its
 /// gap as far as it is open.
 pub fn bar_capsule_w(w : Double, k : Double) -> Double {
-  w - (act_size + act_gap) * k
+  let act = bar_track_for(w)
+  w - (act + act_gap) * k
 }
 
 ///|
@@ -855,15 +886,16 @@ let bar_bond_merge_ms : Double = 40.0
 fn BarModel::schedule_bond(self : BarModel, _prev_k_end : Double, at~ : Double) -> Unit {
   let end = dmax(at, dmax(self.k.end(), self.collapse.ends_at()))
   let w = self.width
+  let track = bar_track_for(w)
   let gap_at = fn(t : Double) {
     let k = self.k_at(t)
     let c = self.collapse_at(t)
     let extra = if w > 0.0 && c > 0.0 {
-      dmax(0.0, bar_capsule_w(w, k) - bar_track) * c
+      dmax(0.0, bar_capsule_w(w, k) - track) * c
     } else {
       0.0
     }
-    (act_size + act_gap) * k - act_size + extra
+    (track + act_gap) * k - track + extra
   }
   let cur_gap = gap_at(at)
   let cur_merge = self.bond_merge.value_at(at)
@@ -978,10 +1010,11 @@ fn BarModel::collapse_at(self : BarModel, t : Double) -> Double {
 
 ///|
 /// Capsule width on a bar `w` wide with notch `k` and scroll-collapse progress `c`: shrinks smoothly from
-/// `bar_capsule_w(w, k)` down to `bar_track` (56pt circular orb anchored at `x = 0`).
+/// `bar_capsule_w(w, k)` down to `bar_track_for(w)` (circular orb anchored at `x = 0`).
 fn bar_cur_capsule_w(w : Double, k : Double, c : Double) -> Double {
+  let track = bar_track_for(w)
   let full_w = bar_capsule_w(w, k)
-  full_w + (bar_track - full_w) * dclamp(c, 0.0, 1.0)
+  full_w + (track - full_w) * dclamp(c, 0.0, 1.0)
 }
 
 ///|
@@ -1212,14 +1245,16 @@ priv struct BarLaid {
   items : Array[String]
   menu : Array[String]
   w : Double
+  track : Double
   panel : Double
   row_top : Double
 }
 
 ///|
 fn bar_laid(told : BarTold) -> BarLaid {
+  let track = bar_track_for(told.width)
   let menu = bar_menu_of(told.flat)
-  let panel = bar_menu_h(menu.length())
+  let panel = bar_menu_h(menu.length(), track)
   let items = if menu.is_empty() {
     told.flat
   } else {
@@ -1227,7 +1262,7 @@ fn bar_laid(told : BarTold) -> BarLaid {
     slots.push(told.more)
     slots
   }
-  { items, menu, w: told.width, panel, row_top: panel - bar_track }
+  { items, menu, w: told.width, track, panel, row_top: panel - track }
 }
 
 ///|
@@ -1339,7 +1374,7 @@ fn bar_rest_selection(l : BarLaid, slot : Int, k : Double) -> Anchored {
     collapse: 0.0,
   }
   let (cx, _, sw, sh) = bar_ball_frame(a, l)
-  Anchored::on_track(cx - sw / 2.0, (bar_track - sh) / 2.0, cx + sw / 2.0, sh)
+  Anchored::on_track(cx - sw / 2.0, (l.track - sh) / 2.0, cx + sw / 2.0, sh, l.track)
 }
 
 ///|
@@ -1396,9 +1431,10 @@ fn BarModel::open_menu(self : BarModel, tracking : Bool, y : Double, t : Double)
   let mid = cw / 2.0
   let lens = Anchored::on_track(
     mid + (lcx - lsw / 2.0 - mid) * grown,
-    bar_track / 2.0 - lsh / 2.0 * grown,
+    l.track / 2.0 - lsh / 2.0 * grown,
     mid + (lcx + lsw / 2.0 - mid) * grown,
     lsh * grown,
+    l.track,
   )
   let zooms = [1.0, 1.0, 1.0, 1.0]
   for i in 0..<imin(l.items.length(), zooms.length()) {
@@ -1537,7 +1573,7 @@ fn BarModel::track_menu(self : BarModel, x : Double, y : Double, t : Double) -> 
     Some(told) => bar_capsule_w(told.width, self.k_at(t))
     None => 0.0
   }
-  let row = bar_row_at(x, y, cw, menu.rows)
+  let row = bar_row_at(x, y, cw, menu.rows, menu.track)
   if row != menu.hovered_row {
     menu.hovered_row = row
     if row >= 0 {
@@ -1578,7 +1614,7 @@ fn BarModel::release_menu(self : BarModel, x : Double, y : Double, t : Double) -
     Some(told) => bar_capsule_w(told.width, self.k_at(t))
     None => 0.0
   }
-  let row = bar_row_at(x, y, cw, menu.rows)
+  let row = bar_row_at(x, y, cw, menu.rows, menu.track)
   if row >= 0 {
     self.pick_row(row, t)
   } else {
@@ -1604,8 +1640,12 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
     Some(p) => bar_menu_of(p.flat) == laid.menu && p.width == told.width && p.ws == told.ws
     None => true
   }
+  menu.track = laid.track
   if !same_bar {
     m.dismiss_menu(at)
+  }
+  if !menu.busy_at(at) {
+    menu.h.put(laid.track)
   }
   m.told = Some(told)
   bar_told_now.set(Some(told))
@@ -1928,7 +1968,7 @@ fn bar_finger_did(
     match how {
       Pressed => m.press_slot = -1
       Tapped | Held | Dragging | Ended =>
-        if px >= 0.0 && px <= bar_track && py >= l.row_top - 4.0 {
+        if px >= 0.0 && px <= l.track && py >= l.row_top - 4.0 {
           bar_set_collapsed(false, t)
         }
     }

@@ -9,7 +9,7 @@
 /// follows (View::window): its room laid out Small, nothing on the wide frame.
 fn bar_room_at(width : Double) -> Double {
   if !@sfdesk.wide_at(width) {
-    bar_room
+    bar_room_for(width)
   } else {
     0.0
   }

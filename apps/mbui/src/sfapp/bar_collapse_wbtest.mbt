@@ -162,7 +162,7 @@ fn assert_bar_icons_inside_capsule(t : @ui.Tester, phase : String) -> Unit raise
   assert_true(cap is Some(_), msg="\{phase}: missing bar capsule glass")
   let g = cap.unwrap()
   let (gx, gy, gw, gh) = (g.0, g.1, g.2, g.3)
-  let act_left = 22.0 + (390.0 - 44.0) - act_size - 1.0
+  let act_left = 22.0 + (390.0 - 44.0) - bar_track - 1.0
   // Check every visible drawn tab icon shape in the bar band (excluding the right `+` action disc)
   for s in t.drawn_shapes() {
     let alpha_byte = s.5 & 0xFFL

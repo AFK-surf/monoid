@@ -606,7 +606,13 @@ test "bar menu glass: the tab row has gone before the rows are whole, and the gl
   assert_true((edge - (1.0 + (lens_zoom - 1.0) / 2.0)).abs() < 0.000001, msg="\{edge}")
   // (rows under a finger: a little to either side still picks, off the menu nothing)
   assert_eq(
-    (bar_row_at(100.0, 8.0 + 48.0 * 2.0 + 1.0, 286.0, 5), bar_row_at(-20.0, 30.0, 286.0, 5), bar_row_at(-30.0, 30.0, 286.0, 5), bar_row_at(100.0, -1.0, 286.0, 5), bar_row_at(100.0, 255.0, 286.0, 5)),
+    (
+      bar_row_at(100.0, 8.0 + 48.0 * 2.0 + 1.0, 286.0, 5, bar_track),
+      bar_row_at(-20.0, 30.0, 286.0, 5, bar_track),
+      bar_row_at(-30.0, 30.0, 286.0, 5, bar_track),
+      bar_row_at(100.0, -1.0, 286.0, 5, bar_track),
+      bar_row_at(100.0, 255.0, 286.0, 5, bar_track),
+    ),
     (2, 0, -1, -1, 4),
   )
 }
