@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cb8740007](https://github.com/AFK-surf/monoid/commit/cb8740007e6ee644678634f36edaf8d1955d9a93) feat(mbui,ui): move wide update prompt above botto | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.58 | 117.89 |
 | [6d73758cf](https://github.com/AFK-surf/monoid/commit/6d73758cf60a17b1356bd2e0e3664f07f43b3a50) feat(pion-station): wire outbound dirsync/back, /p | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.69 | 121.16 |
 | [df34cd926](https://github.com/AFK-surf/monoid/commit/df34cd92696cde683f14a690183003dd6c6d4471) fix(station,core): use subscription overage credit | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.84 | 71.28 | 113.43 | 137.26 |
 | [5dc35971c](https://github.com/AFK-surf/monoid/commit/5dc35971c61f6dba332d755f1dda79e128f1192c) fix(mbui): remove opaque band scrim and badge halo | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.84 | 71.28 | 113.43 | 137.26 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cf17e3a4e](https://github.com/AFK-surf/monoid/commit/cf17e3a4eeba49d0e80284a2335946c308482065) fix(mesh): remove Incoming stream head-of-line blo | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 104.91 | 130.89 |
 | [bad86b37c](https://github.com/AFK-surf/monoid/commit/bad86b37cd67afe90f1e482d69aab09311340e70) fix(pion-station): fix thread SSE fields, agent at | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 105.1 | 137.19 |
 | [774921c64](https://github.com/AFK-surf/monoid/commit/774921c64ed4d9846cb87148d636bede9764ba46) feat(mbui,ui): port Comma GlassTabBar overflow men | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 105.1 | 137.19 |
-| [dfc1dd4cd](https://github.com/AFK-surf/monoid/commit/dfc1dd4cd971acf93ca9027374760ca7b6d4039f) fix(shell): hold no buffer for idle carried stream | 2.76 | 3.74 | 15.54 | 38.72 | 59.95 | 33.89 | 69.39 | 105.02 | 110.97 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [cb8740007](https://github.com/AFK-surf/monoid/commit/cb8740007e6ee644678634f36edaf8d1955d9a93) feat(mbui,ui): move wide update prompt above botto | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.74 |
 | [6d73758cf](https://github.com/AFK-surf/monoid/commit/6d73758cf60a17b1356bd2e0e3664f07f43b3a50) feat(pion-station): wire outbound dirsync/back, /p | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.95 |
 | [df34cd926](https://github.com/AFK-surf/monoid/commit/df34cd92696cde683f14a690183003dd6c6d4471) fix(station,core): use subscription overage credit | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.67 |
 | [5dc35971c](https://github.com/AFK-surf/monoid/commit/5dc35971c61f6dba332d755f1dda79e128f1192c) fix(mbui): remove opaque band scrim and badge halo | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.9 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cf17e3a4e](https://github.com/AFK-surf/monoid/commit/cf17e3a4eeba49d0e80284a2335946c308482065) fix(mesh): remove Incoming stream head-of-line blo | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.95 |
 | [bad86b37c](https://github.com/AFK-surf/monoid/commit/bad86b37cd67afe90f1e482d69aab09311340e70) fix(pion-station): fix thread SSE fields, agent at | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.69 |
 | [774921c64](https://github.com/AFK-surf/monoid/commit/774921c64ed4d9846cb87148d636bede9764ba46) feat(mbui,ui): port Comma GlassTabBar overflow men | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.77 |
-| [dfc1dd4cd](https://github.com/AFK-surf/monoid/commit/dfc1dd4cd971acf93ca9027374760ca7b6d4039f) fix(shell): hold no buffer for idle carried stream | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.92 |
