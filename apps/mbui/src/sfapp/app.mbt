@@ -854,19 +854,23 @@ pub fn app_tree(src : Source) -> (@view.View) -> Unit {
     // capability rules so cold start never overwrites the cache before prefs arrive or persists an unsupported grouping.
     root.reacts(
       fn() {
-        if src.topic("prefs", {}).get().value is None {
+        if !first_shown.get() || src.topic("prefs", {}).get().value is None {
           return None
         }
         match workspace_in_view(src).0 {
           Some(w) => {
             let filter = filter_of(src, w.id)
             let raw_group = @sfbase.list_group_by(src, w.id)
-            let cap = @sfbase.projects_cap(src, w.id)
-            if raw_group != "" && cap is Unknown {
-              None
+            if raw_group == "" {
+              Some((w.id, filter, ""))
             } else {
-              let group_by = if cap == On { raw_group } else { "" }
-              Some((w.id, filter, group_by))
+              let cap = @sfbase.projects_cap(src, w.id)
+              if cap is Unknown {
+                None
+              } else {
+                let group_by = if cap == On { raw_group } else { "" }
+                Some((w.id, filter, group_by))
+              }
             }
           }
           None => None
@@ -1473,21 +1477,16 @@ fn splash_of_tree(
   let show_mark = fn() { android || show_detail() }
   let mark = fn() { if @sf.theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
   // Layer 1: brand mark pinned to the exact geometric center of the window, immune to progress/label appearance.
-  v.box(fn(s) {
-    s.over(Is(true)).pad(Is(24.0)).lines_up(Is(Some(Middle))) |> ignore
-    s.box(fn(g) { g.grow(Is(1.0)).basis(Is(Some(0.0))) |> ignore }) |> ignore
-    s.show(show_mark, fn(k) {
-      k
-      .width(Is(Some(56.0)))
-      .height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) }))
-      .picture(By(fn() { @sf.drawable_vector(mark()) }))
-      |> ignore
-    })
-    s.box(fn(g) { g.grow(Is(1.0)).basis(Is(Some(0.0))) |> ignore }) |> ignore
+  v.lies_along(Is(Middle)).lines_up(Is(Some(Middle))) |> ignore
+  v.show(show_mark, fn(k) {
+    k
+    .width(Is(Some(56.0)))
+    .height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) }))
+    .picture(By(fn() { @sf.drawable_vector(mark()) }))
+    |> ignore
   })
-  |> ignore
   // Layer 2: progress bar and status/error copy anchored 16pt below the centered 56pt mark slot.
-  v.box(fn(s) {
+  v.show(show_detail, fn(s) {
     s.over(Is(true)).pad(Is(24.0)).lines_up(Is(Some(Middle))) |> ignore
     s.box(fn(g) { g.grow(Is(1.0)).basis(Is(Some(0.0))) |> ignore }) |> ignore
     s.box(fn(anchor) { anchor.height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) })) |> ignore }) |> ignore
@@ -1495,11 +1494,11 @@ fn splash_of_tree(
       foot.grow(Is(1.0)).basis(Is(Some(0.0))).min_height(Is(Some(0.0))).lines_up(Is(Some(Middle))) |> ignore
       foot.box(fn(body) {
         body.padding(Is((0.0, 16.0, 0.0, 0.0))).gap(Is(16.0)).lines_up(Is(Some(Middle))) |> ignore
-        body.show(fn() { show_detail() && !now() }, fn(b) {
+        body.show(fn() { !now() }, fn(b) {
           b.width(Is(Some(splash_bar_w))) |> ignore
           @sf.progress_node(b, fn() { None }, fn() { @ui.tree_theme().line }, fn() { @sf.theme().p.accent }) |> ignore
         })
-        body.show(fn() { show_detail() && label() is Some(_) }, fn(w) {
+        body.show(fn() { label() is Some(_) }, fn(w) {
           w
           .words(By(fn() { label().unwrap_or("") }))
           .words_look(By(fn() { { size: @sf.theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 } }))
@@ -1512,7 +1511,6 @@ fn splash_of_tree(
     })
     |> ignore
   })
-  |> ignore
 }
 
 ///|
@@ -1547,6 +1545,9 @@ fn splash_begin(owner : @view.View, at : Double) -> Unit {
     return
   }
   splash_from.val = at
+  if first_due.val >= 0.0 && first_due.val <= at + splash_label_ms + first_splash_grace_ms {
+    first_splash_suppressed.set(true)
+  }
   owner.at_moment(at + splash_label_ms, fn() { splash_waited.set(true) }) |> ignore
 }
 
@@ -1895,7 +1896,12 @@ fn first_splash_node(v : @view.View) -> Unit {
         s,
         fn() { Some(first_words.get()) },
         fn() { false },
-        show_details=fn() { !first_splash_suppressed.get() },
+        show_details=fn() {
+          !first_splash_suppressed.get() &&
+          !(splash_from.val >= 0.0 &&
+            first_due.val >= 0.0 &&
+            first_due.val <= splash_from.val + splash_label_ms + first_splash_grace_ms)
+        },
       )
     },
   )

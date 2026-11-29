@@ -23,11 +23,15 @@ fn splash_case(fatal : String?) -> Source {
 }
 
 ///|
-/// What is drawn at `at` after the start: the glyphs (their places and colours) and the shapes.
-fn splash_drawn(fatal : String?, at : Double) -> (Array[(Double, Double, Int64)], Array[(Double, Double, Double, Double, Double, Int64)]) {
+/// What is drawn at `at` after the start on `platform`: the glyphs (their places and colours) and the shapes.
+fn splash_drawn(
+  fatal : String?,
+  at : Double,
+  platform? : Int = 2,
+) -> (Array[(Double, Double, Int64)], Array[(Double, Double, Double, Double, Double, Int64)]) {
   new_run()
   let src = splash_case(fatal)
-  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=800.0, platform=2)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=800.0, platform~)
   t.run_for(at)
   (t.drawn_glyphs(), t.drawn_shapes())
 }
@@ -56,13 +60,22 @@ test "failed: the splash's words the window's tree's own, on more than two lines
 }
 
 ///|
-test "starting: the ground alone just before the splash's second, the mark alone just after" {
-  let before = splash_drawn(None, splash_label_ms - 50.0)
-  let (glyphs, shapes) = splash_drawn(None, splash_label_ms + 50.0)
+test "starting: desktop stays ground-only before the splash's second while Android shows the mark immediately" {
+  let desk_before = splash_drawn(None, splash_label_ms - 50.0, platform=0)
+  let desk_after = splash_drawn(None, splash_label_ms + 50.0, platform=0)
   assert_eq(
-    (before.0.length(), before.1.length(), glyphs.length(), shapes.length() > 0),
+    (desk_before.0.length(), desk_before.1.length(), desk_after.0.length(), desk_after.1.length() > 0),
     (0, 0, 0, true),
-    msg="the tree's \{shapes.length()} shapes",
+    msg="desktop before \{desk_before.1.length()} shapes, after \{desk_after.1.length()} shapes",
+  )
+  let and_before = splash_drawn(None, splash_label_ms - 50.0, platform=2)
+  let and_before_bar = @ui.view_tree().unwrap().drawn().iter().any(fn(d) { d.w == splash_bar_w })
+  let and_after = splash_drawn(None, splash_label_ms + 50.0, platform=2)
+  let and_after_bar = @ui.view_tree().unwrap().drawn().iter().any(fn(d) { d.w == splash_bar_w })
+  assert_eq(
+    (and_before.0.length(), and_before.1.length() > 0, and_before_bar, and_after.0.length(), and_after.1.length() > 0, and_after_bar),
+    (0, true, false, 0, true, true),
+    msg="android before \{and_before.1.length()} shapes (bar=\{and_before_bar}), after \{and_after.1.length()} shapes (bar=\{and_after_bar})",
   )
 }
 

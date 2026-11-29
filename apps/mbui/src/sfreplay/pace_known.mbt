@@ -73,6 +73,12 @@ let pace_splits_known : Map[String, Array[Int]] = {
   "wide-resize": [7],
   // 1: sub {"query":…,"scope":…,"topic":"search"} | strict call notify.permission {"state":"unknown"}
   "wide-switcher": [7],
+  // 2: sub {"mine":false,"scope":…,"topic":"connects"} / unsub {"topic":"lock",…} | strict sub {"topic":"chatRow",…}
+  // (home_cold_opens no longer blocks Home's first reveal on longJobs, so cold start reveals earlier on these pre-D2
+  // traces and shifts the 7 fps (142.86 ms) frame grid relative to the recorded chat tap; 60 fps strict and 120 fps
+  // pace both pass identically)
+  "close-option": [7],
+  "draft-restart": [7],
 }
 
 ///|
@@ -184,8 +190,8 @@ let strict_known : Map[String, (String, String)] = Map([
   (
     "settings-add-station",
     (
-      "its motion at rest at 2295.209228515625 ms, 16.55908203125 ms after the run's next step (2278.650146484375 ms; its timeline 13.2421875 ms later from its first step); said since the last step that acted: ",
-      "untraced: a motion at rest 16.6 ms after the run's next step, nothing said since the last step that acted (the list's ＋ a node's press since the stations' list was made once: sfpages' stations_list.mbt, page_add_node)",
+      "its motion at rest at 2294.561279296875 ms, 16.55908203125 ms after the run's next step (2278.002197265625 ms; its timeline 13.2421875 ms later from its first step); said since the last step that acted: ",
+      "untraced: a motion at rest 16.6 ms after the run's next step, nothing said since the last step that acted (the list's ＋ a node's press since the stations' list was made once: sfpages' stations_list.mbt, page_add_node; shifted -0.648 ms earlier when home_cold_opens stopped blocking cold start on longJobs)",
     ),
   ),
   (
