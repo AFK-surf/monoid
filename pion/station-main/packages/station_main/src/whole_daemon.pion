@@ -2446,6 +2446,7 @@ struct WholeRuntimeState {
   w17e4d : W17e4dRuntime
   secret_runs : SecretRunManager
   peer_inbound : PeerInboundState
+  memory_sync : WholeMemorySyncManager
   mut next_runner_conn_id : Int
   mut carried_handover_failed : Option[String]
   mut mcp_started : Bool
@@ -10333,6 +10334,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         w17e4d: W17e4dRuntime::new(),
         secret_runs: secret_runs,
         peer_inbound: PeerInboundState::new(),
+        memory_sync: WholeMemorySyncManager::production(),
         next_runner_conn_id: 1,
         carried_handover_failed: None,
         mcp_started: false,
@@ -10708,6 +10710,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               // Release any job notifications queued during `adopt_active_jobs` ONLY AFTER live
               // runner adoption & orphan turn recovery have set `Running` on in-flight actors.
               let _ = st.core.release_job_notices()
+              st.memory_sync.start(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), adopt_now_ms, adopt_wall_ms)
               // R14 Invariant 2: Do NOT single-scan prune `draining_stopping_ids` at startup;
               // `LiveRunnerManager::tick()` safely sweeps dead exact `instance_id`s via OS liveness
               // checks and expires `Spawning` `"rid:<id>@<before_ms>"` markers after 30s while
@@ -12136,6 +12139,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           if handle_peer_inbound_sys_event(ctx, st, ev_id, sev) {
             return
           }
+          if st.memory_sync.handle_sys_event(ev_id, sev, st.core.config.home_workspace, host_shim::now_ms()) {
+            return
+          }
           if w17e4d_handle_sys_event(ctx, st, ev_id, sev) {
             return
           }
@@ -12446,6 +12452,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             st.core.api.events.overview_changed("profiles")
           }
           tick_peer_inbound(ctx, st, wall)
+          st.memory_sync.tick(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), now, wall)
           flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
           sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
           dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
@@ -12670,8 +12677,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             }
           }
           if !connected {
+            st.memory_sync.on_cloud_changed(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), host_shim::now_ms(), w_ms, false)
             return
           }
+          st.memory_sync.on_cloud_changed(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), host_shim::now_ms(), w_ms, true)
           run_pending_project_rename_continuations(ctx, st)
           if ctx.cloud.is_rig_only(now_s) && !st.becoming_rig {
             st.becoming_rig = true
@@ -12791,6 +12800,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           st.secret_runs.shutdown(ctx.mux_role)
+          st.memory_sync.shutdown(MemoryRpcTransport::from_daemon(ctx))
           st.peer_inbound.shutdown()
           let as_keys = st.admin_streams.keys()
           for ai in 0..<as_keys.length() {
