@@ -917,7 +917,41 @@ fn chats_pane_node(
       None => "agents"
     }
   }
-  v.grow(Is(1.0)).min_height(Is(Some(0.0))) |> ignore
+  // Pure-alpha presence fade-in when real chat days replace a visible `"wait"` skeleton (zero displacement, no RowsMotion bounce).
+  let list_is_waiting = fn() {
+    match read().0 {
+      None => true
+      Some(vw) =>
+        match vw.note {
+          Some(n) if vw.days.length() == 0 && (n.reading || n.failing.length() > 0) => true
+          _ => false
+        }
+    }
+  }
+  let list_has_days = fn() {
+    match read().0 {
+      Some(vw) => vw.days.length() > 0
+      None => false
+    }
+  }
+  let list_fade = @motion.NodeWay::new(1.0)
+  let saw_wait = Ref(@signals.untracked(fn() { list_is_waiting() && !@sfbase.first_page_waits.get() }))
+  v.reacts(
+    fn() { (list_is_waiting(), list_has_days(), @sfbase.first_page_waits.get()) },
+    fn(st) {
+      let (waiting, has_days, first_waits) = st
+      if first_waits {
+        saw_wait.val = false
+      } else if waiting {
+        saw_wait.val = true
+      } else if saw_wait.val && has_days {
+        saw_wait.val = false
+        list_fade.go_from(v, 0.05, 1.0, @motion.tween(@motion.presence_in_ms, ease=Out))
+      }
+    },
+    at_start=false,
+  )
+  v.grow(Is(1.0)).min_height(Is(Some(0.0))).alpha(By(fn() { list_fade.shown(v) })) |> ignore
   // (a chat's row in line `line`, its key as it is now (`key`: "r/" and its name, another's as the row is taken for
   // another, View::scrolls_window's reused): as its chat is now, the last it was where it is gone from the list (its
   // archive's 撤销 offered in its line, made again as that is scrolled back to))

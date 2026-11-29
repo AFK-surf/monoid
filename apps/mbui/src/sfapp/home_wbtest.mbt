@@ -1725,3 +1725,144 @@ test "home grouped by project: group headers line up with their chat rows" {
   assert_eq(chevron_mid, 390.0 - @sf.list_end_column(Whole))
   assert_eq(t.audit(), [])
 }
+
+///|
+test "D3a: filter key stays stable during skeleton wait for workspaces with stations and hidden for 0-station or error" {
+  for cfg in [(2, false), (0, false), (2, true)] {
+    let (stations, err) = cfg
+    new_run()
+    let base = fixture("home")
+    let src : Source = {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "workspaces" {
+          {
+            value: Some([{
+              "account": { "email": "lin@example.com" },
+              "workspaces": [{ "id": "ws1", "name": "星火工作室", "stations": Json::number(stations.to_double()) }],
+              "invitations": [],
+              "loaded": true,
+            }]),
+            error: None,
+            version: 1,
+          }
+        } else if name == "chats" {
+          if err {
+            { value: None, error: Some({ "message": "offline" }), version: 1 }
+          } else {
+            { value: None, error: None, version: 0 }
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+    t.run_for(first_page_ms + @motion.presence_in_ms)
+    assert_true(first_shown.get(), msg="Home shown after first_page_ms")
+    let has_filter = t.query(Button, label="筛选会话：全部") is Some(_)
+    assert_eq(has_filter, stations > 0 && !err, msg="filter visibility for stations=\{stations} err=\{err}")
+  }
+}
+
+///|
+test "D3b: others badge overlays workspace pill with zero horizontal shift to pill and title rect" {
+  for cfg in [(390.0, 1.0), (320.0, 1.3)] {
+    let (w, scale) = cfg
+    new_run()
+    let others_on = @signals.signal(false)
+    let base = fixture("home")
+    let src : Source = {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "workspaceMarks" {
+          let ws_mark : Map[String, Json] = if others_on.get() {
+            { "others": "done", "othersLabel": "其他工作区有未读" }
+          } else {
+            {}
+          }
+          {
+            value: Some({ "workspaces": { "ws1": Json::object(ws_mark) } }),
+            error: None,
+            version: if others_on.get() { 2 } else { 1 },
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w~, h=844.0, platform=2)
+    if scale != 1.0 {
+      t.set_font_scale(scale)
+    }
+    t.run_for(@ui.move_most_ms)
+    let pill0 = t.query(Button, label="星火工作室").unwrap().rect
+    let title0 = t.rect_of("星火工作室").unwrap()
+    assert_true(t.query(Image, label="其他工作区有未读") is None)
+    others_on.set(true)
+    t.run_for(@ui.move_most_ms)
+    let pill1 = t.query(Button, label="星火工作室").unwrap().rect
+    let title1 = t.rect_of("星火工作室").unwrap()
+    assert_true(t.query(Image, label="其他工作区有未读") is Some(_), msg="others badge semantic image visible")
+    assert_eq(pill1.0, pill0.0, msg="pill x must not shift at w=\{w} scale=\{scale}")
+    assert_eq(pill1.2, pill0.2, msg="pill w must not shift at w=\{w} scale=\{scale}")
+    assert_eq(title1.0, title0.0, msg="title x must not shift at w=\{w} scale=\{scale}")
+    assert_eq(title1.2, title0.2, msg="title w must not shift at w=\{w} scale=\{scale}")
+    assert_eq(t.audit().filter(fn(f) { f.contains("sfapp/home_node.mbt") }), [], msg="no home_node audit faults")
+    others_on.set(false)
+    t.run_for(@ui.move_most_ms)
+    let pill2 = t.query(Button, label="星火工作室").unwrap().rect
+    assert_eq(pill2.0, pill0.0)
+    assert_eq(pill2.2, pill0.2)
+  }
+}
+
+///|
+test "D3c: cold-start sync grace suppresses initial catch-up for 1.8s without slowing later reconnects" {
+  new_run()
+  let slow = @signals.signal(true)
+  let syncing_on = @signals.signal(true)
+  let base = fixture("home")
+  let base_sync = fixture("home-syncing")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" {
+        if slow.get() {
+          { value: None, error: None, version: 0 }
+        } else if syncing_on.get() {
+          let s = base_sync.topic(name, params).get().snapshot()
+          { ..s, version: 2 }
+        } else {
+          let s = base.topic(name, params).get().snapshot()
+          { ..s, version: 3 }
+        }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  // Real cold-start wait behind splash so `first_was_hidden` becomes true.
+  t.run_for(first_slow_ms)
+  assert_true(first_was_hidden.get(), msg="cold start waited behind splash")
+  slow.set(false)
+  t.frame()
+  assert_true(first_shown.get(), msg="Home revealed once chats answered")
+  // 1) Within 1.8s of first reveal, routine catch-up syncing stays hidden.
+  t.run_for(cold_sync_grace_ms / 2.0)
+  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is None, msg="sync hidden at 900ms after reveal")
+  // 2) Past 1.8s while still syncing, indicator appears.
+  t.run_for(cold_sync_grace_ms / 2.0 + @motion.presence_in_ms)
+  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is Some(_), msg="sync shown once past 1.8s cold grace")
+  // 3) Sync finishes, then 3s later a normal reconnect sync starts: appears within default later_ms (400ms).
+  syncing_on.set(false)
+  t.run_for(cold_sync_grace_ms + cold_sync_grace_ms)
+  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is None, msg="sync cleared after completion")
+  syncing_on.set(true)
+  t.run_for(@sf.later_ms + @motion.presence_in_ms)
+  assert_true(
+    t.query(Status, label="正在同步 · 还剩 12 个对话") is Some(_),
+    msg="subsequent reconnect sync must appear within default later_ms",
+  )
+}

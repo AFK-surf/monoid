@@ -52,40 +52,42 @@ test "styles: the lock's waiting page, every state, drawn as before" {
       }
     }
   }
-  // Home narrow top bar uses pure progressive scroll-edge glass + adaptive ink/pills.
+  // Home narrow top bar uses pure progressive scroll-edge glass + adaptive ink/pills,
+  // with workspace_stations_hint keeping the filter key visible during waiting and the
+  // others dot overlaid inside the 16pt right-padded workspace pill.
   // The folded rail rests on the page's ground, with no line or shadow of its own.
   inspect(out.to_string(), content=(
-    #|waiting narrow 28740:fe38e6d9
+    #|waiting narrow 29755:5d1df9a2
     #|waiting wide 65573:89448a95
-    #|waiting-dark narrow 28659:c8554067
+    #|waiting-dark narrow 29672:a93f29a5
     #|waiting-dark wide 65458:98f11ef6
-    #|finding narrow 46541:447aedfb
+    #|finding narrow 47597:14999565
     #|finding wide 84433:89b7e6a0
-    #|finding-dark narrow 46595:53883c63
+    #|finding-dark narrow 47649:15931360
     #|finding-dark wide 84453:febf0c11
-    #|code narrow 32718:54f00286
+    #|code narrow 33734:157702a3
     #|code wide 69691:b37b9637
-    #|code-dark narrow 32594:9ab800e0
+    #|code-dark narrow 33608:81195a36
     #|code-dark wide 69533:827d0fc
-    #|wrong narrow 28705:894df07b
+    #|wrong narrow 29720:a44ac8d4
     #|wrong wide 65711:6abcf27f
-    #|wrong-dark narrow 28808:a66a7d2e
+    #|wrong-dark narrow 29821:fa6e4432
     #|wrong-dark wide 65780:eebec65f
-    #|checking narrow 35810:c522aa8d
+    #|checking narrow 36865:5a31d8a6
     #|checking wide 73658:d7f7a351
-    #|checking-dark narrow 35903:f9d5cfd4
+    #|checking-dark narrow 36956:ee323cd0
     #|checking-dark wide 73717:e34ce70d
-    #|none narrow 39576:f3f46d2c
+    #|none narrow 40592:2eaaa0c2
     #|none wide 76682:37f4847b
-    #|none-dark narrow 39455:ebf0e07
+    #|none-dark narrow 40469:afbd4824
     #|none-dark wide 76527:f40ea85f
-    #|failed narrow 23967:58b14959
+    #|failed narrow 24982:82b0ad22
     #|failed wide 60369:53f7d1a3
-    #|failed-dark narrow 23970:4557bf59
+    #|failed-dark narrow 24983:b973c357
     #|failed-dark wide 60338:716d68ae
-    #|nocode narrow 28740:fe38e6d9
+    #|nocode narrow 29755:5d1df9a2
     #|nocode wide 65573:89448a95
-    #|nocode-dark narrow 28659:c8554067
+    #|nocode-dark narrow 29672:a93f29a5
     #|nocode-dark wide 65458:98f11ef6
     #|
 

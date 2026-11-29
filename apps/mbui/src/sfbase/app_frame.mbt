@@ -127,6 +127,60 @@ pub fn note_workspace_pref(ws : String) -> Unit {
 }
 
 ///|
+/// The active chat list filter/group preference last in view on an earlier run ("<ws>|<filter>|<group_by>"), given by
+/// the host before `prefs` arrive so cold start can pre-subscribe the active filtered/grouped list on frame 0.
+pub let cached_list_query : Ref[String] = Ref("")
+
+///|
+/// Called when the active workspace's chat list filter or grouping changes (or "" on sign-out / default "all") so the
+/// host can persist it for the next cold start.
+pub let on_list_query_pref : Ref[((String) -> Unit)?] = Ref(None)
+
+///|
+let told_list_query_pref : Ref[String?] = Ref(None)
+
+///|
+/// Records the active workspace's list `filter` and `group_by` (empty when `ws == ""` or default `"all"` + `""`) and
+/// forwards changes to `on_list_query_pref` once.
+pub fn note_list_query_pref(ws : String, filter : String, group_by : String) -> Unit {
+  let encoded = if ws == "" || (filter == "all" && group_by == "") {
+    ""
+  } else {
+    ws + "|" + filter + "|" + group_by
+  }
+  if told_list_query_pref.val == Some(encoded) {
+    return
+  }
+  let same_cached = cached_list_query.val == encoded
+  told_list_query_pref.val = Some(encoded)
+  cached_list_query.val = encoded
+  if !same_cached && on_list_query_pref.val is Some(tell) {
+    tell(encoded)
+  }
+}
+
+///|
+/// Parses `cached_list_query` for workspace `ws`, returning `Some(ListQuery)` only when `ws` matches, `filter` and
+/// `group_by` are allowlisted, and the query differs from the default `"all"` time-mode list.
+pub fn cached_list_query_for(ws : String) -> ListQuery? {
+  if ws == "" || cached_list_query.val == "" {
+    return None
+  }
+  let parts : Array[String] = cached_list_query.val.split("|").map(fn(s) { s.to_owned() }).collect()
+  if parts.length() != 3 || parts[0] != ws {
+    return None
+  }
+  let filter = parts[1]
+  let group_by = parts[2]
+  let valid_filter = filter == "all" || filter == "mine" || filter == "watching" || filter == "hidden"
+  let valid_group = group_by == "" || group_by == "project"
+  if !valid_filter || !valid_group || (filter == "all" && group_by != "project") {
+    return None
+  }
+  Some({ filter, group_by, project: All, tag: None })
+}
+
+///|
 /// The glass chosen on this device, from the prefs' `glass` (`frosted`, `solid`; "" liquid glass, the default), or,
 /// where none is set, from the frost an older app set (`glassFrost`, "0".."100": 100 solid, above 0 frosted).
 // (`glassFrost` is read here only till 2026-12-03, 7 days after the three materials ship; then `glass` alone)
@@ -551,6 +605,9 @@ fn app_frame_reset() -> Unit {
   cached_workspace.val = ""
   on_workspace_pref.val = None
   told_workspace_pref.val = None
+  cached_list_query.val = ""
+  on_list_query_pref.val = None
+  told_list_query_pref.val = None
   board_told.val = false
   selection_intent_told.val = false
   cmd_quote_told.val = false

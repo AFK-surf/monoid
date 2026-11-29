@@ -515,6 +515,11 @@ int main(void) {
       SAME([d stringForKey:@"mbui.last_workspace"], @"ws_1");
       CHECK(sf_set_last_workspace(d, @"") == 1);
       CHECK([d stringForKey:@"mbui.last_workspace"] == nil);
+      // last active list query kept for frame-0 cold-start pre-subscription and cleared on reset/sign-out
+      CHECK(sf_set_last_list_query(d, @"ws_1|mine|project") == 1);
+      SAME([d stringForKey:@"mbui.last_list_query"], @"ws_1|mine|project");
+      CHECK(sf_set_last_list_query(d, @"") == 1);
+      CHECK([d stringForKey:@"mbui.last_list_query"] == nil);
       [d removePersistentDomainForName:suite];
     }
   }
