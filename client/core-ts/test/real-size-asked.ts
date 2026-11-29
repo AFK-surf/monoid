@@ -98,8 +98,6 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   "usageWorkload station": { topic: "usageWorkload", scope: "ws", days: 30, station },
   "agentRates": { topic: "agentRates", scope: "ws" },
   "fleet": { topic: "fleet", scope: "ws" },
-  "railCard": { topic: "railCard", scope: "ws", place: "chats" },
-  "railCard usage": { topic: "railCard", scope: "ws", place: "usage" },
   "stationUpdates": { topic: "stationUpdates", scope: "ws" },
   "resources": { topic: "resources", scope: "ws", station },
   "workspace": { topic: "workspace", workspace: "ws" },
@@ -472,7 +470,7 @@ export type Cause = { run: (h: Held) => void; ms?: number; long?: true };
 /// The causes told otherwise than the sync takes what their station says, and why.
 export const UNTOLD: Record<string, string> = {
   archived:
-    "its archived rows set whole where a page shows them: the sync reads them only at a snapshot or after this device's own write (sync.ts #archivedChanged, afterWrite), a station's archiving tells it the row gone alone (chat-shared-removed); told so, the archive, fleet and railCard are sent nothing",
+    "its archived rows set whole where a page shows them: the sync reads them only at a snapshot or after this device's own write (sync.ts #archivedChanged, afterWrite), a station's archiving tells it the row gone alone (chat-shared-removed); told so, the archive and fleet are sent nothing",
 };
 const job = (h: Held, j: J) => {
   // (as station/sync.ts `onJob` takes a station's `job` event)
@@ -535,7 +533,7 @@ export const CAUSES: Record<string, Cause> = {
       const { rows, archived } = chatArchived(base, t.host.nowMs());
       listTold(t, base, station, "chatRows", rows);
       // (where a page shows the archived rows, set whole as they were: the sync reads them again only at a snapshot or
-      // after this device's own write, so the archive, fleet and railCard would be sent nothing, `UNTOLD`; where none
+      // after this device's own write, so the archive and fleet would be sent nothing, `UNTOLD`; where none
       // does, nothing is read, as sync.ts `#archivedChanged` reads none)
       if (t.store.inUse({ topic: "archivedRows", station })) t.set({ topic: "archivedRows", station }, archived);
     },

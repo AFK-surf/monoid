@@ -699,7 +699,6 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "chatJobs")
       emit_topic_refresh(sess, "longJobs")
       emit_topic_refresh(sess, "fleet")
-      emit_topic_refresh(sess, "railCard")
     }
     flush_session_md_stores(sess)
   }
@@ -2726,7 +2725,6 @@ pub extern "C" fn pion_core_runtime_start(
       emit_topic_refresh(sess, "vaultSecrets")
       emit_topic_refresh(sess, "fleet")
       emit_topic_refresh(sess, "usage")
-      emit_topic_refresh(sess, "railCard")
     } else if key.starts_with("stations:") {
       emit_topic_refresh(sess, "stations")
     } else if key.starts_with("chats:") {
@@ -2741,7 +2739,6 @@ pub extern "C" fn pion_core_runtime_start(
       emit_topic_refresh(sess, "workspaceMarks")
       emit_topic_refresh(sess, "fleet")
       emit_topic_refresh(sess, "usage")
-      emit_topic_refresh(sess, "railCard")
       emit_topic_refresh(sess, "settings")
     } else if key.starts_with("chat:") {
       emit_topic_refresh(sess, "chat")
@@ -2750,11 +2747,9 @@ pub extern "C" fn pion_core_runtime_start(
       emit_topic_refresh(sess, "chatJobs")
       emit_topic_refresh(sess, "longJobs")
       emit_topic_refresh(sess, "fleet")
-      emit_topic_refresh(sess, "railCard")
     } else if key.starts_with("jobs:") {
       emit_topic_refresh(sess, "longJobs")
       emit_topic_refresh(sess, "fleet")
-      emit_topic_refresh(sess, "railCard")
     }
   })
   core.set_on_session_invalidated(fn(_sub : String) -> Unit {

@@ -446,13 +446,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("station", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
-  if name == "railCard" {
-    return Some([
-      ("scope", req_s.0, req_s.1),
-      ("place", req_s.0, req_s.1),
-      ("mine", ParamKind::PBool, ParamHow::HSkipFalse),
-    ])
-  }
   if name == "resources" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
@@ -628,7 +621,7 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatLetters" ||
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
   n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
-  n == "railCard" || n == "stationUpdates" || n == "settings" || n == "resources" ||
+  n == "stationUpdates" || n == "settings" || n == "resources" ||
   n == "adminList" || n == "adminItem" || n == "adminOverview" || n == "adminRelays" ||
   n == "workspaceWays" || n == "projects" || n == "project" || n == "tags"
 }

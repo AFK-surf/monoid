@@ -3,7 +3,7 @@
 // - `project_profiles` & `project_profiles_overview` (PROFILE_ROW_FIELDS + zero secret/key/token leakage)
 // - `project_search` & `project_chat_search` (local SQLite chat/said search + station_on offline/updating notes)
 // - `project_settings`, `project_station_updates`, `project_archive` (only archived=1 sorted by recent activity)
-// - `project_fleet`, `project_usage`, `project_agent_rates`, `project_rail_card`, `project_chat_jobs`, `project_long_jobs`
+// - `project_fleet`, `project_usage`, `project_agent_rates`, `project_chat_jobs`, `project_long_jobs`
 
 import "base_codec"
 import "effect"
@@ -422,7 +422,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   assert(!base_codec::json_stringify(arch_j).contains("c-live"))
 }
 
-test "Batch 3: fleet, usage, agentRates, railCard, chatJobs, longJobs" {
+test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
   let fake = Batch3FakeDb::new()
   let now_ms = 10000000.to_int64()
   fake.stations.push((
@@ -494,33 +494,6 @@ test "Batch 3: fleet, usage, agentRates, railCard, chatJobs, longJobs" {
     sql::SqlResult::Err(_) => panic("agentRates failed")
   }
   assert(base_codec::json_stringify(rates_j).contains("125 tok/s"))
-
-  let marks = ViewerMarks::new("alice@still.fail")
-  let rc_chats = match project_rail_card(db, "ws-1", "chats", briefs, 2, marks, now_ms) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("railCard chats failed")
-  }
-  assert(base_codec::json_stringify(rc_chats).contains("2 个对话运行中"))
-
-  let rc_usage = match project_rail_card(db, "ws-1", "usage", briefs, 2, marks, now_ms) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("railCard usage failed")
-  }
-  assert(j_bool(rc_usage, "share"))
-
-  let rc_mine = match project_rail_card(db, "ws-1", "usage", briefs, 2, marks, now_ms, mine=true, viewer_email="Alice@still.fail") {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("railCard usage mine failed")
-  }
-  assert(j_bool(rc_mine, "share"))
-  assert(base_codec::json_stringify(rc_mine).contains("个人近 7 天折合 $12.50"))
-
-  let rc_other = match project_rail_card(db, "ws-1", "usage", briefs, 2, marks, now_ms, mine=true, viewer_email="bob@still.fail") {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("railCard usage other failed")
-  }
-  assert(!j_bool(rc_other, "share"))
-  assert(base_codec::json_stringify(rc_other).contains("个人近 7 天没有用量"))
 
   let cj = match project_chat_jobs(db, "ws-1/st-1", 7, open_jobs, now_ms) {
     sql::SqlResult::Ok(v) => v

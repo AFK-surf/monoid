@@ -82,8 +82,6 @@ const PAGES: Record<string, { topics: Record<string, unknown>[]; usage?: true }>
   "已归档": { topics: [{ topic: "archive", scope: ws, limit: 60 }] },
   "Station 更新": { topics: [{ topic: "stationUpdates", scope: ws }] },
   "用量": { topics: [{ topic: "usage", scope: ws, days: 7 }] },
-  "rail 对话": { topics: [{ topic: "railCard", scope: ws, place: "chats" }] },
-  "rail 用量": { topics: [{ topic: "railCard", scope: ws, place: "usage" }] },
 };
 
 /// The chats' logs a device holds besides the workspace's, `k` times: each chat its messages and an agent's transcript.

@@ -931,13 +931,12 @@ test("a_chat_lists_rows_are_made_as_its_page_shows_them", async () => {
   await t.read(page, 1);
   assert.deepEqual([work.rows - from, work.listRowWritten - written], [0, 1], "a chat in the page");
   assert.ok(madeItems(page.value).some((i: J) => i.title === "也改了"));
-  // The page is the whole list's first rows, its days and `more`; the whole list, a search, the `@` menu and the rail's
-  // card have made rows.
+  // The page is the whole list's first rows, its days and `more`; the whole list, a search, and the `@` menu have
+  // made rows.
   const topics: Topic[] = [
     list,
     { topic: "search", scope: "ws", query: "" },
     { topic: "chatSearch", scope: "ws", query: "标题", limit: 500 },
-    { topic: "railCard", scope: "ws", place: "chats" },
   ];
   for (let i = 1; i < topics.length; i++) t.subscribe(1 + i, topics[i]);
   const shown = topics.slice(1).map(() => ui());

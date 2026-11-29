@@ -194,7 +194,6 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   usageWorkload: viewKeptPolicy(8),
   agentRates: viewKept(4),
   fleet: LIVE,
-  railCard: viewKept(16),
   stationUpdates: LASTING,
   settings: LIVE,
   stationResources: LIVE,

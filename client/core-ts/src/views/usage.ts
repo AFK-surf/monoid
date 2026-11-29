@@ -232,7 +232,7 @@ const ONLY = ["people", "profiles", "models"];
 
 /// What the page picked: the list the days' bars are split by (else the people's where there are several, the models'
 /// where one), and the one person, account or model to see alone.
-export type UsagePick = { split?: unknown; only?: unknown; day?: unknown; mine?: boolean };
+export type UsagePick = { split?: unknown; only?: unknown; day?: unknown };
 
 /// `now` against `before`, the days before as many: ↑18% and up, 持平 and none; nothing where nothing was spent before.
 function change(now: number, before: number): { change: string | null; trend: string } {
@@ -400,7 +400,6 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       const m = text("model") ?? "";
       const keys: Record<string, string> = { people: personKey, chats: chatKey, profiles: profileKey, models: model.key(m) };
       if (only !== null && keys[only.list] !== only.key) continue;
-      if (pick.mine === true && get(get(person, "shown"), "mine") !== true) continue;
       if (!at) {
         earlier.add(row);
         continue;

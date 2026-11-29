@@ -1,6 +1,5 @@
 // The card to share of the workspace's agents at work (2026-10-26 用户：「需要有一个地方可以显示当前多少个 chat 正在工作，
-// 有利于 app 传播」「hover 这个出一个卡片」「有个复制图片应该就行」), opened from the rail's Station place's card
-// (rail_cards.mbt) and the Station page's first card. The card to share: a
+// 有利于 app 传播」「有个复制图片应该就行」), opened from the Usage page's top bar and the Station page's first card. The card to share: a
 // picture of the agents at work on the person's stations, copied whole to paste where others see it (a chat, a post):
 // a poster (the `fleet` view): the tokens each kind of account used as rings, today and the last 7 days, the chats at
 // work now, still.fail's line (no QR code: 2026-10-26 用户「不用放 still fail 的二维码」); 复制图片 under it puts it on the
