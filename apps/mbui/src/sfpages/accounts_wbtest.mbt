@@ -3013,3 +3013,292 @@ test "批量管理 set_max_sessions_many validation, skip, partial failure, stil
   t.run_for(@ui.move_most_ms)
   assert_eq(@signals.untracked(fn() { app.toast.get().n }), toast_n_before, msg="completion after leaving page must not emit toast")
 }
+
+///|
+test "批量管理 narrow rows keep policy button pinned on line 1 across long/short emails, align right edge with header, and omit station in single-station mode" {
+  let with_real_emails = fn(base : Source) {
+    let s = with_share_auto(base)
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        if name == "profiles" {
+          match v.value {
+            Some(Object(o)) => {
+              let m = o.copy()
+              let its = items(v.value, "items").map(fn(r) {
+                let id = text(field(Some(r), "profile"), "id")
+                let renamed = if id == "cc" {
+                  Some("Claude76254@proton.me")
+                } else if id == "cx" {
+                  Some("afkdev1@proton.me")
+                } else {
+                  None
+                }
+                match (r, renamed) {
+                  (Object(ro), Some(next_name)) => {
+                    let rm = ro.copy()
+                    rm["title"] = str(next_name)
+                    match field(Some(r), "profile") {
+                      Some(Object(po)) => {
+                        let pm = po.copy()
+                        pm["name"] = str(next_name)
+                        rm["profile"] = Json::object(pm)
+                      }
+                      _ => ()
+                    }
+                    Json::object(rm)
+                  }
+                  _ => r
+                }
+              })
+              m["items"] = Json::array(its)
+              { ..v, value: Some(Json::object(m)) }
+            }
+            _ => v
+          }
+        } else {
+          v
+        }
+      },
+    }
+  }
+  for case in [(390.0, 1.0), (320.0, 1.3)] {
+    let (w, scale) = case
+    let at = "w=\{w} scale=\{scale}"
+    let t = setting_tester(ProfilesManage(""), w, platform=2, h=844.0, over=with_real_emails)
+    t.set_font_scale(scale)
+    t.run_for(@ui.move_most_ms)
+    let hdr_share = t.get(Button, label="按 共享 排序").rect
+    let cb_long = t.get(Checkbox, label="Claude76254@proton.me").rect
+    let btn_long = t.get(Button, label="Claude76254@proton.me · 所有 station").rect
+    let cb_short = t.get(Checkbox, label="afkdev1@proton.me").rect
+    let btn_short = t.get(Button, label="afkdev1@proton.me · 未分享").rect
+    let cy_cb_long = cb_long.1 + cb_long.3 / 2.0
+    let cy_btn_long = btn_long.1 + btn_long.3 / 2.0
+    let cy_cb_short = cb_short.1 + cb_short.3 / 2.0
+    let cy_btn_short = btn_short.1 + btn_short.3 / 2.0
+    assert_true(
+      (cy_btn_long - cy_cb_long).abs() < 2.0,
+      msg="\{at}: long-email policy button must stay on line 1 (cb_cy=\{cy_cb_long}, btn_cy=\{cy_btn_long})",
+    )
+    assert_true(
+      (cy_btn_short - cy_cb_short).abs() < 2.0,
+      msg="\{at}: short-email policy button must stay on line 1 (cb_cy=\{cy_cb_short}, btn_cy=\{cy_btn_short})",
+    )
+    let right_long = btn_long.0 + btn_long.2
+    let right_short = btn_short.0 + btn_short.2
+    let right_hdr = hdr_share.0 + hdr_share.2
+    assert_true(
+      (right_long - right_short).abs() < 1.0,
+      msg="\{at}: policy buttons must share one right edge (\{right_long} vs \{right_short})",
+    )
+    assert_true(
+      (right_long - right_hdr).abs() <= 1.0,
+      msg="\{at}: policy button right edge \{right_long} must align with 共享 header \{right_hdr}",
+    )
+    if scale == 1.0 {
+      assert_eq(t.audit(), [], msg="\{at} audit: " + t.audit().join("; "))
+    }
+    assert_eq(t.first_line_faults(), [], msg="\{at} first_line: " + t.first_line_faults().join("; "))
+    assert_eq(t.line_start_faults(), [], msg="\{at} line_start: " + t.line_start_faults().join("; "))
+    assert_eq(t.corner_faults(), [], msg="\{at} corners: " + t.corner_faults().join("; "))
+    assert_eq(t.fixed_outgrown(), [], msg="\{at} outgrown: " + t.fixed_outgrown().join("; "))
+    assert_eq(t.squeeze_faults(), [], msg="\{at} squeeze: " + t.squeeze_faults().join("; "))
+    assert_eq(t.words_over_now(), [], msg="\{at} words_over: " + t.words_over_now().join("; "))
+  }
+  // Single-station narrow mode omits redundant station name on account rows.
+  let one = setting_tester(ProfilesManage("ws1/st1"), 390.0, platform=2, h=844.0, over=fn(base) { with_share_auto(base) })
+  one.run_for(@ui.move_most_ms)
+  assert_true(one.find("Claude 主账号") is Some(_), msg="single-station narrow renders account")
+  assert_true(one.find("Willow") is None, msg="single-station narrow omits redundant station name")
+  assert_eq(one.audit(), [], msg="single-station narrow audit: " + one.audit().join("; "))
+  // Unselectable `several` row dims the account text but keeps its interactive action button at full opacity (1.0).
+  let with_several = fn(base : Source) {
+    let s = with_share_auto(base)
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        if name == "profiles" {
+          match v.value {
+            Some(Object(o)) => {
+              let m = o.copy()
+              let its = items(v.value, "items").map(fn(r) {
+                if text(field(Some(r), "profile"), "id") == "cc" {
+                  match r {
+                    Object(ro) => {
+                      let rm = ro.copy()
+                      rm["several"] = Json::boolean(true)
+                      rm["canBatchShare"] = Json::boolean(false)
+                      rm["batchShareWhy"] = str("several")
+                      Json::object(rm)
+                    }
+                    _ => r
+                  }
+                } else {
+                  r
+                }
+              })
+              m["items"] = Json::array(its)
+              { ..v, value: Some(Json::object(m)) }
+            }
+            _ => v
+          }
+        } else {
+          v
+        }
+      },
+    }
+  }
+  let sev = setting_tester(ProfilesManage(""), 390.0, platform=2, h=844.0, over=with_several)
+  sev.run_for(@ui.move_most_ms)
+  let sev_action = @sf.t("web-pages.profiles.sharing.severalAction")
+  let sev_boxes = sev.boxes_held()
+  let sev_title_op = sev_boxes.filter(fn(b) { b.text == "Claude 主账号" }).map(fn(b) { b.opacity })
+  let sev_btn_op = sev_boxes.filter(fn(b) { b.text == sev_action }).map(fn(b) { b.opacity })
+  assert_true(
+    sev_title_op.length() == 1 && sev_title_op[0] < 0.9,
+    msg="unselectable several row title must be dimmed, n=\{sev_title_op.length()} op=\{sev_title_op.get(0).unwrap_or(-1.0)}",
+  )
+  assert_true(
+    sev_btn_op.length() == 1 && (sev_btn_op[0] - 1.0).abs() < 0.01,
+    msg="interactive several action button must stay at full opacity 1.0, n=\{sev_btn_op.length()} op=\{sev_btn_op.get(0).unwrap_or(-1.0)}",
+  )
+}
+
+///|
+test "批量管理 aligns quota chip columns across sibling rows (including missing 5h) and updates row separators on sort" {
+  let with_aligned_siblings = fn(base : Source) {
+    let s = with_share_auto(base)
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        if name == "profiles" {
+          match v.value {
+            Some(Object(o)) => {
+              let m = o.copy()
+              let orig = items(v.value, "items")
+              let out : Array[Json] = []
+              for r in orig {
+                if text(field(Some(r), "profile"), "id") == "cc" {
+                  match r {
+                    Object(ro) => {
+                      let make_row = fn(key : String, id : String, title : String, windows : Array[Json]) -> Json {
+                        let rm = ro.copy()
+                        rm["key"] = str(key)
+                        rm["title"] = str(title)
+                        rm["usable"] = Json::boolean(true)
+                        rm["look"] = Json::boolean(false)
+                        rm.remove("state")
+                        match field(Some(r), "profile") {
+                          Some(Object(po)) => {
+                            let pm = po.copy()
+                            pm["id"] = str(id)
+                            pm["name"] = str(title)
+                            pm["quota"] = obj([("state", str("ok")), ("windows", Json::array(windows))])
+                            rm["profile"] = Json::object(pm)
+                          }
+                          _ => ()
+                        }
+                        Json::object(rm)
+                      }
+                      out.push(
+                        make_row("ws1/st1/cc-a", "cc-a", "alpha@example.com", [
+                          obj([("mark", str("5h")), ("left", Json::number(48.0)), ("level", str("ok"))]),
+                          obj([("mark", str("W")), ("left", Json::number(72.0)), ("level", str("ok"))]),
+                        ]),
+                      )
+                      out.push(
+                        make_row("ws1/st1/cc-b", "cc-b", "zeta@example.com", [
+                          obj([("mark", str("W")), ("left", Json::number(95.0)), ("level", str("ok"))]),
+                        ]),
+                      )
+                    }
+                    _ => out.push(r)
+                  }
+                } else {
+                  out.push(r)
+                }
+              }
+              m["items"] = Json::array(out)
+              { ..v, value: Some(Json::object(m)) }
+            }
+            _ => v
+          }
+        } else {
+          v
+        }
+      },
+    }
+  }
+  let chip_box_for = fn(t : @ui.Tester, text_label : String) -> Array[@ui.Laid] {
+    let boxes = t.boxes_held()
+    let by_idx : Map[Int32, @ui.Laid] = Map([])
+    for b in boxes {
+      by_idx[b.index] = b
+    }
+    let found : Array[@ui.Laid] = []
+    for b in boxes {
+      if b.text == text_label {
+        match by_idx.get(b.parent) {
+          Some(p) => found.push(p)
+          None => ()
+        }
+      }
+    }
+    found
+  }
+  for mode in [(390.0, 2), (1100.0, 0)] {
+    let (w, platform) = mode
+    let at = "w=\{w}"
+    let t = setting_tester(ProfilesManage(""), w, platform~, h=844.0, over=with_aligned_siblings)
+    t.run_for(@ui.move_most_ms)
+    let chips_5h = chip_box_for(t, "5h")
+    let chips_w = chip_box_for(t, "周")
+    assert_true(chips_5h.length() >= 1, msg="\{at}: expected 5h chip, got \{chips_5h.length()}")
+    assert_true(chips_w.length() >= 2, msg="\{at}: expected 2 周 chips across siblings, got \{chips_w.length()}")
+    // Sort found 周 chips by y so index 0 is alpha (has 5h + 周) and index 1 is zeta (missing 5h, only 周).
+    chips_w.sort_by(fn(a, b) { a.y.compare(b.y) })
+    let w_alpha = chips_w[0]
+    let w_zeta = chips_w[1]
+    assert_true(
+      (w_alpha.x - w_zeta.x).abs() < 0.5,
+      msg="\{at}: missing-5h row 周 chip must align vertically with sibling 周 column (\{w_alpha.x} vs \{w_zeta.x})",
+    )
+    assert_true(
+      w_zeta.x > chips_5h[0].x + 20.0,
+      msg="\{at}: missing-5h row 周 chip (\{w_zeta.x}) must sit in column 2 past 5h (\{chips_5h[0].x})",
+    )
+  }
+  // Narrow mode: sorting flips row order and moves the inter-row hairline separator with `first_in_group`.
+  let tn = setting_tester(ProfilesManage(""), 390.0, platform=2, h=844.0, over=with_aligned_siblings)
+  tn.run_for(@ui.move_most_ms)
+  let rules_between = fn(t : @ui.Tester, y0 : Double, y1 : Double) -> Int {
+    let mut n = 0
+    for b in t.boxes_held() {
+      if b.h > 0.0 && b.h <= 1.5 && b.w > 200.0 && b.bg != 0L && b.y > y0 && b.y < y1 {
+        n += 1
+      }
+    }
+    n
+  }
+  let hdr_y = tn.find("Claude").unwrap().1
+  let a0 = tn.get(Checkbox, label="alpha@example.com").rect.1
+  let z0 = tn.get(Checkbox, label="zeta@example.com").rect.1
+  assert_true(a0 < z0, msg="default order puts alpha before zeta (\{a0} vs \{z0})")
+  assert_eq(rules_between(tn, hdr_y, a0), 0, msg="no separator above first row before sort")
+  assert_eq(rules_between(tn, a0, z0), 1, msg="exactly one separator between sibling rows before sort")
+  // Click 账号 header twice (asc -> desc) to flip zeta above alpha.
+  tn.click(Button, label="按 账号 排序")
+  tn.run_for(@ui.move_most_ms)
+  tn.click(Button, label="按 账号 排序")
+  tn.run_for(@ui.move_most_ms)
+  let a1 = tn.get(Checkbox, label="alpha@example.com").rect.1
+  let z1 = tn.get(Checkbox, label="zeta@example.com").rect.1
+  assert_true(z1 < a1, msg="descending sort puts zeta before alpha (\{z1} vs \{a1})")
+  assert_eq(rules_between(tn, hdr_y, z1), 0, msg="no separator above new first row after sort")
+  assert_eq(rules_between(tn, z1, a1), 1, msg="exactly one separator between flipped sibling rows after sort")
+  assert_eq(tn.audit(), [], msg="narrow sort audit: " + tn.audit().join("; "))
+}

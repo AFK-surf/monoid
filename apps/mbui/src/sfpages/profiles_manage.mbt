@@ -150,20 +150,21 @@ fn pm_shows_quota_chips(ev : Json?) -> Bool {
 }
 
 ///|
-/// An entry in the grouped batch-management table: either a provider group subheader (`"g/<group>"`) or an account
-/// row (`"r/<key>"`), each carrying its narrow card piece.
+/// An entry in the grouped batch-management table: either a provider group subheader (`"g/<group>"`, carrying whether
+/// it is the first group in the table) or an account row (`"r/<key>"`, carrying whether it is first in its group and
+/// its provider group id for lazy `QuotaCompactGroup` lookup).
 #derive(Eq)
 priv enum PmTableItem {
-  PmGroup(String, @sf.CardPiece)
-  PmRow(Json, @sf.CardPiece)
+  PmGroup(String, @sf.CardPiece, Bool)
+  PmRow(Json, @sf.CardPiece, Bool, String)
 }
 
 ///|
 fn pm_item_same(a : (String, PmTableItem), b : (String, PmTableItem)) -> Bool {
   a.0 == b.0 &&
   (match (a.1, b.1) {
-    (PmGroup(ta, pa), PmGroup(tb, pb)) => ta == tb && pa == pb
-    (PmRow(ra, pa), PmRow(rb, pb)) => pa == pb && json_same(ra, rb)
+    (PmGroup(ta, pa, fa), PmGroup(tb, pb, fb)) => ta == tb && pa == pb && fa == fb
+    (PmRow(ra, pa, fa, ga), PmRow(rb, pb, fb, gb)) => pa == pb && fa == fb && ga == gb && json_same(ra, rb)
     _ => false
   })
 }
@@ -834,12 +835,35 @@ pub fn profiles_manage_node(
     }
     false
   }
+  // Per-group quota snapshots keyed by group id so `quota_compact_group` runs lazily only for mounted rows
+  // and keeps sibling column widths steady when a station goes offline.
+  let group_quotas : @signals.KeyedList[String, (String, Array[Json?])] = v.keyed_by(
+    fn() {
+      let groups = grouped_rows_now.get()
+      let out : Array[(String, Array[Json?])] = []
+      for grp in groups {
+        let (g, _, rows) = grp
+        let qs : Array[Json?] = []
+        for e in rows {
+          let q = field(field(Some(e), "profile"), "quota")
+          if @sfbase.has_quota(q) {
+            qs.push(q)
+          }
+        }
+        out.push((g, qs))
+      }
+      out
+    },
+    fn(e) { e.0 },
+    same=fn(a, b) { a.0 == b.0 && a.1 == b.1 },
+  )
   // Grouped table items: `"g/<group>"` subheaders interleaved with `"r/<key>"` account rows for both wide and narrow views.
   let table_items : @signals.KeyedList[String, (String, PmTableItem)] = v.keyed_by(
     fn() {
       let groups = grouped_rows_now.get()
       let raw : Array[(String, PmTableItem)] = []
       let seen : Map[String, Bool] = Map([])
+      let mut grp_idx = 0
       for grp in groups {
         let (g, gt, rows) = grp
         let grp_rows : Array[(String, Json)] = []
@@ -851,12 +875,15 @@ pub fn profiles_manage_node(
           }
         }
         if !grp_rows.is_empty() {
+          let first_group = grp_idx == 0
           if gt != "" {
-            raw.push(("g/" + g, PmGroup(gt, CardBetween)))
+            raw.push(("g/" + g, PmGroup(gt, CardBetween, first_group)))
           }
-          for item in grp_rows {
-            raw.push((item.0, PmRow(item.1, CardBetween)))
+          for i, item in grp_rows {
+            let first_in_group = i == 0 && (gt != "" || first_group)
+            raw.push((item.0, PmRow(item.1, CardBetween, first_in_group, g)))
           }
+          grp_idx += 1
         }
       }
       let n = raw.length()
@@ -864,8 +891,8 @@ pub fn profiles_manage_node(
       for i, item in raw {
         let piece : @sf.CardPiece = if i + 1 == n { CardFoot } else { CardBetween }
         let tagged = match item.1 {
-          PmGroup(t, _) => PmGroup(t, piece)
-          PmRow(e, _) => PmRow(e, piece)
+          PmGroup(t, _, fg) => PmGroup(t, piece, fg)
+          PmRow(e, _, fig, g) => PmRow(e, piece, fig, g)
         }
         out.push((item.0, tagged))
       }
@@ -948,9 +975,9 @@ pub fn profiles_manage_node(
       },
     )
   }
-  let build_controls = fn(b : @view.View) {
+  let build_controls = fn(b : @view.View, narrow : Bool) {
     b.box(fn(bar) {
-      @sf.style_node(bar, fn() { pm_controls_bar })
+      @sf.style_node(bar, fn() { if narrow { pm_narrow_controls_bar } else { pm_controls_bar } })
       bar.wraps(Is(Some(8.0))) |> ignore
       if only == "" {
         bar.box(fn(st_wrap) {
@@ -1209,7 +1236,7 @@ pub fn profiles_manage_node(
             _ => {
               pane.box(fn(ctrl) {
                 ctrl.shrink(Is(0.0)) |> ignore
-                build_controls(ctrl)
+                build_controls(ctrl, false)
               })
               |> ignore
               pane.show(show_whitelist_hint, fn(wb) {
@@ -1298,7 +1325,7 @@ pub fn profiles_manage_node(
                         fn(g, k_fn) {
                           let title = fn() {
                             match table_items.get(k_fn()) {
-                              Some((_, PmGroup(t, _))) => t
+                              Some((_, PmGroup(t, _, _))) => t
                               _ => ""
                             }
                           }
@@ -1313,6 +1340,7 @@ pub fn profiles_manage_node(
                             core,
                             only == "",
                             table_items,
+                            group_quotas,
                             fn() { k },
                             batch,
                             stations_list,
@@ -1332,6 +1360,7 @@ pub fn profiles_manage_node(
                             core,
                             only == "",
                             table_items,
+                            group_quotas,
                             key,
                             batch,
                             stations_list,
@@ -1394,7 +1423,7 @@ pub fn profiles_manage_node(
           @sf.group_node(b, fn(g) {
             @sf.link_row_node(g, fn() { @sf.t("web-pages.profiles.sharing.empty") }, fn() {  }, goes=false)
           })
-        "controls" => build_controls(b)
+        "controls" => build_controls(b, true)
         "whitelist-empty" => build_whitelist_hint(b)
         "filter-empty" =>
           @sf.group_node(b, fn(g) {
@@ -1405,7 +1434,7 @@ pub fn profiles_manage_node(
         k if k.has_prefix("g/") =>
           pm_narrow_group_block(b, table_items, fn() { k })
         k if k.has_prefix("r/") =>
-          pm_narrow_row_block(b, core, table_items, fn() { k }, batch, stations_list, open_single_policy, loading_key, tips)
+          pm_narrow_row_block(b, core, only == "", table_items, group_quotas, fn() { k }, batch, stations_list, open_single_policy, loading_key, tips)
         _ => ()
       }
     },
@@ -1422,7 +1451,7 @@ pub fn profiles_manage_node(
       if kind == 1 {
         pm_narrow_group_block(b, table_items, key)
       } else {
-        pm_narrow_row_block(b, core, table_items, key, batch, stations_list, open_single_policy, loading_key, tips)
+        pm_narrow_row_block(b, core, only == "", table_items, group_quotas, key, batch, stations_list, open_single_policy, loading_key, tips)
       }
     },
   )
@@ -1457,7 +1486,12 @@ fn pm_build_share_action(
   batch : ProfilesBatch,
   on_edit_one : (Json) -> Unit,
   loading_key : @signals.Signal[String],
+  compact? : Bool = false,
 ) -> Unit {
+  let btn_style = fn() {
+    (if compact { pm_narrow_policy_btn } else { pm_policy_btn }).then(@ui.style(min_h=Fixed(@sf.button_height())))
+  }
+  let words_style = fn() { if compact { pm_narrow_policy_words } else { pm_policy_words } }
   parent.pick(
     fn() {
       if shareable() {
@@ -1469,8 +1503,12 @@ fn pm_build_share_action(
       }
     },
     fn(act, mode) {
+      if compact {
+        act.shrink(Is(0.0)) |> ignore
+      }
       if mode == 1 {
-        let lbl = fn() { pm_policy_label(row_val()) }
+        let lbl_c = @signals.computed(fn(_) { pm_policy_label(row_val()) }, same=fn(a, b) { a == b })
+        let lbl = fn() { lbl_c.get() }
         let a11y_lbl = fn() { name() + " · " + lbl() }
         let row_loading = fn() { loading_key.get() == row_key() }
         @sf.action_box_node(
@@ -1483,9 +1521,9 @@ fn pm_build_share_action(
             }
           },
           fn(btn) {
-            @sf.style_node(btn, fn() { pm_policy_btn.then(@ui.style(min_h=Fixed(@sf.button_height()))) }, in_row=true)
+            @sf.style_node(btn, btn_style, in_row=true)
             @sf.hover_ground_node(btn)
-            @sf.words_node(btn, lbl, fn() { pm_policy_words }) |> ignore
+            @sf.words_node(btn, lbl, words_style) |> ignore
             @sf.icon_node(btn, "chevron-right", 14.0, By(fn() { @sf.theme().p.subtle })) |> ignore
           },
           disabled=fn() { batch.busy.get() || row_loading() },
@@ -1504,9 +1542,9 @@ fn pm_build_share_action(
             }
           },
           fn(btn) {
-            @sf.style_node(btn, fn() { pm_policy_btn.then(@ui.style(min_h=Fixed(@sf.button_height()))) }, in_row=true)
+            @sf.style_node(btn, btn_style, in_row=true)
             @sf.hover_ground_node(btn)
-            @sf.words_node(btn, lbl, fn() { pm_policy_words }) |> ignore
+            @sf.words_node(btn, lbl, words_style) |> ignore
             @sf.icon_node(btn, "chevron-right", 14.0, By(fn() { @sf.theme().p.subtle })) |> ignore
           },
         )
@@ -1535,12 +1573,28 @@ fn pm_first_line_btn_top(v : @view.View, pad : Double) -> Double {
 }
 
 ///|
+/// Checkbox side matching `@controls.check_node_of`'s default `check_side`.
+let pm_check_side : Double = 18.0
+
+///|
+/// Top margin aligning a narrow-row checkbox vertically with the first-line header row (`max(button_height, name_lh)`).
+fn pm_narrow_check_top(v : @view.View, pad : Double) -> Double {
+  v.words_redone() |> ignore
+  let w = @ui.style_words(pm_narrow_name_words)
+  let lh = (if w.line > 0.0 { w.line } else { -w.line * w.size }) * @ui.font_scale()
+  let head_h = @sf.dmax(@sf.button_height(), lh)
+  let off = (head_h - pm_check_side) / 2.0
+  if off > 0.0 { pad + off } else { pad }
+}
+
+///|
 /// Wide virtualized `data_table_node` row (reused across keys via reactive `key()`).
 fn pm_wide_table_row(
   tr : @sf.DataTableRow,
   core : Core,
   show_station_col : Bool,
   table_items : @signals.KeyedList[String, (String, PmTableItem)],
+  group_quotas : @signals.KeyedList[String, (String, Array[Json?])],
   key : () -> String,
   batch : ProfilesBatch,
   stations : () -> Array[Json],
@@ -1551,14 +1605,22 @@ fn pm_wide_table_row(
   status_w : () -> Double?,
   share_w : () -> Double?,
 ) -> Unit {
-  let last : Ref[Json?] = Ref(None)
-  let ev = @signals.computed(fn(_) {
+  let last : Ref[(Json, String)?] = Ref(None)
+  let now = @signals.computed(fn(_) {
     match table_items.get(key()) {
-      Some((_, PmRow(e, _))) => last.val = Some(e)
+      Some((_, PmRow(e, _, _, gid))) => last.val = Some((e, gid))
       _ => ()
     }
     last.val
-  }, same=json_opt_same)
+  }, same=fn(a, b) {
+    match (a, b) {
+      (Some((x, gx)), Some((y, gy))) => gx == gy && json_same(x, y)
+      (None, None) => true
+      _ => false
+    }
+  })
+  let ev = @signals.computed(fn(_) { now.get().map(fn(n) { n.0 }) }, same=json_opt_same)
+  let grp_id_c = @signals.computed(fn(_) { now.get().map(fn(n) { n.1 }).unwrap_or("") }, same=fn(a, b) { a == b })
   let row_val = fn() { ev.get() }
   let row_key = fn() { text(row_val(), "key") }
   let selectable = fn() {
@@ -1572,10 +1634,27 @@ fn pm_wide_table_row(
   let quota = fn() { field(p(), "quota") }
   let show_chips_c = @signals.computed(fn(_) { pm_shows_quota_chips(row_val()) }, same=fn(a, b) { a == b })
   let show_chips = fn() { show_chips_c.get() }
+  let quota_grp_sig = @signals.computed(
+    fn(_) {
+      if !show_chips() {
+        return @sfbase.QuotaCompactGroup::empty()
+      }
+      match group_quotas.get(grp_id_c.get()) {
+        Some((_, qs)) => @sfbase.quota_compact_group(tr.view(), qs)
+        None => @sfbase.QuotaCompactGroup::empty()
+      }
+    },
+    same=fn(a, b) { a == b },
+  )
+  let quota_grp = fn() { quota_grp_sig.get() }
   let name = fn() { profiles_batch_name(row_val()) }
   let plan = fn() { text(p(), "plan") }
   let station_text = fn() { pm_station_name(stations(), text(row_val(), "station")) }
-  let why_text = fn() { if shareable() { "" } else { profiles_batch_why(row_val()) } }
+  let why_text_c = @signals.computed(
+    fn(_) { if shareable() { "" } else { profiles_batch_why(row_val()) } },
+    same=fn(a, b) { a == b },
+  )
+  let why_text = fn() { why_text_c.get() }
   let has_why = fn() { why_text() != "" }
   let multi_line_c = @signals.computed(fn(_) { has_why() || (show_chips() && @sfbase.quota_is_pooled(quota())) }, same=fn(a, b) {
     a == b
@@ -1672,7 +1751,7 @@ fn pm_wide_table_row(
     c.pick(at_once=true, show_chips, fn(slot, chips_on) {
       slot.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
       if chips_on {
-        @sfbase.quota_table_chips_node(slot, quota, tips~)
+        @sfbase.quota_table_chips_node(slot, quota, group=quota_grp, tips~)
       } else {
         slot.row(Is(true)).lines_up(Is(Some(Middle))) |> ignore
         let status_cell = @sf.words_node(
@@ -1772,18 +1851,25 @@ fn pm_narrow_group_block(
   table_items : @signals.KeyedList[String, (String, PmTableItem)],
   key : () -> String,
 ) -> Unit {
-  let title = fn() {
+  let info = @signals.computed(fn(_) {
     match table_items.get(key()) {
-      Some((_, PmGroup(t, _))) => t
-      _ => ""
+      Some((_, PmGroup(t, _, fg))) => (t, fg)
+      _ => ("", true)
     }
-  }
+  }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 })
+  let title = fn() { info.get().0 }
+  let first_group = fn() { info.get().1 }
   b.grow(Is(1.0)) |> ignore
+  let inset = @ui.Space::S3_5.px()
   @sf.card_piece_node(b, fn() { @sf.CardPiece::CardBetween }, wide_group=true, fn(card) {
+    card.show(at_once=true, fn() { !first_group() }, fn(sep) {
+      @sf.style_node(sep, fn() { pm_narrow_rule })
+      sep.margin(Is((inset, 0.0, inset, 0.0))) |> ignore
+    })
     card.box(fn(row) {
       row
       .width_share(Is(1.0))
-      .padding(Is((18.0, 12.0, 12.0, 2.0)))
+      .padding(By(fn() { (inset, if first_group() { 12.0 } else { 14.0 }, inset, 4.0) }))
       |> ignore
       @sf.words_node(row, title, fn() { @sf.theme().chat_list.heading_words }) |> ignore
     })
@@ -1792,11 +1878,15 @@ fn pm_narrow_group_block(
 }
 
 ///|
-/// Narrow virtualized table row block: compact row `[checkbox] [icon + name / station + quota chips or status] [共享 >]`.
+/// Narrow virtualized table row block: fixed two-column header line `[checkbox] [icon + name] [共享 >]` (never wraps
+/// the right action button below the account name) with station/status metadata and group-aligned quota capsules
+/// flush-left under the provider mark and crisp hairline separators between sibling rows.
 fn pm_narrow_row_block(
   b : @view.View,
   core : Core,
+  show_station : Bool,
   table_items : @signals.KeyedList[String, (String, PmTableItem)],
+  group_quotas : @signals.KeyedList[String, (String, Array[Json?])],
   key : () -> String,
   batch : ProfilesBatch,
   stations : () -> Array[Json],
@@ -1804,38 +1894,97 @@ fn pm_narrow_row_block(
   loading_key : @signals.Signal[String],
   tips : @sf.TipLayer,
 ) -> Unit {
-  let last : Ref[(Json, @sf.CardPiece)?] = Ref(None)
+  let last : Ref[(Json, @sf.CardPiece, Bool, String)?] = Ref(None)
   let now = @signals.computed(fn(_) {
     match table_items.get(key()) {
-      Some((_, PmRow(e, piece))) => last.val = Some((e, piece))
+      Some((_, PmRow(e, piece, fig, gid))) => last.val = Some((e, piece, fig, gid))
       _ => ()
     }
     last.val
   }, same=fn(a, b) {
     match (a, b) {
-      (Some((x, px)), Some((y, py))) => px == py && json_same(x, y)
+      (Some((x, px, fx, gx)), Some((y, py, fy, gy))) => px == py && fx == fy && gx == gy && json_same(x, y)
       (None, None) => true
       _ => false
     }
   })
   let ev = @signals.computed(fn(_) { now.get().map(fn(n) { n.0 }) }, same=json_opt_same)
+  let piece_c = @signals.computed(
+    fn(_) { now.get().map(fn(n) { n.1 }).unwrap_or(@sf.CardPiece::CardFoot) },
+    same=fn(a, b) { a == b },
+  )
+  let first_in_group_c = @signals.computed(fn(_) { now.get().map(fn(n) { n.2 }).unwrap_or(true) }, same=fn(a, b) {
+    a == b
+  })
+  let grp_id_c = @signals.computed(fn(_) { now.get().map(fn(n) { n.3 }).unwrap_or("") }, same=fn(a, b) { a == b })
   let row_val = fn() { ev.get() }
-  let row_key = fn() { text(row_val(), "key") }
-  let selectable = fn() {
-    match row_val() {
-      Some(r) => can_select_row(r, stations=stations())
-      None => false
-    }
-  }
-  let shareable = fn() { flag(row_val(), "canBatchShare") }
+  let row_key_c = @signals.computed(fn(_) { text(row_val(), "key") }, same=fn(a, b) { a == b })
+  let row_key = fn() { row_key_c.get() }
+  let selectable_c = @signals.computed(
+    fn(_) {
+      match row_val() {
+        Some(r) => can_select_row(r, stations=stations())
+        None => false
+      }
+    },
+    same=fn(a, b) { a == b },
+  )
+  let selectable = fn() { selectable_c.get() }
+  let shareable_c = @signals.computed(fn(_) { flag(row_val(), "canBatchShare") }, same=fn(a, b) { a == b })
+  let shareable = fn() { shareable_c.get() }
   let p = fn() { field(row_val(), "profile") }
-  let quota = fn() { field(p(), "quota") }
+  let quota_c = @signals.computed(fn(_) { field(p(), "quota") }, same=json_opt_same)
+  let quota = fn() { quota_c.get() }
   let show_chips_c = @signals.computed(fn(_) { pm_shows_quota_chips(row_val()) }, same=fn(a, b) { a == b })
   let show_chips = fn() { show_chips_c.get() }
-  let name = fn() { profiles_batch_name(row_val()) }
-  let station_text = fn() { pm_station_name(stations(), text(row_val(), "station")) }
-  let why_text = fn() { if shareable() { "" } else { profiles_batch_why(row_val()) } }
+  let quota_grp_sig = @signals.computed(
+    fn(_) {
+      if !show_chips() {
+        return @sfbase.QuotaCompactGroup::empty()
+      }
+      match group_quotas.get(grp_id_c.get()) {
+        Some((_, qs)) => @sfbase.quota_compact_group(b, qs)
+        None => @sfbase.QuotaCompactGroup::empty()
+      }
+    },
+    same=fn(a, b) { a == b },
+  )
+  let quota_grp = fn() { quota_grp_sig.get() }
+  let name_c = @signals.computed(fn(_) { profiles_batch_name(row_val()) }, same=fn(a, b) { a == b })
+  let name = fn() { name_c.get() }
+  let mark_c = @signals.computed(
+    fn(_) { (text(p(), "runtime"), text(field(p(), "access"), "kind"), text(p(), "providerMark")) },
+    same=fn(a, b) { a == b },
+  )
+  let station_text_c = @signals.computed(
+    fn(_) { if show_station { pm_station_name(stations(), text(row_val(), "station")) } else { "" } },
+    same=fn(a, b) { a == b },
+  )
+  let station_text = fn() { station_text_c.get() }
+  let why_text_c = @signals.computed(
+    fn(_) { if shareable() { "" } else { profiles_batch_why(row_val()) } },
+    same=fn(a, b) { a == b },
+  )
+  let why_text = fn() { why_text_c.get() }
   let status_now = @signals.computed(fn(_) { pm_status_of(row_val()) }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 })
+  let has_inline_status_c = @signals.computed(
+    fn(_) { why_text() == "" && !show_chips() && status_now.get().0 != "" },
+    same=fn(a, b) { a == b },
+  )
+  let has_inline_status = fn() { has_inline_status_c.get() }
+  let has_why_c = @signals.computed(fn(_) { why_text() != "" }, same=fn(a, b) { a == b })
+  let has_why = fn() { has_why_c.get() }
+  let has_below_c = @signals.computed(
+    fn(_) { show_station || has_inline_status() || has_why() || show_chips() },
+    same=fn(a, b) { a == b },
+  )
+  let status_words_style = fn() {
+    match status_now.get().1 {
+      "red" => pm_sub_bad_words
+      "amber" => pm_sub_warn_words
+      _ => pm_narrow_meta_words
+    }
+  }
   b.grow(Is(1.0)) |> ignore
   let toggle_pick = fn() {
     let k = @signals.untracked(row_key)
@@ -1843,11 +1992,16 @@ fn pm_narrow_row_block(
       batch.chosen.set(k, !@signals.untracked(fn() { batch.picked(k) }))
     }
   }
-  @sf.card_piece_node(b, fn() { now.get().map(fn(n) { n.1 }).unwrap_or(@sf.CardPiece::CardFoot) }, wide_group=true, fn(card) {
+  let inset = @ui.Space::S3_5.px()
+  @sf.card_piece_node(b, fn() { piece_c.get() }, wide_group=true, fn(card) {
+    card.show(at_once=true, fn() { !first_in_group_c.get() }, fn(sep) {
+      @sf.style_node(sep, fn() { pm_narrow_rule })
+      sep.margin(Is((inset, 0.0, inset, 0.0))) |> ignore
+    })
     card.box(fn(row) {
       @sf.style_node(row, fn() { pm_row_style.then(@ui.style(min_h=Fixed(@sf.theme().items.least))) })
       row.row(Is(true)).lines_up(Is(Some(Start))).gap(Is(8.0)) |> ignore
-      // Col 1: row checkbox aligned with line 1 (Tab stop #1)
+      // Col 1: row checkbox vertically centered on Line 1 (Tab stop #1)
       let cb = @sf.check_node_of(
         row,
         fn() { selectable() && batch.picked(row_key()) },
@@ -1860,103 +2014,117 @@ fn pm_narrow_row_block(
         name,
         disabled=fn() { !selectable() || batch.busy.get() },
       )
-      cb.margin(By(fn() { (0.0, pm_first_line_top(cb, 10.0), 0.0, 0.0) })).shrink(Is(0.0)) |> ignore
-      // Right of checkbox: top line `[icon + name/station] [共享 >]` and full-width quota chips below so the action
-      // button stays pinned to the top-right instead of dropping under multi-chip quota rows.
+      cb.margin(By(fn() { (0.0, pm_narrow_check_top(cb, 4.0), 0.0, 0.0) })).shrink(Is(0.0)) |> ignore
+      // Col 2: unified left spine aligned with table header `账号`
       row.box(fn(col) {
         col.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
-        col.box(fn(body) {
-          body
+        if show_station {
+          col.padding(Is((0.0, 4.0, 0.0, 10.0))) |> ignore
+        } else {
+          col.padding(By(fn() { (0.0, 4.0, 0.0, if has_below_c.get() { 10.0 } else { 6.0 }) })) |> ignore
+        }
+        // Line 1 (non-wrapping): `[icon + single-line cut name]` on the left, `[共享 >]` pinned flush-right.
+        col.box(fn(head_row) {
+          head_row
           .row(Is(true))
-          .wraps(Is(Some(4.0)))
-          .lies_along(Is(Between))
-          .lines_up(Is(Some(Start)))
-          .gap(Is(8.0))
+          .lines_up(Is(Some(Middle)))
+          .gap(Is(6.0))
           .width_share(Is(1.0))
+          .min_height(By(fn() { Some(@sf.button_height()) }))
           |> ignore
-          body.box(fn(mid) {
-            mid
+          head_row.box(fn(acct) {
+            acct
             .row(Is(true))
-            .lines_up(Is(Some(Start)))
-            .padding(By(fn() { (0.0, 10.0, 0.0, if show_chips() { 4.0 } else { 10.0 }) }))
-            .gap(Is(8.0))
+            .lines_up(Is(Some(Middle)))
+            .gap(Is(6.0))
             .grow(Is(1.0))
             .shrink(Is(1.0))
+            .basis(Is(Some(0.0)))
             .min_width(Is(Some(0.0)))
             .alpha(By(fn() { if selectable() { 1.0 } else { pl_away } }))
             .on_press(toggle_pick)
             |> ignore
-            mid.box(fn(mk) {
-              mk.margin(By(fn() { (0.0, pm_first_line_top(mk, 0.0), 0.0, 0.0) })).shrink(Is(0.0)) |> ignore
-              @sfbase.provider_mark_node(
-                mk,
-                fn() { (text(p(), "runtime"), text(field(p(), "access"), "kind"), text(p(), "providerMark")) },
-                pl_logo,
-              )
-            })
-            |> ignore
-            mid.box(fn(txt) {
-              txt.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).gap(Is(2.0)) |> ignore
-              @sf.words_node(txt, name, fn() { @sf.theme().rows.title }) |> ignore
-              txt.show(
-                fn() { why_text() != "" || station_text() != "" || (!show_chips() && status_now.get().0 != "") },
-                fn(nt) {
-                  nt.row(Is(true)).wraps(Is(Some(2.0))).lines_up(Is(Some(Middle))) |> ignore
-                  let prefix = fn() {
-                    let st_name = station_text()
-                    let w = why_text()
-                    if w != "" {
-                      if st_name == "" { w } else { st_name + " · " + w }
-                    } else if !show_chips() && st_name != "" && status_now.get().0 != "" {
-                      st_name + " · "
-                    } else {
-                      st_name
-                    }
-                  }
-                  nt.show(fn() { prefix() != "" }, fn(pbox) {
-                    @sf.words_node(pbox, prefix, fn() { @sf.theme().rows.note }) |> ignore
-                  })
-                  nt.show(fn() { why_text() == "" && !show_chips() && status_now.get().0 != "" }, fn(sbox) {
-                    @sf.words_node(
-                      sbox,
-                      fn() { status_now.get().0 },
-                      fn() {
-                        match status_now.get().1 {
-                          "red" => pm_sub_bad_words
-                          "amber" => pm_sub_warn_words
-                          _ => @sf.theme().rows.note
-                        }
-                      },
-                    )
-                    |> ignore
-                  })
-                },
-              )
-            })
+            @sfbase.provider_mark_node(acct, fn() { mark_c.get() }, pl_logo)
+            @sf.words_node(acct, name, fn() { pm_narrow_name_words })
+            .grow(Is(1.0))
+            .shrink(Is(1.0))
+            .min_width(Is(Some(0.0)))
             |> ignore
           })
           |> ignore
-          body.box(fn(right) {
-            right
-            .row(Is(true))
-            .lies_along(Is(End))
-            .lines_up(Is(Some(Middle)))
-            .shrink(Is(0.0))
-            .padding(Is((0.0, 3.0, 0.0, 2.0)))
-            |> ignore
-            pm_build_share_action(right, core, row_val, row_key, name, shareable, batch, on_edit_one, loading_key)
-          })
-          |> ignore
+          pm_build_share_action(
+            head_row,
+            core,
+            row_val,
+            row_key,
+            name,
+            shareable,
+            batch,
+            on_edit_one,
+            loading_key,
+            compact=true,
+          )
         })
         |> ignore
-        col.show(at_once=true, show_chips, fn(qbox) {
-          qbox
-          .padding(Is((0.0, 2.0, 8.0, 10.0)))
+        // Line 2: station name and/or non-chip status, flush-left under the provider mark (separate nodes, no `·`).
+        if show_station {
+          col.box(fn(meta) {
+            meta
+            .row(Is(true))
+            .wraps(Is(Some(2.0)))
+            .lines_up(Is(Some(Middle)))
+            .gap(Is(8.0))
+            .padding(Is((0.0, 0.0, 6.0, 0.0)))
+            .width_share(Is(1.0))
+            .alpha(By(fn() { if selectable() { 1.0 } else { pl_away } }))
+            .on_press(toggle_pick)
+            |> ignore
+            @sf.words_node(meta, station_text, fn() { pm_narrow_meta_words })
+            .shrink(Is(1.0))
+            .min_width(Is(Some(0.0)))
+            |> ignore
+            meta.show(at_once=true, has_inline_status, fn(sbox) {
+              sbox.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+              @sf.words_node(sbox, fn() { status_now.get().0 }, status_words_style)
+              .shrink(Is(1.0))
+              .min_width(Is(Some(0.0)))
+              |> ignore
+            })
+          })
+          |> ignore
+        } else {
+          col.show(at_once=true, has_inline_status, fn(sbox) {
+            sbox
+            .padding(Is((0.0, 0.0, 6.0, 0.0)))
+            .width_share(Is(1.0))
+            .alpha(By(fn() { if selectable() { 1.0 } else { pl_away } }))
+            .on_press(toggle_pick)
+            |> ignore
+            @sf.words_node(sbox, fn() { status_now.get().0 }, status_words_style)
+            .shrink(Is(1.0))
+            .min_width(Is(Some(0.0)))
+            |> ignore
+          })
+        }
+        // Optional unshareable reason line (wrapping cleanly without squeezing station text).
+        col.show(at_once=true, has_why, fn(wbox) {
+          wbox
+          .padding(Is((0.0, 2.0, 6.0, 0.0)))
           .width_share(Is(1.0))
           .alpha(By(fn() { if selectable() { 1.0 } else { pl_away } }))
           .on_press(toggle_pick)
           |> ignore
-          @sfbase.quota_table_chips_node(qbox, quota, tips~)
+          @sf.words_node(wbox, why_text, fn() { pm_narrow_why_words }) |> ignore
+        })
+        // Line 3: group-aligned compact quota micro-capsules flush-left under the provider mark.
+        col.show(at_once=true, show_chips, fn(qbox) {
+          qbox
+          .padding(Is((0.0, 5.0, 6.0, 0.0)))
+          .width_share(Is(1.0))
+          .alpha(By(fn() { if selectable() { 1.0 } else { pl_away } }))
+          .on_press(toggle_pick)
+          |> ignore
+          @sfbase.quota_table_chips_node(qbox, quota, group=quota_grp, tips~)
         })
       })
       |> ignore
@@ -1967,7 +2135,15 @@ fn pm_narrow_row_block(
 
 ///|
 // kept across runs: a value (no field of it changes)
+let pm_narrow_rule : @ui.Style = @ui.style(h=Fixed(@sf.rule_w), bg=@sf.rule_ink)
+
+///|
+// kept across runs: a value (no field of it changes)
 let pm_controls_bar : @ui.Style = @ui.css("row w=Full align=ACenter gap=S2 pl=S2 pb=S2")
+
+///|
+// kept across runs: a value (no field of it changes)
+let pm_narrow_controls_bar : @ui.Style = @ui.css("row w=Full align=ACenter gap=S2 pl=S1 pb=S2")
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -1975,11 +2151,11 @@ let pm_station_btn : @ui.Style = @ui.css("row align=ACenter gap=S1 px=S2_5 radiu
 
 ///|
 // kept across runs: a value (no field of it changes)
-let pm_sub_bad_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L4, color=Danger, tabular=true)
+let pm_sub_bad_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=Danger, tabular=true, wrap=false, max_lines=1, w=Cut)
 
 ///|
 // kept across runs: a value (no field of it changes)
-let pm_sub_warn_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L4, color=WarnInk, tabular=true)
+let pm_sub_warn_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=WarnInk, tabular=true, wrap=false, max_lines=1, w=Cut)
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -1992,6 +2168,34 @@ let pm_account_cell_words : @ui.TextStyle = @ui.text_style(
   max_lines=1,
   w=Cut,
 )
+
+///|
+// kept across runs: a value (no field of it changes)
+let pm_narrow_name_words : @ui.TextStyle = @ui.text_style(
+  size=Body,
+  leading=L6,
+  weight=Medium,
+  color=Fg,
+  wrap=false,
+  max_lines=1,
+  w=Cut,
+)
+
+///|
+// kept across runs: a value (no field of it changes)
+let pm_narrow_meta_words : @ui.TextStyle = @ui.text_style(
+  size=Meta,
+  leading=L5,
+  color=Muted,
+  wrap=false,
+  max_lines=1,
+  w=Cut,
+  tabular=true,
+)
+
+///|
+// kept across runs: a value (no field of it changes)
+let pm_narrow_why_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=Muted, w=Full)
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -2035,7 +2239,11 @@ let pm_status_warn_words : @ui.TextStyle = @ui.text_style(
 
 ///|
 // kept across runs: a value (no field of it changes)
-let pm_policy_btn : @ui.Style = @ui.css("row align=ACenter gap=S1 px=S2_5 radius=Full")
+let pm_policy_btn : @ui.Style = @ui.css("row align=ACenter gap=S1 px=S1_5 radius=Full")
+
+///|
+// kept across runs: a value (no field of it changes)
+let pm_narrow_policy_btn : @ui.Style = @ui.css("row align=ACenter gap=S0_5 px=S1_5 radius=Full")
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -2043,8 +2251,12 @@ let pm_policy_words : @ui.TextStyle = @ui.text_style(size=Ui, leading=L5, color=
 
 ///|
 // kept across runs: a value (no field of it changes)
-let pm_head_row_style : @ui.Style = @ui.css("w=Full pl=S4_5 pr=S2")
+let pm_narrow_policy_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=Muted, wrap=false)
 
 ///|
 // kept across runs: a value (no field of it changes)
-let pm_row_style : @ui.Style = @ui.css("w=Full pl=S4_5 pr=S2")
+let pm_head_row_style : @ui.Style = @ui.css("w=Full pl=S3_5 pr=S2")
+
+///|
+// kept across runs: a value (no field of it changes)
+let pm_row_style : @ui.Style = @ui.css("w=Full pl=S3_5 pr=S2")

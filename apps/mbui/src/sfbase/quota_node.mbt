@@ -1090,14 +1090,16 @@ pub fn quota_is_pooled(q : Json?) -> Bool {
 ///|
 /// Compact quota chips for table cells and narrow batch-manage rows: renders every window as a `small=true`
 /// `fill_chip_node` (matching the sidebar's `nav_quota_chips_node`), wrapping cleanly when space is tight and
-/// rendering multi-pool allowances (such as Google subscriptions) with aligned pool-name columns. Uses zero per-row
-/// `by_room` passes.
+/// rendering multi-pool allowances (such as Google subscriptions) with aligned pool-name columns. When `group` is
+/// provided, slots align vertically across sibling rows in the same provider group via `QuotaCompactGroup` and
+/// localize `W`/`M` to `周`/`月` in Chinese. Uses zero per-row `by_room` passes.
 pub fn quota_table_chips_node(
   parent : @view.View,
   q : () -> Json?,
+  group? : () -> QuotaCompactGroup,
   tips? : @sf.TipLayer,
 ) -> Unit {
-  let chips = fn(r : @view.View, ws : () -> Array[Json], group : () -> String) {
+  let chips = fn(r : @view.View, ws : () -> Array[Json], grp_name : () -> String) {
     r.each(fn() { Array::makei(ws().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
       let held = @signals.computed(fn(_) { ws().get(k) })
@@ -1106,7 +1108,7 @@ pub fn quota_table_chips_node(
         c,
         fn() { @sf.chip_left(w()) },
         fn() { @sf.chip_str(w(), "level") },
-        fn() { quota_part_mark(group(), w()) },
+        fn() { quota_part_mark(grp_name(), w()) },
         fn() { quota_figure(w()) },
         small=true,
         label_muted=true,
@@ -1115,6 +1117,60 @@ pub fn quota_table_chips_node(
         tips?,
       )
       |> ignore
+    })
+  }
+  let aligned_chips = fn(
+    r : @view.View,
+    aligned : () -> Array[(String, Json?)],
+    col_widths : () -> Array[Double],
+    mark_of : (Json?) -> String,
+  ) {
+    // Non-negative keys (`i`) mount a real fill chip directly without an extra `pick` wrapper; negative keys
+    // (`-(i + 1)`) render an equal-width empty placeholder when a leading/middle column is absent on this row.
+    let slot_keys = fn() {
+      let al = aligned()
+      let out : Array[Int] = Array(capacity=al.length())
+      for i, s in al {
+        out.push(if s.1 is Some(_) { i } else { -(i + 1) })
+      }
+      out
+    }
+    r.each(slot_keys, fn(k) { k }, fn(c, k_sig) {
+      let k = k_sig.untracked()
+      if k >= 0 {
+        let held = @signals.computed(fn(_) { aligned().get(k).bind(fn(s) { s.1 }) }, same=fn(a, b) { a == b })
+        let w = fn() { held.get() }
+        let col_w = fn() { col_widths().get(k).unwrap_or(0.0) }
+        let chip = @sf.fill_chip_node(
+          c,
+          fn() { @sf.chip_left(w()) },
+          fn() { @sf.chip_str(w(), "level") },
+          fn() { quota_compact_mark_text(mark_of(w())) },
+          fn() { quota_figure(w()) },
+          small=true,
+          label_muted=true,
+          refill=fn() { quota_is_refill(w()) },
+          said=fn() { quota_said(w()) },
+          tips?,
+        )
+        chip
+        .min_width(By(fn() {
+          let cw = col_w()
+          if cw > 0.0 { Some(cw) } else { None }
+        }))
+        .shrink(Is(0.0))
+        |> ignore
+      } else {
+        let idx = -(k + 1)
+        let col_w = fn() { col_widths().get(idx).unwrap_or(0.0) }
+        c
+        .min_width(By(fn() {
+          let cw = col_w()
+          if cw > 0.0 { Some(cw) } else { None }
+        }))
+        .shrink(Is(0.0))
+        |> ignore
+      }
     })
   }
   parent.show(at_once=true, fn() { has_quota(q()) }, fn(x) {
@@ -1129,14 +1185,26 @@ pub fn quota_table_chips_node(
     let parts = fn() { parts_sig.get() }
     let part = fn(k : Int) { parts().get(k).unwrap_or(("", [])) }
     let part_keys = fn() { Array::makei(parts().length(), fn(k) { k }) }
+    let grp_sig = @signals.computed(
+      fn(_) {
+        match group {
+          Some(g) => g()
+          None => QuotaCompactGroup::empty()
+        }
+      },
+      same=fn(a, b) { a == b },
+    )
+    let grp = fn() { grp_sig.get() }
+    let pooled_sig = @signals.computed(fn(_) { parts().iter().any(fn(p) { p.0 != "" }) })
     let label_w_sig = @signals.computed(fn(_) {
       let _ = @sf.theme()
       let _ = x.words_scale()
-      nav_quota_label_w(x, parts())
+      let g = grp().pool_label_w
+      if g > 0.0 { g } else { nav_quota_label_w(x, parts()) }
     })
     let label_w = fn() { label_w_sig.get() }
     x.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-    x.pick(at_once=true, fn() { label_w() > 0.0 }, fn(b, pooled) {
+    x.pick(at_once=true, fn() { pooled_sig.get() }, fn(b, pooled) {
       b.width_share(Is(1.0)) |> ignore
       if pooled {
         b.gap(Is(@ui.Space::S1.px())) |> ignore
@@ -1150,7 +1218,22 @@ pub fn quota_table_chips_node(
           p.box(fn(r) {
             @sf.style_node(r, fn() { quota_chips_row.then(@ui.style(gap=S1)) }, in_row=true)
             r.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).wraps(Is(Some(@ui.Space::S1.px()))) |> ignore
-            chips(r, fn() { part(k).1 }, fn() { part(k).0 })
+            match group {
+              Some(_) => {
+                let aligned_sig = @signals.computed(fn(_) {
+                  let pt = part(k)
+                  let cols = if pt.0 != "" { grp().pool_columns } else { [] }
+                  quota_compact_aligned(pt.1, cols, fn(w) { quota_part_mark(pt.0, w) })
+                })
+                aligned_chips(
+                  r,
+                  fn() { aligned_sig.get() },
+                  fn() { if part(k).0 != "" { grp().pool_col_widths } else { [] } },
+                  fn(w) { quota_part_mark(part(k).0, w) },
+                )
+              }
+              None => chips(r, fn() { part(k).1 }, fn() { part(k).0 })
+            }
           })
           |> ignore
         })
@@ -1158,7 +1241,15 @@ pub fn quota_table_chips_node(
         b.box(fn(r) {
           @sf.style_node(r, fn() { quota_chips_part.then(@ui.style(gap=S1)) })
           r.wraps(Is(Some(@ui.Space::S1.px()))) |> ignore
-          chips(r, windows, fn() { "" })
+          match group {
+            Some(_) => {
+              let aligned_sig = @signals.computed(fn(_) {
+                quota_compact_aligned(windows(), grp().columns, quota_mark)
+              })
+              aligned_chips(r, fn() { aligned_sig.get() }, fn() { grp().col_widths }, quota_mark)
+            }
+            None => chips(r, windows, fn() { "" })
+          }
         })
         |> ignore
       }
