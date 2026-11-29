@@ -560,6 +560,90 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
   assert.equal(secureStore.has("pw-bw-user-key"), false);
   assert.equal(secureStore.has("pw-bw-user-key-pin"), false);
   assert.equal(secureStore.has(Signer.KEY), true);
+
+  // One-time typed approve works with NO password manager connected, asks presence once, and persists nothing
+  const openGrant = (secretB64: string, reqId: string) => {
+    const raw = unb64url(secretB64);
+    const eph = raw.slice(0, 32);
+    const ct = raw.slice(32);
+    const sh = x25519.getSharedSecret(stationPriv, eph);
+    const slt = new Uint8Array(64);
+    slt.set(eph, 0);
+    slt.set(stationPub, 32);
+    const key = hkdf(sha256, sh, slt, utf8(PASSWORD_SEAL_INFO), 32);
+    return JSON.parse(fromUtf8(chacha20poly1305(key, new Uint8Array(12), utf8(passwordGrantContext("ws", reqId))).decrypt(ct)));
+  };
+  const secureAskBefore = biometricAsks;
+  const storeKeysBefore = [...secureStore.keys()];
+  push("password-request", {
+    id: "pw-req-typed",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "Stripe Key",
+    uri: "https://api.stripe.com",
+    kind: "token",
+    reason: "One-time invoice check",
+    command: "curl -sS https://api.stripe.com/v1/invoices",
+    mode: "proxy",
+    hosts: ["api.stripe.com"],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  await host.settle();
+  const typedRes = await askCall(host, core, ui, 18, "password.approve", {
+    workspace: "ws",
+    request: "pw-req-typed",
+    provider: "typed",
+    value: "sk_live_one_time_999",
+  });
+  assert.equal(typedRes.ok?.provider, "typed");
+  assert.equal(typedRes.ok?.matchedName, "Stripe Key");
+  assert.equal(biometricAsks, secureAskBefore + 1, "typed approve must ask presence once");
+  assert.deepEqual([...secureStore.keys()], storeKeysBefore, "typed approve must persist nothing");
+  const typedGrant = postedGrants[postedGrants.length - 1]!;
+  assert.equal(typedGrant.provider, "typed");
+  assert.equal(typedGrant.matchedName, "Stripe Key");
+  const typedPlain = openGrant(typedGrant.secret as string, "pw-req-typed");
+  assert.equal(typedPlain.provider, "typed");
+  assert.equal(typedPlain.fields.value, "sk_live_one_time_999");
+
+  // 1Password supplied-secret approve also uses the same seal+sign+presence pipeline with no Bitwarden connected
+  push("password-request", {
+    id: "pw-req-1p",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "NPM Publish",
+    uri: "https://registry.npmjs.org",
+    kind: "token",
+    reason: "Publish package",
+    command: "npm publish",
+    mode: "proxy",
+    hosts: ["registry.npmjs.org"],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  await host.settle();
+  const opRes = await askCall(host, core, ui, 19, "password.approve", {
+    workspace: "ws",
+    request: "pw-req-1p",
+    provider: "1password",
+    matchedName: "NPM Publish Token",
+    value: "npm_1p_secret_abc",
+  });
+  assert.equal(opRes.ok?.provider, "1password");
+  assert.equal(opRes.ok?.matchedName, "NPM Publish Token");
+  assert.equal(biometricAsks, secureAskBefore + 2, "1password approve must ask presence once");
+  const opGrant = postedGrants[postedGrants.length - 1]!;
+  assert.equal(opGrant.provider, "1password");
+  const opPlain = openGrant(opGrant.secret as string, "pw-req-1p");
+  assert.equal(opPlain.provider, "1password");
+  assert.equal(opPlain.fields.value, "npm_1p_secret_abc");
   core.close();
 });
 

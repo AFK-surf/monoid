@@ -541,7 +541,7 @@ fn password_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Co
     v,
     fn() { ask().status != "" },
     m,
-    fn(_open_m) { @sf.ask_card_room.then(ask_card_under_head) },
+    fn(_open_m) { @sf.ask_card_room_most.then(ask_card_under_head) },
     fn(r, open_m) {
       let open_asking = @signals.computed(fn(_) { ask_of(open_m()) })
       let open_asked = @signals.computed(fn(_) { password_asked_of(open_asking.get()) })

@@ -1337,10 +1337,12 @@ pub fn fixture_page(mode : String) -> String {
     "settings-vault-off" => fx.vault_off = true
     "settings-passwords-disconnected" => fx.passwords_mode = "disconnected"
     "settings-passwords-connect" => fx.passwords_mode = "connect"
+    "settings-passwords-connect-2fa" => fx.passwords_mode = "connect-2fa"
     "settings-passwords-unlocked" => fx.passwords_mode = "unlocked"
     "settings-passwords-locked" => fx.passwords_mode = "locked"
     "settings-passwords-pin" => fx.passwords_mode = "pin"
     "settings-passwords-lockout" => fx.passwords_mode = "lockout"
+    "settings-passwords-disconnect-confirm" => fx.passwords_mode = "disconnect-confirm"
     "settings-vault-elsewhere" => {
       fx.vault_off = true
       fx.vault_elsewhere = true
@@ -1562,10 +1564,12 @@ pub fn fixture_page(mode : String) -> String {
     "settings-vault-item" | "settings-vault-item-cross" => "vault-item:v1#it1"
     "settings-passwords-disconnected"
     | "settings-passwords-connect"
+    | "settings-passwords-connect-2fa"
     | "settings-passwords-unlocked"
     | "settings-passwords-locked"
     | "settings-passwords-pin"
-    | "settings-passwords-lockout" => "passwords"
+    | "settings-passwords-lockout"
+    | "settings-passwords-disconnect-confirm" => "passwords"
     "settings-decisions" => "decisions-settings"
     "settings-completion" => "completion"
     "settings-policy" | "settings-policy-text" | "settings-policy-option" => "policy:ws1/st1"
@@ -4919,24 +4923,28 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
       )
     "passwords" => {
       let pm = fx.passwords_mode
-      let connected = pm == "unlocked" || pm == "locked" || pm == "pin" || pm == "lockout"
-      let unlocked = pm == "unlocked"
+      let connected = pm == "unlocked" || pm == "locked" || pm == "pin" || pm == "lockout" || pm == "disconnect-confirm"
+      let unlocked = pm == "unlocked" || pm == "disconnect-confirm"
       let unlock_method = if pm == "pin" || pm == "lockout" { "pin" } else { "biometric" }
       let pin_locked_out = pm == "lockout"
-      let show_form = pm == "connect"
+      let show_form = pm == "connect" || pm == "connect-2fa"
+      let is_2fa = pm == "connect-2fa"
+      let show_disconnect_confirm = pm == "disconnect-confirm"
       let history : Array[Json] = if connected {
         [
           obj([
             ("id", str("p_01J00000000000000000000001")),
             ("ws", str("ws1")),
             ("session", str("s1")),
-            ("chat", str("发布 v1.4.0")),
+            ("chat", str("整理发布清单")),
             ("query", str("GitHub Deploy Token")),
+            ("reason", str("发布 v1.4.0 Release 并上传构建产物")),
             ("mode", str("proxy")),
             ("hosts", Json::array([str("api.github.com")])),
             ("status", str("granted")),
             ("at", Json::number(1795950000.0)),
             ("decidedAt", Json::number(1795950015.0)),
+            ("timeText", str("10:42")),
             ("provider", str("bitwarden")),
             ("matchedName", str("GitHub Deploy Token")),
             (
@@ -4956,16 +4964,51 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             ("session", str("s2")),
             ("chat", str("账单核对")),
             ("query", str("Stripe Prod Key")),
+            ("reason", str("拉取本月账单明细进行核对")),
             ("mode", str("proxy")),
             ("hosts", Json::array([str("api.stripe.com")])),
             ("status", str("denied")),
             ("at", Json::number(1795948000.0)),
             ("decidedAt", Json::number(1795948010.0)),
+            ("timeText", str("10:08")),
             ("uses", Json::array([])),
+          ]),
+          obj([
+            ("id", str("p_01J00000000000000000000003")),
+            ("ws", str("ws1")),
+            ("session", str("s3")),
+            ("chat", str("发布脚手架")),
+            ("query", str("NPM Publish Token")),
+            ("reason", str("发布 v0.4.2 CLI 包")),
+            ("mode", str("proxy")),
+            ("hosts", Json::array([str("registry.npmjs.org")])),
+            ("status", str("granted")),
+            ("at", Json::number(1795950500.0)),
+            ("decidedAt", Json::number(1795950510.0)),
+            ("timeText", str("10:50")),
+            ("provider", str("typed")),
+            ("matchedName", str("NPM Publish Token")),
+            (
+              "uses",
+              Json::array([
+                obj([
+                  ("at", Json::number(1795950520.0)),
+                  ("command", str("npm publish --access public")),
+                  ("host", str("registry.npmjs.org")),
+                ]),
+              ]),
+            ),
           ]),
         ]
       } else {
         []
+      }
+      let op_status = if pm == "unlocked" || pm == "disconnect-confirm" {
+        "ready"
+      } else if pm == "disconnected" {
+        "notSignedIn"
+      } else {
+        ""
       }
       Some(
         obj([
@@ -4973,7 +5016,12 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ("connected", Json::boolean(connected)),
           ("unlocked", Json::boolean(unlocked)),
           ("pinLockedOut", Json::boolean(pin_locked_out)),
+          ("autoLockAt", str(if unlocked { "10:57" } else { "" })),
+          ("onePasswordStatus", str(op_status)),
           ("showConnectForm", Json::boolean(show_form)),
+          ("challengeKind", str(if is_2fa { "twoFactor" } else { "" })),
+          ("challengeMessage", str(if is_2fa { "需要两步验证或新设备验证码：请输入身份验证器中的 6 位验证码（或邮箱收到的新设备验证码）。" } else { "" })),
+          ("showDisconnectConfirm", Json::boolean(show_disconnect_confirm)),
           ("provider", str(if connected { "bitwarden" } else { "" })),
           ("serverUrl", str("https://vault.bitwarden.com")),
           ("email", str(if connected { "bot-vault@example.com" } else { "" })),

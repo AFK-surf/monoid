@@ -2376,21 +2376,52 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
       if vault {
         all.push(vault_post(f.mode == "chat-vault-typed", file=f.mode == "chat-vault-file", use_secret=f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key", timed=f.mode == "chat-vault-timeout", describe=f.mode == "chat-vault-describe", remove=f.mode == "chat-vault-remove", oauth=f.mode == "chat-vault-oauth", off=f.mode == "chat-vault-off", no_key=f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key"))
       }
-      // chat-passwords-*: third-party password manager card states
+      // chat-passwords-*: external password card states
       if passwords {
         let pm = f.mode.unsafe_substring(start="chat-passwords-".length(), end=f.mode.length())
-        let is_stripe = pm == "nomatch" || pm == "denied"
-        let host = if is_stripe { "api.stripe.com" } else { "api.github.com" }
+        let is_stripe = pm == "nomatch" || pm == "resynced" || pm == "denied"
+        let is_npm = pm == "1password" || pm == "typed" || pm == "disconnected"
+        let host = if is_stripe {
+          "api.stripe.com"
+        } else if is_npm {
+          "registry.npmjs.org"
+        } else {
+          "api.github.com"
+        }
         let pw_ask : Map[String, Json] = {
           "request": Json::string("p_01J00000000000000000000099"),
-          "query": Json::string(if is_stripe { "Stripe Prod Key" } else { "GitHub Deploy Token" }),
+          "query": Json::string(
+            if is_stripe {
+              "Stripe Prod Key"
+            } else if is_npm {
+              "NPM Publish Token"
+            } else {
+              "GitHub Deploy Token"
+            },
+          ),
           "uri": Json::string("https://" + host),
           "kind": Json::string("token"),
-          "reason": Json::string(if is_stripe { "拉取本月账单明细进行核对" } else { "发布 v1.4.0 Release 并上传构建产物" }),
-          "mode": Json::string("proxy"),
+          "reason": Json::string(
+            if is_stripe {
+              "拉取本月账单明细进行核对"
+            } else if is_npm {
+              "发布 @stillfail/cli v0.4.2 正式包"
+            } else {
+              "发布 v1.4.0 Release 并上传构建产物"
+            },
+          ),
+          "mode": Json::string(if pm == "nomatch" || pm == "resynced" { "env" } else { "proxy" }),
           "hosts": Json::array([Json::string(host)]),
           "howText": Json::string("代理 · 限 " + host),
-          "command": Json::string(if is_stripe { "curl -sS -H \"Authorization: Bearer $STILLFAIL_SECRET\" https://api.stripe.com/v1/invoices" } else { "gh release create v1.4.0 --notes-file NOTES.md" }),
+          "command": Json::string(
+            if is_stripe {
+              "curl -sS -H \"Authorization: Bearer $STILLFAIL_SECRET\" https://api.stripe.com/v1/invoices"
+            } else if is_npm {
+              "npm publish --access public --tag latest"
+            } else {
+              "gh release create v1.4.0 --notes-file NOTES.md"
+            },
+          ),
         }
         let mut resolved = false
         match pm {
@@ -2403,9 +2434,33 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
               "kind": Json::string("token"),
             })
           }
+          "1password" => {
+            pw_ask["answer"] = Json::string("approve")
+            pw_ask["provider"] = Json::string("1password")
+            pw_ask["matchedItem"] = Json::object({
+              "id": Json::string("op-item-9"),
+              "name": Json::string("NPM Publish Token"),
+              "kind": Json::string("token"),
+            })
+          }
+          "typed" => {
+            pw_ask["answer"] = Json::string("typed")
+          }
+          "disconnected" => {
+            pw_ask["answer"] = Json::string("disconnected")
+          }
           "nomatch" => {
             pw_ask["answer"] = Json::string("notFound")
             pw_ask["provider"] = Json::string("bitwarden")
+          }
+          "resynced" => {
+            pw_ask["answer"] = Json::string("approve")
+            pw_ask["provider"] = Json::string("bitwarden")
+            pw_ask["matchedItem"] = Json::object({
+              "id": Json::string("bw-item-2"),
+              "name": Json::string("Stripe Prod Key"),
+              "kind": Json::string("token"),
+            })
           }
           "locked" => {
             pw_ask["answer"] = Json::string("locked")

@@ -85,6 +85,7 @@ export type PasswordHistoryEntry = {
   query: string;
   uri?: string;
   kind?: PasswordKind;
+  reason?: string;
   mode: PasswordMode;
   hosts: string[];
   status: PasswordRequest["status"];

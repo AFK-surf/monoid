@@ -64,6 +64,7 @@ import {
   sealPasswordSecret,
   signPasswordObject,
 } from "../passwords/crypto.ts";
+import { type CorePasswordProvider, type PasswordProviderId, type ProviderMatchQuery } from "../passwords/provider.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -564,6 +565,14 @@ export function passwordCardAnswer(
   };
 }
 
+function formatHHMM(epochMs: number): string {
+  if (!Number.isFinite(epochMs) || epochMs <= 0) return "";
+  const d = new Date(epochMs);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
 /// View payload for topic `passwords { workspace }`.
 export function passwordsView(inner: Inner, ws: string): Record<string, unknown> {
   const m = mem(inner);
@@ -597,13 +606,20 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
     : [];
   const hmap = m.history.get(ws);
   const history = hmap
-    ? [...hmap.values()].sort((a, b) => b.at - a.at).slice(0, 50)
+    ? [...hmap.values()]
+        .sort((a, b) => b.at - a.at)
+        .slice(0, 50)
+        .map((h) => ({
+          ...h,
+          timeText: formatHHMM((h.decidedAt ?? h.at) * 1000),
+        }))
     : [];
   return {
     available,
     connected: m.config !== null,
     unlocked: m.unlocked,
     pinLockedOut: m.pinLockedOut,
+    autoLockAt: m.unlocked && m.unlockUntil > 0 ? formatHHMM(m.unlockUntil) : "",
     provider: m.config?.provider ?? "",
     serverUrl: m.config?.serverUrl ?? "https://vault.bitwarden.com",
     email: m.config?.email ?? "",
@@ -839,6 +855,21 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         return { unlocked: false };
       }
 
+      case "sync": {
+        const m = mem(inner);
+        const config = m.config;
+        if (!config) {
+          return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
+        }
+        if (!m.unlocked || !m.userKey) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
+        yield* syncUnlockedItems(inner, config, m.userKey);
+        armLockTimer(inner);
+        notifyChanged(inner, null);
+        return { itemCount: m.items.length };
+      }
+
       case "setSettings": {
         const config = mem(inner).config;
         if (!config) {
@@ -878,42 +909,124 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         return { connected: false };
       }
 
+function bitwardenProvider(m: MemState): CorePasswordProvider {
+  return {
+    id: "bitwarden",
+    isConnected: () => m.config !== null,
+    isUnlocked: () => m.config !== null && m.unlocked && m.userKey !== null,
+    match: (query: ProviderMatchQuery) =>
+      matchBitwardenItems(m.items, query).map((it) => ({ id: it.id, name: it.name, kind: it.kind })),
+    read: (itemId: string | null, query: ProviderMatchQuery) => {
+      let item = itemId ? m.items.find((it) => it.id === itemId) : undefined;
+      if (!item) {
+        item = matchBitwardenItems(m.items, query)[0];
+      }
+      if (!item) return { error: "no_match" };
+      const secret = extractSecret(item, "bitwarden", query.kind);
+      if (!secret) return { error: "kind_mismatch", name: item.name, kind: query.kind ?? item.kind };
+      return { item: { id: item.id, name: item.name, kind: item.kind }, secret };
+    },
+  };
+}
+
+function buildSuppliedSecret(
+  p: Record<string, unknown>,
+  r: PasswordRequest,
+  provider: "typed" | "1password",
+): { matchedName: string; secret: PasswordSecret } | null {
+  const matchedName =
+    (typeof p.matchedName === "string" && p.matchedName.trim() !== "" ? p.matchedName.trim() : "") ||
+    r.query ||
+    r.uri ||
+    "Credential";
+  const value = typeof p.value === "string" ? p.value : "";
+  const username = typeof p.username === "string" ? p.username : "";
+  const password = typeof p.password === "string" ? p.password : "";
+  const privateKey = typeof p.privateKey === "string" ? p.privateKey : "";
+  const kind: PasswordKind =
+    r.kind ?? (r.mode === "ssh" || privateKey !== "" ? "ssh_key" : username !== "" || password !== "" ? "login" : "token");
+
+  if (kind === "ssh_key") {
+    const pk = privateKey || value;
+    if (pk.trim() === "") return null;
+    return {
+      matchedName,
+      secret: { kind: "ssh_key", name: matchedName, provider, fields: { private_key: pk } },
+    };
+  }
+  if (kind === "login") {
+    const pw = password || value;
+    if (pw === "") return null;
+    return {
+      matchedName,
+      secret: {
+        kind: "login",
+        name: matchedName,
+        provider,
+        fields: { ...(username !== "" ? { username } : {}), password: pw },
+      },
+    };
+  }
+  const tok = value || password;
+  if (tok === "") return null;
+  return {
+    matchedName,
+    secret: { kind: "token", name: matchedName, provider, fields: { value: tok } },
+  };
+}
+
       case "approve": {
         const requestId = typeof p.request === "string" ? p.request.trim() : "";
         if (requestId === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
         const m = mem(inner);
-        const config = m.config;
-        if (!config) {
-          return yield* fail("password_disconnected", t("core-views.passwords.connectBeforeApprove"));
-        }
-        if (!m.unlocked || !m.userKey) {
-          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
         const entry = m.requests.get(ws)?.get(requestId);
         if (!entry) {
           return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
         }
         const { request: r, station } = entry;
-        const itemId = typeof p.itemId === "string" && p.itemId.trim() !== "" ? p.itemId.trim() : null;
-        let item = itemId ? m.items.find((it) => it.id === itemId) : undefined;
-        if (!item) {
-          const matches = matchBitwardenItems(m.items, {
+
+        const reqProvider = p.provider === "typed" || p.provider === "1password" ? p.provider : "bitwarden";
+        let providerId: PasswordProviderId = reqProvider;
+        let matchedName: string;
+        let secret: PasswordSecret;
+
+        if (reqProvider === "typed" || reqProvider === "1password") {
+          const supplied = buildSuppliedSecret(p, r, reqProvider);
+          if (!supplied) {
+            return yield* fail("password_invalid", t("core-views.passwords.noMatch"));
+          }
+          matchedName = supplied.matchedName;
+          secret = supplied.secret;
+        } else {
+          const prov = bitwardenProvider(m);
+          if (!prov.isConnected()) {
+            return yield* fail("password_disconnected", t("core-views.passwords.connectBeforeApprove"));
+          }
+          if (!prov.isUnlocked()) {
+            return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+          }
+          const itemId = typeof p.itemId === "string" && p.itemId.trim() !== "" ? p.itemId.trim() : null;
+          const got = prov.read(itemId, {
             ...(r.query ? { name: r.query } : {}),
             ...(r.uri ? { uri: r.uri } : {}),
             ...(r.kind ? { kind: r.kind } : {}),
           });
-          item = matches[0];
-        }
-        if (!item) {
-          return yield* fail("password_no_match", t("core-views.passwords.noMatch"));
-        }
-        const secret = extractSecret(item, config.provider, r.kind);
-        if (!secret) {
-          return yield* fail("password_kind_mismatch", t("core-views.passwords.kindMismatch", { name: item.name, kind: r.kind ?? item.kind }));
+          if ("error" in got) {
+            if (got.error === "kind_mismatch") {
+              return yield* fail(
+                "password_kind_mismatch",
+                t("core-views.passwords.kindMismatch", { name: got.name ?? "", kind: got.kind ?? "" }),
+              );
+            }
+            return yield* fail("password_no_match", t("core-views.passwords.noMatch"));
+          }
+          providerId = prov.id;
+          matchedName = got.item.name;
+          secret = got.secret;
         }
 
-        // Every approval asks for user presence (biometrics), even when Bitwarden is already unlocked.
-        yield* askPerson(inner, t("core-views.passwords.approveReason", { name: item.name }), "password_refused");
+        // Every approval asks for user presence once (whatever the source, typed included).
+        yield* askPerson(inner, t("core-views.passwords.approveReason", { name: matchedName }), "password_refused");
 
         const signer = yield* Effect.mapError(Signer.load(inner.host), asCoreError);
         if (!signer) {
@@ -928,8 +1041,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             v: 1 as const,
             ws,
             request: r.id,
-            provider: config.provider,
-            matchedName: item.name,
+            provider: providerId,
+            matchedName,
             mode: r.mode,
             hosts: r.hosts,
             scope: "once" as const,
@@ -943,10 +1056,10 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
         yield* askStation(inner, `${ws}/${station}`, "POST", "/passwords/grants", grant, ctx);
         m.requests.get(ws)?.delete(r.id);
-        m.settled.set(r.id, { status: "granted", provider: config.provider, matchedName: item.name });
-        armLockTimer(inner);
+        m.settled.set(r.id, { status: "granted", provider: providerId, matchedName });
+        if (m.unlocked) armLockTimer(inner);
         notifyChanged(inner, ws);
-        return { request: r.id, matchedName: item.name, exp: grant.exp };
+        return { request: r.id, provider: providerId, matchedName, exp: grant.exp };
       }
 
       case "deny": {
