@@ -1886,6 +1886,7 @@ pub let splash_leave_ms : Double = 120.0
 /// it nothing over what the shell's nodes draw, its old views drawn at none (view_in), as the old view's splash was.
 fn first_splash_node(v : @view.View) -> Unit {
   let android = @ui.platform() == 2
+  let leave_ms = if android { splash_leave_ms } else { 0.0 }
   v.box(fn(host) {
     host.transitions_only().over(Is(true)).points(Is(false)) |> ignore
     let want = fn() {
@@ -1896,7 +1897,7 @@ fn first_splash_node(v : @view.View) -> Unit {
     host.reacts(
       want,
       fn(on) {
-        if !on && @signals.untracked(fn() { shown.get() }) {
+        if android && !on && @signals.untracked(fn() { shown.get() }) {
           @view.transition(within=host, fn() { shown.set(false) })
         } else {
           shown.set(on)
@@ -1906,7 +1907,7 @@ fn first_splash_node(v : @view.View) -> Unit {
     )
     host.show(
       at_once=true,
-      leave=splash_leave_ms,
+      leave=leave_ms,
       fn() { shown.get() },
       fn(s) {
         s.over(Is(true)).points(By(fn() { !s.leaving() })) |> ignore
