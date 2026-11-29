@@ -509,7 +509,11 @@ pub fn cs_local_ancestors(st : station_store::Store, start : String) -> Array[(S
       [base_codec::json_str(cur)],
     ) {
       Ok(Some(r)) => {
-        if ps_row_opt_i64(r, "led") != Some(1L) {
+        let led_off = match ps_row_opt_i64(r, "led") {
+          Some(v) => v == 0L
+          None => false
+        }
+        if led_off {
           break
         }
         let pst = ps_row_str(r, "parent_station")
@@ -535,7 +539,10 @@ pub fn cs_is_led_child(st : station_store::Store, session : String) -> Bool {
     "SELECT led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
     [base_codec::json_str(session)],
   ) {
-    Ok(Some(r)) => ps_row_opt_i64(r, "led") == Some(1L)
+    Ok(Some(r)) => match ps_row_opt_i64(r, "led") {
+      Some(v) => v != 0L
+      None => true
+    }
     _ => false
   }
 }
@@ -732,7 +739,10 @@ pub fn cs_set_opened_led_false(
   }
   match existing {
     Some(r) => {
-      let prev_led = ps_row_opt_i64(r, "led") == Some(1L)
+      let prev_led = match ps_row_opt_i64(r, "led") {
+        Some(v) => v != 0L
+        None => true
+      }
       if !prev_led {
         return Ok((false, None))
       }

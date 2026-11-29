@@ -9557,6 +9557,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         "/" +
         station_whole::ps_percent_encode_segment(session_key)
       })
+      core.agents.agent_home_override = Some(
+        station_whole::resolve_agent_home_ops(
+          ctx.ops_fs,
+          ctx.data,
+          ctx.sep,
+          config_path_override=match core.config_file { Some(cf) => Some(cf.path), None => None },
+        ),
+      )
       core.agents.on_clear_remote_mirror = Some(fn(peer_station : String, ws : String, child_session : String) -> Unit {
         if peer_station.length() == 0 || ws.length() == 0 || child_session.length() == 0 {
           return

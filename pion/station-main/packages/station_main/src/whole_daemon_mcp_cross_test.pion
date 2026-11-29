@@ -147,6 +147,7 @@ test "b2a_daemon: R3 P1-1 detach_on_abort, P1-2 tool timeout guidance, and P1-5 
   b2ad_assert(format_mcp_pending_timeout_error("chat_create").contains("same key"), "chat_create timeout guidance")
   b2ad_assert(format_mcp_pending_timeout_error("session_send").contains("ask before sending it again"), "session_send timeout guidance")
   b2ad_assert(format_mcp_pending_timeout_error("chat_archive").contains("check chat_list"), "chat_archive timeout guidance")
+  b2ad_assert(format_mcp_pending_timeout_error("chat_configure").contains("may have been applied"), "chat_configure timeout guidance")
 
   // P1-5: Different remote paths with same basename `image.png` get distinct disambiguated paths preserving `.png`
   let d1 = csm_disambiguate_rel_path("uploads/st-peer/image.png", "/data/sessions/chat-a/uploads/image.png")

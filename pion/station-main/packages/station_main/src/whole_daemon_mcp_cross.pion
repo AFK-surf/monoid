@@ -1010,8 +1010,10 @@ pub fn dispatch_cross_station_deferred_mcp(
       intent.caller_ws,
       "chat_configure",
       now_mono,
-      timeout_ms=30000L,
+      timeout_ms=35000L,
     )
+    // P1-2: Detach rather than cancel on MCP disconnect/timeout so `opened_chats` mirror stays consistent with peer.
+    mcp_pending.set_detach_on_abort(intent.conn_id, req_gen, true)
     match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
       Err(e) => {
         complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
@@ -1026,16 +1028,11 @@ pub fn dispatch_cross_station_deferred_mcp(
       intent.caller_ws,
       rpc_req,
       fn(res : Result[base_codec::Json, String]) -> Unit {
-        if !mcp_pending.is_active(intent.conn_id, req_gen) {
-          return
-        }
-        let reply = match res {
-          Err(e) => station_tools::error_reply("configure request to station " + intent.peer_id + " failed: " + e)
+        // Persist local `opened_chats` mirror BEFORE checking `mcp_pending.is_active`!
+        match res {
           Ok(ans) => {
             let txt = csm_str(ans, "text")
-            if txt.length() == 0 {
-              station_tools::error_reply("station " + intent.peer_id + " answered without a configure result")
-            } else {
+            if txt.length() > 0 {
               match for_mode {
                 Some(fm) => {
                   let target = csm_str(ans, "target").trim()
@@ -1064,11 +1061,37 @@ pub fn dispatch_cross_station_deferred_mcp(
                 }
                 None => ()
               }
+            }
+            if !mcp_pending.is_active(intent.conn_id, req_gen) {
+              return
+            }
+            let reply = if txt.length() == 0 {
+              station_tools::error_reply("station " + intent.peer_id + " answered without a configure result")
+            } else {
               station_tools::text_reply(txt)
             }
+            complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+          }
+          Err(e) => {
+            if !mcp_pending.is_active(intent.conn_id, req_gen) {
+              return
+            }
+            let suffix = if station_whole::cs_is_uncertain_transport_error(e) {
+              ". If it timed out, the change may have been applied: read chat_configure before retrying"
+            } else {
+              ""
+            }
+            complete_deferred_mcp(
+              mcp_srv,
+              mcp_cb,
+              mcp_pending,
+              fs,
+              intent.conn_id,
+              req_gen,
+              station_tools::error_reply("configure request to station " + intent.peer_id + " failed: " + e + suffix),
+            )
           }
         }
-        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
       },
       timeout_ms=30000L,
     )
@@ -1085,8 +1108,9 @@ pub fn dispatch_cross_station_deferred_mcp(
       intent.caller_ws,
       "chat_configure",
       now_mono,
-      timeout_ms=30000L,
+      timeout_ms=35000L,
     )
+    mcp_pending.set_detach_on_abort(intent.conn_id, req_gen, true)
     match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
       Err(e) => {
         complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
@@ -1114,7 +1138,14 @@ pub fn dispatch_cross_station_deferred_mcp(
           return
         }
         let reply = match res {
-          Err(e) => station_tools::error_reply("classify request to station " + intent.peer_id + " failed: " + e)
+          Err(e) => {
+            let suffix = if station_whole::cs_is_uncertain_transport_error(e) {
+              ". If it timed out, the change may have been applied: read chat_configure before retrying"
+            } else {
+              ""
+            }
+            station_tools::error_reply("classify request to station " + intent.peer_id + " failed: " + e + suffix)
+          }
           Ok(ans) => station_tools::text_reply(base_codec::json_stringify(ans))
         }
         complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)

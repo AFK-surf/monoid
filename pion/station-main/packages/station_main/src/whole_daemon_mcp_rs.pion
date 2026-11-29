@@ -826,6 +826,11 @@ fn cleanup_aborted_mcp_req(
     // Atomically cancel any in-flight async fsync+publish worker BEFORE it links the destination!
     let _ = station_sys::fsync_cancel(req.fsync_ev_id)
   }
+  // P2-2: For detached orchestrated write RPCs, let the in-flight upload chain close `upload_fd` itself
+  // so attachment uploads for `chat_create`/`session_send` can finish after caller disconnect.
+  if req.detach_on_abort {
+    req.upload_fd = None
+  }
   close_mcp_req_handles(req)
   if !handed_to_worker {
     cleanup_mcp_req_part(fs, req)
@@ -1170,6 +1175,8 @@ pub fn format_mcp_pending_timeout_error(tool : String) -> String {
     "MCP tool session_send timed out waiting for remote response. If it timed out, it may have arrived: ask before sending it again"
   } else if tool == "chat_archive" {
     "MCP tool chat_archive timed out waiting for remote response. If it timed out, it may have been archived: check chat_list before retrying"
+  } else if tool == "chat_configure" {
+    "MCP tool chat_configure timed out waiting for remote response. If it timed out, the change may have been applied: read chat_configure before retrying"
   } else {
     "MCP tool " + tool + " timed out waiting for remote response"
   }

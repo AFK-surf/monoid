@@ -71,6 +71,10 @@ test "b2a: parse_chat_link_parts and attachment path traversal guards" {
   b2a_assert(cs_is_uncertain_transport_error("peer rpc timed out after 30s"), "timeout is uncertain")
   b2a_assert(cs_is_uncertain_transport_error("peer stream closed after send"), "after send is uncertain")
   b2a_assert(!cs_is_uncertain_transport_error("unknown session chat:c-9"), "explicit refusal is not uncertain")
+  b2a_assert(!ps_should_clear_remote_mirror("st-old", "st-old"), "same peer must not trigger clearRemoteMirror")
+  b2a_assert(!ps_should_clear_remote_mirror("", "st-new"), "local prev leader has no remote mirror to clear")
+  b2a_assert(ps_should_clear_remote_mirror("st-old", "st-new"), "different remote prev leader clears mirror")
+  b2a_assert(ps_should_clear_remote_mirror("st-old", ""), "local takeover from remote prev leader clears mirror")
   match parse_chat_link_parts("https://app.still.fail/o/ws-a/st-peer/chat%3Ac-1?history=chat%3Ac-1&entry=42") {
     Some(l) => {
       b2a_assert(l.workspace == Some("ws-a"), "ws-a parsed")

@@ -2139,6 +2139,12 @@ fn describe_session_row_json(st : station_store::Store, row : station_store::Ses
   ])
 }
 
+/// Pure guard: only clear a remote leader's `led` mirror when leadership moved away from a
+/// DIFFERENT remote station (`prev_ps != peer`), preventing out-of-order `leadMirror` races.
+pub fn ps_should_clear_remote_mirror(prev_ps : String, peer : String) -> Bool {
+  prev_ps.length() > 0 && prev_ps != peer
+}
+
 fn handle_session_configure(
   core : WholeCore,
   peer : String,
@@ -2420,7 +2426,7 @@ fn handle_session_configure(
             lead_changed = true
             let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Handed back to people.", now_ms)
             match prev {
-              Some((prev_ps, _)) if prev_ps.length() > 0 => match core.agents.on_clear_remote_mirror {
+              Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
                 Some(cb) => cb(prev_ps, ws, target_key)
                 None => ()
               }
@@ -2438,7 +2444,7 @@ fn handle_session_configure(
               let who = match validated_lead_ptitle { Some(t) => t, None => validated_lead_parent }
               let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Now led by " + who + ".", now_ms)
               match prev {
-                Some((prev_ps, _)) if prev_ps.length() > 0 => match core.agents.on_clear_remote_mirror {
+                Some((prev_ps, _)) if prev_ps.length() > 0 && prev_ps != peer => match core.agents.on_clear_remote_mirror {
                   Some(cb) => cb(prev_ps, ws, target_key)
                   None => ()
                 }
