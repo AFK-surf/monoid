@@ -928,6 +928,13 @@ pub fn can_mark_role_ready(handover_done : Bool, role_ready : Bool) -> Bool {
   handover_done && !role_ready
 }
 
+/// Pure guard for `DaemonCtx::announce_mcp_port`: refuses premature `serving("mcp")` before
+/// `handover_done && role_ready && ready_sent` so the launcher never marks `has taken over`
+/// (and lets the updater delete `app.old`) before primary store open and role takeover succeed.
+pub fn can_announce_mcp_port(handover_done : Bool, role_ready : Bool, ready_sent : Bool) -> Bool {
+  handover_done && role_ready && ready_sent
+}
+
 /// Pure FIFO handover queue helper (enforces `max_items` cap and `limit_ms` expiration).
 pub fn enqueue_handover_rpc(
   queue : Array[PendingHandoverRpc],
@@ -1107,7 +1114,7 @@ pub struct DaemonCtx {
   carry_fn : (base_codec::Json) -> Unit
   loopback_port_fn : () -> Int
   shown_loopback_port_fn : () -> Int
-  announce_mcp_port_fn : (Int) -> Unit
+  announce_mcp_port_fn : (Int) -> Bool
   enqueue_tell_fn : (String, String, base_codec::Json) -> Unit
   ask_peer_rpc_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
   cancel_peer_rpc_fn : (Int64) -> Bool
@@ -1309,8 +1316,9 @@ pub fn DaemonCtx::carry(self : DaemonCtx, v : base_codec::Json) -> Unit {
   (self.carry_fn)(v)
 }
 
-/// Write `mcp.json` and report `control.serving("mcp", port)` to the launcher.
-pub fn DaemonCtx::announce_mcp_port(self : DaemonCtx, port : Int) -> Unit {
+/// Write `mcp.json` and report `control.serving("mcp", port)` to the launcher once
+/// `handover_done && role_ready && ready_sent`. Returns `false` if refused before takeover.
+pub fn DaemonCtx::announce_mcp_port(self : DaemonCtx, port : Int) -> Bool {
   (self.announce_mcp_port_fn)(port)
 }
 
@@ -3020,9 +3028,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     },
     loopback_port_fn: fn() -> Int { loopback_bound_port },
     shown_loopback_port_fn: fn() -> Int { loopback_shown_port },
-    announce_mcp_port_fn: fn(dport : Int) -> Unit {
+    announce_mcp_port_fn: fn(dport : Int) -> Bool {
+      if !can_announce_mcp_port(handover_done, role_ready, ready_sent) {
+        log("refused announce_mcp_port before handover_done && role_ready && ready_sent")
+        return false
+      }
       let _ = ops_fs.write_text(station_ops::mcp_port_file(data, sep=sep), format_mcp_json(dport), 420)
       let _ = control.serving("mcp", dport)
+      true
     },
     enqueue_tell_fn: enqueue_tell,
     ask_peer_rpc_fn: ask_peer_rpc,

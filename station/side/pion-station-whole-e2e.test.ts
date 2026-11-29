@@ -571,15 +571,18 @@ test("W16B.2: SQLite handover barrier + >= 3 queued RPCs strict FIFO replay + di
 
   const wd = startWholeDaemon(bin, data);
   await until("ready while predecessor alive", () => wd.messages.find((m) => m.ready === true));
-  const mcpMsg = await until("serving mcp before handover completes", () => wd.messages.find((m) => m.serving === "mcp"));
-  const mcpPort = Number(mcpMsg.port);
-  assert.ok(mcpPort > 0);
   const meshAddr = await until("whole_daemon mesh bound", () => wd.meshAddr());
 
   // While predecessor is STILL ALIVE:
-  const preMcp = await httpCall(mcpPort, "POST", "/mcp", { "content-type": "application/json" }, "{}");
-  assert.equal(preMcp.status, 503, `expected 503 before handover, got ${preMcp.status}: ${preMcp.body}`);
-  assert.equal(preMcp.body.includes(data), false, "503 must not leak internal data path");
+  // `serving("mcp")` MUST NOT be emitted before `on_predecessor_gone` opens the primary store and
+  // marks the role ready; otherwise the Rust launcher immediately commits `has taken over` when
+  // the predecessor exits (letting the updater delete `app.old`) before primary store open succeeds.
+  assert.equal(
+    wd.messages.find((m) => m.serving === "mcp"),
+    undefined,
+    "serving mcp must not be emitted while predecessor is alive",
+  );
+  assert.equal(existsSync(join(data, "run/mcp.json")), false, "mcp.json must not be written before predecessor exits");
   assert.equal(existsSync(join(data, "stillfail.db")), false, "SQLite DB must not be opened before predecessor exits");
 
   // Queue >= 3 sequential RPCs on ONE connection BEFORE predecessor exits -> must wait until
@@ -619,6 +622,9 @@ test("W16B.2: SQLite handover barrier + >= 3 queued RPCs strict FIFO replay + di
   assert.equal(JSON.parse(readFileSync(join(data, "run/hub.json"), "utf8")).pid, wd.child.pid);
   assert.equal(existsSync(join(data, "stillfail.db")), true, "SQLite DB opened after predecessor exited");
 
+  const mcpMsg = await until("serving mcp after handover completes", () => wd.messages.find((m) => m.serving === "mcp"));
+  const mcpPort = Number(mcpMsg.port);
+  assert.ok(mcpPort > 0);
   const postMcp = await httpCall(mcpPort, "POST", "/mcp", { "content-type": "application/json" }, "{}");
   assert.equal(postMcp.status, 401, `expected 401 (ready, no bearer) after handover, got ${postMcp.status}`);
 
@@ -2124,7 +2130,11 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
   mkdirSync(join(data, "run/whole-handover.json"), { recursive: true });
   process.kill(lc.pid!, "SIGUSR2");
 
-  await until("launcher writes run/handoff-failed", () => existsSync(join(data, "run/handoff-failed")), 15_000);
+  try {
+    await until("launcher writes run/handoff-failed", () => existsSync(join(data, "run/handoff-failed")), 15_000);
+  } catch (err) {
+    throw new Error(`${String(err)}\n--- launcher logs ---\n${logs}`);
+  }
   const pid2Match = /handover: Pion (\d+) started beside/.exec(logs);
   assert.ok(pid2Match, `expected successor pid2 in launcher logs; logs:\n${logs}`);
   const pid2Num = Number(pid2Match![1]);
@@ -2132,6 +2142,93 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
   assert.ok(logs.includes(`Node ${pid1} has taken over`), `expected pid1 taken over; logs:\n${logs}`);
   assert.ok(logs.includes(`Node ${pid2Num} did not take over`), `expected successor Node ${pid2Num} did not take over; logs:\n${logs}`);
   assert.equal(logs.includes(`Node ${pid2Num} has taken over`), false, `successor Node ${pid2Num} MUST NOT take over; logs:\n${logs}`);
+
+  lc.kill("SIGTERM");
+  await new Promise((r) => lc.once("exit", () => r(undefined)));
+  await until("pid1 exited", () => !isAlive(pid1), 10_000);
+});
+
+test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER predecessor exit writes handoff-failed without taking over", { skip: process.platform === "win32" }, async () => {
+  const launcher = resolveLauncherBinary();
+  const readerBin = resolveReaderBinary();
+  const addon = resolveMeshAddon();
+  const { grantKeys } = makeGrantKeysAndSigner();
+
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const app = freshDir("ho-db-fail-app");
+  const data = freshDir("ho-db-fail-data");
+  const drive = freshDir("ho-db-fail-drive");
+  mkdirSync(join(app, "station"), { recursive: true });
+  copyFileSync(readerBin, join(app, "station", "stillfail-reader"));
+  chmodSync(join(app, "station", "stillfail-reader"), 0o755);
+  writeFileSync(join(app, "station", "main.js"), "process.exit(99);\n");
+  writeFileSync(join(app, "BUILD"), "9917\n");
+  const installedPion = join(app, "station", "stillfail-station-pion");
+  copyFileSync(bin, installedPion);
+  chmodSync(installedPion, 0o755);
+
+  const frontPort = await pickFreeUdpPort();
+  seedWholeDataDir(data, stSeed, stationId, stationId, drive, "ws-ho-db-fail", grantKeys);
+  let logs = "";
+  const lc = spawn(launcher, ["run", "--app", app, "--data", data], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      STILLFAIL_NODE: process.execPath,
+      STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
+      STILLFAIL_STATION_PION: installedPion,
+      STILLFAIL_STATION_ENGINE: "pion",
+      STILLFAIL_STATION_ENGINE_STRICT: "1",
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_NO_DHT: "1",
+      STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${frontPort}`,
+    },
+  });
+  children.push(lc);
+  lc.stdout?.on("data", (d) => { logs += d.toString("utf8"); });
+  lc.stderr?.on("data", (d) => { logs += d.toString("utf8"); });
+
+  const readHubPid = () => {
+    try {
+      const j = JSON.parse(readFileSync(join(data, "run/hub.json"), "utf8"));
+      return typeof j.pid === "number" && j.pid > 0 ? j.pid : null;
+    } catch { return null; }
+  };
+  const pid1 = await until("pid1 ready", () => readHubPid(), 15_000);
+  await until("DB open before corrupting path", () => existsSync(join(data, "stillfail.db")), 10_000);
+  await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
+  await until("station.json written for pid1", () => existsSync(join(data, "run/station.json")), 10_000);
+  const startedAt1 = JSON.parse(readFileSync(join(data, "run/station.json"), "utf8")).startedAt;
+
+  // Replace the `stillfail.db` directory entry with a directory while `pid1` still holds its open
+  // inode so `pid1` hands over and exits 0 cleanly, while `pid2` fails to open the primary SQLite store
+  // AFTER `pid1` exits (mirroring a broken schema migration or unopenable DB on handover).
+  rmSync(join(data, "stillfail.db"), { force: true });
+  mkdirSync(join(data, "stillfail.db"), { recursive: true });
+  process.kill(lc.pid!, "SIGUSR2");
+
+  try {
+    await until("launcher writes run/handoff-failed", () => existsSync(join(data, "run/handoff-failed")), 15_000);
+  } catch (err) {
+    throw new Error(`${String(err)}\n--- launcher logs ---\n${logs}`);
+  }
+  const pid2Match = /handover: Pion (\d+) started beside/.exec(logs);
+  assert.ok(pid2Match, `expected successor pid2 in launcher logs; logs:\n${logs}`);
+  const pid2Num = Number(pid2Match![1]);
+  assert.notEqual(pid2Num, pid1);
+  assert.ok(logs.includes(`Node ${pid1} handed over and exited with 0`), `expected clean pid1 exit; logs:\n${logs}`);
+  assert.ok(logs.includes(`Node ${pid2Num} did not take over`), `expected successor Node ${pid2Num} did not take over; logs:\n${logs}`);
+  assert.equal(logs.includes(`Node ${pid2Num} serves mcp`), false, `successor Node ${pid2Num} MUST NOT announce serving mcp before DB open; logs:\n${logs}`);
+  assert.equal(logs.includes(`Node ${pid2Num} has taken over`), false, `successor Node ${pid2Num} MUST NOT take over; logs:\n${logs}`);
+  assert.equal(
+    JSON.parse(readFileSync(join(data, "run/station.json"), "utf8")).startedAt,
+    startedAt1,
+    "station.json startedAt must remain at pid1 so the updater rolls back app.old",
+  );
 
   lc.kill("SIGTERM");
   await new Promise((r) => lc.once("exit", () => r(undefined)));

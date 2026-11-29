@@ -1172,14 +1172,11 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     on_loop_step: fn(ctx : DaemonCtx, _now : Int64, _wall : Int64) -> Unit {
       match state_opt {
         Some(st) => {
-          // Announce AgentsDoor port once listening, wire `jobs.notify_url`, THEN adopt jobs,
-          // reload grants & mark role ready to flush queued handover RPCs.
+          // Wire `jobs.notify_url`, adopt jobs & reload grants, mark role ready, THEN announce
+          // AgentsDoor port (`control.serving("mcp", dport)`) so takeover never completes early.
           if !st.door_announced && st.door_srv.is_listening() {
-            st.door_announced = true
             let dport = st.door_srv.port()
             st.job_mgr.notify_url = "http://127.0.0.1:" + dport.to_string() + "/jobs/notify"
-            ctx.announce_mcp_port(dport)
-            ctx.log("agents door listening on 127.0.0.1:" + dport.to_string())
             if !st.jobs_adopted {
               st.jobs_adopted = true
               let w_now = host_shim::wall_ms()
@@ -1207,6 +1204,10 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
               st.rig.grants.reload()
             }
             ctx.mark_role_ready()
+            if ctx.announce_mcp_port(dport) {
+              st.door_announced = true
+              ctx.log("agents door listening on 127.0.0.1:" + dport.to_string())
+            }
           }
           let _ = st.door_srv.tick(st.door_cb)
         }

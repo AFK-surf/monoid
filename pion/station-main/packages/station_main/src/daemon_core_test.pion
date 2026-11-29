@@ -159,6 +159,16 @@ test "daemon_core: mark_role_ready barrier rejects premature readiness before ha
   assert_true(!can_mark_role_ready(true, true), "idempotent: second call returns false")
 }
 
+test "daemon_core: announce_mcp_port barrier requires handover_done && role_ready && ready_sent" {
+  assert_true(!can_announce_mcp_port(false, false, false), "rejects before handover/role_ready/ready_sent")
+  assert_true(!can_announce_mcp_port(false, false, true), "rejects before handover_done even after ready_sent")
+  assert_true(!can_announce_mcp_port(false, true, true), "rejects while !handover_done")
+  assert_true(!can_announce_mcp_port(true, false, false), "rejects before role_ready and ready_sent")
+  assert_true(!can_announce_mcp_port(true, false, true), "rejects after handover_done while !role_ready")
+  assert_true(!can_announce_mcp_port(true, true, false), "rejects before ready_sent")
+  assert_true(can_announce_mcp_port(true, true, true), "allows announce_mcp_port only once handover_done && role_ready && ready_sent")
+}
+
 test "daemon_core: predecessor identity verification and hub.json formatting" {
   let id = station_ops::PreviousIdentity::{
     pid: 4242,
