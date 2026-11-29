@@ -1102,31 +1102,43 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
       } else {
         json_str_arr(["text"])
       }
+      let pi_model_fields : Array[(String, base_codec::Json)] = [
+        ("id", json_str(m)),
+        ("name", json_str(m)),
+        ("reasoning", json_bool(opt_str_is_some(opts.effort))),
+        ("input", input_arr),
+        (
+          "cost",
+          json_obj([
+            ("input", json_int(0)),
+            ("output", json_int(0)),
+            ("cacheRead", json_int(0)),
+            ("cacheWrite", json_int(0)),
+          ]),
+        ),
+      ]
+      match opts.model_context {
+        Some(w) => if w > 0 { pi_model_fields.push(("contextWindow", json_int(w))) }
+        None => ()
+      }
+      match opts.model_output {
+        Some(o) => if o > 0 {
+          let fits = match opts.model_context {
+            Some(w) => if w > 0 { o < w } else { true }
+            None => true
+          }
+          if fits {
+            pi_model_fields.push(("maxTokens", json_int(o)))
+          }
+        }
+        None => ()
+      }
       let prov_entries : Array[(String, base_codec::Json)] = [
         ("name", json_str(route.name)),
         ("baseUrl", json_str(route.base_url)),
         ("api", json_str(route.api)),
         ("apiKey", json_str("$" + PI_KEY)),
-        (
-          "models",
-          json_arr([
-            json_obj([
-              ("id", json_str(m)),
-              ("name", json_str(m)),
-              ("reasoning", json_bool(opt_str_is_some(opts.effort))),
-              ("input", input_arr),
-              (
-                "cost",
-                json_obj([
-                  ("input", json_int(0)),
-                  ("output", json_int(0)),
-                  ("cacheRead", json_int(0)),
-                  ("cacheWrite", json_int(0)),
-                ]),
-              ),
-            ]),
-          ]),
-        ),
+        ("models", json_arr([json_obj(pi_model_fields)])),
       ]
       if route.headers.length() > 0 {
         let exp = expand_route(route.headers, opts.route)
@@ -1328,6 +1340,18 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       let model_entry : Array[(String, base_codec::Json)] = [("id", json_str(m))]
       if model_sees_images(m) {
         model_entry.push(("input", json_str_arr(["text", "image"])))
+      }
+      match opts.model_context {
+        Some(w) => if w > 0 {
+          model_entry.push(("contextWindow", json_int(w)))
+          match opts.model_output {
+            Some(o) => if o > 0 && o < w {
+              model_entry.push(("maxTokens", json_int(o)))
+            }
+            None => ()
+          }
+        }
+        None => ()
       }
       let reasoning = dsh_pi_effort(opts.effort)
       chosen_effort = reasoning

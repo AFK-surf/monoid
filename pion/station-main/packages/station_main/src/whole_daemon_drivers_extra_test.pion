@@ -172,10 +172,15 @@ test "b2b station_main: dsh stdout wire replay, tools-lacks error, and failure c
 }
 
 test "b2b station_main: pi stdout wire replay, extension_ui_request, error/retry, and settled" {
-  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"response\",\"id\":\"open\",\"command\":\"get_state\",\"success\":true}") {
-    ParsedAgentEvent::BridgeSessionOpened(_) => ()
-    _ => b2b_m_fail("expected BridgeSessionOpened for pi get_state")
+  // P0-3: Pi `get_state` carrying an internal `data.sessionId` MUST be ignored in favor of opening_meta_json.sessionId!
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"response\",\"id\":\"open\",\"command\":\"get_state\",\"success\":true,\"data\":{\"sessionId\":\"pi-internal-header-id\"}}") {
+    ParsedAgentEvent::BridgeSessionOpened(sid) => b2b_m_eq_str(sid, "", "pi must ignore get_state.data.sessionId")
+    _ => b2b_m_fail("expected BridgeSessionOpened(\"\") for pi get_state")
   }
+  b2b_m_true(
+    extract_pi_opening_session_id(Some("{\"sessionId\":\"station-uuid-1234\"}")) == Some("station-uuid-1234"),
+    "pi opening_meta_json preserves station-generated sessionId",
+  )
   match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, "{\"type\":\"response\",\"id\":\"open\",\"command\":\"get_state\",\"success\":false,\"error\":\"bad extension\"}") {
     ParsedAgentEvent::TurnFailed(msg, _) => b2b_m_true(msg.contains("bad extension"), "pi failed get_state")
     _ => b2b_m_fail("expected TurnFailed for pi failed get_state")
@@ -239,7 +244,9 @@ test "b2b station_main: malformed/truncated stdout lines and resume path-travers
       }
     }
   }
-  // Path-traversal in resume ID must be rejected; missing resume rejected; valid files written
+  // Path-traversal in resume ID must be rejected (/, \, NUL, Windows C:x, .., .);
+  // missing resume rejected (including DSH sessionDir and non-regular files);
+  // Cursor workspace skills linked with warn-only failure handling; valid files written.
   let prof = station_drivers::Profile::default("p-trav", Some(station_drivers::RuntimeKind::Cursor), "/virtual/home")
   let dummy_spec = station_drivers::DriverLaunchSpec::{
     runtime: station_drivers::RuntimeKind::Cursor,
@@ -258,18 +265,205 @@ test "b2b station_main: malformed/truncated stdout lines and resume path-travers
     pty_mode: false,
   }
   let written : Array[String] = []
+  let linked : Array[(String, String)] = []
+  let warnings : Array[String] = []
   let mk = fn(_p : String) -> Bool { true }
-  let no_exist = fn(_p : String) -> Bool { false }
+  let no_file = fn(_p : String) -> Bool { false }
+  let no_dsh = fn(_h : String, _r : String) -> Bool { false }
+  let has_dir = fn(_p : String) -> Bool { true }
   let wr = fn(p : String, _b : Bytes) -> Bool {
     written.push(p)
     true
   }
   let unl = fn(_p : String) -> Bool { true }
-  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Cursor, prof, "k1", Some("../etc/passwd"), "", dummy_spec, "/", mk, no_exist, wr, unl) is Err(_), "cursor traversal rejected")
-  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Copilot, prof, "k1", Some("a/b"), "", dummy_spec, "/", mk, no_exist, wr, unl) is Err(_), "copilot traversal rejected")
-  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Pi, prof, "k1", Some(".."), "", dummy_spec, "/", mk, no_exist, wr, unl) is Err(_), "pi traversal rejected")
-  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Cursor, prof, "k1", Some("missing-id"), "", dummy_spec, "/", mk, no_exist, wr, unl) is Err(_), "cursor missing resume rejected")
-  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Dsh, prof, "k1", None, "inst", dummy_spec, "/", mk, no_exist, wr, unl) is Ok(_), "dsh patch written")
-  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Pi, prof, "k1", None, "inst", dummy_spec, "/", mk, no_exist, wr, unl) is Ok(_), "pi instructions written")
-  b2b_m_true(written.length() == 2, "expected 2 files written (dsh patch + pi instructions)")
+  let lnk_ok = fn(s : String, d : String) -> Bool {
+    linked.push((s, d))
+    true
+  }
+  let lnk_fail = fn(_s : String, _d : String) -> Bool { false }
+  let warn = fn(w : String) -> Unit { warnings.push(w) }
+
+  // P1-5: exhaustive path-traversal rejection
+  b2b_m_eq_bool(is_safe_resume_id("../etc/passwd"), false, "reject ../")
+  b2b_m_eq_bool(is_safe_resume_id("a/b"), false, "reject /")
+  b2b_m_eq_bool(is_safe_resume_id("a\\b"), false, "reject \\")
+  b2b_m_eq_bool(is_safe_resume_id("C:evil"), false, "reject Windows drive C:")
+  b2b_m_eq_bool(is_safe_resume_id("foo\u{0000}bar"), false, "reject NUL")
+  b2b_m_eq_bool(is_safe_resume_id(".."), false, "reject ..")
+  b2b_m_eq_bool(is_safe_resume_id("."), false, "reject .")
+  b2b_m_eq_bool(is_safe_resume_id("abc-123_XYZ"), true, "accept normal id")
+
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Cursor, prof, "k1", Some("../etc/passwd"), "", None, dummy_spec, "/", mk, no_file, no_dsh, has_dir, wr, unl, lnk_ok, warn) is Err(_), "cursor traversal rejected")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Copilot, prof, "k1", Some("a\\b"), "", None, dummy_spec, "/", mk, no_file, no_dsh, has_dir, wr, unl, lnk_ok, warn) is Err(_), "copilot backslash rejected")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Pi, prof, "k1", Some("C:evil"), "", None, dummy_spec, "/", mk, no_file, no_dsh, has_dir, wr, unl, lnk_ok, warn) is Err(_), "pi drive letter rejected")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Cursor, prof, "k1", Some("missing-id"), "", None, dummy_spec, "/", mk, no_file, no_dsh, has_dir, wr, unl, lnk_ok, warn) is Err(_), "cursor missing resume rejected")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Dsh, prof, "k1", Some("missing-dsh"), "", None, dummy_spec, "/", mk, no_file, no_dsh, has_dir, wr, unl, lnk_ok, warn) is Err(_), "dsh missing resume rejected")
+  // P1-2: Cursor links workspace skills and warns (does not fail) when symlink fails
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Cursor, prof, "k1", None, "inst", Some("/ws/skills"), dummy_spec, "/", mk, no_file, no_dsh, has_dir, wr, unl, lnk_ok, warn) is Ok(_), "cursor skills linked")
+  b2b_m_true(linked.length() == 1 && linked[0].0 == "/ws/skills" && linked[0].1.ends_with("/.cursor/skills"), "cursor skills link target/dest")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Cursor, prof, "k1", None, "inst", Some("/ws/skills"), dummy_spec, "/", mk, no_file, no_dsh, has_dir, wr, unl, lnk_fail, warn) is Ok(_), "cursor skills link failure only warns")
+  b2b_m_true(warnings.length() == 1, "cursor skills link failure emitted warning")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Dsh, prof, "k1", None, "inst", None, dummy_spec, "/", mk, no_file, no_dsh, has_dir, wr, unl, lnk_ok, warn) is Ok(_), "dsh patch written")
+  b2b_m_true(prepare_bridge_runtime_files_with(station_drivers::RuntimeKind::Pi, prof, "k1", None, "inst", None, dummy_spec, "/", mk, no_file, no_dsh, has_dir, wr, unl, lnk_ok, warn) is Ok(_), "pi instructions written")
+}
+
+test "b2b r2 station_main: cursor/copilot steer delivered:false, prompt ack, resume fallback, and BridgeOpening stop" {
+  // P1-1: prompt ack and steer delivered:true / delivered:false / error
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Cursor, "{\"id\":\"prompt:1\"}") {
+    ParsedAgentEvent::BridgePromptAck(id) => b2b_m_eq_str(id, "prompt:1", "cursor prompt ack")
+    _ => b2b_m_fail("expected BridgePromptAck")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Cursor, "{\"id\":\"steer:2\",\"delivered\":false}") {
+    ParsedAgentEvent::BridgeSteerResult(id, deliv) => {
+      b2b_m_eq_str(id, "steer:2", "steer id")
+      b2b_m_eq_bool(deliv, false, "steer delivered=false")
+    }
+    _ => b2b_m_fail("expected BridgeSteerResult(false)")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Copilot, "{\"id\":\"steer:3\",\"error\":\"no active run\"}") {
+    ParsedAgentEvent::BridgeSteerResult(id, deliv) => {
+      b2b_m_eq_str(id, "steer:3", "steer error id")
+      b2b_m_eq_bool(deliv, false, "steer error -> delivered=false")
+    }
+    _ => b2b_m_fail("expected BridgeSteerResult(false) on steer error")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Copilot, "{\"id\":\"steer:4\",\"delivered\":true}") {
+    ParsedAgentEvent::BridgeSteerResult(id, deliv) => {
+      b2b_m_eq_str(id, "steer:4", "steer ok id")
+      b2b_m_eq_bool(deliv, true, "steer delivered=true")
+    }
+    _ => b2b_m_fail("expected BridgeSteerResult(true)")
+  }
+
+  // P0-2: should_fallback_resume_open
+  b2b_m_eq_bool(should_fallback_resume_open(Some("old-1"), "no Cursor session old-1"), true, "missing session falls back")
+  b2b_m_eq_bool(should_fallback_resume_open(Some("old-1"), "other: dsh open: resumed on a/b, not c/d"), true, "model mismatch falls back")
+  b2b_m_eq_bool(should_fallback_resume_open(Some("old-1"), "auth: 401 unauthorized"), false, "auth keeps resume")
+  b2b_m_eq_bool(should_fallback_resume_open(Some("old-1"), "network: ECONNREFUSED"), false, "network keeps resume")
+  b2b_m_eq_bool(should_fallback_resume_open(Some("old-1"), "other: dsh could not mount station tools: ECONNREFUSED"), false, "tools mount keeps resume")
+  b2b_m_eq_bool(should_fallback_resume_open(None, "no Cursor session"), false, "no resume id never falls back")
+
+  // P0-1: stop_session during BridgeOpening immediately aborts, clears pending prompt/steers, and moves to draining
+  let mgr = LiveRunnerManager::new()
+  let info = station_drivers::RunnerInfo::{
+    id: "cursor-k1",
+    runner_pid: 99999,
+    pid: 99998,
+    pgid: 99998,
+    started_at: 1000L,
+    program: "node",
+    args: ["cursor-bridge.mjs"],
+    socket: "/tmp/nonexistent.sock",
+    keeps: true,
+    pty: false,
+    cwd: Some("/tmp"),
+  }
+  let sess = LiveRunnerSession::{
+    conn_id: 77,
+    session_key: "chat:b2b-stop",
+    ws: "ws-1",
+    profile_id: "p1",
+    model_opt: Some("m1"),
+    person_opt: None,
+    thread_id_opt: None,
+    runtime_kind: station_drivers::RuntimeKind::Cursor,
+    runtime_str: "cursor",
+    runner_id: "cursor-k1",
+    spawn_pid: 99999,
+    spawn_os_start_ms: 1000L,
+    spawn_boot_id: None,
+    spawn_start_ticks: None,
+    is_acp: false,
+    is_codex: false,
+    is_adopted: false,
+    adopted_instance_id: None,
+    adopted_db_initialized: false,
+    phase: LiveRunnerPhase::BridgeOpening(info, 55L, 121000L),
+    pending_prompt: Some("queued prompt"),
+    pending_prompt_meta: None,
+    pending_steers: ["queued steer"],
+    pending_steer_metas: [],
+    runtime_session_id: None,
+    current_turn_id: Some("turn-b2b"),
+    turn_started_at: 1000L,
+    turn_start_out_offset: 0L,
+    pending_ack_out: 0L,
+    last_turn_ended_at: 1000L,
+    stop_guard: station_drivers::OwnProcessStopGuard::new(station_drivers::RuntimeKind::Cursor),
+    acp_guard: station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Cursor),
+    agy_tracker: station_drivers::AgyStateTracker::new("", None),
+    claude_turn: parse_claude::Turn::new(),
+    codex_live: parse_codex::Live::new(),
+    cursor_live: default_cursor_live(),
+    dsh_live: default_dsh_live(),
+    pi_live: default_pi_live(),
+    pi_last_error: None,
+    pi_last_usage: None,
+    mcp_config_json: None,
+    codex_thread_params_json: None,
+    setup_json: Some("{}"),
+    opening_meta_json: None,
+    bridge_prompt_acked: true,
+    inflight_steers: Map::new(),
+    open_resumed_id: None,
+    cwd: "/tmp",
+    rx_chunks: [],
+    rx_total_bytes: 0,
+    out_line_buf: Bytes::new(0),
+    err_line_buf: Bytes::new(0),
+    acked_out: 0L,
+    acked_err: 0L,
+    out_at: -1L,
+    err_at: -1L,
+    prompt_seq: 0,
+    kill_escalate_at: None,
+    detached_for_handover: false,
+    close_after_write: false,
+    attached: true,
+    write_inflight: false,
+    write_inflight_bytes: 0,
+    write_inflight_commit: WriteCommitMeta::empty(),
+    write_inflight_prompt_commit: None,
+    write_queue: [],
+    write_queue_commits: [],
+    write_queue_prompt_commit: None,
+    write_queue_bytes: 0,
+    codex_active_turn_id: None,
+    dropping_oversized_out_line: false,
+    stopping: false,
+    spawn_proc_exited: false,
+    runner_exited: false,
+    identity_verified: true,
+    adopted_passive_only: false,
+    prompt_write_pending: false,
+    pending_end_turn: None,
+    adopted_db_out: 0L,
+    last_oauth_token: None,
+  }
+  mgr.sessions.set("chat:b2b-stop", sess)
+  mgr.by_conn_id.set(77, "chat:b2b-stop")
+  // Before 120s deadline: no timeout
+  b2b_m_true(check_bridge_opening_timeout(sess, 120999L) is None, "no timeout before 120s")
+  // At 120s deadline: returns TS-aligned Cursor timeout message
+  match check_bridge_opening_timeout(sess, 121000L) {
+    Some(msg) => b2b_m_true(msg.contains("Cursor's SDK"), "120s timeout message matches TS")
+    None => b2b_m_fail("expected timeout at 120s deadline")
+  }
+  // Stopping during BridgeOpening immediately sends SIGTERM, aborts, clears pending prompt/steers, and drains
+  let sent_signals : Array[(Int64, String)] = []
+  let stopped = abort_bridge_opening_with(
+    mgr,
+    "chat:b2b-stop",
+    sess,
+    2000L,
+    fn(sock_id : Int64, frame : String) -> Unit { sent_signals.push((sock_id, frame)) },
+  )
+  b2b_m_eq_bool(stopped, true, "stop during BridgeOpening must return true")
+  b2b_m_eq_bool(sess.stopping, true, "sess.stopping set")
+  b2b_m_eq_bool(sess.stop_guard.busy, true, "stop_guard.busy set for exit->aborted")
+  b2b_m_eq_bool(sess.stop_guard.aborting, true, "stop_guard.aborting set")
+  b2b_m_true(sess.pending_prompt is None, "pending_prompt cleared on stop")
+  b2b_m_true(sess.pending_steers.length() == 0, "pending_steers cleared on stop")
+  b2b_m_true(sent_signals.length() == 1 && sent_signals[0].0 == 55L && sent_signals[0].1.contains("\"TERM\""), "SIGTERM sent to runner")
+  b2b_m_true(mgr.draining.get(77) is Some(_), "moved to draining on stop")
 }

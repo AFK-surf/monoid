@@ -106,6 +106,8 @@ fn make_b2b_opts(runtime : RuntimeKind, home : String) -> OpenOptions {
     has_path: base.has_path,
     next_uuid: base.next_uuid,
     hermes_header_line: None,
+    model_context: None,
+    model_output: None,
   }
 }
 
@@ -358,4 +360,73 @@ test "b2b: failure and outcome classifiers for cursor, dsh, and pi" {
     TurnOutcome::Aborted => ()
     _ => b2b_fail("pi aborted should take precedence")
   }
+}
+
+test "b2b r2: dsh/pi contextWindow & maxTokens, non-session open errors, and open timeout messages" {
+  // P1-4: DSH & Pi populate contextWindow and maxTokens from OpenOptions model_context/model_output
+  let base_dsh = make_b2b_opts(RuntimeKind::Dsh, "/data/homes/p5")
+  let prof_pi_route = Profile::{
+    ..base_dsh.profile,
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("openrouter"),
+    access_key: "or-key",
+  }
+  let opts_dsh = OpenOptions::{
+    ..base_dsh,
+    profile: prof_pi_route,
+    model: Some("claude-opus-5-5"),
+    model_context: Some(1000000),
+    model_output: Some(64000),
+  }
+  let spec_dsh = match build_dsh_launch(opts_dsh) {
+    Ok(s) => s
+    Err(e) => {
+      b2b_fail("dsh launch failed: " + e)
+      panic("unreachable")
+    }
+  }
+  let yaml_dsh = match spec_dsh.patch_yaml {
+    Some(y) => y
+    None => ""
+  }
+  b2b_true(str_contains(yaml_dsh, "\"contextWindow\":1000000"), "dsh contextWindow")
+  b2b_true(str_contains(yaml_dsh, "\"maxTokens\":64000"), "dsh maxTokens")
+
+  let base_pi = make_b2b_opts(RuntimeKind::Pi, "/data/homes/p6")
+  let opts_pi = OpenOptions::{
+    ..base_pi,
+    profile: prof_pi_route,
+    model: Some("claude-opus-5-5"),
+    model_context: Some(200000),
+    model_output: Some(32000),
+  }
+  let spec_pi = match build_pi_launch(opts_pi) {
+    Ok(s) => s
+    Err(e) => {
+      b2b_fail("pi launch failed: " + e)
+      panic("unreachable")
+    }
+  }
+  let setup_pi = match spec_pi.setup_json {
+    Some(s) => s
+    None => ""
+  }
+  b2b_true(str_contains(setup_pi, "\"contextWindow\":200000"), "pi contextWindow")
+  b2b_true(str_contains(setup_pi, "\"maxTokens\":32000"), "pi maxTokens")
+
+  // P0-2: is_non_session_open_error distinguishes infra/auth errors from session/resume mismatches
+  b2b_eq_bool(is_non_session_open_error("auth: 401 unauthorized"), true, "auth is non-session")
+  b2b_eq_bool(is_non_session_open_error("network: ECONNRESET"), true, "network is non-session")
+  b2b_eq_bool(is_non_session_open_error("rate_limit: 429 too many requests"), true, "rate_limit is non-session")
+  b2b_eq_bool(is_non_session_open_error("overloaded: 529 overloaded"), true, "overloaded is non-session")
+  b2b_eq_bool(is_non_session_open_error("other: dsh could not mount station tools: ECONNREFUSED"), true, "tools mount is non-session")
+  b2b_eq_bool(is_non_session_open_error("Cursor's SDK did not open the agent in time"), true, "open timeout is non-session")
+  b2b_eq_bool(is_non_session_open_error("no Cursor session old-123"), false, "missing session is session error")
+  b2b_eq_bool(is_non_session_open_error("other: resumed on deepseek-official/v3, not stillfail/claude"), false, "model mismatch is session error")
+
+  // P0-1: bridge_open_timeout_message aligned with TS
+  b2b_true(str_contains(bridge_open_timeout_message(RuntimeKind::Cursor), "Cursor's SDK"), "cursor timeout msg")
+  b2b_true(str_contains(bridge_open_timeout_message(RuntimeKind::Copilot), "Copilot's SDK"), "copilot timeout msg")
+  b2b_true(str_contains(bridge_open_timeout_message(RuntimeKind::Dsh), "dsh did not open"), "dsh timeout msg")
+  b2b_true(str_contains(bridge_open_timeout_message(RuntimeKind::Pi), "Pi did not answer"), "pi timeout msg")
 }

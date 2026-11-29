@@ -448,3 +448,55 @@ pub fn pi_outcome_from_settled(aborted : Bool, error_opt : Option[String]) -> Tu
     None => TurnOutcome::Completed
   }
 }
+
+/// Bridge/RPC open handshake deadline (`own-process.ts` `ANSWER_MS = 120_000`).
+pub let BRIDGE_OPEN_TIMEOUT_MS : Int64 = 120000L
+
+/// TS-aligned timeout message when a bridge/RPC runtime does not answer `open`/`get_state` in time.
+pub fn bridge_open_timeout_message(kind : RuntimeKind) -> String {
+  match kind {
+    RuntimeKind::Cursor => "Cursor's SDK did not open the agent in time"
+    RuntimeKind::Copilot => "Copilot's SDK did not open the session in time"
+    RuntimeKind::Dsh => "dsh did not open the session (its driver plugin did not load, or the station's tools never answered its MCP client?)"
+    RuntimeKind::Pi => "Pi did not answer (it could not start, or it is older than 1.0?)"
+    _ => "runtime did not open the session in time"
+  }
+}
+
+/// 1:1 aligned with `station/src/sessions/actor.ts` `isNonSessionOpenError`:
+/// Returns true when opening a session failed for a non-conversation cause (timeout,
+/// missing binary/SDK, unmounted station tools, not signed in, network/auth/refused/
+/// blocked/rate_limit/overloaded), so the persisted `runtime_session_id` MUST NOT be cleared.
+pub fn is_non_session_open_error(err_msg : String) -> Bool {
+  let lower = ascii_lower(err_msg)
+  if str_contains(lower, "timed out")
+  || str_contains(lower, "did not start within")
+  || str_contains(lower, "did not open the agent in time")
+  || str_contains(lower, "did not open the session in time")
+  || str_contains(lower, "did not open the session")
+  || str_contains(lower, "did not answer")
+  || str_contains(lower, "not installed")
+  || str_contains(lower, "not signed in")
+  || str_contains(lower, "mount station tools")
+  || str_contains(lower, "cannot borrow")
+  || str_contains(lower, "stopped while borrowing") {
+    return true
+  }
+  match failure_of(err_msg, FailureWords::empty()) {
+    FailureReason::Network
+    | FailureReason::Auth
+    | FailureReason::Refused
+    | FailureReason::Blocked
+    | FailureReason::RateLimit
+    | FailureReason::Overloaded => true
+    _ => false
+  }
+}
+
+/// System note prepended to a prompt when a broken runtime session could not be resumed
+/// and the station started a fresh runtime session instead (`actor.ts:580`).
+pub fn resume_lost_notice(session_key : String) -> String {
+  "[system notice] The previous runtime session for " +
+  session_key +
+  " could not be resumed, so a fresh session was started. Read recent chat history with chat_history if needed."
+}

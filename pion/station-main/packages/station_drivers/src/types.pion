@@ -277,6 +277,8 @@ pub struct OpenOptions {
   pub has_path : (String) -> Bool
   pub next_uuid : () -> String
   pub hermes_header_line : Option[String]
+  pub model_context : Option[Int]
+  pub model_output : Option[Int]
 }
 
 /// Format 16 bytes as an RFC 4122 UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).
@@ -380,6 +382,8 @@ pub fn OpenOptions::new(
     has_path: has_path,
     next_uuid: next_uuid,
     hermes_header_line: None,
+    model_context: None,
+    model_output: None,
   }
 }
 

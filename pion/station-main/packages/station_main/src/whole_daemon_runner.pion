@@ -1024,6 +1024,8 @@ pub enum ParsedAgentEvent {
   CodexCompactError(String, String)
   ClaudeOAuthRefresh(String)
   BridgeSessionOpened(String)
+  BridgePromptAck(String)
+  BridgeSteerResult(String, Bool)
   PiExtensionUiRequest(base_codec::Json, Bool)
   PiAssistantMessageEnd(Option[String], Bool, Option[ParsedUsage])
   PiSettled(Bool)
@@ -1907,7 +1909,7 @@ enum LiveRunnerPhase {
   AcpOpening(station_drivers::RunnerInfo, Int64)
   CodexInit(station_drivers::RunnerInfo, Int64)
   CodexOpening(station_drivers::RunnerInfo, Int64)
-  BridgeOpening(station_drivers::RunnerInfo, Int64)
+  BridgeOpening(station_drivers::RunnerInfo, Int64, Int64)
   Ready(station_drivers::RunnerInfo, Int64)
   Stopping(station_drivers::RunnerInfo, Int64, Int64, Bool)
   /// Child already exited and `{"op":"done"}` has been queued/sent; waiting for `LIVE_RUNNER_TOK_UNIX_WRITE`
@@ -2053,6 +2055,9 @@ struct LiveRunnerSession {
   codex_thread_params_json : Option[String]
   setup_json : Option[String]
   opening_meta_json : Option[String]
+  mut bridge_prompt_acked : Bool
+  inflight_steers : Map[String, (String, Option[WriteCommitMeta])]
+  mut open_resumed_id : Option[String]
   cwd : String
   mut rx_chunks : Array[Bytes]
   mut rx_total_bytes : Int
@@ -3310,7 +3315,7 @@ fn live_runner_sock_of(phase : LiveRunnerPhase) -> Int64 {
     | LiveRunnerPhase::AcpOpening(_, s)
     | LiveRunnerPhase::CodexInit(_, s)
     | LiveRunnerPhase::CodexOpening(_, s)
-    | LiveRunnerPhase::BridgeOpening(_, s)
+    | LiveRunnerPhase::BridgeOpening(_, s, _)
     | LiveRunnerPhase::Ready(_, s)
     | LiveRunnerPhase::Stopping(_, s, _, _)
     | LiveRunnerPhase::ClosingDone(_, s, _, _) => s
@@ -3325,7 +3330,7 @@ fn live_runner_info_of(phase : LiveRunnerPhase) -> Option[station_drivers::Runne
     | LiveRunnerPhase::AcpOpening(info, _)
     | LiveRunnerPhase::CodexInit(info, _)
     | LiveRunnerPhase::CodexOpening(info, _)
-    | LiveRunnerPhase::BridgeOpening(info, _)
+    | LiveRunnerPhase::BridgeOpening(info, _, _)
     | LiveRunnerPhase::Ready(info, _)
     | LiveRunnerPhase::Stopping(info, _, _, _) => Some(info)
     LiveRunnerPhase::ClosingDone(info_opt, _, _, _) => info_opt
@@ -5182,6 +5187,9 @@ fn live_runner_flush_ready(
       sess.prompt_write_pending = true
       sess.adopted_passive_only = false
       sess.prompt_seq = next_seq
+      if is_cursor_like_runtime(sess.runtime_kind) {
+        sess.bridge_prompt_acked = false
+      }
       if sess.is_acp {
         let _ = sess.acp_guard.on_prompt(now_ms)
       } else {
@@ -5198,6 +5206,11 @@ fn live_runner_flush_ready(
         None => break
       }
     }
+    // P1-1: For Cursor/Copilot, wait until the in-flight `prompt:` request has been acked
+    // before sending queued steers, so steers queued during `BridgeOpening` never get rejected.
+    if is_cursor_like_runtime(sess.runtime_kind) && !sess.bridge_prompt_acked {
+      break
+    }
     let first = sess.pending_steers[0]
     let steer_commit : Option[WriteCommitMeta] = if sess.pending_steer_metas.length() > 0 {
       Some(sess.pending_steer_metas[0])
@@ -5210,6 +5223,9 @@ fn live_runner_flush_ready(
       return false
     }
     sess.prompt_seq = next_seq
+    if is_cursor_like_runtime(sess.runtime_kind) {
+      sess.inflight_steers.set("steer:" + next_seq.to_string(), (first, steer_commit))
+    }
     let rest : Array[String] = []
     for i in 1..<sess.pending_steers.length() {
       rest.push(sess.pending_steers[i])
@@ -5617,14 +5633,33 @@ fn live_runner_handle_agent_line(
             live_runner_record_runtime_session_id(core, sess.session_key, sess.runtime_str, sid, wall_ms)
           }
           ParsedAgentEvent::BridgeSessionOpened(sid) => {
-            if sid.length() > 0 {
+            if sid.length() > 0 && !is_pi_runtime(sess.runtime_kind) {
               sess.runtime_session_id = Some(sid)
               live_runner_record_runtime_session_id(core, sess.session_key, sess.runtime_str, sid, wall_ms)
             }
             match sess.phase {
-              LiveRunnerPhase::BridgeOpening(info, sock_id) => {
+              LiveRunnerPhase::BridgeOpening(info, sock_id, _) => {
                 sess.phase = LiveRunnerPhase::Ready(info, sock_id)
-                let _ = live_runner_flush_ready(mgr, ctx, core, ctx.cfg_raw, sess, sock_id, now_ms)
+                if !live_runner_flush_ready(mgr, ctx, core, ctx.cfg_raw, sess, sock_id, now_ms) {
+                  if !sess.stopping {
+                    live_runner_close_sock(ctx, sess.conn_id, sock_id)
+                    sess.phase = LiveRunnerPhase::Exited
+                  }
+                  let reason = if sess.stopping { "refused: live policy revoked or drifted before compact" } else { "runner write queue overflow" }
+                  let _ = live_runner_finish_compaction(
+                    mgr,
+                    ctx,
+                    core,
+                    Some(sess),
+                    sess.session_key,
+                    sess.ws,
+                    sess.runtime_str,
+                    false,
+                    Some(reason),
+                    now_ms,
+                    wall_ms,
+                  )
+                }
               }
               _ => ()
             }
@@ -5661,9 +5696,9 @@ fn live_runner_handle_agent_line(
       live_runner_handle_claude_oauth_refresh(mgr, ctx, core, sess, req_id)
     }
     ParsedAgentEvent::BridgeSessionOpened(raw_sid) => {
-      let sid = if raw_sid.length() > 0 {
-        raw_sid
-      } else if is_pi_runtime(sess.runtime_kind) {
+      // P0-3: For Pi, ALWAYS use the station-generated sessionId (`opening_meta_json.sessionId`)
+      // that matches `--session <home>/pi/sessions/<id>.jsonl`; never overwrite with `get_state.data.sessionId`.
+      let sid = if is_pi_runtime(sess.runtime_kind) {
         match extract_pi_opening_session_id(sess.opening_meta_json) {
           Some(psid) => psid
           None => match sess.runtime_session_id {
@@ -5672,14 +5707,15 @@ fn live_runner_handle_agent_line(
           }
         }
       } else {
-        ""
+        raw_sid
       }
       if sid.length() > 0 {
         sess.runtime_session_id = Some(sid)
         live_runner_record_runtime_session_id(core, sess.session_key, sess.runtime_str, sid, wall_ms)
       }
+      sess.open_resumed_id = None
       match sess.phase {
-        LiveRunnerPhase::BridgeOpening(info, sock_id) => {
+        LiveRunnerPhase::BridgeOpening(info, sock_id, _) => {
           sess.phase = LiveRunnerPhase::Ready(info, sock_id)
           if !live_runner_flush_ready(mgr, ctx, core, ctx.cfg_raw, sess, sock_id, now_ms) {
             if !sess.stopping {
@@ -5693,6 +5729,35 @@ fn live_runner_handle_agent_line(
           }
         }
         _ => ()
+      }
+    }
+    ParsedAgentEvent::BridgePromptAck(_) => {
+      sess.bridge_prompt_acked = true
+      match sess.phase {
+        LiveRunnerPhase::Ready(_, sock_id) => {
+          if sess.pending_steers.length() > 0 {
+            let _ = live_runner_flush_ready(mgr, ctx, core, ctx.cfg_raw, sess, sock_id, now_ms)
+          }
+        }
+        _ => ()
+      }
+    }
+    ParsedAgentEvent::BridgeSteerResult(req_id, delivered) => {
+      match sess.inflight_steers.get(req_id) {
+        Some((steer_text, commit_opt)) => {
+          sess.inflight_steers.remove(req_id)
+          if !delivered {
+            let wmeta = match commit_opt {
+              Some(cm) => station_sessions::WorkDeliveryMeta::{
+                handed: cm.handed,
+                carried_id: if cm.carried_ids.length() > 0 { Some(cm.carried_ids[0]) } else { None },
+              }
+              None => station_sessions::WorkDeliveryMeta::empty()
+            }
+            actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(steer_text), wmeta)
+          }
+        }
+        None => ()
       }
     }
     ParsedAgentEvent::PiExtensionUiRequest(raw_id, is_dialog) => {
@@ -5859,6 +5924,8 @@ fn live_runner_handle_agent_line(
       }
     }
     ParsedAgentEvent::TurnCompleted(sid_opt, usage_opt) => {
+      sess.bridge_prompt_acked = true
+      sess.inflight_steers.clear()
       match sid_opt {
         Some(sid) => {
           sess.runtime_session_id = Some(sid)
@@ -5910,12 +5977,14 @@ fn live_runner_handle_agent_line(
       }
     }
     ParsedAgentEvent::TurnFailed(msg, usage_opt) => {
+      sess.bridge_prompt_acked = true
+      sess.inflight_steers.clear()
       match usage_opt {
         Some(u) => live_runner_record_usage(core, sess, u, wall_ms)
         None => ()
       }
       let open_failed = match sess.phase {
-        LiveRunnerPhase::BridgeOpening(_, _) => true
+        LiveRunnerPhase::BridgeOpening(_, _, _) => true
         _ => false
       }
       if in_compaction {
@@ -5932,6 +6001,34 @@ fn live_runner_handle_agent_line(
           now_ms,
           wall_ms,
         )
+      } else if open_failed && should_fallback_resume_open(sess.open_resumed_id, msg) {
+        // P0-2 (`actor.ts:516-528`): Resume failed for a session/model/effort mismatch (not network/auth/etc.):
+        // clear persisted runtime_session_id, reclaim broken runner, and re-enqueue prompt with resumeLost notice.
+        ctx.log("[live-runner] resume open failed (" + msg + "); falling back to fresh session for " + sess.session_key)
+        clear_persisted_runtime_session_id(core, sess.session_key)
+        sess.open_resumed_id = None
+        sess.runtime_session_id = None
+        let unsent_opt = sess.pending_prompt
+        let unsent_meta_opt = sess.pending_prompt_meta
+        sess.pending_prompt = None
+        sess.pending_prompt_meta = None
+        mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms)
+        match unsent_opt {
+          Some(unsent_text) => {
+            let fresh_text = station_drivers::resume_lost_notice(sess.session_key) + "\n\n" + unsent_text
+            let wmeta = match unsent_meta_opt {
+              Some(cm) => station_sessions::WorkDeliveryMeta::{
+                handed: cm.handed,
+                carried_id: if cm.carried_ids.length() > 0 { Some(cm.carried_ids[0]) } else { None },
+              }
+              None => station_sessions::WorkDeliveryMeta::empty()
+            }
+            actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(fresh_text), wmeta)
+          }
+          None => ()
+        }
+        live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some("resume_lost: " + msg), now_ms, wall_ms)
+        return
       } else if is_cursor_like_runtime(sess.runtime_kind) && sess.stop_guard.aborting && !open_failed {
         live_runner_settle_inflight_turn_prompt(mgr, ctx, core, sess, wall_ms)
         live_runner_finish_turn(mgr, ctx, core, sess, "aborted", None, now_ms, wall_ms)
@@ -5944,6 +6041,8 @@ fn live_runner_handle_agent_line(
       }
     }
     ParsedAgentEvent::TurnAborted => {
+      sess.bridge_prompt_acked = true
+      sess.inflight_steers.clear()
       if in_compaction {
         let _ = live_runner_finish_compaction(
           mgr,
@@ -6681,15 +6780,18 @@ pub fn LiveRunnerManager::adopt_live_runner_outcome(
     agy_tracker: station_drivers::AgyStateTracker::new("", None),
     claude_turn: parse_claude::Turn::new(),
     codex_live: parse_codex::Live::new(),
-    cursor_live: parse_cursor::Session::new(parse_cursor::Turn::{ busy: false, aborting: false }, parse_cursor::Live::new()),
-    dsh_live: parse_dsh::Session::new(parse_dsh::Turn::{ busy: false, prompted: false, aborting: false }, parse_dsh::Live::new()),
-    pi_live: parse_pi::Session::new(parse_pi::Turn::new(), parse_pi::Live::new()),
+    cursor_live: default_cursor_live(),
+    dsh_live: default_dsh_live(),
+    pi_live: default_pi_live(),
     pi_last_error: None,
     pi_last_usage: None,
     mcp_config_json: None,
     codex_thread_params_json: None,
     setup_json: None,
     opening_meta_json: None,
+    bridge_prompt_acked: true,
+    inflight_steers: Map::new(),
+    open_resumed_id: None,
     cwd: eff_cwd,
     rx_chunks: [],
     rx_total_bytes: 0,
@@ -6990,7 +7092,7 @@ pub fn LiveRunnerManager::pump(
                   | LiveRunnerPhase::AcpOpening(_, _)
                   | LiveRunnerPhase::CodexInit(_, _)
                   | LiveRunnerPhase::CodexOpening(_, _)
-                  | LiveRunnerPhase::BridgeOpening(_, _) => {
+                  | LiveRunnerPhase::BridgeOpening(_, _, _) => {
                     sess.pending_steers.push(wrapped_steer)
                     sess.pending_steer_metas.push(steer_commit)
                   }
@@ -7363,7 +7465,7 @@ fn LiveRunnerManager::dispatch_prompt(
             | LiveRunnerPhase::AcpOpening(_, _)
             | LiveRunnerPhase::CodexInit(_, _)
             | LiveRunnerPhase::CodexOpening(_, _)
-            | LiveRunnerPhase::BridgeOpening(_, _) => {
+            | LiveRunnerPhase::BridgeOpening(_, _, _) => {
               match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
                 Err(e) => {
                   fail_before_spawn(e)
@@ -7566,13 +7668,18 @@ fn LiveRunnerManager::dispatch_prompt(
     }
   }
   let spawn_runner = fn(external_token : Option[String]) -> Unit {
-    let spec = match core.agents.build_driver_launch_spec(
+    let mut eff_resume = rt_sid_opt
+    let mut eff_prompt = final_prompt
+    let skills_dir_opt : Option[String] = Some(nodepath::join(ctx.sep, [ctx.data, "agent", "skills"]))
+    let warn_prep = fn(w : String) -> Unit { ctx.log("[live-runner] " + w) }
+    let mut spec = match core.agents.build_driver_launch_spec(
       session_key,
       rt_kind,
       profile,
       cwd,
       instructions=instr,
-      resume=rt_sid_opt,
+      skills=skills_dir_opt,
+      resume=eff_resume,
       model=row.model,
       effort=row.effort,
       external_token=external_token,
@@ -7584,11 +7691,43 @@ fn LiveRunnerManager::dispatch_prompt(
       }
     }
 
-    match prepare_bridge_runtime_files(rt_kind, profile, session_key, rt_sid_opt, instr, spec, ctx.sep) {
+    match prepare_bridge_runtime_files(rt_kind, profile, session_key, eff_resume, instr, skills_dir_opt, spec, ctx.sep, warn_prep) {
       Ok(_) => ()
       Err(e) => {
-        fail_before_spawn("prepare_bridge_runtime_files failed: " + e)
-        return
+        if should_fallback_resume_open(eff_resume, e) {
+          ctx.log("[live-runner] resume prepare failed (" + e + "); falling back to fresh session for " + session_key)
+          clear_persisted_runtime_session_id(core, session_key)
+          eff_resume = None
+          eff_prompt = station_drivers::resume_lost_notice(session_key) + "\n\n" + eff_prompt
+          spec = match core.agents.build_driver_launch_spec(
+            session_key,
+            rt_kind,
+            profile,
+            cwd,
+            instructions=instr,
+            skills=skills_dir_opt,
+            resume=None,
+            model=row.model,
+            effort=row.effort,
+            external_token=external_token,
+          ) {
+            Ok(s) => s
+            Err(e2) => {
+              fail_before_spawn("build_driver_launch_spec failed after resume fallback: " + e2)
+              return
+            }
+          }
+          match prepare_bridge_runtime_files(rt_kind, profile, session_key, None, instr, skills_dir_opt, spec, ctx.sep, warn_prep) {
+            Ok(_) => ()
+            Err(e2) => {
+              fail_before_spawn("prepare_bridge_runtime_files failed after resume fallback: " + e2)
+              return
+            }
+          }
+        } else {
+          fail_before_spawn("prepare_bridge_runtime_files failed: " + e)
+          return
+        }
       }
     }
 
@@ -7607,6 +7746,11 @@ fn LiveRunnerManager::dispatch_prompt(
         Some(t) => t
         None => row.token
       }
+      let drv_assets = station_whole::resolve_driver_assets_dir(
+        core.agents.config.assets_dir,
+        fn(p : String) -> Bool { station_sys::lstat_raw(p).is_some() },
+        sep=ctx.sep,
+      )
       let copts = station_whole::os_open_options(
         session_key,
         profile,
@@ -7614,10 +7758,10 @@ fn LiveRunnerManager::dispatch_prompt(
         mcp_url,
         tok,
         core.agents.config.data_dir,
-        core.agents.config.assets_dir,
+        drv_assets,
         core.agents.config.runner_bin,
         instructions=instr,
-        resume=rt_sid_opt,
+        resume=eff_resume,
         model=row.model,
         effort=row.effort,
         external_token=external_token,
@@ -7694,11 +7838,11 @@ fn LiveRunnerManager::dispatch_prompt(
           adopted_instance_id: None,
           adopted_db_initialized: false,
           phase: LiveRunnerPhase::Spawning(ev_id, child, Bytes::new(0), Bytes::new(0), deadline),
-          pending_prompt: Some(final_prompt),
+          pending_prompt: Some(eff_prompt),
           pending_prompt_meta: Some(WriteCommitMeta::from_delivery_meta(delivery_meta)),
           pending_steers: [],
           pending_steer_metas: [],
-          runtime_session_id: rt_sid_opt,
+          runtime_session_id: eff_resume,
           current_turn_id: Some(turn_id),
           turn_started_at: wall_ms,
           turn_start_out_offset: 0L,
@@ -7709,15 +7853,18 @@ fn LiveRunnerManager::dispatch_prompt(
           agy_tracker: station_drivers::AgyStateTracker::new("", None),
           claude_turn: parse_claude::Turn::new(),
           codex_live: parse_codex::Live::new(),
-          cursor_live: parse_cursor::Session::new(parse_cursor::Turn::{ busy: false, aborting: false }, parse_cursor::Live::new()),
-          dsh_live: parse_dsh::Session::new(parse_dsh::Turn::{ busy: false, prompted: false, aborting: false }, parse_dsh::Live::new()),
-          pi_live: parse_pi::Session::new(parse_pi::Turn::new(), parse_pi::Live::new()),
+          cursor_live: default_cursor_live(),
+          dsh_live: default_dsh_live(),
+          pi_live: default_pi_live(),
           pi_last_error: None,
           pi_last_usage: None,
           mcp_config_json: spec.mcp_config_json,
           codex_thread_params_json: codex_params_opt,
           setup_json: spec.setup_json,
           opening_meta_json: spec.opening_meta_json,
+          bridge_prompt_acked: true,
+          inflight_steers: Map::new(),
+          open_resumed_id: eff_resume,
           cwd: cwd,
           rx_chunks: [],
           rx_total_bytes: 0,
@@ -8545,7 +8692,7 @@ pub fn LiveRunnerManager::handle_role_done(
                       } else if sess.is_codex {
                         live_runner_start_codex_init(ctx, sess, info, s)
                       } else if is_bridge_runtime(sess.runtime_kind) {
-                        live_runner_start_bridge_open(ctx, sess, info, s)
+                        live_runner_start_bridge_open(ctx, sess, info, s, now_ms)
                       } else {
                         if !live_runner_flush_ready(self, ctx, core, ctx.cfg_raw, sess, s, now_ms) {
                           if !sess.stopping {
@@ -8725,12 +8872,24 @@ pub fn LiveRunnerManager::handle_role_done(
                 // (SQLite committed); otherwise keep socket open WITHOUT `done` so `tick()` retries
                 // commit (and sends `done` on success) and any `SIGUSR2` handover can still replay!
                 sess.runner_exited = true
+                let exited_in_bridge_open = match sess.phase {
+                  LiveRunnerPhase::BridgeOpening(_, _, _) => true
+                  _ => false
+                }
                 if sess.current_turn_id is Some(_) {
                   let (out_str, det_opt) = match outcome_opt {
                     Some(station_drivers::TurnOutcome::Aborted) => ("aborted", None)
                     Some(station_drivers::TurnOutcome::Completed) => ("completed", None)
                     Some(station_drivers::TurnOutcome::Failed(reason, msg)) => ("failed", Some(format_turn_outcome_failed(reason, msg)))
-                    None => if code_opt == Some(0) { ("completed", None) } else { ("failed", Some("exited: " + said)) }
+                    None => if sess.stopping || sess.stop_guard.aborting {
+                      ("aborted", None)
+                    } else if exited_in_bridge_open {
+                      ("failed", Some("exited: " + said + " during open"))
+                    } else if code_opt == Some(0) {
+                      ("completed", None)
+                    } else {
+                      ("failed", Some("exited: " + said))
+                    }
                   }
                   live_runner_finish_turn(self, ctx, core, sess, out_str, det_opt, now_ms, wall_ms)
                 } else {
@@ -8874,6 +9033,17 @@ pub fn LiveRunnerManager::stop_session(
     LiveRunnerPhase::Connecting(_) => {
       sess.stopping = true
       return true
+    }
+    LiveRunnerPhase::BridgeOpening(_, _, _) => {
+      return abort_bridge_opening_with(
+        self,
+        session_key,
+        sess,
+        now_ms,
+        fn(sock_id : Int64, frame : String) -> Unit {
+          let _ = live_runner_send_sess(ctx, sess, sock_id, frame)
+        },
+      )
     }
     LiveRunnerPhase::Stopping(_, _, _, _) => return true
     LiveRunnerPhase::Exited => return false
@@ -9894,7 +10064,7 @@ pub fn LiveRunnerManager::compact_session(
     Ok(s) => s
     Err(e) => return Err(station_api::ApiError::new(409, e))
   }
-  match prepare_bridge_runtime_files(rt_kind, policy.profile, session_key, Some(rsid), instr, spec, ctx.sep) {
+  match prepare_bridge_runtime_files(rt_kind, policy.profile, session_key, Some(rsid), instr, None, spec, ctx.sep, fn(w : String) -> Unit { ctx.log("[live-runner] " + w) }) {
     Ok(_) => ()
     Err(e) => return Err(station_api::ApiError::new(409, e))
   }
@@ -9973,15 +10143,18 @@ pub fn LiveRunnerManager::compact_session(
         agy_tracker: station_drivers::AgyStateTracker::new("", None),
         claude_turn: parse_claude::Turn::new(),
         codex_live: parse_codex::Live::new(),
-        cursor_live: parse_cursor::Session::new(parse_cursor::Turn::{ busy: false, aborting: false }, parse_cursor::Live::new()),
-        dsh_live: parse_dsh::Session::new(parse_dsh::Turn::{ busy: false, prompted: false, aborting: false }, parse_dsh::Live::new()),
-        pi_live: parse_pi::Session::new(parse_pi::Turn::new(), parse_pi::Live::new()),
+        cursor_live: default_cursor_live(),
+        dsh_live: default_dsh_live(),
+        pi_live: default_pi_live(),
         pi_last_error: None,
         pi_last_usage: None,
         mcp_config_json: spec.mcp_config_json,
         codex_thread_params_json: None,
         setup_json: spec.setup_json,
         opening_meta_json: spec.opening_meta_json,
+        bridge_prompt_acked: true,
+        inflight_steers: Map::new(),
+        open_resumed_id: Some(rsid),
         cwd: cwd,
         rx_chunks: [],
         rx_total_bytes: 0,
@@ -10059,7 +10232,7 @@ fn LiveRunnerManager::reclaim_session(
     | LiveRunnerPhase::AcpOpening(info, sock_id)
     | LiveRunnerPhase::CodexInit(info, sock_id)
     | LiveRunnerPhase::CodexOpening(info, sock_id)
-    | LiveRunnerPhase::BridgeOpening(info, sock_id)
+    | LiveRunnerPhase::BridgeOpening(info, sock_id, _)
     | LiveRunnerPhase::Ready(info, sock_id) => {
       // R8 P1-3: Send ONLY `signal TERM group:true` (NEVER `done` before `Exit` + durable SQLite `endTurn` commit!).
       let _ = live_runner_send_sess(ctx, sess, sock_id, station_drivers::encode_runner_signal("TERM", true))
@@ -10393,11 +10566,29 @@ pub fn LiveRunnerManager::tick(
           self.handle_draining_spawn_timeout(ctx, core, sess.conn_id, sess, ev_id, child, out_buf, err_buf, now_ms, wall_ms)
         }
       }
+      LiveRunnerPhase::BridgeOpening(_, sock_id, open_deadline) => {
+        // P0-1: Enforce 120s handshake deadline (`ANSWER_MS`) so a hung bridge open never stalls the session.
+        if open_deadline > 0L && now_ms >= open_deadline {
+          let timeout_msg = station_drivers::bridge_open_timeout_message(sess.runtime_kind)
+          ctx.log("[live-runner] bridge open timed out for " + skey + ": " + timeout_msg)
+          sess.pending_prompt = None
+          sess.pending_prompt_meta = None
+          sess.pending_steers.clear()
+          sess.pending_steer_metas.clear()
+          if sess.current_turn_id is Some(_) {
+            live_runner_finish_turn(self, ctx, core, sess, "failed", Some("other: " + timeout_msg), now_ms, wall_ms)
+          } else {
+            let _ = live_runner_finish_compaction(self, ctx, core, Some(sess), skey, sess.ws, sess.runtime_str, false, Some(timeout_msg), now_ms, wall_ms)
+          }
+          self.reclaim_session(ctx, core, skey, sess, now_ms)
+        } else {
+          let _ = sock_id
+        }
+      }
       LiveRunnerPhase::AcpInit(_, sock_id)
       | LiveRunnerPhase::AcpOpening(_, sock_id)
       | LiveRunnerPhase::CodexInit(_, sock_id)
       | LiveRunnerPhase::CodexOpening(_, sock_id)
-      | LiveRunnerPhase::BridgeOpening(_, sock_id)
       | LiveRunnerPhase::Ready(_, sock_id) => {
         let kill_why = if sess.is_acp {
           sess.acp_guard.tick(now_ms)
@@ -11225,7 +11416,7 @@ pub fn LiveRunnerManager::prepare_handover(
               | LiveRunnerPhase::AcpOpening(_, _)
               | LiveRunnerPhase::CodexInit(_, _)
               | LiveRunnerPhase::CodexOpening(_, _)
-              | LiveRunnerPhase::BridgeOpening(_, _) => true
+              | LiveRunnerPhase::BridgeOpening(_, _, _) => true
               _ => sess.pending_prompt is Some(_) || sess.prompt_write_pending
             }
             if pre_delivery {
@@ -11629,7 +11820,7 @@ pub fn LiveRunnerManager::stop_all_on_shutdown_with(
       | LiveRunnerPhase::AcpOpening(info, _)
       | LiveRunnerPhase::CodexInit(info, _)
       | LiveRunnerPhase::CodexOpening(info, _)
-      | LiveRunnerPhase::BridgeOpening(info, _)
+      | LiveRunnerPhase::BridgeOpening(info, _, _)
       | LiveRunnerPhase::Ready(info, _)
       | LiveRunnerPhase::Stopping(info, _, _, _) => {
         let iid = station_whole::WholeAgents::runner_instance_id(info.id, info.runner_pid, info.started_at)

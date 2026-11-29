@@ -299,6 +299,19 @@ test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu
     resolve_assets_dir(None, "/var/data", fn(_) { false }) == "/var/data/assets",
     "no-app fallback resolves to <data>/assets",
   )
+  // P1-3: resolve_driver_assets_dir decouples dev checkout bridge dir (<app>/station/assets/agents)
+  // from skills dir (<app>/station/assets) while keeping release bundle (<app>/station) unchanged.
+  wa3_assert(
+    resolve_driver_assets_dir("/opt/stillfail/station", fn(_) { false }) == "/opt/stillfail/station",
+    "release bundle keeps <app>/station for bridges",
+  )
+  wa3_assert(
+    resolve_driver_assets_dir(
+      "/repo/monoid/station/assets",
+      fn(p) { p == "/repo/monoid/station/assets/agents" },
+    ) == "/repo/monoid/station/assets/agents",
+    "dev checkout resolves bridges to <app>/station/assets/agents",
+  )
 
   // Cross-station link scope parsing & `other_station_arg`.
   wa3_assert(
