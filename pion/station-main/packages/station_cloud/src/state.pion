@@ -1467,6 +1467,28 @@ pub fn CloudStore::chain(self : CloudStore, ws : Option[String] = None) -> Optio
   }
 }
 
+/// The most recent turned-off workspace lock log kept on disk (`<lock>.off`), when no active
+/// lock is pinned for `ws` (1:1 with `Cloud.lockOff` in `station/src/cloud/state.ts`).
+pub fn CloudStore::lock_off(self : CloudStore, ws : Option[String] = None) -> Option[Kept] {
+  if self.lock_of(ws) is Some(_) {
+    return None
+  }
+  let path = if self.is_home(ws) {
+    lock_path(self.data, sep=self.sep)
+  } else {
+    match ws {
+      Some(w) => joined_lock_path(self.data, w, sep=self.sep)
+      None => lock_path(self.data, sep=self.sep)
+    }
+  }
+  let off = read_off(path, self.fs)
+  if off.genesis.length() == 0 {
+    return None
+  }
+  let last_g = off.genesis[off.genesis.length() - 1]
+  off.logs.get(last_g)
+}
+
 pub fn CloudStore::id_of(self : CloudStore, ws : Option[String]) -> String {
   if self.is_home(ws) {
     match self.state {

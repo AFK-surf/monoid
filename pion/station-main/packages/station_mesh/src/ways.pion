@@ -407,6 +407,32 @@ pub fn WaysStore::record(self : WaysStore, ws : String) -> Option[WaysRecord] {
   self.kept.get(ws)
 }
 
+pub fn WaysStore::all_records(self : WaysStore) -> Array[(String, WaysRecord)] {
+  let out : Array[(String, WaysRecord)] = []
+  let keys = self.kept.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.kept.get(k) {
+      Some(r) => out.push((k, r))
+      None => ()
+    }
+  }
+  out
+}
+
+pub fn WaysStore::to_json(self : WaysStore) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  let keys = self.kept.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.kept.get(k) {
+      Some(r) => fields.push((k, ways_record_to_json(r)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
 pub fn WaysStore::view(self : WaysStore, ws : String) -> WaysRecord {
   match self.kept.get(ws) {
     Some(r) => r

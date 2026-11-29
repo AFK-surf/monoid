@@ -1089,12 +1089,14 @@ pub struct DaemonCtx {
   pub mut cfg_raw : base_codec::Json
   pub cloud : station_cloud::CloudStore
   pub station_key : station_cloud::StationKey
+  pub ways_store : station_mesh::WaysStore
   pub control : station_ops::LauncherChannel
   pub edge_hub : station_whole::EdgeMuxHub
   pub mux_door : builders_core::ShellMux
   pub mux_role : builders_core::ShellMux
   slot_role : MuxSlot
   log_fn : (String) -> Unit
+  persist_ways_fn : () -> Unit
   has_predecessor_fn : () -> Bool
   is_stopping_fn : () -> Bool
   is_handover_shutdown_fn : () -> Bool
@@ -1132,6 +1134,10 @@ pub struct DaemonCtx {
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
   (self.log_fn)(msg)
+}
+
+pub fn DaemonCtx::persist_ways(self : DaemonCtx) -> Unit {
+  (self.persist_ways_fn)()
 }
 
 pub fn DaemonCtx::sync_rescue_trust_now(self : DaemonCtx) -> Unit {
@@ -2936,6 +2942,19 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     )
   }
 
+  let mut ways_write_seq = 0
+  let persist_ways_impl = fn() -> Unit {
+    ways_write_seq = ways_write_seq + 1
+    let ways_path = nodepath::join(sep, [data, "mesh", "ways.json"])
+    let body = base_codec::json_stringify(ways_store.to_json())
+    match station_ops::write_private(ops_fs, ways_path, body.to_bytes(), self_pid, ways_write_seq, sep=sep) {
+      Ok(_) => ()
+      Err(e) => log("ways.json not written: " + station_ops::fs_err_msg(e))
+    }
+    sync_mesh_relays()
+    schedule_rescue_trust_sync()
+  }
+
   let ctx = DaemonCtx::{
     role_name: hooks.role_name,
     station_version: station_version,
@@ -2950,12 +2969,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     cfg_raw: cfg_raw,
     cloud: cloud,
     station_key: station_key,
+    ways_store: ways_store,
     control: control,
     edge_hub: edge_hub,
     mux_door: mux_door,
     mux_role: mux_role,
     slot_role: slot_role,
     log_fn: log,
+    persist_ways_fn: persist_ways_impl,
     has_predecessor_fn: fn() -> Bool { has_predecessor },
     is_stopping_fn: fn() -> Bool { stopping },
     is_handover_shutdown_fn: fn() -> Bool { handover_stopping },

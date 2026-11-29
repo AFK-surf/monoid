@@ -2403,6 +2403,8 @@ struct WholeRuntimeState {
   mut continuation_next_tick_ms : Int64
   mut next_durable_op_id : Int64
   bg_sids : BgSidAllocator
+  station_marks : station_mesh::StationMarksStore
+  mut marks_write_seq : Int
 }
 
 fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
@@ -4448,6 +4450,204 @@ fn read_threads_wanted() -> Int {
   }
   let n = cpus - 2
   if n < 2 { 2 } else if n > 4 { 4 } else { n }
+}
+
+fn mesh_directory_store_sql(db : sql_db::Db) -> MeshDirectoryStore {
+  MeshDirectoryStore::{
+    list_relays: fn(scope_id : String) -> Result[Array[MeshRelayRow], String] {
+      let rows = match db.all(
+        "SELECT node, issuer, generation, body, signature FROM mesh_relay_records WHERE scope = ?1 ORDER BY node LIMIT 256",
+        [base_codec::json_str(scope_id)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      let out : Array[MeshRelayRow] = []
+      for i in 0..<rows.length() {
+        let row = rows[i]
+        out.push(
+          MeshRelayRow::{
+            node: row_str_col(row, "node"),
+            issuer: row_str_col(row, "issuer"),
+            generation: row_i64_col(row, "generation"),
+            body: row_str_col(row, "body"),
+            signature: row_str_col(row, "signature"),
+          },
+        )
+      }
+      Ok(out)
+    },
+    upsert_relays: fn(
+      scope_id : String,
+      verified : Array[(station_mesh::RelayRegistration, station_mesh::SignedRelayRecord)],
+    ) -> Result[Unit, String] {
+      if verified.length() == 0 {
+        return Ok(())
+      }
+      db.tx_err(
+        fn(tx : sql_db::Db) -> Result[Unit, String] {
+          for i in 0..<verified.length() {
+            let (reg, signed) = verified[i]
+            let existing = match tx.all(
+              "SELECT issuer, generation FROM mesh_relay_records WHERE scope = ?1 AND node = ?2 LIMIT 1",
+              [base_codec::json_str(scope_id), base_codec::json_str(reg.node)],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(e.message)
+            }
+            if existing.length() > 0 {
+              if row_str_col(existing[0], "issuer") != reg.issuer {
+                return Err("relay identity already has another issuer")
+              }
+            } else {
+              let cnt_rows = match tx.all(
+                "SELECT COUNT(*) AS n FROM mesh_relay_records WHERE scope = ?1",
+                [base_codec::json_str(scope_id)],
+              ) {
+                Ok(rs) => rs
+                Err(e) => return Err(e.message)
+              }
+              let cnt = if cnt_rows.length() > 0 { row_i64_col(cnt_rows[0], "n") } else { 0L }
+              if cnt >= 256L {
+                return Err("too many relay identities in this scope")
+              }
+            }
+            let _ = match tx.run(
+              "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,?4,?5,?6) " +
+              "ON CONFLICT(scope,node) DO UPDATE SET generation=excluded.generation,body=excluded.body,signature=excluded.signature " +
+              "WHERE mesh_relay_records.issuer=excluded.issuer AND mesh_relay_records.generation<excluded.generation",
+              [
+                base_codec::json_str(scope_id),
+                base_codec::json_str(reg.node),
+                base_codec::json_str(reg.issuer),
+                base_codec::json_int64(reg.generation),
+                base_codec::json_str(signed.body),
+                base_codec::json_str(signed.signature),
+              ],
+            ) {
+              Ok(n) => n
+              Err(e) => return Err(e.message)
+            }
+          }
+          Ok(())
+        },
+        fn(e : sql_db::SqlError) -> String { e.message },
+      )
+    },
+    revoke_relay: fn(
+      scope_id : String,
+      node : String,
+      issuer : String,
+      next_gen : Int64,
+      signed : station_mesh::SignedRelayRecord,
+    ) -> Result[Unit, String] {
+      db.tx_err(
+        fn(tx : sql_db::Db) -> Result[Unit, String] {
+          let _ = match tx.run(
+            "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,?4,?5,?6) " +
+            "ON CONFLICT(scope,node) DO UPDATE SET generation=excluded.generation,body=excluded.body,signature=excluded.signature " +
+            "WHERE mesh_relay_records.issuer=excluded.issuer AND mesh_relay_records.generation<excluded.generation",
+            [
+              base_codec::json_str(scope_id),
+              base_codec::json_str(node),
+              base_codec::json_str(issuer),
+              base_codec::json_int64(next_gen),
+              base_codec::json_str(signed.body),
+              base_codec::json_str(signed.signature),
+            ],
+          ) {
+            Ok(n) => n
+            Err(e) => return Err(e.message)
+          }
+          let _ = tx.run(
+            "UPDATE mesh_relays SET generation = ?1, revoked = 1 WHERE scope = ?2 AND node = ?3 AND issuer = ?4",
+            [
+              base_codec::json_int64(next_gen),
+              base_codec::json_str(scope_id),
+              base_codec::json_str(node),
+              base_codec::json_str(issuer),
+            ],
+          )
+          Ok(())
+        },
+        fn(e : sql_db::SqlError) -> String { e.message },
+      )
+    },
+    list_announcements: fn(scope_id : String) -> Result[Array[MeshAnnouncementRow], String] {
+      let rows = match db.all(
+        "SELECT node, revision, body, signature FROM mesh_announcements WHERE scope = ?1 ORDER BY node LIMIT 256",
+        [base_codec::json_str(scope_id)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      let out : Array[MeshAnnouncementRow] = []
+      for i in 0..<rows.length() {
+        let row = rows[i]
+        out.push(
+          MeshAnnouncementRow::{
+            node: row_str_col(row, "node"),
+            revision: row_i64_col(row, "revision"),
+            body: row_str_col(row, "body"),
+            signature: row_str_col(row, "signature"),
+          },
+        )
+      }
+      Ok(out)
+    },
+    upsert_announcements: fn(
+      scope_id : String,
+      verified_anns : Array[(String, Int64, String, String)],
+    ) -> Result[Unit, String] {
+      if verified_anns.length() == 0 {
+        return Ok(())
+      }
+      db.tx_err(
+        fn(tx : sql_db::Db) -> Result[Unit, String] {
+          for i in 0..<verified_anns.length() {
+            let (node, rev, body, sig) = verified_anns[i]
+            let _ = match tx.run(
+              "INSERT INTO mesh_announcements(scope,node,revision,body,signature) VALUES(?1,?2,?3,?4,?5) " +
+              "ON CONFLICT(scope,node) DO UPDATE SET revision=excluded.revision,body=excluded.body,signature=excluded.signature " +
+              "WHERE excluded.revision>mesh_announcements.revision",
+              [
+                base_codec::json_str(scope_id),
+                base_codec::json_str(node),
+                base_codec::json_int64(rev),
+                base_codec::json_str(body),
+                base_codec::json_str(sig),
+              ],
+            ) {
+              Ok(n) => n
+              Err(e) => return Err(e.message)
+            }
+          }
+          Ok(())
+        },
+        fn(e : sql_db::SqlError) -> String { e.message },
+      )
+    },
+  }
+}
+
+fn handle_whole_peer_mesh_directory_sync(
+  db : sql_db::Db,
+  cloud : station_cloud::CloudStore,
+  station_key : station_cloud::StationKey,
+  ws : String,
+  peer : String,
+  req : base_codec::Json,
+  now_secs : Double,
+) -> Result[base_codec::Json, String] {
+  handle_whole_peer_mesh_directory_sync_with_store(
+    mesh_directory_store_sql(db),
+    cloud,
+    station_key,
+    ws,
+    peer,
+    req,
+    now_secs,
+  )
 }
 
 pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
@@ -9026,9 +9226,13 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         }
       }
       let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp), live_runners=Some(live_runners))
-      let ways_store = build_daemon_ways_store(ctx)
       let move_sched = build_daemon_move_scheduler(core)
-      wire_daemon_mcp_remote_system(ctx, core, logins, ways_store, move_sched, mcp_defer_capture, remote_outbox)
+      wire_daemon_mcp_remote_system(ctx, core, logins, ctx.ways_store, move_sched, mcp_defer_capture, remote_outbox)
+      let marks_raw_opt : Option[String] = match ctx.ops_fs.read_text(nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])) {
+        Ok(text) => Some(text)
+        Err(_) => None
+      }
+      let station_marks = station_mesh::load_station_marks_from_json(ctx.station_key.id, marks_raw_opt)
       let upkeep = AsyncUpkeepRunner::new(ctx.data, ctx.sep, core.agents.jobs.fs, now0)
       let storage_upkeep = DaemonStorageUpkeep::new(
         ctx.data,
@@ -9095,6 +9299,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         continuation_next_tick_ms: 0L,
         next_durable_op_id: 1L,
         bg_sids: BgSidAllocator::new(),
+        station_marks: station_marks,
+        marks_write_seq: 0,
       }
       core.api.hooks.resolved_update_channel = Some(fn() -> String {
         resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
@@ -9507,6 +9713,83 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             return
           }
           let now_w = host_shim::wall_ms()
+          let now_secs_sync = (now_w / 1000L).to_double()
+
+          // Peer sync routes authenticated by `station_mesh::route_incoming_peer`:
+          // `lock.*`, `ways.*`, `stationMarks.*`, and `meshScopes.*`/`meshRelays.*`.
+          match auth.route {
+            station_mesh::PeerRouteTarget::LockSync(sync_ws) => {
+              let verify_cb = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
+              match handle_whole_peer_lock_sync(ctx.cloud, verify_cb, sync_ws, auth.remote_id, req, now_secs_sync) {
+                Ok(res_j) => {
+                  let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+                  ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+                }
+                Err(msg) => {
+                  let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+                  ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+                }
+              }
+              return
+            }
+            station_mesh::PeerRouteTarget::WaysSync(sync_ws) => {
+              match handle_whole_peer_ways_sync(ctx.ways_store, fn() -> Unit { ctx.persist_ways() }, sync_ws, req) {
+                Ok(res_j) => {
+                  let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+                  ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+                }
+                Err(msg) => {
+                  let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+                  ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+                }
+              }
+              return
+            }
+            station_mesh::PeerRouteTarget::StationMarksSync(sync_ws) => {
+              let persist_marks = fn() -> Unit {
+                st.marks_write_seq = st.marks_write_seq + 1
+                let marks_path = nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])
+                let body = base_codec::json_stringify(st.station_marks.to_json())
+                match station_ops::write_private(ctx.ops_fs, marks_path, body.to_bytes(), ctx.self_pid, st.marks_write_seq, sep=ctx.sep) {
+                  Ok(_) => ()
+                  Err(e) => ctx.log("station-marks.json not written: " + station_ops::fs_err_msg(e))
+                }
+              }
+              match handle_whole_peer_station_marks_sync(st.station_marks, ctx.cloud, ctx.station_key.id, persist_marks, sync_ws, req, now_secs_sync) {
+                Ok(res_j) => {
+                  let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+                  ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+                }
+                Err(msg) => {
+                  let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+                  ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+                }
+              }
+              return
+            }
+            station_mesh::PeerRouteTarget::MeshDirectory(sync_ws) => {
+              match st.core.store.require_open() {
+                Ok(st_db) => {
+                  match handle_whole_peer_mesh_directory_sync(st_db.db, ctx.cloud, ctx.station_key, sync_ws, auth.remote_id, req, now_secs_sync) {
+                    Ok(res_j) => {
+                      let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+                      ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+                    }
+                    Err(msg) => {
+                      let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+                      ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+                    }
+                  }
+                }
+                Err(e) => {
+                  let err_b = station_mesh::encode_peer_answer_err("mesh directory unavailable: " + e, v2_bytes)
+                  ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+                }
+              }
+              return
+            }
+            _ => ()
+          }
 
           if method == "share.changed" {
             // The share protocol retains responsibility for accepting moves and updating profiles.
