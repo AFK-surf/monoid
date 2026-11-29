@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [154a1b835](https://github.com/AFK-surf/monoid/commit/154a1b835502932265c12873871d477c133daafc) fix(ui,mbui): accelerate content_lens blur pyramid | 2.77 | 3.76 | 15.6 | 38.89 | 60.18 | 34.06 | 69.58 | 105.96 | 133.22 |
 | [b7697a61b](https://github.com/AFK-surf/monoid/commit/b7697a61bb51fd3b160c919c7145db4c5fcfa010) fix(ui,mbui): use text font slot for message previ | 2.77 | 3.76 | 15.6 | 38.89 | 60.17 | 34.06 | 69.56 | 105.45 | 118.47 |
 | [c25c7a04a](https://github.com/AFK-surf/monoid/commit/c25c7a04ad6aa5f66526678038c54fc4866bae5d) fix(ui): keep iOS field focus when keyboard hides  | 2.77 | 3.76 | 15.6 | 38.89 | 60.17 | 34.06 | 69.56 | 105.94 | 127.52 |
 | [74d2b1903](https://github.com/AFK-surf/monoid/commit/74d2b1903d01aa6b59f540355772266b1bb63437) perf(ui): avoid CoreText caret-table builds in App | 2.77 | 3.76 | 15.6 | 38.89 | 60.17 | 34.06 | 69.56 | 105.71 | 135.56 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [edbba054d](https://github.com/AFK-surf/monoid/commit/edbba054d0ab9ef8f24bd0cc2a5e37f295bedfd3) fix(station): replace a Linux front started withou | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [2a13fbef6](https://github.com/AFK-surf/monoid/commit/2a13fbef6cab0e1c600ed93db705f4471be60c45) fix(pion-station): fail closed on sync.begin write | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [d5b0045db](https://github.com/AFK-surf/monoid/commit/d5b0045dbad7841e43dedbe32e8d70032a663047) feat(station): sync rescue trust.json, signed desc | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
-| [e9cce4b29](https://github.com/AFK-surf/monoid/commit/e9cce4b295dd7a29e79496d2e52f80bc534c8830) fix(pion-station): guard post-set symlink removes  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [154a1b835](https://github.com/AFK-surf/monoid/commit/154a1b835502932265c12873871d477c133daafc) fix(ui,mbui): accelerate content_lens blur pyramid | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.77 |
 | [b7697a61b](https://github.com/AFK-surf/monoid/commit/b7697a61bb51fd3b160c919c7145db4c5fcfa010) fix(ui,mbui): use text font slot for message previ | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 59 |
 | [c25c7a04a](https://github.com/AFK-surf/monoid/commit/c25c7a04ad6aa5f66526678038c54fc4866bae5d) fix(ui): keep iOS field focus when keyboard hides  | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 59 |
 | [74d2b1903](https://github.com/AFK-surf/monoid/commit/74d2b1903d01aa6b59f540355772266b1bb63437) perf(ui): avoid CoreText caret-table builds in App | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.77 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [edbba054d](https://github.com/AFK-surf/monoid/commit/edbba054d0ab9ef8f24bd0cc2a5e37f295bedfd3) fix(station): replace a Linux front started withou | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.74 |
 | [2a13fbef6](https://github.com/AFK-surf/monoid/commit/2a13fbef6cab0e1c600ed93db705f4471be60c45) fix(pion-station): fail closed on sync.begin write | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.67 |
 | [d5b0045db](https://github.com/AFK-surf/monoid/commit/d5b0045dbad7841e43dedbe32e8d70032a663047) feat(station): sync rescue trust.json, signed desc | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.97 |
-| [e9cce4b29](https://github.com/AFK-surf/monoid/commit/e9cce4b295dd7a29e79496d2e52f80bc534c8830) fix(pion-station): guard post-set symlink removes  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.08 |
