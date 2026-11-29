@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [6ac314832](https://github.com/AFK-surf/monoid/commit/6ac314832191b4473d5e4e909489f9381d8a4a5f) fix(website): center vertical dot annotations in W | 2.77 | 3.75 | 15.57 | 38.75 | 60.09 | 33.92 | 69.49 | 105.1 | 117.23 |
 | [4db9ed903](https://github.com/AFK-surf/monoid/commit/4db9ed903be31ec9b9034037028790b904631ef7) fix(mbui): stabilize narrow Profiles Manage table  | 2.77 | 3.75 | 15.57 | 38.75 | 60.09 | 33.92 | 69.49 | 105.1 | 117.23 |
 | [902a1c851](https://github.com/AFK-surf/monoid/commit/902a1c8517db8c1c652067eb7e2c2aa35521c9c5) feat(vault): first-time personal vault setup TOFU  | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
 | [4d00f60e0](https://github.com/AFK-surf/monoid/commit/4d00f60e033dc1e14e241efee2b0bba1b2a4680b) fix(station): create deferred_files upload_name in | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [31c1967d6](https://github.com/AFK-surf/monoid/commit/31c1967d6f363067fbf6187e47725724d481b597) perf(pion-station): eliminate O(N^2) sync sorting, | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [8e282e802](https://github.com/AFK-surf/monoid/commit/8e282e8021f16428b8dab940eb298553a2c5e7c2) fix(pion-station): flush runner done frame before  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [c964ce38f](https://github.com/AFK-surf/monoid/commit/c964ce38ff7aef898130cd59d647572e2646c717) fix(station): cap Linux front glibc arenas, disabl | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
-| [07f9aad5e](https://github.com/AFK-surf/monoid/commit/07f9aad5e0d91532ef24d0c19aa45b7a74d5b10c) perf(mbc): accelerate csplit hot paths in C (1.7-2 | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [6ac314832](https://github.com/AFK-surf/monoid/commit/6ac314832191b4473d5e4e909489f9381d8a4a5f) fix(website): center vertical dot annotations in W | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 59.05 |
 | [4db9ed903](https://github.com/AFK-surf/monoid/commit/4db9ed903be31ec9b9034037028790b904631ef7) fix(mbui): stabilize narrow Profiles Manage table  | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 59.07 |
 | [902a1c851](https://github.com/AFK-surf/monoid/commit/902a1c8517db8c1c652067eb7e2c2aa35521c9c5) feat(vault): first-time personal vault setup TOFU  | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.79 |
 | [4d00f60e0](https://github.com/AFK-surf/monoid/commit/4d00f60e033dc1e14e241efee2b0bba1b2a4680b) fix(station): create deferred_files upload_name in | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.75 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [31c1967d6](https://github.com/AFK-surf/monoid/commit/31c1967d6f363067fbf6187e47725724d481b597) perf(pion-station): eliminate O(N^2) sync sorting, | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.89 |
 | [8e282e802](https://github.com/AFK-surf/monoid/commit/8e282e8021f16428b8dab940eb298553a2c5e7c2) fix(pion-station): flush runner done frame before  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.82 |
 | [c964ce38f](https://github.com/AFK-surf/monoid/commit/c964ce38ff7aef898130cd59d647572e2646c717) fix(station): cap Linux front glibc arenas, disabl | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.97 |
-| [07f9aad5e](https://github.com/AFK-surf/monoid/commit/07f9aad5e0d91532ef24d0c19aa45b7a74d5b10c) perf(mbc): accelerate csplit hot paths in C (1.7-2 | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.84 |
