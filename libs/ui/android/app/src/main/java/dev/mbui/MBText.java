@@ -139,11 +139,14 @@ final class MBText {
     /** A colour glyph's place across is this far past its place in colour glyphs' atlas (android_host.c MB_ATLAS_COLOR_U). */
     static final int COLOUR_U = 16384;
 
-    /** 2-way set-associative per-font Minikin piece advance cache (lazily allocated on multi-char pieces). */
+    /** 2-way set-associative per-font Minikin piece advance cache (lazily allocated, globally bounded). */
     static final int PIECE_SETS = 512;
     static final int PIECE_SET_MASK = PIECE_SETS - 1;
     static final int PIECE_SLOTS = PIECE_SETS * 2;
     static final int PIECE_MAX_LEN = 32;
+    static final int PIECE_TABLES_MOST = 64;
+    /** Minimum contiguous cached hit chars needed to split an open miss span (prevents cached spaces fragmenting cold text). */
+    static final int MIN_HIT_SPLIT_CHARS = 4;
 
     /**
      * A font's clusters and their keys: by the cluster, and a cluster of one UTF-16 unit (a letter, a Han ideograph, a
@@ -170,6 +173,8 @@ final class MBText {
 
     // each font's clusters (fontKey: its size, weight and style)
     static final HashMap<Long, Clusters> keys = new HashMap<>();
+    /** FIFO list of fonts that currently hold a multi-char piece table, bounded by {@link #PIECE_TABLES_MOST}. */
+    static final java.util.ArrayDeque<Clusters> pieceTableFonts = new java.util.ArrayDeque<>();
     static final ArrayList<Entry> entries = new ArrayList<>();
     static final HashMap<Long, Paint> paints = new HashMap<>();
     static long lastPaintKey;
@@ -499,6 +504,7 @@ final class MBText {
         aheadPaintActive = false;
         ahead.forget(entries);
         keys.clear();
+        pieceTableFonts.clear();
         lastClusters = null;
         entries.clear();
         entries.trimToSize();
@@ -664,7 +670,10 @@ final class MBText {
         return c == ' ' || c == 0x3000;
     }
 
-    /** Minikin's layout cache starts an independent piece before spaces and Han ideographs (AOSP LayoutUtils.cpp). */
+    /**
+     * Boundaries at or coarser than AOSP Minikin's {@code LayoutUtils.cpp} piece boundaries (spaces and Han
+     * ideographs): never splits inside a Minikin piece, so cached piece advances stay bit-exact across all fonts.
+     */
     static boolean isPieceBreakBefore(char c) {
         return c == ' ' || c == 0x3000 || isHan(c);
     }
@@ -722,10 +731,20 @@ final class MBText {
         }
         if (len > PIECE_MAX_LEN) return;
         if (font.pieceKeys == null) {
+            while (pieceTableFonts.size() >= PIECE_TABLES_MOST) {
+                Clusters victim = pieceTableFonts.pollFirst();
+                if (victim != null) {
+                    victim.pieceKeys = null;
+                    victim.pieceAdvs = null;
+                    victim.pieceHashes = null;
+                    victim.pieceNextWay = null;
+                }
+            }
             font.pieceKeys = new char[PIECE_SLOTS][];
             font.pieceAdvs = new float[PIECE_SLOTS][];
             font.pieceHashes = new int[PIECE_SLOTS];
             font.pieceNextWay = new byte[PIECE_SETS];
+            pieceTableFonts.addLast(font);
         }
         int h = pieceHash(text, start, len);
         int set = h & PIECE_SET_MASK;
@@ -755,8 +774,9 @@ final class MBText {
 
     /**
      * Reuse exact advances of Minikin layout pieces (1-char Han/space/word pieces in {@code unitAdv} and multi-char
-     * pieces up to {@link #PIECE_MAX_LEN} chars in a 2-way set-associative table). Consecutive cache misses are
-     * coalesced into a single {@code getTextRunAdvances} JNI call so cold strings never fragment JNI calls.
+     * pieces up to {@link #PIECE_MAX_LEN} chars in a 2-way set-associative table). Consecutive misses separated only
+     * by short hit runs ({@code < MIN_HIT_SPLIT_CHARS}, e.g. cached spaces between brand-new words) are coalesced into
+     * one {@code getTextRunAdvances} JNI call so cold text on a warm font never fragments into per-word JNI calls.
      */
     static void measurePieces(Paint p, Clusters font, char[] text, int n, float scale, boolean units) {
         if (font.advScale != scale || font.advFaces != faces) {
@@ -769,6 +789,7 @@ final class MBText {
             font.advFaces = faces;
         }
         int missStart = -1;
+        int hitRunStart = -1;
         int i = 0;
         while (i < n) {
             int pStart = i;
@@ -800,19 +821,24 @@ final class MBText {
             }
             if (hit) {
                 if (missStart >= 0) {
-                    flushMissSpan(p, font, text, missStart, pStart, n, units);
-                    missStart = -1;
+                    if (hitRunStart < 0) hitRunStart = pStart;
+                    if (i - hitRunStart >= MIN_HIT_SPLIT_CHARS) {
+                        flushMissSpan(p, font, text, missStart, hitRunStart, units);
+                        missStart = -1;
+                        hitRunStart = -1;
+                    }
                 }
-            } else if (missStart < 0) {
-                missStart = pStart;
+            } else {
+                if (missStart < 0) missStart = pStart;
+                hitRunStart = -1;
             }
         }
         if (missStart >= 0) {
-            flushMissSpan(p, font, text, missStart, n, n, units);
+            flushMissSpan(p, font, text, missStart, hitRunStart >= 0 ? hitRunStart : n, units);
         }
     }
 
-    static void flushMissSpan(Paint p, Clusters font, char[] text, int start, int end, int n, boolean units) {
+    static void flushMissSpan(Paint p, Clusters font, char[] text, int start, int end, boolean units) {
         int count = end - start;
         if (count == 0) return;
         p.getTextRunAdvances(text, start, count, start, count, false, adv, start);
@@ -822,7 +848,7 @@ final class MBText {
             i = nextPieceEnd(text, pStart, end, units);
             if (units) {
                 storePiece(font, text, pStart, i);
-            } else if (i == n || isUnitChar(text[i])) {
+            } else {
                 boolean allSafe = true;
                 for (int k = pStart; k < i; k++) {
                     if (!isUnitChar(text[k])) {
@@ -859,7 +885,7 @@ final class MBText {
 
     /**
      * Single-pass scan of `chars[0..n)`: returns SCAN_UNITS if every unit is an extended grapheme cluster of its own
-     * (matching unitClusters), SCAN_HAN if any Han ideograph appears, and SCAN_TAB if any tab appears.
+     * (matching unitClusters), and SCAN_TAB if any tab appears.
      */
     static int scanChars(char[] chars, int n) {
         int flags = SCAN_UNITS;
@@ -1303,14 +1329,6 @@ final class MBText {
             t.start();
             aheadThreads[i] = t;
         }
-    }
-
-    /**
-     * What was drawn ahead of `e` at phase `sub` at `sc` in the faces of now, taken; null when it was not (asked and not
-     * begun: that phase no longer asked, drawn here). The app's thread.
-     */
-    static Drawn drawnAhead(Entry e, int sub, float sc) {
-        return ahead.takeDrawn(e, sub, sc, faces, faceGen[(e.style >>> 8) & 31]);
     }
 
     /**

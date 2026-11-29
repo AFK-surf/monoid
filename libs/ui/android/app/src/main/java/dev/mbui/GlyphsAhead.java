@@ -131,16 +131,6 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
         return any;
     }
 
-    /** Queues extra phases of a single glyph after first phases (app thread). */
-    boolean aheadOne(S e, int want, float sc, int faces) {
-        boolean any;
-        synchronized (lock) {
-            any = enqueueLocked(e, want, 0, sc, faces, slotGenOf.applyAsInt(e));
-            if (any) lock.notify();
-        }
-        return any;
-    }
-
     private boolean enqueueLocked(S e, int want, int firstBit, float sc, int faces, int sg) {
         if (asked(e)) {
             if (e.askScale == sc && e.askFaces == faces && e.askSlotGen == sg) {
