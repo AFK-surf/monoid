@@ -40,7 +40,7 @@ import { ALPN as ADMIN_ALPN } from "../src/mesh/serve.ts";
 import { Reader, writeLine } from "../src/mesh/wire.ts";
 import { sfb1Seal } from "../src/replica/crypto.ts";
 import { grantContext, seal as vaultSeal, TAG as VAULT_TAG } from "../src/vault/crypto.ts";
-import { makeCa as makeTestCa, makeLeaf as makeTestLeaf, pem as pemCert } from "../src/vault/x509.ts";
+import { makeCa as makeTestCa, makeLeaf as makeTestLeaf, pem as pemCert } from "../src/secret-run/x509.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dirs: string[] = [];

@@ -36,7 +36,7 @@ import { type AgentsDoor, openAgentsDoor } from "../tools/http.ts";
 import { McpEndpoint } from "../tools/mcp.ts";
 import { makeUpdates } from "../updates/updates.ts";
 import { Incoming } from "../vault/incoming.ts";
-import { Proxy } from "../vault/proxy.ts";
+import { Proxy } from "../secret-run/proxy.ts";
 import { RescueTrustSync } from "../rescue/trust.ts";
 import { Rig } from "./module.ts";
 
