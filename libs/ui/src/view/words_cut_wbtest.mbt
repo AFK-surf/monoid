@@ -101,3 +101,28 @@ test "words_cut_now read in a binding is said a fault, where its node was made; 
   )
   assert_eq(in_handler.val, None)
 }
+
+///|
+test "words_middle_cut handles tiny strings, dotfiles, no extension, wide extensions, and emoji ZWJ grapheme clusters" {
+  let fit_clusters = fn(max_k : Int) -> (String) -> Bool {
+    fn(s : String) { @text.graphemes(s).length() - 1 <= max_k }
+  }
+  // 1-2 clusters
+  assert_eq(words_middle_cut("a", fit_clusters(1)), "a")
+  assert_eq(words_middle_cut("ab", fit_clusters(1)), "…")
+  // Hidden dotfile: dot at cluster 0 is not treated as an extension
+  let dot = words_middle_cut(".gitignore", fit_clusters(7))
+  assert_true(dot.has_prefix(".g") && dot.contains("…") && dot.has_suffix("re") && @text.graphemes(dot).length() - 1 <= 7, msg=dot)
+  // No extension: balanced 60/40 middle truncation
+  let no_ext = words_middle_cut("very_long_filename_without_extension", fit_clusters(14))
+  assert_true(no_ext.has_prefix("very_") && no_ext.contains("…") && no_ext.has_suffix("sion") && @text.graphemes(no_ext).length() - 1 <= 14, msg=no_ext)
+  // Extension wider than budget: falls back cleanly without breaking budget
+  let wide_ext = words_middle_cut("a.superlongextensionname", fit_clusters(8))
+  assert_true(wide_ext.contains("…") && @text.graphemes(wide_ext).length() - 1 <= 8, msg=wide_ext)
+  // Emoji ZWJ sequence & NFD combining marks: never torn mid-cluster
+  let fam = "👨‍👩‍👧‍👦"
+  let emoji_name = "a\{fam}\{fam}\{fam}_2026_photo.png"
+  let emoji_cut = words_middle_cut(emoji_name, fit_clusters(14))
+  assert_true(emoji_cut.has_suffix(".png") && emoji_cut.contains("…") && emoji_cut.contains(fam), msg=emoji_cut)
+  assert_false(emoji_cut.contains("\u{200D}…") || emoji_cut.contains("…\u{200D}"), msg="ZWJ sequence torn: \{emoji_cut}")
+}
