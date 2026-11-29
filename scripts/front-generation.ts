@@ -221,7 +221,7 @@ function main(argv: string[]): number {
   if (!record) { console.error(`${BASELINE} is missing: node scripts/front-generation.ts --update`); return 1; }
   const said = judge(record, now, generation);
   if (said) { console.error(said); return 1; }
-  if (readFileSync(path, "utf8") !== render(record)) { console.error(`${BASELINE} is not as --update writes it: node scripts/front-generation.ts --update`); return 1; }
+  if (readFileSync(path, "utf8").replace(/\r\n/g, "\n") !== render(record)) { console.error(`${BASELINE} is not as --update writes it: node scripts/front-generation.ts --update`); return 1; }
   console.log(`front generation ${generation}: ${Object.keys(now).length} closure entries as recorded`);
   return 0;
 }

@@ -344,6 +344,7 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
   copy("scripts/mesh-base.ts");
   put("scripts/agents-paths.ts", "process.exit(0);\n");
   put("scripts/features-check.ts", "process.exit(0);\n");
+  put("scripts/front-generation.ts", "process.exit(0);\n");
   put("pion/station-main/packages/station_main/src/main.pion", "pub fn ok() -> Int { 1 }\n");
 
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });

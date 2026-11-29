@@ -211,6 +211,12 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
     assert.match(run(root, "--check").out, /never goes back/);
     assert.equal(run(root, "--update").status, 1);
 
+    // A record checked out with CRLF (core.autocrlf on Windows) is still the record.
+    writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
+    assert.equal(run(root, "--check").status, 0);
+    edit(root, "scripts/front-generation.json", (s) => s.replace(/\n/g, "\r\n"));
+    assert.equal(run(root, "--check").status, 0, run(root, "--check").out);
+
     // A record edited by hand out of --update's form.
     writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
     edit(root, "scripts/front-generation.json", (s) => JSON.stringify(JSON.parse(s)));
