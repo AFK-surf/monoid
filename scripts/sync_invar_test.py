@@ -62,9 +62,32 @@ def init_git_repo(root: str) -> str:
     return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True, env=env).strip()
 
 
-def make_fake_tools(tmp: str, emit_tests: bool = True, fail_pkg: str | None = None, emit_init_order: bool = False) -> tuple[str, str]:
+def make_fake_tools(
+    tmp: str,
+    emit_tests: bool = True,
+    fail_pkg: str | None = None,
+    emit_init_order: bool = False,
+    require_dep_abi: bool = False,
+) -> tuple[str, str]:
     fake_pionc = os.path.join(tmp, "fake_pionc")
-    write_text(fake_pionc, "#!/usr/bin/env bash\nexit 0\n", executable=True)
+    write_text(
+        fake_pionc,
+        """#!/usr/bin/env python3
+import os, sys
+# Verify staged_invar has zero leftover mbt2pion_abi.json sidecars when pionc check runs
+if len(sys.argv) >= 4 and sys.argv[1] == "check":
+    pkg_dir = sys.argv[-1]
+    pkgs_root = os.path.dirname(pkg_dir)
+    if os.path.isdir(pkgs_root):
+        for name in os.listdir(pkgs_root):
+            abi = os.path.join(pkgs_root, name, "src", "mbt2pion_abi.json")
+            if os.path.exists(abi):
+                print(f"leftover mbt2pion_abi.json in staged_invar: {abi}", file=sys.stderr)
+                sys.exit(1)
+sys.exit(0)
+""",
+        executable=True,
+    )
     fake_m2p = os.path.join(tmp, "fake_mbt2pion")
     write_text(
         fake_m2p,
@@ -81,8 +104,9 @@ if pkg == {fail_pkg!r}:
     print(f"simulated mbt2pion failure for {{pkg}}", file=sys.stderr)
     sys.exit(1)
 
-# Record observed --dep file content if present (for topological ordering verification)
+# Record observed --dep file content & ABI sidecar presence (for topo ordering + ABI staging verification)
 dep_marker = "none"
+dep_abi_seen = "none"
 for i, a in enumerate(args):
     if a == "--dep" and i + 1 < len(args):
         dname, dpath = args[i + 1].split("=", 1)
@@ -90,6 +114,12 @@ for i, a in enumerate(args):
         if os.path.isfile(cand):
             with open(cand, encoding="utf-8") as fh:
                 dep_marker = fh.read().strip().splitlines()[-1]
+        abi_cand = os.path.join(dpath, "src", "mbt2pion_abi.json")
+        if os.path.isfile(abi_cand):
+            dep_abi_seen = "yes"
+        elif {require_dep_abi!r}:
+            print(f"missing mbt2pion_abi.json in dep {{dname}}={{dpath}}", file=sys.stderr)
+            sys.exit(1)
 
 os.makedirs(out, exist_ok=True)
 hdr = (
@@ -99,7 +129,7 @@ hdr = (
     "// abi-sha256: {ABI_OK}\\n"
 )
 with open(os.path.join(out, f"{{pkg}}.pion"), "w", encoding="utf-8") as fh:
-    fh.write(hdr + f"// saw_dep: {{dep_marker}}\\npub fn f_{{pkg}}() -> Int {{{{ 42 }}}}\\n")
+    fh.write(hdr + f"// saw_dep_abi: {{dep_abi_seen}}\\n// saw_dep: {{dep_marker}}\\npub fn f_{{pkg}}() -> Int {{{{ 42 }}}}\\n")
 if with_tests and {emit_tests!r}:
     with open(os.path.join(out, f"{{pkg}}_gen_test.pion"), "w", encoding="utf-8") as fh:
         fh.write(hdr + f"test {{pkg}} {{{{ () }}}}\\n")
@@ -503,6 +533,76 @@ class SyncInvarFixtureTests(unittest.TestCase):
             chk = run_sync("--check", "--json", "--manifest", manifest_path, "--monoid", monoid, "--invar", invar)
             self.assertNotEqual(chk.returncode, 0)
             self.assertEqual(json.loads(chk.stdout)["missing_with_tests_flag_packages"], ["pixels"])
+
+    def test_sync_subset_packages_stages_transitive_deps_and_abi_without_modifying_deps(self) -> None:
+        """--packages paint stages its transitive dep pixels + mbt2pion_abi.json, rejects stale deps unless --allow-stale-deps, and never traverses hand_maintained."""
+        with tempfile.TemporaryDirectory() as tmp:
+            monoid, invar, manifest_path = self.make_fixture(tmp)
+            init_git_repo(monoid)
+            fake_m2p, fake_pionc = make_fake_tools(tmp, emit_tests=True, require_dep_abi=True)
+
+            # Case 1: Matching ABI -> succeeds, stages mbt2pion_abi.json for paint, leaves real invar pixels untouched.
+            proc = run_sync(
+                "--sync", "--apply", "--packages", "paint", "--json",
+                "--manifest", manifest_path, "--monoid", monoid, "--invar", invar,
+                "--mbt2pion", fake_m2p, "--pionc", fake_pionc,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["package_order"], ["paint"])
+            self.assertEqual(data["staged_dep_packages"], ["pixels"])
+            self.assertEqual(data["staged_dep_drift"], {"pixels": "matching"})
+            self.assertEqual(sorted(data["packages"].keys()), ["paint"])
+
+            paint_out = read_text(os.path.join(invar, "packages/paint/src/paint.pion"))
+            self.assertIn("saw_dep_abi: yes", paint_out)
+            self.assertIn("saw_dep: pub fn f_pixels() -> Int { 42 }", paint_out)
+            self.assertIn("pub fn f_pixels() -> Int { 1 }", read_text(os.path.join(invar, "packages/pixels/src/pixels.pion")))
+            self.assertFalse(os.path.exists(os.path.join(invar, "packages/pixels/src/mbt2pion_abi.json")))
+            self.assertFalse(os.path.exists(os.path.join(invar, "packages/paint/src/mbt2pion_abi.json")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Case 2: Drifted ABI in unselected dependency pixels -> must fail closed and leave paint untouched.
+            monoid, invar, manifest_path = self.make_fixture(tmp)
+            stale_abi = "1" * 64
+            pixels_p = os.path.join(invar, "packages/pixels/src/pixels.pion")
+            write_text(pixels_p, read_text(pixels_p).replace(ABI_OK, stale_abi))
+            init_git_repo(monoid)
+            fake_m2p, fake_pionc = make_fake_tools(tmp, emit_tests=True, require_dep_abi=True)
+
+            p_fail = run_sync(
+                "--sync", "--apply", "--packages", "paint", "--json",
+                "--manifest", manifest_path, "--monoid", monoid, "--invar", invar,
+                "--mbt2pion", fake_m2p, "--pionc", fake_pionc,
+            )
+            self.assertNotEqual(p_fail.returncode, 0)
+            fail_data = json.loads(p_fail.stdout)
+            self.assertEqual(fail_data["staged_dep_drift"], {"pixels": "stale"})
+            self.assertTrue(any("has drifted from invar" in e for e in fail_data["errors"]))
+            # Atomic: paint in real invar stayed untouched (still old `1`, not `42`)
+            self.assertIn("pub fn f_paint() -> Int { 1 }", read_text(os.path.join(invar, "packages/paint/src/paint.pion")))
+
+            # Explicit --allow-stale-deps overrides the drift gate while still reporting staged_dep_drift=stale.
+            p_override = run_sync(
+                "--sync", "--dry-run", "--packages", "paint", "--allow-stale-deps", "--json",
+                "--manifest", manifest_path, "--monoid", monoid, "--invar", invar,
+                "--mbt2pion", fake_m2p, "--pionc", fake_pionc,
+            )
+            self.assertEqual(p_override.returncode, 0, msg=p_override.stdout + p_override.stderr)
+            ov_data = json.loads(p_override.stdout)
+            self.assertTrue(ov_data["ok"])
+            self.assertEqual(ov_data["staged_dep_drift"], {"pixels": "stale"})
+
+        # Case 3: Closure stops at hand_maintained packages (does not expand through hand_maintained -> generated).
+        with tempfile.TemporaryDirectory() as tmp:
+            monoid, _invar, manifest_path = self.make_fixture(tmp)
+            write_text(os.path.join(monoid, "libs/ui/src/paint/moon.pkg"), 'import {\n  "ui/ui",\n}\n')
+            write_text(os.path.join(monoid, "libs/ui/src/ui/moon.pkg"), 'import {\n  "ui/pixels",\n}\n')
+            m = _mod.load_manifest(manifest_path)
+            by_mp = {e["monoid_pkg"]: e for e in m["packages"]}
+            closure = _mod.collect_generated_dep_closure([by_mp["paint"]], by_mp, monoid)
+            self.assertEqual([e["monoid_pkg"] for e in closure], ["paint"])
 
 
 if __name__ == "__main__":

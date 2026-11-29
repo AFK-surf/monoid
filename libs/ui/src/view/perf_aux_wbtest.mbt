@@ -500,3 +500,72 @@ test "perf_aux: room_marked_at invalidates ox_rev and pre_gen" {
   let _ = ox_before
   tree.dispose()
 }
+
+///|
+test "perf_aux: epoch wrap-around clears stamp arrays and prevents stale cache hits" {
+  let pad_sig = @signals.signal(10.0)
+  let child_at = Ref(-1)
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(300.0))).height(Is(Some(300.0))) |> ignore
+    root.box(fn(p) {
+      p.padding(By(fn() { (pad_sig.get(), 0.0, 0.0, 0.0) })) |> ignore
+      p.box(fn(c) {
+        child_at.val = c.at
+        c.width(Is(Some(40.0))).height(Is(Some(20.0))) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let aux = tree.perf_aux()
+
+  // Seed all 4 stamp tables with stale epoch=1 entries and push epochs to Int::max_value.
+  ensure_int_slot(aux.layout_mark_seen, child_at.val)
+  aux.layout_mark_seen.unsafe_set(child_at.val, 1)
+  aux.layout_mark_epoch = 2147483647
+
+  ensure_int_slot(aux.alone_queued_epoch, child_at.val)
+  aux.alone_queued_epoch.unsafe_set(child_at.val, 1)
+  aux.alone_epoch = 2147483647
+
+  ensure_int_slot(aux.kids_seek_seen, child_at.val)
+  aux.kids_seek_seen.unsafe_set(child_at.val, 1)
+  aux.kids_seek_epoch = 2147483647
+
+  // Populate ox cache (computes 10.0), then plant poisoned stale epoch=1 entries and push ox_cache_epoch
+  // to Int::max_value before mutating pad to 25.0.
+  assert_eq(tree.estimate_origin_x_with_aux(aux, child_at.val), 10.0)
+  ensure_ox_slot(aux.ox_unplaced_epoch, aux.ox_unplaced_val, child_at.val)
+  aux.ox_unplaced_epoch.unsafe_set(child_at.val, 1)
+  aux.ox_unplaced_val.unsafe_set(child_at.val, 999.0)
+  ensure_ox_slot(aux.ox_placed_epoch, aux.ox_placed_val, child_at.val)
+  aux.ox_placed_epoch.unsafe_set(child_at.val, 1)
+  aux.ox_placed_val.unsafe_set(child_at.val, 999.0)
+  aux.ox_cache_epoch = 2147483647
+  pad_sig.set(25.0)
+  tree.pull()
+
+  // Wrap-around must reset epochs to 1 and clear stale stamp=1 entries instead of colliding.
+  tree.alone_marks_invalidate()
+  assert_eq(aux.alone_epoch, 1)
+  assert_eq(aux.alone_queued_epoch[child_at.val], 0)
+  assert_eq(aux.layout_mark_epoch, 1)
+  assert_eq(aux.layout_mark_seen[child_at.val], 0)
+
+  tree.kids_seek_invalidate()
+  assert_eq(aux.kids_seek_epoch, 1)
+  assert_eq(aux.kids_seek_seen[child_at.val], 0)
+
+  // ox_cache_epoch wraps 2147483647 -> 1, clearing poisoned epoch=1 stamps so we compute 25.0 (not 999.0).
+  let ox_after = tree.estimate_origin_x_with_aux(aux, child_at.val)
+  assert_eq(aux.ox_cache_epoch, 1)
+  assert_eq(aux.ox_placed_epoch[child_at.val], 0)
+  assert_eq(ox_after, 25.0)
+
+  // Negative epoch sentinel also safely resets to 1 and clears stamps.
+  aux.layout_mark_seen.unsafe_set(child_at.val, 1)
+  aux.layout_mark_epoch = -1
+  tree.layout_marks_invalidate()
+  assert_eq(aux.layout_mark_epoch, 1)
+  assert_eq(aux.layout_mark_seen[child_at.val], 0)
+
+  tree.dispose()
+}

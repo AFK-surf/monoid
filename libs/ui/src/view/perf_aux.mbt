@@ -160,10 +160,40 @@ fn Tree::measured_width_of(self : Tree, node : @flex.Node, height : Double) -> D
 }
 
 ///|
+/// Advance a positive monotonic epoch stamp, clearing `stamps` on 32-bit signed
+/// wrap-around (`Int` max = 2147483647) so stale stamps never collide with epoch `1`.
+fn next_epoch(cur : Int, stamps : Array[Int]) -> Int {
+  if cur >= 2147483647 || cur < 0 {
+    for i = 0; i < stamps.length(); i = i + 1 {
+      stamps.unsafe_set(i, 0)
+    }
+    1
+  } else {
+    cur + 1
+  }
+}
+
+///|
+/// Advance a positive monotonic epoch stamp backed by two parallel stamp arrays.
+fn next_epoch_pair(cur : Int, stamps_a : Array[Int], stamps_b : Array[Int]) -> Int {
+  if cur >= 2147483647 || cur < 0 {
+    for i = 0; i < stamps_a.length(); i = i + 1 {
+      stamps_a.unsafe_set(i, 0)
+    }
+    for i = 0; i < stamps_b.length(); i = i + 1 {
+      stamps_b.unsafe_set(i, 0)
+    }
+    1
+  } else {
+    cur + 1
+  }
+}
+
+///|
 fn Tree::layout_marks_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
-      aux.layout_mark_epoch = aux.layout_mark_epoch + 1
+      aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
       aux.ox_rev = aux.ox_rev + 1
     }
     None => ()
@@ -174,8 +204,8 @@ fn Tree::layout_marks_invalidate(self : Tree) -> Unit {
 fn Tree::alone_marks_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
-      aux.alone_epoch = aux.alone_epoch + 1
-      aux.layout_mark_epoch = aux.layout_mark_epoch + 1
+      aux.alone_epoch = next_epoch(aux.alone_epoch, aux.alone_queued_epoch)
+      aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
       aux.ox_rev = aux.ox_rev + 1
     }
     None => ()
@@ -185,7 +215,7 @@ fn Tree::alone_marks_invalidate(self : Tree) -> Unit {
 ///|
 fn Tree::kids_seek_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
-    Some(aux) => aux.kids_seek_epoch = aux.kids_seek_epoch + 1
+    Some(aux) => aux.kids_seek_epoch = next_epoch(aux.kids_seek_epoch, aux.kids_seek_seen)
     None => ()
   }
 }
@@ -194,8 +224,8 @@ fn Tree::kids_seek_invalidate(self : Tree) -> Unit {
 fn Tree::reparent_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
-      aux.layout_mark_epoch = aux.layout_mark_epoch + 1
-      aux.kids_seek_epoch = aux.kids_seek_epoch + 1
+      aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
+      aux.kids_seek_epoch = next_epoch(aux.kids_seek_epoch, aux.kids_seek_seen)
       aux.ox_rev = aux.ox_rev + 1
     }
     None => ()
@@ -413,7 +443,11 @@ fn Tree::estimate_origin_x_with_aux(self : Tree, aux : PerfAux, at : Int) -> Dou
     aux.ox_cache_places_rev != self.places_rev ||
     aux.ox_cache_draws_rev != self.draws_rev ||
     aux.ox_cache_flex_gen != flex_gen {
-    aux.ox_cache_epoch = aux.ox_cache_epoch + 1
+    aux.ox_cache_epoch = next_epoch_pair(
+      aux.ox_cache_epoch,
+      aux.ox_unplaced_epoch,
+      aux.ox_placed_epoch,
+    )
     aux.ox_cache_rev = aux.ox_rev
     aux.ox_cache_places_rev = self.places_rev
     aux.ox_cache_draws_rev = self.draws_rev
