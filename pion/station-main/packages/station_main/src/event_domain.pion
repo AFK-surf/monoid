@@ -1,0 +1,287 @@
+// Strongly-typed `station_sys` / `host_shim` event ID domain registry for `station_main`.
+//
+// Every subsystem that allocates `station_sys` or `host_shim` `HostEvent::Sys(event_id, _)`
+// identifiers owns an exclusive 32-bit half-open interval `[slot << 32, (slot + 1) << 32)`:
+//   - Slot 0  (`[0<<32,  1<<32)`): `CoreControl` (fixed daemon-core control/signal/watch IDs)
+//   - Slot 1  (`[1<<32,  2<<32)`): `Jobs` (`station_jobs` background job processes)
+//   - Slot 2  (`[2<<32,  3<<32)`): `Browser` (`browser_os` browser processes)
+//   - Slot 3  (`[3<<32,  4<<32)`): `Terminals` (`devices_os` PTY terminals)
+//   - Slot 4  (`[4<<32,  5<<32)`): `Logins` (`devices_os` CLI login flows)
+//   - Slot 5  (`[5<<32,  6<<32)`): `Adb` (`devices_os` ADB runner)
+//   - Slot 6  (`[6<<32,  7<<32)`): `ReplicaRestore` (`--internal-replica-restore` helper)
+//   - Slot 7  (`[7<<32,  8<<32)`): `DnsResolve` (async DNS tunnel resolver)
+//   - Slot 8  (`[8<<32,  9<<32)`): `LiveRunner` (`whole_daemon_runner` live agent runners)
+//   - Slot 9  (`[9<<32, 10<<32)`): `Upkeep` (`whole_daemon_wiring` async upkeep processes)
+//   - Slot 10 (`[10<<32, 11<<32)`): `Mdns` (`devices_os` LAN mDNS UDP sockets)
+//   - Slot 11 (`[11<<32, 12<<32)`): `SecretRun` (`whole_daemon_secret_run` child processes)
+//   - Slot 12 (`[12<<32, 13<<32)`): `McpFsync` (`whole_mcp_remote_system` async fsync workers)
+//   - Slot 13 (`[13<<32, 14<<32)`): `ProjectsWs` (`whole_daemon_projects_ws` workers)
+//   - Slot 14 (`[14<<32, 15<<32)`): `AccountsLive` (`whole_accounts_live` login jobs)
+//   - Slot 15 (`[15<<32, 16<<32)`): `UpdatesRestore` (`whole_daemon_w17e4d` updates/restore)
+//   - Slot 16 (`[16<<32, 17<<32)`): `ManagedMcp` (`managed_mcp_os` stdio MCP servers)
+//   - Slot 17 (`[17<<32, 18<<32)`): `ReplicaRunner` (`whole_daemon_replica` export/carry runners)
+//   - Slot 18 (`[18<<32, 19<<32)`): `PeerVault` (`whole_daemon_peer_sessions` vault.run/capture)
+//   - Slot 19 (`[19<<32, 20<<32)`): `MemoryWatch` (`whole_daemon_memory_sync` fs watches)
+//   - Slot 20 (`[20<<32, 21<<32)`): `Pool` (`station_pool` read-worker doorbells)
+//   - Slot 21 (`[21<<32, 22<<32)`): `DirsyncGit` (`whole_daemon_dirsync` git workers)
+//   - Slot 22 (`[22<<32, 23<<32)`): `DirsyncFsync` (`whole_daemon_dirsync` fsync workers)
+//
+// `encode_event_id` explicitly rejects negative or `> EVENT_LOCAL_ID_MAX` local IDs so a
+// local counter can never silently overflow into an adjacent domain.
+
+pub let EVENT_DOMAIN_STRIDE : Int64 = 1L << 32
+pub let EVENT_LOCAL_ID_MAX : Int64 = EVENT_DOMAIN_STRIDE - 1L
+
+// Well-known local IDs inside `EventDomain::CoreControl` (slot 0).
+pub let CORE_EV_CTRL_LOCAL : Int64 = 10L
+pub let CORE_EV_SIG_LOCAL : Int64 = 11L
+pub let CORE_EV_RUN_WATCH_LOCAL : Int64 = 12L
+pub let CORE_EV_CONFIG_WATCH_LOCAL : Int64 = 13L
+pub let CORE_EV_MESH_WATCH_LOCAL : Int64 = 14L
+
+/// Exhaustive enumeration of all `station_sys` / `host_shim` event ID namespaces.
+pub enum EventDomain {
+  CoreControl
+  Jobs
+  Browser
+  Terminals
+  Logins
+  Adb
+  ReplicaRestore
+  DnsResolve
+  LiveRunner
+  Upkeep
+  Mdns
+  SecretRun
+  McpFsync
+  ProjectsWs
+  AccountsLive
+  UpdatesRestore
+  ManagedMcp
+  ReplicaRunner
+  PeerVault
+  MemoryWatch
+  Pool
+  DirsyncGit
+  DirsyncFsync
+}
+
+/// Complete ordered list of every `EventDomain` variant (in ascending slot order).
+pub fn all_event_domains() -> Array[EventDomain] {
+  [
+    EventDomain::CoreControl,
+    EventDomain::Jobs,
+    EventDomain::Browser,
+    EventDomain::Terminals,
+    EventDomain::Logins,
+    EventDomain::Adb,
+    EventDomain::ReplicaRestore,
+    EventDomain::DnsResolve,
+    EventDomain::LiveRunner,
+    EventDomain::Upkeep,
+    EventDomain::Mdns,
+    EventDomain::SecretRun,
+    EventDomain::McpFsync,
+    EventDomain::ProjectsWs,
+    EventDomain::AccountsLive,
+    EventDomain::UpdatesRestore,
+    EventDomain::ManagedMcp,
+    EventDomain::ReplicaRunner,
+    EventDomain::PeerVault,
+    EventDomain::MemoryWatch,
+    EventDomain::Pool,
+    EventDomain::DirsyncGit,
+    EventDomain::DirsyncFsync,
+  ]
+}
+
+/// Unique high-32-bit slot index for `domain`.
+pub fn event_domain_slot(domain : EventDomain) -> Int64 {
+  match domain {
+    EventDomain::CoreControl => 0L
+    EventDomain::Jobs => 1L
+    EventDomain::Browser => 2L
+    EventDomain::Terminals => 3L
+    EventDomain::Logins => 4L
+    EventDomain::Adb => 5L
+    EventDomain::ReplicaRestore => 6L
+    EventDomain::DnsResolve => 7L
+    EventDomain::LiveRunner => 8L
+    EventDomain::Upkeep => 9L
+    EventDomain::Mdns => 10L
+    EventDomain::SecretRun => 11L
+    EventDomain::McpFsync => 12L
+    EventDomain::ProjectsWs => 13L
+    EventDomain::AccountsLive => 14L
+    EventDomain::UpdatesRestore => 15L
+    EventDomain::ManagedMcp => 16L
+    EventDomain::ReplicaRunner => 17L
+    EventDomain::PeerVault => 18L
+    EventDomain::MemoryWatch => 19L
+    EventDomain::Pool => 20L
+    EventDomain::DirsyncGit => 21L
+    EventDomain::DirsyncFsync => 22L
+  }
+}
+
+/// Human-readable canonical name for diagnostics and tests.
+pub fn event_domain_name(domain : EventDomain) -> String {
+  match domain {
+    EventDomain::CoreControl => "core_control"
+    EventDomain::Jobs => "jobs"
+    EventDomain::Browser => "browser"
+    EventDomain::Terminals => "terminals"
+    EventDomain::Logins => "logins"
+    EventDomain::Adb => "adb"
+    EventDomain::ReplicaRestore => "replica_restore"
+    EventDomain::DnsResolve => "dns_resolve"
+    EventDomain::LiveRunner => "live_runner"
+    EventDomain::Upkeep => "upkeep"
+    EventDomain::Mdns => "mdns"
+    EventDomain::SecretRun => "secret_run"
+    EventDomain::McpFsync => "mcp_fsync"
+    EventDomain::ProjectsWs => "projects_ws"
+    EventDomain::AccountsLive => "accounts_live"
+    EventDomain::UpdatesRestore => "updates_restore"
+    EventDomain::ManagedMcp => "managed_mcp"
+    EventDomain::ReplicaRunner => "replica_runner"
+    EventDomain::PeerVault => "peer_vault"
+    EventDomain::MemoryWatch => "memory_watch"
+    EventDomain::Pool => "pool"
+    EventDomain::DirsyncGit => "dirsync_git"
+    EventDomain::DirsyncFsync => "dirsync_fsync"
+  }
+}
+
+/// Inclusive lower bound of `domain`'s half-open `[base, end)` interval.
+pub fn event_domain_base(domain : EventDomain) -> Int64 {
+  event_domain_slot(domain) << 32
+}
+
+/// Exclusive upper bound of `domain`'s half-open `[base, end)` interval.
+pub fn event_domain_end(domain : EventDomain) -> Int64 {
+  (event_domain_slot(domain) + 1L) << 32
+}
+
+/// True iff `raw_id` falls inside `domain`'s half-open `[base, end)` interval.
+pub fn event_domain_contains(domain : EventDomain, raw_id : Int64) -> Bool {
+  let base = event_domain_base(domain)
+  let end = event_domain_end(domain)
+  raw_id >= base && raw_id < end
+}
+
+/// Encode `(domain, local_id)` into a globally unique `event_id`.
+/// Explicitly rejects negative or `> EVENT_LOCAL_ID_MAX` local IDs so overflow can never
+/// silently collide with an adjacent domain.
+pub fn encode_event_id(domain : EventDomain, local_id : Int64) -> Result[Int64, String] {
+  if local_id < 0L || local_id > EVENT_LOCAL_ID_MAX {
+    return Err(
+      "event local_id out of bounds for domain " +
+      event_domain_name(domain) +
+      ": " +
+      local_id.to_string(),
+    )
+  }
+  Ok(event_domain_base(domain) + local_id)
+}
+
+/// Panicking variant of `encode_event_id` for statically known constant local IDs.
+pub fn must_encode_event_id(domain : EventDomain, local_id : Int64) -> Int64 {
+  match encode_event_id(domain, local_id) {
+    Ok(id) => id
+    Err(e) => panic(e)
+  }
+}
+
+fn event_domain_from_slot(slot : Int64) -> Option[EventDomain] {
+  if slot == 0L {
+    Some(EventDomain::CoreControl)
+  } else if slot == 1L {
+    Some(EventDomain::Jobs)
+  } else if slot == 2L {
+    Some(EventDomain::Browser)
+  } else if slot == 3L {
+    Some(EventDomain::Terminals)
+  } else if slot == 4L {
+    Some(EventDomain::Logins)
+  } else if slot == 5L {
+    Some(EventDomain::Adb)
+  } else if slot == 6L {
+    Some(EventDomain::ReplicaRestore)
+  } else if slot == 7L {
+    Some(EventDomain::DnsResolve)
+  } else if slot == 8L {
+    Some(EventDomain::LiveRunner)
+  } else if slot == 9L {
+    Some(EventDomain::Upkeep)
+  } else if slot == 10L {
+    Some(EventDomain::Mdns)
+  } else if slot == 11L {
+    Some(EventDomain::SecretRun)
+  } else if slot == 12L {
+    Some(EventDomain::McpFsync)
+  } else if slot == 13L {
+    Some(EventDomain::ProjectsWs)
+  } else if slot == 14L {
+    Some(EventDomain::AccountsLive)
+  } else if slot == 15L {
+    Some(EventDomain::UpdatesRestore)
+  } else if slot == 16L {
+    Some(EventDomain::ManagedMcp)
+  } else if slot == 17L {
+    Some(EventDomain::ReplicaRunner)
+  } else if slot == 18L {
+    Some(EventDomain::PeerVault)
+  } else if slot == 19L {
+    Some(EventDomain::MemoryWatch)
+  } else if slot == 20L {
+    Some(EventDomain::Pool)
+  } else if slot == 21L {
+    Some(EventDomain::DirsyncGit)
+  } else if slot == 22L {
+    Some(EventDomain::DirsyncFsync)
+  } else {
+    None
+  }
+}
+
+/// Decode a raw `event_id` back into `(EventDomain, local_id)`.
+/// Rejects negative IDs and unregistered domain slots.
+pub fn decode_event_id(raw_id : Int64) -> Result[(EventDomain, Int64), String] {
+  if raw_id < 0L {
+    return Err("negative event_id: " + raw_id.to_string())
+  }
+  let slot = raw_id >> 32
+  let local_id = raw_id & EVENT_LOCAL_ID_MAX
+  match event_domain_from_slot(slot) {
+    Some(dom) => Ok((dom, local_id))
+    None => Err("unknown event_id domain slot: " + slot.to_string())
+  }
+}
+
+/// Verify that all registered `EventDomain` intervals are well-formed and pairwise disjoint.
+pub fn verify_event_domains_disjoint() -> Result[Unit, String] {
+  let domains = all_event_domains()
+  for i in 0..<domains.length() {
+    let di = domains[i]
+    let bi = event_domain_base(di)
+    let ei = event_domain_end(di)
+    if bi < 0L || ei <= bi || ei - bi != EVENT_DOMAIN_STRIDE {
+      return Err("invalid event domain interval for " + event_domain_name(di))
+    }
+    for j in (i + 1)..<domains.length() {
+      let dj = domains[j]
+      let bj = event_domain_base(dj)
+      let ej = event_domain_end(dj)
+      if !(ei <= bj || ej <= bi) {
+        return Err(
+          "overlapping event domains: " +
+          event_domain_name(di) +
+          " and " +
+          event_domain_name(dj),
+        )
+      }
+    }
+  }
+  Ok(())
+}

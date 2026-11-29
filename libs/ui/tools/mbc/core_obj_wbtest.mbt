@@ -574,3 +574,157 @@ test "MBC_LIGHT_KEEP_OPT compiles kept units at the configured level while prefe
   let _ = c_setenv(b"MBC_LIGHT_KEEP_OPT", prev_keep_opt.unwrap_or(b""))
   rmtree(top)
 }
+
+///|
+test "MBC_TEST_OPT_UNITS compiles matching non-test units at MBC_TEST_OPT while preferring flags from MBC_STORE" {
+  let top = tmp_path("test-opt-units")
+  defer rmtree(top)
+  let objdir = path_join(top, b"obj")
+  makedirs(objdir)
+  let c_file = path_join(top, b"prog.c")
+  let src = utf8(
+    prelude_src +
+    "struct _M0TP1a1T;\n" +
+    "struct _M0TP1a1T { int32_t x; };\n" +
+    "int32_t _M0FP1a3add(int32_t a, int32_t b) { return a + b; }\n" +
+    "void moonbit_init() {}\n" +
+    "int main(int argc, char** argv) { (void)argc; (void)argv; return _M0FP1a3add(1, 2); }\n",
+  )
+  assert_true(write_file(c_file, src))
+
+  let prev_opt = getenv("MBC_TEST_OPT")
+  let prev_units = getenv("MBC_TEST_OPT_UNITS")
+  defer ignore(c_setenv(b"MBC_TEST_OPT", prev_opt.unwrap_or(b"")))
+  defer ignore(c_setenv(b"MBC_TEST_OPT_UNITS", prev_units.unwrap_or(b"")))
+  let cc = [b"clang"]
+  let orig_flags = [b"-O2"]
+  let init_flags = [b"-O0"]
+
+  // 1. Matching prefix compiles at MBC_TEST_OPT (-O1) and prefers flags (-O2) from MBC_STORE via alt_argv;
+  //    init/data units stay unaffected.
+  let _ = c_setenv(b"MBC_TEST_OPT", b"-O1")
+  let _ = c_setenv(b"MBC_TEST_OPT_UNITS", b"s0")
+  let (jobs1, _) = split_jobs(
+    c_file,
+    objdir,
+    cc,
+    orig_flags,
+    [],
+    init_flags,
+    false,
+    false,
+  )
+  let fn_jobs1 = jobs1.filter(fn(j) {
+    let n = basename(j.src)
+    !is_init(n) && !is_data(n)
+  })
+  let special_jobs1 = jobs1.filter(fn(j) {
+    let n = basename(j.src)
+    is_init(n) || is_data(n)
+  })
+  assert_true(fn_jobs1.length() >= 1)
+  assert_true(special_jobs1.length() >= 1)
+  for j in fn_jobs1 {
+    assert_true(j.argv.contains(b"-O1"))
+    assert_true(!j.argv.contains(b"-O2"))
+    match j.alt_argv {
+      Some(alt) => {
+        assert_true(alt.contains(b"-O2"))
+        assert_true(!alt.contains(b"-O1"))
+      }
+      None => assert_true(false)
+    }
+  }
+  for j in special_jobs1 {
+    assert_true(!j.argv.contains(b"-O1"))
+  }
+  let key_with_units = core_obj_key(cc, orig_flags, init_flags, [], None, c_file, path_join(top, b"out.o"))
+
+  // 2. Non-matching prefix keeps flags (-O2) with no alt_argv.
+  let _ = c_setenv(b"MBC_TEST_OPT_UNITS", b"other_")
+  let (jobs2, _) = split_jobs(
+    c_file,
+    objdir,
+    cc,
+    orig_flags,
+    [],
+    init_flags,
+    false,
+    false,
+  )
+  let fn_jobs2 = jobs2.filter(fn(j) {
+    let n = basename(j.src)
+    !is_init(n) && !is_data(n)
+  })
+  assert_true(fn_jobs2.length() >= 1)
+  for j in fn_jobs2 {
+    assert_true(j.argv.contains(b"-O2"))
+    assert_true(!j.argv.contains(b"-O1"))
+    assert_true(j.alt_argv is None)
+  }
+
+  // 3. Empty MBC_TEST_OPT_UNITS keeps non-test units at flags (-O2) and changes core_obj_key.
+  let _ = c_setenv(b"MBC_TEST_OPT_UNITS", b"")
+  let key_empty = core_obj_key(cc, orig_flags, init_flags, [], None, c_file, path_join(top, b"out.o"))
+  assert_true(key_with_units != key_empty)
+
+  // 4. LTO disables MBC_TEST_OPT / MBC_TEST_OPT_UNITS.
+  let _ = c_setenv(b"MBC_TEST_OPT_UNITS", b"s0")
+  let (jobs4, _) = split_jobs(
+    c_file,
+    objdir,
+    cc,
+    orig_flags,
+    [],
+    init_flags,
+    false,
+    true,
+  )
+  let fn_jobs4 = jobs4.filter(fn(j) {
+    let n = basename(j.src)
+    !is_init(n) && !is_data(n)
+  })
+  assert_true(fn_jobs4.length() >= 1)
+  for j in fn_jobs4 {
+    assert_true(j.argv.contains(b"-O2"))
+    assert_true(!j.argv.contains(b"-O1"))
+    assert_true(j.alt_argv is None)
+  }
+
+  // 5. MBC_LIGHT_TESTS program (alt_flags is Some): MBC_TEST_OPT_UNITS is inactive.
+  let (jobs5, _) = split_jobs(
+    c_file,
+    objdir,
+    cc,
+    [b"-O0"],
+    [],
+    init_flags,
+    false,
+    false,
+    alt_flags=Some(orig_flags),
+  )
+  let fn_jobs5 = jobs5.filter(fn(j) {
+    let n = basename(j.src)
+    !is_init(n) && !is_data(n)
+  })
+  assert_true(fn_jobs5.length() >= 1)
+  for j in fn_jobs5 {
+    assert_true(j.argv.contains(b"-O0"))
+    assert_true(!j.argv.contains(b"-O1"))
+    match j.alt_argv {
+      Some(alt) => assert_true(alt.contains(b"-O2"))
+      None => assert_true(false)
+    }
+  }
+
+  // 6. matches_unit_label handles exact `.c` unit names, single-chunk (<label>.c), multi-chunk (<label>_*.c),
+  //    trailing-underscore prefixes, and rejects partial-name false positives.
+  assert_true(matches_unit_label(b"s0.c", b"s0.c"))
+  assert_true(!matches_unit_label(b"s0_1.c", b"s0.c"))
+  assert_true(matches_unit_label(b"pkg_replay.c", b"pkg_replay"))
+  assert_true(matches_unit_label(b"pkg_replay_0.c", b"pkg_replay"))
+  assert_true(!matches_unit_label(b"pkg_replay2.c", b"pkg_replay"))
+  assert_true(matches_unit_label(b"pkg_pages_6.c", b"pkg_pages_"))
+  assert_true(!matches_unit_label(b"pkg_pages.c", b"pkg_pages_"))
+  assert_true(!matches_unit_label(b"s0.c", b""))
+}

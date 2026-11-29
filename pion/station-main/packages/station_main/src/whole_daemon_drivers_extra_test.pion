@@ -798,4 +798,82 @@ test "b2b r3 P1-A/P1-B/P1-C: Cursor Ready steer ack-gate, deferred commit, raw r
     station_sessions::ActorWork::Prompt(txt) => b2b_m_eq_str(txt, "tenth steer", "numeric FIFO: steer:10 second")
     _ => b2b_m_fail("expected steer:10 second")
   }
+
+  // (4) W1-A2 / P1-1: Codex model_unsupported failover retains sent prompt, switches atomically,
+  //     and leaves DB/runner/context untouched when exhausted or when no prompt exists.
+  let make_codex = fn(key : String) -> LiveRunnerSession {
+    let base = make_sess(station_drivers::RuntimeKind::Codex, LiveRunnerPhase::Ready(info, 55L))
+    LiveRunnerSession::{
+      ..base,
+      session_key: key,
+      is_codex: true,
+      model_opt: Some("gpt-6.2-astra"),
+      runtime_session_id: Some("th-orig-1"),
+      current_turn_id: Some("turn-mu-1"),
+    }
+  }
+
+  // Case 1: Post-send Codex turn (pending_prompt already cleared, prompt retained in mgr.active_turn_prompt)
+  let s1 = make_codex("chat:mu-1")
+  mgr.active_turn_prompt.set("chat:mu-1", "solve this codex task")
+  enqueue_pending_steer(s1, "<msg>steer during turn</msg>", "steer during turn", WriteCommitMeta::empty())
+  let a1 = station_sessions::SessionActor::new("chat:mu-1", "codex")
+  a1.phase = station_sessions::ActorPhase::Running
+  let ev = parse_agent_stdout_line(
+    station_drivers::RuntimeKind::Codex,
+    "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"failed\",\"error\":{\"message\":\"The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account.\"}}}}",
+  )
+  match ev {
+    ParsedAgentEvent::TurnFailed(msg, _) => b2b_m_true(station_sessions::is_model_unsupported_detail(msg), "codex TurnFailed classified as model_unsupported:")
+    _ => b2b_m_fail("expected TurnFailed")
+  }
+  let mut cleared = 0
+  let mut reclaimed = 0
+  let ok = handle_codex_model_unsupported_failover_with(
+    mgr,
+    s1,
+    a1,
+    fn() -> Option[String] { Some("prof-pro") },
+    fn() { cleared = cleared + 1 },
+    fn() { reclaimed = reclaimed + 1 },
+  )
+  b2b_m_eq_bool(ok, true, "post-send codex model_unsupported fails over silently in-turn")
+  b2b_m_true(cleared == 1 && reclaimed == 1, "clears runtime_session_id and reclaims old runner")
+  b2b_m_true(s1.current_turn_id is None, "detaches turn_id")
+  b2b_m_true(mgr.resume_fallback_turn_ids.get("chat:mu-1") == Some("turn-mu-1"), "preserves turn_id for retry")
+  b2b_m_true(a1.started_entries.length() == 1 && a1.started_entries[0].text == "solve this codex task", "re-enqueues exact original prompt")
+  b2b_m_true(a1.queue.length() == 1, "preserves pending steer on actor.queue")
+
+  // Case 2: Exhausted (try_failover_fn returns None) -> atomic no-op (no clear_db, no reclaim, context intact)
+  let s2 = make_codex("chat:mu-2")
+  mgr.active_turn_prompt.set("chat:mu-2", "another task")
+  let a2 = station_sessions::SessionActor::new("chat:mu-2", "codex")
+  let mut cleared2 = 0
+  let mut reclaimed2 = 0
+  let ok2 = handle_codex_model_unsupported_failover_with(
+    mgr,
+    s2,
+    a2,
+    fn() -> Option[String] { None },
+    fn() { cleared2 = cleared2 + 1 },
+    fn() { reclaimed2 = reclaimed2 + 1 },
+  )
+  b2b_m_eq_bool(ok2, false, "exhausted failover returns false")
+  b2b_m_true(cleared2 == 0 && reclaimed2 == 0, "does NOT clear runtime_session_id or reclaim runner when exhausted")
+  b2b_m_true(s2.runtime_session_id == Some("th-orig-1"), "preserves runtime_session_id when no fallback exists")
+
+  // Case 3: Missing prompt -> try_failover_fn is never even called (zero DB mutation!)
+  let s3 = make_codex("chat:mu-3")
+  let a3 = station_sessions::SessionActor::new("chat:mu-3", "codex")
+  let mut called3 = 0
+  let ok3 = handle_codex_model_unsupported_failover_with(
+    mgr,
+    s3,
+    a3,
+    fn() -> Option[String] { called3 = called3 + 1; Some("prof-pro") },
+    fn() { called3 = called3 + 1 },
+    fn() { called3 = called3 + 1 },
+  )
+  b2b_m_eq_bool(ok3, false, "missing prompt aborts atomically")
+  b2b_m_true(called3 == 0, "never calls try_failover/clear_db/reclaim when no prompt exists")
 }

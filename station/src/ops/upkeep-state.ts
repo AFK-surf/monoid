@@ -7,7 +7,8 @@ import { renameRetrying, type RenameRetry } from "./files.ts";
 
 export const UPKEEP_STATE_FILE = "upkeep-state.json";
 export const IDLE_MEASURED_MAX = 4096;
-export const IDLE_MEASURED_VERSION = 2;
+/// Bump whenever rebuildable-directory rules expand so previously measured idle sessions re-scan once.
+export const IDLE_MEASURED_VERSION = 3;
 
 export type UpkeepState = {
   idleMeasuredVersion: number;

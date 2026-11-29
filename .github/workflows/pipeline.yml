@@ -327,7 +327,7 @@ jobs:
             ~/.cargo/git
           key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
           restore-keys: native-cargo-reg-v2-other-
-      - if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && !contains(matrix.parts, 'reader:')
+      - if: contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')
         uses: actions/cache@v4
         with:
           path: ~/.cache/zig
@@ -363,14 +363,13 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
-      - if: contains(matrix.parts, 'reader:')
-        uses: actions/cache@v4
+      - id: native-reader-mbc
+        if: contains(matrix.parts, 'reader:')
+        uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.cache/stillfail-reader-mbc
-            ~/.cache/zig
-          key: native-reader-v1-${{ matrix.target }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
-          restore-keys: native-reader-v1-${{ matrix.target }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-
+          path: ~/.cache/stillfail-reader-mbc
+          key: native-reader-mbc-v2-${{ matrix.target }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
+          restore-keys: native-reader-mbc-v2-${{ matrix.target }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-
       - id: build
         name: Build native parts
         env:
@@ -450,6 +449,33 @@ jobs:
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
           key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/rescue/Cargo.lock') || format('{0}-{1}', github.run_id, github.run_attempt) }}
+      - id: reader-mbc-save-budget
+        if: always() && !cancelled() && steps.native-reader-mbc.outcome == 'success' && steps.native-reader-mbc.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          d="$HOME/.cache/stillfail-reader-mbc"
+          if [ "$left" -ge 35 ] && [ -d "$d" ]; then
+            find "$d" -name '*.lock' -delete 2>/dev/null || true
+            find "$d" -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
+            if [ "$BUILD_OUTCOME" = success ]; then
+              find "$d" -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
+              find "$d" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
+            fi
+            if [ -n "$(find "$d" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | head -1)" ]; then
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+      - if: always() && !cancelled() && steps.reader-mbc-save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ~/.cache/stillfail-reader-mbc
+          key: native-reader-mbc-v2-${{ matrix.target }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
 
   # Linux readers deferred from natives-build when shell-station was rebuilt in the same run.
   natives-linux-readers:
@@ -487,20 +513,25 @@ jobs:
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cache/stillfail-reader-mbc
-            ~/.cache/zig
-          key: native-reader-v1-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
-          restore-keys: native-reader-v1-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-
+          path: ~/.cache/zig
+          key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
+      - id: native-reader-mbc
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/stillfail-reader-mbc
+          key: native-reader-mbc-v2-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
+          restore-keys: native-reader-mbc-v2-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-
       - uses: ./.github/actions/natives
         with: { targets: "${{ env.TARGET }}" }
-      - name: Build reader programs
+      - id: build
+        name: Build reader programs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           read -ra parts <<< "$PARTS"
           if [ "$GITHUB_REF" = refs/heads/main ]; then
-            bash scripts/with-timeout.sh @$((JOB_END - 15)) node scripts/native.ts ensure --publish "${parts[@]}"
+            bash scripts/with-timeout.sh @$((JOB_END - 25)) node scripts/native.ts ensure --publish "${parts[@]}"
           else
             bash scripts/with-timeout.sh @$((JOB_END - 30)) node scripts/native.ts ensure --outbox "$RUNNER_TEMP/native-out" "${parts[@]}"
           fi
@@ -518,6 +549,33 @@ jobs:
       - if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with: { name: "${{ env.MANIFEST }}-${{ github.sha }}", path: "${{ runner.temp }}/${{ env.MANIFEST }}.r2.json", if-no-files-found: ignore, retention-days: 7 }
+      - id: reader-save-budget
+        if: always() && !cancelled() && steps.native-reader-mbc.outcome == 'success' && steps.native-reader-mbc.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          d="$HOME/.cache/stillfail-reader-mbc"
+          if [ "$left" -ge 35 ] && [ -d "$d" ]; then
+            find "$d" -name '*.lock' -delete 2>/dev/null || true
+            find "$d" -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
+            if [ "$BUILD_OUTCOME" = success ]; then
+              find "$d" -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
+              find "$d" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
+            fi
+            if [ -n "$(find "$d" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | head -1)" ]; then
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+      - if: always() && !cancelled() && steps.reader-save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ~/.cache/stillfail-reader-mbc
+          key: native-reader-mbc-v2-${{ env.READER_CACHE }}-${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}-${{ github.sha }}
 
   # Keep the single dependency and status used by the pipeline and the Windows preview.
   natives:
@@ -673,8 +731,9 @@ jobs:
       - if: always() && runner.environment != 'self-hosted'
         run: |
           find ~/.cache/stillfail-reader-mbc -name '*.lock' -delete 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -type f -mtime +3 -delete 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -mindepth 1 -type d -empty -delete 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
       - if: always() && runner.environment != 'self-hosted' && steps.reader-store.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
@@ -772,8 +831,9 @@ jobs:
       - if: always() && runner.environment != 'self-hosted'
         run: |
           find ~/.cache/stillfail-reader-mbc -name '*.lock' -delete 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -type f -mtime +3 -delete 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -mindepth 1 -type d -empty -delete 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
       - if: always() && runner.environment != 'self-hosted' && steps.reader-store.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true

@@ -150,7 +150,7 @@ fn retrying(turn : Json) -> Bool {
 fn failed_again(turn : Json) -> Bool {
   str_of(turn.value("outcome")) == Some("failed") &&
   turn.value("declared") is (None | Some(Null)) &&
-  ["network", "model", "other", "exited"].iter().any(r => str_of(turn.value("detail")).unwrap_or("").has_prefix(r + ":"))
+  ["network", "model", "model_unsupported", "other", "exited"].iter().any(r => str_of(turn.value("detail")).unwrap_or("").has_prefix(r + ":"))
 }
 
 ///|

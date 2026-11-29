@@ -147,6 +147,51 @@ function resolveLauncherBinary(): string {
   return candidate;
 }
 
+function readProcCmdline(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim();
+  } catch {
+    if (process.platform === "darwin") {
+      const r = spawnSync("ps", ["-p", String(pid), "-o", "args="], { encoding: "utf8" });
+      if (r.status === 0) return r.stdout.trim();
+    }
+    return "";
+  }
+}
+
+async function assertFrontEngine(data: string, engine: "pion" | "mb"): Promise<number> {
+  const pid = await until(`${engine} front pid`, () => {
+    try {
+      const p = Number(readFileSync(join(data, "run/front.pid"), "utf8").trim());
+      return Number.isInteger(p) && p > 0 && isAlive(p) ? p : null;
+    } catch {
+      return null;
+    }
+  }, 15_000);
+  const cmd = readProcCmdline(pid);
+  const wantBin = engine === "pion" ? "stillfail-pion" : "stillfail-reader";
+  assert.ok(
+    cmd.includes(wantBin) && cmd.includes("--builder") && cmd.includes("mesh"),
+    `expected ${engine} front (${wantBin} --builder mesh), got pid=${pid} cmdline=${cmd}`,
+  );
+  return pid;
+}
+
+function resolvePionFrontBinary(): string {
+  if (process.env.STILLFAIL_PION_READER && existsSync(process.env.STILLFAIL_PION_READER)) {
+    return process.env.STILLFAIL_PION_READER;
+  }
+  const target = process.platform === "darwin" ? "darwin-arm64"
+    : process.arch === "arm64" ? "linux-arm64" : "linux-x64";
+  const dir = execFileSync(process.execPath, [join(root, "scripts/native.ts"), "path", "pion-reader", target], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim();
+  const candidate = join(dir, process.platform === "win32" ? "stillfail-pion.exe" : "stillfail-pion");
+  assert.ok(existsSync(candidate), `pion front binary not found at ${candidate}`);
+  return candidate;
+}
+
 function resolveReaderBinary(): string {
   if (process.env.STILLFAIL_MB_READER && existsSync(process.env.STILLFAIL_MB_READER)) {
     return process.env.STILLFAIL_MB_READER;
@@ -879,8 +924,9 @@ test("W16B.2b: Queued stillfail/http/1 targeting inherited mcpFd port during han
   }
 });
 
-test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation 403, http/1 wire.ts, backpressured 4MiB Drive, 60-req zero-fd-leak, MCP + SIGUSR2 handover preserving live job", { skip: process.platform === "win32" }, async () => {
+test("W16B.3-6: REAL Rust Launcher + Pion Front: admin/1 JWT auth, anti-escalation 403, http/1 wire.ts, backpressured 4MiB Drive, 60-req zero-fd-leak, MCP + SIGUSR2 handover preserving live job", { skip: process.platform === "win32" }, async () => {
   const launcher = resolveLauncherBinary();
+  const pionFrontBin = resolvePionFrontBinary();
   const readerBin = resolveReaderBinary();
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
@@ -889,6 +935,10 @@ test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation
   const data = freshDir("whole-launcher-data");
   const drive = freshDir("whole-launcher-drive");
   mkdirSync(join(app, "station"), { recursive: true });
+  const installedPionFront = join(app, "station", "stillfail-pion");
+  copyFileSync(pionFrontBin, installedPionFront);
+  chmodSync(installedPionFront, 0o755);
+  writeFileSync(join(app, "CHANNEL"), "beta\n");
   copyFileSync(readerBin, join(app, "station", "stillfail-reader"));
   chmodSync(join(app, "station", "stillfail-reader"), 0o755);
   writeFileSync(join(app, "station", "main.js"), "process.exit(99);\n");
@@ -948,6 +998,8 @@ test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation
       PATH: "/usr/bin:/bin",
       STILLFAIL_RUNNER: join(app, "no-such-stillfail-runner"),
       STILLFAIL_NODE: process.execPath,
+      STILLFAIL_PION_READER: installedPionFront,
+      STILLFAIL_READER_MESH: "pion",
       STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
       STILLFAIL_STATION_PION: installedPion,
       STILLFAIL_STATION_ENGINE: "pion",
@@ -990,6 +1042,7 @@ test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation
   const adminPort = await until("admin port", () => readAdminPort(), 10_000);
   const mcpPort = await until("mcp.json port", () => readMcpPort(), 10_000);
   await until("/healthz 200", async () => (await httpCall(adminPort, "GET", "/healthz")).status === 200, 10_000);
+  await assertFrontEngine(data, "pion");
   await until("front.sock bound & describe ready", async () => {
     try {
       const r = await peerRpc(peerStation, stationId, frontAddr, ws, { method: "describe" }, undefined, 3_000);
@@ -2269,6 +2322,10 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
   const data = freshDir("ho-fail-data");
   const drive = freshDir("ho-fail-drive");
   mkdirSync(join(app, "station"), { recursive: true });
+  const installedPionFront = join(app, "station", "stillfail-pion");
+  copyFileSync(resolvePionFrontBinary(), installedPionFront);
+  chmodSync(installedPionFront, 0o755);
+  writeFileSync(join(app, "CHANNEL"), "beta\n");
   copyFileSync(readerBin, join(app, "station", "stillfail-reader"));
   chmodSync(join(app, "station", "stillfail-reader"), 0o755);
   writeFileSync(join(app, "station", "main.js"), "process.exit(99);\n");
@@ -2285,6 +2342,8 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
     env: {
       ...process.env,
       STILLFAIL_NODE: process.execPath,
+      STILLFAIL_PION_READER: installedPionFront,
+      STILLFAIL_READER_MESH: "pion",
       STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
       STILLFAIL_STATION_PION: installedPion,
       STILLFAIL_STATION_ENGINE: "pion",
@@ -2305,6 +2364,7 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
     } catch { return null; }
   };
   const pid1 = await until("pid1 ready", () => readHubPid(), 15_000);
+  await assertFrontEngine(data, "pion");
   await until("DB open before blocking handover path", () => existsSync(join(data, "stillfail.db")), 10_000);
   // R5 Item 6: Wait until launcher logs confirm `pid1` has taken over before triggering `SIGUSR2`!
   await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
@@ -2346,6 +2406,10 @@ test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER
   const data = freshDir("ho-db-fail-data");
   const drive = freshDir("ho-db-fail-drive");
   mkdirSync(join(app, "station"), { recursive: true });
+  const installedPionFront = join(app, "station", "stillfail-pion");
+  copyFileSync(resolvePionFrontBinary(), installedPionFront);
+  chmodSync(installedPionFront, 0o755);
+  writeFileSync(join(app, "CHANNEL"), "beta\n");
   copyFileSync(readerBin, join(app, "station", "stillfail-reader"));
   chmodSync(join(app, "station", "stillfail-reader"), 0o755);
   writeFileSync(join(app, "station", "main.js"), "process.exit(99);\n");
@@ -2362,6 +2426,8 @@ test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER
     env: {
       ...process.env,
       STILLFAIL_NODE: process.execPath,
+      STILLFAIL_PION_READER: installedPionFront,
+      STILLFAIL_READER_MESH: "pion",
       STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
       STILLFAIL_STATION_PION: installedPion,
       STILLFAIL_STATION_ENGINE: "pion",
@@ -2382,6 +2448,7 @@ test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER
     } catch { return null; }
   };
   const pid1 = await until("pid1 ready", () => readHubPid(), 15_000);
+  await assertFrontEngine(data, "pion");
   await until("DB open before corrupting path", () => existsSync(join(data, "stillfail.db")), 10_000);
   await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
   await until("station.json written for pid1", () => existsSync(join(data, "run/station.json")), 10_000);
@@ -2561,6 +2628,10 @@ test("W16B.13: ACID adopted-runners.db — (a) pre-ACKed real stillfail-runner +
   const data = freshDir("r7-runner-data");
   const drive = freshDir("r7-runner-drive");
   mkdirSync(join(app, "station"), { recursive: true });
+  const installedPionFront = join(app, "station", "stillfail-pion");
+  copyFileSync(resolvePionFrontBinary(), installedPionFront);
+  chmodSync(installedPionFront, 0o755);
+  writeFileSync(join(app, "CHANNEL"), "beta\n");
   copyFileSync(readerBin, join(app, "station", "stillfail-reader"));
   chmodSync(join(app, "station", "stillfail-reader"), 0o755);
   writeFileSync(join(app, "station", "main.js"), "process.exit(99);\n");
@@ -2595,6 +2666,8 @@ test("W16B.13: ACID adopted-runners.db — (a) pre-ACKed real stillfail-runner +
     env: {
       ...process.env,
       STILLFAIL_NODE: process.execPath,
+      STILLFAIL_PION_READER: installedPionFront,
+      STILLFAIL_READER_MESH: "pion",
       STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
       STILLFAIL_STATION_PION: installedPion,
       STILLFAIL_STATION_ENGINE: "pion",
@@ -2616,6 +2689,7 @@ test("W16B.13: ACID adopted-runners.db — (a) pre-ACKed real stillfail-runner +
     } catch { return null; }
   };
   const pid1 = await until("r7 pid1 ready", () => readHubPid(), 15_000);
+  await assertFrontEngine(data, "pion");
   await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
 
   const frontAddr = `127.0.0.1:${frontPort}`;
