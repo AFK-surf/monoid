@@ -1,10 +1,11 @@
-// The phone's bottom bar drawn as nodes of the window's tree (bar.mbt's model and its ways), in its glass's node
-// (bar_glass_node: where it is laid out, what takes a finger on it): laid out where it is told (bar_tell: BarLaid), each
-// of its numbers read where it is as each frame is drawn (View::drawn_while) while the ways it is drawn by go, where they
-// went once they are there (the clock no longer followed); told again as the bar is told anew (bar_said). What moves is
-// drawn so, nothing laid out for it (src/motion's rule): the bar going down and coming back, drawn up out from under a
-// finger, the glass's top as the panel opens, the capsule giving the action room and its places moving with it, the
-// action's circle growing and its icon swapping, the ball, its lens, each place lighting up, a bar chosen landing.
+// The phone's bottom bar drawn as nodes of the window's tree (bar.mbt's model and its ways, bar_menu.mbt's menu), in
+// its glass's node (bar_glass_node: where it is laid out, what takes a finger on it): laid out where it is told
+// (bar_tell: BarLaid), each of its numbers read where it is as each frame is drawn (View::drawn_while) while the ways it
+// is drawn by go, where they went once they are there (the clock no longer followed); told again as the bar is told
+// anew (bar_said). What moves is drawn so, nothing laid out for it (src/motion's rule): the bar going down and coming
+// back, the glass growing up into its menu and drawn in along the bar, the capsule giving the action room and its
+// places moving with it, the action's circle growing and its icon swapping, the selection and the lens it lifts into,
+// each place lighting up, the menu's rows rising and its indicator.
 
 ///|
 /// Said each time the bar is told what it goes by (bar_tell, bar_retell, bar_reset): its ways set out anew, what waits
@@ -16,14 +17,14 @@ let bar_said : @signals.Signal[Int] = @signals.signal(0, same=fn(a, b) { a == b 
 /// The parts of the bar each drawn by ways of their own, told apart: what reads one part's ways is read again only as
 /// its ways are told anew, not as another's are (the bar going down under a page wakes its holder alone).
 priv enum BarPart {
-  /// the bar shown and drawn up (vis, up): its holder
+  /// the bar shown (vis): its holder
   Vis
-  /// the notch, as the panel and the rise close it too (k, o, up, a bar chosen landing): the glass's notch, the action's
-  /// disc, the places' places, a bar chosen landing
+  /// the notch (k, its liquid bridge, scroll-collapse): the glass's length, the action's disc, the places' places
   Notch
-  /// the panel alone (o, whether it is open, a bar chosen landing): the glass's top, its shadow, the panel's rows
-  Panel
-  /// the ball (where across and down, held, how faint and large): the ball, its lens
+  /// the menu (the glass's height and pinch, whether it is open, its rows rising, what its indicator points at, the
+  /// bar's press let go): the glass's top, the tab row fading, the rows, the indicator
+  Menu
+  /// the ball (where across, held, how faint and large): the selection, its lens, what the lens zooms and grows
   Ball
   /// each place lit (tints)
   Tints
@@ -59,7 +60,7 @@ fn BarPart::ord(self : BarPart) -> Int {
     Ball => 2
     Tints => 3
     Icon => 4
-    Panel => 5
+    Menu => 5
     Collapse => 6
   }
 }
@@ -81,36 +82,33 @@ fn glide_told(g : Glide) -> String {
 }
 
 ///|
+fn way_told(w : @motion.Way) -> String {
+  "\{w.target()} \{w.starts_at()} \{w.ends_at()};"
+}
+
+///|
 /// What part `p`'s ways are told now, as text: changed only as they are told anew.
 fn bar_part_told(p : BarPart) -> String {
   let m = bar
   match p {
-    Vis => glide_told(m.vis) + spr_told(m.up)
-    Notch => {
-      let swap = match m.swap {
-        Some(s) => "\{s.i} \{s.ends}"
-        None => ""
-      }
+    Vis => glide_told(m.vis)
+    Notch =>
       spr_told(m.k) +
-      spr_told(m.o) +
-      spr_told(m.up) +
       "\{m.bond_merge.target()} \{m.bond_merge.ends_at()} \{m.bond_recoil.ends_at()} " +
-      "\{m.collapse.target()} \{m.collapse.ends_at()} " +
-      "\{m.mode.untracked()} " +
-      swap
-    }
+      "\{m.collapse.target()} \{m.collapse.ends_at()} "
     Ball =>
       spr_told(m.ball_x) +
-      spr_told(m.ball_y) +
-      "\{m.ball_held_up.target()} \{m.ball_held_up.starts_at()} \{m.ball_held_up.ends_at()};" +
-      "\{m.ball_held_dn.target()} \{m.ball_held_dn.starts_at()} \{m.ball_held_dn.ends_at()};" +
-      "\{m.tap_lens_up.target()} \{m.tap_lens_up.starts_at()} \{m.tap_lens_up.ends_at()};" +
-      "\{m.tap_lens_dn.target()} \{m.tap_lens_dn.starts_at()} \{m.tap_lens_dn.ends_at()};" +
-      "\{m.flex_launch.target()} \{m.flex_launch.starts_at()} \{m.flex_launch.ends_at()};" +
-      "\{m.flex_brake.target()} \{m.flex_brake.starts_at()} \{m.flex_brake.ends_at()};" +
-      "\{m.flex_decay.target()} \{m.flex_decay.starts_at()} \{m.flex_decay.ends_at()};" +
-      "\{m.flex_drag.target()} \{m.flex_drag.starts_at()} \{m.flex_drag.ends_at()};" +
-      "\{m.flex_wall.target()} \{m.flex_wall.starts_at()} \{m.flex_wall.ends_at()};" +
+      way_told(m.ball_held_up) +
+      way_told(m.ball_held_dn) +
+      way_told(m.ball_pill_dn) +
+      way_told(m.tap_lens_up) +
+      way_told(m.tap_lens_dn) +
+      way_told(m.tap_pill_dn) +
+      way_told(m.flex_launch) +
+      way_told(m.flex_brake) +
+      way_told(m.flex_decay) +
+      way_told(m.flex_drag) +
+      way_told(m.flex_wall) +
       glide_told(m.ball_alpha) +
       glide_told(m.ball_scale)
     Tints => {
@@ -122,12 +120,12 @@ fn bar_part_told(p : BarPart) -> String {
       out.to_string()
     }
     Icon => m_face.val + " " + m.icon_was + " " + glide_told(m.icon_swap)
-    Panel => {
-      let swap = match m.swap {
-        Some(s) => "\{s.i} \{s.ends}"
-        None => ""
-      }
-      spr_told(m.o) + "\{m.mode.untracked()} " + swap
+    Menu => {
+      let menu = bar_menu
+      "\{menu.open.untracked()} \{menu.rows} \{menu.rise_at} \{menu.rows_closing} \{menu.told_at} \{menu.carry};" +
+      way_told(menu.h) +
+      way_told(menu.pinch) +
+      way_told(menu.press_down)
     }
     Collapse => "\{m.collapse.target()} \{m.collapse.ends_at()}"
   }
@@ -136,7 +134,7 @@ fn bar_part_told(p : BarPart) -> String {
 ///|
 /// The bar told anew: each part whose ways changed said, and the bar as a whole.
 fn bar_said_again() -> Unit {
-  for p in [Vis, Notch, Ball, Tints, Icon, Panel, Collapse] {
+  for p in [Vis, Notch, Ball, Tints, Icon, Menu, Collapse] {
     let told = bar_part_told(p)
     if told != bar_parts_told[p.ord()] {
       bar_parts_told[p.ord()] = told
@@ -176,26 +174,66 @@ fn bar_moved(n : @view.View, p : BarPart, until : () -> Double, f : (Double) -> 
 }
 
 ///|
-/// Where the notch as drawn ends (BarModel::k_at: its spring's, the panel's, the rise's, its liquid bridge's, and
-/// scroll-to-collapse).
+/// Where the notch as drawn ends (BarModel::k_at: its spring's, its liquid bridge's, and scroll-to-collapse).
 fn bar_k_until() -> Double {
-  dmax(
-    dmax(dmax(bar.k.end(), dmax(bar.o.end(), bar.up.end())), bar.collapse.ends_at()),
-    dmax(bar.bond_merge.ends_at(), bar.bond_recoil.ends_at()),
-  )
+  dmax(dmax(bar.k.end(), bar.collapse.ends_at()), dmax(bar.bond_merge.ends_at(), bar.bond_recoil.ends_at()))
 }
 
 ///|
-/// Where the ball as drawn ends (bar_ball_at: where it is, held, how big, how faint).
+/// Where the menu as drawn ends (its glass, its rows, its indicator's easing, the bar's press let go).
+fn bar_menu_until() -> Double {
+  bar_menu.rest()
+}
+
+///|
+/// Where the ball as drawn ends (bar_ball_at: where it is, held, how big, how faint; the selection under it).
 fn bar_ball_until() -> Double {
   let m = bar
   dmax(
-    dmax(m.ball_x.end(), m.ball_y.end()),
+    dmax(m.ball_x.end(), dmax(m.ball_pill_dn.ends_at(), m.tap_pill_dn.ends_at())),
     dmax(
       dmax(dmax(m.ball_held_ends_at(), m.tap_lens_ends_at()), m.flex_ends_at()),
       dmax(m.ball_scale.end(), m.ball_alpha.end()),
     ),
   )
+}
+
+///|
+/// Where all the bar's glass, its selection and its tab row are drawn by ends: the notch's, the ball's and the menu's.
+fn bar_all_until() -> Double {
+  dmax(bar_k_until(), dmax(bar_ball_until(), bar_menu_until()))
+}
+
+///|
+/// The moment node `n` reads the notch's, the ball's and the menu's ways at (bar_moment's, of the three), read again as
+/// any of them is told anew: what is drawn by how long the capsule is, how far the lens grows the bar and how far the
+/// glass has turned into the menu.
+fn bar_all_moment(n : @view.View) -> Double {
+  bar_part_said(Notch)
+  bar_part_said(Ball)
+  bar_moment(n, Menu, bar_all_until())
+}
+
+///|
+/// Node `n` moved off where it is laid out by what `f` gives at the moment it is drawn at (bar_moved's), by the
+/// notch's, the ball's and the menu's ways.
+fn bar_all_moved(n : @view.View, f : (Double) -> (Double, Double)) -> Unit {
+  n
+  .moved_by(
+    fn(_, _, t) {
+      bar_part_said(Notch)
+      bar_part_said(Ball)
+      bar_part_said(Menu)
+      f(t)
+    },
+    fn(_, _) {
+      bar_part_said(Notch)
+      bar_part_said(Ball)
+      bar_part_said(Menu)
+      bar_all_until()
+    },
+  )
+  |> ignore
 }
 
 ///|
@@ -249,7 +287,7 @@ fn bar_laid_now() -> BarLaid {
 ///|
 /// The bar laid out as nothing told yet.
 fn bar_laid_none() -> BarLaid {
-  bar_laid({ shown: false, action: "", active: None, sets: [[]], cur: 0, width: 0.0 })
+  bar_laid({ ws: "", shown: false, action: "", active: None, flat: [], more: "", width: 0.0 })
 }
 
 ///|
@@ -257,6 +295,13 @@ fn bar_laid_none() -> BarLaid {
 /// shows or what its notch offers does: what is laid out by it read again then alone.
 // kept across runs: said again as the bar is told, put back by bar_reset
 let bar_laid_told : @signals.Signal[BarLaid] = @signals.signal(bar_laid_none(), same=fn(a, b) { a == b })
+
+///|
+/// The slot of the place shown as the bar was last told (BarLaid::slot_of; -1: none of the bar's), told again only as
+/// that changes: a slot's look that turns on being the one lit is read again then alone, not as the bar goes down under
+/// a page or its notch offers another action.
+// kept across runs: said again as the bar is told, put back by bar_reset
+let bar_active_slot_told : @signals.Signal[Int] = @signals.signal(-1, same=fn(a, b) { a == b })
 
 ///|
 /// Whether the stack is currently in an interactive back gesture (or cancelling one) over a bottom-bar root place.
@@ -356,18 +401,12 @@ fn bar_node(g : @view.View, src : Source, ws : () -> Workspace?) -> Unit {
 }
 
 ///|
-/// The bar's panel in `holder` (its glass, the panel's rows over it as it opens), where it is told: going down out of
-/// the way and back up, drawn up out from under a finger that has it, drawn so, laid out where it rests.
+/// The bar in `holder` (its glass, what the glass holds), where it is told: going down out of the way and back up,
+/// drawn so, laid out where it rests.
 fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> Unit {
   let w = fn() { bar_laid_now().w }
   let panel = fn() { bar_laid_now().panel }
   let row_top = fn() { bar_laid_now().row_top }
-  // (the glass's top laid out where the panel goes, drawn where it is as each frame is drawn: `drift` off that)
-  let clip_top = fn() {
-    bar_part_said(Panel) |> ignore
-    bar_glass_top(bar_laid_now().reach, bar.o.to)
-  }
-  let drift = fn(t : Double) { bar_glass_top(bar_laid_now().reach, bar.o.at(t).0) - clip_top() }
   holder
   .width(By(fn() { Some(w()) }))
   .height(By(fn() { Some(panel()) }))
@@ -391,32 +430,33 @@ fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> 
       } else {
         bar.vis.at(t).0
       }
-      let foot = 22.0 + nav_foot()
-      let raised = bar_raise(holder.window_h(), foot, panel(), status_top_now(holder.window_w())) * bar.up.at(t).0
-      (0.0, (1.0 - v) * bar_drop - raised)
+      (0.0, (1.0 - v) * bar_drop)
     },
     fn(_, _) {
       bar_part_said(Vis)
       let nav_end = if bar_nav_gesturing() { app.nav.rest() } else { -1.0 }
-      dmax(nav_end, dmax(bar.vis.end(), bar.up.end()))
+      dmax(nav_end, bar.vis.end())
     },
   )
   |> ignore
-  bar_shadows_node(holder, w, clip_top, panel, row_top, drift)
-  bar_glass_capsule(holder, w, clip_top, panel, drift)
+  bar_shadows_node(holder, w, row_top)
+  bar_glass_capsule(holder, w, row_top)
   // the action's circle of glass beside the capsule, at the bar's right, growing out of nothing as the place has an
   // action and the capsule gives it room (laid out as it is there, drawn so); closing, it keeps the last action's icon
   // as it shrinks. It is the notch's key: pressed while the place has an action, taken only where it is drawn whole at
-  // its moment (closing, the panel up, what is under it the panel's); what it opens opened beside it
+  // its moment, no finger on the bar and its menu shut (bar_disc_takes); what it opens opened beside it
   let disc_x = fn() { w() - act_size }
   let disc_y = fn() { row_top() }
   let disc = bar_at(holder, disc_x, disc_y, fn() { act_size }, fn() { act_size }, fn(d) {
-    @sf.tab_bar_surface_decorate(
+    @sf.tab_bar_menu_surface_decorate(
       d.radius(Is(act_size / 2.0)),
       fn() {
-        let t = bar_moment(d, Notch, bar_k_until())
+        bar_part_said(Menu)
+        let t = bar_moment(d, Notch, dmax(bar_k_until(), bar_menu.morph_ends()))
         let spot = if d.press_shown() { Some((act_size / 2.0, act_size / 2.0)) } else { None }
-        (spot, bar_merge_at(t))
+        let merge = bar_merge_at(t)
+        // (one glass with the capsule while they flow into one: as much the menu's as it is)
+        (spot, merge, if merge > 0.0 { 1.0 - bar_menu.tabs_shown_at(t) } else { 0.0 })
       },
       share_when_unmerged=true,
     )
@@ -426,7 +466,7 @@ fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> 
         None => false
       }
     }))
-    .takes(fn(w, h, at) { if bar.drag is None && !bar.holds && bar.k_at(at) > 0.9 { [(0.0, 0.0, w, h)] } else { [] } })
+    .takes(fn(w, h, at) { if bar_disc_takes(at) { [(0.0, 0.0, w, h)] } else { [] } })
     .on_press(fn() {
       match ws() {
         Some(w) => bar_action_run(src, w, d.cause_at())
@@ -440,10 +480,21 @@ fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> 
   // (what its action opens opened beside it: bar_action_run)
   bar_action_anchor.val = Some(disc)
   bar_ball_node(holder)
-  bar_rows_node(holder, w)
-  bar_places_node(holder, w, row_top)
+  bar_indicator_node(holder)
+  // Real iOS 27.0 `_UITabBarItemPlatterView` exact 2-pass optical hierarchy:
+  // 1. `_UILiquidLensView` backdrop (`bar_lens_node`, `kind == 6`): refracts ONLY the glass platter & page with pure
+  //    isotropic `magBell > 0` (seamless upward/downward tab-bar edge junction + subtle crystal dispersion + 3D rim).
+  // 2. Active `1.16×` icons (`bar_places_lens_node`, `_UIPortalView` via `View::content_lens` `kind == 8`) drawn ABOVE
+  //    `bar_lens_node`, inset by `1.0pt` inside the pearl rim: pure outward contour magnification (`-surfaceNormal * mag`)
+  //    so crossing icons smoothly magnify along the glass curve and NEVER shrink, pinch, or smear.
+  // 3. Outer unselected `1.00×` icons (`bar_places_node` left + `bar_places_right_node` right; full bar at rest)
+  //    drawn ABOVE both, clipped strictly outside the lens (`lx - lw/2`, `lx + lw/2`).
   bar_lens_node(holder)
-  bar_swap_node(holder, w, row_top, panel)
+  bar_places_lens_node(holder, w, row_top)
+  bar_places_node(holder, w, row_top)
+  bar_places_right_node(holder, w, row_top)
+  bar_rows_node(holder)
+  bar_dots_node(holder)
 }
 
 ///|
@@ -542,33 +593,45 @@ fn bar_disc_look(d : @view.View) -> Unit {
 }
 
 ///|
+/// The bar's glass as it is drawn at `t` on the bar laid out as `l` (the bar's node's terms): where its left and its top
+/// are, how long and how high, how round. As long as the capsule is with the notch as it is then (scroll-collapse's
+/// too), drawn in along the bar by the menu's pinch; its foot the bar's, its top as high as the menu's spring has it;
+/// all of it larger about the track's middle as far as a lifted lens grows the bar.
+fn bar_glass_at(l : BarLaid, t : Double) -> (Double, Double, Double, Double, Double) {
+  let menu = bar_menu
+  let cw = bar_cur_capsule_w(l.w, bar.k_at(t), bar.collapse_at(t))
+  let inset = cw * (1.0 - menu.major_at(t)) / 2.0
+  let gh = menu.height_at(t)
+  let g = bar.grown_at(t)
+  let mid_x = cw / 2.0
+  let mid_y = l.row_top + bar_track / 2.0
+  let x = mid_x + (inset - mid_x) * g
+  let y = mid_y + (l.panel - gh - mid_y) * g
+  let h = gh * g
+  (x, y, (cw - 2.0 * inset) * g, h, dmin(rad * g, h / 2.0))
+}
+
+///|
+/// How a node laid out on the bar's track (the bar `w` wide, its track's top `row_top`) draws its ground as the bar's
+/// glass is at `t` (bar_glass_at).
+fn bar_glass_shape(l : BarLaid, t : Double) -> @view.GroundShape {
+  let (x, y, gw, gh, r) = bar_glass_at(l, t)
+  { dx: x, dy: y - l.row_top, dw: gw - l.w, dh: gh - bar_track, corners: Some((r, r, r, r)) }
+}
+
+///|
 /// Preceding outside-only shadows for the capsule and `＋` action circle, kept in a sibling layer before both glass
 /// nodes so `sd_group` adjacency is never broken and the `＋` shadow fades in smoothly with separation (never bleeding
 /// dark shadow into the capsule while merged).
-fn bar_shadows_node(
-  holder : @view.View,
-  w : () -> Double,
-  top : () -> Double,
-  bottom : () -> Double,
-  row_top : () -> Double,
-  drift : (Double) -> Double,
-) -> Unit {
-  let h = fn() { bottom() - top() }
+fn bar_shadows_node(holder : @view.View, w : () -> Double, row_top : () -> Double) -> Unit {
   holder.box(fn(shadows) {
     shadows.over(Is(true)) |> ignore
-    bar_at(shadows, fn() { 0.0 }, top, w, h, fn(cs) {
+    bar_at(shadows, fn() { 0.0 }, row_top, w, fn() { bar_track }, fn(cs) {
       cs
-      .radius(By(fn() { dmin(rad, h() / 2.0) }))
+      .radius(Is(rad))
       .shadow(By(bar_shadow))
       .shadow_outside(Is(true))
-      .ground_drawn(
-        By(fn() {
-          bar_part_said(Notch)
-          let t = bar_moment(cs, Panel, dmax(bar.o.end(), bar_k_until()))
-          let d = drift(t)
-          { dx: 0.0, dy: d, dw: bar_cur_capsule_w(w(), bar.k_at(t), bar.collapse_at(t)) - w(), dh: -d, corners: None }
-        }),
-      )
+      .ground_drawn(By(fn() { bar_glass_shape(bar_laid_now(), bar_all_moment(cs)) }))
       |> ignore
     })
     |> ignore
@@ -615,52 +678,29 @@ fn bar_action_ink() -> Int64 {
 }
 
 ///|
-/// The capsule's glass (glass_tab_bar's) from `top` to `bottom`, as wide as the bar less the action's room as far as
-/// the notch is open as each frame is drawn, round at its ends, its top where the panel has it, its breath of shadow.
-fn bar_glass_capsule(
-  holder : @view.View,
-  w : () -> Double,
-  top : () -> Double,
-  bottom : () -> Double,
-  drift : (Double) -> Double,
-) -> Unit {
-  let h = fn() { bottom() - top() }
-  bar_at(holder, fn() { 0.0 }, top, w, h, fn(g) {
-    @sf.tab_bar_surface_decorate(g.radius(By(fn() { dmin(rad, h() / 2.0) })), fn() {
-      bar_part_said(Notch)
-      bar_part_said(Ball)
-      let until = dmax(
-        if bar.ball_held_active {
-          bar_ball_until()
-        } else {
-          dmax(dmax(bar.ball_held_ends_at(), bar.tap_lens_ends_at()), bar.flex_ends_at())
-        },
-        bar_k_until(),
-      )
-      let t = bar_moment(g, Ball, until)
-      (None, bar_merge_at(t))
+/// The bar's glass (glass_tab_bar's), laid out on the bar's track and drawn as the glass is at each frame's moment
+/// (bar_glass_at): as long as the capsule, grown up into the menu and drawn in along the bar as far as its springs
+/// have it, round at its ends. The same glass all the way: only what hides the page so the menu's rows read comes in
+/// as the tab row leaves (@sf.tab_bar_menu_surface_decorate: its blur and its tint's weight), the edge's light and its
+/// bending the bar's throughout.
+fn bar_glass_capsule(holder : @view.View, w : () -> Double, row_top : () -> Double) -> Unit {
+  bar_at(holder, fn() { 0.0 }, row_top, w, fn() { bar_track }, fn(g) {
+    @sf.tab_bar_menu_surface_decorate(g.radius(Is(rad)), fn() {
+      let t = bar_all_moment(g)
+      (None, bar_merge_at(t), 1.0 - bar_menu.tabs_shown_at(t))
     })
-    // (its top where the panel has it as each frame is drawn, its foot where it is; its right end in by the action's
-    // room as far as the notch is open then)
-    .ground_drawn(
-      By(fn() {
-        bar_part_said(Notch)
-        let t = bar_moment(g, Panel, dmax(bar.o.end(), bar_k_until()))
-        let d = drift(t)
-        { dx: 0.0, dy: d, dw: bar_cur_capsule_w(w(), bar.k_at(t), bar.collapse_at(t)) - w(), dh: -d, corners: None }
-      }),
-    )
+    .ground_drawn(By(fn() { bar_glass_shape(bar_laid_now(), bar_all_moment(g)) }))
     |> ignore
   })
   |> ignore
 }
 
 ///|
-/// The ball as drawn at moment `t`: its middle, how much its speed stretches it along its way and lowers it, how faint,
-/// how large it is coming or going, how far it is held, how far the notch is open then (how wide a place is).
+/// The ball as drawn at moment `t`: its middle across, how much its speed stretches it along its way and lowers it, how
+/// faint, how large it is coming or going, how far it is held, how far the notch is open then (how wide a place is).
+#warnings("-unused_field")
 priv struct BallAt {
   cx : Double
-  cy : Double
   sx : Double
   sy : Double
   alpha : Double
@@ -672,110 +712,112 @@ priv struct BallAt {
 }
 
 ///|
-/// The box the ball and its lens are drawn in about their middle, larger than either drawn at its largest.
-let ball_box_w : Double = 160.0
+/// The box the ball and its lens are drawn in about their middle (sized for 96.4×73.3pt lens + fast-drag stretch).
+let ball_box_w : Double = 180.0
 
 ///|
-let ball_box_h : Double = 96.0
+let ball_box_h : Double = 110.0
 
 ///|
-/// The ball at moment `t` with iOS 27.0 `_UIFlexInteraction` volume-preserving jelly scale (`sx`, `sy`).
+/// The ball at moment `t` with real iOS 27.0 `_UIFlexInteraction` volume-preserving jelly scale (`sx`, `sy`)
+/// measured from fast drag (`a = 1.144 -> d = 0.762`, slope `1.65`) and brake rebound (`a = 0.881 -> d = 1.151`, slope `1.27`).
 fn bar_ball_at(t : Double) -> BallAt {
   let m = bar
   let (x, _) = m.ball_x.at(t)
   let flex = m.flex_at(t)
   let (sx, sy) = if flex >= 0.0 {
-    (1.0 + flex, dmax(0.76, 1.0 - 1.38 * flex))
+    (1.0 + flex, dmax(0.74, 1.0 - 1.65 * flex))
   } else {
-    (dmax(0.81, 1.0 + flex), dmin(1.19, 1.0 - 1.12 * flex))
+    (dmax(0.84, 1.0 + flex), dmin(1.18, 1.0 - 1.27 * flex))
   }
   {
     cx: x,
-    cy: m.ball_y.at(t).0,
     sx,
     sy,
     alpha: m.ball_alpha.at(t).0,
     scale: m.ball_scale.at(t).0,
-    held: m.held_at(t),
-    drag_held: m.ball_held_at(t),
+    held: m.lift_at(t),
+    drag_held: if bar_lens_on.val { m.ball_held_at(t) } else { 0.0 },
     k: m.k_at(t),
     collapse: m.collapse_at(t),
   }
 }
 
 ///|
-/// How wide and high the ball `a` is drawn on the bar laid out as `l`: the pill as wide as its place and past it to
-/// the pill's inset at the bar's ends (ShellTabBar.kt pillWidthFor), `lens` its lens lifting out of it as it is held,
-/// taller than the bar and wider than a place (TabBarLens.kt lensSize, lensLiftedWidth); scaled by `_UIFlexInteraction`.
-fn bar_ball_size(a : BallAt, l : BarLaid, lens : Bool, solid? : Bool = false) -> (Double, Double) {
+/// How wide and high the ball `a` is drawn on the bar laid out as `l`: at rest the selection (`54pt` in `62pt` bar),
+/// lifted into its lens as far as it is held (`96.4 × 73.3 pt` on screen matching real iOS 27.0 telemetry); scaled by
+/// `_UIFlexInteraction` (lifted, stretched and squashed whole; flat, only ever narrower and taller, as the selection
+/// was). The selection and the lens are one thing, so one size.
+fn bar_ball_size(a : BallAt, l : BarLaid) -> (Double, Double) {
   let iw = bar_item_w(l.w, a.k, l.items.length())
   let pw = iw + 2.0 * (tab_edge - pill_inset)
   let lh = bar_track * lens_lift_h
-  let lw = dmin(lh * lens_lift_aspect, iw * lens_lift_aspect)
-  let (w, h) = if lens {
-    let up = dclamp(a.held, 0.0, 1.0)
-    (pw + (lw - pw) * up, pill_h + (lh - pill_h) * up)
-  } else {
-    let up = if solid { 0.0 } else { dclamp(a.held, 0.0, 1.0) }
-    (pw + (lw - pw) * up * 0.25, pill_h + (lh - pill_h) * up * 0.25)
-  }
-  if solid {
-    (w, h)
-  } else if lens {
-    (w * a.sx, dmax(8.0, h * a.sy))
-  } else {
-    (w * dmin(1.0, a.sx), dmax(8.0, h * dmax(1.0, a.sy)))
-  }
+  // Expand the lifted lens uniformly on all 4 sides around the rest pill (`+16.5pt` width and height, matching
+  // real iOS 27.0 `77x54 -> 93.5x70.5` on 5 tabs and `94x54 -> 110.5x70.5` on 4 tabs) so width & height grow and
+  // shrink in exact lockstep during grey-indicator <-> lens transitions with zero circular intermediate state.
+  let lw = dmax(lh * lens_lift_aspect, pw + (lh - pill_h))
+  let up = dclamp(a.held, 0.0, 1.0)
+  let w = pw + (lw - pw) * up
+  let h = pill_h + (lh - pill_h) * up
+  // Scale both positive stretch and negative brake rebound smoothly with `up` (leaving only a gentle ±3% settle
+  // wobble at rest, matching real iOS 27.0 telemetry `a = 0.9805..1.0287, w/h >= 1.26` — never turning into a circle!).
+  let flex_share = up + (1.0 - up) * 0.22
+  let sx = 1.0 + (a.sx - 1.0) * flex_share
+  let sy = 1.0 + (a.sy - 1.0) * flex_share
+  let sw = w * sx
+  let sh = dmax(8.0, h * sy)
+  (dmax(sw, sh * 1.32), sh)
 }
 
 ///|
-/// Unified drawn frame `(cx, cy, sw, sh)` of the selection pill or clear glass lens with elastic inner-wall clamping
-/// inside the glass capsule so the pill never overflows `[0, cap_w]`.
-fn bar_ball_frame(a : BallAt, l : BarLaid, lens : Bool, solid? : Bool = false) -> (Double, Double, Double, Double) {
-  let (sw_raw, sh_raw) = bar_ball_size(a, l, lens, solid~)
+/// The frame `(cx, cy, sw, sh)` of the selection and the lens it lifts into, in the bar as it lies at rest (before the
+/// bar's own growth), with elastic inner-wall clamping inside the glass capsule so the flat selection never overflows
+/// `[0, cap_w]` and the lifted lens overhangs the bar's ends by 5.5 pt so the wider capsule stays centered on end tabs.
+fn bar_ball_frame(a : BallAt, l : BarLaid) -> (Double, Double, Double, Double) {
+  let (sw_raw, sh_raw) = bar_ball_size(a, l)
+  let cy = l.row_top + bar_track / 2.0
   if l.w > 0.0 && l.items.length() > 0 && a.collapse < 0.5 {
-    let track_cy = l.row_top + bar_track / 2.0
-    let row_mix = bar_smoothstep(4.0, 28.0, (a.cy - track_cy).abs())
-    let main_cap_w = bar_cur_capsule_w(l.w, a.k, a.collapse)
-    let cap_w = main_cap_w + (l.w - main_cap_w) * row_mix
-    if !lens {
-      let min_x = 2.0
-      let max_x = dmax(min_x + 8.0, cap_w - 2.0)
-      let left = dclamp(a.cx - sw_raw / 2.0, min_x, max_x - 8.0)
-      let right = dclamp(a.cx + sw_raw / 2.0, left + 8.0, max_x)
-      ((left + right) / 2.0, a.cy, right - left, sh_raw)
-    } else {
-      let iw = bar_item_w(l.w, a.k, l.items.length())
-      let pw = iw + 2.0 * (tab_edge - pill_inset)
-      let lh = bar_track * lens_lift_h
-      let lw = dmin(lh * lens_lift_aspect, iw * lens_lift_aspect)
-      let lens_over = dmax(0.0, (lw - pw) / 2.0) * dclamp(a.held, 0.0, 1.0) +
-        12.0 * dclamp(a.drag_held, 0.0, 1.0) +
-        dmax(0.0, (sw_raw - lw) / 2.0)
-      let min_x = 2.0 - lens_over
-      let max_x = dmax(10.0, cap_w - 2.0 + lens_over)
-      let left = dclamp(a.cx - sw_raw / 2.0, min_x, max_x - 8.0)
-      let right = dclamp(a.cx + sw_raw / 2.0, left + 8.0, max_x)
-      ((left + right) / 2.0, a.cy, right - left, sh_raw)
-    }
+    let cap_w = bar_cur_capsule_w(l.w, a.k, a.collapse)
+    let iw = bar_item_w(l.w, a.k, l.items.length())
+    let pw = iw + 2.0 * (tab_edge - pill_inset)
+    let lh = bar_track * lens_lift_h
+    let lw = dmax(lh * lens_lift_aspect, pw + (lh - pill_h))
+    let lens_over = 5.5 * dclamp(a.held, 0.0, 1.0) +
+      dmax(0.0, (sw_raw - lw) / 2.0) * dclamp(a.held, 0.0, 1.0)
+    let min_x = 4.0 * (1.0 - dclamp(a.held, 0.0, 1.0)) - lens_over
+    let max_x = dmax(10.0, cap_w - 4.0 * (1.0 - dclamp(a.held, 0.0, 1.0)) + lens_over)
+    let avail = dmax(8.0, max_x - min_x)
+    let sw = dmin(sw_raw, avail)
+    let cx = dclamp(a.cx, min_x + sw / 2.0, max_x - sw / 2.0)
+    (cx, cy, sw, sh_raw)
   } else {
-    (a.cx, a.cy, sw_raw, sh_raw)
+    (a.cx, cy, sw_raw, sh_raw)
   }
 }
 
 ///|
-/// A capsule round the ball's middle in `parent`, as wide and high as `size` has the ball drawn, placed where the ball
-/// is as each frame is drawn, drawn as large and as faint as `alpha` has it; made by `f`.
+/// The selection's (and its lens's) frame on screen at `t`: bar_ball_frame's, grown about the track's middle with the
+/// pressed bar, and drawn in along the bar with the glass on its way to the menu (as the tab row is).
+fn bar_ball_shown_at(l : BarLaid, t : Double) -> (Double, Double, Double, Double) {
+  let a = bar_ball_at(t)
+  let (cx, cy, sw, sh) = bar_ball_frame(a, l)
+  let g = bar.grown_at(t)
+  let gx = g * bar_menu.major_at(t)
+  let mid = bar_cur_capsule_w(l.w, a.k, a.collapse) / 2.0
+  (mid + (cx - mid) * gx, cy, sw * gx * a.scale, sh * g * a.scale)
+}
+
+///|
+/// A capsule in `parent` drawn where `frame` has it at the moment each frame is drawn (its middle, how wide, how high:
+/// the bar's node's terms), as round as the shorter, as faint as `alpha` has it then; made by `f`. Laid out round where
+/// the ball rests, drawn where it is.
 fn bar_ball_capsule(
   parent : @view.View,
-  lens : Bool,
-  alpha : (@view.View, BallAt) -> Double,
+  frame : (Double) -> (Double, Double, Double, Double),
+  alpha : (Double) -> Double,
   f : (@view.View) -> Unit,
 ) -> Unit {
-  let at = fn(n : @view.View) {
-    bar_part_said(Notch)
-    bar_ball_at(bar_moment(n, Ball, dmax(bar_ball_until(), bar_k_until())))
-  }
+  let rest_y = fn() { bar_laid_now().row_top + bar_track / 2.0 }
   parent.box(fn(o) {
     o.over(Is(true)) |> ignore
     o.box(fn(b) {
@@ -785,35 +827,21 @@ fn bar_ball_capsule(
       // (laid out where it goes, drawn where it is)
       .offset(By(fn() {
         bar_part_said(Ball) |> ignore
-        (bar.ball_x.to - ball_box_w / 2.0, bar.ball_y.to - ball_box_h / 2.0)
+        (bar.ball_x.to - ball_box_w / 2.0, rest_y() - ball_box_h / 2.0)
       }))
-      .alpha(By(fn() { alpha(b, at(b)) }))
+      .alpha(By(fn() { alpha(bar_all_moment(b)) }))
       |> ignore
-      bar_moved(
-        b,
-        Ball,
-        fn() {
-          bar_part_said(Notch)
-          dmax(bar_ball_until(), bar_k_until())
-        },
-        fn(t) {
-          bar_part_said(Notch)
-          let no_lens = b.glass_solid() || @ui.glass_material() != Liquid
-          let (cx, cy, _, _) = bar_ball_frame(bar_ball_at(t), bar_laid_now(), lens, solid=no_lens)
-          (cx - bar.ball_x.to, cy - bar.ball_y.to)
-        },
-      )
+      bar_all_moved(b, fn(t) {
+        let (cx, cy, _, _) = frame(t)
+        (cx - bar.ball_x.to, cy - rest_y())
+      })
       b.box(fn(s) {
         s.over(Is(true)) |> ignore
         // (as wide and as high as it is drawn about its middle, as round as the shorter)
         s
         .ground_drawn(
           By(fn() {
-            let a = at(s)
-            let no_lens = s.glass_solid() || @ui.glass_material() != Liquid
-            let (_, _, sw0, sh0) = bar_ball_frame(a, bar_laid_now(), lens, solid=no_lens)
-            let sw = sw0 * a.scale
-            let sh = sh0 * a.scale
+            let (_, _, sw, sh) = frame(bar_all_moment(s))
             let r = dmin(sw, sh) / 2.0
             {
               dx: (ball_box_w - sw) / 2.0,
@@ -836,64 +864,227 @@ fn bar_ball_capsule(
 }
 
 ///|
-/// The pill under the places (ShellTabBar.kt's: a grey of the glass, token_glass_selection), stretched by its speed
-/// toward where it goes (as it fades and grows in or out, drawn so). Held, the lens over the places takes its place: it
-/// fades as the lens comes.
+/// The selection under the place shown (ShellTabBar.kt's Selection: a grey of the glass by day, a well sunk into it by
+/// night, @sf.tab_selection), where its lens is and as large (one thing with it: bar_ball_shown_at), stretched by its
+/// speed toward where it goes. It goes as the lens lifts over it and shows again as the lens lands
+/// (BarModel::pill_alpha_at); while the bar is its menu it shows as the tab row does.
 fn bar_ball_node(holder : @view.View) -> Unit {
   bar_ball_capsule(
     holder,
-    false,
-    fn(n, b) {
-      let lensed = if n.glass_solid() || @ui.glass_material() != Liquid { 0.0 } else { dclamp(b.held, 0.0, 1.0) }
-      let pill_vis = 1.0 - bar_smoothstep(0.15, 0.70, lensed)
-      let fade = dclamp(1.0 - b.collapse / 0.25, 0.0, 1.0)
-      b.alpha * pill_vis * fade
+    fn(t) { bar_ball_shown_at(bar_laid_now(), t) },
+    fn(t) {
+      let a = bar_ball_at(t)
+      a.alpha * bar.pill_alpha_at(t) * dclamp(1.0 - a.collapse / 0.25, 0.0, 1.0)
     },
-    fn(g) { g.ground(By(@sf.glass_selection)) |> ignore },
+    fn(g) { g.ground(By(@sf.tab_selection)) |> ignore },
   )
 }
 
 ///|
-/// The ball in the finger: a lens of clear liquid glass lifted out of the pill as it is held (TabBarLens.kt's), taller
-/// than the bar and wider than a place, what is under its rim bent; gone as it is let go. Where glass is not liquid
-/// (Frosted or Solid) there is nothing to bend: the pill alone.
+/// The menu's indicator in the bar's node's terms at `t`: where its left and top are, how wide and high (BarMenu::ind_at,
+/// in the glass as it is then, drawn in along the bar with it), how much of its grey shows, and how much of the clear
+/// lens it began as.
+fn bar_ind_shown_at(l : BarLaid, t : Double) -> (Double, Double, Double, Double, Double, Double) {
+  let menu = bar_menu
+  let k = bar.k_at(t)
+  let cw = bar_cur_capsule_w(l.w, k, 0.0)
+  let i = menu.ind_at(t, cw, bar_rest_selection(l, l.more_slot(), k))
+  let scale = menu.major_at(t)
+  let left = cw * (1.0 - scale) / 2.0 + i.l * scale
+  let top = l.panel - menu.height_at(t) + i.t
+  (left, top, (i.r - i.l) * scale, i.b - i.t, i.alpha * i.grey, i.alpha * i.clear)
+}
+
+///|
+/// The ball in the finger: a lens of clear liquid glass the selection lifts into (TabBarLens.kt's), taller than the bar
+/// and wider than a place, what is under its rim bent; it magnifies nothing itself (the bar zooms each glyph in place as
+/// it comes over it: bar_places_node). One thing with the selection: from the moment it lifts it lies over the
+/// selection whole, the same frame, and what makes it glass (its bending, its edge, its shadow) comes in with its lift;
+/// flat it draws nothing, and the selection under it is all there is. Handed to the menu, the indicator carries it,
+/// clearing as the grey comes in. Where glass is not liquid (Frosted or Solid) there is nothing to bend: the selection
+/// alone.
 fn bar_lens_node(holder : @view.View) -> Unit {
   holder.box(fn(b) {
     b.over(Is(true)) |> ignore
-    b.show(at_once=true, fn() { !b.glass_solid() && @ui.glass_material() == Liquid }, fn(on) {
-      on.over(Is(true)) |> ignore
-      let held = fn(n : @view.View) {
-        bar.held_at(bar_moment(n, Ball, dmax(dmax(bar.ball_held_ends_at(), bar.tap_lens_ends_at()), bar.flex_ends_at())))
-      }
-      bar_ball_capsule(
-        on,
-        true,
-        fn(_, a) {
-          let fade = dclamp(1.0 - a.collapse / 0.4, 0.0, 1.0)
-          let lens_vis = bar_smoothstep(0.05, 0.60, dclamp(a.held, 0.0, 1.0))
-          if lens_vis > 0.005 && a.alpha > 0.0 && fade > 0.0 {
-            lens_vis * a.alpha * fade
-          } else {
-            0.0
-          }
-        },
-        fn(g) {
-          @sf.tab_lens_surface_decorate(g, fn() { held(g) }) |> ignore
-          g
-          .shadow(By(fn() {
-            let h = dclamp(held(g), 0.0, 1.0)
-            if @sf.theme().dark || h <= 0.001 {
-              (0.0, 0.0, 0L)
+    b.show(
+      at_once=true,
+      fn() {
+        let on = !b.glass_solid() && @ui.glass_material() == Liquid
+        bar_lens_on.val = on
+        on
+      },
+      fn(on) {
+        on.over(Is(true)) |> ignore
+        // (how far it is a glass at `t`: its own lift, or what it had as the indicator took it)
+        let press_at = fn(t : Double) { if bar_menu.carry >= 0.0 { bar_menu.carry } else { bar.lift_at(t) } }
+        bar_ball_capsule(
+          on,
+          fn(t) {
+            let l = bar_laid_now()
+            if bar_menu.carry >= 0.0 {
+              let (x, y, w, h, _, _) = bar_ind_shown_at(l, t)
+              (x + w / 2.0, y + h / 2.0, w, h)
             } else {
-              let r = @sf.tab_lens_raised_for(false)
-              (r.sigma * h, r.dy * h, r.color)
+              bar_ball_shown_at(l, t)
             }
-          }))
-          .shadow_outside(Is(true))
-          |> ignore
-        },
-      )
+          },
+          fn(t) {
+            if bar_menu.carry >= 0.0 {
+              let (_, _, _, _, _, clear) = bar_ind_shown_at(bar_laid_now(), t)
+              if clear <= 0.01 { 0.0 } else { clear }
+            } else {
+              let a = bar_ball_at(t)
+              if a.held > 0.0 { a.alpha * dclamp(1.0 - a.collapse / 0.4, 0.0, 1.0) } else { 0.0 }
+            }
+          },
+          fn(g) {
+            @sf.tab_lens_still_surface_decorate(g, fn() { press_at(bar_all_moment(g)) }) |> ignore
+            g
+            .shadow(By(fn() {
+              let h = dclamp(press_at(bar_all_moment(g)), 0.0, 1.0)
+              if h <= 0.001 {
+                (0.0, 0.0, 0L)
+              } else {
+                // Grounding shadow in both light and dark modes (as far and soft as it is lifted, opaque by half lift).
+                let r = @sf.tab_lens_raised_for(@sf.theme().dark)
+                let a = ((r.color & 0xFFL).to_double() * dclamp(h / 0.5, 0.0, 1.0)).round().to_int64()
+                (r.sigma * h, r.dy * h, (r.color & 0xFFFFFF00L) | a)
+              }
+            }))
+            .shadow_outside(Is(true))
+            |> ignore
+          },
+        )
+      },
+    )
+  })
+  |> ignore
+}
+
+///|
+/// The menu's indicator: the grey a row lies on (the selection's ground), where BarMenu::ind_at has it as each frame is
+/// drawn: it starts as the lifted lens or as the bar's selection on the last slot, travels to the row pointed at as the
+/// glass grows, follows a finger from row to row, and as the menu folds back fades on its row or lands on the last
+/// slot as the bar's selection.
+fn bar_indicator_node(holder : @view.View) -> Unit {
+  holder.box(fn(b) {
+    b.over(Is(true)) |> ignore
+    b.show(at_once=true, fn() { !bar_laid_now().menu.is_empty() }, fn(on) {
+      on.over(Is(true)) |> ignore
+      on.box(fn(i) {
+        let at = fn() { bar_ind_shown_at(bar_laid_now(), bar_all_moment(i)) }
+        i
+        .over(Is(true))
+        .ground(By(@sf.tab_selection))
+        .alpha(By(fn() { at().4 }))
+        .ground_drawn(
+          By(fn() {
+            let l = bar_laid_now()
+            let (x, y, w, h, _, _) = at()
+            let r = dmin(w, h) / 2.0
+            { dx: x, dy: y, dw: w - l.w, dh: h - l.panel, corners: Some((r, r, r, r)) }
+          }),
+        )
+        |> ignore
+      })
+      |> ignore
     })
+  })
+  |> ignore
+}
+
+///|
+/// The menu's rows (@sf.bar_menu_node: each a place of the menu, its icon and its name; a key's and a screen reader's
+/// to press, the hand's the bar's own), cut to the glass as it is drawn: they ride the glass's top edge, each rising
+/// into its place in turn from the row nearest the bar as the menu opens (BarMenu::row_at), blurred until it is whole;
+/// as the menu folds back they leave together by how far the glass has folded (BarMenu::rows_shown_at). Made as the
+/// menu opens and let go once it has folded back: none of them while the bar is the bar.
+fn bar_rows_node(holder : @view.View) -> Unit {
+  let menu = bar_menu
+  holder.box(fn(b) {
+    b.over(Is(true)) |> ignore
+    b.show(
+      at_once=true,
+      fn() {
+        !bar_laid_now().menu.is_empty() &&
+        (menu.open.get() || bar_moment(b, Menu, menu.morph_ends()) != @double.infinity)
+      },
+      fn(cut) {
+      let row_top = fn() { bar_laid_now().row_top }
+      cut
+      .over(Is(true))
+      .padding(By(fn() { (0.0, row_top(), 0.0, 0.0) }))
+      |> ignore
+      // (laid out on the bar's track, drawn and cut as the glass is)
+      cut.box(fn(win) {
+        win
+        .height(Is(Some(bar_track)))
+        .radius(Is(rad))
+        .clips(Is(true))
+        .ground_drawn(By(fn() { bar_glass_shape(bar_laid_now(), bar_all_moment(win)) }))
+        |> ignore
+        win.box(fn(rows) {
+          let shown = fn(n : @view.View) { menu.rows_shown_at(bar_moment(n, Menu, bar_menu_until())) }
+          rows
+          .over(Is(true))
+          .width(By(fn() {
+            bar_part_said(Notch)
+            Some(bar_capsule_w(bar_laid_now().w, bar.k_end()))
+          }))
+          .height(By(fn() { Some(bar_laid_now().panel) }))
+          .offset(By(fn() { (0.0, -row_top()) }))
+          .alpha(By(fn() { shown(rows) }))
+          .content_lens(
+            By(fn() {
+              @sf.bar_morph_lens(shown(rows), morph_blur)
+            }),
+          )
+          |> ignore
+          // (the rows ride the glass's top edge)
+          bar_moved(rows, Menu, bar_menu_until, fn(t) { (0.0, bar_laid_now().panel - menu.height_at(t)) })
+          @sf.bar_menu_node(
+            rows,
+            fn() { bar_laid_now().menu },
+            place_icon,
+            fn(key) {
+              if key == "stations" {
+                Some(fn() { bar_place_marks.get().glance })
+              } else {
+                None
+              }
+            },
+            place_label,
+            fn() { tr("android-misc.bar.menu") },
+            fn() { menu.open.get() },
+            fn(key, n) {
+              let at = n.cause_at()
+              match key {
+                Some(k) => bar.pick_row(bar_laid_now().menu.search(k).unwrap_or(-1), at)
+                None => bar.close_menu(at)
+              }
+              bar_retell(at)
+            },
+            fn(row, key) {
+              let i = fn() { bar_laid_now().menu.search(key).unwrap_or(0) }
+              let own = fn(n : @view.View) { menu.row_at(i(), bar_moment(n, Menu, bar_menu_until())) }
+              row
+              .alpha(By(fn() { own(row).1 }))
+              .content_lens(
+                By(fn() {
+                  @sf.bar_morph_lens(own(row).1, morph_blur)
+                }),
+              )
+              |> ignore
+              bar_moved(row, Menu, bar_menu_until, fn(t) { (0.0, menu.row_at(i(), t).0) })
+            },
+          )
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      },
+    )
   })
   |> ignore
 }
@@ -987,23 +1178,210 @@ fn bar_face_node(
       None
     },
     fn(n) { lit_at(bar_moment(n, part, lit_until())) },
-    fn() { bar_dot_of(key) },
+    // (its dot is drawn over the lens and the menu, not here: bar_dots_node)
+    fn() { 0L },
     fn() { bar_said_of(key) },
   )
 }
 
 ///|
-/// The bar's places over the ball: each its slot round its middle, lit as far as it is as each frame is drawn, placed
-/// where the notch has it as each frame is drawn (drawn, pressed and read out there; nothing laid out for it); none
-/// while a bar chosen lands (bar_swap_node draws them coming down).
+/// Slot `i`'s middle across as it is drawn at `t` on the bar laid out as `l`: where the notch has it then, gathered into
+/// the left orb as far as the bar is scroll-collapsed, off the track's middle as far as a lifted lens grows the bar, and
+/// drawn in along the bar with the glass on its way to the menu.
+fn bar_slot_cx_at(l : BarLaid, i : Int, t : Double) -> Double {
+  let k = bar.k_at(t)
+  let c = bar.collapse_at(t)
+  let exp_cx = bar_centres(l.w, k, l.items.length())[i]
+  let cx = exp_cx + (bar_track / 2.0 - exp_cx) * c
+  let mid = bar_cur_capsule_w(l.w, k, c) / 2.0
+  mid + (cx - mid) * bar.grown_at(t) * bar_menu.major_at(t)
+}
+
+///|
+/// Whether the lifted liquid lens is currently active at `t` (splitting the tab bar icons into outer 1.0× unselected
+/// `ContentView` halves and inner 1.16× selected `SelectedContentView` clipped to the rounded lens capsule).
+fn bar_lens_active_at(t : Double) -> Bool {
+  bar_lens_on.val && bar_menu.carry < 0.0 && bar.lift_at(t) > 0.001
+}
+
+///|
+/// Ink color for visual-only mirror glyphs (`lit = true` inside the lifted lens, `false` in the right outer half).
+fn bar_mirror_ink(lit : Bool) -> Int64 {
+  if lit {
+    if @sf.theme().dark { 0xFFFFFFFFL } else { 0x111827FFL }
+  } else if @sf.theme().dark {
+    0xD1D5DBFFL
+  } else {
+    0x6B7280FFL
+  }
+}
+
+///|
+/// Fixed place keys (excluding the trailing `more` slot when an overflow menu is present).
+fn bar_fixed_items() -> Array[String] {
+  let l = bar_laid_now()
+  if l.menu.is_empty() {
+    l.items
+  } else {
+    l.items[0:l.items.length() - 1].to_owned()
+  }
+}
+
+///|
+/// Key shown in the trailing `more` slot (empty when there is no overflow menu).
+fn bar_more_key() -> String {
+  let l = bar_laid_now()
+  if l.menu.is_empty() { "" } else { l.items[l.items.length() - 1] }
+}
+
+///|
+/// Laid-out left edge of slot `i` at resting notch position for capsule width `w`.
+fn bar_x_laid(w : Double, i : Int) -> Double {
+  bar_part_said(Notch) |> ignore
+  let n = bar_laid_now().items.length()
+  bar_centres(w, bar.k_end(), n)[i] - bar_slot(w, n) / 2.0
+}
+
+///|
+/// Per-frame opacity of slot `i` during scroll collapse.
+fn bar_slot_alpha_at(at : @view.View, i : Int) -> Double {
+  let c = bar.collapse_at(bar_moment(at, Collapse, bar.collapse.ends_at()))
+  if c <= 0.0001 || bar_active_slot_told.get() == i {
+    1.0
+  } else {
+    dclamp(1.0 - c / 0.30, 0.0, 1.0)
+  }
+}
+
+///|
+/// Horizontal translation of slot `i` at moment `t` relative to its laid-out left edge.
+fn bar_slot_dx_at(w : Double, i : Int, t : Double) -> Double {
+  let l = bar_laid_now()
+  bar_slot_cx_at(l, i, t) - bar_slot(w, l.items.length()) / 2.0 - bar_x_laid(w, i)
+}
+
+///|
+/// Visual-only mirror glyph for a fixed bar place used in the right outer half and inside-lens `SelectedContentView`
+/// layers (matches `@sf.bar_place_node` geometry & ink pixel-for-pixel without creating duplicate `Tab` semantic nodes).
+fn bar_face_mirror_node(at : @view.View, key : String, lit : Bool) -> Unit {
+  let color = fn() { bar_mirror_ink(lit) }
+  at.lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
+  if key == "stations" {
+    @sf.station_glyph_node(at, fn() { bar_place_marks.get().glance }, 28.0, color, fn() { @sf.theme().p.red })
+    |> ignore
+  } else {
+    @sf.icon_node(at, place_icon(key), 28.0, By(color)) |> ignore
+  }
+}
+
+///|
+/// Visual-only mirror glyph for the `more` slot used in the right outer half and inside-lens `SelectedContentView`
+/// layers (matches `@sf.bar_more_node` geometry & ink pixel-for-pixel without creating duplicate focusables).
+fn bar_more_mirror_node(
+  at : @view.View,
+  icon : () -> String,
+  glance : () -> @sf.GlyphCounts?,
+  lit : Bool,
+) -> Unit {
+  let color = fn() { bar_mirror_ink(lit) }
+  at.box(fn(parent) {
+    parent
+    .over(Is(true))
+    .gap(Is(@sf.bar_more_chevron_gap))
+    .lines_up(Is(Some(Middle)))
+    .lies_along(Is(Middle))
+    .row(Is(true))
+    .takes(fn(_, _, _) { [] })
+    |> ignore
+    parent.box(fn(p) {
+      p.width(Is(Some(28.0))).height(Is(Some(28.0))) |> ignore
+      p.show(at_once=true, fn() { glance() is None }, fn(i) {
+        i.over(Is(true)) |> ignore
+        @sf.icon_node(i, "", 28.0, By(color), name_now=icon) |> ignore
+      })
+      p.show(at_once=true, fn() { glance() is Some(_) }, fn(g) {
+        g.over(Is(true)) |> ignore
+        @sf.station_glyph_node(
+          g,
+          fn() {
+            glance().unwrap_or({ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 })
+          },
+          28.0,
+          color,
+          fn() { @sf.theme().p.red },
+        )
+        |> ignore
+      })
+    })
+    |> ignore
+    @sf.icon_node(parent, "chevron-up", @sf.bar_more_chevron_w, By(color)) |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// How large slot `i`'s glyph is drawn at `t` in the outer layer (1.00× relative to the pressed bar; never scaled by
+/// lens proximity so icons outside the lens stay strictly un-moved and un-distorted, as in iOS 27 `ContentView`).
+fn bar_slot_outer_scale_at(shown : Bool, t : Double) -> Double {
+  let c = bar.collapse_at(t)
+  let folded = if c <= 0.0001 || shown { 1.0 } else { 1.0 - 0.12 * c }
+  folded * bar.grown_at(t)
+}
+
+///|
+/// How large slot `i`'s glyph is drawn at `t` inside the lifted lens (`SelectedContentView`: `1.00× -> 1.16×` driven
+/// by the same lift spring as the lens, matching real iOS 27.0 telemetry `selIconScale = 1.1600`).
+fn bar_slot_lens_scale_at(shown : Bool, t : Double) -> Double {
+  let c = bar.collapse_at(t)
+  let folded = if c <= 0.0001 || shown { 1.0 } else { 1.0 - 0.12 * c }
+  let up = dclamp(bar.lift_at(t), 0.0, 1.0)
+  folded * bar.grown_at(t) * (1.0 + (lens_zoom - 1.0) * up)
+}
+
+///|
+/// Kept for compatibility with tests querying slot scale: matches outer 1.0× when outside lens and 1.16× inside.
+fn bar_slot_scale_at(l : BarLaid, i : Int, shown : Bool, t : Double) -> Double {
+  let c = bar.collapse_at(t)
+  let folded = if c <= 0.0001 || shown { 1.0 } else { 1.0 - 0.12 * c }
+  folded * bar.grown_at(t) * bar.zoom_at(l, i, t)
+}
+
+///|
+/// The bar's primary places layer: draws the full capsule at rest (active lit, others muted), and while the liquid
+/// lens is lifted narrows its clip cleanly to the LEFT outer half `[bar_left, lx - lw / 2.0]` at strictly 1.00×
+/// unselected ink while `bar_lens_node` + `bar_places_lens_node` draw the magnified interior.
 fn bar_places_node(
   holder : @view.View,
   w : () -> Double,
   row_top : () -> Double,
 ) -> Unit {
-  let items = fn() { bar_laid_now().items }
-  let slot = fn(n : Int) -> Double { bar_slot(w(), n) }
+  let menu = bar_menu
+  let slot_look = fn(at : @view.View, i : () -> Int) {
+    at
+    .alpha(By(fn() { bar_slot_alpha_at(at, i()) }))
+    .scale(By(fn() {
+      let l = bar_laid_now()
+      let t = bar_all_moment(at)
+      let active = bar_active_slot_told.get() == i()
+      if bar_lens_split_at(t) {
+        let (lx, _, lw, _) = bar_ball_shown_at(l, t)
+        let cx = bar_slot_cx_at(l, i(), t)
+        // Outer slots left of the lens stay strictly 1.00× un-distorted; slots strictly inside the lens (clipped
+        // out of this outer layer visually, drawn by `bar_places_lens_node`) report the magnified 1.16× rect for a11y.
+        if cx > lx - lw / 2.0 + 18.0 && cx < lx + lw / 2.0 - 18.0 {
+          bar_slot_scale_at(l, i(), active, t)
+        } else {
+          bar_slot_outer_scale_at(active, t)
+        }
+      } else {
+        bar_slot_scale_at(l, i(), active, t)
+      }
+    }))
+    |> ignore
+    bar_all_moved(at, fn(t) { (bar_slot_dx_at(w(), i(), t), 0.0) })
+  }
   holder.box(fn(row) {
+    let shown = fn() { menu.tabs_shown_at(bar_moment(row, Menu, menu.morph_ends())) }
     row
     .over(Is(true))
     .width(By(fn() { Some(w()) }))
@@ -1013,62 +1391,80 @@ fn bar_places_node(
     .clips(Is(true))
     .ground_drawn(
       By(fn() {
-        let t = bar_moment(row, Collapse, bar.collapse.ends_at())
-        let c = bar.collapse_at(t)
-        let dw = if c <= 0.0001 {
-          0.0
+        let l = bar_laid_now()
+        let t = bar_all_moment(row)
+        let g = bar_glass_shape(l, t)
+        if bar_lens_split_at(t) {
+          let (lx, _, lw, _) = bar_ball_shown_at(l, t)
+          let bar_l = g.dx
+          let bar_r = g.dx + l.w + g.dw
+          let cut_r = dclamp(lx - lw / 2.0, bar_l, bar_r)
+          let r = match g.corners {
+            Some((c, _, _, _)) => c
+            None => rad
+          }
+          { ..g, dw: (cut_r - bar_l) - l.w, corners: Some((r, 0.0, 0.0, r)) }
         } else {
-          bar_cur_capsule_w(w(), bar.k_at(t), c) - w()
+          g
         }
-        { dx: 0.0, dy: 0.0, dw, dh: 0.0, corners: None }
       }),
     )
-    .alpha(By(fn() { if bar.swap_at(bar_moment(row, Panel, bar.o.end())) is Some(_) { 0.0 } else { 1.0 } }))
+    .alpha(By(shown))
+    .content_lens(By(fn() { @sf.bar_morph_lens(shown(), morph_blur) }))
     |> ignore
-    row.each(at_once=true, items, fn(k) { k }, fn(p, key) {
+    row.each(at_once=true, bar_fixed_items, fn(k) { k }, fn(p, key) {
       let key = key.untracked()
-      let is_active = fn() {
-        match bar_told_now.get() {
-          Some({ active: Some(a), .. }) => a == key
-          _ => false
-        }
-      }
-      let x_at = fn(k : Double) {
-        let items = items()
-        bar_centres(w(), k, items.length())[items.search(key).unwrap_or(0)] - slot(items.length()) / 2.0
-      }
-      bar_at(p, fn() {
-          bar_part_said(Notch) |> ignore
-          x_at(bar.k_end())
-        }, fn() { (bar_track - 44.0) / 2.0 }, fn() { slot(items().length()) }, fn() { 44.0 }, fn(at) {
-        at
-        .alpha(By(fn() {
-          let c = bar.collapse_at(bar_moment(at, Collapse, bar.collapse.ends_at()))
-          if c <= 0.0001 || is_active() {
-            1.0
-          } else {
-            dclamp(1.0 - c / 0.30, 0.0, 1.0)
-          }
-        }))
-        .scale(By(fn() {
-          let c = bar.collapse_at(bar_moment(at, Collapse, bar.collapse.ends_at()))
-          if c <= 0.0001 || is_active() {
-            1.0
-          } else {
-            1.0 - 0.12 * c
-          }
-        }))
-        |> ignore
-        bar_moved(at, Notch, bar_k_until, fn(t) {
-          let items = items()
-          let idx = items.search(key).unwrap_or(0)
-          let exp_cx = bar_centres(w(), bar.k_at(t), items.length())[idx]
-          let c = bar.collapse_at(t)
-          let orb_cx = bar_track / 2.0
-          let cx = exp_cx + (orb_cx - exp_cx) * c
-          (cx - slot(items.length()) / 2.0 - x_at(bar.k_end()), 0.0)
-        })
-        bar_face_node(at, key, Tints, fn(t) { bar_tint_at("bar:" + key, t) }, fn() { bar_tint_until("bar:" + key) })
+      let i = fn() { bar_laid_now().items.search(key).unwrap_or(0) }
+      bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
+        slot_look(at, i)
+        bar_face_node(
+          at,
+          key,
+          Ball,
+          fn(t) {
+            bar_part_said(Tints)
+            if bar_lens_split_at(t) { 0.0 } else { bar_tint_at("bar:" + key, t) }
+          },
+          fn() {
+            bar_part_said(Tints)
+            dmax(bar_tint_until("bar:" + key), bar_all_until())
+          },
+        )
+      })
+      |> ignore
+    })
+    row.show(at_once=true, fn() { !bar_laid_now().menu.is_empty() }, fn(p) {
+      p.over(Is(true)) |> ignore
+      let i = fn() { bar_laid_now().more_slot() }
+      bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
+        slot_look(at, i)
+        @sf.bar_more_node(
+          at,
+          fn() { place_icon(bar_more_key()) },
+          fn() { if bar_more_key() == "stations" { Some(bar_place_marks.get().glance) } else { None } },
+          fn(n) {
+            bar_part_said(Tints)
+            let t = bar_all_moment(n)
+            if bar_lens_split_at(t) {
+              0.0
+            } else {
+              let id = "bar:" + bar_more_key()
+              bar_tint_at(id, n.drawn_while(fn(now) { now < bar_tint_until(id) }))
+            }
+          },
+          fn() { tr("android-misc.bar.more", args=[("name", bar_said_of(bar_more_key()))]) },
+          fn() { menu.open.get() },
+          fn(n) {
+            let t = n.cause_at()
+            if menu.open.untracked() {
+              bar.close_menu(t)
+            } else {
+              bar.press_slot = -1
+              bar.open_menu(false, 0.0, t)
+            }
+            bar_retell(t)
+          },
+        )
       })
       |> ignore
     })
@@ -1077,187 +1473,214 @@ fn bar_places_node(
 }
 
 ///|
-/// The other bars, above this one, as the panel opens (rowsAlpha, rowsShift): each its places at rest across its row,
-/// as faint and as low as the panel has them as each frame is drawn; none while it is closed, nor while a bar chosen
-/// lands (bar_swap_node draws them going).
-fn bar_rows_node(holder : @view.View, w : () -> Double) -> Unit {
-  let slot = fn(n : Int) -> Double { bar_slot(w(), n) }
-  holder.box(fn(rows) {
-    rows.over(Is(true)) |> ignore
-    rows.show(at_once=true,
-      fn() {
-        bar.mode.get() || bar.o.to > 0.001 || bar_moment(rows, Panel, bar.o.end()) != @double.infinity
-      },
-      fn(open) {
-        open.over(Is(true)) |> ignore
-        let look_at = fn(t : Double) {
-          let o = bar.o.at(t).0
-          (if bar.swap_at(t) is Some(_) { 0.0 } else { rows_alpha(o) }, rows_shift(o, bar_laid_now().reach))
-        }
-        open.alpha(By(fn() { look_at(bar_moment(open, Panel, bar.o.end())).0 })) |> ignore
-        bar_moved(open, Panel, fn() { bar.o.end() }, fn(t) { (0.0, look_at(t).1) })
-        // (each other bar by its place among the bars, at its row: n from the top)
-        let others = fn() { bar_laid_now().others.mapi(fn(n, i) { (n, i) }) }
-        open.each(at_once=true, others, fn(ni) { ni.1 }, fn(r, ni) {
-          r.over(Is(true)) |> ignore
-          let i = ni.untracked().1
-          let n = fn() { ni.get().0 }
-          let set = fn() { bar_laid_now().sets.get(i).unwrap_or([]) }
-          r.each(at_once=true, set, fn(k) { k }, fn(p, key) {
-            let key = key.untracked()
-            let x = fn() { bar_centres(w(), 0.0, set().length())[set().search(key).unwrap_or(0)] - slot(set().length()) / 2.0 }
-            let y = fn() { over + n().to_double() * bar_row + bar_row / 2.0 - 22.0 }
-            bar_at(p, x, y, fn() { slot(set().length()) }, fn() { 44.0 }, fn(at) {
-              bar_face_node(at, key, Tints, fn(t) { bar_tint_at("row:" + key, t) }, fn() { bar_tint_until("row:" + key) })
-            })
-            |> ignore
-          })
-        })
-      },
-    )
-  })
-  |> ignore
+/// Whether the 2-pass lifted-lens icon mirror split is active at moment `t` (only once finger hold/drag has armed
+/// `bar_mirror_armed`, keeping resting screens and quick cross-tab taps at zero extra icon nodes).
+fn bar_lens_split_at(t : Double) -> Bool {
+  bar_mirror_armed.untracked() && bar_lens_active_at(t)
 }
 
 ///|
-/// A bar being chosen: the stack of bars slides down inside the closing glass, the chosen one into the bar's place,
-/// what is not chosen cut off by the glass's edge. It starts as the rows and the bar were drawn (the rows' fade and
-/// offset, each place as lit as it was) and comes to the bar's look as it lands, each frame as it is drawn; cut to the
-/// glass as its top is drawn then, and to the panel's foot.
-fn bar_swap_node(
+/// Shared helper for the visual-only icon mirror layers (`right_outer` = unselected 1.00× right of the lifted lens;
+/// `inside_lens` = selected 1.16× clipped strictly to the rounded lens capsule, matching iOS 27 `SelectedContentView`).
+fn bar_places_mirror_layer(
   holder : @view.View,
   w : () -> Double,
   row_top : () -> Double,
-  panel : () -> Double,
+  inside_lens : Bool,
 ) -> Unit {
-  let slot = fn(n : Int) -> Double { bar_slot(w(), n) }
-  let bar_mid = fn() { row_top() + bar_track / 2.0 }
+  let menu = bar_menu
+  let slot_look = fn(at : @view.View, i : () -> Int) {
+    at
+    .takes(fn(_, _, _) { [] })
+    .alpha(By(fn() { bar_slot_alpha_at(at, i()) }))
+    .scale(By(fn() {
+      let t = bar_all_moment(at)
+      let active = bar_active_slot_told.get() == i()
+      if inside_lens {
+        bar_slot_lens_scale_at(active, t)
+      } else {
+        bar_slot_outer_scale_at(active, t)
+      }
+    }))
+    |> ignore
+    bar_all_moved(at, fn(t) { (bar_slot_dx_at(w(), i(), t), 0.0) })
+  }
+  holder.show(at_once=true, fn() { bar_mirror_armed.get() }, fn(mirror_host) {
+    mirror_host.over(Is(true)).takes(fn(_, _, _) { [] }) |> ignore
+    mirror_host.box(fn(row) {
+      row
+      .over(Is(true))
+      .takes(fn(_, _, _) { [] })
+      .width(By(fn() { Some(w()) }))
+      .height(Is(Some(bar_track)))
+      .offset(By(fn() { (0.0, row_top()) }))
+      .radius(Is(rad))
+      .clips(Is(true))
+      .alpha(
+        By(fn() {
+          let t = bar_all_moment(row)
+          if bar_lens_active_at(t) {
+            menu.tabs_shown_at(t)
+          } else {
+            0.0
+          }
+        }),
+      )
+      .ground_drawn(
+        By(fn() {
+          let l = bar_laid_now()
+          let t = bar_all_moment(row)
+          if !bar_lens_active_at(t) {
+            return { dx: 0.0, dy: 0.0, dw: -l.w, dh: -bar_track, corners: None }
+          }
+          let (lx, ly, lw, lh) = bar_ball_shown_at(l, t)
+          if inside_lens {
+            // Inset 0.65pt inside bar_lens_node's outer silhouette so the crystal pearl rim & outer bevel contour frame
+            // the contour-magnified active icons cleanly on the outside.
+            let inset = 0.65
+            let lw2 = dmax(0.0, lw - 2.0 * inset)
+            let lh2 = dmax(0.0, lh - 2.0 * inset)
+            let lr2 = dmin(lw2, lh2) / 2.0
+            {
+              dx: lx - lw2 / 2.0,
+              dy: ly - lh2 / 2.0 - l.row_top,
+              dw: lw2 - l.w,
+              dh: lh2 - bar_track,
+              corners: Some((lr2, lr2, lr2, lr2)),
+            }
+          } else {
+            let g = bar_glass_shape(l, t)
+            let bar_l = g.dx
+            let bar_r = g.dx + l.w + g.dw
+            let cut_l = dclamp(lx + lw / 2.0, bar_l, bar_r)
+            let r = match g.corners {
+              Some((_, c, _, _)) => c
+              None => rad
+            }
+            { ..g, dx: cut_l, dw: (bar_r - cut_l) - l.w, corners: Some((0.0, r, r, 0.0)) }
+          }
+        }),
+      )
+      |> ignore
+      if inside_lens {
+        row.content_lens(
+          By(fn() {
+            let t = bar_all_moment(row)
+            if bar_lens_active_at(t) {
+              @sf.bar_lens_content_lens(bar.lift_at(t))
+            } else {
+              @sf.bar_lens_content_lens(0.0)
+            }
+          }),
+        )
+        |> ignore
+      }
+      row.each(at_once=true, bar_fixed_items, fn(k) { k }, fn(p, key) {
+        let key = key.untracked()
+        let i = fn() { bar_laid_now().items.search(key).unwrap_or(0) }
+        bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
+          slot_look(at, i)
+          bar_face_mirror_node(at, key, inside_lens)
+        })
+        |> ignore
+      })
+      row.show(at_once=true, fn() { !bar_laid_now().menu.is_empty() }, fn(p) {
+        p.over(Is(true)) |> ignore
+        let i = fn() { bar_laid_now().more_slot() }
+        bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
+          slot_look(at, i)
+          bar_more_mirror_node(
+            at,
+            fn() { place_icon(bar_more_key()) },
+            fn() { if bar_more_key() == "stations" { Some(bar_place_marks.get().glance) } else { None } },
+            inside_lens,
+          )
+        })
+        |> ignore
+      })
+    })
+    |> ignore
+  })
+}
+
+///|
+/// Right outer unselected 1.00× half while the lifted lens splits the tab row.
+fn bar_places_right_node(holder : @view.View, w : () -> Double, row_top : () -> Double) -> Unit {
+  bar_places_mirror_layer(holder, w, row_top, false)
+}
+
+///|
+/// Inner selected 1.16× icons clipped strictly to the rounded lens capsule (`SelectedContentView`), placed above
+/// `bar_lens_node` with `View::content_lens` (`kind == 8` quadratic contour magnification) so the lens center keeps
+/// them crisp 1.16× while any icon edge crossing the outer rim bends and disperses cleanly.
+fn bar_places_lens_node(holder : @view.View, w : () -> Double, row_top : () -> Double) -> Unit {
+  bar_places_mirror_layer(holder, w, row_top, true)
+}
+
+///|
+/// Slot `i`'s dot (0: none): its place's (bar_dot_of); the last slot's, with a menu, the first of the menu's places'
+/// that has one, whichever of them it shows.
+fn bar_slot_dot(l : BarLaid, i : Int) -> Int64 {
+  if i >= l.items.length() {
+    0L
+  } else if i == l.more_slot() {
+    for key in l.menu {
+      let d = bar_dot_of(key)
+      if d != 0L {
+        return d
+      }
+    }
+    0L
+  } else {
+    bar_dot_of(l.items[i])
+  }
+}
+
+///|
+/// The slots' dots, over the lens and the menu: a dot is the owner's mark on a tab, and no glass bends or covers it.
+/// Each on its glyph's top trailing corner, where the tab row puts that glyph now (grown with the pressed bar and drawn
+/// in with the glass), showing as much as the tab row does (ShellTabBar.kt placeDots).
+fn bar_dots_node(holder : @view.View) -> Unit {
+  let menu = bar_menu
+  // (a dot's middle from its glyph's: up and to its trailing side)
+  let reach_x = 13.5
+  let reach_y = 12.5
   holder.box(fn(b) {
     b.over(Is(true)) |> ignore
-    b.show(at_once=true,
-      fn() {
-        bar_part_said(Notch) |> ignore
-        b.drawn_while(fn(t) { bar.swap_at(t) is Some(_) }) != @double.infinity
-      },
-      fn(on) {
+    for i in 0..<bar_slots_most {
+      b.show(at_once=true, fn() { bar_slot_dot(bar_laid_now(), i) != 0L }, fn(on) {
         on.over(Is(true)) |> ignore
-        let s = bar.swap.unwrap()
-        let until = fn() { dmax(bar.o.end(), bar_k_until()) }
-        let now_at = fn(t : Double) {
-          let o = bar.o.at(t).0
-          let st = s.t(o)
-          let (xs, y) = swap_at(s, o, w(), bar.k_at(t), row_top())
-          (o, st, xs, y - (over + s.n.to_double() * bar_row + bar_row / 2.0), s.drop * (1.0 - st), s.alpha + (1.0 - s.alpha) * st)
+        let laid_x = fn() {
+          bar_part_said(Notch) |> ignore
+          let l = bar_laid_now()
+          bar_centres(l.w, bar.k_end(), l.items.length())[i] + reach_x - 3.5
         }
-        let now = fn(n : @view.View) { now_at(bar_moment(n, Notch, until())) }
-        let was = fn(id : String) { s.lit.get(id).unwrap_or(0.0) }
-        // (the glass's top as it is drawn at a moment: what is over it cut off)
-        let top = fn(t : Double) { bar_glass_top(bar_laid_now().reach, now_at(t).0) }
-        let window = fn(f : (@view.View, (Double) -> Double) -> Unit) {
-          bar_at(on, fn() { 0.0 }, fn() { 0.0 }, w, panel, fn(foot) {
-            foot.clips(Is(true)) |> ignore
-            bar_at(foot, fn() { 0.0 }, fn() { 0.0 }, w, panel, fn(win) {
-              win.clips(Is(true)) |> ignore
-              bar_moved(win, Notch, until, fn(t) { (0.0, top(t)) })
-              f(win, top)
-            })
-            |> ignore
-          })
+        let laid_y = fn() { bar_laid_now().row_top + bar_track / 2.0 - reach_y - 3.5 }
+        let dot = bar_at(on, laid_x, laid_y, fn() { 7.0 }, fn() { 7.0 }, fn(d) {
+          d
+          .radius(Is(1.0e6))
+          .ground(By(fn() { bar_slot_dot(bar_laid_now(), i) }))
+          .alpha(By(fn() {
+            let t = bar_all_moment(d)
+            let c = bar.collapse_at(t)
+            let active = bar_active_slot_told.get() == i
+            let folded = if c <= 0.0001 || active { 1.0 } else { dclamp(1.0 - c / 0.30, 0.0, 1.0) }
+            menu.tabs_shown_at(t) * folded
+          }))
           |> ignore
-        }
-        // the rest, leaving: the rows not chosen and the bar as it was, sliding down
-        window(fn(win, top) {
-          let laid_others : Array[Int] = []
-          for i in 0..<s.sets.length() {
-            if i != s.cur {
-              laid_others.push(i)
-            }
-          }
-          for n, i in laid_others {
-            if i != s.i {
-              let set = s.sets[i]
-              for j, key in set {
-                let x = fn() { bar_centres(w(), 0.0, set.length())[j] - slot(set.length()) / 2.0 }
-                let y = fn() { over + n.to_double() * bar_row + bar_row / 2.0 - 22.0 }
-                bar_at(win, x, y, fn() { slot(set.length()) }, fn() { 44.0 }, fn(at) {
-                  at
-                  .alpha(By(fn() { now(at).5 }))
-                  |> ignore
-                  bar_moved(at, Notch, until, fn(t) {
-                    let n = now_at(t)
-                    (0.0, n.3 + n.4 - top(t))
-                  })
-                  bar_face_node(at, key, Notch, fn(_) { was("row:" + key) }, fn() { -1.0 })
-                })
-                |> ignore
-              }
-            }
-          }
-          let laid_items = s.sets[s.cur]
-          for j, key in laid_items {
-            let x = fn() {
-              bar_part_said(Notch) |> ignore
-              bar_centres(w(), bar.k_end(), laid_items.length())[j] - slot(laid_items.length()) / 2.0
-            }
-            let y = fn() { bar_mid() - 22.0 }
-            bar_at(win, x, y, fn() { slot(laid_items.length()) }, fn() { 44.0 }, fn(at) {
-              bar_moved(at, Notch, until, fn(t) {
-                let laid = bar_centres(w(), bar.k_end(), laid_items.length())[j]
-                (bar_centres(w(), bar.k_at(t), laid_items.length())[j] - laid, now_at(t).3 - top(t))
-              })
-              bar_face_node(at, key, Notch, fn(_) { was("bar:" + key) }, fn() { -1.0 })
-            })
-            |> ignore
-          }
         })
-        // the chosen bar, inside the closing glass too: landed, as the bar's places are drawn, lit as it comes when it
-        // is the place shown (bar_tell)
-        window(fn(win, top) {
-          let items = s.sets[s.i]
-          let active = match bar.told {
-            Some({ active: Some(a), .. }) => a
-            _ => ""
+        bar_all_moved(dot, fn(t) {
+          let l = bar_laid_now()
+          if i >= l.items.length() {
+            return (0.0, 0.0)
           }
-          for j, key in items {
-            let x = fn() {
-              bar_part_said(Notch) |> ignore
-              bar_centres(w(), bar.k_end(), items.length())[j] - slot(items.length()) / 2.0
-            }
-            let y = fn() { bar_mid() - 22.0 }
-            bar_at(win, x, y, fn() { slot(items.length()) }, fn() { 44.0 }, fn(at) {
-              at
-              .alpha(By(fn() { now(at).5 }))
-              |> ignore
-              bar_moved(at, Notch, until, fn(t) {
-                let n = now_at(t)
-                let laid = bar_centres(w(), bar.k_end(), items.length())[j]
-                let dx = if j < n.2.length() { n.2[j] - laid } else { 0.0 }
-                (dx, n.3 + n.4 + over + s.n.to_double() * bar_row + bar_row / 2.0 - bar_mid() - top(t))
-              })
-              let end = if active == key { 1.0 } else { 0.0 }
-              let from = was("row:" + key)
-              bar_face_node(
-                at,
-                key,
-                Notch,
-                fn(t) {
-                  let st = s.t(bar.o.at(t).0)
-                  if st >= 1.0 {
-                    end
-                  } else if st <= 0.0 {
-                    from
-                  } else {
-                    from + (end - from) * st
-                  }
-                },
-                fn() { bar.o.end() },
-              )
-            })
-            |> ignore
-          }
+          let g = bar.grown_at(t)
+          let cx = bar_slot_cx_at(l, i, t) + reach_x * g * menu.major_at(t)
+          let cy = l.row_top + bar_track / 2.0 - reach_y * g
+          (cx - 3.5 - laid_x(), cy - 3.5 - laid_y())
         })
-      },
-    )
+      })
+    }
   })
   |> ignore
 }

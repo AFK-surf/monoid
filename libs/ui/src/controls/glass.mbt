@@ -137,9 +137,9 @@ pub let tab_lens_raised : Raised = { sigma: 0.0, dy: 0.0, color: 0x00000000L }
 /// (`sigma=7, dy=4, alpha=0x1C`, matching native iOS 27.0 droplet elevation) and zeroed (`tab_lens_raised`) in Dark.
 pub fn tab_lens_raised_for(dark : Bool) -> Raised {
   if dark {
-    tab_lens_raised
+    { sigma: 16.0, dy: 7.0, color: 0x00000038L }
   } else {
-    { sigma: 7.0, dy: 4.0, color: 0x0000001CL }
+    { sigma: 14.0, dy: 6.0, color: 0x00000012L }
   }
 }
 
@@ -315,4 +315,27 @@ pub fn scroll_edge_fill_decorate(
   active? : () -> Bool = fn() { true },
 ) -> @view.View {
   @glass.liquid_scroll_edge_fill_decorate(fill, ground, active~)
+}
+
+///|
+/// `tab_bar_surface_decorate`'s, the bar's glass on its way to its menu as far as `glass_spec` says third
+/// (`@glass.liquid_tab_bar_menu_surface_decorate`): the press `spot`, the capillary `merge`, the menu's share.
+pub fn tab_bar_menu_surface_decorate(
+  v : @view.View,
+  glass_spec : () -> ((Double, Double)?, Double, Double),
+  share_when_unmerged? : Bool = false,
+) -> @view.View {
+  @glass.liquid_tab_bar_menu_surface_decorate(
+    v,
+    glass_spec,
+    share_when_unmerged~,
+    solid_edge=fn() { (control_edge_w, panel_edge()) },
+  )
+}
+
+///|
+/// The bottom bar's lens that magnifies nothing itself (`@glass.liquid_tab_lens_still_surface_decorate`): `v` drawn
+/// in the held lens's glass as far as `press()` lifts it, its solid ground the theme's raised.
+pub fn tab_lens_still_surface_decorate(v : @view.View, press : () -> Double) -> @view.View {
+  @glass.liquid_tab_lens_still_surface_decorate(v, press, solid=fn() { theme().p.raised })
 }
