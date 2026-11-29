@@ -2376,7 +2376,17 @@ pub fn WholeApi::new(
       handle_session_binary_get(hreq, v, seen_store, agents, thumb_port, auth_policy.station_build, runtime_port, on_deferred_file=on_def)
     }),
     session_plan_fn: Some(fn(hreq : station_http::HttpRequest, v : station_api::Viewer, sid : Int64) -> SessionFilePlan {
-      plan_daemon_session_file(hreq, v, seen_store, agents, runtime_port, sid)
+      plan_daemon_session_file(
+        hreq,
+        v,
+        seen_store,
+        agents,
+        runtime_port,
+        sid,
+        deferred_lookup=Some(fn(skey : String, bname : String) -> Option[DeferredSessionFile] {
+          agents.deferred_file_for_session(whole_store, skey, bname)
+        }),
+      )
     }),
     request_now_cell: request_now_cell,
   }

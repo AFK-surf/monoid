@@ -236,6 +236,7 @@ enum AdminStreamMode {
   DriveDownloading(DriveDownloadStreamState)
   SessionFileDownloading(SessionFileDownloadState)
   WaitingArchiveExtract(station_whole::SessionArchiveExtractSpec)
+  WaitingDeferredDownload(String)
   WaitingAsyncOp(AsyncAdminHttpState)
   WaitingLinkPreview(LinkPreviewAsyncState)
   WaitingFeedbackReport(Int64)
@@ -763,6 +764,7 @@ struct ProxyStreamState {
   mut downstream_pending_idx : Int
   mut downstream_finish_after : Bool
   mut mesh_read_paused : Bool
+  preview_port : Int
 }
 
 struct WholeDriveRpcPutState {
@@ -2429,11 +2431,15 @@ struct WholeRuntimeState {
   comma_notifier : station_connects::PeerChangeNotifier
   dns_streams : Map[Int64, Int64]
   mut next_dns_ev_id : Int64
+  deferred_downloads : Map[String, DeferredDownloadFlight]
+  deferred_dl_by_id : Map[Int64, String]
+  mut next_deferred_dl_id : Int64
   mut replica_before_store_ok : Bool
   mcp_srv : station_http::HttpServer
   mcp_cb : station_http::ServerCallbacks
   mcp_pending : station_whole::McpPendingTable
   remote_outbox : station_whole::RemoteTaskOutbox
+  active_dirsyncs : ActiveDirsyncTable
   serve : station_mesh::ServeEndpoint
   admin_conns : Map[Int64, AdminConnState]
   seen_members : Map[String, Map[String, Map[String, SeenMember]]]
@@ -5544,6 +5550,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
   let read_client = station_pool::Client::of(read_pool)
   let read_opened = AtomicInt::new(0)
   let mut read_first_told = false
+  let mut read_workers_active = false
+  let mut wal_ckpt_inflight = false
+  let mut wal_ckpt_started_ms : Int64 = 0L
   // Which admin stream each read is for: a stream that goes away drops its reads (`forget`), and a read refused for
   // something pending is not brought on for a stream no longer waiting. `read_sid` is the stream being handled now.
   let read_jobs_by_sid : Map[Int64, Array[Int64]] = Map::new()
@@ -6139,6 +6148,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                     "tar.file",
                     base_codec::json_stringify(tar_args),
                     None,
+                  )
+                  return
+                }
+                station_whole::SessionFilePlan::FetchDeferred(spec) => {
+                  start_deferred_session_download(
+                    ctx,
+                    st,
+                    astream,
+                    spec,
+                    probe_req,
+                    v,
+                    send_admin_resp_and_finish,
+                    start_session_file_stream,
                   )
                   return
                 }
@@ -7075,6 +7097,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           return Ok(())
         }
         let headers = parse_admin_headers(base_codec::json_get(head_j, "headers"))
+        let is_socket = match base_codec::json_get(head_j, "socket") {
+          Some(base_codec::Json::Bool(true)) => true
+          _ => false
+        }
         let expected_cl : Option[Int64] = match req_header_ci(headers, "content-length") {
           Some(cls) => match base_codec::parse_int64_str(cls.trim()) {
             Some(n) => if n >= 0L { Some(n) } else {
@@ -7093,6 +7119,137 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         let req_head = AdminReqHead::{ method: method, path: path, headers: headers, expected_cl: expected_cl }
         let norm_raw = station_whole::normalize_api_path(path)
         let (norm_path, _, _) = station_http::parse_request_target(norm_raw)
+        let preview_q_idx = norm_raw.index_of("?")
+        let preview_query = if preview_q_idx >= 0 { norm_raw.slice(preview_q_idx, norm_raw.length()) } else { "" }
+
+        // `/preview/<port>/<path>` HTTP and WebSocket (`head.socket == true`) proxy to `127.0.0.1:<port>`
+        // (1:1 with `station/src/jobs/preview.ts` and `station/src/mesh/serve.ts:1238-1260`).
+        let preview_opt = station_jobs::preview_target(norm_path)
+        if is_socket || preview_opt.is_some() {
+          let (pv_port, pv_target) = match preview_opt {
+            Some(t) => t
+            None => {
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "only a preview's WebSocket is opened over the mesh"))
+              astream.mode = AdminStreamMode::Done
+              return Ok(())
+            }
+          }
+          if !is_socket && !is_valid_preview_method(method) {
+            send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "invalid HTTP method: " + method))
+            astream.mode = AdminStreamMode::Done
+            return Ok(())
+          }
+          match check_oldest_core_fast(st, method, path, headers) {
+            Some(old_resp) => {
+              send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+              astream.mode = AdminStreamMode::Done
+              return Ok(())
+            }
+            None => ()
+          }
+          let (caller_ws, caller_ro) = match member_identity_for_conn(st, astream.conn_id, astream.remote_id) {
+            station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+              if v.workspace.length() == 0 {
+                send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(401, "unauthorized"))
+                astream.mode = AdminStreamMode::Done
+                return Ok(())
+              }
+              (v.workspace, v.is_read_only())
+            }
+            _ => {
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(401, "unauthorized"))
+              astream.mode = AdminStreamMode::Done
+              return Ok(())
+            }
+          }
+          match preview_member_allowed(caller_ro, is_socket, method) {
+            Err((code, why)) => {
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(code, why))
+              astream.mode = AdminStreamMode::Done
+              return Ok(())
+            }
+            Ok(()) => ()
+          }
+          let pv_full_path = match validate_preview_target_path(pv_target + preview_query) {
+            Ok(p) => p
+            Err(why) => {
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, why))
+              astream.mode = AdminStreamMode::Done
+              return Ok(())
+            }
+          }
+          let own_ports : Array[Int] = []
+          let pv_lb_port = ctx.loopback_port()
+          if pv_lb_port > 0 { own_ports.push(pv_lb_port) }
+          let pv_shown_port = ctx.shown_loopback_port()
+          if pv_shown_port > 0 { own_ports.push(pv_shown_port) }
+          let pv_mcp_port = st.mcp_srv.port()
+          if pv_mcp_port > 0 { own_ports.push(pv_mcp_port) }
+          if st.core.agents.config.mcp_port > 0 { own_ports.push(st.core.agents.config.mcp_port) }
+          match ctx.args.launcher.ports {
+            Some(lp) => {
+              if lp.admin > 0 { own_ports.push(lp.admin) }
+              if lp.mcp > 0 { own_ports.push(lp.mcp) }
+            }
+            None => ()
+          }
+          match authorize_preview_port(st.core, caller_ws, pv_port, own_ports) {
+            Err(why) => {
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, why))
+              astream.mode = AdminStreamMode::Done
+              return Ok(())
+            }
+            Ok(()) => ()
+          }
+          if tail.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+            send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "pre-connect payload too large"))
+            astream.mode = AdminStreamMode::Done
+            return Ok(())
+          }
+          let pmode = if is_socket {
+            ProxyStreamMode::OpeningWsTcp(pv_port, pv_full_path, filter_preview_ws_req_headers(headers), tail)
+          } else {
+            let has_body = (method != "GET" && method != "HEAD" && method != "DELETE" && method != "OPTIONS") || tail.length() > 0 || expected_cl.is_some()
+            ProxyStreamMode::OpeningHttp(pv_port, method, pv_full_path, filter_preview_http_req_headers(headers), has_body, tail, false)
+          }
+          let pv_sid = astream.sid
+          let pv_conn = astream.conn_id
+          let pv_remote = astream.remote_id
+          let pv_front = astream.is_front
+          st.admin_streams.remove(pv_sid)
+          st.proxy_streams.set(
+            pv_sid,
+            ProxyStreamState::{
+              sid: pv_sid,
+              conn_id: pv_conn,
+              remote_id: pv_remote,
+              is_front: pv_front,
+              ws: Some(caller_ws),
+              mode: pmode,
+              rx_buf: Bytes::new(0),
+              local_sock: -1L,
+              req_chunked: false,
+              peer_ended: false,
+              tcp_write_queue: [],
+              tcp_write_queue_bytes: 0,
+              tcp_write_in_flight: false,
+              tcp_end_pending: false,
+              tcp_read_paused: false,
+              downstream_pending: [],
+              downstream_pending_idx: 0,
+              downstream_finish_after: false,
+              mesh_read_paused: false,
+              preview_port: pv_port,
+            },
+          )
+          let _ = ctx.mux_role.call_async_raw(
+            builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pv_sid),
+            "tcp.open",
+            base_codec::json_stringify(base_codec::json_obj([("port", base_codec::json_int(pv_port))])),
+            None,
+          )
+          return Ok(())
+        }
 
         if method == "GET" || method == "HEAD" {
           dispatch_admin_request(ctx, st, astream, req_head, Bytes::new(0))
@@ -7424,6 +7581,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       | AdminStreamMode::DriveDownloading(_)
       | AdminStreamMode::SessionFileDownloading(_)
       | AdminStreamMode::WaitingArchiveExtract(_)
+      | AdminStreamMode::WaitingDeferredDownload(_)
       | AdminStreamMode::WaitingAsyncOp(_)
       | AdminStreamMode::WaitingLinkPreview(_)
       | AdminStreamMode::WaitingFeedbackReport(_)
@@ -8376,6 +8534,18 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           return
         }
         // Async `tar.file` archived session upload completion (Wave 17C-3A R4 N1).
+        if kind == DEFERRED_DL_TOK_OPEN {
+          handle_deferred_dl_open_done(ctx, st, sid, d, send_admin_resp_and_finish)
+          return
+        }
+        if kind == DEFERRED_DL_TOK_READ {
+          handle_deferred_dl_read_done(ctx, st, sid, d, send_admin_resp_and_finish, start_session_file_stream)
+          return
+        }
+        if kind == DIRSYNC_TOK_SHELL {
+          handle_dirsync_shell_done(st.active_dirsyncs, sid, d)
+          return
+        }
         if kind == SESSION_TOK_TAR_FILE {
           match st.admin_streams.get(sid) {
             None => ()
@@ -9064,7 +9234,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                           return
                         }
                         Ok((status, resp_hdrs, is_chunked, cl_opt)) => {
-                          ctx.write_peer_http_chunk(sid, encode_proxy_head_line(status, resp_hdrs))
+                          let out_hdrs = if pstream.preview_port > 0 {
+                            filter_preview_http_resp_headers(resp_hdrs, pstream.preview_port)
+                          } else {
+                            resp_hdrs
+                          }
+                          ctx.write_peer_http_chunk(sid, encode_proxy_head_line(status, out_hdrs))
                           let bodyless = is_head_req || status < 200 || status == 204 || status == 304
                           if bodyless {
                             close_proxy_local_resources(ctx, st, pstream)
@@ -10374,11 +10549,15 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         comma_notifier: comma_notifier,
         dns_streams: Map::new(),
         next_dns_ev_id: 30064771072L, // 7 << 32 (disjoint from jobs/browser/terminals/logins/adb/restore)
+        deferred_downloads: Map::new(),
+        deferred_dl_by_id: Map::new(),
+        next_deferred_dl_id: 1L,
         replica_before_store_ok: false,
         mcp_srv: mcp_srv,
         mcp_cb: mcp_cb,
         mcp_pending: mcp_pending,
         remote_outbox: remote_outbox,
+        active_dirsyncs: ActiveDirsyncTable::new(),
         serve: station_mesh::ServeEndpoint::new(),
         admin_conns: Map::new(),
         seen_members: seen_members,
@@ -11054,8 +11233,13 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             }
             return
           }
-          if method == "thread.classify" && base_codec::json_get(req, "rename").is_some() {
-            match handle_peer_thread_classify_rename(ctx, st, ws, req) {
+          if method == "thread.classify" {
+            let res = if base_codec::json_get(req, "rename").is_some() {
+              handle_peer_thread_classify_rename(ctx, st, ws, req)
+            } else {
+              handle_peer_thread_classify(ctx, st, ws, req)
+            }
+            match res {
               Ok(res_j) => {
                 let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
                 ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
@@ -11343,7 +11527,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
 
           // Remote `station_task` completion push (`task.changed`): fetch status and notify originating session.
           if method == "task.changed" {
-            let _ = handle_inbound_task_changed(ctx, st.core, st.remote_outbox, auth.remote_id, ws, req, now_w)
+            let _ = handle_inbound_task_changed(ctx, st.core, st.remote_outbox, st.active_dirsyncs, auth.remote_id, ws, req, now_w)
             let res_j = base_codec::json_obj([("ok", base_codec::json_bool(true))])
             ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
             return
@@ -11635,6 +11819,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 AdminStreamMode::WaitingArchiveExtract(spec) => {
                   let _ = (st.core.agents.jobs.fs.remove_file)(spec.out_path)
                 }
+                AdminStreamMode::WaitingDeferredDownload(sf_key) => {
+                  cancel_deferred_download_waiter(ctx, st, sf_key, astream.sid)
+                }
                 AdminStreamMode::WaitingAsyncOp(async_st) => {
                   cancel_async_admin_op(ctx, st, async_st)
                 }
@@ -11662,6 +11849,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               }
             },
           )
+          // Also close any `/preview/` proxy streams belonging to this closing admin connection.
+          let pv_sids = st.proxy_streams.keys()
+          for pi in 0..<pv_sids.length() {
+            let psid = pv_sids[pi]
+            match st.proxy_streams.get(psid) {
+              Some(ps) if ps.preview_port > 0 && ps.conn_id == conn_id => {
+                close_proxy_local_resources(ctx, st, ps)
+                ctx.close_peer_http(psid)
+                st.proxy_streams.remove(psid)
+              }
+              _ => ()
+            }
+          }
         }
         None => ()
       }
@@ -11847,6 +12047,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               downstream_pending_idx: 0,
               downstream_finish_after: false,
               mesh_read_paused: false,
+              preview_port: 0,
             },
           )
           Ok(())
@@ -11865,6 +12066,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 | AdminStreamMode::DriveDownloading(_)
                 | AdminStreamMode::SessionFileDownloading(_)
                 | AdminStreamMode::WaitingArchiveExtract(_)
+                | AdminStreamMode::WaitingDeferredDownload(_)
                 | AdminStreamMode::WaitingAsyncOp(_)
                 | AdminStreamMode::WaitingLinkPreview(_)
                 | AdminStreamMode::WaitingFeedbackReport(_)
@@ -12032,6 +12234,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                   let _ = (st.core.agents.jobs.fs.remove_file)(spec.out_path)
                   false
                 }
+                AdminStreamMode::WaitingDeferredDownload(sf_key) => {
+                  cancel_deferred_download_waiter(ctx, st, sf_key, sid)
+                  false
+                }
                 AdminStreamMode::WaitingAsyncOp(async_st) => {
                   cancel_async_admin_op(ctx, st, async_st)
                   false
@@ -12072,6 +12278,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           match st.proxy_streams.get(sid) {
             Some(pstream) => {
+              if pstream.preview_port > 0 {
+                match st.serve.door_of(pstream.conn_id) {
+                  Some(door) => door.finish_request_stream(sid)
+                  None => ()
+                }
+              }
               close_proxy_local_resources(ctx, st, pstream)
               st.proxy_streams.remove(sid)
             }
@@ -12136,6 +12348,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             })
             w = w + 1
           }
+          read_workers_active = true
           let _ = host_shim::write_stderr_line("[whole] read workers: " + interactive.to_string() + " threads")
           let stream_waiting = fn(sid : Int64) -> Bool {
             if sid == 0L {
@@ -12202,6 +12415,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       }
     },
     stop_threads: fn() -> Unit {
+      read_workers_active = false
+      wal_ckpt_inflight = false
+      wal_ckpt_started_ms = 0L
       match state_opt {
         Some(st) => st.core.api.read_offload.clear_submit()
         None => ()
@@ -12226,6 +12442,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             return
           }
           if replica_daemon_handle_sys_event(ctx, st, ev_id, sev) {
+            return
+          }
+          if handle_dirsync_sys_event(st.active_dirsyncs, ev_id, sev) {
             return
           }
           match sev {
@@ -12409,7 +12628,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             DaemonExtraEvent::SysEvent(_, _) => ()
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
-              flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+              flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound, st.active_dirsyncs)
             }
             DaemonExtraEvent::RoleDone(tok, d) => {
               if !copilot_stream_done(ctx, st, tok, d) { handle_proxy_role_done(ctx, st, tok, d) }
@@ -12469,7 +12688,28 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             wall,
             live_config_raw(st.core, ctx.cfg_raw),
             fn(msg : String) -> Unit { ctx.log(msg) },
-            None,
+            Some(fn() -> Unit {
+              let now_ckpt = host_shim::now_ms()
+              if !read_workers_active || read_opened.load() <= 0 || !station_whole::wal_ckpt_can_start(wal_ckpt_inflight, wal_ckpt_started_ms, now_ckpt, 60000L) {
+                return
+              }
+              wal_ckpt_inflight = true
+              wal_ckpt_started_ms = now_ckpt
+              let deadline = now_ckpt + 30000L
+              match read_client.submit("wal_checkpoint", "{}", false, deadline, fn(d : station_pool::Done) -> Unit {
+                wal_ckpt_inflight = false
+                wal_ckpt_started_ms = 0L
+                if !d.ok || d.body.starts_with("e") {
+                  ctx.log("[upkeep] wal_checkpoint(TRUNCATE) failed: " + d.body)
+                }
+              }) {
+                Some(_) => ()
+                None => {
+                  wal_ckpt_inflight = false
+                  wal_ckpt_started_ms = 0L
+                }
+              }
+            }),
             fn(w_ms : Int64, low_disk : Bool, disk_total : Int64) -> Unit {
               let _ = st.core.agents.jobs.upkeep(w_ms)
               let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
@@ -12516,6 +12756,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               None => ()
             }
           }
+          tick_deferred_downloads(ctx, st, now, send_admin_resp_and_finish)
           tick_durable_joins(ctx, st, now, send_admin_resp_and_finish)
           tick_durable_project_ops(ctx, st, now, send_admin_resp_and_finish)
           st.live_runners.tick(ctx, st.core, now, wall)
@@ -12537,10 +12778,11 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           tick_peer_inbound(ctx, st, wall)
           st.memory_sync.tick(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), now, wall)
-          flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+          flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound, st.active_dirsyncs)
+          tick_active_dirsyncs(st.mcp_srv, st.mcp_cb, st.mcp_pending, st.core.agents.jobs.fs, st.active_dirsyncs, now)
           sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
           dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
-          dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, now)
+          dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, st.active_dirsyncs, now)
           let _ = st.browser.tick(now)
           let _ = st.dsb.tick(st.core.store, st.core.agents, st.core.api.events, st.core.api.hooks, wall)
           let _ = st.connects.tick(now)

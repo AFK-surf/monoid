@@ -1,0 +1,258 @@
+// `/preview/<port>/<path>` HTTP and WebSocket proxy authorization and header filtering
+// (1:1 with `station/src/jobs/preview.ts` and `station/src/mesh/serve.ts:1238-1260`).
+//
+// Security red line:
+// - Only ports belonging to an active `Running` `job_start(port=...)` service in the authenticated
+//   member's workspace are allowed (never an arbitrary localhost SSRF proxy).
+// - Own station ports (MCP, launcher shown port, etc.) are always refused as defense-in-depth.
+// - Proxy targets strictly `127.0.0.1:<port>`.
+
+import "http1"
+import "station_jobs"
+import "station_whole"
+
+fn pv_ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    out[i] = if c >= 65 && c <= 90 { (c + 32).to_byte() } else { b[i] }
+  }
+  out.to_string()
+}
+
+/// Returns true if `s` contains CR, LF, or NUL (HTTP header/request-line injection).
+pub fn preview_has_crlf(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 13 || c == 10 || c == 0 {
+      return true
+    }
+  }
+  false
+}
+
+/// Validates that a preview upstream request target contains no CR, LF, or NUL.
+pub fn validate_preview_target_path(full_path : String) -> Result[String, String] {
+  if full_path.length() == 0 || !full_path.starts_with("/") || preview_has_crlf(full_path) {
+    return Err("invalid preview path")
+  }
+  Ok(full_path)
+}
+
+/// Enforces read-only member restrictions on `/preview/<port>/...` (1:1 with `admin.ts:481`, `serve.ts:1104`):
+/// read-only members are refused `403` for WebSockets (`head.socket == true`) and any HTTP method other than `GET`/`HEAD`.
+pub fn preview_member_allowed(
+  is_read_only : Bool,
+  is_socket : Bool,
+  method : String,
+) -> Result[Unit, (Int, String)] {
+  if is_read_only {
+    if is_socket {
+      return Err((403, "read-only members cannot open preview WebSockets"))
+    }
+    if method != "GET" && method != "HEAD" {
+      return Err((403, "read-only members cannot send " + method + " to preview"))
+    }
+  }
+  Ok(())
+}
+
+/// Validates an HTTP method token matching RFC 9110 / `preview.ts:20` `TOKEN`.
+pub fn is_valid_preview_method(method : String) -> Bool {
+  if method.length() == 0 || method.length() > 32 {
+    return false
+  }
+  let b = method.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || // 0-9
+    (c >= 65 && c <= 90) || // A-Z
+    (c >= 97 && c <= 122) || // a-z
+    c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 ||
+    c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 ||
+    c == 96 || c == 124 || c == 126
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn pv_is_hop_header(lower_name : String) -> Bool {
+  lower_name == "connection" ||
+  lower_name == "keep-alive" ||
+  lower_name == "proxy-connection" ||
+  lower_name == "transfer-encoding" ||
+  lower_name == "upgrade" ||
+  lower_name == "te" ||
+  lower_name == "trailer" ||
+  lower_name == "host" ||
+  lower_name == "authorization" ||
+  lower_name == "traceparent" ||
+  lower_name == "tracestate" ||
+  lower_name == "stillfail-lang"
+}
+
+fn pv_is_framing_header(lower_name : String) -> Bool {
+  lower_name == "x-frame-options" ||
+  lower_name == "content-security-policy" ||
+  lower_name == "content-security-policy-report-only"
+}
+
+/// Filters request headers for an admin `/preview/<port>/<path>` HTTP request (1:1 with `preview.ts:52-61`).
+/// Drops hop-by-hop, `x-stillfail-*`, and any header name/value containing CR/LF/NUL.
+pub fn filter_preview_http_req_headers(headers : Array[http1::Header]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for i in 0..<headers.length() {
+    let kl = pv_ascii_lower(headers[i].name.trim())
+    let hv = headers[i].value
+    if kl.length() == 0 || pv_is_hop_header(kl) || kl == "accept-encoding" || kl.starts_with("x-stillfail-") {
+      continue
+    }
+    if preview_has_crlf(kl) || preview_has_crlf(hv) {
+      continue
+    }
+    out.push((kl, hv))
+  }
+  // Preview responses are read plain by service workers / frames.
+  out.push(("accept-encoding", "identity"))
+  out
+}
+
+/// Filters request headers for an admin `/preview/<port>/<path>` WebSocket upgrade (1:1 with `preview.ts:120,270`).
+/// Never passes admin `authorization`; drops any header containing CR/LF/NUL.
+pub fn filter_preview_ws_req_headers(headers : Array[http1::Header]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for i in 0..<headers.length() {
+    let kl = pv_ascii_lower(headers[i].name.trim())
+    let hv = headers[i].value
+    if preview_has_crlf(kl) || preview_has_crlf(hv) {
+      continue
+    }
+    if kl == "sec-websocket-protocol" || kl == "cookie" || kl == "user-agent" {
+      out.push((kl, hv))
+    }
+  }
+  out
+}
+
+fn pv_rewrite_location(value : String, port : Int) -> String {
+  let p = port.to_string()
+  let origins : Array[String] = [
+    "http://localhost:" + p,
+    "http://127.0.0.1:" + p,
+    "http://[::1]:" + p,
+    "https://localhost:" + p,
+    "https://127.0.0.1:" + p,
+    "https://[::1]:" + p,
+  ]
+  for i in 0..<origins.length() {
+    let o = origins[i]
+    if value.starts_with(o) {
+      let rest = value.slice(o.length(), value.length())
+      if rest.length() == 0 {
+        return "/"
+      }
+      let first = rest.to_bytes()[0]
+      if first == b'/' || first == b'?' || first == b'#' {
+        return if first == b'/' { rest } else { "/" + rest }
+      }
+    }
+  }
+  value
+}
+
+/// Filters upstream HTTP response headers for `/preview/<port>/<path>`:
+/// strips hop-by-hop and framing headers, rewrites same-port localhost `Location` redirects to relative paths.
+pub fn filter_preview_http_resp_headers(headers : Array[(String, String)], port : Int) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for i in 0..<headers.length() {
+    let kl = pv_ascii_lower(headers[i].0.trim())
+    if kl.length() == 0 || pv_is_hop_header(kl) || pv_is_framing_header(kl) || preview_has_crlf(kl) || preview_has_crlf(headers[i].1) {
+      continue
+    }
+    let out_val = if kl == "location" { pv_rewrite_location(headers[i].1, port) } else { headers[i].1 }
+    out.push((kl, out_val))
+  }
+  out
+}
+
+/// Pure workspace/active-port authorization check for `/preview/<port>/...`.
+/// - Rejects invalid ports and any port in `own_ports` (MCP, launcher shown port, etc.).
+/// - Requires an active `JobState::Running` service job with `job.port == Some(port)` whose session
+///   belongs to `caller_ws` (or `home_ws` when session `ws` is unset).
+pub fn authorize_preview_port_with(
+  jobs : Array[station_jobs::JobRecord],
+  session_ws_of : (String) -> Option[Option[String]],
+  home_ws : String,
+  caller_ws : String,
+  port : Int,
+  own_ports : Array[Int],
+) -> Result[Unit, String] {
+  if port < 1 || port > 65535 {
+    return Err("invalid preview port")
+  }
+  for i in 0..<own_ports.length() {
+    if own_ports[i] == port {
+      return Err("no active preview service on port " + port.to_string())
+    }
+  }
+  for i in 0..<jobs.length() {
+    let j = jobs[i]
+    let matched_port = match j.port {
+      Some(p) => p == port
+      None => false
+    }
+    if !matched_port {
+      continue
+    }
+    let is_active = match j.state {
+      station_jobs::JobState::Running => true
+      _ => false
+    }
+    if !is_active {
+      continue
+    }
+    match session_ws_of(j.session) {
+      Some(ws_opt) => {
+        let jws = match ws_opt {
+          Some(w) if w.length() > 0 => w
+          _ => home_ws
+        }
+        if jws == caller_ws {
+          return Ok(())
+        }
+      }
+      None => ()
+    }
+  }
+  Err("no active preview service on port " + port.to_string() + " in this workspace")
+}
+
+/// Authorizes `/preview/<port>/...` for `caller_ws` against live `WholeCore` jobs and store.
+pub fn authorize_preview_port(
+  core : station_whole::WholeCore,
+  caller_ws : String,
+  port : Int,
+  own_ports : Array[Int],
+) -> Result[Unit, String] {
+  let st_db = match core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return Err("store not ready")
+  }
+  authorize_preview_port_with(
+    core.agents.jobs.list(),
+    fn(skey : String) -> Option[Option[String]] {
+      match st_db.get_session(skey) {
+        Ok(Some(srow)) => Some(srow.ws)
+        _ => None
+      }
+    },
+    core.config.home_workspace,
+    caller_ws,
+    port,
+    own_ports,
+  )
+}

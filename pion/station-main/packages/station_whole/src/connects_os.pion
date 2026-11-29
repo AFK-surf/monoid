@@ -2799,6 +2799,102 @@ pub fn ConnectsOsRuntime::send_message(
   }
 }
 
+pub struct AsyncDownloadPlan {
+  pub url : String
+  pub headers : Array[(String, String)]
+  pub allow_redirect_auth_base : Option[(String, String)]
+  pub is_feishu : Bool
+}
+
+/// Builds a non-blocking HTTP download plan (`url` + auth headers) for `connect_id` without performing any blocking I/O.
+pub fn ConnectsOsRuntime::prepare_async_download(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  file : station_connects::InboundFile,
+  now_ms : Int64,
+) -> Result[AsyncDownloadPlan, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if file.size > CONNECTS_MAX_ATTACHMENT_BYTES.to_int64() {
+    return Err("over 50 MB")
+  }
+  let entry = match self.connectors.get(connect_id) {
+    Some(e) => e
+    None => return Err("unknown connect_id: " + connect_id)
+  }
+  match entry {
+    ConnectorEntry::Slack(s) => {
+      let initial_url = match file.url {
+        Some(u) => if u.trim().length() > 0 { u.trim() } else { return Err("Slack does not give its contents") }
+        None => return Err("Slack does not give its contents")
+      }
+      match station_connects::slack_url_allowed_for_download(initial_url, s.base_url) {
+        Ok(()) => Ok(AsyncDownloadPlan::{
+          url: initial_url,
+          headers: [("authorization", "Bearer " + s.bot_token)],
+          allow_redirect_auth_base: Some((s.base_url, s.bot_token)),
+          is_feishu: false,
+        })
+        Err(e) => Err(e)
+      }
+    }
+    ConnectorEntry::Feishu(f) => {
+      let res = match file.url {
+        Some(u) => match station_connects::feishu_parse_resource_url(u) {
+          Some(r) => r
+          None => return Err("Feishu does not give its contents")
+        }
+        None => return Err("Feishu does not give its contents")
+      }
+      let tok = match f.tokens.cached(now_ms) {
+        Some(t) => t
+        None => return Err("feishu tenant token not cached yet")
+      }
+      let url = f.tokens.base_url
+      + "/open-apis/im/v1/messages/"
+      + station_connects::url_encode_component(res.message_id)
+      + "/resources/"
+      + station_connects::url_encode_component(res.key)
+      + "?type="
+      + station_connects::url_encode_component(res.kind)
+      Ok(AsyncDownloadPlan::{
+        url: url,
+        headers: [("authorization", "Bearer " + tok)],
+        allow_redirect_auth_base: None,
+        is_feishu: true,
+      })
+    }
+    ConnectorEntry::Group(g) => {
+      let raw_url = match file.url {
+        Some(u) => u
+        None => return Err("the anchor does not give its contents")
+      }
+      let slash = raw_url.index_of("/")
+      if slash <= 0 {
+        return Err("the anchor does not give its contents")
+      }
+      let space = raw_url.slice(0, slash)
+      let sha = raw_url.slice(slash + 1, raw_url.length())
+      if space.length() == 0 || sha.length() == 0 {
+        return Err("the anchor does not give its contents")
+      }
+      let url = g.anchor_url
+      + "/spaces/"
+      + station_connects::url_encode_component(space)
+      + "/files/"
+      + station_connects::url_encode_component(sha)
+      Ok(AsyncDownloadPlan::{
+        url: url,
+        headers: [],
+        allow_redirect_auth_base: None,
+        is_feishu: false,
+      })
+    }
+    ConnectorEntry::Comma(_) => Err("comma deferred download requires task socket")
+  }
+}
+
 pub fn ConnectsOsRuntime::download_file(
   self : ConnectsOsRuntime,
   connect_id : String,

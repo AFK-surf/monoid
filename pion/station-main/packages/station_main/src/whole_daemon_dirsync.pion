@@ -1,0 +1,3262 @@
+// Outbound `station_task` directory mirror sync (`describe` -> `sync.begin(safe: 1)` ->
+// off-main-loop Git/non-Git scan + `fs.scan` + `.gitmodules` submodule resolution ->
+// `sync.manifest` / `sync.base` -> `!same` on-disk re-hash -> `pack.open` / `zstd.pack` /
+// `sync.put(blobs, zstd)` / `pack.close` -> byte-budgeted `sync.commit(submodules: [[path, id, url]])`
+// -> `task.start`) with `syncing: true` re-entry (`SYNC_ANSWER_MS = 40s`),
+// plus terminal `task.files([[path, size|null]])` + `file.get` + atomic no-replace `back` pull +
+// `sync.changes({key, base, changes, more})` -> fetched `changes.patch` -> guarded `task.collected`
+// (1:1 with `sessions_remote/{dirsync_source,remote_source}.pion` and `station/src/jobs/remote.ts`).
+
+import "base64"
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "nodepath"
+import "station_http"
+import "station_jobs"
+import "station_sys"
+import "station_tools"
+import "station_whole"
+
+pub let DIRSYNC_SYNC_ANSWER_MS : Int64 = 40000L
+pub let DIRSYNC_MAX_RAW : Int = 16777216 // 16 MiB raw per `zstd.pack` batch
+pub let DIRSYNC_MAX_PIECES : Int = 2000 // matches `dirsync.mbt` / `put_blobs` piece cap
+pub let DIRSYNC_BODY_BYTES : Int = 737280 // 720 KiB inline base64 cap per `sync.put`
+pub let DIRSYNC_MIN_PIECE_BYTES : Int = 16384 // 16 KiB floor when halving an incompressible piece
+pub let DIRSYNC_SCAN_BATCH : Int = 64
+pub let DIRSYNC_COMMIT_PAGE_BYTES : Int = 524288 // 512 KiB byte budget per `sync.commit` page
+pub let DIRSYNC_MAX_SCAN_FILES : Int = 50000
+pub let DIRSYNC_WALK_DEPTH : Int = 32
+pub let DIRSYNC_BACK_MAX_TOTAL_BYTES : Int64 = 1073741824L // 1 GiB total `back` pull cap
+pub let DIRSYNC_PATCH_MAX_BYTES : Int64 = 4194304L // 4 MiB total `sync.changes` patch fetch cap
+pub let DIRSYNC_GIT_TIMEOUT_MS : Int64 = 3600000L // 1 hour per `git` subprocess deadline (aligned with `dirsync_source.mbt`)
+// Disjoint MuxToken & `station_sys` event_id ranges (clear of 5201..5211 and 1..20 << 32):
+pub let DIRSYNC_TOK_SHELL : Int = 5220
+pub let DIRSYNC_GIT_EV_BASE : Int64 = 21L << 32
+pub let DIRSYNC_GIT_EV_END : Int64 = 22L << 32
+pub let DIRSYNC_FSYNC_EV_BASE : Int64 = 22L << 32
+pub let DIRSYNC_FSYNC_EV_END : Int64 = 23L << 32
+
+pub struct DirsyncLocalFile {
+  pub rel : String
+  pub abs_path : String
+  pub hash : String
+  pub mode : String
+  pub size : Int64
+  pub is_link : Bool
+  /// True for clean Git index entries whose `hash` came from `git ls-files -z -s` without reading disk yet.
+  pub indexed : Bool
+}
+
+pub struct DirsyncRemoteEntry {
+  pub hash : String
+  pub mode : String
+  pub size : Int64
+}
+
+pub struct DirsyncPlan {
+  pub sets : Array[(String, String, String)] // (rel, hash, mode)
+  pub removes : Array[String]
+  /// Distinct blobs not already present in remote actual by `reuse_key(hash, mode)`:
+  /// `(rel, hash, abs_path, size, is_link)`.
+  pub needed_blobs : Array[(String, String, String, Int64, Bool)]
+}
+
+pub struct DirsyncPutPiece {
+  pub rel : String
+  pub abs_path : String
+  pub hash : String
+  pub size : Int64
+  pub offset : Int64
+  pub length : Int
+  pub is_link : Bool
+}
+
+pub struct SyncChangeItem {
+  pub path : String
+  pub old_hash : String
+  pub old_mode : String
+  pub new_hash : Option[String]
+  pub new_mode : Option[String]
+  pub link_target : String
+}
+
+pub struct SyncChangesReply {
+  pub base : String
+  pub changes : Array[SyncChangeItem]
+  pub more : Bool
+}
+
+/// Content reuse key matching `dirsync_source.pion` (`reuse_key`): keeps regular files and symlinks
+/// distinct even if their Git blob SHA-1 happens to match.
+pub fn dirsync_reuse_key(hash : String, mode : String) -> String {
+  if mode == station_jobs::DIRSYNC_LINK_MODE {
+    "l:" + hash
+  } else {
+    "f:" + hash
+  }
+}
+
+/// Non-Git ignored directory names (1:1 with `dirsync_source.pion` `is_ignored_dir`).
+pub fn dirsync_is_ignored_dir(name : String) -> Bool {
+  name == ".git" ||
+  name == ".hg" ||
+  name == ".svn" ||
+  name == ".jj" ||
+  name == "node_modules" ||
+  name == "target" ||
+  name == "dist" ||
+  name == "build" ||
+  name == ".gradle" ||
+  name == ".next" ||
+  name == ".turbo" ||
+  name == ".cache" ||
+  name == "__pycache__" ||
+  name == ".venv"
+}
+
+/// Non-Git ignored file names (1:1 with `dirsync_source.pion` `is_ignored_file`).
+pub fn dirsync_is_ignored_file(name : String) -> Bool {
+  name == ".DS_Store"
+}
+
+/// Returns true iff a symlink at `rel` pointing to `target` stays within the synced root directory
+/// (1:1 with `dirsync_source.pion` `link_inside`).
+pub fn dirsync_link_inside(rel : String, target : String) -> Bool {
+  if target.length() == 0 {
+    return false
+  }
+  let tb = target.to_bytes()
+  if tb[0] == b'/' || tb[0] == b'\\' {
+    return false
+  }
+  if tb.length() >= 2 && tb[1] == b':' {
+    return false
+  }
+  let rel_segs = rel.split("/")
+  let mut depth = if rel_segs.length() > 1 { rel_segs.length() - 1 } else { 0 }
+  let t_segs = target.split("/")
+  for i in 0..<t_segs.length() {
+    let seg = t_segs[i]
+    if seg.length() == 0 || seg == "." {
+      continue
+    }
+    if seg == ".." {
+      depth = depth - 1
+      if depth < 0 {
+        return false
+      }
+    } else {
+      depth = depth + 1
+    }
+  }
+  true
+}
+
+fn ds_rev_find_byte(s : String, target : Byte) -> Option[Int] {
+  let b = s.to_bytes()
+  let mut i = b.length() - 1
+  while i >= 0 {
+    if b[i] == target {
+      return Some(i)
+    }
+    i = i - 1
+  }
+  None
+}
+
+/// Resolves relative `.gitmodules` submodule URLs against `remote.origin.url`
+/// (1:1 with `dirsync_source.pion:730-774` `submodule_url`).
+pub fn dirsync_submodule_url(url : String, base : String) -> String {
+  if !url.starts_with("./") && !url.starts_with("../") {
+    return url
+  }
+  if base.length() == 0 {
+    return ""
+  }
+  let mut b = base
+  while b.ends_with("/") {
+    b = b.slice(0, b.length() - 1)
+  }
+  let mut u = url
+  while true {
+    if u.starts_with("./") {
+      u = u.slice(2, u.length())
+    } else if u.starts_with("../") {
+      u = u.slice(3, u.length())
+      let cut = match ds_rev_find_byte(b, b'/') {
+        Some(i) => {
+          if i > 0 && !b.slice(0, i).ends_with("/") {
+            Some(i)
+          } else {
+            match ds_rev_find_byte(b, b':') {
+              Some(ci) => Some(ci + 1)
+              None => None
+            }
+          }
+        }
+        None => match ds_rev_find_byte(b, b':') {
+          Some(ci) => Some(ci + 1)
+          None => None
+        }
+      }
+      match cut {
+        Some(i) => b = b.slice(0, i)
+        None => return ""
+      }
+    } else {
+      break
+    }
+  }
+  if b.ends_with(":") { b + u } else { b + "/" + u }
+}
+
+/// Parses NUL-separated `git config -z --get-regexp ...` output into `key -> value`.
+pub fn parse_git_config_z(raw : String) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let recs = raw.split("\u{0000}")
+  for i in 0..<recs.length() {
+    let rec = recs[i]
+    if rec.length() == 0 {
+      continue
+    }
+    let nl = rec.index_of("\n")
+    if nl > 0 {
+      let k = rec.slice(0, nl)
+      let v = rec.slice(nl + 1, rec.length())
+      out.set(k, v)
+    } else {
+      out.set(rec, "")
+    }
+  }
+  out
+}
+
+/// Resolves `160000` gitlinks `(rel, commit_id)` against `.gitmodules` (`listed`), repo config (`own`),
+/// and `origin` URL into `([[path, commit_id, url]], skipped)` (1:1 with `dirsync_source.pion:816-864`).
+pub fn resolve_dirsync_submodules(
+  prefix : String,
+  links : Array[(String, String)],
+  listed : Map[String, String],
+  own : Map[String, String],
+  origin : String,
+) -> (Array[(String, String, String)], Array[(String, String)]) {
+  let named : Map[String, String] = Map::new()
+  let lkeys = listed.keys()
+  for i in 0..<lkeys.length() {
+    let key = lkeys[i]
+    if key.starts_with("submodule.") && key.ends_with(".path") {
+      match listed.get(key) {
+        Some(val_path) => named.set(val_path, key.slice(10, key.length() - 5))
+        None => ()
+      }
+    }
+  }
+  let out : Array[(String, String, String)] = []
+  let skipped : Array[(String, String)] = []
+  for i in 0..<links.length() {
+    let (path, commit_id) = links[i]
+    let url = match named.get(prefix + path) {
+      Some(name) => {
+        let given = match own.get("submodule." + name + ".url") {
+          Some(u) if u.length() > 0 => u
+          _ => match listed.get("submodule." + name + ".url") {
+            Some(u) => u
+            None => ""
+          }
+        }
+        dirsync_submodule_url(given, origin)
+      }
+      None => ""
+    }
+    if url.length() == 0 || url.starts_with("-") {
+      skipped.push((path, "submodule with no URL in .gitmodules"))
+    } else {
+      out.push((path, commit_id, url))
+    }
+  }
+  (out, skipped)
+}
+
+/// Parses NUL-separated `git ls-files -z -s` output into:
+/// - `entries`: `[(rel, oid, mode)]` for regular/exec/symlink stage-0 entries
+/// - `submodule_links`: `[(rel, commit_id)]` for `160000` gitlinks.
+pub fn parse_git_ls_files_s(raw : String) -> (Array[(String, String, String)], Array[(String, String)]) {
+  let entries : Array[(String, String, String)] = []
+  let submodule_links : Array[(String, String)] = []
+  let recs = raw.split("\u{0000}")
+  for i in 0..<recs.length() {
+    let rec = recs[i]
+    if rec.length() == 0 {
+      continue
+    }
+    let tab = rec.index_of("\t")
+    if tab <= 0 || tab + 1 >= rec.length() {
+      continue
+    }
+    let meta = rec.slice(0, tab)
+    let path = rec.slice(tab + 1, rec.length())
+    let parts = meta.split(" ")
+    if parts.length() < 3 {
+      continue
+    }
+    let mode = parts[0]
+    let oid = parts[1]
+    let stage = parts[2]
+    if stage != "0" {
+      continue
+    }
+    if mode == "160000" {
+      submodule_links.push((path, oid))
+    } else if mode == "100644" || mode == "100755" || mode == "120000" {
+      entries.push((path, oid, mode))
+    }
+  }
+  (entries, submodule_links)
+}
+
+/// Parses NUL-separated paths from `git ls-files -z -m` or `git ls-files -z -o --exclude-standard`.
+/// Skips entries ending with `/` (nested Git repositories).
+pub fn parse_git_ls_files_z_paths(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  let recs = raw.split("\u{0000}")
+  for i in 0..<recs.length() {
+    let p = recs[i]
+    if p.length() == 0 || p.ends_with("/") {
+      continue
+    }
+    out.push(p)
+  }
+  out
+}
+
+/// Parses a `sync.manifest` or `sync.base` `entries` array (`[[path, hash, mode, size], ...]`) into `out`.
+pub fn parse_remote_manifest_entries(
+  entries : Array[base_codec::Json],
+  out : Map[String, DirsyncRemoteEntry],
+) -> Unit {
+  for i in 0..<entries.length() {
+    match entries[i] {
+      base_codec::Json::Arr(tuple) if tuple.length() >= 4 => {
+        match (tuple[0], tuple[1], tuple[2], tuple[3]) {
+          (
+            base_codec::Json::Str(rel),
+            base_codec::Json::Str(hash),
+            base_codec::Json::Str(mode),
+            base_codec::Json::Num(sz, _),
+          ) => {
+            out.set(rel, DirsyncRemoteEntry::{ hash: hash, mode: mode, size: sz.to_int64() })
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+/// Returns paths of clean Git-indexed entries (`indexed == true`) that differ from `remote_base`
+/// (`!same(f)`) so they are re-hashed from actual on-disk bytes via async `fs.scan` before `zstd.pack`
+/// (1:1 with `dirsync_source.pion:1149-1188`, preventing CRLF/filter/LFS `changed` errors and avoiding
+/// synchronous main-loop `lstat` over 50k tracked files).
+pub fn find_indexed_to_rehash(
+  local_files : Array[DirsyncLocalFile],
+  remote_base : Map[String, DirsyncRemoteEntry],
+) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<local_files.length() {
+    let lf = local_files[i]
+    if !lf.indexed {
+      continue
+    }
+    let same_as_base = match remote_base.get(lf.rel) {
+      Some(be) => be.hash == lf.hash && be.mode == lf.mode
+      None => false
+    }
+    if !same_as_base {
+      out.push(lf.rel)
+    }
+  }
+  out
+}
+
+/// Computes the minimal incremental dirsync plan from `local_files` against `remote_actual` and `remote_base`
+/// (1:1 with `dirsync_source.pion:1143-1226`):
+/// - `same(f)` compares `lf` strictly against **`remote_base`** (last synced source state), NEVER `remote_actual`,
+///   so remote task artifacts written in the mirror are preserved rather than overwritten.
+/// - `have` tracks `dirsync_reuse_key(hash, mode)` from `remote_actual` to avoid re-uploading identical blobs.
+/// - `removes`: paths in `remote_base` that are no longer in `local_files`.
+pub fn compute_dirsync_plan(
+  local_files : Array[DirsyncLocalFile],
+  remote_actual : Map[String, DirsyncRemoteEntry],
+  remote_base : Map[String, DirsyncRemoteEntry],
+) -> DirsyncPlan {
+  let local_by_path : Map[String, Bool] = Map::new()
+  let have : Map[String, Bool] = Map::new()
+  let ra_keys = remote_actual.keys()
+  for i in 0..<ra_keys.length() {
+    match remote_actual.get(ra_keys[i]) {
+      Some(e) => have.set(dirsync_reuse_key(e.hash, e.mode), true)
+      None => ()
+    }
+  }
+  let sets : Array[(String, String, String)] = []
+  let needed_blobs : Array[(String, String, String, Int64, Bool)] = []
+  let queued_keys : Map[String, Bool] = Map::new()
+  for i in 0..<local_files.length() {
+    let lf = local_files[i]
+    local_by_path.set(lf.rel, true)
+    let same_as_base = match remote_base.get(lf.rel) {
+      Some(be) => be.hash == lf.hash && be.mode == lf.mode
+      None => false
+    }
+    if !same_as_base {
+      sets.push((lf.rel, lf.hash, lf.mode))
+      let rkey = dirsync_reuse_key(lf.hash, lf.mode)
+      if !have.contains(rkey) && !queued_keys.contains(rkey) {
+        queued_keys.set(rkey, true)
+        needed_blobs.push((lf.rel, lf.hash, lf.abs_path, lf.size, lf.is_link))
+      }
+    }
+  }
+  let removes : Array[String] = []
+  let rb_keys = remote_base.keys()
+  for i in 0..<rb_keys.length() {
+    let rp = rb_keys[i]
+    if !local_by_path.contains(rp) {
+      removes.push(rp)
+    }
+  }
+  DirsyncPlan::{ sets: sets, removes: removes, needed_blobs: needed_blobs }
+}
+
+/// Validates a `sync.put` chunk read against mid-sync file truncation (prevents infinite livelock).
+pub fn validate_sync_put_chunk(
+  rel : String,
+  offset : Int64,
+  total_size : Int64,
+  got_len : Int,
+) -> Result[Int64, String] {
+  if got_len == 0 && offset < total_size {
+    return Err(rel + " changed while syncing; start again")
+  }
+  Ok(offset + got_len.to_int64())
+}
+
+/// Builds the exact MoonBit/TS-compatible `sync.put` wire payload (`blobs` + base64 zstd-packed `data`).
+pub fn build_sync_put_request(
+  ws : String,
+  session : String,
+  task_key : String,
+  sync_id : String,
+  pieces : Array[DirsyncPutPiece],
+  packed_zst_bytes : Bytes,
+) -> base_codec::Json {
+  let blobs : Array[base_codec::Json] = []
+  for i in 0..<pieces.length() {
+    let p = pieces[i]
+    blobs.push(
+      base_codec::json_arr([
+        base_codec::json_str(p.hash),
+        base_codec::json_int64(p.size),
+        base_codec::json_int64(p.offset),
+        base_codec::json_int(p.length),
+      ]),
+    )
+  }
+  base_codec::json_obj([
+    ("method", base_codec::json_str("sync.put")),
+    ("workspace", base_codec::json_str(ws)),
+    ("session", base_codec::json_str(session)),
+    ("key", base_codec::json_str(task_key)),
+    ("id", base_codec::json_str(sync_id)),
+    ("blobs", base_codec::json_arr(blobs)),
+    ("data", base_codec::json_str(base64::encode(packed_zst_bytes))),
+  ])
+}
+
+/// Splits `needed_blobs` into flat `DirsyncPutPiece` slices capped at `max_piece_bytes` per piece.
+pub fn expand_blobs_to_pieces(
+  needed_blobs : Array[(String, String, String, Int64, Bool)],
+  max_piece_bytes : Int = DIRSYNC_MAX_RAW,
+) -> Array[DirsyncPutPiece] {
+  let out : Array[DirsyncPutPiece] = []
+  let cap = if max_piece_bytes > 0 { max_piece_bytes.to_int64() } else { DIRSYNC_MAX_RAW.to_int64() }
+  for i in 0..<needed_blobs.length() {
+    let (rel, hash, abs_path, total_size, is_link) = needed_blobs[i]
+    if total_size <= 0L {
+      out.push(DirsyncPutPiece::{
+        rel: rel,
+        abs_path: abs_path,
+        hash: hash,
+        size: 0L,
+        offset: 0L,
+        length: 0,
+        is_link: is_link,
+      })
+    } else {
+      let mut off = 0L
+      while off < total_size {
+        let rem = total_size - off
+        let take = if rem > cap { cap.to_int() } else { rem.to_int() }
+        out.push(DirsyncPutPiece::{
+          rel: rel,
+          abs_path: abs_path,
+          hash: hash,
+          size: total_size,
+          offset: off,
+          length: take,
+          is_link: is_link,
+        })
+        off = off + take.to_int64()
+      }
+    }
+  }
+  out
+}
+
+/// Groups `pieces` into consecutive batches respecting BOTH `max_raw` (16 MiB) AND `max_pieces` (2000)
+/// so targets never reject `put_blobs` with `bad pieces` (P1-1).
+pub fn batch_dirsync_pieces(
+  pieces : Array[DirsyncPutPiece],
+  max_raw : Int = DIRSYNC_MAX_RAW,
+  max_pieces : Int = DIRSYNC_MAX_PIECES,
+) -> Array[Array[DirsyncPutPiece]] {
+  let batches : Array[Array[DirsyncPutPiece]] = []
+  let cap_p = if max_pieces > 0 { max_pieces } else { DIRSYNC_MAX_PIECES }
+  let mut cur : Array[DirsyncPutPiece] = []
+  let mut cur_bytes = 0
+  for i in 0..<pieces.length() {
+    let p = pieces[i]
+    if cur.length() > 0 && (cur.length() >= cap_p || cur_bytes + p.length > max_raw) {
+      batches.push(cur)
+      cur = []
+      cur_bytes = 0
+    }
+    cur.push(p)
+    cur_bytes = cur_bytes + p.length
+  }
+  if cur.length() > 0 {
+    batches.push(cur)
+  }
+  batches
+}
+
+/// Serializes `submodules` as `[[path, commit_id, url], ...]` matching `dirsync.mbt:744-760` (N5).
+pub fn encode_submodules_json(submodules : Array[(String, String, String)]) -> Array[base_codec::Json] {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<submodules.length() {
+    let (p, cid, url) = submodules[i]
+    arr.push(
+      base_codec::json_arr([
+        base_codec::json_str(p),
+        base_codec::json_str(cid),
+        base_codec::json_str(url),
+      ]),
+    )
+  }
+  arr
+}
+
+/// Plans byte-budgeted `sync.commit` pages matching `dirsync_source.pion` `sync_commit_pages` (P1-3 + N5):
+/// each page stays within `budget` bytes (default 512 KiB) and the final page carries `final: true`
+/// plus `submodules: [[path, commit_id, url], ...]`.
+pub fn plan_sync_commit_pages(
+  ws : String,
+  session : String,
+  task_key : String,
+  sync_id : String,
+  sets : Array[(String, String, String)],
+  removes : Array[String],
+  submodules : Array[(String, String, String)],
+  budget : Int = DIRSYNC_COMMIT_PAGE_BYTES,
+) -> Array[base_codec::Json] {
+  let frame_base = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("workspace", base_codec::json_str(ws)),
+      ("session", base_codec::json_str(session)),
+      ("key", base_codec::json_str(task_key)),
+      ("id", base_codec::json_str(sync_id)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(false)),
+    ]),
+  ).to_bytes().length()
+  let pages : Array[(Array[base_codec::Json], Array[base_codec::Json], Int)] = [([], [], frame_base)]
+  for i in 0..<sets.length() {
+    let (rel, hash, mode) = sets[i]
+    let item = base_codec::json_arr([
+      base_codec::json_str(rel),
+      base_codec::json_str(hash),
+      base_codec::json_str(mode),
+    ])
+    let n = base_codec::json_stringify(item).to_bytes().length()
+    let idx = pages.length() - 1
+    let (pset, prem, cur_bytes) = pages[idx]
+    let comma = if pset.length() > 0 { 1 } else { 0 }
+    if cur_bytes + comma + n > budget && (pset.length() > 0 || prem.length() > 0) {
+      pages.push(([item], [], frame_base + n))
+    } else {
+      pset.push(item)
+      pages[idx] = (pset, prem, cur_bytes + comma + n)
+    }
+  }
+  for i in 0..<removes.length() {
+    let item = base_codec::json_str(removes[i])
+    let n = base_codec::json_stringify(item).to_bytes().length()
+    let idx = pages.length() - 1
+    let (pset, prem, cur_bytes) = pages[idx]
+    let comma = if prem.length() > 0 { 1 } else { 0 }
+    if cur_bytes + comma + n > budget && (pset.length() > 0 || prem.length() > 0) {
+      pages.push(([], [item], frame_base + n))
+    } else {
+      prem.push(item)
+      pages[idx] = (pset, prem, cur_bytes + comma + n)
+    }
+  }
+  let subs_arr = encode_submodules_json(submodules)
+  if subs_arr.length() > 0 {
+    let subs_bytes = base_codec::json_stringify(base_codec::json_arr(subs_arr)).to_bytes().length() + 14
+    let last_idx = pages.length() - 1
+    let (lset, lrem, lbytes) = pages[last_idx]
+    if lbytes + subs_bytes > budget && (lset.length() > 0 || lrem.length() > 0) {
+      pages.push(([], [], frame_base + subs_bytes))
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for pi in 0..<pages.length() {
+    let (pset, prem, _) = pages[pi]
+    let is_final = pi == pages.length() - 1
+    let fields : Array[(String, base_codec::Json)] = [
+      ("method", base_codec::json_str("sync.commit")),
+      ("workspace", base_codec::json_str(ws)),
+      ("session", base_codec::json_str(session)),
+      ("key", base_codec::json_str(task_key)),
+      ("id", base_codec::json_str(sync_id)),
+      ("set", base_codec::json_arr(pset)),
+      ("remove", base_codec::json_arr(prem)),
+      ("final", base_codec::json_bool(is_final)),
+    ]
+    if is_final && subs_arr.length() > 0 {
+      fields.push(("submodules", base_codec::json_arr(subs_arr)))
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+/// Checks whether a peer's `describe` reply advertises `sync` capability (1:1 with `remote_source.mbt:625-641`).
+pub fn describe_supports_sync(reply : base_codec::Json) -> Bool {
+  match base_codec::json_get(reply, "sync") {
+    Some(base_codec::Json::Bool(true)) => return true
+    Some(base_codec::Json::Num(n, _)) if n.to_int() >= 1 => return true
+    _ => ()
+  }
+  match base_codec::json_get(reply, "capabilities") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str("sync") => return true
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+/// Validates a `sync.begin` reply (1:1 with `dirsync_source.pion:1108-1127`):
+/// - `started: true` -> `Ok(None)` (task already started, skip sync)
+/// - requires `safe == 1`, else refuses with the canonical safety error
+/// - returns `Ok(Some(sync_id))`
+pub fn validate_sync_begin_reply(reply : base_codec::Json) -> Result[Option[String], String] {
+  match base_codec::json_get(reply, "started") {
+    Some(base_codec::Json::Bool(true)) => return Ok(None)
+    _ => ()
+  }
+  let is_safe = match base_codec::json_get(reply, "safe") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int() == 1
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  if !is_safe {
+    return Err("the target cannot protect remote results during sync; update that station before starting")
+  }
+  let sid = dm_json_str(reply, "id")
+  if sid.length() == 0 {
+    return Err("sync.begin did not return sync id")
+  }
+  Ok(Some(sid))
+}
+
+/// Parses a `task.files` reply matching the real MoonBit/TS/Pion target wire format
+/// (`{ base, files: [[path, size | null], ...] }`, `remote_target.mbt:498-501`, `rig_helpers.pion:2614`).
+/// Returns `Ok((base_prefix, present_files, missing_entries))`, where `size == null` records `"<p>: not there"`.
+pub fn parse_task_files_reply(
+  reply : base_codec::Json,
+) -> Result[(String, Array[(String, Int64)], Array[String]), String] {
+  let base_prefix = dm_json_str(reply, "base")
+  let present : Array[(String, Int64)] = []
+  let missing : Array[String] = []
+  match base_codec::json_get(reply, "files") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Arr(tuple) if tuple.length() >= 2 => {
+            match (tuple[0], tuple[1]) {
+              (base_codec::Json::Str(p), base_codec::Json::Num(sz, _)) if p.length() > 0 => {
+                present.push((p, sz.to_int64()))
+              }
+              (base_codec::Json::Str(p), base_codec::Json::Null) if p.length() > 0 => {
+                missing.push(p + ": not there")
+              }
+              _ => return Err("invalid task.files tuple")
+            }
+          }
+          _ => return Err("task.files entries must be [path, size|null] tuples")
+        }
+      }
+    }
+    _ => return Err("task.files did not return files array")
+  }
+  Ok((base_prefix, present, missing))
+}
+
+fn ds_has_invisible_format_utf8(b : Bytes) -> Bool {
+  let n = b.length()
+  let mut i = 0
+  while i + 2 < n {
+    let b0 = b[i].to_int() & 0xFF
+    let b1 = b[i + 1].to_int() & 0xFF
+    let b2 = b[i + 2].to_int() & 0xFF
+    // U+200B..U+200F (ZWSP..RLM) & U+202A..U+202E (bidi overrides)
+    if b0 == 0xE2 && b1 == 0x80 && ((b2 >= 0x8B && b2 <= 0x8F) || (b2 >= 0xAA && b2 <= 0xAE)) {
+      return true
+    }
+    // U+2060..U+206F (WJ, invisible operators, format controls)
+    if b0 == 0xE2 && b1 == 0x81 && b2 >= 0xA0 && b2 <= 0xAF {
+      return true
+    }
+    // U+FEFF (BOM / ZWNBSP)
+    if b0 == 0xEF && b1 == 0xBB && b2 == 0xBF {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn ds_is_forbidden_git_segment(seg : String) -> Bool {
+  let b = seg.to_bytes()
+  if ds_has_invisible_format_utf8(b) {
+    return true
+  }
+  // Strip trailing ASCII '.' (0x2E) and ' ' (0x20) (Windows NTFS normalization).
+  let mut end = b.length()
+  while end > 0 && (b[end - 1] == b'.' || b[end - 1] == b' ') {
+    end = end - 1
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<end {
+    let c = b[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32).to_byte())
+    } else {
+      sb.write_byte(b[i])
+    }
+  }
+  let norm = sb.to_string()
+  if norm == ".git" {
+    return true
+  }
+  // Windows 8.3 short-name aliases for `.git`: `git~1`, `git~2`, ...
+  if norm.starts_with("git~") && norm.length() > 4 {
+    let nb = norm.to_bytes()
+    let mut all_digits = true
+    for i in 4..<nb.length() {
+      let c = nb[i].to_int() & 0xFF
+      if c < 48 || c > 57 {
+        all_digits = false
+        break
+      }
+    }
+    if all_digits {
+      return true
+    }
+  }
+  false
+}
+
+/// Validates a relative path from `sync.changes` (fail-closed):
+/// rejects empty, `..`, `.`, leading `/`, `\`, control chars (`validate_remote_file_path`),
+/// and any cross-platform `.git` variant (case-insensitive `.GIT`, trailing `.`/` `,
+/// Windows 8.3 `git~<digits>`, and invisible UTF-8 format chars such as `U+200B..U+200F`,
+/// `U+202A..U+202E`, `U+2060..U+206F`, `U+FEFF`).
+pub fn validate_sync_change_path(raw_path : String) -> Result[String, String] {
+  let clean = match station_whole::validate_remote_file_path(raw_path) {
+    Ok(p) => p
+    Err(e) => return Err("invalid sync.changes path: " + e)
+  }
+  let segs = clean.split("/")
+  for i in 0..<segs.length() {
+    if ds_is_forbidden_git_segment(segs[i]) {
+      return Err("invalid sync.changes path: .git segment is forbidden")
+    }
+  }
+  Ok(clean)
+}
+
+/// Parses a `sync.changes` reply matching the real target wire format
+/// (`{ key, base, changes: [{ path, old, mode, hash, newMode, link? }], more }`, `dirsync.mbt:575-607`).
+/// Any invalid/unsafe `path` fails the entire reply immediately.
+pub fn parse_sync_changes_reply(reply : base_codec::Json) -> Result[SyncChangesReply, String] {
+  let base = dm_json_str(reply, "base")
+  let more = match base_codec::json_get(reply, "more") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let items : Array[SyncChangeItem] = []
+  match base_codec::json_get(reply, "changes") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        let c = xs[i]
+        let raw_p = dm_json_str(c, "path")
+        let p = match validate_sync_change_path(raw_p) {
+          Ok(clean) => clean
+          Err(e) => return Err(e)
+        }
+        let old_h = dm_json_str(c, "old")
+        let old_m = dm_json_str(c, "mode")
+        let new_h : Option[String] = match base_codec::json_get(c, "hash") {
+          Some(base_codec::Json::Str(s)) => Some(s)
+          _ => None
+        }
+        let new_m : Option[String] = match base_codec::json_get(c, "newMode") {
+          Some(base_codec::Json::Str(s)) => Some(s)
+          _ => None
+        }
+        let link_t = dm_json_str(c, "link")
+        items.push(SyncChangeItem::{
+          path: p,
+          old_hash: old_h,
+          old_mode: old_m,
+          new_hash: new_h,
+          new_mode: new_m,
+          link_target: link_t,
+        })
+      }
+    }
+    _ => return Err("sync.changes did not return changes array")
+  }
+  Ok(SyncChangesReply::{ base: base, changes: items, more: more })
+}
+
+/// Classifies `git rev-parse --is-inside-work-tree --show-prefix` exit status (P1-2):
+/// - `rc == 0` with line 0 == `"true"` -> `Ok(Some(prefix))` (Git worktree)
+/// - `rc == 0` with line 0 != `"true"` or `rc == 128` ("not a git repository") -> `Ok(None)` (non-Git dir)
+/// - any other `rc` (spawn failure, timeout `-1`, etc.) -> `Err(...)` (fail-closed; NEVER silently fall back to non-Git walk).
+pub fn classify_git_rev_parse_result(rc : Int, stdout : String) -> Result[Option[String], String] {
+  if rc == 128 {
+    return Ok(None)
+  }
+  if rc != 0 {
+    return Err("git rev-parse failed (exit " + rc.to_string() + "); refusing to fall back to non-Git walk")
+  }
+  let lines = stdout.split("\n")
+  if lines.length() == 0 || lines[0].trim() != "true" {
+    return Ok(None)
+  }
+  let prefix = if lines.length() > 1 { lines[1].trim() } else { "" }
+  Ok(Some(prefix))
+}
+
+/// Fail-closed check for `git ls-files` inside a confirmed Git worktree (P1-2):
+/// any non-zero exit code MUST fail the sync and NEVER fall back to non-Git walk (which could leak gitignored secrets).
+pub fn check_git_ls_files_exit(subcmd : String, rc : Int) -> Result[Unit, String] {
+  if rc != 0 {
+    return Err("git " + subcmd + " failed (exit " + rc.to_string() + "); refusing to fall back to non-Git walk")
+  }
+  Ok(())
+}
+
+/// Extra environment variables applied to every dirsync `git` subprocess (1:1 with `dirsync_source.mbt` + hardened config isolation).
+pub fn dirsync_git_extra_env() -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  m.set("GIT_OPTIONAL_LOCKS", "0")
+  m.set("GIT_TERMINAL_PROMPT", "0")
+  m.set("GIT_CONFIG_NOSYSTEM", "1")
+  m
+}
+
+/// Hardened `git init --bare <meta>` arguments for the physically separated scratch gitdir (`<scratch>/meta`).
+pub fn dirsync_scratch_git_init_args(meta : String) -> Array[String] {
+  [
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=",
+    "init", "-q", "--bare", meta,
+  ]
+}
+
+/// Hardened `git --git-dir=<meta> --work-tree=<tree> add -A` arguments for the separated scratch repo.
+pub fn dirsync_scratch_git_add_args(meta : String, tree : String) -> Array[String] {
+  [
+    "--git-dir=" + meta,
+    "--work-tree=" + tree,
+    "-c", "core.bare=false",
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=",
+    "add", "-A",
+  ]
+}
+
+/// Hardened `git --git-dir=<meta> --work-tree=<tree> diff --binary` arguments for the separated scratch repo.
+pub fn dirsync_scratch_git_diff_args(meta : String, tree : String, prefix : String) -> Array[String] {
+  [
+    "--git-dir=" + meta,
+    "--work-tree=" + tree,
+    "-c", "core.bare=false",
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=",
+    "diff", "--binary",
+    "--no-ext-diff", "--no-textconv",
+    "--src-prefix=a/" + prefix,
+    "--dst-prefix=b/" + prefix,
+  ]
+}
+
+/// Canonical hardened `git diff --binary` arguments matching `station/src/jobs/dirsync.ts:104` `patchOf`.
+pub fn dirsync_git_diff_args(prefix : String) -> Array[String] {
+  [
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=",
+    "diff", "--binary",
+    "--no-ext-diff", "--no-textconv",
+    "--src-prefix=a/" + prefix,
+    "--dst-prefix=b/" + prefix,
+  ]
+}
+
+/// Decides whether `task.collected` may safely release the remote mirror (N3 + N4):
+/// NEVER returns true if ANY back file was missing/failed, `sync.changes.more == true`,
+/// or ANY changed file could not be included in `changes.patch`.
+pub fn should_send_task_collected(
+  has_dir : Bool,
+  requested_back_len : Int,
+  failed_len : Int,
+  changes_more : Bool,
+  not_in_patch_len : Int,
+) -> Bool {
+  (has_dir || requested_back_len > 0) &&
+  failed_len == 0 &&
+  !changes_more &&
+  not_in_patch_len == 0
+}
+
+/// Validates a `file.get` chunk reply during `back` artifact pull:
+/// - rejects invalid base64
+/// - requires explicit `eof: true` (empty chunk without `eof: true` fails with `"file transfer made no progress"`)
+/// - enforces per-file (`REMOTE_MAX_FILE`) and total (`DIRSYNC_BACK_MAX_TOTAL_BYTES`) caps.
+pub fn validate_back_chunk_reply(
+  v : base_codec::Json,
+  file_total_so_far : Int64,
+  all_total_so_far : Int64,
+) -> Result[(Bytes, Bool), String] {
+  let b64 = dm_json_str(v, "data")
+  let chunk = if b64.length() > 0 {
+    match base64::decode(b64) {
+      Ok(b) => b
+      Err(_) => return Err("invalid base64 chunk")
+    }
+  } else {
+    Bytes::new(0)
+  }
+  let eof = match base_codec::json_get(v, "eof") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  if chunk.length() == 0 && !eof {
+    return Err("file transfer made no progress")
+  }
+  let next_file = file_total_so_far + chunk.length().to_int64()
+  if next_file > station_jobs::REMOTE_MAX_FILE {
+    return Err("back file exceeds 1 GiB limit")
+  }
+  let next_all = all_total_so_far + chunk.length().to_int64()
+  if next_all > DIRSYNC_BACK_MAX_TOTAL_BYTES {
+    return Err("back artifacts exceed 1 GiB total limit")
+  }
+  Ok((chunk, eof))
+}
+
+/// Validates and resolves the local destination `<ws_root>/station-back/<task_key>/<rel>` for a `back` artifact:
+/// - Rejects invalid `task_key` or `rel` (no `..`, leading `/`, `\`, control chars).
+/// - Rejects symlinks on any path component.
+/// - NEVER overwrites an existing file (returns `Err("already exists: ...")`).
+/// Returns `(rel_under_ws, abs_dest_path)`.
+pub fn validate_back_artifact_dest(
+  fs : station_jobs::FsPort,
+  ws_root : String,
+  task_key : String,
+  rel : String,
+) -> Result[(String, String), String] {
+  if ws_root.length() == 0 {
+    return Err("session workspace root is unavailable")
+  }
+  let clean_key = match station_whole::validate_back_key(task_key) {
+    Ok(k) => k
+    Err(e) => return Err(e)
+  }
+  let clean_rel = match station_whole::validate_remote_file_path(rel) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  match (fs.lstat)(ws_root) {
+    Some(st) if st.is_symlink() => return Err("workspace root is a symbolic link")
+    _ => ()
+  }
+  let rel_under_ws = "station-back/" + clean_key + "/" + clean_rel
+  let segs = rel_under_ws.split("/")
+  let mut cur = ws_root
+  for i in 0..<segs.length() {
+    let seg = segs[i]
+    if seg.length() == 0 {
+      continue
+    }
+    cur = nodepath::join(fs.sep, [cur, seg])
+    match (fs.lstat)(cur) {
+      Some(st) => {
+        if st.is_symlink() {
+          return Err("back destination contains a symbolic link: " + clean_rel)
+        }
+        if i == segs.length() - 1 {
+          return Err("already exists: " + rel_under_ws)
+        }
+      }
+      None => ()
+    }
+  }
+  Ok((rel_under_ws, cur))
+}
+
+fn ds_hex_nibble(b : Byte) -> Int {
+  let c = b.to_int() & 0xFF
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+}
+
+fn ds_hex_to_bytes(hex : String) -> Option[Bytes] {
+  let b = hex.to_bytes()
+  if (b.length() & 1) != 0 {
+    return None
+  }
+  let n = b.length() / 2
+  let out = Bytes::new(n)
+  for i in 0..<n {
+    let hi = ds_hex_nibble(b[i * 2])
+    let lo = ds_hex_nibble(b[i * 2 + 1])
+    if hi < 0 || lo < 0 {
+      return None
+    }
+    out[i] = ((hi << 4) | lo).to_byte()
+  }
+  Some(out)
+}
+
+fn ds_concat_bytes(chunks : Array[Bytes]) -> Bytes {
+  let mut total = 0
+  for i in 0..<chunks.length() {
+    total = total + chunks[i].length()
+  }
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..<chunks.length() {
+    let c = chunks[i]
+    for j in 0..<c.length() {
+      out[off + j] = c[j]
+    }
+    off = off + c.length()
+  }
+  out
+}
+
+fn ds_ensure_parent_dirs_nofollow(fs : station_jobs::FsPort, ws_root : String, rel_under_ws : String) -> Result[Unit, String] {
+  let segs = rel_under_ws.split("/")
+  let mut cur = ws_root
+  for i in 0..<(segs.length() - 1) {
+    let seg = segs[i]
+    if seg.length() == 0 {
+      continue
+    }
+    cur = nodepath::join(fs.sep, [cur, seg])
+    match (fs.lstat)(cur) {
+      Some(st) => {
+        if st.is_symlink() {
+          return Err("parent directory is a symbolic link: " + seg)
+        }
+        if !st.is_dir() {
+          return Err("parent path is not a directory: " + seg)
+        }
+      }
+      None => {
+        if !(fs.mkdir_p)(cur) {
+          return Err("failed to create parent directory: " + seg)
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Async infrastructure on `ActiveDirsyncTable` (shell mux, git proc, fsync)
+// ---------------------------------------------------------------------------
+
+pub struct ActiveGitProc {
+  pub proc : station_sys::ChildProcess
+  pub stdout_chunks : Array[Bytes]
+  pub mut stdout_bytes : Int64
+  pub max_stdout_bytes : Int64
+  pub mut stdout_eof : Bool
+  pub mut exit_code : Option[Int]
+  pub deadline_mono_ms : Int64
+  pub on_done : (Int, Bytes) -> Unit
+}
+
+pub struct DirsyncWaiter {
+  pub conn_id : Int
+  pub req_gen : Int64
+  pub deadline_mono_ms : Int64
+}
+
+pub struct ActiveDirsyncJob {
+  pub compound_key : String
+  pub caller_ws : String
+  pub session : String
+  pub peer_id : String
+  pub peer_name : String
+  pub task_key : String
+  pub push_ref : String
+  pub dir_path : String
+  pub temp_dir : String
+  pub intent : station_whole::DeferredMcpIntent
+  pub mut sync_id : String
+  pub mut stage : String // "describe" | "sync_begin" | "scan" | "manifest" | "base" | "put" | "sync_commit" | "start" | "done"
+  pub mut remote_actual : Map[String, DirsyncRemoteEntry]
+  pub mut remote_base : Map[String, DirsyncRemoteEntry]
+  pub mut local_files : Array[DirsyncLocalFile]
+  pub mut submodules : Array[(String, String, String)] // (path, commit_id, url)
+  pub mut skipped : Array[(String, String)]
+  pub mut plan : Option[DirsyncPlan]
+  pub mut pack_id : Option[base_codec::Json]
+  pub mut pack_seq : Int
+  pub mut put_queue : Array[Array[DirsyncPutPiece]]
+  pub mut commit_pages : Array[base_codec::Json]
+  pub mut commit_idx : Int
+  pub mut waiter : Option[DirsyncWaiter]
+  pub mut ask_id : Int64
+}
+
+pub struct ActiveDirsyncTable {
+  pub jobs : Map[String, ActiveDirsyncJob]
+  pub shell_cbs : Map[Int64, (host_shim::ShellDone) -> Unit]
+  pub mut next_shell_id : Int64
+  pub git_procs : Map[Int64, ActiveGitProc]
+  pub mut next_git_ev : Int64
+  pub fsync_cbs : Map[Int64, (Int) -> Unit]
+  pub mut next_fsync_ev : Int64
+  /// Tracks `push_ref`s for which a terminal `back`/dir notice has already been delivered,
+  /// preventing duplicate notifications when a failed pull leaves the outgoing record for `release`.
+  pub back_notified : Map[String, Bool]
+}
+
+pub fn ActiveDirsyncTable::new() -> ActiveDirsyncTable {
+  ActiveDirsyncTable::{
+    jobs: Map::new(),
+    shell_cbs: Map::new(),
+    next_shell_id: 1L,
+    git_procs: Map::new(),
+    next_git_ev: 1L,
+    fsync_cbs: Map::new(),
+    next_fsync_ev: 1L,
+    back_notified: Map::new(),
+  }
+}
+
+pub fn dirsync_compound_key(ws : String, session : String, peer_id : String, task_key : String) -> String {
+  ws + "\u{0000}" + session + "\u{0000}" + peer_id + "\u{0000}" + task_key
+}
+
+fn ds_call_shell(
+  ctx : DaemonCtx,
+  table : ActiveDirsyncTable,
+  op : String,
+  args : base_codec::Json,
+  on_done : (host_shim::ShellDone) -> Unit,
+) -> Unit {
+  let sid = table.next_shell_id
+  table.next_shell_id = sid + 1L
+  table.shell_cbs.set(sid, on_done)
+  let _ = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, DIRSYNC_TOK_SHELL, sid),
+    op,
+    base_codec::json_stringify(args),
+    None,
+  )
+}
+
+pub fn handle_dirsync_shell_done(
+  table : ActiveDirsyncTable,
+  sid : Int64,
+  d : host_shim::ShellDone,
+) -> Unit {
+  match table.shell_cbs.get(sid) {
+    Some(cb) => {
+      table.shell_cbs.remove(sid)
+      cb(d)
+    }
+    None => ()
+  }
+}
+
+fn ds_spawn_git(
+  table : ActiveDirsyncTable,
+  dir_path : String,
+  git_args : Array[String],
+  on_done : (Int, Bytes) -> Unit,
+  max_stdout_bytes : Int64 = 0L,
+) -> Unit {
+  let ev_id = DIRSYNC_GIT_EV_BASE + table.next_git_ev
+  table.next_git_ev = table.next_git_ev + 1L
+  let argv : Array[String] = ["-C", dir_path]
+  for i in 0..<git_args.length() {
+    argv.push(git_args[i])
+  }
+  let opts = station_sys::SpawnOptions::{
+    program: "git",
+    args: argv,
+    env: Some(cli_build_clean_git_env(Some(dirsync_git_extra_env()))),
+    cwd: dir_path,
+    new_pgid: false,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: false,
+    pipe_stdout: true,
+    pipe_stderr: false,
+  }
+  match station_sys::proc_spawn(ev_id, opts) {
+    Ok(proc) => {
+      table.git_procs.set(
+        ev_id,
+        ActiveGitProc::{
+          proc: proc,
+          stdout_chunks: [],
+          stdout_bytes: 0L,
+          max_stdout_bytes: max_stdout_bytes,
+          stdout_eof: false,
+          exit_code: None,
+          deadline_mono_ms: host_shim::now_ms() + DIRSYNC_GIT_TIMEOUT_MS,
+          on_done: on_done,
+        },
+      )
+    }
+    Err(_) => on_done(-1, Bytes::new(0))
+  }
+}
+
+pub fn handle_dirsync_sys_event(
+  table : ActiveDirsyncTable,
+  ev_id : Int64,
+  sev : station_sys::SysEvent,
+) -> Bool {
+  if ev_id >= DIRSYNC_GIT_EV_BASE && ev_id < DIRSYNC_GIT_EV_END {
+    match table.git_procs.get(ev_id) {
+      Some(gp) => {
+        match sev {
+          station_sys::SysEvent::ProcStdout(data) => {
+            if data.length() > 0 {
+              gp.stdout_bytes = gp.stdout_bytes + data.length().to_int64()
+              if gp.max_stdout_bytes > 0L && gp.stdout_bytes > gp.max_stdout_bytes {
+                table.git_procs.remove(ev_id)
+                let _ = gp.proc.kill(9, false)
+                let _ = gp.proc.close()
+                (gp.on_done)(-2, Bytes::new(0))
+                return true
+              }
+              gp.stdout_chunks.push(data)
+            }
+          }
+          station_sys::SysEvent::ProcStdoutEof => {
+            gp.stdout_eof = true
+          }
+          station_sys::SysEvent::ProcExit(es) => {
+            gp.exit_code = Some(if es.signal != 0 { -1 } else { es.code })
+          }
+          _ => ()
+        }
+        match gp.exit_code {
+          Some(code) if gp.stdout_eof => {
+            table.git_procs.remove(ev_id)
+            let _ = gp.proc.close()
+            let out = ds_concat_bytes(gp.stdout_chunks)
+            (gp.on_done)(code, out)
+          }
+          _ => ()
+        }
+        return true
+      }
+      None => return true
+    }
+  }
+  if ev_id >= DIRSYNC_FSYNC_EV_BASE && ev_id < DIRSYNC_FSYNC_EV_END {
+    match sev {
+      station_sys::SysEvent::FsyncDone(rc) => {
+        match table.fsync_cbs.get(ev_id) {
+          Some(cb) => {
+            table.fsync_cbs.remove(ev_id)
+            cb(rc)
+          }
+          None => ()
+        }
+        return true
+      }
+      _ => return true
+    }
+  }
+  false
+}
+
+fn ds_close_pack(ctx : DaemonCtx, job : ActiveDirsyncJob) -> Unit {
+  match job.pack_id {
+    Some(pid) => {
+      job.pack_id = None
+      let _ = ctx.edge_hub.call_async_discard(
+        "pack.close",
+        base_codec::json_stringify(base_codec::json_obj([("id", pid)])),
+        None,
+      )
+    }
+    None => ()
+  }
+}
+
+fn ds_finish_waiter(
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  fs : station_jobs::FsPort,
+  job : ActiveDirsyncJob,
+  reply : station_tools::ToolReply,
+) -> Unit {
+  match job.waiter {
+    Some(w) => {
+      job.waiter = None
+      complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, w.conn_id, w.req_gen, reply)
+    }
+    None => ()
+  }
+}
+
+fn ds_fail_job(
+  ctx : DaemonCtx,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  job : ActiveDirsyncJob,
+  err_msg : String,
+) -> Unit {
+  ds_close_pack(ctx, job)
+  job.stage = "done"
+  table.jobs.remove(job.compound_key)
+  if job.push_ref.length() == 64 {
+    remote_outbox.unfollow(job.push_ref)
+  }
+  ds_finish_waiter(mcp_srv, mcp_cb, mcp_pending, fs, job, station_tools::error_reply(err_msg))
+}
+
+fn ds_dispatch_task_start(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  job : ActiveDirsyncJob,
+) -> Unit {
+  ds_close_pack(ctx, job)
+  job.stage = "start"
+  let rpc_req = build_remote_task_rpc_payload(job.intent, push_ref=job.push_ref)
+  let aid = ctx.ask_peer_rpc_cancellable(
+    job.peer_id,
+    job.caller_ws,
+    rpc_req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      job.stage = "done"
+      table.jobs.remove(job.compound_key)
+      let reply = match res {
+        Ok(v) => {
+          let mut reply_text = base_codec::json_stringify(v)
+          if job.push_ref.length() == 64 {
+            match base_codec::json_get(v, "push") {
+              Some(base_codec::Json::Bool(true)) => ()
+              _ => {
+                remote_outbox.unfollow(job.push_ref)
+                reply_text = reply_text +
+                "\nRemote task " +
+                job.task_key +
+                " on " +
+                job.peer_name +
+                ": that station is from before it tells how its tasks go, so this one is not followed. Update that station, or ask with get."
+              }
+            }
+          }
+          station_tools::text_reply(reply_text)
+        }
+        Err(e) => {
+          if job.push_ref.length() == 64 {
+            remote_outbox.unfollow(job.push_ref)
+          }
+          station_tools::error_reply(e)
+        }
+      }
+      ds_finish_waiter(mcp_srv, mcp_cb, mcp_pending, fs, job, reply)
+    },
+  )
+  job.ask_id = aid
+}
+
+fn ds_step_commit(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  job : ActiveDirsyncJob,
+) -> Unit {
+  if job.commit_idx >= job.commit_pages.length() {
+    ds_dispatch_task_start(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+    return
+  }
+  job.stage = "sync_commit"
+  let req = job.commit_pages[job.commit_idx]
+  let aid = ctx.ask_peer_rpc_cancellable(
+    job.peer_id,
+    job.caller_ws,
+    req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "sync.commit failed: " + e)
+        Ok(_) => {
+          job.commit_idx = job.commit_idx + 1
+          ds_step_commit(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+        }
+      }
+    },
+  )
+  job.ask_id = aid
+}
+
+fn ds_begin_commit_phase(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  job : ActiveDirsyncJob,
+) -> Unit {
+  let plan = match job.plan {
+    Some(p) => p
+    None => {
+      ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "missing dirsync plan")
+      return
+    }
+  }
+  job.commit_pages = plan_sync_commit_pages(
+    job.caller_ws,
+    job.session,
+    job.task_key,
+    job.sync_id,
+    plan.sets,
+    plan.removes,
+    job.submodules,
+    DIRSYNC_COMMIT_PAGE_BYTES,
+  )
+  job.commit_idx = 0
+  ds_step_commit(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+}
+
+fn ds_step_put_next(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  job : ActiveDirsyncJob,
+) -> Unit {
+  if job.put_queue.length() == 0 {
+    ds_close_pack(ctx, job)
+    ds_begin_commit_phase(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+    return
+  }
+  let pieces = match job.put_queue.pop() {
+    Some(p) => p
+    None => {
+      ds_close_pack(ctx, job)
+      ds_begin_commit_phase(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+      return
+    }
+  }
+  let pack_id = match job.pack_id {
+    Some(id) => id
+    None => {
+      ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "missing zstd pack handle")
+      return
+    }
+  }
+  job.pack_seq = job.pack_seq + 1
+  let out_path = nodepath::join(fs.sep, [job.temp_dir, "dirsync-" + job.sync_id + "-" + job.pack_seq.to_string() + ".zst"])
+  let idx_arr : Array[base_codec::Json] = []
+  for i in 0..<pieces.length() {
+    let p = pieces[i]
+    idx_arr.push(
+      base_codec::json_arr([
+        base_codec::json_str(p.abs_path),
+        base_codec::json_int64(p.offset),
+        base_codec::json_int(p.length),
+        base_codec::json_int64(p.size),
+        base_codec::json_str(p.hash),
+        base_codec::json_bool(p.is_link),
+      ]),
+    )
+  }
+  let pack_args = base_codec::json_obj([
+    ("id", pack_id),
+    ("out", base_codec::json_str(out_path)),
+    ("pieces", base_codec::json_arr(idx_arr)),
+  ])
+  ds_call_shell(ctx, table, "zstd.pack", pack_args, fn(d : host_shim::ShellDone) -> Unit {
+    let rm_out = fn() -> Unit {
+      let _ = ctx.edge_hub.call_async_discard(
+        "fs.remove",
+        base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(out_path))])),
+        None,
+      )
+    }
+    let made = match builders_core::decode_shell_done(d) {
+      Ok((Some(v), _)) => v
+      Ok((None, _)) => {
+        rm_out()
+        ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "zstd.pack returned empty reply")
+        return
+      }
+      Err(e) => {
+        rm_out()
+        ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "zstd.pack failed: " + e.message)
+        return
+      }
+    }
+    match base_codec::json_get(made, "changed") {
+      Some(base_codec::Json::Num(idx_d, _)) => {
+        rm_out()
+        let ci = idx_d.to_int()
+        let cpath = if ci >= 0 && ci < pieces.length() { pieces[ci].rel } else { "" }
+        ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, cpath + " changed while syncing; start again")
+        return
+      }
+      _ => ()
+    }
+    let packed = match base_codec::json_get(made, "packed") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 0
+    }
+    let b64_len = ((packed + 2) / 3) * 4
+    if b64_len > DIRSYNC_BODY_BYTES {
+      rm_out()
+      if pieces.length() > 1 {
+        let half = (pieces.length() + 1) / 2
+        let first_half : Array[DirsyncPutPiece] = []
+        let second_half : Array[DirsyncPutPiece] = []
+        for i in 0..<pieces.length() {
+          if i < half { first_half.push(pieces[i]) } else { second_half.push(pieces[i]) }
+        }
+        job.put_queue.push(second_half)
+        job.put_queue.push(first_half)
+        ds_step_put_next(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+        return
+      }
+      if pieces.length() == 1 && pieces[0].length > DIRSYNC_MIN_PIECE_BYTES {
+        let p = pieces[0]
+        let half_len = p.length / 2
+        let p1 = DirsyncPutPiece::{
+          rel: p.rel, abs_path: p.abs_path, hash: p.hash, size: p.size,
+          offset: p.offset, length: half_len, is_link: p.is_link,
+        }
+        let p2 = DirsyncPutPiece::{
+          rel: p.rel, abs_path: p.abs_path, hash: p.hash, size: p.size,
+          offset: p.offset + half_len.to_int64(), length: p.length - half_len, is_link: p.is_link,
+        }
+        job.put_queue.push([p2])
+        job.put_queue.push([p1])
+        ds_step_put_next(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+        return
+      }
+    }
+    ds_call_shell(
+      ctx,
+      table,
+      "fs.bytes",
+      base_codec::json_obj([("path", base_codec::json_str(out_path))]),
+      fn(bd : host_shim::ShellDone) -> Unit {
+        rm_out()
+        let packed_bytes = match builders_core::decode_shell_done(bd) {
+          Ok((Some(base_codec::Json::Str(hex)), _)) => match ds_hex_to_bytes(hex) {
+            Some(b) => b
+            None => {
+              ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "invalid hex from fs.bytes")
+              return
+            }
+          }
+          _ => {
+            ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "failed to read packed zstd batch")
+            return
+          }
+        }
+        let put_req = build_sync_put_request(
+          job.caller_ws,
+          job.session,
+          job.task_key,
+          job.sync_id,
+          pieces,
+          packed_bytes,
+        )
+        let aid = ctx.ask_peer_rpc_cancellable(
+          job.peer_id,
+          job.caller_ws,
+          put_req,
+          fn(res : Result[base_codec::Json, String]) -> Unit {
+            match res {
+              Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "sync.put failed: " + e)
+              Ok(_) => ds_step_put_next(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+            }
+          },
+        )
+        job.ask_id = aid
+      },
+    )
+  })
+}
+
+fn ds_begin_put_phase(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  job : ActiveDirsyncJob,
+) -> Unit {
+  let plan = match job.plan {
+    Some(p) => p
+    None => {
+      ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "missing dirsync plan")
+      return
+    }
+  }
+  if plan.needed_blobs.length() == 0 {
+    ds_begin_commit_phase(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+    return
+  }
+  job.stage = "put"
+  let pieces = expand_blobs_to_pieces(plan.needed_blobs, DIRSYNC_MAX_RAW)
+  let batches = batch_dirsync_pieces(pieces, DIRSYNC_MAX_RAW, DIRSYNC_MAX_PIECES)
+  job.put_queue = []
+  let mut bi = batches.length() - 1
+  while bi >= 0 {
+    job.put_queue.push(batches[bi])
+    bi = bi - 1
+  }
+  let _ = (fs.mkdir_p)(job.temp_dir)
+  ds_call_shell(ctx, table, "pack.open", base_codec::json_obj([]), fn(d : host_shim::ShellDone) -> Unit {
+    match builders_core::decode_shell_done(d) {
+      Ok((Some(v), _)) => match base_codec::json_get(v, "id") {
+        Some(pid) => {
+          job.pack_id = Some(pid)
+          ds_step_put_next(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+        }
+        None => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "pack.open did not return id")
+      }
+      Ok((None, _)) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "pack.open returned empty reply")
+      Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "pack.open failed: " + e.message)
+    }
+  })
+}
+
+fn ds_step_base(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  job : ActiveDirsyncJob,
+  after : Int,
+) -> Unit {
+  job.stage = "base"
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.base")),
+    ("workspace", base_codec::json_str(job.caller_ws)),
+    ("session", base_codec::json_str(job.session)),
+    ("key", base_codec::json_str(job.task_key)),
+    ("id", base_codec::json_str(job.sync_id)),
+    ("after", base_codec::json_int(after)),
+  ])
+  let aid = ctx.ask_peer_rpc_cancellable(
+    job.peer_id,
+    job.caller_ws,
+    req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "sync.base failed: " + e)
+        Ok(v) => {
+          match base_codec::json_get(v, "entries") {
+            Some(base_codec::Json::Arr(es)) => parse_remote_manifest_entries(es, job.remote_base)
+            _ => ()
+          }
+          match dm_json_int(v, "next") {
+            Some(next_after) if next_after > after => {
+              ds_step_base(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job, next_after)
+            }
+            _ => {
+              // P1-2: Re-hash clean Git-indexed entries where `!same(f)` against actual on-disk bytes
+              // via async `fs.scan` (eliminates CRLF/filter/LFS `changed` errors and main-loop `lstat`).
+              let rehash_paths = find_indexed_to_rehash(job.local_files, job.remote_base)
+              if rehash_paths.length() == 0 {
+                let plan = compute_dirsync_plan(job.local_files, job.remote_actual, job.remote_base)
+                job.plan = Some(plan)
+                ds_begin_put_phase(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+              } else {
+                let rehashed : Array[DirsyncLocalFile] = []
+                ds_scan_batches_async(ctx, fs, table, job.dir_path, rehash_paths, 0, rehashed, job.skipped, fn(sres : Result[Unit, String]) -> Unit {
+                  match sres {
+                    Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, e)
+                    Ok(()) => {
+                      let rehash_set : Map[String, Bool] = Map::new()
+                      for ri in 0..<rehash_paths.length() {
+                        rehash_set.set(rehash_paths[ri], true)
+                      }
+                      let by_rel : Map[String, DirsyncLocalFile] = Map::new()
+                      for ri in 0..<rehashed.length() {
+                        by_rel.set(rehashed[ri].rel, rehashed[ri])
+                      }
+                      let merged : Array[DirsyncLocalFile] = []
+                      for fi in 0..<job.local_files.length() {
+                        let lf = job.local_files[fi]
+                        if rehash_set.contains(lf.rel) {
+                          match by_rel.get(lf.rel) {
+                            Some(fresh) => merged.push(fresh)
+                            None => () // gone on disk or skipped (>1 GiB)
+                          }
+                        } else {
+                          merged.push(lf)
+                        }
+                      }
+                      job.local_files = merged
+                      let plan = compute_dirsync_plan(job.local_files, job.remote_actual, job.remote_base)
+                      job.plan = Some(plan)
+                      ds_begin_put_phase(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+                    }
+                  }
+                })
+              }
+            }
+          }
+        }
+      }
+    },
+  )
+  job.ask_id = aid
+}
+
+fn ds_step_manifest(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  job : ActiveDirsyncJob,
+  after : Int,
+) -> Unit {
+  job.stage = "manifest"
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.manifest")),
+    ("workspace", base_codec::json_str(job.caller_ws)),
+    ("session", base_codec::json_str(job.session)),
+    ("key", base_codec::json_str(job.task_key)),
+    ("id", base_codec::json_str(job.sync_id)),
+    ("after", base_codec::json_int(after)),
+  ])
+  let aid = ctx.ask_peer_rpc_cancellable(
+    job.peer_id,
+    job.caller_ws,
+    req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "sync.manifest failed: " + e)
+        Ok(v) => {
+          match base_codec::json_get(v, "entries") {
+            Some(base_codec::Json::Arr(es)) => parse_remote_manifest_entries(es, job.remote_actual)
+            _ => ()
+          }
+          match dm_json_int(v, "next") {
+            Some(next_after) if next_after > after => {
+              ds_step_manifest(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job, next_after)
+            }
+            _ => ds_step_base(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job, 0)
+          }
+        }
+      }
+    },
+  )
+  job.ask_id = aid
+}
+
+// ---------------------------------------------------------------------------
+// Off-main-loop local directory listing (`git ls-files` + `.gitmodules` + `fs.scan` / `fs.readdir`)
+// ---------------------------------------------------------------------------
+
+fn ds_scan_batches_async(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  table : ActiveDirsyncTable,
+  dir_path : String,
+  paths : Array[String],
+  idx : Int,
+  out_files : Array[DirsyncLocalFile],
+  out_skipped : Array[(String, String)],
+  on_done : (Result[Unit, String]) -> Unit,
+) -> Unit {
+  if idx >= paths.length() {
+    on_done(Ok(()))
+    return
+  }
+  let end_i = if idx + DIRSYNC_SCAN_BATCH < paths.length() {
+    idx + DIRSYNC_SCAN_BATCH
+  } else {
+    paths.length()
+  }
+  let abs_arr : Array[base_codec::Json] = []
+  for j in idx..<end_i {
+    abs_arr.push(base_codec::json_str(nodepath::join(fs.sep, [dir_path, paths[j]])))
+  }
+  let args = base_codec::json_obj([
+    ("paths", base_codec::json_arr(abs_arr)),
+    ("hash", base_codec::json_bool(true)),
+    ("most", base_codec::json_int64(station_jobs::REMOTE_MAX_FILE)),
+  ])
+  ds_call_shell(ctx, table, "fs.scan", args, fn(d : host_shim::ShellDone) -> Unit {
+    match builders_core::decode_shell_done(d) {
+      Ok((Some(base_codec::Json::Arr(got)), _)) if got.length() == end_i - idx => {
+        for k in 0..<got.length() {
+          let rel = paths[idx + k]
+          let st = got[k]
+          match st {
+            base_codec::Json::Null => ()
+            _ => {
+              let kind = dm_json_str(st, "kind")
+              let abs = nodepath::join(fs.sep, [dir_path, rel])
+              if kind == "link" {
+                let target = dm_json_str(st, "link")
+                if !dirsync_link_inside(rel, target) {
+                  out_skipped.push((rel, "symbolic link leading out of the directory"))
+                } else {
+                  let tb = target.to_bytes()
+                  out_files.push(DirsyncLocalFile::{
+                    rel: rel,
+                    abs_path: abs,
+                    hash: station_jobs::dirsync_blob_id(tb),
+                    mode: station_jobs::DIRSYNC_LINK_MODE,
+                    size: tb.length().to_int64(),
+                    is_link: true,
+                    indexed: false,
+                  })
+                }
+              } else if kind == "file" {
+                let sz = match base_codec::json_get(st, "size") {
+                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                  _ => 0L
+                }
+                if sz > station_jobs::REMOTE_MAX_FILE {
+                  out_skipped.push((rel, "larger than 1 GiB"))
+                } else {
+                  let mbits = match base_codec::json_get(st, "mode") {
+                    Some(base_codec::Json::Num(n, _)) => n.to_int()
+                    _ => 0
+                  }
+                  let hash = dm_json_str(st, "hash")
+                  let mode = if (mbits & 0x49) != 0 {
+                    station_jobs::DIRSYNC_EXEC_MODE
+                  } else {
+                    station_jobs::DIRSYNC_FILE_MODE
+                  }
+                  out_files.push(DirsyncLocalFile::{
+                    rel: rel,
+                    abs_path: abs,
+                    hash: hash,
+                    mode: mode,
+                    size: sz,
+                    is_link: false,
+                    indexed: false,
+                  })
+                }
+              } else if kind != "dir" {
+                out_skipped.push((rel, "not a regular file"))
+              }
+            }
+          }
+        }
+        ds_scan_batches_async(ctx, fs, table, dir_path, paths, end_i, out_files, out_skipped, on_done)
+      }
+      _ => on_done(Err("the files of " + dir_path + " could not be scanned"))
+    }
+  })
+}
+
+fn ds_walk_non_git_async(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  table : ActiveDirsyncTable,
+  dir_path : String,
+  pending_dirs : Array[(String, String, Int)],
+  found_paths : Array[String],
+  on_done : (Result[Array[String], String]) -> Unit,
+) -> Unit {
+  if pending_dirs.length() == 0 {
+    on_done(Ok(found_paths))
+    return
+  }
+  let (cur_abs, rel_prefix, depth) = match pending_dirs.pop() {
+    Some(v) => v
+    None => {
+      on_done(Ok(found_paths))
+      return
+    }
+  }
+  if depth > DIRSYNC_WALK_DEPTH {
+    on_done(Err(dir_path + " is deeper than " + DIRSYNC_WALK_DEPTH.to_string() + " directories"))
+    return
+  }
+  let args = base_codec::json_obj([
+    ("path", base_codec::json_str(cur_abs)),
+    ("types", base_codec::json_bool(true)),
+  ])
+  ds_call_shell(ctx, table, "fs.readdir", args, fn(d : host_shim::ShellDone) -> Unit {
+    match builders_core::decode_shell_done(d) {
+      Ok((Some(base_codec::Json::Arr(entries)), _)) => {
+        for i in 0..<entries.length() {
+          match entries[i] {
+            base_codec::Json::Arr(pair) if pair.length() >= 2 => {
+              match (pair[0], pair[1]) {
+                (base_codec::Json::Str(name), base_codec::Json::Str(kind)) => {
+                  if name == "." || name == ".." {
+                    continue
+                  }
+                  let rel = if rel_prefix.length() > 0 { rel_prefix + "/" + name } else { name }
+                  if kind == "dir" {
+                    if !dirsync_is_ignored_dir(name) {
+                      pending_dirs.push((nodepath::join(fs.sep, [cur_abs, name]), rel, depth + 1))
+                    }
+                  } else if kind == "file" || kind == "link" {
+                    if !dirsync_is_ignored_file(name) {
+                      if found_paths.length() >= DIRSYNC_MAX_SCAN_FILES {
+                        on_done(Err("dir exceeds maximum file count (" + DIRSYNC_MAX_SCAN_FILES.to_string() + ")"))
+                        return
+                      }
+                      found_paths.push(rel)
+                    }
+                  }
+                }
+                _ => ()
+              }
+            }
+            _ => ()
+          }
+        }
+        ds_walk_non_git_async(ctx, fs, table, dir_path, pending_dirs, found_paths, on_done)
+      }
+      _ => ds_walk_non_git_async(ctx, fs, table, dir_path, pending_dirs, found_paths, on_done)
+    }
+  })
+}
+
+fn ds_resolve_submodules_async(
+  table : ActiveDirsyncTable,
+  dir_path : String,
+  prefix : String,
+  links : Array[(String, String)],
+  job : ActiveDirsyncJob,
+  on_done : (Result[Unit, String]) -> Unit,
+) -> Unit {
+  if links.length() == 0 {
+    on_done(Ok(()))
+    return
+  }
+  ds_spawn_git(table, dir_path, ["config", "-z", "--blob", ":.gitmodules", "--get-regexp", "^submodule\\..*\\.(path|url)$"], fn(lrc : Int, lout : Bytes) -> Unit {
+    if lrc < 0 || lrc >= 2 {
+      on_done(Err("git config .gitmodules failed (exit " + lrc.to_string() + ")"))
+      return
+    }
+    let listed = if lrc == 0 { parse_git_config_z(lout.to_string()) } else { Map::new() }
+    ds_spawn_git(table, dir_path, ["config", "-z", "--get-regexp", "^submodule\\..*\\.url$"], fn(orc : Int, oout : Bytes) -> Unit {
+      if orc < 0 || orc >= 2 {
+        on_done(Err("git config submodule url failed (exit " + orc.to_string() + ")"))
+        return
+      }
+      let own = if orc == 0 { parse_git_config_z(oout.to_string()) } else { Map::new() }
+      ds_spawn_git(table, dir_path, ["config", "--get", "remote.origin.url"], fn(rrc : Int, rout : Bytes) -> Unit {
+        if rrc < 0 || rrc >= 2 {
+          on_done(Err("git config remote.origin.url failed (exit " + rrc.to_string() + ")"))
+          return
+        }
+        let origin = if rrc == 0 { rout.to_string().trim() } else { "" }
+        let (resolved, skipped) = resolve_dirsync_submodules(prefix, links, listed, own, origin)
+        job.submodules = resolved
+        for si in 0..<skipped.length() {
+          job.skipped.push(skipped[si])
+        }
+        on_done(Ok(()))
+      })
+    })
+  })
+}
+
+fn ds_list_local_async(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  job : ActiveDirsyncJob,
+) -> Unit {
+  job.stage = "scan"
+  let finish_scan = fn() -> Unit {
+    ds_step_manifest(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job, 0)
+  }
+  let run_non_git = fn() -> Unit {
+    ds_walk_non_git_async(
+      ctx,
+      fs,
+      table,
+      job.dir_path,
+      [(job.dir_path, "", 0)],
+      [],
+      fn(wres : Result[Array[String], String]) -> Unit {
+        match wres {
+          Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, e)
+          Ok(found) => {
+            ds_scan_batches_async(ctx, fs, table, job.dir_path, found, 0, job.local_files, job.skipped, fn(sres : Result[Unit, String]) -> Unit {
+              match sres {
+                Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, e)
+                Ok(()) => finish_scan()
+              }
+            })
+          }
+        }
+      },
+    )
+  }
+  ds_spawn_git(table, job.dir_path, ["rev-parse", "--is-inside-work-tree", "--show-prefix"], fn(rc : Int, out : Bytes) -> Unit {
+    let prefix = match classify_git_rev_parse_result(rc, out.to_string()) {
+      Err(why) => {
+        ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, why)
+        return
+      }
+      Ok(None) => {
+        run_non_git()
+        return
+      }
+      Ok(Some(p)) => p
+    }
+    ds_spawn_git(table, job.dir_path, ["ls-files", "-z", "-m"], fn(mrc : Int, mout : Bytes) -> Unit {
+      match check_git_ls_files_exit("ls-files -z -m", mrc) {
+        Err(why) => {
+          ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, why)
+          return
+        }
+        Ok(()) => ()
+      }
+      let mod_paths = parse_git_ls_files_z_paths(mout.to_string())
+      let mod_set : Map[String, Bool] = Map::new()
+      for mi in 0..<mod_paths.length() {
+        mod_set.set(mod_paths[mi], true)
+      }
+      ds_spawn_git(table, job.dir_path, ["ls-files", "-z", "-s"], fn(src : Int, sout : Bytes) -> Unit {
+        match check_git_ls_files_exit("ls-files -z -s", src) {
+          Err(why) => {
+            ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, why)
+            return
+          }
+          Ok(()) => ()
+        }
+        let (staged, sub_links) = parse_git_ls_files_s(sout.to_string())
+        ds_spawn_git(table, job.dir_path, ["ls-files", "-z", "-o", "--exclude-standard"], fn(orc : Int, oout : Bytes) -> Unit {
+          match check_git_ls_files_exit("ls-files -z -o --exclude-standard", orc) {
+            Err(why) => {
+              ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, why)
+              return
+            }
+            Ok(()) => ()
+          }
+          let untracked = parse_git_ls_files_z_paths(oout.to_string())
+          let to_hash : Array[String] = []
+          let seen_hash : Map[String, Bool] = Map::new()
+          for si in 0..<staged.length() {
+            let (rel, oid, mode) = staged[si]
+            if mod_set.contains(rel) || mode == station_jobs::DIRSYNC_LINK_MODE {
+              if !seen_hash.contains(rel) {
+                seen_hash.set(rel, true)
+                to_hash.push(rel)
+              }
+            } else {
+              // Clean tracked entry: zero main-loop `lstat`; mark `indexed: true` so `!same(f)`
+              // entries are re-hashed from actual on-disk bytes via async `fs.scan` after `sync.base`.
+              job.local_files.push(DirsyncLocalFile::{
+                rel: rel,
+                abs_path: nodepath::join(fs.sep, [job.dir_path, rel]),
+                hash: oid,
+                mode: mode,
+                size: -1L,
+                is_link: false,
+                indexed: true,
+              })
+            }
+          }
+          for ui in 0..<untracked.length() {
+            let urel = untracked[ui]
+            if !seen_hash.contains(urel) {
+              seen_hash.set(urel, true)
+              to_hash.push(urel)
+            }
+          }
+          if job.local_files.length() + to_hash.length() > DIRSYNC_MAX_SCAN_FILES {
+            ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "dir exceeds maximum file count (" + DIRSYNC_MAX_SCAN_FILES.to_string() + ")")
+            return
+          }
+          ds_scan_batches_async(ctx, fs, table, job.dir_path, to_hash, 0, job.local_files, job.skipped, fn(sres : Result[Unit, String]) -> Unit {
+            match sres {
+              Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, e)
+              Ok(()) => ds_resolve_submodules_async(table, job.dir_path, prefix, sub_links, job, fn(sub_res : Result[Unit, String]) -> Unit {
+                match sub_res {
+                  Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, e)
+                  Ok(()) => finish_scan()
+                }
+              })
+            }
+          })
+        })
+      })
+    })
+  })
+}
+
+/// Starts or re-attaches an outbound dirsync for `station_task start` when `spec.dir` is set.
+pub fn start_outbound_dirsync_and_task(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  intent : station_whole::DeferredMcpIntent,
+  req_gen : Int64,
+  push_ref : String,
+  dir_path : String,
+  now_mono : Int64,
+) -> Unit {
+  let ckey = dirsync_compound_key(intent.caller_ws, intent.session, intent.peer_id, intent.task_key)
+  let waiter = DirsyncWaiter::{
+    conn_id: intent.conn_id,
+    req_gen: req_gen,
+    deadline_mono_ms: now_mono + DIRSYNC_SYNC_ANSWER_MS,
+  }
+  match table.jobs.get(ckey) {
+    Some(existing) => {
+      existing.waiter = Some(waiter)
+      return
+    }
+    None => ()
+  }
+  let temp_dir = nodepath::join(fs.sep, [ctx.args.data, "run", "dirsync-tmp"])
+  let job = ActiveDirsyncJob::{
+    compound_key: ckey,
+    caller_ws: intent.caller_ws,
+    session: intent.session,
+    peer_id: intent.peer_id,
+    peer_name: intent.peer_name,
+    task_key: intent.task_key,
+    push_ref: push_ref,
+    dir_path: dir_path,
+    temp_dir: temp_dir,
+    intent: intent,
+    sync_id: "",
+    stage: "describe",
+    remote_actual: Map::new(),
+    remote_base: Map::new(),
+    local_files: [],
+    submodules: [],
+    skipped: [],
+    plan: None,
+    pack_id: None,
+    pack_seq: 0,
+    put_queue: [],
+    commit_pages: [],
+    commit_idx: 0,
+    waiter: Some(waiter),
+    ask_id: 0L,
+  }
+  table.jobs.set(ckey, job)
+  let desc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("describe")),
+    ("workspace", base_codec::json_str(intent.caller_ws)),
+  ])
+  let aid = ctx.ask_peer_rpc_cancellable(
+    intent.peer_id,
+    intent.caller_ws,
+    desc_req,
+    fn(dres : Result[base_codec::Json, String]) -> Unit {
+      match dres {
+        Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "describe failed: " + e)
+        Ok(dv) => {
+          if !describe_supports_sync(dv) {
+            ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "that station cannot sync a directory yet; update it before using dir")
+            return
+          }
+          job.stage = "sync_begin"
+          let begin_req = base_codec::json_obj([
+            ("method", base_codec::json_str("sync.begin")),
+            ("workspace", base_codec::json_str(intent.caller_ws)),
+            ("session", base_codec::json_str(intent.session)),
+            ("key", base_codec::json_str(intent.task_key)),
+            ("dir", base_codec::json_str(dir_path)),
+            ("safe", base_codec::json_int(1)),
+          ])
+          let baid = ctx.ask_peer_rpc_cancellable(
+            intent.peer_id,
+            intent.caller_ws,
+            begin_req,
+            fn(res : Result[base_codec::Json, String]) -> Unit {
+              match res {
+                Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, "sync.begin failed: " + e)
+                Ok(v) => {
+                  match validate_sync_begin_reply(v) {
+                    Err(why) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, why)
+                    Ok(None) => ds_dispatch_task_start(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+                    Ok(Some(sid)) => {
+                      job.sync_id = sid
+                      ds_list_local_async(ctx, fs, mcp_srv, mcp_cb, mcp_pending, remote_outbox, table, job)
+                    }
+                  }
+                }
+              }
+            },
+          )
+          job.ask_id = baid
+        }
+      }
+    },
+  )
+  job.ask_id = aid
+}
+
+/// 1. Answers `{ key, syncing: true }` for any dirsync waiter past `SYNC_ANSWER_MS` (40s).
+/// 2. Enforces `DIRSYNC_GIT_TIMEOUT_MS` on in-flight `git` subprocesses so hung git never stalls a job (P1-4).
+pub fn tick_active_dirsyncs(
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  fs : station_jobs::FsPort,
+  table : ActiveDirsyncTable,
+  now_mono : Int64,
+) -> Unit {
+  let ks = table.jobs.keys()
+  for i in 0..<ks.length() {
+    match table.jobs.get(ks[i]) {
+      Some(job) => match job.waiter {
+        Some(w) if now_mono >= w.deadline_mono_ms => {
+          let resp_j = base_codec::json_obj([
+            ("key", base_codec::json_str(job.task_key)),
+            ("syncing", base_codec::json_bool(true)),
+            ("stage", base_codec::json_str(job.stage)),
+          ])
+          ds_finish_waiter(mcp_srv, mcp_cb, mcp_pending, fs, job, station_tools::text_reply(base_codec::json_stringify(resp_j)))
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  // Sweep timed-out `git` child processes.
+  let gkeys = table.git_procs.keys()
+  for i in 0..<gkeys.length() {
+    let ev_id = gkeys[i]
+    match table.git_procs.get(ev_id) {
+      Some(gp) if now_mono >= gp.deadline_mono_ms => {
+        table.git_procs.remove(ev_id)
+        let _ = gp.proc.kill(9, false)
+        let _ = gp.proc.close()
+        (gp.on_done)(-1, Bytes::new(0))
+      }
+      _ => ()
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Automatic `back` artifact pull + `sync.changes` -> fetched `changes.patch` -> `task.collected`
+// ---------------------------------------------------------------------------
+
+struct BackPullState {
+  rec : station_whole::RemoteOutgoingTask
+  requested_back : Array[String]
+  dir_path : Option[String]
+  ws_root : String
+  task_state : String
+  exit_code : Option[Int]
+  notices : Array[String]
+  mut base_prefix : String
+  mut expanded_files : Array[(String, Int64)]
+  mut idx : Int
+  mut total_bytes : Int64
+  brought : Array[String]
+  skipped : Array[String]
+  failed : Array[String]
+  mut changes_base : String
+  mut changes_items : Array[SyncChangeItem]
+  mut changes_idx : Int
+  mut changes_more : Bool
+  mut patch_fetched_bytes : Int64
+  patch_items : Array[(SyncChangeItem, Option[Bytes])]
+  not_in_patch : Array[String]
+  mut patch_path : Option[String]
+  on_complete : () -> Unit
+}
+
+fn back_pull_deliver_and_finish(
+  core : station_whole::WholeCore,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+) -> Unit {
+  let base_notice = station_whole::format_remote_task_changed_notice(
+    st.rec,
+    st.task_state,
+    st.exit_code,
+    notices=st.notices,
+  )
+  let sb = StringBuilder::new()
+  sb.write_string(base_notice)
+  if st.brought.length() > 0 {
+    sb.write_string("\nBrought back into station-back/")
+    sb.write_string(st.rec.key)
+    sb.write_string("/:")
+    for i in 0..<st.brought.length() {
+      sb.write_string("\n- ")
+      sb.write_string(st.brought[i])
+    }
+  }
+  match st.patch_path {
+    Some(pp) => {
+      sb.write_string("\nRemote mirror changes saved to ")
+      sb.write_string(pp)
+    }
+    None => ()
+  }
+  if st.changes_more || st.not_in_patch.length() > 0 {
+    sb.write_string("\nSome remote mirror changes were not included in changes.patch (mirror kept; inspect with station_file then call station_task release).")
+    for i in 0..<st.not_in_patch.length() {
+      sb.write_string("\n- ")
+      sb.write_string(st.not_in_patch[i])
+    }
+  }
+  if st.skipped.length() > 0 {
+    sb.write_string("\nSkipped (already exists locally):")
+    for i in 0..<st.skipped.length() {
+      sb.write_string("\n- ")
+      sb.write_string(st.skipped[i])
+    }
+  }
+  if st.failed.length() > 0 {
+    sb.write_string("\nFailed to bring back (mirror kept; download with station_file then call station_task release):")
+    for i in 0..<st.failed.length() {
+      sb.write_string("\n- ")
+      sb.write_string(st.failed[i])
+    }
+  }
+  if deliver_remote_task_notice_to_session(core, st.rec, sb.to_string()) {
+    // Mark delivered so subsequent `task.changed` notices do not re-pull or spam duplicate notices (P1-4).
+    table.back_notified.set(st.rec.push_ref, true)
+    if should_send_task_collected(
+      st.dir_path.is_some(),
+      st.requested_back.length(),
+      st.failed.length(),
+      st.changes_more,
+      st.not_in_patch.length(),
+    ) {
+      remote_outbox.settle_delivered(st.rec.push_ref)
+    }
+  }
+  (st.on_complete)()
+}
+
+fn back_pull_maybe_collect(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+) -> Unit {
+  if should_send_task_collected(
+    st.dir_path.is_some(),
+    st.requested_back.length(),
+    st.failed.length(),
+    st.changes_more,
+    st.not_in_patch.length(),
+  ) {
+    let col_req = base_codec::json_obj([
+      ("method", base_codec::json_str("task.collected")),
+      ("workspace", base_codec::json_str(st.rec.workspace)),
+      ("session", base_codec::json_str(st.rec.session)),
+      ("key", base_codec::json_str(st.rec.key)),
+    ])
+    let _ = ctx.ask_peer_rpc_cancellable(
+      st.rec.peer_id,
+      st.rec.workspace,
+      col_req,
+      fn(_res : Result[base_codec::Json, String]) -> Unit {
+        back_pull_deliver_and_finish(core, remote_outbox, table, st)
+      },
+    )
+    return
+  }
+  back_pull_deliver_and_finish(core, remote_outbox, table, st)
+}
+
+/// Symlink-safe, no-follow scratch entry staging (shared by production `back_pull_stage_scratch_entry`
+/// and adversarial unit tests):
+/// - Validates `rel` via `validate_sync_change_path` (no `..`, `.`, leading `/`, `\`, `.git`).
+/// - Rejects if `scratch` itself or ANY parent directory component is a symlink (`ds_ensure_parent_dirs_nofollow`).
+/// - Unlinks existing leaf strictly via `unlink_nofollow` (never following symlinks).
+/// - Writes regular files strictly via `write_excl_nofollow` (`O_CREAT|O_EXCL|O_NOFOLLOW`), never `write_file_mode`.
+pub fn stage_scratch_entry_checked(
+  fs : station_jobs::FsPort,
+  scratch : String,
+  rel : String,
+  content : Option[Bytes],
+  mode : String,
+  unlink_nofollow : (String, String) -> Bool,
+  write_excl_nofollow : (String, String, Bytes, Int) -> Bool,
+  make_symlink : (String, String) -> Bool,
+) -> Result[Unit, String] {
+  let clean_rel = match validate_sync_change_path(rel) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  match (fs.lstat)(scratch) {
+    Some(st) if st.is_symlink() => return Err("scratch root is a symbolic link")
+    _ => ()
+  }
+  match ds_ensure_parent_dirs_nofollow(fs, scratch, clean_rel) {
+    Err(e) => return Err(e)
+    Ok(()) => ()
+  }
+  let abs = nodepath::join(fs.sep, [scratch, clean_rel])
+  match (fs.lstat)(abs) {
+    Some(_) => {
+      if !unlink_nofollow(scratch, clean_rel) {
+        return Err("failed to unlink existing scratch entry: " + clean_rel)
+      }
+    }
+    None => ()
+  }
+  match content {
+    None => Ok(())
+    Some(data) => {
+      if mode == station_jobs::DIRSYNC_LINK_MODE {
+        if make_symlink(data.to_string(), abs) {
+          Ok(())
+        } else {
+          Err("failed to create scratch symlink: " + clean_rel)
+        }
+      } else {
+        let perm = if mode == station_jobs::DIRSYNC_EXEC_MODE { 0x1ED } else { 0x1A4 }
+        if write_excl_nofollow(scratch, clean_rel, data, perm) {
+          Ok(())
+        } else {
+          Err("failed to write scratch file nofollow: " + clean_rel)
+        }
+      }
+    }
+  }
+}
+
+fn back_pull_stage_scratch_entry(
+  fs : station_jobs::FsPort,
+  scratch : String,
+  rel : String,
+  content : Option[Bytes],
+  mode : String,
+) -> Bool {
+  match stage_scratch_entry_checked(
+    fs,
+    scratch,
+    rel,
+    content,
+    mode,
+    fn(root : String, r : String) -> Bool { station_sys::unlink_under_nofollow(root, r).is_ok() },
+    fn(root : String, r : String, data : Bytes, perm : Int) -> Bool {
+      match station_sys::create_excl_open_under_nofollow(root, r, perm) {
+        Err(_) => false
+        Ok(fd) => {
+          let ok = match station_sys::file_pwrite(fd, 0L, data) {
+            Ok(()) => true
+            Err(_) => false
+          }
+          let _ = station_sys::file_rw_close(fd)
+          if !ok {
+            let _ = station_sys::unlink_under_nofollow(root, r)
+          }
+          ok
+        }
+      }
+    },
+    fn(target : String, link_path : String) -> Bool { station_sys::symlink(target, link_path, is_dir=false) },
+  ) {
+    Ok(()) => true
+    Err(_) => false
+  }
+}
+
+fn back_pull_publish_patch_bytes(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+  patch_bytes : Bytes,
+) -> Unit {
+  if patch_bytes.length() == 0 {
+    back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+    return
+  }
+  match validate_back_artifact_dest(fs, st.ws_root, st.rec.key, "changes.patch") {
+    Err(why) => {
+      if why.starts_with("already exists:") {
+        st.skipped.push("changes.patch")
+      } else {
+        st.failed.push("changes.patch (" + why + ")")
+      }
+      back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+    }
+    Ok((rel_under_ws, _)) => {
+      match ds_ensure_parent_dirs_nofollow(fs, st.ws_root, rel_under_ws) {
+        Err(why) => {
+          st.failed.push("changes.patch (" + why + ")")
+          back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+        }
+        Ok(()) => {
+          let sfx = match station_sys::random_bytes(6) {
+            Ok(b) => dm_bytes_to_hex(b)
+            Err(_) => host_shim::now_ms().to_string()
+          }
+          let part_rel = rel_under_ws + "." + sfx + ".part"
+          match station_sys::create_excl_open_under_nofollow(st.ws_root, part_rel, 384) {
+            Err(_) => {
+              st.failed.push("changes.patch (failed to create temp file)")
+              back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+            }
+            Ok(pfd) => {
+              match station_sys::file_pwrite(pfd, 0L, patch_bytes) {
+                Err(_) => {
+                  let _ = station_sys::file_rw_close(pfd)
+                  let _ = station_sys::unlink_under_nofollow(st.ws_root, part_rel)
+                  st.failed.push("changes.patch (write failed)")
+                  back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+                }
+                Ok(()) => {
+                  let ev_id = DIRSYNC_FSYNC_EV_BASE + table.next_fsync_ev
+                  table.next_fsync_ev = table.next_fsync_ev + 1L
+                  table.fsync_cbs.set(ev_id, fn(rc : Int) -> Unit {
+                    if rc == 0 {
+                      st.patch_path = Some(rel_under_ws)
+                    } else if rc == -7 {
+                      let _ = station_sys::unlink_under_nofollow(st.ws_root, part_rel)
+                      st.skipped.push(rel_under_ws)
+                    } else {
+                      let _ = station_sys::unlink_under_nofollow(st.ws_root, part_rel)
+                      st.failed.push("changes.patch (publish failed rc=" + rc.to_string() + ")")
+                    }
+                    back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+                  })
+                  if !station_sys::file_fsync_publish_noreplace_async(ev_id, pfd, st.ws_root, part_rel, rel_under_ws) {
+                    table.fsync_cbs.remove(ev_id)
+                    let _ = station_sys::file_rw_close(pfd)
+                    let _ = station_sys::unlink_under_nofollow(st.ws_root, part_rel)
+                    st.failed.push("changes.patch (async publish failed)")
+                    back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Async `git diff --binary` patch generation (1:1 with `station/src/jobs/dirsync.ts:49-109` `patchOf`):
+/// resolves `before` off the main loop via `fs.scan` + `fs.bytes` (never following symlinks) or
+/// `git cat-file blob <old>`, stages before/after strictly inside `<scratch>/tree` while keeping
+/// the bare gitdir physically separated in `<scratch>/meta`, and runs hardened `git diff --binary`.
+fn back_pull_stage_before_next(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+  dir_path : String,
+  prefix : String,
+  scratch : String,
+  meta : String,
+  tree : String,
+  idx : Int,
+  kept : Array[(SyncChangeItem, Option[Bytes])],
+) -> Unit {
+  if idx >= st.patch_items.length() {
+    if kept.length() == 0 {
+      let _ = (fs.remove_dir_all)(scratch)
+      back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+      return
+    }
+    let add_args = dirsync_scratch_git_add_args(meta, tree)
+    ds_spawn_git(table, tree, add_args, fn(arc : Int, _aout : Bytes) -> Unit {
+      if arc != 0 {
+        let _ = (fs.remove_dir_all)(scratch)
+        st.failed.push("changes.patch (git add failed)")
+        back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+        return
+      }
+      for ki in 0..<kept.length() {
+        let (item, after_opt) = kept[ki]
+        let amode = match item.new_mode {
+          Some(m) if m.length() > 0 => m
+          _ => item.old_mode
+        }
+        if !back_pull_stage_scratch_entry(fs, tree, item.path, after_opt, amode) {
+          let _ = (fs.remove_dir_all)(scratch)
+          st.failed.push("changes.patch (failed to stage after for " + item.path + ")")
+          back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+          return
+        }
+      }
+      ds_spawn_git(table, tree, dirsync_scratch_git_diff_args(meta, tree, prefix), fn(drc : Int, dout : Bytes) -> Unit {
+        let _ = (fs.remove_dir_all)(scratch)
+        if drc != 0 {
+          st.failed.push("changes.patch (git diff failed)")
+          back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+          return
+        }
+        back_pull_publish_patch_bytes(ctx, core, fs, remote_outbox, table, st, dout)
+      })
+    })
+    return
+  }
+  let (item, after_opt) = st.patch_items[idx]
+  let on_before = fn(before_opt : Option[Bytes]) -> Unit {
+    match before_opt {
+      None => {
+        st.not_in_patch.push(item.path)
+        back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, meta, tree, idx + 1, kept)
+      }
+      Some(before_bytes) => {
+        if back_pull_stage_scratch_entry(fs, tree, item.path, Some(before_bytes), item.old_mode) {
+          kept.push((item, after_opt))
+        } else {
+          st.not_in_patch.push(item.path)
+        }
+        back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, meta, tree, idx + 1, kept)
+      }
+    }
+  }
+  let fallback_cat_file = fn() -> Unit {
+    if item.old_hash.length() == 0 {
+      on_before(None)
+      return
+    }
+    ds_spawn_git(
+      table,
+      dir_path,
+      ["cat-file", "blob", item.old_hash],
+      fn(crc : Int, cout : Bytes) -> Unit {
+        if crc == 0 && station_jobs::dirsync_blob_id(cout) == item.old_hash {
+          on_before(Some(cout))
+        } else {
+          on_before(None)
+        }
+      },
+      max_stdout_bytes=DIRSYNC_PATCH_MAX_BYTES,
+    )
+  }
+  // Defense-in-depth: validate `item.path` and verify no parent component in `dir_path` is a symlink.
+  let clean_item_path = match validate_sync_change_path(item.path) {
+    Ok(p) => p
+    Err(_) => {
+      on_before(None)
+      return
+    }
+  }
+  let p_segs = clean_item_path.split("/")
+  let mut p_cur = dir_path
+  for pi in 0..<(p_segs.length() - 1) {
+    p_cur = nodepath::join(fs.sep, [p_cur, p_segs[pi]])
+    match (fs.lstat)(p_cur) {
+      Some(pst) if pst.is_symlink() => {
+        fallback_cat_file()
+        return
+      }
+      _ => ()
+    }
+  }
+  let abs = nodepath::join(fs.sep, [dir_path, clean_item_path])
+  // Check local `lstat` + streaming SHA-1 off the main loop via `fs.scan` (never follows symlinks).
+  ds_call_shell(
+    ctx,
+    table,
+    "fs.scan",
+    base_codec::json_obj([
+      ("paths", base_codec::json_arr([base_codec::json_str(abs)])),
+      ("hash", base_codec::json_bool(true)),
+      ("most", base_codec::json_int64(DIRSYNC_PATCH_MAX_BYTES)),
+    ]),
+    fn(sd : host_shim::ShellDone) -> Unit {
+      match builders_core::decode_shell_done(sd) {
+        Ok((Some(base_codec::Json::Arr(got)), _)) if got.length() == 1 => {
+          let ent = got[0]
+          let kind = dm_json_str(ent, "kind")
+          if kind == "link" {
+            let link_t = dm_json_str(ent, "link")
+            let lb = link_t.to_bytes()
+            if station_jobs::dirsync_blob_id(lb) == item.old_hash {
+              on_before(Some(lb))
+            } else {
+              fallback_cat_file()
+            }
+          } else if kind == "file" && dm_json_str(ent, "hash") == item.old_hash {
+            ds_call_shell(
+              ctx,
+              table,
+              "fs.bytes",
+              base_codec::json_obj([("path", base_codec::json_str(abs))]),
+              fn(bd : host_shim::ShellDone) -> Unit {
+                match builders_core::decode_shell_done(bd) {
+                  Ok((Some(base_codec::Json::Str(hex)), _)) => match ds_hex_to_bytes(hex) {
+                    Some(b) if station_jobs::dirsync_blob_id(b) == item.old_hash => on_before(Some(b))
+                    _ => fallback_cat_file()
+                  }
+                  _ => fallback_cat_file()
+                }
+              },
+            )
+          } else {
+            fallback_cat_file()
+          }
+        }
+        _ => fallback_cat_file()
+      }
+    },
+  )
+}
+
+fn back_pull_run_git_patch(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+) -> Unit {
+  if st.patch_items.length() == 0 {
+    back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+    return
+  }
+  let dir_path = match st.dir_path {
+    Some(dp) if dp.length() > 0 => dp
+    _ => {
+      st.failed.push("changes.patch (missing local dir)")
+      back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+      return
+    }
+  }
+  let sfx = match station_sys::random_bytes(6) {
+    Ok(b) => dm_bytes_to_hex(b)
+    Err(_) => host_shim::now_ms().to_string()
+  }
+  let scratch = nodepath::join(fs.sep, [ctx.args.data, "run", "dirsync-tmp", "patch-" + sfx])
+  let meta = nodepath::join(fs.sep, [scratch, "meta"])
+  let tree = nodepath::join(fs.sep, [scratch, "tree"])
+  if !(fs.mkdir_p)(meta) || !(fs.mkdir_p)(tree) {
+    let _ = (fs.remove_dir_all)(scratch)
+    st.failed.push("changes.patch (failed to create scratch dir)")
+    back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+    return
+  }
+  ds_spawn_git(table, dir_path, ["rev-parse", "--is-inside-work-tree", "--show-prefix"], fn(prc : Int, pout : Bytes) -> Unit {
+    let prefix = match classify_git_rev_parse_result(prc, pout.to_string()) {
+      Ok(Some(p)) => p
+      _ => ""
+    }
+    let init_args = dirsync_scratch_git_init_args(meta)
+    ds_spawn_git(table, scratch, init_args, fn(irc : Int, _iout : Bytes) -> Unit {
+      if irc != 0 {
+        let _ = (fs.remove_dir_all)(scratch)
+        st.failed.push("changes.patch (git init failed)")
+        back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+        return
+      }
+      back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, meta, tree, 0, [])
+    })
+  })
+}
+
+fn back_pull_fetch_change_file(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+  item : SyncChangeItem,
+  remote_path : String,
+  chunks : Array[Bytes],
+  offset : Int64,
+) -> Unit {
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.get")),
+    ("workspace", base_codec::json_str(st.rec.workspace)),
+    ("session", base_codec::json_str(st.rec.session)),
+    ("key", base_codec::json_str(st.rec.key)),
+    ("path", base_codec::json_str(remote_path)),
+    ("offset", base_codec::json_int64(offset)),
+  ])
+  let _ = ctx.ask_peer_rpc_cancellable(
+    st.rec.peer_id,
+    st.rec.workspace,
+    req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Err(_) => {
+          st.not_in_patch.push(item.path)
+          st.changes_idx = st.changes_idx + 1
+          back_pull_next_change(ctx, core, fs, remote_outbox, table, st)
+        }
+        Ok(v) => {
+          match validate_back_chunk_reply(v, offset, st.patch_fetched_bytes) {
+            Err(_) => {
+              st.not_in_patch.push(item.path)
+              st.changes_idx = st.changes_idx + 1
+              back_pull_next_change(ctx, core, fs, remote_outbox, table, st)
+            }
+            Ok((chunk, eof)) => {
+              let next_total = st.patch_fetched_bytes + chunk.length().to_int64()
+              if next_total > DIRSYNC_PATCH_MAX_BYTES {
+                st.not_in_patch.push(item.path)
+                st.changes_idx = st.changes_idx + 1
+                back_pull_next_change(ctx, core, fs, remote_outbox, table, st)
+                return
+              }
+              st.patch_fetched_bytes = next_total
+              if chunk.length() > 0 {
+                chunks.push(chunk)
+              }
+              if eof {
+                let after = ds_concat_bytes(chunks)
+                st.patch_items.push((item, Some(after)))
+                st.changes_idx = st.changes_idx + 1
+                back_pull_next_change(ctx, core, fs, remote_outbox, table, st)
+              } else {
+                back_pull_fetch_change_file(ctx, core, fs, remote_outbox, table, st, item, remote_path, chunks, offset + chunk.length().to_int64())
+              }
+            }
+          }
+        }
+      }
+    },
+  )
+}
+
+fn back_pull_next_change(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+) -> Unit {
+  while st.changes_idx < st.changes_items.length() {
+    let item = st.changes_items[st.changes_idx]
+    match item.new_mode {
+      Some(nm) if nm == station_jobs::DIRSYNC_LINK_MODE => {
+        st.patch_items.push((item, Some(item.link_target.to_bytes())))
+        st.changes_idx = st.changes_idx + 1
+      }
+      _ => match item.new_hash {
+        None => {
+          st.patch_items.push((item, None))
+          st.changes_idx = st.changes_idx + 1
+        }
+        Some(_) => {
+          let rpath = if st.changes_base.length() > 0 {
+            st.changes_base + "/" + item.path
+          } else {
+            item.path
+          }
+          back_pull_fetch_change_file(ctx, core, fs, remote_outbox, table, st, item, rpath, [], 0L)
+          return
+        }
+      }
+    }
+  }
+  back_pull_run_git_patch(ctx, core, fs, remote_outbox, table, st)
+}
+
+fn back_pull_sync_changes(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+) -> Unit {
+  if st.dir_path.is_none() {
+    back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+    return
+  }
+  let ch_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.changes")),
+    ("workspace", base_codec::json_str(st.rec.workspace)),
+    ("session", base_codec::json_str(st.rec.session)),
+    ("key", base_codec::json_str(st.rec.key)),
+  ])
+  let _ = ctx.ask_peer_rpc_cancellable(
+    st.rec.peer_id,
+    st.rec.workspace,
+    ch_req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Err(e) => {
+          st.failed.push("sync.changes (" + e + ")")
+          back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+        }
+        Ok(v) => {
+          match parse_sync_changes_reply(v) {
+            Err(why) => {
+              st.failed.push("sync.changes (" + why + ")")
+              back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+            }
+            Ok(parsed) => {
+              st.changes_base = parsed.base
+              st.changes_items = parsed.changes
+              st.changes_idx = 0
+              st.changes_more = parsed.more
+              if parsed.changes.length() == 0 {
+                back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+              } else {
+                back_pull_next_change(ctx, core, fs, remote_outbox, table, st)
+              }
+            }
+          }
+        }
+      }
+    },
+  )
+}
+
+fn back_pull_chunk(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+  remote_path : String,
+  local_rel : String,
+  rel_under_ws : String,
+  part_rel : String,
+  part_fd : Int64,
+  offset : Int64,
+) -> Unit {
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.get")),
+    ("workspace", base_codec::json_str(st.rec.workspace)),
+    ("session", base_codec::json_str(st.rec.session)),
+    ("key", base_codec::json_str(st.rec.key)),
+    ("path", base_codec::json_str(remote_path)),
+    ("offset", base_codec::json_int64(offset)),
+  ])
+  let _ = ctx.ask_peer_rpc_cancellable(
+    st.rec.peer_id,
+    st.rec.workspace,
+    req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      let fail_one = fn(why : String) -> Unit {
+        let _ = station_sys::file_rw_close(part_fd)
+        let _ = station_sys::unlink_under_nofollow(st.ws_root, part_rel)
+        st.failed.push(local_rel + " (" + why + ")")
+        st.idx = st.idx + 1
+        back_pull_next(ctx, core, fs, remote_outbox, table, st)
+      }
+      match res {
+        Err(e) => fail_one(e)
+        Ok(v) => {
+          let (chunk, eof) = match validate_back_chunk_reply(v, offset, st.total_bytes) {
+            Ok(pair) => pair
+            Err(why) => {
+              fail_one(why)
+              return
+            }
+          }
+          if chunk.length() > 0 {
+            match station_sys::file_pwrite(part_fd, offset, chunk) {
+              Ok(()) => ()
+              Err(_) => {
+                fail_one("failed to write downloaded chunk")
+                return
+              }
+            }
+          }
+          let next_off = offset + chunk.length().to_int64()
+          st.total_bytes = st.total_bytes + chunk.length().to_int64()
+          if eof {
+            let ev_id = DIRSYNC_FSYNC_EV_BASE + table.next_fsync_ev
+            table.next_fsync_ev = table.next_fsync_ev + 1L
+            table.fsync_cbs.set(ev_id, fn(rc : Int) -> Unit {
+              if rc == 0 {
+                st.brought.push(rel_under_ws)
+              } else if rc == -7 {
+                let _ = station_sys::unlink_under_nofollow(st.ws_root, part_rel)
+                st.skipped.push(rel_under_ws)
+              } else {
+                let _ = station_sys::unlink_under_nofollow(st.ws_root, part_rel)
+                st.failed.push(local_rel + " (atomic publish failed rc=" + rc.to_string() + ")")
+              }
+              st.idx = st.idx + 1
+              back_pull_next(ctx, core, fs, remote_outbox, table, st)
+            })
+            if !station_sys::file_fsync_publish_noreplace_async(ev_id, part_fd, st.ws_root, part_rel, rel_under_ws) {
+              table.fsync_cbs.remove(ev_id)
+              fail_one("failed to queue atomic publish")
+            }
+          } else {
+            back_pull_chunk(ctx, core, fs, remote_outbox, table, st, remote_path, local_rel, rel_under_ws, part_rel, part_fd, next_off)
+          }
+        }
+      }
+    },
+  )
+}
+
+fn back_pull_next(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+) -> Unit {
+  while st.idx < st.expanded_files.length() {
+    let (rel, _) = st.expanded_files[st.idx]
+    match validate_back_artifact_dest(fs, st.ws_root, st.rec.key, rel) {
+      Err(why) => {
+        if why.starts_with("already exists:") {
+          st.skipped.push(rel)
+        } else {
+          st.failed.push(rel + " (" + why + ")")
+        }
+        st.idx = st.idx + 1
+      }
+      Ok((rel_under_ws, _)) => {
+        match ds_ensure_parent_dirs_nofollow(fs, st.ws_root, rel_under_ws) {
+          Err(why) => {
+            st.failed.push(rel + " (" + why + ")")
+            st.idx = st.idx + 1
+          }
+          Ok(()) => {
+            let sfx = match station_sys::random_bytes(6) {
+              Ok(b) => dm_bytes_to_hex(b)
+              Err(_) => host_shim::now_ms().to_string()
+            }
+            let part_rel = rel_under_ws + "." + sfx + ".part"
+            match station_sys::create_excl_open_under_nofollow(st.ws_root, part_rel, 384) {
+              Err(_) => {
+                st.failed.push(rel + " (failed to create temp file)")
+                st.idx = st.idx + 1
+              }
+              Ok(part_fd) => {
+                let remote_path = if st.base_prefix.length() > 0 {
+                  st.base_prefix + "/" + rel
+                } else {
+                  rel
+                }
+                back_pull_chunk(ctx, core, fs, remote_outbox, table, st, remote_path, rel, rel_under_ws, part_rel, part_fd, 0L)
+                return
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  back_pull_sync_changes(ctx, core, fs, remote_outbox, table, st)
+}
+
+/// Pulls `back` artifacts via `task.files` (`[[path, size|null]]`) + `file.get` (atomic no-replace),
+/// then runs `sync.changes` (`{key, base, changes, more}`) -> fetched `changes.patch`,
+/// then `task.collected` ONLY if all results were brought back with no missing/more/notInPatch,
+/// then delivers the completion notice once and invokes `on_complete`.
+pub fn start_back_artifacts_pull(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  rec : station_whole::RemoteOutgoingTask,
+  back_paths : Array[String],
+  dir_path : Option[String],
+  ws_root : String,
+  task_state : String,
+  exit_code : Option[Int],
+  notices : Array[String],
+  on_complete : () -> Unit,
+) -> Unit {
+  let eff_ws_root = if ws_root.length() > 0 {
+    ws_root
+  } else {
+    match core.store.require_open() {
+      Ok(st_db) => match st_db.get_session(rec.session) {
+        Ok(Some(sr)) => sr.workspace
+        _ => ""
+      }
+      Err(_) => ""
+    }
+  }
+  let st = BackPullState::{
+    rec: rec,
+    requested_back: back_paths,
+    dir_path: dir_path,
+    ws_root: eff_ws_root,
+    task_state: task_state,
+    exit_code: exit_code,
+    notices: notices,
+    base_prefix: "",
+    expanded_files: [],
+    idx: 0,
+    total_bytes: 0L,
+    brought: [],
+    skipped: [],
+    failed: [],
+    changes_base: "",
+    changes_items: [],
+    changes_idx: 0,
+    changes_more: false,
+    patch_fetched_bytes: 0L,
+    patch_items: [],
+    not_in_patch: [],
+    patch_path: None,
+    on_complete: on_complete,
+  }
+  if back_paths.length() == 0 {
+    back_pull_sync_changes(ctx, core, fs, remote_outbox, table, st)
+    return
+  }
+  let parr : Array[base_codec::Json] = []
+  for i in 0..<back_paths.length() {
+    parr.push(base_codec::json_str(back_paths[i]))
+  }
+  let tf_req = base_codec::json_obj([
+    ("method", base_codec::json_str("task.files")),
+    ("workspace", base_codec::json_str(rec.workspace)),
+    ("session", base_codec::json_str(rec.session)),
+    ("key", base_codec::json_str(rec.key)),
+    ("paths", base_codec::json_arr(parr)),
+  ])
+  let _ = ctx.ask_peer_rpc_cancellable(
+    rec.peer_id,
+    rec.workspace,
+    tf_req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Err(e) => {
+          st.failed.push("task.files (" + e + ")")
+          back_pull_sync_changes(ctx, core, fs, remote_outbox, table, st)
+        }
+        Ok(v) => {
+          match parse_task_files_reply(v) {
+            Err(why) => {
+              st.failed.push("task.files (" + why + ")")
+              back_pull_sync_changes(ctx, core, fs, remote_outbox, table, st)
+            }
+            Ok((base_p, files, missing)) => {
+              st.base_prefix = base_p
+              st.expanded_files = files
+              for mi in 0..<missing.length() {
+                st.failed.push(missing[mi])
+              }
+              back_pull_next(ctx, core, fs, remote_outbox, table, st)
+            }
+          }
+        }
+      }
+    },
+  )
+}

@@ -72,7 +72,7 @@ test "w17e2a_r2 wire payloads: task.start spec, task.collected release, login.ca
     starter_email: "alice@example.com",
     starter_name: "alice@example.com",
     chat_title: Some("Build Chat"),
-    prepared_spec: Some(station_whole::PreparedTaskSpec::{ key: "k1", name: "compile", command: "make -j4", screen: false, small: true }),
+    prepared_spec: Some(station_whole::PreparedTaskSpec::{ key: "k1", name: "compile", command: "make -j4", screen: false, small: true, dir: None, back: [] }),
   }
   let prep_intent = station_whole::DeferredMcpIntent::{ ..start_intent, action: "prepare" }
   let prep_s = base_codec::json_stringify(build_remote_task_rpc_payload(prep_intent))
@@ -365,6 +365,8 @@ test "w17e2a_r4 remote task push ref, task.changed notice, session.close on arch
       command: "make test",
       screen: false,
       small: true,
+      dir: None,
+      back: [],
     }),
   }
   let start_s = base_codec::json_stringify(build_remote_task_rpc_payload(base_intent, push_ref=push_ref))

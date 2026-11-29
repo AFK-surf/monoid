@@ -1,0 +1,577 @@
+// Non-blocking async deferred platform attachment downloads (`SessionFilePlan::FetchDeferred`)
+// with `(session, file)` single-flight deduplication, >8 MiB direct daemon streaming (zero `501`),
+// and archived-workspace `workspace.tar.zst` fallback.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "http1"
+import "station_api"
+import "station_connects"
+import "station_http"
+import "station_whole"
+
+pub let DEFERRED_DL_TOK_OPEN : Int = 5205
+pub let DEFERRED_DL_TOK_READ : Int = 5206
+pub let DEFERRED_DL_TIMEOUT_MS : Int64 = 120000L
+pub let DEFERRED_DL_MAX_REDIRECTS : Int = 6
+pub let DEFERRED_DL_MAX_BYTES : Int64 = 52428800L // 50 MiB
+
+pub fn deferred_dl_sf_key(session : String, base_name : String, is_thumb : Bool) -> String {
+  session + "\u{0000}" + base_name + "\u{0000}" + (if is_thumb { "thumb" } else { "orig" })
+}
+
+pub struct DeferredDownloadWaiter {
+  pub sid : Int64
+  pub spec : station_whole::SessionDeferredSpec
+  pub probe_req : station_http::HttpRequest
+  pub viewer : station_api::Viewer
+}
+
+pub struct DeferredDownloadFlight {
+  pub id : Int64
+  pub sf_key : String
+  pub spec : station_whole::SessionDeferredSpec
+  pub mut url : String
+  pub mut headers : Array[(String, String)]
+  pub allow_redirect_auth_base : Option[(String, String)]
+  pub is_feishu : Bool
+  pub mut hop : Int
+  pub mut call_id : Int64
+  pub mut stream_id : Int
+  pub chunks : Array[Bytes]
+  pub mut total_bytes : Int64
+  pub deadline_ms : Int64
+  pub waiters : Array[DeferredDownloadWaiter]
+}
+
+fn def_concat_chunks(chunks : Array[Bytes], total : Int) -> Bytes {
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..<chunks.length() {
+    let c = chunks[i]
+    let n = c.length()
+    for j in 0..<n {
+      out[off + j] = c[j]
+    }
+    off = off + n
+  }
+  out
+}
+
+fn def_close_stream(ctx : DaemonCtx, flight : DeferredDownloadFlight) -> Unit {
+  if flight.call_id > 0L {
+    let _ = ctx.mux_role.cancel(flight.call_id)
+    flight.call_id = 0L
+  }
+  if flight.stream_id > 0 {
+    let _ = ctx.edge_hub.call_async_discard(
+      "stream.close",
+      "{\"id\":" + flight.stream_id.to_string() + "}",
+      None,
+    )
+    flight.stream_id = 0
+  }
+}
+
+fn def_start_http_open(ctx : DaemonCtx, flight : DeferredDownloadFlight) -> Unit {
+  let rem = flight.deadline_ms - host_shim::now_ms()
+  let timeout_ms = if rem > 500L { rem.to_int() } else { 500 }
+  let hdr_fields : Array[(String, base_codec::Json)] = []
+  for i in 0..<flight.headers.length() {
+    hdr_fields.push((flight.headers[i].0, base_codec::json_str(flight.headers[i].1)))
+  }
+  let open_args = base_codec::json_obj([
+    ("method", base_codec::json_str("GET")),
+    ("url", base_codec::json_str(flight.url)),
+    ("headers", base_codec::json_obj(hdr_fields)),
+    ("timeoutMs", base_codec::json_int(timeout_ms)),
+    ("followRedirects", base_codec::json_bool(false)),
+  ])
+  flight.call_id = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, DEFERRED_DL_TOK_OPEN, flight.id),
+    "stream.open",
+    base_codec::json_stringify(open_args),
+    None,
+  )
+}
+
+fn def_serve_ready_waiter(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  waiter : DeferredDownloadWaiter,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+  start_stream : (DaemonCtx, WholeRuntimeState, AdminStreamState, station_whole::SessionFileStreamSpec) -> Unit,
+) -> Unit {
+  let astream = match st.admin_streams.get(waiter.sid) {
+    Some(a) => a
+    None => return
+  }
+  let spec = waiter.spec
+  if !spec.want_thumb && !spec.poster_only && spec.act == "files" {
+    match (st.core.agents.jobs.fs.stat)(spec.file_path) {
+      Some(fst) => {
+        if fst.is_file() && fst.size > station_whole::SESSION_FILE_STREAMED_MAX {
+          start_stream(
+            ctx,
+            st,
+            astream,
+            station_whole::SessionFileStreamSpec::{
+              path: spec.file_path,
+              total_size: fst.size,
+              content_type: spec.mime,
+              extra_headers: [http1::Header::{ name: "stillfail-total", value: fst.size.to_string() }],
+              start_offset: 0L,
+              send_length: fst.size,
+              unlink_on_done: false,
+            },
+          )
+          return
+        }
+      }
+      None => ()
+    }
+  }
+  // File or thumbnail is now cached on disk: serve via `WholeApi::session_binary_fn` (zero network I/O).
+  let resp = match st.core.api.session_binary_fn {
+    Some(bin_fn) => match bin_fn(waiter.probe_req, waiter.viewer) {
+      Some(r) => r
+      None => station_api::json_error(404, "station.files.notFound")
+    }
+    None => station_api::json_error(404, "station.files.notFound")
+  }
+  send_resp(ctx, waiter.sid, resp)
+  astream.mode = AdminStreamMode::Done
+}
+
+fn def_fail_waiter(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  waiter : DeferredDownloadWaiter,
+  err_msg : String,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+) -> Unit {
+  let astream = match st.admin_streams.get(waiter.sid) {
+    Some(a) => a
+    None => return
+  }
+  if !waiter.spec.poster_only {
+    match waiter.spec.archive_fallback {
+      Some(aspec) => {
+        astream.mode = AdminStreamMode::WaitingArchiveExtract(aspec)
+        let wanted_j : Array[base_codec::Json] = []
+        for wi in 0..<aspec.wanted.length() {
+          wanted_j.push(base_codec::json_str(aspec.wanted[wi]))
+        }
+        let tar_args = base_codec::json_obj([
+          ("path", base_codec::json_str(aspec.archive_path)),
+          ("wanted", base_codec::json_arr(wanted_j)),
+          ("out", base_codec::json_str(aspec.out_path)),
+        ])
+        let _ = ctx.mux_role.call_async_raw(
+          builders_core::MuxToken::Tagged(0, SESSION_TOK_TAR_FILE, astream.sid),
+          "tar.file",
+          base_codec::json_stringify(tar_args),
+          None,
+        )
+        return
+      }
+      None => ()
+    }
+  }
+  let resp = if waiter.spec.poster_only {
+    station_api::json_error(404, "no poster")
+  } else {
+    station_api::json_error(502, err_msg)
+  }
+  send_resp(ctx, waiter.sid, resp)
+  astream.mode = AdminStreamMode::Done
+}
+
+fn def_finish_flight_err(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  flight : DeferredDownloadFlight,
+  err_msg : String,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+) -> Unit {
+  def_close_stream(ctx, flight)
+  st.deferred_downloads.remove(flight.sf_key)
+  st.deferred_dl_by_id.remove(flight.id)
+  for i in 0..<flight.waiters.length() {
+    let w = flight.waiters[i]
+    match st.admin_streams.get(w.sid) {
+      Some(a) => match a.mode {
+        AdminStreamMode::WaitingDeferredDownload(k) if k == flight.sf_key => {
+          def_fail_waiter(ctx, st, w, err_msg, send_resp)
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+}
+
+fn def_finish_flight_ok(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  flight : DeferredDownloadFlight,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+  start_stream : (DaemonCtx, WholeRuntimeState, AdminStreamState, station_whole::SessionFileStreamSpec) -> Unit,
+) -> Unit {
+  def_close_stream(ctx, flight)
+  st.deferred_downloads.remove(flight.sf_key)
+  st.deferred_dl_by_id.remove(flight.id)
+  let raw_bytes = def_concat_chunks(flight.chunks, flight.total_bytes.to_int())
+  let now_w = host_shim::wall_ms()
+  let commit_res : Result[Unit, String] = if flight.spec.want_thumb || flight.spec.poster_only {
+    match st.core.agents.commit_deferred_thumb_bytes(st.core.store, flight.spec.session, flight.spec.def, raw_bytes) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  } else {
+    match st.core.agents.commit_deferred_file_bytes(st.core.store, flight.spec.session, flight.spec.def, raw_bytes, now_w) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  }
+  match commit_res {
+    Err(e) => {
+      for i in 0..<flight.waiters.length() {
+        let w = flight.waiters[i]
+        match st.admin_streams.get(w.sid) {
+          Some(a) => match a.mode {
+            AdminStreamMode::WaitingDeferredDownload(k) if k == flight.sf_key => {
+              def_fail_waiter(ctx, st, w, e, send_resp)
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+    Ok(()) => {
+      for i in 0..<flight.waiters.length() {
+        let w = flight.waiters[i]
+        match st.admin_streams.get(w.sid) {
+          Some(a) => match a.mode {
+            AdminStreamMode::WaitingDeferredDownload(k) if k == flight.sf_key => {
+              def_serve_ready_waiter(ctx, st, w, send_resp, start_stream)
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+  }
+}
+
+/// Entry point for `SessionFilePlan::FetchDeferred(spec)`:
+/// 1. Checks local cache first (zero network I/O if already fetched).
+/// 2. Deduplicates concurrent requests for the same `(session, file)` via `st.deferred_downloads`.
+/// 3. Starts a non-blocking `stream.open` / `stream.read` download off the main event loop.
+pub fn start_deferred_session_download(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  astream : AdminStreamState,
+  spec : station_whole::SessionDeferredSpec,
+  probe_req : station_http::HttpRequest,
+  viewer : station_api::Viewer,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+  start_stream : (DaemonCtx, WholeRuntimeState, AdminStreamState, station_whole::SessionFileStreamSpec) -> Unit,
+) -> Unit {
+  let waiter = DeferredDownloadWaiter::{
+    sid: astream.sid,
+    spec: spec,
+    probe_req: probe_req,
+    viewer: viewer,
+  }
+  let is_thumb = spec.want_thumb || spec.poster_only
+  let now_w = host_shim::wall_ms()
+  // 1. Local cache fast path (zero network I/O).
+  if is_thumb {
+    if st.core.agents.check_cached_deferred_thumb(st.core.store, spec.session, spec.def).is_some() {
+      def_serve_ready_waiter(ctx, st, waiter, send_resp, start_stream)
+      return
+    }
+  } else {
+    if st.core.agents.try_resolve_deferred_from_cache(st.core.store, spec.session, spec.def, now_w).is_some() {
+      def_serve_ready_waiter(ctx, st, waiter, send_resp, start_stream)
+      return
+    }
+  }
+  // 2. Single-flight deduplication keyed by `(session, base_name, kind)`.
+  let sf_key = deferred_dl_sf_key(spec.session, spec.base_name, is_thumb)
+  match st.deferred_downloads.get(sf_key) {
+    Some(existing) => {
+      existing.waiters.push(waiter)
+      astream.mode = AdminStreamMode::WaitingDeferredDownload(sf_key)
+      return
+    }
+    None => ()
+  }
+  // 3. Prepare non-blocking HTTP download plan from the live connector.
+  let dl_url : Option[String] = if is_thumb { spec.def.thumb_url } else { spec.def.url }
+  let in_file = station_connects::InboundFile::{
+    id: if is_thumb { spec.def.file_id + ":thumb" } else { spec.def.file_id },
+    name: spec.def.name,
+    size: if is_thumb { 0L } else { spec.def.size },
+    url: dl_url,
+    thumb_url: None,
+    width: None,
+    height: None,
+  }
+  let plan = match st.connects.prepare_async_download(spec.def.connect_id, in_file, now_w) {
+    Ok(p) => p
+    Err(e) => {
+      def_fail_waiter(ctx, st, waiter, e, send_resp)
+      return
+    }
+  }
+  let fid = st.next_deferred_dl_id
+  st.next_deferred_dl_id = fid + 1L
+  let flight = DeferredDownloadFlight::{
+    id: fid,
+    sf_key: sf_key,
+    spec: spec,
+    url: plan.url,
+    headers: plan.headers,
+    allow_redirect_auth_base: plan.allow_redirect_auth_base,
+    is_feishu: plan.is_feishu,
+    hop: 0,
+    call_id: 0L,
+    stream_id: 0,
+    chunks: [],
+    total_bytes: 0L,
+    deadline_ms: host_shim::now_ms() + DEFERRED_DL_TIMEOUT_MS,
+    waiters: [waiter],
+  }
+  st.deferred_downloads.set(sf_key, flight)
+  st.deferred_dl_by_id.set(fid, sf_key)
+  astream.mode = AdminStreamMode::WaitingDeferredDownload(sf_key)
+  def_start_http_open(ctx, flight)
+}
+
+pub fn handle_deferred_dl_open_done(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  flight_id : Int64,
+  d : host_shim::ShellDone,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+) -> Unit {
+  let sf_key = match st.deferred_dl_by_id.get(flight_id) {
+    Some(k) => k
+    None => {
+      match station_http::decode_stream_open_done(d) {
+        Ok(h) if h.id > 0 => {
+          let _ = ctx.edge_hub.call_async_discard("stream.close", "{\"id\":" + h.id.to_string() + "}", None)
+        }
+        _ => ()
+      }
+      return
+    }
+  }
+  let flight = match st.deferred_downloads.get(sf_key) {
+    Some(f) => f
+    None => {
+      st.deferred_dl_by_id.remove(flight_id)
+      match station_http::decode_stream_open_done(d) {
+        Ok(h) if h.id > 0 => {
+          let _ = ctx.edge_hub.call_async_discard("stream.close", "{\"id\":" + h.id.to_string() + "}", None)
+        }
+        _ => ()
+      }
+      return
+    }
+  }
+  flight.call_id = 0L
+  let head_info = match station_http::decode_stream_open_done(d) {
+    Ok(h) => h
+    Err(e) => {
+      def_finish_flight_err(ctx, st, flight, "download failed: " + e.message, send_resp)
+      return
+    }
+  }
+  flight.stream_id = head_info.id
+  let mut ct = ""
+  let mut loc : Option[String] = None
+  for hi in 0..<head_info.headers.length() {
+    let hk = wd_ascii_lower(head_info.headers[hi].0)
+    let hv = head_info.headers[hi].1
+    if hk == "content-type" {
+      ct = wd_ascii_lower(hv.trim())
+    } else if hk == "location" {
+      loc = Some(hv.trim())
+    }
+  }
+  if head_info.status == 301 || head_info.status == 302 || head_info.status == 303 ||
+  head_info.status == 307 || head_info.status == 308 {
+    def_close_stream(ctx, flight)
+    if flight.hop >= DEFERRED_DL_MAX_REDIRECTS {
+      def_finish_flight_err(ctx, st, flight, "too many redirects", send_resp)
+      return
+    }
+    let next_url = match loc {
+      Some(l) if l.length() > 0 => match station_whole::resolve_redirect_url(flight.url, l) {
+        Some(u) => u
+        None => {
+          def_finish_flight_err(ctx, st, flight, "invalid redirect", send_resp)
+          return
+        }
+      }
+      _ => {
+        def_finish_flight_err(ctx, st, flight, "HTTP " + head_info.status.to_string(), send_resp)
+        return
+      }
+    }
+    flight.hop = flight.hop + 1
+    flight.url = next_url
+    match flight.allow_redirect_auth_base {
+      Some((base_url, bot_tok)) => {
+        match station_connects::slack_url_allowed_for_download(next_url, base_url) {
+          Ok(()) => flight.headers = [("authorization", "Bearer " + bot_tok)]
+          Err(_) => flight.headers = []
+        }
+      }
+      None => flight.headers = []
+    }
+    def_start_http_open(ctx, flight)
+    return
+  }
+  if head_info.status < 200 || head_info.status >= 300 {
+    def_finish_flight_err(ctx, st, flight, "HTTP " + head_info.status.to_string(), send_resp)
+    return
+  }
+  if flight.is_feishu && ct.starts_with("application/json") {
+    def_finish_flight_err(ctx, st, flight, "feishu resource returned json error", send_resp)
+    return
+  }
+  let rem = flight.deadline_ms - host_shim::now_ms()
+  let stall = if rem > 500L { if rem > 30000L { 30000 } else { rem.to_int() } } else { 500 }
+  flight.call_id = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, DEFERRED_DL_TOK_READ, flight.id),
+    "stream.read",
+    base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_int(flight.stream_id)),
+      ("stallMs", base_codec::json_int(stall)),
+    ])),
+    None,
+  )
+}
+
+pub fn handle_deferred_dl_read_done(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  flight_id : Int64,
+  d : host_shim::ShellDone,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+  start_stream : (DaemonCtx, WholeRuntimeState, AdminStreamState, station_whole::SessionFileStreamSpec) -> Unit,
+) -> Unit {
+  let sf_key = match st.deferred_dl_by_id.get(flight_id) {
+    Some(k) => k
+    None => return
+  }
+  let flight = match st.deferred_downloads.get(sf_key) {
+    Some(f) => f
+    None => {
+      st.deferred_dl_by_id.remove(flight_id)
+      return
+    }
+  }
+  flight.call_id = 0L
+  match station_http::decode_stream_read_done(d) {
+    Err(e) => def_finish_flight_err(ctx, st, flight, "download read failed: " + e.message, send_resp)
+    Ok(station_http::StreamChunk::End) => def_finish_flight_ok(ctx, st, flight, send_resp, start_stream)
+    Ok(station_http::StreamChunk::Data(chunk)) => {
+      if chunk.length() > 0 {
+        flight.total_bytes = flight.total_bytes + chunk.length().to_int64()
+        if flight.total_bytes > DEFERRED_DL_MAX_BYTES {
+          def_finish_flight_err(ctx, st, flight, "over 50 MB", send_resp)
+          return
+        }
+        flight.chunks.push(chunk)
+      }
+      let rem = flight.deadline_ms - host_shim::now_ms()
+      if rem <= 0L {
+        def_finish_flight_err(ctx, st, flight, "download timed out", send_resp)
+        return
+      }
+      let stall = if rem > 30000L { 30000 } else { rem.to_int() }
+      flight.call_id = ctx.mux_role.call_async_raw(
+        builders_core::MuxToken::Tagged(0, DEFERRED_DL_TOK_READ, flight.id),
+        "stream.read",
+        base_codec::json_stringify(base_codec::json_obj([
+          ("id", base_codec::json_int(flight.stream_id)),
+          ("stallMs", base_codec::json_int(stall)),
+        ])),
+        None,
+      )
+    }
+  }
+}
+
+pub fn tick_deferred_downloads(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  now_ms : Int64,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+) -> Unit {
+  let keys = st.deferred_downloads.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match st.deferred_downloads.get(k) {
+      Some(flight) if now_ms >= flight.deadline_ms => {
+        def_finish_flight_err(ctx, st, flight, "download timed out", send_resp)
+      }
+      _ => ()
+    }
+  }
+}
+
+/// Pure single-flight cancel decision (shared by `cancel_deferred_download_waiter` and unit tests):
+/// returns true iff no other waiter remains active after `cancelling_sid` disconnects.
+pub fn deferred_should_abort_on_cancel(
+  waiter_sids : Array[Int64],
+  cancelling_sid : Int64,
+  is_waiter_still_waiting : (Int64) -> Bool,
+) -> Bool {
+  for i in 0..<waiter_sids.length() {
+    let wsid = waiter_sids[i]
+    if wsid != cancelling_sid && is_waiter_still_waiting(wsid) {
+      return false
+    }
+  }
+  true
+}
+
+pub fn cancel_deferred_download_waiter(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  sf_key : String,
+  sid : Int64,
+) -> Unit {
+  match st.deferred_downloads.get(sf_key) {
+    Some(flight) => {
+      let sids : Array[Int64] = []
+      for i in 0..<flight.waiters.length() {
+        sids.push(flight.waiters[i].sid)
+      }
+      let should_abort = deferred_should_abort_on_cancel(sids, sid, fn(wsid : Int64) -> Bool {
+        match st.admin_streams.get(wsid) {
+          Some(a) => match a.mode {
+            AdminStreamMode::WaitingDeferredDownload(k) if k == sf_key => true
+            _ => false
+          }
+          None => false
+        }
+      })
+      if should_abort {
+        def_close_stream(ctx, flight)
+        st.deferred_downloads.remove(sf_key)
+        st.deferred_dl_by_id.remove(flight.id)
+      }
+    }
+    None => ()
+  }
+}
