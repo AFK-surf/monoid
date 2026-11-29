@@ -226,6 +226,10 @@ fn obj_get(entries : Array[(String, base_codec::Json)], key : String) -> Option[
   None
 }
 
+pub fn is_valid_password_provider(p : String) -> Bool {
+  p == "typed" || p == "bitwarden" || p == "1password"
+}
+
 pub fn parse_password_secret(raw_bytes : Bytes) -> Result[PasswordSecret, String] {
   let s = sql_db::decode_utf8_lossy_bytes(raw_bytes)
   let j = match base_codec::json_parse(s) {
@@ -248,8 +252,8 @@ pub fn parse_password_secret(raw_bytes : Bytes) -> Result[PasswordSecret, String
     _ => return Err("missing name")
   }
   let provider = match obj_get(entries, "provider") {
-    Some(base_codec::Json::Str(v)) if v.trim().length() > 0 => v
-    _ => return Err("missing provider")
+    Some(base_codec::Json::Str(v)) if is_valid_password_provider(v) => v
+    _ => return Err("unsupported or missing provider")
   }
   let fields = match obj_get(entries, "fields") {
     Some(base_codec::Json::Obj(fm)) => fm

@@ -16,6 +16,7 @@ import {
   type PasswordRequest,
   type PasswordScope,
   type PasswordSecret,
+  isPasswordProvider,
   newBoxPair,
   openSeal,
   passwordGrantContext,
@@ -110,8 +111,8 @@ export class PasswordKeeper {
     if (request.hosts.length > 0 && !g.hosts.every((h: string) => request.hosts.includes(h) || (!h.startsWith("*.") && hostAllowed(h, request.hosts)))) {
       return "the grant's hosts must stay within the requested hosts";
     }
-    if (typeof g.provider !== "string" || g.provider.trim() === "" || typeof g.matchedName !== "string" || g.matchedName.trim() === "") {
-      return "the grant must name the password manager provider and matched item";
+    if (!isPasswordProvider(g.provider) || typeof g.matchedName !== "string" || g.matchedName.trim() === "") {
+      return "the grant must name a supported password provider (typed, bitwarden, 1password) and matched item";
     }
     const by = typeof g.sig?.key === "string" ? signerOf(lock, g.sig.key) : null;
     if (by === null || by.sub !== expectedSub) return "a password grant must be signed by a device of the owner currently on their lock";
@@ -130,8 +131,8 @@ export class PasswordKeeper {
       !PASSWORD_KINDS.includes(secret.kind as PasswordKind) ||
       typeof secret.name !== "string" ||
       secret.name.trim() === "" ||
-      typeof secret.provider !== "string" ||
-      secret.provider.trim() === "" ||
+      !isPasswordProvider(secret.provider) ||
+      secret.provider !== g.provider ||
       passwordValueOf(secret) === null
     ) {
       return "the grant's secret has no usable value";

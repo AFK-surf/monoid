@@ -229,8 +229,8 @@ pub fn PasswordKeeper::accept(
     }
   }
   let provider = match field_str(grant, "provider") {
-    Some(s) if s.trim().length() > 0 => s
-    _ => return Err("the grant must name the password manager provider and matched item")
+    Some(s) if is_valid_password_provider(s) => s
+    _ => return Err("the grant must name a supported password provider (typed, bitwarden, 1password) and matched item")
   }
   let matched_name = match field_str(grant, "matchedName") {
     Some(s) if s.trim().length() > 0 => s
@@ -262,6 +262,9 @@ pub fn PasswordKeeper::accept(
   let secret = match parse_password_secret(plain) {
     Ok(sec) => sec
     Err(e) => return Err(e)
+  }
+  if secret.provider != provider {
+    return Err("the grant's secret provider does not match the grant provider")
   }
   if g_mode == "ssh" && secret.kind != "ssh_key" {
     return Err("an ssh grant requires an ssh_key item")

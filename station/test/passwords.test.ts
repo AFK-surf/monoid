@@ -418,3 +418,99 @@ test("cross-layer fixed vector: Node PasswordKeeper accepts client-format grant 
     assert.ok(!tpl.startsWith("p_"), `vault request id template must never start with p_: ${tpl}`);
   }
 });
+
+test("PasswordKeeper accepts closed provider set (typed, bitwarden, 1password) and rejects unknown providers", async () => {
+  const { PasswordKeeper } = await import("../src/passwords/keeper.ts");
+  const { PASSWORD_SEAL_INFO, PASSWORD_TAG, passwordGrantContext, seal, signedBytes } = await import("../src/passwords/crypto.ts");
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const rawPub = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  const keyId = `ed25519:${rawPub.toString("hex")}`;
+  const ws = "ws_prov";
+  const at = 1_795_900_000;
+  const lock: LockState = {
+    ws,
+    genesis: "g1",
+    head: "h1",
+    seq: 1,
+    disabled: false,
+    origins: [],
+    rp_id: "app.still.fail",
+    cloud_keys: {},
+    members: new Map([["u_p", { sub: "u_p", email: "p@example.com", role: "owner" }]]),
+    devices: new Map([["dev-p", { id: "dev-p", sub: "u_p", kind: "app", label: "Mac", sign_key: keyId, own: true, by: "u_p" }]]),
+    passkeys: new Map(),
+    stations: new Map(),
+    gateways: new Set(),
+    signKeys: new Map([["dev-p", [keyId]]]),
+    signed: new Set(),
+    persons: new Map(),
+  };
+  const keeper = new PasswordKeeper(() => at + 5);
+  const makeSigned = (reqId: string, boxPub: string, provider: string, secretProvider = provider): PasswordGrant => {
+    const sealed = seal(
+      boxPub,
+      Buffer.from(JSON.stringify({ kind: "token", name: "Stripe Key", provider: secretProvider, fields: { value: "sk_live_typed_1" } })),
+      passwordGrantContext(ws, reqId),
+      PASSWORD_SEAL_INFO,
+    );
+    const body = {
+      v: 1 as const,
+      ws,
+      request: reqId,
+      provider,
+      matchedName: "Stripe Key",
+      mode: "proxy" as const,
+      hosts: ["api.stripe.com"],
+      scope: "once" as const,
+      exp: at + 600,
+      secret: sealed,
+      at,
+    };
+    const sig = sign(null, signedBytes(body, PASSWORD_TAG.grant), privateKey).toString("hex");
+    return { ...body, sig: { key: keyId, alg: "Ed25519", sig } };
+  };
+  for (const prov of ["typed", "1password"]) {
+    const reqId = `p_prov_${prov}`;
+    const boxPub = keeper.open(reqId);
+    const req = {
+      id: reqId,
+      ws,
+      session: "chat:c-prov",
+      chat: "prov",
+      owner: "p@example.com",
+      query: "Stripe Key",
+      reason: "test",
+      mode: "proxy" as const,
+      hosts: ["api.stripe.com"],
+      box: boxPub,
+      at,
+      status: "pending" as const,
+    };
+    const prep = keeper.prepareAccept(lock, req, makeSigned(reqId, boxPub, prov), "u_p");
+    assert.equal(typeof prep, "function", `expected ${prov} grant accepted, got: ${String(prep)}`);
+    const res = (prep as () => { error: string | null; held?: any })();
+    assert.equal(res.error, null);
+    assert.equal(res.held.request.matched.provider, prov);
+    assert.equal(res.held.secret.fields.value, "sk_live_typed_1");
+  }
+  const badId = "p_prov_bad";
+  const badBox = keeper.open(badId);
+  const badReq = {
+    id: badId,
+    ws,
+    session: "chat:c-prov",
+    chat: "prov",
+    owner: "p@example.com",
+    query: "Stripe Key",
+    reason: "test",
+    mode: "proxy" as const,
+    hosts: ["api.stripe.com"],
+    box: badBox,
+    at,
+    status: "pending" as const,
+  };
+  const badRes = keeper.prepareAccept(lock, badReq, makeSigned(badId, badBox, "unknown"), "u_p");
+  assert.equal(typeof badRes, "string", "unknown provider must be rejected");
+  keeper.close();
+});

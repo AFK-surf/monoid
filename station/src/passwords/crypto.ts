@@ -26,6 +26,10 @@ export type PasswordScope = "once" | "hour" | "chat";
 export type PasswordTimeout = { kind: "idle" | "fixed"; seconds: number };
 
 export const PASSWORD_KINDS: readonly PasswordKind[] = ["token", "login", "ssh_key"];
+export type PasswordProviderId = "typed" | "bitwarden" | "1password";
+export const PASSWORD_PROVIDERS: readonly PasswordProviderId[] = ["typed", "bitwarden", "1password"];
+export const isPasswordProvider = (v: unknown): v is PasswordProviderId =>
+  typeof v === "string" && (PASSWORD_PROVIDERS as readonly string[]).includes(v);
 export const PASSWORD_MODES: readonly PasswordMode[] = ["proxy", "ssh", "env", "file"];
 export const PASSWORD_SCOPES: readonly PasswordScope[] = ["once", "hour", "chat"];
 
