@@ -724,8 +724,26 @@ pub fn parse_task_files_reply(
   Ok((base_prefix, present, missing))
 }
 
+/// Validates a relative path from `sync.changes` (fail-closed):
+/// rejects empty, `..`, `.`, leading `/`, `\`, control chars (`validate_remote_file_path`),
+/// and any `.git` segment (`.git`, `.git/config`, `sub/.git/...`) to prevent scratch repo hijacking.
+pub fn validate_sync_change_path(raw_path : String) -> Result[String, String] {
+  let clean = match station_whole::validate_remote_file_path(raw_path) {
+    Ok(p) => p
+    Err(e) => return Err("invalid sync.changes path: " + e)
+  }
+  let segs = clean.split("/")
+  for i in 0..<segs.length() {
+    if segs[i] == ".git" {
+      return Err("invalid sync.changes path: .git segment is forbidden")
+    }
+  }
+  Ok(clean)
+}
+
 /// Parses a `sync.changes` reply matching the real target wire format
 /// (`{ key, base, changes: [{ path, old, mode, hash, newMode, link? }], more }`, `dirsync.mbt:575-607`).
+/// Any invalid/unsafe `path` fails the entire reply immediately.
 pub fn parse_sync_changes_reply(reply : base_codec::Json) -> Result[SyncChangesReply, String] {
   let base = dm_json_str(reply, "base")
   let more = match base_codec::json_get(reply, "more") {
@@ -737,9 +755,10 @@ pub fn parse_sync_changes_reply(reply : base_codec::Json) -> Result[SyncChangesR
     Some(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
         let c = xs[i]
-        let p = dm_json_str(c, "path")
-        if p.length() == 0 {
-          continue
+        let raw_p = dm_json_str(c, "path")
+        let p = match validate_sync_change_path(raw_p) {
+          Ok(clean) => clean
+          Err(e) => return Err(e)
         }
         let old_h = dm_json_str(c, "old")
         let old_m = dm_json_str(c, "mode")
@@ -1000,6 +1019,8 @@ fn ds_ensure_parent_dirs_nofollow(fs : station_jobs::FsPort, ws_root : String, r
 pub struct ActiveGitProc {
   pub proc : station_sys::ChildProcess
   pub stdout_chunks : Array[Bytes]
+  pub mut stdout_bytes : Int64
+  pub max_stdout_bytes : Int64
   pub mut stdout_eof : Bool
   pub mut exit_code : Option[Int]
   pub deadline_mono_ms : Int64
@@ -1107,6 +1128,7 @@ fn ds_spawn_git(
   dir_path : String,
   git_args : Array[String],
   on_done : (Int, Bytes) -> Unit,
+  max_stdout_bytes : Int64 = 0L,
 ) -> Unit {
   let ev_id = DIRSYNC_GIT_EV_BASE + table.next_git_ev
   table.next_git_ev = table.next_git_ev + 1L
@@ -1132,6 +1154,8 @@ fn ds_spawn_git(
         ActiveGitProc::{
           proc: proc,
           stdout_chunks: [],
+          stdout_bytes: 0L,
+          max_stdout_bytes: max_stdout_bytes,
           stdout_eof: false,
           exit_code: None,
           deadline_mono_ms: host_shim::now_ms() + DIRSYNC_GIT_TIMEOUT_MS,
@@ -1154,6 +1178,14 @@ pub fn handle_dirsync_sys_event(
         match sev {
           station_sys::SysEvent::ProcStdout(data) => {
             if data.length() > 0 {
+              gp.stdout_bytes = gp.stdout_bytes + data.length().to_int64()
+              if gp.max_stdout_bytes > 0L && gp.stdout_bytes > gp.max_stdout_bytes {
+                table.git_procs.remove(ev_id)
+                let _ = gp.proc.kill(9, false)
+                let _ = gp.proc.close()
+                (gp.on_done)(-2, Bytes::new(0))
+                return true
+              }
               gp.stdout_chunks.push(data)
             }
           }
@@ -2328,6 +2360,64 @@ fn back_pull_maybe_collect(
   back_pull_deliver_and_finish(core, remote_outbox, table, st)
 }
 
+/// Symlink-safe, no-follow scratch entry staging (shared by production `back_pull_stage_scratch_entry`
+/// and adversarial unit tests):
+/// - Validates `rel` via `validate_sync_change_path` (no `..`, `.`, leading `/`, `\`, `.git`).
+/// - Rejects if `scratch` itself or ANY parent directory component is a symlink (`ds_ensure_parent_dirs_nofollow`).
+/// - Unlinks existing leaf strictly via `unlink_nofollow` (never following symlinks).
+/// - Writes regular files strictly via `write_excl_nofollow` (`O_CREAT|O_EXCL|O_NOFOLLOW`), never `write_file_mode`.
+pub fn stage_scratch_entry_checked(
+  fs : station_jobs::FsPort,
+  scratch : String,
+  rel : String,
+  content : Option[Bytes],
+  mode : String,
+  unlink_nofollow : (String, String) -> Bool,
+  write_excl_nofollow : (String, String, Bytes, Int) -> Bool,
+  make_symlink : (String, String) -> Bool,
+) -> Result[Unit, String] {
+  let clean_rel = match validate_sync_change_path(rel) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  match (fs.lstat)(scratch) {
+    Some(st) if st.is_symlink() => return Err("scratch root is a symbolic link")
+    _ => ()
+  }
+  match ds_ensure_parent_dirs_nofollow(fs, scratch, clean_rel) {
+    Err(e) => return Err(e)
+    Ok(()) => ()
+  }
+  let abs = nodepath::join(fs.sep, [scratch, clean_rel])
+  match (fs.lstat)(abs) {
+    Some(_) => {
+      if !unlink_nofollow(scratch, clean_rel) {
+        return Err("failed to unlink existing scratch entry: " + clean_rel)
+      }
+    }
+    None => ()
+  }
+  match content {
+    None => Ok(())
+    Some(data) => {
+      if mode == station_jobs::DIRSYNC_LINK_MODE {
+        if make_symlink(data.to_string(), abs) {
+          Ok(())
+        } else {
+          Err("failed to create scratch symlink: " + clean_rel)
+        }
+      } else {
+        let perm = if mode == station_jobs::DIRSYNC_EXEC_MODE { 0x1ED } else { 0x1A4 }
+        if write_excl_nofollow(scratch, clean_rel, data, perm) {
+          Ok(())
+        } else {
+          Err("failed to write scratch file nofollow: " + clean_rel)
+        }
+      }
+    }
+  }
+}
+
 fn back_pull_stage_scratch_entry(
   fs : station_jobs::FsPort,
   scratch : String,
@@ -2335,22 +2425,33 @@ fn back_pull_stage_scratch_entry(
   content : Option[Bytes],
   mode : String,
 ) -> Bool {
-  let abs = nodepath::join(fs.sep, [scratch, rel])
-  let _ = (fs.remove_file)(abs)
-  match content {
-    None => true
-    Some(data) => {
-      let parent = nodepath::dirname(fs.sep, abs)
-      if !(fs.mkdir_p)(parent) {
-        return false
+  match stage_scratch_entry_checked(
+    fs,
+    scratch,
+    rel,
+    content,
+    mode,
+    fn(root : String, r : String) -> Bool { station_sys::unlink_under_nofollow(root, r).is_ok() },
+    fn(root : String, r : String, data : Bytes, perm : Int) -> Bool {
+      match station_sys::create_excl_open_under_nofollow(root, r, perm) {
+        Err(_) => false
+        Ok(fd) => {
+          let ok = match station_sys::file_pwrite(fd, 0L, data) {
+            Ok(()) => true
+            Err(_) => false
+          }
+          let _ = station_sys::file_rw_close(fd)
+          if !ok {
+            let _ = station_sys::unlink_under_nofollow(root, r)
+          }
+          ok
+        }
       }
-      if mode == station_jobs::DIRSYNC_LINK_MODE {
-        station_sys::symlink(data.to_string(), abs, is_dir=false)
-      } else {
-        let perm = if mode == station_jobs::DIRSYNC_EXEC_MODE { 0x1ED } else { 0x1A4 }
-        (fs.write_file_mode)(abs, data, perm, false)
-      }
-    }
+    },
+    fn(target : String, link_path : String) -> Bool { station_sys::symlink(target, link_path, is_dir=false) },
+  ) {
+    Ok(()) => true
+    Err(_) => false
   }
 }
 
@@ -2513,15 +2614,41 @@ fn back_pull_stage_before_next(
       on_before(None)
       return
     }
-    ds_spawn_git(table, dir_path, ["cat-file", "blob", item.old_hash], fn(crc : Int, cout : Bytes) -> Unit {
-      if crc == 0 && station_jobs::dirsync_blob_id(cout) == item.old_hash {
-        on_before(Some(cout))
-      } else {
-        on_before(None)
-      }
-    })
+    ds_spawn_git(
+      table,
+      dir_path,
+      ["cat-file", "blob", item.old_hash],
+      fn(crc : Int, cout : Bytes) -> Unit {
+        if crc == 0 && station_jobs::dirsync_blob_id(cout) == item.old_hash {
+          on_before(Some(cout))
+        } else {
+          on_before(None)
+        }
+      },
+      max_stdout_bytes=DIRSYNC_PATCH_MAX_BYTES,
+    )
   }
-  let abs = nodepath::join(fs.sep, [dir_path, item.path])
+  // Defense-in-depth: validate `item.path` and verify no parent component in `dir_path` is a symlink.
+  let clean_item_path = match validate_sync_change_path(item.path) {
+    Ok(p) => p
+    Err(_) => {
+      on_before(None)
+      return
+    }
+  }
+  let p_segs = clean_item_path.split("/")
+  let mut p_cur = dir_path
+  for pi in 0..<(p_segs.length() - 1) {
+    p_cur = nodepath::join(fs.sep, [p_cur, p_segs[pi]])
+    match (fs.lstat)(p_cur) {
+      Some(pst) if pst.is_symlink() => {
+        fallback_cat_file()
+        return
+      }
+      _ => ()
+    }
+  }
+  let abs = nodepath::join(fs.sep, [dir_path, clean_item_path])
   // Check local `lstat` + streaming SHA-1 off the main loop via `fs.scan` (never follows symlinks).
   ds_call_shell(
     ctx,

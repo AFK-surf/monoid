@@ -4856,60 +4856,43 @@ fn WholeAgents::build_domain_handlers(
             }
           }
           if ready_path.is_none() {
-            if fsize > MAX_AGENT_FILE_BYTES {
-              dl_error = Some("over 50 MB")
-            } else {
-              match self.on_platform_download {
-                Some(dl_cb) => {
-                  match dl_cb(PlatformDownloadRequest::{
-                    workspace: caller_ws,
-                    surface: thr_row.surface,
-                    connect_id: thread_connect,
-                    file_id: fid,
-                    name: fname,
-                    size: fsize,
-                    url: furl,
-                  }) {
-                    Err(e) => dl_error = Some(e)
-                    Ok(raw_bytes) => {
-                      let rlen = raw_bytes.length().to_int64()
-                      if rlen > MAX_AGENT_FILE_BYTES {
-                        dl_error = Some("over 50 MB")
-                      } else {
-                        let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                        let part_sfx = match (self.random_bytes_fn)(4) {
-                          Ok(rb) => crypto::bytes_to_hex(rb)
-                          Err(_) => now_ms.to_string()
-                        }
-                        let part = dest_path + ".part-" + part_sfx
-                        if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
-                          ready_path = Some(dest_path)
-                          ready_size = rlen
-                          let cutoff_ms = now_ms - 30L * 86400L * 1000L
-                          let _ = st.db.run(
-                            "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                            [
-                              base_codec::json_str(dl_scope),
-                              base_codec::json_str(fid),
-                              base_codec::json_str(fname),
-                              sql_db::int64_to_json(rlen),
-                              base_codec::json_str(dest_path),
-                              sql_db::int64_to_json(now_ms),
-                            ],
-                          )
-                          let _ = st.db.run(
-                            "DELETE FROM downloaded_files WHERE at < ?1",
-                            [sql_db::int64_to_json(cutoff_ms)],
-                          )
-                        } else {
-                          let _ = (self.jobs.fs.remove_file)(part)
-                          dl_error = Some("failed to write downloaded file " + fid)
-                        }
-                      }
-                    }
-                  }
-                }
-                None => dl_error = Some("platform download unavailable for " + fid)
+            match download_and_stage_deferred_attachment(
+              self.jobs.fs,
+              self.random_bytes_fn,
+              self.on_platform_download,
+              PlatformDownloadRequest::{
+                workspace: caller_ws,
+                surface: thr_row.surface,
+                connect_id: thread_connect,
+                file_id: fid,
+                name: fname,
+                size: fsize,
+                url: furl,
+              },
+              uploads_dir,
+              dest_path,
+              now_ms,
+            ) {
+              Err(e) => dl_error = Some(e)
+              Ok((staged_path, rlen)) => {
+                ready_path = Some(staged_path)
+                ready_size = rlen
+                let cutoff_ms = now_ms - 30L * 86400L * 1000L
+                let _ = st.db.run(
+                  "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                  [
+                    base_codec::json_str(dl_scope),
+                    base_codec::json_str(fid),
+                    base_codec::json_str(fname),
+                    sql_db::int64_to_json(rlen),
+                    base_codec::json_str(staged_path),
+                    sql_db::int64_to_json(now_ms),
+                  ],
+                )
+                let _ = st.db.run(
+                  "DELETE FROM downloaded_files WHERE at < ?1",
+                  [sql_db::int64_to_json(cutoff_ms)],
+                )
               }
             }
           }
@@ -7223,6 +7206,46 @@ pub fn WholeAgents::commit_deferred_thumb_bytes(
 
 /// Fetches only a platform-hosted thumbnail or video cover (`def.thumb_url`) into `<data>/thumbs/deferred-<hash>.<ext>`
 /// without downloading the original file or resolving `deferred_files`.
+/// Downloads a deferred platform attachment via `on_platform_download`, enforces the 50 MiB cap,
+/// and atomically stages it into `dest_path` (shared by `chat_history(fetch=[...])` and unit tests).
+pub fn download_and_stage_deferred_attachment(
+  fs : station_jobs::FsPort,
+  random_bytes_fn : (Int) -> Result[Bytes, String],
+  on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]],
+  req : PlatformDownloadRequest,
+  uploads_dir : String,
+  dest_path : String,
+  now_ms : Int64,
+) -> Result[(String, Int64), String] {
+  if req.size > MAX_AGENT_FILE_BYTES {
+    return Err("over 50 MB")
+  }
+  let dl_cb = match on_platform_download {
+    Some(cb) => cb
+    None => return Err("platform download unavailable for " + req.file_id)
+  }
+  let raw_bytes = match dl_cb(req) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  let rlen = raw_bytes.length().to_int64()
+  if rlen > MAX_AGENT_FILE_BYTES {
+    return Err("over 50 MB")
+  }
+  let _ = (fs.mkdir_p)(uploads_dir)
+  let part_sfx = match random_bytes_fn(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(_) => now_ms.to_string()
+  }
+  let part = dest_path + ".part-" + part_sfx
+  if (fs.write_bytes)(part, raw_bytes) && (fs.rename)(part, dest_path) {
+    Ok((dest_path, rlen))
+  } else {
+    let _ = (fs.remove_file)(part)
+    Err("failed to write downloaded file " + req.file_id)
+  }
+}
+
 pub fn WholeAgents::download_deferred_thumb(
   self : WholeAgents,
   whole_store : WholeStore,

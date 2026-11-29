@@ -22,6 +22,8 @@ import "http1"
 import "station_jobs"
 import "station_whole"
 
+extern "C" fn system(cmd : Ptr) -> Int
+
 fn wb1_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("wave_b1_test: " + msg)
@@ -429,4 +431,106 @@ test "wave_b1_r3 thread.classify production path, WAL checkpoint timeout & defer
   wb1_assert(station_whole::wal_ckpt_can_start(true, 1000L, 61000L, 60000L), "inflight past 60s recovers")
   wb1_assert(!deferred_should_abort_on_cancel([10L, 20L], 10L, fn(s : Int64) -> Bool { s == 20L }), "1 of 2 cancelled keeps flight")
   wb1_assert(deferred_should_abort_on_cancel([10L, 20L], 20L, fn(s : Int64) -> Bool { s == 20L }), "last waiter cancelled aborts flight")
+}
+
+test "wave_b1_r5 sync.changes adversarial security: path traversal, .git hijack, and symlink escape refused" {
+  // 1. `parse_sync_changes_reply` MUST reject `../escape`, `/abs/path`, `.git/config`, `sub/.git/hooks/pre-commit`, `a\b`.
+  let bad_paths = ["../escape", "/abs/path", ".git/config", ".git", "sub/.git/hooks/pre-commit", "a\\b", "./ok"]
+  for i in 0..<bad_paths.length() {
+    let bp = bad_paths[i]
+    let reply = base_codec::json_obj([
+      ("key", base_codec::json_str("k1")),
+      ("base", base_codec::json_str("m-1")),
+      (
+        "changes",
+        base_codec::json_arr([
+          base_codec::json_obj([
+            ("path", base_codec::json_str(bp)),
+            ("old", base_codec::json_str("1111111111111111111111111111111111111111")),
+            ("mode", base_codec::json_str("100644")),
+            ("hash", base_codec::json_str("2222222222222222222222222222222222222222")),
+            ("newMode", base_codec::json_str("100644")),
+          ]),
+        ]),
+      ),
+      ("more", base_codec::json_bool(false)),
+    ])
+    match parse_sync_changes_reply(reply) {
+      Err(_) => ()
+      Ok(_) => panic("parse_sync_changes_reply MUST reject adversarial path: " + bp)
+    }
+  }
+
+  // 2. Symlink escape attack in `stage_scratch_entry_checked`:
+  //    First stage symlink `a -> /outside`, then attempt to write AND delete `a/pwn.txt`.
+  //    `/outside/pwn.txt` MUST NEVER be written or deleted!
+  let (fs, files, links) = wb1_mem_fs()
+  files.set("/outside/pwn.txt", "precious-outside-data".to_bytes())
+  let unlink_nf = fn(root : String, rel : String) -> Bool {
+    let p = root + "/" + rel
+    files.remove(p)
+    links.remove(p)
+    true
+  }
+  let write_excl_nf = fn(root : String, rel : String, data : Bytes, _perm : Int) -> Bool {
+    let p = root + "/" + rel
+    if files.contains(p) || links.contains(p) {
+      return false
+    }
+    files.set(p, data)
+    true
+  }
+  let make_sym = fn(target : String, link_path : String) -> Bool {
+    links.set(link_path, target)
+    true
+  }
+  // Stage symlink `a -> /outside` inside `/scratch`.
+  match stage_scratch_entry_checked(fs, "/scratch", "a", Some("/outside".to_bytes()), station_jobs::DIRSYNC_LINK_MODE, unlink_nf, write_excl_nf, make_sym) {
+    Ok(()) => ()
+    Err(e) => panic("staging leaf symlink a -> /outside failed: " + e)
+  }
+  // Attempt write through symlink parent `a/pwn.txt` -> MUST be refused!
+  match stage_scratch_entry_checked(fs, "/scratch", "a/pwn.txt", Some("OWNED".to_bytes()), "100644", unlink_nf, write_excl_nf, make_sym) {
+    Err(e) => wb1_assert(e.contains("symbolic link"), "write through symlink parent refused: " + e)
+    Ok(()) => panic("write through symlink parent a/pwn.txt MUST be refused")
+  }
+  // Attempt delete through symlink parent `a/pwn.txt` -> MUST be refused!
+  match stage_scratch_entry_checked(fs, "/scratch", "a/pwn.txt", None, "100644", unlink_nf, write_excl_nf, make_sym) {
+    Err(e) => wb1_assert(e.contains("symbolic link"), "delete through symlink parent refused: " + e)
+    Ok(()) => panic("delete through symlink parent a/pwn.txt MUST be refused")
+  }
+  // Verify `/outside/pwn.txt` is completely untouched!
+  match files.get("/outside/pwn.txt") {
+    Some(b) => wb1_assert(b.to_string() == "precious-outside-data", "/outside/pwn.txt MUST remain untouched")
+    None => panic("/outside/pwn.txt was deleted!")
+  }
+}
+
+test "wave_b1_r5 real git diff --binary + git apply --check (no trailing newline, empty file, 0644->0755, sub/ prefix)" {
+  let diff_args = dirsync_git_diff_args("sub/")
+  let sb = StringBuilder::new()
+  for i in 0..<diff_args.length() {
+    if i > 0 { sb.write_string(" ") }
+    sb.write_string(diff_args[i])
+  }
+  let cmd =
+  "set -eu; TD=$(mktemp -d); trap 'rm -rf \"$TD\"' EXIT; " +
+  "mkdir -p \"$TD/scratch\" \"$TD/target/sub\"; " +
+  "printf 'line1' > \"$TD/scratch/no_nl.txt\"; cp \"$TD/scratch/no_nl.txt\" \"$TD/target/sub/no_nl.txt\"; " +
+  ": > \"$TD/scratch/empty.txt\"; cp \"$TD/scratch/empty.txt\" \"$TD/target/sub/empty.txt\"; " +
+  "printf '#!/bin/sh\\necho hi\\n' > \"$TD/scratch/run.sh\"; chmod 644 \"$TD/scratch/run.sh\"; " +
+  "cp \"$TD/scratch/run.sh\" \"$TD/target/sub/run.sh\"; chmod 644 \"$TD/target/sub/run.sh\"; " +
+  "GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" -c core.autocrlf=false -c core.symlinks=true -c core.filemode=true init -q; " +
+  "GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" -c core.autocrlf=false -c core.symlinks=true -c core.filemode=true add -A; " +
+  "printf 'line1-edited' > \"$TD/scratch/no_nl.txt\"; " +
+  "printf 'now-populated' > \"$TD/scratch/empty.txt\"; " +
+  "chmod 755 \"$TD/scratch/run.sh\"; " +
+  "GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" " + sb.to_string() + " > \"$TD/changes.patch\"; " +
+  "grep -q 'No newline at end of file' \"$TD/changes.patch\"; " +
+  "grep -q 'new mode 100755' \"$TD/changes.patch\"; " +
+  "git -C \"$TD/target\" init -q; " +
+  "git -C \"$TD/target\" apply --check \"$TD/changes.patch\""
+  let rc = system(cmd.as_cstr())
+  let _ = cmd.length()
+  wb1_assert(rc == 0, "real git diff --binary + git apply --check must succeed (rc=" + rc.to_string() + ")")
 }
