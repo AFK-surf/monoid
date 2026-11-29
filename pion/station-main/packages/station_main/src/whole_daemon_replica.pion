@@ -799,6 +799,32 @@ pub fn ReplicaDaemonRunner::finish_export_ok(
     let h = heads[i]
     self.latest_heads.set(h.workspace, h)
   }
+  // P2: Prune `sources_missing` entries belonging to superseded heads so it never grows unbounded.
+  if heads.length() > 0 && self.sources_missing.keys().length() > 0 {
+    let active_head_keys : Map[String, Bool] = Map::new()
+    let lws = self.latest_heads.keys()
+    for i in 0..<lws.length() {
+      match self.latest_heads.get(lws[i]) {
+        Some(lh) => active_head_keys.set(replica_head_identity_key(lh), true)
+        None => ()
+      }
+    }
+    let mkeys = self.sources_missing.keys()
+    for i in 0..<mkeys.length() {
+      let mk = mkeys[i]
+      let mut nul = -1
+      for ci in 0..<mk.length() {
+        if mk.code_unit_at(ci) == 0 {
+          nul = ci
+          break
+        }
+      }
+      let hk = if nul > 0 { mk.slice(0, nul) } else { "" }
+      if !active_head_keys.contains(hk) {
+        self.sources_missing.remove(mk)
+      }
+    }
+  }
   // P1-2: `more: true` schedules an immediate follow-up export pass instead of waiting 300s!
   if more {
     self.export_pending_chat = true
@@ -1750,7 +1776,7 @@ fn pump_active_s3_upload_frame(ctx : DaemonCtx, st : WholeRuntimeState, job : Ac
       return
     }
   }
-  if job.pending_frames.length() == 0 && !job.sending_done {
+  while job.pending_frames.length() == 0 && !job.sending_done {
     let sealer = match job.sealer {
       Some(s) => s
       None => {

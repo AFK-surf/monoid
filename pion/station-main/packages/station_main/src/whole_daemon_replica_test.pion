@@ -525,6 +525,17 @@ test "whole_daemon_replica: R3 P0-1 sources_missing, P1-2 streaming S3 SFB1, P1-
   let q2 = r.collect_unqueried_source_hashes(hk1, h1)
   wdr_assert(q2.length() == 0, "missing attachment hash is NOT re-queried for same head (no infinite IPC loop)")
   wdr_assert(r.resolved_sources.contains(fh_ok), "found hash cached in resolved_sources")
+  // P2: Advancing to a newer head prunes stale `sources_missing` entries for the superseded head
+  let h2 = station_replica::Head::{ ..h1, made: 2000L, to: 2000L }
+  r.finish_export_ok([h2], 2000L)
+  wdr_assert(r.sources_missing.keys().length() == 0, "superseded head's sources_missing entries pruned on new head")
+  // P0-2: ReplicaTold preserves both non-null `ws` and `null` (home ws) on removedSessions/removedThreads
+  r.record_session_removed("chat:s-ws", Some("ws_other_02"), 2100L)
+  r.record_session_removed("chat:s-home", None, 2101L)
+  r.record_thread_removed(101, Some("ws_other_02"), 2102L)
+  r.record_thread_removed(102, None, 2103L)
+  let del_json = base_codec::json_stringify(r.pending_told.to_json())
+  wdr_assert(del_json.contains("\"ws\":\"ws_other_02\"") && del_json.contains("\"ws\":null"), "removedSessions/removedThreads carry exact ws or null")
 
   // P1-2: streaming SFB1 sealed_len matches Sfb1StreamSealer output byte-for-byte & roundtrips
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

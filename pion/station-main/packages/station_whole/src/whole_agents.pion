@@ -1487,30 +1487,26 @@ pub fn WholeAgents::delete_session(
     Ok(s) => s
     Err(e) => return Err(e)
   }
-  let ws_opt : Option[String] = match st.db.all("SELECT workspace FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(rows) if rows.length() > 0 => match rows[0].get("workspace") {
+  let ws_opt : Option[String] = match st.db.all("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(rows) if rows.length() > 0 => match rows[0].get("ws") {
       Some(base_codec::Json::Str(w)) if w.length() > 0 => Some(w)
       _ => None
     }
     _ => None
   }
-  let cand_threads : Array[(Int64, Option[String])] = []
+  let cand_threads : Array[Int64] = []
   match st.db.all(
-    "SELECT t.id AS id, t.workspace AS workspace FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1",
+    "SELECT thread FROM thread_sessions WHERE session = ?1",
     [base_codec::json_str(key)],
   ) {
     Ok(rows) => {
       for i in 0..<rows.length() {
-        let tid = match rows[i].get("id") {
+        let tid = match rows[i].get("thread") {
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
           _ => 0L
         }
         if tid > 0L {
-          let tws = match rows[i].get("workspace") {
-            Some(base_codec::Json::Str(w)) if w.length() > 0 => Some(w)
-            _ => None
-          }
-          cand_threads.push((tid, tws))
+          cand_threads.push(tid)
         }
       }
     }
@@ -1531,9 +1527,9 @@ pub fn WholeAgents::delete_session(
     match self.on_thread_deleted {
       Some(ft) => {
         for i in 0..<cand_threads.length() {
-          let (tid, tws) = cand_threads[i]
+          let tid = cand_threads[i]
           match st.db.all("SELECT 1 AS x FROM threads WHERE id = ?1 LIMIT 1", [sql_db::int64_to_json(tid)]) {
-            Ok(rows) if rows.length() == 0 => ft(tid, tws)
+            Ok(rows) if rows.length() == 0 => ft(tid, ws_opt)
             _ => ()
           }
         }
@@ -1542,6 +1538,115 @@ pub fn WholeAgents::delete_session(
     }
   }
   Ok(deleted)
+}
+
+/// Real SQLite integration selftest for `WholeAgents::delete_session`:
+/// verifies `sessions.ws` (NOT `sessions.workspace` path) and `thread_sessions.thread`
+/// emit exact `(key, ws_opt)` and `(tid, ws_opt)` for both non-null `ws` and home (`NULL`) `ws`.
+pub fn run_replica_delete_sqlite_selftest() -> Result[Unit, String] {
+  let root_tmp = station_sys::tmpdir() + "/replica-del-sqlite-" + host_shim::wall_ms().to_string()
+  let tmp = root_tmp + "/data"
+  let _ = station_sys::mkdir_p(tmp)
+  let store = WholeStore::new_pre_handover_with_sep(tmp, "/")
+  match store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => return Err("open_primary failed: " + e)
+  }
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err("require_open failed: " + e)
+  }
+  let now = 1700000000000L
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('chat:s-ws', 'chat', 'chat', '/tmp/work-dir-not-ws-id', 'tok-ws', 'claude', 'default', 0, ?1, ?1, 'ws_other_02')",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert s-ws failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('chat:s-home', 'chat', 'chat', '/tmp/home-dir-not-ws-id', 'tok-home', 'claude', 'default', 0, ?1, ?1, NULL)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert s-home failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (101, 'chat', 'CHAT', '1700000000.001', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread 101 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (102, 'chat', 'CHAT', '1700000000.002', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread 102 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (101, 'chat:s-ws', 'chat', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread_sessions 101 failed: " + e.message)
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (102, 'chat:s-home', 'chat', ?1)",
+    [sql_db::int64_to_json(now)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert thread_sessions 102 failed: " + e.message)
+  }
+  let tid_ws = 101L
+  let tid_home = 102L
+  let agents_cfg = WholeAgentsConfig::{
+    data_dir: tmp,
+    assets_dir: tmp + "/assets",
+    runner_bin: "/usr/bin/true",
+    mcp_port: 0,
+    home_ws: "ws_home_01",
+  }
+  let agents = WholeAgents::new(agents_cfg)
+  let del_sessions : Array[(String, Option[String])] = []
+  let del_threads : Array[(Int64, Option[String])] = []
+  agents.on_session_deleted = Some(fn(k : String, w : Option[String]) -> Unit {
+    del_sessions.push((k, w))
+  })
+  agents.on_thread_deleted = Some(fn(tid : Int64, w : Option[String]) -> Unit {
+    del_threads.push((tid, w))
+  })
+  match agents.delete_session(store, "chat:s-ws") {
+    Ok(true) => ()
+    Ok(false) => return Err("delete_session(chat:s-ws) returned false")
+    Err(e) => return Err("delete_session(chat:s-ws) err: " + e)
+  }
+  match agents.delete_session(store, "chat:s-home") {
+    Ok(true) => ()
+    Ok(false) => return Err("delete_session(chat:s-home) returned false")
+    Err(e) => return Err("delete_session(chat:s-home) err: " + e)
+  }
+  store.close()
+  if del_sessions.length() != 2 {
+    return Err("expected 2 deleted sessions, got " + del_sessions.length().to_string())
+  }
+  if del_sessions[0].0 != "chat:s-ws" || del_sessions[0].1 != Some("ws_other_02") {
+    return Err("s-ws deleted callback had wrong ws")
+  }
+  if del_sessions[1].0 != "chat:s-home" || !(del_sessions[1].1 is None) {
+    return Err("s-home deleted callback must have None ws")
+  }
+  if del_threads.length() != 2 {
+    return Err("expected 2 deleted orphan threads, got " + del_threads.length().to_string())
+  }
+  if del_threads[0].0 != tid_ws || del_threads[0].1 != Some("ws_other_02") {
+    return Err("tid_ws deleted callback had wrong id or ws")
+  }
+  if del_threads[1].0 != tid_home || !(del_threads[1].1 is None) {
+    return Err("tid_home deleted callback must have None ws")
+  }
+  Ok(())
 }
 
 /// Idempotently adopt all active (non-archived, non-revoked) session tokens from SQLite using
