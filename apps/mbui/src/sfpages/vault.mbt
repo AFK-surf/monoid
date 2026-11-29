@@ -583,6 +583,9 @@ fn vault_request_asked(rv : Json?) -> Asked {
       Some(String(h)) => h
       _ => ""
     },
+    once_icon: text(field(rv, "once"), "icon"),
+    once_source: text(field(rv, "once"), "source"),
+    once_item: text(field(rv, "once"), "item"),
   }
 }
 

@@ -44,6 +44,9 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["fetchEnvNames", opt(vec("String")), { said: true, doc: "Names of ephemeral environment variables passed only to fetchCommand (values are never sent to cards)." }],
     ["fetchError", opt("String"), { said: true, doc: "Error from the last fetchCommand attempt, shown while the request stays pending." }],
     ["env", opt("String"), { said: true, doc: "Target environment variable name when mode is env." }],
+    ["icon", opt("String"), { doc: "Station-selected icon name (shield-check | key | terminal)." }],
+    ["source", opt("String"), { said: true, doc: "Station-parsed human-friendly secret source (e.g. 1Password, Bitwarden, pass, keychain)." }],
+    ["item", opt("String"), { said: true, doc: "Station-parsed human-friendly secret/item label extracted from fetchCommand." }],
   ], { doc: "Generic one-time secret request metadata (`secret_once`)." }),
   VaultTarget: struct([
     ["id", "String"],

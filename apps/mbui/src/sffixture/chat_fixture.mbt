@@ -2386,8 +2386,12 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
         if !is_manual {
           once_obj["fetchCommand"] = Json::string("bw get password staging-api")
           once_obj["fetchEnvNames"] = Json::array([Json::string("BW_SESSION")])
+          once_obj["icon"] = Json::string("shield-check")
+          once_obj["source"] = Json::string("Bitwarden")
+          once_obj["item"] = Json::string("staging-api")
         } else {
           once_obj["env"] = Json::string("DEPLOY_TOKEN")
+          once_obj["icon"] = Json::string("key")
         }
         if is_error {
           once_obj["fetchError"] = Json::string("Bitwarden vault is locked. Run `bw unlock` first.")
@@ -2396,9 +2400,9 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
           "name": Json::string(""),
           "reason": Json::string(
             if is_manual {
-              "一次性触发预发环境部署，用完即销毁"
+              "触发预发环境部署"
             } else {
-              "检查预发环境健康状态，仅本次使用"
+              "检查预发环境健康状态"
             },
           ),
           "mode": Json::string(if is_manual { "env" } else { "proxy" }),

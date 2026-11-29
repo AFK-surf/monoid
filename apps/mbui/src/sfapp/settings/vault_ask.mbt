@@ -61,6 +61,9 @@ pub(all) struct Asked {
   once_env : String
   once_hosts : Array[String]
   once_host : String
+  once_icon : String
+  once_source : String
+  once_item : String
 }
 
 ///|

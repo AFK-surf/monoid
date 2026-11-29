@@ -16,6 +16,7 @@ import { test } from "node:test";
 import { TAG as APP_TAG, type Sig, onceContext as appOnceContext, seal, signedBytes } from "../src/vault/crypto.ts";
 import { type Entry, entryHash, genesis, signedBytes as lockBytes } from "../../shared/lock.ts";
 import { HIDDEN } from "../src/secret-run/scrub.ts";
+import { describeOnceSource } from "../src/vault/once-display.ts";
 import { PlainStore } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
@@ -205,6 +206,7 @@ test("secret_once fetch flow: app-signed OnceGrant executes fetch_command, enfor
   }
 });
 
+
 test("secret_once failed fetch_command keeps request pending with fetchError and allows manual app-sealed fallback", async () => {
   const w = makeWorld();
   const env = makeSecrets(w.state);
@@ -264,6 +266,7 @@ test("secret_once failed fetch_command keeps request pending with fetchError and
     env.cleanup();
   }
 });
+
 
 test("secret_once fetch_env: passes BW_SESSION to fetch_command without persisting or leaking value, and localizes fetchError in zh and en", async () => {
   const w = makeWorld();
@@ -338,4 +341,14 @@ test("secret_once fetch_env: passes BW_SESSION to fetch_command without persisti
   } finally {
     env.cleanup();
   }
+});
+
+
+test("describeOnceSource: parses 1Password, Bitwarden, pass, keychain, custom command, and manual entry", () => {
+  assert.deepEqual(describeOnceSource("op read 'op://Work/Stripe/api_key'"), { icon: "shield-check", source: "1Password", item: "Stripe / api_key" });
+  assert.deepEqual(describeOnceSource("bw get password stripe-prod"), { icon: "shield-check", source: "Bitwarden", item: "stripe-prod" });
+  assert.deepEqual(describeOnceSource("pass show work/stripe-api"), { icon: "shield-check", source: "pass", item: "work/stripe-api" });
+  assert.deepEqual(describeOnceSource("security find-generic-password -s stripe-api -w"), { icon: "key", source: "keychain", item: "stripe-api" });
+  assert.deepEqual(describeOnceSource("my-custom-script --token"), { icon: "terminal", source: "", item: "" });
+  assert.deepEqual(describeOnceSource(undefined), { icon: "key", source: "", item: "" });
 });

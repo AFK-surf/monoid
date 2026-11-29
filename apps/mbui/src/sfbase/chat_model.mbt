@@ -262,6 +262,9 @@ pub(all) struct VaultAsk {
   once_env : String
   once_hosts : Array[String]
   once_host : String
+  once_icon : String
+  once_source : String
+  once_item : String
   status : String
   scope : String
   /// another station of the workspace its commands run on, by name (empty: the chat's)
@@ -658,6 +661,9 @@ pub fn message_of(m : Json) -> Message {
                   Some(String(h)) => h
                   _ => ""
                 },
+                once_icon: text(field(a, "once"), "icon"),
+                once_source: text(field(a, "once"), "source"),
+                once_item: text(field(a, "once"), "item"),
                 status: text(a, "status"),
                 scope: text(a, "scope"),
                 station: text(a, "station"),

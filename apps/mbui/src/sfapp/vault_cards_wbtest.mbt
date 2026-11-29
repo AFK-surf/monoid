@@ -420,7 +420,7 @@ test "the vault's page's request where it is not this device's to answer, or dec
 /// phone's window, drawn.
 fn vault_ask(src : Source) -> @ui.Tester {
   let w : Workspace = { id: "ws1", name: "", emoji: "", icon: "", email: "" }
-  let asked : @settings.Asked = { name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", once_kind: "", once_fetch_command: "", once_fetch_env_names: [], once_fetch_error: "", once_env: "", once_hosts: [], once_host: "" }
+  let asked : @settings.Asked = { name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", once_kind: "", once_fetch_command: "", once_fetch_env_names: [], once_fetch_error: "", once_env: "", once_hosts: [], once_host: "", once_icon: "", once_source: "", once_item: "" }
   let t = @ui.Tester::new(fn(_c) {  }, w=390.0, h=844.0, platform=2)
   let core = settings_core(src, w)
   @ui.set_view_app(fn(root) {
@@ -784,7 +784,7 @@ test "a save request card defaults to personal vault and only shows shared notic
   }
   let w : Workspace = { id: "ws1", name: "", emoji: "", icon: "", email: "" }
   // Even if an older station sent save_shared=true, default stays personal vault with no shared warning.
-  let asked : @settings.Asked = { name: "Sentry DSN", reason: "存入错误上报配置", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env", command: "", how_text: "环境变量 · SENTRY_DSN", save_kind: "token", save_vault_name: "Workspace 密钥库", save_shared: true, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", once_kind: "", once_fetch_command: "", once_fetch_env_names: [], once_fetch_error: "", once_env: "", once_hosts: [], once_host: "" }
+  let asked : @settings.Asked = { name: "Sentry DSN", reason: "存入错误上报配置", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env", command: "", how_text: "环境变量 · SENTRY_DSN", save_kind: "token", save_vault_name: "Workspace 密钥库", save_shared: true, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", once_kind: "", once_fetch_command: "", once_fetch_env_names: [], once_fetch_error: "", once_env: "", once_hosts: [], once_host: "", once_icon: "", once_source: "", once_item: "" }
 
   // 1. Default save goes to personal vault (v1) with no shared notice.
   new_run()
@@ -1128,28 +1128,31 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
   assert_true(t_setup.find("未获") is None)
 }
 
-test "secret_once card: fetch_command, error retry, manual fallback, and Android autofill" {
+test "secret_once card: human-friendly headline, command details sheet, error retry, manual fallback, and Android autofill" {
   let calls : Array[Made] = []
-  // 1. Fetch command card: shows 取一次密钥, 取值命令, fetchEnvNames, full wrapped command, 交给命令的方式 (no `·`), 允许 / 这次手动填入 / 拒绝
+  // 1. Fetch command card: clean single-line headline + flush-left reason & scope; raw commands live in the info sheet
   let t = cards_core(calls, mode="chat-vault-once")
-  assert_true(t.find("取一次密钥") is Some(_), msg="once title")
-  assert_true(t.find("取值命令") is Some(_), msg="fetch label")
-  assert_true(t.find("bw get password staging-api") is Some(_), msg="fetch command")
-  assert_true(t.find("传入环境变量：BW_SESSION") is Some(_), msg="fetch env names")
-  assert_true(t.find("执行命令") is Some(_), msg="exec command label")
-  assert_true(t.find("api.staging.example.com/v1/health") is Some(_), msg="full wrapped command")
-  assert_true(t.find("交给命令的方式") is Some(_), msg="delivery label")
-  assert_true(t.find("通过代理，只发往 api.staging.example.com") is Some(_), msg="delivery text without middle dot")
+  assert_true(t.find("从 Bitwarden 取用 staging-api") is Some(_), msg="concise human-friendly headline")
+  assert_true(t.find("仅本次使用，不保存，只发往 api.staging.example.com") is Some(_), msg="concise scope")
+  assert_true(t.find("bw get password staging-api") is None, msg="raw fetch command not shown inline")
   assert_true(t.find("代理 · 限") is None, msg="must not show middle-dot soup")
-  assert_true(t.find("这次手动填入") is Some(_), msg="manual fallback button")
-  // Tap 这次手动填入 -> opens manual masked input with 粘贴密钥 placeholder and switches primary button to 允许（不保存）
-  tap_now(t, "这次手动填入")
-  assert_true(t.find("粘贴密钥") is Some(_), msg="pure Chinese placeholder")
-  assert_true(t.find("粘贴 Token") is None, msg="no mixed Chinese/English placeholder")
-  assert_true(t.find("允许（不保存）") is Some(_), msg="manual primary button")
-  // Disabled while empty -> tapping 允许（不保存） must not send vault.approve
-  tap_now(t, "允许（不保存）")
-  assert_eq(named(calls, "vault.approve").length(), 0)
+  // Tap info button -> opens native 命令详情 sheet with full fetch command, env var names, exec command, and delivery
+  t.click(Button, label="查看命令详情")
+  assert_true(t.find("命令详情") is Some(_), msg="details sheet title")
+  assert_true(t.find("bw get password staging-api") is Some(_), msg="fetch command in details sheet")
+  assert_true(t.find("传入环境变量：BW_SESSION") is Some(_), msg="fetch env names in details sheet")
+  assert_true(t.find("api.staging.example.com/v1/health") is Some(_), msg="full wrapped command in details sheet")
+  assert_true(t.find("通过代理，只发往 api.staging.example.com") is Some(_), msg="delivery text in details sheet")
+  // Fresh card for manual fallback interaction
+  let calls_m : Array[Made] = []
+  let tm = cards_core(calls_m, mode="chat-vault-once")
+  assert_true(tm.find("这次手动填入") is Some(_), msg="manual fallback button")
+  tap_now(tm, "这次手动填入")
+  assert_true(tm.find("粘贴密钥") is Some(_), msg="pure Chinese placeholder")
+  assert_true(tm.find("粘贴 Token") is None, msg="no mixed Chinese/English placeholder")
+  assert_true(tm.find("允许（不保存）") is Some(_), msg="manual primary button")
+  tap_now(tm, "允许（不保存）")
+  assert_eq(named(calls_m, "vault.approve").length(), 0)
 
   // 2. Error state card: shows warn error and 重试
   let calls_err : Array[Made] = []
@@ -1157,10 +1160,12 @@ test "secret_once card: fetch_command, error retry, manual fallback, and Android
   assert_true(te.find("取值失败：Bitwarden vault is locked") is Some(_), msg="fetch error text")
   assert_true(te.find("重试") is Some(_), msg="retry label after fetchError")
 
-  // 3. Manual-only card with Android autofill: 从密码管理器填入 asks host autofill and fills secret
+  // 3. Manual-only card with Android autofill: concise headline + single plaintext warning (no duplicate 可读取明文)
   let calls_af : Array[Made] = []
   let ta = cards_core(calls_af, mode="chat-vault-once-manual", autofill=true)
-  assert_true(ta.find("手动填入（仅本次使用，不保存）") is Some(_), msg="manual note")
+  assert_true(ta.find("临时提供一次密钥") is Some(_), msg="manual headline")
+  assert_true(ta.find("仅本次使用，不保存，命令可读取明文") is Some(_), msg="manual env warning")
+  assert_true(ta.find("可读取明文") is Some(_), msg="plaintext warning present")
   assert_true(ta.find("从密码管理器填入") is Some(_), msg="android autofill button")
   tap_now(ta, "从密码管理器填入")
   assert_eq(@ui.fake_autofill_asks, ["api.staging.example.com"])

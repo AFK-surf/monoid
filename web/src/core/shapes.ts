@@ -2540,6 +2540,12 @@ export interface VaultOnce {
 	fetchError?: string;
 	/** Target environment variable name when mode is env. */
 	env?: string;
+	/** Station-selected icon name (shield-check | key | terminal). */
+	icon?: string;
+	/** Station-parsed human-friendly secret source (e.g. 1Password, Bitwarden, pass, keychain). */
+	source?: string;
+	/** Station-parsed human-friendly secret/item label extracted from fetchCommand. */
+	item?: string;
 }
 
 /** A keyed vault a secret_save card may save into. */

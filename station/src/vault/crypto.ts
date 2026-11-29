@@ -142,6 +142,9 @@ export type Once = {
   env?: string;
   filename?: string;
   fetchError?: string;
+  icon?: "shield-check" | "key" | "terminal";
+  source?: string;
+  item?: string;
 };
 export type OnceGrant = {
   v: 1;

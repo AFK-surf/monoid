@@ -372,6 +372,9 @@ let vault_ask_none : VaultAsk = {
   once_env: "",
   once_hosts: [],
   once_host: "",
+  once_icon: "",
+  once_source: "",
+  once_item: "",
   status: "",
   scope: "",
   station: "",
@@ -420,6 +423,9 @@ fn vault_asked_of(ask : VaultAsk) -> @settings.Asked {
     once_env: ask.once_env,
     once_hosts: ask.once_hosts,
     once_host: ask.once_host,
+    once_icon: ask.once_icon,
+    once_source: ask.once_source,
+    once_item: ask.once_item,
   }
 }
 

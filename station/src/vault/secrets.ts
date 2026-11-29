@@ -32,6 +32,7 @@ import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type De
 import { type Carried, type Held, Keeper, type Secret, accountOf, hostAllowed, valueOf } from "./keeper.ts";
 import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, plainOk } from "./plain.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
+import { describeOnceSource } from "./once-display.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
 import { scrub } from "../secret-run/scrub.ts";
 import { CAPTURE_MS, Incoming, RUN_MS, baseEnv } from "./incoming.ts";
@@ -1368,12 +1369,16 @@ export class Secrets {
     }
     const now = this.#d.now();
     const id = `r_${ulid(now)}`;
+    const display = describeOnceSource(a.fetchCommand);
     const once: Once = {
       kind,
       ...(a.fetchCommand ? { fetchCommand: a.fetchCommand } : {}),
       ...(fetchEnvNames.length ? { fetchEnvNames } : {}),
       ...(a.env ? { env: a.env } : {}),
       ...(a.filename ? { filename: a.filename } : {}),
+      icon: display.icon,
+      ...(display.source ? { source: display.source } : {}),
+      ...(display.item ? { item: display.item } : {}),
     };
     const request: Request = {
       id,
@@ -1439,6 +1444,9 @@ export class Secrets {
           ...(r.once?.fetchEnvNames?.length ? { fetchEnvNames: r.once.fetchEnvNames } : {}),
           ...(r.once?.env ? { env: r.once.env } : {}),
           ...(r.once?.fetchError ? { fetchError: r.once.fetchError } : {}),
+          ...(r.once?.icon ? { icon: r.once.icon } : {}),
+          ...(r.once?.source ? { source: r.once.source } : {}),
+          ...(r.once?.item ? { item: r.once.item } : {}),
         },
       },
     };

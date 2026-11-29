@@ -777,7 +777,7 @@ fn vault_title_runs(ask : Asked) -> Array[@ui.Run] {
 /// another station; none where neither is.
 fn vault_odd_runs(ask : Asked, request : String) -> Array[@ui.Run] {
   let shared = vault_save_shared_text(ask, request)
-  let risky = !ask.writes() && (ask.mode == "env" || ask.mode == "file")
+  let risky = !ask.writes() && ask.once_kind == "" && (ask.mode == "env" || ask.mode == "file")
   let elsewhere = ask.station != ""
   let runs : Array[@ui.Run] = []
   if shared != "" {
@@ -837,72 +837,50 @@ fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, requ
     @sf.style_node(w, fn() { @sf.ask_what })
     // (one the person signs in to a service for: its mark, what it connects and the item's name, in place of the title)
     w.show(fn() { ask().oauth != "" }, fn(s) { vault_oauth_head_node(s, ask) })
-    w.show(fn() { ask().oauth == "" }, fn(s) { vault_runs_node(s, fn() { vault_title_runs(ask()) }, @sf.ask_title) |> ignore })
+    w.show(fn() { ask().oauth == "" }, fn(s) {
+      if @signals.untracked(fn() { ask().once_kind != "" }) {
+        vault_once_head_node(s, ask)
+      } else {
+        vault_runs_node(s, fn() { vault_title_runs(ask()) }, @sf.ask_title) |> ignore
+      }
+    })
     w.show(fn() { vault_asked_notes_text(ask(), request()) != "" }, fn(s) {
       @sf.words_node(s, fn() { vault_asked_notes_text(ask(), request()) }, fn() { @sf.ask_note }) |> ignore
     })
     // (what signing in lets agents do, and that it stays theirs: the card's how it is given, in the person's words)
     w.show(fn() { ask().oauth != "" }, fn(s) { vault_oauth_gives_node(s, ask) })
-    // Command line for standard cards, or grouped body sections for `secret_once` cards.
+    // Command line for standard cards, or concise human-friendly scope line + error banner for `secret_once`.
+    // Optional raw command details open in a native sheet via the top-right info button (never inline expand/collapse).
     // Sharing this single `show` ensures standard vault cards allocate zero extra nodes.
     w.show(fn() { ask().command != "" || ask().once_kind != "" }, fn(s) {
       if @signals.untracked(fn() { ask().once_kind != "" }) {
         @sf.style_node(s, fn() { @sf.ask_what })
-        s.show(fn() { ask().once_fetch_command != "" }, fn(p) {
-          @sf.style_node(p, fn() { ask_describe_part })
-          @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.fetchLabel") }, fn() { @sf.ask_note }) |> ignore
-          vault_runs_node(p, fn() { [@ui.span(ask().once_fetch_command, mono=true, color=@sf.theme().p.text)] }, @sf.ask_note) |> ignore
-          p.show(fn() { !ask().once_fetch_env_names.is_empty() }, fn(e) {
-            @sf.words_node(
-              e,
-              fn() {
-                let names = ask().once_fetch_env_names.join(tr("android-settings.vault.ask.once.listSep"))
-                fill("android-settings.vault.ask.once.fetchEnvNames", [("names", names)])
-              },
-              fn() { @sf.ask_note },
-            )
-            |> ignore
-          })
-        })
-        s.show(fn() { ask().once_fetch_command == "" }, fn(m) {
-          @sf.words_node(m, fn() { tr("android-settings.vault.ask.once.manualNote") }, fn() { @sf.ask_note }) |> ignore
-        })
-        s.show(fn() { ask().command != "" }, fn(p) {
-          @sf.style_node(p, fn() { ask_describe_part })
-          @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.commandLabel") }, fn() { @sf.ask_note }) |> ignore
-          vault_runs_node(p, fn() { [@ui.span(ask().command, mono=true, color=@sf.theme().p.text)] }, @sf.ask_note) |> ignore
-        })
-        s.box(fn(p) {
-          @sf.style_node(p, fn() { ask_describe_part })
-          @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.deliveryLabel") }, fn() { @sf.ask_note }) |> ignore
-          vault_runs_node(
-            p,
-            fn() {
-              let a = ask()
-              let desc = match a.mode {
-                "proxy" =>
-                  if a.once_hosts.is_empty() {
-                    tr("android-settings.vault.ask.once.delivery.proxy")
-                  } else {
-                    fill("android-settings.vault.ask.once.delivery.proxyHosts", [("hosts", a.once_hosts.join(tr("android-settings.vault.ask.once.listSep")))])
-                  }
-                "env" =>
-                  if a.once_env != "" {
-                    fill("android-settings.vault.ask.once.delivery.envName", [("env", a.once_env)])
-                  } else {
-                    tr("android-settings.vault.ask.once.delivery.env")
-                  }
-                "ssh" => tr("android-settings.vault.ask.once.delivery.ssh")
-                "file" => tr("android-settings.vault.ask.once.delivery.file")
-                _ => a.how_text
-              }
-              [@ui.span(desc, color=@sf.theme().p.text)]
-            },
-            @sf.ask_note,
-          )
-          |> ignore
-        })
+        // 1. Concise safety/scope line (warn_ink when plaintext env/file).
+        vault_runs_node(
+          s,
+          fn() {
+            let a = ask()
+            let (desc, warn) = match a.mode {
+              "proxy" =>
+                if a.once_hosts.is_empty() {
+                  (tr("android-settings.vault.ask.once.scope.proxy"), false)
+                } else {
+                  (
+                    fill("android-settings.vault.ask.once.scope.proxyHosts", [("hosts", a.once_hosts.join(tr("android-settings.vault.ask.once.listSep")))]),
+                    false,
+                  )
+                }
+              "ssh" => (tr("android-settings.vault.ask.once.scope.ssh"), false)
+              "env" => (tr("android-settings.vault.ask.once.scope.env"), true)
+              "file" => (tr("android-settings.vault.ask.once.scope.file"), true)
+              _ => (a.how_text, false)
+            }
+            [@ui.span(desc, color=if warn { @sf.theme().p.warn_ink } else { @sf.theme().p.muted })]
+          },
+          @sf.ask_note,
+        )
         |> ignore
+        // 2. Fetch failure banner (always visible while pending).
         let once_err_text = fn() {
           let local_err = vault_once_errors.get(request()).unwrap_or("")
           if local_err != "" { local_err } else { ask().once_fetch_error }
@@ -990,6 +968,129 @@ fn vault_oauth_gives_node(v : @view.View, ask : () -> Asked) -> Unit {
 /// What signing in for a token lets agents do, a line each: its icon and its words' key's part.
 // kept across runs: a table, never written
 let vault_oauth_lines : Array[(String, String)] = [("search", "read"), ("send", "write"), ("shield-check", "kept")]
+
+///|
+/// Open a native iOS 27 sheet (on phone) or modal dialog (on desktop) showing the optional raw command details
+/// for a `secret_once` request (`取值命令`, `传入环境变量`, `执行命令`, `交给命令的方式`).
+fn open_once_details_sheet(a : Asked) -> Unit {
+  @sf.panel_nodes(tr("android-settings.vault.ask.once.detailsTitle"), from=Unanchored, fn(v, _close) {
+    @sf.sheet_column_node(v, fn(col) {
+      if a.once_fetch_command != "" {
+        col.box(fn(p) {
+          @sf.style_node(p, fn() { ask_describe_part })
+          @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.fetchLabel") }, fn() { @sf.ask_note }) |> ignore
+          vault_runs_node(p, fn() { [@ui.span(a.once_fetch_command, mono=true, color=@sf.theme().p.text)] }, @sf.ask_note) |> ignore
+          if !a.once_fetch_env_names.is_empty() {
+            let names = a.once_fetch_env_names.join(tr("android-settings.vault.ask.once.listSep"))
+            @sf.words_node(p, fn() { fill("android-settings.vault.ask.once.fetchEnvNames", [("names", names)]) }, fn() { @sf.ask_note }) |> ignore
+          }
+        })
+        |> ignore
+      }
+      if a.command != "" {
+        col.box(fn(p) {
+          @sf.style_node(p, fn() { ask_describe_part })
+          @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.commandLabel") }, fn() { @sf.ask_note }) |> ignore
+          vault_runs_node(p, fn() { [@ui.span(a.command, mono=true, color=@sf.theme().p.text)] }, @sf.ask_note) |> ignore
+        })
+        |> ignore
+      }
+      col.box(fn(p) {
+        @sf.style_node(p, fn() { ask_describe_part })
+        @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.deliveryLabel") }, fn() { @sf.ask_note }) |> ignore
+        let desc = match a.mode {
+          "proxy" =>
+            if a.once_hosts.is_empty() {
+              tr("android-settings.vault.ask.once.delivery.proxy")
+            } else {
+              fill("android-settings.vault.ask.once.delivery.proxyHosts", [("hosts", a.once_hosts.join(tr("android-settings.vault.ask.once.listSep")))])
+            }
+          "env" =>
+            if a.once_env != "" {
+              fill("android-settings.vault.ask.once.delivery.envName", [("env", a.once_env)])
+            } else {
+              tr("android-settings.vault.ask.once.delivery.env")
+            }
+          "ssh" => tr("android-settings.vault.ask.once.delivery.ssh")
+          "file" => tr("android-settings.vault.ask.once.delivery.file")
+          _ => a.how_text
+        }
+        vault_runs_node(p, fn() { [@ui.span(desc, color=@sf.theme().p.text)] }, @sf.ask_note) |> ignore
+      })
+      |> ignore
+    })
+  })
+}
+
+///|
+/// Human-friendly header row for a `secret_once` card: inline 18pt source icon + concise single-line headline
+/// + subtle top-right info button opening the native `命令详情` sheet (keeping all body lines flush-left).
+fn vault_once_head_node(v : @view.View, ask : () -> Asked) -> Unit {
+  v.box(fn(r) {
+    @sf.style_node(r, fn() { vault_once_head_row }, in_row=true)
+    let icon_name = fn() {
+      let ic = ask().once_icon
+      if ic == "shield-check" || ic == "key" || ic == "terminal" {
+        ic
+      } else if ask().once_fetch_command != "" {
+        "terminal"
+      } else {
+        "key"
+      }
+    }
+    @sf.icon_node(
+      r,
+      "",
+      18.0,
+      By(fn() { if icon_name() == "terminal" { @sf.theme().p.muted } else { @sf.theme().p.accent } }),
+      name_now=icon_name,
+    )
+    |> ignore
+    @sf.words_node(
+      r,
+      fn() {
+        let a = ask()
+        let src = if a.once_source == "keychain" {
+          tr("android-settings.vault.ask.once.source.keychain")
+        } else {
+          a.once_source
+        }
+        if src != "" && a.once_item != "" {
+          fill("android-settings.vault.ask.once.headline.sourceItem", [("source", src), ("item", a.once_item)])
+        } else if src != "" {
+          fill("android-settings.vault.ask.once.headline.sourceOnly", [("source", src)])
+        } else if a.once_fetch_command != "" {
+          tr("android-settings.vault.ask.once.headline.command")
+        } else {
+          tr("android-settings.vault.ask.once.headline.manual")
+        }
+      },
+      fn() { vault_oauth_title },
+    )
+    .grow(Is(1.0))
+    .shrink(Is(1.0))
+    .min_width(Is(Some(0.0)))
+    |> ignore
+    r.show(fn() { ask().once_fetch_command != "" || ask().command != "" }, fn(ib) {
+      @sf.icon_button_node(
+        ib,
+        "info",
+        fn() { tr("android-settings.vault.ask.once.showDetails") },
+        fn() { open_once_details_sheet(@signals.untracked(ask)) },
+        size=36.0,
+        icon_size=16.0,
+        grounded=false,
+      )
+      |> ignore
+    })
+  })
+  |> ignore
+}
+
+///|
+/// Single-row header for a `secret_once` card: inline icon + growing headline + top-right info button.
+// kept across runs: an immutable style
+let vault_once_head_row : @ui.Style = @ui.css("row w=Full gap=S2 align=ACenter")
 
 ///|
 /// A sign-in request's head: its mark beside its words, on their first line.

@@ -277,7 +277,7 @@ export type Request = {
   /// A generic one-time secret request (`secret_once`): either fetched by the station via `fetchCommand` or typed in once on the card.
   once?: Once;
 };
-export type Once = { kind: Kind; fetchCommand?: string; fetchEnvNames?: string[]; env?: string; fetchError?: string };
+export type Once = { kind: Kind; fetchCommand?: string; fetchEnvNames?: string[]; env?: string; fetchError?: string; icon?: string; source?: string; item?: string };
 export type OnceGrant = { v: 1; ws: string; request: string; action: "fetch" | "typed"; mode: Mode; hosts: string[]; secret?: string; at: number; sig: Sig };
 /// `typed`: its secret is what the person types in on its card (nothing sealed: the app writes what was typed); with
 /// `oauth`, the token they sign in to that service for on the card (vault/oauth.ts) instead.

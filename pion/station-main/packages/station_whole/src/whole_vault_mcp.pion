@@ -3086,6 +3086,7 @@ pub fn handle_vault_mcp_tool(
     if fetch_env_names.length() > 0 {
       whole_store.vault_once_fetch_env.set(req_id, fetch_env)
     }
+    let once_disp = station_vault::describe_once_source(fetch_cmd)
     let once_fs : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str(kind))]
     if fetch_cmd.length() > 0 { once_fs.push(("fetchCommand", base_codec::json_str(fetch_cmd))) }
     if fetch_env_names.length() > 0 {
@@ -3097,6 +3098,9 @@ pub fn handle_vault_mcp_tool(
     }
     if env_name.length() > 0 { once_fs.push(("env", base_codec::json_str(env_name))) }
     if file_name.length() > 0 { once_fs.push(("filename", base_codec::json_str(file_name))) }
+    if once_disp.icon.length() > 0 { once_fs.push(("icon", base_codec::json_str(once_disp.icon))) }
+    if once_disp.source.length() > 0 { once_fs.push(("source", base_codec::json_str(once_disp.source))) }
+    if once_disp.item.length() > 0 { once_fs.push(("item", base_codec::json_str(once_disp.item))) }
     let once_j = base_codec::json_obj(once_fs)
     let req_fs : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(req_id)),
