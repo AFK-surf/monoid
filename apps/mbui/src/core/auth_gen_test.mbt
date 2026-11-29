@@ -510,3 +510,204 @@ test "auth_stale stream invalidation sends cancel before on_done synchronously r
   }
   assert_true(cancel2_idx >= 0 && reopen2_idx >= 0 && cancel2_idx < reopen2_idx, msg="cancel must be sent before synchronous reopen on stale progress")
 }
+
+///|
+test "native shell-tapped screen.view progress frames are accepted without wire conn/authGen while staying auth-gated" {
+  let (c, sent) = auth_client()
+  assert_true(
+    c.receive(
+      "{\"auth\":{\"conn\":10,\"global\":1,\"aggregate\":1,\"vaultGlobal\":1,\"scopes\":{\"wsA\":1},\"vaults\":{}}}",
+    ),
+  )
+  let got : Array[String] = []
+  let ended : Ref[String] = Ref("")
+  let id = c.stream(
+    "screen.view",
+    params={ "station": "wsA/st1", "screen": "desktop", "view": "v1" },
+    on_value=fn(v, _) { got.push(v.stringify()) },
+    on_done=fn(r) {
+      match r {
+        Ok(_) => ended.val = "ok"
+        Err(e) => ended.val = e.stringify()
+      }
+    },
+  )
+  // Core JS state frame carries conn + authGen.
+  assert_true(
+    c.receive(
+      "{\"id\":" + id.to_string() + ",\"value\":{\"state\":{\"phase\":\"connecting\"}},\"conn\":10,\"authGen\":1}",
+    ),
+  )
+  // Native client/shell ScreenTap emits config/frame/audioConfig/audio/cursor without conn/authGen.
+  assert_true(
+    c.receive(
+      "{\"id\":" + id.to_string() + ",\"value\":{\"config\":{\"codec\":\"h265\",\"width\":1920,\"height\":1080,\"region\":{\"x\":0.1,\"y\":0.2,\"w\":0.5,\"h\":0.5}}}}",
+    ),
+  )
+  assert_true(
+    c.receive(
+      "{\"id\":" + id.to_string() + ",\"value\":{\"frame\":{\"key\":true,\"ts\":100,\"n\":1}}}",
+    ),
+  )
+  assert_true(
+    c.receive(
+      "{\"id\":" + id.to_string() + ",\"value\":{\"audioConfig\":{\"codec\":\"pcm_s16le\",\"sampleRate\":48000,\"channels\":2}}}",
+    ),
+  )
+  assert_true(
+    c.receive(
+      "{\"id\":" + id.to_string() + ",\"value\":{\"audio\":{\"ts\":100,\"n\":2}}}",
+    ),
+  )
+  assert_true(
+    c.receive(
+      "{\"id\":" + id.to_string() + ",\"value\":{\"cursor\":{\"x\":0.5,\"y\":0.5,\"shape\":\"arrow\"}}}",
+    ),
+  )
+  assert_true(
+    c.receive("{\"id\":" + id.to_string() + ",\"value\":{\"cursor\":null}}"),
+  )
+  assert_eq(got.length(), 7, msg="all 5 tapped media/cursor progress kinds (including region config and null cursor) plus Core state must be delivered")
+  assert_eq(ended.val, "", msg="tapped frames on active screen.view must not trigger auth_stale")
+
+  // Non-tapped progress (e.g. state or clipboard) without conn/authGen must still be rejected as auth_stale.
+  let before_state_reject = sent.length()
+  assert_true(c.receive("{\"id\":" + id.to_string() + ",\"value\":{\"state\":{\"phase\":\"live\"}}}"))
+  assert_true(ended.val.contains("auth_stale"), msg="non-tapped state without conn/authGen must still fail auth_stale")
+  assert_true(sent.length() > before_state_reject, msg="rejected stream must send cancel")
+
+  // A tapped frame on a stream whose workspace is masked or after auth boundary must still be rejected.
+  let got2 : Array[String] = []
+  let ended2 : Ref[String] = Ref("")
+  let id2 = c.stream(
+    "screen.view",
+    params={ "station": "wsA/st1", "screen": "desktop", "view": "v2" },
+    on_value=fn(v, _) { got2.push(v.stringify()) },
+    on_done=fn(r) {
+      match r {
+        Ok(_) => ended2.val = "ok"
+        Err(e) => ended2.val = e.stringify()
+      }
+    },
+  )
+  // Partial wire identity (conn without authGen) on a config payload must NOT bypass strict validation.
+  assert_true(
+    c.receive(
+      "{\"id\":" + id2.to_string() + ",\"value\":{\"config\":{\"codec\":\"h264\",\"width\":640,\"height\":480}},\"conn\":10}",
+    ),
+  )
+  assert_eq(got2.length(), 0)
+  assert_true(ended2.val.contains("auth_stale"), msg="partial wire identity must fail strict check")
+
+  // Non-screen.view stream (terminal.view) with a config payload without conn/authGen must still fail auth_stale.
+  let term_ended : Ref[String] = Ref("")
+  let tid = c.stream(
+    "terminal.view",
+    params={ "station": "wsA/st1", "terminal": "t1", "view": "tv1" },
+    on_value=fn(_, _) {  },
+    on_done=fn(r) {
+      match r {
+        Ok(_) => term_ended.val = "ok"
+        Err(e) => term_ended.val = e.stringify()
+      }
+    },
+  )
+  assert_true(c.receive("{\"id\":" + tid.to_string() + ",\"value\":{\"config\":{\"codec\":\"h264\"}}}"))
+  assert_true(term_ended.val.contains("auth_stale"), msg="non-screen.view stream must never bypass wire conn/authGen")
+
+  // Masked workspace blocks tapped frames too.
+  let got3 : Array[String] = []
+  let ended3 : Ref[String] = Ref("")
+  let id3 = c.stream(
+    "screen.view",
+    params={ "station": "wsA/st1", "screen": "desktop", "view": "v3" },
+    on_value=fn(v, _) { got3.push(v.stringify()) },
+    on_done=fn(r) {
+      match r {
+        Ok(_) => ended3.val = "ok"
+        Err(e) => ended3.val = e.stringify()
+      }
+    },
+  )
+  let undo_ws = c.mask_scope(@core.AuthScope::Workspace("wsA"))
+  assert_true(ended3.val.contains("auth_stale"), msg="masking workspace immediately invalidates active screen.view")
+  assert_true(
+    c.receive(
+      "{\"id\":" + id3.to_string() + ",\"value\":{\"frame\":{\"key\":true,\"ts\":200,\"n\":3}}}",
+    ),
+  )
+  assert_eq(got3.length(), 0, msg="late tapped frames after mask must be dropped")
+  undo_ws()
+
+  // Workspace authGen bump invalidates active screen.view and drops late tapped frames.
+  let got4 : Array[String] = []
+  let ended4 : Ref[String] = Ref("")
+  let id4 = c.stream(
+    "screen.view",
+    params={ "station": "wsA/st1", "screen": "desktop", "view": "v4" },
+    on_value=fn(v, _) { got4.push(v.stringify()) },
+    on_done=fn(r) {
+      match r {
+        Ok(_) => ended4.val = "ok"
+        Err(e) => ended4.val = e.stringify()
+      }
+    },
+  )
+  assert_true(
+    c.receive("{\"auth\":{\"conn\":10,\"global\":2,\"workspace\":\"wsA\",\"authGen\":3}}"),
+  )
+  assert_true(ended4.val.contains("auth_stale"), msg="workspace authGen bump must invalidate active screen.view")
+  assert_true(
+    c.receive(
+      "{\"id\":" + id4.to_string() + ",\"value\":{\"config\":{\"codec\":\"h265\",\"width\":1920,\"height\":1080}}}",
+    ),
+  )
+  assert_eq(got4.length(), 0, msg="late tapped frame after workspace authGen bump must be dropped")
+
+  // Tapped frame arriving during awaiting_auth_sync (right after restarted()) must be rejected, never delivered.
+  c.restarted()
+  let got5 : Array[String] = []
+  let ended5 : Ref[String] = Ref("")
+  let id5 = c.stream(
+    "screen.view",
+    params={ "station": "wsA/st1", "screen": "desktop", "view": "v5" },
+    on_value=fn(v, _) { got5.push(v.stringify()) },
+    on_done=fn(r) {
+      match r {
+        Ok(_) => ended5.val = "ok"
+        Err(e) => ended5.val = e.stringify()
+      }
+    },
+  )
+  assert_true(
+    c.receive(
+      "{\"id\":" + id5.to_string() + ",\"value\":{\"frame\":{\"key\":true,\"ts\":300,\"n\":4}}}",
+    ),
+  )
+  assert_eq(got5.length(), 0, msg="tapped frame during awaiting_auth_sync must not be delivered")
+  assert_true(ended5.val.contains("auth_stale"), msg="stream opened during awaiting_auth_sync must fail auth_stale on tapped frame")
+
+  // Late tapped frame after normal stream completion must be ignored without delivering.
+  assert_true(c.receive("{\"auth\":{\"conn\":11,\"global\":3,\"vaultGlobal\":1,\"scopes\":{\"wsA\":4},\"vaults\":{}}}"))
+  let got6 : Array[String] = []
+  let ended6 : Ref[String] = Ref("")
+  let id6 = c.stream(
+    "screen.view",
+    params={ "station": "wsA/st1", "screen": "desktop", "view": "v6" },
+    on_value=fn(v, _) { got6.push(v.stringify()) },
+    on_done=fn(r) {
+      match r {
+        Ok(_) => ended6.val = "ok"
+        Err(e) => ended6.val = e.stringify()
+      }
+    },
+  )
+  assert_true(c.receive("{\"id\":" + id6.to_string() + ",\"ok\":null,\"conn\":11,\"authGen\":4}"))
+  assert_eq(ended6.val, "ok")
+  assert_true(
+    c.receive(
+      "{\"id\":" + id6.to_string() + ",\"value\":{\"cursor\":{\"x\":0.1,\"y\":0.2,\"shape\":\"arrow\"}}}",
+    ),
+  )
+  assert_eq(got6.length(), 0, msg="late tapped frame after stream completion must be dropped")
+}
