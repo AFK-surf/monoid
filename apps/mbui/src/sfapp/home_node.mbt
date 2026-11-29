@@ -4,9 +4,9 @@
 // own not looked at yet), not the list's: the chats come first on Home.
 
 ///|
-/// Shared normalized cold-start reveal progress (0 -> 1 on `@motion.snappy_damped`) for Home layers and the bottom bar:
-/// returns 0.0 while `first_page_waits`, runs once after a real waiting frame (`first_was_hidden`), and stays at 1.0
-/// with zero animation on synchronous first frames.
+/// Shared normalized cold-start reveal progress (0 -> 1 over `first_reveal_fade_ms` ease-out) for Home layers and the
+/// bottom bar: returns 0.0 while `first_page_waits`, runs once after a real waiting frame (`first_was_hidden`), and
+/// stays at 1.0 with zero animation on synchronous first frames.
 fn first_reveal_progress_node(v : @view.View) -> () -> Double {
   let way = @motion.NodeWay::new(if @signals.untracked(fn() { @sfbase.first_page_waits.get() }) { 0.0 } else { 1.0 })
   let ran = Ref(false)
@@ -17,7 +17,7 @@ fn first_reveal_progress_node(v : @view.View) -> () -> Double {
         way.put(0.0)
       } else if first_was_hidden.untracked() && !ran.val {
         ran.val = true
-        way.go_from(v, 0.03, 1.0, @motion.snappy_damped)
+        way.go_from(v, 0.03, 1.0, @motion.tween(first_reveal_fade_ms, ease=Out))
       } else {
         way.put(1.0)
       }
@@ -126,8 +126,8 @@ fn home_node(
   // (a search the app starts with open: sfpages' search.mbt)
   @sfpages.search_start_now()
   // (while the app's first page waits for what it shows: drawn at none, the splash in its place, as the old views are;
-  // once revealed after waiting at least one frame, coordinates a critically damped entrance: list rises 16pt on an
-  // integer-sharp scale while the top liquid-glass bar glides down 12pt into place)
+  // once revealed after waiting at least one frame, coordinates a crisp entrance: top liquid-glass bar glides down 12pt
+  // and bottom floating bar rises 24pt to frame the chat list while list rows stay at resting hit coordinates)
   let home_reveal = first_reveal_progress_node(v)
   v
   .grow(Is(1.0))
@@ -139,10 +139,7 @@ fn home_node(
   // view, hosted)
   let away = @sfpages.search_away_node(v)
   v.box(fn(lists) {
-    lists
-    .over(Is(true))
-    .offset(By(fn() { (0.0, 16.0 * (1.0 - home_reveal())) }))
-    |> ignore
+    lists.over(Is(true)) |> ignore
     if serial != 0 {
       tab_body_comes_in(lists, serial)
     }
@@ -541,8 +538,8 @@ let home_bell_dot_at : Double = 5.0
 let home_ws_dot_x : Double = 6.0
 
 ///|
-/// Conservative settle bound (ms) for cold-start Home & bottom bar entrance choreography (`@motion.snappy_damped`).
-pub let first_reveal_fade_ms : Double = 480.0
+/// Ease-out duration (ms) for cold-start Home & bottom bar entrance choreography.
+pub let first_reveal_fade_ms : Double = 280.0
 
 ///|
 /// Cold-start grace period (ms) after first reveal before Home's top bar shows routine catch-up syncing.

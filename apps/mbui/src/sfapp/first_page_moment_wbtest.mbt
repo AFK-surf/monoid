@@ -773,7 +773,7 @@ test "D5: cold-start entrance choreography (splash mark clears before Home rises
   let end_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
   let end_ws = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "星火工作室" }).unwrap()
   assert_eq(end_row.alpha, 1.0, msg="first reveal must reach 1.0 after first_reveal_fade_ms")
-  assert_true(mid_row.y > end_row.y, msg="chat list must rise upward into place (mid=\{mid_row.y}, end=\{end_row.y})")
+  assert_eq(mid_row.y, end_row.y, msg="chat list rows must stay at resting hit coordinates (mid=\{mid_row.y}, end=\{end_row.y})")
   assert_true(mid_ws.y < end_ws.y, msg="top bar must glide downward into place (mid=\{mid_ws.y}, end=\{end_ws.y})")
 
   // 3) Skeleton wait (past first_page_ms) -> real days arrive -> pure alpha fade with zero vertical displacement

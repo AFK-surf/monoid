@@ -73,12 +73,6 @@ let pace_splits_known : Map[String, Array[Int]] = {
   "wide-resize": [7],
   // 1: sub {"query":…,"scope":…,"topic":"search"} | strict call notify.permission {"state":"unknown"}
   "wide-switcher": [7],
-  // 2: sub {"mine":false,"scope":…,"topic":"connects"} / unsub {"topic":"lock",…} | strict sub {"topic":"chatRow",…}
-  // (home_cold_opens no longer blocks Home's first reveal on longJobs, so cold start reveals earlier on these pre-D2
-  // traces and shifts the 7 fps (142.86 ms) frame grid relative to the recorded chat tap; 60 fps strict and 120 fps
-  // pace both pass identically)
-  "close-option": [7],
-  "draft-restart": [7],
 }
 
 ///|
