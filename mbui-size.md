@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [88d2d04c4](https://github.com/AFK-surf/monoid/commit/88d2d04c468dea590cb5316f17cdcbf0b00bb7fa) feat(station-pion): add device-side lock/ways/stat | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.79 | 125.71 |
 | [73caf9d6f](https://github.com/AFK-surf/monoid/commit/73caf9d6f37b005b0d34d834a79abcbb3f91b1fa) fix(mbui): morph expanded bottom-bar menu corner r | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.79 | 125.71 |
 | [4a83c9425](https://github.com/AFK-surf/monoid/commit/4a83c942589455c933dd3e873a751579ae8fa75d) feat(pion/station): P0-G3 chat_post/chat_state pro | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 | [ba76f68f6](https://github.com/AFK-surf/monoid/commit/ba76f68f63db24177e129dcc4fce658adf65b027) Use copy-on-write cloning in mbc, worktree checkou | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [31e3ab6e8](https://github.com/AFK-surf/monoid/commit/31e3ab6e87246c0e9537abf173ff4445451467a1) feat(rescue): live-binary chaos E2E tests and R3 f | 2.76 | 3.74 | 15.54 | 38.66 | 59.94 | 33.89 | 69.39 | 104.92 | 127.66 |
 | [07452cd95](https://github.com/AFK-surf/monoid/commit/07452cd95592ebe6afd3c8d181b9e3af61ea3c5e) perf(ui): eliminate Windows paint glyphs lockstep  | 2.76 | 3.74 | 15.54 | 38.66 | 59.94 | 33.89 | 69.39 | 104.92 | 127.66 |
 | [3e484d1d4](https://github.com/AFK-surf/monoid/commit/3e484d1d45ee09e9ec68d014dd9a51c4ef60742a) feat(rescue): independent OS services, slow rescue | 2.76 | 3.74 | 15.53 | 38.66 | 59.94 | 33.9 | 69.39 | 104.96 | 136.79 |
-| [e268da1be](https://github.com/AFK-surf/monoid/commit/e268da1bef087ab7553197a270fa67d8fbb28643) fix(mbui): allow shell-tapped screen.view frames t | 2.76 | 3.74 | 15.53 | 38.66 | 59.94 | 33.9 | 69.39 | 105.51 | 129.69 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [88d2d04c4](https://github.com/AFK-surf/monoid/commit/88d2d04c468dea590cb5316f17cdcbf0b00bb7fa) feat(station-pion): add device-side lock/ways/stat | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.75 |
 | [73caf9d6f](https://github.com/AFK-surf/monoid/commit/73caf9d6f37b005b0d34d834a79abcbb3f91b1fa) fix(mbui): morph expanded bottom-bar menu corner r | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.95 |
 | [4a83c9425](https://github.com/AFK-surf/monoid/commit/4a83c942589455c933dd3e873a751579ae8fa75d) feat(pion/station): P0-G3 chat_post/chat_state pro | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.75 |
 | [ba76f68f6](https://github.com/AFK-surf/monoid/commit/ba76f68f63db24177e129dcc4fce658adf65b027) Use copy-on-write cloning in mbc, worktree checkou | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 59.02 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [31e3ab6e8](https://github.com/AFK-surf/monoid/commit/31e3ab6e87246c0e9537abf173ff4445451467a1) feat(rescue): live-binary chaos E2E tests and R3 f | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.95 |
 | [07452cd95](https://github.com/AFK-surf/monoid/commit/07452cd95592ebe6afd3c8d181b9e3af61ea3c5e) perf(ui): eliminate Windows paint glyphs lockstep  | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.84 |
 | [3e484d1d4](https://github.com/AFK-surf/monoid/commit/3e484d1d45ee09e9ec68d014dd9a51c4ef60742a) feat(rescue): independent OS services, slow rescue | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.8 |
-| [e268da1be](https://github.com/AFK-surf/monoid/commit/e268da1bef087ab7553197a270fa67d8fbb28643) fix(mbui): allow shell-tapped screen.view frames t | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.98 |
