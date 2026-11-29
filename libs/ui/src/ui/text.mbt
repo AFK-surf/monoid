@@ -48,6 +48,12 @@ struct Shaped {
   has_cjk : Bool
   // Only populated for contextual glyph placement. Carets use the advance.
   shift : Array[Double]
+  // where its Chinese or Japanese words are spaced (words_spaced_in): how much of each cluster's advance is room after
+  // its ink that a line ending right after it leaves out (an eighth of an em before a Latin letter, a closing mark's
+  // empty half: CSS Text 4's allow-end), and how much is room before its ink that a wrapped line starting with it
+  // leaves out (an opening mark's empty half: space-first); empty, or shorter than the clusters: none
+  trail : Array[Double]
+  lead : Array[Double]
   // Most recently used first.
   lays : Array[KeptTextLay]
   // the last frame it was asked for in (shapes_thin)
@@ -57,6 +63,31 @@ struct Shaped {
 ///|
 fn Shaped::shift_at(self : Shaped, c : Int) -> Double {
   if c < self.shift.length() { self.shift[c] } else { 0.0 }
+}
+
+///|
+fn Shaped::trail_at(self : Shaped, c : Int) -> Double {
+  sparse_at(self.trail, c)
+}
+
+///|
+fn Shaped::lead_at(self : Shaped, c : Int) -> Double {
+  sparse_at(self.lead, c)
+}
+
+///|
+/// What a sparse per-cluster array (empty, or ending early, where the rest are 0) holds for cluster `c`.
+fn sparse_at(a : Array[Double], c : Int) -> Double {
+  if c < a.length() { a[c] } else { 0.0 }
+}
+
+///|
+/// Cluster `c` of a sparse per-cluster array (sparse_at) set to `v`.
+fn sparse_put(a : Array[Double], c : Int, v : Double) -> Unit {
+  while a.length() <= c {
+    a.push(0.0)
+  }
+  a[c] = v
 }
 
 ///|
@@ -81,12 +112,21 @@ pub struct TextLayout {
   line_h : Double
   // each cluster's bidi level on its line (empty: all left to right)
   lv : Array[Int]
+  // how much of each cluster's advance its line leaves out before its ink (Shaped's lead: an opening mark starting a
+  // wrapped line), its cell that much narrower and its glyph drawn that much further left (sparse_at; empty: none)
+  lead : Array[Double]
 }
 
 ///|
 /// The glyph pen can start before its occupied cell when the shaper closes a punctuation gap.
 fn TextLayout::pen_x(self : TextLayout, c : Int) -> Double {
-  self.xs[c] + self.shaped.pad + self.shaped.shift_at(c)
+  self.xs[c] + self.shaped.pad + self.shaped.shift_at(c) - sparse_at(self.lead, c)
+}
+
+///|
+/// The width cluster `c` takes on its line: its advance, less what its line leaves out before it.
+fn TextLayout::adv_at(self : TextLayout, c : Int) -> Double {
+  self.shaped.adv[c] - sparse_at(self.lead, c)
 }
 
 ///|
@@ -1206,9 +1246,12 @@ fn spaced_mark_open_after(c : Int, m : Int, stop_style? : Int = 0, stop_weight? 
 /// full-width mark a whole em wide before another a half em narrower where its ink ends before the other's begins (a
 /// closing bracket's empty second half, a clause's mark's where the face draws it in its first half (spaced_stop_left);
 /// an opening bracket's before another opening one's empty first half), as chws sets them: never an opening one before
-/// a closing one ("（）"). A mark a host set closer already (Windows' punct_solid) is no longer an em: left as it is.
+/// a closing one ("（）"); and a closing bracket a whole em wide before an ASCII stop (，. : ; ! ?) its empty half
+/// narrower (），). A mark a host set closer already (Windows' punct_solid) is no longer an em: left as it is.
 /// The text is not changed (what is copied is what was written) and a caret goes by the advances. Not in the code
-/// face, whose columns are a grid.
+/// face, whose columns are a grid. What a line's edge leaves out of each cluster is said in `trail` and `lead`
+/// (Shaped's, sparse_put): the eighth of an em put after a cluster, and a mark's empty half after its ink (a closing
+/// mark's, a clause's where its second half is empty) or before it (an opening mark's) that nothing set closer.
 fn words_spaced_in(
   text : String,
   size : Double,
@@ -1216,12 +1259,15 @@ fn words_spaced_in(
   k : Int,
   space_words : Bool,
   shift? : Array[Double] = [],
+  trail? : Array[Double] = [],
+  lead? : Array[Double] = [],
   cjk_em? : Double = size,
   stop_style? : Int = 0,
   stop_weight? : Int = 400,
 ) -> Unit {
   let gap = size * 0.125
   let tol = cjk_em * 0.05
+  let half = cjk_em / 2.0
   let mut original_next = if k > 0 { out[2] } else { 0.0 }
   for j in 0..<(k - 1) {
     let original = original_next
@@ -1236,10 +1282,18 @@ fn words_spaced_in(
     if spaced_pair(ca, cb) {
       if space_words {
         out[j * 4 + 2] = out[j * 4 + 2] + gap
+        sparse_put(trail, j, gap)
       }
       continue
     }
     let ma = spaced_mark(ca)
+    if ma == 1 && spaced_ascii_stop(cb) {
+      // (a closing bracket before an ASCII stop: its empty half closed up, the stop's own room after it enough)
+      if (original - cjk_em).abs() <= tol {
+        out[j * 4 + 2] = out[j * 4 + 2] - half
+      }
+      continue
+    }
     let mb = spaced_mark(cb)
     // (an opening bracket before another opening one: the other's empty first half; a closing mark before any: its
     // own empty second half, where it has one)
@@ -1264,6 +1318,27 @@ fn words_spaced_in(
       }
     }
   }
+  // (a mark still a whole em wide: the room a line's end or a wrapped line's start leaves out of it)
+  for j in 0..<k {
+    let a = out[j * 4].to_int()
+    if a >= text.length() || (out[j * 4 + 2] - cjk_em).abs() > tol {
+      continue
+    }
+    let c = text.at(a).to_int()
+    let m = spaced_mark(c)
+    if m == 2 {
+      sparse_put(lead, j, half)
+    } else if m != 0 && spaced_mark_open_after(c, m, stop_style~, stop_weight~) {
+      sparse_put(trail, j, half)
+    }
+  }
+}
+
+///|
+/// Whether `c` is an ASCII mark that ends a clause or a sentence (, . : ; ! ?): after a full-width closing bracket, the
+/// bracket's empty half closed up before it.
+fn spaced_ascii_stop(c : Int) -> Bool {
+  c == 0x2C || c == 0x2E || c == 0x3A || c == 0x3B || c == 0x21 || c == 0x3F
 }
 
 ///|
@@ -1634,7 +1709,9 @@ fn shape(
         }
       }
       let shift = []
-      if m > 1 &&
+      let trail = []
+      let lead = []
+      if m > 0 &&
         (style & @hostapi.style_mono) == 0 &&
         @hostapi.face_of_style(style) != @hostapi.face_code &&
         spaced_now() != @hostapi.words_spaced_none {
@@ -1647,6 +1724,8 @@ fn shape(
           m,
           mode == @hostapi.words_spaced_here && cjk_autospace_on.val,
           shift~,
+          trail~,
+          lead~,
           cjk_em=if use_cjk_metrics { cjk_size } else { size },
           stop_style=if use_cjk_metrics { cjk_style } else { 0 },
           stop_weight=if use_cjk_metrics { cjk_weight } else { 400 },
@@ -1662,6 +1741,7 @@ fn shape(
               if a < text.length() && b < text.length() {
                 if spaced_pair(text.at(a).to_int(), text.at(b).to_int()) {
                   out[(idx - 1) * 4 + 2] = out[(idx - 1) * 4 + 2] + gap
+                  sparse_put(trail, idx - 1, gap)
                 }
               }
             }
@@ -1741,6 +1821,13 @@ fn shape(
           if !shift.is_empty() {
             shift[starts.length()] = shift[i]
           }
+          // (what a line's edge leaves out of the whole cluster: of its last piece after it, its first before it)
+          if starts.length() < trail.length() {
+            trail[starts.length()] = sparse_at(trail, j - 1)
+          }
+          if starts.length() < lead.length() {
+            lead[starts.length()] = sparse_at(lead, i)
+          }
           let k0 = out[i * 4 + 3].to_int()
           if j - i >= 2 {
             let end = out[(j - 1) * 4].to_int() + out[(j - 1) * 4 + 1].to_int()
@@ -1776,6 +1863,12 @@ fn shape(
         }
         if !shift.is_empty() {
           shift.truncate(starts.length())
+        }
+        if trail.length() > starts.length() {
+          trail.truncate(starts.length())
+        }
+        if lead.length() > starts.length() {
+          lead.truncate(starts.length())
         }
       }
       // ligatures: a cluster the shaper drew as part of the one before it (-2 from the host) has that one's piece
@@ -1863,6 +1956,8 @@ fn shape(
         pad: spacing / 2.0,
         has_cjk,
         shift,
+        trail,
+        lead,
         lays: [],
         used: text_cache.frame,
       }
@@ -2692,6 +2787,8 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   let mut simple = true
   let mut has_cjk = false
   let shift = []
+  let trail = []
+  let lead = []
   for p in pieces {
     let (a, b, w, st) = p
     let s = shape(text.unsafe_substring(start=a, end=b), size, w, style=st)
@@ -2705,6 +2802,16 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
         shift.push(0.0)
       }
       shift.append(s.shift)
+    }
+    for k, v in s.trail {
+      if v != 0.0 {
+        sparse_put(trail, starts.length() + k, v)
+      }
+    }
+    for k, v in s.lead {
+      if v != 0.0 {
+        sparse_put(lead, starts.length() + k, v)
+      }
     }
     for k in 0..<s.starts.length() {
       starts.push(s.starts[k] + a)
@@ -2727,6 +2834,8 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
     pad: 0.0,
     has_cjk,
     shift,
+    trail,
+    lead,
     lays: [],
     used: text_cache.frame,
   }
@@ -2745,7 +2854,12 @@ fn Shaped::hard_end(self : Shaped, i : Int) -> Bool {
 }
 
 ///|
-/// Both measurement and balancing use the same break decisions. A width probe only counts lines.
+/// Both measurement and balancing use the same break decisions. A width probe only counts lines. `output`: where each
+/// cluster is (xs), its line (line_of), what its line leaves out before it (TextLayout's lead, sparse_put), and each
+/// line told as it ends (its first cluster, past its last, whether it wraps into the next).
+/// A cluster fits on its line where it would without the room a line's end leaves out of it (Shaped's trail: CSS Text
+/// 4's allow-end); a wrapped line starting with an opening mark leaves out its empty first half (space-first); a line
+/// with nowhere UAX #14 lets it break is cut where @text.emergency_break_at says.
 fn count_text_lines(
   s : Shaped,
   text : String,
@@ -2753,7 +2867,7 @@ fn count_text_lines(
   indent : Double,
   set : Array[WordsSet],
   wrap? : Bool = true,
-  output? : (Array[Double], Array[Int], (Int, Int) -> Unit)? = None,
+  output? : (Array[Double], Array[Int], Array[Double], (Int, Int, Bool) -> Unit)? = None,
 ) -> Int {
   let n = s.starts.length()
   let mut lines = 0
@@ -2763,13 +2877,15 @@ fn count_text_lines(
   let mut i = 0
   let mut x = indent
   let mut last_break = -1
+  // (whether the line being set goes on from the one before it, wrapped)
+  let mut wrapped = false
   while i < n {
     let c = s.cu[i]
     if s.hard_end(i) {
-      if output is Some((xs, line_of, finish)) {
+      if output is Some((xs, line_of, _, finish)) {
         xs[i] = x
         line_of[i] = lines
-        finish(ls, i + 1)
+        finish(ls, i + 1, false)
       }
       lines = lines + 1
       ls = i + 1
@@ -2777,6 +2893,7 @@ fn count_text_lines(
       x = 0.0
       hang = 0.0
       last_break = -1
+      wrapped = false
       continue
     }
     if !set.is_empty() {
@@ -2792,7 +2909,7 @@ fn count_text_lines(
       last_break = i
     }
     let a = s.adv[i]
-    if wrap && x + a > max_w + 0.01 && i > ls && c != 32 {
+    if wrap && x + a - s.trail_at(i) > max_w + 0.01 && i > ls && c != 32 {
       if s.brk.is_empty() {
         let brk = s.breaks(text)
         let mut j = i
@@ -2804,9 +2921,13 @@ fn count_text_lines(
           j = j - 1
         }
       }
-      let brk_at = if last_break > ls { last_break } else { i }
-      if output is Some((_, _, finish)) {
-        finish(ls, brk_at)
+      let brk_at = if last_break > ls {
+        last_break
+      } else {
+        @text.emergency_break_at(text, s.starts, ls, i)
+      }
+      if output is Some((_, _, _, finish)) {
+        finish(ls, brk_at, true)
       }
       lines = lines + 1
       ls = brk_at
@@ -2816,18 +2937,24 @@ fn count_text_lines(
       }
       x = hang
       last_break = -1
+      wrapped = true
       continue
     }
-    if output is Some((xs, line_of, _)) {
+    // (an opening mark starting a wrapped line: its empty first half left out, its ink from the line's start)
+    let lead = if wrapped && i == ls && hang == 0.0 && s.bidi is None { s.lead_at(i) } else { 0.0 }
+    if output is Some((xs, line_of, leads, _)) {
       xs[i] = x
       line_of[i] = lines
+      if lead != 0.0 {
+        sparse_put(leads, i, lead)
+      }
     }
-    x = x + a
+    x = x + a - lead
     i = i + 1
   }
   if ls < n || lines == 0 || (n > 0 && s.hard_end(n - 1)) {
-    if output is Some((_, _, finish)) {
-      finish(ls, n)
+    if output is Some((_, _, _, finish)) {
+      finish(ls, n, false)
     }
     lines = lines + 1
   }
@@ -2892,8 +3019,9 @@ fn layout_text(
   let line_start = []
   let line_end = []
   let line_w = []
+  let leads = []
   let mut w_max = 0.0
-  fn finish(start : Int, end : Int) {
+  fn finish(start : Int, end : Int, wraps : Bool) {
     // width without trailing spaces, but for the words whole on one line: their spaces at the end are theirs, as
     // Android measures a line that needs no breaking (BoringLayout: "当前延迟 " then its figure, a space between)
     let whole = n > 0 && start == 0 && end == n && !is_nl(s.cu[n - 1])
@@ -2901,7 +3029,18 @@ fn layout_text(
     while e > start && ((s.cu[e - 1] == 32 && !whole) || is_nl(s.cu[e - 1])) {
       e = e - 1
     }
-    let lw = if e > start { xs[e - 1] + s.adv[e - 1] } else { 0.0 }
+    // (and without the room its end leaves out of its last cluster where it wraps, or where it fits only so)
+    let lw = if e > start {
+      let full = xs[e - 1] + s.adv[e - 1] - sparse_at(leads, e - 1)
+      let t = s.trail_at(e - 1)
+      if t != 0.0 && wrap && (wraps || full > max_w + 0.01) {
+        full - t
+      } else {
+        full
+      }
+    } else {
+      0.0
+    }
     line_start.push(start)
     line_end.push(end)
     line_w.push(lw)
@@ -2910,7 +3049,7 @@ fn layout_text(
     }
   }
 
-  let lines = count_text_lines(s, text, max_w, indent, set, wrap~, output=Some((xs, line_of, finish)))
+  let lines = count_text_lines(s, text, max_w, indent, set, wrap~, output=Some((xs, line_of, leads, finish)))
   let (_, _, own_h) = font_metrics(size, weight)
   let has_cjk_comp = effective_cjk(style, cjk_override) is Some(_)
   let cjk = s.has_cjk
@@ -2969,6 +3108,7 @@ fn layout_text(
     ascent,
     line_h,
     lv,
+    lead: leads,
   }
   // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, glyphs_ahead)
   let complete = laid_ahead(s.keys, fn(c) { tl.pen_x(c) })
@@ -3008,7 +3148,7 @@ fn TextLayout::caret(self : TextLayout, off : Int) -> (Double, Int) {
     if s.hard_end(last) {
       return (0.0, self.line_start.length() - 1)
     }
-    (caret_after(self.xs, s.adv, self.lv, last), self.line_of[last])
+    (caret_after(self.xs, s.adv, self.lv, last) - sparse_at(self.lead, last), self.line_of[last])
   } else {
     (caret_before(self.xs, s.adv, self.lv, c), self.line_of[c])
   }
@@ -3032,7 +3172,7 @@ fn TextLayout::offset_at(self : TextLayout, x : Double, y : Double) -> Int {
     if is_nl(s.cu[c]) {
       return s.starts[c]
     }
-    if x < self.xs[c] + s.adv[c] / 2.0 {
+    if x < self.xs[c] + self.adv_at(c) / 2.0 {
       return s.starts[c]
     }
   }
@@ -3065,7 +3205,8 @@ fn TextLayout::caret_side(self : TextLayout, off : Int, up : Bool) -> (Double, I
   let l = if up { self.wrapped_into(off) } else { -1 }
   if l > 0 {
     let s = self.shaped
-    return (caret_after(self.xs, s.adv, self.lv, self.line_end[l - 1] - 1), l - 1)
+    let c = self.line_end[l - 1] - 1
+    return (caret_after(self.xs, s.adv, self.lv, c) - sparse_at(self.lead, c), l - 1)
   }
   self.caret(off)
 }
@@ -3096,6 +3237,30 @@ fn TextLayout::line_end_at(self : TextLayout, off : Int, up : Bool, d : Int) -> 
   } else {
     (b, true)
   }
+}
+
+///|
+/// The offset of the character a finger at `x` on line `line` is over, to pick the word it is in (EditorState::pick_word),
+/// or -1: right to left in it, the cluster under the finger whichever way it reads (the caret's place nearest it is
+/// past it on its far half, the word after it), else the nearest caret's place short of the text's end (`len`); left to
+/// right, the first cluster whose cell on its line ends past the finger.
+fn TextLayout::picked_at(self : TextLayout, x : Double, line : Int, len : Int) -> Int {
+  let s = self.shaped
+  if self.lv.length() > 0 {
+    for c in self.line_start[line]..<self.line_end[line] {
+      if !is_nl(s.cu[c]) && x >= self.xs[c] && x < self.xs[c] + s.adv[c] {
+        return s.starts[c]
+      }
+    }
+    let off = self.offset_at(x, (line.to_double() + 0.5) * self.line_h)
+    return if off < len { off } else { -1 }
+  }
+  for c in self.line_start[line]..<self.line_end[line] {
+    if !is_nl(s.cu[c]) && x <= self.xs[c] + self.adv_at(c) {
+      return s.starts[c]
+    }
+  }
+  -1
 }
 
 ///|

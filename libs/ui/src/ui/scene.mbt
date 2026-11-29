@@ -1347,7 +1347,7 @@ fn Ctx::emit_text(
     let line = tl.line_of[c]
     let top = oy + line.to_double() * tl.line_h
     // (its own look, where what holds it says one: numbered whether or not it shows, Ctx::glyphs_by)
-    let own = glyph_next(ox + tl.xs[c], top, tl.line_h, line, tl.xs[c] + tl.shaped.adv[c] / 2.0)
+    let own = glyph_next(ox + tl.xs[c], top, tl.line_h, line, tl.xs[c] + tl.adv_at(c) / 2.0)
     match own {
       Some(l) if l.alpha <= 0.002 => continue
       _ => ()
