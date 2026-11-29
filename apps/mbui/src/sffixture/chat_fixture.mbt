@@ -2382,7 +2382,7 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
       if passwords {
         let pm = f.mode.unsafe_substring(start="chat-passwords-".length(), end=f.mode.length())
         let is_stripe = pm == "nomatch" || pm == "resynced" || pm == "denied"
-        let is_npm = pm == "1password" || pm == "op-before" || pm == "op-candidates" || pm == "autofill" || pm == "typed" || pm == "disconnected"
+        let is_npm = pm == "1password" || pm == "typed" || pm == "disconnected"
         let host = if is_stripe {
           "api.stripe.com"
         } else if is_npm {
@@ -2444,15 +2444,6 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
               "name": Json::string("NPM Publish Token"),
               "kind": Json::string("token"),
             })
-          }
-          "op-before" => {
-            pw_ask["answer"] = Json::string("op_ready")
-          }
-          "op-candidates" => {
-            pw_ask["answer"] = Json::string("op_candidates")
-          }
-          "autofill" => {
-            pw_ask["answer"] = Json::string("autofill")
           }
           "typed" => {
             pw_ask["answer"] = Json::string("typed")

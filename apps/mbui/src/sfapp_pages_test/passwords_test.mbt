@@ -28,7 +28,7 @@ test "external password card: 1Password runs zero op calls before press, lists a
   assert_true(t.find("这次手动填入") is Some(_))
   assert_true(t.find("从密码管理器填入") is None)
 
-  // Press `用 1Password 查找` -> runs `op item list`, matches candidates, shows vault & picker
+  // Press `用 1Password 查找` -> runs `op item list`, matches candidates in 匹配条目 slot (before 方式/命令)
   t.tap_text("用 1Password 查找")
   t.draw()
   t.draw()
@@ -37,8 +37,15 @@ test "external password card: 1Password runs zero op calls before press, lists a
   assert_eq(op_calls[0], ["item", "list", "--format", "json"])
   assert_true(t.find("NPM Publish Token") is Some(_))
   assert_true(t.find("Work") is Some(_))
-  assert_true(t.find("1Password 条目") is Some(_))
   assert_true(t.find("允许（来自 1Password）") is Some(_))
+  // Verify row order: 请求条目 < 匹配条目 < 方式 < 命令
+  let (_, y_req, _, _) = t.rect_of("请求条目：").unwrap()
+  let (_, y_match, _, _) = t.rect_of("匹配条目：").unwrap()
+  let (_, y_mode, _, _) = t.rect_of("方式：").unwrap()
+  let (_, y_cmd, _, _) = t.rect_of("命令：").unwrap()
+  assert_true(y_req < y_match)
+  assert_true(y_match < y_mode)
+  assert_true(y_mode < y_cmd)
 
   // Approve from 1Password -> runs `op item get` -> calls `password.approve` with provider=1password
   t.tap_text("允许（来自 1Password）")
@@ -99,6 +106,10 @@ test "external password card: disconnected card opens one-time typed fill and ca
   t.tap_text("这次手动填入")
   t.draw()
   assert_true(t.find("凭据值（支持粘贴）") is Some(_))
+  // Disabled while the needed field is empty: tapping must not call password.approve
+  t.tap_text("允许（不保存）")
+  t.draw()
+  assert_eq(named(calls, "password.approve").length(), 0)
   let (x, y) = t.find_last("凭据值（支持粘贴）").unwrap()
   t.tap(x, y + 28.0)
   t.type_text("npm_typed_once_42")

@@ -109,12 +109,18 @@ fn pw_labelled_runs(label : String, value : String, emphasis~ : Bool = false, wa
   let t = @sf.theme()
   let val_color = if warn { t.p.warn_ink } else { t.p.text }
   let val_weight = if emphasis { 600 } else { 400 }
-  [@ui.span(label + "：", color=t.p.muted), @ui.span(value, weight=val_weight, color=val_color)]
+  [@ui.span(label, color=t.p.muted), @ui.span(value, weight=val_weight, color=val_color)]
 }
 
 ///|
-/// Render the body details of an external password request (same 5 labelled rows in every state).
-pub fn password_ask_details_node(v : @view.View, ask : () -> PasswordAsked) -> Unit {
+/// Render the body details of an external password request (same 5 labelled rows in every state:
+/// 请求条目 → 匹配条目 → 方式 → 允许主机 → 命令).
+pub fn password_ask_details_node(
+  v : @view.View,
+  ask : () -> PasswordAsked,
+  op_matched? : ((@view.View) -> Unit)? = None,
+  has_op_matched? : () -> Bool = fn() { false },
+) -> Unit {
   v.box(fn(b) {
     @sf.style_node(b, fn() { pw_card_body })
     // Fixed short title
@@ -132,8 +138,16 @@ pub fn password_ask_details_node(v : @view.View, ask : () -> PasswordAsked) -> U
       )
       |> ignore
     })
-    // 2. Matched item with its source (Bitwarden / 1Password)
-    b.show(fn() { ask().matched_item_name != "" }, fn(s) {
+    // 2. Matched item with its source (Bitwarden / on-demand 1Password candidates)
+    match op_matched {
+      Some(render_op) =>
+        b.show(has_op_matched, fn(s) {
+          @sf.style_node(s, fn() { pw_detail_row })
+          render_op(s)
+        })
+      None => ()
+    }
+    b.show(fn() { !has_op_matched() && ask().matched_item_name != "" }, fn(s) {
       vault_runs_node(
         s,
         fn() {
@@ -169,7 +183,7 @@ pub fn password_ask_details_node(v : @view.View, ask : () -> PasswordAsked) -> U
     // 5. Command (monospaced, wrapped, never ellipsised)
     b.show(fn() { ask().command != "" }, fn(s) {
       @sf.style_node(s, fn() { pw_detail_row })
-      @sf.words_node(s, fn() { tr("web-pages.passwords.card.labelCommand") + "：" }, fn() { pw_detail_muted }) |> ignore
+      @sf.words_node(s, fn() { tr("web-pages.passwords.card.labelCommand") }, fn() { pw_detail_muted }) |> ignore
       vault_runs_node(s, fn() { [@ui.span(ask().command, mono=true)] }, pw_command_style) |> ignore
     })
   })
@@ -189,6 +203,8 @@ pub fn password_card_node(
   let typed_user_field = @ui.Field::new()
   let typed_pass_field = @ui.Field::new()
   let typed_ssh_field = @ui.Field::new()
+  let typed_ver = @signals.signal(0)
+  let bump_typed = fn(_ : String) { typed_ver.set(typed_ver.untracked() + 1) }
 
   let same_s = fn(a : String, b : String) { a == b }
   // On-demand 1Password `op item list` -> candidate selection -> `op item get` state
@@ -222,6 +238,19 @@ pub fn password_card_node(
     typed_user_field.set("")
     typed_pass_field.set("")
     typed_ssh_field.set("")
+    typed_ver.set(typed_ver.untracked() + 1)
+  }
+
+  let typed_empty = fn() {
+    let _ = typed_ver.get()
+    let a = ask()
+    if a.kind == "ssh_key" || a.mode == "ssh" {
+      typed_ssh_field.text().trim(chars=" \t\n\r").is_empty()
+    } else if a.kind == "login" {
+      typed_pass_field.text().trim(chars=" \t\n\r").is_empty()
+    } else {
+      typed_value_field.text().trim(chars=" \t\n\r").is_empty()
+    }
   }
 
   let stop_autofill = fn() {
@@ -296,29 +325,12 @@ pub fn password_card_node(
     }
   }
 
-  let can_op = fn() { @hostapi.passwords() || ask().answer == "op_ready" }
+  let can_op = fn() { @hostapi.passwords() }
   let can_autofill = fn() {
-    (!@hostapi.passwords() && @hostapi.autofill() && op_target_host(ask().uri, ask().hosts) != "") ||
-    ask().answer == "autofill"
+    !@hostapi.passwords() && @hostapi.autofill() && op_target_host(ask().uri, ask().hosts) != ""
   }
 
   @sf.ask_card_node(v, fn(c) {
-    // 0. Fixture preview for multi-candidate 1Password state (`chat-passwords-op-candidates`)
-    c.reacts(
-      fn() { ask().answer == "op_candidates" },
-      fn(is_fixture_candidates) {
-        if is_fixture_candidates && op_step.untracked() == "" {
-          op_candidates_ref.val = [
-            { id: "op-item-9", title: "NPM Publish Token", vault: "Work", category: "API_CREDENTIAL" },
-            { id: "op-item-10", title: "NPM Staging Token", vault: "Infra", category: "API_CREDENTIAL" },
-          ]
-          op_candidates_ver.set(op_candidates_ver.untracked() + 1)
-          op_picked_id.set("op-item-9")
-          op_step.set("candidates")
-        }
-      },
-    )
-
     // 1. Watch on-demand `op item list` completion
     c.reacts(
       fn() {
@@ -446,6 +458,7 @@ pub fn password_card_node(
           } else {
             typed_value_field.set(password)
           }
+          typed_ver.set(typed_ver.untracked() + 1)
           if a.request != "" {
             pw_typed_open[a.request] = true
           }
@@ -453,7 +466,48 @@ pub fn password_card_node(
       },
     )
 
-    password_ask_details_node(c, ask)
+    password_ask_details_node(
+      c,
+      ask,
+      has_op_matched=fn() { op_step.get() == "candidates" },
+      op_matched=Some(fn(s) {
+        vault_runs_node(
+          s,
+          fn() {
+            match selected_op_item() {
+              Some(it) => {
+                let suffix = if it.vault != "" { "（1Password · " + it.vault + "）" } else { "（1Password）" }
+                pw_labelled_runs(tr("web-pages.passwords.card.labelMatched"), it.title + suffix, emphasis=true)
+              }
+              None => []
+            }
+          },
+          pw_detail_strong,
+        )
+        |> ignore
+        s.show(
+          fn() {
+            let _ = op_candidates_ver.get()
+            op_candidates_ref.val.length() > 1
+          },
+          fn(ps) {
+            @sf.select_node(
+              ps,
+              fn() { op_picked_id.get() },
+              fn() {
+                let _ = op_candidates_ver.get()
+                op_candidates_ref.val.map(fn(it) {
+                  let lbl = if it.vault != "" { it.title + " · " + it.vault } else { it.title }
+                  (it.id, lbl)
+                })
+              },
+              fn(id) { op_picked_id.set(id) },
+              label=fn() { tr("web-pages.passwords.card.opPick") },
+            )
+          },
+        )
+      }),
+    )
 
     c.pick(
       fn() {
@@ -467,8 +521,6 @@ pub fn password_card_node(
             "op_candidates"
           } else if a.answer == "" {
             "approve"
-          } else if a.answer == "op_ready" || a.answer == "autofill" {
-            "disconnected"
           } else {
             a.answer
           }
@@ -496,7 +548,13 @@ pub fn password_card_node(
                 match fkind {
                   "login" => {
                     @sf.field_node(fp, fn() { tr("web-pages.passwords.card.typedUsername") }, fn(f) {
-                      @sf.input_node(f, typed_user_field, label=tr("web-pages.passwords.card.typedUsername"), solid=true)
+                      @sf.input_node(
+                        f,
+                        typed_user_field,
+                        label=tr("web-pages.passwords.card.typedUsername"),
+                        solid=true,
+                        edited=bump_typed,
+                      )
                       |> ignore
                     })
                     @sf.field_node(fp, fn() { tr("web-pages.passwords.card.typedPassword") }, fn(f) {
@@ -506,13 +564,19 @@ pub fn password_card_node(
                         label=tr("web-pages.passwords.card.typedPassword"),
                         solid=true,
                         secret=true,
+                        edited=bump_typed,
                       )
                       |> ignore
                     })
                   }
                   "ssh" =>
                     @sf.field_node(fp, fn() { tr("web-pages.passwords.card.typedSshKey") }, fn(f) {
-                      @sf.textarea_node(f, typed_ssh_field, label=tr("web-pages.passwords.card.typedSshKey"))
+                      @sf.textarea_node(
+                        f,
+                        typed_ssh_field,
+                        label=tr("web-pages.passwords.card.typedSshKey"),
+                        edited=bump_typed,
+                      )
                       |> ignore
                     })
                   _ =>
@@ -523,6 +587,7 @@ pub fn password_card_node(
                         label=tr("web-pages.passwords.card.typedValue"),
                         solid=true,
                         secret=true,
+                        edited=bump_typed,
                       )
                       |> ignore
                     })
@@ -565,7 +630,7 @@ pub fn password_card_node(
                   })
                 },
                 tone=Primary,
-                disabled=busy,
+                disabled=fn() { busy() || typed_empty() },
                 card_words=true,
               )
               |> ignore
@@ -581,45 +646,7 @@ pub fn password_card_node(
             })
             |> ignore
           }
-          "op_candidates" => {
-            @sf.style_node(p, fn() { pw_card_foot_col })
-            vault_runs_node(
-              p,
-              fn() {
-                match selected_op_item() {
-                  Some(it) => {
-                    let suffix = if it.vault != "" { "（1Password · " + it.vault + "）" } else { "（1Password）" }
-                    pw_labelled_runs(tr("web-pages.passwords.card.labelMatched"), it.title + suffix, emphasis=true)
-                  }
-                  None => []
-                }
-              },
-              pw_detail_strong,
-            )
-            |> ignore
-            p.show(
-              fn() {
-                let _ = op_candidates_ver.get()
-                op_candidates_ref.val.length() > 1
-              },
-              fn(ps) {
-                @sf.field_node(ps, fn() { tr("web-pages.passwords.card.opPick") }, fn(f) {
-                  @sf.select_node(
-                    f,
-                    fn() { op_picked_id.get() },
-                    fn() {
-                      let _ = op_candidates_ver.get()
-                      op_candidates_ref.val.map(fn(it) {
-                        let lbl = if it.vault != "" { it.title + " · " + it.vault } else { it.title }
-                        (it.id, lbl)
-                      })
-                    },
-                    fn(id) { op_picked_id.set(id) },
-                    label=fn() { tr("web-pages.passwords.card.opPick") },
-                  )
-                })
-              },
-            )
+          "op_candidates" =>
             @sf.ask_buttons_node(p, fn(row) {
               @sf.button_node(
                 row,
@@ -659,7 +686,6 @@ pub fn password_card_node(
               |> ignore
             })
             |> ignore
-          }
           "approve" =>
             @sf.ask_buttons_node(p, fn(row) {
               @sf.button_node(

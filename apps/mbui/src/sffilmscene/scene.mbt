@@ -13,7 +13,13 @@ pub fn source(arg : (String) -> String) -> () -> @sfapp.Source {
         if arg("MBUI_FILM_AUTOFILL") == "1" { @ui.fake_autofill.val = true }
         // 1Password as a scene has it (none unless said): asked and slow to answer, or allowed but its servers not
         // reached
-        let op_mode = if mode == "chat-signin-many" { "many" } else { arg("MBUI_FILM_OP") }
+        let op_mode = if mode == "chat-signin-many" {
+          "many"
+        } else if mode == "chat-passwords-op" {
+          "passwords"
+        } else {
+          arg("MBUI_FILM_OP")
+        }
         match op_mode {
           "slow" => {
             @ui.fake_op.val = Some(fn(_) { (0, "[]", "") })
@@ -37,6 +43,22 @@ pub fn source(arg : (String) -> String) -> () -> @sfapp.Source {
                 )
               }
             })
+          "passwords" =>
+            @ui.fake_op.val = Some(fn(args) {
+              if args.contains("list") {
+                (
+                  0,
+                  "[{\"id\":\"op-item-9\",\"title\":\"NPM Publish Token\",\"vault\":{\"id\":\"v-work\",\"name\":\"Work\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]},{\"id\":\"op-item-10\",\"title\":\"NPM Staging Token\",\"vault\":{\"id\":\"v-infra\",\"name\":\"Infra\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]},{\"id\":\"op-item-11\",\"title\":\"GitHub Deploy Token\",\"vault\":{\"id\":\"v-work\",\"name\":\"Work\"},\"urls\":[{\"href\":\"https://api.github.com\"}]}]",
+                  "",
+                )
+              } else {
+                (
+                  0,
+                  "{\"id\":\"op-item-9\",\"fields\":[{\"id\":\"credential\",\"type\":\"CONCEALED\",\"value\":\"npm_op_secret_123\"}]}",
+                  "",
+                )
+              }
+            })
           "unreached" =>
             @ui.fake_op.val = Some(fn(_) {
               (1, "", "[ERROR] 2026/11/03 16:43:31 Get \"https://my.1password.com/api/v2/account/keysets\": unexpected EOF\n")
@@ -49,10 +71,11 @@ pub fn source(arg : (String) -> String) -> () -> @sfapp.Source {
           Some(rest) => rest.to_owned()
           None => mode
         }
-        let s = if base_mode == "json" {
+        let fixture_mode = if base_mode == "chat-passwords-op" { "chat-passwords-disconnected" } else { base_mode }
+        let s = if fixture_mode == "json" {
           @sfapp.fixture_json_app(arg("MBUI_FIXTURE_JSON"))
         } else {
-          @sfapp.fixture_app(base_mode)
+          @sfapp.fixture_app(fixture_mode)
         }
         // MBUI_FIX_PACE, MBUI_FIX_CORE: the made-up station's pace (said in the film's record, scripts/media.sh)
         @sffixture.fix_pace_said(arg("MBUI_FIX_PACE"), arg("MBUI_FIX_CORE"))

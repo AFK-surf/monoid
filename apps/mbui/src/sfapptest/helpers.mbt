@@ -359,7 +359,13 @@ pub fn cards_core(
     w=390.0,
     h=844.0,
     platform~,
-    begun=fn() { if autofill { @ui.fake_autofill.val = true } },
+    begun=fn() {
+      if autofill { @ui.fake_autofill.val = true }
+      if op is Some(_) {
+        @ui.fake_op.val = op
+        @ui.fake_op_pending.val = op_pending
+      }
+    },
     loc~,
   )
   t.run_for(@ui.move_most_ms)
