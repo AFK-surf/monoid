@@ -50,7 +50,7 @@ test "bar scroll-to-collapse: downward scroll collapses to 50pt orb with centere
   assert_true((active_cx - (22.0 + bar_track / 2.0)).abs() < 1.0, msg="active_cx=\{active_cx}")
   let tree = @ui.view_tree().unwrap()
   let inactive_visible = tree.drawn().iter().any(fn(d) {
-    d.words == place_label("files") && d.alpha > 0.01
+    d.words == place_label("profiles") && d.alpha > 0.01
   })
   assert_false(inactive_visible)
 
@@ -176,7 +176,7 @@ fn assert_bar_icons_inside_capsule(t : @ui.Tester, phase : String) -> Unit raise
   }
   // Also check every visible tab's logical 28pt icon bounds from tree.drawn()
   let tree = @ui.view_tree().unwrap()
-  for key in ["chats", "files", "stations", "remote"] {
+  for key in ["chats", "profiles", "stations", "files"] {
     let lbl = place_label(key)
     for d in tree.drawn() {
       if d.words == lbl && d.alpha > 0.02 {

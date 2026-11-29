@@ -1,16 +1,11 @@
-// 下方栏, one page for every frame (web/src/mobile/BarSettings.tsx BarSettingsScreen; the web's desktop has no bottom
-// bar, so no page of it): this device's bottom bars, each a section of its own (its name, 当前 on the one in view,
-// 使用 and 删除 at its end) over a card of its places; a new one made under them. What the core keeps (`bars`) and the
-// page's state are the settings' (save_bars, bar_adding: let go of as the page is left; a place held, its card's).
-// The bar is Small's alone, and an iPhone Duo's (the system's tab bar: one bar, none made or switched to), so the
-// settings' row of it is too (settings_list.mbt); the page is laid out at any width all the same (one open as the
-// screen grows wider stays). Made once as nodes of the window's tree.
+// 下方栏, one page for every frame: this device's bottom bar places in one ordered list. With 4 places or fewer, all
+// show directly on the bottom bar; with more than 4, the first 3 stay pinned to the bottom bar and the rest live in
+// the 4th-slot overflow menu. Dragging any row reorders across the whole list (so a menu item can be dragged straight
+// into the pinned 3 slots and vice versa), saved via @settings.save_bar_places into `BAR_SIZE`-capped sets for wire
+// compatibility. On iPhone Duo (`@sf.native_on()`), up to 4 places are configured in a single card.
 
 ///|
-/// The page (BarSettingsScreen) made once as nodes in node `v`, in the frame it is given, laid out by the `width` its
-/// frame gives it: what the bars are for under its title, what they are of over it (此设备); each bar a section of its
-/// own; 新建一栏; what is kept of them, under all. Each as the core keeps the bars now (`bars`), a bar made while one is
-/// being added (bar_adding) under them.
+/// The page made once as nodes in node `v`, in the frame it is given, laid out by the `width` its frame gives it.
 pub fn bars_node(
   v : @view.View,
   core : Core,
@@ -19,48 +14,26 @@ pub fn bars_node(
   said? : (@sf.PageSaid) -> Unit,
   width? : () -> Double,
 ) -> Unit {
-  let made = fn() { (core.bars)().0 }
-  let cur = fn() { (core.bars)().1 }
-  // (the made ones, and the one being made under them, kept with its first place once it has one)
-  let sets = fn() -> Array[Array[String]] {
-    let all = made().copy()
-    if @settings.bar_adding.get() {
-      all.push([])
-    }
-    all
-  }
-  // a place picked for bar `i` (one past the made ones: the one just made, kept with its first place)
-  let pick_for = fn(i : Int, from : @sf.Beside) {
-    let (now, _) = (core.bars)()
-    let set = now.get(i).unwrap_or([])
-    let left = @settings.all_places.filter(fn(p) { !set.contains(p) })
+  let flat = fn() { @sfbase.bars_flat((core.bars)().0) }
+  let has_menu = fn() { !@sf.native_on() && !@sfbase.bar_menu_of(flat()).is_empty() }
+  let pick_add = fn(native : Bool, from : @sf.Beside) {
+    let now = @sfbase.bars_flat((core.bars)().0)
+    let left = @settings.all_places.filter(fn(p) { !now.contains(p) })
     let choices = left.map(fn(p) { @sf.choice(p, bar_place_name(p), icon=@sfbase.place_icon(p)) })
-    // (an iPhone Duo's one bar: no bar to name)
-    let title = if @sf.native_on() {
-      ""
-    } else {
-      @sf.t("android-misc.bar.pick.title", args=[("n", (i + 1).to_string())])
-    }
+    let title = if native { "" } else { @sf.t("android-misc.bar.pick.add") }
     @sf.pick(title, choices, "", fn(place) {
-      let (now, ncur) = (core.bars)()
-      if i >= now.length() {
-        @settings.bar_adding.set(false)
-        @settings.save_bars(core, now + [[place]], ncur)
-      } else {
-        @settings.save_bars(core, now.mapi(fn(n, s) { if n == i && !s.contains(place) && s.length() < @settings.bar_size { s + [place] } else { s } }), ncur)
+      let cur = @sfbase.bars_flat((core.bars)().0)
+      let limit = if native { @settings.bar_size } else { @settings.all_places.length() }
+      if !cur.contains(place) && cur.length() < limit {
+        @settings.save_bar_places(core, cur + [place])
       }
     }, from~)
   }
   let blocks = fn() {
-    // (an iPhone Duo's is the system's tab bar, one, never swiped between: the one in view alone, no other made,
-    // nothing said of switching)
     if @sf.native_on() {
-      return ["bar/" + cur().to_string()]
+      return ["list/native"]
     }
-    let out = sets().mapi(fn(i, _) { "bar/" + i.to_string() })
-    out.push("new")
-    out.push("foot")
-    out
+    ["list", "foot"]
   }
   @sf.page_node(
     v,
@@ -69,77 +42,17 @@ pub fn bars_node(
     frame~,
     said?,
     width?,
-    // (an iPhone Duo's one bar: nothing said of others or of switching)
     lead=fn() { @sf.t(if @sf.native_on() { "android-misc.bar.noteOne" } else { "android-misc.bar.note" }) },
     small=fn() { @sf.t("android-misc.bar.small") },
     blocks,
     fn(b, key) {
       match key {
-        "new" =>
-          @sf.group_node(b, fn(g) {
-            @sf.link_row_node(
-              g,
-              fn() { @sf.t("android-misc.bar.new") },
-              fn() {
-                @settings.bar_adding.set(true)
-                pick_for(made().length(), Node(g))
-              },
-              chevron=false,
-              lead=LeadLine(fn(l) { @sf.icon_node(l, "plus", bar_new_mark, By(@sf.link_ink)) |> ignore }),
-            )
-          })
         "foot" =>
           @sf.page_note_node(b, fn() {
-            @sf.t(if made().length() > 1 { "android-misc.bar.foot.many" } else { "android-misc.bar.foot.one" })
+            @sf.t(if has_menu() { "android-misc.bar.foot.many" } else { "android-misc.bar.foot.one" })
           })
-        _ => {
-          let i = @string.parse_int(key.unsafe_substring(start=4, end=key.length())) catch { _ => 0 }
-          let set = fn() { sets().get(i).unwrap_or([]) }
-          let is_made = fn() { i < made().length() }
-          let card = fn(sec : @view.View) {
-            @sf.group_node(sec, fn(g) {
-              bar_card_node(g, core, i, set, fn() { (@sf.native_on() || made().length() == 1) && set().length() == 1 }, fn(from) {
-                pick_for(i, from)
-              })
-            })
-          }
-          // (an iPhone Duo's one bar: its card alone, no name nor 当前 over it)
-          if @sf.native_on() {
-            card(b)
-          } else {
-            @sf.section_node(
-              b,
-              fn() { @sf.t("android-misc.bar.set", args=[("n", (i + 1).to_string())]) },
-              ends=fn(e) {
-                // the one in view says so where the others offer to be it
-                e.show(fn() { is_made() && i == cur() }, fn(p) {
-                  @sf.pill_node(p, fn() { @sf.t("android-misc.bar.current") }, tone=Accented) |> ignore
-                })
-                e.show(fn() { is_made() && i != cur() }, fn(a) {
-                  @sf.action_node(a, fn() { @sf.t("android-misc.bar.use") }, fn() { @settings.save_bars(core, made(), i) })
-                })
-                e.show(fn() { sets().length() > 1 }, fn(a) {
-                  @sf.action_node(a, fn() { @sf.t("android-misc.bar.delete") }, bad=true, fn() {
-                    let made = made()
-                    let cur = cur()
-                    if i >= made.length() {
-                      @settings.bar_adding.set(false)
-                    } else {
-                      let left : Array[Array[String]] = []
-                      for k, x in made {
-                        if k != i {
-                          left.push(x)
-                        }
-                      }
-                      @settings.save_bars(core, left, if cur > i || cur >= left.length() { if cur - 1 < 0 { 0 } else { cur - 1 } } else { cur })
-                    }
-                  })
-                })
-              },
-              card,
-            )
-          }
-        }
+        "list/native" => bar_places_sections_node(b, core, true, flat, fn(from) { pick_add(true, from) })
+        _ => bar_places_sections_node(b, core, false, flat, fn(from) { pick_add(false, from) })
       }
     },
   )
@@ -152,135 +65,213 @@ fn bar_place_name(place : String) -> String {
 }
 
 ///|
-/// A row held by the finger (bar_card_node's): its place, where its row stands in the card (from its top, as it
-/// went down), how far it has gone since, how wide and high its row is.
+/// A row held by the finger across the bottom bar sections: its place, position relative to the shared sections host,
+/// vertical displacement, width, height, and starting window-y.
 #derive(Eq)
 priv struct BarHeld {
   key : String
+  x : Double
   y : Double
   dy : Double
   w : Double
   h : Double
+  start_wy : Double
 }
 
 ///|
-/// A bar's places (BarCard) as nodes in `g`, its group's list card: up to four rows, each its mark before its name
-/// with a "−" at its end (none on the last place of the only bar: `only`), one held and moved up or down put where
-/// it is let go (by how many rows it went), a screen reader's step moving it one along; with room left, a row at its
-/// foot that adds one (`add`, from where it is). Bar `i`'s places as `set` says them now. Held, the row drawn where
-/// the finger has it, raised over the other places (BarSettings.kt's graphicsLayer, zIndex(2f)): drawn so over the
-/// card, its row left where it was meanwhile.
-fn bar_card_node(
-  g : @view.View,
+/// Renders the bottom bar's pinned section (or single native card on iPhone Duo) and the 4th-slot menu section under
+/// one shared drag host so rows can be dragged seamlessly between both sections.
+fn bar_places_sections_node(
+  host : @view.View,
   core : Core,
-  i : Int,
-  set : () -> Array[String],
-  only : () -> Bool,
-  add : (@sf.Beside) -> Unit,
+  native : Bool,
+  flat : () -> Array[String],
+  pick_add : (@sf.Beside) -> Unit,
 ) -> Unit {
-  // BarSettingsScreen's onMove: the place at `j` put at `to`
+  let fixed = fn() { if native { flat() } else { @settings.bar_split(flat()).0 } }
+  let menu = fn() { if native { [] } else { @settings.bar_split(flat()).1 } }
+  let has_menu = fn() { !native && !@sfbase.bar_menu_of(flat()).is_empty() }
+  let can_add = fn() {
+    let n = flat().length()
+    if native { n < @settings.bar_size } else { n < @settings.all_places.length() }
+  }
   let put_at = fn(j : Int, to : Int) {
-    let (now, ncur) = (core.bars)()
-    if to != j && i < now.length() && j < now[i].length() && to >= 0 && to < now[i].length() {
-      let moved = now[i].copy()
+    let now = @sfbase.bars_flat((core.bars)().0)
+    if to != j && j >= 0 && j < now.length() && to >= 0 && to < now.length() {
+      let moved = now.copy()
       let p = moved.remove(j)
       moved.insert(to, p)
-      @settings.save_bars(core, now.mapi(fn(n, s) { if n == i { moved } else { s } }), ncur)
+      @settings.save_bar_places(core, moved)
     }
   }
   let held : @signals.Signal[BarHeld?] = @signals.signal(None)
   let held_key = fn() { held.get().map(fn(h) { h.key }) }
-  @sf.list_rows_node(g, fn(r) {
-    r.each(set, fn(k) { k }, fn(slot, key) {
-      let key = key.untracked()
-      let at = fn() { @signals.untracked(set).search(key).unwrap_or(0) }
-      @sf.style_node(slot, fn() { bar_row })
-      slot.radius(Is(bar_slot_corner)) |> ignore
-      // (held: drawn over the card where the finger has it, the row's place kept)
-      slot.alpha(By(fn() { if held_key() == Some(key) { 0.0 } else { 1.0 } })) |> ignore
-      @sf.list_row_face_node(
-        slot,
-        fn(m) { bar_place_mark_node(m, key) },
-        fn() { bar_place_name(key) },
-        make=fn(face) {
-          face.says(Is(Some(@view.said(Group, label=bar_place_name(key), actions=[Decrement, Increment])))) |> ignore
-          // a screen reader's (右移): one row along
-          face.on_step(fn(by) {
-            let j = at()
-            let n = @signals.untracked(set).length()
-            if j + by >= 0 && j + by < n {
-              put_at(j, j + by)
+  let only = fn() { flat().length() <= 1 }
+  let row_views : Map[String, @view.View] = Map([])
+  let other_mids : Ref[Array[Double]] = Ref([])
+
+  let make_card = fn(sec : @view.View, items : () -> Array[String], show_add : () -> Bool) {
+    @sf.group_node(sec, fn(g) {
+      @sf.list_rows_node(g, fn(r) {
+        r.each(items, fn(k) { k }, fn(slot, key) {
+          let key = key.untracked()
+          let slot_id = slot.id()
+          row_views[key] = slot
+          slot.owns(fn() {
+            match row_views.get(key) {
+              Some(rv) if rv.id() == slot_id => row_views.remove(key)
+              _ => ()
+            }
+            match held.untracked() {
+              Some(h) if h.key == key => held.set(None)
+              _ => ()
             }
           })
           |> ignore
-          // the finger's: lifted once it goes past the slop, following it up or down; let go, put by how many rows it
-          // went (a row's height)
-          let from = Ref(0.0)
-          face.gesture(@ui.touch_slop(), drag=fn(d) {
-            match d.kind {
-              Down => {
-                let gone = d.y - d.oy
+          let at = fn() { @signals.untracked(flat).search(key).unwrap_or(0) }
+          @sf.style_node(slot, fn() { bar_row })
+          slot.radius(Is(bar_slot_corner)) |> ignore
+          slot.alpha(By(fn() { if held_key() == Some(key) { 0.0 } else { 1.0 } })) |> ignore
+          @sf.list_row_face_node(
+            slot,
+            fn(m) { bar_place_mark_node(m, key) },
+            fn() { bar_place_name(key) },
+            make=fn(face) {
+              face.says(Is(Some(@view.said(Group, label=bar_place_name(key), actions=[Decrement, Increment])))) |> ignore
+              face.on_step(fn(by) {
+                let j = at()
+                let n = @signals.untracked(flat).length()
+                if j + by >= 0 && j + by < n {
+                  put_at(j, j + by)
+                }
+              })
+              |> ignore
+              let from = Ref(0.0)
+              let begin_hold = fn(d : @view.Drag, gone : Double) {
                 from.val = d.wy - gone
+                let (hx, hy, _, _) = host.placed_window_now()
+                let (rx, _, rw, _) = r.placed_window_now()
                 let (_, fy, _, fh) = slot.placed_window_now()
-                let (_, ry, rw, _) = r.placed_window_now()
-                held.set(Some({ key, y: fy - ry, dy: gone, w: rw, h: if fh > 0.0 { fh } else { d.h } }))
-              }
-              Moved =>
-                match held.get() {
-                  Some(h) => held.set(Some(BarHeld::{ ..h, dy: d.wy - from.val }))
-                  None => ()
-                }
-              Up => {
-                match held.get() {
-                  Some(h) if h.h > 0.0 => {
-                    let j = at()
-                    let n = @signals.untracked(set).length()
-                    let to = j + ((d.wy - from.val) / h.h).round().to_int()
-                    held.set(None)
-                    put_at(j, if to < 0 { 0 } else if to >= n { n - 1 } else { to })
+                let mids : Array[Double] = []
+                for k in @signals.untracked(flat) {
+                  if k != key {
+                    match row_views.get(k) {
+                      Some(rv) => {
+                        let (_, ky, _, kh) = rv.placed_window_now()
+                        if kh > 0.0 {
+                          mids.push(ky + kh / 2.0)
+                        }
+                      }
+                      None => ()
+                    }
                   }
-                  _ => held.set(None)
                 }
+                other_mids.val = mids
+                held.set(
+                  Some({
+                    key,
+                    x: rx - hx,
+                    y: fy - hy,
+                    dy: gone,
+                    w: rw,
+                    h: if fh > 0.0 { fh } else { d.h },
+                    start_wy: fy,
+                  }),
+                )
               }
-              Off => held.set(None)
-            }
+              face.gesture(
+                @ui.touch_slop(),
+                // Touch: hold still to lift the row (swiping before hold scrolls the page); mouse drags immediately.
+                hold=(@ui.long_press_ms, fn(d) {
+                  if @sf.drags_once_held(d) {
+                    @ui.haptic(LongPress)
+                  }
+                  begin_hold(d, 0.0)
+                }),
+                held_first=@sf.drags_once_held,
+                drag=fn(d) {
+                  match d.kind {
+                    Down =>
+                      match held.untracked() {
+                        None => begin_hold(d, d.y - d.oy)
+                        Some(h) => held.set(Some(BarHeld::{ ..h, dy: d.wy - from.val }))
+                      }
+                    Moved =>
+                      match held.untracked() {
+                        Some(h) => held.set(Some(BarHeld::{ ..h, dy: d.wy - from.val }))
+                        None => ()
+                      }
+                    Up =>
+                      match held.untracked() {
+                        Some(h) if h.h > 0.0 => {
+                          let j = at()
+                          let n = @signals.untracked(flat).length()
+                          let final_mid = h.start_wy + (d.wy - from.val) + h.h / 2.0
+                          let mut to = 0
+                          for m in other_mids.val {
+                            if m < final_mid {
+                              to += 1
+                            }
+                          }
+                          held.set(None)
+                          put_at(j, if to < 0 { 0 } else if to >= n { n - 1 } else { to })
+                        }
+                        _ => held.set(None)
+                      }
+                    Off => held.set(None)
+                  }
+                },
+              )
+              |> ignore
+            },
+          )
+          slot.show(fn() { !only() }, fn(k) {
+            bar_remove_node(k, key, fn() {
+              let now = @sfbase.bars_flat((core.bars)().0)
+              @settings.save_bar_places(core, now.filter(fn(p) { p != key }))
+            })
           })
-          |> ignore
-        },
-      )
-      // its "−" beside (not inside) what the finger holds: a press on the "−" is its own
-      slot.show(fn() { !only() }, fn(k) {
-        bar_remove_node(k, key, fn() {
-          let (now, ncur) = (core.bars)()
-          @settings.save_bars(core, now.mapi(fn(n, s) { if n == i { s.filter(fn(p) { p != key }) } else { s } }), ncur)
+        })
+        r.show(show_add, fn(a) {
+          @sf.link_row_opens_node(
+            a,
+            fn() { @sf.t("android-misc.bar.add") },
+            fn(row) { pick_add(Node(row)) },
+            chevron=false,
+            acts=true,
+            lead=LeadLine(fn(l) { @sf.icon_node(l, "plus", bar_mark, By(@sf.link_ink)) |> ignore }),
+          )
         })
       })
     })
-    // with room left, a row at its foot that adds one, from where it is
-    r.show(fn() { set().length() < @settings.bar_size }, fn(a) {
-      @sf.link_row_opens_node(
-        a,
-        fn() { @sf.t("android-misc.bar.add") },
-        fn(row) { add(Node(row)) },
-        chevron=false,
-        acts=true,
-        lead=LeadLine(fn(l) { @sf.icon_node(l, "plus", bar_mark, By(@sf.link_ink)) |> ignore }),
-      )
+  }
+
+  if native {
+    make_card(host, fixed, can_add)
+  } else {
+    @sf.section_node(host, fn() { @sf.t("android-misc.bar.section.fixed") }, fn(sec) {
+      make_card(sec, fixed, fn() { !has_menu() && can_add() })
     })
-    // the one held, where the finger has it, over the rest
-    r.show(fn() { held.get() is Some(_) }, fn(o) {
-      o.over(Is(true)) |> ignore
-      o.pick(fn() { held_key().unwrap_or("") }, fn(slot, key) {
-        @sf.style_node(slot, fn() { bar_row_held })
-        let raised = @sf.held_raised
-        slot.radius(Is(bar_slot_corner)).shadow(Is((raised.sigma, raised.dy, raised.color))) |> ignore
-        slot
-        .width(By(fn() { held.get().map(fn(h) { Some(h.w) }).unwrap_or(None) }))
-        .offset(By(fn() { held.get().map(fn(h) { (0.0, h.y + h.dy) }).unwrap_or((0.0, 0.0)) }))
-        |> ignore
-        @sf.list_row_face_node(slot, fn(m) { bar_place_mark_node(m, key) }, fn() { bar_place_name(key) })
-        slot.show(fn() { !only() }, fn(k) { bar_remove_look_node(k) })
+    host.show(has_menu, fn(m) {
+      @sf.section_node(m, fn() { @sf.t("android-misc.bar.section.menu") }, fn(sec) {
+        make_card(sec, menu, can_add)
       })
+    })
+  }
+
+  // The dragged row floating above both sections while held.
+  host.show(fn() { held.get() is Some(_) }, fn(o) {
+    o.over(Is(true)) |> ignore
+    o.pick(fn() { held_key().unwrap_or("") }, fn(slot, key) {
+      @sf.style_node(slot, fn() { bar_row_held })
+      let raised = @sf.held_raised
+      slot.radius(Is(bar_slot_corner)).shadow(Is((raised.sigma, raised.dy, raised.color))) |> ignore
+      slot
+      .width(By(fn() { held.get().map(fn(h) { Some(h.w) }).unwrap_or(None) }))
+      .offset(By(fn() { held.get().map(fn(h) { (h.x, h.y + h.dy) }).unwrap_or((0.0, 0.0)) }))
+      |> ignore
+      @sf.list_row_face_node(slot, fn(m) { bar_place_mark_node(m, key) }, fn() { bar_place_name(key) })
+      slot.show(fn() { !only() }, fn(k) { bar_remove_look_node(k) })
     })
   })
 }
@@ -346,7 +337,3 @@ let bar_remove : @ui.Style = @ui.css("w=S5 h=S5 radius=Full bg=Neutral align=ACe
 
 ///|
 let bar_remove_mark : Double = 12.0
-
-///|
-/// 新建一栏's mark.
-let bar_new_mark : Double = 20.0

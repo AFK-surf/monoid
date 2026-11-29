@@ -594,49 +594,149 @@ test "an account across stations shows its station controls in settings without 
 }
 
 ///|
-test "下方栏: a place's \"−\" takes it off its bar (the bars kept as the workspace's)" {
+test "下方栏: a place's \"−\" takes it off the bar list (the bars kept as the workspace's)" {
   let t = settings_tester("bars")
   bars_picked.set(None)
-  assert_true(t.find("第 1 栏") is Some(_))
+  assert_true(t.find("固定在底栏") is Some(_))
+  assert_true(t.find("第 4 格菜单") is Some(_))
+  assert_true(t.find("第 1 栏") is None)
+  assert_true(t.find("新建栏") is None)
   // under the title, what the bars are of
   assert_true(t.find("此设备") is Some(_))
-  // Station's "−", at its icon's top right over the first bar's last slot, said as what it takes off
+  // Station's "−", said as what it takes off
   let (x, y, w, h) = t.query(Button, label="从此栏移除Station").unwrap().rect
   t.tap(x + w / 2.0, y + h / 2.0)
   match bars_picked.get() {
     Some((sets, _)) => {
-      assert_eq(sets[0].length(), 3)
-      assert_false(sets[0].contains("stations"))
+      let flat = @sfbase.bars_flat(sets)
+      assert_eq(flat.length(), 7)
+      assert_false(flat.contains("stations"))
+      assert_eq(flat[0:3].to_owned(), ["chats", "profiles", "files"])
     }
     None => fail("the bars were not changed")
   }
 }
 
 ///|
-test "下方栏: a place held and slid down goes where it is let go, by the rows it went; a tap moves nothing" {
+test "下方栏: a place held and slid down goes where it is let go, including across 固定在底栏 and 第 4 格菜单; a tap moves nothing" {
   let t = settings_tester("bars")
   bars_picked.set(None)
   let (x, y, w, h) = t.query(@ui.Role::Group, label="对话").unwrap().rect
   // a tap: nothing (only its drag)
   t.tap(x + w / 2.0, y + h / 2.0)
   assert_true(bars_picked.get() is None)
-  // held and slid a row and a third down: after 文件
+  // held and slid down past Profile: after Profile
   t.drag(x + w / 2.0, y + h / 2.0, x + w / 2.0, y + h * 1.8)
   match bars_picked.get() {
-    Some((sets, _)) => assert_eq(sets[0], ["files", "chats", "profiles", "stations"])
+    Some((sets, _)) => assert_eq(@sfbase.bars_flat(sets)[0:4].to_owned(), ["profiles", "chats", "stations", "files"])
     None => fail("the bars were not changed")
+  }
+  // drag a menu place (文件) up into the 2nd fixed slot (over 对话)
+  t.run_for(@ui.move_most_ms)
+  let (fx, fy, fw, fh) = t.query(@ui.Role::Group, label="文件").unwrap().rect
+  let (_, cy, _, ch) = t.query(@ui.Role::Group, label="对话").unwrap().rect
+  t.drag(fx + fw / 2.0, fy + fh / 2.0, fx + fw / 2.0, cy + ch * 0.25)
+  match bars_picked.get() {
+    Some((sets, _)) => assert_eq(@sfbase.bars_flat(sets)[0:4].to_owned(), ["profiles", "files", "chats", "stations"])
+    None => fail("the bars were not changed on cross-section drag")
+  }
+  // drag a fixed place (Profile) into the gap between 固定在底栏 and 第 4 格菜单 -> lands last in 固定在底栏 (index 2)
+  t.run_for(@ui.move_most_ms)
+  let (px, py, pw, ph) = t.query(@ui.Role::Group, label="Profile").unwrap().rect
+  let (_, chy, _, chh) = t.query(@ui.Role::Group, label="对话").unwrap().rect
+  let (_, sty, _, sth) = t.query(@ui.Role::Group, label="Station").unwrap().rect
+  let gap_y = (chy + chh + sty) / 2.0
+  t.drag(px + pw / 2.0, py + ph / 2.0, px + pw / 2.0, gap_y)
+  match bars_picked.get() {
+    Some((sets, _)) => assert_eq(@sfbase.bars_flat(sets)[0:4].to_owned(), ["files", "chats", "profiles", "stations"])
+    None => fail("the bars were not changed on drag into section gap")
+  }
+  // drag Profile down past Station into 第 4 格菜单 -> promotes Station to 固定在底栏 and puts Profile first in menu
+  t.run_for(@ui.move_most_ms)
+  let (px2, py2, pw2, ph2) = t.query(@ui.Role::Group, label="Profile").unwrap().rect
+  t.drag(px2 + pw2 / 2.0, py2 + ph2 / 2.0, px2 + pw2 / 2.0, sty + sth * 0.85)
+  match bars_picked.get() {
+    Some((sets, _)) => assert_eq(@sfbase.bars_flat(sets)[0:4].to_owned(), ["files", "chats", "stations", "profiles"])
+    None => fail("the bars were not changed on drag past first menu item")
   }
 }
 
 ///|
-test "下方栏: a screen reader moves a place one slot along" {
+test "下方栏: 5 -> 4 collapses 第 4 格菜单 into 固定在底栏 with 添加, 4 -> 5 restores it, and 1 place hides remove" {
   let t = settings_tester("bars")
   bars_picked.set(None)
-  t.act(@ui.Role::Group, @ui.Action::Increment, label="文件")
+  // Start with 8 places; remove 4 menu places down to 4 -> 第 4 格菜单 disappears and 添加 moves into 固定在底栏
+  for name in ["连接", "用量", "已归档", "远程"] {
+    let (x, y, w, h) = t.query(Button, label="从此栏移除" + name).unwrap().rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(@ui.move_most_ms)
+  }
+  assert_true(t.find("固定在底栏") is Some(_))
+  assert_true(t.words().filter(fn(x) { x.0 == "第 4 格菜单" && x.5 > 0.5 }).is_empty(), msg="menu section gone at 4 places")
+  assert_true(t.find("添加") is Some(_), msg="添加 shown inside 固定在底栏 at 4 places")
+  match bars_picked.get() {
+    Some((sets, _)) => assert_eq(sets, [["chats", "profiles", "stations", "files"]])
+    None => fail("expected 4 places packed in 1 set")
+  }
+  // Add 1 place back (4 -> 5) -> 第 4 格菜单 reappears with 2 places and 固定在底栏 keeps 3
+  t.tap_text("添加")
+  t.run_for(@ui.move_most_ms)
+  t.tap_text("远程")
+  t.run_for(@ui.move_most_ms)
+  assert_false(t.words().filter(fn(x) { x.0 == "第 4 格菜单" && x.5 > 0.5 }).is_empty(), msg="menu section back at 5 places")
+  match bars_picked.get() {
+    Some((sets, _)) => assert_eq(sets, [["chats", "profiles", "stations"], ["files", "remote"]])
+    None => fail("expected 5 places split into 3 fixed + 2 menu")
+  }
+  // Remove down to 1 place -> the last remaining place has no remove button
+  for name in ["远程", "文件", "Station", "Profile"] {
+    let (x, y, w, h) = t.query(Button, label="从此栏移除" + name).unwrap().rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(@ui.move_most_ms)
+  }
+  assert_true(t.query(Button, label="从此栏移除对话") is None, msg="single remaining place cannot be removed")
+}
+
+///|
+test "下方栏: touch hold-and-drag lifts a menu row and reorders it across sections into 固定在底栏" {
+  new_run()
+  let src = fixture("settings-bars")
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, pointing=Finger)
+  open_setting("bars")
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  bars_picked.set(None)
+  let (fx, fy, fw, fh) = t.query(@ui.Role::Group, label="文件").unwrap().rect
+  let (_, py, _, ph) = t.query(@ui.Role::Group, label="Profile").unwrap().rect
+  // Hold still for long_press_ms so touch claims the drag over page scroll, then slide up over Profile and release
+  t.press_at(fx + fw / 2.0, fy + fh / 2.0)
+  t.run_for(@ui.long_press_ms + 20.0)
+  t.move_to(fx + fw / 2.0, py + ph * 0.25)
+  t.run_for(50.0)
+  t.release(fx + fw / 2.0, py + ph * 0.25)
+  t.run_for(@ui.move_most_ms)
+  match bars_picked.get() {
+    Some((sets, _)) => assert_eq(@sfbase.bars_flat(sets)[0:4].to_owned(), ["chats", "files", "profiles", "stations"])
+    None => fail("touch hold-and-drag did not reorder 文件 into 固定在底栏")
+  }
+}
+
+///|
+test "下方栏: a screen reader moves a place one slot along, including across sections" {
+  let t = settings_tester("bars")
+  bars_picked.set(None)
+  t.act(@ui.Role::Group, @ui.Action::Increment, label="Profile")
   t.draw()
   match bars_picked.get() {
-    Some((sets, _)) => assert_eq(sets[0], ["chats", "profiles", "files", "stations"])
+    Some((sets, _)) => assert_eq(@sfbase.bars_flat(sets)[0:4].to_owned(), ["chats", "stations", "profiles", "files"])
     None => fail("the bars were not changed")
+  }
+  // stepping Profile down one more moves it into 第 4 格菜单 and promotes 文件 into 固定在底栏
+  t.act(@ui.Role::Group, @ui.Action::Increment, label="Profile")
+  t.draw()
+  match bars_picked.get() {
+    Some((sets, _)) => assert_eq(@sfbase.bars_flat(sets)[0:4].to_owned(), ["chats", "stations", "files", "profiles"])
+    None => fail("the bars were not changed across sections")
   }
 }
 

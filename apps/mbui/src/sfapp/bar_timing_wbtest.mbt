@@ -24,12 +24,12 @@ fn to_bar_rest(t : @ui.Tester) -> Unit {
 }
 
 ///|
-test "bar timing: 文件 tapped is told placed from the chats, then built once" {
+test "bar timing: Profile tapped is told placed from the chats, then built once" {
   let (t, told) = timing_tester()
   let (xs, y) = bar_places_at()
   t.tap(xs[1], y)
   t.run_for(@ui.move_most_ms)
-  assert_eq(told, ["placed chats → files", "built files"])
+  assert_eq(told, ["placed chats → profiles", "built profiles"])
   to_bar_rest(t)
   t.assert_idle()
 }
@@ -44,7 +44,7 @@ test "bar timing: back to the chats is a switch too; the same place again is non
   t.run_for(@ui.move_most_ms)
   t.back()
   t.run_for(@ui.move_most_ms)
-  assert_eq(told, ["placed chats → files", "built files", "placed files → chats", "built chats"])
+  assert_eq(told, ["placed chats → profiles", "built profiles", "placed profiles → chats", "built chats"])
   to_bar_rest(t)
   t.assert_idle()
 }

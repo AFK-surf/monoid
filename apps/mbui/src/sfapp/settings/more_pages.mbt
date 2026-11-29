@@ -39,39 +39,67 @@ pub let bar_size : Int = 4
 pub let all_places : Array[String] = ["chats", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"]
 
 ///|
-/// What settings' row says of the bars (barsValue): how many, or the one bar's places.
-pub fn bars_value(core : Core) -> String {
-  let (sets, _) = (core.bars)()
-  if sets.length() > 1 {
-    fill("android-misc.bar.count", [("n", sets.length().to_string())])
-  } else {
-    join(sets[0].map(fn(p) { tr("android-misc.bar.place." + p) }), tr("android-misc.bar.sep"))
-  }
-}
-
-///|
-/// The bars kept whole: an empty one dropped, the one in view still the same bar after it.
-pub fn save_bars(core : Core, sets : Array[Array[String]], current : Int) -> Unit {
-  let mut cur = current
-  let kept : Array[Array[String]] = []
-  for i, s in sets {
-    if s.length() == 0 {
-      if i < current {
-        cur -= 1
+/// Every place of the bars kept, flattened in order with duplicates dropped.
+pub fn bars_flat(sets : Array[Array[String]]) -> Array[String] {
+  let flat : Array[String] = []
+  for set in sets {
+    for p in set {
+      if !flat.contains(p) {
+        flat.push(p)
       }
-    } else {
-      kept.push(s)
     }
   }
-  if kept.length() > 0 {
-    (core.set_bars)(kept, if cur < 0 { 0 } else if cur >= kept.length() { kept.length() - 1 } else { cur })
+  flat
+}
+
+///|
+/// Splits a flat ordered list of places into `(fixed, menu)`: up to `bar_size` places all stay fixed on the bar with
+/// no overflow menu; with more than `bar_size`, the first `bar_size - 1` stay fixed and the rest go in the 4th-slot
+/// overflow menu. Single source of truth shared by both the live bottom bar (`sfbase`) and the settings page (`sfpages`).
+pub fn bar_split(flat : Array[String]) -> (Array[String], Array[String]) {
+  if flat.length() <= bar_size {
+    (flat, [])
+  } else {
+    (flat[0:bar_size - 1].to_owned(), flat[bar_size - 1:].to_owned())
   }
 }
 
 ///|
-/// A bar just made on 下方栏's page (sfpages bars.mbt), empty until a place is added (the core keeps no empty bar): let
-/// go of as the page is left.
-pub let bar_adding : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
+/// Packs a flat ordered list of places into `BAR_SIZE`-capped sets preserving order: up to `bar_size` places stay in
+/// one set; with more, the fixed slots form set 0 and the 4th-slot menu places follow in chunks of `bar_size`.
+pub fn pack_bar_places(flat : Array[String]) -> Array[Array[String]] {
+  if flat.is_empty() {
+    return []
+  }
+  let (fixed, menu) = bar_split(flat)
+  if menu.is_empty() {
+    return [fixed.copy()]
+  }
+  let out : Array[Array[String]] = [fixed]
+  let mut i = 0
+  while i < menu.length() {
+    let end = @cmp.minimum(i + bar_size, menu.length())
+    out.push(menu[i:end].to_owned())
+    i = end
+  }
+  out
+}
+
+///|
+/// Saves the ordered bottom bar places whole for the current workspace (`prefs.set {barsBy}`).
+pub fn save_bar_places(core : Core, flat : Array[String]) -> Unit {
+  let kept = pack_bar_places(flat)
+  if kept.length() > 0 {
+    (core.set_bars)(kept, 0)
+  }
+}
+
+///|
+/// What settings' row says of the bottom bar: the visible fixed places (all of them when <= bar_size, else fixed).
+pub fn bars_value(core : Core) -> String {
+  let (fixed, _) = bar_split(bars_flat((core.bars)().0))
+  join(fixed.map(fn(p) { tr("android-misc.bar.place." + p) }), tr("android-misc.bar.sep"))
+}
 
 
 // ---------------------------------------------------------------------------

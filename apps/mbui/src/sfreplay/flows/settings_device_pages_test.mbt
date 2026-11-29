@@ -12,16 +12,15 @@ test "87-device-pages" {
     f.see("=下方栏")
     f.tap("=下方栏")
     f.run_to(@ui.nav_rest)
-    f.see("第 1 栏")
+    f.see("固定在底栏")
     // Station's "−" (an icon, no words: by what it is called; where it is, a Mac's window has its buttons' band over a
     // phone's page, a phone none)
     f.tap("=从此栏移除Station")
-    // (the second bar full as it comes (密钥 its fourth since #3400): room made in it, its own 添加 the one tapped, the
-    // lower of the two)
+    // 密钥 removed too, then 添加 adds Station back into the 4th-slot menu
     f.tap("=从此栏移除密钥")
     f.tap("=添加")
     f.run_to(@sf.presented_rest)
-    f.see("添加到第 2 栏")
+    f.see("添加位置")
     f.tap("=Station")
     f.run_to(@sf.presented_rest)
     f.back()

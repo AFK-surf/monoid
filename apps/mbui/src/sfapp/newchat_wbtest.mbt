@@ -80,14 +80,14 @@ test "the bar: holding a place keeps 令 or ＋ beside the capsule, moving too, 
 }
 
 ///|
-test "the bar: 文件 tapped is its page in place of the chats', back is the chats again" {
+test "the bar: Profile tapped is its page in place of the chats', back is the chats again" {
   let t = tester("home")
   let (xs, y) = bar_places_at()
   t.tap(xs[1], y)
   assert_eq(app.nav.depth(), 1)
-  assert_true(app.nav.top() == Files)
+  assert_true(app.nav.top() == Place("profiles"))
   t.run_for(@ui.move_most_ms)
-  assert_true(t.find("文件") is Some(_))
+  assert_true(bar_title_x(t, "Profile") < 1.0e8)
   assert_true(t.find("整理发布清单") is None)
   // back goes to the chats, in place
   t.back()

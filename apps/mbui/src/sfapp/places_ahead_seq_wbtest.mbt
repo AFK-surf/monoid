@@ -88,9 +88,9 @@ test "Home, then 设置 pressed and come in, then back: the bar's places held as
   assert_eq(
     soon,
     (
-      // (Home's bar: 文件's, Profile's, Station's, the stations' rows asked once for both; nothing a station is asked
+      // (Home's bar: Profile's, Station's, 文件's, the stations' rows asked once for both; nothing a station is asked
       // for or sampled)
-      ["sub workspace", "sub stations", "sub profiles"],
+      ["sub profiles", "sub stations", "sub workspace"],
       // (设置's own; what the bar held 设置 reads as well, none let go of)
       ["sub connects {\"mine\":false}", "sub vaults"],
       // (the bar back with Home, then 设置's gone)
