@@ -894,12 +894,12 @@ let answer_at_sql : String =
 ///|
 let conversation_card_before_sql : String =
   #|SELECT c.n AS n FROM card_posts c JOIN entries e ON e.thread = c.thread AND e.n = c.n
-  #|  WHERE c.thread = ?1 AND c.n < ?2 AND NOT (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object', 0) END) ORDER BY c.n DESC LIMIT 1
+  #|  WHERE c.thread = ?1 AND c.n < ?2 AND NOT (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object' OR json_type(e.card, '$.password') = 'object', 0) END) ORDER BY c.n DESC LIMIT 1
 
 ///|
 let conversation_card_latest_sql : String =
   #|SELECT c.n AS n FROM card_posts c JOIN entries e ON e.thread = c.thread AND e.n = c.n
-  #|  WHERE c.thread = ?1 AND NOT (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object', 0) END) ORDER BY c.n DESC LIMIT 1
+  #|  WHERE c.thread = ?1 AND NOT (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object' OR json_type(e.card, '$.password') = 'object', 0) END) ORDER BY c.n DESC LIMIT 1
 
 ///|
 let system_card_waiting_sql : String =
@@ -908,7 +908,7 @@ let system_card_waiting_sql : String =
 
 ///|
 let system_card_at_sql : String =
-  #|SELECT 1 AS x FROM entries e WHERE e.thread = ?1 AND e.n = ?2 AND e.kind = 'message' AND (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object', 0) END)
+  #|SELECT 1 AS x FROM entries e WHERE e.thread = ?1 AND e.n = ?2 AND e.kind = 'message' AND (CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object' OR json_type(e.card, '$.password') = 'object', 0) END)
 
 ///|
 let system_card_kept_sql : String =
@@ -920,11 +920,11 @@ let asked_latest_sql : String =
 
 ///|
 let system_card_of_card_sql : String =
-  #|(CASE WHEN card IS NULL OR NOT json_valid(card) THEN 0 ELSE COALESCE(json_extract(card, '$.type') = 'login' OR json_type(card, '$.vault') = 'object' OR json_type(card, '$.adb') = 'object' OR json_type(card, '$.rig') = 'object' OR json_type(card, '$.signin') = 'object', 0) END)
+  #|(CASE WHEN card IS NULL OR NOT json_valid(card) THEN 0 ELSE COALESCE(json_extract(card, '$.type') = 'login' OR json_type(card, '$.vault') = 'object' OR json_type(card, '$.adb') = 'object' OR json_type(card, '$.rig') = 'object' OR json_type(card, '$.signin') = 'object' OR json_type(card, '$.password') = 'object', 0) END)
 
 ///|
 let system_card_of_e_card_sql : String =
-  #|(CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object', 0) END)
+  #|(CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(json_extract(e.card, '$.type') = 'login' OR json_type(e.card, '$.vault') = 'object' OR json_type(e.card, '$.adb') = 'object' OR json_type(e.card, '$.rig') = 'object' OR json_type(e.card, '$.signin') = 'object' OR json_type(e.card, '$.password') = 'object', 0) END)
 
 ///|
 let legacy_unread_sql : String =

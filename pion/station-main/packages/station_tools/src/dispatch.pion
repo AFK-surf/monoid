@@ -9,6 +9,7 @@ pub enum ToolDomain {
   Job
   Remote
   Secret
+  Password
   Device
   Screen
   Browser
@@ -35,6 +36,8 @@ pub fn classify_tool_domain(name : String) -> ToolDomain {
   name == "secret_save" || name == "secret_describe" || name == "secret_delete" ||
   name == "secret_cancel" || name == "secret_reask" || name == "sign_in" {
     ToolDomain::Secret
+  } else if name == "password_use" || name == "password_run" || name == "password_cancel" {
+    ToolDomain::Password
   } else if name == "device_list" || name == "device_use" || name == "device_control" ||
   name == "adb_devices" || name == "phone_use" || name == "phone_send" {
     ToolDomain::Device
@@ -71,6 +74,7 @@ pub struct DomainHandlers {
   pub job : (String, String, base_codec::Json) -> ToolReply
   pub remote : (String, String, base_codec::Json) -> ToolReply
   pub secret : (String, String, base_codec::Json) -> ToolReply
+  pub password : (String, String, base_codec::Json) -> ToolReply
   pub device : (String, String, base_codec::Json) -> ToolReply
   pub screen : (String, String, base_codec::Json) -> ToolReply
   pub browser : (String, String, base_codec::Json) -> ToolReply
@@ -90,6 +94,7 @@ pub fn default_domain_handlers() -> DomainHandlers {
     job: unimplemented_handler,
     remote: unimplemented_handler,
     secret: unimplemented_handler,
+    password: unimplemented_handler,
     device: unimplemented_handler,
     screen: unimplemented_handler,
     browser: unimplemented_handler,
@@ -199,6 +204,7 @@ pub fn dispatch_tool(
     ToolDomain::Job => (handlers.job)(session, tool, args)
     ToolDomain::Remote => (handlers.remote)(session, tool, args)
     ToolDomain::Secret => (handlers.secret)(session, tool, args)
+    ToolDomain::Password => (handlers.password)(session, tool, args)
     ToolDomain::Device => (handlers.device)(session, tool, args)
     ToolDomain::Screen => (handlers.screen)(session, tool, args)
     ToolDomain::Browser => (handlers.browser)(session, tool, args)

@@ -37,6 +37,7 @@ import { ownPorts } from "./ops/own.ts";
 import { version } from "./ops/version.ts";
 import { AdminApi, AgentsSide, AdminHost, CheckpointsLive, ControlPlane, DeviceSources, Events, Grants, Helper, HelperFolders, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, ReaderConfig, Readers, ReadersAndStore, RigSide, ScreenRegistry, StationConfig, StationDrive, StationPacked, Up, restoreReaderConfig } from "./services.ts";
 import { VaultLive } from "./vault/module.ts";
+import { PasswordsLive } from "./passwords/module.ts";
 import { AdbLive } from "./adb/module.ts";
 import { TerminalsLive } from "./terminals/module.ts";
 import { BrowserLive } from "./browser/module.ts";
@@ -261,7 +262,7 @@ function run() {
   );
   const station = Layer.mergeAll(MeshLive, Loopback(control), StatusLive, AwakeLive, CheckpointsLive, BecameRig).pipe(
     // The station's parts in its own process (parts.ts), made before the mesh answers anyone: each says what it adds.
-    Layer.provideMerge(Layer.mergeAll(VaultLive, AdbLive, BrowserLive, LinksLive, FeedbackLive, AgentHomeLive, LoginsLive, DriveTransfersLive, UsageLive, ElevationLive, ScreenServiceLive, ResourcesLive, SearchLive, SlackLive, FeishuLive, CommaLive, GroupLive, WorkspaceConnectsLive, ModelsLive, RigsLive, MixedRigLive, DevicesLive, CopiesLive, MovesLive, TerminalsLive, FeaturesLive)),
+    Layer.provideMerge(Layer.mergeAll(VaultLive, PasswordsLive, AdbLive, BrowserLive, LinksLive, FeedbackLive, AgentHomeLive, LoginsLive, DriveTransfersLive, UsageLive, ElevationLive, ScreenServiceLive, ResourcesLive, SearchLive, SlackLive, FeishuLive, CommaLive, GroupLive, WorkspaceConnectsLive, ModelsLive, RigsLive, MixedRigLive, DevicesLive, CopiesLive, MovesLive, TerminalsLive, FeaturesLive)),
     Layer.provideMerge(AdminApi.layer),
     Layer.provideMerge(AgentsLive(control)),
     Layer.provideMerge(RigSide.layer),

@@ -4641,11 +4641,16 @@ fn WholeAgents::build_domain_handlers(
     None => base.browser
   }
 
+  let password_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
+    handle_password_mcp_tool(whole_store, session, tool, args, home_ws, now_ms)
+  }
+
   station_tools::DomainHandlers::{
     chat: chat_handler,
     job: job_handler,
     remote: remote_handler,
     secret: secret_handler,
+    password: password_handler,
     device: device_handler,
     screen: screen_handler,
     browser: browser_handler,

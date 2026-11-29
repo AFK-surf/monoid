@@ -9723,6 +9723,23 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       )
       let secret_runs = SecretRunManager::new(ctx.data, ctx.sep)
       secret_runs.attach_store(core.store)
+      let sr_store = core.store
+      secret_runs.check_active_override = Some(
+        fn(sess : String, gid : String, now_sec : Int64) -> Bool {
+          if gid.starts_with("p_") {
+            sr_store.passwords.keeper.is_active(sess, gid, now_sec)
+          } else {
+            station_whole::vault_is_grant_active_live(sr_store, sess, gid, now_sec)
+          }
+        },
+      )
+      secret_runs.on_use_override = Some(
+        fn(sess : String, gid : String, detail : String, now_sec : Int64) -> Unit {
+          if !gid.starts_with("p_") {
+            station_whole::vault_renew_and_audit_use(sr_store, sess, gid, detail, now_sec)
+          }
+        },
+      )
       let mcp_cb_cell : Array[Option[station_http::ServerCallbacks]] = [None]
       let mcp_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
         if req.method == "GET" && req.path == "/healthz" {
@@ -10052,21 +10069,32 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             auth_hdr,
             req_body,
             host_shim::wall_ms(),
-            ["secret_run"],
+            ["secret_run", "password_run"],
             station_name=this_station_name,
           ) {
-            station_whole::McpHttpOrDefer::DeferredCall(sr_sess, _sr_tool, sr_args, sr_rpc_id, ended_meta) => {
+            station_whole::McpHttpOrDefer::DeferredCall(sr_sess, sr_tool, sr_args, sr_rpc_id, ended_meta) => {
               let now_m = host_shim::now_ms()
               let wall_m = host_shim::wall_ms()
-              match station_whole::prepare_secret_run(
-                core.store,
-                sr_sess,
-                core.config.home_workspace,
-                core.config.station_id,
-                sr_args,
-                wall_m,
-                this_station_name=this_station_name,
-              ) {
+              let prep_res = if sr_tool == "password_run" {
+                station_whole::prepare_password_run(
+                  core.store,
+                  sr_sess,
+                  core.config.home_workspace,
+                  sr_args,
+                  wall_m,
+                )
+              } else {
+                station_whole::prepare_secret_run(
+                  core.store,
+                  sr_sess,
+                  core.config.home_workspace,
+                  core.config.station_id,
+                  sr_args,
+                  wall_m,
+                  this_station_name=this_station_name,
+                )
+              }
+              match prep_res {
                 Ok(prep) => {
                   match secret_runs.start_run(ctx.mux_role, req.conn_id, sr_rpc_id, ended_meta, prep, now_m, wall_m) {
                     Ok(_) => return station_http::HandlerAction::Defer
