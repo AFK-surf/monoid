@@ -522,12 +522,22 @@ pub fn profiles_manage_node(
   }
   let manages_state = fn() -> Bool? {
     if only == "" {
-      match profiles_topic().value {
-        Some(_) as pv => Some(flag(pv, "manages"))
-        None => None
+      let ts = profiles_topic()
+      if ts.version < -1 {
+        None
+      } else {
+        match ts.value {
+          Some(_) as pv => Some(flag(pv, "manages"))
+          None => None
+        }
       }
     } else {
-      @settings.manager_of(core, here())
+      let ws = @settings.workspace_view(core, here())
+      if ws.version < 0 {
+        None
+      } else {
+        @settings.manager_of(core, here())
+      }
     }
   }
   let still_here = fn() {
@@ -902,9 +912,6 @@ pub fn profiles_manage_node(
     same=pm_item_same,
   )
   let page_state = fn() -> String {
-    if manages_state() is None {
-      return "waiting"
-    }
     if only == "" {
       let pv = profiles_topic().value
       match pv {
@@ -917,6 +924,9 @@ pub fn profiles_manage_node(
         }
       }
     } else {
+      if @settings.workspace_view(core, here()).value is None {
+        return "waiting"
+      }
       match stations_topic().value {
         None => return "waiting"
         Some(Array(_)) =>

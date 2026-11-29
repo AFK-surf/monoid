@@ -173,7 +173,8 @@ priv struct PlaceLine {
 /// kind and machine logins offered.
 fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () -> SideAt) -> Unit {
   place_side_node(s, src, tips, at, "profiles", band_add=false, fn(q, core, w, here, list_at, action) {
-    let topic = fn() { src.topic("profiles", { "scope": Json::string(w.id) }).get().value }
+    let topic_state = fn() { src.topic("profiles", { "scope": Json::string(w.id) }).get() }
+    let topic = fn() { topic_state().value }
     let sorting_keys : @signals.Signal[Bool] = @signals.signal(false)
     let key_order : @signals.Signal[Array[String]?] = @signals.signal(None)
     let raw_list = fn() { items(topic(), "items") }
@@ -187,7 +188,18 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
       }
       out
     }
-    let manages = fn() { flag(topic(), "manages") }
+    // `profiles` strips `manages` from its `last_said` SWR cache (PR-B2s); while waiting on the live
+    // response after waking a parked sidebar, fall back to the confirmed live workspace role so
+    // 「批量管理」 never drops out for a frame and shifts the account list, without ever reading a
+    // stale kept workspace copy.
+    let manages = fn() {
+      let ts = topic_state()
+      if ts.kept() {
+        @settings.workspace_view(core, here()).version >= 0 && @settings.manager_of(core, here()) == Some(true)
+      } else {
+        flag(ts.value, "manages")
+      }
+    }
     let can_sort_keys = fn() { manages() && key_keys().length() >= 2 }
     let move_key = fn(from : Int, to : Int) {
       let ks = @signals.untracked(key_keys)
@@ -257,9 +269,8 @@ fn profiles_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
     // Three-tier order: 1. Collection (ov, sh), 2. Add action (add), 3. Individual accounts + machine logins.
     let lines = fn() -> Array[PlaceLine] {
       let out = []
-      let t = topic()
       let all = list()
-      let manages = flag(t, "manages")
+      let manages = manages()
       if all.length() > 0 {
         out.push({ key: "ov", data: None, more: manages })
         if manages {

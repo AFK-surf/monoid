@@ -514,6 +514,49 @@ test "tools: hover_fade_keyed snaps immediately on key change without animation"
 }
 
 ///|
+test "tools: hover_fade and hover_fade_keyed snap immediately inside answering without animation" {
+  let active = @signals.signal(false)
+  let keyed_on = @signals.signal(false)
+  let seen_plain : Ref[Double] = Ref(0.0)
+  let seen_keyed : Ref[Double] = Ref(0.0)
+  let t = @ui.Tester::new(fn(_c) {  })
+  @ui.set_view_app(fn(root) {
+    root.box(fn(b) {
+      let p1 = @motion.hover_fade(b, fn() { active.get() }, duration_ms=ex_hover_ms)
+      let p2 = @motion.hover_fade_keyed(b, fn() { "same" }, fn() { keyed_on.get() }, duration_ms=ex_hover_ms)
+      b.alpha(@view.By(fn() {
+        seen_plain.val = p1()
+        seen_keyed.val = p2()
+        1.0
+      }))
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  assert_eq(seen_plain.val, 0.0)
+  assert_eq(seen_keyed.val, 0.0)
+
+  @view.answering(fn() {
+    active.set(true)
+    keyed_on.set(true)
+  })
+  t.draw()
+  assert_eq(seen_plain.val, 1.0)
+  assert_eq(seen_keyed.val, 1.0)
+  t.assert_idle()
+
+  @view.answering(fn() {
+    active.set(false)
+    keyed_on.set(false)
+  })
+  t.draw()
+  assert_eq(seen_plain.val, 0.0)
+  assert_eq(seen_keyed.val, 0.0)
+  t.assert_idle()
+}
+
+///|
 test "examples: ShakeWay, HoldWay, Handoff, PressFeel, and Zoom" {
   // 1. ShakeWay + shakes_while steadiness
   let shake = @motion.ShakeWay::new()

@@ -85,6 +85,13 @@ pub fn chats_lists_node(
     let rest : @signals.Signal[Int] = @signals.signal(@signals.untracked(frame.shown))
     let due = Ref(fn() {  })
     p.reacts(frame.shown, fn(k) {
+      if @view.answering_now() {
+        (due.val)()
+        due.val = fn() {  }
+        at.put(k.to_double())
+        rest.set(k)
+        return
+      }
       let (_, _, w, _) = p.laid_window_now()
       at.go(p, k.to_double(), @sf.theme().chat_list.slide.per_unit(w))
       (due.val)()

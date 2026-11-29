@@ -17,7 +17,9 @@ pub fn hover_fade(
   let init = if @signals.untracked(active) { 1.0 } else { 0.0 }
   let way = NodeWay::new(init)
   v.reacts(active, at_start=false, fn(on) {
-    if on {
+    if @view.answering_now() {
+      way.put(if on { 1.0 } else { 0.0 }, loc~)
+    } else if on {
       way.go(v, 1.0, tween(duration_ms, ease=Out), loc~)
     } else if @signals.untracked(instant_off) {
       way.put(0.0, loc~)
@@ -270,7 +272,7 @@ pub fn hover_fade_keyed(
   let key_was = Ref(@signals.untracked(key))
   v.reacts(fn() { (key(), active()) }, at_start=false, fn(now) {
     let (k, on) = now
-    if k != key_was.val {
+    if k != key_was.val || @view.answering_now() {
       key_was.val = k
       way.put(if on { 1.0 } else { 0.0 }, loc~)
     } else if on {

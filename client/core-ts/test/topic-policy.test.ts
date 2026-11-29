@@ -172,6 +172,26 @@ describe("topic-policy SSOT", () => {
       assert.equal(ev.keep, 24);
       assert.equal(ev.showKept, true);
     }
+
+    // stationMove byParam branches: overview banner (`to: ""`) uses SWR under topicPolicy, interactive target stays live
+    const moveOverviewOn = evaluateTopicPolicy("stationMove", { station: "w1/s1", to: "" }, { topicPolicy: true });
+    assert.equal(moveOverviewOn.retention, "swr");
+    assert.equal(moveOverviewOn.sensitive, false);
+    assert.equal(moveOverviewOn.keep, 8);
+    assert.equal(moveOverviewOn.showKept, true);
+    const moveOverviewOff = evaluateTopicPolicy("stationMove", { station: "w1/s1", to: "" }, { topicPolicy: false });
+    assert.equal(moveOverviewOff.retention, "live");
+    assert.equal(moveOverviewOff.keep, 0);
+    assert.equal(moveOverviewOff.showKept, false);
+    for (const params of [{ station: "w1/s1", to: "w1/s2" }, { station: "w1/s1" }]) {
+      for (const topicPolicy of [true, false]) {
+        const ev = evaluateTopicPolicy("stationMove", params, { topicPolicy });
+        assert.equal(ev.retention, "live");
+        assert.equal(ev.sensitive, false);
+        assert.equal(ev.keep, 0);
+        assert.equal(ev.showKept, false);
+      }
+    }
   });
 
   it("sanitizes profiles and station kept values without mutating originals", () => {
