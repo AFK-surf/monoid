@@ -252,3 +252,78 @@ test("secret_once failed fetch_command keeps request pending with fetchError and
     env.cleanup();
   }
 });
+
+test("secret_once fetch_env: passes BW_SESSION to fetch_command without persisting or leaking value, and localizes fetchError in zh and en", async () => {
+  const w = makeWorld();
+  const env = makeSecrets(w.state);
+  try {
+    const bwSession = "bw_session_super_secret_token_42";
+    const fetchedVal = "fetched_from_bw_99887766";
+    const approvedCmd = `printf "got=%s" "$BW_TOK"`;
+
+    // 1. Failing fetch_command that echoes $BW_SESSION to stderr: value must be scrubbed, error localized in zh & en.
+    await env.secrets.askOnce("s1", {
+      mode: "env",
+      kind: "token",
+      env: "BW_TOK",
+      fetchCommand: `printf "bad session %s\\n" "$BW_SESSION" >&2; exit 2`,
+      fetchEnv: { BW_SESSION: bwSession },
+      command: approvedCmd,
+      cwd: env.dir,
+      reason: "Test fetch_env scrubbing and i18n",
+      hosts: [],
+    });
+    const [reqFail] = env.secrets.pending(WS, w.state, { sub: "alice", email: "alice@example.com" });
+    assert.ok(reqFail);
+    assert.deepEqual(reqFail.once?.fetchEnvNames, ["BW_SESSION"]);
+    // Ensure fetch_env value NEVER appears in SQLite vault_requests body or audit log.
+    const rawRow = env.db.prepare("SELECT body FROM vault_requests WHERE ws=? AND id=?").get(WS, reqFail.id) as { body: string };
+    assert.ok(!rawRow.body.includes(bwSession), "fetch_env value must never be stored in vault_requests");
+    assert.ok(rawRow.body.includes("BW_SESSION"), "only variable name should be stored");
+
+    const grantFail = appSign(
+      { v: 1 as const, ws: WS, request: reqFail.id, action: "fetch" as const, mode: "env" as const, hosts: [], at: 2000 },
+      APP_TAG.once,
+      w.alice,
+    );
+    const zhErr = (await env.secrets.approveOnce(w.state, "alice", "alice@example.com", grantFail, "zh")) as { ok: boolean; fetchError: string };
+    assert.equal(zhErr.ok, false);
+    assert.match(zhErr.fetchError, /取值命令退出码 2/);
+    assert.ok(!zhErr.fetchError.includes(bwSession), "zh fetchError must scrub fetch_env value");
+    assert.ok(zhErr.fetchError.includes(HIDDEN), "zh fetchError must contain scrubbed placeholder");
+
+    const enErr = (await env.secrets.approveOnce(w.state, "alice", "alice@example.com", grantFail, "en")) as { ok: boolean; fetchError: string };
+    assert.equal(enErr.ok, false);
+    assert.match(enErr.fetchError, /Fetch command exited with code 2/);
+    assert.ok(!enErr.fetchError.includes(bwSession), "en fetchError must scrub fetch_env value");
+
+    // 2. Succeeding fetch_command that requires $BW_SESSION to print the secret.
+    await env.secrets.askOnce("s1", {
+      mode: "env",
+      kind: "token",
+      env: "BW_TOK",
+      fetchCommand: `test "$BW_SESSION" = "${bwSession}" && printf '%s\\n' '${fetchedVal}'`,
+      fetchEnv: { BW_SESSION: bwSession },
+      command: approvedCmd,
+      cwd: env.dir,
+      reason: "Read staging token via bw",
+      hosts: [],
+    });
+    const pendingAll = env.secrets.pending(WS, w.state, { sub: "alice", email: "alice@example.com" });
+    const reqOk = pendingAll.find((r) => r.id !== reqFail.id)!;
+    assert.ok(reqOk);
+    assert.deepEqual(reqOk.once?.fetchEnvNames, ["BW_SESSION"]);
+    const grantOk = appSign(
+      { v: 1 as const, ws: WS, request: reqOk.id, action: "fetch" as const, mode: "env" as const, hosts: [], at: 2001 },
+      APP_TAG.once,
+      w.alice,
+    );
+    const resOk = await env.secrets.approveOnce(w.state, "alice", "alice@example.com", grantOk, "en");
+    assert.deepEqual(resOk, { ok: true });
+    const ran = await env.secrets.run("s1", { grant: reqOk.id, command: approvedCmd, cwd: env.dir });
+    assert.ok(!ran.includes(fetchedVal));
+    assert.ok(ran.includes(HIDDEN));
+  } finally {
+    env.cleanup();
+  }
+});

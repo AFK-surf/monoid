@@ -2385,6 +2385,7 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
         let is_error = f.mode == "chat-vault-once-error"
         if !is_manual {
           once_obj["fetchCommand"] = Json::string("bw get password staging-api")
+          once_obj["fetchEnvNames"] = Json::array([Json::string("BW_SESSION")])
         } else {
           once_obj["env"] = Json::string("DEPLOY_TOKEN")
         }

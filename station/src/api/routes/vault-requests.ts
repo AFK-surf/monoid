@@ -122,7 +122,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
         if (l === null) return NEEDS_LOCK();
         const o = body(r);
         if (o === null || typeof o !== "object") return refuse(400, "vault_invalid", "a decision, as JSON");
-        const res = await secrets.approveOnce(l, r.viewer.sub, r.viewer.email, o as OnceGrant);
+        const res = await secrets.approveOnce(l, r.viewer.sub, r.viewer.email, o as OnceGrant, r.lang);
         if (typeof res === "string") return refuse(409, "vault_refused", res);
         return json(200, JSON.stringify(res));
       },

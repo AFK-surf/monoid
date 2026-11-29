@@ -3037,8 +3037,64 @@ pub fn handle_vault_mcp_tool(
     let fetch_cmd = match mcp_arg_str(args, "fetch_command") { Some(s) => s.trim(), None => "" }
     let env_name = match mcp_arg_str(args, "env") { Some(s) => s.trim(), None => "" }
     let file_name = match mcp_arg_str(args, "filename") { Some(s) => s.trim(), None => "" }
+    let is_valid_env_key = fn(s : String) -> Bool {
+      if s.length() == 0 { return false }
+      let c0 = s.code_unit_at(0)
+      if !((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 == 95) { return false }
+      for i in 1..<s.length() {
+        let c = s.code_unit_at(i)
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) { return false }
+      }
+      true
+    }
+    let fetch_env : Map[String, String] = Map::new()
+    let fetch_env_names : Array[String] = []
+    match args {
+      base_codec::Json::Obj(fs) => {
+        for fi in 0..<fs.length() {
+          if fs[fi].0 == "fetch_env" {
+            match fs[fi].1 {
+              base_codec::Json::Obj(efs) => {
+                if efs.length() > 16 {
+                  return station_tools::error_reply("fetch_env supports at most 16 variables")
+                }
+                for ei in 0..<efs.length() {
+                  let ek = efs[ei].0
+                  if !is_valid_env_key(ek) {
+                    return station_tools::error_reply("fetch_env variable name \"" + ek + "\" is invalid")
+                  }
+                  match efs[ei].1 {
+                    base_codec::Json::Str(ev) if ev.length() > 0 => {
+                      if ev.to_bytes().length() > 16384 {
+                        return station_tools::error_reply("fetch_env[\"" + ek + "\"] exceeds 16 KiB")
+                      }
+                      fetch_env.set(ek, ev)
+                      fetch_env_names.push(ek)
+                    }
+                    _ => return station_tools::error_reply("fetch_env[\"" + ek + "\"] must be a non-empty string")
+                  }
+                }
+              }
+              base_codec::Json::Null => ()
+              _ => return station_tools::error_reply("fetch_env must be an object mapping variable names to strings")
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+    if fetch_env_names.length() > 0 {
+      whole_store.vault_once_fetch_env.set(req_id, fetch_env)
+    }
     let once_fs : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str(kind))]
     if fetch_cmd.length() > 0 { once_fs.push(("fetchCommand", base_codec::json_str(fetch_cmd))) }
+    if fetch_env_names.length() > 0 {
+      let names_j : Array[base_codec::Json] = []
+      for ni in 0..<fetch_env_names.length() {
+        names_j.push(base_codec::json_str(fetch_env_names[ni]))
+      }
+      once_fs.push(("fetchEnvNames", base_codec::json_arr(names_j)))
+    }
     if env_name.length() > 0 { once_fs.push(("env", base_codec::json_str(env_name))) }
     if file_name.length() > 0 { once_fs.push(("filename", base_codec::json_str(file_name))) }
     let once_j = base_codec::json_obj(once_fs)

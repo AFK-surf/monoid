@@ -22,6 +22,7 @@ import "lock"
 import "nodepath"
 import "sql_db"
 import "station_api"
+import "station_ops"
 import "station_rules_bridge"
 import "station_store"
 import "station_sys"
@@ -243,7 +244,10 @@ pub struct VaultDecisionsPort {
   pub list_persisted_grants : (String) -> Result[Array[base_codec::Json], station_api::ApiError]
   pub list_audit : (String) -> Result[Array[base_codec::Json], station_api::ApiError]
   pub list_card_outcomes : () -> Array[(Int64, String, String)]
-  pub mut capture_once : (String, String) -> Result[String, String]
+  pub get_once_fetch_env : (String) -> Map[String, String]
+  pub drop_once_fetch_env : (String) -> Unit
+  pub set_once_fetch_env_for_test : (String, Map[String, String]) -> Unit
+  pub mut capture_once : (String, String, Map[String, String], station_api::Lang) -> Result[String, String]
 }
 
 fn vd_k2(a : String, b : String) -> String {
@@ -259,6 +263,7 @@ pub fn VaultDecisionsPort::in_memory(vault_plain : VaultPlainStorePort) -> Vault
   let ended_sessions : Map[String, Bool] = Map::new()
   let boxes : Map[String, Bytes] = Map::new()
   let unsaved : Map[String, Map[String, String]] = Map::new()
+  let once_fetch_envs : Map[String, Map[String, String]] = Map::new()
   let cross_listings : Map[String, base_codec::Json] = Map::new()
   let persisted_grants : Map[String, base_codec::Json] = Map::new()
   let audits : Array[(String, base_codec::Json)] = []
@@ -484,8 +489,20 @@ pub fn VaultDecisionsPort::in_memory(vault_plain : VaultPlainStorePort) -> Vault
       }
       out
     },
-    capture_once: fn(_session : String, _cmd : String) -> Result[String, String] {
-      Err("fetch command execution is not wired in in-memory test port")
+    get_once_fetch_env: fn(id : String) -> Map[String, String] {
+      match once_fetch_envs.get(id) {
+        Some(m) => m
+        None => Map::new()
+      }
+    },
+    drop_once_fetch_env: fn(id : String) -> Unit {
+      once_fetch_envs.remove(id)
+    },
+    set_once_fetch_env_for_test: fn(id : String, env : Map[String, String]) -> Unit {
+      once_fetch_envs.set(id, env)
+    },
+    capture_once: fn(_session : String, _cmd : String, _fetch_env : Map[String, String], lang : station_api::Lang) -> Result[String, String] {
+      Err(vd_format_once_fetch_error(false, false, 1, "", "fetch command execution is not wired in in-memory test port", Map::new(), lang))
     },
   }
 }
@@ -1021,22 +1038,130 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
       }
     },
     list_card_outcomes: fn() -> Array[(Int64, String, String)] { [] },
-    capture_once: fn(_session : String, cmd : String) -> Result[String, String] {
-      vd_capture_once_cmd(cmd)
+    get_once_fetch_env: fn(id : String) -> Map[String, String] {
+      match whole_store.vault_once_fetch_env.get(id) {
+        Some(m) => m
+        None => Map::new()
+      }
+    },
+    drop_once_fetch_env: fn(id : String) -> Unit {
+      whole_store.vault_once_fetch_env.remove(id)
+    },
+    set_once_fetch_env_for_test: fn(id : String, env : Map[String, String]) -> Unit {
+      whole_store.vault_once_fetch_env.set(id, env)
+    },
+    capture_once: fn(session : String, cmd : String, fetch_env : Map[String, String], lang : station_api::Lang) -> Result[String, String] {
+      let cwd = match whole_store.require_open() {
+        Ok(st) => match st.get_session(session) {
+          Ok(Some(s)) => s.workspace
+          _ => ""
+        }
+        Err(_) => ""
+      }
+      vd_capture_once_cmd(cmd, cwd, fetch_env, lang)
     },
   }
 }
 
+/// Merge ephemeral `fetch_env` (e.g. `BW_SESSION`) onto `base` env entries without duplicating keys.
+fn vd_merge_once_fetch_env(base : Array[String], fetch_env : Map[String, String]) -> Array[String] {
+  let merged : Array[String] = []
+  let fkeys = fetch_env.keys()
+  for i in 0..<base.length() {
+    let entry = base[i]
+    let mut eq = -1
+    for k in 0..<entry.length() {
+      if entry.code_unit_at(k) == 61 {
+        eq = k
+        break
+      }
+    }
+    let name = if eq > 0 { entry.slice(0, eq) } else { "" }
+    if name.length() == 0 || !fetch_env.contains(name) {
+      merged.push(entry)
+    }
+  }
+  for i in 0..<fkeys.length() {
+    let fk = fkeys[i]
+    match fetch_env.get(fk) {
+      Some(fv) => merged.push(fk + "=" + fv)
+      None => ()
+    }
+  }
+  merged
+}
+
+/// Format a localized `secret_once` fetch error via `station_ops::tr`, scrubbing stdout and all `fetch_env` values.
+fn vd_format_once_fetch_error(
+  timed_out : Bool,
+  too_long : Bool,
+  exit_code : Int,
+  out_s : String,
+  err_s : String,
+  fetch_env : Map[String, String],
+  lang : station_api::Lang,
+) -> String {
+  let ops_lang = match lang {
+    station_api::Lang::Zh => station_ops::Lang::Zh
+    station_api::Lang::En => station_ops::Lang::En
+  }
+  if timed_out {
+    return station_ops::tr(ops_lang, "station.vault.once.fetchTimeout")
+  }
+  if too_long {
+    return station_ops::tr(ops_lang, "station.vault.once.fetchTooLarge")
+  }
+  if exit_code != 0 {
+    let scrub_vals : Array[String] = []
+    let fkeys = fetch_env.keys()
+    for i in 0..<fkeys.length() {
+      match fetch_env.get(fkeys[i]) {
+        Some(fv) if fv.length() > 0 => scrub_vals.push(fv)
+        _ => ()
+      }
+    }
+    if out_s.length() > 0 {
+      scrub_vals.push(out_s)
+    }
+    let trimmed = err_s.trim()
+    let safe_err = if scrub_vals.length() > 0 { station_vault::scrub(trimmed, scrub_vals) } else { trimmed }
+    let detail = safe_err.slice(0, if safe_err.length() > 200 { 200 } else { safe_err.length() })
+    if detail.length() > 0 {
+      return station_ops::tr(ops_lang, "station.vault.once.fetchExit", args=[("code", exit_code.to_string()), ("detail", detail)])
+    }
+    return station_ops::tr(ops_lang, "station.vault.once.fetchExitNoDetail", args=[("code", exit_code.to_string())])
+  }
+  station_ops::tr(ops_lang, "station.vault.once.fetchEmpty")
+}
+
 /// Run a one-time secret `fetch_command` via `station_sys::proc_spawn` (30s timeout, 64 KiB cap).
-/// Stdout is returned in memory only and never logged; stderr is scrubbed of stdout if non-empty.
-fn vd_capture_once_cmd(cmd : String) -> Result[String, String] {
+/// Merges ephemeral `fetch_env` (e.g. `BW_SESSION`) into the child's environment without persisting or logging values.
+/// Stdout is returned in memory only; stderr is scrubbed of stdout and all `fetch_env` values.
+fn vd_capture_once_cmd(cmd : String, cwd : String, fetch_env : Map[String, String], lang : station_api::Lang) -> Result[String, String] {
+  let ops_lang = match lang {
+    station_api::Lang::Zh => station_ops::Lang::Zh
+    station_api::Lang::En => station_ops::Lang::En
+  }
   let ev_id : Int64 = 51539607550L
   let shell = if station_sys::os_name() == "win32" { "sh" } else { "/bin/sh" }
+  let scrub_vals : Array[String] = []
+  let fkeys = fetch_env.keys()
+  for i in 0..<fkeys.length() {
+    match fetch_env.get(fkeys[i]) {
+      Some(fv) if fv.length() > 0 => scrub_vals.push(fv)
+      _ => ()
+    }
+  }
+  let env_opt : Option[Array[String]] = if fetch_env.length() == 0 {
+    None
+  } else {
+    Some(vd_merge_once_fetch_env(station_sys::env_all(), fetch_env))
+  }
   let opts = station_sys::SpawnOptions::{
     program: shell,
     args: ["-c", cmd],
-    env: None,
-    cwd: "",
+    env: env_opt,
+    cwd: cwd,
     new_pgid: true,
     strip_malloc_space_efficient: false,
     pipe_stdin: false,
@@ -1045,7 +1170,7 @@ fn vd_capture_once_cmd(cmd : String) -> Result[String, String] {
   }
   let child = match station_sys::proc_spawn(ev_id, opts) {
     Ok(c) => c
-    Err(e) => return Err("无法启动取值命令：" + e)
+    Err(e) => return Err(station_ops::tr(ops_lang, "station.vault.once.fetchSpawnFailed", args=[("error", station_vault::scrub(e, scrub_vals))]))
   }
   let mut out_bytes = Bytes::new(0)
   let mut err_bytes = Bytes::new(0)
@@ -1088,12 +1213,6 @@ fn vd_capture_once_cmd(cmd : String) -> Result[String, String] {
     }
   }
   let _ = child.close()
-  if timed_out {
-    return Err("取值命令超时（30s），请检查后重试或改用手动填入。")
-  }
-  if too_long {
-    return Err("取值命令输出超过 64 KB 上限，请改用手动填入。")
-  }
   let mut out_s = out_bytes.to_string()
   if out_s.ends_with("\n") {
     out_s = out_s.slice(0, out_s.length() - 1)
@@ -1101,14 +1220,8 @@ fn vd_capture_once_cmd(cmd : String) -> Result[String, String] {
   if out_s.ends_with("\r") {
     out_s = out_s.slice(0, out_s.length() - 1)
   }
-  if exit_code != 0 {
-    let err_s = err_bytes.to_string().trim()
-    let safe_err = if out_s.length() > 0 { station_vault::scrub(err_s, [out_s]) } else { err_s }
-    let detail = if safe_err.length() > 0 { "：" + safe_err.slice(0, if safe_err.length() > 200 { 200 } else { safe_err.length() }) } else { "" }
-    return Err("取值命令失败（exit " + exit_code.to_string() + "）" + detail)
-  }
-  if out_s.length() == 0 {
-    return Err("取值命令未输出任何值，请检查后重试或改用手动填入。")
+  if timed_out || too_long || exit_code != 0 || out_s.length() == 0 {
+    return Err(vd_format_once_fetch_error(timed_out, too_long, exit_code, out_s, err_bytes.to_string(), fetch_env, lang))
   }
   Ok(out_s)
 }
@@ -2449,7 +2562,8 @@ pub fn dispatch_vault_decisions_op(
           Some(s) if s.trim().length() > 0 => s.trim()
           _ => return Some(Err(vault_err_json(409, "vault_refused", "this request has no fetch command: enter the secret manually")))
         }
-        match (vd.capture_once)(row.session, fetch_cmd) {
+        let fetch_env = (vd.get_once_fetch_env)(req_id)
+        match (vd.capture_once)(row.session, fetch_cmd, fetch_env, req.lang) {
           Err(why) => {
             return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(false)), ("fetchError", base_codec::json_str(why))])))
           }
@@ -2511,6 +2625,7 @@ pub fn dispatch_vault_decisions_op(
       ) {
         Ok(true) => {
           (vd.drop_box_priv)(req_id)
+          (vd.drop_once_fetch_env)(req_id)
           let _ = whole_store.register_vault_grant(rec, now_sec)
           whole_store.vault_held_meta.set(req_id, (next_body, body, None))
           vd_emit_request_event(events, next_body, now_ms)

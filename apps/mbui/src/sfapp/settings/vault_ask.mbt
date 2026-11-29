@@ -56,7 +56,10 @@ pub(all) struct Asked {
   /// generic one-time secret request (`secret_once`)
   once_kind : String
   once_fetch_command : String
+  once_fetch_env_names : Array[String]
   once_fetch_error : String
+  once_env : String
+  once_hosts : Array[String]
   once_host : String
 }
 

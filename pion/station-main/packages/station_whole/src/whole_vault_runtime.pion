@@ -134,6 +134,7 @@ pub fn purge_vault_mem_for_archived_session(
     let id = dropped_ids[i]
     whole_store.vault_boxes.remove(id)
     whole_store.vault_unsaved.remove(id)
+    whole_store.vault_once_fetch_env.remove(id)
     whole_store.vault_unsaved_scopes.remove(id)
     whole_store.vault_held_meta.remove(id)
     let _ = whole_store.vault_grants.revoke(id)

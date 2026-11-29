@@ -367,7 +367,10 @@ let vault_ask_none : VaultAsk = {
   cross_vault_name: "",
   once_kind: "",
   once_fetch_command: "",
+  once_fetch_env_names: [],
   once_fetch_error: "",
+  once_env: "",
+  once_hosts: [],
   once_host: "",
   status: "",
   scope: "",
@@ -412,7 +415,10 @@ fn vault_asked_of(ask : VaultAsk) -> @settings.Asked {
     cross_vault_name: ask.cross_vault_name,
     once_kind: ask.once_kind,
     once_fetch_command: ask.once_fetch_command,
+    once_fetch_env_names: ask.once_fetch_env_names,
     once_fetch_error: ask.once_fetch_error,
+    once_env: ask.once_env,
+    once_hosts: ask.once_hosts,
     once_host: ask.once_host,
   }
 }

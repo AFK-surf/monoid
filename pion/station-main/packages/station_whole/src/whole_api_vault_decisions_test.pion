@@ -1409,7 +1409,7 @@ test "vault.once.post cross-station parity: accepts app-signed typed and fetch g
   let box_pub = "x25519:0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
 
   let mut fetch_ok = false
-  port.vault_decisions.capture_once = fn(_session : String, _cmd : String) -> Result[String, String] {
+  port.vault_decisions.capture_once = fn(_session : String, _cmd : String, _fetch_env : Map[String, String], _lang : station_api::Lang) -> Result[String, String] {
     if fetch_ok {
       Ok("fetched_once_secret_99")
     } else {
@@ -1527,5 +1527,102 @@ test "vault.once.post cross-station parity: accepts app-signed typed and fetch g
   }
   if g2.secret.fields.get("value") != Some("fetched_once_secret_99") {
     panic("fetched once secret value mismatch")
+  }
+}
+
+test "vault.once.post fetch_env and localized zh/en fetchError parity" {
+  let bw_sess = "bw_session_pion_secret_77"
+  let fetch_env : Map[String, String] = Map::new()
+  fetch_env.set("BW_SESSION", bw_sess)
+
+  // 1. Environment merge replaces existing key and preserves others without duplicating.
+  let merged = vd_merge_once_fetch_env(["PATH=/usr/bin", "BW_SESSION=stale"], fetch_env)
+  if merged.length() != 2 { panic("expected 2 merged env entries") }
+  if merged[0] != "PATH=/usr/bin" { panic("PATH must be preserved") }
+  if merged[1] != "BW_SESSION=" + bw_sess { panic("BW_SESSION must be overridden by fetch_env") }
+
+  // 2. Failing fetchError scrubs fetch_env value and localizes in zh and en.
+  let raw_err = "bad session " + bw_sess + "\n"
+  let zh_err = vd_format_once_fetch_error(false, false, 2, "", raw_err, fetch_env, station_api::Lang::Zh)
+  if !zh_err.contains("取值命令退出码 2") { panic("expected localized zh exit error, got: " + zh_err) }
+  if zh_err.contains(bw_sess) { panic("zh fetchError leaked BW_SESSION!") }
+  let en_err = vd_format_once_fetch_error(false, false, 2, "", raw_err, fetch_env, station_api::Lang::En)
+  if !en_err.contains("Fetch command exited with code 2") { panic("expected localized en exit error, got: " + en_err) }
+  if en_err.contains(bw_sess) { panic("en fetchError leaked BW_SESSION!") }
+
+  let zh_empty = vd_format_once_fetch_error(false, false, 0, "", "", fetch_env, station_api::Lang::Zh)
+  if !zh_empty.contains("未输出密钥") { panic("expected localized zh empty error, got: " + zh_empty) }
+  let en_empty = vd_format_once_fetch_error(false, false, 0, "", "", fetch_env, station_api::Lang::En)
+  if !en_empty.contains("returned no secret") { panic("expected localized en empty error, got: " + en_empty) }
+  let zh_to = vd_format_once_fetch_error(true, false, 0, "", "", fetch_env, station_api::Lang::Zh)
+  if !zh_to.contains("超时") { panic("expected localized zh timeout error, got: " + zh_to) }
+  let en_to = vd_format_once_fetch_error(true, false, 0, "", "", fetch_env, station_api::Lang::En)
+  if !en_to.contains("timed out") { panic("expected localized en timeout error, got: " + en_to) }
+
+  // 3. End-to-end vault.once.post passes ephemeral fetch_env to capture_once and wipes it on settle.
+  let (store, _, api, _, _, hooks, port) = make_mem_whole_api_fixture_full()
+  let ws = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let rid = "r_01ARZ3NDEKTSV4RRFFQ69G5F99"
+  let now_sec : Int64 = 1700000100L
+  let alice_pub = "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let (_bob_seed, bob_pub) = vd_test_ed25519(77)
+  hooks.lock_of = Some(fn(w : String) -> Option[lock::LockState] { if w == ws { Some(vd_test_lock_state(ws, alice_pub, bob_pub)) } else { None } })
+  let alice = make_test_viewer("alice@example.com", "u-alice", ws, true, "owner")
+  let once_req = base_codec::json_obj([
+    ("id", base_codec::json_str(rid)),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str("")),
+    ("item", base_codec::json_str("")),
+    ("session", base_codec::json_str("s-env")),
+    ("chat", base_codec::json_str("CHAT/1.0")),
+    ("mode", base_codec::json_str("env")),
+    ("hosts", base_codec::json_arr([])),
+    ("command", base_codec::json_str("curl https://api.example.com")),
+    ("reason", base_codec::json_str("Read via bw")),
+    ("owner", base_codec::json_str("alice@example.com")),
+    ("box", base_codec::json_str("x25519:0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20")),
+    ("once", base_codec::json_obj([
+      ("kind", base_codec::json_str("token")),
+      ("fetchCommand", base_codec::json_str("bw get password staging")),
+      ("fetchEnvNames", base_codec::json_arr([base_codec::json_str("BW_SESSION")])),
+      ("env", base_codec::json_str("API_TOKEN")),
+    ])),
+    ("status", base_codec::json_str("pending")),
+    ("at", base_codec::json_int64(now_sec)),
+  ])
+  vd_seed_req(port, ws, rid, "s-env", once_req)
+  (port.vault_decisions.set_once_fetch_env_for_test)(rid, fetch_env)
+  port.vault_decisions.capture_once = fn(_session : String, _cmd : String, env : Map[String, String], _lang : station_api::Lang) -> Result[String, String] {
+    if env.get("BW_SESSION") == Some(bw_sess) {
+      Ok("bw_secret_ok_123")
+    } else {
+      Err("missing BW_SESSION")
+    }
+  }
+  let app_fetch_grant = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("ws", base_codec::json_str(ws)),
+    ("request", base_codec::json_str(rid)),
+    ("action", base_codec::json_str("fetch")),
+    ("mode", base_codec::json_str("env")),
+    ("hosts", base_codec::json_arr([])),
+    ("at", base_codec::json_int64(now_sec)),
+    ("sig", base_codec::json_obj([
+      ("key", base_codec::json_str("ed25519:" + alice_pub)),
+      ("alg", base_codec::json_str("Ed25519")),
+      ("sig", base_codec::json_str("f566066456a9fc7f5175fa6d8e905493c2948b6f8c499ced4969b6542dde38dc4d5aceb3555824b02a6a2facec548a0fd608d44bea14a4042ab813220a297206")),
+    ])),
+  ])
+  match (api.admin.host.call)("vault.once.post", make_test_api_req_as("POST", "/vault/once", alice), [], app_fetch_grant) {
+    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true with BW_SESSION") }
+    Err(e) => panic("expected fetch with BW_SESSION to succeed, got: " + e.message)
+  }
+  // Ephemeral fetch_env MUST be wiped after settle!
+  if (port.vault_decisions.get_once_fetch_env)(rid).length() != 0 {
+    panic("ephemeral fetch_env must be wiped after settle")
+  }
+  match store.vault_grants.get_record(rid) {
+    Some(g) => if g.secret.fields.get("value") != Some("bw_secret_ok_123") { panic("secret value mismatch") }
+    None => panic("missing grant record")
   }
 }

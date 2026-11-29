@@ -31,7 +31,9 @@ import { stateOf } from "../browser/signins.ts";
 import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Once, type OnceGrant, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, listingOk, saveContext, seal, signedOk, signerOf } from "./crypto.ts";
 import { type Carried, type Held, Keeper, type Secret, accountOf, hostAllowed, valueOf } from "./keeper.ts";
 import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, plainOk } from "./plain.ts";
+import { type Lang, tr } from "../ops/i18n.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
+import { scrub } from "../secret-run/scrub.ts";
 import { CAPTURE_MS, Incoming, RUN_MS, baseEnv } from "./incoming.ts";
 import { ACCOUNT_VAR, type Captured, type Ran, SECRET_VAR, capture, runWith } from "./run.ts";
 import type { VaultStore } from "./store.ts";
@@ -1319,12 +1321,14 @@ export class Secrets {
   }
 
   readonly #onceCwd = new Map<string, string>();
+  /// Ephemeral env vars (e.g. `BW_SESSION`) passed ONLY to a `secret_once` `fetchCommand`; never persisted to SQLite, cards, or logs.
+  readonly #onceFetchEnv = new Map<string, Record<string, string>>();
 
   /// secret_once: generic one-time secret request (station-executed fetch command OR manual one-time entry on the card).
   /// Never saved to vault or disk; every approval requires biometric verification and a device lock signature.
   async askOnce(
     session: string,
-    a: { reason: string; command: string; cwd: string; fetchCommand?: string; mode?: string; hosts?: string[]; env?: string; kind?: string; filename?: string; person?: string },
+    a: { reason: string; command: string; cwd: string; fetchCommand?: string; fetchEnv?: Record<string, string>; mode?: string; hosts?: string[]; env?: string; kind?: string; filename?: string; person?: string },
   ): Promise<string> {
     const { ws, lock } = this.#placeOf(session);
     const reason = a.reason.trim();
@@ -1339,6 +1343,18 @@ export class Secrets {
     const hosts = mode === "proxy" ? (a.hosts ?? []).map((h) => h.trim().toLowerCase()).filter((h) => h !== "") : [];
     if (mode === "proxy" && hosts.length === 0) throw new Refused("mode proxy requires at least one host in hosts");
     if (a.env !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.env)) throw new Refused("env must be a valid shell variable name");
+    const fetchEnv: Record<string, string> = {};
+    if (a.fetchEnv !== undefined) {
+      const entries = Object.entries(a.fetchEnv);
+      if (entries.length > 16) throw new Refused("fetch_env supports at most 16 variables");
+      for (const [k, v] of entries) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Refused(`fetch_env variable name "${k}" is invalid`);
+        if (typeof v !== "string" || v === "") throw new Refused(`fetch_env["${k}"] must be a non-empty string`);
+        if (Buffer.byteLength(v, "utf8") > 16 * 1024) throw new Refused(`fetch_env["${k}"] exceeds 16 KiB`);
+        fetchEnv[k] = v;
+      }
+    }
+    const fetchEnvNames = Object.keys(fetchEnv).sort();
     const decider = this.#personFor(session, a.person);
     if (decider === null) throw new Refused("No still.fail app user found to approve this card: pass person with their email.");
     if (lock === null) throw new Refused("One-time secret approval requires a signed still.fail app device lock in this workspace.");
@@ -1355,6 +1371,7 @@ export class Secrets {
     const once: Once = {
       kind,
       ...(a.fetchCommand ? { fetchCommand: a.fetchCommand } : {}),
+      ...(fetchEnvNames.length ? { fetchEnvNames } : {}),
       ...(a.env ? { env: a.env } : {}),
       ...(a.filename ? { filename: a.filename } : {}),
     };
@@ -1376,6 +1393,7 @@ export class Secrets {
       once,
     };
     this.#onceCwd.set(id, a.cwd);
+    if (fetchEnvNames.length > 0) this.#onceFetchEnv.set(id, fetchEnv);
     const kept: Kept = { request, thread: null, cardTs: null };
     if (thread !== null) {
       request.chat = threadAddress(thread.thread.channel, thread.thread.threadTs);
@@ -1396,6 +1414,7 @@ export class Secrets {
     const text = [
       `申请一次性密钥：${r.reason}`,
       src,
+      ...(r.once?.fetchEnvNames?.length ? [`环境变量名：${r.once.fetchEnvNames.join("、")}`] : []),
       ...(r.command ? [`命令：\`${r.command.replace(/`/g, "'")}\``] : []),
       `方式：${how}`,
     ].join("\n\n");
@@ -1417,6 +1436,8 @@ export class Secrets {
         once: {
           kind: r.once?.kind ?? "token",
           ...(r.once?.fetchCommand ? { fetchCommand: r.once.fetchCommand } : {}),
+          ...(r.once?.fetchEnvNames?.length ? { fetchEnvNames: r.once.fetchEnvNames } : {}),
+          ...(r.once?.env ? { env: r.once.env } : {}),
           ...(r.once?.fetchError ? { fetchError: r.once.fetchError } : {}),
         },
       },
@@ -1444,7 +1465,7 @@ export class Secrets {
   /// POST /vault/once: verify biometric-signed approval; either run `fetchCommand` on the station (keeping request
   /// pending with `fetchError` on failure so the user can retry or switch to manual entry) or open the X25519-sealed
   /// manually typed value, then hold a single-use in-memory grant.
-  async approveOnce(lock: LockState, sub: string, email: string, o: OnceGrant): Promise<{ ok: true } | { ok: false; fetchError: string } | string> {
+  async approveOnce(lock: LockState, sub: string, email: string, o: OnceGrant, lang: Lang = "zh"): Promise<{ ok: true } | { ok: false; fetchError: string } | string> {
     const k = typeof o?.request === "string" ? this.#kept(lock.ws, o.request) : null;
     if (k === null) return "no such request";
     if (k.request.once === undefined) return "not a one-time secret request";
@@ -1461,18 +1482,25 @@ export class Secrets {
     let fetchedSecret: Secret | undefined;
     if (o.action === "fetch") {
       const cmd = k.request.once.fetchCommand!;
-      const cwd = this.#onceCwd.get(k.request.id) ?? process.cwd();
-      const cap = await capture(cmd, cwd, baseEnv(), Math.min(CAPTURE_MS, 30_000));
+      const sessDir = this.#d.hub.store.getSession(k.request.session)?.workspace;
+      const cwd = this.#onceCwd.get(k.request.id) ?? sessDir ?? process.cwd();
+      const extraEnv = this.#onceFetchEnv.get(k.request.id);
+      const runEnv = extraEnv ? { ...baseEnv(), ...extraEnv } : baseEnv();
+      const cap = await capture(cmd, cwd, runEnv, Math.min(CAPTURE_MS, 30_000));
       const kind = k.request.once.kind;
       const empty = kind === "file" ? !cap.raw : cap.out === "";
       if (cap.timedOut || cap.tooLong || cap.code !== 0 || empty) {
+        const scrubVals = [...(extraEnv ? Object.values(extraEnv) : []), ...(cap.out ? [cap.out] : [])];
+        const cleanErr = scrub(cap.err.trim(), scrubVals).slice(0, 200);
         const why = cap.timedOut
-          ? "取值命令超时（30s），请检查后重试或改用手动填入。"
+          ? tr(lang, "station.vault.once.fetchTimeout")
           : cap.tooLong
-            ? "取值命令输出超过 64 KB 上限，请改用手动填入。"
+            ? tr(lang, "station.vault.once.fetchTooLarge")
             : cap.code !== 0
-              ? `取值命令失败（exit ${cap.code ?? "signal"}）${cap.err.trim() ? `：${cap.err.trim().slice(0, 200)}` : ""}`
-              : "取值命令未输出任何值，请检查后重试或改用手动填入。";
+              ? (cleanErr
+                  ? tr(lang, "station.vault.once.fetchExit", { code: String(cap.code ?? "signal"), detail: cleanErr })
+                  : tr(lang, "station.vault.once.fetchExitNoDetail", { code: String(cap.code ?? "signal") }))
+              : tr(lang, "station.vault.once.fetchEmpty");
         // Record fetchError on the pending request & card in place (never stall!)
         k.request.once = { ...k.request.once, fetchError: why };
         this.#write(k);
@@ -1509,6 +1537,7 @@ export class Secrets {
       });
       if (!settled) return this.#decisionChanged(k.request);
       this.#onceCwd.delete(k.request.id);
+      this.#onceFetchEnv.delete(k.request.id);
     } catch (error) {
       if (error instanceof Refused) return error.message;
       throw error;
@@ -2538,6 +2567,8 @@ export class Secrets {
         if (current.thread !== expected.thread || current.card_ts !== expected.cardTs) throw new DecisionCardMoved();
         prepare?.(k.request);
         k.request.status = status;
+        this.#onceCwd.delete(r.id);
+        this.#onceFetchEnv.delete(r.id);
         if (into !== undefined) k.request.vault = into;
         if (status === "granted" && k.request.browse !== undefined) outcome.browse = k.request.browse;
         const held = status === "granted" ? this.keeper.usable(r.session, r.id) : null;

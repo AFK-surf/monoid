@@ -38,8 +38,9 @@ station's profiles), or anything the person said not to keep.
 When a credential lives in an external password manager CLI on this machine (`bw`, `op`, `pass`, `security`, etc.) or is needed only once without saving it to the still.fail vault:
 
 - Manage the CLI yourself in your shell (check status, list item ids). If the CLI needs login or unlock, use the existing `login` card.
-- When you are ready to run a command with the secret, call `secret_once {reason, command, fetch_command?, mode, hosts?, env?, kind?, filename?, person?}`:
+- When you are ready to run a command with the secret, call `secret_once {reason, command, fetch_command?, fetch_env?, mode, hosts?, env?, kind?, filename?, person?}`:
   - Give `fetch_command` (e.g. `bw get password <id>`, `op read 'op://Work/NPM/credential'`, `pass show prod/npm`) so the station runs it itself after the person approves with Face ID / Touch ID — its output never enters your context or chat history.
+  - Because the station runs `fetch_command` in its own clean environment rather than your shell, pass any session variable the CLI needs via `fetch_env` (for example, pass `{"BW_SESSION": "..."}` when using Bitwarden CLI `bw`; 1Password CLI `op` with desktop app integration does not need `fetch_env`). Only variable names appear on the card; values stay in station memory only, are never persisted or logged, and are scrubbed from output.
   - Or omit `fetch_command` so the person enters or pastes the value once on the card (on Android, they can fill from their system password manager).
   - Specify `command` (the exact command you will run with `secret_run`) and delivery `mode` (`proxy` with `hosts` preferred; `ssh`, `env`, or `file`).
 - Once approved, run the exact approved command with `secret_run {grant, command, env?}`. The value is used once, never saved by the station or app, and scrubbed from command output. If `fetch_command` fails, the card shows why and lets the person enter the value manually.

@@ -160,6 +160,7 @@ export function vaultTools(secrets: Secrets, workspace: (session: string) => str
           reason: { type: "string", description: "Why you need this secret, for the person deciding, in the language they use." },
           command: { type: "string", description: "The exact shell command you will run with secret_run (shown in full on the card and enforced at run time)." },
           fetch_command: { type: "string", description: "Optional shell command the station runs itself after biometric approval to print the secret on stdout (e.g. `bw get password <id>`, `op read 'op://Vault/Item/password'`). Omit to ask the person to enter/paste the secret manually on the card." },
+          fetch_env: { type: "object", additionalProperties: { type: "string" }, description: "Optional environment variables (name -> value) passed ONLY to fetch_command (e.g. `{\"BW_SESSION\": \"...\"}` for unlocked Bitwarden CLI `bw`; `op` with 1Password desktop app integration does not need this). Only variable names are shown on the card; values stay in station memory, are never persisted or logged, and are scrubbed from output." },
           mode: { type: "string", enum: ["proxy", "ssh", "env", "file"], description: "How the secret is delivered to command (prefer proxy with hosts; ssh for SSH keys; env or file deliver plaintext to the command)." },
           hosts: { type: "array", items: { type: "string" }, description: "By proxy: allowed HTTPS hosts (required when mode is proxy)." },
           env: { type: "string", description: "Optional variable name for the command (e.g. NPM_TOKEN, GH_TOKEN, KUBECONFIG; STILLFAIL_SECRET is always set too)." },
@@ -173,11 +174,19 @@ export function vaultTools(secrets: Secrets, workspace: (session: string) => str
       run: (key, args) => {
         const home = workspace(key);
         if (home === null) throw new Error("unknown session");
+        let fetchEnv: Record<string, string> | undefined;
+        if (args.fetch_env !== undefined && args.fetch_env !== null && typeof args.fetch_env === "object" && !Array.isArray(args.fetch_env)) {
+          fetchEnv = {};
+          for (const [k, v] of Object.entries(args.fetch_env as Record<string, unknown>)) {
+            if (typeof v === "string") fetchEnv[k] = v;
+          }
+        }
         return secrets.askOnce(key, {
           reason: text(args, "reason"),
           command: text(args, "command"),
           cwd: home,
           ...(text(args, "fetch_command").trim() ? { fetchCommand: text(args, "fetch_command").trim() } : {}),
+          ...(fetchEnv ? { fetchEnv } : {}),
           ...(text(args, "mode") ? { mode: text(args, "mode") } : {}),
           ...(Array.isArray(args.hosts) ? { hosts: args.hosts.filter((h): h is string => typeof h === "string").map((h) => h.trim().toLowerCase()) } : {}),
           ...(text(args, "env").trim() ? { env: text(args, "env").trim() } : {}),

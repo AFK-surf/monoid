@@ -362,22 +362,6 @@ pub fn vault_foot_node(
       let (_, kind, user) = at
       p.box(fn(b) {
         @sf.style_node(b, fn() { if foot { ask_typed.then(@sf.over_foot_reach(@sf.button_height())) } else { ask_typed } })
-        b.show(fn() { manual_open() && @hostapi.autofill() && once_host() != "" }, fn(af) {
-          af.row(Is(true)).width_share(Is(1.0)) |> ignore
-          @sf.button_node(
-            af,
-            fn() { tr("android-settings.vault.ask.once.autofill") },
-            fn() {
-              @signals.untracked(fn() {
-                vault_once_autofill[request()] = true
-                @hostapi.autofill_ask(once_host()) |> ignore
-              })
-            },
-            disabled=under,
-            card_words=foot,
-          )
-          |> ignore
-        })
         if user {
           @sf.input_node(
             b,
@@ -390,7 +374,13 @@ pub fn vault_foot_node(
           )
           |> ignore
         }
-        let words = tr("android-settings.vault.ask.typed." + kind)
+        let words = tr(
+          if @signals.untracked(is_once) {
+            "android-settings.vault.ask.once.placeholder." + kind
+          } else {
+            "android-settings.vault.ask.typed." + kind
+          },
+        )
         if kind == "file" {
           // (the button the same before and after, the card as wide (ask_card_room_most): what was picked comes in
           // beside it, the row no higher)
@@ -570,6 +560,24 @@ pub fn vault_foot_node(
       |> ignore
     })
   }
+  let autofill_action = fn(p : @view.View) {
+    p.show(fn() { manual_open() && @hostapi.autofill() && once_host() != "" && answer() is Some(Approve(_)) }, fn(s) {
+      @sf.button_node(
+        s,
+        fn() { tr("android-settings.vault.ask.once.autofill") },
+        fn() {
+          @signals.untracked(fn() {
+            vault_once_autofill[request()] = true
+            @hostapi.autofill_ask(once_host()) |> ignore
+          })
+        },
+        tone=Ghost,
+        disabled=under,
+        card_words=foot,
+      )
+      |> ignore
+    })
+  }
   let deny = fn(p : @view.View) {
     @sf.button_node(
       p,
@@ -604,12 +612,14 @@ pub fn vault_foot_node(
         }
         if grouped {
           manual_fallback(p)
+          autofill_action(p)
           deny(p)
         }
       },
     )
     if !grouped {
       manual_fallback(at)
+      autofill_action(at)
       deny(at)
     }
   }
@@ -825,11 +835,22 @@ fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, requ
     })
     // (what signing in lets agents do, and that it stays theirs: the card's how it is given, in the person's words)
     w.show(fn() { ask().oauth != "" }, fn(s) { vault_oauth_gives_node(s, ask) })
-    // Generic one-time secret source: fetch command (full wrapped mono) or manual entry note.
+    // Generic one-time secret source: fetch command (full wrapped mono) + env var names (never values), or manual entry note.
     w.show(fn() { ask().once_kind != "" && ask().once_fetch_command != "" }, fn(p) {
       @sf.style_node(p, fn() { ask_describe_part })
       @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.fetchLabel") }, fn() { @sf.ask_note }) |> ignore
       vault_runs_node(p, fn() { [@ui.span(ask().once_fetch_command, mono=true, color=@sf.theme().p.text)] }, @sf.ask_note) |> ignore
+      p.show(fn() { !ask().once_fetch_env_names.is_empty() }, fn(e) {
+        @sf.words_node(
+          e,
+          fn() {
+            let names = ask().once_fetch_env_names.join(tr("android-settings.vault.ask.once.listSep"))
+            fill("android-settings.vault.ask.once.fetchEnvNames", [("names", names)])
+          },
+          fn() { @sf.ask_note },
+        )
+        |> ignore
+      })
     })
     w.show(fn() { ask().once_kind != "" && ask().once_fetch_command == "" }, fn(s) {
       @sf.words_node(s, fn() { tr("android-settings.vault.ask.once.manualNote") }, fn() { @sf.ask_note }) |> ignore
@@ -839,6 +860,37 @@ fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, requ
       @sf.style_node(p, fn() { ask_describe_part })
       @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.commandLabel") }, fn() { @sf.ask_note }) |> ignore
       vault_runs_node(p, fn() { [@ui.span(ask().command, mono=true, color=@sf.theme().p.text)] }, @sf.ask_note) |> ignore
+    })
+    // For `secret_once`, show delivery method with a clean label + full sentence (no middle-dot `·` concatenation).
+    w.show(fn() { ask().once_kind != "" }, fn(p) {
+      @sf.style_node(p, fn() { ask_describe_part })
+      @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.deliveryLabel") }, fn() { @sf.ask_note }) |> ignore
+      vault_runs_node(
+        p,
+        fn() {
+          let a = ask()
+          let desc = match a.mode {
+            "proxy" =>
+              if a.once_hosts.is_empty() {
+                tr("android-settings.vault.ask.once.delivery.proxy")
+              } else {
+                fill("android-settings.vault.ask.once.delivery.proxyHosts", [("hosts", a.once_hosts.join(tr("android-settings.vault.ask.once.listSep")))])
+              }
+            "env" =>
+              if a.once_env != "" {
+                fill("android-settings.vault.ask.once.delivery.envName", [("env", a.once_env)])
+              } else {
+                tr("android-settings.vault.ask.once.delivery.env")
+              }
+            "ssh" => tr("android-settings.vault.ask.once.delivery.ssh")
+            "file" => tr("android-settings.vault.ask.once.delivery.file")
+            _ => a.how_text
+          }
+          [@ui.span(desc, color=@sf.theme().p.text)]
+        },
+        @sf.ask_note,
+      )
+      |> ignore
     })
     w.show(fn() { ask().once_kind == "" && ask().command != "" }, fn(s) {
       vault_runs_node(s, fn() { [@ui.span(ask().command, mono=true)] }, if full_command { @sf.ask_note } else { ask_command })
@@ -873,7 +925,7 @@ fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, requ
       p.show(fn() { ask().was_about != "" }, fn(w) { vault_runs_node(w, fn() { describe_about_lines(ask())[0] }, ask_describe_words) |> ignore })
       vault_runs_node(p, fn() { describe_about_lines(ask()).last().unwrap_or([]) }, ask_describe_words) |> ignore
     })
-    w.show(fn() { ask().how_text != "" && !ask().describe && !ask().remove && ask().oauth == "" }, fn(s) {
+    w.show(fn() { ask().how_text != "" && ask().once_kind == "" && !ask().describe && !ask().remove && ask().oauth == "" }, fn(s) {
       @sf.words_node(s, fn() { ask().how_text }, fn() { @sf.ask_note }) |> ignore
     })
     w.show(fn() { vault_odd_runs(ask(), request()).length() > 0 }, fn(s) {

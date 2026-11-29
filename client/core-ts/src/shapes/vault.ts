@@ -41,6 +41,7 @@ export const VAULT_SHAPES: Record<string, Shape> = {
   VaultOnce: struct([
     ["kind", "String", { doc: "token | login | ssh_key | file" }],
     ["fetchCommand", opt("String"), { said: true, doc: "Optional command the station runs after approval to fetch the one-time secret." }],
+    ["fetchEnvNames", opt(vec("String")), { said: true, doc: "Names of ephemeral environment variables passed only to fetchCommand (values are never sent to cards)." }],
     ["fetchError", opt("String"), { said: true, doc: "Error from the last fetchCommand attempt, shown while the request stays pending." }],
     ["env", opt("String"), { said: true, doc: "Target environment variable name when mode is env." }],
   ], { doc: "Generic one-time secret request metadata (`secret_once`)." }),

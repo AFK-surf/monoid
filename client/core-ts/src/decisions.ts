@@ -148,11 +148,13 @@ function vaultAsk(v: J): J | null {
   } else if (isOnce) {
     const oKind = trimmed(get(onceRaw, "kind"))!;
     const fetchCommand = trimmed(get(onceRaw, "fetchCommand"));
+    const fetchEnvNames = arr(get(onceRaw, "fetchEnvNames")).filter((n): n is string => typeof n === "string" && n.trim() !== "");
     const fetchError = trimmed(get(onceRaw, "fetchError"));
     const env = trimmed(get(onceRaw, "env"));
     out.once = {
       kind: oKind,
       ...(fetchCommand !== null ? { fetchCommand } : {}),
+      ...(fetchEnvNames.length > 0 ? { fetchEnvNames } : {}),
       ...(fetchError !== null ? { fetchError } : {}),
       ...(env !== null ? { env } : {}),
     };

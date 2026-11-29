@@ -565,7 +565,20 @@ fn vault_request_asked(rv : Json?) -> Asked {
     cross_vault_name: text(field(rv, "cross"), "vaultName"),
     once_kind: text(field(rv, "once"), "kind"),
     once_fetch_command: text(field(rv, "once"), "fetchCommand"),
+    once_fetch_env_names: items(field(rv, "once"), "fetchEnvNames").filter_map(fn(x) {
+      match x {
+        String(s) => Some(s)
+        _ => None
+      }
+    }),
     once_fetch_error: text(field(rv, "once"), "fetchError"),
+    once_env: text(field(rv, "once"), "env"),
+    once_hosts: items(rv, "hosts").filter_map(fn(x) {
+      match x {
+        String(s) => Some(s)
+        _ => None
+      }
+    }),
     once_host: match items(rv, "hosts").get(0) {
       Some(String(h)) => h
       _ => ""

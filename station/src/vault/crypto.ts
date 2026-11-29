@@ -138,6 +138,7 @@ export type Request = {
 export type Once = {
   kind: "token" | "login" | "ssh_key" | "file";
   fetchCommand?: string;
+  fetchEnvNames?: string[];
   env?: string;
   filename?: string;
   fetchError?: string;

@@ -41,9 +41,9 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_ZH_COUNT : Int = 915
+pub let CATALOG_ZH_COUNT : Int = 921
 pub let CATALOG_ZH_TW_COUNT : Int = 915
-pub let CATALOG_EN_COUNT : Int = 915
+pub let CATALOG_EN_COUNT : Int = 921
 pub let CATALOG_JA_COUNT : Int = 915
 pub let CATALOG_KO_COUNT : Int = 915
 
@@ -962,6 +962,12 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.updates.withDesktop" => Some(CatalogEntry::Plain("随 still.fail 桌面端一起更新"))
     "station.usage.notKept" => Some(CatalogEntry::Plain("此 station 不记录用量"))
     "station.usage.priceNote" => Some(CatalogEntry::Plain("美元 / 100 万 token · 各类 token × 单价后相加；Claude fast ×2。GPT 按标准短上下文价格估算，仅记录输入、缓存读取和输出。"))
+    "station.vault.once.fetchEmpty" => Some(CatalogEntry::Plain("取值命令未输出密钥，请检查参数或改用手动填入"))
+    "station.vault.once.fetchExit" => Some(CatalogEntry::Plain("取值命令退出码 {code}：{detail}"))
+    "station.vault.once.fetchExitNoDetail" => Some(CatalogEntry::Plain("取值命令退出码 {code}"))
+    "station.vault.once.fetchSpawnFailed" => Some(CatalogEntry::Plain("无法启动取值命令：{error}"))
+    "station.vault.once.fetchTimeout" => Some(CatalogEntry::Plain("取值命令超时（30 秒），请检查密码管理器是否已解锁或改用手动填入"))
+    "station.vault.once.fetchTooLarge" => Some(CatalogEntry::Plain("取值命令输出超过 64 KiB 上限"))
     "station.wait.credits" => Some(CatalogEntry::Plain("API Key 余额恢复"))
     "station.wait.overloaded" => Some(CatalogEntry::Plain("模型恢复可用"))
     _ => None
@@ -2804,6 +2810,12 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.updates.withDesktop" => Some(CatalogEntry::Plain("Updates with the still.fail desktop app"))
     "station.usage.notKept" => Some(CatalogEntry::Plain("This station doesn't track usage"))
     "station.usage.priceNote" => Some(CatalogEntry::Plain("USD per 1M tokens · each kind of token × its price, added up; Claude fast ×2. GPT is estimated at standard short-context prices, recording only input, cache reads and output."))
+    "station.vault.once.fetchEmpty" => Some(CatalogEntry::Plain("Fetch command returned no secret; check the command or enter the secret manually"))
+    "station.vault.once.fetchExit" => Some(CatalogEntry::Plain("Fetch command exited with code {code}: {detail}"))
+    "station.vault.once.fetchExitNoDetail" => Some(CatalogEntry::Plain("Fetch command exited with code {code}"))
+    "station.vault.once.fetchSpawnFailed" => Some(CatalogEntry::Plain("Failed to start fetch command: {error}"))
+    "station.vault.once.fetchTimeout" => Some(CatalogEntry::Plain("Fetch command timed out (30s); check that your password manager is unlocked or enter the secret manually"))
+    "station.vault.once.fetchTooLarge" => Some(CatalogEntry::Plain("Fetch command output exceeded the 64 KiB limit"))
     "station.wait.credits" => Some(CatalogEntry::Plain("API key credits to recover"))
     "station.wait.overloaded" => Some(CatalogEntry::Plain("the model to free up"))
     _ => None

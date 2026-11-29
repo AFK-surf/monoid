@@ -1016,6 +1016,11 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
           ("reason", s_str("Why you need this secret, for the person deciding, in the language they use.")),
           ("command", s_str("The exact shell command you will run with secret_run (shown in full on the card and enforced at run time).")),
           ("fetch_command", s_str("Optional shell command the station runs itself after biometric approval to print the secret on stdout (e.g. `bw get password <id>`, `op read 'op://Vault/Item/password'`). Omit to ask the person to enter/paste the secret manually on the card.")),
+          ("fetch_env", base_codec::json_obj([
+            ("type", base_codec::json_str("object")),
+            ("additionalProperties", base_codec::json_obj([("type", base_codec::json_str("string"))])),
+            ("description", base_codec::json_str("Optional environment variables (name -> value) passed ONLY to fetch_command (e.g. `{\"BW_SESSION\": \"...\"}` for unlocked Bitwarden CLI `bw`; `op` with 1Password desktop app integration does not need this). Only variable names are shown on the card; values stay in station memory, are never persisted or logged, and are scrubbed from output.")),
+          ])),
           ("mode", s_str_enum(["proxy", "ssh", "env", "file"], "How the secret is delivered to command (prefer proxy with hosts; ssh for SSH keys; env or file deliver plaintext to the command).")),
           ("hosts", s_str_arr("By proxy: allowed HTTPS hosts (required when mode is proxy).")),
           ("env", s_str("Optional variable name for the command (e.g. NPM_TOKEN, GH_TOKEN, KUBECONFIG; STILLFAIL_SECRET is always set too).")),

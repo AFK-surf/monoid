@@ -2534,6 +2534,8 @@ export interface VaultOnce {
 	kind: string;
 	/** Optional command the station runs after approval to fetch the one-time secret. */
 	fetchCommand?: string;
+	/** Names of ephemeral environment variables passed only to fetchCommand (values are never sent to cards). */
+	fetchEnvNames?: string[];
 	/** Error from the last fetchCommand attempt, shown while the request stays pending. */
 	fetchError?: string;
 	/** Target environment variable name when mode is env. */

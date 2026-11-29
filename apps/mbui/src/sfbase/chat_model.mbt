@@ -257,7 +257,10 @@ pub(all) struct VaultAsk {
   /// generic one-time secret request (`secret_once`)
   once_kind : String
   once_fetch_command : String
+  once_fetch_env_names : Array[String]
   once_fetch_error : String
+  once_env : String
+  once_hosts : Array[String]
   once_host : String
   status : String
   scope : String
@@ -637,7 +640,20 @@ pub fn message_of(m : Json) -> Message {
                 cross_vault_name: text(field(a, "cross"), "vaultName"),
                 once_kind: text(field(a, "once"), "kind"),
                 once_fetch_command: text(field(a, "once"), "fetchCommand"),
+                once_fetch_env_names: items(field(a, "once"), "fetchEnvNames").filter_map(fn(x) {
+                  match x {
+                    String(s) => Some(s)
+                    _ => None
+                  }
+                }),
                 once_fetch_error: text(field(a, "once"), "fetchError"),
+                once_env: text(field(a, "once"), "env"),
+                once_hosts: items(a, "hosts").filter_map(fn(x) {
+                  match x {
+                    String(s) => Some(s)
+                    _ => None
+                  }
+                }),
                 once_host: match items(a, "hosts").get(0) {
                   Some(String(h)) => h
                   _ => ""
