@@ -1472,6 +1472,57 @@ pub fn opt_str_is(v : Option[String], want : String) -> Bool {
   }
 }
 
+pub fn pyvenv_said(text : String) -> Bool {
+  let b = text.to_bytes()
+  let n = b.length()
+  let mut start = 0
+  for i in 0..<(n + 1) {
+    let at_end = i == n
+    if at_end || b[i].to_int() == 10 {
+      let mut end = i
+      if !at_end && end > start && b[end - 1].to_int() == 13 {
+        end = end - 1
+      }
+      let mut eq = -1
+      for j in start..<end {
+        if b[j].to_int() == 61 {
+          eq = j
+          break
+        }
+      }
+      if eq >= 0 {
+        let mut ks = start
+        let mut ke = eq
+        while ks < ke && (b[ks].to_int() == 32 || b[ks].to_int() == 9) {
+          ks = ks + 1
+        }
+        while ke > ks && (b[ke - 1].to_int() == 32 || b[ke - 1].to_int() == 9) {
+          ke = ke - 1
+        }
+        if ke - ks == 4 &&
+        b[ks].to_int() == 104 &&
+        b[ks + 1].to_int() == 111 &&
+        b[ks + 2].to_int() == 109 &&
+        b[ks + 3].to_int() == 101 {
+          let mut vs = eq + 1
+          let mut ve = end
+          while vs < ve && (b[vs].to_int() == 32 || b[vs].to_int() == 9) {
+            vs = vs + 1
+          }
+          while ve > vs && (b[ve - 1].to_int() == 32 || b[ve - 1].to_int() == 9) {
+            ve = ve - 1
+          }
+          if ve > vs {
+            return true
+          }
+        }
+      }
+      start = i + 1
+    }
+  }
+  false
+}
+
 pub fn Files::rebuilt_of_any_name(self : Files, dir : String, names : Array[(String, String)]) -> Bool {
   let has = fn(n : String) -> Bool {
     for i in 0..<names.length() {
@@ -1481,51 +1532,82 @@ pub fn Files::rebuilt_of_any_name(self : Files, dir : String, names : Array[(Str
     }
     false
   }
+  let has_dir = fn(n : String) -> Bool {
+    for i in 0..<names.length() {
+      if names[i].0 == n {
+        if names[i].1 == "dir" {
+          return true
+        }
+        if names[i].1 == "link" && opt_str_is(self.kind(self.join([dir, n])), "dir") {
+          return true
+        }
+        return false
+      }
+    }
+    false
+  }
+  let has_file = fn(n : String) -> Bool {
+    for i in 0..<names.length() {
+      if names[i].0 == n {
+        return names[i].1 == "file" || names[i].1 == "link"
+      }
+    }
+    false
+  }
   if has("Build") &&
   opt_str_is(self.kind(self.join([dir, "Build", "Products"])), "dir") &&
   opt_str_is(self.kind(self.join([dir, "Build", "Intermediates.noindex"])), "dir") {
     return true
   }
-  if !has("CACHEDIR.TAG") {
-    return false
-  }
-  let tag = match self.read(self.join([dir, "CACHEDIR.TAG"])) {
-    Ok(Some(t)) => t
-    _ => return false
-  }
-  let pieces = str_split_sep(tag, "\n")
-  let mut has1 = false
-  let mut has2 = false
-  for k in 0..<pieces.length() {
-    let t = pieces[k]
-    let line = if k < pieces.length() - 1 && str_has_suffix(t, "\r") {
-      str_slice(t, 0, t.to_bytes().length() - 1)
-    } else {
-      t
+  if has("CACHEDIR.TAG") {
+    match self.read(self.join([dir, "CACHEDIR.TAG"])) {
+      Ok(Some(tag)) => {
+        let pieces = str_split_sep(tag, "\n")
+        let mut has1 = false
+        let mut has2 = false
+        for k in 0..<pieces.length() {
+          let t = pieces[k]
+          let line = if k < pieces.length() - 1 && str_has_suffix(t, "\r") {
+            str_slice(t, 0, t.to_bytes().length() - 1)
+          } else {
+            t
+          }
+          if line == CARGO_TAG_1 {
+            has1 = true
+          }
+          if line == CARGO_TAG_2 {
+            has2 = true
+          }
+        }
+        if has1 && has2 {
+          if has(".rustc_info.json") {
+            return true
+          }
+          let profiles = ["debug", "release"]
+          let owns = ["deps", ".fingerprint"]
+          for pi in 0..<profiles.length() {
+            let profile = profiles[pi]
+            if has(profile) {
+              for oi in 0..<owns.length() {
+                if opt_str_is(self.kind(self.join([dir, profile, owns[oi]])), "dir") {
+                  return true
+                }
+              }
+            }
+          }
+        }
+      }
+      _ => ()
     }
-    if line == CARGO_TAG_1 {
-      has1 = true
-    }
-    if line == CARGO_TAG_2 {
-      has2 = true
-    }
   }
-  if !has1 || !has2 {
-    return false
-  }
-  if has(".rustc_info.json") {
-    return true
-  }
-  let profiles = ["debug", "release"]
-  let owns = ["deps", ".fingerprint"]
-  for pi in 0..<profiles.length() {
-    let profile = profiles[pi]
-    if has(profile) {
-      for oi in 0..<owns.length() {
-        if opt_str_is(self.kind(self.join([dir, profile, owns[oi]])), "dir") {
+  if has_file("pyvenv.cfg") && (has_dir("bin") || has_dir("Scripts")) && (has_dir("lib") || has_dir("Lib")) {
+    match self.read(self.join([dir, "pyvenv.cfg"])) {
+      Ok(Some(cfg)) => {
+        if pyvenv_said(cfg) {
           return true
         }
       }
+      _ => ()
     }
   }
   false

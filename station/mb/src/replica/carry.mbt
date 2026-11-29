@@ -483,39 +483,108 @@ let cargo_tag : Array[String] = [
 ]
 
 ///|
-/// test/footprint-reference.ts `rebuiltOfAnyName`: whether `dir`, whose listing is `names`, is Xcode's derived data or a Cargo target:
-/// looked at on the disk only where its listing shows the sign (a `Build`, a `CACHEDIR.TAG`).
+/// Whether a `pyvenv.cfg` carries PEP 405's `home = <path>` entry (footprint.ts `pyvenvSaid`).
+fn pyvenv_said(text : String) -> Bool {
+  let pieces : Array[String] = text.split("\n").map(l => l.to_string()).collect()
+  let n = pieces.length()
+  for k in 0..<n {
+    let t = pieces[k]
+    let line = if k < n - 1 && t.has_suffix("\r") {
+      t.view(end_offset=t.length() - 1).to_string()
+    } else {
+      t
+    }
+    let mut eq = -1
+    for i in 0..<line.length() {
+      if line.unsafe_charcode_at(i) == '=' {
+        eq = i
+        break
+      }
+    }
+    if eq < 0 {
+      continue
+    }
+    let mut ks = 0
+    let mut ke = eq
+    while ks < ke && (line.unsafe_charcode_at(ks) == ' ' || line.unsafe_charcode_at(ks) == '\t') {
+      ks += 1
+    }
+    while ke > ks && (line.unsafe_charcode_at(ke - 1) == ' ' || line.unsafe_charcode_at(ke - 1) == '\t') {
+      ke -= 1
+    }
+    if line.view(start_offset=ks, end_offset=ke).to_string() != "home" {
+      continue
+    }
+    let mut vs = eq + 1
+    let mut ve = line.length()
+    while vs < ve && (line.unsafe_charcode_at(vs) == ' ' || line.unsafe_charcode_at(vs) == '\t') {
+      vs += 1
+    }
+    while ve > vs && (line.unsafe_charcode_at(ve - 1) == ' ' || line.unsafe_charcode_at(ve - 1) == '\t') {
+      ve -= 1
+    }
+    if ve > vs {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// test/footprint-reference.ts `rebuiltOfAnyName`: whether `dir`, whose listing is `names`, is Xcode's derived data,
+/// a Cargo target, or a Python virtual environment: looked at on the disk only where its listing shows the sign.
 fn Files::rebuilt_of_any_name(self : Files, dir : String, names : Array[(String, String)]) -> Bool raise {
   let has = (n : String) => names.iter().any(e => e.0 == n)
+  let has_dir = (n : String) => {
+    for e in names {
+      if e.0 == n {
+        if e.1 == "dir" {
+          return true
+        }
+        if e.1 == "link" && self.kind(self.join([dir, n])) == Some("dir") {
+          return true
+        }
+        return false
+      }
+    }
+    false
+  }
+  let has_file = (n : String) => names.iter().any(e => e.0 == n && (e.1 == "file" || e.1 == "link"))
   if has("Build") &&
     self.kind(self.join([dir, "Build", "Products"])) == Some("dir") &&
     self.kind(self.join([dir, "Build", "Intermediates.noindex"])) == Some("dir") {
     return true
   }
-  if !has("CACHEDIR.TAG") {
-    return false
-  }
-  guard (try self.read(self.join([dir, "CACHEDIR.TAG"])) catch { _ => None }) is Some(tag) else { return false }
-  // (footprint.ts: split at `\r?\n`, a `\r` that ends the text kept)
-  let pieces : Array[String] = tag.split("\n").map(l => l.to_string()).collect()
-  let lines = pieces.mapi((k, t) => if k < pieces.length() - 1 && t.has_suffix("\r") {
-    t.view(end_offset=t.length() - 1).to_string()
-  } else {
-    t
-  })
-  if !cargo_tag.iter().all(l => lines.contains(l)) {
-    return false
-  }
-  if has(".rustc_info.json") {
-    return true
-  }
-  for profile in ["debug", "release"] {
-    if has(profile) {
-      for own in ["deps", ".fingerprint"] {
-        if self.kind(self.join([dir, profile, own])) == Some("dir") {
+  if has("CACHEDIR.TAG") {
+    if (try self.read(self.join([dir, "CACHEDIR.TAG"])) catch { _ => None }) is Some(tag) {
+      // (footprint.ts: split at `\r?\n`, a `\r` that ends the text kept)
+      let pieces : Array[String] = tag.split("\n").map(l => l.to_string()).collect()
+      let lines = pieces.mapi((k, t) => if k < pieces.length() - 1 && t.has_suffix("\r") {
+        t.view(end_offset=t.length() - 1).to_string()
+      } else {
+        t
+      })
+      if cargo_tag.iter().all(l => lines.contains(l)) {
+        if has(".rustc_info.json") {
           return true
         }
+        for profile in ["debug", "release"] {
+          if has(profile) {
+            for own in ["deps", ".fingerprint"] {
+              if self.kind(self.join([dir, profile, own])) == Some("dir") {
+                return true
+              }
+            }
+          }
+        }
       }
+    }
+  }
+  if has_file("pyvenv.cfg") &&
+    (has_dir("bin") || has_dir("Scripts")) &&
+    (has_dir("lib") || has_dir("Lib")) {
+    if (try self.read(self.join([dir, "pyvenv.cfg"])) catch { _ => None }) is Some(cfg) && pyvenv_said(cfg) {
+      return true
     }
   }
   false

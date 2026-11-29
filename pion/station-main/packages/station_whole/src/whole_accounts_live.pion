@@ -1390,6 +1390,36 @@ pub fn load_all_profile_quotas_sql(store : WholeStore) -> Map[String, base_codec
   }
 }
 
+/// Each profile's `station_sessions::check_allowed_models` from `profile_status.check_json` (Node `accounts/index.ts`
+/// `allowedModels`), for those whose check listed any.
+pub fn load_all_profile_allowed_models_sql(store : WholeStore) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  match store.require_open() {
+    Err(_) => out
+    Ok(st) => match st.db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
+      Ok(rows) => {
+        for i in 0..<rows.length() {
+          let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let cstr = match rows[i].get("check_json") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          if pid.length() > 0 && cstr.length() > 0 {
+            match base_codec::json_parse(cstr) {
+              base_codec::JsonParseResult::Ok(j) => {
+                let ms = station_sessions::check_allowed_models(j)
+                if ms.length() > 0 {
+                  out.set(pid, ms)
+                }
+              }
+              base_codec::JsonParseResult::Err(_) => ()
+            }
+          }
+        }
+        out
+      }
+      Err(_) => out
+    }
+  }
+}
+
 /// Load probed `ProfileCheck.models` from `profile_status.check_json` (1:1 with Node `store.ts:5214-5231`).
 pub fn load_all_profile_checked_models_sql(store : WholeStore) -> Map[String, Array[String]] {
   let out : Map[String, Array[String]] = Map::new()

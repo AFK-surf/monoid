@@ -214,3 +214,51 @@ test("google-vertex profile passes checkConfig with a key, runs agy only, is bil
   assert.equal(overridden.GOOGLE_APPLICATION_CREDENTIALS, vertexKeyFile(profile.home));
   assert.equal(overridden.GEMINI_API_KEY, undefined);
 });
+
+test("a subscription runs only what its tier's check lists of the models it names; a key, a gateway or no list yet keeps them all", () => {
+  const raw = {
+    profiles: [
+      { id: "free-codex", runtime: "codex", home: "homes/fc", access: { kind: "subscription" }, model: "gpt-6.2-astra", models: ["gpt-6.1-terra", "gpt-6.2-astra"] },
+      { id: "pro-codex", runtime: "codex", home: "homes/pc", access: { kind: "subscription" }, model: "gpt-6.2-astra", models: ["gpt-6.2-astra"] },
+      { id: "claude-1m", runtime: "claude", home: "homes/c1", access: { kind: "subscription" }, models: ["claude-opus-5-5[1m]", "claude-fable-5-2"] },
+      { id: "unchecked-sub", runtime: "codex", home: "homes/us", access: { kind: "subscription" }, models: ["gpt-6.2-astra"] },
+      { id: "empty-sub", runtime: "codex", home: "homes/es", access: { kind: "subscription" }, models: ["gpt-6.2-astra"] },
+      { id: "api-key", home: "homes/ak", access: { kind: "api-provider", provider: "openai", key: "k" }, model: "custom-preview-model", models: ["custom-preview-model"] },
+      { id: "gateway", runtime: "codex", home: "homes/gw", access: { kind: "api-provider", provider: "custom", endpoint: "https://gateway.example.com/v1", key: "k" }, models: ["gpt-6.2-astra"] },
+    ],
+  };
+  const found: Record<string, string[] | null> = {
+    "free-codex": ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-6-luna"],
+    "pro-codex": ["gpt-6.1-terra", "gpt-6.2-astra"],
+    "claude-1m": ["claude-opus-5-5", "claude-sonnet-5-5"],
+    "unchecked-sub": null,
+    "empty-sub": [],
+    "api-key": ["gpt-6.2-sol"],
+    gateway: ["gpt-6.2-sol"],
+  };
+  const cfg = hubConfig(raw, "/data", (id) => found[id] ?? null);
+  const byId = Object.fromEntries(cfg.profiles.map((p) => [p.id, p]));
+  assert.deepEqual(byId["free-codex"]!.models, ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-6-luna"]);
+  assert.deepEqual(byId["free-codex"]!.named, []);
+  assert.equal(byId["free-codex"]!.model, undefined);
+  assert.deepEqual(byId["pro-codex"]!.models, ["gpt-6.2-astra", "gpt-6.1-terra"]);
+  assert.equal(byId["pro-codex"]!.model, "gpt-6.2-astra");
+  assert.deepEqual(byId["claude-1m"]!.models, ["claude-opus-5-5[1m]", "claude-opus-5-5", "claude-sonnet-5-5"]);
+  assert.deepEqual(byId["claude-1m"]!.named, ["claude-opus-5-5[1m]"]);
+  assert.deepEqual(byId["unchecked-sub"]!.models, ["gpt-6.2-astra"]);
+  assert.deepEqual(byId["empty-sub"]!.models, ["gpt-6.2-astra"]);
+  assert.deepEqual(byId["api-key"]!.models, ["custom-preview-model", "gpt-6.2-sol"]);
+  assert.deepEqual(byId["api-key"]!.named, ["custom-preview-model"]);
+  assert.equal(byId["api-key"]!.model, "custom-preview-model");
+  assert.deepEqual(byId["gateway"]!.models, ["gpt-6.2-astra", "gpt-6.2-sol"]);
+
+  // Devin Fusion combinations the check offers to tick (`allowed`) stay when named, and are not run unless named.
+  const devin = hubConfig(
+    { profiles: [{ id: "dv", runtime: "devin", home: "homes/dv", access: { kind: "subscription" }, models: ["fusion-gpt-6-sol-sidekick-swe-2-medium", "fusion-removed-combo"] }] },
+    "/data",
+    () => ["gpt-6-sol"],
+    () => ["gpt-6-sol", "fusion-gpt-6-sol-sidekick-swe-2-medium", "fusion-other-unticked"],
+  );
+  assert.deepEqual(devin.profiles[0]!.named, ["fusion-gpt-6-sol-sidekick-swe-2-medium"]);
+  assert.deepEqual(devin.profiles[0]!.models, ["fusion-gpt-6-sol-sidekick-swe-2-medium", "gpt-6-sol"]);
+});

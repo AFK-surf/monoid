@@ -32,6 +32,9 @@ export type ProfileCheck = {
   decision?: Capability;
   /// The subscription tier as reported by its login; absent when the runtime does not say.
   plan?: string;
+  /// The plan (lower case) its `models` were read under, where a subscription's allowance or login named one: an
+  /// allowance naming another has them read again (accounts/index.ts `tierStale`).
+  modelsPlan?: string;
   /// runtime → model → reasoning levels, as the runtime reports them.
   modelEfforts?: Record<string, Record<string, string[]>>;
   /// runtime → model → its own reasoning level, where the runtime says one.

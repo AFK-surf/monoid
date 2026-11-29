@@ -175,3 +175,189 @@ test "W17H R3: pick_profile_id_from_config merges discovered profile_status.chec
     Err(e) => panic("expected sh-agy-1 with discovered models, got Err: " + e)
   }
 }
+
+fn is_chat_c_hex10(k : String) -> Bool {
+  let b = k.to_bytes()
+  if b.length() != 17 {
+    return false
+  }
+  let prefix = "chat:c-".to_bytes()
+  for i in 0..<7 {
+    if b[i] != prefix[i] {
+      return false
+    }
+  }
+  for i in 7..<17 {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+test "W2-E': handle_hub_session_create_with generates distinct chat:c-<10 hex> keys at identical now_ms and fails closed on CSPRNG error" {
+  let cfg_json = "{\"profiles\":[{\"id\":\"sh-claude-prod\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-claude-prod\",\"borrowed\":true,\"host\":\"host-mac\",\"workspaces\":[\"ws-prod\"]}}]}"
+  let files : Map[String, String] = Map::new()
+  files.set("/tmp/w2e-data/config.json", cfg_json)
+  let base_fs = mem_job_fs_port(fn() -> Int64 { 1000L })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    read_file: fn(p : String) -> Option[String] { files.get(p) },
+  }
+  let seq : Array[Int] = [0]
+  let agents = WholeAgents::new_with_deps(
+    WholeAgentsConfig::{
+      data_dir: "/tmp/w2e-data",
+      assets_dir: "/tmp/w2e-assets",
+      runner_bin: "/bin/true",
+      mcp_port: 5365,
+      home_ws: "ws-prod",
+    },
+    fs,
+    wc_noop_proc_backend(),
+    fn(n : Int) -> Result[Bytes, String] {
+      let step = seq[0] + 1
+      seq[0] = step
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = ((step * 31 + i) & 0xFF).to_byte()
+      }
+      Ok(b)
+    },
+  )
+  let (p_path, p_qraw, p_q) = station_http::parse_request_target("/sessions")
+  let http_req = station_http::HttpRequest::{
+    conn_id: 1,
+    method: "POST",
+    raw_target: "/sessions",
+    path: p_path,
+    query_raw: p_qraw,
+    query: p_q,
+    version: http1::Version::Http11,
+    headers: [],
+    body: Bytes::new(0),
+    peer: "",
+    raw_head: Bytes::new(0),
+  }
+  let req = station_api::ApiRequest::{
+    http: http_req,
+    method: "POST",
+    path: "/sessions",
+    query: [],
+    search: "",
+    headers: [],
+    body: Bytes::new(0),
+    viewer: station_api::Viewer::{
+      email: "u1@example.com",
+      sub: "u1",
+      name: "U1",
+      role: "owner",
+      workspace: "ws-prod",
+      home: true,
+      device: Some("dev-1"),
+      lock_base: None,
+      lock_proof: None,
+    },
+    lang: station_api::Lang::En,
+    background: false,
+  }
+  let body_no_key = match base_codec::json_parse("{\"runtime\":\"claude\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("json parse failed")
+  }
+  let keys : Array[String] = []
+  for _ in 0..<2 {
+    match handle_hub_session_create_with(
+      agents,
+      body_no_key,
+      req,
+      1000L,
+      fn(key : String, _c : String, _t : Option[String], _rt : String, _prof : String, _m : Option[String], _wd : String) -> Result[(String, Int64), String] {
+        keys.push(key)
+        Ok((key, keys.length().to_int64()))
+      },
+    ) {
+      Ok(_) => ()
+      Err(e) => panic("expected Ok, got: " + e.message)
+    }
+  }
+  if keys.length() != 2 || keys[0] == keys[1] {
+    panic("expected two distinct generated keys at identical now_ms")
+  }
+  if !is_chat_c_hex10(keys[0]) || !is_chat_c_hex10(keys[1]) {
+    panic("expected chat:c-<10 hex> format, got: " + keys[0] + ", " + keys[1])
+  }
+
+  // CSPRNG failure must return 500 error and never fall back to timestamp
+  let bad_agents = WholeAgents::new_with_deps(
+    WholeAgentsConfig::{
+      data_dir: "/tmp/w2e-data",
+      assets_dir: "/tmp/w2e-assets",
+      runner_bin: "/bin/true",
+      mcp_port: 5365,
+      home_ws: "ws-prod",
+    },
+    fs,
+    wc_noop_proc_backend(),
+    fn(_n : Int) -> Result[Bytes, String] { Err("entropy unavailable") },
+  )
+  match handle_hub_session_create_with(
+    bad_agents,
+    body_no_key,
+    req,
+    1000L,
+    fn(key : String, _c : String, _t : Option[String], _rt : String, _prof : String, _m : Option[String], _wd : String) -> Result[(String, Int64), String] {
+      Ok((key, 1L))
+    },
+  ) {
+    Err(e) => if e.status != 500 { panic("expected 500 on CSPRNG error, got: " + e.status.to_string()) }
+    Ok(_) => panic("CSPRNG error must fail closed, never fall back to timestamp")
+  }
+}
+
+test "tier models: a local create asking a model no profile's tier runs is refused, a profile named default too" {
+  let cfg_json = "{\"profiles\":[" +
+  "{\"id\":\"free-cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-luna\",\"gpt-6.2-astra\"]}," +
+  "{\"id\":\"default\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6.2-astra\"]}" +
+  "]}"
+  let files : Map[String, String] = Map::new()
+  files.set("/tmp/w1a1-data/config.json", cfg_json)
+  let base_fs = mem_job_fs_port(fn() -> Int64 { 1000L })
+  let fs = station_jobs::FsPort::{ ..base_fs, read_file: fn(p : String) -> Option[String] { files.get(p) } }
+  let agents = WholeAgents::new_with_deps(
+    WholeAgentsConfig::{
+      data_dir: "/tmp/w1a1-data",
+      assets_dir: "/tmp/w1a1-assets",
+      runner_bin: "/bin/true",
+      mcp_port: 5366,
+      home_ws: "ws-prod",
+    },
+    fs,
+    wc_noop_proc_backend(),
+    fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) },
+  )
+  let free : Map[String, Array[String]] = Map::new()
+  free.set("free-cx", ["gpt-5.6-luna", "gpt-6-luna"])
+  free.set("default", ["gpt-5.6-luna", "gpt-6-luna"])
+  // Only Free accounts left, no profile named: refused, not a Free account picked for gpt-6.2-astra.
+  match agents.resolve_profile_for_create("", "codex", Some("ws-prod"), Some("gpt-6.2-astra"), 1000L, discovered_models=free) {
+    Ok(pid) => panic("only Free accounts left must refuse gpt-6.2-astra, picked " + pid)
+    Err(e) => if !e.contains("gpt-6.2-astra") { panic("refusal names the model: " + e) }
+  }
+  // Without a model any of them still serves.
+  match agents.resolve_profile_for_create("", "codex", Some("ws-prod"), None, 1000L, discovered_models=free) {
+    Ok(_) => ()
+    Err(e) => panic("a create without a model is served: " + e)
+  }
+  // A real profile named `default`, asked for by name, is held to its tier like any other.
+  match agents.resolve_profile_for_create("default", "codex", Some("ws-prod"), Some("gpt-6.2-astra"), 1000L, discovered_models=free) {
+    Ok(_) => panic("the profile named default on a Free tier must refuse gpt-6.2-astra")
+    Err(e) => if !e.contains("default") { panic("refusal names the profile: " + e) }
+  }
+  match agents.resolve_profile_for_create("default", "codex", Some("ws-prod"), Some("gpt-6-luna"), 1000L, discovered_models=free) {
+    Ok(pid) => if pid != "default" { panic("default runs gpt-6-luna: " + pid) }
+    Err(e) => panic("default runs its tier's model: " + e)
+  }
+}

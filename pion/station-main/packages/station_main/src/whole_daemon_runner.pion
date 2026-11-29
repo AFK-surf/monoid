@@ -1490,6 +1490,7 @@ pub fn resolve_authorized_profile(
   model~ : Option[String] = None,
   now_ms~ : Int64 = 0L,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[station_drivers::Profile, String] {
   let rt_str = station_drivers::runtime_kind_to_str(runtime_kind)
   let disabled_rts = station_whole::disabled_runtimes_from_json(cfg_raw)
@@ -1705,6 +1706,15 @@ pub fn resolve_authorized_profile(
             }
             _ => ()
           }
+          // A subscription keeps of the default and models it names only those its tier's check lists, so a session
+          // started without a model does not fall back to one the tier does not run (`hubConfig` 1:1).
+          let tier = station_sessions::tier_named_models(
+            station_drivers::access_kind_to_str(access_kind) == "subscription",
+            models,
+            model,
+            match discovered_models.get(pid) { Some(xs) => xs, None => [] },
+            match allowed_models.get(pid) { Some(xs) => xs, None => [] },
+          )
           let base_p = station_drivers::Profile::default(pid, prof_rt, home)
           let prof = station_drivers::Profile::{
             ..base_p,
@@ -1714,8 +1724,8 @@ pub fn resolve_authorized_profile(
             enabled: enabled,
             machine: machine,
             fast: fast,
-            model: model,
-            models: models,
+            model: tier.model,
+            models: tier.named,
             access_kind: access_kind,
             access_key: access_key,
             access_provider: access_provider,
@@ -1785,9 +1795,22 @@ pub fn resolve_authorized_profile(
       sep,
       now_ms,
       discovered_models=discovered_models,
+      allowed_models=allowed_models,
     ) {
       Ok(picked_id) => if picked_id.length() > 0 && picked_id != "default" {
-        return resolve_authorized_profile(cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep, model=model, now_ms=now_ms, discovered_models=discovered_models)
+        return resolve_authorized_profile(
+          cfg_raw,
+          picked_id,
+          runtime_kind,
+          session_ws,
+          home_ws,
+          data_dir,
+          sep,
+          model=model,
+          now_ms=now_ms,
+          discovered_models=discovered_models,
+          allowed_models=allowed_models,
+        )
       }
       Err(e) => return Err("no available profile for runtime " + rt_str + " in workspace " + session_ws + ": " + e)
     }
@@ -1863,12 +1886,24 @@ pub fn resolve_session_launch_policy(
   env_drive_roots~ : Option[String] = None,
   verified_legacy_ws~ : Option[String] = None,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[SessionLaunchPolicy, String] {
   let sess_ws = match row.ws {
     Some(w) => if w.length() > 0 { w } else { home_ws }
     None => home_ws
   }
-  let profile = match resolve_authorized_profile(cfg_raw, row.profile, runtime_kind, sess_ws, home_ws, data_dir, sep, model=row.model, discovered_models=discovered_models) {
+  let profile = match resolve_authorized_profile(
+    cfg_raw,
+    row.profile,
+    runtime_kind,
+    sess_ws,
+    home_ws,
+    data_dir,
+    sep,
+    model=row.model,
+    discovered_models=discovered_models,
+    allowed_models=allowed_models,
+  ) {
     Ok(p) => p
     Err(e) => return Err(e)
   }
@@ -7663,6 +7698,7 @@ fn LiveRunnerManager::dispatch_prompt(
     ctx.sep,
   )
   let discovered_models = station_whole::read_profile_status_models_from_db(st.db)
+  let allowed_models = station_whole::read_profile_status_allowed_from_db(st.db)
   let policy = match resolve_session_launch_policy(
     live_cfg,
     sys_realpath_checked,
@@ -7674,6 +7710,7 @@ fn LiveRunnerManager::dispatch_prompt(
     env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
     verified_legacy_ws=legacy_ws,
     discovered_models=discovered_models,
+    allowed_models=allowed_models,
   ) {
     Ok(p) => p
     Err(e) => {
@@ -10265,6 +10302,7 @@ pub fn LiveRunnerManager::compact_session(
     ctx.sep,
   )
   let discovered_models = station_whole::read_profile_status_models_from_db(st.db)
+  let allowed_models = station_whole::read_profile_status_allowed_from_db(st.db)
   let policy = match resolve_session_launch_policy(
     live_cfg,
     sys_realpath_checked,
@@ -10276,6 +10314,7 @@ pub fn LiveRunnerManager::compact_session(
     env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
     verified_legacy_ws=legacy_ws,
     discovered_models=discovered_models,
+    allowed_models=allowed_models,
   ) {
     Ok(p) => p
     Err(e) => return Err(station_api::ApiError::new(409, e))

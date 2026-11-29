@@ -14,6 +14,33 @@ import "station_cloud"
 pub let RESCUE_MAX_ACTIVE_DIALS : Int = 16
 pub let RESCUE_MAX_RESPONSE_BYTES : Int = 8388620 // 4 + 4 MiB header + 4 MiB body
 pub let RESCUE_CANCELLED_STREAM_TTL_MS : Int64 = 60000L
+pub let RESCUE_CONNECT_MAX_MS : Int64 = 10000L
+
+pub struct RescueTimeoutBudgets {
+  pub connect_ms : Int64
+  pub exec_ms : Int64
+  pub max_total_ms : Int64
+}
+
+/// Splits a rescue call timeout into independent connect and post-connect execution/read budgets,
+/// bounded by `RESCUE_MAX_TIMEOUT_MS` (1:1 with Node `splitRescueBudgets` in `station/src/rescue/client.ts`).
+pub fn split_rescue_budgets(timeout_ms : Int64) -> RescueTimeoutBudgets {
+  let exec_ms = if timeout_ms < 500L {
+    500L
+  } else if timeout_ms > station_cloud::RESCUE_MAX_TIMEOUT_MS {
+    station_cloud::RESCUE_MAX_TIMEOUT_MS
+  } else {
+    timeout_ms
+  }
+  let connect_ms = if exec_ms < RESCUE_CONNECT_MAX_MS { exec_ms } else { RESCUE_CONNECT_MAX_MS }
+  let sum = connect_ms + exec_ms
+  let max_total_ms = if sum > station_cloud::RESCUE_MAX_TIMEOUT_MS {
+    station_cloud::RESCUE_MAX_TIMEOUT_MS
+  } else {
+    sum
+  }
+  RescueTimeoutBudgets::{ connect_ms: connect_ms, exec_ms: exec_ms, max_total_ms: max_total_ms }
+}
 
 pub struct ResolvedRescueTarget {
   pub rescue_id : String
@@ -26,7 +53,12 @@ pub struct ActiveRescueDial {
   pub rescue_node_id : String
   pub wire_req : Bytes
   pub is_front : Bool
-  pub deadline_mono_ms : Int64
+  pub started_mono_ms : Int64
+  pub connect_budget_ms : Int64
+  pub exec_budget_ms : Int64
+  pub max_total_mono_ms : Int64
+  pub mut deadline_mono_ms : Int64
+  pub mut connected_mono_ms : Option[Int64]
   pub mut direct_connect_call_id : Int64
   pub mut front_connect_req_id : Int64
   pub mut conn_id : Option[Int64]
@@ -36,6 +68,20 @@ pub struct ActiveRescueDial {
   pub mut reply_len : Int
   pub mut expected_total : Option[Int]
   pub on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit
+}
+
+/// Transitions an `ActiveRescueDial` from its connect budget to its post-connect execution/read budget,
+/// capped by `max_total_mono_ms`. Idempotent once connected.
+pub fn ActiveRescueDial::mark_connected(self : ActiveRescueDial, now_mono_ms : Int64) -> Unit {
+  if self.connected_mono_ms is None {
+    self.connected_mono_ms = Some(now_mono_ms)
+    let exec_end = now_mono_ms + self.exec_budget_ms
+    self.deadline_mono_ms = if exec_end < self.max_total_mono_ms {
+      exec_end
+    } else {
+      self.max_total_mono_ms
+    }
+  }
 }
 
 pub fn ActiveRescueDial::append_reply_chunk(self : ActiveRescueDial, chunk : Bytes) -> Unit {
@@ -110,13 +156,7 @@ pub fn RescueDialManager::start(
   if self.active.length() >= RESCUE_MAX_ACTIVE_DIALS {
     return Err("too many concurrent rescue dials in flight")
   }
-  let eff_timeout = if timeout_ms < 500L {
-    500L
-  } else if timeout_ms > station_cloud::RESCUE_MAX_TIMEOUT_MS {
-    station_cloud::RESCUE_MAX_TIMEOUT_MS
-  } else {
-    timeout_ms
-  }
+  let budgets = split_rescue_budgets(timeout_ms)
   let id = self.next_id
   self.next_id = id + 1L
   let dial = ActiveRescueDial::{
@@ -124,7 +164,12 @@ pub fn RescueDialManager::start(
     rescue_node_id: rescue_node_id,
     wire_req: wire_req,
     is_front: is_front,
-    deadline_mono_ms: now_mono_ms + eff_timeout,
+    started_mono_ms: now_mono_ms,
+    connect_budget_ms: budgets.connect_ms,
+    exec_budget_ms: budgets.exec_ms,
+    max_total_mono_ms: now_mono_ms + budgets.max_total_ms,
+    deadline_mono_ms: now_mono_ms + budgets.connect_ms,
+    connected_mono_ms: None,
     direct_connect_call_id: 0L,
     front_connect_req_id: 0L,
     conn_id: None,
@@ -235,6 +280,9 @@ pub fn RescueDialManager::sweep_expired(
     let id = ks[i]
     match self.active.get(id) {
       Some(d) => {
+        if d.conn_id is Some(_) && d.connected_mono_ms is None {
+          d.mark_connected(now_mono_ms)
+        }
         if now_mono_ms >= d.deadline_mono_ms {
           self.active.remove(id)
           let cleanup = build_cleanup(self, d, now_mono_ms)

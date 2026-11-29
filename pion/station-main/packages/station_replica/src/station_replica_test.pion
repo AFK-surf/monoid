@@ -2008,3 +2008,119 @@ test "ShareSyncLanes isolates unresponsive peer lanes from reachable peer and ho
   assert(lanes.retry_ms == 5000L)
   assert(lanes.next_retry_delay().is_none())
 }
+
+fn w2c_hex64_from_seed(idx : Int) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  // Deterministic pseudo-random 64-hex hash via 64-bit LCG mixing
+  let mut x : Int64 = (idx.to_int64() + 1L) * 6364136223846793005L + 1442695040888963407L
+  for _ in 0..<64 {
+    x = x * 6364136223846793005L + 1442695040888963407L
+    let nib = ((x >> 56) & 15L).to_int()
+    let d = if nib < 0 { nib + 16 } else { nib }
+    sb.write_string(digits.slice(d, d + 1))
+  }
+  sb.to_string()
+}
+
+test "W2-C': LineAccumulator O(N) framing, split UTF-8, CRLF across chunks, overflow, and 20k stream" {
+  // 1. Split 3-byte UTF-8 ('中' = 0xE4 0xB8 0xAD) + split CRLF across chunk boundary
+  let acc = LineAccumulator::new(1024)
+  let raw = "{\"text\":\"中文\"}\r\n\r\n{\"ok\":true}\n".to_bytes()
+  let c1 = raw.slice(0, 11) // mid-UTF8
+  let c2 = raw.slice(11, 16) // ends right on '\r'
+  let c3 = raw.slice(16, raw.length()) // starts with '\n'
+  let (l1, ov1) = acc.push(c1)
+  assert(!ov1 && l1.length() == 0 && acc.pending_bytes() == 11)
+  let (l2, ov2) = acc.push(c2)
+  assert(!ov2 && l2.length() == 0 && acc.pending_bytes() == 16)
+  let (l3, ov3) = acc.push(c3)
+  assert(!ov3 && l3.length() == 2)
+  assert(l3[0] == "{\"text\":\"中文\"}")
+  assert(l3[1] == "{\"ok\":true}")
+  assert(acc.pending_bytes() == 0)
+
+  // 2. Overflow cap triggers immediately and clears pending buffer
+  let acc_ov = LineAccumulator::new(8)
+  let (_, o1) = acc_ov.push("012345".to_bytes())
+  assert(!o1 && acc_ov.pending_bytes() == 6)
+  let (_, o2) = acc_ov.push("6789".to_bytes())
+  assert(o2 && acc_ov.overflowed && acc_ov.pending_bytes() == 0)
+  acc_ov.reset()
+  assert(!acc_ov.overflowed)
+
+  // 3. 20,000 JSON lines streamed in 4 KiB pipe chunks (no O(N^2) rescan/concat)
+  let sb = StringBuilder::new()
+  for i in 0..<20000 {
+    sb.write_string("{\"i\":")
+    sb.write_string(i.to_string())
+    sb.write_string(",\"h\":\"0123456789abcdef0123456789abcdef\"}\n")
+  }
+  let stream_bytes = sb.to_string().to_bytes()
+  let acc20k = LineAccumulator::new(16 * 1024 * 1024)
+  let mut total_lines = 0
+  let mut first_line = ""
+  let mut last_line = ""
+  let mut off = 0
+  while off < stream_bytes.length() {
+    let end = if off + 4096 < stream_bytes.length() { off + 4096 } else { stream_bytes.length() }
+    let (ls, ov) = acc20k.push(stream_bytes.slice(off, end))
+    assert(!ov)
+    for k in 0..<ls.length() {
+      if total_lines == 0 {
+        first_line = ls[k]
+      }
+      last_line = ls[k]
+      total_lines = total_lines + 1
+    }
+    off = end
+  }
+  assert(total_lines == 20000)
+  assert(first_line == "{\"i\":0,\"h\":\"0123456789abcdef0123456789abcdef\"}")
+  assert(last_line == "{\"i\":19999,\"h\":\"0123456789abcdef0123456789abcdef\"}")
+  assert(acc20k.pending_bytes() == 0)
+
+  // 4. Single multi-MB JSON line (~1.3 MB) arriving in 4 KiB chunks
+  let big_sb = StringBuilder::new()
+  for _ in 0..<20000 {
+    big_sb.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef,")
+  }
+  big_sb.write_string("\n")
+  let big_bytes = big_sb.to_string().to_bytes()
+  let acc_big = LineAccumulator::new(16 * 1024 * 1024)
+  let mut got_big = 0
+  let mut boff = 0
+  while boff < big_bytes.length() {
+    let bend = if boff + 4096 < big_bytes.length() { boff + 4096 } else { big_bytes.length() }
+    let (ls, ov) = acc_big.push(big_bytes.slice(boff, bend))
+    assert(!ov)
+    for k in 0..<ls.length() {
+      assert(ls[k].length() == big_bytes.length() - 1)
+      got_big = got_big + 1
+    }
+    boff = bend
+  }
+  assert(got_big == 1 && acc_big.pending_bytes() == 0)
+
+  // 5. ByteAccumulator O(N) assembly and cap
+  let ba = ByteAccumulator::new(16)
+  assert(ba.push("hello ".to_bytes()))
+  assert(ba.push("world".to_bytes()))
+  assert(ba.finish().to_string() == "hello world")
+  assert(!ba.push("0123456789".to_bytes()) && ba.overflowed)
+}
+
+test "W2-C': sort_strings O(N log N) sorts 20,000 64-byte SHA256 hashes deterministically" {
+  let n = 20000
+  let xs : Array[String] = []
+  for i in 0..<n {
+    xs.push(w2c_hex64_from_seed(i))
+  }
+  let orig0 = xs[0]
+  let sorted = sort_strings(xs)
+  assert(sorted.length() == n)
+  assert(xs[0] == orig0)
+  for i in 1..<n {
+    assert(str_cmp(sorted[i - 1], sorted[i]) <= 0)
+  }
+}

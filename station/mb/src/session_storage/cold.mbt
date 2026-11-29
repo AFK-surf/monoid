@@ -360,6 +360,54 @@ async fn Storage::has_jobs(self : Storage, key : String, dir : String) -> Bool {
 }
 
 ///|
+/// Whether the head of a `pyvenv.cfg` carries PEP 405's `home = <path>` entry (footprint.ts `pyvenvSaid`).
+fn pyvenv_said(text : String) -> Bool {
+  let pieces : Array[String] = text.split("\n").map(l => l.to_string()).to_array()
+  let n = pieces.length()
+  for k in 0..<n {
+    let t = pieces[k]
+    let line = if k < n - 1 && t.has_suffix("\r") {
+      cut(t, 0, end=t.length() - 1)
+    } else {
+      t
+    }
+    let mut eq = -1
+    for i in 0..<line.length() {
+      if line.unsafe_charcode_at(i) == '=' {
+        eq = i
+        break
+      }
+    }
+    if eq < 0 {
+      continue
+    }
+    let mut ks = 0
+    let mut ke = eq
+    while ks < ke && (line.unsafe_charcode_at(ks) == ' ' || line.unsafe_charcode_at(ks) == '\t') {
+      ks += 1
+    }
+    while ke > ks && (line.unsafe_charcode_at(ke - 1) == ' ' || line.unsafe_charcode_at(ke - 1) == '\t') {
+      ke -= 1
+    }
+    if cut(line, ks, end=ke) != "home" {
+      continue
+    }
+    let mut vs = eq + 1
+    let mut ve = line.length()
+    while vs < ve && (line.unsafe_charcode_at(vs) == ' ' || line.unsafe_charcode_at(vs) == '\t') {
+      vs += 1
+    }
+    while ve > vs && (line.unsafe_charcode_at(ve - 1) == ' ' || line.unsafe_charcode_at(ve - 1) == '\t') {
+      ve -= 1
+    }
+    if ve > vs {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// footprint.ts `decide`: how a directory is one a build or an install makes again ("named", "found"), or None.
 async fn Files::rebuildable(self : Files, dir : String) -> String? {
   guard self.file_name(dir) is Some(name) else { return None }
@@ -406,6 +454,20 @@ async fn Files::rebuildable(self : Files, dir : String) -> String? {
         }
       }
     }
+    None => ()
+  }
+  let pyvenv = try self.read_range(self.join([dir, "pyvenv.cfg"]), 0.0, 512.0) catch {
+    _ => None
+  } noraise {
+    b => Some(@utf8.decode_lossy(b))
+  }
+  match pyvenv {
+    Some(cfg) =>
+      if pyvenv_said(cfg) &&
+        (self.is_dir(self.join([dir, "bin"])) || self.is_dir(self.join([dir, "Scripts"]))) &&
+        (self.is_dir(self.join([dir, "lib"])) || self.is_dir(self.join([dir, "Lib"]))) {
+        return Some("found")
+      }
     None => ()
   }
   None
