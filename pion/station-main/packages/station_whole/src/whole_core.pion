@@ -1544,7 +1544,9 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   let _ = self.api.screens.prune_held(eff_now)
   let _ = self.agents.jobs.poll_followed(eff_now)
   let _ = self.agents.jobs.tick_stops(eff_now)
-  let _ = self.agents.jobs.tick_restarts(eff_now)
+  if self.agents.config.mcp_port > 0 {
+    let _ = self.agents.jobs.tick_restarts(eff_now)
+  }
   if self.api.events.is_overview_dirty() || self.api.events.fire_overview_soon(eff_now) {
     let _ = self.api.events.flush_overviews(
       eff_now,

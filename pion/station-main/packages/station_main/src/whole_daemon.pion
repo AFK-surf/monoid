@@ -1,12 +1,14 @@
 // Production pure-Pion full-station daemon (`whole_daemon.pion`), assembling `station_whole::WholeCore`
 // onto `daemon_core.pion` with:
-// - Pre-handover preparation (`on_init`): binds inherited `mcp_fd` (or `127.0.0.1:0`), serves `503` on
-//   `/mcp` before readiness, NEVER opens SQLite primary writer before predecessor exit;
-// - Atomic post-predecessor takeover (`on_predecessor_gone`): `WholeCore::open_after_predecessor_gone`
-//   (`before_store` + `register_sqlite_js_lower` + SQLite open/migrate + handover snapshot restore +
-//   live runner adoption reading native `"runner"` PID field + crash-recovery token adoption + active
-//   job adoption) -> deletes snapshot ONLY after restore succeeds (never deletes on parse/restore error) ->
-//   `ctx.mark_role_ready()`;
+// - Pre-handover preparation (`on_init`): initializes in-memory role state without binding `mcp_srv`
+//   or announcing `serving("mcp")`, and NEVER opens SQLite primary writer before predecessor exit;
+// - Atomic post-predecessor takeover (`on_predecessor_gone` -> `on_loop_step`):
+//   `WholeCore::open_after_predecessor_gone` (`before_store` + `register_sqlite_js_lower` + SQLite
+//   open/migrate + handover snapshot restore + live runner adoption reading native `"runner"` PID
+//   field + crash-recovery token adoption + active job adoption) -> deletes snapshot ONLY after
+//   restore succeeds (never deletes on parse/restore error) -> binds `mcp_srv` (`mcp_fd` or
+//   `127.0.0.1:0`) -> once listening, sets `mcp_port`/`notify_url`, calls `ctx.mark_role_ready()`,
+//   and announces `control.serving("mcp", port)` (failing closed on `listen_error()`);
 // - Production `stillfail/http/1` (`PEER_HTTP_ALPN`) station-to-station local port forward (HTTP/1.1
 //   half-open streaming + `socket: true` WebSocket `101` proxy + `tcp: true`/`probe: true` + `ownPorts`
 //   refusal incl. launcher `shown` port + write-completion-driven backpressure + serialized upstream writes +
@@ -2446,6 +2448,7 @@ struct WholeRuntimeState {
   peer_inbound : PeerInboundState
   mut next_runner_conn_id : Int
   mut carried_handover_failed : Option[String]
+  mut mcp_started : Bool
   mut mcp_announced : Bool
   mut handover_exported : Bool
   mut becoming_rig : Bool
@@ -9707,8 +9710,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         }
       }
 
-      // Bind inherited `mcp_fd` (or `127.0.0.1:0` when `< 0`) BEFORE handover completes so `/mcp`
-      // immediately answers `503` (zero internal info leaked) until `open_after_predecessor_gone` succeeds.
+      // Prepare the MCP HTTP server (handlers still fail closed with 503 if `!core.ready`); binding
+      // `mcp_fd`/`127.0.0.1:0` and emitting `control.serving("mcp")` are deferred to `on_predecessor_gone`
+      // + `on_loop_step` after `open_after_predecessor_gone` succeeds.
       let copilot_door = CopilotDoorState::new()
       let mcp_pending = station_whole::McpPendingTable::new()
       let remote_outbox = station_whole::RemoteTaskOutbox::new(ctx.data, core.agents.jobs.fs)
@@ -10287,20 +10291,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         station_http::HandlerAction::Respond(station_http::HttpResponse::text(404, "not found"))
       })
 
-      let mut mcp_fd_used = false
-      match ctx.args.launcher.fds {
-        Some(fds) => {
-          if fds.mcp >= 0 {
-            mcp_srv.listen_fd(fds.mcp)
-            mcp_fd_used = true
-          }
-        }
-        None => ()
-      }
-      if !mcp_fd_used {
-        mcp_srv.listen_loopback(0)
-      }
-
+      // Defer `mcp_srv` bind & `control.serving("mcp", port)` until `on_predecessor_gone` succeeds
+      // (after SQLite primary store open, handover restore, and `ctx.mark_role_ready()`), matching
+      // Node `station/src/sessions/agents.ts` and `rig_daemon.pion` so the Rust launcher never marks
+      // `has taken over` before primary takeover succeeds.
       let live_runners = LiveRunnerManager::new()
       live_runners.set_comma_memory_lookup(
         Some(fn(skey : String) -> Option[String] {
@@ -10388,6 +10382,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         peer_inbound: PeerInboundState::new(),
         next_runner_conn_id: 1,
         carried_handover_failed: None,
+        mcp_started: false,
         mcp_announced: false,
         handover_exported: false,
         becoming_rig: false,
@@ -10752,7 +10747,25 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               // `LiveRunnerManager::tick()` safely sweeps dead exact `instance_id`s via OS liveness
               // checks and expires `Spawning` `"rid:<id>@<before_ms>"` markers after 30s while
               // catching late-ready runners during that window.
-              ctx.mark_role_ready()
+              // Start `mcp_srv` now; `on_loop_step` populates `mcp_port`/`notify_url`, calls
+              // `ctx.mark_role_ready()` (flushing queued handover RPCs and `stillfail/http/1`
+              // streams only once `mcp_srv.port() > 0`), and announces `control.serving("mcp", port)`.
+              if !st.mcp_started {
+                st.mcp_started = true
+                let mut mcp_fd_used = false
+                match ctx.args.launcher.fds {
+                  Some(fds) => {
+                    if fds.mcp >= 0 {
+                      st.mcp_srv.listen_fd(fds.mcp)
+                      mcp_fd_used = true
+                    }
+                  }
+                  None => ()
+                }
+                if !mcp_fd_used {
+                  st.mcp_srv.listen_loopback(0)
+                }
+              }
               true
             }
             Err(e) => {
@@ -12355,13 +12368,24 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
     on_loop_step: fn(ctx : DaemonCtx, _now : Int64, _wall : Int64) -> Unit {
       match state_opt {
         Some(st) => {
-          if !st.mcp_announced && st.mcp_srv.is_listening() {
-            st.mcp_announced = true
-            let mport = st.mcp_srv.port()
-            st.core.agents.config.mcp_port = mport
-            st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/job-notify"
-            ctx.announce_mcp_port(mport)
-            ctx.log("mcp server listening on 127.0.0.1:" + mport.to_string())
+          if st.mcp_started && !st.mcp_announced {
+            match st.mcp_srv.listen_error() {
+              Some(err) => {
+                ctx.fail_and_stop("mcp server listen failed: " + err)
+                return
+              }
+              None => ()
+            }
+            if st.mcp_srv.is_listening() {
+              let mport = st.mcp_srv.port()
+              st.core.agents.config.mcp_port = mport
+              st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/job-notify"
+              ctx.mark_role_ready()
+              if ctx.announce_mcp_port(mport) {
+                st.mcp_announced = true
+                ctx.log("mcp server listening on 127.0.0.1:" + mport.to_string())
+              }
+            }
           }
           copilot_start_queued(ctx, st)
           let _ = st.mcp_srv.tick(st.mcp_cb)
@@ -12446,7 +12470,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           w17e4d_tick(ctx, st, now)
           st.secret_runs.tick(st.mcp_srv, st.mcp_cb, ctx.mux_role, now, wall)
           let _ = st.core.agents.jobs.poll_followed(wall)
-          let _ = st.core.remote.drain_queue(wall)
+          if ctx.is_role_ready() && st.core.agents.config.mcp_port > 0 {
+            let _ = st.core.remote.drain_queue(wall)
+          }
           let _ = st.devices.tick_expiry(now, wall)
           let _ = st.devices.adb_runner.tick(now)
           let _ = st.terminals.tick(now)

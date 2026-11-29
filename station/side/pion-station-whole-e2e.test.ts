@@ -571,15 +571,18 @@ test("W16B.2: SQLite handover barrier + >= 3 queued RPCs strict FIFO replay + di
 
   const wd = startWholeDaemon(bin, data);
   await until("ready while predecessor alive", () => wd.messages.find((m) => m.ready === true));
-  const mcpMsg = await until("serving mcp before handover completes", () => wd.messages.find((m) => m.serving === "mcp"));
-  const mcpPort = Number(mcpMsg.port);
-  assert.ok(mcpPort > 0);
   const meshAddr = await until("whole_daemon mesh bound", () => wd.meshAddr());
 
   // While predecessor is STILL ALIVE:
-  const preMcp = await httpCall(mcpPort, "POST", "/mcp", { "content-type": "application/json" }, "{}");
-  assert.equal(preMcp.status, 503, `expected 503 before handover, got ${preMcp.status}: ${preMcp.body}`);
-  assert.equal(preMcp.body.includes(data), false, "503 must not leak internal data path");
+  // `serving("mcp")` MUST NOT be emitted before `on_predecessor_gone` opens the primary store and
+  // marks the role ready; otherwise the Rust launcher immediately commits `has taken over` when
+  // the predecessor exits (letting the updater delete `app.old`) before primary store open succeeds.
+  assert.equal(
+    wd.messages.find((m) => m.serving === "mcp"),
+    undefined,
+    "serving mcp must not be emitted while predecessor is alive",
+  );
+  assert.equal(existsSync(join(data, "run/mcp.json")), false, "mcp.json must not be written before predecessor exits");
   assert.equal(existsSync(join(data, "stillfail.db")), false, "SQLite DB must not be opened before predecessor exits");
 
   // Queue >= 3 sequential RPCs on ONE connection BEFORE predecessor exits -> must wait until
@@ -601,24 +604,84 @@ test("W16B.2: SQLite handover barrier + >= 3 queued RPCs strict FIFO replay + di
       })(),
     );
   }
+  // Also queue `task.prepare` + `task.start` while predecessor is still alive: replay must NOT run
+  // until `mcp_srv` is listening and `jobs.notify_url` has the real non-zero MCP port.
+  const notifySess = "s-ho-notify";
+  const notifyKey = "k-ho-notify";
+  {
+    const sp = await fifoConn.openBi();
+    await writeLine(sp, {
+      workspace: ws,
+      request: {
+        method: "task.prepare",
+        session: notifySess,
+        key: notifyKey,
+        spec: {
+          name: "check-notify-port",
+          command: 'printf "NOTIFY=%s\\n" "$STILLFAIL_JOB_NOTIFY"',
+        },
+      },
+    });
+    await sp.finish();
+    await new Promise((r) => setTimeout(r, 25));
+    queuedStreams.push(
+      (async () => {
+        const rd = new Reader(sp);
+        const ans = await rd.line();
+        completedCount++;
+        return ans;
+      })(),
+    );
+    const ss = await fifoConn.openBi();
+    await writeLine(ss, {
+      workspace: ws,
+      request: { method: "task.start", session: notifySess, key: notifyKey, small: true },
+    });
+    await ss.finish();
+    await new Promise((r) => setTimeout(r, 25));
+    queuedStreams.push(
+      (async () => {
+        const rd = new Reader(ss);
+        const ans = await rd.line();
+        completedCount++;
+        return ans;
+      })(),
+    );
+  }
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(completedCount, 0, "no queued RPC may complete while predecessor is alive");
-  assert.equal(existsSync(join(data, "stillfail.db")), false, "SQLite DB still unopened while 3 RPCs queued");
+  assert.equal(existsSync(join(data, "stillfail.db")), false, "SQLite DB still unopened while 5 RPCs queued");
 
-  // End predecessor -> atomic takeover -> all 3 queued RPCs replay FIFO!
+  // End predecessor -> atomic takeover -> all 5 queued RPCs replay FIFO after MCP listens!
   prev.kill("SIGKILL");
   await new Promise<void>((r) => prev.once("exit", () => r()));
 
   const fifoAnswers = await Promise.all(queuedStreams);
   await fifoConn.close(0, "done");
-  assert.equal(fifoAnswers.length, 3);
-  for (const ans of fifoAnswers) {
-    assert.equal(ans.result.mode, "full");
-    assert.equal(ans.result.primaryOpen, true);
+  assert.equal(fifoAnswers.length, 5);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(fifoAnswers[i].result.mode, "full");
+    assert.equal(fifoAnswers[i].result.primaryOpen, true);
   }
+  assert.equal(fifoAnswers[3].result.prepared, true);
+  assert.equal(fifoAnswers[4].result.key, notifyKey);
   assert.equal(JSON.parse(readFileSync(join(data, "run/hub.json"), "utf8")).pid, wd.child.pid);
   assert.equal(existsSync(join(data, "stillfail.db")), true, "SQLite DB opened after predecessor exited");
 
+  const mcpMsg = await until("serving mcp after handover completes", () => wd.messages.find((m) => m.serving === "mcp"));
+  const mcpPort = Number(mcpMsg.port);
+  assert.ok(mcpPort > 0);
+  // Confirm the queued `task.start` received the real non-zero `STILLFAIL_JOB_NOTIFY` URL (never `:0/`).
+  const notifyDone = await until("queued notify task exited", async () => {
+    const g = (await peerRpc(peerEp, stationId, meshAddr, ws, { method: "task.get", session: notifySess, key: notifyKey })).result;
+    return g?.job?.state === "exited" ? g : null;
+  }, 10_000);
+  assert.equal(notifyDone.job.exitCode, 0, JSON.stringify(notifyDone));
+  const notifyLog = (await peerRpc(peerEp, stationId, meshAddr, ws, { method: "task.log", session: notifySess, key: notifyKey, lines: 20 })).result;
+  assert.ok(
+    String(notifyLog.log ?? "").includes(`NOTIFY=http://127.0.0.1:${mcpPort}/job-notify`),
+    `queued task.start must receive real MCP notify port ${mcpPort}, got: ${JSON.stringify(notifyLog)}`,
+  );
   const postMcp = await httpCall(mcpPort, "POST", "/mcp", { "content-type": "application/json" }, "{}");
   assert.equal(postMcp.status, 401, `expected 401 (ready, no bearer) after handover, got ${postMcp.status}`);
 
@@ -690,6 +753,130 @@ test("W16B.2: SQLite handover barrier + >= 3 queued RPCs strict FIFO replay + di
 
   wd.sendCtrl({ op: "stop" });
   assert.equal(await wd.waitExit(), 0, wd.stderr());
+});
+
+test("W16B.2b: Queued stillfail/http/1 targeting inherited mcpFd port during handover is refused 403 by ownPorts on replay", { skip: process.platform === "win32" }, async () => {
+  const addon = resolveMeshAddon();
+  const data = freshDir("whole-fd-ownports-data");
+  const drive = freshDir("whole-fd-ownports-drive");
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const peerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    alpns: [PEER_BYTES_ALPN, PEER_HTTP_ALPN, ADMIN_ALPN],
+    relayUrls: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  endpoints.push(peerEp);
+  const ws = "ws-fd-ownports";
+  seedWholeDataDir(data, stSeed, stationId, peerEp.id(), drive, ws);
+
+  const prev = spawn("sleep", ["30"], { stdio: "ignore" });
+  children.push(prev);
+  assert.ok(prev.pid && prev.pid > 1);
+  mkdirSync(join(data, "run"), { recursive: true });
+  writeFileSync(join(data, "run/hub.json"), JSON.stringify({ pid: prev.pid }) + "\n");
+
+  const mcpSrv: NetServer = createNetServer();
+  const lbSrv: NetServer = createNetServer();
+  await new Promise<void>((r) => mcpSrv.listen(0, "127.0.0.1", () => r()));
+  await new Promise<void>((r) => lbSrv.listen(0, "127.0.0.1", () => r()));
+  const knownMcpPort = (mcpSrv.address() as { port: number }).port;
+  const mcpFd = (mcpSrv as unknown as { _handle: { fd: number } })._handle.fd;
+  const lbFd = (lbSrv as unknown as { _handle: { fd: number } })._handle.fd;
+  assert.ok(knownMcpPort > 0 && mcpFd >= 0 && lbFd >= 0);
+
+  let child: ChildProcess | null = null;
+  let parentClosed = false;
+  const closeParents = async () => {
+    if (parentClosed) return;
+    parentClosed = true;
+    await new Promise<void>((r) => mcpSrv.close(() => r()));
+    await new Promise<void>((r) => lbSrv.close(() => r()));
+  };
+  try {
+    child = spawn(
+      bin,
+      ["run", "--whole-daemon", "--data", data, "--launcher-fds", "3,4,5"],
+      {
+        stdio: ["ignore", "pipe", "pipe", mcpFd, lbFd, "pipe"],
+        env: {
+          ...process.env,
+          STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+          STILLFAIL_NO_DISCOVERY: "1",
+          STILLFAIL_NO_DHT: "1",
+        },
+      },
+    );
+    children.push(child);
+    // Child owns duplicated fds 3 and 4; close parent's handles so parent never accepts on them.
+    await closeParents();
+    const ctrl = (child.stdio as unknown[])[5] as Duplex;
+    const messages: Record<string, unknown>[] = [];
+    let ctrlBuf = "";
+    ctrl.on("data", (chunk: Buffer) => {
+      ctrlBuf += chunk.toString("utf8");
+      let nl = ctrlBuf.indexOf("\n");
+      while (nl >= 0) {
+        const line = ctrlBuf.slice(0, nl).trim();
+        ctrlBuf = ctrlBuf.slice(nl + 1);
+        if (line) {
+          try { messages.push(JSON.parse(line)); } catch {}
+        }
+        nl = ctrlBuf.indexOf("\n");
+      }
+    });
+    let errText = "";
+    child.stderr?.on("data", (c: Buffer) => { errText += c.toString("utf8"); });
+    const exitPromise = new Promise<number | null>((resolve) => { child!.once("exit", (code) => resolve(code)); });
+
+    await until("ready while predecessor alive", () => messages.find((m) => m.ready === true));
+    assert.equal(messages.find((m) => m.serving === "mcp"), undefined, "serving mcp must not be emitted before handover");
+    const meshAddr = await until("mesh bound", () => {
+      const m = /sockets=\["(127\.0\.0\.1:\d+)"/.exec(errText);
+      return m ? m[1] : null;
+    });
+
+    // Queue a `stillfail/http/1` request targeting the inherited `knownMcpPort` BEFORE predecessor exits!
+    // No `--launcher-ports` is set, so `ownPorts` relies solely on `st.mcp_srv.port()` being populated
+    // before `mark_role_ready()` flushes `pending_peer_http_streams`.
+    const httpConn = await peerEp.connect({ id: stationId, relays: [], ips: [meshAddr] }, PEER_HTTP_ALPN);
+    const s = await httpConn.openBi();
+    await writeLine(s, { workspace: ws, port: knownMcpPort, method: "GET", path: "/healthz", headers: [] });
+    await s.finish();
+    let replied = false;
+    const replyPromise = (async () => {
+      const r = new Reader(s);
+      const head = await r.line();
+      replied = true;
+      return head;
+    })();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(replied, false, "queued stillfail/http/1 stream must wait while predecessor is alive");
+
+    prev.kill("SIGKILL");
+    await new Promise<void>((r) => prev.once("exit", () => r()));
+
+    const head = await Promise.race([
+      replyPromise,
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout waiting for replayed stillfail/http/1 ownPorts 403")), 10_000)),
+    ]);
+    await httpConn.close(0, "done");
+    assert.equal(head.status, 403, `replayed stillfail/http/1 to inherited mcpFd port ${knownMcpPort} must be refused 403, got ${JSON.stringify(head)}`);
+
+    const mcpMsg = await until("serving mcp on inherited fd port", () => messages.find((m) => m.serving === "mcp"));
+    assert.equal(Number(mcpMsg.port), knownMcpPort);
+
+    ctrl.write(JSON.stringify({ op: "stop" }) + "\n");
+    assert.equal(await exitPromise, 0, errText);
+  } finally {
+    await closeParents();
+  }
 });
 
 test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation 403, http/1 wire.ts, backpressured 4MiB Drive, 60-req zero-fd-leak, MCP + SIGUSR2 handover preserving live job", { skip: process.platform === "win32" }, async () => {
@@ -2124,7 +2311,11 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
   mkdirSync(join(data, "run/whole-handover.json"), { recursive: true });
   process.kill(lc.pid!, "SIGUSR2");
 
-  await until("launcher writes run/handoff-failed", () => existsSync(join(data, "run/handoff-failed")), 15_000);
+  try {
+    await until("launcher writes run/handoff-failed", () => existsSync(join(data, "run/handoff-failed")), 15_000);
+  } catch (err) {
+    throw new Error(`${String(err)}\n--- launcher logs ---\n${logs}`);
+  }
   const pid2Match = /handover: Pion (\d+) started beside/.exec(logs);
   assert.ok(pid2Match, `expected successor pid2 in launcher logs; logs:\n${logs}`);
   const pid2Num = Number(pid2Match![1]);
@@ -2136,6 +2327,96 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
   lc.kill("SIGTERM");
   await new Promise((r) => lc.once("exit", () => r(undefined)));
   await until("pid1 exited", () => !isAlive(pid1), 10_000);
+});
+
+test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER predecessor exit writes handoff-failed without taking over", { skip: process.platform === "win32" }, async () => {
+  const launcher = resolveLauncherBinary();
+  const readerBin = resolveReaderBinary();
+  const addon = resolveMeshAddon();
+  const { grantKeys } = makeGrantKeysAndSigner();
+
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const app = freshDir("ho-db-fail-app");
+  const data = freshDir("ho-db-fail-data");
+  const drive = freshDir("ho-db-fail-drive");
+  mkdirSync(join(app, "station"), { recursive: true });
+  copyFileSync(readerBin, join(app, "station", "stillfail-reader"));
+  chmodSync(join(app, "station", "stillfail-reader"), 0o755);
+  writeFileSync(join(app, "station", "main.js"), "process.exit(99);\n");
+  writeFileSync(join(app, "BUILD"), "9917\n");
+  const installedPion = join(app, "station", "stillfail-station-pion");
+  copyFileSync(bin, installedPion);
+  chmodSync(installedPion, 0o755);
+
+  const frontPort = await pickFreeUdpPort();
+  seedWholeDataDir(data, stSeed, stationId, stationId, drive, "ws-ho-db-fail", grantKeys);
+  let logs = "";
+  const lc = spawn(launcher, ["run", "--app", app, "--data", data], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      STILLFAIL_NODE: process.execPath,
+      STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
+      STILLFAIL_STATION_PION: installedPion,
+      STILLFAIL_STATION_ENGINE: "pion",
+      STILLFAIL_STATION_ENGINE_STRICT: "1",
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_NO_DHT: "1",
+      STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${frontPort}`,
+    },
+  });
+  children.push(lc);
+  lc.stdout?.on("data", (d) => { logs += d.toString("utf8"); });
+  lc.stderr?.on("data", (d) => { logs += d.toString("utf8"); });
+
+  const readHubPid = () => {
+    try {
+      const j = JSON.parse(readFileSync(join(data, "run/hub.json"), "utf8"));
+      return typeof j.pid === "number" && j.pid > 0 ? j.pid : null;
+    } catch { return null; }
+  };
+  const pid1 = await until("pid1 ready", () => readHubPid(), 15_000);
+  await until("DB open before corrupting path", () => existsSync(join(data, "stillfail.db")), 10_000);
+  await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
+  await until("station.json written for pid1", () => existsSync(join(data, "run/station.json")), 10_000);
+  const startedAt1 = JSON.parse(readFileSync(join(data, "run/station.json"), "utf8")).startedAt;
+
+  // Replace the `stillfail.db` directory entry with a directory while `pid1` still holds its open
+  // inode so `pid1` hands over and exits 0 cleanly, while `pid2` fails to open the primary SQLite store
+  // AFTER `pid1` exits (mirroring a broken schema migration or unopenable DB on handover).
+  rmSync(join(data, "stillfail.db"), { force: true });
+  mkdirSync(join(data, "stillfail.db"), { recursive: true });
+  process.kill(lc.pid!, "SIGUSR2");
+
+  try {
+    await until("launcher writes run/handoff-failed", () => existsSync(join(data, "run/handoff-failed")), 15_000);
+    await until("launcher logs clean pid1 handover exit", () => logs.includes(`Node ${pid1} handed over and exited with 0`), 5_000);
+    await until("launcher logs successor did not take over", () => /Node \d+ did not take over/.test(logs), 5_000);
+  } catch (err) {
+    throw new Error(`${String(err)}\n--- launcher logs ---\n${logs}`);
+  }
+  const pid2Match = /handover: Pion (\d+) started beside/.exec(logs);
+  assert.ok(pid2Match, `expected successor pid2 in launcher logs; logs:\n${logs}`);
+  const pid2Num = Number(pid2Match![1]);
+  assert.notEqual(pid2Num, pid1);
+  assert.ok(logs.includes(`Node ${pid1} handed over and exited with 0`), `expected clean pid1 exit; logs:\n${logs}`);
+  assert.ok(logs.includes(`Node ${pid2Num} did not take over`), `expected successor Node ${pid2Num} did not take over; logs:\n${logs}`);
+  assert.equal(logs.includes(`Node ${pid2Num} serves mcp`), false, `successor Node ${pid2Num} MUST NOT announce serving mcp before DB open; logs:\n${logs}`);
+  assert.equal(logs.includes(`Node ${pid2Num} has taken over`), false, `successor Node ${pid2Num} MUST NOT take over; logs:\n${logs}`);
+  assert.equal(
+    JSON.parse(readFileSync(join(data, "run/station.json"), "utf8")).startedAt,
+    startedAt1,
+    "station.json startedAt must remain at pid1 so the updater rolls back app.old",
+  );
+
+  lc.kill("SIGTERM");
+  await new Promise((r) => lc.once("exit", () => r(undefined)));
+  await until("pid1 exited", () => !isAlive(pid1), 10_000);
+  await until("pid2 exited", () => !isAlive(pid2Num), 10_000);
 });
 
 test("W16B.12: Live connection role downgrade via signed workspace lock takes effect immediately (POST -> 403, GET -> 200)", { skip: process.platform === "win32" }, async () => {
