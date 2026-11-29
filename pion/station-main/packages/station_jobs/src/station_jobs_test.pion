@@ -2858,3 +2858,230 @@ test "w17j R3: back-only sweepable, Released stays Released, legacy mirror witho
   }
   expect((fs.read_file)(p_dberr) == Some(raw_dberr), "R2-P2-1: drain_queue must not overwrite db_err task.json")
 }
+
+test "queued small task persists across handover, reports queue_info, preserves terminal stop and adopted started_at" {
+  let t0 = 500000L
+  let mfs = MemFs::new(t0)
+  let fs = mfs.to_port()
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm = RemoteManager::new("/data", fs, jm, noop_remote_callbacks())
+  let changed : Array[String] = []
+  rm.callbacks = RemoteCallbacks::{
+    on_task_changed: fn(t : RemoteTaskRecord) -> Unit {
+      changed.push(t.key + ":" + remote_task_state_str(t.state))
+    },
+  }
+
+  // 1. Start first small task -> runs immediately
+  let r1 = match rm.prepare_scoped(
+    RemotePrepareRequest::{
+      key: "small-1",
+      workspace: "ws1",
+      source_station: "peer1",
+      source_session: "sess-q",
+      name: "first small",
+      command: "sleep 10",
+      mirror_name: None,
+      back_paths: [],
+      screen: false,
+      small: true,
+    },
+    t0,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare small-1 failed: " + e)
+  }
+  let s1 = match rm.start_scoped("ws1", "peer1", "sess-q", "small-1", t0 + 1L) {
+    Ok(r) => r
+    Err(e) => panic("start small-1 failed: " + e)
+  }
+  expect(remote_task_state_str(s1.state) == "running", "small-1 should run immediately")
+  expect(rm.queue_info(r1.task_id) is None, "running task must not report queue_info")
+
+  // 2. Start second small task -> queued behind small-1, MUST persist `state: "queued"` + `queued_at` to disk
+  let r2 = match rm.prepare_scoped(
+    RemotePrepareRequest::{
+      key: "small-2",
+      workspace: "ws1",
+      source_station: "peer1",
+      source_session: "sess-q",
+      name: "second small",
+      command: "echo ok",
+      mirror_name: None,
+      back_paths: [],
+      screen: false,
+      small: true,
+    },
+    t0 + 2L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare small-2 failed: " + e)
+  }
+  let s2 = match rm.start_scoped("ws1", "peer1", "sess-q", "small-2", t0 + 3L) {
+    Ok(r) => r
+    Err(e) => panic("start small-2 failed: " + e)
+  }
+  expect(remote_task_state_str(s2.state) == "queued", "small-2 must be queued behind small-1")
+  expect(s2.queued_at == Some(t0 + 3L), "small-2 queued_at set")
+  let p2 = "/data/remote/incoming/" + r2.task_id + "/task.json"
+  let raw2 = match (fs.read_file)(p2) {
+    Some(raw) => raw
+    None => panic("queued small-2 task.json must be persisted to disk")
+  }
+  expect(raw2.contains("\"state\":\"queued\""), "persisted task.json must have state=queued, got: " + raw2)
+  expect(raw2.contains("\"queued_at\":500003"), "persisted task.json must have queued_at")
+  // Assert exact callback count: small-1:running + small-2:queued (no duplicate push on idempotent retry)
+  expect(changed.length() == 2 && changed[1] == "small-2:queued", "exact 1 on_task_changed on Queued")
+  let _ = rm.start_scoped("ws1", "peer1", "sess-q", "small-2", t0 + 4L)
+  expect(changed.length() == 2, "idempotent start retry while queued must not emit duplicate on_task_changed")
+  match rm.queue_info(r2.task_id) {
+    Some(qi) => {
+      expect(qi.place == 1, "small-2 must be place 1 in queue")
+      expect(qi.why == Some("small"), "small-2 why must be small")
+      expect(qi.holder is None, "small slot has no screen holder")
+      expect(qi.note.contains("small-work slot"), "small-2 note explains small slot")
+    }
+    None => panic("expected queue_info for queued small-2")
+  }
+  // 2b. Queue a third small task and a screen task (with screen holder) to verify same_kind place=2 & screen holder
+  let r3 = match rm.prepare_scoped(
+    RemotePrepareRequest::{
+      key: "small-3",
+      workspace: "ws1",
+      source_station: "peer1",
+      source_session: "sess-q",
+      name: "third small",
+      command: "echo 3",
+      mirror_name: None,
+      back_paths: [],
+      screen: false,
+      small: true,
+    },
+    t0 + 4L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare small-3 failed: " + e)
+  }
+  let _ = match rm.start_scoped("ws1", "peer1", "sess-q", "small-3", t0 + 5L) {
+    Ok(r) => r
+    Err(e) => panic("start small-3 failed: " + e)
+  }
+  let r_scr = match rm.prepare_scoped(
+    RemotePrepareRequest::{
+      key: "scr-1",
+      workspace: "ws1",
+      source_station: "peer1",
+      source_session: "sess-q",
+      name: "screen job",
+      command: "echo scr",
+      mirror_name: None,
+      back_paths: [],
+      screen: true,
+      small: false,
+    },
+    t0 + 5L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare scr-1 failed: " + e)
+  }
+  jm.screen_claims.push(admit::Claim::{ job: "ui-holder", pid: 4242, at: (t0 + 1L).to_double(), held: true, since: Some((t0 + 1L).to_double()) })
+  let _ = match rm.start_scoped("ws1", "peer1", "sess-q", "scr-1", t0 + 6L) {
+    Ok(r) => r
+    Err(e) => panic("start scr-1 failed: " + e)
+  }
+  match rm.queue_info(r3.task_id) {
+    Some(qi3) => expect(qi3.place == 2 && qi3.why == Some("small"), "small-3 must be place 2 among small tasks")
+    None => panic("expected queue_info for small-3")
+  }
+  match rm.queue_info(r_scr.task_id) {
+    Some(qis) => {
+      expect(qis.place == 1, "screen non-small task ranks place 1 in its own kind")
+      expect(qis.why == Some("screen"), "screen task blocked by screen")
+      expect(qis.holder == Some("ui-holder"), "screen holder propagated")
+    }
+    None => panic("expected queue_info for scr-1")
+  }
+  // Clean up extra queued tasks before handover check
+  let _ = rm.stop_scoped("ws1", "peer1", "sess-q", "small-3", t0 + 7L)
+  let _ = rm.stop_scoped("ws1", "peer1", "sess-q", "scr-1", t0 + 7L)
+  jm.screen_claims = []
+
+  // 3. Handover: fresh RemoteManager adopts persisted queued small-2 cleanly!
+  let jm2 = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm2 = RemoteManager::new("/data", fs, jm2, noop_remote_callbacks())
+  let _ = rm2.adopt_existing(t0 + 10L)
+  let _ = rm2.adopt_incoming_tasks(
+    t0 + 10L,
+    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+      if jid == "remote_" + r1.task_id {
+        Ok(Some(("exited", Some(0), Some(t0 + 8L))))
+      } else {
+        Ok(None)
+      }
+    }),
+    lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
+      if jid == "remote_" + r1.task_id {
+        Some(t0 + 1L)
+      } else {
+        None
+      }
+    }),
+  )
+  // Adopted small-1 (exited at t0+8): stop() MUST NOT clobber Exited -> Stopped!
+  let after_stop1 = match rm2.stop_scoped("ws1", "peer1", "sess-q", "small-1", t0 + 50L) {
+    Ok(r) => r
+    Err(e) => panic("stop on exited small-1 failed: " + e)
+  }
+  expect(remote_task_state_str(after_stop1.state) == "exited", "stop must preserve already-exited state")
+  expect(after_stop1.ended_at == Some(t0 + 8L), "stop must preserve original ended_at")
+  expect(after_stop1.started_at == Some(t0 + 1L), "adopted started_at must be preserved from SQLite")
+
+  // Adopted small-2 stayed Queued across handover and launches immediately on idempotent start retry!
+  match rm2.get_scoped("ws1", "peer1", "sess-q", "small-2") {
+    Some(t) => expect(remote_task_state_str(t.state) == "queued", "small-2 survived handover as queued")
+    None => panic("small-2 missing after handover")
+  }
+  let s2_retry = match rm2.start_scoped("ws1", "peer1", "sess-q", "small-2", t0 + 12L) {
+    Ok(r) => r
+    Err(e) => panic("retry start small-2 failed: " + e)
+  }
+  expect(remote_task_state_str(s2_retry.state) == "running", "small-2 retry starts once small-1 exited")
+
+  // 4. Adopted Node meta.json (without started_at or lookup_job_started_at) clamps created_at <= ended_at
+  let tid_node = remote_task_id("ws1", "peer1", "sess-node", "k-node-ts")
+  let jid_node = "remote_" + tid_node
+  mfs.put_dir("/data/remote/incoming/" + tid_node, 1L, t0)
+  mfs.put_file(
+    "/data/remote/incoming/" + tid_node + "/task.json",
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess-node\",\"key\":\"k-node-ts\",\"spec\":{\"name\":\"n\",\"command\":\"echo n\"}}",
+    t0,
+  )
+  let jm3 = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm3 = RemoteManager::new("/data", fs, jm3, noop_remote_callbacks())
+  let _ = rm3.adopt_incoming_tasks(
+    t0 + 5000L,
+    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+      if jid == jid_node {
+        Ok(Some(("exited", Some(0), Some(t0 + 200L))))
+      } else {
+        Ok(None)
+      }
+    }),
+    lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
+      if jid == jid_node {
+        Some(t0 + 100L)
+      } else {
+        None
+      }
+    }),
+  )
+  match rm3.get_scoped("ws1", "peer1", "sess-node", "k-node-ts") {
+    Some(t) => {
+      expect(t.started_at == Some(t0 + 100L), "Node adopted task restores started_at from lookup_job_started_at")
+      expect(t.ended_at == Some(t0 + 200L), "Node adopted task restores ended_at")
+      expect(t.created_at <= t0 + 100L, "created_at clamped <= started_at")
+    }
+    None => panic("missing k-node-ts")
+  }
+}

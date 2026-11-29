@@ -1339,6 +1339,10 @@ pub fn dispatch_whole_peer_task_rpc(
           ("key", base_codec::json_str(rec.key)),
           ("job", job_j),
         ]
+        match remote_task_queue_json(remote, rec) {
+          Some(qj) => fields.push(("queue", qj))
+          None => ()
+        }
         if rec.push_ref is Some(_) {
           fields.push(("push", base_codec::json_bool(true)))
         }

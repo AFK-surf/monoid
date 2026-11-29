@@ -4685,3 +4685,262 @@ test "w17m: sync.begin write failures and sync.commit corrupt/missing base.json 
     panic("expected manifest to retain keep.txt untouched after base.json errors, got: " + m_final)
   }
 }
+
+test "queued small remote task returns non-null queued job + queue info on start/get/gets/list and non-null stopped job on stop" {
+  let now = [940000L]
+  let fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+
+  // 1. Prepare and start first small task `q-small-1` -> running immediately
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-q")),
+      ("key", base_codec::json_str("q-small-1")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("first small")),
+        ("command", base_codec::json_str("sleep 30")),
+        ("small", base_codec::json_bool(true)),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    940001L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare q-small-1 failed: " + e)
+  }
+  // Before start, task.get MUST still return job == null
+  let get_prep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.get")),
+      ("session", base_codec::json_str("s-q")),
+      ("key", base_codec::json_str("q-small-1")),
+    ]),
+    None,
+    true,
+    hooks,
+    940002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("get prepared q-small-1 failed: " + e)
+  }
+  match base_codec::json_get(get_prep.json, "job") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("prepared task must have job=null, got: " + base_codec::json_stringify(get_prep.json))
+  }
+  let st1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.start")),
+      ("session", base_codec::json_str("s-q")),
+      ("key", base_codec::json_str("q-small-1")),
+    ]),
+    None,
+    true,
+    hooks,
+    940003L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("start q-small-1 failed: " + e)
+  }
+  if base_codec::json_get(st1.json, "queue") is Some(_) {
+    panic("running q-small-1 must not have queue field")
+  }
+
+  // 2. Prepare and start second small task `q-small-2` while q-small-1 holds small slot -> queued!
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-q")),
+      ("key", base_codec::json_str("q-small-2")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("second small")),
+        ("command", base_codec::json_str("echo hi")),
+        ("small", base_codec::json_bool(true)),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    940004L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare q-small-2 failed: " + e)
+  }
+  let st2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.start")),
+      ("session", base_codec::json_str("s-q")),
+      ("key", base_codec::json_str("q-small-2")),
+    ]),
+    None,
+    true,
+    hooks,
+    940005L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("start q-small-2 failed: " + e)
+  }
+  match base_codec::json_get(st2.json, "job") {
+    Some(j2) => {
+      match j2 {
+        base_codec::Json::Obj(_) => ()
+        _ => panic("queued task.start must not return job=null, got: " + base_codec::json_stringify(st2.json))
+      }
+      if json_str_field(j2, "state") != "running" || !json_bool_field(j2, "queued") || !json_bool_field(j2, "small") {
+        panic("queued task.start job must be state=running queued=true small=true, got: " + base_codec::json_stringify(j2))
+      }
+      if !json_str_field(j2, "id").starts_with("remote_") {
+        panic("queued job id must start with remote_")
+      }
+    }
+    None => panic("queued task.start missing job field")
+  }
+  match base_codec::json_get(st2.json, "queue") {
+    Some(q2) => {
+      if json_int_field(q2, "place", fallback=0) != 1 || json_str_field(q2, "why") != "small" {
+        panic("queued task.start queue mismatch: " + base_codec::json_stringify(q2))
+      }
+    }
+    None => panic("queued task.start must include queue object, got: " + base_codec::json_stringify(st2.json))
+  }
+
+  // 3. task.get, task.gets, and task.list return the non-null queued job + queue info
+  let g2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.get")),
+      ("session", base_codec::json_str("s-q")),
+      ("key", base_codec::json_str("q-small-2")),
+    ]),
+    None,
+    true,
+    hooks,
+    940006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("get q-small-2 failed: " + e)
+  }
+  match (base_codec::json_get(g2.json, "job"), base_codec::json_get(g2.json, "queue")) {
+    (Some(j), Some(q)) => {
+      if !json_bool_field(j, "queued") || json_str_field(q, "why") != "small" {
+        panic("task.get queued mismatch: " + base_codec::json_stringify(g2.json))
+      }
+    }
+    _ => panic("task.get must return non-null job and queue, got: " + base_codec::json_stringify(g2.json))
+  }
+  let gets2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.gets")),
+      ("tasks", base_codec::json_arr([
+        base_codec::json_obj([
+          ("session", base_codec::json_str("s-q")),
+          ("key", base_codec::json_str("q-small-2")),
+        ]),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    940006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("gets q-small-2 failed: " + e)
+  }
+  let gets_raw = base_codec::json_stringify(gets2.json)
+  if !gets_raw.contains("\"queued\":true") || !gets_raw.contains("\"why\":\"small\"") {
+    panic("task.gets must return queued job + queue info, got: " + gets_raw)
+  }
+  let list2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.list")),
+      ("session", base_codec::json_str("s-q")),
+    ]),
+    None,
+    true,
+    hooks,
+    940006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("list s-q failed: " + e)
+  }
+  let list_raw = base_codec::json_stringify(list2.json)
+  if !list_raw.contains("\"key\":\"q-small-2\"") || !list_raw.contains("\"queued\":true") {
+    panic("task.list must return non-null queued job for q-small-2, got: " + list_raw)
+  }
+
+  // 4. task.stop on queued q-small-2 returns non-null stopped job (never job=null)
+  let stop2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.stop")),
+      ("session", base_codec::json_str("s-q")),
+      ("key", base_codec::json_str("q-small-2")),
+    ]),
+    None,
+    true,
+    hooks,
+    940007L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("stop q-small-2 failed: " + e)
+  }
+  match base_codec::json_get(stop2.json, "job") {
+    Some(j) => {
+      if json_str_field(j, "state") != "stopped" {
+        panic("stopped queued task must have state=stopped, got: " + base_codec::json_stringify(j))
+      }
+      if json_bool_field(j, "queued") {
+        panic("stopped task must not have queued=true")
+      }
+    }
+    None => panic("task.stop on queued task must not return job=null, got: " + base_codec::json_stringify(stop2.json))
+  }
+  let g2_after = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.get")),
+      ("session", base_codec::json_str("s-q")),
+      ("key", base_codec::json_str("q-small-2")),
+    ]),
+    None,
+    true,
+    hooks,
+    940008L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("get stopped q-small-2 failed: " + e)
+  }
+  if base_codec::json_get(g2_after.json, "queue") is Some(_) {
+    panic("stopped task must not have queue field")
+  }
+}

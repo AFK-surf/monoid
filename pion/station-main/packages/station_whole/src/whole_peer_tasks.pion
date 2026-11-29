@@ -573,6 +573,10 @@ pub fn handle_whole_core_task_rpc(
           ("key", form::Json::Str(rec.key)),
           ("job", remote_task_job_form(core.remote, rec)),
         ]
+        match remote_task_queue_form(core.remote, rec) {
+          Some(qj) => fields.push(("queue", qj))
+          None => ()
+        }
         if rec.push_ref is Some(_) {
           fields.push(("push", form::Json::Bool(true)))
         }
@@ -631,6 +635,10 @@ pub fn handle_whole_core_task_rpc(
           ("log", log_v),
           ("notices", task_notices_form(core.remote, rec)),
         ]
+        match remote_task_queue_form(core.remote, rec) {
+          Some(qj) => fields.push(("queue", qj))
+          None => ()
+        }
         if rec.push_ref is Some(_) {
           fields.push(("push", form::Json::Bool(true)))
         }
@@ -677,6 +685,10 @@ pub fn handle_whole_core_task_rpc(
                 ("log", log_v),
                 ("notices", task_notices_form(core.remote, rec)),
               ]
+              match remote_task_queue_form(core.remote, rec) {
+                Some(qj) => result_fields.push(("queue", qj))
+                None => ()
+              }
               if rec.push_ref is Some(_) {
                 result_fields.push(("push", form::Json::Bool(true)))
               }
