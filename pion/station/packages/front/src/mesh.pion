@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "builders_core"
+import "front_wire"
 import "host_shim"
 import "js_json"
 
@@ -264,9 +265,9 @@ pub fn fixed_port(options : base_codec::Json) -> Bool {
   false
 }
 
-fn asked_args_with_id(asked : base_codec::Json, endpoint : base_codec::Json) -> base_codec::Json {
+fn args_with_id(raw_args : base_codec::Json, endpoint : base_codec::Json) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = []
-  match mesh_field(asked, "args") {
+  match raw_args {
     base_codec::Json::Obj(raw_fields) => {
       for i in 0..<raw_fields.length() {
         let (k, v) = raw_fields[i]
@@ -279,6 +280,10 @@ fn asked_args_with_id(asked : base_codec::Json, endpoint : base_codec::Json) -> 
   }
   fields.push(("id", endpoint))
   base_codec::json_obj(fields)
+}
+
+fn asked_args_with_id(asked : base_codec::Json, endpoint : base_codec::Json) -> base_codec::Json {
+  args_with_id(mesh_field(asked, "args"), endpoint)
 }
 
 pub fn make_istream_hand_header(conn : base_codec::Json, stream_id : base_codec::Json) -> Bytes {
@@ -558,6 +563,20 @@ pub fn MeshRunner::pending_asks_len(self : MeshRunner) -> Int {
 
 pub fn MeshRunner::bind_lock_busy(self : MeshRunner) -> Bool {
   self.bind_busy
+}
+
+pub fn MeshRunner::client_gone(self : MeshRunner, client_id : Int) -> Bool {
+  match self.clients.get(client_id) {
+    Some(c) => c.gone
+    None => true
+  }
+}
+
+pub fn MeshRunner::client_bound(self : MeshRunner, client_id : Int) -> Int {
+  match self.clients.get(client_id) {
+    Some(c) => c.bound
+    None => 0
+  }
 }
 
 pub fn MeshRunner::step(self : MeshRunner, max_wait_ms : Int64) -> Bool {
@@ -1022,7 +1041,7 @@ fn MeshRunner::run_bind_lock_item(self : MeshRunner, item : BindLockItem) -> Boo
     BindLockItem::Bind(client_id, ask_id, streams, key_bytes, options) => {
       self.start_bind(client_id, ask_id, streams, key_bytes, options)
     }
-    BindLockItem::RelayOp(client_id, ask_id, op, asked) => {
+    BindLockItem::RelayOp(client_id, ask_id, op, raw_args) => {
       let ep = match self.endpoint {
         Some(e) => e
         None => {
@@ -1030,7 +1049,7 @@ fn MeshRunner::run_bind_lock_item(self : MeshRunner, item : BindLockItem) -> Boo
           return false
         }
       }
-      let args = asked_args_with_id(asked, ep)
+      let args = args_with_id(raw_args, ep)
       self.active_relay = Some(ActiveRelayOp::{
         client_id: client_id,
         ask_id: ask_id,
@@ -1487,6 +1506,24 @@ fn MeshRunner::on_bind_step_done(self : MeshRunner, done : host_shim::ShellDone)
 
 // ── Ask dispatch (all 32 ops from `mesh.mbt:532-705`) ──
 
+fn MeshRunner::dispatch_endpoint_args_ask(
+  self : MeshRunner,
+  client_id : Int,
+  ask_id : base_codec::Json,
+  op : String,
+  raw_args : base_codec::Json,
+) -> Unit {
+  let ep = match self.endpoint {
+    Some(e) => e
+    None => {
+      self.reply(client_id, ask_id, op, Err("no endpoint bound"))
+      return
+    }
+  }
+  let args = args_with_id(raw_args, ep)
+  self.start_simple_ask(client_id, ask_id, op, "iroh." + op, args)
+}
+
 fn MeshRunner::dispatch_ask(self : MeshRunner, client_id : Int, asked : base_codec::Json) -> Unit {
   let ask_id = match builders_core::json_get_last(asked, "id") {
     Some(v) => v
@@ -1500,265 +1537,311 @@ fn MeshRunner::dispatch_ask(self : MeshRunner, client_id : Int, asked : base_cod
     Some(c) => c
     None => return
   }
-  let ask_key = (self.stringify)(ask_id)
-
-  if op == "bind" {
-    let streams = match mesh_field(asked, "streams") {
-      base_codec::Json::Str(s) => s
-      _ => {
-        self.reply(client_id, ask_id, op, Err("no streams"))
-        return
-      }
-    }
-    let key = match mesh_field(asked, "key") {
-      base_codec::Json::Str(s) => s
-      _ => {
-        self.reply(client_id, ask_id, op, Err("no key"))
-        return
-      }
-    }
-    let options = mesh_field(asked, "options")
-    match options {
-      base_codec::Json::Obj(_) => ()
-      _ => {
-        self.reply(client_id, ask_id, op, Err("no options"))
-        return
-      }
-    }
-    let key_bytes = mesh_unhex(key)
-    self.enqueue_bind_lock(BindLockItem::Bind(client_id, ask_id, streams, key_bytes, options))
-  } else if op == "route" {
-    client.front = mesh_field(asked, "front")
-    client.routes = mesh_field(asked, "routes")
-    client.alpn = mesh_field(asked, "alpn")
-    self.reply(client_id, ask_id, op, Ok(base_codec::json_null()))
-  } else if op == "accept" {
-    if client.gone {
-      self.reply(client_id, ask_id, op, Ok(base_codec::json_obj([(mesh_end_key(), base_codec::json_bool(true))])))
+  let parsed = match front_wire::decode_ask(asked) {
+    Ok(a) => a
+    Err(msg) => {
+      // Never detach the client on an invalid ask (e.g. `op == "close"` carrying `"conn"`).
+      self.reply(client_id, ask_id, "invalid:" + op, Err(msg))
       return
     }
-    match client.pop_coming() {
-      Some(conn) => self.deliver_accepted_conn(client, ask_id, conn)
-      None => client.push_accept_waiter(ask_id)
+  }
+  let ask_key = (self.stringify)(ask_id)
+
+  match parsed {
+    front_wire::FrontAsk::Bind(streams, key, options) => {
+      let key_bytes = mesh_unhex(key)
+      self.enqueue_bind_lock(BindLockItem::Bind(client_id, ask_id, streams, key_bytes, options))
     }
-  } else if op == "close" {
-    self.part(client_id, Some(ask_id))
-  } else if op == "connect" {
-    let alpn = match mesh_field(asked, "alpn") {
-      base_codec::Json::Str(s) => s
-      _ => {
-        self.reply(client_id, ask_id, op, Err("no alpn"))
+    front_wire::FrontAsk::Route(alpn, front, routes) => {
+      client.front = front
+      client.routes = routes
+      client.alpn = alpn
+      self.reply(client_id, ask_id, op, Ok(base_codec::json_null()))
+    }
+    front_wire::FrontAsk::Accept => {
+      if client.gone {
+        self.reply(client_id, ask_id, op, Ok(base_codec::json_obj([(mesh_end_key(), base_codec::json_bool(true))])))
         return
       }
-    }
-    let ep = match self.endpoint {
-      Some(e) => e
-      None => {
-        self.reply(client_id, ask_id, op, Err("no endpoint bound"))
-        return
+      match client.pop_coming() {
+        Some(conn) => self.deliver_accepted_conn(client, ask_id, conn)
+        None => client.push_accept_waiter(ask_id)
       }
     }
-    let seq = self.alloc_req_seq()
-    self.pending_asks.set(
-      seq,
-      PendingAsk::{
-        client_id: client_id,
-        ask_id: ask_id,
-        op: op,
-        ask_key: ask_key,
-        conn: base_codec::json_null(),
-        said: base_codec::json_null(),
-        err_msg: "",
-      },
-    )
-    let call_id = self.call_async(
-      builders_core::MuxToken::Tagged(seq, TOK_CONNECT, 0.to_int64()),
-      "iroh.connect",
-      base_codec::json_obj([
-        ("id", ep),
-        ("addr", mesh_field(asked, "addr")),
-        ("additional", mesh_field(asked, "additional")),
-      ]),
-      Some(mesh_unhex(alpn)),
-    )
-    client.calls.set(ask_key, call_id)
-  } else if op == "giveUp" {
-    let of_key = (self.stringify)(mesh_field(asked, "of"))
-    match client.calls.get(of_key) {
-      Some(call_id) => {
-        match self.mux.cancel(call_id) {
-          Ok(_) => self.reply(client_id, ask_id, op, Ok(base_codec::json_null()))
-          Err(e) => self.reply(client_id, ask_id, op, Err(e.message))
+    front_wire::FrontAsk::ShutdownClient => {
+      self.part(client_id, Some(ask_id))
+    }
+    front_wire::FrontAsk::Connect(addr, alpn, additional_opt) => {
+      let ep = match self.endpoint {
+        Some(e) => e
+        None => {
+          self.reply(client_id, ask_id, op, Err("no endpoint bound"))
+          return
         }
       }
-      None => self.reply(client_id, ask_id, op, Ok(base_codec::json_null()))
+      let additional = match additional_opt {
+        Some(v) => v
+        None => base_codec::json_null()
+      }
+      let seq = self.alloc_req_seq()
+      self.pending_asks.set(
+        seq,
+        PendingAsk::{
+          client_id: client_id,
+          ask_id: ask_id,
+          op: op,
+          ask_key: ask_key,
+          conn: base_codec::json_null(),
+          said: base_codec::json_null(),
+          err_msg: "",
+        },
+      )
+      let call_id = self.call_async(
+        builders_core::MuxToken::Tagged(seq, TOK_CONNECT, 0.to_int64()),
+        "iroh.connect",
+        base_codec::json_obj([
+          ("id", ep),
+          ("addr", addr),
+          ("additional", additional),
+        ]),
+        Some(mesh_unhex(alpn)),
+      )
+      client.calls.set(ask_key, call_id)
     }
-  } else if op == "openBi" || op == "openUni" {
-    let conn = mesh_field(asked, "conn")
-    let seq = self.alloc_req_seq()
-    self.pending_asks.set(
-      seq,
-      PendingAsk::{
-        client_id: client_id,
-        ask_id: ask_id,
-        op: op,
-        ask_key: ask_key,
-        conn: conn,
-        said: base_codec::json_null(),
-        err_msg: "",
-      },
-    )
-    let _ = self.call_async(
-      builders_core::MuxToken::Tagged(seq, TOK_OPEN_STREAM, 0.to_int64()),
-      "conn." + op,
-      base_codec::json_obj([("id", conn)]),
-      None,
-    )
-  } else if op == "stopped" {
-    self.start_simple_ask(
-      client_id,
-      ask_id,
-      op,
-      "istream.stopped",
-      base_codec::json_obj([("id", mesh_field(asked, "stream"))]),
-    )
-  } else if op == "reset" {
-    self.start_simple_ask(
-      client_id,
-      ask_id,
-      op,
-      "istream.reset",
-      base_codec::json_obj([
-        ("id", mesh_field(asked, "stream")),
-        ("code", mesh_field(asked, "code")),
-      ]),
-    )
-  } else if op == "mediaDatagrams" {
-    self.start_simple_ask(
-      client_id,
-      ask_id,
-      op,
-      "istream.mediaDatagrams",
-      base_codec::json_obj([
-        ("id", mesh_field(asked, "stream")),
-        ("token", mesh_field(asked, "token")),
-      ]),
-    )
-  } else if op == "conn.close" {
-    let conn = mesh_field(asked, "conn")
-    client.conns.remove((self.stringify)(conn))
-    let seq = self.alloc_req_seq()
-    self.pending_asks.set(
-      seq,
-      PendingAsk::{
-        client_id: client_id,
-        ask_id: ask_id,
-        op: op,
-        ask_key: ask_key,
-        conn: conn,
-        said: base_codec::json_null(),
-        err_msg: "",
-      },
-    )
-    let _ = self.call_async(
-      builders_core::MuxToken::Tagged(seq, TOK_CONN_CLOSE, 0.to_int64()),
-      "conn.close",
-      base_codec::json_obj([
-        ("id", conn),
-        ("code", mesh_field(asked, "code")),
-        ("reason", mesh_field(asked, "reason")),
-      ]),
-      None,
-    )
-  } else if op == "conn.closed" {
-    let conn = mesh_field(asked, "conn")
-    let seq = self.alloc_req_seq()
-    self.pending_asks.set(
-      seq,
-      PendingAsk::{
-        client_id: client_id,
-        ask_id: ask_id,
-        op: op,
-        ask_key: ask_key,
-        conn: conn,
-        said: base_codec::json_null(),
-        err_msg: "",
-      },
-    )
-    let _ = self.call_async(
-      builders_core::MuxToken::Tagged(seq, TOK_CONN_CLOSED, 0.to_int64()),
-      "conn.closed",
-      base_codec::json_obj([("id", conn)]),
-      None,
-    )
-  } else if op == "conn.answers" {
-    self.start_simple_ask(
-      client_id,
-      ask_id,
-      op,
-      "conn.answers",
-      base_codec::json_obj([
-        ("id", mesh_field(asked, "conn")),
-        ("within", mesh_field(asked, "within")),
-      ]),
-    )
-  } else if op == "conn.seen" {
-    match self.seen(mesh_field(asked, "conn")) {
-      Ok(v) => self.reply(client_id, ask_id, op, Ok(v))
-      Err(e) => self.reply(client_id, ask_id, op, Err(e.message))
-    }
-  } else if op == "insertRelay" || op == "removeRelay" || op == "setCongestion" {
-    self.enqueue_bind_lock(BindLockItem::RelayOp(client_id, ask_id, op, asked))
-  } else if op == "online" ||
-  op == "publicRelays" ||
-  op == "keep" ||
-  op == "holdIncoming" ||
-  op == "setRelayEntries" ||
-  op == "networkChange" ||
-  op == "disabledRelays" ||
-  op == "probeRelay" ||
-  op == "meshConfigure" ||
-  op == "meshRemove" ||
-  op == "meshAttachLeaf" ||
-  op == "meshDetachLeaf" {
-    let ep = match self.endpoint {
-      Some(e) => e
-      None => {
-        self.reply(client_id, ask_id, op, Err("no endpoint bound"))
-        return
+    front_wire::FrontAsk::GiveUp(of) => {
+      let of_key = (self.stringify)(of)
+      match client.calls.get(of_key) {
+        Some(call_id) => {
+          match self.mux.cancel(call_id) {
+            Ok(_) => self.reply(client_id, ask_id, op, Ok(base_codec::json_null()))
+            Err(e) => self.reply(client_id, ask_id, op, Err(e.message))
+          }
+        }
+        None => self.reply(client_id, ask_id, op, Ok(base_codec::json_null()))
       }
     }
-    let args = asked_args_with_id(asked, ep)
-    self.start_simple_ask(client_id, ask_id, op, "iroh." + op, args)
-  } else if op == "addAddr" {
-    let ep = match self.endpoint {
-      Some(e) => e
-      None => {
-        self.reply(client_id, ask_id, op, Err("no endpoint bound"))
-        return
+    front_wire::FrontAsk::OpenBi(conn) => {
+      let seq = self.alloc_req_seq()
+      self.pending_asks.set(
+        seq,
+        PendingAsk::{
+          client_id: client_id,
+          ask_id: ask_id,
+          op: op,
+          ask_key: ask_key,
+          conn: conn,
+          said: base_codec::json_null(),
+          err_msg: "",
+        },
+      )
+      let _ = self.call_async(
+        builders_core::MuxToken::Tagged(seq, TOK_OPEN_STREAM, 0.to_int64()),
+        "conn.openBi",
+        base_codec::json_obj([("id", conn)]),
+        None,
+      )
+    }
+    front_wire::FrontAsk::OpenUni(conn) => {
+      let seq = self.alloc_req_seq()
+      self.pending_asks.set(
+        seq,
+        PendingAsk::{
+          client_id: client_id,
+          ask_id: ask_id,
+          op: op,
+          ask_key: ask_key,
+          conn: conn,
+          said: base_codec::json_null(),
+          err_msg: "",
+        },
+      )
+      let _ = self.call_async(
+        builders_core::MuxToken::Tagged(seq, TOK_OPEN_STREAM, 0.to_int64()),
+        "conn.openUni",
+        base_codec::json_obj([("id", conn)]),
+        None,
+      )
+    }
+    front_wire::FrontAsk::Stopped(stream) => {
+      self.start_simple_ask(
+        client_id,
+        ask_id,
+        op,
+        "istream.stopped",
+        base_codec::json_obj([("id", stream)]),
+      )
+    }
+    front_wire::FrontAsk::Reset(stream, code) => {
+      self.start_simple_ask(
+        client_id,
+        ask_id,
+        op,
+        "istream.reset",
+        base_codec::json_obj([
+          ("id", stream),
+          ("code", code),
+        ]),
+      )
+    }
+    front_wire::FrontAsk::MediaDatagrams(stream, token) => {
+      self.start_simple_ask(
+        client_id,
+        ask_id,
+        op,
+        "istream.mediaDatagrams",
+        base_codec::json_obj([
+          ("id", stream),
+          ("token", token),
+        ]),
+      )
+    }
+    front_wire::FrontAsk::ConnClose(conn, code, reason) => {
+      client.conns.remove((self.stringify)(conn))
+      let seq = self.alloc_req_seq()
+      self.pending_asks.set(
+        seq,
+        PendingAsk::{
+          client_id: client_id,
+          ask_id: ask_id,
+          op: op,
+          ask_key: ask_key,
+          conn: conn,
+          said: base_codec::json_null(),
+          err_msg: "",
+        },
+      )
+      let _ = self.call_async(
+        builders_core::MuxToken::Tagged(seq, TOK_CONN_CLOSE, 0.to_int64()),
+        "conn.close",
+        base_codec::json_obj([
+          ("id", conn),
+          ("code", code),
+          ("reason", reason),
+        ]),
+        None,
+      )
+    }
+    front_wire::FrontAsk::ConnClosed(conn) => {
+      let seq = self.alloc_req_seq()
+      self.pending_asks.set(
+        seq,
+        PendingAsk::{
+          client_id: client_id,
+          ask_id: ask_id,
+          op: op,
+          ask_key: ask_key,
+          conn: conn,
+          said: base_codec::json_null(),
+          err_msg: "",
+        },
+      )
+      let _ = self.call_async(
+        builders_core::MuxToken::Tagged(seq, TOK_CONN_CLOSED, 0.to_int64()),
+        "conn.closed",
+        base_codec::json_obj([("id", conn)]),
+        None,
+      )
+    }
+    front_wire::FrontAsk::ConnAnswers(conn, within) => {
+      self.start_simple_ask(
+        client_id,
+        ask_id,
+        op,
+        "conn.answers",
+        base_codec::json_obj([
+          ("id", conn),
+          ("within", within),
+        ]),
+      )
+    }
+    front_wire::FrontAsk::ConnSeen(conn) => {
+      match self.seen(conn) {
+        Ok(v) => self.reply(client_id, ask_id, op, Ok(v))
+        Err(e) => self.reply(client_id, ask_id, op, Err(e.message))
       }
     }
-    match self.call_sync(
-      "iroh.addAddr",
-      base_codec::json_obj([("id", ep), ("addr", mesh_field(asked, "addr"))]),
-    ) {
-      Ok(v) => self.reply(client_id, ask_id, op, Ok(v))
-      Err(e) => self.reply(client_id, ask_id, op, Err(e.message))
+    front_wire::FrontAsk::InsertRelay(args) => {
+      self.enqueue_bind_lock(BindLockItem::RelayOp(client_id, ask_id, op, args))
     }
-  } else if op == "relayStatus" {
-    let ep = match self.endpoint {
-      Some(e) => e
-      None => {
-        self.reply(client_id, ask_id, op, Err("no endpoint bound"))
-        return
+    front_wire::FrontAsk::RemoveRelay(args) => {
+      self.enqueue_bind_lock(BindLockItem::RelayOp(client_id, ask_id, op, args))
+    }
+    front_wire::FrontAsk::SetCongestion(args) => {
+      self.enqueue_bind_lock(BindLockItem::RelayOp(client_id, ask_id, op, args))
+    }
+    front_wire::FrontAsk::Online(args_opt) => {
+      let args = match args_opt {
+        Some(v) => v
+        None => base_codec::json_null()
+      }
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::PublicRelays(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::Keep(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::HoldIncoming(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::SetRelayEntries(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::NetworkChange(args_opt) => {
+      let args = match args_opt {
+        Some(v) => v
+        None => base_codec::json_null()
+      }
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::DisabledRelays(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::ProbeRelay(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::MeshConfigure(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::MeshRemove(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::MeshAttachLeaf(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::MeshDetachLeaf(args) => {
+      self.dispatch_endpoint_args_ask(client_id, ask_id, op, args)
+    }
+    front_wire::FrontAsk::AddAddr(addr) => {
+      let ep = match self.endpoint {
+        Some(e) => e
+        None => {
+          self.reply(client_id, ask_id, op, Err("no endpoint bound"))
+          return
+        }
+      }
+      match self.call_sync(
+        "iroh.addAddr",
+        base_codec::json_obj([("id", ep), ("addr", addr)]),
+      ) {
+        Ok(v) => self.reply(client_id, ask_id, op, Ok(v))
+        Err(e) => self.reply(client_id, ask_id, op, Err(e.message))
       }
     }
-    match self.call_sync("iroh.relayStatus", base_codec::json_obj([("id", ep)])) {
-      Ok(v) => self.reply(client_id, ask_id, op, Ok(v))
-      Err(e) => self.reply(client_id, ask_id, op, Err(e.message))
+    front_wire::FrontAsk::RelayStatus => {
+      let ep = match self.endpoint {
+        Some(e) => e
+        None => {
+          self.reply(client_id, ask_id, op, Err("no endpoint bound"))
+          return
+        }
+      }
+      match self.call_sync("iroh.relayStatus", base_codec::json_obj([("id", ep)])) {
+        Ok(v) => self.reply(client_id, ask_id, op, Ok(v))
+        Err(e) => self.reply(client_id, ask_id, op, Err(e.message))
+      }
     }
-  } else {
-    self.reply(client_id, ask_id, op, Err("no operation " + op))
   }
 }
 
