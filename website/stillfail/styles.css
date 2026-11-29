@@ -547,24 +547,31 @@ button { font: inherit; color: inherit; }
 
 .dot-say {
   position: absolute;
-  left: -0.115em;
-  transform: translateX(-50%);
+  left: -0.12em;
+  width: 0;
+  height: 0;
   pointer-events: none;
 }
 .dot-say[data-at="above"] { bottom: 0.22em; }
 .dot-say[data-at="below"] { top: 0.06em; }
 
 .dot-words {
-  display: block;
+  position: absolute;
+  left: 0;
+  inline-size: max-content;
+  block-size: 1em;
+  transform: translateX(-50%);
   writing-mode: vertical-rl;
   text-orientation: upright;
   font-family: var(--font-body);
-  font-size: clamp(11px, 1.05vw, 16px);
+  font-size: clamp(10px, 1.05vw, 16px);
   font-weight: 600;
   line-height: 1;
   letter-spacing: 0.08em;
   white-space: nowrap;
 }
+.dot-say[data-at="above"] .dot-words { bottom: 0; }
+.dot-say[data-at="below"] .dot-words { top: 0; }
 .dot-char {
   position: relative;
   display: inline-block;
