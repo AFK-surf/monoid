@@ -3897,3 +3897,27 @@ test "admin_max_body_bytes_and_flatten_bytes_chunks_upload_limits" {
   assert_str_eq(flat.to_string(), "hello world!")
   assert_true(flatten_bytes_chunks([], 0).length() == 0, "empty chunks")
 }
+
+test "format_enveloped_message_body_includes_attached_and_unfetched_deferred_files" {
+  let body = format_enveloped_message_body(
+    "look at this",
+    [
+      "[{\"name\":\"local.png\",\"path\":\"/ws/uploads/local.png\",\"size\":1234}]",
+      "[{\"name\":\"local.png\",\"path\":\"/ws/uploads/local.png\",\"size\":1234}]",
+    ],
+    [
+      ("t1:1-0", "image.png", 109287L),
+      ("t1:1-0", "image.png", 109287L),
+      ("t1:2-0", "huge.zip", station_whole::MAX_AGENT_FILE_BYTES + 100L),
+    ],
+    "TASK/900.000001",
+  )
+  assert_true(body.starts_with("look at this\n\nAttached files:\n- /ws/uploads/local.png (local.png, 1234 bytes)"), "attached files formatted and deduped")
+  assert_true(body.contains("Unfetched files (call chat_history with to=\"TASK/900.000001\" and fetch=[\"<id>\"] to download what you need):"), "unfetched header includes chat_history fetch instruction")
+  assert_true(body.contains("- id=t1:1-0 (image.png, 109287 bytes)"), "unfetched image listed")
+  assert_true(body.contains("- id=t1:2-0 (huge.zip, 52428900 bytes, over 50 MB limit)"), "over-50MB note included")
+
+  let files_only = format_enveloped_message_body("", [], [("f1", "shot.png", 0L)], "TASK/1.0")
+  assert_true(files_only.starts_with("Unfetched files"), "empty text with deferred file emits Unfetched files directly")
+  assert_true(files_only.contains("- id=f1 (shot.png)"), "zero size omits bytes suffix")
+}

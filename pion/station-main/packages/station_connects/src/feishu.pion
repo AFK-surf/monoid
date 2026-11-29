@@ -1879,29 +1879,343 @@ pub fn FeishuConnector::post_card(
   Err("feishu send card: failed after token refresh")
 }
 
+fn feishu_is_image_name(name : String) -> Bool {
+  let lower = str_to_lower_ascii(name)
+  str_ends_with(lower, ".png")
+  || str_ends_with(lower, ".jpg")
+  || str_ends_with(lower, ".jpeg")
+  || str_ends_with(lower, ".gif")
+  || str_ends_with(lower, ".webp")
+  || str_ends_with(lower, ".bmp")
+  || str_ends_with(lower, ".ico")
+  || str_ends_with(lower, ".tif")
+  || str_ends_with(lower, ".tiff")
+}
+
+fn feishu_sanitize_multipart_value(raw : String) -> String {
+  let b = raw.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 10 || c == 13 || c == 34 || c == 0 {
+      sb.write_byte(95 as Byte)
+    } else {
+      sb.write_byte(b[i])
+    }
+  }
+  sb.to_string()
+}
+
+fn feishu_build_multipart(
+  boundary : String,
+  fields : Array[(String, String)],
+  file_field : String,
+  file_name : String,
+  file_mime : String,
+  file_bytes : Bytes,
+) -> Bytes {
+  let head = StringBuilder::new()
+  for i in 0..<fields.length() {
+    let (k, v) = fields[i]
+    head.write_string("--")
+    head.write_string(boundary)
+    head.write_string("\r\nContent-Disposition: form-data; name=\"")
+    head.write_string(feishu_sanitize_multipart_value(k))
+    head.write_string("\"\r\n\r\n")
+    head.write_string(v)
+    head.write_string("\r\n")
+  }
+  head.write_string("--")
+  head.write_string(boundary)
+  head.write_string("\r\nContent-Disposition: form-data; name=\"")
+  head.write_string(feishu_sanitize_multipart_value(file_field))
+  head.write_string("\"; filename=\"")
+  head.write_string(feishu_sanitize_multipart_value(file_name))
+  head.write_string("\"\r\nContent-Type: ")
+  head.write_string(feishu_sanitize_multipart_value(if file_mime != "" { file_mime } else { "application/octet-stream" }))
+  head.write_string("\r\n\r\n")
+  let head_b = head.to_string().to_bytes()
+  let tail_b = ("\r\n--" + boundary + "--\r\n").to_bytes()
+  let total = head_b.length() + file_bytes.length() + tail_b.length()
+  let out = Bytes::new(total)
+  let mut pos = 0
+  for i in 0..<head_b.length() {
+    out[pos] = head_b[i]
+    pos = pos + 1
+  }
+  for i in 0..<file_bytes.length() {
+    out[pos] = file_bytes[i]
+    pos = pos + 1
+  }
+  for i in 0..<tail_b.length() {
+    out[pos] = tail_b[i]
+    pos = pos + 1
+  }
+  out
+}
+
+fn FeishuConnector::upload_files(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  files : Array[OutboundFile],
+) -> Result[Array[(String, String)], String] {
+  let uploaded : Array[(String, String)] = []
+  for fi in 0..<files.length() {
+    let f = files[fi]
+    let as_img = feishu_is_image_name(f.name) && f.bytes.length() <= FEISHU_MAX_IMAGE_BYTES
+    let boundary = "----stillfail-feishu-upload-" + fi.to_string() + "-" + (transport.now_ms)().to_string()
+    let (path, fields, file_field, msg_type, key_field) = if as_img {
+      (
+        "/open-apis/im/v1/images",
+        [("image_type", "message")],
+        "image",
+        "image",
+        "image_key",
+      )
+    } else {
+      let kind = feishu_file_type(f.name)
+      (
+        "/open-apis/im/v1/files",
+        [("file_type", kind), ("file_name", f.name)],
+        "file",
+        feishu_file_msg_type(kind),
+        "file_key",
+      )
+    }
+    let body = feishu_build_multipart(boundary, fields, file_field, f.name, f.mime, f.bytes)
+    let mut uploaded_key = ""
+    for attempt in 0..<2 {
+      let tok = match self.tokens.get_or_refresh(transport) {
+        Ok(t) => t
+        Err(e) => return Err(e)
+      }
+      let resp = (transport.fetch)(
+        HttpRequest::new(
+          "POST",
+          self.tokens.base_url + path,
+          [
+            ("authorization", "Bearer " + tok),
+            ("content-type", "multipart/form-data; boundary=" + boundary),
+          ],
+          Some(body),
+          300000.to_int64(),
+        ),
+      )
+      match resp.error {
+        Some(e) => return Err("feishu upload " + f.name + ": " + e)
+        None => ()
+      }
+      if resp.status == 429 {
+        return Err("feishu upload " + f.name + ": rate_limited (HTTP 429)")
+      }
+      let parsed = match base_codec::json_parse(bytes_to_string(resp.body)) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(e) => return Err("feishu upload " + f.name + ": " + e)
+      }
+      let code = match json_int64_field(parsed, "code") {
+        Some(c) => c
+        None => 0.to_int64()
+      }
+      if code == 0.to_int64() {
+        let data = match base_codec::json_get(parsed, "data") {
+          Some(d) => d
+          None => base_codec::json_null()
+        }
+        let k = json_str_field(data, key_field)
+        if k == "" {
+          return Err("feishu upload " + f.name + ": missing " + key_field)
+        }
+        uploaded_key = k
+        break
+      }
+      if is_feishu_token_expired_code(code) && attempt == 0 {
+        self.tokens.invalidate()
+        continue
+      }
+      return Err("feishu upload " + f.name + ": " + code.to_string() + " " + json_str_field(parsed, "msg"))
+    }
+    if uploaded_key == "" {
+      return Err("feishu upload " + f.name + ": failed after token refresh")
+    }
+    let content_json = base_codec::json_stringify(
+      base_codec::json_obj([(key_field, base_codec::json_str(uploaded_key))]),
+    )
+    uploaded.push((msg_type, content_json))
+  }
+  Ok(uploaded)
+}
+
+fn FeishuConnector::send_typed_message(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  chat_id : String,
+  reply_root : Option[String],
+  msg_type : String,
+  content_json : String,
+) -> Result[String, String] {
+  for attempt in 0..<2 {
+    let tok = match self.tokens.get_or_refresh(transport) {
+      Ok(t) => t
+      Err(e) => return Err(e)
+    }
+    let resp = (transport.fetch)(
+      feishu_send_message_request(self.tokens.base_url, tok, chat_id, reply_root, msg_type, content_json),
+    )
+    match resp.error {
+      Some(e) => return Err("feishu send " + msg_type + ": " + e)
+      None => ()
+    }
+    if resp.status == 429 {
+      return Err("feishu send " + msg_type + ": rate_limited (HTTP 429)")
+    }
+    let parsed = match base_codec::json_parse(bytes_to_string(resp.body)) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Err("feishu send " + msg_type + ": " + e)
+    }
+    let code = match json_int64_field(parsed, "code") {
+      Some(c) => c
+      None => 0.to_int64()
+    }
+    if code == 0.to_int64() {
+      self.throttle.on_success()
+      let data = match base_codec::json_get(parsed, "data") {
+        Some(d) => d
+        None => base_codec::json_null()
+      }
+      let msg_id = json_str_field(data, "message_id")
+      if msg_id == "" {
+        return Err("feishu gave no message_id")
+      }
+      self.was_said(msg_id)
+      return Ok(msg_id)
+    }
+    if is_feishu_token_expired_code(code) && attempt == 0 {
+      self.tokens.invalidate()
+      continue
+    }
+    return Err("feishu send " + msg_type + ": " + code.to_string() + " " + json_str_field(parsed, "msg"))
+  }
+  Err("feishu send " + msg_type + ": failed after token refresh")
+}
+
 pub fn FeishuConnector::post_thread_text(
   self : FeishuConnector,
   transport : ConnectTransport,
   thread : ThreadRef,
   markdown : String,
   card : Option[base_codec::Json] = None,
+  files : Array[OutboundFile] = [],
 ) -> Result[String, String] {
   let root = self.resolve_reply_root(thread.thread_ts, thread.reply_to)
+  let uploaded = if files.length() > 0 {
+    match self.upload_files(transport, files) {
+      Ok(u) => u
+      Err(e) => return Err(e)
+    }
+  } else {
+    []
+  }
+  let mut first_id = ""
   match card {
     Some(c) => {
       let card_json = feishu_build_interactive_card_json(markdown, c, thread)
-      self.post_card(transport, thread.channel, root, card_json)
+      match self.post_card(transport, thread.channel, root, card_json) {
+        Ok(id) => first_id = id
+        Err(e) => return Err(e)
+      }
     }
     None => {
-      match self.post_text(transport, thread.channel, root, markdown) {
-        Ok(id) => {
-          self.was_said(id)
-          Ok(id)
+      if str_trim(markdown) != "" {
+        match self.post_text(transport, thread.channel, root, markdown) {
+          Ok(id) => {
+            self.was_said(id)
+            first_id = id
+          }
+          Err(e) => return Err(e)
         }
-        Err(e) => Err(e)
       }
     }
   }
+  for ui in 0..<uploaded.length() {
+    let (mtype, content) = uploaded[ui]
+    match self.send_typed_message(transport, thread.channel, root, mtype, content) {
+      Ok(id) => if first_id == "" { first_id = id }
+      Err(e) => return Err(e)
+    }
+  }
+  if first_id == "" {
+    return Err("nothing to post")
+  }
+  Ok(first_id)
+}
+
+pub fn FeishuConnector::download_file(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  file : InboundFile,
+) -> Result[Bytes, String] {
+  let res = match file.url {
+    Some(u) => match feishu_parse_resource_url(u) {
+      Some(r) => r
+      None => return Err("Feishu does not give its contents")
+    }
+    None => return Err("Feishu does not give its contents")
+  }
+  let url = self.tokens.base_url
+  + "/open-apis/im/v1/messages/"
+  + url_encode_component(res.message_id)
+  + "/resources/"
+  + url_encode_component(res.key)
+  + "?type="
+  + url_encode_component(res.kind)
+  for attempt in 0..<2 {
+    let tok = match self.tokens.get_or_refresh(transport) {
+      Ok(t) => t
+      Err(e) => return Err(e)
+    }
+    let resp = (transport.fetch)(
+      HttpRequest::new(
+        "GET",
+        url,
+        [("authorization", "Bearer " + tok)],
+        None,
+        120000.to_int64(),
+      ),
+    )
+    match resp.error {
+      Some(e) => return Err("feishu resource: " + e)
+      None => ()
+    }
+    let ct = match header_get(resp.headers, "content-type") {
+      Some(v) => str_to_lower_ascii(str_trim(v))
+      None => ""
+    }
+    let is_json = str_starts_with(ct, "application/json")
+    if resp.status >= 200 && resp.status < 300 && !is_json {
+      return Ok(resp.body)
+    }
+    let mut err_msg = "HTTP " + resp.status.to_string()
+    match base_codec::json_parse(bytes_to_string(resp.body)) {
+      base_codec::JsonParseResult::Ok(j) => {
+        match json_int64_field(j, "code") {
+          Some(code) => {
+            if is_feishu_token_expired_code(code) && attempt == 0 {
+              self.tokens.invalidate()
+              continue
+            }
+            let m = json_str_field(j, "msg")
+            if m != "" {
+              err_msg = code.to_string() + " " + m
+            }
+          }
+          None => ()
+        }
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    return Err("feishu resource: " + err_msg)
+  }
+  Err("feishu resource: failed after token refresh")
 }
 
 // ---------------------------------------------------------------------------

@@ -5799,30 +5799,153 @@ fn live_runner_handle_agent_line(
   }
 }
 
+fn format_enveloped_message_body(
+  prompt_text : String,
+  att_jsons : Array[String],
+  deferred_files : Array[(String, String, Int64)],
+  thread_addr : String,
+) -> String {
+  let body_parts : Array[String] = []
+  if prompt_text.length() > 0 {
+    body_parts.push(prompt_text)
+  }
+  let att_lines : Array[String] = []
+  let seen_att_paths : Map[String, Bool] = Map::new()
+  for ji in 0..<att_jsons.length() {
+    let raw_att = att_jsons[ji]
+    if raw_att.length() == 0 {
+      continue
+    }
+    match base_codec::json_parse(raw_att) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(att_arr)) => {
+        for ai in 0..<att_arr.length() {
+          let a = att_arr[ai]
+          let apath = match base_codec::json_get(a, "path") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
+          if apath.length() == 0 || seen_att_paths.contains(apath) {
+            continue
+          }
+          seen_att_paths.set(apath, true)
+          let aname = match base_codec::json_get(a, "name") {
+            Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { apath }
+            _ => apath
+          }
+          let asize = match base_codec::json_get(a, "size") {
+            Some(base_codec::Json::Num(v, _)) => v.to_int64()
+            _ => 0L
+          }
+          att_lines.push("- " + apath + " (" + aname + ", " + asize.to_string() + " bytes)")
+        }
+      }
+      _ => ()
+    }
+  }
+  if att_lines.length() > 0 {
+    let sb = StringBuilder::new()
+    sb.write_string("Attached files:")
+    for li in 0..<att_lines.length() {
+      sb.write_string("\n")
+      sb.write_string(att_lines[li])
+    }
+    body_parts.push(sb.to_string())
+  }
+  let def_lines : Array[String] = []
+  let seen_fids : Map[String, Bool] = Map::new()
+  for di in 0..<deferred_files.length() {
+    let (fid, fnm, fsz) = deferred_files[di]
+    if fid.length() == 0 || seen_fids.contains(fid) {
+      continue
+    }
+    seen_fids.set(fid, true)
+    let lsb = StringBuilder::new()
+    lsb.write_string("- id=")
+    lsb.write_string(fid)
+    lsb.write_string(" (")
+    lsb.write_string(if fnm.length() > 0 { fnm } else { "attachment" })
+    if fsz > 0L {
+      lsb.write_string(", ")
+      lsb.write_string(fsz.to_string())
+      lsb.write_string(" bytes")
+    }
+    if fsz > station_whole::MAX_AGENT_FILE_BYTES {
+      lsb.write_string(", over 50 MB limit")
+    }
+    lsb.write_string(")")
+    def_lines.push(lsb.to_string())
+  }
+  if def_lines.length() > 0 {
+    let sb = StringBuilder::new()
+    sb.write_string("Unfetched files")
+    if thread_addr.length() > 0 {
+      sb.write_string(" (call chat_history with to=\"")
+      sb.write_string(thread_addr)
+      sb.write_string("\" and fetch=[\"<id>\"] to download what you need)")
+    }
+    sb.write_string(":")
+    for li in 0..<def_lines.length() {
+      sb.write_string("\n")
+      sb.write_string(def_lines[li])
+    }
+    body_parts.push(sb.to_string())
+  }
+  if body_parts.length() == 0 {
+    return prompt_text
+  }
+  let sb = StringBuilder::new()
+  for bi in 0..<body_parts.length() {
+    if bi > 0 {
+      sb.write_string("\n\n")
+    }
+    sb.write_string(body_parts[bi])
+  }
+  sb.to_string()
+}
+
 /// Queries SQLite for the session's bound thread & latest human entry to construct a standard
-/// `<message via="..." thread="..." from="..." ts="...">` envelope.
+/// `<message via="..." thread="..." from="..." ts="...">` envelope, including local `Attached files:`
+/// and platform `Unfetched files` (`deferred_files`) 1:1 with `station/src/agents/instructions.ts:443-454`.
 fn build_enveloped_prompt_for_session(
   st : station_store::Store,
   session_key : String,
   prompt_text : String,
   is_internal~ : Bool = false,
+  handed~ : Array[(Int64, Int64, Bool)] = [],
 ) -> (String, Option[Int64], Option[String]) {
   let mut via = "web"
   let mut thread_addr = ""
   let mut from = "user"
   let mut ts = ""
   let mut tid_opt : Option[Int64] = None
+  let mut entry_n = 0L
+  let mut att_raw = ""
   let mut person_opt : Option[String] = None
-  let mut row_opt = match st.db.first(
-    "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.author AS author, e.ts AS ts FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN entries e ON e.thread = t.id AND e.author_kind = 'person' AND e.text = ?2 WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY e.n DESC LIMIT 1",
-    [base_codec::json_str(session_key), base_codec::json_str(prompt_text)],
-  ) {
-    Ok(r) => r
-    Err(_) => None
+  let mut row_opt : Option[Map[String, base_codec::Json]] = None
+  if handed.length() > 0 {
+    let (htid, hn, _) = handed[handed.length() - 1]
+    if htid > 0L && hn > 0L {
+      row_opt = match st.db.first(
+        "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.n AS en, e.author AS author, e.ts AS ts, e.attachments AS attachments FROM threads t LEFT JOIN entries e ON e.thread = t.id AND e.n = ?2 WHERE t.id = ?1 LIMIT 1",
+        [sql_db::int64_to_json(htid), sql_db::int64_to_json(hn)],
+      ) {
+        Ok(r) => r
+        Err(_) => None
+      }
+    }
   }
   if row_opt is None {
     row_opt = match st.db.first(
-      "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.author AS author, e.ts AS ts FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN entries e ON e.thread = t.id AND e.author_kind = 'person' WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY e.n DESC LIMIT 1",
+      "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.n AS en, e.author AS author, e.ts AS ts, e.attachments AS attachments FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN entries e ON e.thread = t.id AND e.author_kind = 'person' AND e.text = ?2 WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY e.n DESC LIMIT 1",
+      [base_codec::json_str(session_key), base_codec::json_str(prompt_text)],
+    ) {
+      Ok(r) => r
+      Err(_) => None
+    }
+  }
+  if row_opt is None {
+    row_opt = match st.db.first(
+      "SELECT t.id AS tid, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, e.n AS en, e.author AS author, e.ts AS ts, e.attachments AS attachments FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN entries e ON e.thread = t.id AND e.author_kind = 'person' WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY e.n DESC LIMIT 1",
       [base_codec::json_str(session_key)],
     ) {
       Ok(r) => r
@@ -5833,6 +5956,14 @@ fn build_enveloped_prompt_for_session(
     Some(row) => {
       match row.get("tid") {
         Some(base_codec::Json::Num(n, _)) => tid_opt = Some(n.to_int64())
+        _ => ()
+      }
+      match row.get("en") {
+        Some(base_codec::Json::Num(n, _)) => entry_n = n.to_int64()
+        _ => ()
+      }
+      match row.get("attachments") {
+        Some(base_codec::Json::Str(s)) => att_raw = s
         _ => ()
       }
       let surface = match row.get("surface") {
@@ -5877,13 +6008,200 @@ fn build_enveloped_prompt_for_session(
     }
     _ => ()
   }
-  let base_enveloped = format_message_envelope(via, thread_addr, from, ts, prompt_text, is_internal=is_internal)
+  let mut body_text = prompt_text
+  if !is_internal {
+    let target_ns : Array[Int64] = []
+    let seen_ns : Map[Int64, Bool] = Map::new()
+    match tid_opt {
+      Some(tid) => {
+        for hi in 0..<handed.length() {
+          let (htid, hn, _) = handed[hi]
+          if htid == tid && hn > 0L && !seen_ns.contains(hn) {
+            seen_ns.set(hn, true)
+            target_ns.push(hn)
+          }
+        }
+        if target_ns.length() == 0 && entry_n > 0L {
+          target_ns.push(entry_n)
+        }
+      }
+      None => ()
+    }
+    let att_jsons : Array[String] = []
+    match tid_opt {
+      Some(tid) => {
+        if target_ns.length() > 1 {
+          for ni in 0..<target_ns.length() {
+            match st.db.first(
+              "SELECT attachments FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_ns[ni])],
+            ) {
+              Ok(Some(er)) => match er.get("attachments") {
+                Some(base_codec::Json::Str(s)) => if s.length() > 0 { att_jsons.push(s) }
+                _ => ()
+              }
+              _ => ()
+            }
+          }
+        } else if att_raw.length() > 0 {
+          att_jsons.push(att_raw)
+        }
+      }
+      None => if att_raw.length() > 0 { att_jsons.push(att_raw) }
+    }
+    let deferred_files : Array[(String, String, Int64)] = []
+    match tid_opt {
+      Some(tid) => {
+        for ni in 0..<target_ns.length() {
+          match st.db.all(
+            "SELECT file_id, name, size FROM deferred_files WHERE thread = ?1 AND n = ?2 AND resolved_at IS NULL ORDER BY ord LIMIT 200",
+            [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_ns[ni])],
+          ) {
+            Ok(drows) => {
+              for di in 0..<drows.length() {
+                let dr = drows[di]
+                let fid = match dr.get("file_id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                let fnm = match dr.get("name") { Some(base_codec::Json::Str(s)) => s, _ => "attachment" }
+                let fsz = match dr.get("size") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
+                if fid.length() > 0 {
+                  deferred_files.push((fid, fnm, fsz))
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+      }
+      None => ()
+    }
+    body_text = format_enveloped_message_body(prompt_text, att_jsons, deferred_files, thread_addr)
+  }
+  let base_enveloped = format_message_envelope(via, thread_addr, from, ts, body_text, is_internal=is_internal)
   let with_skills = if is_internal {
     base_enveloped
   } else {
     station_sessions::append_skill_invocations_to_delivery(base_enveloped, [prompt_text], [])
   }
   (with_skills, tid_opt, person_opt)
+}
+
+fn smoke_envelope_deferred_files_sqlite() -> Result[Unit, String] {
+  let now = 1700000200000L
+  let st = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=now) {
+    Ok(s) => s
+    Err(e) => return Err("store open failed: " + e.message)
+  }
+  let skey = "cm1:TASK/900.000001"
+  let _ = st.insert_session(station_store::NewSession::{
+    key: skey,
+    connect: "cm1",
+    sess_scope: "TASK/900.000001",
+    title: None,
+    created_by: Some("zanwei"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: "/mem/ws",
+    cwd: None,
+    token: "tok-env",
+    created_at: now,
+    last_active_at: now,
+    ws: Some("ws-main"),
+    told_notes: 0L,
+  })
+  let tid = match st.ensure_thread("comma:cm1", "TASK", "900.000001", Some("Bug"), Some("zanwei"), now, home=Some(skey)) {
+    Ok(id) => id
+    Err(e) => {
+      st.close()
+      return Err("ensure_thread: " + e.message)
+    }
+  }
+  let _ = st.join_thread(tid, skey, "cm1", now)
+  let (n1, _) = match st.insert_message(station_store::NewMessage::{
+    thread: tid,
+    ts: Some("1.000000"),
+    author_kind: "person",
+    author: "zanwei",
+    agent_identity: None,
+    text: Some("look at this"),
+    attachments: Some("[{\"name\":\"local.png\",\"path\":\"/ws/uploads/local.png\",\"size\":1234}]"),
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now + 10L,
+  }) {
+    Ok(v) => v
+    Err(e) => {
+      st.close()
+      return Err("insert n1: " + e.message)
+    }
+  }
+  let (n2, _) = match st.insert_message(station_store::NewMessage::{
+    thread: tid,
+    ts: Some("2.000000"),
+    author_kind: "person",
+    author: "zanwei",
+    agent_identity: None,
+    text: Some("and this"),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now + 20L,
+  }) {
+    Ok(v) => v
+    Err(e) => {
+      st.close()
+      return Err("insert n2: " + e.message)
+    }
+  }
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 't1:1-0', 'image.png', 109287, 'comma:{}', 0)",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n1)],
+  )
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord, resolved_at) VALUES (?1, ?2, 't1:1-1', 'done.png', 512, 'comma:{}', 1, ?3)",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n1), sql_db::int64_to_json(now + 15L)],
+  )
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 't1:2-0', 'huge.zip', ?3, 'comma:{}', 0)",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n2), sql_db::int64_to_json(station_whole::MAX_AGENT_FILE_BYTES + 100L)],
+  )
+  let (env, tid_out, _) = build_enveloped_prompt_for_session(
+    st,
+    skey,
+    "and this",
+    is_internal=false,
+    handed=[(tid, n1, false), (tid, n2, false)],
+  )
+  st.close()
+  if tid_out != Some(tid) {
+    return Err("envelope tid mismatch")
+  }
+  if !env.contains("via=\"comma\"") || !env.contains("thread=\"TASK/900.000001\"") {
+    return Err("envelope missing comma header: " + env)
+  }
+  if !env.contains("Attached files:\n- /ws/uploads/local.png (local.png, 1234 bytes)") {
+    return Err("envelope missing Attached files: " + env)
+  }
+  if !env.contains("Unfetched files (call chat_history with to=\"TASK/900.000001\" and fetch=[\"<id>\"] to download what you need):") {
+    return Err("envelope missing Unfetched files header: " + env)
+  }
+  if !env.contains("- id=t1:1-0 (image.png, 109287 bytes)") || !env.contains("- id=t1:2-0 (huge.zip, 52428900 bytes, over 50 MB limit)") {
+    return Err("envelope missing expected deferred entries: " + env)
+  }
+  if env.contains("t1:1-1") {
+    return Err("envelope must exclude resolved deferred file: " + env)
+  }
+  Ok(())
 }
 
 /// Queries SQLite for a session's persisted `runtime_session_id` (for `--resume` / `session/load` / `thread/resume`).
@@ -6449,7 +6767,7 @@ pub fn LiveRunnerManager::pump(
               }
               let wrapped_steer = match core.store.require_open() {
                 Ok(st_db) => {
-                  let (env_s, _, _) = build_enveloped_prompt_for_session(st_db, key, steer_text, is_internal=false)
+                  let (env_s, _, _) = build_enveloped_prompt_for_session(st_db, key, steer_text, is_internal=false, handed=steer_meta.handed)
                   env_s
                 }
                 Err(_) => steer_text
@@ -6657,7 +6975,7 @@ fn LiveRunnerManager::dispatch_prompt(
   if !is_internal_prompt {
     self.reset_reprompt_restart_budget(session_key)
   }
-  let (enveloped_prompt, tid_opt, person_opt) = build_enveloped_prompt_for_session(st, session_key, prompt_text, is_internal=is_internal_prompt)
+  let (enveloped_prompt, tid_opt, person_opt) = build_enveloped_prompt_for_session(st, session_key, prompt_text, is_internal=is_internal_prompt, handed=delivery_meta.handed)
   let eff_person = match person_opt {
     Some(p) => Some(p)
     None => row.created_by

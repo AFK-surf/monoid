@@ -904,3 +904,16 @@ test "r3_p1_1_restarts0_respawn_ran_at_p1_3_sweep_disk507_and_p2_3_backoff" {
   let _ = actor.on_turn_ended(false, clock_ms + 100L)
   waj_assert(actor.started_entries.length() == 1 && actor.pending_internal_notices.length() == 0, "buffered job notice starts new turn only after adopted open turn finishes")
 }
+
+test "guess_mime_for_filename_covers_common_attachment_types" {
+  waj_assert(guess_mime_for_filename("shot.PNG") == "image/png", "png uppercase")
+  waj_assert(guess_mime_for_filename("photo.jpg") == "image/jpeg", "jpg")
+  waj_assert(guess_mime_for_filename("photo.jpeg") == "image/jpeg", "jpeg")
+  waj_assert(guess_mime_for_filename("anim.gif") == "image/gif", "gif")
+  waj_assert(guess_mime_for_filename("pic.webp") == "image/webp", "webp")
+  waj_assert(guess_mime_for_filename("doc.pdf") == "application/pdf", "pdf")
+  waj_assert(guess_mime_for_filename("clip.mp4") == "video/mp4", "mp4")
+  waj_assert(guess_mime_for_filename("data.json") == "application/json", "json")
+  waj_assert(guess_mime_for_filename("notes.md") == "text/markdown", "md")
+  waj_assert(guess_mime_for_filename("unknown.bin") == "application/octet-stream", "fallback")
+}

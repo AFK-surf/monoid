@@ -996,3 +996,56 @@ pub fn prepare_local_links(
     Err(e) => Err(e)
   }
 }
+
+pub fn guess_mime_for_filename(name : String) -> String {
+  let raw = name.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    let c = raw[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32) as Byte)
+    } else {
+      sb.write_byte(raw[i])
+    }
+  }
+  let lower = sb.to_string()
+  if lower.ends_with(".png") {
+    "image/png"
+  } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+    "image/jpeg"
+  } else if lower.ends_with(".gif") {
+    "image/gif"
+  } else if lower.ends_with(".webp") {
+    "image/webp"
+  } else if lower.ends_with(".svg") {
+    "image/svg+xml"
+  } else if lower.ends_with(".bmp") {
+    "image/bmp"
+  } else if lower.ends_with(".pdf") {
+    "application/pdf"
+  } else if lower.ends_with(".txt") {
+    "text/plain"
+  } else if lower.ends_with(".md") {
+    "text/markdown"
+  } else if lower.ends_with(".json") {
+    "application/json"
+  } else if lower.ends_with(".csv") {
+    "text/csv"
+  } else if lower.ends_with(".html") || lower.ends_with(".htm") {
+    "text/html"
+  } else if lower.ends_with(".mp4") {
+    "video/mp4"
+  } else if lower.ends_with(".mov") {
+    "video/quicktime"
+  } else if lower.ends_with(".webm") {
+    "video/webm"
+  } else if lower.ends_with(".mp3") {
+    "audio/mpeg"
+  } else if lower.ends_with(".wav") {
+    "audio/wav"
+  } else if lower.ends_with(".zip") {
+    "application/zip"
+  } else {
+    "application/octet-stream"
+  }
+}

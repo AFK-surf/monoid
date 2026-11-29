@@ -311,6 +311,30 @@ pub fn WholeAgents::wired_tools(self : WholeAgents) -> Array[station_tools::Tool
   out
 }
 
+pub struct ExternalPostRequest {
+  pub thread_id : Int64
+  pub surface : String
+  pub channel : String
+  pub thread_ts : String
+  pub connect_id : String
+  pub reply_to : Option[String]
+  pub text : String
+  pub files : Array[AttachmentItem]
+  pub card : Option[base_codec::Json]
+  pub kind : Option[String]
+  pub post_key : String
+}
+
+pub struct PlatformDownloadRequest {
+  pub workspace : String
+  pub surface : String
+  pub connect_id : String
+  pub file_id : String
+  pub name : String
+  pub size : Int64
+  pub url : Option[String]
+}
+
 /// Full-station agents subsystem: `SessionHub`, `DriversRuntime`, `McpServer`, `JobManager`,
 /// and per-session CSPRNG Bearer token table.
 pub struct WholeAgents {
@@ -349,6 +373,8 @@ pub struct WholeAgents {
   pub mut wired_extra_tool_names : Array[String]
   pub mut on_session_archived_dsb : Option[(String, Array[String], Int64) -> Unit]
   pub mut on_thread_entry : Option[(String, Int64, base_codec::Json, Int64) -> Unit]
+  pub mut on_external_post : Option[(ExternalPostRequest) -> Result[Option[String], String]]
+  pub mut on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]]
 }
 
 /// Pure dependency-injected `WholeAgents` constructor (no OS FFI references).
@@ -420,6 +446,8 @@ pub fn WholeAgents::new_with_deps(
     wired_extra_tool_names: [],
     on_session_archived_dsb: None,
     on_thread_entry: None,
+    on_external_post: None,
+    on_platform_download: None,
   }
 }
 
@@ -2807,19 +2835,40 @@ fn WholeAgents::build_domain_handlers(
         Ok(Some(sr)) => sr.workspace
         _ => ""
       }
-      let thread_surface = match st.db.first(
-        "SELECT surface FROM threads WHERE id = ?1 LIMIT 1",
+      let (thread_surface, thread_channel, thread_ts_val) = match st.db.first(
+        "SELECT surface, channel, thread_ts FROM threads WHERE id = ?1 LIMIT 1",
         [sql_db::int64_to_json(tid)],
       ) {
-        Ok(Some(tr)) => match tr.get("surface") {
-          Some(base_codec::Json::Str(sf)) => sf
+        Ok(Some(tr)) => (
+          match tr.get("surface") { Some(base_codec::Json::Str(sf)) => sf, _ => "" },
+          match tr.get("channel") { Some(base_codec::Json::Str(ch)) => ch, _ => "" },
+          match tr.get("thread_ts") { Some(base_codec::Json::Str(ts)) => ts, _ => "" },
+        )
+        _ => ("", "", "")
+      }
+      let thread_connect = match st.db.first(
+        "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL LIMIT 1",
+        [sql_db::int64_to_json(tid), base_codec::json_str(session)],
+      ) {
+        Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => c, _ => "" }
+        _ => match st.db.first(
+          "SELECT connect FROM thread_sessions WHERE thread = ?1 AND left_at IS NULL ORDER BY joined_at DESC LIMIT 1",
+          [sql_db::int64_to_json(tid)],
+        ) {
+          Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => c, _ => "" }
           _ => ""
         }
-        _ => ""
+      }
+      let reply_to_opt : Option[String] = match mcp_arg_str(args, "reply_to") {
+        Some(s) => {
+          let tr = s.trim()
+          if tr.length() > 0 { Some(tr) } else { None }
+        }
+        None => None
       }
       let is_stillfail_surface = thread_surface == station_store::STILLFAIL_SURFACE
-      if !is_stillfail_surface && raw_files.length() > 0 {
-        return station_tools::error_reply("attaching files via chat_post is currently only supported on still.fail web/app chats; mention their paths in text instead")
+      if !is_stillfail_surface && raw_files.length() > 0 && self.on_external_post is None {
+        return station_tools::error_reply("attaching files via chat_post is unavailable because no platform connector is attached for surface " + thread_surface)
       }
       let mut final_text = text
       let mut resolved_paths = raw_files
@@ -2843,7 +2892,41 @@ fn WholeAgents::build_domain_handlers(
       } else {
         []
       }
-      // Update thread title only after link/file validation succeeds so failed posts never half-mutate metadata.
+      let has_payload = final_text.length() > 0 || card_json_opt is Some(_) || attached_items.length() > 0
+      let mut platform_ts_opt : Option[String] = None
+      if !is_stillfail_surface && has_payload {
+        match self.on_external_post {
+          Some(ext_cb) => {
+            let pkey = match (self.random_bytes_fn)(16) {
+              Ok(rb) => crypto::bytes_to_hex(rb)
+              Err(_) => tid.to_string() + ":" + now_ms.to_string()
+            }
+            match ext_cb(ExternalPostRequest::{
+              thread_id: tid,
+              surface: thread_surface,
+              channel: thread_channel,
+              thread_ts: thread_ts_val,
+              connect_id: thread_connect,
+              reply_to: reply_to_opt,
+              text: final_text,
+              files: attached_items,
+              card: card_val_opt,
+              kind: kind_opt,
+              post_key: pkey,
+            }) {
+              Ok(ts_opt) => platform_ts_opt = ts_opt
+              Err(e) => {
+                for ci in 0..<attached_items.length() {
+                  let _ = (self.jobs.fs.remove_file)(attached_items[ci].path)
+                }
+                return station_tools::error_reply(e)
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      // Update thread title only after link/file validation & external platform post succeed so failed posts never half-mutate metadata.
       match title_opt {
         Some(t) => {
           if t.length() > 0 {
@@ -2857,10 +2940,10 @@ fn WholeAgents::build_domain_handlers(
       }
       let att_json_arr = attachments_to_json(attached_items)
       let att_json_opt = attachments_to_opt_json_str(attached_items)
-      if final_text.length() > 0 || card_json_opt is Some(_) || attached_items.length() > 0 {
+      if has_payload {
         let msg = station_store::NewMessage::{
           thread: tid,
-          ts: None,
+          ts: platform_ts_opt,
           author_kind: "agent",
           author: session,
           agent_identity: None,
@@ -2885,7 +2968,10 @@ fn WholeAgents::build_domain_handlers(
               }
               None => false
             }
-            let posted_ts = station_store::format_message_ts(now_ms, n)
+            let posted_ts = match platform_ts_opt {
+              Some(pts) => if pts.length() > 0 { pts } else { station_store::format_message_ts(now_ms, n) }
+              None => station_store::format_message_ts(now_ms, n)
+            }
             match self.on_thread_entry {
               Some(cb) => {
                 let fallback_entry = build_thread_entry_json(
@@ -3031,6 +3117,19 @@ fn WholeAgents::build_domain_handlers(
           _ => return station_tools::error_reply("unknown thread")
         }
         let dl_scope = caller_ws + "\u{0000}" + thr_row.surface
+        let thread_connect = match st.db.first(
+          "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
+          [sql_db::int64_to_json(tid), base_codec::json_str(session)],
+        ) {
+          Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => c, _ => "" }
+          _ => match st.db.first(
+            "SELECT connect FROM thread_sessions WHERE thread = ?1 ORDER BY CASE WHEN left_at IS NULL THEN 0 ELSE 1 END, joined_at DESC LIMIT 1",
+            [sql_db::int64_to_json(tid)],
+          ) {
+            Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => c, _ => "" }
+            _ => ""
+          }
+        }
         let max_fetch = if fetch_ids.length() > 20 { 20 } else { fetch_ids.length() }
         let sep = self.jobs.fs.sep
         let uploads_dir = nodepath::join(sep, [sess_row.workspace, "uploads"])
@@ -3059,12 +3158,20 @@ fn WholeAgents::build_domain_handlers(
             Some(base_codec::Json::Str(s)) => s
             _ => "attachment"
           }
-          let sanitize_seg = fn(raw : String) -> String {
+          let fsize = match matches[0].get("size") {
+            Some(base_codec::Json::Num(v, _)) => v.to_int64()
+            _ => 0L
+          }
+          let furl : Option[String] = match matches[0].get("url") {
+            Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+            _ => None
+          }
+          let sanitize_seg = fn(raw : String, max_bytes : Int) -> String {
             let bs = raw.to_bytes()
             let sb = StringBuilder::new()
             let mut written = 0
             for bi in 0..<bs.length() {
-              if written >= 120 {
+              if written >= max_bytes {
                 break
               }
               let b = bs[bi].to_int()
@@ -3078,11 +3185,12 @@ fn WholeAgents::build_domain_handlers(
             let out = sb.to_string()
             if out.length() == 0 || out == "." || out == ".." { "file" } else { out }
           }
-          let safe_fid = sanitize_seg(fid)
-          let safe_nm = sanitize_seg(fname)
+          let safe_fid = sanitize_seg(fid, 64)
+          let safe_nm = sanitize_seg(fname, 120)
           let dest_path = nodepath::join(sep, [uploads_dir, safe_fid + "-" + safe_nm])
           let mut ready_path : Option[String] = None
           let mut ready_size = 0L
+          let mut dl_error : Option[String] = None
           match (self.jobs.fs.lstat)(dest_path) {
             Some(ls) => if ls.is_file() {
               ready_path = Some(dest_path)
@@ -3105,7 +3213,11 @@ fn WholeAgents::build_domain_handlers(
                       match (self.jobs.fs.read_bytes)(cpath) {
                         Some(raw_bytes) => {
                           let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
-                          let part = dest_path + ".part-" + now_ms.to_string()
+                          let cpart_sfx = match (self.random_bytes_fn)(4) {
+                            Ok(rb) => crypto::bytes_to_hex(rb)
+                            Err(_) => now_ms.to_string()
+                          }
+                          let part = dest_path + ".part-" + cpart_sfx
                           if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
                             ready_path = Some(dest_path)
                             ready_size = raw_bytes.length().to_int64()
@@ -3124,19 +3236,94 @@ fn WholeAgents::build_domain_handlers(
               _ => ()
             }
           }
+          if ready_path.is_none() {
+            if fsize > MAX_AGENT_FILE_BYTES {
+              dl_error = Some("over 50 MB")
+            } else {
+              match self.on_platform_download {
+                Some(dl_cb) => {
+                  match dl_cb(PlatformDownloadRequest::{
+                    workspace: caller_ws,
+                    surface: thr_row.surface,
+                    connect_id: thread_connect,
+                    file_id: fid,
+                    name: fname,
+                    size: fsize,
+                    url: furl,
+                  }) {
+                    Err(e) => dl_error = Some(e)
+                    Ok(raw_bytes) => {
+                      let rlen = raw_bytes.length().to_int64()
+                      if rlen > MAX_AGENT_FILE_BYTES {
+                        dl_error = Some("over 50 MB")
+                      } else {
+                        let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
+                        let part_sfx = match (self.random_bytes_fn)(4) {
+                          Ok(rb) => crypto::bytes_to_hex(rb)
+                          Err(_) => now_ms.to_string()
+                        }
+                        let part = dest_path + ".part-" + part_sfx
+                        if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
+                          ready_path = Some(dest_path)
+                          ready_size = rlen
+                          let cutoff_ms = now_ms - 30L * 86400L * 1000L
+                          let _ = st.db.run(
+                            "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            [
+                              base_codec::json_str(dl_scope),
+                              base_codec::json_str(fid),
+                              base_codec::json_str(fname),
+                              sql_db::int64_to_json(rlen),
+                              base_codec::json_str(dest_path),
+                              sql_db::int64_to_json(now_ms),
+                            ],
+                          )
+                          let _ = st.db.run(
+                            "DELETE FROM downloaded_files WHERE at < ?1",
+                            [sql_db::int64_to_json(cutoff_ms)],
+                          )
+                        } else {
+                          let _ = (self.jobs.fs.remove_file)(part)
+                          dl_error = Some("failed to write downloaded file " + fid)
+                        }
+                      }
+                    }
+                  }
+                }
+                None => dl_error = Some("platform download unavailable for " + fid)
+              }
+            }
+          }
           match ready_path {
             None => fetched_json.push(
               base_codec::json_obj([
                 ("id", base_codec::json_str(fid)),
-                ("error", base_codec::json_str("platform download unavailable for " + fid)),
+                (
+                  "error",
+                  base_codec::json_str(
+                    match dl_error {
+                      Some(e) => e
+                      None => "platform download unavailable for " + fid
+                    },
+                  ),
+                ),
               ]),
             )
             Some(local_path) => {
-              let att_obj = base_codec::json_obj([
+              let att_fields : Array[(String, base_codec::Json)] = [
                 ("name", base_codec::json_str(fname)),
                 ("path", base_codec::json_str(local_path)),
                 ("size", base_codec::json_int64(ready_size)),
-              ])
+              ]
+              match probe_file_dimensions(self.jobs.fs, local_path) {
+                Some((w, h)) => {
+                  att_fields.push(("width", base_codec::json_int(w)))
+                  att_fields.push(("height", base_codec::json_int(h)))
+                }
+                None => ()
+              }
+              let att_obj = base_codec::json_obj(att_fields)
+              let inserted_edits : Array[(Int64, Int64, String, String, String, base_codec::Json)] = []
               match st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
                 let unresolved = match t.all(
                   "SELECT DISTINCT n FROM deferred_files WHERE thread = ?1 AND file_id = ?2 AND resolved_at IS NULL ORDER BY n LIMIT 50",
@@ -3185,6 +3372,7 @@ fn WholeAgents::build_domain_handlers(
                   }
                   if !has_path {
                     att_list.push(att_obj)
+                    let att_arr_j = base_codec::json_arr(att_list)
                     let next_n = match t.first(
                       "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM entries WHERE thread = ?1",
                       [sql_db::int64_to_json(tid)],
@@ -3203,13 +3391,13 @@ fn WholeAgents::build_domain_handlers(
                         base_codec::json_str(ak),
                         base_codec::json_str(au),
                         base_codec::json_str(cur_text),
-                        base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(att_list))),
+                        base_codec::json_str(base_codec::json_stringify(att_arr_j)),
                         qt,
                         sql_db::int64_to_json(target_n),
                         sql_db::int64_to_json(now_ms),
                       ],
                     ) {
-                      Ok(_) => ()
+                      Ok(_) => inserted_edits.push((next_n, target_n, ak, au, cur_text, att_arr_j))
                       Err(e) => return Err(e)
                     }
                   }
@@ -3223,14 +3411,39 @@ fn WholeAgents::build_domain_handlers(
                 }
                 Ok(())
               }) {
-                Ok(()) => fetched_json.push(
-                  base_codec::json_obj([
-                    ("id", base_codec::json_str(fid)),
-                    ("name", base_codec::json_str(fname)),
-                    ("size", base_codec::json_int64(ready_size)),
-                    ("path", base_codec::json_str(local_path)),
-                  ]),
-                )
+                Ok(()) => {
+                  match self.on_thread_entry {
+                    Some(cb) => {
+                      for ei in 0..<inserted_edits.length() {
+                        let (en, tn, ak, au, tx, att_arr_j) = inserted_edits[ei]
+                        let fb = build_thread_entry_json(
+                          tid,
+                          en,
+                          "",
+                          ak,
+                          au,
+                          Some(tx),
+                          now_ms,
+                          kind="edit",
+                          target=Some(tn),
+                          allow_null_ts=true,
+                          attachments=att_arr_j,
+                        )
+                        let entry_j = load_thread_entry_view(st, self, self.config.data_dir, tid, en, None, fb)
+                        cb(caller_ws, tid, entry_j, now_ms)
+                      }
+                    }
+                    None => ()
+                  }
+                  fetched_json.push(
+                    base_codec::json_obj([
+                      ("id", base_codec::json_str(fid)),
+                      ("name", base_codec::json_str(fname)),
+                      ("size", base_codec::json_int64(ready_size)),
+                      ("path", base_codec::json_str(local_path)),
+                    ]),
+                  )
+                }
                 Err(e) => fetched_json.push(
                   base_codec::json_obj([
                     ("id", base_codec::json_str(fid)),
