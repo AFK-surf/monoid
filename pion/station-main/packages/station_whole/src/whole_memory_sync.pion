@@ -1,0 +1,2284 @@
+// Shared workspace memory (`MEMORY.md`, `PROJECTS.jsonl`, team `skills/`) single-source-of-truth
+// state, scanning (`held` guard + `BUILTIN_SKILLS` exclusion + `#mend`), 3-way merge application
+// (`#apart` + `station_replica::decide_records_pure` + unified `write_if_unchanged`), per-workspace
+// `owned_blobs` isolation, fail-closed `ws.json` loading, and chunked sync protocol helpers.
+//
+// 1:1 aligned with `station/src/share/memory.ts` and `pion/station/packages/memory/src/files.pion`.
+// Both inbound `memory.*` RPCs (`whole_peer_sessions.pion`) and active outbound sync
+// (`station_main/src/whole_daemon_memory_sync.pion`) flow through `mem_scan_workspace_with`
+// and `apply_memory_records_with`.
+
+import "base64"
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "station_replica"
+import "station_sessions"
+import "station_sys"
+
+pub let MEMORY_FILE_MOST : Int = 524288 // 512 KiB (`PROJECTS_INFO_MAX_BYTES`)
+pub let MEMORY_SKILL_MOST : Int = 4194304 // 4 MiB per skill
+pub let MEMORY_SKILL_FILES : Int = 200 // max files per skill
+pub let MEMORY_BATCH_BYTES : Int = 614400 // 600 KiB per RPC batch
+pub let MEMORY_PREV_MOST : Int = 16
+pub let MEMORY_SETTLE_MS : Int64 = 2000L
+pub let MEMORY_RETRY_MS : Int64 = 5000L
+pub let MEMORY_RETRY_MOST_MS : Int64 = 600000L // 10 min
+pub let MEMORY_RECONCILE_MS : Int64 = 300000L // 5 min fallback reconcile
+pub let MEMORY_FOLLOW_MOST : Int = 1000
+pub let MEMORY_PROJECTS_PATH : String = "PROJECTS.jsonl"
+let MEMORY_MAX_SAFE_INT : Int64 = 9007199254740991L // 2^53 - 1
+
+/// Built-in, feedback, and retired station skills (1:1 with `station/src/sessions/agent-home.ts`
+/// `BUILTIN_SKILLS`, `FEEDBACK_SKILL`, `RETIRED_SKILLS`). Never scanned, pushed, tombstoned, or overwritten.
+pub fn is_builtin_memory_skill(name : String) -> Bool {
+  name == "stillfail-chats" ||
+  name == "stillfail-jobs" ||
+  name == "stillfail-show" ||
+  name == "stillfail-viz" ||
+  name == "stillfail-browser" ||
+  name == "stillfail-login" ||
+  name == "stillfail-vault" ||
+  name == "stillfail-cron" ||
+  name == "stillfail-github-ci" ||
+  name == "stillfail-move" ||
+  name == "stillfail-leading" ||
+  name == "stillfail-projects" ||
+  name == "stillfail-feedback" ||
+  name == "stillfail-retire"
+}
+
+pub fn mem_is_skipped(name : String) -> Bool {
+  name == "__pycache__" || name == "node_modules" || name == ".venv" || name == ".git" || name == ".DS_Store"
+}
+
+fn mem_is_valid_ws_dir_id(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() == 0 || b.length() > 128 {
+    return false
+  }
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// 1:1 with Node `station/src/share/memory.ts` (`memoryPath`):
+/// root allows only `MEMORY.md` and `PROJECTS.jsonl`; `skills/<team-skill>/...` excludes
+/// `BUILTIN_SKILLS`/`FEEDBACK_SKILL`/`RETIRED_SKILLS`, skipped dirs, hidden names, and traversal.
+pub fn is_valid_memory_path(path : String) -> Bool {
+  if path.length() == 0 || path.length() > 512 {
+    return false
+  }
+  if path == "MEMORY.md" || path == MEMORY_PROJECTS_PATH {
+    return true
+  }
+  let parts = path.split("/")
+  if parts.length() < 3 || parts[0] != "skills" {
+    return false
+  }
+  if is_builtin_memory_skill(parts[1]) {
+    return false
+  }
+  for i in 1..<parts.length() {
+    let p = parts[i]
+    if !station_replica::portable_name(p) || mem_is_skipped(p) {
+      return false
+    }
+  }
+  true
+}
+
+/// 1:1 with Node `station/src/share/memory.ts` (`memoryFollowed`):
+/// narrow directory filter under `<data>/agent` so only `skills/`, team skill subtrees,
+/// `workspaces/`, `workspaces/<id>/`, and `workspaces/<id>/skills/...` are watched.
+pub fn memory_followed_rel(rel : String) -> Bool {
+  if rel.length() == 0 {
+    return false
+  }
+  let parts = rel.split("/")
+  let mut idx = 0
+  if parts[0] == "workspaces" {
+    if parts.length() == 1 {
+      return true
+    }
+    if !mem_is_valid_ws_dir_id(parts[1]) {
+      return false
+    }
+    if parts.length() == 2 {
+      return true
+    }
+    idx = 2
+  }
+  if parts[idx] != "skills" {
+    return false
+  }
+  if parts.length() == idx + 1 {
+    return true
+  }
+  if is_builtin_memory_skill(parts[idx + 1]) {
+    return false
+  }
+  for i in (idx + 1)..<parts.length() {
+    let p = parts[i]
+    if !station_replica::portable_name(p) || mem_is_skipped(p) {
+      return false
+    }
+  }
+  true
+}
+
+fn mem_ascii_lower(s : String) -> String {
+  let bs = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32).to_byte())
+    } else {
+      sb.write_byte(bs[i])
+    }
+  }
+  sb.to_string()
+}
+
+/// 1:1 with Node `station/src/share/memory.ts` (`before(e)`): older station without `memory.*`.
+pub fn memory_is_before_error(err : String) -> Bool {
+  let low = mem_ascii_lower(err)
+  low.contains("unsupported peer method") ||
+  low.contains("unknown memory method") ||
+  low.contains("session and task key are required")
+}
+
+/// Transport- and FFI-independent station identity & path configuration for memory sync.
+pub struct MemFsConfig {
+  pub data_dir : String
+  pub sep : String
+  pub station_id : String
+  pub home_workspace : String
+  pub allowed_workspaces : Array[String]
+  pub agent_home : String
+}
+
+pub fn MemFsConfig::from_core(core : WholeCore, hooks : PeerSessionHooks) -> MemFsConfig {
+  MemFsConfig::{
+    data_dir: core.config.data_dir,
+    sep: core.agents.jobs.fs.sep,
+    station_id: core.config.station_id,
+    home_workspace: core.config.home_workspace,
+    allowed_workspaces: core.config.allowed_workspaces,
+    agent_home: ps_agent_home(core, hooks),
+  }
+}
+
+/// Injectable filesystem operations (`MemFsOps::os()` in production, in-memory FS in unit tests).
+/// `read_file` returns `Err(-2)` strictly for ENOENT and other negative codes for I/O or permission errors.
+pub struct MemFsOps {
+  pub read_file : (String) -> Result[Bytes, Int]
+  pub write_file_atomic : (String, Bytes, Int) -> Bool
+  pub rename : (String, String) -> Bool
+  pub mkdir_p : (String) -> Bool
+  pub rmdir : (String) -> Bool
+  pub lstat_err : (String) -> Result[String, Int]
+  pub read_dir : (String) -> Option[Array[String]]
+  pub read_nofollow : (String, String, Int64, Int64) -> Option[(Bytes, Int64)]
+  pub write_atomic_nofollow : (String, String, Bytes, Int) -> Bool
+  pub unlink_nofollow : (String, String) -> Result[Unit, Int]
+}
+
+pub fn MemFsOps::os() -> MemFsOps {
+  MemFsOps::{
+    read_file: fn(p : String) -> Result[Bytes, Int] {
+      match station_sys::read_file_strict(p) {
+        Ok(b) => Ok(b)
+        Err(station_sys::StrictReadErr::NotFound) => Err(-2)
+        Err(station_sys::StrictReadErr::PermissionDenied) => Err(-3)
+        Err(_) => Err(-1)
+      }
+    },
+    write_file_atomic: fn(p : String, b : Bytes, m : Int) -> Bool { station_sys::write_file_atomic(p, b, mode=m) },
+    rename: station_sys::rename,
+    mkdir_p: station_sys::mkdir_p,
+    rmdir: station_sys::rmdir,
+    lstat_err: station_sys::lstat_raw_err,
+    read_dir: station_sys::read_dir,
+    read_nofollow: station_sys::read_under_nofollow,
+    write_atomic_nofollow: fn(root : String, rel : String, b : Bytes, m : Int) -> Bool {
+      match station_sys::write_atomic_under_nofollow(root, rel, b, mode=m) {
+        Ok(()) => true
+        Err(_) => false
+      }
+    },
+    unlink_nofollow: station_sys::unlink_under_nofollow,
+  }
+}
+
+pub struct MemRec {
+  pub hash : String
+  pub at : Int64
+  pub by : String
+  pub prev : Array[String]
+  pub size : Int
+  pub mode : Int
+  pub origin : Bool
+}
+
+pub fn mem_rec_to_json(r : MemRec) -> base_codec::Json {
+  let prev_arr : Array[base_codec::Json] = []
+  for i in 0..<r.prev.length() {
+    prev_arr.push(base_codec::json_str(r.prev[i]))
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("hash", base_codec::json_str(r.hash)),
+    ("at", base_codec::json_int64(r.at)),
+    ("by", base_codec::json_str(r.by)),
+    ("prev", base_codec::json_arr(prev_arr)),
+    ("size", base_codec::json_int(r.size)),
+    ("mode", base_codec::json_int(r.mode)),
+  ]
+  if r.origin {
+    fields.push(("origin", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Strictly validate a `MemRec` JSON object (1:1 with `memory.ts` `recOf`, including safe-int `at`
+/// and rejecting any non-string or non-hex64 entry in `prev`).
+pub fn mem_rec_from_json(raw : base_codec::Json) -> Option[MemRec] {
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let hash = match ps_str(raw, "hash") { Some(h) => h, None => return None }
+  if hash.length() > 0 && !ps_is_hex64(hash) { return None }
+  let at = match ps_i64(raw, "at") {
+    Some(v) => if v >= 0L && v <= MEMORY_MAX_SAFE_INT { v } else { return None }
+    None => return None
+  }
+  let by = match ps_str(raw, "by") { Some(b) => b, None => return None }
+  if !ps_is_hex64(by) { return None }
+  let prev : Array[String] = []
+  match base_codec::json_get(raw, "prev") {
+    Some(base_codec::Json::Arr(items)) => {
+      if items.length() > MEMORY_PREV_MOST * 2 { return None }
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Str(h) => {
+            if !ps_is_hex64(h) { return None }
+            prev.push(h)
+          }
+          _ => return None
+        }
+      }
+    }
+    _ => return None
+  }
+  let size = match ps_i64(raw, "size") {
+    Some(v) => if v >= 0L && v <= MEMORY_FILE_MOST.to_int64() { v.to_int() } else { return None }
+    None => return None
+  }
+  let mode = match ps_i64(raw, "mode") {
+    Some(v) => if v == 420L || v == 493L { v.to_int() } else { return None }
+    None => return None
+  }
+  let origin = ps_bool(raw, "origin") == Some(true)
+  Some(MemRec::{ hash: hash, at: at, by: by, prev: prev, size: size, mode: mode, origin: origin })
+}
+
+fn mem_sort_strings(xs : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<xs.length() {
+    out.push(xs[i])
+  }
+  for i in 1..<out.length() {
+    let key = out[i]
+    let mut j = i
+    while j > 0 && out[j - 1] > key {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = key
+  }
+  out
+}
+
+/// Deterministic digest of all `(path, hash)` pairs in `files` (1:1 with `memory.ts` `#word`).
+pub fn mem_word(files : Map[String, MemRec]) -> String {
+  let keys = mem_sort_strings(files.keys())
+  let items : Array[base_codec::Json] = []
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match files.get(k) {
+      Some(r) => items.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(r.hash)]))
+      None => ()
+    }
+  }
+  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr(items)).to_bytes())
+}
+
+fn mem_root_cfg(cfg : MemFsConfig) -> String {
+  nodepath::join(cfg.sep, [cfg.data_dir, "share", "memory"])
+}
+
+fn mem_blobs_dir_cfg(cfg : MemFsConfig) -> String {
+  nodepath::join(cfg.sep, [mem_root_cfg(cfg), "blobs"])
+}
+
+pub fn mem_state_path_cfg(cfg : MemFsConfig, ws : String) -> String {
+  nodepath::join(cfg.sep, [mem_root_cfg(cfg), ws + ".json"])
+}
+
+/// Loaded workspace memory state including persisted per-workspace `owned_blobs` set.
+pub struct MemKeptState {
+  pub mut clock : Int64
+  pub files : Map[String, MemRec]
+  pub owned_blobs : Map[String, Bool]
+  pub fresh : Bool
+}
+
+fn mem_blob_exists_on_disk(cfg : MemFsConfig, ops : MemFsOps, hash : String) -> Bool {
+  if !ps_is_hex64(hash) { return false }
+  let bp = nodepath::join(cfg.sep, [mem_blobs_dir_cfg(cfg), hash])
+  match (ops.lstat_err)(bp) {
+    Ok(raw) => {
+      let (kind, _, _, _) = ps_parse_stat_pipe(raw)
+      kind == "file"
+    }
+    Err(_) => false
+  }
+}
+
+fn mem_clamp_safe_ts(v : Int64) -> Int64 {
+  if v < 0L { 0L } else if v > MEMORY_MAX_SAFE_INT { MEMORY_MAX_SAFE_INT } else { v }
+}
+
+fn mem_tick_clock(clock : Int64, at_least : Int64) -> Int64 {
+  let c = mem_clamp_safe_ts(clock)
+  let next = if c < MEMORY_MAX_SAFE_INT { c + 1L } else { MEMORY_MAX_SAFE_INT }
+  let least = mem_clamp_safe_ts(at_least)
+  if next > least { next } else { least }
+}
+
+/// Copy corrupt `<ws>.json` bytes to `<ws>.json.corrupt-<now_ms>` while leaving the original
+/// file in place (so subsequent loads never misinterpret the missing file as `fresh = true`).
+/// Skips writing a duplicate backup if an existing `.corrupt-*` file already holds identical bytes.
+fn mem_backup_corrupt_copy(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws : String,
+  path : String,
+  bytes : Bytes,
+  now_ms : Int64,
+) -> Unit {
+  let prefix = ws + ".json.corrupt-"
+  let root = mem_root_cfg(cfg)
+  let target_hash = crypto::sha256_hex(bytes)
+  match (ops.read_dir)(root) {
+    Some(names) => {
+      for i in 0..<names.length() {
+        let nm = names[i]
+        if nm.starts_with(prefix) {
+          let existing_path = nodepath::join(cfg.sep, [root, nm])
+          match (ops.read_file)(existing_path) {
+            Ok(eb) => {
+              if eb.length() == bytes.length() && crypto::sha256_hex(eb) == target_hash {
+                return
+              }
+            }
+            Err(_) => ()
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  let bak = path + ".corrupt-" + now_ms.to_string()
+  let _ = (ops.write_file_atomic)(bak, bytes, 384)
+}
+
+/// Fail-closed loader for `<data>/share/memory/<ws>.json`:
+/// - Only `ENOENT` (`-2`) produces `fresh = true` empty state.
+/// - Transient I/O errors (`EACCES`, `EIO`, `EMFILE`) return `Err` without overwriting disk.
+/// - Whole-file corrupt JSON or invalid root/clock/files-map copies `<ws>.json` to
+///   `<ws>.json.corrupt-<now_ms>`, leaves `<ws>.json` in place, and returns `Err` so subsequent
+///   loads remain fail-closed and never silently wipe state as `fresh = true`.
+/// - Single invalid record inside `files` copies a backup once, drops only that invalid entry,
+///   and preserves all remaining valid records (aligned with `station/src/share/memory.ts:221-224`).
+pub fn mem_load_kept_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws : String,
+  now_ms : Int64 = 0L,
+) -> Result[MemKeptState, String] {
+  let path = mem_state_path_cfg(cfg, ws)
+  match (ops.read_file)(path) {
+    Err(-2) => {
+      return Ok(MemKeptState::{ clock: 0L, files: Map::new(), owned_blobs: Map::new(), fresh: true })
+    }
+    Err(code) => {
+      return Err("failed to read memory state for " + ws + " (err=" + code.to_string() + ")")
+    }
+    Ok(bytes) => {
+      let parsed = match base_codec::json_parse(bytes.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(e) => {
+          mem_backup_corrupt_copy(cfg, ops, ws, path, bytes, now_ms)
+          return Err("corrupt memory state JSON for " + ws + ": " + e)
+        }
+      }
+      match parsed {
+        base_codec::Json::Obj(_) => ()
+        _ => {
+          mem_backup_corrupt_copy(cfg, ops, ws, path, bytes, now_ms)
+          return Err("corrupt memory state root for " + ws)
+        }
+      }
+      let clock = match ps_i64(parsed, "clock") {
+        Some(c) if c >= 0L && c <= MEMORY_MAX_SAFE_INT => c
+        _ => {
+          mem_backup_corrupt_copy(cfg, ops, ws, path, bytes, now_ms)
+          return Err("corrupt memory state clock for " + ws)
+        }
+      }
+      let files : Map[String, MemRec] = Map::new()
+      match base_codec::json_get(parsed, "files") {
+        Some(base_codec::Json::Obj(entries)) => {
+          let mut backed_up = false
+          for i in 0..<entries.length() {
+            let (k, v) = entries[i]
+            match mem_rec_from_json(v) {
+              Some(rec) => {
+                if is_valid_memory_path(k) {
+                  files.set(k, rec)
+                }
+              }
+              None => {
+                if !backed_up {
+                  mem_backup_corrupt_copy(cfg, ops, ws, path, bytes, now_ms)
+                  backed_up = true
+                }
+              }
+            }
+          }
+        }
+        _ => {
+          mem_backup_corrupt_copy(cfg, ops, ws, path, bytes, now_ms)
+          return Err("corrupt memory state files map for " + ws)
+        }
+      }
+      let owned_blobs : Map[String, Bool] = Map::new()
+      match base_codec::json_get(parsed, "owned_blobs") {
+        Some(base_codec::Json::Arr(items)) => {
+          for i in 0..<items.length() {
+            match items[i] {
+              base_codec::Json::Str(h) if ps_is_hex64(h) => owned_blobs.set(h, true)
+              _ => ()
+            }
+          }
+        }
+        _ => {
+          // Upgrade path from legacy Node `ws.json` without `owned_blobs`: adopt only hashes
+          // referenced by this workspace whose blob file exists on disk.
+          let keys = files.keys()
+          for ki in 0..<keys.length() {
+            match files.get(keys[ki]) {
+              Some(r) => {
+                if r.hash.length() > 0 && mem_blob_exists_on_disk(cfg, ops, r.hash) {
+                  owned_blobs.set(r.hash, true)
+                }
+                for pi in 0..<r.prev.length() {
+                  let ph = r.prev[pi]
+                  if ph.length() > 0 && mem_blob_exists_on_disk(cfg, ops, ph) {
+                    owned_blobs.set(ph, true)
+                  }
+                }
+              }
+              None => ()
+            }
+          }
+        }
+      }
+      Ok(MemKeptState::{ clock: clock, files: files, owned_blobs: owned_blobs, fresh: false })
+    }
+  }
+}
+
+pub fn mem_save_kept_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws : String,
+  clock : Int64,
+  files : Map[String, MemRec],
+  owned_blobs : Map[String, Bool],
+) -> Result[Unit, String] {
+  if !(ops.mkdir_p)(mem_root_cfg(cfg)) {
+    return Err("failed to create memory state directory")
+  }
+  let safe_clock = mem_clamp_safe_ts(clock)
+  let entries : Array[(String, base_codec::Json)] = []
+  let keys = mem_sort_strings(files.keys())
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    if !is_valid_memory_path(k) { continue }
+    match files.get(k) {
+      Some(r) => {
+        let clamped_r = MemRec::{
+          hash: r.hash,
+          at: mem_clamp_safe_ts(r.at),
+          by: r.by,
+          prev: r.prev,
+          size: r.size,
+          mode: r.mode,
+          origin: r.origin,
+        }
+        let rj = mem_rec_to_json(clamped_r)
+        if mem_rec_from_json(rj).is_none() {
+          return Err("refusing to persist invalid memory record for " + k)
+        }
+        entries.push((k, rj))
+      }
+      None => ()
+    }
+  }
+  // Retain in `owned_blobs` only hashes still referenced by `files` (prevents unbounded growth)
+  // or recently kept in this workspace.
+  let referenced : Map[String, Bool] = Map::new()
+  for i in 0..<keys.length() {
+    match files.get(keys[i]) {
+      Some(r) => {
+        if r.hash.length() > 0 { referenced.set(r.hash, true) }
+        for pi in 0..<r.prev.length() {
+          if r.prev[pi].length() > 0 { referenced.set(r.prev[pi], true) }
+        }
+      }
+      None => ()
+    }
+  }
+  let owned_arr : Array[base_codec::Json] = []
+  let okeys = mem_sort_strings(owned_blobs.keys())
+  for i in 0..<okeys.length() {
+    let h = okeys[i]
+    if owned_blobs.get(h) == Some(true) && referenced.contains(h) {
+      owned_arr.push(base_codec::json_str(h))
+    }
+  }
+  let body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("clock", base_codec::json_int64(safe_clock)),
+      ("files", base_codec::json_obj(entries)),
+      ("owned_blobs", base_codec::json_arr(owned_arr)),
+    ]),
+  )
+  if !(ops.write_file_atomic)(mem_state_path_cfg(cfg, ws), body.to_bytes(), 384) {
+    return Err("failed to persist memory state")
+  }
+  Ok(())
+}
+
+pub fn mem_keep_blob_with(cfg : MemFsConfig, ops : MemFsOps, hash : String, data : Bytes) -> Result[String, String] {
+  if hash.length() == 0 || !ps_is_hex64(hash) {
+    return Err("invalid blob hash")
+  }
+  let bdir = mem_blobs_dir_cfg(cfg)
+  let _ = (ops.mkdir_p)(bdir)
+  let bp = nodepath::join(cfg.sep, [bdir, hash])
+  match (ops.lstat_err)(bp) {
+    Ok(_) => ()
+    Err(_) => {
+      if !(ops.write_file_atomic)(bp, data, 384) {
+        return Err("failed to write memory blob")
+      }
+    }
+  }
+  Ok(hash)
+}
+
+pub fn mem_read_blob_with(cfg : MemFsConfig, ops : MemFsOps, hash : String) -> Option[Bytes] {
+  if !ps_is_hex64(hash) { return None }
+  let bdir = mem_blobs_dir_cfg(cfg)
+  match (ops.read_nofollow)(bdir, hash, 0L, MEMORY_FILE_MOST.to_int64()) {
+    Some((b, sz)) => if b.length().to_int64() == sz && crypto::sha256_hex(b) == hash { Some(b) } else { None }
+    None => None
+  }
+}
+
+/// O(1) workspace-scoped blob existence check: checks per-ws `owned_blobs` + `lstat` on disk
+/// without reading/hashing the entire file on every pull (fixes P1-1 & P1-6).
+pub fn mem_has_ws_blob_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  owned_blobs : Map[String, Bool],
+  hash : String,
+) -> Bool {
+  if owned_blobs.get(hash) != Some(true) {
+    return false
+  }
+  mem_blob_exists_on_disk(cfg, ops, hash)
+}
+
+pub fn mem_has_hash(rec : MemRec, h : String) -> Bool {
+  if rec.hash == h { return true }
+  for i in 0..<rec.prev.length() {
+    if rec.prev[i] == h { return true }
+  }
+  false
+}
+
+fn mem_history(rec : MemRec) -> Array[String] {
+  let out : Array[String] = []
+  if rec.hash.length() > 0 {
+    out.push(rec.hash)
+  }
+  for i in 0..<rec.prev.length() {
+    let h = rec.prev[i]
+    if h.length() > 0 {
+      out.push(h)
+    }
+  }
+  out
+}
+
+fn mem_str_in(xs : Array[String], target : String) -> Bool {
+  for i in 0..<xs.length() {
+    if xs[i] == target { return true }
+  }
+  false
+}
+
+fn mem_after_prev(rec : MemRec) -> Array[String] {
+  let out : Array[String] = []
+  if rec.hash.length() > 0 {
+    out.push(rec.hash)
+  }
+  for i in 0..<rec.prev.length() {
+    let h = rec.prev[i]
+    if h.length() > 0 && !mem_str_in(out, h) && out.length() < MEMORY_PREV_MOST {
+      out.push(h)
+    }
+  }
+  out
+}
+
+fn mem_to_decide_rec(r : MemRec) -> station_replica::MemDecideRec {
+  station_replica::MemDecideRec::{
+    hash: r.hash,
+    at: r.at,
+    by: r.by,
+    prev: r.prev,
+    size: r.size,
+    mode: r.mode,
+    origin: r.origin,
+  }
+}
+
+fn mem_from_decide_rec(r : station_replica::MemDecideRec) -> MemRec {
+  MemRec::{
+    hash: r.hash,
+    at: r.at,
+    by: r.by,
+    prev: r.prev,
+    size: r.size,
+    mode: r.mode,
+    origin: r.origin,
+  }
+}
+
+fn mem_is_empty_memory_bytes(bytes : Bytes) -> Bool {
+  let t = bytes.to_string().trim()
+  t.length() == 0 || t == "# still.fail memory" || t == "# ember memory"
+}
+
+fn mem_name_of(station : String, peer_names : Map[String, String]) -> String {
+  match peer_names.get(station) {
+    Some(nm) if nm.trim().length() > 0 => nm.trim()
+    _ => if station.length() >= 8 { station.slice(0, 8) } else { station }
+  }
+}
+
+/// 1:1 port of `station/src/share/memory.ts:879-887` (`asideSkill`):
+/// rewrites a skill's `SKILL.md` YAML frontmatter `name` to `name` and prefixes `description`
+/// with `[<station>] ` so every station computes the exact same bytes.
+pub fn aside_skill_bytes(content : Bytes, name : String, station : String) -> Bytes {
+  let text = content.to_string()
+  if !text.starts_with("---\n") {
+    let hdr = "---\nname: " +
+    name +
+    "\ndescription: [" +
+    station +
+    "] " +
+    station +
+    "'s own, kept apart from another station's skill of the same name\n---\n\n"
+    return (hdr + text).to_bytes()
+  }
+  // Find closing `\n---`
+  let rest = text.slice(4, text.length())
+  let mut close_idx = -1
+  let rlen = rest.length()
+  let mut pos = 0
+  while pos + 3 < rlen {
+    if rest.code_unit_at(pos) == 10 &&
+    rest.code_unit_at(pos + 1) == 45 &&
+    rest.code_unit_at(pos + 2) == 45 &&
+    rest.code_unit_at(pos + 3) == 45 {
+      close_idx = pos
+      break
+    }
+    pos = pos + 1
+  }
+  if close_idx < 0 {
+    let hdr = "---\nname: " +
+    name +
+    "\ndescription: [" +
+    station +
+    "] " +
+    station +
+    "'s own, kept apart from another station's skill of the same name\n---\n\n"
+    return (hdr + text).to_bytes()
+  }
+  let front_body = rest.slice(0, close_idx)
+  let tail = rest.slice(close_idx + 4, rlen)
+  let lines = front_body.split("\n")
+  let mut has_name = false
+  let mut has_desc = false
+  let out_lines : Array[String] = []
+  for i in 0..<lines.length() {
+    let ln = lines[i]
+    if !has_name && ln.starts_with("name:") {
+      out_lines.push("name: " + name)
+      has_name = true
+    } else if !has_desc && ln.starts_with("description:") {
+      let after_colon = ln.slice(12, ln.length()).trim()
+      out_lines.push("description: [" + station + "] " + after_colon)
+      has_desc = true
+    } else {
+      out_lines.push(ln)
+    }
+  }
+  let final_lines : Array[String] = []
+  if !has_name {
+    final_lines.push("name: " + name)
+  }
+  for i in 0..<out_lines.length() {
+    final_lines.push(out_lines[i])
+  }
+  if !has_desc {
+    final_lines.push(
+      "description: [" + station + "] " + station + "'s own, kept apart from another station's skill of the same name",
+    )
+  }
+  ("---\n" + final_lines.join("\n") + "\n---" + tail).to_bytes()
+}
+
+pub struct MemScanResult {
+  pub clock : Int64
+  pub files : Map[String, MemRec]
+  pub owned_blobs : Map[String, Bool]
+  pub changed : Bool
+  pub projects_changed : Bool
+  pub held : Array[String]
+}
+
+fn mem_is_held(held : Array[String], path : String) -> Bool {
+  for i in 0..<held.length() {
+    let h = held[i]
+    if h == path { return true }
+    if h.ends_with("/") && path.starts_with(h) { return true }
+  }
+  false
+}
+
+fn mem_push_held(held : Array[String], entry : String) -> Unit {
+  if !mem_str_in(held, entry) {
+    held.push(entry)
+  }
+}
+
+struct MemSkillWalkState {
+  found : Array[(String, Int64, Int)]
+  mut bytes : Int64
+  mut over : Bool
+  mut read_err : Bool
+}
+
+/// Iterative stack-based walk inside `skills/<name>` (no artificial depth limit; bounded by
+/// `MEMORY_SKILL_FILES`, `MEMORY_SKILL_MOST`, `MEMORY_FILE_MOST`, and 512-byte path cap — fixes P0-5).
+fn mem_walk_skill_dir_iter(
+  ws_home : String,
+  root_rel : String,
+  sep : String,
+  ops : MemFsOps,
+  state : MemSkillWalkState,
+  held : Array[String],
+) -> Unit {
+  let stack : Array[String] = [root_rel]
+  while stack.length() > 0 && !state.over && !state.read_err {
+    let rel_prefix = stack[stack.length() - 1]
+    let _ = stack.pop()
+    let cur_dir = nodepath::join(sep, [ws_home, rel_prefix])
+    let names = match (ops.read_dir)(cur_dir) {
+      Some(ns) => ns
+      None => {
+        state.read_err = true
+        return
+      }
+    }
+    for i in 0..<names.length() {
+      if state.over || state.read_err { return }
+      let name = names[i]
+      if !station_replica::portable_name(name) || mem_is_skipped(name) { continue }
+      let rel = rel_prefix + "/" + name
+      if rel.length() > 512 {
+        state.over = true
+        return
+      }
+      let full = nodepath::join(sep, [cur_dir, name])
+      match (ops.lstat_err)(full) {
+        Err(code) => {
+          if code != -2 {
+            state.read_err = true
+            return
+          }
+        }
+        Ok(raw) => {
+          let (kind, size, mtime, mode) = ps_parse_stat_pipe(raw)
+          if kind == "dir" {
+            stack.push(rel)
+          } else if kind == "file" {
+            if station_replica::is_private_mode(mode) {
+              mem_push_held(held, rel)
+              continue
+            }
+            state.bytes = state.bytes + size
+            if size > MEMORY_FILE_MOST.to_int64() ||
+            state.bytes > MEMORY_SKILL_MOST.to_int64() ||
+            state.found.length() >= MEMORY_SKILL_FILES {
+              state.over = true
+              return
+            }
+            let norm_mode = if (mode & 0x40) != 0 { 493 } else { 420 }
+            state.found.push((rel, mtime, norm_mode))
+          }
+        }
+      }
+    }
+  }
+}
+
+fn mem_cleanup_empty_skill_dirs(ops : MemFsOps, ws_home : String, rel_path : String, sep : String) -> Unit {
+  let parts = rel_path.split("/")
+  if parts.length() < 3 || parts[0] != "skills" {
+    return
+  }
+  let mut depth = parts.length() - 1
+  while depth >= 2 {
+    let segs : Array[String] = [ws_home]
+    for i in 0..<depth {
+      segs.push(parts[i])
+    }
+    let dir = nodepath::join(sep, segs)
+    if !(ops.rmdir)(dir) {
+      break
+    }
+    depth = depth - 1
+  }
+}
+
+enum MemWriteOutcome {
+  /// Applied successfully; bool indicates whether a disk write/delete actually occurred.
+  Applied(Bool)
+  /// Path is held, symlinked, or private `0600` (skipped safely; `incomplete = true`).
+  Skipped
+  /// File on disk changed since last scan (`now_hash != was_hash`); caller marks workspace dirty.
+  DirtySkip
+  /// Single-file write/unlink I/O failure (caller skips this path and continues batch).
+  Failed(String)
+}
+
+/// Unified guarded write/delete primitive (1:1 with `station/src/share/memory.ts:390-445` `#write`,
+/// fixing P0-1 & P1-8):
+/// - Refuses to overwrite or delete any path in `held`.
+/// - Preserves symlinked skill directories (updates metadata record without touching disk).
+/// - Refuses to overwrite or delete symlinks or `0600` private non-`MEMORY.md` files (including sidecars).
+/// - Re-reads and hashes current disk file before mutating; if modified since last scan, returns
+///   `DirtySkip` (preserving TS empty `MEMORY.md` exception) so concurrent agent edits are never clobbered.
+fn mem_write_if_unchanged(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws_home : String,
+  ws_rel : String,
+  path : String,
+  rec : MemRec,
+  content_opt : Option[Bytes],
+  kept_files : Map[String, MemRec],
+  owned_blobs : Map[String, Bool],
+  held : Array[String],
+) -> MemWriteOutcome {
+  let sep = cfg.sep
+  let agent_home = cfg.agent_home
+  let full = nodepath::join(sep, [ws_home, path])
+  let parts = path.split("/")
+  // A skill this station has as a symlink stays untouched on disk while its record is kept
+  // (1:1 `station/src/share/memory.ts:397-404`, checked BEFORE `held` so it never drops records or blocks leveling).
+  if parts.length() >= 3 && parts[0] == "skills" {
+    let skill_dir = nodepath::join(sep, [ws_home, "skills", parts[1]])
+    match (ops.lstat_err)(skill_dir) {
+      Ok(sraw) => {
+        let (skind, _, _, _) = ps_parse_stat_pipe(sraw)
+        if skind == "link" {
+          kept_files.set(path, rec)
+          return MemWriteOutcome::Applied(false)
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  if mem_is_held(held, path) {
+    return MemWriteOutcome::Skipped
+  }
+  let mut cur_exists = false
+  match (ops.lstat_err)(full) {
+    Err(-2) => ()
+    Err(_) => return MemWriteOutcome::Skipped
+    Ok(raw) => {
+      let (kind, size, _, mode) = ps_parse_stat_pipe(raw)
+      if kind == "link" {
+        return MemWriteOutcome::Skipped
+      }
+      if kind != "file" {
+        return MemWriteOutcome::Skipped
+      }
+      if path != "MEMORY.md" && station_replica::is_private_mode(mode) {
+        return MemWriteOutcome::Skipped
+      }
+      if size > MEMORY_FILE_MOST.to_int64() {
+        return MemWriteOutcome::Skipped
+      }
+      cur_exists = true
+    }
+  }
+  let was_opt = kept_files.get(path)
+  let was_hash = match was_opt {
+    Some(w) => w.hash
+    None => ""
+  }
+  if cur_exists {
+    match (ops.read_nofollow)(agent_home, ws_rel + path, 0L, MEMORY_FILE_MOST.to_int64()) {
+      None => return MemWriteOutcome::Skipped
+      Some((cur_bytes, sz)) => {
+        if cur_bytes.length().to_int64() != sz {
+          return MemWriteOutcome::Skipped
+        }
+        let now_hash = crypto::sha256_hex(cur_bytes)
+        if now_hash != was_hash {
+          let empty_mem_ok = was_opt.is_none() && path == "MEMORY.md" && mem_is_empty_memory_bytes(cur_bytes)
+          if !empty_mem_ok {
+            return MemWriteOutcome::DirtySkip
+          }
+        }
+      }
+    }
+  } else if was_hash.length() > 0 {
+    // File was deleted locally between scan and write -> rescan before applying peer update!
+    return MemWriteOutcome::DirtySkip
+  }
+  match content_opt {
+    None => {
+      match (ops.unlink_nofollow)(agent_home, ws_rel + path) {
+        Ok(()) => {
+          mem_cleanup_empty_skill_dirs(ops, ws_home, path, sep)
+          kept_files.set(path, rec)
+          MemWriteOutcome::Applied(true)
+        }
+        Err(-2) => {
+          kept_files.set(path, rec)
+          MemWriteOutcome::Applied(false)
+        }
+        Err(_) => MemWriteOutcome::Failed("failed to delete memory file " + path)
+      }
+    }
+    Some(bytes) => {
+      match mem_keep_blob_with(cfg, ops, rec.hash, bytes) {
+        Ok(kh) => owned_blobs.set(kh, true)
+        Err(e) => return MemWriteOutcome::Failed(e)
+      }
+      if !(ops.write_atomic_nofollow)(agent_home, ws_rel + path, bytes, rec.mode) {
+        return MemWriteOutcome::Failed("failed to write memory file " + path)
+      }
+      kept_files.set(path, rec)
+      MemWriteOutcome::Applied(true)
+    }
+  }
+}
+
+struct AsideSkillInfo {
+  skill : String
+  base : String
+  tag : String
+  author : String
+  body : String
+}
+
+/// 1:1 with `station/src/share/memory.ts:334-386` (`#mend`):
+/// deduplicates identically-bodied `<base>-<tag>` skills left apart by older stations.
+fn mem_mend_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws_home : String,
+  ws_rel : String,
+  me : String,
+  now_ms : Int64,
+  kept : MemKeptState,
+  held : Array[String],
+  peer_names : Map[String, String],
+) -> Bool {
+  let asides : Array[AsideSkillInfo] = []
+  let keys = mem_sort_strings(kept.files.keys())
+  for i in 0..<keys.length() {
+    let path = keys[i]
+    let parts = path.split("/")
+    if parts.length() != 3 || parts[0] != "skills" || parts[2] != "SKILL.md" { continue }
+    let skill = parts[1]
+    match kept.files.get(path) {
+      Some(rec) if rec.hash.length() > 0 => {
+        match mem_read_blob_with(cfg, ops, rec.hash) {
+          Some(bytes) => {
+            let text = station_replica::memory_text_of(bytes)
+            match station_replica::memory_aside_of(text, skill) {
+              Some(said) => {
+                let tag = station_replica::memory_station_tag(said)
+                let suffix = "-" + tag
+                if skill.ends_with(suffix) && skill.length() > suffix.length() {
+                  let base_name = skill.slice(0, skill.length() - suffix.length())
+                  let author_tag = station_replica::memory_station_tag(mem_name_of(rec.by, peer_names))
+                  asides.push(
+                    AsideSkillInfo::{
+                      skill: skill,
+                      base: base_name,
+                      tag: tag,
+                      author: author_tag,
+                      body: station_replica::memory_body_of(text),
+                    },
+                  )
+                }
+              }
+              None => ()
+            }
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  if asides.length() < 2 {
+    return false
+  }
+  let groups : Map[String, Array[AsideSkillInfo]] = Map::new()
+  for i in 0..<asides.length() {
+    let a = asides[i]
+    let gk = a.base + "\u{0000}" + a.body
+    match groups.get(gk) {
+      Some(arr) => arr.push(a)
+      None => groups.set(gk, [a])
+    }
+  }
+  let mut changed = false
+  let gkeys = groups.keys()
+  for gi in 0..<gkeys.length() {
+    match groups.get(gkeys[gi]) {
+      Some(group) if group.length() >= 2 => {
+        // Sort so `tag == author` wins, else lexicographically smallest `skill`.
+        for a_i in 1..<group.length() {
+          let cur = group[a_i]
+          let mut j = a_i
+          while j > 0 {
+            let prev = group[j - 1]
+            let cur_match = if cur.tag == cur.author { 1 } else { 0 }
+            let prev_match = if prev.tag == prev.author { 1 } else { 0 }
+            let before_prev = if cur_match != prev_match { cur_match > prev_match } else { cur.skill < prev.skill }
+            if !before_prev { break }
+            group[j] = prev
+            j = j - 1
+          }
+          group[j] = cur
+        }
+        for ei in 1..<group.length() {
+          let extra = group[ei]
+          let prefix = "skills/" + extra.skill + "/"
+          let fkeys = mem_sort_strings(kept.files.keys())
+          for fi in 0..<fkeys.length() {
+            let fp = fkeys[fi]
+            if !fp.starts_with(prefix) { continue }
+            match kept.files.get(fp) {
+              Some(r) if r.hash.length() > 0 => {
+                kept.clock = mem_tick_clock(kept.clock, now_ms)
+                let tomb = MemRec::{ hash: "", at: kept.clock, by: me, prev: mem_after_prev(r), size: 0, mode: r.mode, origin: false }
+                match mem_write_if_unchanged(cfg, ops, ws_home, ws_rel, fp, tomb, None, kept.files, kept.owned_blobs, held) {
+                  MemWriteOutcome::Applied(_) => changed = true
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  changed
+}
+
+/// Scan workspace agent home (`MEMORY.md`, `PROJECTS.jsonl`, team `skills/`) into `ws.json` + `blobs/`.
+/// Enforces `BUILTIN_SKILLS` exclusion, `0600` privacy guard, symlink refusal, fail-closed `ws.json` load,
+/// iterative unbounded-depth skill walk, and `held` protection against transient errors.
+pub fn mem_scan_workspace_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws : String,
+  now_ms : Int64,
+  peer_names : Map[String, String] = Map::new(),
+) -> Result[MemScanResult, String] {
+  let sep = cfg.sep
+  let home_ws = cfg.home_workspace
+  let agent_home = cfg.agent_home
+  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  let kept = match mem_load_kept_with(cfg, ops, ws, now_ms=now_ms) {
+    Ok(k) => k
+    Err(e) => return Err(e)
+  }
+  let files = kept.files
+  let owned_blobs = kept.owned_blobs
+  let me = if ps_is_hex64(cfg.station_id) {
+    cfg.station_id
+  } else {
+    crypto::sha256_hex(cfg.station_id.to_bytes())
+  }
+  let found_paths : Map[String, Bool] = Map::new()
+  let held : Array[String] = []
+  let candidates : Array[(String, Int64, Int)] = []
+
+  // 1. Top-level managed files (`MEMORY.md`, `PROJECTS.jsonl`)
+  let top_files = ["MEMORY.md", MEMORY_PROJECTS_PATH]
+  for ti in 0..<top_files.length() {
+    let tf = top_files[ti]
+    let full = nodepath::join(sep, [ws_home, tf])
+    match (ops.lstat_err)(full) {
+      Err(code) => {
+        if code != -2 {
+          mem_push_held(held, tf)
+        }
+      }
+      Ok(raw) => {
+        let (kind, size, mtime, mode) = ps_parse_stat_pipe(raw)
+        if kind != "file" {
+          mem_push_held(held, tf)
+        } else if size > MEMORY_FILE_MOST.to_int64() {
+          mem_push_held(held, tf)
+        } else if tf != "MEMORY.md" && station_replica::is_private_mode(mode) {
+          mem_push_held(held, tf)
+        } else {
+          candidates.push((tf, mtime, 420))
+        }
+      }
+    }
+  }
+
+  // 2. Team `skills/` tree (excluding `BUILTIN_SKILLS`, symlinks, oversized skills, and transient failures)
+  let skills_dir = nodepath::join(sep, [ws_home, "skills"])
+  match (ops.lstat_err)(skills_dir) {
+    Err(code) => {
+      if code != -2 {
+        mem_push_held(held, "skills/")
+      }
+    }
+    Ok(sraw) => {
+      let (skind, _, _, _) = ps_parse_stat_pipe(sraw)
+      if skind != "dir" {
+        mem_push_held(held, "skills/")
+      } else {
+        match (ops.read_dir)(skills_dir) {
+          None => mem_push_held(held, "skills/")
+          Some(top_skills) => {
+            for si in 0..<top_skills.length() {
+              let name = top_skills[si]
+              if is_builtin_memory_skill(name) || !station_replica::portable_name(name) || mem_is_skipped(name) {
+                continue
+              }
+              let prefix = "skills/" + name + "/"
+              let skill_path = nodepath::join(sep, [skills_dir, name])
+              match (ops.lstat_err)(skill_path) {
+                Err(code) => {
+                  if code != -2 {
+                    mem_push_held(held, prefix)
+                  }
+                }
+                Ok(eraw) => {
+                  let (ekind, _, _, _) = ps_parse_stat_pipe(eraw)
+                  if ekind != "dir" {
+                    mem_push_held(held, prefix)
+                    continue
+                  }
+                  let ws_state = MemSkillWalkState::{ found: [], bytes: 0L, over: false, read_err: false }
+                  mem_walk_skill_dir_iter(ws_home, "skills/" + name, sep, ops, ws_state, held)
+                  let target_md = prefix + "SKILL.md"
+                  let mut has_skill_md = false
+                  for fi in 0..<ws_state.found.length() {
+                    if ws_state.found[fi].0 == target_md {
+                      has_skill_md = true
+                      break
+                    }
+                  }
+                  if ws_state.over || ws_state.read_err || !has_skill_md {
+                    mem_push_held(held, prefix)
+                  } else {
+                    for fi in 0..<ws_state.found.length() {
+                      candidates.push(ws_state.found[fi])
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Read, hash, and record changed files; transient read failures hold the path instead of tombstoning.
+  let mut changed = false
+  let mut projects_changed = false
+  for ci in 0..<candidates.length() {
+    let (rel, mtime, mode) = candidates[ci]
+    match (ops.read_nofollow)(agent_home, ws_rel + rel, 0L, MEMORY_FILE_MOST.to_int64()) {
+      None => {
+        mem_push_held(held, rel)
+      }
+      Some((bytes, sz)) => {
+        if sz > MEMORY_FILE_MOST.to_int64() || bytes.length().to_int64() != sz {
+          mem_push_held(held, rel)
+          continue
+        }
+        found_paths.set(rel, true)
+        let hash = crypto::sha256_hex(bytes)
+        match files.get(rel) {
+          Some(prev_rec) => {
+            if prev_rec.hash == hash {
+              if owned_blobs.get(hash) != Some(true) {
+                match mem_keep_blob_with(cfg, ops, hash, bytes) {
+                  Ok(kh) => {
+                    owned_blobs.set(kh, true)
+                    changed = true
+                  }
+                  Err(e) => return Err(e)
+                }
+              }
+              continue
+            }
+            match mem_keep_blob_with(cfg, ops, hash, bytes) {
+              Ok(kh) => owned_blobs.set(kh, true)
+              Err(e) => return Err(e)
+            }
+            kept.clock = mem_tick_clock(kept.clock, now_ms)
+            let next_prev = mem_after_prev(prev_rec)
+            files.set(
+              rel,
+              MemRec::{ hash: hash, at: kept.clock, by: me, prev: next_prev, size: bytes.length(), mode: mode, origin: false },
+            )
+            changed = true
+            if rel == MEMORY_PROJECTS_PATH { projects_changed = true }
+          }
+          None => {
+            if rel == "MEMORY.md" && mem_is_empty_memory_bytes(bytes) {
+              continue
+            }
+            match mem_keep_blob_with(cfg, ops, hash, bytes) {
+              Ok(kh) => owned_blobs.set(kh, true)
+              Err(e) => return Err(e)
+            }
+            let tick_base = if kept.fresh && mtime > now_ms { mtime } else { now_ms }
+            kept.clock = mem_tick_clock(kept.clock, tick_base)
+            files.set(
+              rel,
+              MemRec::{ hash: hash, at: kept.clock, by: me, prev: [], size: bytes.length(), mode: mode, origin: kept.fresh },
+            )
+            changed = true
+            if rel == MEMORY_PROJECTS_PATH && !kept.fresh { projects_changed = true }
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Tombstones ONLY for previously observed non-empty records that are genuinely absent and NOT held.
+  let existing_keys = mem_sort_strings(files.keys())
+  for ki in 0..<existing_keys.length() {
+    let k = existing_keys[ki]
+    if found_paths.get(k) == Some(true) || mem_is_held(held, k) || !is_valid_memory_path(k) { continue }
+    match files.get(k) {
+      Some(prev_rec) => {
+        if prev_rec.hash.length() == 0 { continue }
+        kept.clock = mem_tick_clock(kept.clock, now_ms)
+        let next_prev = mem_after_prev(prev_rec)
+        files.set(
+          k,
+          MemRec::{ hash: "", at: kept.clock, by: me, prev: next_prev, size: 0, mode: prev_rec.mode, origin: false },
+        )
+        changed = true
+        if k == MEMORY_PROJECTS_PATH { projects_changed = true }
+      }
+      None => ()
+    }
+  }
+
+  // 5. Mend duplicate `<base>-<tag>` aside skills (1:1 `memory.ts:323`).
+  if mem_mend_with(cfg, ops, ws_home, ws_rel, me, now_ms, kept, held, peer_names) {
+    changed = true
+  }
+
+  if changed || kept.fresh {
+    match mem_save_kept_with(cfg, ops, ws, kept.clock, files, owned_blobs) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(
+    MemScanResult::{
+      clock: kept.clock,
+      files: files,
+      owned_blobs: owned_blobs,
+      changed: changed,
+      projects_changed: projects_changed,
+      held: held,
+    },
+  )
+}
+
+pub fn mem_scan_workspace(
+  core : WholeCore,
+  ws : String,
+  now_ms : Int64,
+  hooks : PeerSessionHooks,
+) -> Result[MemScanResult, String] {
+  mem_scan_workspace_with(MemFsConfig::from_core(core, hooks), MemFsOps::os(), ws, now_ms)
+}
+
+pub struct MemApplyResult {
+  pub clock : Int64
+  pub files : Map[String, MemRec]
+  pub owned_blobs : Map[String, Bool]
+  pub changed : Bool
+  pub projects_changed : Bool
+  pub incomplete : Bool
+  pub dirty_retry : Bool
+  pub local_written_paths : Array[String]
+}
+
+fn mem_skills_map_from_records(files : Map[String, MemRec]) -> Map[String, Array[(String, MemRec)]] {
+  let out : Map[String, Array[(String, MemRec)]] = Map::new()
+  let keys = mem_sort_strings(files.keys())
+  for i in 0..<keys.length() {
+    let path = keys[i]
+    let parts = path.split("/")
+    if parts.length() < 3 || parts[0] != "skills" { continue }
+    match files.get(path) {
+      Some(r) if r.hash.length() > 0 => {
+        let name = parts[1]
+        match out.get(name) {
+          Some(arr) => arr.push((path, r))
+          None => out.set(name, [(path, r)])
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// Copy any remaining local private (`0600`) files from `skills/<name>` beside `skills/<aside>`
+/// after `skills/<name>` was moved aside (1:1 `memory.ts:558-587` `#copyRest`).
+fn mem_copy_rest_private(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws_home : String,
+  ws_rel : String,
+  name : String,
+  aside : String,
+) -> Unit {
+  let sep = cfg.sep
+  let from_root = nodepath::join(sep, [ws_home, "skills", name])
+  let stack : Array[String] = [""]
+  while stack.length() > 0 {
+    let rel = stack[stack.length() - 1]
+    let _ = stack.pop()
+    let cur_from = if rel.length() == 0 { from_root } else { nodepath::join(sep, [from_root, rel]) }
+    match (ops.read_dir)(cur_from) {
+      None => ()
+      Some(entries) => {
+        for i in 0..<entries.length() {
+          let e = entries[i]
+          let sub = if rel.length() == 0 { e } else { rel + "/" + e }
+          let full_from = nodepath::join(sep, [from_root, sub])
+          let full_to = nodepath::join(sep, [ws_home, "skills", aside, sub])
+          match (ops.lstat_err)(full_from) {
+            Ok(raw) => {
+              let (kind, _, _, mode) = ps_parse_stat_pipe(raw)
+              if kind == "dir" {
+                stack.push(sub)
+              } else if kind == "file" {
+                match (ops.lstat_err)(full_to) {
+                  Ok(_) => continue
+                  Err(_) => ()
+                }
+                match (ops.read_nofollow)(cfg.agent_home, ws_rel + "skills/" + name + "/" + sub, 0L, MEMORY_FILE_MOST.to_int64()) {
+                  Some((bytes, _)) => {
+                    let _ = (ops.write_atomic_nofollow)(cfg.agent_home, ws_rel + "skills/" + aside + "/" + sub, bytes, mode & 511)
+                  }
+                  None => ()
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+      }
+    }
+  }
+}
+
+/// 1:1 port of `station/src/share/memory.ts:498-553` (`#apart`):
+/// When two stations each had an unrelated `origin: true` skill of the same name before sharing,
+/// keep the smaller (tie-break `me < ts.by`) aside as `skills/<name>-<tag>/` with `aside_skill_bytes`,
+/// removing its paths from `theirs_skip` when the peer's skill is moved aside.
+fn mem_apart_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws_home : String,
+  ws_rel : String,
+  me : String,
+  files : Map[String, MemRec],
+  owned_blobs : Map[String, Bool],
+  held : Array[String],
+  theirs_map : Map[String, MemRec],
+  theirs_skip : Map[String, Bool],
+  given : Map[String, Bytes],
+  peer_names : Map[String, String],
+  local_written_paths : Array[String],
+) -> (Bool, Bool) {
+  let mine_by = mem_skills_map_from_records(files)
+  let their_by = mem_skills_map_from_records(theirs_map)
+  let tnames = mem_sort_strings(their_by.keys())
+  let mut changed = false
+  let mut incomplete = false
+  for ni in 0..<tnames.length() {
+    let name = tnames[ni]
+    let mine = match mine_by.get(name) { Some(a) => a, None => continue }
+    let their = match their_by.get(name) { Some(a) => a, None => continue }
+    let skill_md = "skills/" + name + "/SKILL.md"
+    let ms = match files.get(skill_md) { Some(r) => r, None => continue }
+    let ts = match theirs_map.get(skill_md) { Some(r) => r, None => continue }
+    if ms.hash == ts.hash { continue }
+    let mut all_origin = true
+    for i in 0..<mine.length() { if !mine[i].1.origin { all_origin = false; break } }
+    if all_origin {
+      for i in 0..<their.length() { if !their[i].1.origin { all_origin = false; break } }
+    }
+    if !all_origin { continue }
+    // Shared history means one skill edited on both sides -> merge file-by-file, not kept apart.
+    let mh = mem_history(ms)
+    let th = mem_history(ts)
+    let mut shared_hist = false
+    for i in 0..<mh.length() {
+      if mem_str_in(th, mh[i]) { shared_hist = true; break }
+    }
+    if shared_hist { continue }
+    let mb_opt = if owned_blobs.get(ms.hash) == Some(true) { mem_read_blob_with(cfg, ops, ms.hash) } else { None }
+    let tb_opt = match given.get(ts.hash) {
+      Some(b) => Some(b)
+      None => if owned_blobs.get(ts.hash) == Some(true) { mem_read_blob_with(cfg, ops, ts.hash) } else { None }
+    }
+    let is_alike = match (mb_opt, tb_opt) {
+      (Some(mb), Some(tb)) => {
+        if station_replica::memory_is_text(mb) && station_replica::memory_is_text(tb) {
+          station_replica::memory_alike(station_replica::memory_text_of(mb), station_replica::memory_text_of(tb))
+        } else {
+          false
+        }
+      }
+      _ => continue
+    }
+    if is_alike { continue }
+    let mut sm = 0
+    for i in 0..<mine.length() { sm = sm + mine[i].1.size }
+    let mut st = 0
+    for i in 0..<their.length() { st = st + their[i].1.size }
+    let mine_aside = if sm != st { sm < st } else { me < ts.by }
+    let owner = if mine_aside { ms.by } else { ts.by }
+    let owner_name = mem_name_of(owner, peer_names)
+    let aside = name + "-" + station_replica::memory_station_tag(owner_name)
+    if !station_replica::portable_name(aside) || is_builtin_memory_skill(aside) { continue }
+    let src_list = if mine_aside { mine } else { their }
+    let moved : Array[(String, MemRec, Bytes)] = []
+    let mut missing_blob = false
+    let orig_prefix = "skills/" + name + "/"
+    for i in 0..<src_list.length() {
+      let (p, r) = src_list[i]
+      let content_opt = if mine_aside {
+        if owned_blobs.get(r.hash) == Some(true) { mem_read_blob_with(cfg, ops, r.hash) } else { None }
+      } else {
+        match given.get(r.hash) {
+          Some(b) => Some(b)
+          None => if owned_blobs.get(r.hash) == Some(true) { mem_read_blob_with(cfg, ops, r.hash) } else { None }
+        }
+      }
+      match content_opt {
+        None => {
+          missing_blob = true
+          break
+        }
+        Some(content) => {
+          let to = "skills/" + aside + "/" + p.slice(orig_prefix.length(), p.length())
+          let bytes = if p == skill_md { aside_skill_bytes(content, aside, owner_name) } else { content }
+          let mrec = MemRec::{
+            hash: crypto::sha256_hex(bytes),
+            at: r.at,
+            by: r.by,
+            prev: [],
+            size: bytes.length(),
+            mode: r.mode,
+            origin: true,
+          }
+          moved.push((to, mrec, bytes))
+        }
+      }
+    }
+    if missing_blob || moved.length() == 0 {
+      incomplete = true
+      continue
+    }
+    let mut write_failed = false
+    for i in 0..<moved.length() {
+      let (to, r, bytes) = moved[i]
+      let already_same = match files.get(to) { Some(cur) => cur.hash == r.hash, None => false }
+      if !already_same {
+        match mem_write_if_unchanged(cfg, ops, ws_home, ws_rel, to, r, Some(bytes), files, owned_blobs, held) {
+          MemWriteOutcome::Applied(wrote) => {
+            if wrote { local_written_paths.push(to) }
+          }
+          _ => {
+            write_failed = true
+            incomplete = true
+            break
+          }
+        }
+      }
+    }
+    if write_failed { continue }
+    if mine_aside {
+      for i in 0..<mine.length() {
+        let (p, r) = mine[i]
+        let empty_r = MemRec::{ hash: "", at: r.at, by: r.by, prev: r.prev, size: 0, mode: r.mode, origin: r.origin }
+        match mem_write_if_unchanged(cfg, ops, ws_home, ws_rel, p, empty_r, None, files, owned_blobs, held) {
+          MemWriteOutcome::Applied(wrote) => {
+            if wrote { local_written_paths.push(p) }
+            files.remove(p)
+          }
+          _ => incomplete = true
+        }
+      }
+      mem_copy_rest_private(cfg, ops, ws_home, ws_rel, name, aside)
+    } else {
+      for i in 0..<their.length() {
+        theirs_skip.set(their[i].0, true)
+      }
+    }
+    changed = true
+  }
+  (changed, incomplete)
+}
+
+/// Single source of truth for applying peer memory records (used by BOTH inbound `memory.put`
+/// and active outbound pull after `memory.get`/`memory.blobs`).
+/// Runs `mem_scan_workspace_with`, `#apart`, `station_replica::decide_records_pure` (preserving
+/// full `prev` ancestry!), guarded `mem_write_if_unchanged` per path (single-file failure resilient),
+/// and persists `ws.json` ONCE atomically at the end of the batch.
+pub fn apply_memory_records_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws : String,
+  theirs : Array[(String, MemRec)],
+  given : Map[String, Bytes],
+  peer_names : Map[String, String],
+  now_ms : Int64,
+) -> Result[MemApplyResult, String] {
+  let scan_res = match mem_scan_workspace_with(cfg, ops, ws, now_ms, peer_names=peer_names) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  let mut clock = scan_res.clock
+  let files = scan_res.files
+  let owned_blobs = scan_res.owned_blobs
+  let held = scan_res.held
+  let mut changed = false
+  let mut projects_changed = scan_res.projects_changed
+  let mut incomplete = false
+  let mut dirty_retry = false
+  let local_written_paths : Array[String] = []
+
+  let sep = cfg.sep
+  let home_ws = cfg.home_workspace
+  let agent_home = cfg.agent_home
+  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  let me = if ps_is_hex64(cfg.station_id) {
+    cfg.station_id
+  } else {
+    crypto::sha256_hex(cfg.station_id.to_bytes())
+  }
+  let read_ws_blob = fn(h : String) -> Option[Bytes] {
+    if owned_blobs.get(h) != Some(true) { return None }
+    mem_read_blob_with(cfg, ops, h)
+  }
+  let keep_new_blob = fn(b : Bytes) -> Result[String, String] {
+    let h = crypto::sha256_hex(b)
+    match mem_keep_blob_with(cfg, ops, h, b) {
+      Ok(kh) => {
+        owned_blobs.set(kh, true)
+        Ok(kh)
+      }
+      Err(e) => Err(e)
+    }
+  }
+
+  // Build map for `#apart` and pre-persist all verified incoming blobs referenced by `theirs`.
+  let theirs_map : Map[String, MemRec] = Map::new()
+  for i in 0..<theirs.length() {
+    let (path, raw_trec) = theirs[i]
+    if !is_valid_memory_path(path) { continue }
+    theirs_map.set(path, raw_trec)
+    if raw_trec.hash.length() > 0 {
+      match given.get(raw_trec.hash) {
+        Some(b) => {
+          match keep_new_blob(b) {
+            Ok(_) => ()
+            Err(_) => incomplete = true
+          }
+        }
+        None => ()
+      }
+    }
+    for pi in 0..<raw_trec.prev.length() {
+      let ph = raw_trec.prev[pi]
+      match given.get(ph) {
+        Some(b) => {
+          match keep_new_blob(b) {
+            Ok(_) => ()
+            Err(_) => incomplete = true
+          }
+        }
+        None => ()
+      }
+    }
+  }
+
+  // Run `#apart` before per-file `decide_records_pure` (1:1 `memory.ts:451`).
+  let theirs_skip : Map[String, Bool] = Map::new()
+  let (apart_changed, apart_inc) = mem_apart_with(
+    cfg,
+    ops,
+    ws_home,
+    ws_rel,
+    me,
+    files,
+    owned_blobs,
+    held,
+    theirs_map,
+    theirs_skip,
+    given,
+    peer_names,
+    local_written_paths,
+  )
+  if apart_changed { changed = true }
+  if apart_inc { incomplete = true }
+
+  // Copy peer_names and ensure every referenced author (including departed stations) has a
+  // fallback 8-char prefix name matching TS `memory.ts:203` (fixes P2-4).
+  let decide_names : Map[String, String] = Map::new()
+  let pn_keys = peer_names.keys()
+  for i in 0..<pn_keys.length() {
+    let pk = pn_keys[i]
+    match peer_names.get(pk) {
+      Some(v) => decide_names.set(pk, v)
+      None => ()
+    }
+  }
+  for i in 0..<theirs.length() {
+    let (path, trec) = theirs[i]
+    if !is_valid_memory_path(path) || theirs_skip.contains(path) { continue }
+    // Preserve full `trec.prev` ancestry (NEVER strip prev hashes — fixes P0-2!).
+    // Run `decide_records_pure` BEFORE checking `held` (fixes P1-B & P1-C):
+    // - `Keep` or `Take` with same hash requires no disk write -> never blocks leveling.
+    // - Symlinked skill directories store the record without touching disk -> never blocks leveling.
+    // - Only actual disk writes/deletes blocked by `held` mark `incomplete = true`.
+    let mine_opt = files.get(path)
+    if trec.by.length() > 0 && !decide_names.contains(trec.by) {
+      decide_names.set(trec.by, mem_name_of(trec.by, peer_names))
+    }
+    let mine_dec : Option[station_replica::MemDecideRec] = match mine_opt {
+      Some(m) => {
+        if m.by.length() > 0 && !decide_names.contains(m.by) {
+          decide_names.set(m.by, mem_name_of(m.by, peer_names))
+        }
+        Some(mem_to_decide_rec(m))
+      }
+      None => None
+    }
+    // If peer record carries content we don't have in `given` or `owned_blobs`, skip this path safely.
+    let need_blob = trec.hash.length() > 0 && !given.contains(trec.hash) && owned_blobs.get(trec.hash) != Some(true)
+    if need_blob {
+      // Still allow `Keep` if mine already supersedes theirs; otherwise mark incomplete and skip.
+      let mine_supersedes = match mine_opt {
+        Some(m) => m.hash == trec.hash || mem_str_in(m.prev, trec.hash)
+        None => false
+      }
+      if !mine_supersedes {
+        incomplete = true
+      }
+      continue
+    }
+    let outcome = match station_replica::decide_records_pure(
+      path,
+      mine_dec,
+      mem_to_decide_rec(trec),
+      read_ws_blob,
+      keep_new_blob,
+      given,
+      decide_names,
+      MEMORY_PREV_MOST,
+    ) {
+      Ok(o) => o
+      Err(_) => {
+        incomplete = true
+        continue
+      }
+    }
+    match outcome {
+      station_replica::MemDecideOutcome::Keep => ()
+      station_replica::MemDecideOutcome::Take => {
+        let same_hash = match mine_opt {
+          Some(m) => m.hash == trec.hash
+          None => false
+        }
+        if same_hash {
+          files.set(path, trec)
+          let clamped_at = mem_clamp_safe_ts(trec.at)
+          if clamped_at > clock { clock = clamped_at }
+          changed = true
+          if path == MEMORY_PROJECTS_PATH { projects_changed = true }
+        } else if trec.hash.length() == 0 {
+          match mem_write_if_unchanged(cfg, ops, ws_home, ws_rel, path, trec, None, files, owned_blobs, held) {
+            MemWriteOutcome::Applied(wrote) => {
+              if wrote { local_written_paths.push(path) }
+              let clamped_at = mem_clamp_safe_ts(trec.at)
+              if clamped_at > clock { clock = clamped_at }
+              changed = true
+              if path == MEMORY_PROJECTS_PATH { projects_changed = true }
+            }
+            MemWriteOutcome::DirtySkip => {
+              dirty_retry = true
+              incomplete = true
+            }
+            MemWriteOutcome::Skipped | MemWriteOutcome::Failed(_) => {
+              incomplete = true
+            }
+          }
+        } else {
+          let content_opt = match given.get(trec.hash) {
+            Some(b) => Some(b)
+            None => read_ws_blob(trec.hash)
+          }
+          match content_opt {
+            Some(bytes) => {
+              match mem_write_if_unchanged(cfg, ops, ws_home, ws_rel, path, trec, Some(bytes), files, owned_blobs, held) {
+                MemWriteOutcome::Applied(wrote) => {
+                  if wrote { local_written_paths.push(path) }
+                  let clamped_at = mem_clamp_safe_ts(trec.at)
+                  if clamped_at > clock { clock = clamped_at }
+                  changed = true
+                  if path == MEMORY_PROJECTS_PATH { projects_changed = true }
+                }
+                MemWriteOutcome::DirtySkip => {
+                  dirty_retry = true
+                  incomplete = true
+                }
+                MemWriteOutcome::Skipped | MemWriteOutcome::Failed(_) => {
+                  incomplete = true
+                }
+              }
+            }
+            None => incomplete = true
+          }
+        }
+      }
+      station_replica::MemDecideOutcome::Merge(mdec, beside_opt) => {
+        let mrec = mem_from_decide_rec(mdec)
+        let merge_same_hash = match mine_opt {
+          Some(m) => m.hash == mrec.hash
+          None => false
+        }
+        if merge_same_hash && beside_opt.is_none() {
+          files.set(path, mrec)
+          let clamped_at = mem_clamp_safe_ts(mrec.at)
+          if clamped_at > clock { clock = clamped_at }
+          changed = true
+          if path == MEMORY_PROJECTS_PATH { projects_changed = true }
+        } else {
+          let mbytes_opt = match given.get(mrec.hash) {
+            Some(b) => Some(b)
+            None => read_ws_blob(mrec.hash)
+          }
+          match mbytes_opt {
+            Some(bytes) => {
+              match mem_write_if_unchanged(cfg, ops, ws_home, ws_rel, path, mrec, Some(bytes), files, owned_blobs, held) {
+                MemWriteOutcome::Applied(wrote) => {
+                  if wrote { local_written_paths.push(path) }
+                  let clamped_at = mem_clamp_safe_ts(mrec.at)
+                  if clamped_at > clock { clock = clamped_at }
+                  changed = true
+                  if path == MEMORY_PROJECTS_PATH { projects_changed = true }
+                  // Write conflict sidecar through the SAME `mem_write_if_unchanged` guard (protects 0600 & held!).
+                  match beside_opt {
+                    Some((cpath, bdec)) => {
+                      if is_valid_memory_path(cpath) {
+                        let brec = mem_from_decide_rec(bdec)
+                        let already_same = match files.get(cpath) { Some(c) => c.hash == brec.hash, None => false }
+                        if !already_same {
+                          let bbytes_opt = match given.get(brec.hash) {
+                            Some(b) => Some(b)
+                            None => read_ws_blob(brec.hash)
+                          }
+                          match bbytes_opt {
+                            Some(bb) => {
+                              match mem_write_if_unchanged(cfg, ops, ws_home, ws_rel, cpath, brec, Some(bb), files, owned_blobs, held) {
+                                MemWriteOutcome::Applied(cwrote) => {
+                                  if cwrote { local_written_paths.push(cpath) }
+                                }
+                                MemWriteOutcome::DirtySkip => {
+                                  dirty_retry = true
+                                  incomplete = true
+                                }
+                                MemWriteOutcome::Skipped | MemWriteOutcome::Failed(_) => {
+                                  incomplete = true
+                                }
+                              }
+                            }
+                            None => incomplete = true
+                          }
+                        }
+                      }
+                    }
+                    None => ()
+                  }
+                }
+                MemWriteOutcome::DirtySkip => {
+                  dirty_retry = true
+                  incomplete = true
+                }
+                MemWriteOutcome::Skipped | MemWriteOutcome::Failed(_) => {
+                  incomplete = true
+                }
+              }
+            }
+            None => incomplete = true
+          }
+        }
+      }
+    }
+  }
+
+  // Single atomic `ws.json` persist at the end of the batch (eliminates O(N^2) writes — fixes P1-6!).
+  if changed {
+    match mem_save_kept_with(cfg, ops, ws, clock, files, owned_blobs) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+
+  Ok(
+    MemApplyResult::{
+      clock: clock,
+      files: files,
+      owned_blobs: owned_blobs,
+      changed: changed,
+      projects_changed: projects_changed,
+      incomplete: incomplete,
+      dirty_retry: dirty_retry,
+      local_written_paths: local_written_paths,
+    },
+  )
+}
+
+pub fn apply_memory_records(
+  core : WholeCore,
+  ws : String,
+  theirs : Array[(String, MemRec)],
+  given : Map[String, Bytes],
+  peer_names : Map[String, String],
+  now_ms : Int64,
+  hooks : PeerSessionHooks,
+) -> Result[MemApplyResult, String] {
+  apply_memory_records_with(MemFsConfig::from_core(core, hooks), MemFsOps::os(), ws, theirs, given, peer_names, now_ms)
+}
+
+/// Shared inbound `memory.get` / `memory.blobs` / `memory.put` handler using the exact same
+/// `mem_scan_workspace_with` + `apply_memory_records_with` pipeline as active outbound sync.
+pub fn handle_memory_rpc_shared_with(
+  cfg : MemFsConfig,
+  ops : MemFsOps,
+  ws : String,
+  method : String,
+  req : base_codec::Json,
+  now_ms : Int64,
+  peer_names : Map[String, String],
+  on_applied : Option[(MemApplyResult) -> Unit],
+) -> PeerSessionRpcOutcome {
+  if !contains_ws(cfg.allowed_workspaces, ws) {
+    return PeerSessionRpcOutcome::Err("not a workspace of this station's")
+  }
+  if method == "memory.get" {
+    let scan_res = match mem_scan_workspace_with(cfg, ops, ws, now_ms, peer_names=peer_names) {
+      Ok(r) => r
+      Err(e) => return PeerSessionRpcOutcome::Err(e)
+    }
+    let entries : Array[(String, base_codec::Json)] = []
+    let keys = mem_sort_strings(scan_res.files.keys())
+    for i in 0..<keys.length() {
+      let k = keys[i]
+      match scan_res.files.get(k) {
+        Some(r) => entries.push((k, mem_rec_to_json(r)))
+        None => ()
+      }
+    }
+    return PeerSessionRpcOutcome::Ok(
+      base_codec::json_obj([
+        ("files", base_codec::json_obj(entries)),
+        ("supports", base_codec::json_arr([base_codec::json_str(MEMORY_PROJECTS_PATH)])),
+      ]),
+      None,
+    )
+  }
+  if method == "memory.blobs" {
+    let kept = match mem_load_kept_with(cfg, ops, ws, now_ms=now_ms) {
+      Ok(k) => k
+      Err(e) => return PeerSessionRpcOutcome::Err(e)
+    }
+    let hashes = ps_str_array(req, "hashes")
+    let out : Array[(String, base_codec::Json)] = []
+    let mut total_bytes = 0
+    let keys = kept.files.keys()
+    for hi in 0..<hashes.length() {
+      let h = hashes[hi]
+      if !ps_is_hex64(h) || total_bytes > MEMORY_BATCH_BYTES { continue }
+      // Strict per-ws blob isolation (P0-2): ONLY serve hashes in `ws`'s own `owned_blobs` AND referenced by `ws`'s `files`.
+      if kept.owned_blobs.get(h) != Some(true) { continue }
+      let mut referenced = false
+      for ki in 0..<keys.length() {
+        match kept.files.get(keys[ki]) {
+          Some(r) => if mem_has_hash(r, h) { referenced = true; break }
+          None => ()
+        }
+      }
+      if !referenced { continue }
+      match mem_read_blob_with(cfg, ops, h) {
+        Some(b) => {
+          out.push((h, base_codec::json_str(base64::encode(b))))
+          total_bytes = total_bytes + b.length()
+        }
+        None => ()
+      }
+    }
+    return PeerSessionRpcOutcome::Ok(base_codec::json_obj([("blobs", base_codec::json_obj(out))]), None)
+  }
+  if method == "memory.put" {
+    let theirs : Array[(String, MemRec)] = []
+    match base_codec::json_get(req, "files") {
+      Some(base_codec::Json::Obj(entries)) => {
+        for i in 0..<entries.length() {
+          let (path, raw_r) = entries[i]
+          let rec = match mem_rec_from_json(raw_r) {
+            Some(r) => r
+            None => return PeerSessionRpcOutcome::Err("a malformed record of the memory")
+          }
+          if !is_valid_memory_path(path) { continue }
+          theirs.push((path, rec))
+        }
+      }
+      _ => ()
+    }
+    let given : Map[String, Bytes] = Map::new()
+    match base_codec::json_get(req, "blobs") {
+      Some(base_codec::Json::Obj(bentries)) => {
+        for i in 0..<bentries.length() {
+          let (h, v) = bentries[i]
+          match v {
+            base_codec::Json::Str(b64) => {
+              match base64::decode(b64) {
+                Ok(b) => if crypto::sha256_hex(b) == h { given.set(h, b) }
+                Err(_) => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    match apply_memory_records_with(cfg, ops, ws, theirs, given, peer_names, now_ms) {
+      Ok(res) => {
+        match on_applied {
+          Some(cb) => cb(res)
+          None => ()
+        }
+        return PeerSessionRpcOutcome::Ok(base_codec::json_obj([("taken", base_codec::json_bool(true))]), None)
+      }
+      Err(e) => return PeerSessionRpcOutcome::Err("memory.put merge failed: " + e)
+    }
+  }
+  PeerSessionRpcOutcome::Err("unknown memory method")
+}
+
+pub fn handle_memory_rpc_shared(
+  core : WholeCore,
+  ws : String,
+  method : String,
+  req : base_codec::Json,
+  now_ms : Int64,
+  hooks : PeerSessionHooks,
+  peer_names : Map[String, String],
+  on_applied : Option[(MemApplyResult) -> Unit],
+) -> PeerSessionRpcOutcome {
+  handle_memory_rpc_shared_with(
+    MemFsConfig::from_core(core, hooks),
+    MemFsOps::os(),
+    ws,
+    method,
+    req,
+    now_ms,
+    peer_names,
+    on_applied,
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Outbound sync protocol helpers (1:1 with `station/src/share/memory.ts` `#level`)
+// ---------------------------------------------------------------------------
+
+/// Parse a `memory.get` response into `(theirs_arr, theirs_map, peer_supports_projects)`.
+pub fn mem_parse_get_reply(
+  reply : base_codec::Json,
+) -> (Array[(String, MemRec)], Map[String, MemRec], Bool) {
+  let arr : Array[(String, MemRec)] = []
+  let map : Map[String, MemRec] = Map::new()
+  let mut has_projects = false
+  match base_codec::json_get(reply, "files") {
+    Some(base_codec::Json::Obj(entries)) => {
+      for i in 0..<entries.length() {
+        let (path, raw_r) = entries[i]
+        match mem_rec_from_json(raw_r) {
+          Some(rec) => {
+            if is_valid_memory_path(path) {
+              arr.push((path, rec))
+              map.set(path, rec)
+              if path == MEMORY_PROJECTS_PATH { has_projects = true }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let supports = ps_str_array(reply, "supports")
+  let peer_supports_projects = has_projects || station_replica::peer_supports_projects_jsonl(supports)
+  (arr, map, peer_supports_projects)
+}
+
+/// Parse and SHA-256 verify blobs from a `memory.blobs` reply into `given`.
+pub fn mem_parse_blobs_reply(reply : base_codec::Json, given : Map[String, Bytes]) -> Unit {
+  match base_codec::json_get(reply, "blobs") {
+    Some(base_codec::Json::Obj(entries)) => {
+      for i in 0..<entries.length() {
+        let (h, v) = entries[i]
+        if !ps_is_hex64(h) { continue }
+        match v {
+          base_codec::Json::Str(b64) => {
+            match base64::decode(b64) {
+              Ok(b) => if crypto::sha256_hex(b) == h { given.set(h, b) }
+              Err(_) => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+/// Compute `(hash, size)` pairs that this station lacks locally and must fetch via `memory.blobs`
+/// (both target hashes and common-ancestor hashes needed for 3-way merge, 1:1 `memory.ts:651-666`).
+pub fn mem_compute_wanted_blobs(
+  mine : Map[String, MemRec],
+  theirs : Array[(String, MemRec)],
+  has_blob : (String) -> Bool,
+) -> Array[(String, Int)] {
+  let out : Array[(String, Int)] = []
+  let queued : Map[String, Bool] = Map::new()
+  for i in 0..<theirs.length() {
+    let (path, rec) = theirs[i]
+    if rec.hash.length() == 0 { continue }
+    let mine_opt = mine.get(path)
+    match mine_opt {
+      Some(m) => {
+        if m.hash == rec.hash || mem_str_in(m.prev, rec.hash) { continue }
+      }
+      None => ()
+    }
+    if !queued.contains(rec.hash) && !has_blob(rec.hash) {
+      queued.set(rec.hash, true)
+      out.push((rec.hash, rec.size))
+    }
+    match mine_opt {
+      Some(m) => {
+        if m.hash.length() > 0 && !mem_str_in(rec.prev, m.hash) {
+          let mh = mem_history(m)
+          let th = mem_history(rec)
+          for hi in 0..<mh.length() {
+            let h = mh[hi]
+            if mem_str_in(th, h) {
+              if !queued.contains(h) && !has_blob(h) {
+                queued.set(h, true)
+                out.push((h, rec.size))
+              }
+              break
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+/// Partition wanted `(hash, size)` pairs into `memory.blobs` hash batches <= `max_bytes`.
+pub fn mem_chunk_blob_hashes(
+  wanted : Array[(String, Int)],
+  max_bytes : Int = MEMORY_BATCH_BYTES,
+) -> Array[Array[String]] {
+  let batches : Array[Array[String]] = []
+  let mut i = 0
+  while i < wanted.length() {
+    let batch : Array[String] = []
+    let mut bytes = 0
+    while i < wanted.length() && (batch.length() == 0 || bytes + wanted[i].1 <= max_bytes) {
+      bytes = bytes + wanted[i].1
+      batch.push(wanted[i].0)
+      i = i + 1
+    }
+    if batch.length() > 0 {
+      batches.push(batch)
+    }
+  }
+  batches
+}
+
+/// Compute local records that `peer` lacks and should receive via `memory.put` (1:1 `memory.ts:682-686`).
+pub fn mem_compute_push_entries(
+  mine : Map[String, MemRec],
+  theirs : Map[String, MemRec],
+  peer_supports_projects : Bool,
+) -> Array[(String, MemRec)] {
+  let out : Array[(String, MemRec)] = []
+  let keys = mem_sort_strings(mine.keys())
+  for i in 0..<keys.length() {
+    let path = keys[i]
+    match mine.get(path) {
+      Some(r) => {
+        if r.size > MEMORY_FILE_MOST { continue }
+        if path == MEMORY_PROJECTS_PATH && !peer_supports_projects { continue }
+        let peer_has = match theirs.get(path) {
+          Some(tr) => tr.hash == r.hash || (r.hash.length() > 0 && mem_str_in(tr.prev, r.hash))
+          None => false
+        }
+        if !peer_has {
+          out.push((path, r))
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+/// Build chunked `memory.put` JSON requests bounded by `max_bytes` (1:1 `memory.ts:689-701`).
+pub fn mem_chunk_put_batches(
+  give : Array[(String, MemRec)],
+  read_blob : (String) -> Option[Bytes],
+  max_bytes : Int = MEMORY_BATCH_BYTES,
+) -> Array[base_codec::Json] {
+  let reqs : Array[base_codec::Json] = []
+  let mut i = 0
+  while i < give.length() {
+    let files_entries : Array[(String, base_codec::Json)] = []
+    let blob_entries : Array[(String, base_codec::Json)] = []
+    let blob_seen : Map[String, Bool] = Map::new()
+    let mut bytes = 0
+    while i < give.length() && (files_entries.length() == 0 || bytes + give[i].1.size <= max_bytes) {
+      let (path, r) = give[i]
+      i = i + 1
+      if r.hash.length() == 0 {
+        files_entries.push((path, mem_rec_to_json(r)))
+      } else {
+        match read_blob(r.hash) {
+          Some(b) => {
+            files_entries.push((path, mem_rec_to_json(r)))
+            if !blob_seen.contains(r.hash) {
+              blob_seen.set(r.hash, true)
+              blob_entries.push((r.hash, base_codec::json_str(base64::encode(b))))
+              bytes = bytes + b.length()
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    if files_entries.length() > 0 {
+      reqs.push(
+        base_codec::json_obj([
+          ("method", base_codec::json_str("memory.put")),
+          ("files", base_codec::json_obj(files_entries)),
+          ("blobs", base_codec::json_obj(blob_entries)),
+        ]),
+      )
+    }
+  }
+  reqs
+}
