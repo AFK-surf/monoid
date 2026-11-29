@@ -222,8 +222,19 @@ fn idle_branch_cache(c : Cache, default_head : String, now : Double) -> Bool {
 let repo_cache_cap_bytes : Int64 = 7_500_000_000L
 
 ///|
+/// Small pinned Pion compiler toolchains (~2-3 MB) saved by unit jobs and restored seconds later by downstream build
+/// jobs in the same run. Keeping them out of `over_cap_caches` stops `cache-prune` from deleting a non-main/tag run's
+/// freshly bootstrapped toolchain before its build jobs start (2026-11-28, run 46165066060 deleted deployed/stable's
+/// 2 MB `pion-station-toolchain-*` 30 s after `pion-main-unit` saved it, forcing 3 cold bootstraps); `kind_of`,
+/// `deleted_head_cache` (5 m) and `idle_branch_cache` (2 h) still bound them.
+fn is_pion_toolchain_cache(key : String) -> Bool {
+  key.has_prefix("pion-station-toolchain-") || key.has_prefix("pion-ui-toolchain-")
+}
+
+///|
 /// What goes of `kept` to hold it under `cap`: caches of refs other than `default_head` and live `refs/heads/release/*`
-/// branches, a megabyte or more, least recently read first (then the oldest, then by id), till what is left is at or
+/// branches (and pinned Pion toolchains, ~2-3 MB), a megabyte or more, least recently read first (then the oldest,
+/// then by id), till what is left is at or
 /// under `cap`. None of the default branch's or live release branches', however far over it alone is: a nightly release
 /// branch diverges ~24 h from main and builds `release_light` (-O0) units absent from main's 3 h store, so deleting its
 /// store forces every push on it to recompile cold; deleted or idle (>2 h) release branches are still pruned above.
@@ -236,6 +247,7 @@ fn over_cap_caches(kept : Array[Cache], default_head : String, cap : Int64) -> A
   let others = kept.filter(fn(c) {
     c.ref_ != default_head &&
     !c.ref_.has_prefix("refs/heads/release/") &&
+    !is_pion_toolchain_cache(c.key) &&
     c.size >= 1000000L
   })
   others.sort_by(fn(a, b) {

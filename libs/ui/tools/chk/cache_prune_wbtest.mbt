@@ -251,6 +251,85 @@ test "over the cap live release/* caches stay alongside main's" {
 }
 
 ///|
+test "over the cap pinned Pion toolchain caches stay, while deleted/idle/superseded ones still prune" {
+  let mb = 1000000L
+  let h = 3600.0
+  let t = iso_s("2026-11-28T16:25:06Z")
+  let c : Cache = {
+    id: "0",
+    key: "k-0123456789abcdef",
+    ref_: "refs/heads/main",
+    size: 0L,
+    created: t,
+    accessed: t,
+  }
+  let station_tc : Cache = {
+    ..c,
+    id: "tc-station",
+    key: "pion-station-toolchain-linux-x64-v1-75f3675eb294df194e55ff87e8f3c0c95e210165fab5d25fdb7c4fdc7caa9e1a",
+    ref_: "refs/heads/refs/tags/deployed/stable",
+    size: 2413630L,
+  }
+  let ui_tc : Cache = {
+    ..c,
+    id: "tc-ui",
+    key: "pion-ui-toolchain-linux-x64-v1-6d22ff1f90bd19012a5997f7fdfdc56ee3012408",
+    ref_: "refs/pull/9301/merge",
+    size: 2328100L,
+  }
+  let kept = [
+    { ..c, id: "main", size: 8000L * mb, accessed: t - 100.0 },
+    station_tc,
+    ui_tc,
+    { ..c, id: "feat", ref_: "refs/heads/feat/x", size: 50L * mb, accessed: t },
+  ]
+  assert_eq(ids_of(over_cap_caches(kept, "refs/heads/main", 7500L * mb)), ["feat"])
+  // Still pruned by deleted_head_cache after 5 m on a non-branch ref (e.g. tag push).
+  let heads : Map[String, Bool] = { "refs/heads/main": true, "refs/heads/feat/x": true }
+  let active = select_prune_targets(
+    [kept[0], station_tc],
+    "refs/heads/main",
+    heads,
+    t + 30.0,
+    fn(_) { Some(true) },
+  )
+  assert_eq(active.map(ids_of), Some([]))
+  let after_grace = select_prune_targets(
+    [kept[0], station_tc],
+    "refs/heads/main",
+    heads,
+    t + 300.0,
+    fn(_) { Some(true) },
+  )
+  assert_eq(after_grace.map(ids_of), Some(["tc-station"]))
+  // Still pruned by idle_branch_cache after 2 h on a live non-main branch, and by kind_of when superseded.
+  let branch_tc : Cache = { ..station_tc, id: "tc-branch", ref_: "refs/heads/feat/x" }
+  let idle = select_prune_targets(
+    [branch_tc],
+    "refs/heads/main",
+    heads,
+    t + 2.0 * h,
+    fn(_) { Some(false) },
+  )
+  assert_eq(idle.map(ids_of), Some(["tc-branch"]))
+  let newer_branch_tc : Cache = {
+    ..branch_tc,
+    id: "tc-branch-new",
+    key: "pion-station-toolchain-linux-x64-v1-9e02300d1a813e617a5201ae539f47eb45eb0b40f44d1b17a6e6f423145e950e",
+    created: t + 10.0,
+    accessed: t + 10.0,
+  }
+  let superseded = select_prune_targets(
+    [branch_tc, newer_branch_tc],
+    "refs/heads/main",
+    heads,
+    t + 30.0,
+    fn(_) { Some(false) },
+  )
+  assert_eq(superseded.map(ids_of), Some(["tc-branch"]))
+}
+
+///|
 test "the repository's caches are held under 7.5 GB, main's never taken for it" {
   let gb = 1000000000L
   assert_eq(repo_cache_cap_bytes, 7500000000L)
