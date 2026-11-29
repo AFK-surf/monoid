@@ -160,6 +160,7 @@ pub struct Actor {
   pub mut starting_turn : Bool
   pub mut queued_retry : Option[QueuedRetry]
   pub mut auth_tried : Array[String]
+  pub mut model_unsupported_tried : Array[String]
   pub mut codex_update : Option[CodexUpdate]
   pub mut codex_next : Int
   pub mut codex_reloaded : Option[String]
@@ -708,6 +709,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         starting_turn: false,
         queued_retry: None,
         auth_tried: [],
+        model_unsupported_tried: [],
         codex_update: None,
         codex_next: 0,
         codex_reloaded: None,

@@ -2909,7 +2909,10 @@ export class Hub {
       runOn: (key, holding, across, forceCap) => this.accounts.runOn(key, holding, false, across, forceCap),
       acquireRunOn: (key, holding, across, forceCap) => this.acquireRunOn(key, holding, across, forceCap),
       releaseClaim: (key) => this.releaseClaim(key),
-      spend: (key, ranOn, model, message) => this.accounts.spend(key, ranOn, model, typeof message === "string" ? message : ""),
+      spend: (key, ranOn, model, message, reason, tried) =>
+        reason === "model_unsupported"
+          ? this.accounts.modelUnsupported(key, ranOn, Array.isArray(tried) ? tried.filter((t): t is string => typeof t === "string") : [])
+          : this.accounts.spend(key, ranOn, model, typeof message === "string" ? message : ""),
       turnSucceeded: (key) => this.accounts.noteTurnSucceeded(key),
       refillsAt: (key) => this.accounts.refillsAt(key),
       recheck: (profile, force, reason) => this.accounts.recheck(profile, force === true, typeof reason === "string" ? reason : undefined),
