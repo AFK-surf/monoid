@@ -202,3 +202,78 @@ test "ActiveRescueDial chunked reply flatten and O(N) front_encode_frames multi-
   rd_assert(read_u32_be(encoded, off2) == 123L, "chunk 2 len")
   rd_assert(encoded[encoded.length() - 1] == (0x43).to_byte(), "chunk 2 last byte")
 }
+
+test "split_rescue_budgets and RescueDialManager split connect vs post-connect exec budgets" {
+  let b_min = split_rescue_budgets(100L)
+  rd_assert(b_min.connect_ms == 500L && b_min.exec_ms == 500L && b_min.max_total_ms == 1000L, "min budget clamp")
+
+  let b_ping = split_rescue_budgets(2000L)
+  rd_assert(b_ping.connect_ms == 2000L && b_ping.exec_ms == 2000L && b_ping.max_total_ms == 4000L, "ping 2s budget split")
+
+  let b_exec = split_rescue_budgets(15000L)
+  rd_assert(
+    b_exec.connect_ms == RESCUE_CONNECT_MAX_MS && b_exec.exec_ms == 15000L && b_exec.max_total_ms == 25000L,
+    "exec 15s budget split",
+  )
+
+  let b_def = split_rescue_budgets(30000L)
+  rd_assert(
+    b_def.connect_ms == RESCUE_CONNECT_MAX_MS && b_def.exec_ms == 30000L && b_def.max_total_ms == 40000L,
+    "default 30s budget split",
+  )
+
+  let b_max = split_rescue_budgets(station_cloud::RESCUE_MAX_TIMEOUT_MS)
+  rd_assert(
+    b_max.connect_ms == RESCUE_CONNECT_MAX_MS &&
+    b_max.exec_ms == station_cloud::RESCUE_MAX_TIMEOUT_MS &&
+    b_max.max_total_ms == station_cloud::RESCUE_MAX_TIMEOUT_MS,
+    "max budget cap",
+  )
+
+  let b_over = split_rescue_budgets(999999L)
+  rd_assert(
+    b_over.connect_ms == RESCUE_CONNECT_MAX_MS &&
+    b_over.exec_ms == station_cloud::RESCUE_MAX_TIMEOUT_MS &&
+    b_over.max_total_ms == station_cloud::RESCUE_MAX_TIMEOUT_MS,
+    "over-max budget cap",
+  )
+
+  let mgr = RescueDialManager::new()
+  let rid = rd_hex64("a")
+  let noop = fn(_r : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit { () }
+
+  // 1. Cold cross-border 2s ping: connect finishes near connect deadline (t=2900), then gets full 2s exec budget.
+  let d_ping = match mgr.start(rid, Bytes::new(0), true, 1000L, 2000L, noop) {
+    Ok(d) => d
+    Err(e) => panic(e)
+  }
+  rd_assert(d_ping.deadline_mono_ms == 3000L, "initial ping connect deadline should be 3000")
+  rd_assert(mgr.sweep_expired(2900L).length() == 0, "ping still within connect budget at 2900")
+  d_ping.conn_id = Some(42L)
+  // Next tick at 3000 transitions to exec budget (min(5000, 3000 + 2000) = 5000) instead of expiring.
+  rd_assert(mgr.sweep_expired(3000L).length() == 0, "connected ping must transition to exec budget at 3000")
+  rd_assert(d_ping.deadline_mono_ms == 5000L, "ping exec deadline should be 5000")
+  rd_assert(mgr.sweep_expired(4999L).length() == 0, "ping still active at 4999")
+  let exp_ping = mgr.sweep_expired(5000L)
+  rd_assert(exp_ping.length() == 1 && exp_ping[0].0.id == d_ping.id, "ping must expire at 5000")
+
+  // 2. Unreachable 30s dial fails fast at connect cap (10s), not 30s.
+  let d_dead = match mgr.start(rid, Bytes::new(0), false, 1000L, 30000L, noop) {
+    Ok(d) => d
+    Err(e) => panic(e)
+  }
+  rd_assert(d_dead.deadline_mono_ms == 11000L, "30s dial connect deadline capped at +10s")
+  rd_assert(mgr.sweep_expired(10999L).length() == 0, "dead dial still connecting at 10999")
+  let exp_dead = mgr.sweep_expired(11000L)
+  rd_assert(exp_dead.length() == 1 && exp_dead[0].0.id == d_dead.id, "dead dial must fail fast at 11000")
+
+  // 3. Max-timeout (120s) dial respects RESCUE_MAX_TIMEOUT_MS total ceiling after connect.
+  let d_max = match mgr.start(rid, Bytes::new(0), false, 1000L, station_cloud::RESCUE_MAX_TIMEOUT_MS, noop) {
+    Ok(d) => d
+    Err(e) => panic(e)
+  }
+  d_max.conn_id = Some(77L)
+  d_max.mark_connected(6000L)
+  rd_assert(d_max.deadline_mono_ms == 121000L, "max-timeout dial must cap at started + RESCUE_MAX_TIMEOUT_MS")
+  let _ = mgr.take_and_cleanup(d_max.id, 6001L)
+}

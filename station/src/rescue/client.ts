@@ -28,6 +28,25 @@ export const RESCUE_DEFAULT_TIMEOUT_MS = 30_000;
 export const RESCUE_PING_TIMEOUT_MS = 2_000;
 export const RESCUE_PRIMARY_CHECK_MS = 2_000;
 export const RESCUE_MAX_TIMEOUT_MS = 120_000;
+export const RESCUE_CONNECT_MAX_MS = 10_000;
+
+export type RescueTimeoutBudgets = {
+  connectMs: number;
+  execMs: number;
+  maxTotalMs: number;
+};
+
+/// Splits a rescue call timeout into independent connect and post-connect execution/read budgets,
+/// bounded by `RESCUE_MAX_TIMEOUT_MS`. Prevents a slow cross-border cold QUIC dial / relay lookup
+/// from consuming the execution and stream-read deadline for `ping` (2 s) or `exec` calls while
+/// still failing fast (`<= RESCUE_CONNECT_MAX_MS`) when the target is unreachable.
+export function splitRescueBudgets(timeoutMs = RESCUE_DEFAULT_TIMEOUT_MS): RescueTimeoutBudgets {
+  const finiteMs = Number.isFinite(timeoutMs) ? Math.floor(timeoutMs) : RESCUE_DEFAULT_TIMEOUT_MS;
+  const execMs = Math.max(500, Math.min(finiteMs, RESCUE_MAX_TIMEOUT_MS));
+  const connectMs = Math.min(execMs, RESCUE_CONNECT_MAX_MS);
+  const maxTotalMs = Math.min(RESCUE_MAX_TIMEOUT_MS, connectMs + execMs);
+  return { connectMs, execMs, maxTotalMs };
+}
 
 /// True for rescue actions that mutate host state or run arbitrary commands.
 /// Read-only diagnostics (`ping`, `diag`, `file_stat`, `file_read`) and signed slow-channel rescue
@@ -197,42 +216,47 @@ async function readRescueStream(stream: Stream, deadlineAtMs: number): Promise<R
 }
 
 /// Dials a target `stillfail-rescue` daemon on a dedicated one-shot iroh connection (`stillfail/rescue/1`),
-/// never sharing `PeerCall` connection pools. Cancels the handshake via `givenUp` on timeout and always
-/// closes the connection in `finally`.
+/// never sharing `PeerCall` connection pools. Splits the connect handshake budget from the post-connect
+/// execution/read budget via `splitRescueBudgets`, cancels the handshake via `givenUp` on connect timeout,
+/// and always closes the connection in `finally`.
 export async function dialRescueOnce(
   endpoint: Endpoint,
   addr: Addr,
   req: RescueWireRequest,
   timeoutMs = RESCUE_DEFAULT_TIMEOUT_MS,
 ): Promise<RescueWireResponse> {
-  const clampedMs = Math.max(500, Math.min(timeoutMs, RESCUE_MAX_TIMEOUT_MS));
-  const deadlineAt = wall.now() + clampedMs;
+  const budgets = splitRescueBudgets(timeoutMs);
+  const startedAt = wall.now();
+  const totalDeadlineAt = startedAt + budgets.maxTotalMs;
   const frame = encodeRescueRequest(req);
 
   let triggerGiveUp!: () => void;
   const givenUp = new Promise<void>((resolve) => {
     triggerGiveUp = resolve;
   });
-  // timer: one-shot rescue dial and request deadline
-  const cancelTimer = wall.after(clampedMs, () => triggerGiveUp());
+  // timer: one-shot rescue connect handshake deadline
+  const cancelConnectTimer = wall.after(budgets.connectMs, () => triggerGiveUp());
 
   let conn = null as Awaited<ReturnType<Endpoint["connect"]>> | null;
   try {
     conn = await wall.within(
-      Math.max(1, deadlineAt - wall.now()),
+      budgets.connectMs,
       endpoint.connect(addr, RESCUE_ALPN, [], givenUp),
-      `rescue dial timed out after ${clampedMs} ms`,
+      `rescue dial timed out after ${budgets.connectMs} ms`,
     );
+    cancelConnectTimer();
+    const connectedAt = wall.now();
+    const execDeadlineAt = Math.min(totalDeadlineAt, connectedAt + budgets.execMs);
     const stream = await wall.within(
-      Math.max(1, deadlineAt - wall.now()),
+      Math.max(1, execDeadlineAt - wall.now()),
       conn.openBi(),
       "rescue openBi timed out",
     );
-    await wall.within(Math.max(1, deadlineAt - wall.now()), stream.write(frame), "rescue write timed out");
-    await wall.within(Math.max(1, deadlineAt - wall.now()), stream.finish(), "rescue finish timed out");
-    return await readRescueStream(stream, deadlineAt);
+    await wall.within(Math.max(1, execDeadlineAt - wall.now()), stream.write(frame), "rescue write timed out");
+    await wall.within(Math.max(1, execDeadlineAt - wall.now()), stream.finish(), "rescue finish timed out");
+    return await readRescueStream(stream, execDeadlineAt);
   } finally {
-    cancelTimer();
+    cancelConnectTimer();
     triggerGiveUp();
     if (conn !== null) {
       try {

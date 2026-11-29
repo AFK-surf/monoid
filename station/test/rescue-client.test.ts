@@ -8,8 +8,11 @@ import { keyId, sha256, verifyRescueFeed } from "../../shared/release-signed.ts"
 import { StationKey } from "../src/cloud/key.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import type { Addr, Connection, Endpoint, Stream } from "../src/mesh/endpoint.ts";
+import { wall } from "../src/ops/fibers.ts";
 import {
   RESCUE_ALPN,
+  RESCUE_CONNECT_MAX_MS,
+  RESCUE_MAX_TIMEOUT_MS,
   decodeRescueResponse,
   dialRescueOnce,
   encodeRescueRequest,
@@ -20,6 +23,7 @@ import {
   parseRescueToolArgs,
   rescuePlatformKey,
   resolveRescueTarget,
+  splitRescueBudgets,
 } from "../src/rescue/client.ts";
 import { RescuePeerCache, signRescueBinding } from "../src/rescue/trust.ts";
 
@@ -151,6 +155,162 @@ test("dialRescueOnce uses RESCUE_ALPN, fires givenUp on timeout, and always clos
     /timed out/,
   );
   assert.equal(gaveUp, true);
+});
+
+test("splitRescueBudgets separates connect and exec budgets with RESCUE_CONNECT_MAX_MS and RESCUE_MAX_TIMEOUT_MS caps", () => {
+  assert.deepEqual(splitRescueBudgets(100), { connectMs: 500, execMs: 500, maxTotalMs: 1_000 });
+  assert.deepEqual(splitRescueBudgets(2_000), { connectMs: 2_000, execMs: 2_000, maxTotalMs: 4_000 });
+  assert.deepEqual(splitRescueBudgets(15_000), { connectMs: RESCUE_CONNECT_MAX_MS, execMs: 15_000, maxTotalMs: 25_000 });
+  assert.deepEqual(splitRescueBudgets(30_000), { connectMs: RESCUE_CONNECT_MAX_MS, execMs: 30_000, maxTotalMs: 40_000 });
+  assert.deepEqual(splitRescueBudgets(RESCUE_MAX_TIMEOUT_MS), {
+    connectMs: RESCUE_CONNECT_MAX_MS,
+    execMs: RESCUE_MAX_TIMEOUT_MS,
+    maxTotalMs: RESCUE_MAX_TIMEOUT_MS,
+  });
+  assert.deepEqual(splitRescueBudgets(999_999), {
+    connectMs: RESCUE_CONNECT_MAX_MS,
+    execMs: RESCUE_MAX_TIMEOUT_MS,
+    maxTotalMs: RESCUE_MAX_TIMEOUT_MS,
+  });
+  assert.deepEqual(splitRescueBudgets(Number.NaN), {
+    connectMs: RESCUE_CONNECT_MAX_MS,
+    execMs: 30_000,
+    maxTotalMs: 40_000,
+  });
+});
+
+test("dialRescueOnce preserves post-connect execution/read budget after a slow cold connect", async () => {
+  const respHead = Buffer.from(JSON.stringify({ ok: true, result: { pong: true } }), "utf8");
+  const respFrame = Buffer.concat([Buffer.alloc(4), respHead]);
+  respFrame.writeUInt32BE(respHead.length, 0);
+
+  const origNow = wall.now;
+  const origAfter = wall.after;
+  const origWithin = wall.within;
+  let fakeNow = 10_000;
+  const seenWithin: Array<{ ms: number; why: string }> = [];
+  const armedTimers: Array<{ at: number; fn: () => void; cancelled: boolean }> = [];
+  const advanceTo = (target: number) => {
+    fakeNow = target;
+    for (const t of armedTimers) {
+      if (!t.cancelled && t.at <= fakeNow) {
+        t.cancelled = true;
+        t.fn();
+      }
+    }
+  };
+  wall.now = () => fakeNow;
+  wall.after = (ms: number, f: () => void) => {
+    const entry = { at: fakeNow + Math.max(0, ms), fn: f, cancelled: false };
+    armedTimers.push(entry);
+    return () => { entry.cancelled = true; };
+  };
+  wall.within = <A>(ms: number, what: Promise<A>, why: string): Promise<A> => {
+    seenWithin.push({ ms, why });
+    let stop = () => {};
+    const late = new Promise<never>((_, reject) => {
+      stop = wall.after(ms, () => reject(new Error(why)));
+    });
+    return Promise.race([what, late]).finally(stop);
+  };
+
+  try {
+    // 1. Cold 2 s ping: connect consumes 1_900 ms of its 2_000 ms budget, then read takes 1_500 ms
+    //    (total 3_400 ms > 2_000 ms, <= maxTotalMs 4_000 ms) — must succeed with full 2_000 ms read budget.
+    let closed = false;
+    let readDone = false;
+    let releaseConnect!: () => void;
+    let releaseRead!: () => void;
+    const connectGate = new Promise<void>((r) => { releaseConnect = r; });
+    const readGate = new Promise<void>((r) => { releaseRead = r; });
+    let readStarted!: () => void;
+    const readStartedP = new Promise<void>((r) => { readStarted = r; });
+
+    const slowReadStream: Stream = {
+      async read() {
+        if (readDone) return null;
+        readDone = true;
+        readStarted();
+        await readGate;
+        return respFrame;
+      },
+      async write() {},
+      async finish() {},
+      async stopped() { return null; },
+      async reset() {},
+    };
+    const slowConn: Connection = {
+      remoteId: () => "aa".repeat(32),
+      alpn: () => RESCUE_ALPN,
+      via: () => "relay",
+      acceptBi: async () => null,
+      openBi: async () => slowReadStream,
+      close: () => { closed = true; },
+      isClosed: () => closed,
+      closed: async () => "done",
+    };
+    const slowConnectEndpoint = {
+      connect: async () => {
+        await connectGate;
+        return slowConn;
+      },
+    } as unknown as Endpoint;
+
+    const callP = dialRescueOnce(slowConnectEndpoint, { id: "aa".repeat(32) }, { op: "ping", args: {} }, 2_000);
+    // Advance clock to 1_900 ms (95% of connect budget) and finish connect.
+    advanceTo(11_900);
+    releaseConnect();
+    await readStartedP;
+    // Advance clock by 1_500 ms during read (total 3_400 ms > 2_000 ms original ping timeout) and deliver frame.
+    advanceTo(13_400);
+    releaseRead();
+
+    const res = await callP;
+    assert.equal(res.head.ok, true);
+    assert.deepEqual(res.head.result, { pong: true });
+    assert.equal(closed, true);
+    const readWithin = seenWithin.find((w) => w.why === "rescue stream read timed out");
+    assert.equal(readWithin?.ms, 2_000, "stream read must receive the full 2000 ms exec budget");
+
+    // 2. If stream read hangs beyond execMs after connecting, it rejects with stream read timeout and closes conn.
+    let hungClosed = false;
+    let hungReadStarted!: () => void;
+    const hungReadStartedP = new Promise<void>((r) => { hungReadStarted = r; });
+    const hungReadStream: Stream = {
+      async read() {
+        hungReadStarted();
+        return new Promise<Buffer | null>(() => {});
+      },
+      async write() {},
+      async finish() {},
+      async stopped() { return null; },
+      async reset() {},
+    };
+    const hungReadConn: Connection = {
+      remoteId: () => "aa".repeat(32),
+      alpn: () => RESCUE_ALPN,
+      via: () => "relay",
+      acceptBi: async () => null,
+      openBi: async () => hungReadStream,
+      close: () => { hungClosed = true; },
+      isClosed: () => hungClosed,
+      closed: async () => "done",
+    };
+    const fastConnectHungRead = {
+      connect: async () => hungReadConn,
+    } as unknown as Endpoint;
+
+    fakeNow = 20_000;
+    const hungP = dialRescueOnce(fastConnectHungRead, { id: "aa".repeat(32) }, { op: "ping", args: {} }, 2_000);
+    await hungReadStartedP;
+    advanceTo(22_000);
+    await assert.rejects(() => hungP, /stream read timed out/);
+    assert.equal(hungClosed, true);
+  } finally {
+    wall.now = origNow;
+    wall.after = origAfter;
+    wall.within = origWithin;
+  }
 });
 
 test("resolveRescueTarget enforces workspace boundary, refuses self/rig, and verifies cached Ed25519 binding", async () => {

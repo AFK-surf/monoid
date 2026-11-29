@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iroh::endpoint::presets::Minimal;
+use iroh::endpoint::{QuicTransportConfig, presets::Minimal};
 use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
@@ -15,6 +15,17 @@ use crate::lifecycle::{STABILITY_WINDOW_SECS, mark_stable};
 use crate::ops::{OpsContext, dispatch};
 use crate::proto::{RESCUE_ALPN, read_request, write_response};
 use crate::trust::{Admission, TrustStore};
+
+/// Cross-border loss-tolerant QUIC transport parameters, kept 1:1 with `station/native/mesh/src/lib.rs`
+/// (verified by `transport_constants_match_station_mesh_lib_rs` without pulling `mesh` crate deps).
+const BBR3_INITIAL_WINDOW: u64 = 256 * 1024;
+const BBR3_LOSS_THRESH: f64 = 0.30;
+const BBR3_GATE_LOWER_BOUNDS: bool = true;
+const STREAM_RECEIVE_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
+const DATAGRAM_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+const PATH_KEEP_ALIVE: Duration = Duration::from_secs(1);
+const PATH_IDLE: Duration = Duration::from_secs(3);
+const CONNECTION_IDLE_MS: u32 = 10 * 60_000;
 
 const MAX_INCOMING_HANDSHAKES: usize = 32;
 const MAX_ACTIVE_CONNS: usize = 32;
@@ -211,6 +222,25 @@ pub async fn sync_endpoint_relays(
     (inserted, removed)
 }
 
+pub fn rescue_transport_config() -> QuicTransportConfig {
+    let mut bbr = noq::congestion::Bbr3Config::default();
+    bbr.initial_window(BBR3_INITIAL_WINDOW)
+        .loss_thresh(BBR3_LOSS_THRESH)
+        .gate_lower_bounds_on_loss_thresh(BBR3_GATE_LOWER_BOUNDS);
+    let controller: Arc<dyn noq::congestion::ControllerFactory + Send + Sync> = Arc::new(bbr);
+    QuicTransportConfig::builder()
+        .congestion_controller_factory(controller)
+        .stream_receive_window(iroh::endpoint::VarInt::from_u32(STREAM_RECEIVE_WINDOW_BYTES))
+        .datagram_send_buffer_size(DATAGRAM_BUFFER_BYTES)
+        .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER_BYTES))
+        .default_path_keep_alive_interval(PATH_KEEP_ALIVE)
+        .default_path_max_idle_timeout(PATH_IDLE)
+        .max_idle_timeout(Some(
+            iroh::endpoint::VarInt::from_u32(CONNECTION_IDLE_MS).into(),
+        ))
+        .build()
+}
+
 pub async fn bind_endpoint(
     cfg: MeshConfig,
     trust: &TrustStore,
@@ -219,9 +249,13 @@ pub async fn bind_endpoint(
     let mut builder = Endpoint::builder(Minimal)
         .secret_key(cfg.secret_key)
         .alpns(vec![RESCUE_ALPN.to_vec()])
-        .relay_mode(relay_mode);
+        .relay_mode(relay_mode)
+        .transport_config(rescue_transport_config());
     if let Some(addr) = cfg.bind_addr {
-        builder = builder.bind_addr(addr).map_err(|e| e.to_string())?;
+        builder = builder
+            .clear_ip_transports()
+            .bind_addr(addr)
+            .map_err(|e| e.to_string())?;
     }
     let ep = builder.bind().await.map_err(|e| e.to_string())?;
     Ok((ep, relay_state))
@@ -723,5 +757,99 @@ mod tests {
             let _ = limiter.should_log(&format!("flood-{i}"), t0 + Duration::from_secs(62));
         }
         assert!(limiter.inner.lock().unwrap().len() <= REJECT_AUDIT_MAX_PEERS);
+    }
+
+    #[test]
+    fn transport_constants_match_station_mesh_lib_rs() {
+        fn eval_mul_expr(expr: &str) -> u64 {
+            expr.split('*')
+                .map(|part| {
+                    part.trim()
+                        .replace('_', "")
+                        .parse::<u64>()
+                        .unwrap_or_else(|e| panic!("failed to parse u64 factor '{part}' in '{expr}': {e}"))
+                })
+                .product()
+        }
+
+        fn extract_between<'a>(haystack: &'a str, start: &str, end: &str) -> &'a str {
+            let after = haystack
+                .split_once(start)
+                .unwrap_or_else(|| panic!("missing '{start}' in station/native/mesh/src/lib.rs"))
+                .1;
+            after
+                .split_once(end)
+                .unwrap_or_else(|| panic!("missing closing '{end}' after '{start}'"))
+                .0
+                .trim()
+        }
+
+        let mesh_src_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mesh/src/lib.rs");
+        let mesh_src = fs::read_to_string(&mesh_src_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", mesh_src_path.display()));
+
+        // Parse top-level transport constants directly from `station/native/mesh/src/lib.rs`
+        // and assert exact equality with rescue's compiled constants (no duplicate hardcoded literals).
+        let mesh_path_keep_alive_secs = eval_mul_expr(extract_between(
+            &mesh_src,
+            "const PATH_KEEP_ALIVE: Duration = Duration::from_secs(",
+            ");",
+        ));
+        let mesh_path_idle_secs = eval_mul_expr(extract_between(
+            &mesh_src,
+            "const PATH_IDLE: Duration = Duration::from_secs(",
+            ");",
+        ));
+        let mesh_conn_idle_ms = eval_mul_expr(extract_between(
+            &mesh_src,
+            "const CONNECTION_IDLE_MS: u32 = ",
+            ";",
+        ));
+        assert_eq!(PATH_KEEP_ALIVE, Duration::from_secs(mesh_path_keep_alive_secs));
+        assert_eq!(PATH_IDLE, Duration::from_secs(mesh_path_idle_secs));
+        assert_eq!(CONNECTION_IDLE_MS as u64, mesh_conn_idle_ms);
+
+        // Parse the `"bbr"` branch + `QuicTransportConfig::builder()` chain from `fn transport`.
+        let bbr_block = extract_between(&mesh_src, "\"bbr\" => {", "Arc::new(config)");
+        assert!(
+            bbr_block.contains("Bbr3Config::default()"),
+            "mesh/src/lib.rs bbr branch must use Bbr3Config::default()"
+        );
+        let mesh_bbr_init_win = eval_mul_expr(extract_between(bbr_block, ".initial_window(", ")"));
+        let mesh_bbr_loss_thresh: f64 = extract_between(bbr_block, ".loss_thresh(", ")")
+            .parse()
+            .expect("parse mesh loss_thresh f64");
+        let mesh_bbr_gate: bool = extract_between(bbr_block, ".gate_lower_bounds_on_loss_thresh(", ")")
+            .parse()
+            .expect("parse mesh gate_lower_bounds_on_loss_thresh bool");
+        assert_eq!(BBR3_INITIAL_WINDOW, mesh_bbr_init_win);
+        assert!((BBR3_LOSS_THRESH - mesh_bbr_loss_thresh).abs() < f64::EPSILON);
+        assert_eq!(BBR3_GATE_LOWER_BOUNDS, mesh_bbr_gate);
+
+        let builder_block = extract_between(&mesh_src, "Ok(QuicTransportConfig::builder()", ".build())");
+        let mesh_stream_win = eval_mul_expr(extract_between(
+            builder_block,
+            ".stream_receive_window(iroh::endpoint::VarInt::from_u32(",
+            "))",
+        ));
+        let mesh_dgram_send = eval_mul_expr(extract_between(
+            builder_block,
+            ".datagram_send_buffer_size(",
+            ")",
+        ));
+        let mesh_dgram_recv = eval_mul_expr(extract_between(
+            builder_block,
+            ".datagram_receive_buffer_size(Some(",
+            "))",
+        ));
+        assert_eq!(STREAM_RECEIVE_WINDOW_BYTES as u64, mesh_stream_win);
+        assert_eq!(DATAGRAM_BUFFER_BYTES as u64, mesh_dgram_send);
+        assert_eq!(DATAGRAM_BUFFER_BYTES as u64, mesh_dgram_recv);
+        assert!(builder_block.contains(".default_path_keep_alive_interval(PATH_KEEP_ALIVE)"));
+        assert!(builder_block.contains(".default_path_max_idle_timeout(PATH_IDLE)"));
+        assert!(builder_block.contains(".max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(CONNECTION_IDLE_MS).into()))"));
+
+        // Smoke-build the QuicTransportConfig to confirm all builder settings are valid.
+        let _cfg = rescue_transport_config();
     }
 }
