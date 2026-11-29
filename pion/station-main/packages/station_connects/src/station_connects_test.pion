@@ -1876,5 +1876,75 @@ test "Wave B3b R2: Slack standsAt in-place/delete, close_card retry on failure, 
   // P1-7: Feishu i18n idle detection & mark_status_spoke before card open
   debug_assert(feishu_is_idle_status("Thinking…"), "en Thinking… is idle")
   debug_assert(feishu_is_idle_status("正在思考…"), "zh 正在思考… is idle")
+  debug_assert(feishu_is_idle_status("Custom Catalog Idle", extra_idle=["Custom Catalog Idle"]), "extra_idle catalog string matched")
   debug_assert(!feishu_is_idle_status("Running tests"), "active status is not idle")
+}
+
+test "Wave B3b R3: CommaIndexSyncState monotonic rev on same-count content edit, tombstone, rate_limit_ready, Slack/Feishu lookup_person" {
+  // P1-2: same row count with modified content MUST advance rev; removed row emits tombstone
+  let st = CommaIndexSyncState::new("task.index", "ep.gc1", 0L)
+  let snap1 = [
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t1", rev: 0L, removed: false, json: "{\"title\":\"v1\"}" },
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t2", rev: 0L, removed: false, json: "{\"title\":\"a1\"}" },
+  ]
+  let r1 = st.apply_snapshot(snap1)
+  debug_assert(st.rev == 2L && r1.length() == 2 && !st.dirty, "initial snapshot assigns rev 1..2")
+  // Same count (2 rows), t1 content changed -> rev MUST advance to 3L!
+  let snap2 = [
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t1", rev: 0L, removed: false, json: "{\"title\":\"v2\"}" },
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t2", rev: 0L, removed: false, json: "{\"title\":\"a1\"}" },
+  ]
+  let r2 = st.apply_snapshot(snap2)
+  debug_assert(st.rev == 3L && r2.length() == 2, "same-count content edit advances rev to 3")
+  debug_assert(r2[0].key == "t2" && r2[0].rev == 2L && r2[1].key == "t1" && r2[1].rev == 3L, "rows ordered by monotonic rev")
+  // Removing t2 emits a tombstone at rev 4
+  let snap3 = [
+    CommaIndexRow::{ source: "stillfail", kind: "task", key: "t1", rev: 0L, removed: false, json: "{\"title\":\"v2\"}" },
+  ]
+  let r3 = st.apply_snapshot(snap3)
+  debug_assert(st.rev == 4L && r3.length() == 2 && r3[1].removed && r3[1].key == "t2", "deleted row emits tombstone at rev 4")
+  // rate_limited deadline & is_rate_limit_ready
+  let _ = st.on_error("rate_limited", 5000L)
+  debug_assert(!st.is_rate_limit_ready(5500L), "not ready before 1s backoff")
+  debug_assert(st.is_rate_limit_ready(6000L), "ready once 1s backoff elapses")
+  st.clear_rate_limit()
+  debug_assert(!st.is_rate_limit_ready(7000L), "cleared rate_limit is no longer pending")
+
+  // P1-3: Slack lookup_person returns (name, email) & caches
+  let smock = MockNet::new(i64(50000))
+  let str = smock.transport()
+  let sc = match SlackConnector::new("xapp-1-a", "xoxb-1", "https://slack.test/api") {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  smock.push_http(HttpResponse::ok_text(200, "{\"ok\":true,\"user\":{\"name\":\"alice\",\"profile\":{\"display_name\":\"Alice\",\"email\":\"alice@cue.surf\"}}}"))
+  match sc.lookup_person(str, "U1") {
+    Ok(Some((n, em))) => debug_assert(n == "Alice" && em == "alice@cue.surf", "slack person name+email")
+    _ => panic("expected slack person")
+  }
+  // Cached hit makes zero additional HTTP requests
+  let reqs_before = smock.http_reqs.length()
+  match sc.lookup_person(str, "U1") {
+    Ok(Some((n, em))) => debug_assert(n == "Alice" && em == "alice@cue.surf" && smock.http_reqs.length() == reqs_before, "slack person cached")
+    _ => panic("expected cached slack person")
+  }
+
+  // P1-3: Feishu lookup_person returns (name, email) via Contact v3 API & caches
+  let fmock = MockNet::new(i64(60000))
+  let ftr = fmock.transport()
+  let fc = match FeishuConnector::new("cli_1", "sec_1", FeishuDomain::Feishu) {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  fmock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"tenant_access_token\":\"tok\",\"expire\":7200}"))
+  fmock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"user\":{\"name\":\"Bob\",\"email\":\"bob@cue.surf\"}}}"))
+  match fc.lookup_person(ftr, "ou_bob") {
+    Ok(Some((n, em))) => debug_assert(n == "Bob" && em == "bob@cue.surf", "feishu person name+email")
+    _ => panic("expected feishu person")
+  }
+  let freqs_before = fmock.http_reqs.length()
+  match fc.lookup_person(ftr, "ou_bob") {
+    Ok(Some((n, em))) => debug_assert(n == "Bob" && em == "bob@cue.surf" && fmock.http_reqs.length() == freqs_before, "feishu person cached")
+    _ => panic("expected cached feishu person")
+  }
 }

@@ -1243,6 +1243,9 @@ pub struct FeishuConnector {
   mut status_cards : Map[String, FeishuStatusCard]
   mut status_cards_order : Array[String]
   mut spoke_threads : Map[String, Bool]
+  mut spoke_threads_order : Array[String]
+  mut person_cache : Map[String, (String, String)]
+  mut person_cache_order : Array[String]
   mut chat_topics : Map[String, Bool]
   mut current_threads : Map[String, String]
   mut topic_roots : Map[String, String]
@@ -1284,6 +1287,9 @@ pub fn FeishuConnector::new(
       status_cards: Map::new(),
       status_cards_order: [],
       spoke_threads: Map::new(),
+      spoke_threads_order: [],
+      person_cache: Map::new(),
+      person_cache_order: [],
       chat_topics: Map::new(),
       current_threads: Map::new(),
       topic_roots: Map::new(),
@@ -3419,8 +3425,13 @@ pub fn feishu_answered_card_json(text : String, who : String, said : String) -> 
   feishu_ended_card_json(text, who + ": " + said)
 }
 
-pub fn feishu_is_idle_status(status : String) -> Bool {
+pub fn feishu_is_idle_status(status : String, extra_idle : Array[String] = []) -> Bool {
   let s = str_trim(status)
+  for i in 0..<extra_idle.length() {
+    if str_trim(extra_idle[i]) == s && s != "" {
+      return true
+    }
+  }
   s == "Thinking…"
   || s == "Thinking..."
   || s == "Thinking"
@@ -3455,9 +3466,23 @@ fn FeishuConnector::store_status_card(self : FeishuConnector, key : String, card
 
 pub fn FeishuConnector::mark_status_spoke(self : FeishuConnector, thread : ThreadRef) -> Unit {
   let key = thread.channel + "/" + thread.thread_ts
-  self.spoke_threads.set(key, true)
   match self.status_cards.get(key) {
-    Some(sc) => sc.said = true
+    Some(sc) => {
+      sc.said = true
+      if !self.spoke_threads.contains(key) {
+        self.spoke_threads_order.push(key)
+        if self.spoke_threads_order.length() > 500 {
+          let oldest = self.spoke_threads_order[0]
+          let rest : Array[String] = []
+          for i in 1..<self.spoke_threads_order.length() {
+            rest.push(self.spoke_threads_order[i])
+          }
+          self.spoke_threads_order = rest
+          self.spoke_threads.remove(oldest)
+        }
+      }
+      self.spoke_threads.set(key, true)
+    }
     None => ()
   }
 }
@@ -3476,6 +3501,7 @@ pub fn FeishuConnector::update_status_card(
   status : String,
   page_url : Option[String],
   now_ms : Int64,
+  extra_idle : Array[String] = [],
 ) -> Result[Unit, String] {
   let key = thread.channel + "/" + thread.thread_ts
   if status == "" {
@@ -3573,7 +3599,7 @@ pub fn FeishuConnector::update_status_card(
         Some(ts) => ts != "" && self.is_heard(ts)
         None => false
       }
-      let is_idle = feishu_is_idle_status(status)
+      let is_idle = feishu_is_idle_status(status, extra_idle=extra_idle)
       let has_msg = match message_ts {
         Some(ts) => ts != ""
         None => false
@@ -3581,7 +3607,9 @@ pub fn FeishuConnector::update_status_card(
       if !called && (!has_msg || !heard || is_idle) {
         return Ok(())
       }
-      let already_spoke = self.spoke_threads.contains(key)
+      // Fresh turn status card: clear any stale spoke flag from a prior turn.
+      self.spoke_threads.remove(key)
+      let already_spoke = false
       let reply_root = self.resolve_reply_root(thread.thread_ts, thread.reply_to)
       let create_body = base_codec::json_obj([
         ("type", base_codec::json_str("card_json")),
@@ -3672,6 +3700,81 @@ pub fn FeishuConnector::edit_message(
   ])
   match self.call_api_parsed(transport, "PUT", "/open-apis/im/v1/messages/" + message_id, "", body) {
     Ok(_) => Ok(true)
+    Err(e) => Err(e)
+  }
+}
+
+/// Resolves a Feishu user's `(name, email)` via Contact v3 API with bounded 500-entry FIFO cache (P1-3).
+pub fn FeishuConnector::lookup_person(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  user_id : String,
+) -> Result[Option[(String, String)], String] {
+  let uid = str_trim(user_id)
+  if uid == "" {
+    return Ok(None)
+  }
+  match self.person_cache.get(uid) {
+    Some(cached) => return Ok(Some(cached))
+    None => ()
+  }
+  match self.call_api_parsed(
+    transport,
+    "GET",
+    "/open-apis/contact/v3/users/" + url_encode_component(uid),
+    "user_id_type=open_id",
+    base_codec::json_null(),
+  ) {
+    Ok(res) => {
+      let mut name = ""
+      let mut email = ""
+      match base_codec::json_get(res, "data") {
+        Some(d) => match base_codec::json_get(d, "user") {
+          Some(u) => {
+            name = str_trim(json_str_field(u, "name"))
+            if name == "" {
+              name = str_trim(json_str_field(u, "en_name"))
+            }
+            email = str_trim(json_str_field(u, "email"))
+            if email == "" {
+              email = str_trim(json_str_field(u, "enterprise_email"))
+            }
+          }
+          None => ()
+        }
+        None => ()
+      }
+      if name != "" {
+        if !self.person_cache.contains(uid) {
+          self.person_cache_order.push(uid)
+          if self.person_cache_order.length() > 500 {
+            let oldest = self.person_cache_order[0]
+            let rest : Array[String] = []
+            for i in 1..<self.person_cache_order.length() {
+              rest.push(self.person_cache_order[i])
+            }
+            self.person_cache_order = rest
+            self.person_cache.remove(oldest)
+          }
+        }
+        self.person_cache.set(uid, (name, email))
+        Ok(Some((name, email)))
+      } else {
+        Ok(None)
+      }
+    }
+    Err(e) => Err(e)
+  }
+}
+
+pub fn FeishuConnector::lookup_user_name(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  user_id : String,
+) -> Result[Option[String], String] {
+  match self.lookup_person(transport, user_id) {
+    Ok(Some((name, _))) => Ok(Some(name))
+    Ok(None) => Ok(None)
     Err(e) => Err(e)
   }
 }

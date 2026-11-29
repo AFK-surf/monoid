@@ -44,6 +44,7 @@ pub fn slack_api_request(
   token : String,
   method : String,
   params : Array[(String, String)],
+  timeout_ms : Int64 = 30000L,
 ) -> HttpRequest {
   let url = trim_trailing_slash(base_url) + "/" + method
   let body = encode_form_params(params).to_bytes()
@@ -51,7 +52,7 @@ pub fn slack_api_request(
     ("authorization", "Bearer " + token),
     ("content-type", "application/x-www-form-urlencoded; charset=utf-8"),
   ]
-  HttpRequest::new("POST", url, headers, Some(body), 30000.to_int64())
+  HttpRequest::new("POST", url, headers, Some(body), timeout_ms)
 }
 
 pub fn slack_connections_open_request(base_url : String, app_token : String) -> HttpRequest {
@@ -653,8 +654,10 @@ pub struct SlackConnector {
   mut answered_cards_order : Array[String]
   mut stands_ts : Map[String, String]
   mut stands_order : Array[String]
-  mut user_cache : Map[String, String]
+  mut user_cache : Map[String, (String, String)]
+  mut user_cache_order : Array[String]
   mut channel_cache : Map[String, String]
+  mut channel_cache_order : Array[String]
 }
 
 pub fn SlackConnector::new(
@@ -686,7 +689,9 @@ pub fn SlackConnector::new(
       stands_ts: Map::new(),
       stands_order: [],
       user_cache: Map::new(),
+      user_cache_order: [],
       channel_cache: Map::new(),
+      channel_cache_order: [],
     },
   )
 }
@@ -1716,7 +1721,7 @@ pub fn SlackConnector::update_stands_at(
         Some(prev_ts) => {
           self.stands_ts.remove(key)
           let resp = (transport.fetch)(
-            slack_api_request(self.base_url, self.bot_token, "chat.delete", [("channel", thread.channel), ("ts", prev_ts)]),
+            slack_api_request(self.base_url, self.bot_token, "chat.delete", [("channel", thread.channel), ("ts", prev_ts)], timeout_ms=5000L),
           )
           match parse_slack_api_response("chat.delete", resp) {
             SlackApiOutcome::Ok(_) => return Ok(())
@@ -1772,12 +1777,13 @@ pub fn SlackConnector::update_stands_at(
   }
 }
 
-/// Resolves a Slack user's display name via `users.info` with in-memory caching.
-pub fn SlackConnector::lookup_user_name(
+/// Resolves a Slack user's `(name, email)` via `users.info` with a bounded 500-entry FIFO cache
+/// and strict 5s timeout (P1-3, P1-5, P2).
+pub fn SlackConnector::lookup_person(
   self : SlackConnector,
   transport : ConnectTransport,
   user_id : String,
-) -> Result[Option[String], String] {
+) -> Result[Option[(String, String)], String] {
   if str_trim(user_id) == "" {
     return Ok(None)
   }
@@ -1785,25 +1791,40 @@ pub fn SlackConnector::lookup_user_name(
     Some(cached) => return Ok(Some(cached))
     None => ()
   }
-  let resp = (transport.fetch)(slack_api_request(self.base_url, self.bot_token, "users.info", [("user", user_id)]))
+  let resp = (transport.fetch)(slack_api_request(self.base_url, self.bot_token, "users.info", [("user", user_id)], timeout_ms=5000L))
   match parse_slack_api_response("users.info", resp) {
     SlackApiOutcome::Ok(j) => {
-      let name = match base_codec::json_get(j, "user") {
+      let mut name = ""
+      let mut email = ""
+      match base_codec::json_get(j, "user") {
         Some(u) => {
           let prof_name = match base_codec::json_get(u, "profile") {
             Some(p) => {
+              email = str_trim(json_str_field(p, "email"))
               let dn = str_trim(json_str_field(p, "display_name"))
               if dn != "" { dn } else { str_trim(json_str_field(p, "real_name")) }
             }
             None => ""
           }
-          if prof_name != "" { prof_name } else { str_trim(json_str_field(u, "name")) }
+          name = if prof_name != "" { prof_name } else { str_trim(json_str_field(u, "name")) }
         }
-        None => ""
+        None => ()
       }
       if name != "" {
-        self.user_cache.set(user_id, name)
-        Ok(Some(name))
+        if !self.user_cache.contains(user_id) {
+          self.user_cache_order.push(user_id)
+          if self.user_cache_order.length() > 500 {
+            let oldest = self.user_cache_order[0]
+            let rest : Array[String] = []
+            for i in 1..<self.user_cache_order.length() {
+              rest.push(self.user_cache_order[i])
+            }
+            self.user_cache_order = rest
+            self.user_cache.remove(oldest)
+          }
+        }
+        self.user_cache.set(user_id, (name, email))
+        Ok(Some((name, email)))
       } else {
         Ok(None)
       }
@@ -1813,7 +1834,21 @@ pub fn SlackConnector::lookup_user_name(
   }
 }
 
-/// Resolves a Slack channel's name via `conversations.info` with in-memory caching.
+/// Resolves a Slack user's display name via `lookup_person`.
+pub fn SlackConnector::lookup_user_name(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  user_id : String,
+) -> Result[Option[String], String] {
+  match self.lookup_person(transport, user_id) {
+    Ok(Some((name, _))) => Ok(Some(name))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Resolves a Slack channel's name via `conversations.info` with a bounded 500-entry FIFO cache
+/// and strict 5s timeout.
 pub fn SlackConnector::lookup_channel_name(
   self : SlackConnector,
   transport : ConnectTransport,
@@ -1826,7 +1861,7 @@ pub fn SlackConnector::lookup_channel_name(
     Some(cached) => return Ok(Some(cached))
     None => ()
   }
-  let resp = (transport.fetch)(slack_api_request(self.base_url, self.bot_token, "conversations.info", [("channel", channel_id)]))
+  let resp = (transport.fetch)(slack_api_request(self.base_url, self.bot_token, "conversations.info", [("channel", channel_id)], timeout_ms=5000L))
   match parse_slack_api_response("conversations.info", resp) {
     SlackApiOutcome::Ok(j) => {
       let name = match base_codec::json_get(j, "channel") {
@@ -1834,6 +1869,18 @@ pub fn SlackConnector::lookup_channel_name(
         None => ""
       }
       if name != "" {
+        if !self.channel_cache.contains(channel_id) {
+          self.channel_cache_order.push(channel_id)
+          if self.channel_cache_order.length() > 500 {
+            let oldest = self.channel_cache_order[0]
+            let rest : Array[String] = []
+            for i in 1..<self.channel_cache_order.length() {
+              rest.push(self.channel_cache_order[i])
+            }
+            self.channel_cache_order = rest
+            self.channel_cache.remove(oldest)
+          }
+        }
         self.channel_cache.set(channel_id, name)
         Ok(Some(name))
       } else {

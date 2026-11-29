@@ -3142,7 +3142,15 @@ pub fn ConnectsOsRuntime::update_working(
   }
   let tr = self.bridge.transport(async_ws_writes=true)
   match entry {
-    ConnectorEntry::Feishu(f) => f.update_status_card(tr, thread, message_ts, status, page_url, now_ms)
+    ConnectorEntry::Feishu(f) => {
+      let extra_idle = [
+        station_ops::tr(station_ops::Lang::En, "station.status.thinking"),
+        station_ops::tr(station_ops::Lang::Zh, "station.status.thinking"),
+        station_ops::tr(station_ops::Lang::En, "station.status.readingChat"),
+        station_ops::tr(station_ops::Lang::Zh, "station.status.readingChat"),
+      ]
+      f.update_status_card(tr, thread, message_ts, status, page_url, now_ms, extra_idle=extra_idle)
+    }
     ConnectorEntry::Slack(_) => Ok(())
     _ => Ok(())
   }
@@ -3173,6 +3181,22 @@ pub fn ConnectsOsRuntime::update_stands_at(
   }
 }
 
+pub fn ConnectsOsRuntime::lookup_person(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  user_id : String,
+) -> Result[Option[(String, String)], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => s.lookup_person(self.bridge.transport(async_ws_writes=true), user_id)
+    Some(ConnectorEntry::Feishu(f)) => f.lookup_person(self.bridge.transport(async_ws_writes=true), user_id)
+    Some(_) => Err("person lookup not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
 pub fn ConnectsOsRuntime::lookup_user_name(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -3183,6 +3207,7 @@ pub fn ConnectsOsRuntime::lookup_user_name(
   }
   match self.connectors.get(connect_id) {
     Some(ConnectorEntry::Slack(s)) => s.lookup_user_name(self.bridge.transport(async_ws_writes=true), user_id)
+    Some(ConnectorEntry::Feishu(f)) => f.lookup_user_name(self.bridge.transport(async_ws_writes=true), user_id)
     Some(_) => Err("userName lookup not supported for connect " + connect_id)
     None => Err("unknown connect_id: " + connect_id)
   }
@@ -3211,6 +3236,54 @@ pub fn ConnectsOsRuntime::is_download_in_flight(
   self.download_flights.contains(connect_id + "\u{0000}" + file_id)
 }
 
+fn ConnectsOsRuntime::download_file_inner(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  entry : ConnectorEntry,
+  file : station_connects::InboundFile,
+) -> Result[Bytes, String] {
+  match entry {
+    ConnectorEntry::Comma(c) => {
+      let loc = match file.url {
+        Some(u) => match station_connects::comma_parse_file_url(u) {
+          Some(l) => l
+          None => return Err("no such file of the Task")
+        }
+        None => return Err("no such file of the Task")
+      }
+      if file.size < 0L {
+        return Err("invalid file size")
+      }
+      if file.size == 0L {
+        return Ok(Bytes::new(0))
+      }
+      let tr = self.bridge.transport(async_ws_writes=true)
+      let parts : Array[Bytes] = []
+      let mut have = 0L
+      while have < file.size {
+        let req_id = match c.send_file_chunk_req(tr, loc, have) {
+          Ok(rid) => rid
+          Err(e) => return Err(e)
+        }
+        let res = match self.comma_await_ask(connect_id, req_id, station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        let chunk = match station_connects::comma_parse_file_chunk_response(res, have, file.name, file.size) {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
+        parts.push(chunk)
+        have = have + chunk.length().to_int64()
+      }
+      Ok(conn_concat_bytes(parts))
+    }
+    ConnectorEntry::Slack(s) => s.download_file(self.bridge.transport_for_download(), file)
+    ConnectorEntry::Feishu(f) => f.download_file(self.bridge.transport_for_download(), file)
+    ConnectorEntry::Group(g) => g.download_file(self.bridge.transport_for_download(), file)
+  }
+}
+
 pub fn ConnectsOsRuntime::download_file(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -3233,47 +3306,8 @@ pub fn ConnectsOsRuntime::download_file(
   if file.id.length() > 0 {
     self.download_flights.set(flight_key, true)
   }
-  let bytes_res = match entry {
-    ConnectorEntry::Comma(c) => {
-      let loc = match file.url {
-        Some(u) => match station_connects::comma_parse_file_url(u) {
-          Some(l) => l
-          None => return Err("no such file of the Task")
-        }
-        None => return Err("no such file of the Task")
-      }
-      if file.size < 0L {
-        return Err("invalid file size")
-      }
-      if file.size == 0L {
-        Ok(Bytes::new(0))
-      } else {
-        let tr = self.bridge.transport(async_ws_writes=true)
-        let parts : Array[Bytes] = []
-        let mut have = 0L
-        while have < file.size {
-          let req_id = match c.send_file_chunk_req(tr, loc, have) {
-            Ok(rid) => rid
-            Err(e) => return Err(e)
-          }
-          let res = match self.comma_await_ask(connect_id, req_id, station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS) {
-            Ok(v) => v
-            Err(e) => return Err(e)
-          }
-          let chunk = match station_connects::comma_parse_file_chunk_response(res, have, file.name, file.size) {
-            Ok(b) => b
-            Err(e) => return Err(e)
-          }
-          parts.push(chunk)
-          have = have + chunk.length().to_int64()
-        }
-        Ok(conn_concat_bytes(parts))
-      }
-    }
-    ConnectorEntry::Slack(s) => s.download_file(self.bridge.transport_for_download(), file)
-    ConnectorEntry::Feishu(f) => f.download_file(self.bridge.transport_for_download(), file)
-    ConnectorEntry::Group(g) => g.download_file(self.bridge.transport_for_download(), file)
-  }
+  // P1-1: Single exit guarantees `download_flights` is ALWAYS released on Ok or any Err path.
+  let bytes_res = self.download_file_inner(connect_id, entry, file)
   if file.id.length() > 0 {
     self.download_flights.remove(flight_key)
   }

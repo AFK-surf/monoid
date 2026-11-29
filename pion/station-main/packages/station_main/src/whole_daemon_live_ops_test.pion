@@ -610,6 +610,7 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
       created_at_ms: 1000L,
       max_retry_ms: 15000L,
       on_ask_done: None,
+      use_v2_bytes: false,
     },
     OutboundTell::{
       ask_id: 2L,
@@ -623,6 +624,7 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
       created_at_ms: 1000L,
       max_retry_ms: TELL_RETRY_MAX_MS,
       on_ask_done: None,
+      use_v2_bytes: false,
     },
   ]
   let expired = expire_queued_outbound_tells(q, 16000L)

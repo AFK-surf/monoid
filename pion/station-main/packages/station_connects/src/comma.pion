@@ -2778,6 +2778,10 @@ pub struct CommaIndexSyncState {
   pub mut page_rows : Int
   pub mut last_held : Option[CommaIndexHeld]
   pub mut rate_limit_until_ms : Int64
+  pub mut dirty : Bool
+  pub mut row_hashes : Map[String, String]
+  pub mut row_revs : Map[String, Int64]
+  pub mut cached_rows : Array[CommaIndexRow]
 }
 
 pub fn CommaIndexSyncState::new(method : String, epoch : String, rev : Int64, pruned_floor : Int64 = 0L) -> CommaIndexSyncState {
@@ -2791,7 +2795,100 @@ pub fn CommaIndexSyncState::new(method : String, epoch : String, rev : Int64, pr
     page_rows: COMMA_INDEX_PAGE_ROWS,
     last_held: None,
     rate_limit_until_ms: 0L,
+    dirty: true,
+    row_hashes: Map::new(),
+    row_revs: Map::new(),
+    cached_rows: [],
   }
+}
+
+/// Applies a fresh snapshot of `raw_rows`, assigning strictly monotonic `rev` values whenever a
+/// row is added, modified (even when total row count is unchanged), or removed (tombstone).
+/// Stores the resulting rev-ordered rows in `self.cached_rows` and clears `self.dirty`.
+pub fn CommaIndexSyncState::apply_snapshot(
+  self : CommaIndexSyncState,
+  raw_rows : Array[CommaIndexRow],
+) -> Array[CommaIndexRow] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[CommaIndexRow] = []
+  for i in 0..<raw_rows.length() {
+    let r = raw_rows[i]
+    seen.set(r.key, true)
+    let changed = match self.row_hashes.get(r.key) {
+      Some(prev) => prev != r.json
+      None => true
+    }
+    let assigned_rev = if changed {
+      self.rev = self.rev + 1.to_int64()
+      self.row_hashes.set(r.key, r.json)
+      self.row_revs.set(r.key, self.rev)
+      self.rev
+    } else {
+      match self.row_revs.get(r.key) {
+        Some(rv) => rv
+        None => {
+          self.rev = self.rev + 1.to_int64()
+          self.row_revs.set(r.key, self.rev)
+          self.rev
+        }
+      }
+    }
+    out.push(
+      CommaIndexRow::{
+        source: r.source,
+        kind: r.kind,
+        key: r.key,
+        rev: assigned_rev,
+        removed: r.removed,
+        json: r.json,
+      },
+    )
+  }
+  // Emit tombstones for keys that disappeared from the window.
+  let prev_keys = self.row_hashes.keys()
+  for i in 0..<prev_keys.length() {
+    let k = prev_keys[i]
+    if !seen.contains(k) {
+      self.row_hashes.remove(k)
+      self.row_revs.remove(k)
+      self.rev = self.rev + 1.to_int64()
+      out.push(
+        CommaIndexRow::{
+          source: COMMA_SOURCE,
+          kind: if self.method == "stats.index" { "usage" } else { "task" },
+          key: k,
+          rev: self.rev,
+          removed: true,
+          json: "null",
+        },
+      )
+    }
+  }
+  // Insertion-sort by ascending `rev` so incremental paging is strictly monotonic.
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && out[j - 1].rev > cur.rev {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = cur
+  }
+  self.cached_rows = out
+  self.dirty = false
+  out
+}
+
+pub fn CommaIndexSyncState::mark_dirty(self : CommaIndexSyncState) -> Unit {
+  self.dirty = true
+}
+
+pub fn CommaIndexSyncState::is_rate_limit_ready(self : CommaIndexSyncState, now_ms : Int64) -> Bool {
+  self.rate_limit_until_ms > 0.to_int64() && now_ms >= self.rate_limit_until_ms
+}
+
+pub fn CommaIndexSyncState::clear_rate_limit(self : CommaIndexSyncState) -> Unit {
+  self.rate_limit_until_ms = 0.to_int64()
 }
 
 pub fn CommaIndexSyncState::on_error(self : CommaIndexSyncState, err : String, now_ms : Int64) -> CommaIndexSyncAction {

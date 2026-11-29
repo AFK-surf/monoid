@@ -347,12 +347,14 @@ pub struct OutboundTell {
   pub created_at_ms : Int64
   pub max_retry_ms : Int64
   pub on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit]
+  pub use_v2_bytes : Bool
 }
 
 pub struct ActiveOutbound {
   pub id : Int64
   pub ask_id : Int64
   pub peer : String
+  pub pool_key : String
   pub ws : Option[String]
   pub method : String
   pub ref_id : String
@@ -361,6 +363,7 @@ pub struct ActiveOutbound {
   pub created_at_ms : Int64
   pub started_at_ms : Int64
   pub max_retry_ms : Int64
+  pub use_v2_bytes : Bool
   pub mut alpn : String
   pub mut conn_id : Option[Int64]
   pub mut stream_id : Option[Int64]
@@ -369,6 +372,37 @@ pub struct ActiveOutbound {
   pub mut sent : Bool
   pub mut cancelled : Bool
   pub on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit]
+}
+
+/// Selects the wire ALPN for an outbound peer RPC (`stillfail/station/2` when `use_v2_bytes` is true).
+pub fn select_outbound_alpn(use_v2_bytes : Bool) -> String {
+  if use_v2_bytes { station_mesh::PEER_BYTES_ALPN } else { station_mesh::PEER_ALPN }
+}
+
+/// Encodes an outbound peer RPC wire frame: `{"workspace":ws,"request":req}\n` (or with `"bytes":true`
+/// plus raw trailing bytes for v2 binary uploads such as `connect.call upload`).
+pub fn encode_v2_peer_request_frame(
+  ws : String,
+  request : base_codec::Json,
+  body : Option[Bytes],
+) -> Bytes {
+  match body {
+    Some(b) => {
+      let env = base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("request", request),
+        ("bytes", base_codec::json_bool(true)),
+      ])
+      concat_bytes_local((base_codec::json_stringify(env) + "\n").to_bytes(), b)
+    }
+    None => {
+      let env = base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("request", request),
+      ])
+      (base_codec::json_stringify(env) + "\n").to_bytes()
+    }
+  }
 }
 
 /// Remove queued outbound peer tells whose finite `max_retry_ms` deadline has elapsed
@@ -473,6 +507,7 @@ pub fn enqueue_outbound_tell(
               created_at_ms: existing.created_at_ms,
               max_retry_ms: existing.max_retry_ms,
               on_ask_done: None,
+              use_v2_bytes: entry.use_v2_bytes,
             }
             return true
           }
@@ -1337,6 +1372,7 @@ pub struct DaemonCtx {
   enqueue_tell_fn : (String, String, base_codec::Json) -> Unit
   ask_peer_rpc_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
   ask_peer_rpc_v2_bytes_fn : (String, String, base_codec::Json, PeerBytesSource, (Int, Int64) -> Int64, Int64, (Result[base_codec::Json, String]) -> Unit) -> Int64
+  ask_peer_rpc_v2_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
   ask_peer_rpc_with_bytes_fn : (String, String, base_codec::Json, Bytes, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
   cancel_peer_rpc_fn : (Int64) -> Bool
   reply_peer_rpc_fn : (Int64, Bytes, Option[DaemonFileStreamPlan], Bool, Bool) -> Unit
@@ -1618,7 +1654,21 @@ pub fn DaemonCtx::ask_peer_rpc_v2_bytes(
   (self.ask_peer_rpc_v2_bytes_fn)(peer, ws, request, source, pace_wait_fn, timeout_ms, on_done)
 }
 
-/// Send an outbound peer RPC (`ask`) with trailing binary bytes (`bytes: true` v2 framing).
+/// Send an outbound peer RPC (`ask`) over `PEER_BYTES_ALPN` (`stillfail/station/2`) expecting a v2 bytes reply
+/// (such as `outflow.read`).
+pub fn DaemonCtx::ask_peer_rpc_v2(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+  timeout_ms : Int64 = 0L,
+) -> Int64 {
+  (self.ask_peer_rpc_v2_fn)(peer, ws, request, on_done, timeout_ms)
+}
+
+/// Send an outbound peer RPC (`ask`) over `PEER_BYTES_ALPN` (`stillfail/station/2`) with trailing binary bytes
+/// (`bytes: true` v2 framing, e.g. `connect.call upload`).
 pub fn DaemonCtx::ask_peer_rpc_with_bytes(
   self : DaemonCtx,
   peer : String,
@@ -2368,6 +2418,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit],
     max_retry_ms : Int64,
     body_bytes : Option[Bytes],
+    use_v2_bytes : Bool,
   ) -> Int64 {
     if peer.length() == 0 || peer == station_key.id {
       match on_ask_done {
@@ -2384,23 +2435,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       Some(base_codec::Json::Str(s)) => s
       _ => ""
     }
-    let payload = match body_bytes {
-      Some(b) => {
-        let env = base_codec::json_obj([
-          ("workspace", base_codec::json_str(ws)),
-          ("request", request),
-          ("bytes", base_codec::json_bool(true)),
-        ])
-        concat_bytes_local((base_codec::json_stringify(env) + "\n").to_bytes(), b)
-      }
-      None => {
-        let env = base_codec::json_obj([
-          ("workspace", base_codec::json_str(ws)),
-          ("request", request),
-        ])
-        (base_codec::json_stringify(env) + "\n").to_bytes()
-      }
-    }
+    let payload = encode_v2_peer_request_frame(ws, request, body_bytes)
     let now_t = host_shim::now_ms()
     let eff_max = if max_retry_ms > 0L { max_retry_ms } else { TELL_RETRY_MAX_MS }
     let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
@@ -2425,6 +2460,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         created_at_ms: now_t,
         max_retry_ms: eff_max,
         on_ask_done: on_ask_done,
+        use_v2_bytes: use_v2_bytes || body_bytes is Some(_),
       },
     )
     if !enqueued {
@@ -2438,7 +2474,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   }
 
   let enqueue_tell = fn(peer : String, ws : String, request : base_codec::Json) -> Unit {
-    let _ = enqueue_outbound_inner(peer, ws, request, None, 0L, None)
+    let _ = enqueue_outbound_inner(peer, ws, request, None, 0L, None, false)
   }
 
   let ask_peer_rpc = fn(
@@ -2463,7 +2499,17 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     } else {
       on_done
     }
-    enqueue_outbound_inner(peer, ws, request, Some(wrapped), timeout_ms, None)
+    enqueue_outbound_inner(peer, ws, request, Some(wrapped), timeout_ms, None, false)
+  }
+
+  let ask_peer_rpc_v2 = fn(
+    peer : String,
+    ws : String,
+    request : base_codec::Json,
+    on_done : (Result[base_codec::Json, String]) -> Unit,
+    timeout_ms : Int64,
+  ) -> Int64 {
+    enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, None, true)
   }
 
   let ask_peer_rpc_with_bytes = fn(
@@ -2474,7 +2520,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     on_done : (Result[base_codec::Json, String]) -> Unit,
     timeout_ms : Int64,
   ) -> Int64 {
-    enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, Some(body))
+    enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, Some(body), true)
   }
 
   let cancel_peer_rpc = fn(ask_id : Int64) -> Bool {
@@ -2505,7 +2551,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
             ob.cancelled = true
             found = true
             if ob.conn_id is None {
-              match peer_out_pool.leave_dial(ob.peer, oid) {
+              match peer_out_pool.leave_dial(ob.pool_key, oid) {
                 Some(target) => cancel_dial_target(target)
                 None => ()
               }
@@ -3070,6 +3116,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         created_at_ms: ob.created_at_ms,
         max_retry_ms: eff_max,
         on_ask_done: ob.on_ask_done,
+        use_v2_bytes: ob.use_v2_bytes,
       },
     )
     if !enqueued {
@@ -3681,6 +3728,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     enqueue_tell_fn: enqueue_tell,
     ask_peer_rpc_fn: ask_peer_rpc,
     ask_peer_rpc_v2_bytes_fn: ask_peer_rpc_v2_bytes_impl,
+    ask_peer_rpc_v2_fn: ask_peer_rpc_v2,
     ask_peer_rpc_with_bytes_fn: ask_peer_rpc_with_bytes,
     cancel_peer_rpc_fn: cancel_peer_rpc,
     reply_peer_rpc_fn: write_peer_reply_to_stream,
@@ -4560,10 +4608,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
           let tell = due[qi]
           next_outbound_id = next_outbound_id + 1L
           let oid = next_outbound_id
+          let out_alpn = select_outbound_alpn(tell.use_v2_bytes)
+          let pool_key = if tell.use_v2_bytes { tell.peer + "|v2" } else { tell.peer }
           let ob = ActiveOutbound::{
             id: oid,
             ask_id: tell.ask_id,
             peer: tell.peer,
+            pool_key: pool_key,
             ws: tell.ws,
             method: tell.method,
             ref_id: tell.ref_id,
@@ -4572,7 +4623,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
             created_at_ms: tell.created_at_ms,
             started_at_ms: now,
             max_retry_ms: tell.max_retry_ms,
-            alpn: station_mesh::PEER_ALPN,
+            use_v2_bytes: tell.use_v2_bytes,
+            alpn: out_alpn,
             conn_id: None,
             stream_id: None,
             sock_id: None,
@@ -4582,7 +4634,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
             on_ask_done: tell.on_ask_done,
           }
           active_outbounds.set(oid, ob)
-          match peer_out_pool.dispatch_outbound(tell.peer, oid, is_front_out, now) {
+          match peer_out_pool.dispatch_outbound(pool_key, oid, is_front_out, now) {
             OutboundDispatchAction::ReuseConn(pooled) => {
               ob.conn_id = Some(pooled.conn_id)
               ob.alpn = pooled.alpn
@@ -4609,7 +4661,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                     mesh_door::direct_iroh_connect(
                       ep,
                       tell.peer,
-                      station_mesh::PEER_ALPN,
+                      out_alpn,
                       [],
                       dial_addr.relays,
                       ips=ips,
@@ -4621,7 +4673,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                 None => {
                   let req_id = front_send_ask(
                     "connect",
-                    build_front_connect_args(tell.peer, dial_addr.relays, dial_addr.disabled_relays, ips),
+                    build_front_connect_args_with_alpn(tell.peer, dial_addr.relays, dial_addr.disabled_relays, ips, out_alpn, []),
                     "out_connect",
                     dial_id,
                   )
@@ -4754,7 +4806,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                 match classify_outbound_timeout(ob.conn_id, ob.stream_id, slot_expired) {
                   OutboundTimeoutAction::LeaveDial => {
                     // Still waiting on a single-flight dial: leave it and cancel handshake if last waiter.
-                    match peer_out_pool.leave_dial(ob.peer, oid) {
+                    match peer_out_pool.leave_dial(ob.pool_key, oid) {
                       Some(target) => cancel_dial_target(target)
                       None => ()
                     }
@@ -4764,14 +4816,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                     // `openBi` never returned within slot timeout (MAX_STREAMS starvation): evict & close pooled conn.
                     if mesh_ep_id is Some(_) {
                       active_outbounds.remove(oid)
-                      evict_and_close_pooled_conn(ob.peer, cid, false, "openBi timeout")
+                      evict_and_close_pooled_conn(ob.pool_key, cid, false, "openBi timeout")
                     } else if front_ctrl_id is Some(_) {
                       match ob.sock_id {
                         Some(sid) => front_streams.remove(sid)
                         None => ()
                       }
                       front_close_cancelled_outbound(oid, ob, ob.stream_id, ob.sock_id)
-                      evict_and_close_pooled_conn(ob.peer, cid, true, "openBi timeout")
+                      evict_and_close_pooled_conn(ob.pool_key, cid, true, "openBi timeout")
                     } else {
                       active_outbounds.remove(oid)
                     }
@@ -5707,7 +5759,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                 }
                               } else {
                                 match ob.conn_id {
-                                  Some(cid) => evict_and_close_pooled_conn(ob.peer, cid, false, "openBi failed")
+                                  Some(cid) => evict_and_close_pooled_conn(ob.pool_key, cid, false, "openBi failed")
                                   None => ()
                                 }
                                 active_outbounds.remove(oid)
@@ -5716,7 +5768,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                             }
                             _ => {
                               match ob.conn_id {
-                                Some(cid) => evict_and_close_pooled_conn(ob.peer, cid, false, "openBi failed")
+                                Some(cid) => evict_and_close_pooled_conn(ob.pool_key, cid, false, "openBi failed")
                                 None => ()
                               }
                               active_outbounds.remove(oid)
@@ -5767,7 +5819,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                             }
                             Err(_) => {
                               match ob.conn_id {
-                                Some(cid) => evict_and_close_pooled_conn(ob.peer, cid, false, "write failed")
+                                Some(cid) => evict_and_close_pooled_conn(ob.pool_key, cid, false, "write failed")
                                 None => ()
                               }
                               active_outbounds.remove(oid)
@@ -5800,7 +5852,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                             }
                             Err(_) => {
                               match ob.conn_id {
-                                Some(cid) => evict_and_close_pooled_conn(ob.peer, cid, false, "finish failed")
+                                Some(cid) => evict_and_close_pooled_conn(ob.pool_key, cid, false, "finish failed")
                                 None => ()
                               }
                               active_outbounds.remove(oid)
@@ -5827,7 +5879,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                           match builders_core::decode_shell_done(d) {
                             Ok((_, Some(reply_b))) => {
                               if reply_b.length() > 0 {
-                                if ob.reply_buf.length() + reply_b.length() <= mesh_wire::MAX_PEER_MESSAGE {
+                                let max_reply = if ob.use_v2_bytes { 8 * 1024 * 1024 } else { mesh_wire::MAX_PEER_MESSAGE }
+                                if ob.reply_buf.length() + reply_b.length() <= max_reply {
                                   ob.reply_buf = concat_bytes_local(ob.reply_buf, reply_b)
                                 }
                                 match ob.stream_id {
@@ -5863,9 +5916,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                             match ob.conn_id {
                               Some(cid) => {
                                 if read_err {
-                                  evict_and_close_pooled_conn(ob.peer, cid, false, "read error")
+                                  evict_and_close_pooled_conn(ob.pool_key, cid, false, "read error")
                                 } else {
-                                  peer_out_pool.touch_conn(ob.peer, cid, host_shim::now_ms())
+                                  peer_out_pool.touch_conn(ob.pool_key, cid, host_shim::now_ms())
                                 }
                               }
                               None => ()
@@ -6384,7 +6437,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                           }
                                         } else {
                                           match ob.conn_id {
-                                            Some(fconn) => evict_and_close_pooled_conn(ob.peer, fconn, true, "openBi failed")
+                                            Some(fconn) => evict_and_close_pooled_conn(ob.pool_key, fconn, true, "openBi failed")
                                             None => ()
                                           }
                                           active_outbounds.remove(oid)
@@ -6577,7 +6630,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                     match active_outbounds.get(oid) {
                                       Some(ob) => {
                                         match ob.conn_id {
-                                          Some(fconn) => evict_and_close_pooled_conn(ob.peer, fconn, true, "openBi failed")
+                                          Some(fconn) => evict_and_close_pooled_conn(ob.pool_key, fconn, true, "openBi failed")
                                           None => ()
                                         }
                                         active_outbounds.remove(oid)
@@ -7011,9 +7064,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                           match ob.conn_id {
                                             Some(fconn) => {
                                               if stream_failed {
-                                                evict_and_close_pooled_conn(ob.peer, fconn, true, "stream failed")
+                                                evict_and_close_pooled_conn(ob.pool_key, fconn, true, "stream failed")
                                               } else {
-                                                peer_out_pool.touch_conn(ob.peer, fconn, host_shim::now_ms())
+                                                peer_out_pool.touch_conn(ob.pool_key, fconn, host_shim::now_ms())
                                               }
                                             }
                                             None => ()
@@ -7244,7 +7297,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                 None => ()
                               }
                               match ob.conn_id {
-                                Some(fconn) => evict_and_close_pooled_conn(ob.peer, fconn, true, "write error")
+                                Some(fconn) => evict_and_close_pooled_conn(ob.pool_key, fconn, true, "write error")
                                 None => ()
                               }
                               requeue_outbound(ob)

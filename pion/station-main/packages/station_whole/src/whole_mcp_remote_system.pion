@@ -175,10 +175,11 @@ pub struct DeferredMcpCapture {
   pub mut cur_conn_id : Int
   pub mut cur_rpc_id : Option[base_codec::Json]
   pub mut pending : Option[DeferredMcpIntent]
+  pub mut custom_deferred : Bool
 }
 
 pub fn DeferredMcpCapture::new() -> DeferredMcpCapture {
-  DeferredMcpCapture::{ cur_conn_id: -1, cur_rpc_id: None, pending: None }
+  DeferredMcpCapture::{ cur_conn_id: -1, cur_rpc_id: None, pending: None, custom_deferred: false }
 }
 
 pub fn DeferredMcpCapture::reset_for_request(
@@ -189,6 +190,17 @@ pub fn DeferredMcpCapture::reset_for_request(
   self.cur_conn_id = conn_id
   self.cur_rpc_id = rpc_id
   self.pending = None
+  self.custom_deferred = false
+}
+
+pub fn DeferredMcpCapture::mark_custom_deferred(self : DeferredMcpCapture) -> Unit {
+  self.custom_deferred = true
+}
+
+pub fn DeferredMcpCapture::take_custom_deferred(self : DeferredMcpCapture) -> Bool {
+  let out = self.custom_deferred
+  self.custom_deferred = false
+  out
 }
 
 pub fn DeferredMcpCapture::take_pending(self : DeferredMcpCapture) -> Option[DeferredMcpIntent] {

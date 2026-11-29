@@ -101,11 +101,40 @@ pub fn build_comma_capabilities_for_core(
 }
 
 /// Dynamically derives `task_models` from real configured `profiles` in `config.json`
-/// (1:1 with TS `modelsFor`: never advertises uninstalled/unconfigured runtimes).
-pub fn build_comma_task_models_from_config(cfg_raw : base_codec::Json) -> Array[(String, Array[String])] {
+/// (1:1 with TS `hub.modelsFor`: filters `enabled == false`, `withheld == true`, and `allowedIn`
+/// excluding `"comma"`, placing `preferred_runtime` first when present).
+pub fn build_comma_task_models_from_config(
+  cfg_raw : base_codec::Json,
+  preferred_runtime : String = "",
+) -> Array[(String, Array[String])] {
   let by_rt : Map[String, Array[String]] = Map::new()
   let rt_order : Array[String] = []
   let add_profile = fn(p : base_codec::Json) -> Unit {
+    match base_codec::json_get(p, "enabled") {
+      Some(base_codec::Json::Bool(false)) => return
+      _ => ()
+    }
+    match base_codec::json_get(p, "withheld") {
+      Some(base_codec::Json::Bool(true)) => return
+      _ => ()
+    }
+    match base_codec::json_get(p, "allowedIn") {
+      Some(base_codec::Json::Arr(allowed)) => {
+        if allowed.length() > 0 {
+          let mut ok_comma = false
+          for ai in 0..<allowed.length() {
+            match allowed[ai] {
+              base_codec::Json::Str(s) => if s == "comma" || s == "*" { ok_comma = true; break }
+              _ => ()
+            }
+          }
+          if !ok_comma {
+            return
+          }
+        }
+      }
+      _ => ()
+    }
     let rt = wc_str_field(p, "runtime").trim()
     if rt.length() == 0 {
       return
@@ -148,8 +177,18 @@ pub fn build_comma_task_models_from_config(cfg_raw : base_codec::Json) -> Array[
     _ => ()
   }
   let out : Array[(String, Array[String])] = []
+  let pref = preferred_runtime.trim()
+  if pref.length() > 0 {
+    match by_rt.get(pref) {
+      Some(ms) => out.push((pref, ms))
+      None => ()
+    }
+  }
   for i in 0..<rt_order.length() {
     let rt = rt_order[i]
+    if rt == pref {
+      continue
+    }
     match by_rt.get(rt) {
       Some(ms) => out.push((rt, ms))
       None => ()

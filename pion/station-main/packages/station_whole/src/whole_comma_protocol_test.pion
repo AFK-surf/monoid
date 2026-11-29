@@ -105,3 +105,48 @@ test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes & m
     panic("read_only_handover must clear when set_read_only_handover(false)")
   }
 }
+
+test "Wave B3b R3: download_flights always released on Comma error & task_models filters enabled/withheld/allowedIn" {
+  // P1-1: Comma download failure MUST release download_flights so retry is never stuck
+  let mem = station_ops::MemFs::new()
+  let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  rt.register_comma("cm-1", "https://comma.example.com", "tok_12345678", "box", "inst-1")
+  let bad_file = station_connects::InboundFile::{
+    id: "f-err-1",
+    name: "a.bin",
+    size: 128L,
+    url: Some("https://invalid.not-comma/file"),
+    thumb_url: None,
+    width: None,
+    height: None,
+  }
+  match rt.download_file("cm-1", bad_file) {
+    Err(e) => if !e.contains("no such file of the Task") { panic("unexpected err: " + e) }
+    Ok(_) => panic("invalid comma file url must fail")
+  }
+  if rt.is_download_in_flight("cm-1", "f-err-1") {
+    panic("download_flights leaked after early Err return")
+  }
+  // Second attempt must run again (not fail with 'download already in flight')
+  match rt.download_file("cm-1", bad_file) {
+    Err(e) => if e.contains("already in flight") { panic("retry was blocked by leaked download_flights") }
+    Ok(_) => panic("invalid comma file url must still fail")
+  }
+
+  // P2-6: build_comma_task_models_from_config filters enabled/withheld/allowedIn & prioritizes preferred_runtime
+  let cfg_j = match base_codec::json_parse("{\"profiles\":[{\"runtime\":\"claude\",\"model\":\"m-ok\",\"enabled\":true},{\"runtime\":\"claude\",\"model\":\"m-off\",\"enabled\":false},{\"runtime\":\"claude\",\"model\":\"m-held\",\"withheld\":true},{\"runtime\":\"gemini\",\"model\":\"g-slack\",\"allowedIn\":[\"slack\"]},{\"runtime\":\"codex\",\"model\":\"gpt-5\",\"allowedIn\":[\"comma\"]}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  let models = build_comma_task_models_from_config(cfg_j, preferred_runtime="codex")
+  if models.length() != 2 {
+    panic("expected 2 runtimes (codex, claude), got " + models.length().to_string())
+  }
+  let (first_rt, _) = models[0]
+  let (second_rt, second_ms) = models[1]
+  if first_rt != "codex" || second_rt != "claude" || second_ms.length() != 1 || second_ms[0] != "m-ok" {
+    panic("unexpected filtered/ordered task_models")
+  }
+}
