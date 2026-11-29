@@ -17,6 +17,7 @@
 
 import "base_codec"
 import "builders_core"
+import "front_wire"
 import "host_shim"
 import "http1"
 import "mesh_door"
@@ -38,15 +39,15 @@ pub let MUX_TAG_DOOR : Int64 = 1L
 pub let MUX_TAG_MESH : Int64 = 2L
 pub let MUX_TAG_ROLE : Int64 = 3L
 
-// Fixed `station_sys` event IDs owned by `daemon_core` / `whole_daemon`.
+// Fixed `station_sys` event IDs owned by `daemon_core` / `whole_daemon` (via `EventDomain`).
 /// `station_pool`'s doorbells (`POOL_EVENT_BASE`..`POOL_EVENT_END`): `[20<<32, 21<<32)`, apart from every other range.
-pub let POOL_EVENTS_FROM : Int64 = 85899345920L
-pub let POOL_EVENTS_TO : Int64 = 90194313216L
-pub let EV_CTRL : Int64 = 10L
-pub let EV_SIG : Int64 = 11L
-pub let EV_RUN_WATCH : Int64 = 12L
-pub let EV_CONFIG_WATCH : Int64 = 13L
-pub let EV_MESH_WATCH : Int64 = 14L
+pub let POOL_EVENTS_FROM : Int64 = event_domain_base(EventDomain::Pool)
+pub let POOL_EVENTS_TO : Int64 = event_domain_end(EventDomain::Pool)
+pub let EV_CTRL : Int64 = must_encode_event_id(EventDomain::CoreControl, CORE_EV_CTRL_LOCAL)
+pub let EV_SIG : Int64 = must_encode_event_id(EventDomain::CoreControl, CORE_EV_SIG_LOCAL)
+pub let EV_RUN_WATCH : Int64 = must_encode_event_id(EventDomain::CoreControl, CORE_EV_RUN_WATCH_LOCAL)
+pub let EV_CONFIG_WATCH : Int64 = must_encode_event_id(EventDomain::CoreControl, CORE_EV_CONFIG_WATCH_LOCAL)
+pub let EV_MESH_WATCH : Int64 = must_encode_event_id(EventDomain::CoreControl, CORE_EV_MESH_WATCH_LOCAL)
 
 // Mesh/iroh & front.sock `MuxToken::Tagged` kinds on `mux_mesh`.
 let MESH_TOK_BIND : Int = 4001
@@ -118,6 +119,184 @@ pub let FILE_STREAM_CHUNK_BYTES : Int64 = 262144L
 pub let FRONT_FRAME_END : Int64 = 4294967294L // 0xFFFFFFFE
 pub let FRONT_FRAME_FAILED : Int64 = 4294967293L // 0xFFFFFFFD
 pub let FRONT_FRAME_MOST : Int = 65536
+
+// ── Strongly-typed `front.sock` control client over `front_wire::FrontAsk` ──
+//
+// Isolates connection-level `FrontAsk::ConnClose` (`"conn.close"`, requiring `conn`) from
+// client-level `FrontAsk::ShutdownClient` (`"close"`, taking no arguments) at compile time.
+
+pub struct TypedFrontClient {
+  mut next_id : Int64
+  mut pending : Map[Int64, String]
+  mut gone : Option[String]
+}
+
+pub fn TypedFrontClient::new() -> TypedFrontClient {
+  TypedFrontClient::{ next_id: 0L, pending: Map::new(), gone: None }
+}
+
+pub fn TypedFrontClient::is_gone(self : TypedFrontClient) -> Bool {
+  match self.gone {
+    Some(_) => true
+    None => false
+  }
+}
+
+pub fn TypedFrontClient::pending_count(self : TypedFrontClient) -> Int {
+  self.pending.length()
+}
+
+/// Encode a strongly-typed `front_wire::FrontAsk` as an NDJSON line and register its request id.
+pub fn TypedFrontClient::build_ask(
+  self : TypedFrontClient,
+  ask : front_wire::FrontAsk,
+) -> Result[(Int64, Bytes), String] {
+  match self.gone {
+    Some(reason) => return Err(reason)
+    None => ()
+  }
+  self.next_id = self.next_id + 1L
+  let id = self.next_id
+  self.pending.set(id, front_wire::op_name(ask))
+  let line = front_wire::encode_ask_line(base_codec::json_int64(id), ask) + "\n"
+  Ok((id, line.to_bytes()))
+}
+
+/// Parse one NDJSON reply line from `front.sock` and retire its pending request id.
+/// Enforces the `mesh_door::MAX_MESH_SCOPES` upper bound on `meshScopes` events.
+pub fn TypedFrontClient::on_line(self : TypedFrontClient, line : String) -> mesh_door::FrontReply {
+  let obj = match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return mesh_door::FrontReply::Ignored
+  }
+  match base_codec::json_get(obj, "event") {
+    Some(base_codec::Json::Str("meshScopes")) => {
+      match base_codec::json_get(obj, "scopes") {
+        Some(base_codec::Json::Arr(items)) => {
+          if items.length() <= mesh_door::MAX_MESH_SCOPES {
+            return mesh_door::FrontReply::MeshScopesEvent(base_codec::json_arr(items))
+          }
+          return mesh_door::FrontReply::Ignored
+        }
+        _ => return mesh_door::FrontReply::Ignored
+      }
+    }
+    _ => ()
+  }
+  let id : Int64 = match base_codec::json_get(obj, "id") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => return mesh_door::FrontReply::Ignored
+  }
+  if !self.pending.contains(id) {
+    return mesh_door::FrontReply::Ignored
+  }
+  self.pending.remove(id)
+  match base_codec::json_get(obj, "error") {
+    Some(base_codec::Json::Str(msg)) => mesh_door::FrontReply::Err(id, msg)
+    _ => {
+      let ok_val = match base_codec::json_get(obj, "ok") {
+        Some(v) => v
+        None => base_codec::json_null()
+      }
+      mesh_door::FrontReply::Ok(id, ok_val)
+    }
+  }
+}
+
+/// Mark the front control link closed and return all abandoned request IDs.
+pub fn TypedFrontClient::close(self : TypedFrontClient, reason : String) -> Array[Int64] {
+  self.gone = Some(reason)
+  let abandoned : Array[Int64] = []
+  let keys = self.pending.keys()
+  for i in 0..<keys.length() {
+    abandoned.push(keys[i])
+  }
+  self.pending = Map::new()
+  abandoned
+}
+
+pub fn build_front_insert_relay_ask(url : String) -> front_wire::FrontAsk {
+  front_wire::FrontAsk::InsertRelay(base_codec::json_obj([("url", base_codec::json_str(url))]))
+}
+
+pub fn build_front_remove_relay_ask(url : String) -> front_wire::FrontAsk {
+  front_wire::FrontAsk::RemoveRelay(base_codec::json_obj([("url", base_codec::json_str(url))]))
+}
+
+pub fn build_front_keep_ask(urls : Array[String]) -> front_wire::FrontAsk {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<urls.length() {
+    arr.push(base_codec::json_str(urls[i]))
+  }
+  front_wire::FrontAsk::Keep(base_codec::json_obj([("urls", base_codec::json_arr(arr))]))
+}
+
+pub fn build_front_connect_ask(
+  peer : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  ips : Array[String],
+  alpn : String,
+  additional : Array[String] = [],
+) -> front_wire::FrontAsk {
+  let relays_j : Array[base_codec::Json] = []
+  for i in 0..<relays.length() {
+    relays_j.push(base_codec::json_str(relays[i]))
+  }
+  let ips_j : Array[base_codec::Json] = []
+  for i in 0..<ips.length() {
+    ips_j.push(base_codec::json_str(ips[i]))
+  }
+  let addr_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(peer)),
+    ("relays", base_codec::json_arr(relays_j)),
+    ("ips", base_codec::json_arr(ips_j)),
+  ]
+  if disabled_relays.length() > 0 {
+    let dis_j : Array[base_codec::Json] = []
+    for i in 0..<disabled_relays.length() {
+      dis_j.push(base_codec::json_str(disabled_relays[i]))
+    }
+    addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
+  }
+  let add_arr : Array[base_codec::Json] = []
+  for i in 0..<additional.length() {
+    add_arr.push(base_codec::json_str(base_codec::hex_encode(additional[i].to_bytes())))
+  }
+  front_wire::connect_ask(
+    base_codec::json_obj(addr_fields),
+    base_codec::hex_encode(alpn.to_bytes()),
+    additional=Some(base_codec::json_arr(add_arr)),
+  )
+}
+
+pub fn build_front_rescue_connect_ask(
+  rescue_node_id : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+) -> front_wire::FrontAsk {
+  let relays_j : Array[base_codec::Json] = []
+  for i in 0..<relays.length() {
+    relays_j.push(base_codec::json_str(relays[i]))
+  }
+  let addr_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(rescue_node_id)),
+    ("relays", base_codec::json_arr(relays_j)),
+    ("ips", base_codec::json_arr([])),
+  ]
+  if disabled_relays.length() > 0 {
+    let dis_j : Array[base_codec::Json] = []
+    for i in 0..<disabled_relays.length() {
+      dis_j.push(base_codec::json_str(disabled_relays[i]))
+    }
+    addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
+  }
+  front_wire::connect_ask(
+    base_codec::json_obj(addr_fields),
+    station_cloud::RESCUE_ALPN_HEX,
+    additional=Some(base_codec::json_arr([])),
+  )
+}
 
 pub fn encode_mux_id(id : Int64, tag : Int64) -> Int64 {
   id * 4L + tag
@@ -2314,7 +2493,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let mut front_stream_srv_id : Option[Int64] = None
   let mut front_ctrl_id : Option[Int64] = None
   let mut front_ctrl_rx = Bytes::new(0)
-  let mut front_ctrl = mesh_door::FrontControlClient::new()
+  let mut front_ctrl = TypedFrontClient::new()
   let front_ask_kind : Map[Int64, String] = Map::new()
   let front_ask_oid : Map[Int64, Int64] = Map::new()
   let front_conns : Map[Int64, ActivePeerConn] = Map::new()
@@ -2338,10 +2517,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let mux_mesh = make_tagged_mux_on(hub_transport, MUX_TAG_MESH, slot_mesh)
   let mux_role = make_tagged_mux_on(hub_transport, MUX_TAG_ROLE, slot_role)
 
-  let front_send_ask = fn(op : String, args : Array[(String, base_codec::Json)], kind : String, oid : Int64) -> Int64 {
+  let front_send_ask = fn(ask : front_wire::FrontAsk, kind : String, oid : Int64) -> Int64 {
     match front_ctrl_id {
       Some(cid) => {
-        match front_ctrl.build_ask(op, args) {
+        match front_ctrl.build_ask(ask) {
           Ok((req_id, line_bytes)) => {
             front_ask_kind.set(req_id, kind)
             if oid > 0L {
@@ -2365,16 +2544,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let evict_and_close_pooled_conn = fn(peer : String, conn_id : Int64, is_front : Bool, reason : String) -> Unit {
     if peer_out_pool.evict_conn(peer, conn_id) {
       if is_front {
-        let _ = front_send_ask(
-          "conn.close",
-          [
-            ("conn", base_codec::json_int64(conn_id)),
-            ("code", base_codec::json_int(0)),
-            ("reason", base_codec::json_str(reason)),
-          ],
-          "out_close",
-          0L,
-        )
+        let _ = front_send_ask(front_wire::conn_close_int(conn_id, 0, reason), "out_close", 0L)
       } else {
         call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, conn_id, mesh_door::direct_conn_close(conn_id, 0, reason))
       }
@@ -2384,7 +2554,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let cancel_dial_target = fn(target : DialCancelTarget) -> Unit {
     match target {
       DialCancelTarget::FrontGiveUp(req_id) => {
-        let _ = front_send_ask("giveUp", [("of", base_codec::json_int64(req_id))], "out_giveup", 0L)
+        let _ = front_send_ask(front_wire::give_up_ask(base_codec::json_int64(req_id)), "out_giveup", 0L)
       }
       DialCancelTarget::DirectCancel(call_id) => {
         let _ = mux_mesh.cancel(call_id)
@@ -2436,22 +2606,12 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       None => {
         if front_ctrl_id is Some(_) && mesh_bound {
           for i in 0..<to_insert.length() {
-            let _ = front_send_ask(
-              "insertRelay",
-              [("args", base_codec::json_obj([("url", base_codec::json_str(to_insert[i]))]))],
-              "relay_sync",
-              0L,
-            )
+            let _ = front_send_ask(build_front_insert_relay_ask(to_insert[i]), "relay_sync", 0L)
           }
           for i in 0..<to_remove.length() {
-            let _ = front_send_ask(
-              "removeRelay",
-              [("args", base_codec::json_obj([("url", base_codec::json_str(to_remove[i]))]))],
-              "relay_sync",
-              0L,
-            )
+            let _ = front_send_ask(build_front_remove_relay_ask(to_remove[i]), "relay_sync", 0L)
           }
-          let _ = front_send_ask("keep", build_front_keep_args(next), "keep", 0L)
+          let _ = front_send_ask(build_front_keep_ask(next), "keep", 0L)
         }
       }
     }
@@ -2638,7 +2798,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let apply_rescue_dial_cleanup = fn(cl : RescueDialCleanup) -> Unit {
     if cl.is_front {
       if cl.front_connect_req_id > 0L {
-        let _ = front_send_ask("giveUp", [("of", base_codec::json_int64(cl.front_connect_req_id))], "rescue_giveup", 0L)
+        let _ = front_send_ask(front_wire::give_up_ask(base_codec::json_int64(cl.front_connect_req_id)), "rescue_giveup", 0L)
       }
       match cl.sock_id {
         Some(s) => {
@@ -2662,16 +2822,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
       match cl.conn_id {
         Some(fconn) => {
-          let _ = front_send_ask(
-            "conn.close",
-            [
-              ("conn", base_codec::json_int64(fconn)),
-              ("code", base_codec::json_int(0)),
-              ("reason", base_codec::json_str("rescue done")),
-            ],
-            "rescue_close",
-            0L,
-          )
+          let _ = front_send_ask(front_wire::conn_close_int(fconn, 0, "rescue done"), "rescue_close", 0L)
         }
         None => ()
       }
@@ -2777,8 +2928,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
       None => {
         let req_id = front_send_ask(
-          "connect",
-          build_front_rescue_connect_args(rescue_node_id, relays, disabled_relays),
+          build_front_rescue_connect_ask(rescue_node_id, relays, disabled_relays),
           "rescue_connect",
           d.id,
         )
@@ -2845,16 +2995,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
       match u.conn_id {
         Some(cid) => {
-          let _ = front_send_ask(
-            "conn.close",
-            [
-              ("conn", base_codec::json_int64(cid)),
-              ("code", base_codec::json_int(0)),
-              ("reason", base_codec::json_str("v2 bytes done")),
-            ],
-            "v2b_close",
-            0L,
-          )
+          let _ = front_send_ask(front_wire::conn_close_int(cid, 0, "v2 bytes done"), "v2b_close", 0L)
           u.conn_id = None
         }
         None => ()
@@ -3079,8 +3220,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
       None => {
         let req_id = front_send_ask(
-          "connect",
-          build_front_connect_args_with_alpn(peer, dial_addr.relays, dial_addr.disabled_relays, ips, station_mesh::PEER_BYTES_ALPN),
+          build_front_connect_ask(peer, dial_addr.relays, dial_addr.disabled_relays, ips, station_mesh::PEER_BYTES_ALPN),
           "v2b_connect",
           uid,
         )
@@ -3868,30 +4008,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
           None => ()
         }
         front_conns.remove(conn_id)
-        match front_ctrl_id {
-          Some(cid) => {
-            match front_ctrl.build_ask(
-              "conn.close",
-              [
-                ("conn", base_codec::json_int64(conn_id)),
-                ("code", base_codec::json_int(code)),
-                ("reason", base_codec::json_str(reason)),
-              ],
-            ) {
-              Ok((req_id, line_bytes)) => {
-                front_ask_kind.set(req_id, "out_close")
-                let _ = mux_mesh.call_async_raw(
-                  builders_core::MuxToken::Tagged(0, FRONT_TOK_CTRL_WRITE, req_id),
-                  "tcp.write",
-                  base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(cid))])),
-                  Some(line_bytes),
-                )
-              }
-              Err(_) => ()
-            }
-          }
-          None => ()
-        }
+        let _ = front_send_ask(front_wire::conn_close_int(conn_id, code, reason), "out_close", 0L)
       } else {
         match active_conns.get(conn_id) {
           Some(ac) => {
@@ -4583,7 +4700,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       None => ()
     }
     let _ = front_ctrl.close("front disconnected")
-    front_ctrl = mesh_door::FrontControlClient::new()
+    front_ctrl = TypedFrontClient::new()
     front_ctrl_rx = Bytes::new(0)
     mesh_bound = false
     mesh_binding = false
@@ -4821,7 +4938,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
               ob.conn_id = Some(pooled.conn_id)
               ob.alpn = pooled.alpn
               if is_front_out {
-                let _ = front_send_ask("openBi", [("conn", base_codec::json_int64(pooled.conn_id))], "out_open", oid)
+                let _ = front_send_ask(front_wire::open_bi_ask(base_codec::json_int64(pooled.conn_id)), "out_open", oid)
               } else {
                 call_envelope(mux_mesh, 0, MESH_TOK_OUT_OPEN_BI, oid, mesh_door::direct_conn_open_bi(pooled.conn_id))
               }
@@ -4854,8 +4971,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                 }
                 None => {
                   let req_id = front_send_ask(
-                    "connect",
-                    build_front_connect_args_with_alpn(tell.peer, dial_addr.relays, dial_addr.disabled_relays, ips, out_alpn, []),
+                    build_front_connect_ask(tell.peer, dial_addr.relays, dial_addr.disabled_relays, ips, out_alpn, []),
                     "out_connect",
                     dial_id,
                   )
@@ -5078,16 +5194,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         for ici in 0..<idle_conns.length() {
           let ic = idle_conns[ici]
           if ic.is_front {
-            let _ = front_send_ask(
-              "conn.close",
-              [
-                ("conn", base_codec::json_int64(ic.conn_id)),
-                ("code", base_codec::json_int(0)),
-                ("reason", base_codec::json_str("idle")),
-              ],
-              "out_close",
-              0L,
-            )
+            let _ = front_send_ask(front_wire::conn_close_int(ic.conn_id, 0, "idle"), "out_close", 0L)
           } else {
             call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, ic.conn_id, mesh_door::direct_conn_close(ic.conn_id, 0, "idle"))
           }
@@ -5150,12 +5257,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                 }
                 front_streams.remove(fsid)
                 if fs.conn_id >= 0L && front_ctrl_id is Some(_) {
-                  let _ = front_send_ask(
-                    "conn.close",
-                    [("conn", base_codec::json_int64(fs.conn_id)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("stream timeout"))],
-                    "out_close",
-                    0L,
-                  )
+                  let _ = front_send_ask(front_wire::conn_close_int(fs.conn_id, 0, "stream timeout"), "out_close", 0L)
                 }
                 let _ = mux_mesh.call_async_raw(
                   builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, fsid),
@@ -5262,85 +5364,96 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       // Unified single-owner `EdgeMuxHub` event pump (sole `host_shim::wait` owner).
       // Drain all deferred `HostEvent::Sys` events each turn so `ShellMux` never swallows PTY/proc/control events.
       let dispatch_sys_event = fn(ev_id : Int64, payload : Bytes) -> Bool {
-        if ev_id >= POOL_EVENTS_FROM && ev_id < POOL_EVENTS_TO {
-          (hooks.on_pool_event)(ev_id)
-          return true
-        }
-        match station_sys::decode_sys_event(payload) {
-          Some(sev) => {
-            if ev_id == EV_CTRL || ev_id == EV_SIG {
-              control.feed_sys_event(sev)
-            } else if ev_id == EV_RUN_WATCH {
-              answer_daemon_heap()
-            } else if ev_id == EV_MESH_WATCH {
-              let reload_kind = match sev {
-                station_sys::SysEvent::FsChange(kind, name) => classify_mesh_watch_file(kind, name)
-                _ => MeshWatchReload::Ignore
-              }
-              match reload_kind {
-                MeshWatchReload::Ignore => ()
-                _ => {
-                  let w_ms = host_shim::wall_ms()
-                  let w_s = w_ms / 1000L
-                  let now_m = host_shim::now_ms()
-                  let prev_id = cloud_connection_identity(cloud.state)
-                  let cloud_changed = match reload_kind {
-                    MeshWatchReload::CloudOnly => cloud.reload_state_if_changed()
-                    MeshWatchReload::Both => cloud.reload_state_if_changed()
-                    _ => false
+        match decode_event_id(ev_id) {
+          Ok((EventDomain::Pool, _)) => {
+            (hooks.on_pool_event)(ev_id)
+            return true
+          }
+          Ok((EventDomain::CoreControl, local_id)) => {
+            match station_sys::decode_sys_event(payload) {
+              Some(sev) => {
+                if local_id == CORE_EV_CTRL_LOCAL || local_id == CORE_EV_SIG_LOCAL {
+                  control.feed_sys_event(sev)
+                } else if local_id == CORE_EV_RUN_WATCH_LOCAL {
+                  answer_daemon_heap()
+                } else if local_id == CORE_EV_MESH_WATCH_LOCAL {
+                  let reload_kind = match sev {
+                    station_sys::SysEvent::FsChange(kind, name) => classify_mesh_watch_file(kind, name)
+                    _ => MeshWatchReload::Ignore
                   }
-                  let lock_changed = match reload_kind {
-                    MeshWatchReload::LockOnly => cloud.reload_lock_if_changed(w_s.to_double())
-                    MeshWatchReload::Both => cloud.reload_lock_if_changed(w_s.to_double())
-                    _ => false
-                  }
-                  if cloud_changed || lock_changed {
-                    let next_id = cloud_connection_identity(cloud.state)
-                    let (next_origin, _, _, next_removed) = next_id
-                    if cloud.peers_current {
-                      peer_ips = extract_peer_ips(cloud, w_s.to_double())
-                    }
-                    sync_mesh_relays()
-                    if next_removed {
-                      match ws_guard.invalidate() {
-                        Some(wid) => {
-                          let _ = ws_client.close_async(wid)
-                        }
-                        None => ()
+                  match reload_kind {
+                    MeshWatchReload::Ignore => ()
+                    _ => {
+                      let w_ms = host_shim::wall_ms()
+                      let w_s = w_ms / 1000L
+                      let now_m = host_shim::now_ms()
+                      let prev_id = cloud_connection_identity(cloud.state)
+                      let cloud_changed = match reload_kind {
+                        MeshWatchReload::CloudOnly => cloud.reload_state_if_changed()
+                        MeshWatchReload::Both => cloud.reload_state_if_changed()
+                        _ => false
                       }
-                      lapse_due_ms = 0L
-                      presence.mark_removed(w_s)
-                      write_presence_status_if_changed()
-                      write_health_if_allowed()
-                      sync_rescue_trust_now()
-                    } else {
-                      schedule_rescue_trust_sync()
-                      if cloud_changed && next_id != prev_id {
-                        match ws_guard.invalidate() {
-                          Some(wid) => {
-                            let _ = ws_client.close_async(wid)
-                            let _ = presence.on_close(None, "cloud.json reloaded", w_s, now_m)
-                            write_presence_status_if_changed()
+                      let lock_changed = match reload_kind {
+                        MeshWatchReload::LockOnly => cloud.reload_lock_if_changed(w_s.to_double())
+                        MeshWatchReload::Both => cloud.reload_lock_if_changed(w_s.to_double())
+                        _ => false
+                      }
+                      if cloud_changed || lock_changed {
+                        let next_id = cloud_connection_identity(cloud.state)
+                        let (next_origin, _, _, next_removed) = next_id
+                        if cloud.peers_current {
+                          peer_ips = extract_peer_ips(cloud, w_s.to_double())
+                        }
+                        sync_mesh_relays()
+                        if next_removed {
+                          match ws_guard.invalidate() {
+                            Some(wid) => {
+                              let _ = ws_client.close_async(wid)
+                            }
+                            None => ()
                           }
-                          None => ()
+                          lapse_due_ms = 0L
+                          presence.mark_removed(w_s)
+                          write_presence_status_if_changed()
+                          write_health_if_allowed()
+                          sync_rescue_trust_now()
+                        } else {
+                          schedule_rescue_trust_sync()
+                          if cloud_changed && next_id != prev_id {
+                            match ws_guard.invalidate() {
+                              Some(wid) => {
+                                let _ = ws_client.close_async(wid)
+                                let _ = presence.on_close(None, "cloud.json reloaded", w_s, now_m)
+                                write_presence_status_if_changed()
+                              }
+                              None => ()
+                            }
+                            if next_origin.length() > 0 {
+                              next_ws_connect_ms = now_m
+                            }
+                            write_health_if_allowed()
+                          }
                         }
-                        if next_origin.length() > 0 {
-                          next_ws_connect_ms = now_m
-                        }
-                        write_health_if_allowed()
+                        (hooks.on_cloud_changed)(ctx, w_s, w_ms, ws_guard.handle is Some(_))
                       }
                     }
-                    (hooks.on_cloud_changed)(ctx, w_s, w_ms, ws_guard.handle is Some(_))
                   }
+                } else {
+                  (hooks.on_sys_event)(ctx, ev_id, sev)
                 }
               }
-            } else {
-              (hooks.on_sys_event)(ctx, ev_id, sev)
+              None => ()
             }
+            return true
           }
-          None => ()
+          _ => {
+            match station_sys::decode_sys_event(payload) {
+              Some(sev) => (hooks.on_sys_event)(ctx, ev_id, sev)
+              None => ()
+            }
+            return true
+          }
         }
-        true
       }
       let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
       let mut next_ev = (hub_transport.wait)(0L)
@@ -6236,12 +6349,11 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                               None => ()
                             }
                             let _ = front_send_ask(
-                              "bind",
-                              [
-                                ("streams", base_codec::json_str(front_streams_path)),
-                                ("key", base_codec::json_str(base_codec::hex_encode(station_key.seed))),
-                                ("options", base_codec::json_obj(opt_fields)),
-                              ],
+                              front_wire::bind_ask(
+                                front_streams_path,
+                                base_codec::hex_encode(station_key.seed),
+                                base_codec::json_obj(opt_fields),
+                              ),
                               "bind",
                               0L,
                             )
@@ -6298,8 +6410,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                     log("mesh listening " + hooks.role_name + "=" + station_key.id + " sockets=" + sockets_str + " via=front")
                                     let keep_relays = current_bind_relays()
                                     bound_relays = keep_relays
-                                    let _ = front_send_ask("keep", build_front_keep_args(keep_relays), "keep", 0L)
-                                    let _ = front_send_ask("accept", [], "accept", 0L)
+                                    let _ = front_send_ask(build_front_keep_ask(keep_relays), "keep", 0L)
+                                    let _ = front_send_ask(front_wire::accept_ask(), "accept", 0L)
                                   } else if k == "accept" {
                                     let is_end = match base_codec::json_get(ok_val, "en" + "d") {
                                       Some(base_codec::Json::Bool(true)) => true
@@ -6307,7 +6419,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                     }
                                     if !is_end {
                                       if !stopping {
-                                        let _ = front_send_ask("accept", [], "accept", 0L)
+                                        let _ = front_send_ask(front_wire::accept_ask(), "accept", 0L)
                                       }
                                       let fconn = match base_codec::json_get(ok_val, "conn") {
                                         Some(base_codec::Json::Num(n, _)) => n.to_int64()
@@ -6346,12 +6458,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                         match close_reason_opt {
                                           Some((close_code, close_why)) => {
                                             let _ = front_send_ask(
-                                              "conn.close",
-                                              [
-                                                ("conn", base_codec::json_int64(fconn)),
-                                                ("code", base_codec::json_int(close_code)),
-                                                ("reason", base_codec::json_str(close_why)),
-                                              ],
+                                              front_wire::conn_close_int(fconn, close_code, close_why),
                                               "out_close",
                                               0L,
                                             )
@@ -6376,7 +6483,11 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                             if alpn == station_mesh::ALPN {
                                               (hooks.on_admin_conn_open)(ctx, fconn, remote_id, true)
                                             }
-                                            let _ = front_send_ask("conn.closed", [("conn", base_codec::json_int64(fconn))], "conn_closed", fconn)
+                                            let _ = front_send_ask(
+                                              front_wire::conn_closed_ask(base_codec::json_int64(fconn)),
+                                              "conn_closed",
+                                              fconn,
+                                            )
                                             // Flush any streams that arrived on `streams.sock` BEFORE this `accept` reply.
                                             match pending_front_by_conn.get(fconn) {
                                               Some(sids) => {
@@ -6560,12 +6671,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       ) {
                                         DialSuccessOutcome::CloseTooLate => {
                                           let _ = front_send_ask(
-                                            "conn.close",
-                                            [
-                                              ("conn", base_codec::json_int64(fconn)),
-                                              ("code", base_codec::json_int(0)),
-                                              ("reason", base_codec::json_str("too late")),
-                                            ],
+                                            front_wire::conn_close_int(fconn, 0, "too late"),
                                             "out_close",
                                             0L,
                                           )
@@ -6574,19 +6680,18 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                           match evicted_opt {
                                             Some(old_fconn) => {
                                               let _ = front_send_ask(
-                                                "conn.close",
-                                                [
-                                                  ("conn", base_codec::json_int64(old_fconn)),
-                                                  ("code", base_codec::json_int(0)),
-                                                  ("reason", base_codec::json_str("replaced")),
-                                                ],
+                                                front_wire::conn_close_int(old_fconn, 0, "replaced"),
                                                 "out_close",
                                                 0L,
                                               )
                                             }
                                             None => ()
                                           }
-                                          let _ = front_send_ask("conn.closed", [("conn", base_codec::json_int64(fconn))], "out_pool_closed", fconn)
+                                          let _ = front_send_ask(
+                                            front_wire::conn_closed_ask(base_codec::json_int64(fconn)),
+                                            "out_pool_closed",
+                                            fconn,
+                                          )
                                           for wi in 0..<waiters.length() {
                                             let woid = waiters[wi]
                                             match active_outbounds.get(woid) {
@@ -6595,8 +6700,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                                   ob.conn_id = Some(fconn)
                                                   ob.alpn = pooled.alpn
                                                   let _ = front_send_ask(
-                                                    "openBi",
-                                                    [("conn", base_codec::json_int64(fconn))],
+                                                    front_wire::open_bi_ask(base_codec::json_int64(fconn)),
                                                     "out_open",
                                                     woid,
                                                   )
@@ -6668,7 +6772,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       Some(u) => {
                                         if fconn >= 0L {
                                           u.conn_id = Some(fconn)
-                                          let _ = front_send_ask("openBi", [("conn", base_codec::json_int64(fconn))], "v2b_open", oid)
+                                          let _ = front_send_ask(front_wire::open_bi_ask(base_codec::json_int64(fconn)), "v2b_open", oid)
                                         } else {
                                           finish_v2_bytes_err(oid, "v2 bytes connect returned invalid connection")
                                         }
@@ -6676,12 +6780,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       None => {
                                         if fconn >= 0L {
                                           let _ = front_send_ask(
-                                            "conn.close",
-                                            [
-                                              ("conn", base_codec::json_int64(fconn)),
-                                              ("code", base_codec::json_int(0)),
-                                              ("reason", base_codec::json_str("v2 bytes abandoned")),
-                                            ],
+                                            front_wire::conn_close_int(fconn, 0, "v2 bytes abandoned"),
                                             "v2b_close",
                                             0L,
                                           )
@@ -6726,8 +6825,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                         if fconn >= 0L {
                                           rd.conn_id = Some(fconn)
                                           let _ = front_send_ask(
-                                            "openBi",
-                                            [("conn", base_codec::json_int64(fconn))],
+                                            front_wire::open_bi_ask(base_codec::json_int64(fconn)),
                                             "rescue_open",
                                             oid,
                                           )
@@ -6738,12 +6836,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       None => {
                                         if fconn >= 0L {
                                           let _ = front_send_ask(
-                                            "conn.close",
-                                            [
-                                              ("conn", base_codec::json_int64(fconn)),
-                                              ("code", base_codec::json_int(0)),
-                                              ("reason", base_codec::json_str("too late")),
-                                            ],
+                                            front_wire::conn_close_int(fconn, 0, "too late"),
                                             "rescue_close",
                                             0L,
                                           )
@@ -8135,16 +8228,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   for i in 0..<shutdown_pooled_conns.length() {
     let pc = shutdown_pooled_conns[i]
     if pc.is_front {
-      let _ = front_send_ask(
-        "conn.close",
-        [
-          ("conn", base_codec::json_int64(pc.conn_id)),
-          ("code", base_codec::json_int(0)),
-          ("reason", base_codec::json_str("station stopping")),
-        ],
-        "out_close",
-        0L,
-      )
+      let _ = front_send_ask(front_wire::conn_close_int(pc.conn_id, 0, "station stopping"), "out_close", 0L)
     } else {
       call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, pc.conn_id, mesh_door::direct_conn_close(pc.conn_id, 0, "station stopping"))
     }
@@ -8186,7 +8270,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   }
   match front_ctrl_id {
     Some(cid) => {
-      let _ = front_send_ask("close", [], "close", 0L)
+      let _ = front_send_ask(front_wire::shutdown_client(), "close", 0L)
       let _ = mux_mesh.call_async_raw(
         builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, cid),
         "tcp.close",

@@ -539,6 +539,35 @@ pub let AGY_TOOL_BUDGET : Int = 22000
 pub let AGY_TOOL_CEILING : Int = 31000
 pub let AGY_REPO_RULES_TOOLS : String = "run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir"
 pub let AGY_HOOK_SECONDS : Int = 10
+pub let AGY_LENT_RENEW_MS : Int64 = 2400000L
+pub let AGY_LENT_LEAST_MS : Int64 = 600000L
+pub let AGY_LENT_EXPIRE_MARGIN_MS : Int64 = 300000L
+pub let AGY_LENT_MIN_RUN_MS : Int64 = 300000L
+
+/// Construct the explicit `CredentialLease` for an Antigravity CLI session:
+/// borrowed sign-ins are `ProcessBound` (`hot_reloadable == false`), own/API credentials are `External`.
+pub fn agy_credential_lease(
+  profile_id : String,
+  sign_in_until_ms : Option[Int64],
+  sign_in_opened_at_ms : Option[Int64],
+) -> CredentialLease {
+  match sign_in_until_ms {
+    Some(_) => process_bound_credential_lease(profile_id, sign_in_until_ms, sign_in_opened_at_ms)
+    None => external_credential_lease(profile_id)
+  }
+}
+
+pub fn agy_lease_outlived(lease : CredentialLease, now_ms : Int64) -> Bool {
+  credential_lease_needs_eviction(lease, now_ms, AGY_LENT_RENEW_MS)
+}
+
+pub fn agy_lease_sign_in_expired(lease : CredentialLease, now_ms : Int64) -> Bool {
+  credential_lease_expired(lease, now_ms, AGY_LENT_EXPIRE_MARGIN_MS)
+}
+
+pub fn agy_lease_lent_expired(lease : CredentialLease, now_ms : Int64) -> Bool {
+  credential_lease_lent_expired(lease, now_ms, AGY_LENT_EXPIRE_MARGIN_MS, AGY_LENT_MIN_RUN_MS)
+}
 
 pub fn agy_scrubbed() -> Array[String] {
   [
@@ -1826,6 +1855,85 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     silent_subagents_enabled: false,
     pty_mode: false,
   })
+}
+
+/// Explicit capability table across all 10 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
+/// Note: `opening_meta` denotes runtime protocol `_meta` sent on session open/load (`agy` `_meta.antigravity.systemPrompt.append`,
+/// `grok` `_meta.rules`); `pi`'s `DriverLaunchSpec.opening_meta_json` carries host-side session file paths only, so `pi.opening_meta` is `false`.
+/// Wired into Pion runtime sessions in W2-B1 / W3-A.
+pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
+  match runtime {
+    RuntimeKind::Claude => DriverCapabilities::{
+      outlived: true,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Codex => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Dsh => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: false,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Grok => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: true,
+      notice_failure: false,
+    }
+    RuntimeKind::Cursor => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Devin => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Hermes => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: false,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Agy => DriverCapabilities::{
+      outlived: true,
+      sign_in_expired: true,
+      set_model: true,
+      opening_meta: true,
+      notice_failure: true,
+    }
+    RuntimeKind::Pi => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: false,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Copilot => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+  }
 }
 
 /// Unified dispatcher across all 10 concrete runtime kinds (+ shared ACP layer).
