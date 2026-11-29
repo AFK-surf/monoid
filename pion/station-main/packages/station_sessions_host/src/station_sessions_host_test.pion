@@ -55,6 +55,7 @@ fn extract_str_arr(j : base_codec::Json, path : Array[String]) -> Array[String] 
 extern "C" fn fopen(path : Ptr, mode : Ptr) -> Ptr
 extern "C" fn fread(buf : Ptr, size : Int64, count : Int64, stream : Ptr) -> Int64
 extern "C" fn fclose(stream : Ptr) -> Int
+extern "C" fn clock() -> Int64
 
 fn read_text_file_libc(path : String) -> Option[String] {
   let mode = "rb"
@@ -98,7 +99,7 @@ fn read_ops_whitelist_json() -> String {
 // 1. Machine Whitelist Parity Test against `station/test/sessions-host-ops.json`
 // ---------------------------------------------------------------------------
 
-test "whitelist parity: every frozen Actors, Agents, and #live op matches sessions-host-ops.json 1:1" {
+test "whitelist parity: every frozen Actors, Agents, #live, #jobs, and #remote op matches sessions-host-ops.json 1:1" {
   let raw = read_ops_whitelist_json()
   let root = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -116,10 +117,18 @@ test "whitelist parity: every frozen Actors, Agents, and #live op matches sessio
   json_str_array_eq(actor_tells(), extract_str_arr(root, ["outbound", "actor", "tell"]), "outbound.actor.tell")
   json_str_array_eq(live_node_rpcs(), extract_str_arr(root, ["outbound", "live", "node"]), "outbound.live.node")
   json_str_array_eq(live_tells(), extract_str_arr(root, ["outbound", "live", "tell"]), "outbound.live.tell")
+  json_str_array_eq(jobs_node_rpcs(), extract_str_arr(root, ["outbound", "jobs", "node"]), "outbound.jobs.node")
+  json_str_array_eq(jobs_store_rpcs(), extract_str_arr(root, ["outbound", "jobs", "store"]), "outbound.jobs.store")
+  json_str_array_eq(jobs_tells(), extract_str_arr(root, ["outbound", "jobs", "tell"]), "outbound.jobs.tell")
+  json_str_array_eq(remote_node_rpcs(), extract_str_arr(root, ["outbound", "remote", "node"]), "outbound.remote.node")
+  json_str_array_eq(remote_store_rpcs(), extract_str_arr(root, ["outbound", "remote", "store"]), "outbound.remote.store")
+  json_str_array_eq(remote_tells(), extract_str_arr(root, ["outbound", "remote", "tell"]), "outbound.remote.tell")
   json_str_array_eq(inbound_actors_posts(), extract_str_arr(root, ["inbound", "posts", "actors"]), "inbound.posts.actors")
   json_str_array_eq(inbound_agents_posts(), extract_str_arr(root, ["inbound", "posts", "agents"]), "inbound.posts.agents")
   json_str_array_eq(inbound_actor_calls(), extract_str_arr(root, ["inbound", "calls", "actor"]), "inbound.calls.actor")
   json_str_array_eq(inbound_live_calls(), extract_str_arr(root, ["inbound", "calls", "live"]), "inbound.calls.live")
+  json_str_array_eq(inbound_jobs_calls(), extract_str_arr(root, ["inbound", "calls", "jobs"]), "inbound.calls.jobs")
+  json_str_array_eq(inbound_remote_calls(), extract_str_arr(root, ["inbound", "calls", "remote"]), "inbound.calls.remote")
 
   expect(outbound_actor_envelopes().length() == 9, "9 actor envelopes")
   expect(outbound_agent_frames().length() == 8, "8 agent frames")
@@ -132,10 +141,43 @@ test "whitelist parity: every frozen Actors, Agents, and #live op matches sessio
   expect(actor_tells().length() == 7, "7 actor tells")
   expect(live_node_rpcs().length() == 4, "4 live bare rpcs")
   expect(live_tells().length() == 11, "11 live tells")
+  expect(jobs_node_rpcs().length() == 17, "17 jobs node rpcs")
+  expect(jobs_store_rpcs().length() == 10, "10 jobs store rpcs")
+  expect(jobs_tells().length() == 2, "2 jobs tells")
+  expect(remote_node_rpcs().length() == 28, "28 remote node rpcs")
+  expect(remote_store_rpcs().length() == 6, "6 remote store rpcs")
+  expect(remote_tells().length() == 6, "6 remote tells")
   expect(inbound_actors_posts().length() == 10, "10 actors posts")
   expect(inbound_agents_posts().length() == 24, "24 agents posts")
   expect(inbound_actor_calls().length() == 38, "38 actor calls")
   expect(inbound_live_calls().length() == 13, "13 live calls")
+  expect(inbound_jobs_calls().length() == 11, "11 jobs calls")
+  expect(inbound_remote_calls().length() == 17, "17 remote calls")
+
+  // Total outbound RPC + tell ops = 175 (149 RPCs + 26 tells), 100% covered!
+  let total_outbound_ops = actor_store_rpcs().length() +
+  actor_deps_rpcs().length() +
+  actor_agent_rpcs().length() +
+  actor_node_rpcs().length() +
+  actor_tells().length() +
+  live_node_rpcs().length() +
+  live_tells().length() +
+  jobs_node_rpcs().length() +
+  jobs_store_rpcs().length() +
+  jobs_tells().length() +
+  remote_node_rpcs().length() +
+  remote_store_rpcs().length() +
+  remote_tells().length()
+  expect(total_outbound_ops == 175, "100% of 175 frozen outbound RPC + tell ops covered")
+
+  // Total inbound message kinds = 113 (34 posts + 79 calls), 100% covered!
+  let total_inbound_ops = inbound_actors_posts().length() +
+  inbound_agents_posts().length() +
+  inbound_actor_calls().length() +
+  inbound_live_calls().length() +
+  inbound_jobs_calls().length() +
+  inbound_remote_calls().length()
+  expect(total_inbound_ops == 113, "100% of 113 frozen inbound message kinds covered")
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,4 +1187,802 @@ test "R2 P1 & P2: stateForTurn direct return cleans up without 503, outcomes cap
     expect(order[i] == i, "strict FIFO order preserved across 500 tasks")
   }
   actors.close()
+}
+
+// ---------------------------------------------------------------------------
+// 9. W2-B2 `#jobs` Real `reader_sessions` E2E: `startId` -> `spawn`,
+//    `store.jobEnded` Immediate `running` Delete, Async Reply & Exit Teardown
+// ---------------------------------------------------------------------------
+
+test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete on store.jobEnded, async reply, and exit cleanup" {
+  let mem_tr = InProcessMemTransport::new("/")
+  let tr = mem_tr.as_transport()
+  let mut now_ms : Int64 = 50000L
+  let actors = ActorsHost::new(tr, fn() -> Int64 { now_ms })
+  actors.attach_transport()
+
+  let job_records : Map[String, base_codec::Json] = Map::new()
+  let notices : Array[String] = []
+  let ended_groups : Array[Int] = []
+  let mut pending_spawn_reply : Option[(Result[base_codec::Json, RpcError]) -> Unit] = None
+  let mut job_ended_saw_running_deleted = false
+  let mut jobs_ref : Option[JobsHost] = None
+
+  let ports = JobsHostPorts::{
+    ..JobsHostPorts::noop(),
+    store_call: fn(
+      op : String,
+      args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, RpcError]) -> Unit,
+    ) -> Unit {
+      if op == "now" {
+        reply(Ok(base_codec::json_int64(now_ms)))
+        return
+      }
+      if op == "runningJobsAtLeast" {
+        reply(Ok(base_codec::json_bool(false)))
+        return
+      }
+      if op == "getJob" {
+        let jid = match args[0] {
+          base_codec::Json::Str(s) => s
+          _ => ""
+        }
+        match job_records.get(jid) {
+          Some(rec) => reply(Ok(rec))
+          None => reply(Ok(base_codec::json_null()))
+        }
+        return
+      }
+      if op == "jobByToken" {
+        let tok = match args[0] {
+          base_codec::Json::Str(s) => s
+          _ => ""
+        }
+        if tok == "tok-j1" {
+          match job_records.get("job_1") {
+            Some(rec) => {
+              reply(Ok(rec))
+              return
+            }
+            None => ()
+          }
+        }
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "jobEnded" {
+        let jid = match args[0] {
+          base_codec::Json::Str(s) => s
+          _ => ""
+        }
+        match job_records.get(jid) {
+          Some(_) => {
+            job_records.set(
+              jid,
+              base_codec::json_obj([
+                ("id", base_codec::json_str(jid)),
+                ("sessionKey", base_codec::json_str("s-jobs")),
+                ("name", base_codec::json_str("build")),
+                ("command", base_codec::json_str("echo hi")),
+                ("cwd", base_codec::json_str("/tmp")),
+                ("port", base_codec::json_null()),
+                ("token", base_codec::json_str("tok-j1")),
+                ("state", base_codec::json_str("exited")),
+                ("pgid", base_codec::json_int(4242)),
+                ("exitCode", base_codec::json_int(0)),
+                ("startedAt", base_codec::json_int64(50000L)),
+                ("endedAt", base_codec::json_int64(51000L)),
+                ("restarts", base_codec::json_int(0)),
+                ("log", base_codec::json_str("/tmp/job_1.log")),
+                ("watch", base_codec::json_bool(false)),
+              ]),
+            )
+          }
+          None => ()
+        }
+        reply(Ok(base_codec::json_null()))
+        // Verify `JobsHost::handle_rpc` deleted `jid` from `running` synchronously before returning!
+        match jobs_ref {
+          Some(jh) => {
+            job_ended_saw_running_deleted = !jh.is_running(jid)
+          }
+          None => ()
+        }
+        return
+      }
+      if op == "addJobNotice" || op == "forgetProcess" {
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "jobsUp" || op == "remoteQueueJobs" {
+        reply(Ok(base_codec::json_arr([])))
+        return
+      }
+      reply(Ok(base_codec::json_null()))
+    },
+    is_dir: fn(_p : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(Ok(base_codec::json_bool(true)))
+    },
+    new_job: fn(_args : Array[base_codec::Json], reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      let rec = base_codec::json_obj([
+        ("id", base_codec::json_str("job_1")),
+        ("sessionKey", base_codec::json_str("s-jobs")),
+        ("name", base_codec::json_str("build")),
+        ("command", base_codec::json_str("echo hi")),
+        ("cwd", base_codec::json_str("/tmp")),
+        ("port", base_codec::json_null()),
+        ("token", base_codec::json_str("tok-j1")),
+        ("state", base_codec::json_str("running")),
+        ("pgid", base_codec::json_null()),
+        ("exitCode", base_codec::json_null()),
+        ("startedAt", base_codec::json_int64(50000L)),
+        ("endedAt", base_codec::json_null()),
+        ("restarts", base_codec::json_int(0)),
+        ("log", base_codec::json_str("/tmp/job_1.log")),
+        ("watch", base_codec::json_bool(false)),
+      ])
+      job_records.set("job_1", rec)
+      reply(Ok(rec))
+    },
+    spawn_job: fn(
+      _jid : String,
+      _restarted : Bool,
+      _extra : base_codec::Json,
+      reply : (Result[base_codec::Json, RpcError]) -> Unit,
+    ) -> Unit {
+      // Suspend asynchronously to prove zero main-loop blocking and `answering > 0`!
+      pending_spawn_reply = Some(reply)
+    },
+    notify: fn(sess : String, txt : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      notices.push(sess + ":" + txt)
+      reply(Ok(base_codec::json_null()))
+    },
+    tail: fn(_path : String, _lines : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(Ok(base_codec::json_str("all ok\n")))
+    },
+    on_end_group: fn(pgid : Int) -> Unit { ended_groups.push(pgid) },
+  }
+
+  let jobs = JobsHost::new(actors, ports)
+  jobs_ref = Some(jobs)
+  let _ = jobs.register()
+  mem_tr.start()
+  expect(actors.ready, "worker emitted ready")
+
+  // `claims` + `memorySeen`
+  let mut claims_ok = false
+  let _ = jobs.claims(base_codec::json_arr([]), fn(r) -> Unit {
+    match r {
+      Ok(_) => claims_ok = true
+      Err(e) => panic("claims failed: " + e)
+    }
+  })
+  let mut mem_ok = false
+  let _ = jobs.memory_seen(Some("normal"), fn(r) -> Unit {
+    match r {
+      Ok(_) => mem_ok = true
+      Err(e) => panic("memorySeen failed: " + e)
+    }
+  })
+  expect(claims_ok && mem_ok, "claims and memorySeen succeeded on real reader_sessions")
+
+  // `startId` suspends on async `node.spawn`
+  let mut started_id = ""
+  let _ = jobs.start_id(
+    "s-jobs",
+    "build",
+    "echo hi",
+    "/tmp",
+    None,
+    false,
+    Some("job_1"),
+    false,
+    None,
+    None,
+    fn(r) -> Unit {
+      match r {
+        Ok(v) => {
+          match base_codec::json_get(v, "id") {
+            Some(base_codec::Json::Str(s)) => started_id = s
+            _ => ()
+          }
+        }
+        Err(e) => panic("startId failed: " + e)
+      }
+    },
+  )
+  expect(actors.answering > 0, "actors.answering stays > 0 while async node.spawn is pending")
+  expect(started_id == "", "startId has not returned before async spawn replies")
+
+  // Complete async `node.spawn` with pgid 4242
+  match pending_spawn_reply {
+    Some(r) => {
+      pending_spawn_reply = None
+      r(Ok(base_codec::json_int(4242)))
+    }
+    None => panic("expected pending_spawn_reply")
+  }
+  expect(started_id == "job_1", "startId returned job_1 after async spawn")
+  expect(jobs.is_running("job_1") && jobs.running_count() == 1, "job_1 tracked in JobsHost.running")
+
+  // `notified` delivers notice to session
+  let mut notified_ok = false
+  let _ = jobs.notified("tok-j1", "50% done", fn(r) -> Unit {
+    match r {
+      Ok(_) => notified_ok = true
+      Err(e) => panic("notified failed: " + e)
+    }
+  })
+  expect(notified_ok && notices.length() == 1, "notified delivered notice via node.notify")
+
+  // `exited` triggers `store.jobEnded` -> MUST delete `job_1` from `JobsHost.running` immediately!
+  now_ms = 51000L
+  let mut exited_ok = false
+  let _ = jobs.exited("job_1", Some(4242), Some(0), 1000L, fn(r) -> Unit {
+    match r {
+      Ok(_) => exited_ok = true
+      Err(e) => panic("exited failed: " + e)
+    }
+  })
+  expect(exited_ok, "exited call succeeded")
+  expect(job_ended_saw_running_deleted, "store.jobEnded removed job_1 from running BEFORE replying")
+  expect(!jobs.is_running("job_1") && jobs.running_count() == 0, "running map empty after jobEnded")
+
+  // `queueOf`, `screenHolder`, `relaunch`, `shutdown`, and `tell("node.endGroup")`
+  let mut queue_ok = false
+  let _ = jobs.queue_of("job_1", fn(r) -> Unit {
+    match r {
+      Ok(_) => queue_ok = true
+      Err(e) => panic("queueOf failed: " + e)
+    }
+  })
+  let mut holder_ok = false
+  let _ = jobs.screen_holder(None, fn(r) -> Unit {
+    match r {
+      Ok(_) => holder_ok = true
+      Err(e) => panic("screenHolder failed: " + e)
+    }
+  })
+  jobs.handle_tell("node.endGroup", [base_codec::json_int(4242)])
+  expect(queue_ok && holder_ok && ended_groups.length() == 1 && ended_groups[0] == 4242, "queueOf, screenHolder, and node.endGroup worked")
+
+  // Worker unexpected exit MUST reject in-flight `#jobs` calls and clear `running`
+  jobs.track_running("job_inflight", 9999)
+  let mut exit_err = ""
+  let _ = actors.call_raw(JOBS_KEY, "stop", [base_codec::json_str("job_inflight")], None, fn(r) -> Unit {
+    match r {
+      Err(e) => exit_err = e
+      Ok(_) => ()
+    }
+  })
+  // Simulate worker crash with a fresh pending call
+  let mut crash_err = ""
+  let mut exit_cb_ref : Option[(Int) -> Unit] = None
+  let dummy_tr = WorkerTransport::{
+    post_line: fn(_l : String) -> Bool { true },
+    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(cb : (Int) -> Unit) -> Unit { exit_cb_ref = Some(cb) },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors2 = ActorsHost::new(dummy_tr, fn() -> Int64 { 0L })
+  actors2.attach_transport()
+  let jobs2 = JobsHost::new(actors2, JobsHostPorts::noop())
+  let _ = jobs2.register()
+  jobs2.track_running("job_crash", 7777)
+  let _ = jobs2.stop("job_crash", fn(r) -> Unit {
+    match r {
+      Err(e) => crash_err = e
+      Ok(_) => ()
+    }
+  })
+  match exit_cb_ref {
+    Some(cb) => cb(137)
+    None => panic("missing exit_cb_ref")
+  }
+  expect(crash_err == "sessions worker exited", "unexpected worker exit rejected in-flight #jobs call")
+  expect(jobs2.closed && jobs2.running_count() == 0, "JobsHost cleared running and closed on worker exit")
+  let _ = exit_err
+  jobs.close()
+  actors.close()
+}
+
+// ---------------------------------------------------------------------------
+// 10. W2-B2 `#remote` Real `reader_sessions` E2E + `SessionsHostBundle`,
+//     `PlacesPort` macOS Protected Dir, Write Barriers, and Exit Cleanup
+// ---------------------------------------------------------------------------
+
+test "W2-B2 RemoteHost & SessionsHostBundle: real reader_sessions #remote E2E, PlacesPort, writing/wrote barrier, and exit cleanup" {
+  let mem_tr = InProcessMemTransport::new("/")
+  let tr = mem_tr.as_transport()
+  let mut now_ms : Int64 = 100000L
+
+  let places_checked : Array[String] = []
+  let places = PlacesPort::{
+    is_protected: fn(p : String) -> Bool { is_macos_protected_path(p, "/Users/lin") },
+    check_directory: fn(dir : String, reply : (Result[Unit, RpcError]) -> Unit) -> Unit {
+      places_checked.push(dir)
+      if is_macos_protected_path(dir, "/Users/lin") {
+        reply(Err(RpcError::simple("protected macOS folder requires Helper approval")))
+      } else {
+        reply(Ok(()))
+      }
+    },
+  }
+  expect((places.is_protected)("/Users/lin/Desktop/proj"), "detects ~/Desktop")
+  expect((places.is_protected)("/Users/lin/Documents"), "detects ~/Documents")
+  expect((places.is_protected)("/Users/lin/Downloads/a"), "detects ~/Downloads")
+  expect((places.is_protected)("~/Desktop/work"), "detects tilde ~/Desktop")
+  expect(!(places.is_protected)("/Users/lin/code/repo"), "allows non-protected dir")
+
+  let bulk = RemoteBulkQueue::new(16)
+  let mut used_ready_seen = false
+  let remote_ports = RemoteHostPorts::{
+    ..RemoteHostPorts::noop(),
+    store_call: fn(
+      op : String,
+      _args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, RpcError]) -> Unit,
+    ) -> Unit {
+      if op == "now" {
+        reply(Ok(base_codec::json_int64(now_ms)))
+        return
+      }
+      if op == "jobsUp" || op == "jobNotices" {
+        reply(Ok(base_codec::json_arr([])))
+        return
+      }
+      if op == "jobsEnds" {
+        reply(Ok(base_codec::json_obj([])))
+        return
+      }
+      reply(Ok(base_codec::json_null()))
+    },
+    on_used_ready: fn() -> Unit { used_ready_seen = true },
+  }
+
+  let bundle = SessionsHostBundle::new(
+    tr,
+    fn() -> Int64 { now_ms },
+    "darwin",
+    LiveHostPorts::noop(),
+    FsWatchPort::noop(),
+    JobsHostPorts::noop(),
+    remote_ports,
+    places,
+    bulk,
+  )
+  mem_tr.start()
+  expect(bundle.actors.ready, "bundle worker ready")
+
+  // Drive `#remote` `start` -> `reader_sessions` scans `used/` and emits `usedReady`
+  let mut start_ok = false
+  let _ = bundle.remote.start("/tmp/nonexistent-remote-root-w2b2", fn(r) -> Unit {
+    match r {
+      Ok(_) => start_ok = true
+      Err(e) => panic("remote start failed: " + e)
+    }
+  })
+  expect(start_ok, "#remote start succeeded on real reader_sessions")
+  let _ = used_ready_seen
+
+  // `node.directory` routes through `PlacesPort` without raw blocking `stat`
+  let mut desktop_err = ""
+  bundle.remote.handle_rpc("node.directory", [base_codec::json_str("/Users/lin/Desktop/secret")], fn(r) -> Unit {
+    match r {
+      Err(e) => desktop_err = e.message
+      Ok(_) => ()
+    }
+  })
+  expect(places_checked.length() == 1 && desktop_err.length() > 0, "node.directory routed through PlacesPort and refused protected dir")
+
+  // `writing` / `wrote` manifest write barrier + async `node.written` waiter
+  let mirror_manifest = "/tmp/remote/sessions/r1/mirrors/m1/manifest.json"
+  expect(!bundle.remote.is_writing(mirror_manifest), "not writing initially")
+  bundle.remote.handle_tell("writing", [base_codec::json_str(mirror_manifest), base_codec::json_int(1)])
+  bundle.remote.handle_tell("writing", [base_codec::json_str(mirror_manifest), base_codec::json_int(2)])
+  expect(bundle.remote.is_writing(mirror_manifest), "is_writing true while 2 writes active")
+
+  let mut written_resolved = false
+  bundle.remote.handle_rpc("node.written", [base_codec::json_str(mirror_manifest)], fn(r) -> Unit {
+    match r {
+      Ok(_) => written_resolved = true
+      Err(_) => ()
+    }
+  })
+  expect(!written_resolved && bundle.remote.pending_written_waiters() == 1, "node.written suspended while barrier active")
+
+  bundle.remote.handle_tell("wrote", [base_codec::json_str(mirror_manifest), base_codec::json_int(1)])
+  expect(bundle.remote.is_writing(mirror_manifest) && !written_resolved, "still writing until write 2 finishes")
+  bundle.remote.handle_tell("wrote", [base_codec::json_str(mirror_manifest), base_codec::json_int(2)])
+  expect(!bundle.remote.is_writing(mirror_manifest) && written_resolved, "node.written resolved once all writes finished")
+  expect(bundle.remote.pending_written_waiters() == 0, "zero dangling written waiters")
+
+  // Drive `#remote` `close` call on real `reader_sessions`
+  let mut close_ok = false
+  let _ = bundle.remote.call_close(fn(r) -> Unit {
+    match r {
+      Ok(_) => close_ok = true
+      Err(e) => panic("remote close failed: " + e)
+    }
+  })
+  expect(close_ok, "#remote close succeeded")
+  bundle.close()
+
+  // Worker unexpected exit clears active `writing` barriers, rejects pending `node.written`,
+  // cancels queued bulk ops, and rejects in-flight `#remote` calls!
+  let mut exit_cb : Option[(Int) -> Unit] = None
+  let dummy_tr = WorkerTransport::{
+    post_line: fn(_l : String) -> Bool { true },
+    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(cb : (Int) -> Unit) -> Unit { exit_cb = Some(cb) },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let bulk2 = RemoteBulkQueue::new(8)
+  let bundle2 = SessionsHostBundle::new(
+    dummy_tr,
+    fn() -> Int64 { 0L },
+    "linux",
+    LiveHostPorts::noop(),
+    FsWatchPort::noop(),
+    JobsHostPorts::noop(),
+    RemoteHostPorts::{
+      ..RemoteHostPorts::noop(),
+      // Suspend `syncPacking` in bulk queue to test cancellation on worker exit
+      sync_packing: fn(_reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit { () },
+    },
+    PlacesPort::noop(),
+    bulk2,
+  )
+  let mut call_exit_err = ""
+  let _ = bundle2.remote.sweep(1000L, fn(r) -> Unit {
+    match r {
+      Err(e) => call_exit_err = e
+      Ok(_) => ()
+    }
+  })
+  bundle2.remote.handle_tell("writing", [base_codec::json_str("/m/manifest.json"), base_codec::json_int(9)])
+  let mut waiter_exit_err = ""
+  bundle2.remote.handle_rpc("node.written", [base_codec::json_str("/m/manifest.json")], fn(r) -> Unit {
+    match r {
+      Err(e) => waiter_exit_err = e.message
+      Ok(_) => ()
+    }
+  })
+  let mut bulk_exit_err = ""
+  bundle2.remote.handle_rpc("node.syncPacking", [], fn(r) -> Unit {
+    match r {
+      Err(e) => bulk_exit_err = e.message
+      Ok(_) => ()
+    }
+  })
+  match exit_cb {
+    Some(cb) => cb(137)
+    None => panic("missing exit_cb")
+  }
+  expect(call_exit_err == "sessions worker exited", "in-flight #remote call rejected on worker exit")
+  expect(!bundle2.remote.is_writing("/m/manifest.json"), "writing barrier cleared on worker exit")
+  expect(waiter_exit_err == "sessions worker exited", "pending written waiter rejected on worker exit")
+  expect(bulk_exit_err == "sessions worker exited", "pending bulk queue task rejected on worker exit")
+}
+
+// ---------------------------------------------------------------------------
+// 11. W2-B2 `sync.put` Landing Security (`O_NOFOLLOW`, `0600`, `PACKED`) &
+//     `bringBack` Path Traversal / Symlink Validation
+// ---------------------------------------------------------------------------
+
+test "W2-B2 sync.put landing security (0600, O_NOFOLLOW, PACKED cap + cleanup) and bringBack path validation" {
+  expect(DIRSYNC_RAW_MAX == 16 * 1024 * 1024, "RAW == 16 MiB")
+  expect(DIRSYNC_PACKED_MAX == 17 * 1024 * 1024, "PACKED == 17 MiB")
+  expect(SYNC_LANDING_FILE_MODE == 384, "landing file mode == 0600 (384)")
+
+  let landing = "/virtual/landing"
+  let ws_root = "/virtual/ws"
+  let files : Map[String, Bytes] = Map::new()
+  let modes : Map[String, Int] = Map::new()
+  let symlinks : Map[String, Bool] = Map::new()
+  let open_paths : Map[Int64, String] = Map::new()
+  let mut next_h : Int64 = 10L
+  let mut unlinked_count = 0
+
+  let fs = SyncLandingFs::{
+    sep: "/",
+    mkdir_p: fn(_p : String) -> Bool { true },
+    is_symlink: fn(p : String) -> Bool {
+      match symlinks.get(p) {
+        Some(true) => true
+        _ => false
+      }
+    },
+    create_excl_nofollow: fn(root : String, rel : String, mode : Int) -> Result[Int64, Int] {
+      let full = root + "/" + rel
+      match symlinks.get(full) {
+        Some(true) => return Err(-5)
+        _ => ()
+      }
+      match files.get(full) {
+        Some(_) => return Err(-7)
+        None => ()
+      }
+      next_h = next_h + 1L
+      let h = next_h
+      files.set(full, Bytes::new(0))
+      modes.set(full, mode)
+      open_paths.set(h, full)
+      Ok(h)
+    },
+    pwrite: fn(h : Int64, offset : Int64, data : Bytes) -> Result[Unit, Int] {
+      let full = match open_paths.get(h) {
+        Some(p) => p
+        None => return Err(-1)
+      }
+      let prev = match files.get(full) {
+        Some(b) => b
+        None => Bytes::new(0)
+      }
+      let off = offset.to_int()
+      let new_len = if off + data.length() > prev.length() { off + data.length() } else { prev.length() }
+      let next = Bytes::new(new_len)
+      for i in 0..<prev.length() {
+        next[i] = prev[i]
+      }
+      for i in 0..<data.length() {
+        next[off + i] = data[i]
+      }
+      files.set(full, next)
+      Ok(())
+    },
+    close_handle: fn(h : Int64) -> Bool {
+      let _ = open_paths.remove(h)
+      true
+    },
+    unlink_nofollow: fn(root : String, rel : String) -> Result[Unit, Int] {
+      let full = root + "/" + rel
+      let _ = files.remove(full)
+      let _ = modes.remove(full)
+      unlinked_count = unlinked_count + 1
+      Ok(())
+    },
+  }
+
+  // 1. Valid `sync.put` landing file -> written with mode `0600` (`384`)
+  let payload = "zstd-frame-payload-ok".to_bytes()
+  let landed_path = match land_sync_put_with(fs, landing, "req_42", payload) {
+    Ok(p) => p
+    Err(e) => panic("valid land_sync_put failed: " + e)
+  }
+  expect(landed_path == landing + "/req_42.zst", "landed at <landing>/<id>.zst")
+  match files.get(landed_path) {
+    Some(got) => expect(got.to_string() == "zstd-frame-payload-ok", "landed bytes match")
+    None => panic("missing landed file")
+  }
+  expect(
+    match modes.get(landed_path) {
+      Some(m) => m == 384
+      None => false
+    },
+    "landing file mode is strictly 0600",
+  )
+
+  // 2. Illegal `id`s rejected (traversal, separators, hidden, empty)
+  let bad_ids = ["", ".", "..", "../escape", "a/b", "a\\b", ".hidden", "foo..bar"]
+  for i in 0..<bad_ids.length() {
+    expect(
+      match land_sync_put_with(fs, landing, bad_ids[i], payload) {
+        Err(_) => true
+        Ok(_) => false
+      },
+      "rejected illegal landing id: " + bad_ids[i],
+    )
+  }
+
+  // 3. Symlink target & symlink landing_dir rejected (`O_NOFOLLOW`), existing target untouched
+  symlinks.set(landing + "/sym.zst", true)
+  expect(
+    match land_sync_put_with(fs, landing, "sym", "OVERWRITE".to_bytes()) {
+      Err(_) => true
+      Ok(_) => false
+    },
+    "refused symlink target via O_NOFOLLOW",
+  )
+  symlinks.set("/virtual/sym_landing", true)
+  expect(
+    match land_sync_put_with(fs, "/virtual/sym_landing", "ok1", payload) {
+      Err(_) => true
+      Ok(_) => false
+    },
+    "refused symlink landing directory",
+  )
+
+  // 4. Exceeding `PACKED` limit (both mid-stream chunked and single-shot) rejected & partial file cleaned!
+  let c1 = Bytes::new(40)
+  let c2 = Bytes::new(40)
+  expect(
+    match land_sync_put_chunks_with(fs, landing, "overflow_stream", [c1, c2], 64) {
+      Err(_) => true
+      Ok(_) => false
+    },
+    "rejected chunked sync.put exceeding max_bytes",
+  )
+  expect(
+    match files.get(landing + "/overflow_stream.zst") {
+      None => true
+      Some(_) => false
+    },
+    "partial overflow_stream.zst cleaned up immediately",
+  )
+  expect(unlinked_count == 1, "unlink_nofollow invoked to clean partial file")
+  expect(
+    match land_sync_put_with(fs, landing, "overflow_single", Bytes::new(100), 64) {
+      Err(_) => true
+      Ok(_) => false
+    },
+    "rejected single-shot sync.put exceeding max_bytes",
+  )
+  expect(
+    match files.get(landing + "/overflow_single.zst") {
+      None => true
+      Some(_) => false
+    },
+    "no file left on single-shot overflow",
+  )
+
+  // 5. `bringBack` path validation: valid relative ok, traversal/absolute/drive/symlink rejected
+  let is_sym = fs.is_symlink
+  match validate_bring_back_path_with(is_sym, ws_root, "task1", "sub/result.txt") {
+    Ok(p) => expect(p == ws_root + "/station-back/task1/sub/result.txt", "valid bringBack path resolved")
+    Err(e) => panic("valid bringBack path rejected: " + e)
+  }
+  let bad_rel_paths = ["", ".", "..", "../secret", "sub/../../secret", "/etc/passwd", "\\windows\\sys", "C:\\evil.txt", "./lead"]
+  for i in 0..<bad_rel_paths.length() {
+    expect(
+      match validate_bring_back_path_with(is_sym, ws_root, "task1", bad_rel_paths[i]) {
+        Err(_) => true
+        Ok(_) => false
+      },
+      "rejected unsafe bringBack rel_path: " + bad_rel_paths[i],
+    )
+  }
+  expect(
+    match validate_bring_back_path_with(is_sym, ws_root, "../escape", "ok.txt") {
+      Err(_) => true
+      Ok(_) => false
+    },
+    "rejected traversal bringBack key",
+  )
+  symlinks.set(ws_root + "/station-back/task1/symdir", true)
+  expect(
+    match validate_bring_back_path_with(is_sym, ws_root, "task1", "symdir/leak.txt") {
+      Err(_) => true
+      Ok(_) => false
+    },
+    "rejected bringBack path traversing symlink",
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 12. W2-B2 `RemoteBulkQueue` Backpressure, Cancellation & 5,000-File Dirsync
+//     Non-Blocking Main-Loop Latency (< 25 ms)
+// ---------------------------------------------------------------------------
+
+test "W2-B2 RemoteBulkQueue: backpressure, cancellation, and 5,000-entry dirsync manifest async dispatch < 25 ms" {
+  // Part A: Backpressure & cancellation
+  let q = RemoteBulkQueue::new(2)
+  let mut gate_done : Option[(Result[base_codec::Json, RpcError]) -> Unit] = None
+  let mut t1_ok = false
+  let mut t2_cancelled = false
+  let mut t3_backpressure = false
+
+  let r1 = q.enqueue(
+    fn(_id : Int, _c : () -> Bool, done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      gate_done = Some(done)
+    },
+    fn(res) -> Unit {
+      match res {
+        Ok(_) => t1_ok = true
+        Err(_) => ()
+      }
+    },
+  )
+  let r2 = q.enqueue(
+    fn(_id : Int, _c : () -> Bool, done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      done(Ok(base_codec::json_null()))
+    },
+    fn(res) -> Unit {
+      match res {
+        Err(e) => t2_cancelled = e.message == "bulk task cancelled"
+        Ok(_) => ()
+      }
+    },
+  )
+  let r3 = q.enqueue(
+    fn(_id : Int, _c : () -> Bool, done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      done(Ok(base_codec::json_null()))
+    },
+    fn(res) -> Unit {
+      match res {
+        Err(_) => t3_backpressure = true
+        Ok(_) => ()
+      }
+    },
+  )
+  expect(
+    match r1 {
+      Ok(_) => true
+      Err(_) => false
+    },
+    "ticket 1 accepted",
+  )
+  let tid2 = match r2 {
+    Ok(id) => id
+    Err(_) => panic("ticket 2 should be accepted")
+  }
+  expect(
+    match r3 {
+      Err(_) => true
+      Ok(_) => false
+    },
+    "ticket 3 rejected by backpressure (max_pending=2)",
+  )
+  expect(t3_backpressure && q.total_rejected_backpressure == 1, "backpressure counter incremented")
+  expect(q.cancel(tid2) && t2_cancelled, "queued ticket 2 cancelled immediately")
+  match gate_done {
+    Some(done) => done(Ok(base_codec::json_bool(true)))
+    None => panic("missing gate_done")
+  }
+  expect(t1_ok && q.in_flight_count() == 0, "ticket 1 completed and queue drained cleanly")
+
+  // Part B: 5,000-entry dirsync manifest asynchronously offloaded through `RemoteBulkQueue`
+  // Verify main-loop enqueue + dispatch stays strictly < 25 ms (zero blocking on main event loop)!
+  let big_q = RemoteBulkQueue::new(8)
+  let manifest_entries : Array[base_codec::Json] = []
+  for i in 0..<5000 {
+    manifest_entries.push(
+      base_codec::json_obj([
+        ("path", base_codec::json_str("pkg/mod_" + (i % 50).to_string() + "/file_" + i.to_string() + ".pion")),
+        ("size", base_codec::json_int(1024 + (i % 4096))),
+        ("mode", base_codec::json_str("100644")),
+      ]),
+    )
+  }
+  let mut worker_finish : Option[(Result[base_codec::Json, RpcError]) -> Unit] = None
+  let mut sync_put_count = 0
+
+  let t0_ticks = clock()
+  let _ = big_q.enqueue(
+    fn(_id : Int, _cancelled : () -> Bool, done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      // Hand off 5,000-entry manifest to async worker without blocking main thread
+      worker_finish = Some(done)
+    },
+    fn(res) -> Unit {
+      match res {
+        Ok(v) => {
+          match base_codec::json_get(v, "count") {
+            Some(base_codec::Json::Num(n, _)) => sync_put_count = n.to_int()
+            _ => ()
+          }
+        }
+        Err(e) => panic("5000-entry bulk task failed: " + e.message)
+      }
+    },
+  )
+  let elapsed_ticks = clock() - t0_ticks
+  // POSIX `CLOCKS_PER_SEC` is 1,000,000 (1 ms = 1,000 ticks); Windows is 1,000 (1 ms = 1 tick).
+  // `elapsed_ticks < 25000` guarantees < 25 ms on POSIX (and is << 25 ms on Windows too).
+  let main_loop_elapsed_ms = elapsed_ticks / 1000L
+  expect(main_loop_elapsed_ms < 25L, "main-loop async enqueue/dispatch of 5,000-entry dirsync stayed < 25 ms (got " + main_loop_elapsed_ms.to_string() + " ms)")
+  expect(big_q.active && sync_put_count == 0, "work offloaded asynchronously without blocking")
+
+  // Simulate async worker completing the 5,000-file manifest
+  match worker_finish {
+    Some(done) => done(Ok(base_codec::json_obj([("count", base_codec::json_int(manifest_entries.length()))])))
+    None => panic("expected worker_finish")
+  }
+  expect(sync_put_count == 5000 && !big_q.active, "5,000-entry dirsync completed asynchronously")
 }

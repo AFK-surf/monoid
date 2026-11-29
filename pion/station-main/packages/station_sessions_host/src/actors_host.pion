@@ -647,6 +647,7 @@ pub struct ActorsHost {
   pub mut on_fail_stop : Option[(Int) -> Unit]
   pub mut on_agent_frame : Option[(SaidFrame) -> Unit]
   pub mut on_worker_exit_notify : Option[(Int) -> Unit]
+  worker_exit_listeners : Array[(Int) -> Unit]
 }
 
 pub fn ActorsHost::new(transport : WorkerTransport, now_fn : () -> Int64) -> ActorsHost {
@@ -693,7 +694,14 @@ pub fn ActorsHost::new(transport : WorkerTransport, now_fn : () -> Int64) -> Act
     on_fail_stop: None,
     on_agent_frame: None,
     on_worker_exit_notify: None,
+    worker_exit_listeners: [],
   }
+}
+
+/// Register a listener invoked when the worker exits or `ActorsHost::close()` runs.
+/// Used by sibling hosts (`#jobs`, `#remote`, `#live`, `AgentsHost`) to settle in-flight state cleanly.
+pub fn ActorsHost::add_worker_exit_listener(self : ActorsHost, cb : (Int) -> Unit) -> Unit {
+  self.worker_exit_listeners.push(cb)
 }
 
 /// Wire this `ActorsHost` onto its `WorkerTransport` (`on_frame` demux + `on_exit` fail-stop).
@@ -2209,10 +2217,13 @@ pub fn ActorsHost::on_worker_exited(self : ActorsHost, code : Int) -> Unit {
       None => ()
     }
   }
-  // 3. Notify sibling AgentsHost
+  // 3. Notify sibling hosts (AgentsHost, JobsHost, RemoteHost, LiveHost)
   match self.on_worker_exit_notify {
     Some(cb) => cb(code)
     None => ()
+  }
+  for i in 0..<self.worker_exit_listeners.length() {
+    (self.worker_exit_listeners[i])(code)
   }
   self.handle_owners.clear()
   self.state_write_owners.clear()
