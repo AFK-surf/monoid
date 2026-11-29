@@ -250,7 +250,7 @@ test "small screen home: a long workspace name gives way to syncing and transfer
     },
   }
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=320.0, h=740.0, platform=2)
-  t.run_for(@sf.later_ms + @motion.presence_in_ms)
+  t.run_for(cold_sync_grace_ms + @motion.presence_in_ms)
   let (fx, _, fw, _) = t.query(Button, label="筛选会话：全部").unwrap().rect
   let (sync_x, _, sync_w, _) = t.query(Status, label="正在同步 · 还剩 12 个对话").unwrap().rect
   let (tx, _, tw, _) = t.query(Button, label="1 个传输 · 2% · 50 B").unwrap().rect
@@ -1724,4 +1724,103 @@ test "home grouped by project: group headers line up with their chat rows" {
   let chevron_mid = count.1 + count.3 + @ui.Space::S1_5.px() + 6.0
   assert_eq(chevron_mid, 390.0 - @sf.list_end_column(Whole))
   assert_eq(t.audit(), [])
+}
+
+///|
+test "D3a: filter key stays stable during skeleton wait for workspaces with stations and hidden for 0-station workspaces" {
+  for stations in [2, 0] {
+    new_run()
+    let base = fixture("home")
+    let src : Source = {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "workspaces" {
+          {
+            value: Some([{
+              "account": { "email": "lin@example.com" },
+              "workspaces": [{ "id": "ws1", "name": "星火工作室", "stations": Json::number(stations.to_double()) }],
+              "invitations": [],
+              "loaded": true,
+            }]),
+            error: None,
+            version: 1,
+          }
+        } else if name == "chats" {
+          { value: None, error: None, version: 0 }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+    t.run_for(first_page_ms + 200.0)
+    assert_true(first_shown.get(), msg="Home shown in skeleton state after first_page_ms")
+    let has_filter = t.query(Button, label="筛选会话：全部") is Some(_)
+    assert_eq(has_filter, stations > 0, msg="filter visibility during skeleton wait for stations=\{stations}")
+  }
+}
+
+///|
+test "D3b: others badge overlays workspace pill with zero horizontal shift to pill and title rect" {
+  for cfg in [(390.0, 1.0), (320.0, 1.3)] {
+    let (w, scale) = cfg
+    new_run()
+    let others_on = @signals.signal(false)
+    let base = fixture("home")
+    let src : Source = {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "workspaceMarks" {
+          let ws_mark : Map[String, Json] = if others_on.get() {
+            { "others": "done", "othersLabel": "其他工作区有未读" }
+          } else {
+            {}
+          }
+          {
+            value: Some({ "workspaces": { "ws1": Json::object(ws_mark) } }),
+            error: None,
+            version: if others_on.get() { 2 } else { 1 },
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w~, h=844.0, platform=2)
+    if scale != 1.0 {
+      t.set_font_scale(scale)
+    }
+    t.run_for(@ui.move_most_ms)
+    let pill0 = t.query(Button, label="星火工作室").unwrap().rect
+    let title0 = t.rect_of("星火工作室").unwrap()
+    assert_true(t.query(Image, label="其他工作区有未读") is None)
+    others_on.set(true)
+    t.run_for(@ui.move_most_ms)
+    let pill1 = t.query(Button, label="星火工作室").unwrap().rect
+    let title1 = t.rect_of("星火工作室").unwrap()
+    assert_true(t.query(Image, label="其他工作区有未读") is Some(_), msg="others badge semantic image visible")
+    assert_eq(pill1.0, pill0.0, msg="pill x must not shift at w=\{w} scale=\{scale}")
+    assert_eq(pill1.2, pill0.2, msg="pill w must not shift at w=\{w} scale=\{scale}")
+    assert_eq(title1.0, title0.0, msg="title x must not shift at w=\{w} scale=\{scale}")
+    assert_eq(title1.2, title0.2, msg="title w must not shift at w=\{w} scale=\{scale}")
+    assert_eq(t.audit().filter(fn(f) { f.contains("sfapp/home_node.mbt") }), [], msg="no home_node audit faults")
+    others_on.set(false)
+    t.run_for(@ui.move_most_ms)
+    let pill2 = t.query(Button, label="星火工作室").unwrap().rect
+    assert_eq(pill2.0, pill0.0)
+    assert_eq(pill2.2, pill0.2)
+  }
+}
+
+///|
+test "D3c: cold-start sync grace hides brief syncing before 1.8s and shows syncing once past 1.8s" {
+  new_run()
+  let src = fixture("home-syncing")
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(@sf.later_ms + @motion.presence_in_ms)
+  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is None, msg="sync hidden at later_ms + presence_in_ms")
+  t.run_for(cold_sync_grace_ms / 2.0)
+  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is None, msg="sync still hidden mid-grace")
+  t.run_for(cold_sync_grace_ms + @motion.presence_in_ms)
+  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is Some(_), msg="sync shown once past cold-start grace")
 }

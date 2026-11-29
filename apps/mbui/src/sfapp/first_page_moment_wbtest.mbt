@@ -601,3 +601,115 @@ test "list_opens asks active filtered query in parallel once prefs answer withou
     msg="must ask active filtered query in parallel without waiting for base all list: \{Repr(asked)}",
   )
 }
+
+///|
+test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and prefs=None never overwrites cache" {
+  // 1) Parsing & allowlist validation
+  fresh_app()
+  @sfbase.cached_list_query.val = "ws1|mine|"
+  assert_true(@sfbase.cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", project: All, tag: None }))
+  assert_true(@sfbase.cached_list_query_for("ws2") is None)
+  @sfbase.cached_list_query.val = "ws1|all|project"
+  assert_true(@sfbase.cached_list_query_for("ws1") == Some({ filter: "all", group_by: "project", project: All, tag: None }))
+  @sfbase.cached_list_query.val = "ws1|all|"
+  assert_true(@sfbase.cached_list_query_for("ws1") is None)
+  @sfbase.cached_list_query.val = "ws1|invalid|project"
+  assert_true(@sfbase.cached_list_query_for("ws1") is None)
+
+  // 2) Frame-0 parallel pre-subscription without overwriting cache while prefs is None
+  new_run()
+  @sfbase.cached_workspace.val = "ws1"
+  @sfbase.cached_list_query.val = "ws1|mine|project"
+  let saved_lq : Array[String] = []
+  @sfbase.on_list_query_pref.val = Some(fn(q) { saved_lq.push(q) })
+  let prefs_ready = @signals.signal(false)
+  let reads : Array[String] = []
+  let base = fixture("home")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      reads.push(name + ":" + Json::object(params).stringify())
+      if name == "prefs" && !prefs_ready.get() {
+        return { value: None, error: None, version: 0 }
+      }
+      base.topic(name, params).get().snapshot()
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  assert_true(
+    reads.iter().any(fn(s) { s.has_prefix("chats:") && s.contains("\"mine\":true") && s.contains("\"groupBy\":\"project\"") }),
+    msg="frame-0 pre-sub must subscribe cached active list query in parallel: \{Repr(reads)}",
+  )
+  assert_false(
+    reads.iter().any(fn(s) { s.has_prefix("longJobs:") }),
+    msg="D2: frame-0 pre-sub must not subscribe longJobs",
+  )
+  assert_eq(saved_lq, [], msg="prefs=None must never overwrite persisted list query")
+  assert_eq(@sfbase.cached_list_query.val, "ws1|mine|project", msg="cached_list_query stays intact while prefs=None")
+  // Once prefs answers with default "all" + "", host is told "" to clear
+  prefs_ready.set(true)
+  t.frame()
+  assert_eq(saved_lq, [""], msg="default prefs clears persisted list query")
+}
+
+///|
+test "D2: home_opens releases first page immediately even when longJobs never answers while still declaring longJobs" {
+  fresh_app()
+  let base = fixture("home")
+  let asked : Array[String] = []
+  let ok = home_opens(base, "ws1", fn(name, params) {
+    asked.push(name)
+    if name == "longJobs" {
+      { value: None, error: None, version: 0, waiting: false }
+    } else {
+      let s = base.topic(name, params).get().snapshot()
+      { value: s.value, error: s.error, version: s.version, waiting: false }
+    }
+  })
+  assert_true(ok, msg="home_opens must not block on longJobs")
+  assert_true(asked.contains("longJobs"), msg="home_opens must still declare longJobs: \{Repr(asked)}")
+}
+
+///|
+test "D5: first-page reveal and skeleton-to-days transition fade pure alpha over 150ms while sync start stays at 1.0" {
+  // 1) Sync start: no wait -> alpha is 1.0 immediately on frame 0
+  new_run()
+  let sync_src = fixture("home")
+  let _ = @ui.Tester::new(fn(c) { view(c, sync_src) }, tree=app_tree(sync_src), w=390.0, h=844.0, platform=2)
+  let sync_alpha = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
+  assert_eq(sync_alpha, 1.0, msg="sync first frame must not animate alpha")
+
+  // 2) Cold start waiting on splash -> reveals with 0 < alpha < 1 and reaches 1.0 after 150ms
+  new_run()
+  let slow = @signals.signal(true)
+  let t_ref : Ref[@ui.Tester?] = Ref(None)
+  let src = first_slow_src(slow, [], fn() { t_ref.val.map(fn(t) { t.time() }).unwrap_or(0.0) })
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t_ref.val = Some(t)
+  t.run_for(first_slow_ms)
+  assert_true(@sfbase.first_page_waits.get())
+  slow.set(false)
+  t.frame()
+  let mid_alpha = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
+  assert_true(mid_alpha > 0.0 && mid_alpha < 1.0, msg="first reveal must show mid-fade alpha: \{mid_alpha}")
+  t.run_for(first_reveal_fade_ms)
+  let end_alpha = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
+  assert_eq(end_alpha, 1.0, msg="first reveal must reach 1.0 after 150ms")
+
+  // 3) Skeleton wait (past first_page_ms) -> real days arrive -> mid-fade alpha then 1.0 after 150ms
+  new_run()
+  let skel = @signals.signal(true)
+  let t2_ref : Ref[@ui.Tester?] = Ref(None)
+  let src2 = first_slow_src(skel, [], fn() { t2_ref.val.map(fn(t) { t.time() }).unwrap_or(0.0) })
+  let t2 = @ui.Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2)
+  t2_ref.val = Some(t2)
+  t2.run_for(first_page_ms + first_reveal_fade_ms + 50.0)
+  assert_false(@sfbase.first_page_waits.get(), msg="past first_page_ms, showing skeleton")
+  skel.set(false)
+  t2.frame()
+  let skel_mid = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
+  assert_true(skel_mid > 0.0 && skel_mid < 1.0, msg="skeleton->days must show mid-fade alpha: \{skel_mid}")
+  t2.run_for(first_reveal_fade_ms)
+  let skel_end = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
+  assert_eq(skel_end, 1.0, msg="skeleton->days must reach 1.0 after 150ms")
+}

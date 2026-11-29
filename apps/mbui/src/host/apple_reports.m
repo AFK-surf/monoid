@@ -752,6 +752,7 @@ __attribute__((unused)) static NSDictionary *sf_native_mem_snapshot(void) {
 /// "light", "dark" or "system" for `mbui.theme_pref`, workspace id (or empty on sign-out) for `mbui.last_workspace`.
 static NSString *const SF_THEME_KEY = @"mbui.theme_pref";
 static NSString *const SF_LAST_WORKSPACE_KEY = @"mbui.last_workspace";
+static NSString *const SF_LAST_LIST_QUERY_KEY = @"mbui.last_list_query";
 
 static int32_t sf_set_theme_pref(NSUserDefaults *d, NSString *pref) {
   if (![pref isEqualToString:@"light"] && ![pref isEqualToString:@"dark"] && ![pref isEqualToString:@"system"]) return 0;
@@ -780,6 +781,21 @@ static int32_t sf_set_last_workspace(NSUserDefaults *d, NSString *ws) {
   return 1;
 }
 
+static int32_t sf_set_last_list_query(NSUserDefaults *d, NSString *q) {
+  if (!q || q.length == 0) {
+    if ([d objectForKey:SF_LAST_LIST_QUERY_KEY] != nil) [d removeObjectForKey:SF_LAST_LIST_QUERY_KEY];
+#ifndef SF_REPORTS_PURE
+    unsetenv("MBUI_LAST_LIST_QUERY");
+#endif
+    return 1;
+  }
+  if (![[d stringForKey:SF_LAST_LIST_QUERY_KEY] isEqualToString:q]) [d setObject:q forKey:SF_LAST_LIST_QUERY_KEY];
+#ifndef SF_REPORTS_PURE
+  setenv("MBUI_LAST_LIST_QUERY", q.UTF8String, 1);
+#endif
+  return 1;
+}
+
 #ifndef SF_REPORTS_PURE
 /// Restores the persisted last workspace into `MBUI_LAST_WORKSPACE` before MoonBit starts (app-side so `libs/ui`
 /// stays app-agnostic; does not overwrite an explicit env override).
@@ -788,6 +804,16 @@ __attribute__((constructor)) static void sf_restore_last_workspace(void) {
     if (getenv("MBUI_LAST_WORKSPACE") != NULL) return;
     NSString *lastWs = [NSUserDefaults.standardUserDefaults stringForKey:SF_LAST_WORKSPACE_KEY];
     if (lastWs.length > 0) setenv("MBUI_LAST_WORKSPACE", lastWs.UTF8String, 0);
+  }
+}
+
+/// Restores the persisted active chat list query into `MBUI_LAST_LIST_QUERY` before MoonBit starts (does not overwrite
+/// an explicit env override).
+__attribute__((constructor)) static void sf_restore_last_list_query(void) {
+  @autoreleasepool {
+    if (getenv("MBUI_LAST_LIST_QUERY") != NULL) return;
+    NSString *lastQuery = [NSUserDefaults.standardUserDefaults stringForKey:SF_LAST_LIST_QUERY_KEY];
+    if (lastQuery.length > 0) setenv("MBUI_LAST_LIST_QUERY", lastQuery.UTF8String, 0);
   }
 }
 #import <MetricKit/MetricKit.h>
@@ -1408,6 +1434,7 @@ int32_t mb_stillfail_tell(moonbit_string_t what_, moonbit_string_t a_, moonbit_s
   if ([what isEqual:@"set_theme_pref"]) return sf_set_theme_pref(NSUserDefaults.standardUserDefaults, sf_ns_string(a_));
   if ([what isEqual:@"theme_pref"]) return sf_theme_pref(NSUserDefaults.standardUserDefaults);
   if ([what isEqual:@"set_last_workspace"]) return sf_set_last_workspace(NSUserDefaults.standardUserDefaults, sf_ns_string(a_));
+  if ([what isEqual:@"set_last_list_query"]) return sf_set_last_list_query(NSUserDefaults.standardUserDefaults, sf_ns_string(a_));
   return 0;
 }
 #endif

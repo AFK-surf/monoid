@@ -208,3 +208,24 @@ test "cold-start auth handshake leaves app_tree reactive so accounts transitions
   assert_eq(@ui.journal_shown(), "Sign in")
   unsub()
 }
+
+///|
+test "D4: Android splash shows centered 56pt brand mark before splash_label_ms with progress/label hidden and frame_bare true" {
+  // Android (platform=2): brand mark drawn immediately before splash_label_ms, progress/label hidden, frame_bare true
+  new_run()
+  let src_and = splash_src(@signals.signal(false, same=fn(a, b) { a == b }))
+  let t_and = @ui.Tester::new(fn(c) { view(c, src_and) }, tree=app_tree(src_and), w=390.0, h=844.0, platform=2)
+  t_and.run_for(splash_side)
+  assert_true(frame_bare.val, msg="Android Starting frame_bare stays true before splash_label_ms")
+  assert_false(splash_waited.get())
+  assert_false(reads_workspaces(t_and), msg="progress/label hidden before splash_label_ms")
+  assert_true(t_and.drawn_shapes().length() > 0, msg="Android splash must draw centered brand mark immediately")
+
+  // Desktop (platform=0): unchanged — ground alone before splash_label_ms
+  new_run()
+  let src_desk = splash_src(@signals.signal(false, same=fn(a, b) { a == b }))
+  let t_desk = @ui.Tester::new(fn(c) { view(c, src_desk) }, tree=app_tree(src_desk), w=1280.0, h=800.0, platform=0)
+  t_desk.run_for(splash_side)
+  assert_true(frame_bare.val)
+  assert_eq(t_desk.drawn_shapes().length(), 0, msg="Desktop splash draws no shapes before splash_label_ms")
+}

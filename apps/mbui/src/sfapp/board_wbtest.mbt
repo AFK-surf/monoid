@@ -1044,7 +1044,12 @@ fn board_bar_at(
   if scale != 1.0 {
     t.set_font_scale(scale)
   }
-  t.run_for(@ui.move_most_ms)
+  let wait_ms = if syncing {
+    dmax(@ui.move_most_ms, cold_sync_grace_ms + @motion.presence_in_ms)
+  } else {
+    @ui.move_most_ms
+  }
+  t.run_for(wait_ms)
   (t, src)
 }
 

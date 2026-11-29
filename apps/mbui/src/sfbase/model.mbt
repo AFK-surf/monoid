@@ -650,6 +650,18 @@ pub fn workspaces_of(v : Json?) -> (Array[Workspace], Bool, Bool) {
 let workspaces_made : Ref[(Json, (Array[Workspace], Bool, Bool))?] = Ref(None)
 
 ///|
+// kept across runs: cleared in reset
+/// Station counts last seen per workspace ID in `workspaces` payloads, kept in a side table so `Workspace` fields stay
+/// unchanged while Home's top bar knows before `chats` arrives whether the filter button will show.
+let workspace_stations_known : Map[String, Int] = Map([])
+
+///|
+/// Known station count for workspace `ws` from the latest `workspaces` payload (0 if unknown).
+pub fn workspace_stations_hint(ws : String) -> Int {
+  workspace_stations_known.get(ws).unwrap_or(0)
+}
+
+///|
 /// Every account's workspaces as workspaces_of says them, read out of the `workspaces` value.
 fn workspaces_read(v : Json?) -> (Array[Workspace], Bool, Bool) {
   let all : Array[Workspace] = []
@@ -676,6 +688,7 @@ fn workspaces_read(v : Json?) -> (Array[Workspace], Bool, Bool) {
             }
           }
           if id != "" && !seen_ws {
+            workspace_stations_known[id] = count(Some(w), "stations")
             all.push({
               id,
               name: text(Some(w), "name"),

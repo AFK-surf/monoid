@@ -97,6 +97,7 @@ pub fn reset() -> Unit {
   splash_owner.val = None
   first_shown.set(false)
   first_waiting.val = false
+  first_was_hidden.set(false)
   @sfbase.first_page_waits.set(false)
   first_has.val = 0
   first_expired.set(false)
@@ -527,6 +528,7 @@ fn view_in(c : @ui.Ctx, src : Source) -> Unit {
   // the first page built, waiting for what it shows (signed_in): not shown yet, the splash over the window's ground
   // (what the host clears to, the ground's colour) in its place, its words as while the workspaces are read
   if first_waiting.val {
+    first_was_hidden.set(true)
     // (the splash itself the window's tree's nodes over the shell: first_splash_node; the ground alone till the app's
     // first splash has waited its second, or while the first page is about to settle within the grace window, the
     // window held not shown for it)
@@ -808,6 +810,7 @@ pub fn app_tree(src : Source) -> (@view.View) -> Unit {
             pre_sub_ws.set("")
             if landing_now(src) {
               @sfbase.note_workspace_pref("")
+              @sfbase.note_list_query_pref("", "", "")
             }
           }
         },
@@ -821,11 +824,13 @@ pub fn app_tree(src : Source) -> (@view.View) -> Unit {
           p.reacts(
             fn() {
               own.topic("chats", @sfbase.chats_asked(start_ws, "all")).get() |> ignore
+              if @sfbase.cached_list_query_for(start_ws) is Some(q) {
+                own.topic("chats", @sfbase.chats_params_query(start_ws, q)).get() |> ignore
+              }
               own.topic("lock", { "workspace": Json::string(start_ws) }).get() |> ignore
               own.topic("doing", {}).get() |> ignore
               if narrow {
                 own.topic("changelog", @sfpages.news_params()).get() |> ignore
-                own.topic("longJobs", @sfbase.long_jobs_asked(start_ws)).get() |> ignore
               }
             },
             fn(_) { () },
@@ -845,6 +850,25 @@ pub fn app_tree(src : Source) -> (@view.View) -> Unit {
         None => ()
       }
     })
+    // Persist the active list filter/grouping only after `prefs` has answered so cold start never overwrites the
+    // cached preference with the default "all" filter before prefs arrive.
+    root.reacts(
+      fn() {
+        if src.topic("prefs", {}).get().value is None {
+          return None
+        }
+        match workspace_in_view(src).0 {
+          Some(w) => Some((w.id, filter_of(src, w.id), @sfbase.list_group_by(src, w.id)))
+          None => None
+        }
+      },
+      fn(q) {
+        match q {
+          Some((ws, filter, group_by)) => @sfbase.note_list_query_pref(ws, filter, group_by)
+          None => ()
+        }
+      },
+    )
     // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
     // else is presented (src/sf presented_node.mbt)
     @sf.presented_nodes(root)
@@ -936,6 +960,7 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
           // (a first page come after signing in waited for the person too: not told, first_page_timing)
           first_page_timing.val = None
           @sfbase.note_workspace_pref("")
+          @sfbase.note_list_query_pref("", "", "")
           @sfbase.kept_left_invalidate_global()
           signed_out_tree(v, src)
         }
@@ -1021,7 +1046,11 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
             Stacked => narrow_shell(s, src)
             Taped => taped_shell(s, src)
             Paned => paned_shell(s, src)
-            Landing => landing_tree(s, src)
+            Landing => {
+              @sfbase.note_workspace_pref("")
+              @sfbase.note_list_query_pref("", "", "")
+              landing_tree(s, src)
+            }
             Reading => reading_tree(s, src)
             Lone => lone_tree(s, src)
             // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
@@ -1408,7 +1437,12 @@ fn splash_tree(v : @view.View, src : Source, state : AppIs) -> Unit {
 /// app's first splash has waited its second unless `now` says to show it at once (splash_begin, at this moment if none
 /// has begun); then still.fail's mark and what it says under it, its lines each in the middle, all in the middle of the
 /// window. Where the window's buttons are in the app's top row (as that changes), its top drags it, under all of it.
-fn splash_of_tree(v : @view.View, label : () -> String?, now : () -> Bool) -> Unit {
+fn splash_of_tree(
+  v : @view.View,
+  label : () -> String?,
+  now : () -> Bool,
+  show_details? : () -> Bool = fn() { true },
+) -> Unit {
   v.ground(By(fn() { @sf.theme().p.bg })) |> ignore
   v.show(fn() { @ui.window_inset_now() }, fn(o) {
     o.over(Is(true)) |> ignore
@@ -1423,12 +1457,15 @@ fn splash_of_tree(v : @view.View, label : () -> String?, now : () -> Bool) -> Un
       })
     _ => ()
   }
+  let android = @ui.platform() == 2
+  let show_detail = fn() { (splash_waited.get() || now()) && show_details() }
+  let show_mark = fn() { android || show_detail() }
   let mark = fn() { if @sf.theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
   v.box(fn(s) {
     s.over(Is(true)).pad(Is(24.0)).lines_up(Is(Some(Middle))) |> ignore
     // (in the middle of the window's height: as much room above as below)
     s.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
-    s.show(fn() { splash_waited.get() || now() }, fn(m) {
+    s.show(show_mark, fn(m) {
       m.gap(Is(16.0)).lines_up(Is(Some(Middle))) |> ignore
       // (the mark, its curves cut for the pixels the window is drawn at)
       m.box(fn(k) {
@@ -1439,11 +1476,11 @@ fn splash_of_tree(v : @view.View, label : () -> String?, now : () -> Bool) -> Un
         |> ignore
       })
       |> ignore
-      m.show(fn() { !now() }, fn(b) {
+      m.show(fn() { show_detail() && !now() }, fn(b) {
         b.width(Is(Some(splash_bar_w))) |> ignore
         @sf.progress_node(b, fn() { None }, fn() { @ui.tree_theme().line }, fn() { @sf.theme().p.accent }) |> ignore
       })
-      m.show(fn() { label() is Some(_) }, fn(w) {
+      m.show(fn() { show_detail() && label() is Some(_) }, fn(w) {
         w
         .words(By(fn() { label().unwrap_or("") }))
         .words_look(By(fn() { { size: @sf.theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 } }))
@@ -1821,10 +1858,22 @@ let first_splash_suppressed : @signals.Signal[Bool] = @signals.signal(false, sam
 /// first splash has waited its second (unless `first_due` is about to settle within `first_splash_grace_ms`); before
 /// it nothing over what the shell's nodes draw, its old views drawn at none (view_in), as the old view's splash was.
 fn first_splash_node(v : @view.View) -> Unit {
-  v.show(fn() { @sfbase.first_page_waits.get() && splash_waited.get() && !first_splash_suppressed.get() }, fn(s) {
-    s.over(Is(true)) |> ignore
-    splash_of_tree(s, fn() { Some(first_words.get()) }, fn() { false })
-  })
+  let android = @ui.platform() == 2
+  v.show(
+    fn() {
+      @sfbase.first_page_waits.get() &&
+      ((android && first_was_hidden.get()) || (splash_waited.get() && !first_splash_suppressed.get()))
+    },
+    fn(s) {
+      s.over(Is(true)) |> ignore
+      splash_of_tree(
+        s,
+        fn() { Some(first_words.get()) },
+        fn() { false },
+        show_details=fn() { !first_splash_suppressed.get() },
+      )
+    },
+  )
 }
 
 ///|
@@ -1870,6 +1919,11 @@ let first_shown : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) {
 ///|
 /// Whether this frame's first page is built and not shown yet (signed_in, view_in).
 let first_waiting : Ref[Bool] = Ref(false)
+
+///|
+/// Whether at least one drawn frame actually hid the first page behind the splash (distinguishes real cold-start
+/// waiting from a synchronous first frame that toggles `first_page_waits` within frame 0).
+let first_was_hidden : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
 
 ///|
 /// The chats' lists made once drawn at none while `on` (sfbase's first_page_waits), told only as it changes.
