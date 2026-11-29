@@ -10,24 +10,52 @@ import "station_http"
 pub struct RouteResult {
   pub response : station_http::HttpResponse
   pub no_cache : Bool
+  /// A read answered later, off the main thread (`ApiHost::read_later`); `response` is unused then.
+  pub later : Option[RouteLater]
+}
+
+/// A read that answers later: `start` hands it to a worker and calls back on the main thread with the result;
+/// `now` runs it on the caller's thread instead (a `/batch` read, or a caller that cannot wait).
+pub struct RouteLater {
+  pub start : ((RouteResult) -> Unit) -> Unit
+  pub now : () -> RouteResult
 }
 
 pub fn RouteResult::ok(jval : base_codec::Json) -> RouteResult {
-  RouteResult::{ response: json_ok(jval), no_cache: false }
+  RouteResult::{ response: json_ok(jval), no_cache: false, later: None }
 }
 
 pub fn RouteResult::status(code : Int, jval : base_codec::Json) -> RouteResult {
-  RouteResult::{ response: json_status(code, jval), no_cache: false }
+  RouteResult::{ response: json_status(code, jval), no_cache: false, later: None }
 }
 
 pub fn RouteResult::err(e : ApiError) -> RouteResult {
-  RouteResult::{ response: api_error_response(e), no_cache: e.no_cache }
+  RouteResult::{ response: api_error_response(e), no_cache: e.no_cache, later: None }
+}
+
+/// An answer already made as JSON text (a worker's), sent as it is.
+pub fn RouteResult::ok_text(json_text : String) -> RouteResult {
+  RouteResult::{ response: json_response(200, json_text), no_cache: false, later: None }
+}
+
+pub fn RouteResult::later(l : RouteLater) -> RouteResult {
+  RouteResult::{ response: json_error(500, "answered later"), no_cache: true, later: Some(l) }
+}
+
+/// The result itself: a later read run here and now.
+pub fn RouteResult::settled(self : RouteResult) -> RouteResult {
+  match self.later {
+    Some(l) => (l.now)()
+    None => self
+  }
 }
 
 /// Injectable backend host port decoupling `station_api` from not-yet-landed station packages.
 pub struct ApiHost {
   /// Read-side operation dispatcher (`chats`, `sharedChats`, `sessions`, `threads`, `openJobs`, `usage`, etc.).
   pub read_op : (String, ApiRequest, base_codec::Json) -> Result[base_codec::Json, ApiError]
+  /// A read the host answers off the main thread, tried before `read_op`: None leaves it to `read_op`.
+  pub read_later : (String, ApiRequest, base_codec::Json) -> Option[RouteResult]
   /// General domain command/query dispatcher `(op_name, req, path_args, body_json)`.
   pub call : (String, ApiRequest, Array[String], base_codec::Json) -> Result[base_codec::Json, ApiError]
   /// `GET /overview` provider.
@@ -53,6 +81,7 @@ pub fn ApiHost::stub() -> ApiHost {
     read_op: fn(op : String, _r : ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, ApiError] {
       Ok(base_codec::json_obj([("op", base_codec::json_str(op)), ("args", args)]))
     },
+    read_later: fn(_op : String, _r : ApiRequest, _args : base_codec::Json) -> Option[RouteResult] { None },
     call: fn(op : String, _r : ApiRequest, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, ApiError] {
       let p_arr : Array[base_codec::Json] = []
       let mut i = 0
@@ -160,6 +189,10 @@ fn call_read(
   r : ApiRequest,
   args : base_codec::Json,
 ) -> RouteResult {
+  match (host.read_later)(op, r, args) {
+    Some(res) => return res
+    None => ()
+  }
   match (host.read_op)(op, r, args) {
     Ok(v) => RouteResult::ok(v)
     Err(e) => RouteResult::err(e)
@@ -336,6 +369,9 @@ pub fn dispatch_core_route(
   if m == "GET" && n == 1 && segs[0] == "usage" {
     let reading = (host.usage_reading_all)()
     return Some(call_read(host, "usage", r, base_codec::json_obj([("reading", base_codec::json_bool(reading))])))
+  }
+  if m == "GET" && n == 2 && segs[0] == "usage" && segs[1] == "workload" {
+    return Some(call_read(host, "usage.workload", r, base_codec::json_obj([])))
   }
   if m == "GET" && n == 3 && segs[0] == "usage" && segs[1] == "calls" {
     return Some(call_read(host, "usage.calls", r, base_codec::json_obj([("key", base_codec::json_str(segment_decode(segs[2])))])))

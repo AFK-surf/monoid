@@ -186,17 +186,17 @@ let today_baseline : Array[(String, Array[String], Array[String])] = [
   (
     "chats→usage",
     [
-      "sub usage {\"scope\":\"ws1\",\"days\":7}", "sub agentRates {\"scope\":\"ws1\"}", "unsub doing {}", "unsub changelog {\"news\":true}", "unsub driveTransfers {\"workspace\":\"ws1\"}",
+      "sub usage {\"scope\":\"ws1\",\"days\":7}", "unsub doing {}", "unsub changelog {\"news\":true}", "unsub driveTransfers {\"workspace\":\"ws1\"}",
       "unsub longJobs {\"scope\":\"ws1\"}", "unsub lock {\"workspace\":\"ws1\"}", "unsub stationUpdates {\"scope\":\"ws1\"}",
     ],
     [],
   ),
-  ("usage→connects", ["unsub usage {\"scope\":\"ws1\",\"days\":7}", "unsub agentRates {\"scope\":\"ws1\"}", "sub doing {}"], []),
-  ("connects→usage", ["sub usage {\"scope\":\"ws1\",\"days\":7}", "sub agentRates {\"scope\":\"ws1\"}", "unsub doing {}"], []),
+  ("usage→connects", ["unsub usage {\"scope\":\"ws1\",\"days\":7}", "sub doing {}"], []),
+  ("connects→usage", ["sub usage {\"scope\":\"ws1\",\"days\":7}", "unsub doing {}"], []),
   (
     "usage→chats",
     [
-      "sub lock {\"workspace\":\"ws1\"}", "sub longJobs {\"scope\":\"ws1\"}", "sub changelog {\"news\":true}", "unsub usage {\"scope\":\"ws1\",\"days\":7}", "unsub agentRates {\"scope\":\"ws1\"}",
+      "sub lock {\"workspace\":\"ws1\"}", "sub longJobs {\"scope\":\"ws1\"}", "sub changelog {\"news\":true}", "unsub usage {\"scope\":\"ws1\",\"days\":7}",
       "sub doing {}", "sub driveTransfers {\"workspace\":\"ws1\"}", "sub stationUpdates {\"scope\":\"ws1\"}",
     ],
     [],
@@ -211,7 +211,7 @@ let today_baseline : Array[(String, Array[String], Array[String])] = [
   ),
   ("profiles→connects", ["sub doing {}"], []),
   ("connects→profiles", ["unsub doing {}"], []),
-  ("profiles→usage", ["sub usage {\"scope\":\"ws1\",\"days\":7}", "sub agentRates {\"scope\":\"ws1\"}"], []),
+  ("profiles→usage", ["sub usage {\"scope\":\"ws1\",\"days\":7}"], []),
 ]
 
 ///|
@@ -247,7 +247,7 @@ let today_own : Array[(String, Array[String])] = [
     ],
   ),
   ("connects", ["doing {}"]),
-  ("usage", ["usage {\"scope\":\"ws1\",\"days\":7}", "agentRates {\"scope\":\"ws1\"}"]),
+  ("usage", ["usage {\"scope\":\"ws1\",\"days\":7}"]),
   ("profiles", []),
 ]
 
@@ -276,7 +276,8 @@ test "bar places today: each switch's nodes made and let go, the stack's entry, 
   // (额度 +8: three-tier list adds 概览/批量管理 collection card, removing top-bar 多选/+ buttons; bottom bar keeps ＋; PR-B4 fill_chip_node + quota_chips_node flattening lowers further)
   // (连接 131 -> 159: unified compact grouped connect rows with inline session count & structured metadata slots;
   // 额度 240 -> 219: compact grouped profile rows drop per-row cards and capsules)
-  let works = [(159, 0), (0, 1), (448, 0), (0, 0), (0, 0), (0, 1), (219, 0), (0, 0), (0, 0), (0, 0), (0, 1)]
+  // (用量 448 -> 419: live output rates card moved to tail block after workload, virtualized below fold on cold open)
+  let works = [(159, 0), (0, 1), (419, 0), (0, 0), (0, 0), (0, 1), (219, 0), (0, 0), (0, 0), (0, 0), (0, 1)]
   let mut from_place = "chats"
   for k, place in walk {
     let i = today_bar.search(place).unwrap()

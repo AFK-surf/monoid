@@ -118,7 +118,7 @@ fn say_answer(host : @host.Host, answer : Json) -> Unit {
 ///|
 /// The reads moved here from the TypeScript reader of before (read/pool.ts `MOVED`, test/reference-worker.ts).
 fn moved(op : String) -> Bool {
-  ["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "outflowUsage", "timeline", "transcriptState", "sessionPlace", "changed", "tailRead", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl"].contains(
+  ["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "timeline", "transcriptState", "sessionPlace", "changed", "tailRead", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl"].contains(
     op,
   )
 }
@@ -193,6 +193,7 @@ fn Reader::answer_in(self : Reader, db : @sql.Db, op : String, ask : Json) -> Js
     "openJobs" => @readops.open_jobs(db, self.host, self.data, self.sep, ask)
     "resourceChats" => @readops.resource_chats(db, self.host, self.data, self.sep, ask)
     "usage" => @readops.usage_page(db, self.host, self.data, self.sep, ask)
+    "usageWorkload" => @readops.usage_workload(db, args)
     "outflowUsage" => @readops.outflow_usage(db, self.host, self.data, self.sep, ask)
     "timeline" => @readops.timeline(db, self.host, self.data, self.sep, self.finder, ask)
     "transcriptState" => @readops.transcript_state(db, self.host, self.data, self.sep, self.finder, args)
@@ -1037,6 +1038,7 @@ fn main {
         { "kind": "legacy-edits", .. } => Some(@legacy.edits_maintenance(db))
         { "kind": "legacy-policy", .. } => Some(@legacy.policy_step(db))
         { "kind": "job-ends", .. } => Some(@legacy.job_ends_step(db))
+        { "kind": "job-ended-time", .. } => Some(@legacy.job_ended_time_step(db))
         { "kind": "directory", .. } => {
           @activity.directory_install(db)
           Some(@activity.directory_step(db))

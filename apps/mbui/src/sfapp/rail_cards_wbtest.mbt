@@ -94,3 +94,65 @@ test "wide: a mouse's pointer over a rail card's ground is the arrow, over 分�
   assert_eq(shape_on(sx + sw / 2.0, sy + sh / 2.0), Hand, msg="分享卡片")
   assert_eq(t.corner_faults(), [], msg="分享卡片 lit in the card's foot corners")
 }
+
+///|
+test "wide: 用量's card switches between 工作区用量 and 个人用量 at its top right, kept in prefs and clean at 1.3x and in English" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls)
+  t.host_says_finger(Some(false))
+  let place = t.query(Button, label="用量").unwrap()
+  let (x, y, w, h) = place.rect
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(@sfpages.hover_open_ms * 2.0)
+  assert_true(t.find("近 7 天折合 $1,911") is Some(_), msg="workspace usage default")
+  assert_eq(t.get(Radio, label="工作区用量").check, Some(@ui.Check::On))
+  assert_eq(t.get(Radio, label="个人用量").check, Some(@ui.Check::Off))
+  assert_eq(t.corner_faults(), [], msg="workspace corner_faults")
+  assert_eq(t.first_line_faults(), [], msg="workspace first_line_faults")
+  assert_eq(t.fixed_outgrown(), [], msg="workspace fixed_outgrown")
+
+  let (mx, my, mw, mh) = t.get(Radio, label="个人用量").rect
+  t.move_to(mx + mw / 2.0, my + mh / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.cursor(), Hand, msg="个人用量 cursor")
+  t.tap(mx + mw / 2.0, my + mh / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.get(Radio, label="个人用量").check, Some(@ui.Check::On))
+  assert_true(t.find("个人近 7 天折合 $648") is Some(_), msg="personal usage head")
+  assert_true(t.find("$124") is Some(_), msg="personal today")
+  assert_true(t.find("1.1 亿") is Some(_), msg="personal input tokens")
+  assert_true(t.find("Gemini 4 Neon") is Some(_), msg="personal model")
+  assert_eq(
+    named(calls, "prefs.set").last().map(fn(m) { text(Some(m.params), "railUsage") }),
+    Some("mine"),
+  )
+  assert_eq(t.corner_faults(), [], msg="mine corner_faults")
+  assert_eq(t.first_line_faults(), [], msg="mine first_line_faults")
+
+  // Re-opening the hover card keeps 个人用量 from prefs; 1.3x font scale stays clean.
+  t.move_to(x + w + 600.0, y + h / 2.0)
+  t.run_for(@sfpages.hover_open_ms * 2.0)
+  assert_true(t.find("个人近 7 天折合 $648") is None, msg="closed")
+  t.set_font_scale(1.3)
+  t.draw()
+  let (x2, y2, w2, h2) = t.query(Button, label="用量").unwrap().rect
+  t.move_to(x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t.run_for(@sfpages.hover_open_ms * 2.0)
+  assert_true(t.find("个人近 7 天折合 $648") is Some(_), msg="re-opened on personal usage")
+  assert_eq(t.corner_faults(), [], msg="1.3x corner_faults")
+  assert_eq(t.first_line_faults(), [], msg="1.3x first_line_faults")
+  assert_eq(t.squeeze_faults(), [], msg="1.3x squeeze_faults")
+  assert_eq(t.fixed_outgrown(), [], msg="1.3x fixed_outgrown")
+
+  t.set_font_scale(1.0)
+  t.draw()
+  let (wx, wy, ww, wh) = t.get(Radio, label="工作区用量").rect
+  t.tap(wx + ww / 2.0, wy + wh / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.get(Radio, label="工作区用量").check, Some(@ui.Check::On))
+  assert_true(t.find("近 7 天折合 $1,911") is Some(_), msg="switched back to workspace usage")
+  assert_eq(
+    named(calls, "prefs.set").last().map(fn(m) { field(Some(m.params), "railUsage") }),
+    Some(Some(Json::null())),
+  )
+}

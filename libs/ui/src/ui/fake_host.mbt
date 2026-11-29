@@ -1005,11 +1005,104 @@ fn parse_raw_premul(data : Bytes) -> (Int, Int)? {
 }
 
 ///|
-/// Premultiplied RGBA8888 bilinear downscaler for FakeHost `MBRAWPRE` payloads exceeding `max_px`.
+/// Premultiplied RGBA8888 area-averaging downscaler for FakeHost `MBRAWPRE` payloads exceeding `max_px`, matching
+/// `raw_premul.h` / `host.js` / `RawPremul.java`.
 fn downscale_raw_premul(data : Bytes, sw : Int, sh : Int, dw : Int, dh : Int) -> FixedArray[Byte] {
   let out = FixedArray::make(dw * dh * 4, b'\x00')
   let sx_scale = sw.to_double() / dw.to_double()
   let sy_scale = sh.to_double() / dh.to_double()
+  if dw <= sw && dh <= sh {
+    let sw_d = sw.to_double()
+    let sh_d = sh.to_double()
+    for y in 0..<dh {
+      let sy0 = y.to_double() * sy_scale
+      let sy1_raw = if y + 1 == dh { sh_d } else { (y + 1).to_double() * sy_scale }
+      let sy1 = if sy1_raw > sh_d { sh_d } else { sy1_raw }
+      let iy0_raw = sy0.floor().to_int()
+      let iy0 = if iy0_raw < 0 { 0 } else if iy0_raw >= sh { sh - 1 } else { iy0_raw }
+      let iy1_raw = sy1.ceil().to_int() - 1
+      let iy1 = if iy1_raw < iy0 { iy0 } else if iy1_raw >= sh { sh - 1 } else { iy1_raw }
+      for x in 0..<dw {
+        let sx0 = x.to_double() * sx_scale
+        let sx1_raw = if x + 1 == dw { sw_d } else { (x + 1).to_double() * sx_scale }
+        let sx1 = if sx1_raw > sw_d { sw_d } else { sx1_raw }
+        let ix0_raw = sx0.floor().to_int()
+        let ix0 = if ix0_raw < 0 { 0 } else if ix0_raw >= sw { sw - 1 } else { ix0_raw }
+        let ix1_raw = sx1.ceil().to_int() - 1
+        let ix1 = if ix1_raw < ix0 { ix0 } else if ix1_raw >= sw { sw - 1 } else { ix1_raw }
+        let wx0_raw = if ix0 == ix1 { sx1 - sx0 } else { (ix0 + 1).to_double() - sx0 }
+        let wx1_raw = if ix0 == ix1 { 0.0 } else { sx1 - ix1.to_double() }
+        let wx0 = if wx0_raw < 0.0 { 0.0 } else { wx0_raw }
+        let wx1 = if wx1_raw < 0.0 { 0.0 } else { wx1_raw }
+        let mut sr = 0.0
+        let mut sg = 0.0
+        let mut sb = 0.0
+        let mut sa = 0.0
+        let mut sw_total = 0.0
+        for iy in iy0..<=iy1 {
+          let y_hi = if (iy + 1).to_double() < sy1 { (iy + 1).to_double() } else { sy1 }
+          let y_lo = if iy.to_double() > sy0 { iy.to_double() } else { sy0 }
+          let wy = y_hi - y_lo
+          if wy <= 0.0 {
+            continue
+          }
+          let row = 16 + iy * sw * 4
+          let p0 = row + ix0 * 4
+          let mut rr = data[p0].to_int().to_double() * wx0
+          let mut rg = data[p0 + 1].to_int().to_double() * wx0
+          let mut rb = data[p0 + 2].to_int().to_double() * wx0
+          let mut ra = data[p0 + 3].to_int().to_double() * wx0
+          let mut rw = wx0
+          if ix0 + 1 < ix1 {
+            let mut ir = 0
+            let mut ig = 0
+            let mut ib = 0
+            let mut ia = 0
+            for ix in (ix0 + 1)..<ix1 {
+              let p = row + ix * 4
+              ir += data[p].to_int()
+              ig += data[p + 1].to_int()
+              ib += data[p + 2].to_int()
+              ia += data[p + 3].to_int()
+            }
+            rr += ir.to_double()
+            rg += ig.to_double()
+            rb += ib.to_double()
+            ra += ia.to_double()
+            rw += (ix1 - ix0 - 1).to_double()
+          }
+          if ix1 > ix0 {
+            let p1 = row + ix1 * 4
+            rr += data[p1].to_int().to_double() * wx1
+            rg += data[p1 + 1].to_int().to_double() * wx1
+            rb += data[p1 + 2].to_int().to_double() * wx1
+            ra += data[p1 + 3].to_int().to_double() * wx1
+            rw += wx1
+          }
+          sr += rr * wy
+          sg += rg * wy
+          sb += rb * wy
+          sa += ra * wy
+          sw_total += rw * wy
+        }
+        let inv = if sw_total > 0.0 { 1.0 / sw_total } else { 0.0 }
+        let a_i = (sa * inv).round().to_int()
+        let a = if a_i < 0 { 0 } else if a_i > 255 { 255 } else { a_i }
+        let r_i = (sr * inv).round().to_int()
+        let g_i = (sg * inv).round().to_int()
+        let b_i = (sb * inv).round().to_int()
+        let r = if r_i < 0 { 0 } else if r_i > a { a } else { r_i }
+        let g = if g_i < 0 { 0 } else if g_i > a { a } else { g_i }
+        let b = if b_i < 0 { 0 } else if b_i > a { a } else { b_i }
+        let dst = (y * dw + x) * 4
+        out[dst] = r.to_byte()
+        out[dst + 1] = g.to_byte()
+        out[dst + 2] = b.to_byte()
+        out[dst + 3] = a.to_byte()
+      }
+    }
+    return out
+  }
   for y in 0..<dh {
     let fy = (y.to_double() + 0.5) * sy_scale - 0.5
     let y0 = if fy < 0.0 { 0 } else if fy.to_int() >= sh { sh - 1 } else { fy.to_int() }

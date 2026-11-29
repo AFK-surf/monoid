@@ -326,11 +326,12 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : S
       ),
     )
   }
+  let cant_sign = field(view, "canSign") is Some(False)
   // cross-workspace personal secret browse request: does not require local workspace vault setup
   if field(row, "browse") is Some(_) {
     if !flag(view, "available") {
       return Some((Elsewhere, false, None))
-    } else if flag(row, "noKey") {
+    } else if flag(row, "noKey") || cant_sign {
       return Some((NoKey, false, None))
     } else if count(row, "browseItems") == 0 {
       return Some((Empty, false, None))
@@ -340,7 +341,7 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : S
   }
   // cross-workspace personal secret use request: only needs the source vault key on this device
   if field(row, "cross") is Some(_) {
-    if flag(row, "noKey") {
+    if flag(row, "noKey") || cant_sign {
       return Some((NoKey, false, None))
     } else {
       return Some((Approve(text(row, "lasts")), false, None))
@@ -350,7 +351,9 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : S
   let save = field(row, "save") is Some(_) || field(row, "describe") is Some(_) || flag(row, "remove")
   let typed = typed_of(field(row, "save"))
   let is_save = field(row, "save") is Some(_)
-  if !is_save && flag(row, "noKey") {
+  if !flag(view, "plain") && text(row, "vault") != "plain" && cant_sign {
+    Some((NoKey, save, typed))
+  } else if !is_save && flag(row, "noKey") {
     Some((NoKey, save, typed))
   } else if save && !flag(view, "plain") && !flag(view, "setUp") {
     Some((SetUp, save, typed))

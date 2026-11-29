@@ -231,6 +231,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     se_auth("share", "the memory's versions shared between stations"),
     se_auth("xshare", "chats shared with other workspaces"),
     se_auth("mesh", "the station's key and what the cloud said"),
+    se_auth("rescue", "offline rescue plane identity, trust snapshot, peer cache, and audit log (rescue/)"),
     se_auth("vault", "the vault's state"),
     se_auth("logins", "logins in progress and kept"),
     se_auth("replica", "this station's copies off the machine"),
@@ -676,19 +677,7 @@ pub struct DiscoveredRepo {
   pub raw_path : String
 }
 
-fn sort_strings_asc(arr : Array[String]) -> Unit {
-  let mut i = 1
-  while i < arr.length() {
-    let cur = arr[i]
-    let mut j = i
-    while j > 0 && arr[j - 1] > cur {
-      arr[j] = arr[j - 1]
-      j = j - 1
-    }
-    arr[j] = cur
-    i = i + 1
-  }
-}
+// `sort_strings_asc` is defined in `remote.pion` (O(N log N) in-place heapsort).
 
 struct RepoBfsItem {
   rel : String

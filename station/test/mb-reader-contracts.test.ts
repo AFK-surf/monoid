@@ -550,7 +550,7 @@ const MB_READER_SHA256_MANIFEST: Record<string, string> = {
   "actors.mbt": "c49eaf21d4ec43a2bb9ebbd6913a4747e4ea388e6ae7eea0f4277b36b7aed234",
   "actor_base.mbt": "185a1015d8625ff90beea0c68d7f1f352b1f132085efa561799872e029393344",
   "actor_store.mbt": "ff1a2ed085f37d4db234e76c29aea86f563aaa219bd5b148871064cd602313cd",
-  "actor_run.mbt": "4a27a6161a4a9d448cc0df73e1d902bcf07cbdf151b2cb0eeecb41f4b09cdee5",
+  "actor_run.mbt": "d19f7f9d5b14a2c2e948c9a32f6701cc14bd13184ae62440d550f42fa750de12",
   "jobs.mbt": "736b7df74c87a85c343e343afd9666a46d9c161a3cbe93ef3fe29b01ef90b818",
   "live.mbt": "adca5f31d70d745251d1768939d282269f67114bca3e565d598bfd12993f2171",
   "remote.mbt": "d8573ab63fd84f6d89b47d7a427c3a3a5c592282af00f9b94e6d713a32f4bc7a",

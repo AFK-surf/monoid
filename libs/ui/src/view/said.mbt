@@ -196,7 +196,14 @@ pub(all) struct SaidNode {
 /// What it says it is, as it changes (None: nothing): what is read out of it, nothing else of it done again for it.
 #callsite(autofill(loc))
 pub fn View::says(self : View, said : Live[Said?], loc~ : SourceLoc) -> View {
-  self.bind(loc~, Says, said, Said, fn(s) { self.tree.nodes[self.at].said = s })
+  self.bind(loc~, Says, said, Said, fn(s) {
+    let n = self.tree.nodes[self.at]
+    let was = n.said is Some(_)
+    n.said = s
+    if was != (s is Some(_)) {
+      self.tree.kids_seek_invalidate()
+    }
+  })
   self
 }
 
@@ -457,6 +464,7 @@ pub fn Tree::said_pass(
   let seen = self.said_seen
   self.said_seen = self.said_revs
   self.said_revs = self.said_revs + 1
+  self.kids_seek_invalidate()
   let entries : Array[SaidEntry] = []
   guard self.nodes.length() > 0 && self.nodes[0].live else { return { entries, root: Some([]) } }
   let modal = match self.modal_top() {

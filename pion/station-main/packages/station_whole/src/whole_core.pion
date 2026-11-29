@@ -26,6 +26,7 @@ import "station_rig"
 import "station_rules_bridge"
 import "station_screens"
 import "station_sessions"
+import "station_store"
 import "station_sys"
 
 pub struct WholeCoreConfig {
@@ -236,6 +237,10 @@ fn remote_task_job_form(
             Some(c) => fields.push(("exitCode", form::Json::Num(c.to_double())))
             None => ()
           }
+          match t.ended_at {
+            Some(e) => fields.push(("endedAt", form::Json::Num(e.to_double())))
+            None => ()
+          }
           form::Json::Obj(fields)
         }
       }
@@ -341,6 +346,8 @@ pub struct WholeCore {
   pub rig : station_rig::Rig
   pub updates : station_drivers::RuntimeUpdatesManager
   pub waiting_tracker : station_api::WaitingTracker
+  pub mut load_sampler : Option[CachedLoadSampler]
+  pub mut devices_list_override : Option[(String) -> form::Json]
   pub clock_ms : () -> Int64
   pub mut started_at_ms : Int64
   pub mut ready : Bool
@@ -486,6 +493,9 @@ pub fn WholeCore::init_pre_handover_with_deps(
     agents.jobs,
     station_jobs::noop_remote_callbacks(),
   )
+  agents.jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = remote.on_job_event(j, clock_ms())
+  }
   let auth_policy = PeerAuthPolicy::{
     station_id: config.station_id,
     station_build: config.station_build,
@@ -610,6 +620,8 @@ pub fn WholeCore::init_pre_handover_with_deps(
     rig: rig,
     updates: updates,
     waiting_tracker: waiting_tracker,
+    load_sampler: None,
+    devices_list_override: None,
     clock_ms: clock_ms,
     started_at_ms: clock_ms(),
     ready: false,
@@ -630,6 +642,9 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
     None => ()
   }
   self.rig.close()
+  self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.remote.callbacks = station_jobs::noop_remote_callbacks()
+  self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()
   self.store.close_pre_handover()
 }
@@ -681,6 +696,9 @@ pub fn WholeCore::init_pre_handover(
     agents.jobs,
     station_jobs::noop_remote_callbacks(),
   )
+  agents.jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = remote.on_job_event(j, live_clock())
+  }
   let auth_policy = PeerAuthPolicy::{
     station_id: config.station_id,
     station_build: config.station_build,
@@ -798,6 +816,10 @@ pub fn WholeCore::init_pre_handover(
     rig: rig,
     updates: updates,
     waiting_tracker: waiting_tracker,
+    load_sampler: None,
+    devices_list_override: Some(fn(ws : String) -> form::Json {
+      station_rules_bridge::base_to_form(query_workspace_devices_base(store, ws))
+    }),
     clock_ms: live_clock,
     started_at_ms: live_clock(),
     ready: false,
@@ -825,6 +847,7 @@ pub fn disabled_runtimes_from_json(raw : base_codec::Json) -> Array[String] {
 /// Bind `agents.disabled_runtimes` to `cfg` on initial load and subscribe to `cfg.listen`
 /// for hot-reloading whenever `config.json` changes externally (`56d3d84e5b` #8793).
 pub fn bind_config_file_disabled_runtimes(cfg : station_ops::ConfigFile, agents : WholeAgents) -> Unit {
+  agents.config_file = Some(cfg)
   agents.set_disabled_runtimes(disabled_runtimes_from_json(cfg.raw()))
   let _ = cfg.listen(fn(raw : base_codec::Json) -> Unit {
     agents.set_disabled_runtimes(disabled_runtimes_from_json(raw))
@@ -998,6 +1021,18 @@ pub fn WholeCore::open_after_predecessor_gone(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  // Adopt persisted remote rooms, mirrors, and incoming tasks (Node/MB and Pion formats)
+  // so Node -> Pion hot cutover preserves pre-cutover remote tasks, logs, and mirrors.
+  let _ = self.remote.adopt_existing(eff_now)
+  let _ = self.remote.adopt_incoming_tasks(
+    eff_now,
+    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+      match self.store.require_open() {
+        Ok(st_db) => station_store::lookup_job_status(st_db.db, jid)
+        Err(e) => Err(e)
+      }
+    }),
+  )
   // Load station-level `disabledRuntimes` from `<data_dir>/config.json`.
   let _ = self.reload_config()
   // Only after EVERY step succeeds do we lift the read-only handover, MCP readiness & Rig held barriers!
@@ -1189,15 +1224,14 @@ pub fn WholeCore::handle_peer_rpc(
     return Err("workspace not authorized: " + workspace)
   }
   if method == "describe" {
-    return Ok(
-      form::Json::Obj([
-        ("station", form::Json::Str(self.config.station_id)),
-        ("build", form::Json::Str(self.config.station_build)),
-        ("mode", form::Json::Str("full")),
-        ("primaryOpen", form::Json::Bool(self.store.is_primary_open())),
-        ("activeObjects", form::Json::Num(self.active_object_count().to_double())),
-      ]),
-    )
+    return Ok(build_full_describe_form(self, workspace, eff_now))
+  }
+  if method == "devices.list" {
+    return Ok(handle_devices_list_rpc(self, workspace))
+  }
+  match handle_whole_core_task_rpc(self, peer_station, workspace, method, params, eff_now) {
+    Some(res) => return res
+    None => ()
   }
   Err("unsupported peer rpc method: " + method)
 }
@@ -1211,9 +1245,10 @@ pub fn WholeCore::handle_peer_http(
   headers : Array[http1::Header],
   body : Bytes,
   now_ms : Int64,
+  later_to : Option[(station_http::HttpResponse) -> Unit] = None,
 ) -> station_http::HandlerAction {
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
-  self.api.handle_authenticated_api(self.store, self.agents, peer, method, path, headers, body, eff_now)
+  self.api.handle_authenticated_api(self.store, self.agents, peer, method, path, headers, body, eff_now, later_to=later_to)
 }
 
 /// Pure DI `/mcp` HTTP dispatcher with unified `ready` / `shut_down` 503 gate (no SQLite FFI).
@@ -1335,6 +1370,11 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   self.rig.grants.tick()
   let _ = self.store.vault_grants.purge_expired(eff_now / 1000L)
   let _ = self.store.backfill_vault_members_step(self.config.allowed_workspaces, limit=64, now_ms=eff_now)
+  let _ = self.store.backfill_job_ended_time_step(limit=64)
+  if self.store.beat_host_workload(eff_now) {
+    self.api.events.workload_changed(eff_now)
+  }
+  let _ = self.api.events.flush_workload(eff_now)
   let _ = self.api.screens.prune_held(eff_now)
   let _ = self.agents.jobs.tick_stops(eff_now)
   let _ = self.agents.jobs.tick_restarts(eff_now)
@@ -1362,6 +1402,8 @@ pub fn WholeCore::export_handover(
     Ok(s) => s
     Err(e) => return Err(e)
   }
+  let _ = self.store.flush_host_workload(eff_now)
+  let _ = self.api.events.flush_workload(eff_now, force=true)
   let handed_stations = match self.store.handed_stations() {
     Ok(hs) => hs
     Err(e) => return Err(e)
@@ -1400,8 +1442,12 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
     None => ()
   }
   self.rig.close()
+  self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.remote.callbacks = station_jobs::noop_remote_callbacks()
+  self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()
   self.agents.close_adopted_db()
+  let _ = self.store.flush_host_workload((self.clock_ms)())
   self.store.close()
 }
 

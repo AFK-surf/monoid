@@ -182,21 +182,12 @@ final class Images {
                 }
                 int w = dims[0], h = dims[1];
                 if (Math.max(w, h) <= maxPx) {
-                    toRender(() -> uploadRawPremul(id, rawData, w, h, w, h));
+                    toRender(() -> uploadRawPremul(id, rawData, RawPremul.HEADER_BYTES, w, h, w, h));
                     return;
                 }
                 int[] sz = RawPremul.targetSize(w, h, maxPx);
-                Bitmap src = null;
-                Bitmap scaled = null;
-                try {
-                    src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                    src.copyPixelsFromBuffer(ByteBuffer.wrap(rawData, RawPremul.HEADER_BYTES, w * h * 4));
-                    scaled = Bitmap.createScaledBitmap(src, sz[0], sz[1], true);
-                } finally {
-                    if (src != null && src != scaled) src.recycle();
-                }
-                final Bitmap outBmp = scaled;
-                toRender(() -> upload(id, outBmp, w, h));
+                final byte[] scaled = RawPremul.downscale(rawData, RawPremul.HEADER_BYTES, w, h, sz[0], sz[1]);
+                toRender(() -> uploadRawPremul(id, scaled, 0, sz[0], sz[1], w, h));
                 return;
             }
             if (data == null && r.src.startsWith("content://")) {
@@ -309,22 +300,16 @@ final class Images {
         else MBView.onApp(() -> Native.imageTold(id, ok, w, h, ow, oh));
     }
 
-    static void uploadRawPremul(int id, byte[] data, int w, int h, int ow, int oh) {
+    static void uploadRawPremul(int id, byte[] data, int offset, int w, int h, int ow, int oh) {
         if (!live.containsKey(id)) return;
         NativeViews.textureMostRead();
         int most = NativeViews.textureMost;
         if (most > 0 && (w > most || h > most)) {
-            Bitmap bmp = null;
-            try {
-                bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(data, RawPremul.HEADER_BYTES, w * h * 4));
-            } catch (Throwable e) {
-                Host.log("image raw premul fallback: " + e);
-                if (bmp != null) bmp.recycle();
-                bmp = null;
-            }
-            upload(id, bmp, ow, oh);
-            return;
+            int[] sz = RawPremul.targetSize(w, h, most);
+            data = RawPremul.downscale(data, offset, w, h, sz[0], sz[1]);
+            offset = 0;
+            w = sz[0];
+            h = sz[1];
         }
         int[] t = {0};
         try {
@@ -339,7 +324,7 @@ final class Images {
                 GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4);
                 GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0,
                         GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE,
-                        ByteBuffer.wrap(data, RawPremul.HEADER_BYTES, w * h * 4));
+                        ByteBuffer.wrap(data, offset, w * h * 4));
                 if (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
                     GLES30.glDeleteTextures(1, t, 0);
                     t[0] = 0;

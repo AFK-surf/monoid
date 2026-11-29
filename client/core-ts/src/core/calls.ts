@@ -52,6 +52,7 @@ export type Call =
   | { kind: "deleteAccount"; account: string }
   | { kind: "op"; op: ops.Request }
   | { kind: "profileModels"; op: ops.Request; id: string; models: unknown }
+  | { kind: "profilesReorder"; scope: string; station: string | null; keys: string[] }
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
   | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null }
   | { kind: "widgetState"; op: ops.Request; key: string; path: string; state: unknown | undefined }
@@ -250,6 +251,8 @@ export function callStation(call: Call): string | null {
     case "chatChange":
     case "widgetState":
       return opStation(call.op);
+    case "profilesReorder":
+      return call.station;
     case "choose": {
       const s = call.params.station;
       return typeof s === "string" ? s : null;
@@ -289,6 +292,7 @@ export function counts(call: Call, name: string): boolean {
     case "slackTokens":
       return call.action === "verify";
     case "profileModels":
+    case "profilesReorder":
       return true;
     case "op":
       return call.op.method !== "GET" && !ops.QUIET_WRITES.includes(name);
@@ -1405,6 +1409,19 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       }
       return { kind: "migrate", accounts: p.accounts === null ? null : p.accounts, device };
     }
+  }
+  if (name === "profiles.reorder") {
+    const p = read(params, [
+      ["scope", S, "opt"],
+      ["station", S, "opt"],
+      ["keys", "strings", "req"],
+    ]);
+    const scope = p.scope as string | null;
+    const station = p.station as string | null;
+    if ((scope === null || scope === "") && (station === null || station === "")) {
+      throw CoreError.invalid(t("core-misc.params.missing_station"));
+    }
+    return { kind: "profilesReorder", scope: scope ?? "", station: station === "" ? null : station, keys: p.keys as string[] };
   }
   if (name === "profile.put" && get(get(params, "input"), "models") !== undefined) {
     const op = ops.request(name, params)!;

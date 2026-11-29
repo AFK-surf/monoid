@@ -208,3 +208,42 @@ test "front control client enforces 32-scope cap and direct iroh envelopes match
   assert(direct_conn_open_bi(2.to_int64()).op == "conn.openBi")
   assert(direct_conn_accept_bi(2.to_int64()).op == "conn.acceptBi")
 }
+
+test "door phase predicates track AwaitingHello, Open, RefusedPendingClose, and eof_control" {
+  let d = DoorConn::new(7.to_int64())
+  assert(d.is_awaiting_hello())
+  assert(!d.is_open())
+  assert(!d.is_refused_or_ending())
+  assert(!d.is_closed())
+
+  let eof_acts = d.eof_control()
+  assert(d.is_closed())
+  assert(!d.is_awaiting_hello())
+  assert(eof_acts.length() == 2)
+  match eof_acts[0] {
+    DoorAction::ResetControl(0) => ()
+    _ => panic("expected ResetControl(0)")
+  }
+  match eof_acts[1] {
+    DoorAction::CloseConn(0, "no credential") => ()
+    _ => panic("expected CloseConn(0, no credential)")
+  }
+
+  let d2 = DoorConn::new(8.to_int64())
+  let refuse = fn(_h : base_codec::Json) -> AdmitResult {
+    AdmitResult::Refused(
+      Refusal::{
+        line: base_codec::json_obj([("error", base_codec::json_str("nope"))]),
+        code: 1,
+        reason: "denied",
+        error: "nope",
+      },
+    )
+  }
+  let renew = fn(_l : base_codec::Json) -> RenewOutcome { RenewOutcome::SoftError("n/a") }
+  let _ = d2.feed_control("{}\n".to_bytes(), 100.to_int64(), refuse, renew)
+  assert(!d2.is_awaiting_hello())
+  assert(!d2.is_open())
+  assert(d2.is_refused_or_ending())
+  assert(!d2.is_closed())
+}

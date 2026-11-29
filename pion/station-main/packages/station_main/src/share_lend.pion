@@ -1,0 +1,1170 @@
+// Borrowed subscription credential lending (`share.lend`) — 1:1 aligned with
+// Node `station/src/share/index.ts` (`lendOf`, `lendAgyHere`, `lendClaude`, `lendCodex`, `lendAgy`)
+// and `station/src/agents/{agy,claude}.ts`.
+//
+// - Host side (`share_lend_host_handle`): strictly authorizes incoming peer RPCs against
+//   `config.json` (`share.id`, `!share.borrowed`, `enabled`, `access.kind == "subscription"`,
+//   `allow` / `allowAuto`, `withheld`) and the current cloud roster (`peers_current`), then reads
+//   the local subscription credential (stripping `refresh_token` for Codex and Agy).
+// - Borrower side (`prepare_borrowed_subscription_lend`, `apply_share_lend_reply`): caches
+//   Claude OAuth tokens in memory, atomically writes mode-0600 Codex `auth.json` and Agy
+//   `antigravity-oauth-token` + `account.json`, and degrades gracefully to still-valid cached
+//   credentials when the host is temporarily unreachable (never on `LOGIN_OVER` or `NOT_FOR_IT`).
+
+import "js_json"
+
+pub let SHARE_CODEX_MIN_MS : Int64 = 3600000L
+pub let SHARE_AGY_MIN_MS : Int64 = 2520000L
+pub let SHARE_CLAUDE_MIN_MS : Int64 = 300000L
+pub let SHARE_KEEP_LENT_MS : Int64 = 3600000L
+pub let SHARE_CLAUDE_KEEP_MS : Int64 = 300000L
+pub let SHARE_KEEP_AGY_MS : Int64 = 600000L
+pub let SHARE_LEND_TIMEOUT_MS : Int64 = 30000L
+
+pub let SHARE_NOT_FOR_IT : String = "that share is not for this station"
+pub let SHARE_NOT_THERE : String = "that share is not for this station's workspaces"
+pub let SHARE_STATIONS_UNKNOWN : String = "this station does not know its workspaces' stations yet"
+pub let SHARE_NOT_SHARED : String = "this station does not share that"
+pub let SHARE_AUTO_UNKNOWN : String = "this station has not heard yet whether the asking one is on the workspace's whitelist"
+pub let SHARE_LOGIN_OVER : String = "the host's login has expired: "
+pub let SHARE_MOVING : String = "the login is being moved to another station"
+pub let SHARE_COPILOT_USE_LEASE : String = "Update the borrowing station to request a Copilot API credential"
+
+pub struct LentClaudeToken {
+  pub token : String
+  pub expires_at_ms : Int64
+  pub share_id : String
+  pub host : String
+}
+
+pub struct ShareLendTarget {
+  pub host : String
+  pub share_id : String
+}
+
+/// Encode a Claude Code `control_response` for an `oauth_token_refresh` `control_request`
+/// (1:1 with Node `station/src/agents/claude.ts::renewToken`).
+pub fn encode_claude_oauth_refresh_response(
+  request_id : String,
+  access_token : Option[String],
+) -> String {
+  let inner = match access_token {
+    Some(tok) => base_codec::json_obj([("accessToken", base_codec::json_str(tok))])
+    None => base_codec::json_obj([
+      ("accessToken", base_codec::json_null()),
+      ("reason", base_codec::json_str("refresh_failed")),
+    ])
+  }
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("type", base_codec::json_str("control_response")),
+      (
+        "response",
+        base_codec::json_obj([
+          ("subtype", base_codec::json_str("success")),
+          ("request_id", base_codec::json_str(request_id)),
+          ("response", inner),
+        ]),
+      ),
+    ]),
+  ) + "\n"
+}
+
+pub fn is_share_login_over(err : String) -> Bool {
+  err.contains(SHARE_LOGIN_OVER)
+}
+
+pub fn is_share_not_ours(err : String) -> Bool {
+  err == SHARE_NOT_FOR_IT
+}
+
+/// 1:1 with `station/src/agents/agy.ts`:
+/// `agyHome(home) = join(home, "agy")`, `agyToken(home) = join(home, "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token")`.
+pub fn agy_token_path(home : String, sep : String) -> String {
+  nodepath::join(sep, [home, "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token"])
+}
+
+pub fn agy_account_path(home : String, sep : String) -> String {
+  nodepath::join(sep, [home, "agy", "account.json"])
+}
+
+/// Parse JWT `exp` claim in milliseconds (0L on malformed or missing `exp`).
+pub fn jwt_expiry_ms(token : String) -> Int64 {
+  let parts = token.split(".")
+  if parts.length() < 2 || parts[1].length() == 0 {
+    return 0L
+  }
+  let payload_bytes = match base_codec::base64url_decode(parts[1]) {
+    Some(b) => b
+    None => return 0L
+  }
+  let parsed = match base_codec::json_parse(payload_bytes.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return 0L
+  }
+  match base_codec::json_get(parsed, "exp") {
+    Some(base_codec::Json::Num(d, _)) => if d > 0.0 { (d * 1000.0).to_int64() } else { 0L }
+    _ => 0L
+  }
+}
+
+/// Parse Codex `auth.json` `tokens.access_token` JWT expiry in ms (0L on missing/unreadable).
+pub fn kept_codex_expiry_ms(read_file : (String) -> Option[String], auth_path : String) -> Int64 {
+  let text = match read_file(auth_path) {
+    Some(s) => s
+    None => return 0L
+  }
+  let parsed = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return 0L
+  }
+  match base_codec::json_get(parsed, "tokens") {
+    Some(toks) => match base_codec::json_get(toks, "access_token") {
+      Some(base_codec::Json::Str(at)) => jwt_expiry_ms(at)
+      _ => 0L
+    }
+    None => 0L
+  }
+}
+
+/// Parse Agy sign-in file `token.expiry` ISO timestamp in ms (0L on missing/unreadable).
+pub fn agy_expiry_in_ms(text : String) -> Int64 {
+  let parsed = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return 0L
+  }
+  let exp_str = match base_codec::json_get(parsed, "token") {
+    Some(tok) => match base_codec::json_get(tok, "expiry") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    None => ""
+  }
+  if exp_str.length() == 0 {
+    return 0L
+  }
+  match js_json::js_parse_iso(exp_str) {
+    Some(ms) => if ms > 0.0 { ms.to_int64() } else { 0L }
+    None => 0L
+  }
+}
+
+pub fn kept_agy_expiry_ms(read_file : (String) -> Option[String], token_path : String) -> Int64 {
+  match read_file(token_path) {
+    Some(s) => agy_expiry_in_ms(s)
+    None => 0L
+  }
+}
+
+/// Build the borrower-side Codex `auth.json` payload (1:1 with Node `lendCodex`).
+pub fn codex_lent_auth_json(got : base_codec::Json, now_ms : Int64) -> Result[String, String] {
+  if json_str_field(got, "runtime") != "codex" {
+    return Err("the host did not lend a Codex login")
+  }
+  let toks = match base_codec::json_get(got, "tokens") {
+    Some(base_codec::Json::Obj(entries)) => entries
+    _ => return Err("the host lent no Codex tokens")
+  }
+  let mut has_access = false
+  let tok_out : Array[(String, base_codec::Json)] = []
+  for i in 0..<toks.length() {
+    let (k, v) = toks[i]
+    if k == "refresh_token" {
+      continue
+    }
+    if k == "access_token" {
+      match v {
+        base_codec::Json::Str(s) => if s.length() > 0 { has_access = true }
+        _ => ()
+      }
+    }
+    tok_out.push((k, v))
+  }
+  if !has_access {
+    return Err("the host lent no Codex access token")
+  }
+  tok_out.push(("refresh_token", base_codec::json_str("lent-by-another-station")))
+  let auth = base_codec::json_obj([
+    ("auth_mode", base_codec::json_str("chatgpt")),
+    ("OPENAI_API_KEY", base_codec::json_null()),
+    ("tokens", base_codec::json_obj(tok_out)),
+    ("last_refresh", base_codec::json_str(js_json::format_iso_ms(now_ms))),
+  ])
+  Ok(base_codec::json_stringify(auth))
+}
+
+/// Build the borrower-side Agy sign-in file (1:1 with Node `agents/agy.ts::agyLentFile`).
+pub fn agy_lent_file_json(got : base_codec::Json) -> Result[String, String] {
+  if json_str_field(got, "runtime") != "agy" {
+    return Err("the host did not lend an Antigravity CLI sign-in")
+  }
+  let tok_entries = match base_codec::json_get(got, "token") {
+    Some(base_codec::Json::Obj(entries)) => entries
+    _ => return Err("the host lent no Antigravity CLI token")
+  }
+  let mut has_access = false
+  let tok_out : Array[(String, base_codec::Json)] = []
+  for i in 0..<tok_entries.length() {
+    let (k, v) = tok_entries[i]
+    if k == "refresh_token" {
+      continue
+    }
+    if k == "access_token" {
+      match v {
+        base_codec::Json::Str(s) => if s.length() > 0 { has_access = true }
+        _ => ()
+      }
+    }
+    tok_out.push((k, v))
+  }
+  if !has_access {
+    return Err("the host lent no Antigravity CLI access token")
+  }
+  let email = json_str_field(got, "email")
+  let got_auth_method = json_str_field(got, "auth_method")
+  let mut stored_auth_method = ""
+  let out : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(got, "stored") {
+    Some(base_codec::Json::Obj(sentries)) => {
+      for i in 0..<sentries.length() {
+        let (k, v) = sentries[i]
+        if k == "auth_method" {
+          match v {
+            base_codec::Json::Str(s) => stored_auth_method = s
+            _ => ()
+          }
+          continue
+        }
+        if k == "token" || (k == "id_token_email" && email.length() > 0) {
+          continue
+        }
+        out.push((k, v))
+      }
+    }
+    _ => ()
+  }
+  out.push(("token", base_codec::json_obj(tok_out)))
+  let eff_auth = if got_auth_method.length() > 0 {
+    got_auth_method
+  } else if stored_auth_method.length() > 0 {
+    stored_auth_method
+  } else {
+    "consumer"
+  }
+  out.push(("auth_method", base_codec::json_str(eff_auth)))
+  if email.length() > 0 {
+    out.push(("id_token_email", base_codec::json_str(email)))
+  }
+  Ok(base_codec::json_stringify(base_codec::json_obj(out)))
+}
+
+/// Resolve `(host, share_id)` for a borrowed subscription profile.
+/// Security (P2-3 & P2-5): Strictly trusts `profile.share_host` from `config.json` (never lets
+/// `share/state.json` redirect credential requests to another station) and only triggers for
+/// `AccessKind::Subscription` (1:1 with Node `borrowedSubscription` / `hostOf`).
+pub fn resolve_share_lend_target(
+  profile : station_drivers::Profile,
+  rt_kind : station_drivers::RuntimeKind,
+) -> Option[ShareLendTarget] {
+  if !profile.borrowed {
+    return None
+  }
+  // Only Claude, Codex, and Agy use `share.lend` (Copilot uses `share.copilotLease`).
+  match rt_kind {
+    station_drivers::RuntimeKind::Claude
+    | station_drivers::RuntimeKind::Codex
+    | station_drivers::RuntimeKind::Agy => ()
+    _ => return None
+  }
+  // Strictly subscription profiles (1:1 with Node `borrowedSubscription`).
+  match profile.access_kind {
+    station_drivers::AccessKind::Subscription => ()
+    _ => return None
+  }
+  let share_id = match profile.share_id {
+    Some(id) => if id.length() > 0 { id } else { return None }
+    None => return None
+  }
+  let host = match profile.share_host {
+    Some(h) => if h.length() > 0 { h } else { return None }
+    None => return None
+  }
+  Some(ShareLendTarget::{ host: host, share_id: share_id })
+}
+
+// ---------------------------------------------------------------------------
+// Host Side: inbound `share.lend` peer RPC authorization & credential reading
+// ---------------------------------------------------------------------------
+
+/// Authorize an inbound `share.lend` request against `config.json` and `share/state.json`
+/// for `(peer, ws, id)`. Returns the matching profile JSON on success.
+pub fn share_lend_authorize_host(
+  fs : station_jobs::FsPort,
+  dir : String,
+  home_ws : String,
+  auto_peers : Map[String, Bool],
+  peer : String,
+  ws : String,
+  id : String,
+) -> Result[base_codec::Json, String] {
+  if peer == "" || ws == "" || id == "" {
+    return Err(SHARE_NOT_SHARED)
+  }
+  let raw = copilot_json_file(fs.read_file, nodepath::join(fs.sep, [dir, "config.json"]))
+  let profiles = match base_codec::json_get(raw, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => ps
+    _ => return Err(SHARE_NOT_SHARED)
+  }
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    let share = match base_codec::json_get(p, "share") {
+      Some(s) => s
+      None => continue
+    }
+    if json_str_field(share, "id") != id {
+      continue
+    }
+    // Never onward-lend a borrowed profile or a disabled profile.
+    if json_bool_field(share, "borrowed") || !json_bool_field(p, "enabled", true) {
+      return Err(SHARE_NOT_SHARED)
+    }
+    // Check `allow` / `allowAuto` (1:1 with Node `mayUse` / `autoAllow`).
+    let allow = base_codec::json_get(share, "allow")
+    let explicit = copilot_list_has(allow, peer)
+    if !explicit {
+      if json_bool_field(share, "allowAuto") {
+        let heard_opt : Option[Bool] = match auto_peers.get(peer) {
+          Some(b) => Some(b)
+          None => match base_codec::json_get(copilot_json_file(fs.read_file, nodepath::join(fs.sep, [dir, "share", "state.json"])), "autoPeers") {
+            Some(peers) => match base_codec::json_get(peers, peer) {
+              Some(base_codec::Json::Bool(b)) => Some(b)
+              _ => None
+            }
+            None => None
+          }
+        }
+        match heard_opt {
+          Some(true) => ()
+          Some(false) => return Err(SHARE_NOT_FOR_IT)
+          None => return Err(SHARE_AUTO_UNKNOWN)
+        }
+      } else {
+        match allow {
+          None => ()
+          Some(base_codec::Json::Null) => ()
+          _ => return Err(SHARE_NOT_FOR_IT)
+        }
+      }
+    }
+    // Check workspace scope (`withheld`).
+    if ws != home_ws && copilot_list_has(base_codec::json_get(p, "withheld"), ws) {
+      return Err(SHARE_NOT_THERE)
+    }
+    // Only subscriptions are lent.
+    let access_kind = match base_codec::json_get(p, "access") {
+      Some(acc) => json_str_field(acc, "kind")
+      None => ""
+    }
+    if access_kind != "subscription" {
+      return Err("only a subscription is lent")
+    }
+    return Ok(p)
+  }
+  Err(SHARE_NOT_SHARED)
+}
+
+/// Read the host's local subscription credential for profile `p` (1:1 with Node `lendOf` / `lendAgyHere`).
+pub fn share_lend_read_host_credential(
+  fs : station_jobs::FsPort,
+  dir : String,
+  homedir : String,
+  p : base_codec::Json,
+  rejected : String,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  let rt = json_str_field(p, "runtime")
+  if rt == "copilot" {
+    return Err(SHARE_COPILOT_USE_LEASE)
+  }
+  let local_id = json_str_field(p, "id")
+  if local_id == "" {
+    return Err(SHARE_NOT_SHARED)
+  }
+  let machine = json_bool_field(p, "machine")
+  let home_raw = json_str_field(p, "home")
+  if home_raw.length() > 0 && path_has_parent_traversal(home_raw) {
+    return Err("profile home contains path traversal")
+  }
+  let resolved_home = if home_raw.length() > 0 {
+    if nodepath::is_absolute(fs.sep, home_raw) {
+      home_raw
+    } else {
+      nodepath::join(fs.sep, [dir, home_raw])
+    }
+  } else if machine {
+    if rt == "claude" {
+      nodepath::join(fs.sep, [homedir, ".claude"])
+    } else if rt == "codex" {
+      nodepath::join(fs.sep, [homedir, ".codex"])
+    } else {
+      nodepath::join(fs.sep, [dir, "homes", local_id])
+    }
+  } else {
+    nodepath::join(fs.sep, [dir, "homes", local_id])
+  }
+
+  if rt == "claude" {
+    let cred_path = nodepath::join(fs.sep, [resolved_home, ".credentials.json"])
+    let text = match (fs.read_file)(cred_path) {
+      Some(s) => s
+      None => return Err(SHARE_LOGIN_OVER + "no Claude credentials found")
+    }
+    let parsed = match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => return Err(SHARE_LOGIN_OVER + "Claude credentials unreadable")
+    }
+    let oauth = match base_codec::json_get(parsed, "claudeAiOauth") {
+      Some(o) => o
+      None => return Err(SHARE_LOGIN_OVER + "no Claude credentials found")
+    }
+    let token = json_str_field(oauth, "accessToken")
+    if token.length() == 0 {
+      return Err(SHARE_LOGIN_OVER + "no Claude credentials found")
+    }
+    let expires_at = json_int64_field(oauth, "expiresAt")
+    // P1-4: Never emit `LOGIN_OVER` when the host's token is merely rejected or nearing expiry
+    // (that would permanently mark the borrowed profile expired on Node borrowers via `overThere`);
+    // return a transient refusal so borrowers retry or degrade cleanly.
+    if rejected.length() > 0 && rejected == token {
+      return Err("the Claude login here was rejected and has not been renewed yet")
+    }
+    if expires_at > 0L && expires_at - now_ms < SHARE_CLAUDE_MIN_MS {
+      return Err("the Claude login here runs out soon and cannot be renewed now")
+    }
+    return Ok(base_codec::json_obj([
+      ("runtime", base_codec::json_str("claude")),
+      ("token", base_codec::json_str(token)),
+      ("expiresAt", base_codec::json_int64(expires_at)),
+    ]))
+  }
+
+  if rt == "codex" {
+    let auth_path = nodepath::join(fs.sep, [resolved_home, "auth.json"])
+    let text = match (fs.read_file)(auth_path) {
+      Some(s) => s
+      None => return Err(SHARE_LOGIN_OVER + "no Codex auth.json found")
+    }
+    let parsed = match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => return Err(SHARE_LOGIN_OVER + "Codex auth.json unreadable")
+    }
+    let toks = match base_codec::json_get(parsed, "tokens") {
+      Some(t) => t
+      None => return Err(SHARE_LOGIN_OVER + "no Codex tokens found")
+    }
+    let access_token = json_str_field(toks, "access_token")
+    let expires_at = jwt_expiry_ms(access_token)
+    if expires_at - now_ms < SHARE_CODEX_MIN_MS {
+      return Err("the Codex login here runs out soon and cannot be renewed now")
+    }
+    let id_token = match base_codec::json_get(toks, "id_token") {
+      Some(v) => v
+      None => base_codec::json_null()
+    }
+    let account_id = match base_codec::json_get(toks, "account_id") {
+      Some(v) => v
+      None => base_codec::json_null()
+    }
+    return Ok(base_codec::json_obj([
+      ("runtime", base_codec::json_str("codex")),
+      ("tokens", base_codec::json_obj([
+        ("id_token", id_token),
+        ("access_token", base_codec::json_str(access_token)),
+        ("account_id", account_id),
+      ])),
+      ("expiresAt", base_codec::json_int64(expires_at)),
+    ]))
+  }
+
+  if rt == "agy" {
+    let tok_path = agy_token_path(resolved_home, fs.sep)
+    let text = match (fs.read_file)(tok_path) {
+      Some(s) => s
+      None => return Err(SHARE_LOGIN_OVER + "no Antigravity CLI sign-in found")
+    }
+    let expires_at = agy_expiry_in_ms(text)
+    if expires_at - now_ms < SHARE_AGY_MIN_MS {
+      return Err("the Antigravity CLI sign-in here runs out soon and cannot be renewed now")
+    }
+    let had = match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => return Err(SHARE_LOGIN_OVER + "Antigravity CLI sign-in unreadable")
+    }
+    let tok_out : Array[(String, base_codec::Json)] = []
+    match base_codec::json_get(had, "token") {
+      Some(base_codec::Json::Obj(entries)) => {
+        for i in 0..<entries.length() {
+          let (k, v) = entries[i]
+          if k != "refresh_token" {
+            tok_out.push((k, v))
+          }
+        }
+      }
+      _ => return Err(SHARE_LOGIN_OVER + "no Antigravity CLI token found")
+    }
+    let stored_out : Array[(String, base_codec::Json)] = []
+    match had {
+      base_codec::Json::Obj(entries) => {
+        for i in 0..<entries.length() {
+          let (k, v) = entries[i]
+          if k != "token" {
+            stored_out.push((k, v))
+          }
+        }
+      }
+      _ => ()
+    }
+    let email_j = match base_codec::json_get(had, "id_token_email") {
+      Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
+      _ => base_codec::json_null()
+    }
+    let auth_method_j = match base_codec::json_get(had, "auth_method") {
+      Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
+      _ => base_codec::json_null()
+    }
+    return Ok(base_codec::json_obj([
+      ("runtime", base_codec::json_str("agy")),
+      ("token", base_codec::json_obj(tok_out)),
+      ("email", email_j),
+      ("auth_method", auth_method_j),
+      ("stored", base_codec::json_obj(stored_out)),
+      ("expiresAt", base_codec::json_int64(expires_at)),
+    ]))
+  }
+
+  Err("only a subscription is lent")
+}
+
+/// Pure roster-aware host authorization for `share.lend` (testable without live daemon state).
+pub fn share_lend_host_authorize_with_roster(
+  roster : station_mesh::CloudRoster,
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  home_ws : String,
+  auto_peers : Map[String, Bool],
+  peer : String,
+  ws : String,
+  id : String,
+) -> Result[base_codec::Json, String] {
+  if !roster.peers_current {
+    return Err(SHARE_STATIONS_UNKNOWN)
+  }
+  let tried : Array[String] = [ws]
+  let full = roster.full_memberships()
+  for i in 0..<full.length() {
+    if full[i].workspace != ws {
+      tried.push(full[i].workspace)
+    }
+  }
+  let mut refusal = SHARE_NOT_THERE
+  for i in 0..<tried.length() {
+    let w = tried[i]
+    match roster.membership(w) {
+      Some(m) => if m.is_rig_here || !station_mesh::CloudRoster::has_peer(m, peer) { continue }
+      None => continue
+    }
+    match share_lend_authorize_host(fs, data_dir, home_ws, auto_peers, peer, w, id) {
+      Ok(p) => return Ok(p)
+      Err(e) => if e != SHARE_NOT_THERE {
+        refusal = e
+        break
+      }
+    }
+  }
+  Err(refusal)
+}
+
+/// Live inbound `share.lend` peer RPC handler wired in `whole_daemon.pion`.
+fn share_lend_host_handle(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  auth : PeerAuthInfo,
+  sid : Int64,
+  v2 : Bool,
+  front : Bool,
+) -> Unit {
+  let core = st.core
+  let now_w = host_shim::wall_ms()
+  let roster = build_cloud_roster(ctx.cloud, (now_w / 1000L).to_double(), ctx.cloud.peers_current)
+  if core.shut_down || !core.ready {
+    ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(SHARE_NOT_SHARED, v2), None, v2, front)
+    return
+  }
+  let id = json_str_field(auth.env.request, "id")
+  let rejected = json_str_field(auth.env.request, "rejected")
+  let reply_res : Result[base_codec::Json, String] = match share_lend_host_authorize_with_roster(
+    roster,
+    core.agents.jobs.fs,
+    core.config.data_dir,
+    core.config.home_workspace,
+    st.copilot.auto_peers,
+    auth.remote_id,
+    auth.env.workspace,
+    id,
+  ) {
+    Ok(p) => share_lend_read_host_credential(core.agents.jobs.fs, core.config.data_dir, station_sys::homedir(), p, rejected, now_w)
+    Err(e) => Err(e)
+  }
+  let bytes = match reply_res {
+    Ok(v) => station_mesh::encode_peer_answer_ok(v, false, v2)
+    Err(e) => station_mesh::encode_peer_answer_err(e, v2)
+  }
+  ctx.reply_peer_rpc(sid, bytes, None, v2, front)
+}
+
+// ---------------------------------------------------------------------------
+// Borrower Side: cache/disk freshness check & reply application (0600 atomic write)
+// ---------------------------------------------------------------------------
+
+/// Check whether a borrowed profile already has a fresh local credential (cache for Claude,
+/// `auth.json` for Codex, `antigravity-oauth-token` for Agy).
+/// Returns `Some(external_token_opt)` when reusable without RPC, or `None` when `share.lend` must be requested.
+pub fn share_lend_local_reusable(
+  profile : station_drivers::Profile,
+  rt_kind : station_drivers::RuntimeKind,
+  lent_claude : Map[String, LentClaudeToken],
+  read_file : (String) -> Option[String],
+  sep : String,
+  now_ms : Int64,
+  rejected : String = "",
+) -> Option[Option[String]] {
+  match rt_kind {
+    station_drivers::RuntimeKind::Claude => match lent_claude.get(profile.id) {
+      Some(c) => {
+        let not_rej = rejected.length() == 0 || c.token != rejected
+        // P1-1: `expires_at_ms == 0L` is ALWAYS treated as expired (never cached indefinitely).
+        let fresh = c.expires_at_ms > 0L && c.expires_at_ms - now_ms >= SHARE_CLAUDE_KEEP_MS
+        if c.token.length() > 0 && not_rej && fresh {
+          Some(Some(c.token))
+        } else {
+          None
+        }
+      }
+      None => None
+    }
+    station_drivers::RuntimeKind::Codex => {
+      if rejected.length() > 0 {
+        return None
+      }
+      let auth_path = nodepath::join(sep, [profile.home, "auth.json"])
+      let kept = kept_codex_expiry_ms(read_file, auth_path)
+      if kept - now_ms >= SHARE_KEEP_LENT_MS {
+        Some(None)
+      } else {
+        None
+      }
+    }
+    station_drivers::RuntimeKind::Agy => {
+      if rejected.length() > 0 {
+        return None
+      }
+      let tok_path = agy_token_path(profile.home, sep)
+      let kept = kept_agy_expiry_ms(read_file, tok_path)
+      if kept - now_ms >= SHARE_KEEP_AGY_MS {
+        Some(None)
+      } else {
+        None
+      }
+    }
+    _ => Some(None)
+  }
+}
+
+/// Apply the result of a `share.lend` peer RPC on the borrower side.
+/// Writes Codex `auth.json` and Agy token/account files atomically with mode `0600` (`write_private_fn`).
+/// Falls back to a still-valid cached/on-disk credential only when `!is_share_login_over && !is_share_not_ours && rejected == ""`.
+pub fn apply_share_lend_reply(
+  profile : station_drivers::Profile,
+  rt_kind : station_drivers::RuntimeKind,
+  share_id : String,
+  answer : Result[base_codec::Json, String],
+  lent_claude : Map[String, LentClaudeToken],
+  read_file : (String) -> Option[String],
+  mkdir_p_fn : (String) -> Bool,
+  write_private_fn : (String, Bytes) -> Bool,
+  sep : String,
+  now_ms : Int64,
+  rejected : String = "",
+  host : String = "",
+) -> Result[Option[String], String] {
+  match answer {
+    Ok(got) => match rt_kind {
+      station_drivers::RuntimeKind::Claude => {
+        let tok = json_str_field(got, "token")
+        if tok.length() == 0 {
+          return Err("the host lent no Claude token")
+        }
+        let exp = json_int64_field(got, "expiresAt")
+        let eff_host = if host.length() > 0 {
+          host
+        } else {
+          match profile.share_host {
+            Some(h) => h
+            None => ""
+          }
+        }
+        lent_claude.set(profile.id, LentClaudeToken::{ token: tok, expires_at_ms: exp, share_id: share_id, host: eff_host })
+        Ok(Some(tok))
+      }
+      station_drivers::RuntimeKind::Codex => {
+        let content = match codex_lent_auth_json(got, now_ms) {
+          Ok(s) => s
+          Err(e) => return Err(e)
+        }
+        let _ = mkdir_p_fn(profile.home)
+        let auth_path = nodepath::join(sep, [profile.home, "auth.json"])
+        if !write_private_fn(auth_path, content.to_bytes()) {
+          return Err("failed to write borrowed Codex auth.json")
+        }
+        Ok(None)
+      }
+      station_drivers::RuntimeKind::Agy => {
+        let content = match agy_lent_file_json(got) {
+          Ok(s) => s
+          Err(e) => return Err(e)
+        }
+        let tok_path = agy_token_path(profile.home, sep)
+        let tok_dir = nodepath::dirname(sep, tok_path)
+        let _ = mkdir_p_fn(tok_dir)
+        if !write_private_fn(tok_path, content.to_bytes()) {
+          return Err("failed to write borrowed Antigravity CLI token")
+        }
+        let email = json_str_field(got, "email")
+        if email.length() > 0 {
+          let acct_path = agy_account_path(profile.home, sep)
+          let _ = mkdir_p_fn(nodepath::dirname(sep, acct_path))
+          let acct_json = base_codec::json_stringify(base_codec::json_obj([("email", base_codec::json_str(email))])) + "\n"
+          let _ = write_private_fn(acct_path, acct_json.to_bytes())
+        }
+        Ok(None)
+      }
+      _ => Ok(None)
+    }
+    Err(e) => {
+      if is_share_login_over(e) {
+        lent_claude.remove(profile.id)
+        return Err("auth: borrowed subscription sign-in expired on host (" + e + ")")
+      }
+      if is_share_not_ours(e) {
+        lent_claude.remove(profile.id)
+        return Err("auth: this station is no longer allowed to borrow this subscription (" + e + ")")
+      }
+      // Host unreachable or transient error: fall back to still-valid cached/on-disk credential if not rejected.
+      match share_lend_local_reusable(profile, rt_kind, lent_claude, read_file, sep, now_ms, rejected=rejected) {
+        Some(ext_tok) => Ok(ext_tok)
+        None => Err("auth: could not borrow subscription from host station: " + e)
+      }
+    }
+  }
+}
+
+/// Real-binary OS+SQLite E2E smoke for Wave 17H (`--smoke-w17h-share-lend`):
+/// exercises real disk `config.json`, Host `share.lend` authorization & credential reading,
+/// real SQLite `WholeStore` + `WholeAgents::create_session` automatic profile picking (zero `"default"`),
+/// mode-0600 atomic writes for Codex `auth.json` & Agy `antigravity-oauth-token` + `account.json`,
+/// and `CLAUDE_CODE_OAUTH_TOKEN` env injection in `build_driver_launch_spec`.
+pub fn smoke_w17h_share_lend() -> Result[String, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let now_ms = host_shim::wall_ms()
+  let root = nodepath::join(sep, [station_sys::tmpdir(), "sf-smoke-w17h-" + host_shim::pid().to_string() + "-" + now_ms.to_string()])
+  let host_dir = nodepath::join(sep, [root, "host"])
+  let borrower_dir = nodepath::join(sep, [root, "borrower"])
+  let fs = station_jobs::sys_fs(sep=sep)
+  let cleanup = fn() -> Unit {
+    let _ = (fs.remove_dir_all)(root)
+  }
+  if !station_sys::mkdir_p(nodepath::join(sep, [host_dir, "homes", "p-cl"]))
+  || !station_sys::mkdir_p(nodepath::join(sep, [host_dir, "homes", "p-cx"]))
+  || !station_sys::mkdir_p(nodepath::join(sep, [host_dir, "homes", "p-agy", "agy", ".gemini", "antigravity-cli"]))
+  || !station_sys::mkdir_p(borrower_dir) {
+    cleanup()
+    return Err("mkdir_p failed")
+  }
+  let write_priv = fn(p : String, data : Bytes) -> Bool {
+    station_sys::write_file_atomic(p, data, mode=384)
+  }
+  // 1. Populate Host station config & subscription credentials on disk
+  let host_cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-cl\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"withheld\":[\"ws-secret\"],\"share\":{\"id\":\"sh-cl\",\"allow\":[\"borrower-1\"]}}," +
+  "{\"id\":\"p-cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"withheld\":[\"ws-secret\"],\"share\":{\"id\":\"sh-cx\",\"allow\":[\"borrower-1\"]}}," +
+  "{\"id\":\"p-agy\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"withheld\":[\"ws-secret\"],\"share\":{\"id\":\"sh-agy\",\"allow\":[\"borrower-1\"]}}" +
+  "]}"
+  let codex_hdr = base_codec::base64url_encode("{\"alg\":\"RS256\",\"typ\":\"JWT\"}".to_bytes())
+  let codex_pay = base_codec::base64url_encode(("{\"sub\":\"u1\",\"exp\":" + ((now_ms + 7200000L) / 1000L).to_string() + "}").to_bytes())
+  let codex_jwt = codex_hdr + "." + codex_pay + ".sig"
+  let agy_exp_iso = js_json::format_iso_ms(now_ms + 55L * 60000L)
+  let _ = write_priv(nodepath::join(sep, [host_dir, "config.json"]), host_cfg.to_bytes())
+  let _ = write_priv(
+    nodepath::join(sep, [host_dir, "homes", "p-cl", ".credentials.json"]),
+    ("{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-real-e2e\",\"refreshToken\":\"sk-ant-ort01-host-only\",\"expiresAt\":" + (now_ms + 7200000L).to_string() + "}}").to_bytes(),
+  )
+  let _ = write_priv(
+    nodepath::join(sep, [host_dir, "homes", "p-cx", "auth.json"]),
+    ("{\"auth_mode\":\"chatgpt\",\"tokens\":{\"id_token\":\"idt-e2e\",\"access_token\":\"" + codex_jwt + "\",\"account_id\":\"acct-e2e\",\"refresh_token\":\"rt-host-only\"}}").to_bytes(),
+  )
+  let _ = write_priv(
+    nodepath::join(sep, [host_dir, "homes", "p-agy", "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token"]),
+    ("{\"token\":{\"access_token\":\"ya29.real-e2e\",\"refresh_token\":\"1//host-only\",\"expiry\":\"" + agy_exp_iso + "\"},\"id_token_email\":\"dev@corp.io\",\"auth_method\":\"company\",\"project\":\"corp-proj\"}").to_bytes(),
+  )
+
+  let auto_peers : Map[String, Bool] = Map::new()
+  // Authz checks on Host
+  match share_lend_authorize_host(fs, host_dir, "ws-prod", auto_peers, "rogue-peer", "ws-prod", "sh-cl") {
+    Err(e) if e == SHARE_NOT_FOR_IT => ()
+    _ => { cleanup(); return Err("host did not reject rogue-peer with NOT_FOR_IT") }
+  }
+  match share_lend_authorize_host(fs, host_dir, "ws-prod", auto_peers, "borrower-1", "ws-secret", "sh-cl") {
+    Err(e) if e == SHARE_NOT_THERE => ()
+    _ => { cleanup(); return Err("host did not reject withheld ws-secret with NOT_THERE") }
+  }
+  let host_p_cl = match share_lend_authorize_host(fs, host_dir, "ws-prod", auto_peers, "borrower-1", "ws-prod", "sh-cl") {
+    Ok(p) => p
+    Err(e) => { cleanup(); return Err("host authz claude failed: " + e) }
+  }
+  let host_p_cx = match share_lend_authorize_host(fs, host_dir, "ws-prod", auto_peers, "borrower-1", "ws-prod", "sh-cx") {
+    Ok(p) => p
+    Err(e) => { cleanup(); return Err("host authz codex failed: " + e) }
+  }
+  let host_p_agy = match share_lend_authorize_host(fs, host_dir, "ws-prod", auto_peers, "borrower-1", "ws-prod", "sh-agy") {
+    Ok(p) => p
+    Err(e) => { cleanup(); return Err("host authz agy failed: " + e) }
+  }
+  let lend_cl = match share_lend_read_host_credential(fs, host_dir, station_sys::homedir(), host_p_cl, "", now_ms) {
+    Ok(v) => v
+    Err(e) => { cleanup(); return Err("host read claude failed: " + e) }
+  }
+  let lend_cx = match share_lend_read_host_credential(fs, host_dir, station_sys::homedir(), host_p_cx, "", now_ms) {
+    Ok(v) => v
+    Err(e) => { cleanup(); return Err("host read codex failed: " + e) }
+  }
+  let lend_agy = match share_lend_read_host_credential(fs, host_dir, station_sys::homedir(), host_p_agy, "", now_ms) {
+    Ok(v) => v
+    Err(e) => { cleanup(); return Err("host read agy failed: " + e) }
+  }
+
+  // 2. Populate Borrower station config (ONLY borrowed profiles, NO "default") + real SQLite store
+  let borrower_cfg_str = "{\"profiles\":[" +
+  "{\"id\":\"sh-cl\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-cl\",\"borrowed\":true,\"host\":\"host-1\",\"workspaces\":[\"ws-prod\"]}}," +
+  "{\"id\":\"sh-cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-cx\",\"borrowed\":true,\"host\":\"host-1\",\"workspaces\":[\"ws-prod\"]}}," +
+  "{\"id\":\"sh-agy\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-agy\",\"borrowed\":true,\"host\":\"host-1\",\"workspaces\":[\"ws-prod\"]}}" +
+  "]}"
+  let _ = write_priv(nodepath::join(sep, [borrower_dir, "config.json"]), borrower_cfg_str.to_bytes())
+  let borrower_cfg = match base_codec::json_parse(borrower_cfg_str) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => { cleanup(); return Err("borrower cfg parse failed") }
+  }
+  let store = station_whole::WholeStore::new_pre_handover(borrower_dir)
+  match store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => { cleanup(); return Err("sqlite open failed: " + e) }
+  }
+  let agents = station_whole::WholeAgents::new(
+    station_whole::WholeAgentsConfig::{
+      data_dir: borrower_dir,
+      assets_dir: borrower_dir,
+      runner_bin: "/bin/true",
+      mcp_port: 5366,
+      home_ws: "ws-prod",
+    },
+  )
+  // Create sessions passing "default" -> MUST auto-pick sh-cl, sh-cx, sh-agy in SQLite!
+  // Also pass `initial_msg` on `c-e2e-cl` and call `insert_message(ts=None / Some(""))` to verify
+  // `SELECT COUNT(*) FROM entries WHERE kind = 'message' AND (ts IS NULL OR ts = '')` == 0!
+  let (_, cl_tid) = match agents.create_session(store, "c-e2e-cl", "chat", Some("cl"), Some("u@e.com"), "claude", "default", None, borrower_dir, Some("ws-prod"), now_ms, initial_msg=Some(("leader", "kick off"))) {
+    Ok(v) => v
+    Err(e) => { let _ = store.close(); cleanup(); return Err("create_session claude failed: " + e) }
+  }
+  match agents.create_session(store, "c-e2e-cx", "chat", Some("cx"), Some("u@e.com"), "codex", "", None, borrower_dir, Some("ws-prod"), now_ms) {
+    Ok(_) => ()
+    Err(e) => { let _ = store.close(); cleanup(); return Err("create_session codex failed: " + e) }
+  }
+  match agents.create_session(store, "c-e2e-agy", "chat", Some("agy"), Some("u@e.com"), "agy", "default", None, borrower_dir, Some("ws-prod"), now_ms) {
+    Ok(_) => ()
+    Err(e) => { let _ = store.close(); cleanup(); return Err("create_session agy failed: " + e) }
+  }
+  let st_db = match store.require_open() {
+    Ok(s) => s
+    Err(e) => { let _ = store.close(); cleanup(); return Err(e) }
+  }
+  // Verify insert_message with ts: None and ts: Some("") both synthesize non-empty <sec>.<usec> ts
+  let _ = st_db.insert_message(station_store::NewMessage::{
+    thread: cl_tid,
+    ts: None,
+    author_kind: "agent",
+    author: "c-e2e-cl",
+    agent_identity: None,
+    text: Some("reply 1"),
+    attachments: None,
+    quotes: None,
+    declared: Some("all_done"),
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now_ms,
+  })
+  let _ = st_db.insert_message(station_store::NewMessage::{
+    thread: cl_tid,
+    ts: Some("  "),
+    author_kind: "agent",
+    author: "c-e2e-cl",
+    agent_identity: None,
+    text: Some("reply 2"),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now_ms,
+  })
+  let null_ts_cnt = match st_db.db.first("SELECT COUNT(*) AS c FROM entries WHERE kind = 'message' AND (ts IS NULL OR ts = '')", []) {
+    Ok(Some(r)) => match r.get("c") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => -1
+    }
+    _ => -1
+  }
+  if null_ts_cnt != 0 {
+    let _ = store.close()
+    cleanup()
+    return Err("entries contains message rows with NULL/empty ts: count=" + null_ts_cnt.to_string())
+  }
+  let check_row = fn(skey : String, expected : String) -> Bool {
+    match st_db.get_session(skey) {
+      Ok(Some(r)) => r.profile == expected
+      _ => false
+    }
+  }
+  if !check_row("c-e2e-cl", "sh-cl") || !check_row("c-e2e-cx", "sh-cx") || !check_row("c-e2e-agy", "sh-agy") {
+    let _ = store.close()
+    cleanup()
+    return Err("SQLite sessions.profile did not record auto-picked borrowed profiles")
+  }
+  let _ = store.close()
+
+  // 3. Apply lent credentials on Borrower & verify env injection + real mode 0600 files on disk
+  let lent_claude : Map[String, LentClaudeToken] = Map::new()
+  let b_cl = match resolve_authorized_profile(borrower_cfg, "default", station_drivers::RuntimeKind::Claude, "ws-prod", "ws-prod", borrower_dir, sep, now_ms=now_ms) {
+    Ok(p) => p
+    Err(e) => { cleanup(); return Err("resolve claude failed: " + e) }
+  }
+  let ext_tok = match apply_share_lend_reply(b_cl, station_drivers::RuntimeKind::Claude, "sh-cl", Ok(lend_cl), lent_claude, fs.read_file, station_sys::mkdir_p, write_priv, sep, now_ms) {
+    Ok(t) => t
+    Err(e) => { cleanup(); return Err("apply claude failed: " + e) }
+  }
+  let spec_cl = match agents.build_driver_launch_spec("c-e2e-cl", station_drivers::RuntimeKind::Claude, b_cl, borrower_dir, external_token=ext_tok) {
+    Ok(s) => s
+    Err(e) => { cleanup(); return Err("build_driver_launch_spec claude failed: " + e) }
+  }
+  let mut oauth_injected = false
+  for i in 0..<spec_cl.env.length() {
+    let (ek, ev) = spec_cl.env[i]
+    if ek == "CLAUDE_CODE_OAUTH_TOKEN" && ev == "sk-ant-oat01-real-e2e" {
+      oauth_injected = true
+    }
+  }
+  if !oauth_injected {
+    cleanup()
+    return Err("CLAUDE_CODE_OAUTH_TOKEN not injected into Claude launch spec")
+  }
+
+  let check_mode_0600 = fn(path : String) -> Bool {
+    if station_sys::os_name() == "win32" {
+      return (fs.read_file)(path).is_some()
+    }
+    match (fs.lstat)(path) {
+      Some(st) => (st.mode & 511) == 384
+      None => false
+    }
+  }
+
+  let b_cx = match resolve_authorized_profile(borrower_cfg, "default", station_drivers::RuntimeKind::Codex, "ws-prod", "ws-prod", borrower_dir, sep, now_ms=now_ms) {
+    Ok(p) => p
+    Err(e) => { cleanup(); return Err("resolve codex failed: " + e) }
+  }
+  match apply_share_lend_reply(b_cx, station_drivers::RuntimeKind::Codex, "sh-cx", Ok(lend_cx), lent_claude, fs.read_file, station_sys::mkdir_p, write_priv, sep, now_ms) {
+    Ok(None) => ()
+    _ => { cleanup(); return Err("apply codex failed") }
+  }
+  let cx_auth_path = nodepath::join(sep, [b_cx.home, "auth.json"])
+  let cx_txt = match (fs.read_file)(cx_auth_path) { Some(s) => s, None => { cleanup(); return Err("codex auth.json missing") } }
+  if !check_mode_0600(cx_auth_path) || !cx_txt.contains("lent-by-another-station") || cx_txt.contains("rt-host-only") {
+    cleanup()
+    return Err("codex auth.json mode/content check failed")
+  }
+
+  let b_agy = match resolve_authorized_profile(borrower_cfg, "default", station_drivers::RuntimeKind::Agy, "ws-prod", "ws-prod", borrower_dir, sep, now_ms=now_ms) {
+    Ok(p) => p
+    Err(e) => { cleanup(); return Err("resolve agy failed: " + e) }
+  }
+  match apply_share_lend_reply(b_agy, station_drivers::RuntimeKind::Agy, "sh-agy", Ok(lend_agy), lent_claude, fs.read_file, station_sys::mkdir_p, write_priv, sep, now_ms) {
+    Ok(None) => ()
+    _ => { cleanup(); return Err("apply agy failed") }
+  }
+  let agy_tok_p = agy_token_path(b_agy.home, sep)
+  let agy_acct_p = agy_account_path(b_agy.home, sep)
+  let agy_txt = match (fs.read_file)(agy_tok_p) { Some(s) => s, None => { cleanup(); return Err("agy token missing") } }
+  if !check_mode_0600(agy_tok_p) || !check_mode_0600(agy_acct_p) || !agy_txt.contains("\"project\":\"corp-proj\"") || agy_txt.contains("1//host-only") {
+    cleanup()
+    return Err("agy token/account mode/content check failed")
+  }
+  cleanup()
+  Ok("{\"ok\":true,\"claude_oauth_env\":true,\"codex_0600\":true,\"agy_0600\":true,\"profile_pick_sqlite\":true}")
+}
+
+// ---------------------------------------------------------------------------
+// Outbound `session.notice` on terminal turn settle (1:1 with Node `opened.ts:542-590`)
+// ---------------------------------------------------------------------------
+
+pub struct SessionOpenerRow {
+  pub parent : String
+  pub parent_station : String
+  pub title : Option[String]
+  pub link : Option[String]
+  pub led : Option[Bool]
+}
+
+/// Map a settled turn's `(outcome, declared_str, need_opt, detail)` to a terminal opener notice
+/// `(state, words)`. Returns `None` for non-terminal states such as `waiting`.
+pub fn settled_state_for_notice(
+  outcome : String,
+  declared_str : Option[String],
+  need_opt : Option[String],
+  detail : Option[String],
+) -> Option[(String, Option[String])] {
+  match declared_str {
+    Some("waiting") => return None
+    Some("need_human") => return Some(("need_human", need_opt))
+    Some("all_done") => return Some(("all_done", detail))
+    _ => ()
+  }
+  if outcome == "aborted" || outcome == "stopped" {
+    Some(("stopped", None))
+  } else if outcome == "failed" {
+    Some(("failed", detail))
+  } else if outcome == "completed" {
+    Some(("all_done", detail))
+  } else {
+    None
+  }
+}
+
+/// Format a local opener wake notice (1:1 with Node `station/src/sessions/opened.ts:550-567`).
+pub fn format_local_opener_notice(
+  title : String,
+  link : Option[String],
+  state : String,
+  words : Option[String],
+  led : Bool,
+) -> String {
+  let chat = match link {
+    Some(l) if l.length() > 0 => "\"" + title + "\" (" + l + ")"
+    _ => "\"" + title + "\""
+  }
+  let said = match words {
+    Some(w) if w.length() > 0 => ": " + w
+    _ => ""
+  }
+  if led {
+    let ended = if state == "need_human" {
+      "asks you" + said + ". It is yours to decide (session_send it your answer), or to take to your person in your own chat, with what you checked; no person was asked"
+    } else if state == "failed" {
+      "stopped with an error" + said
+    } else if state == "stopped" {
+      "was stopped by a person"
+    } else {
+      "ended its turn all_done" + said
+    }
+    "The chat you lead, " + chat + ", " + ended + ". Its words are its claims: check against your goal ledger before you tell anyone, yourself in the code or data any it gives up, finds no gain in or says needs your person, and anything against your person's rules (skill stillfail-leading). Read it with chat_read; write to its agent with session_send to its link."
+  } else {
+    let ended = if state == "need_human" {
+      "needs a person" + said + ". They are asked there; help if you can, or wait"
+    } else if state == "failed" {
+      "stopped with an error" + said
+    } else if state == "stopped" {
+      "was stopped by a person"
+    } else {
+      "ended its turn all_done" + said
+    }
+    "The chat you opened, " + chat + ", " + ended + ". Read it with chat_read; write to its agent with session_send to its link."
+  }
+}
+
+/// Build the cross-station `session.notice` peer RPC payload (1:1 with Node `opened.ts:560`).
+pub fn build_cross_station_session_notice_rpc(
+  session_key : String,
+  parent : String,
+  state : String,
+  words : Option[String],
+  title : String,
+) -> base_codec::Json {
+  let words_j = match words {
+    Some(w) => base_codec::json_str(w)
+    None => base_codec::json_null()
+  }
+  base_codec::json_obj([
+    ("method", base_codec::json_str("session.notice")),
+    ("session", base_codec::json_str(session_key)),
+    ("to", base_codec::json_str(parent)),
+    ("state", base_codec::json_str(state)),
+    ("words", words_j),
+    ("title", base_codec::json_str(title)),
+  ])
+}
+
+/// Pure dispatcher for settled opener notices (1:1 with Node `opened.ts::settled`).
+/// Skips when `opener_opt` is `None`, `opener.led == Some(false)` (`for: "person"`), or turn state is `waiting`.
+pub fn dispatch_settled_opener_notice_with(
+  opener_opt : Option[SessionOpenerRow],
+  session_key : String,
+  session_title : String,
+  sess_ws : String,
+  outcome : String,
+  declared_str : Option[String],
+  need_opt : Option[String],
+  detail : Option[String],
+  on_local : (String, String, String) -> Unit,
+  on_remote : (String, String, base_codec::Json) -> Unit,
+) -> Bool {
+  let opener = match opener_opt {
+    Some(o) => o
+    None => return false
+  }
+  // Opened for a person (`for: "person"`, `led == 0`): opener is told nothing of it.
+  if opener.led == Some(false) {
+    return false
+  }
+  let (state, words) = match settled_state_for_notice(outcome, declared_str, need_opt, detail) {
+    Some(p) => p
+    None => return false
+  }
+  let eff_title = if session_title.length() > 0 {
+    session_title
+  } else {
+    match opener.title {
+      Some(t) if t.length() > 0 => t
+      _ => session_key
+    }
+  }
+  if opener.parent_station.length() == 0 {
+    let text = format_local_opener_notice(eff_title, opener.link, state, words, opener.led == Some(true))
+    on_local(opener.parent, state, text)
+    true
+  } else {
+    let req = build_cross_station_session_notice_rpc(session_key, opener.parent, state, words, eff_title)
+    on_remote(opener.parent_station, sess_ws, req)
+    true
+  }
+}

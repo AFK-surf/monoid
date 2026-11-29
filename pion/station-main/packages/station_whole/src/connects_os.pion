@@ -457,6 +457,33 @@ fn EdgeMuxHub::pop_shell_mux_inbox(self : EdgeMuxHub) -> Option[host_shim::HostE
   Some(first)
 }
 
+/// Drain `HostEvent::ShellDone` items queued in `shell_mux_inbox` (external `ShellMux` calls
+/// with `id < EDGE_MUX_CALL_ID_BASE`) matching `handler`, preserving all other inbox events.
+pub fn EdgeMuxHub::drain_shell_mux_done(
+  self : EdgeMuxHub,
+  handler : (host_shim::ShellDone) -> Bool,
+) -> Int {
+  let keep : Array[host_shim::HostEvent] = []
+  let mut delivered = 0
+  for i in 0..<self.shell_mux_inbox.length() {
+    match self.shell_mux_inbox[i] {
+      host_shim::HostEvent::ShellDone(done) => {
+        if handler(done) {
+          delivered = delivered + 1
+        } else {
+          keep.push(host_shim::HostEvent::ShellDone(done))
+        }
+      }
+      other => keep.push(other)
+    }
+  }
+  self.shell_mux_inbox.clear()
+  for i in 0..<keep.length() {
+    self.shell_mux_inbox.push(keep[i])
+  }
+  delivered
+}
+
 fn EdgeMuxHub::buffer_deferred_done(
   self : EdgeMuxHub,
   tok : builders_core::MuxToken,
@@ -1566,6 +1593,66 @@ pub fn ConnectsOsRuntime::register_comma(
   )
   self.connectors.set(connect_id, ConnectorEntry::Comma(c))
   self.statuses.set(connect_id, station_connects::ConnectStatus::Disabled)
+}
+
+fn conn_find_substring(haystack : String, needle : String) -> Int {
+  let hb = haystack.to_bytes()
+  let nb = needle.to_bytes()
+  let hlen = hb.length()
+  let nlen = nb.length()
+  if nlen == 0 || nlen > hlen {
+    return -1
+  }
+  let limit = hlen - nlen + 1
+  for i in 0..<limit {
+    let mut matched = true
+    for j in 0..<nlen {
+      if hb[i + j] != nb[j] {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      return i
+    }
+  }
+  -1
+}
+
+/// Looks up Comma-managed memory for a Comma Task session key (`<connect>:TASK:<threadTs>` or `<connect>:TASK/<threadTs>`).
+pub fn ConnectsOsRuntime::comma_task_memory(
+  self : ConnectsOsRuntime,
+  session_key : String,
+) -> Option[String] {
+  let colon_marker = ":" + station_connects::COMMA_TASK_CHANNEL + ":"
+  let slash_marker = ":" + station_connects::COMMA_TASK_CHANNEL + "/"
+  let kb = session_key.to_bytes()
+  let klen = kb.length()
+  let colon_idx = conn_find_substring(session_key, colon_marker)
+  let (connect_id, thread_ts) = if colon_idx > 0 {
+    let mlen = colon_marker.to_bytes().length()
+    (
+      kb.slice(0, colon_idx).to_string(),
+      kb.slice(colon_idx + mlen, klen).to_string(),
+    )
+  } else {
+    let slash_idx = conn_find_substring(session_key, slash_marker)
+    if slash_idx <= 0 {
+      return None
+    }
+    let mlen = slash_marker.to_bytes().length()
+    (
+      kb.slice(0, slash_idx).to_string(),
+      kb.slice(slash_idx + mlen, klen).to_string(),
+    )
+  }
+  if thread_ts == "" {
+    return None
+  }
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => c.task_memory(thread_ts)
+    _ => None
+  }
 }
 
 pub fn ConnectsOsRuntime::register_group(

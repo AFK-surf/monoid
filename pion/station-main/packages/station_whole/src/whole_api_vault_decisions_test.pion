@@ -1214,3 +1214,179 @@ test "w17d1 R4: Running Vault notice never HoL-blocks human Steer, browser mode 
     _ => panic("missing pending browser request")
   }
 }
+
+test "personal-lock mode allows owner/member untrusted app device to deny pending save and use requests while keeping security mode strict" {
+  let (store, _, api, _, _, hooks, port) = make_mem_whole_api_fixture_full()
+  let (alice_seed, alice_pub) = vd_test_ed25519(41)
+  let (bob_seed, bob_pub) = vd_test_ed25519(42)
+  let (home_seed, home_pub) = vd_test_ed25519(43)
+  let ws = "ws-personal"
+  let now_sec = 1700000000L
+  let alice = make_test_viewer("alice@example.com", "u-alice", ws, true, "owner")
+  let bob = make_test_viewer("bob@example.com", "u-bob", ws, true, "member")
+
+  // Personal-lock mode (`genesis == ""`) where Alice already has an enrolled office device in `lock_state`.
+  let base_lock = vd_test_lock_state(ws, alice_pub, bob_pub)
+  let personal_lock = lock::LockState::{ ..base_lock, genesis: "" }
+  hooks.lock_of = Some(fn(w : String) -> Option[lock::LockState] { if w == ws { Some(personal_lock) } else { None } })
+
+  let vstore = match store.vault_store { Some(v) => v, None => panic("missing vault_store") }
+  let vid = "v_01ARZ3NDEKTSV4RRFFQ69G5V41"
+  let vault_fields : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str(vid)),
+    ("seq", form::Json::Num(0.0)),
+    ("owner", form::Json::Str("u-alice")),
+    ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("u-alice")])),
+    ("epoch", form::Json::Num(0.0)),
+    ("keys", form::Json::Arr([])),
+    ("at", form::Json::Num(now_sec.to_double())),
+  ]
+  let signed_vault = match station_vault::sign_record_ed25519(alice_seed, alice_pub, vault_fields, "stillfail-vault/1") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let _ = vstore.put_vault(signed_vault)
+
+  // 1. `save` request denied by Alice's unenrolled home app key succeeds; Bob or Bob's lock key fails.
+  let rid_save = "r_01ARZ3NDEKTSV4RRFFQ69G5S41"
+  let save_req = base_codec::json_obj([
+    ("id", base_codec::json_str(rid_save)),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str(vid)),
+    ("item", base_codec::json_str("i_save41")),
+    ("session", base_codec::json_str("s-1")),
+    ("mode", base_codec::json_str("env")),
+    ("reason", base_codec::json_str("save token")),
+    ("owner", base_codec::json_str("alice@example.com")),
+    ("status", base_codec::json_str("pending")),
+    ("at", base_codec::json_int64(now_sec)),
+    ("save", base_codec::json_obj([("kind", base_codec::json_str("token")), ("name", base_codec::json_str("Tok")), ("typed", base_codec::json_bool(true))])),
+  ])
+  vd_seed_req(port, ws, rid_save, "s-1", save_req)
+  let save_deny_fields : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("request", form::Json::Str(rid_save)),
+    ("at", form::Json::Num(now_sec.to_double())),
+  ]
+  let home_save_deny = match station_vault::sign_record_ed25519(home_seed, home_pub, save_deny_fields, VAULT_TAG_DENY) {
+    Ok(d) => station_rules_bridge::form_to_base(d)
+    Err(e) => panic(e)
+  }
+  let bob_key_save_deny = match station_vault::sign_record_ed25519(bob_seed, bob_pub, save_deny_fields, VAULT_TAG_DENY) {
+    Ok(d) => station_rules_bridge::form_to_base(d)
+    Err(e) => panic(e)
+  }
+  match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", bob), [], home_save_deny) {
+    Err(e) => if e.status != 409 { panic("other member save deny must return 409") }
+    Ok(_) => panic("other member save deny must fail")
+  }
+  match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", alice), [], bob_key_save_deny) {
+    Err(e) => if e.status != 409 { panic("save deny signed by another member lock key must return 409") }
+    Ok(_) => panic("save deny signed by another member lock key must fail")
+  }
+  match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", alice), [], home_save_deny) {
+    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true for untrusted personal-lock save deny") }
+    Err(e) => panic("untrusted personal-lock save deny failed: " + e.message)
+  }
+
+  // 1b. Owner-only request with empty/missing owner MUST be rejected even when viewer email is also empty.
+  let rid_ownerless = "r_01ARZ3NDEKTSV4RRFFQ69G5O41"
+  let ownerless_req = base_codec::json_obj([
+    ("id", base_codec::json_str(rid_ownerless)),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str("")),
+    ("item", base_codec::json_str("i_o41")),
+    ("session", base_codec::json_str("s-1")),
+    ("mode", base_codec::json_str("browse")),
+    ("reason", base_codec::json_str("browse")),
+    ("status", base_codec::json_str("pending")),
+    ("at", base_codec::json_int64(now_sec)),
+    ("browse", base_codec::json_obj([])),
+  ])
+  vd_seed_req(port, ws, rid_ownerless, "s-1", ownerless_req)
+  let ownerless_deny = match station_vault::sign_record_ed25519(
+    home_seed,
+    home_pub,
+    [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws)),
+      ("request", form::Json::Str(rid_ownerless)),
+      ("at", form::Json::Num(now_sec.to_double())),
+    ],
+    VAULT_TAG_DENY,
+  ) {
+    Ok(d) => station_rules_bridge::form_to_base(d)
+    Err(e) => panic(e)
+  }
+  let empty_viewer = make_test_viewer("", "u-unknown", ws, true, "member")
+  match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", empty_viewer), [], ownerless_deny) {
+    Err(e) => if e.status != 409 { panic("ownerless save/browse deny must return 409") }
+    Ok(_) => panic("ownerless save/browse deny must fail")
+  }
+
+  // 2. `use` request denied by Alice's unenrolled home app key succeeds; non-member Bob or Bob's lock key fails.
+  let rid_use = "r_01ARZ3NDEKTSV4RRFFQ69G5U41"
+  let use_req = base_codec::json_obj([
+    ("id", base_codec::json_str(rid_use)),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str(vid)),
+    ("item", base_codec::json_str("i_use41")),
+    ("session", base_codec::json_str("s-1")),
+    ("mode", base_codec::json_str("env")),
+    ("reason", base_codec::json_str("use token")),
+    ("owner", base_codec::json_str("alice@example.com")),
+    ("status", base_codec::json_str("pending")),
+    ("at", base_codec::json_int64(now_sec)),
+  ])
+  vd_seed_req(port, ws, rid_use, "s-1", use_req)
+  let use_deny_fields : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("request", form::Json::Str(rid_use)),
+    ("at", form::Json::Num(now_sec.to_double())),
+  ]
+  let home_use_deny = match station_vault::sign_record_ed25519(home_seed, home_pub, use_deny_fields, VAULT_TAG_DENY) {
+    Ok(d) => station_rules_bridge::form_to_base(d)
+    Err(e) => panic(e)
+  }
+  let bob_key_use_deny = match station_vault::sign_record_ed25519(bob_seed, bob_pub, use_deny_fields, VAULT_TAG_DENY) {
+    Ok(d) => station_rules_bridge::form_to_base(d)
+    Err(e) => panic(e)
+  }
+  match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", bob), [], home_use_deny) {
+    Err(e) => if e.status != 409 { panic("non-member use deny must return 409") }
+    Ok(_) => panic("non-member use deny must fail")
+  }
+  match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", alice), [], bob_key_use_deny) {
+    Err(e) => if e.status != 409 { panic("use deny signed by non-member lock key must return 409") }
+    Ok(_) => panic("use deny signed by non-member lock key must fail")
+  }
+  match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", alice), [], home_use_deny) {
+    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true for untrusted personal-lock use deny") }
+    Err(e) => panic("untrusted personal-lock use deny failed: " + e.message)
+  }
+
+  // 3. Security mode (`genesis != ""`): unenrolled home app key is STILL strictly rejected for both save and use.
+  hooks.lock_of = Some(fn(w : String) -> Option[lock::LockState] { if w == ws { Some(base_lock) } else { None } })
+  let rid_safe = "r_01ARZ3NDEKTSV4RRFFQ69G5F41"
+  let safe_req = json_obj_set(save_req, "id", Some(base_codec::json_str(rid_safe)))
+  vd_seed_req(port, ws, rid_safe, "s-1", safe_req)
+  let safe_deny_fields : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("request", form::Json::Str(rid_safe)),
+    ("at", form::Json::Num(now_sec.to_double())),
+  ]
+  let safe_home_deny = match station_vault::sign_record_ed25519(home_seed, home_pub, safe_deny_fields, VAULT_TAG_DENY) {
+    Ok(d) => station_rules_bridge::form_to_base(d)
+    Err(e) => panic(e)
+  }
+  match (api.admin.host.call)("vault.denials.post", make_test_api_req_as("POST", "/vault/denials", alice), [], safe_home_deny) {
+    Err(e) => if e.status != 409 { panic("security-mode untrusted deny must return 409") }
+    Ok(_) => panic("security-mode untrusted deny must fail")
+  }
+}

@@ -196,12 +196,16 @@ pub struct Profile {
   pub access_login : Bool
   pub env : Array[(String, String)]
   pub borrowed : Bool
+  pub share_id : Option[String]
+  pub share_host : Option[String]
   pub share_workspaces : Array[String]
   pub withheld : Array[String]
   pub max_concurrent_sessions : Option[Int]
   /// Whether an Antigravity CLI subscription profile may call Google's Cloud Code API directly
   /// beside `agy -p /usage` (`f5bbb1cbf3` #8859: defaults to `false` unless explicitly turned on).
   pub direct_quota : Bool
+  /// Explicit user-configured priority for pay-as-you-go API key profiles (smaller integer = higher priority).
+  pub priority : Option[Int]
 }
 
 pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : String) -> Profile {
@@ -223,10 +227,13 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     access_login: false,
     env: [],
     borrowed: false,
+    share_id: None,
+    share_host: None,
     share_workspaces: [],
     withheld: [],
     max_concurrent_sessions: None,
     direct_quota: false,
+    priority: None,
   }
 }
 
@@ -585,6 +592,32 @@ pub fn failure_rest(text : String) -> FailureReason {
   FailureReason::Model
 }
 
+pub fn credit_limit_phrases() -> Array[String] {
+  [
+    "credit balance",
+    "insufficient credits",
+    "insufficient balance",
+    "insufficient quota",
+    "insufficient_quota",
+    "insufficient funds",
+    "out of credits",
+    "no credits",
+    "not enough credits",
+    "payment required",
+    "billing hard limit",
+    "exceeded your current quota",
+    "more credits",
+    "fewer max_tokens",
+    "add credits",
+  ]
+}
+
+pub fn is_credit_failure(text : String) -> Bool {
+  let lower = ascii_lower(text)
+  let words = split_word_tokens(lower)
+  arr_contains_str(words, "402") || any_contains(lower, credit_limit_phrases())
+}
+
 pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
   let lower = ascii_lower(text)
   let words = split_word_tokens(lower)
@@ -637,7 +670,7 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
     }
     return FailureReason::Denied
   }
-  if arr_contains_str(words, "429") || any_word(words, extra.limit_codes) {
+  if arr_contains_str(words, "402") || arr_contains_str(words, "429") || any_word(words, extra.limit_codes) {
     return FailureReason::RateLimit
   }
   if arr_contains_str(words, "529") {
@@ -648,6 +681,9 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
   }
   if str_contains(lower, "forbidden") {
     return FailureReason::Denied
+  }
+  if any_contains(lower, credit_limit_phrases()) {
+    return FailureReason::RateLimit
   }
   if any_contains(lower, auth_base) || any_contains(lower, extra.auth) {
     return FailureReason::Auth

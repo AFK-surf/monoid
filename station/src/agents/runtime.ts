@@ -180,9 +180,32 @@ const REFUSED = ["request not allowed", "unsupported_country", "unsupported coun
 /// What a 403 is answered with when the provider's CDN firewall blocks the address it comes from (its IP's reputation:
 /// a datacenter's, a shared proxy's, whatever region): its page (Cloudflare's, HTML where an API answer was due).
 const BLOCK_PAGE = ["<html", "<!doctype html", "attention required", "just a moment", "cloudflare"];
+/// What they say when an API key or prepaid provider account ran out of credits / balance (402 Payment Required,
+/// OpenRouter "This request requires more credits", Anthropic "Your credit balance is too low", DeepSeek "insufficient
+/// balance"). Recognized before AUTH phrases because messages often mention "API key" or "sign in".
+export const CREDIT_LIMIT = [
+  "payment required",
+  "insufficient credits",
+  "more credits",
+  "out of credits",
+  "not enough credits",
+  "no credits",
+  "credits exhausted",
+  "insufficient balance",
+  "credit balance",
+  "insufficient_quota",
+  "exceeded your current quota",
+  "billing hard limit",
+];
+/// Whether a runtime failure message indicates HTTP 402 or exhausted prepaid credits/balance on a provider key.
+export function isCreditFailure(text: string): boolean {
+  const lower = text.toLowerCase();
+  const words = lower.split(/[^\p{L}\p{N}_]+/u);
+  return words.includes("402") || CREDIT_LIMIT.some((s) => lower.includes(s));
+}
 /// What they say when it is a limit: of rate, quota or usage, or an API key's prepaid credits run out (Anthropic's
 /// "Credit balance is too low"): another account may well have room, so it is moved off as from a spent one.
-const LIMIT = ["rate limit", "rate_limit", "quota", "usage limit", "limit reached", "resource_exhausted", "too many requests", "credit balance"];
+const LIMIT = ["rate limit", "rate_limit", "quota", "usage limit", "limit reached", "resource_exhausted", "too many requests", ...CREDIT_LIMIT];
 /// What they say when it is the provider: the model has no room for anyone just now (whatever account asks).
 export const OVERLOADED = ["overloaded", "at capacity"];
 /// What they say when the conversation no longer fits the model.
@@ -223,10 +246,11 @@ export function failureOf(text: string, extra: FailureWords = {}): FailureReason
   if (["401", ...(extra.authCodes ?? [])].some(word)) return "auth";
   // A 403 is the account's where it says so, the request's origin where it says that; else not known.
   if (word("403")) return account(["token", "scope"]) ? "auth" : REFUSED.some(says) ? "refused" : BLOCK_PAGE.some(says) ? "blocked" : "denied";
-  if (["429", ...(extra.limitCodes ?? [])].some(word)) return "rate_limit";
+  if (["429", "402", ...(extra.limitCodes ?? [])].some(word)) return "rate_limit";
   if (word("529")) return "overloaded";
   if (REFUSED.some(says)) return "refused";
   if (says("forbidden")) return "denied";
+  if (CREDIT_LIMIT.some(says)) return "rate_limit";
   if (account()) return "auth";
   if ([...LIMIT, ...(extra.limit ?? [])].some(says)) return "rate_limit";
   if (OVERLOADED.some(says)) return "overloaded";

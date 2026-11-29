@@ -314,7 +314,7 @@ test "not set up here: 密钥库未开启 only while no vault of theirs is on an
 }
 
 ///|
-test "workspace vault create card emits vault.create with scope workspace" {
+test "workspace vault create card asks for confirmation before emitting vault.create with scope workspace" {
   let calls : Array[(String, Json)] = []
   let t = setting_tester(Vault, 1100.0, platform=0, mode="settings-vault-workspace-create", over=fn(base) {
     {
@@ -329,6 +329,25 @@ test "workspace vault create card emits vault.create with scope workspace" {
   scrolled_to(t, 1100.0, "创建 Workspace 密钥库")
   assert_true(t.find("Workspace 密钥库") is Some(_))
   tap_words(t, "创建 Workspace 密钥库")
+  t.frame()
+  presented_in(t)
+  // Must show confirmation dialog with device fact & no-recovery warning and NOT emit vault.create yet
+  assert_true(@sf.presenting())
+  assert_eq(calls.filter(fn(c) { c.0 == "vault.create" }).length(), 0)
+  for words in ["林的 MacBook Pro", "Workspace 密钥库不支持恢复码找回", "确认创建"] {
+    assert_true(t.find(words) is Some(_), msg="ws create confirm missing: \{words}")
+  }
+  let f = t.audit()
+  assert_true(f.is_empty(), msg="ws create confirm audit: " + f.join(" | "))
+  // Canceling must NOT create
+  t.click(Button, label="取消")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(calls.filter(fn(c) { c.0 == "vault.create" }).length(), 0)
+  // Re-open and confirm -> emits vault.create
+  tap_words(t, "创建 Workspace 密钥库")
+  t.frame()
+  presented_in(t)
+  t.click(Button, label="确认创建")
   t.run_for(@ui.move_most_ms)
   let created = calls.filter(fn(c) { c.0 == "vault.create" })
   assert_eq(created.length(), 1)
@@ -418,7 +437,7 @@ test "discoverable workspace vault shown for unjoined member (setUp=false and se
   t.click(Button, label="取消申请")
   t.run_for(@ui.move_most_ms)
   assert_eq(calls.filter(fn(c) { c.0 == "vault.cancelJoin" }).length(), 1)
-  // 2. setUp=true without hasRecovery: clicking personal vault "开启密钥库" on none card calls vault.setup (not vault.create).
+  // 2. setUp=true without hasRecovery: clicking personal vault "开启密钥库" on none card confirms first, then calls vault.setup (not vault.create).
   let calls2 : Array[(String, Json)] = []
   let t_pending = setting_tester(Vault, 1100.0, platform=0, mode="settings-vault-discover-pending", over=fn(base) {
     {
@@ -431,6 +450,11 @@ test "discoverable workspace vault shown for unjoined member (setUp=false and se
   })
   t_pending.run_for(@ui.move_most_ms)
   t_pending.click(Button, label="开启密钥库")
+  t_pending.frame()
+  presented_in(t_pending)
+  assert_true(@sf.presenting())
+  assert_eq(calls2.filter(fn(c) { c.0 == "vault.setup" }).length(), 0)
+  t_pending.click(Button, label="确认开启")
   t_pending.run_for(@ui.move_most_ms)
   assert_eq(calls2.filter(fn(c) { c.0 == "vault.setup" }).length(), 1)
   assert_eq(calls2.filter(fn(c) { c.0 == "vault.create" }).length(), 0)
@@ -1957,4 +1981,248 @@ test "PR-B0: lock during normal-close pop_out_ms hard-drops private title on fra
     n.value.contains("late-cert.pem")
   })
   assert_false(sem_leak, msg="semantics must have zero private name or plaintext on frame 1 after lock")
+}
+
+///|
+test "recovery words card supports one-click secret copy, file export, number-free drag selection, and confirmed dismiss" {
+  let t = setting_tester(Vault, 1280.0, platform=0, mode="settings-vault-words")
+  t.run_for(@ui.move_most_ms)
+  let expected_words = "amber basin cedar delta ember fable grove harbor island jasper kettle lantern meadow nectar orbit pebble quarry river saddle timber umbra velvet willow zephyr"
+  for words in ["保存恢复码", "复制恢复码", "保存为文件", "我已保存", "amber", "zephyr"] {
+    assert_true(t.find(words) is Some(_), msg="missing on recovery words card: \{words}")
+  }
+  let f0 = t.audit()
+  assert_true(f0.is_empty(), msg="recovery words desktop audit: " + f0.join(" | "))
+  // 1. One-click copy puts 24 space-separated words into secret clipboard with 30s auto-clear and keeps words open
+  t.click(Button, label="复制恢复码")
+  t.draw()
+  assert_eq(t.clipboard(), expected_words)
+  assert_eq(t.clipboard_secret(), Some(@sf.secret_copied_life))
+  assert_eq(@sfbase.toast_words(), "已复制，30 秒后清除", msg="expected copied toast")
+  assert_true(t.find("amber") is Some(_), msg="copy must keep recovery words visible")
+  // 2. Save as file exports clean 24 space-separated words with trailing newline and keeps words open
+  t.click(Button, label="保存为文件")
+  t.draw()
+  t.draw()
+  let kept = t.kept()
+  assert_eq(kept.length(), 1, msg="expected one exported recovery file")
+  assert_eq(kept[0].0, "stillfail-vault-recovery-words.txt")
+  assert_eq(kept[0].1, "text/plain; charset=utf-8")
+  assert_eq(kept[0].2, @utf8.encode(expected_words + "\n"))
+  assert_true(t.find("amber") is Some(_), msg="download must keep recovery words visible")
+  // 3. Drag-selecting across the word grid excludes index numbers (1..24)
+  let (x1, y1) = t.find("amber").unwrap()
+  let (x2, y2) = t.find("zephyr").unwrap()
+  t.drag(x1 - 24.0, y1, x2 + 40.0, y2)
+  t.draw()
+  t.key(@ui.key_of_char('c'), mods=@ui.mod_cmd)
+  t.draw()
+  let dragged = t.clipboard()
+  assert_true(dragged.contains("amber") && dragged.contains("zephyr"), msg="dragged selection must include recovery words: \{dragged}")
+  let tokens = dragged.replace_all(old="\n", new=" ").split(" ").filter(fn(w) { w != "" }).collect()
+  assert_eq(tokens.length(), 24, msg="dragged selection must contain only the 24 words without numbers, got: \{dragged}")
+  // 4. Dismissing requires secondary confirmation: cancel keeps words, confirm clears them
+  t.click(Button, label="我已保存")
+  t.frame()
+  presented_in(t)
+  assert_true(@sf.presenting(), msg="dismiss must open confirmation dialog")
+  assert_true(t.find("确认已保存恢复码") is Some(_))
+  assert_true(t.find("amber") is Some(_), msg="words remain while confirmation dialog is open")
+  let f_confirm = t.audit()
+  assert_true(f_confirm.is_empty(), msg="dismiss confirm audit: " + f_confirm.join(" | "))
+  t.click(Button, label="取消")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("amber") is Some(_), msg="canceling dismiss must keep recovery words")
+  t.click(Button, label="我已保存")
+  t.frame()
+  presented_in(t)
+  t.click(Button, label="确认关闭")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("amber") is None, msg="confirming close must clear recovery words")
+  assert_true(t.find("全部密钥") is Some(_), msg="library shows after closing recovery words")
+  // 5. Audit recovery words card across phone, 320px @ 1.3x, and English locale
+  for size in [(390.0, 844.0, 2, 1.0), (320.0, 640.0, 2, 1.3), (1280.0, 800.0, 0, 1.0)] {
+    let (w, h, platform, scale) = size
+    let td = setting_tester(Vault, w, platform~, mode="settings-vault-words", h~)
+    td.set_font_scale(scale)
+    td.frame()
+    td.run_for(@ui.move_most_ms)
+    let fd = td.audit()
+    assert_true(fd.is_empty(), msg="words zh \{w}×\{h} @\{scale}: " + fd.join(" | "))
+  }
+  for size in [(390.0, 844.0, 2, 1.0), (320.0, 640.0, 2, 1.3), (1280.0, 800.0, 0, 1.0)] {
+    let (w, h, platform, scale) = size
+    let td = setting_tester(Vault, w, platform~, mode="settings-vault-words", h~, host=fn(_) {
+      @sf.set_language(Some("en"))
+    })
+    td.set_font_scale(scale)
+    td.frame()
+    td.run_for(@ui.move_most_ms)
+    for words in ["Save these 24 recovery words", "Copy words", "Save as file", "I've saved them"] {
+      assert_true(td.find(words) is Some(_), msg="words en \{w}×\{h} missing: \{words}")
+    }
+    let fd = td.audit()
+    assert_true(fd.is_empty(), msg="words en \{w}×\{h} @\{scale}: " + fd.join(" | "))
+  }
+  @sf.set_language(None)
+}
+
+///|
+test "turning on personal vault asks for cross-device confirmation before calling vault.setup" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Vault, 1280.0, platform=0, mode="settings-vault-own-off", over=fn(base) {
+    {
+      ..base,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (base.call)(name, params, done)
+      },
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="开启密钥库")
+  t.frame()
+  presented_in(t)
+  assert_true(@sf.presenting(), msg="turn on must open confirmation dialog")
+  assert_eq(calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 0)
+  for words in ["开启密钥库", "林的 MacBook Pro", "确认开启"] {
+    assert_true(t.find(words) is Some(_), msg="setup confirm missing: \{words}")
+  }
+  let f = t.audit()
+  assert_true(f.is_empty(), msg="setup confirm desktop audit: " + f.join(" | "))
+  // Cancel must not call vault.setup
+  t.click(Button, label="取消")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 0)
+  // Re-open and confirm -> calls vault.setup and transitions to recovery words card
+  t.click(Button, label="开启密钥库")
+  t.frame()
+  presented_in(t)
+  t.click(Button, label="确认开启")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 1)
+  assert_true(t.find("保存恢复码") is Some(_), msg="recovery words card should appear after confirmed setup")
+  assert_true(t.find("amber") is Some(_))
+  // Audit setup confirmation dialog on narrow phone & 320px @ 1.3x
+  for size in [(390.0, 844.0, 2, 1.0), (320.0, 640.0, 2, 1.3)] {
+    let (w, h, platform, scale) = size
+    let td = setting_tester(Vault, w, platform~, mode="settings-vault-own-off", h~)
+    td.set_font_scale(scale)
+    td.frame()
+    td.run_for(@ui.move_most_ms)
+    td.click(Button, label="开启密钥库")
+    td.frame()
+    presented_in(td)
+    let fd = td.audit()
+    assert_true(fd.is_empty(), msg="setup confirm \{w}×\{h} @\{scale}: " + fd.join(" | "))
+  }
+}
+
+///|
+test "hasRecovery=true shows existing-recovery warning for both none (vault.create) and off (vault.setup)" {
+  // 1. none card (setUp=true, hasRecovery=true, vaults=[]) -> confirms with warningExisting and dispatches vault.create only
+  let none_calls : Array[(String, Json)] = []
+  let t_none = setting_tester(Vault, 1280.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "vaults" {
+          {
+            value: Some(
+              Json::object({
+                "available": Json::boolean(true),
+                "plain": Json::boolean(false),
+                "canSign": Json::boolean(true),
+                "setUp": Json::boolean(true),
+                "hasRecovery": Json::boolean(true),
+                "thisDeviceText": Json::string("林的 MacBook Pro"),
+                "vaults": Json::array([]),
+                "requests": Json::array([]),
+                "refused": Json::array([]),
+              }),
+            ),
+            error: None,
+            version: 1,
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+      call: fn(name, params, done) {
+        none_calls.push((name, params))
+        if name == "vault.create" {
+          done(Ok(Json::object({ "id": Json::string("v-personal") })))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t_none.run_for(@ui.move_most_ms)
+  t_none.click(Button, label="开启密钥库")
+  t_none.frame()
+  presented_in(t_none)
+  assert_true(t_none.find("沿用此前保存的 24 个词恢复码") is Some(_), msg="none+hasRecovery must show existing recovery warning")
+  assert_true(t_none.find("下一步将生成") is None, msg="none+hasRecovery must not promise new recovery words")
+  t_none.click(Button, label="取消")
+  t_none.run_for(@ui.move_most_ms)
+  assert_eq(none_calls.length(), 0, msg="cancel must not send RPC")
+  t_none.click(Button, label="开启密钥库")
+  t_none.frame()
+  presented_in(t_none)
+  t_none.click(Button, label="确认开启")
+  t_none.run_for(@ui.move_most_ms)
+  let create_calls = none_calls.filter(fn(c) { c.0 == "vault.create" })
+  assert_eq(create_calls.length(), 1, msg="none+hasRecovery must call vault.create once")
+  assert_eq(none_calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 0, msg="none+hasRecovery must not call vault.setup")
+  assert_eq(text(Some(create_calls[0].1), "name"), "个人")
+  assert_eq(text(Some(create_calls[0].1), "scope"), "")
+  // 2. off card (setUp=false, hasRecovery=true, vaults=[]) -> shows warningExisting and dispatches vault.setup
+  let off_calls : Array[(String, Json)] = []
+  let t_off = setting_tester(Vault, 1280.0, platform=0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "vaults" {
+          {
+            value: Some(
+              Json::object({
+                "available": Json::boolean(true),
+                "plain": Json::boolean(false),
+                "canSign": Json::boolean(true),
+                "setUp": Json::boolean(false),
+                "hasRecovery": Json::boolean(true),
+                "thisDeviceText": Json::string("林的 MacBook Pro"),
+                "vaults": Json::array([]),
+                "requests": Json::array([]),
+                "refused": Json::array([]),
+              }),
+            ),
+            error: None,
+            version: 1,
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+      call: fn(name, params, done) {
+        off_calls.push((name, params))
+        if name == "vault.setup" {
+          done(Ok(Json::object({})))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t_off.run_for(@ui.move_most_ms)
+  t_off.click(Button, label="开启密钥库")
+  t_off.frame()
+  presented_in(t_off)
+  assert_true(t_off.find("沿用此前保存的 24 个词恢复码") is Some(_), msg="off+hasRecovery must show existing recovery warning")
+  assert_true(t_off.find("下一步将生成") is None, msg="off+hasRecovery must not promise new recovery words")
+  t_off.click(Button, label="确认开启")
+  t_off.run_for(@ui.move_most_ms)
+  assert_eq(off_calls.filter(fn(c) { c.0 == "vault.setup" }).length(), 1, msg="off+hasRecovery must call vault.setup once")
+  assert_eq(off_calls.filter(fn(c) { c.0 == "vault.create" }).length(), 0)
 }

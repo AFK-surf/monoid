@@ -16,13 +16,17 @@
 import "base64"
 import "base_codec"
 import "builders_core"
+import "builders_index"
+import "builders_requested"
 import "crypto"
 import "host_shim"
 import "http1"
 import "nodepath"
+import "readops_chats"
 import "readops_core"
 import "readops_local"
 import "readops_usage"
+import "readops_views"
 import "sql_db"
 import "station_api"
 import "station_drivers"
@@ -64,6 +68,7 @@ pub struct ReadOpsPort {
   pub read_memory : (station_api::Viewer) -> Result[base_codec::Json, station_api::ApiError]
   pub read_usage : (station_api::ApiRequest, Bool) -> Result[base_codec::Json, station_api::ApiError]
   pub read_usage_calls : (station_api::ApiRequest, String) -> Result[base_codec::Json, station_api::ApiError]
+  pub read_usage_workload : (station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError]
   pub read_machine_sessions : (station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError]
   pub read_machine_session : (station_api::ApiRequest, String, String) -> Result[base_codec::Json, station_api::ApiError]
   pub read_session_timeline : (station_api::ApiRequest, String) -> Result[base_codec::Json, station_api::ApiError]
@@ -77,6 +82,16 @@ pub struct ReadOpsPort {
   pub transfers : station_screens::TransfersManager
   pub put_aside_draft_files : (String, String, Array[String]) -> Unit
   pub read_archived_upload : (String, String) -> Option[Bytes]
+  pub read_chats : (station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError]
+  pub read_thread_entries : (station_api::ApiRequest, String) -> Result[base_codec::Json, station_api::ApiError]
+  pub read_thread_letters : (station_api::ApiRequest, String) -> Result[base_codec::Json, station_api::ApiError]
+  pub read_sessions : (station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError]
+  pub read_session : (station_api::ApiRequest, String) -> Result[base_codec::Json, station_api::ApiError]
+  pub read_threads : (station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError]
+  pub read_thread : (station_api::ApiRequest, String) -> Result[base_codec::Json, station_api::ApiError]
+  pub read_open_jobs : (station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError]
+  pub read_changed : (String, station_api::ApiRequest, base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]
+  pub record_client_key : (String, String, Int64) -> Unit
 }
 
 fn read_error_to_api(e : readops_core::ReadError) -> station_api::ApiError {
@@ -425,6 +440,19 @@ pub fn ReadOpsPort::in_memory(
     read_usage_calls: fn(_req : station_api::ApiRequest, _session : String) -> Result[base_codec::Json, station_api::ApiError] {
       Ok(base_codec::json_obj([("rows", base_codec::json_arr([])), ("next", base_codec::json_null())]))
     },
+    read_usage_workload: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([
+        ("from", base_codec::json_int(0)),
+        ("to", base_codec::json_int(900000)),
+        ("stepMs", base_codec::json_int(900000)),
+        ("asOf", base_codec::json_int(0)),
+        ("cpus", base_codec::json_int(0)),
+        ("memTotalKib", base_codec::json_int(0)),
+        ("hostSince", base_codec::json_null()),
+        ("standingCount", base_codec::json_int(0)),
+        ("buckets", base_codec::json_arr([])),
+      ]))
+    },
     read_machine_sessions: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
       Ok(base_codec::json_obj([("sessions", base_codec::json_arr([]))]))
     },
@@ -487,7 +515,739 @@ pub fn ReadOpsPort::in_memory(
     transfers: transfers,
     put_aside_draft_files: fn(_ws : String, _sub : String, _ids : Array[String]) -> Unit { () },
     read_archived_upload: fn(_room : String, _rel : String) -> Option[Bytes] { None },
+    read_chats: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      if req.param("marks") == Some("1") {
+        return Ok(base_codec::json_obj([
+          ("reads", base_codec::json_obj([])),
+          ("dismissed", base_codec::json_obj([])),
+          ("kept", base_codec::json_obj([])),
+          ("hidden", base_codec::json_obj([])),
+          ("muted", base_codec::json_obj([])),
+          ("pins", base_codec::json_obj([])),
+        ]))
+      }
+      Ok(base_codec::json_arr([]))
+    },
+    read_thread_entries: fn(_req : station_api::ApiRequest, _id : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("last", base_codec::json_int(0)), ("entries", base_codec::json_arr([]))]))
+    },
+    read_thread_letters: fn(_req : station_api::ApiRequest, _id : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("last", base_codec::json_int(0)), ("letters", base_codec::json_arr([]))]))
+    },
+    read_sessions: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_arr([]))
+    },
+    read_session: fn(_req : station_api::ApiRequest, key : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Err(station_api::ApiError::new(404, "unknown session " + key))
+    },
+    read_threads: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_arr([]))
+    },
+    read_thread: fn(_req : station_api::ApiRequest, id : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Err(station_api::ApiError::new(404, "unknown thread " + id))
+    },
+    read_open_jobs: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_arr([]))
+    },
+    read_changed: fn(_op : String, _req : station_api::ApiRequest, body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      match base_codec::json_get(body, "held") {
+        Some(base_codec::Json::Obj(_)) => Ok(base_codec::json_obj([("order", base_codec::json_arr([])), ("rows", base_codec::json_arr([]))]))
+        _ => Err(station_api::ApiError::new(400, "held: each held row's digest by its id"))
+      }
+    },
+    record_client_key: fn(_session_key : String, _client_key : String, _now_ms : Int64) -> Unit { () },
   }
+}
+
+let RO_CLIENT_KEY_KEPT_MS : Int64 = 600000L
+let RO_REQUEST_STEP_BUDGET : Int = 16
+
+struct RoStepBudget {
+  mut remaining : Int
+}
+
+fn RoStepBudget::new() -> RoStepBudget {
+  RoStepBudget::{ remaining: RO_REQUEST_STEP_BUDGET }
+}
+
+fn ro_query_pairs_json(req : station_api::ApiRequest) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<req.query.length() {
+    let (k, v) = req.query[i]
+    out.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)]))
+  }
+  base_codec::json_arr(out)
+}
+
+fn ro_processes_pairs(agents : WholeAgents) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  let keys = agents.hub.actors.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    let state = match agents.hub.actors.get(k) {
+      Some(actor) => match actor.phase {
+        station_sessions::ActorPhase::Running => "running"
+        station_sessions::ActorPhase::Starting => "running"
+        _ => "warm"
+      }
+      None => "warm"
+    }
+    out.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(state)]))
+  }
+  base_codec::json_arr(out)
+}
+
+fn ro_note_viewer(seen_names : Map[String, String], viewer : station_api::Viewer) -> Unit {
+  if viewer.email.length() > 0 && viewer.name.length() > 0 {
+    seen_names.set(viewer.email, viewer.name)
+  }
+}
+
+fn ro_names_pairs(seen_names : Map[String, String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  let keys = seen_names.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match seen_names.get(k) {
+      Some(v) => out.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)]))
+      None => ()
+    }
+  }
+  base_codec::json_arr(out)
+}
+
+fn ro_client_keys_pairs(client_keys : Map[String, (String, Int64)], now_ms : Int64) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  let expired : Array[String] = []
+  let keys = client_keys.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match client_keys.get(k) {
+      Some((ck, at)) => {
+        if now_ms - at < RO_CLIENT_KEY_KEPT_MS {
+          out.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(ck)]))
+        } else {
+          expired.push(k)
+        }
+      }
+      None => ()
+    }
+  }
+  for i in 0..<expired.length() {
+    client_keys.remove(expired[i])
+  }
+  base_codec::json_arr(out)
+}
+
+fn ro_build_ask(
+  agents : WholeAgents,
+  seen_names : Map[String, String],
+  client_keys : Map[String, (String, Int64)],
+  viewer_opt : Option[station_api::Viewer],
+  args_fields : Array[(String, base_codec::Json)],
+) -> base_codec::Json {
+  match viewer_opt {
+    Some(v) => ro_note_viewer(seen_names, v)
+    None => ()
+  }
+  let now_ms = host_shim::wall_ms()
+  args_fields.push(("now", base_codec::json_int64(now_ms)))
+  base_codec::json_obj([
+    ("args", base_codec::json_obj(args_fields)),
+    ("names", ro_names_pairs(seen_names)),
+    ("processes", ro_processes_pairs(agents)),
+    ("clientKeys", ro_client_keys_pairs(client_keys, now_ms)),
+  ])
+}
+
+fn ro_ensure_session_list_index(db : sql_db::Db, budget : RoStepBudget) -> Result[Unit, station_api::ApiError] {
+  let has = match db.has_schema("table", "session_list_meta") {
+    Ok(b) => b
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  if !has {
+    let tx_res = db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let already = match t.has_schema("table", "session_list_meta") {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
+        if already {
+          return Ok(())
+        }
+        let ddl = "CREATE TABLE session_list_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, last_rowid INTEGER, end_rowid INTEGER, complete INTEGER NOT NULL) WITHOUT ROWID;" +
+        " INSERT INTO session_list_meta (id, version, last_rowid, end_rowid, complete) SELECT 1, 1, NULL, (SELECT rowid FROM sessions ORDER BY rowid DESC LIMIT 1), NOT EXISTS (SELECT 1 FROM sessions LIMIT 1);" +
+        " CREATE TABLE session_list_rows (kind INTEGER NOT NULL, ws TEXT NOT NULL, archived INTEGER NOT NULL, connect TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (kind, ws, archived, connect, session)) WITHOUT ROWID;" +
+        " CREATE INDEX session_list_connect ON session_list_rows (archived, connect, kind, ws, session);" +
+        " CREATE TABLE session_list_replaced (session TEXT PRIMARY KEY, kind INTEGER NOT NULL, ws TEXT NOT NULL, archived INTEGER NOT NULL, connect TEXT NOT NULL) WITHOUT ROWID;" +
+        " CREATE TRIGGER session_list_before_add BEFORE INSERT ON sessions BEGIN DELETE FROM session_list_replaced; INSERT INTO session_list_replaced (session, kind, ws, archived, connect) SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM sessions s WHERE s.key = NEW.key UNION SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM sessions s WHERE s.token = NEW.token UNION SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM sessions s WHERE s.rowid = NEW.rowid; END;" +
+        " CREATE TRIGGER session_list_add AFTER INSERT ON sessions BEGIN DELETE FROM session_list_rows WHERE (kind, ws, archived, connect, session) IN (SELECT kind, ws, archived, connect, session FROM session_list_replaced) AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.key = session_list_rows.session AND session_list_rows.kind = CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END AND session_list_rows.ws = COALESCE(s.ws, '') AND session_list_rows.archived = (s.archived_at IS NOT NULL) AND session_list_rows.connect = s.connect AND session_list_rows.session = s.key); INSERT INTO session_list_rows (session, kind, ws, archived, connect) SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM session_list_replaced r CROSS JOIN sessions s ON s.key = r.session WHERE NOT EXISTS (SELECT 1 FROM session_list_rows i WHERE i.kind = CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END AND i.ws = COALESCE(s.ws, '') AND i.archived = (s.archived_at IS NOT NULL) AND i.connect = s.connect AND i.session = s.key); DELETE FROM session_list_replaced; INSERT INTO session_list_rows (session, kind, ws, archived, connect) SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM sessions s WHERE s.key = NEW.key AND NOT EXISTS (SELECT 1 FROM session_list_rows i WHERE i.kind = CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END AND i.ws = COALESCE(s.ws, '') AND i.archived = (s.archived_at IS NOT NULL) AND i.connect = s.connect AND i.session = s.key); END;" +
+        " CREATE TRIGGER session_list_before_change BEFORE UPDATE ON sessions WHEN OLD.key IS NOT NEW.key OR OLD.token IS NOT NEW.token OR OLD.rowid IS NOT NEW.rowid OR OLD.connect IS NOT NEW.connect OR OLD.ws IS NOT NEW.ws OR (OLD.archived_at IS NULL) IS NOT (NEW.archived_at IS NULL) BEGIN DELETE FROM session_list_replaced; INSERT INTO session_list_replaced (session, kind, ws, archived, connect) SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM sessions s WHERE s.key = NEW.key UNION SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM sessions s WHERE s.token = NEW.token UNION SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM sessions s WHERE s.rowid = NEW.rowid UNION SELECT OLD.key, CASE WHEN OLD.ws IS NULL THEN 0 ELSE 1 END, COALESCE(OLD.ws, ''), (OLD.archived_at IS NOT NULL), OLD.connect; END;" +
+        " CREATE TRIGGER session_list_change AFTER UPDATE ON sessions WHEN OLD.key IS NOT NEW.key OR OLD.token IS NOT NEW.token OR OLD.rowid IS NOT NEW.rowid OR OLD.connect IS NOT NEW.connect OR OLD.ws IS NOT NEW.ws OR (OLD.archived_at IS NULL) IS NOT (NEW.archived_at IS NULL) BEGIN DELETE FROM session_list_rows WHERE (kind, ws, archived, connect, session) IN (SELECT kind, ws, archived, connect, session FROM session_list_replaced) AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.key = session_list_rows.session AND session_list_rows.kind = CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END AND session_list_rows.ws = COALESCE(s.ws, '') AND session_list_rows.archived = (s.archived_at IS NOT NULL) AND session_list_rows.connect = s.connect AND session_list_rows.session = s.key); INSERT INTO session_list_rows (session, kind, ws, archived, connect) SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM session_list_replaced r CROSS JOIN sessions s ON s.key = r.session WHERE NOT EXISTS (SELECT 1 FROM session_list_rows i WHERE i.kind = CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END AND i.ws = COALESCE(s.ws, '') AND i.archived = (s.archived_at IS NOT NULL) AND i.connect = s.connect AND i.session = s.key); DELETE FROM session_list_replaced; INSERT INTO session_list_rows (session, kind, ws, archived, connect) SELECT s.key, CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END, COALESCE(s.ws, ''), (s.archived_at IS NOT NULL), s.connect FROM sessions s WHERE s.key = NEW.key AND NOT EXISTS (SELECT 1 FROM session_list_rows i WHERE i.kind = CASE WHEN s.ws IS NULL THEN 0 ELSE 1 END AND i.ws = COALESCE(s.ws, '') AND i.archived = (s.archived_at IS NOT NULL) AND i.connect = s.connect AND i.session = s.key); END;" +
+        " CREATE TRIGGER session_list_drop AFTER DELETE ON sessions BEGIN DELETE FROM session_list_rows WHERE session_list_rows.kind = CASE WHEN OLD.ws IS NULL THEN 0 ELSE 1 END AND session_list_rows.ws = COALESCE(OLD.ws, '') AND session_list_rows.archived = (OLD.archived_at IS NOT NULL) AND session_list_rows.connect = OLD.connect AND session_list_rows.session = OLD.key; END;"
+        t.exec(ddl)
+      },
+      fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+    )
+    match tx_res {
+      Ok(_) => ()
+      Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    }
+  }
+  while budget.remaining > 0 {
+    budget.remaining = budget.remaining - 1
+    match builders_index::session_list_step(db, limit=256) {
+      Ok(true) => return Ok(())
+      Ok(false) => ()
+      Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+    }
+  }
+  Ok(())
+}
+
+fn ro_ensure_session_binding_index(db : sql_db::Db, budget : RoStepBudget) -> Result[Unit, station_api::ApiError] {
+  let has = match db.has_schema("table", "session_binding_meta") {
+    Ok(b) => b
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  if !has {
+    let tx_res = db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let already = match t.has_schema("table", "session_binding_meta") {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
+        if already {
+          return Ok(())
+        }
+        let ddl = "CREATE TABLE session_binding_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, last_rowid INTEGER, end_rowid INTEGER, complete INTEGER NOT NULL) WITHOUT ROWID;" +
+        " INSERT INTO session_binding_meta (id, version, last_rowid, end_rowid, complete) SELECT 1, 1, NULL, (SELECT rowid FROM bindings ORDER BY rowid DESC LIMIT 1), NOT EXISTS (SELECT 1 FROM bindings LIMIT 1);" +
+        " CREATE TABLE session_binding_rows (session TEXT NOT NULL, binding_rowid INTEGER NOT NULL, connect TEXT, PRIMARY KEY (session, binding_rowid)) WITHOUT ROWID;" +
+        " CREATE TABLE session_binding_replaced (binding_rowid INTEGER PRIMARY KEY, session TEXT NOT NULL, connect TEXT);" +
+        " CREATE TRIGGER session_binding_before_add BEFORE INSERT ON bindings BEGIN DELETE FROM session_binding_replaced; INSERT INTO session_binding_replaced (binding_rowid, session, connect) SELECT b.rowid, b.session_key, b.connect FROM bindings b WHERE NEW.connect IS NOT NULL AND b.connect = NEW.connect UNION SELECT b.rowid, b.session_key, b.connect FROM bindings b WHERE b.rowid = NEW.rowid; END;" +
+        " CREATE TRIGGER session_binding_add AFTER INSERT ON bindings BEGIN DELETE FROM session_binding_rows WHERE (session, binding_rowid) IN (SELECT session, binding_rowid FROM session_binding_replaced) AND NOT EXISTS (SELECT 1 FROM bindings b WHERE b.rowid = session_binding_rows.binding_rowid AND b.session_key = session_binding_rows.session AND b.connect IS session_binding_rows.connect); INSERT INTO session_binding_rows (session, binding_rowid, connect) SELECT b.session_key, b.rowid, b.connect FROM session_binding_replaced r CROSS JOIN bindings b ON b.rowid = r.binding_rowid WHERE NOT EXISTS (SELECT 1 FROM session_binding_rows i WHERE i.session = b.session_key AND i.binding_rowid = b.rowid); DELETE FROM session_binding_replaced; INSERT INTO session_binding_rows (session, binding_rowid, connect) SELECT b.session_key, b.rowid, b.connect FROM bindings b WHERE b.rowid = NEW.rowid AND NOT EXISTS (SELECT 1 FROM session_binding_rows i WHERE i.session = b.session_key AND i.binding_rowid = b.rowid); END;" +
+        " CREATE TRIGGER session_binding_before_change BEFORE UPDATE ON bindings WHEN OLD.rowid IS NOT NEW.rowid OR OLD.connect IS NOT NEW.connect OR OLD.session_key IS NOT NEW.session_key BEGIN DELETE FROM session_binding_replaced; INSERT INTO session_binding_replaced (binding_rowid, session, connect) SELECT b.rowid, b.session_key, b.connect FROM bindings b WHERE NEW.connect IS NOT NULL AND b.connect = NEW.connect UNION SELECT b.rowid, b.session_key, b.connect FROM bindings b WHERE b.rowid = NEW.rowid UNION SELECT OLD.rowid, OLD.session_key, OLD.connect; END;" +
+        " CREATE TRIGGER session_binding_change AFTER UPDATE ON bindings WHEN OLD.rowid IS NOT NEW.rowid OR OLD.connect IS NOT NEW.connect OR OLD.session_key IS NOT NEW.session_key BEGIN DELETE FROM session_binding_rows WHERE (session, binding_rowid) IN (SELECT session, binding_rowid FROM session_binding_replaced) AND NOT EXISTS (SELECT 1 FROM bindings b WHERE b.rowid = session_binding_rows.binding_rowid AND b.session_key = session_binding_rows.session AND b.connect IS session_binding_rows.connect); INSERT INTO session_binding_rows (session, binding_rowid, connect) SELECT b.session_key, b.rowid, b.connect FROM session_binding_replaced r CROSS JOIN bindings b ON b.rowid = r.binding_rowid WHERE NOT EXISTS (SELECT 1 FROM session_binding_rows i WHERE i.session = b.session_key AND i.binding_rowid = b.rowid); DELETE FROM session_binding_replaced; INSERT INTO session_binding_rows (session, binding_rowid, connect) SELECT b.session_key, b.rowid, b.connect FROM bindings b WHERE b.rowid = NEW.rowid AND NOT EXISTS (SELECT 1 FROM session_binding_rows i WHERE i.session = b.session_key AND i.binding_rowid = b.rowid); END;" +
+        " CREATE TRIGGER session_binding_drop AFTER DELETE ON bindings BEGIN DELETE FROM session_binding_rows WHERE session = OLD.session_key AND binding_rowid = OLD.rowid; END;"
+        t.exec(ddl)
+      },
+      fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+    )
+    match tx_res {
+      Ok(_) => ()
+      Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    }
+  }
+  while budget.remaining > 0 {
+    budget.remaining = budget.remaining - 1
+    match builders_core::session_bindings_step(db, limit=256) {
+      Ok(true) => return Ok(())
+      Ok(false) => ()
+      Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+    }
+  }
+  Ok(())
+}
+
+// 1:1 port of `station/src/store/legacy-said-build.ts` (`hasLegacySaid`, `legacySaidLatest`)
+// and `station/src/store/said-state.ts` (`installSaidState`).
+fn ro_has_legacy_said(db : sql_db::Db) -> Result[Bool, String] {
+  let has_view = match db.has_schema("view", "legacy_said") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  if !has_view {
+    return Ok(false)
+  }
+  let has_meta = match db.has_schema("table", "legacy_said_meta") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  if !has_meta {
+    return Err("legacy said view has no metadata")
+  }
+  match db.all("SELECT version, scanned FROM legacy_said_meta WHERE id = 1", []) {
+    Ok(rows) => {
+      if rows.length() == 0 {
+        return Err("legacy said view has an unsupported version")
+      }
+      let row = rows[0]
+      let ver = match row.get("version") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => -1 }
+      let scanned = match row.get("scanned") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => -1 }
+      if ver != 1 || (scanned != 0 && scanned != 1) {
+        return Err("legacy said view has an unsupported version")
+      }
+      Ok(true)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+fn ro_legacy_said_latest_new_thread(except : Option[String]) -> String {
+  let except_entry = match except { Some(ex) => " AND e.n != " + ex, None => "" }
+  let except_prepared = match except { Some(ex) => " AND s.n != " + ex, None => "" }
+  "WITH dirty_latest AS MATERIALIZED (" +
+  " SELECT e.n,e.author_kind,e.author FROM legacy_said_meta m CROSS JOIN legacy_said_dirty d" +
+  " CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n" +
+  " WHERE m.id=1 AND m.scanned=1 AND d.thread=NEW.thread AND e.kind='message' AND e.letter IS NULL" + except_entry +
+  " ORDER BY d.n DESC LIMIT 1" +
+  " )" +
+  " SELECT n,author_kind,author FROM dirty_latest" +
+  " UNION ALL" +
+  " SELECT n,author_kind,author FROM (" +
+  " SELECT s.n,s.author_kind,s.author FROM legacy_said_meta m CROSS JOIN legacy_said_build s" +
+  " WHERE m.id=1 AND m.scanned=1 AND s.thread=NEW.thread" + except_prepared +
+  " AND s.n >= COALESCE((SELECT n FROM dirty_latest), -9223372036854775808)" +
+  " AND NOT EXISTS (SELECT 1 FROM legacy_said_dirty d WHERE d.thread=s.thread AND d.n=s.n)" +
+  " ORDER BY s.n DESC LIMIT 1" +
+  " )" +
+  " UNION ALL" +
+  " SELECT n,author_kind,author FROM (" +
+  " SELECT e.n,e.author_kind,e.author FROM legacy_said_meta m CROSS JOIN entries e" +
+  " WHERE m.id=1 AND m.scanned=0 AND e.thread=NEW.thread AND e.kind='message' AND e.letter IS NULL" + except_entry +
+  " ORDER BY e.n DESC LIMIT 1" +
+  " )" +
+  " ORDER BY n DESC LIMIT 1"
+}
+
+fn ro_legacy_write_head(except : Option[String]) -> String {
+  let where_clause = match except {
+    Some(ex) => "thread=NEW.thread AND n != " + ex
+    None => "thread=NEW.thread"
+  }
+  let ordinary = "kind='message' AND letter IS NULL"
+  let bounded = "(SELECT scanned FROM legacy_said_meta WHERE id=1)=1 AND NOT EXISTS (" +
+  " SELECT 1 FROM legacy_said_dirty WHERE " + where_clause + " LIMIT 1 OFFSET 64)"
+  let staged = "(SELECT n FROM (" + ro_legacy_said_latest_new_thread(except) + "))"
+  "WITH said_write_first AS MATERIALIZED (" +
+  " SELECT n,kind,letter FROM entries WHERE " + where_clause + " ORDER BY n DESC LIMIT 1" +
+  " ), said_write_probe AS MATERIALIZED (" +
+  " SELECT n,kind,letter FROM entries WHERE " + where_clause + " ORDER BY n DESC LIMIT 65" +
+  " ) SELECT" +
+  " CASE WHEN (SELECT n FROM said_write_first) IS NULL THEN NULL" +
+  " WHEN (SELECT " + ordinary + " FROM said_write_first) THEN (SELECT n FROM said_write_first)" +
+  " WHEN " + bounded + " THEN " + staged +
+  " ELSE (SELECT n FROM said_write_probe WHERE " + ordinary + " ORDER BY n DESC LIMIT 1) END AS n," +
+  " CASE WHEN (SELECT n FROM said_write_first) IS NULL THEN 1" +
+  " WHEN (SELECT " + ordinary + " FROM said_write_first) THEN 1" +
+  " WHEN " + bounded + " THEN 1" +
+  " WHEN EXISTS (SELECT 1 FROM said_write_probe WHERE " + ordinary + ") THEN 1" +
+  " WHEN (SELECT COUNT(*) FROM said_write_probe)<65 THEN 1 ELSE 0 END AS known"
+}
+
+fn ro_said_state_triggers_ddl(legacy : Bool) -> String {
+  let eligible = "NEW.kind = 'message' AND NEW.letter IS NULL"
+  let conflict = "(EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.n = NEW.n)" +
+  " OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread = NEW.thread AND e.ts = NEW.ts)))"
+  let rowid_victim = "SELECT thread FROM entries WHERE rowid=NEW.rowid AND kind='message' AND letter IS NULL"
+  let source = if legacy { "legacy_said" } else { "entries INDEXED BY entries_said" }
+  let filter = if legacy { "" } else { " AND kind = 'message' AND letter IS NULL" }
+  let prior = "(SELECT n FROM " + source + " WHERE thread = NEW.thread" + filter + " ORDER BY n DESC LIMIT 1)"
+  let other = if legacy {
+    "(SELECT CASE WHEN p.known=1 AND p.n IS NULL THEN 0 ELSE 1 END FROM (" + ro_legacy_write_head(Some("NEW.n")) + ") p)"
+  } else {
+    "EXISTS (SELECT 1 FROM " + source + " WHERE thread = NEW.thread" + filter + " AND n != NEW.n LIMIT 1)"
+  }
+  let same = "EXISTS (SELECT 1 FROM entries p WHERE p.thread = NEW.thread AND p.n = " + prior +
+  " AND p.author_kind = 'person' AND p.author = NEW.author)"
+  let append_same = if legacy {
+    "(" + eligible + " AND NEW.author_kind='person' AND COALESCE((" +
+    " SELECT p.known=1 AND p.n IS NOT NULL AND NEW.n>p.n AND EXISTS (" +
+    " SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.n=p.n" +
+    " AND e.author_kind='person' AND e.author=NEW.author)" +
+    " FROM (" + ro_legacy_write_head(None) + ") p),0))"
+  } else {
+    "(" + eligible + " AND NEW.author_kind = 'person' AND NEW.n > " + prior + " AND " + same + ")"
+  }
+  let initial_known = if legacy {
+    "CASE WHEN EXISTS (SELECT 1 FROM thread_state WHERE thread=NEW.thread) THEN 0 WHEN " + eligible + " AND NOT " + other + " THEN 1 ELSE 0 END"
+  } else {
+    "CASE WHEN " + eligible + " AND NOT " + other + " THEN 1 ELSE 0 END"
+  }
+  let previous = if legacy {
+    ro_legacy_write_head(Some("NEW.n"))
+  } else {
+    "SELECT (SELECT n FROM entries INDEXED BY entries_said WHERE thread=NEW.thread AND n != NEW.n" +
+    " AND kind='message' AND letter IS NULL ORDER BY n DESC LIMIT 1) AS n,1 AS known"
+  }
+  let after_state = "(said_other_known,said_other_n) = (" +
+  " WITH previous AS MATERIALIZED (" + previous + ")," +
+  " previous_context AS MATERIALIZED (" +
+  " SELECT previous.n,previous.known," +
+  " EXISTS (SELECT 1 FROM entries p WHERE p.thread=NEW.thread AND p.n=previous.n" +
+  " AND p.author_kind='person' AND p.author=NEW.author) AS same" +
+  " FROM previous" +
+  " )" +
+  " SELECT said_other_known,said_other_n WHERE NOT (" + eligible + ")" +
+  " UNION ALL" +
+  " SELECT CASE" +
+  " WHEN p.known=0 THEN 0" +
+  " WHEN p.n IS NOT NULL AND NEW.n <= p.n THEN 0" +
+  " WHEN NEW.author_kind != 'person' OR p.n IS NULL OR NOT p.same THEN 1" +
+  " WHEN said_n = p.n THEN said_other_known ELSE 0 END," +
+  " CASE" +
+  " WHEN p.known=0 THEN said_other_n" +
+  " WHEN p.n IS NOT NULL AND NEW.n <= p.n THEN said_other_n" +
+  " WHEN NEW.author_kind != 'person' OR p.n IS NULL THEN NULL" +
+  " WHEN NOT p.same THEN p.n" +
+  " WHEN said_n = p.n THEN said_other_n ELSE NULL END" +
+  " FROM previous_context p WHERE " + eligible +
+  " )"
+  let add_state = "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN\n" +
+  "  -- said_after_insert_v2\n" +
+  "  INSERT INTO thread_state (thread, last_n, said_n, person_n, letters, said_other_known)" +
+  " VALUES (NEW.thread, NEW.n," +
+  " CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END," +
+  " CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END," +
+  " CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END," +
+  " " + initial_known + ")" +
+  " ON CONFLICT (thread) DO UPDATE SET" +
+  " last_n = MAX(last_n, excluded.last_n)," +
+  " said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END," +
+  " person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END," +
+  " letters = letters + excluded.letters," +
+  " " + after_state + ";" +
+  " INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person'" +
+  " ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n);" +
+  "\nEND;"
+  let before_insert = "CREATE TRIGGER said_state_before_insert BEFORE INSERT ON entries" +
+  " WHEN " + eligible + " OR " + conflict + " OR EXISTS (" + rowid_victim + ") BEGIN\n" +
+  "  -- said_after_insert_v2\n" +
+  "  DELETE FROM said_state_guard WHERE thread = NEW.thread" +
+  " AND (" + conflict + " OR (" + eligible + " AND NOT COALESCE(" + append_same + ", 0)));" +
+  " UPDATE thread_state SET said_other_known=0 WHERE thread=NEW.thread AND " + conflict + ";" +
+  " DELETE FROM said_state_guard WHERE thread = (" + rowid_victim + ");" +
+  " UPDATE thread_state SET said_other_known=0 WHERE thread = (" + rowid_victim + ");" +
+  "\nEND;"
+  let changed = "OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.rowid IS NOT NEW.rowid OR OLD.kind IS NOT NEW.kind OR OLD.author_kind IS NOT NEW.author_kind OR OLD.author IS NOT NEW.author OR OLD.letter IS NOT NEW.letter OR OLD.ts IS NOT NEW.ts"
+  let before_delete = "CREATE TRIGGER said_state_before_delete BEFORE DELETE ON entries BEGIN DELETE FROM said_state_guard WHERE thread = OLD.thread; UPDATE thread_state SET said_other_known = 0 WHERE thread = OLD.thread; END;"
+  let before_update = "CREATE TRIGGER said_state_before_update BEFORE UPDATE OF thread,n,rowid,_rowid_,oid,kind,author_kind,author,letter,ts ON entries" +
+  " WHEN " + changed + " BEGIN\n" +
+  "  -- said_rowid_v2\n" +
+  "  DELETE FROM said_state_guard WHERE thread IN (OLD.thread, NEW.thread);" +
+  " UPDATE thread_state SET said_other_known = 0 WHERE thread IN (OLD.thread, NEW.thread);" +
+  " DELETE FROM said_state_guard WHERE thread = (" + rowid_victim + " AND OLD.rowid IS NOT NEW.rowid);" +
+  " UPDATE thread_state SET said_other_known=0 WHERE thread = (" + rowid_victim + " AND OLD.rowid IS NOT NEW.rowid);" +
+  "\nEND;"
+  add_state + "\n" + before_insert + "\n" + before_delete + "\n" + before_update
+}
+
+fn ro_trigger_sql(db : sql_db::Db, name : String) -> Result[String, sql_db::SqlError] {
+  match db.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1", [base_codec::json_str(name)]) {
+    Ok(rows) => {
+      if rows.length() == 0 {
+        return Ok("")
+      }
+      match rows[0].get("sql") {
+        Some(base_codec::Json::Str(s)) => Ok(s)
+        _ => Ok("")
+      }
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn ro_said_state_current(db : sql_db::Db, legacy : Bool) -> Result[Bool, sql_db::SqlError] {
+  let source = if legacy { "said_write_probe" } else { "entries_said" }
+  let s1 = match ro_trigger_sql(db, "said_state_before_insert") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  if !s1.contains(source) || !s1.contains("said_after_insert_v2") {
+    return Ok(false)
+  }
+  let s2 = match ro_trigger_sql(db, "thread_state_add") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  if !s2.contains(source) || !s2.contains("said_after_insert_v2") {
+    return Ok(false)
+  }
+  let s3 = match ro_trigger_sql(db, "said_state_before_update") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  Ok(s3.contains("said_rowid_v2"))
+}
+
+fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+  let installed = match db.has_schema("table", "said_state_guard") {
+    Ok(b) => b
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  let legacy = match ro_has_legacy_said(db) {
+    Ok(b) => b
+    Err(msg) => return Err(station_api::ApiError::new(500, msg))
+  }
+  if installed {
+    match ro_said_state_current(db, legacy) {
+      Ok(true) => return Ok(())
+      Ok(false) => ()
+      Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    }
+  }
+  let tx_res = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let already = match t.has_schema("table", "said_state_guard") {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
+      let is_current = if already {
+        match ro_said_state_current(t, legacy) {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
+      } else {
+        false
+      }
+      if already && is_current {
+        return Ok(())
+      }
+      if !already {
+        let cols = match t.all("PRAGMA table_info(thread_state)", []) {
+          Ok(rs) => rs
+          Err(e) => return Err(e)
+        }
+        let mut has_other_n = false
+        let mut has_other_known = false
+        for i in 0..<cols.length() {
+          match cols[i].get("name") {
+            Some(base_codec::Json::Str("said_other_n")) => has_other_n = true
+            Some(base_codec::Json::Str("said_other_known")) => has_other_known = true
+            _ => ()
+          }
+        }
+        if !has_other_n {
+          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_n INTEGER") {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        if !has_other_known {
+          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_known INTEGER NOT NULL DEFAULT 0") {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        match t.exec("CREATE TABLE said_state_guard(thread INTEGER PRIMARY KEY, token TEXT NOT NULL, author TEXT, other_n INTEGER, ready INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;") {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      match t.exec("DROP TRIGGER IF EXISTS thread_state_add; DROP TRIGGER IF EXISTS said_state_before_insert; DROP TRIGGER IF EXISTS said_state_before_delete; DROP TRIGGER IF EXISTS said_state_before_update;") {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      t.exec(ro_said_state_triggers_ddl(legacy))
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+  match tx_res {
+    Ok(_) => Ok(())
+    Err(e) => Err(station_api::ApiError::new(500, e.message))
+  }
+}
+
+fn ro_ensure_card_post_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+  let has = match db.has_schema("table", "card_post_meta") {
+    Ok(b) => b
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  if has {
+    return Ok(())
+  }
+  let tx_res = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let already = match t.has_schema("table", "card_post_meta") {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
+      if already {
+        return Ok(())
+      }
+      let ddl = "CREATE TABLE card_post_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL) WITHOUT ROWID;" +
+      " INSERT INTO card_post_meta VALUES(1,1);" +
+      " CREATE TABLE card_post_scopes (thread INTEGER PRIMARY KEY, last_n INTEGER, end_n INTEGER, phase INTEGER NOT NULL) WITHOUT ROWID;" +
+      " CREATE TABLE card_posts (thread INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(thread,n)) WITHOUT ROWID;" +
+      " CREATE TABLE card_post_changed (thread INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(thread,n)) WITHOUT ROWID;" +
+      " CREATE TRIGGER card_post_new_thread AFTER INSERT ON threads WHEN NOT EXISTS (SELECT 1 FROM entries WHERE thread=NEW.id LIMIT 1) BEGIN INSERT INTO card_post_scopes(thread,last_n,end_n,phase) VALUES(NEW.id,NULL,NULL,2) ON CONFLICT(thread) DO NOTHING; END;" +
+      " CREATE TRIGGER card_post_before_insert BEFORE INSERT ON entries WHEN (EXISTS (SELECT 1 FROM card_posts p WHERE p.thread=NEW.thread AND p.n=NEW.n) OR EXISTS (SELECT 1 FROM entries e JOIN card_posts p ON p.thread=e.thread AND p.n=e.n WHERE e.rowid=NEW.rowid) OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e JOIN card_posts p ON p.thread=e.thread AND p.n=e.n WHERE e.thread=NEW.thread AND e.ts=NEW.ts))) OR EXISTS (SELECT 1 FROM card_post_changed) BEGIN DELETE FROM card_post_changed; INSERT INTO card_post_changed(thread,n) SELECT k.thread,k.n FROM (SELECT NEW.thread AS thread,NEW.n AS n UNION SELECT e.thread,e.n FROM entries e WHERE e.thread=NEW.thread AND e.n=NEW.n UNION SELECT e.thread,e.n FROM entries e WHERE NEW.ts IS NOT NULL AND e.thread=NEW.thread AND e.ts=NEW.ts UNION SELECT e.thread,e.n FROM entries e WHERE e.rowid=NEW.rowid) k WHERE EXISTS (SELECT 1 FROM card_post_scopes s WHERE s.thread=k.thread); END;" +
+      " CREATE TRIGGER card_post_insert AFTER INSERT ON entries WHEN EXISTS (SELECT 1 FROM card_post_changed) BEGIN DELETE FROM card_posts WHERE (thread,n) IN (SELECT thread,n FROM card_post_changed); INSERT INTO card_posts(thread,n) SELECT e.thread,e.n FROM card_post_changed c CROSS JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE e.kind='message' AND (e.card IS NOT NULL OR e.options IS NOT NULL); DELETE FROM card_post_changed; END;" +
+      " CREATE TRIGGER card_post_fast_insert AFTER INSERT ON entries WHEN NEW.kind='message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) AND EXISTS (SELECT 1 FROM card_post_scopes WHERE thread=NEW.thread) AND NOT EXISTS (SELECT 1 FROM card_post_changed) BEGIN INSERT INTO card_posts(thread,n) SELECT NEW.thread,NEW.n WHERE NOT EXISTS (SELECT 1 FROM card_posts WHERE thread=NEW.thread AND n=NEW.n); END;" +
+      " CREATE TRIGGER card_post_before_update BEFORE UPDATE OF rowid,_rowid_,oid,thread,n,kind,ts,card,options ON entries WHEN ((EXISTS (SELECT 1 FROM card_posts p WHERE p.thread=NEW.thread AND p.n=NEW.n) OR EXISTS (SELECT 1 FROM entries e JOIN card_posts p ON p.thread=e.thread AND p.n=e.n WHERE e.rowid=NEW.rowid) OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e JOIN card_posts p ON p.thread=e.thread AND p.n=e.n WHERE e.thread=NEW.thread AND e.ts=NEW.ts))) OR EXISTS (SELECT 1 FROM card_post_changed)) OR (NEW.kind='message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) AND EXISTS (SELECT 1 FROM card_post_scopes WHERE thread=NEW.thread)) OR EXISTS (SELECT 1 FROM card_posts WHERE thread=OLD.thread AND n=OLD.n) BEGIN DELETE FROM card_post_changed; INSERT INTO card_post_changed(thread,n) SELECT k.thread,k.n FROM (SELECT NEW.thread AS thread,NEW.n AS n UNION SELECT e.thread,e.n FROM entries e WHERE e.thread=NEW.thread AND e.n=NEW.n UNION SELECT e.thread,e.n FROM entries e WHERE NEW.ts IS NOT NULL AND e.thread=NEW.thread AND e.ts=NEW.ts UNION SELECT e.thread,e.n FROM entries e WHERE e.rowid=NEW.rowid UNION SELECT OLD.thread,OLD.n) k WHERE EXISTS (SELECT 1 FROM card_post_scopes s WHERE s.thread=k.thread); END;" +
+      " CREATE TRIGGER card_post_update AFTER UPDATE OF rowid,_rowid_,oid,thread,n,kind,ts,card,options ON entries WHEN EXISTS (SELECT 1 FROM card_post_changed) BEGIN DELETE FROM card_posts WHERE (thread,n) IN (SELECT thread,n FROM card_post_changed); INSERT INTO card_posts(thread,n) SELECT e.thread,e.n FROM card_post_changed c CROSS JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE e.kind='message' AND (e.card IS NOT NULL OR e.options IS NOT NULL); DELETE FROM card_post_changed; END;" +
+      " CREATE TRIGGER card_post_delete AFTER DELETE ON entries WHEN OLD.kind='message' AND (OLD.card IS NOT NULL OR OLD.options IS NOT NULL) BEGIN DELETE FROM card_posts WHERE thread=OLD.thread AND n=OLD.n; END;" +
+      " CREATE TRIGGER card_post_drop_thread AFTER DELETE ON threads WHEN NOT EXISTS (SELECT 1 FROM entries WHERE thread=OLD.id) BEGIN DELETE FROM card_post_scopes WHERE thread=OLD.id; END;"
+      t.exec(ddl)
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+  match tx_res {
+    Ok(_) => Ok(())
+    Err(e) => Err(station_api::ApiError::new(500, e.message))
+  }
+}
+
+fn ro_ensure_cc_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+  let has = match db.has_schema("table", "cc_index_meta") {
+    Ok(b) => b
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  if has {
+    return Ok(())
+  }
+  let tx_res = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let already = match t.has_schema("table", "cc_index_meta") {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
+      if already {
+        return Ok(())
+      }
+      let ddl = "CREATE TABLE cc_index_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL) WITHOUT ROWID;" +
+      " INSERT INTO cc_index_meta VALUES(1, 1);" +
+      " CREATE TABLE cc_sessions (session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
+      " CREATE TABLE cc_session_rows (session TEXT NOT NULL, thread INTEGER NOT NULL, surface TEXT, created_at INTEGER, last_at INTEGER, PRIMARY KEY(session,thread)) WITHOUT ROWID;" +
+      " CREATE INDEX cc_session_order ON cc_session_rows(session,last_at DESC,created_at DESC,thread DESC) WHERE surface != 'chat';" +
+      " CREATE INDEX cc_rows_thread ON cc_session_rows(thread,session);" +
+      " CREATE TABLE cc_session_dirty (session TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,thread)) WITHOUT ROWID;" +
+      " CREATE TABLE cc_order_dispatch (thread INTEGER PRIMARY KEY, after_session TEXT, through_session TEXT NOT NULL);" +
+      " CREATE TABLE cc_order_turn (id INTEGER PRIMARY KEY CHECK(id=1), after_thread INTEGER, through_thread INTEGER);" +
+      " INSERT INTO cc_order_turn VALUES(1,NULL,NULL);" +
+      " CREATE TRIGGER cc_member_before_add BEFORE INSERT ON thread_sessions BEGIN INSERT INTO cc_session_dirty(session, thread) SELECT NEW.session, NEW.thread WHERE NEW.session IS NOT NULL AND NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_sessions WHERE session=NEW.session) AND NOT EXISTS (SELECT 1 FROM cc_session_dirty WHERE session=NEW.session AND thread=NEW.thread); INSERT INTO cc_session_dirty(session, thread) SELECT (SELECT session FROM thread_sessions WHERE rowid=NEW.rowid), (SELECT thread FROM thread_sessions WHERE rowid=NEW.rowid) WHERE (SELECT session FROM thread_sessions WHERE rowid=NEW.rowid) IS NOT NULL AND (SELECT thread FROM thread_sessions WHERE rowid=NEW.rowid) IS NOT NULL AND EXISTS (SELECT 1 FROM cc_sessions WHERE session=(SELECT session FROM thread_sessions WHERE rowid=NEW.rowid)) AND NOT EXISTS (SELECT 1 FROM cc_session_dirty WHERE session=(SELECT session FROM thread_sessions WHERE rowid=NEW.rowid) AND thread=(SELECT thread FROM thread_sessions WHERE rowid=NEW.rowid)); END;" +
+      " CREATE TRIGGER cc_member_add AFTER INSERT ON thread_sessions BEGIN INSERT INTO cc_session_dirty(session, thread) SELECT NEW.session, NEW.thread WHERE NEW.session IS NOT NULL AND NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_sessions WHERE session=NEW.session) AND NOT EXISTS (SELECT 1 FROM cc_session_dirty WHERE session=NEW.session AND thread=NEW.thread); END;" +
+      " CREATE TRIGGER cc_member_before_change BEFORE UPDATE ON thread_sessions WHEN OLD.thread IS NOT NEW.thread OR OLD.session IS NOT NEW.session OR OLD.rowid IS NOT NEW.rowid BEGIN INSERT INTO cc_session_dirty(session, thread) SELECT OLD.session, OLD.thread WHERE OLD.session IS NOT NULL AND OLD.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_sessions WHERE session=OLD.session) AND NOT EXISTS (SELECT 1 FROM cc_session_dirty WHERE session=OLD.session AND thread=OLD.thread); INSERT INTO cc_session_dirty(session, thread) SELECT NEW.session, NEW.thread WHERE NEW.session IS NOT NULL AND NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_sessions WHERE session=NEW.session) AND NOT EXISTS (SELECT 1 FROM cc_session_dirty WHERE session=NEW.session AND thread=NEW.thread); INSERT INTO cc_session_dirty(session, thread) SELECT (SELECT session FROM thread_sessions WHERE rowid=NEW.rowid), (SELECT thread FROM thread_sessions WHERE rowid=NEW.rowid) WHERE (SELECT session FROM thread_sessions WHERE rowid=NEW.rowid) IS NOT NULL AND (SELECT thread FROM thread_sessions WHERE rowid=NEW.rowid) IS NOT NULL AND EXISTS (SELECT 1 FROM cc_sessions WHERE session=(SELECT session FROM thread_sessions WHERE rowid=NEW.rowid)) AND NOT EXISTS (SELECT 1 FROM cc_session_dirty WHERE session=(SELECT session FROM thread_sessions WHERE rowid=NEW.rowid) AND thread=(SELECT thread FROM thread_sessions WHERE rowid=NEW.rowid)); END;" +
+      " CREATE TRIGGER cc_member_change AFTER UPDATE ON thread_sessions WHEN OLD.thread IS NOT NEW.thread OR OLD.session IS NOT NEW.session OR OLD.rowid IS NOT NEW.rowid BEGIN INSERT INTO cc_session_dirty(session, thread) SELECT NEW.session, NEW.thread WHERE NEW.session IS NOT NULL AND NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_sessions WHERE session=NEW.session) AND NOT EXISTS (SELECT 1 FROM cc_session_dirty WHERE session=NEW.session AND thread=NEW.thread); END;" +
+      " CREATE TRIGGER cc_member_drop AFTER DELETE ON thread_sessions BEGIN DELETE FROM cc_session_rows WHERE session=OLD.session AND thread=OLD.thread; DELETE FROM cc_session_dirty WHERE session=OLD.session AND thread=OLD.thread; END;" +
+      " CREATE TRIGGER cc_row_add AFTER INSERT ON cc_session_rows WHEN EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.thread) BEGIN INSERT INTO cc_session_dirty(session, thread) SELECT NEW.session, NEW.thread WHERE NEW.session IS NOT NULL AND NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_sessions WHERE session=NEW.session) AND NOT EXISTS (SELECT 1 FROM cc_session_dirty WHERE session=NEW.session AND thread=NEW.thread); END;" +
+      " CREATE TRIGGER cc_thread_before_add BEFORE INSERT ON threads BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.id, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.id ORDER BY session DESC LIMIT 1) WHERE NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.id LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.id); INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT (SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts), NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=(SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts) ORDER BY session DESC LIMIT 1) WHERE (SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts) IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=(SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts) LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=(SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts)); END;" +
+      " CREATE TRIGGER cc_thread_add AFTER INSERT ON threads BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.id, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.id ORDER BY session DESC LIMIT 1) WHERE NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.id LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.id); END;" +
+      " CREATE TRIGGER cc_thread_before_change BEFORE UPDATE ON threads WHEN OLD.id IS NOT NEW.id OR OLD.surface IS NOT NEW.surface OR OLD.created_at IS NOT NEW.created_at OR OLD.channel IS NOT NEW.channel OR OLD.thread_ts IS NOT NEW.thread_ts BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.id, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.id ORDER BY session DESC LIMIT 1) WHERE OLD.id IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.id LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.id); INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.id, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.id ORDER BY session DESC LIMIT 1) WHERE NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.id LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.id); INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT (SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts), NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=(SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts) ORDER BY session DESC LIMIT 1) WHERE (SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts) IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=(SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts) LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=(SELECT id FROM threads WHERE surface=NEW.surface AND channel=NEW.channel AND thread_ts=NEW.thread_ts)); END;" +
+      " CREATE TRIGGER cc_thread_change AFTER UPDATE ON threads WHEN OLD.id IS NOT NEW.id OR OLD.surface IS NOT NEW.surface OR OLD.created_at IS NOT NEW.created_at OR OLD.channel IS NOT NEW.channel OR OLD.thread_ts IS NOT NEW.thread_ts BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.id, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.id ORDER BY session DESC LIMIT 1) WHERE OLD.id IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.id LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.id); INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.id, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.id ORDER BY session DESC LIMIT 1) WHERE NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.id LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.id); END;" +
+      " CREATE TRIGGER cc_thread_drop AFTER DELETE ON threads BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.id, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.id ORDER BY session DESC LIMIT 1) WHERE OLD.id IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.id LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.id); END;" +
+      " CREATE TRIGGER cc_state_add AFTER INSERT ON thread_state BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread ORDER BY session DESC LIMIT 1) WHERE NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.thread); END;" +
+      " CREATE TRIGGER cc_state_change AFTER UPDATE OF thread,last_n ON thread_state WHEN OLD.thread IS NOT NEW.thread OR OLD.last_n IS NOT NEW.last_n BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread ORDER BY session DESC LIMIT 1) WHERE OLD.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.thread); INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread ORDER BY session DESC LIMIT 1) WHERE NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.thread); END;" +
+      " CREATE TRIGGER cc_state_drop AFTER DELETE ON thread_state BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread ORDER BY session DESC LIMIT 1) WHERE OLD.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.thread); END;" +
+      " CREATE TRIGGER cc_entry_before_add BEFORE INSERT ON entries BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT (SELECT thread FROM entries WHERE rowid=NEW.rowid), NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid) ORDER BY session DESC LIMIT 1) WHERE (SELECT thread FROM entries WHERE rowid=NEW.rowid) IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid) LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid)); END;" +
+      " CREATE TRIGGER cc_entry_add AFTER INSERT ON entries BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread ORDER BY session DESC LIMIT 1) WHERE NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.thread); END;" +
+      " CREATE TRIGGER cc_entry_before_change BEFORE UPDATE OF rowid,_rowid_,oid,thread,n,ts,at ON entries BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread ORDER BY session DESC LIMIT 1) WHERE OLD.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.thread); INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread ORDER BY session DESC LIMIT 1) WHERE NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.thread); INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT (SELECT thread FROM entries WHERE rowid=NEW.rowid), NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid) ORDER BY session DESC LIMIT 1) WHERE (SELECT thread FROM entries WHERE rowid=NEW.rowid) IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid) LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=(SELECT thread FROM entries WHERE rowid=NEW.rowid)); END;" +
+      " CREATE TRIGGER cc_entry_change AFTER UPDATE OF rowid,_rowid_,oid,thread,n,ts,at ON entries BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread ORDER BY session DESC LIMIT 1) WHERE OLD.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.thread); INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT NEW.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread ORDER BY session DESC LIMIT 1) WHERE NEW.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=NEW.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=NEW.thread); END;" +
+      " CREATE TRIGGER cc_entry_drop AFTER DELETE ON entries BEGIN INSERT INTO cc_order_dispatch(thread, after_session, through_session) SELECT OLD.thread, NULL, (SELECT session FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread ORDER BY session DESC LIMIT 1) WHERE OLD.thread IS NOT NULL AND EXISTS (SELECT 1 FROM cc_session_rows INDEXED BY cc_rows_thread WHERE thread=OLD.thread LIMIT 1) AND NOT EXISTS (SELECT 1 FROM cc_order_dispatch WHERE thread=OLD.thread); END;"
+      t.exec(ddl)
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+  match tx_res {
+    Ok(_) => Ok(())
+    Err(e) => Err(station_api::ApiError::new(500, e.message))
+  }
+}
+
+/// Brings on what a read refused for (`card posts pending:` / `copy destination sessions pending:`), on the writer's
+/// connection: Ok(true) when the read may be asked again, Ok(false) when the refusal is not one of those.
+fn ro_settle_pending(db : sql_db::Db, budget : RoStepBudget, msg : String) -> Result[Bool, station_api::ApiError] {
+  if msg.starts_with("card posts pending:") {
+    let raw = msg.slice(19, msg.length())
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(tids)) => {
+        for i in 0..<tids.length() {
+          match tids[i] {
+            base_codec::Json::Num(n, _) => {
+              let tid = n.to_int64()
+              while true {
+                if budget.remaining <= 0 {
+                  return Err(station_api::ApiError::new(503, msg))
+                }
+                budget.remaining = budget.remaining - 1
+                match builders_core::card_posts_step(db, tid, limit=256) {
+                  Ok(true) => break
+                  Ok(false) => ()
+                  Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        return Ok(true)
+      }
+      _ => return Err(station_api::ApiError::new(503, msg))
+    }
+  }
+  if msg.starts_with("copy destination sessions pending:") {
+    let raw = msg.slice(34, msg.length())
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(skeys)) => {
+        let cc = builders_requested::Cc::new()
+        for i in 0..<skeys.length() {
+          match skeys[i] {
+            base_codec::Json::Str(sk) => {
+              while true {
+                if budget.remaining <= 0 {
+                  return Err(station_api::ApiError::new(503, msg))
+                }
+                budget.remaining = budget.remaining - 1
+                match cc.step(db, sk, existing=true, limit=256) {
+                  Ok(true) => break
+                  Ok(false) => ()
+                  Err(e) => return Err(read_error_to_api(readops_core::map_step_err(e)))
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        return Ok(true)
+      }
+      _ => return Err(station_api::ApiError::new(503, msg))
+    }
+  }
+  Ok(false)
+}
+
+fn ro_run_with_pending(
+  db : sql_db::Db,
+  budget : RoStepBudget,
+  run : () -> Result[base_codec::Json, readops_core::ReadError],
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let mut attempt = 0
+  while attempt < 4 {
+    let res = db.read_snapshot_err(readops_core::map_sql_err, run)
+    match res {
+      Ok(v) => return Ok(v)
+      Err(readops_core::ReadError::Refused(503, msg)) => {
+        match ro_settle_pending(db, budget, msg) {
+          Ok(true) => {
+            attempt = attempt + 1
+            continue
+          }
+          Ok(false) => return Err(station_api::ApiError::new(503, msg))
+          Err(e) => return Err(e)
+        }
+      }
+      Err(e) => return Err(read_error_to_api(e))
+    }
+  }
+  Err(station_api::ApiError::new(503, "readops index preparation did not converge"))
+}
+
+fn ro_scoped_args(req : station_api::ApiRequest) -> (Bool, Array[base_codec::Json], Array[base_codec::Json]) {
+  let raw_sessions = req.params_all("session")
+  let raw_threads = req.params_all("thread")
+  let some = raw_sessions.length() > 0 || raw_threads.length() > 0
+  let s_arr : Array[base_codec::Json] = []
+  for i in 0..<raw_sessions.length() {
+    s_arr.push(base_codec::json_str(raw_sessions[i]))
+  }
+  let t_arr : Array[base_codec::Json] = []
+  for i in 0..<raw_threads.length() {
+    match readops_views::parse_i64(raw_threads[i]) {
+      Some(n) => t_arr.push(n)
+      None => ()
+    }
+  }
+  (some, s_arr, t_arr)
 }
 
 pub fn ReadOpsPort::production(
@@ -495,12 +1255,16 @@ pub fn ReadOpsPort::production(
   agents : WholeAgents,
   get_home_ws : () -> String,
   shared_transfers : station_screens::TransfersManager,
+  offload : ReadOffload = ReadOffload::off(),
 ) -> ReadOpsPort {
   let sep = agents.jobs.fs.sep
   let data_dir = agents.config.data_dir
   let reader_state = readops_core::ReaderState::new(builders_core::ShellClient::new(), sep)
+  let seen_names : Map[String, String] = Map::new()
+  let client_keys : Map[String, (String, Int64)] = Map::new()
   ReadOpsPort::{
     read_memory: fn(viewer : station_api::Viewer) -> Result[base_codec::Json, station_api::ApiError] {
+      ro_note_viewer(seen_names, viewer)
       let args = if viewer.home {
         base_codec::json_obj([])
       } else {
@@ -641,6 +1405,66 @@ pub fn ReadOpsPort::production(
         Err(e) => Err(read_error_to_api(e))
       }
     },
+    read_usage_workload: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let from_ms = match ro_parse_i64_param(req, "from") {
+        Ok(Some(v)) => v
+        Ok(None) => return Err(station_api::ApiError::new(400, "from, to and stepMs are required"))
+        Err(e) => return Err(e)
+      }
+      let to_ms = match ro_parse_i64_param(req, "to") {
+        Ok(Some(v)) => v
+        Ok(None) => return Err(station_api::ApiError::new(400, "from, to and stepMs are required"))
+        Err(e) => return Err(e)
+      }
+      let step_ms = match ro_parse_i64_param(req, "stepMs") {
+        Ok(Some(v)) => v
+        Ok(None) => return Err(station_api::ApiError::new(400, "from, to and stepMs are required"))
+        Err(e) => return Err(e)
+      }
+      let raw_as_of = match ro_parse_i64_param(req, "asOf") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let q_ms = 900000L
+      let max_span_ms = 35L * 86400000L
+      if step_ms < q_ms || step_ms % q_ms != 0L || from_ms % q_ms != 0L || to_ms % q_ms != 0L || to_ms <= from_ms || to_ms - from_ms > max_span_ms {
+        return Err(station_api::ApiError::new(400, "invalid workload window"))
+      }
+      if (to_ms - from_ms + step_ms - 1L) / step_ms > 160L {
+        return Err(station_api::ApiError::new(400, "too many workload buckets"))
+      }
+      let server_now = host_shim::wall_ms()
+      let upper = if to_ms < server_now { to_ms } else { server_now }
+      let req_as_of = match raw_as_of {
+        Some(v) => v
+        None => upper
+      }
+      let as_of = if req_as_of < from_ms {
+        from_ms
+      } else if req_as_of > upper {
+        upper
+      } else {
+        req_as_of
+      }
+      if to_ms > server_now - q_ms {
+        let _ = whole_store.flush_host_workload(server_now)
+      }
+      let args = base_codec::json_obj([
+        ("from", base_codec::json_str(from_ms.to_string())),
+        ("to", base_codec::json_str(to_ms.to_string())),
+        ("stepMs", base_codec::json_str(step_ms.to_string())),
+        ("asOf", base_codec::json_str(as_of.to_string())),
+        ("viewer", viewer_to_readops_json(req.viewer)),
+      ])
+      match readops_local::usage_workload(st.db, args) {
+        Ok(j) => Ok(j)
+        Err(e) => Err(read_error_to_api(e))
+      }
+    },
     read_machine_sessions: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
       let st = match whole_store.require_open() {
         Ok(s) => s
@@ -698,10 +1522,9 @@ pub fn ReadOpsPort::production(
       match req.param("brief") { Some(v) => af.push(("brief", base_codec::json_str(v))), None => () }
       match req.param("after") { Some(v) => af.push(("after", base_codec::json_str(v))), None => () }
       let ask = base_codec::json_obj([("args", base_codec::json_obj(af))])
-      match readops_local::timeline(st.db, reader_state, data_dir, ask) {
-        Ok(j) => Ok(j)
-        Err(e) => Err(read_error_to_api(e))
-      }
+      ro_read_or_offload(offload, "timeline", st.db, RoStepBudget::new(), ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_local::timeline(st.db, reader_state, data_dir, ask)
+      })
     },
     resolve_session_place: fn(req : station_api::ApiRequest, key : String, path : String) -> Result[SessionPlaceInfo, station_api::ApiError] {
       let st = match whole_store.require_open() {
@@ -857,31 +1680,23 @@ pub fn ReadOpsPort::production(
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
       }
-      let fields : Array[(String, base_codec::Json)] = []
+      let s_arr : Array[base_codec::Json] = []
       for i in 0..<sessions.length() {
-        let sk = sessions[i]
-        match st.db.first(
-          "SELECT s.key, s.title, COALESCE(s.ws, ?1) AS eff_ws," +
-          " (SELECT ts.thread FROM thread_sessions ts WHERE ts.session = s.key ORDER BY ts.joined_at DESC LIMIT 1) AS tid" +
-          " FROM sessions s WHERE s.key = ?2",
-          [base_codec::json_str(get_home_ws()), base_codec::json_str(sk)],
-        ) {
-          Ok(Some(r)) => {
-            let eff_ws = match r.get("eff_ws") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-            if eff_ws == ws {
-              fields.push((
-                sk,
-                base_codec::json_obj([
-                  ("thread", match r.get("tid") { Some(v) => v, None => base_codec::json_null() }),
-                  ("title", match r.get("title") { Some(v) => v, None => base_codec::json_null() }),
-                ]),
-              ))
-            }
-          }
-          _ => ()
-        }
+        s_arr.push(base_codec::json_str(sessions[i]))
       }
-      Ok(base_codec::json_obj(fields))
+      let viewer_j = base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("home", base_codec::json_bool(ws == get_home_ws())),
+      ])
+      let budget = RoStepBudget::new()
+      let ask = ro_build_ask(agents, seen_names, client_keys, None, [
+        ("sessions", base_codec::json_arr(s_arr)),
+        ("viewer", viewer_j),
+        ("words", base_codec::json_obj([])),
+      ])
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_views::resource_chats(st.db, reader_state.client, data_dir, sep, ask)
+      })
     },
     // Handle-bound stop via `agents.jobs.stop(job.id, now_ms)` — zero bare `proc_kill` / PID-reuse TOCTOU.
     end_session_process: fn(pid : Int, session : String, now_ms : Int64) -> Result[String, station_api::ApiError] {
@@ -976,6 +1791,365 @@ pub fn ReadOpsPort::production(
     // Production archived upload extraction runs asynchronously in `whole_daemon` via
     // `EdgeMuxHub` (`ctx.mux_role.call_async_raw("tar.file", ...)`), never via sync `host_shim::wait`.
     read_archived_upload: fn(_room : String, _rel : String) -> Option[Bytes] { None },
+    read_chats: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let budget = RoStepBudget::new()
+      match ro_ensure_said_state_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match ro_ensure_card_post_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      let (some, s_arr, t_arr) = ro_scoped_args(req)
+      let viewer_j = viewer_to_readops_json(req.viewer)
+      if req.param("marks") == Some("1") {
+        let scope_j = if some {
+          base_codec::json_obj([
+            ("sessions", base_codec::json_arr(s_arr)),
+            ("threads", base_codec::json_arr(t_arr)),
+          ])
+        } else {
+          base_codec::json_null()
+        }
+        let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+          ("viewer", viewer_j),
+          ("scope", scope_j),
+          ("own", base_codec::json_bool(req.param("own") == Some("1"))),
+        ])
+        return ro_read_or_offload(offload, "chat_marks", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+          readops_views::chat_marks(st.db, reader_state.client, data_dir, sep, ask)
+        })
+      }
+      if req.param("shared") == Some("1") {
+        let af : Array[(String, base_codec::Json)] = if some {
+          [
+            ("viewer", viewer_j),
+            ("sessions", base_codec::json_arr(s_arr)),
+            ("threads", base_codec::json_arr(t_arr)),
+          ]
+        } else {
+          [
+            ("viewer", viewer_j),
+            ("sessions", base_codec::json_null()),
+            ("threads", base_codec::json_null()),
+          ]
+        }
+        let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
+        return ro_read_or_offload(offload, "shared_chats", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+          readops_chats::shared_chats(st.db, reader_state.client, data_dir, sep, ask)
+        })
+      }
+      if some {
+        let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+          ("viewer", viewer_j),
+          ("sessions", base_codec::json_arr(s_arr)),
+          ("threads", base_codec::json_arr(t_arr)),
+          ("words", base_codec::json_obj([])),
+        ])
+        return ro_read_or_offload(offload, "viewer_chat_rows", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+          readops_chats::viewer_chat_rows(st.db, reader_state.client, data_dir, sep, ask)
+        })
+      }
+      let af : Array[(String, base_codec::Json)] = [
+        ("viewer", viewer_j),
+        ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
+        ("words", base_codec::json_obj([])),
+      ]
+      match req.param("page") {
+        Some(p) => af.push(("page", base_codec::json_str(p)))
+        None => ()
+      }
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
+      ro_read_or_offload(offload, "viewer_chat_list", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_chats::viewer_chat_list(st.db, reader_state.client, data_dir, sep, ask)
+      })
+    },
+    read_thread_entries: fn(req : station_api::ApiRequest, id_s : String) -> Result[base_codec::Json, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let tid = match readops_views::parse_i64(id_s) {
+        Some(n) => n
+        None => return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
+      }
+      let budget = RoStepBudget::new()
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+        ("viewer", viewer_to_readops_json(req.viewer)),
+        ("thread", tid),
+        ("params", ro_query_pairs_json(req)),
+      ])
+      ro_read_or_offload(offload, "thread_entries", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_views::thread_entries(st.db, reader_state.client, data_dir, sep, ask)
+      })
+    },
+    read_thread_letters: fn(req : station_api::ApiRequest, id_s : String) -> Result[base_codec::Json, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let tid = match readops_views::parse_i64(id_s) {
+        Some(n) => n
+        None => return Err(station_api::ApiError::new(404, "unknown thread " + id_s))
+      }
+      let budget = RoStepBudget::new()
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+        ("viewer", viewer_to_readops_json(req.viewer)),
+        ("thread", tid),
+        ("params", ro_query_pairs_json(req)),
+      ])
+      ro_read_or_offload(offload, "thread_letters", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_views::thread_letters(st.db, reader_state.client, data_dir, sep, ask)
+      })
+    },
+    read_sessions: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let budget = RoStepBudget::new()
+      match ro_ensure_session_list_index(st.db, budget) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match ro_ensure_session_binding_index(st.db, budget) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      let af : Array[(String, base_codec::Json)] = [
+        ("connect", match req.param("connect") { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }),
+        ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
+        ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
+        ("viewer", viewer_to_readops_json(req.viewer)),
+      ]
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
+      ro_read_or_offload(offload, "session_list", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_views::session_list(st.db, reader_state.client, data_dir, sep, ask)
+      })
+    },
+    read_session: fn(req : station_api::ApiRequest, key : String) -> Result[base_codec::Json, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let budget = RoStepBudget::new()
+      match ro_ensure_cc_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match ro_ensure_session_binding_index(st.db, budget) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      let af : Array[(String, base_codec::Json)] = [
+        ("key", base_codec::json_str(key)),
+        ("viewer", viewer_to_readops_json(req.viewer)),
+        ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
+      ]
+      match req.param("turns") { Some(t) => af.push(("turns", base_codec::json_str(t))), None => () }
+      match req.param("jobs") { Some(j) => af.push(("jobs", base_codec::json_str(j))), None => () }
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
+      let signals = readops_core::ReadSignals::new()
+      let page = match ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_views::session_page(st.db, reader_state.client, data_dir, sep, signals, ask)
+      }) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let out_items : Array[base_codec::Json] = []
+      let lines = agents.read_adopted_runner_output(key)
+      for li in 0..<lines.length() {
+        out_items.push(base_codec::json_str(lines[li]))
+      }
+      Ok(json_obj_set(page, "adoptedOutput", Some(base_codec::json_arr(out_items))))
+    },
+    read_threads: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let budget = RoStepBudget::new()
+      match ro_ensure_cc_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+        ("viewer", viewer_to_readops_json(req.viewer)),
+        ("session", match req.param("session") { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }),
+        ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
+      ])
+      ro_read_or_offload(offload, "thread_list_of", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_views::thread_list_of(st.db, reader_state.client, data_dir, sep, ask)
+      })
+    },
+    read_thread: fn(req : station_api::ApiRequest, id_s : String) -> Result[base_codec::Json, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let budget = RoStepBudget::new()
+      match ro_ensure_cc_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+        ("id", base_codec::json_str(id_s)),
+        ("viewer", viewer_to_readops_json(req.viewer)),
+        ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
+      ])
+      ro_read_or_offload(offload, "thread_of", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_views::thread_of(st.db, reader_state.client, data_dir, sep, ask)
+      })
+    },
+    read_open_jobs: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let budget = RoStepBudget::new()
+      match ro_ensure_cc_index(st.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      let ask = ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+        ("viewer", viewer_to_readops_json(req.viewer)),
+        ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
+        ("chats", base_codec::json_bool(req.param("chats") != Some("0"))),
+        ("words", base_codec::json_obj([])),
+      ])
+      let signals = readops_core::ReadSignals::new()
+      ro_read_or_offload(offload, "open_jobs", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        readops_views::open_jobs(st.db, reader_state.client, data_dir, sep, signals, ask)
+      })
+    },
+    read_changed: fn(op : String, req : station_api::ApiRequest, body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      if req.body.length() > 1000000 {
+        return Err(station_api::ApiError::new(413, "request too large"))
+      }
+      let held = match base_codec::json_get(body, "held") {
+        Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+        _ => return Err(station_api::ApiError::new(400, "held: each held row's digest by its id"))
+      }
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      let budget = RoStepBudget::new()
+      let list_op = if op == "changed.sharedChats" {
+        "sharedChats"
+      } else if op == "changed.chats" {
+        "chats"
+      } else if op == "changed.threads" {
+        "threads"
+      } else if op == "changed.sessions" {
+        "sessions"
+      } else {
+        return Err(station_api::ApiError::new(404, "no read " + op))
+      }
+      if list_op == "sharedChats" || list_op == "chats" {
+        match ro_ensure_said_state_index(st.db) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        match ro_ensure_card_post_index(st.db) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      } else if list_op == "threads" {
+        match ro_ensure_cc_index(st.db) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      } else if list_op == "sessions" {
+        match ro_ensure_session_list_index(st.db, budget) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      let id_key = if list_op == "sessions" { "key" } else { "id" }
+      let rts = station_api::client_runtimes(req)
+      let rts_json : Array[base_codec::Json] = []
+      for i in 0..<rts.length() {
+        rts_json.push(base_codec::json_str(rts[i]))
+      }
+      let changed_args = base_codec::json_obj([
+        ("id", base_codec::json_str(id_key)),
+        ("held", held),
+        ("runtimes", base_codec::json_arr(rts_json)),
+      ])
+      let viewer_j = viewer_to_readops_json(req.viewer)
+      let ask = if list_op == "sharedChats" {
+        ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+          ("viewer", viewer_j),
+          ("sessions", base_codec::json_null()),
+          ("threads", base_codec::json_null()),
+        ])
+      } else if list_op == "chats" {
+        let af : Array[(String, base_codec::Json)] = [
+          ("viewer", viewer_j),
+          ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
+          ("words", base_codec::json_obj([])),
+        ]
+        match req.param("page") {
+          Some(p) => af.push(("page", base_codec::json_str(p)))
+          None => ()
+        }
+        ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), af)
+      } else if list_op == "threads" {
+        ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+          ("viewer", viewer_j),
+          ("session", match req.param("session") { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }),
+          ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
+        ])
+      } else {
+        ro_build_ask(agents, seen_names, client_keys, Some(req.viewer), [
+          ("connect", match req.param("connect") { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }),
+          ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
+          ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
+          ("viewer", viewer_j),
+        ])
+      }
+      ro_run_with_pending(st.db, budget, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+        let list_res = if list_op == "sharedChats" {
+          readops_chats::shared_chats(st.db, reader_state.client, data_dir, sep, ask)
+        } else if list_op == "chats" {
+          readops_chats::viewer_chat_list(st.db, reader_state.client, data_dir, sep, ask)
+        } else if list_op == "threads" {
+          readops_views::thread_list_of(st.db, reader_state.client, data_dir, sep, ask)
+        } else {
+          readops_views::session_list(st.db, reader_state.client, data_dir, sep, ask)
+        }
+        match list_res {
+          Ok(list_val) => Ok(readops_core::changed_of(list_op, list_val, changed_args))
+          Err(e) => Err(e)
+        }
+      })
+    },
+    record_client_key: fn(session_key : String, raw_ck : String, now_ms : Int64) -> Unit {
+      let ck0 = raw_ck.trim()
+      if session_key.length() == 0 || ck0.length() == 0 {
+        return ()
+      }
+      let ck = if ck0.length() > 120 { ck0.slice(0, 120) } else { ck0 }
+      let expired : Array[String] = []
+      let keys = client_keys.keys()
+      for i in 0..<keys.length() {
+        let k = keys[i]
+        match client_keys.get(k) {
+          Some((_, at)) => if now_ms - at >= RO_CLIENT_KEY_KEPT_MS { expired.push(k) }
+          None => ()
+        }
+      }
+      for i in 0..<expired.length() {
+        client_keys.remove(expired[i])
+      }
+      client_keys.set(session_key, (ck, now_ms))
+    },
   }
 }
 
@@ -1602,6 +2776,10 @@ pub fn dispatch_wave17c3a_read_op(
   if op == "usage" {
     let reading = match json_field_bool(args, "reading") { Some(b) => b, None => false }
     return Some((ro.read_usage)(req, reading))
+  }
+
+  if op == "usage.workload" {
+    return Some((ro.read_usage_workload)(req))
   }
 
   if op == "usage.calls" {
@@ -3122,6 +4300,12 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
 
   // 11. Wave 17D-3 real SQLite + real FS selftest (signins, projects rename/merge, feedback, utimes)
   match run_w17d3_sqlite_selftest(root_tmp) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+
+  // 12. Wave 17J real SQLite + real FS handover reconciliation selftest (`WholeCore::open_after_predecessor_gone`)
+  match run_w17j_sqlite_selftest(root_tmp) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }

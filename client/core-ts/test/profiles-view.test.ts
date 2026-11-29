@@ -658,3 +658,48 @@ test("workspaceProfiles prioritizes offline over unsupported in batchShareWhy", 
   assert.equal(row.canBatchShare, false);
   assert.equal(row.batchShareWhy, "offline");
 });
+
+test("API keys follow explicit priority in workspaceProfiles and models runtime/account order", () => {
+  const ds = shownProfile(profile("ds", {
+    name: "DeepSeek",
+    access: { kind: "api-provider", provider: "deepseek", key: "sk-ds" },
+    runtimes: ["dsh", "claude"],
+    models: ["deepseek-chat"],
+    priority: 2,
+    check: { state: "ok", detail: "Works" },
+  }));
+  const vertex = shownProfile(profile("vertex", {
+    name: "Google Vertex AI",
+    access: { kind: "api-provider", provider: "google-vertex", key: "sk-vx" },
+    runtimes: ["agy"],
+    models: ["gemini-2.5-pro"],
+    priority: 0,
+    check: { state: "ok", detail: "Works" },
+  }));
+  const or = shownProfile(profile("or", {
+    name: "OpenRouter",
+    access: { kind: "api-provider", provider: "openrouter", key: "sk-or" },
+    runtimes: ["claude"],
+    models: ["gemini-2.5-pro", "deepseek-chat"],
+    priority: 1,
+    // Even if OpenRouter has trouble, explicit priority keeps Vertex AI first.
+    check: { state: "failed", detail: "402 credits" },
+  }));
+  const unset = shownProfile(profile("unset", {
+    name: "Alpha Key",
+    access: { kind: "anthropic-api", key: "sk-a" },
+    runtimes: ["claude"],
+    models: ["claude-sonnet-4"],
+    check: { state: "ok", detail: "Works" },
+  }));
+
+  const view = workspaceProfiles([station(A, "Office", true, [unset, ds, or, vertex])]);
+  assert.deepEqual(view.items.map((e: any) => e.profile.id), ["vertex", "or", "ds", "unset"]);
+
+  const ms = models({ profiles: [ds, or, vertex, unset] }, 0);
+  const gemini = ms.find((m: any) => m.model === "gemini-2.5-pro");
+  assert.deepEqual(gemini.runtimes, ["agy", "claude"], "priority 0 Vertex AI runtime (agy) ranks ahead of priority 1 OpenRouter (claude)");
+  const deepseek = ms.find((m: any) => m.model === "deepseek-chat");
+  assert.deepEqual(deepseek.runtimes, ["claude", "dsh"], "priority 1 OpenRouter (claude) ranks ahead of priority 2 DeepSeek (dsh)");
+  assert.deepEqual(deepseek.accounts.claude.map((a: any) => a.id), ["or", "ds"], "accounts within a runtime follow API key priority");
+});

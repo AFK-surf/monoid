@@ -235,3 +235,13 @@ time, when its owner takes it back, or when this chat is archived; you are told.
 for is finished), hand it back with `done: true`: its port here closes and, for a phone, it is no longer lent for this
 chat and you are no longer told how it comes and goes. Hand it back only once the whole of that is done: one grant covers its time,
 so do not give it back between steps nor ask for it again for each use.
+
+## Station rescue (out-of-band recovery)
+
+`station_rescue` reaches another station's independent `stillfail-rescue` daemon over `stillfail/rescue/1`. Use it **only** when that station's primary channel (`station_list {station}` / `station_task`) is unreachable, crashed, or wedged; normal remote work always uses `station_task` so commands stay tracked and scoped to this chat's directory.
+
+- **Detect first**: call `station_list {station}`. When the primary `describe` does not answer or fails, the station automatically runs a 2 s one-shot rescue `ping` and reports `rescue: { reachable, rescueId, ping, hint }`.
+- **Inspect before mutating**: start with read-only actions — `ping`, `diag` (process/front/disk/log snapshot), `file_stat`, and `file_read` — to diagnose why the primary station is down before changing state.
+- **Mutating recovery ops** (`service` with `service_action: "status"|"restart"`, `rollback_app`, `kill_front`, `config_patch`, `file_write`, `exec`): before dialing `stillfail-rescue`, the station runs a 2 s primary `describe` check and refuses mutating actions while the primary station still answers. Pass `force: true` together with a non-empty `reason` only when `describe` still responds yet the primary station's DB or task runner is wedged (`reason` is recorded in the target's `<data>/rescue/audit.log` and echoed back in the tool result).
+- **Slow-channel rescue upgrade** (`upgrade_rescue`, optional `allow_downgrade: true`): fetches the Ed25519-signed `releases/rescue.json` and matching platform binary from cloud and pushes them to the target's `stillfail-rescue`, which re-verifies the signature, SHA-256, and `--self-check`, swaps `bin/current`, and relaunches itself in-place (auto-rolling back if it crashes twice within 60 s). Allowed while the primary station is healthy.
+- **Scope**: strictly limited to whole stations in this chat's workspace whose signed `rescueId` was verified during a prior `describe`; refused for self, tasks-only rigs, and unprotected peers.

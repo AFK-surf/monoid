@@ -184,6 +184,14 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("limit", ParamKind::PU32, ParamHow::HSkip),
     ])
   }
+  if name == "stationWorkload" {
+    return Some([
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("from", ParamKind::PU64, ParamHow::HReq),
+      ("to", ParamKind::PU64, ParamHow::HReq),
+      ("stepMs", ParamKind::PU32, ParamHow::HReq),
+    ])
+  }
   if name == "thread" || name == "letters" || name == "chatLetters" || name == "chatOutline" {
     return Some([
       ("station", ParamKind::PStr, ParamHow::HReq),
@@ -430,8 +438,20 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("day", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
+  if name == "usageWorkload" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("days", ParamKind::PU32, ParamHow::HSkip),
+      ("day", ParamKind::PStr, ParamHow::HSkip),
+      ("station", ParamKind::PStr, ParamHow::HSkip),
+    ])
+  }
   if name == "railCard" {
-    return Some([("scope", req_s.0, req_s.1), ("place", req_s.0, req_s.1)])
+    return Some([
+      ("scope", req_s.0, req_s.1),
+      ("place", req_s.0, req_s.1),
+      ("mine", ParamKind::PBool, ParamHow::HSkipFalse),
+    ])
   }
   if name == "resources" {
     return Some([
@@ -584,7 +604,7 @@ pub fn topic_station(t : Topic) -> Option[String] {
   let is_st =
   n == "link" || n == "overview" || n == "sessions" || n == "host" || n == "net" ||
   n == "way" || n == "threads" || n == "chatRows" || n == "jobs" || n == "archivedRows" ||
-  n == "stationUsage" || n == "stationRates" || n == "stationResources" || n == "session" ||
+  n == "stationUsage" || n == "stationWorkload" || n == "stationRates" || n == "stationResources" || n == "session" ||
   n == "live" || n == "thread" || n == "letters" || n == "slackApp" || n == "jobLog" ||
   n == "drive" || n == "screens" || n == "terminals" || n == "screenCard" || n == "terminalCard" ||
   n == "machineLogins" || n == "machineLogin" || n == "machineLoginScreen" || n == "stationSearch" ||
@@ -607,7 +627,7 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chat" || n == "history" || n == "agentCard" || n == "stationNet" || n == "stationDiag" ||
   n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatLetters" ||
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
-  n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "agentRates" || n == "fleet" ||
+  n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "railCard" || n == "stationUpdates" || n == "settings" || n == "resources" ||
   n == "adminList" || n == "adminItem" || n == "adminOverview" || n == "adminRelays" ||
   n == "workspaceWays" || n == "projects" || n == "project" || n == "tags"

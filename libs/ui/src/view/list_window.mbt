@@ -2627,7 +2627,7 @@ fn View::scrolls_window_ids(
         tree.nodes[k].live && st.come_at == st.come_at && st.come_to == st.come_to
       })
       if !on_way {
-        h = h + @flex.measured_height(tree.nodes[o.at].flex, tree.nodes[o.at].flex.width)
+        h = h + tree.measured_height_of(tree.nodes[o.at].flex, tree.nodes[o.at].flex.width)
         continue
       }
       // (one made since it was last laid out: as wide as what holds it was)
@@ -2645,7 +2645,7 @@ fn View::scrolls_window_ids(
         let whole = if st.come_goal == st.come_goal && st.come_to > 0.0 {
           st.come_goal / st.come_to
         } else {
-          @flex.measured_height(m.flex, if m.flex.width > 0.0 { m.flex.width } else { wide })
+          tree.measured_height_of(m.flex, if m.flex.width > 0.0 { m.flex.width } else { wide })
         }
         let at = if laying && st.come_now == st.come_now { st.come_now } else { t }
         h = h + @flex.come_tall_at(st, whole, at)

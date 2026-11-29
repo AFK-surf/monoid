@@ -123,6 +123,71 @@ test "set_vector_pictures_parsed caches parsed trees up to 4 entries, skips >512
 }
 
 ///|
+test "vector_parsed_lookup shares parsed SVG across distinct mem: keys and registers src for O(1) hits" {
+  let parse_calls : Ref[Int] = Ref(0)
+  let draw_calls : Array[Int] = []
+  set_vector_pictures_parsed(fn(data) {
+    ignore(data)
+    parse_calls.val += 1
+    Some(fn(px) {
+      draw_calls.push(px)
+      Some((2, 1, FixedArray::from_array([
+        b'\x80', b'\x00', b'\x00', b'\x80',
+        b'\x00', b'\x40', b'\x80', b'\x80',
+      ])))
+    })
+  })
+  let t = Tester::new(fn(_) { () }, w=200.0, h=200.0)
+  let svg1 = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1' id='shared'/>"
+  let svg2 = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1' id='second'/>"
+  ignore(host_bytes("mem:chat-file/1", svg1, 256))
+  assert_eq(parse_calls.val, 1)
+  // Distinct Bytes instance with identical content under a different key reuses parsed tree AND registers new key.
+  let svg1_copy = Bytes::makei(svg1.length(), fn(i) { svg1[i] })
+  let b1024 = host_bytes("mem:preview/1", svg1_copy, 1024)
+  assert_true(is_raw_premul(b1024))
+  assert_eq(parse_calls.val, 1)
+  assert_true(vector_parsed_cache.contains("mem:preview/1"))
+  // Subsequent upgrade on mem:preview/1 hits physical_equal directly.
+  ignore(host_bytes("mem:preview/1", svg1_copy, 2048))
+  assert_eq(parse_calls.val, 1)
+  // Overwriting an existing key with bytes already cached under another key updates its entry in place.
+  ignore(host_bytes("mem:other", svg2, 64))
+  assert_eq(parse_calls.val, 2)
+  let svg2_copy = Bytes::makei(svg2.length(), fn(i) { svg2[i] })
+  ignore(host_bytes("mem:chat-file/1", svg2_copy, 128))
+  assert_eq(parse_calls.val, 2)
+  match vector_parsed_cache.get("mem:chat-file/1") {
+    Some((b, _)) => assert_true(physical_equal(b, svg2_copy))
+    None => fail("expected mem:chat-file/1 updated in place")
+  }
+  assert_eq(draw_calls, [256, 1024, 2048, 64, 128])
+  t.draw()
+  set_vector_pictures(fn(_, _) { None })
+}
+
+///|
+test "downscale_raw_premul 4x area-averaging preserves 1px vertical white lines" {
+  let px = FixedArray::make(16 * 4 * 4, b'\x00')
+  for y in 0..<4 {
+    for x = 0; x < 16; x = x + 4 {
+      let o = (y * 16 + x) * 4
+      px[o] = b'\xFF'
+      px[o + 1] = b'\xFF'
+      px[o + 2] = b'\xFF'
+      px[o + 3] = b'\xFF'
+    }
+  }
+  guard raw_premul_of(16, 4, px) is Some(raw) else { fail("expected raw_premul") }
+  let scaled = downscale_raw_premul(raw, 16, 4, 4, 1)
+  assert_eq(scaled.length(), 4 * 1 * 4)
+  for x in 0..<4 {
+    let o = x * 4
+    assert_eq((scaled[o], scaled[o + 1], scaled[o + 2], scaled[o + 3]), (b'\x40', b'\x40', b'\x40', b'\x40'))
+  }
+}
+
+///|
 test "redraw_vector_pictures clears cached pixels even for evicted textures and refreshes mounted tree_image_pixels" {
   let color_phase : Ref[Int] = Ref(0)
   set_vector_pictures_parsed(fn(_) {

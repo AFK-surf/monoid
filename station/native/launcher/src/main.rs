@@ -616,7 +616,7 @@ fn app_above(exe: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -632,14 +632,34 @@ mod tests {
         dir
     }
 
+    /// Writes an executable (or non-executable) script in a short-lived child process so the parent test binary never
+    /// holds a writable fd to the file across another test thread's `fork()` (which otherwise fails `execve` on Linux
+    /// with `ETXTBSY`).
+    #[cfg(unix)]
+    pub(crate) fn write_test_executable(path: &Path, body: &str, executable: bool) {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let tmp = path.with_extension(format!("tmp-{}", TEST_SEQ.fetch_add(1, Ordering::Relaxed)));
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod \"$2\" \"$1\" && mv \"$1\" \"$3\"", "sh"])
+            .arg(&tmp)
+            .arg(if executable { "0755" } else { "0644" })
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn sh to write test script");
+        let write_err = child.stdin.take().unwrap().write_all(body.as_bytes()).err();
+        let status = child.wait().expect("wait sh writing test script");
+        assert!(status.success(), "write_test_executable failed for {}: {status} (write: {write_err:?})", path.display());
+        assert!(write_err.is_none(), "write_test_executable write failed for {}: {write_err:?}", path.display());
+    }
+
     #[cfg(unix)]
     fn write_fake_pion(path: &Path, version_output: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let script = format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' '{version_output}'\n  exit 0\nfi\nexit 2\n");
-        std::fs::write(path, script).unwrap();
-        let mut perms = std::fs::metadata(path).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(path, perms).unwrap();
+        write_test_executable(path, &script, true);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -864,7 +884,11 @@ mod tests {
         std::fs::write(dir.join("station/main.js"), "").unwrap();
 
         let bin = dir.join("recoverable-station-pion");
-        std::fs::write(&bin, "#!/bin/sh\necho 'stillfail-station-pion 0.1.0 roles:whole commands:channel'\n").unwrap();
+        write_test_executable(
+            &bin,
+            "#!/bin/sh\necho 'stillfail-station-pion 0.1.0 roles:whole commands:channel'\n",
+            false,
+        );
         // Initially non-executable (0644) -> fails with EACCES (transient, not cached).
         let err = station_of_with(&dir, &data, Invocation::Command("channel"), Some(OsStr::new("pion")), Some(bin.as_os_str()), true, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap_err();
         assert!(err.contains("is not usable"), "unexpected err: {err}");
@@ -882,7 +906,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn timeout_is_cooled_down_temporarily_and_not_permanently_locked() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("timeout-cooldown");
         let data = dir.join("data");
         std::fs::write(dir.join("station/main.js"), "").unwrap();
@@ -894,10 +917,7 @@ mod tests {
             flag.display(),
             flag.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&bin, perms).unwrap();
+        write_test_executable(&bin, &script, true);
 
         let t0 = Instant::now();
         let err = station_of_with_now(
@@ -952,7 +972,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_cache_reuses_result_for_same_stamp() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("probe-cache");
         let data = dir.join("data");
         std::fs::write(dir.join("station/main.js"), "").unwrap();
@@ -962,10 +981,7 @@ mod tests {
             "#!/bin/sh\necho 1 >> '{}'\necho 'stillfail-station-pion 0.1.0 roles:whole commands:channel'\n",
             count_file.display()
         );
-        std::fs::write(&pion, script).unwrap();
-        let mut perms = std::fs::metadata(&pion).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&pion, perms).unwrap();
+        write_test_executable(&pion, &script, true);
 
         let _ = station_of_with(&dir, &data, Invocation::Command("channel"), Some(OsStr::new("pion")), None, true, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();
         let _ = station_of_with(&dir, &data, Invocation::Run, Some(OsStr::new("pion")), None, true, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();

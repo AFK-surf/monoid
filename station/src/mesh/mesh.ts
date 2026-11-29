@@ -39,6 +39,8 @@ import { lanAddrs, tailnetAddrs } from "./lan.ts";
 import { Superseded } from "./superseded.ts";
 import { Storms } from "./storms.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
+import { RescueTrustSync } from "../rescue/trust.ts";
+import { dialRescueOnce } from "../rescue/client.ts";
 
 export const MeshLive = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -184,6 +186,27 @@ export const MeshLive = Layer.effectDiscard(
       yield* Effect.acquireRelease(
         Effect.sync(() => tellMarks(stationMarksOf(cloud.state), (event, data, of, to) => events.tell(event, data, of, to))),
         (stop) => Effect.sync(stop),
+      );
+      // Offline rescue trust snapshot (<data>/rescue/trust.json + .bak), debounced on cloud/ways/lock changes.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const sync = new RescueTrustSync(data, cloud.state, key.id);
+          sync.start();
+          return sync;
+        }),
+        (sync) => Effect.promise(() => sync.close()),
+      );
+      // Dedicated one-shot `stillfail/rescue/1` dialer directly on this endpoint (never shares PeerCall pools).
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const dial = (addr: Parameters<typeof dialRescueOnce>[1], req: Parameters<typeof dialRescueOnce>[2], timeoutMs: number) =>
+            dialRescueOnce(endpoint, addr, req, timeoutMs);
+          side.rescueDial = dial;
+          return dial;
+        }),
+        (dial) => Effect.sync(() => {
+          if (side.rescueDial === dial) side.rescueDial = null;
+        }),
       );
       const connections = yield* FiberSet.make();
       // The mesh's spans (read at start, as the Rust does): `telemetry.traces` false, none; true, every one; unset, only

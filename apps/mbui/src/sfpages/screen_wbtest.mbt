@@ -1288,6 +1288,30 @@ test "auth_stale reopens screen.view automatically up to retry bound" {
 }
 
 ///|
+test "connecting state before auth_stale does not reset retry bound, live state does" {
+  let r = screen_rig()
+  // Connecting state on each attempt must NOT reset auth_stale_retries (prevents infinite reopen loop).
+  r.say({ "state": { "phase": "connecting", "title": "桌面", "control": true, "may": true, "line": "控制" } })
+  r.finish(error={ "code": "auth_stale", "message": "授权或锁定状态已变化，请重试" })
+  assert_eq(r.told("screen.view").length(), 2)
+  r.say({ "state": { "phase": "connecting", "title": "桌面", "control": true, "may": true, "line": "控制" } })
+  r.finish(error={ "code": "auth_stale", "message": "授权或锁定状态已变化，请重试" })
+  assert_eq(r.told("screen.view").length(), 3)
+  r.say({ "state": { "phase": "connecting", "title": "桌面", "control": true, "may": true, "line": "控制" } })
+  r.finish(error={ "code": "auth_stale", "message": "授权或锁定状态已变化，请重试" })
+  assert_eq(r.told("screen.view").length(), 3, msg="connecting state must not reset retry counter")
+  assert_true(r.t.find("无法打开此屏幕") is Some(_))
+
+  // Manual reopen resets retries; reaching live resets retries again for subsequent transient auth_stale.
+  r.sess().open(r.sess().src)
+  assert_eq(r.told("screen.view").length(), 4)
+  r.say({ "state": { "phase": "live", "title": "桌面", "control": true, "may": true, "line": "控制" } })
+  r.finish(error={ "code": "auth_stale", "message": "授权或锁定状态已变化，请重试" })
+  assert_eq(r.told("screen.view").length(), 5, msg="live stream must still recover from a later auth_stale")
+  screen_done(r.t)
+}
+
+///|
 test "synchronous stream rejection leaves call zero so manual reopen works" {
   let r = screen_rig()
   let s = r.sess()

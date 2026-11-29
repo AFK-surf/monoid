@@ -213,6 +213,7 @@ fn message_file_card_node(
   a : () -> Attachment,
   by : () -> (String, String, String)?,
   at : () -> String,
+  embedded? : Bool = false,
 ) -> @view.View {
   // (what the core says of its download, and of its being brought once opened and let go: kept)
   let coming = fn() { card_coming(src, place.here(), a()) }
@@ -278,6 +279,7 @@ fn message_file_card_node(
         @sf.menu(items, from=@sf.at_point(x, y))
       })
     },
+    embedded~,
   )
 }
 

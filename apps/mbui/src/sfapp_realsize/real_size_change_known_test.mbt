@@ -1241,9 +1241,6 @@ let real_size_change_known : Map[String, (Int, Int, Int, Int, Int, Int)] = {
   "phone settings-usage profiles/quota": (0, 0, 0, 0, 0, 0),
   "phone settings-usage profiles/down": (0, 0, 7, 0, 0, 0),
   "phone settings-usage usage/usage": (0, 0, 41, 4, 0, 0),
-  // Added 2026-11-17: 用量's live output card (sfpages usage_node.mbt usage_rates_node): a change of the rates
-  // lays out and measures its total and each row's rate again, nothing made or let go.
-  "phone settings-usage agentRates/rates": (0, 0, 70, 21, 0, 0),
   "phone settings-prices usage/usage": (0, 0, 0, 0, 0, 0),
   "phone settings-archive connects/session": (0, 0, 0, 0, 0, 0),
   "phone settings-archive vaults/item": (0, 0, 0, 0, 0, 0),
@@ -2920,9 +2917,9 @@ let real_size_change_known : Map[String, (Int, Int, Int, Int, Int, Int)] = {
   "wide settings-usage profiles/quota": (0, 0, 0, 0, 0, 0),
   "wide settings-usage profiles/down": (0, 0, 22, 2, 0, 0),
   "wide settings-usage usage/usage": (0, 0, 43, 4, 0, 0),
-  // Added 2026-11-17: 用量's live output card (sfpages usage_node.mbt usage_rates_node): a change of the rates
-  // lays out and measures its total and each row's rate again, nothing made or let go.
-  "wide settings-usage agentRates/rates": (0, 0, 72, 21, 0, 0),
+  // Added 2026-11-28: moving live output rates below workload brings usageWorkload into view on wide settings-usage.
+  "wide settings-usage usageWorkload/workload": (0, 0, 12, 1, 0, 0),
+  "wide settings-usage usageWorkload/down": (0, 0, 0, 0, 0, 0),
   "wide settings-prices usage/usage": (0, 0, 0, 0, 0, 0),
   "wide settings-archive archive/down": (67, 65, 82, 14, 0, 0),
   "wide settings-archive archive/archived": (9, 0, 45, 6, 0, 0),

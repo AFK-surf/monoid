@@ -1,0 +1,204 @@
+// Production OS adapter for `stillfail-rescue` trust snapshot sync (`<data>/rescue/trust.json` + `.bak`),
+// lazy signed rescue identity binding (`<data>/rescue/node_id`), and verified peer cache (`<data>/rescue/peers.json`).
+//
+// Uses `station_sys` atomic/strict file primitives (0700 dir, 0600 files, non-symlink reads, valid-only `.bak` rotation).
+// 1:1 parity with Node `station/src/rescue/trust.ts`.
+
+import "base_codec"
+import "nodepath"
+import "station_cloud"
+import "station_mesh"
+import "station_sys"
+
+pub let RESCUE_TRUST_DEBOUNCE_MS : Int64 = 1000L
+
+fn rescue_dir_path(data : String, sep : String) -> String {
+  nodepath::join(sep, [data, "rescue"])
+}
+
+fn rescue_node_id_path(data : String, sep : String) -> String {
+  nodepath::join(sep, [rescue_dir_path(data, sep), "node_id"])
+}
+
+fn rescue_trust_path(data : String, sep : String) -> String {
+  nodepath::join(sep, [rescue_dir_path(data, sep), "trust.json"])
+}
+
+fn rescue_trust_bak_path(data : String, sep : String) -> String {
+  nodepath::join(sep, [rescue_dir_path(data, sep), "trust.json.bak"])
+}
+
+fn rescue_peers_path(data : String, sep : String) -> String {
+  nodepath::join(sep, [rescue_dir_path(data, sep), "peers.json"])
+}
+
+fn ensure_rescue_dir(data : String, sep : String) -> Bool {
+  match station_sys::mkdir_mode(rescue_dir_path(data, sep), 448) {
+    station_sys::MkdirModeResult::Ok | station_sys::MkdirModeResult::AlreadyExists => true
+    station_sys::MkdirModeResult::PermissionDenied
+    | station_sys::MkdirModeResult::NotFound
+    | station_sys::MkdirModeResult::Error => false
+  }
+}
+
+/// Lazily reads `<data>/rescue/node_id` using `station_sys::read_file_strict_capped` (rejects symlinks
+/// and non-regular files) and validates 64-char lowercase hex.
+pub fn rescue_read_own_node_id(data : String, sep : String) -> Option[String] {
+  match station_sys::read_file_strict_capped(rescue_node_id_path(data, sep), 256L) {
+    Ok(bytes) => {
+      let trimmed = bytes.to_string().trim()
+      if station_cloud::is_valid_rescue_node_id(trimmed) {
+        Some(trimmed)
+      } else {
+        None
+      }
+    }
+    Err(_) => None
+  }
+}
+
+/// Pure testable core of `rescue_attach_describe_binding`: signs `(key.id, rid)` when `read_id`
+/// yields a valid 64-hex rescue node ID, and attaches `"rescueId"` / `"rescueBindSig"` onto `desc`.
+pub fn rescue_attach_describe_with(
+  read_id : () -> Option[String],
+  key : station_cloud::StationKey,
+  desc : base_codec::Json,
+) -> base_codec::Json {
+  let rid = match read_id() {
+    Some(id) => id
+    None => return desc
+  }
+  let (rescue_id, sig) = match station_cloud::sign_rescue_binding(key, rid) {
+    Ok(pair) => pair
+    Err(_) => return desc
+  }
+  match desc {
+    base_codec::Json::Obj(fields) => {
+      let next : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        if k != "rescueId" && k != "rescueBindSig" {
+          next.push((k, v))
+        }
+      }
+      next.push(("rescueId", base_codec::json_str(rescue_id)))
+      next.push(("rescueBindSig", base_codec::json_str(sig)))
+      base_codec::json_obj(next)
+    }
+    _ => desc
+  }
+}
+
+/// Lazily reads `<data>/rescue/node_id`, signs the domain-separated binding with `key`, and attaches
+/// `"rescueId"` and `"rescueBindSig"` onto a `describe` JSON object.
+pub fn rescue_attach_describe_binding(
+  data : String,
+  sep : String,
+  key : station_cloud::StationKey,
+  desc : base_codec::Json,
+) -> base_codec::Json {
+  rescue_attach_describe_with(fn() -> Option[String] { rescue_read_own_node_id(data, sep) }, key, desc)
+}
+
+/// Pure testable core of `rescue_write_trust_snapshot`: rotates the existing primary file to `.bak`
+/// ONLY when it is a valid `v: 1` snapshot (never clobbers a valid `.bak` with corrupt primary data).
+/// When `snap.workspaces` is empty (station removed/revoked), overwrites BOTH `primary` and `bak`
+/// with the valid empty snapshot so `.bak` can never resurrect pre-revocation peers.
+pub fn rescue_write_trust_with(
+  ensure_dir : () -> Bool,
+  read_prev : () -> Option[Bytes],
+  write_atomic : (String, Bytes) -> Bool,
+  primary : String,
+  bak : String,
+  snap : station_cloud::RescueTrustSnapshot,
+) -> Bool {
+  if !ensure_dir() {
+    return false
+  }
+  let body = base_codec::json_stringify(station_cloud::rescue_trust_to_json(snap)) + "\n"
+  let next_bytes = body.to_bytes()
+  if snap.workspaces.length() == 0 {
+    let ok_p = write_atomic(primary, next_bytes)
+    let _ = write_atomic(bak, next_bytes)
+    return ok_p
+  }
+  match read_prev() {
+    Some(prev_bytes) => {
+      if station_cloud::is_valid_rescue_trust_json(prev_bytes.to_string()) {
+        let _ = write_atomic(bak, prev_bytes)
+      }
+    }
+    None => ()
+  }
+  write_atomic(primary, next_bytes)
+}
+
+/// Atomically writes `<data>/rescue/trust.json` (`0600`) inside `<data>/rescue/` (`0700`).
+/// Rotates the previous `trust.json` to `trust.json.bak` ONLY if it is a non-symlink regular file
+/// containing a valid `v: 1` snapshot (never clobbers a valid `.bak` with corrupt data).
+pub fn rescue_write_trust_snapshot(
+  data : String,
+  sep : String,
+  snap : station_cloud::RescueTrustSnapshot,
+) -> Bool {
+  let primary = rescue_trust_path(data, sep)
+  let bak = rescue_trust_bak_path(data, sep)
+  rescue_write_trust_with(
+    fn() -> Bool { ensure_rescue_dir(data, sep) },
+    fn() -> Option[Bytes] {
+      match station_sys::read_file_strict_capped(primary, 4194304L) {
+        Ok(b) => Some(b)
+        Err(_) => None
+      }
+    },
+    fn(path : String, bytes : Bytes) -> Bool { station_sys::write_file_atomic(path, bytes, 384) },
+    primary,
+    bak,
+    snap,
+  )
+}
+
+/// Build and write `<data>/rescue/trust.json` from the live `CloudStore`, `StationKey`, `CloudRoster`, and `WaysStore`.
+/// Skips writing when `cloud.state` is not loaded yet and `!cloud.removed()`.
+pub fn rescue_sync_trust_now(
+  data : String,
+  sep : String,
+  cloud : station_cloud::CloudStore,
+  self_station_id : String,
+  roster : station_mesh::CloudRoster,
+  eff_ways : station_mesh::WaysStore,
+  now_secs : Double,
+  now_ms : Int64,
+) -> Bool {
+  match station_cloud::build_rescue_trust_snapshot(
+    cloud,
+    self_station_id,
+    now_secs,
+    now_ms,
+    fn(ws : String) -> Array[String] { eff_ways.workspace_relays(ws) },
+    fn(ws : String) -> Array[String] { eff_ways.off_relays(ws) },
+    station_mesh::ours_off(roster, eff_ways),
+  ) {
+    Some(snap) => rescue_write_trust_snapshot(data, sep, snap)
+    None => true
+  }
+}
+
+pub fn rescue_load_peer_cache(data : String, sep : String) -> station_cloud::RescuePeerCache {
+  match station_sys::read_file_strict_capped(rescue_peers_path(data, sep), 4194304L) {
+    Ok(bytes) => station_cloud::RescuePeerCache::from_json(bytes.to_string())
+    Err(_) => station_cloud::RescuePeerCache::new()
+  }
+}
+
+pub fn rescue_save_peer_cache(
+  data : String,
+  sep : String,
+  cache : station_cloud::RescuePeerCache,
+) -> Bool {
+  if !ensure_rescue_dir(data, sep) {
+    return false
+  }
+  let body = base_codec::json_stringify(cache.to_json()) + "\n"
+  station_sys::write_file_atomic(rescue_peers_path(data, sep), body.to_bytes(), 384)
+}

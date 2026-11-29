@@ -111,6 +111,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["backgroundOnMessage", opt("bool"), { doc: "Whether a message to a running Claude Code turn moves what it waits on to the background first; None from a\nstation older than the setting." }],
     ["maxConcurrentSessions", opt("u64"), { client: opt("I54"), doc: "Optional active-session concurrency cap for this profile; None when unlimited or from an older station." }],
     ["newAccountProtection", opt("bool"), { doc: "True while the default new-account protection cap is active; absent otherwise." }],
+    ["priority", opt("u64"), { client: opt("I54"), doc: "Explicit priority for pay-as-you-go API key profiles (smaller integer = higher priority); absent when unset or from an older station." }],
     ["directQuota", opt("bool"), { doc: "An Antigravity CLI subscription's: whether what its CLI leaves out of its quota is asked of Google's API with\nits sign-in, as the CLI would; absent on other profiles and from a station of before the setting." }],
     ["enabled", opt("bool"), { doc: "Whether this profile may be used; absent on stations from before disabling profiles." }],
     ["fast", opt("bool")],
@@ -164,6 +165,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["backgroundOnMessage", opt("bool"), { doc: "As Profile's." }],
     ["maxConcurrentSessions", opt("u64"), { client: opt("I54"), doc: "As Profile's." }],
     ["newAccountProtection", opt("bool"), { doc: "As Profile's." }],
+    ["priority", opt("u64"), { client: opt("I54"), doc: "As Profile's." }],
     ["directQuota", opt("bool"), { doc: "As Profile's." }],
     ["enabled", opt("bool"), { doc: "As Profile's." }],
     ["fast", opt("bool")],
@@ -216,6 +218,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["kindText", "String", { default: true, doc: "As Profile's." }],
     ["planText", "String", { said: true, default: true, doc: "As Profile's." }],
     ["providerMark", opt("String")],
+    ["priority", opt("u64"), { client: opt("I54"), doc: "As Profile's." }],
   ], { doc: "An account's profile as the workspace's list sends it (`WorkspaceProfile.profile`): its row's name, mark, check and\nallowance, and the account's page of several stations (profile_new.mbt). Its page on its station reads the station's\n(`StationProfile`); the rest of a Profile (its check's reasoning levels and models, its models' makers, names and\nseries: 60 KB of the list at a workspace's real size) is not sent here." }),
   ListedAccess: struct([
     ["kind", "AccessKind", { doc: "As Access's: its row's mark." }],
@@ -387,6 +390,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["usesText", "String", { default: true, doc: "As Profile's." }],
     ["kindText", "String", { default: true, doc: "As Profile's." }],
     ["planText", "String", { said: true, default: true, doc: "As Profile's." }],
+    ["priority", opt("u64"), { client: opt("I54"), doc: "As Profile's." }],
     ["quota", opt("RowQuota")],
   ], { doc: "An account's profile as its row in the workspace's list draws it (ProfileRow `profile`)." }),
   RowQuota: struct([

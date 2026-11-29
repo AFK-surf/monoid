@@ -81,7 +81,7 @@ fn feed_streaming_put(ctx : StreamPutCtx, chunk : Bytes) -> Result[Unit, String]
   if chunk.length() == 0 {
     return Ok(())
   }
-  if ctx.written + chunk.length().to_int64() > station_jobs::REMOTE_MAX_FILE {
+  if ctx.cur_offset > station_jobs::REMOTE_MAX_FILE - chunk.length().to_int64() {
     return Err("file upload exceeds 1 GiB limit")
   }
   let trunc = ctx.cur_offset == 0L
@@ -146,7 +146,7 @@ fn finalize_streaming_put_to_stream(
 
 fn to_daemon_file_plan(plan_opt : Option[StreamFilePlan]) -> Option[DaemonFileStreamPlan] {
   match plan_opt {
-    Some(p) => Some(DaemonFileStreamPlan::{ root: p.root, rel: p.rel, offset: p.offset, size: p.size })
+    Some(p) => Some(DaemonFileStreamPlan::{ root: p.root, rel: p.rel, offset: p.offset, size: p.size, ro_file: p.ro_file })
     None => None
   }
 }
@@ -187,7 +187,7 @@ fn extract_zstd_sync_put(line : String, bin_opt : Option[Bytes]) -> Option[Bytes
 }
 
 /// Entrypoint for `stillfail-station-pion run ...` (roles:rig).
-pub fn run_rig_daemon(argv : Array[String]) -> Int {
+pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
   let mut state_opt : Option[RigRuntimeState] = None
 
   let hooks = DaemonRoleHooks::{
@@ -787,6 +787,24 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
             Err("failed to write file safely: " + rel)
           }
         }),
+        open_ro_under_hook: Some(fn(root : String, rel : String) -> Result[station_sys::ReadOnlyFile, String] {
+          match station_sys::file_open_ro_under_nofollow(root, rel) {
+            Ok(rf) => Ok(rf)
+            Err(_) => Err("failed to open file safely: " + rel)
+          }
+        }),
+        pread_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile, off : Int64, len : Int64) -> Result[Bytes, Int] {
+          rf.pread(off, len)
+        }),
+        close_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile) -> Unit {
+          let _ = rf.close()
+        }),
+        unlink_under_hook: Some(fn(root : String, rel : String) -> Bool {
+          match station_sys::unlink_under_nofollow(root, rel) {
+            Ok(_) => true
+            Err(_) => false
+          }
+        }),
       }
 
       let awake = station_ops::AwakeState::new(fn(_why : String) -> Option[() -> Unit] { None })
@@ -1091,6 +1109,9 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
         }
       }
     },
+    on_pool_event: fn(_ev_id : Int64) -> Unit { () },
+    start_threads: fn(_s : Scope) -> Unit { () },
+    stop_threads: fn() -> Unit { () },
     on_sys_event: fn(_ctx : DaemonCtx, ev_id : Int64, sev : station_sys::SysEvent) -> Unit {
       match state_opt {
         Some(st) => {
@@ -1162,7 +1183,10 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
             if !st.jobs_adopted {
               st.jobs_adopted = true
               let w_now = host_shim::wall_ms()
-              let _ = st.job_mgr.relaunch(w_now)
+              let db_lookup = fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+                station_store::lookup_job_status(st.store.db, jid)
+              }
+              let _ = st.job_mgr.relaunch(w_now, lookup_job=Some(db_lookup))
               match station_store::list_running_jobs(st.store.db) {
                 Ok(rows) => {
                   for i in 0..<rows.length() {
@@ -1173,7 +1197,7 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
                 Err(_) => ()
               }
               let _ = st.remote_mgr.adopt_existing(w_now)
-              let _ = st.remote_mgr.adopt_incoming_tasks(w_now)
+              let _ = st.remote_mgr.adopt_incoming_tasks(w_now, lookup_job=Some(db_lookup))
               st.rig.grants.reload()
             }
             ctx.mark_role_ready()
@@ -1218,6 +1242,11 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
               let _ = st.job_mgr.upkeep(w_ms)
               let _ = st.remote_mgr.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
             },
+            on_runners=Some(fn(w_ms : Int64) -> Unit {
+              if ctx.is_role_ready() {
+                let _ = sweep_dead_runner_files_only(ctx, w_ms)
+              }
+            }),
           )
 
           // Periodic upkeep (10m).
@@ -1352,7 +1381,7 @@ pub fn run_rig_daemon(argv : Array[String]) -> Int {
     },
   }
 
-  run_daemon(argv, hooks)
+  run_daemon(argv, hooks, world)
 }
 
 fn handle_peer_rpc_line(

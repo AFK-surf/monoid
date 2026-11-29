@@ -797,6 +797,7 @@ fn test_e2e_domains(db_path : String, target_path : String) -> Result[Unit, Stri
     screen: None,
     size: None,
     small: None,
+    ran_at: Some(3000.to_int64()),
   }
   let j_remote = JobRecord::{
     id: "remote_task_1",
@@ -818,6 +819,7 @@ fn test_e2e_domains(db_path : String, target_path : String) -> Result[Unit, Stri
     screen: None,
     size: None,
     small: Some(1.to_int64()),
+    ran_at: None,
   }
   match insert_job(s.db, j_watch) { Ok(_) => (), Err(e) => { s.close(); return Err(e.message) } }
   match insert_job(s.db, j_remote) { Ok(_) => (), Err(e) => { s.close(); return Err(e.message) } }
@@ -1503,6 +1505,125 @@ fn test_r5_card_outbox_install_compat(narrow_path : String, node_path : String) 
   Ok(())
 }
 
+fn test_usage_15m_exact_rollup(db_path : String) -> Result[Unit, String] {
+  let s = match Store::open(db_path, wait_ms=2000, now_ms=1795862100000L) {
+    Ok(st) => st
+    Err(e) => return Err("open failed: " + e.message)
+  }
+  // 1. Insert WITHOUT rollup_counted (defaults to 0) -> trigger must count EXACTLY ONCE (not twice!).
+  match s.db.run(
+    "INSERT INTO usage (id, session, runtime, model, input, output, cache_read, cache_write, cache_write_long, fast, calls, at, profile, gen_ms, gen_output) " +
+    "VALUES ('u-exact-1', 's-1', 'claude', 'claude-opus-5-5', 100, 50, 0, 0, 0, 0, 1, 1795862100000, 'p-1', 500, 50)",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("insert 1 failed: " + e.message) }
+  }
+  match s.db.first("SELECT records, calls, input, output FROM usage_15m WHERE profile = 'p-1'", []) {
+    Ok(Some(r)) => {
+      if row_i64(r, "records", 0L) != 1L || row_i64(r, "calls", 0L) != 1L || row_i64(r, "input", 0L) != 100L || row_i64(r, "output", 0L) != 50L {
+        s.close()
+        return Err("insert without rollup_counted double-counted in usage_15m")
+      }
+    }
+    _ => { s.close(); return Err("usage_15m row missing after insert") }
+  }
+  match s.db.first("SELECT calls, tokens FROM usage_scope_totals WHERE scope = ''", []) {
+    Ok(Some(r)) => {
+      if row_i64(r, "calls", 0L) != 1L || row_i64(r, "tokens", 0L) != 150L {
+        s.close()
+        return Err("usage_scope_totals mismatch after insert")
+      }
+    }
+    _ => { s.close(); return Err("usage_scope_totals row missing after insert") }
+  }
+  // 2. INSERT OR REPLACE same id -> removeStaged removes old row, new row counted EXACTLY ONCE!
+  match s.db.run(
+    "INSERT OR REPLACE INTO usage (id, session, runtime, model, input, output, cache_read, cache_write, cache_write_long, fast, calls, at, profile, gen_ms, gen_output) " +
+    "VALUES ('u-exact-1', 's-1', 'claude', 'claude-opus-5-5', 300, 70, 0, 0, 0, 0, 1, 1795862100000, 'p-1', 600, 70)",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("replace failed: " + e.message) }
+  }
+  match s.db.first("SELECT records, calls, input, output FROM usage_15m WHERE profile = 'p-1'", []) {
+    Ok(Some(r)) => {
+      if row_i64(r, "records", 0L) != 1L || row_i64(r, "calls", 0L) != 1L || row_i64(r, "input", 0L) != 300L || row_i64(r, "output", 0L) != 70L {
+        s.close()
+        return Err("replace did not subtract staged row cleanly in usage_15m")
+      }
+    }
+    _ => { s.close(); return Err("usage_15m row missing after replace") }
+  }
+  match s.db.first("SELECT calls, tokens FROM usage_scope_totals WHERE scope = ''", []) {
+    Ok(Some(r)) => {
+      if row_i64(r, "calls", 0L) != 1L || row_i64(r, "tokens", 0L) != 370L {
+        s.close()
+        return Err("usage_scope_totals mismatch after replace")
+      }
+    }
+    _ => { s.close(); return Err("usage_scope_totals row missing after replace") }
+  }
+  // 3. DELETE -> both usage_15m and usage_scope_totals become empty (0)!
+  match s.db.run("DELETE FROM usage WHERE id = 'u-exact-1'", []) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("delete failed: " + e.message) }
+  }
+  match s.db.first("SELECT COUNT(*) AS n FROM usage_15m", []) {
+    Ok(Some(r)) if row_i64(r, "n", -1L) == 0L => ()
+    _ => { s.close(); return Err("usage_15m not empty after delete") }
+  }
+  match s.db.first("SELECT COUNT(*) AS n FROM usage_scope_totals", []) {
+    Ok(Some(r)) if row_i64(r, "n", -1L) == 0L => ()
+    _ => { s.close(); return Err("usage_scope_totals not empty after delete") }
+  }
+  // 4. Verify `turns(session_key, started_at)` latest-turn lookup orders by `started_at DESC` (NOT string `id`),
+  // uses real `rate_limit:` / `spent:` detail prefixes, and covers >64 sessions without LIMIT 64 truncation.
+  for si in 0..<70 {
+    let skey = "s-q-" + si.to_string()
+    let tok = "tok-q-" + si.to_string()
+    match s.db.run(
+      "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES (?1, 'chat', 'CHAT/1', 'claude', 'p-1', '/tmp', ?2, 1000, 1000)",
+      [base_codec::json_str(skey), base_codec::json_str(tok)],
+    ) {
+      Ok(_) => ()
+      Err(e) => { s.close(); return Err("insert session " + skey + " failed: " + e.message) }
+    }
+  }
+  match s.db.run(
+    "INSERT INTO turns (id, session_key, kind, started_at, outcome, detail) VALUES ('9', 's-q-69', 'turn', 1000, 'completed', NULL)",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("insert turn 9 failed: " + e.message) }
+  }
+  match s.db.run(
+    "INSERT INTO turns (id, session_key, kind, started_at, outcome, detail) VALUES ('10', 's-q-69', 'turn', 2000, 'failed', 'rate_limit: five_hour')",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("insert turn 10 failed: " + e.message) }
+  }
+  match s.db.all("SELECT key FROM sessions WHERE archived_at IS NULL AND profile = ?1", [base_codec::json_str("p-1")]) {
+    Ok(rows) if rows.length() == 70 => ()
+    Ok(rows) => { s.close(); return Err("expected 70 sessions for p-1, got " + rows.length().to_string()) }
+    Err(e) => { s.close(); return Err("sessions query failed: " + e.message) }
+  }
+  match s.db.first("SELECT outcome, detail FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1", [base_codec::json_str("s-q-69")]) {
+    Ok(Some(r)) => {
+      let o = match r.get("outcome") { Some(base_codec::Json::Str(x)) => x, _ => "" }
+      let d = match r.get("detail") { Some(base_codec::Json::Str(x)) => x, _ => "" }
+      if o != "failed" || !(d.starts_with("rate_limit:") || d.starts_with("spent:")) {
+        s.close()
+        return Err("turns latest query returned wrong turn: outcome=" + o + " detail=" + d)
+      }
+    }
+    _ => { s.close(); return Err("turns latest query failed") }
+  }
+  s.close()
+  Ok(())
+}
+
 /// Entrypoint for live native SQLite verification against a temporary directory.
 pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_cold_start_and_idempotent_reopen(temp_dir + "/cold.db") { Ok(_) => (), Err(e) => return Err("cold_start: " + e) }
@@ -1516,5 +1637,6 @@ pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_r3_bring_back_and_numbering(temp_dir + "/r3_bb.db") { Ok(_) => (), Err(e) => return Err("r3_bring_back: " + e) }
   match test_r3_handover_abort_and_usage_files(temp_dir + "/r3_ho.db") { Ok(_) => (), Err(e) => return Err("r3_handover: " + e) }
   match test_r5_card_outbox_install_compat(temp_dir + "/r5_narrow.db", temp_dir + "/r5_node.db") { Ok(_) => (), Err(e) => return Err("r5_outbox_compat: " + e) }
+  match test_usage_15m_exact_rollup(temp_dir + "/usage_15m.db") { Ok(_) => (), Err(e) => return Err("usage_15m_exact_rollup: " + e) }
   Ok(())
 }

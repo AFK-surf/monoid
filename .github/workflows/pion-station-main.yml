@@ -49,10 +49,13 @@ permissions:
 jobs:
   pion-main-unit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
 
@@ -116,10 +119,22 @@ jobs:
           "$PIONC" check --json pion/station-main
           "$PIONC" test --json pion/station-main
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-main-unit took ${ELAPSED}s (> 60s budget)"
+          fi
+
   c-sys-shims:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - name: Run station_sys C11 tests (Plain, ASan+UBSan, TSan)
@@ -140,10 +155,22 @@ jobs:
           cc -std=c11 -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -fsanitize=thread "$HOST_C" "$SYS_C" "$TEST_C" -lpthread -lutil -o "$WORK/test_tsan"
           TSAN_OPTIONS=halt_on_error=1 "$WORK/test_tsan"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::c-sys-shims took ${ELAPSED}s (> 60s budget)"
+          fi
+
   c-sys-shims-macos:
     runs-on: macos-26
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - name: Run station_sys C11 tests on macOS (Plain, ASan+UBSan, TSan)
@@ -165,10 +192,23 @@ jobs:
           cc -std=c11 -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -fsanitize=thread "$HOST_C" "$SYS_C" "$TEST_C" $MAC_LIBS -o "$WORK/test_tsan"
           TSAN_OPTIONS=halt_on_error=1 "$WORK/test_tsan"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::c-sys-shims-macos took ${ELAPSED}s (> 60s budget)"
+          fi
+
   c-sys-shims-windows:
     runs-on: windows-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
+      - name: Record job start time
+        shell: bash
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - name: Run station_sys C11 tests on Windows (MinGW gcc -Wall -Wextra -Werror)
@@ -184,13 +224,27 @@ jobs:
           gcc -std=c11 -O2 -Wall -Wextra -Werror "$HOST_C" "$SYS_C" "$TEST_C" -lws2_32 -liphlpapi -lpsapi -lbcrypt -lkernel32 -o "$WORK/test_win.exe"
           "$WORK/test_win.exe"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        shell: bash
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::c-sys-shims-windows took ${ELAPSED}s (> 60s budget)"
+          fi
+
   wait-shell:
     needs: [pion-main-unit]
     if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.shell_missing == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
       - name: Wait for same-SHA pipeline shell-station targets
@@ -281,16 +335,27 @@ jobs:
           fi
           exit "$rc"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::wait-shell took ${ELAPSED}s (> 60s budget)"
+          fi
+
   build-linux-x64:
     needs: [pion-main-unit, wait-shell]
     if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - uses: ./.github/actions/node
 
@@ -341,8 +406,8 @@ jobs:
             echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
-            # Leave >= 40 s for R2 restore (~6 s), build.sh (~5-18 s, capped at JOB_END-15), and cache save (~2 s).
-            deadline=$(( JOB_END - 40 ))
+            # Leave >= 55 s for R2 restore (~6 s), build.sh + smoke (~26 s, capped at JOB_END-15), and cache save (~2 s).
+            deadline=$(( JOB_END - 55 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ]; then
                 missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
@@ -432,6 +497,9 @@ jobs:
           w17c3a_out="$("$BIN" --smoke-w17c3a-sqlite)"
           echo "$w17c3a_out"
           printf '%s\n' "$w17c3a_out" | grep -q '"ok":true'
+          pool_out="$("$BIN" --smoke-pool)"
+          echo "$pool_out"
+          printf '%s\n' "$pool_out" | grep -q '"ok":true'
           set +e
           "$BIN" --unknown >/dev/null 2>&1
           rc=$?
@@ -446,16 +514,27 @@ jobs:
           path: ~/.cache/zig
           key: pion-station-main-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::build-linux-x64 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   build-linux-arm64:
     needs: [pion-main-unit, wait-shell]
     if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - uses: ./.github/actions/node
 
@@ -506,8 +585,8 @@ jobs:
             echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
-            # Leave >= 40 s for R2 restore (~6 s), build.sh (~5-18 s, capped at JOB_END-15), and cache save (~2 s).
-            deadline=$(( JOB_END - 40 ))
+            # Leave >= 75 s for R2 restore (~6 s), build.sh cross-build (~45 s, capped at JOB_END-15), and cache save (~7 s).
+            deadline=$(( JOB_END - 75 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ]; then
                 missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
@@ -581,16 +660,27 @@ jobs:
           path: ~/.cache/zig
           key: pion-station-main-zig-cache-linux-arm64-0.16.0-${{ hashFiles('pion/station-main/**') }}
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::build-linux-arm64 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   build-win32-x64:
     needs: [pion-main-unit, wait-shell]
     if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - uses: ./.github/actions/node
 
@@ -641,8 +731,8 @@ jobs:
             echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
-            # Leave >= 40 s for R2 restore (~6 s), build.sh (~5-18 s, capped at JOB_END-15), and cache save (~2 s).
-            deadline=$(( JOB_END - 40 ))
+            # Leave >= 55 s for R2 restore (~6 s), build.sh cross-build (~26 s, capped at JOB_END-15), and cache save (~7 s).
+            deadline=$(( JOB_END - 55 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ]; then
                 missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
@@ -716,13 +806,23 @@ jobs:
           path: ~/.cache/zig
           key: pion-station-main-zig-cache-win32-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::build-win32-x64 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   launcher-and-guards:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - uses: ./.github/actions/setup
 
@@ -741,3 +841,12 @@ jobs:
           node --experimental-strip-types --test station/test/w10-0-station-pion-guards.test.ts
           node scripts/mesh-base.ts
           python3 scripts/ci-timeouts.py
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::launcher-and-guards took ${ELAPSED}s (> 60s budget)"
+          fi

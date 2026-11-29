@@ -10,20 +10,20 @@ let init_small : Ref[Int] = { val: 16 * 1024 }
 let unit_head : Bytes = b"/* mbc (tools/mbc): one unit of the program moonc generated */\n"
 
 ///|
-/// A declaration renamed: its text, what it declares, what it uses, whether every unit has it (a directive's
-/// group that defines nothing)
+/// A declaration renamed: its text, what it declares (empty when none), what it uses (packed [len, hash, bytes]),
+/// whether every unit has it (a directive's group that defines nothing)
 priv struct DItem {
   t : Bytes
-  declares : BSet
-  uses : BSet
+  decl_name : Bytes
+  uses_packed : Bytes
   always : Bool
 }
 
 ///|
 priv struct EItem {
   t : Bytes
-  declares : BSet
-  uses : BSet
+  decl_name : Bytes
+  uses_packed : Bytes
 }
 
 ///|
@@ -89,38 +89,44 @@ fn split_stable(
   let prelude_ids = idents(prelude)
   let statics = static_names.minus(BSet::of([b"", b"main", b"moonbit_init"]))
   let own : Array[Bytes] = []
-  let seen_own = BSet::new()
+  let seen_own = BSet::with_capacity(
+    imax(16, decls.length() + funcs.length() + data.length()),
+  )
   let add = fn(n : Bytes) {
     if !seen_own.has(n) && !prelude_ids.has(n) {
       seen_own.add(n)
       own.push(n)
     }
   }
-  let data_text : Map[Bytes, Bytes] = Map([])
+  let lit_prefix = b"moonbit_string_literal_"
+  let lit_data_text : BTab[Bytes] = BTab::with_capacity(imax(16, data.length() / 2))
   for k, n in data_names {
-    data_text[n] = data[k]
-  }
-  // Each declaration blanked once (without holding a 200k-element decls_b array), and data items without `_M0`
-  // (most string literals) skipped before blanking.
-  let fn_defs : Map[Bytes, Bytes] = Map([])
-  for d in decls {
-    let b = blank(d)
-    if !starts(d[lskip(d, 0):], b"#") {
-      for tag in tag_findall(b) {
-        if starts(tag, b"_M0") {
-          add(tag)
-        }
-      }
-      if word_at(d, lskip(d, 0), b"typedef") >= 0 {
-        match ident_before_semi(b, 0) {
-          Some(m) if starts(m, b"_M0") => add(m)
-          _ => ()
-        }
-      }
+    if starts(n, lit_prefix) {
+      lit_data_text.set(n, data[k])
     }
-    match fn_type_def(b) {
-      Some(n) => fn_defs[n] = d
-      None => ()
+  }
+  // Each declaration scanned in C with a reusable scratch buffer (no 200k blank(d) allocations), and data items
+  // without `_M0` (most string literals) skipped before blanking.
+  let fn_defs : BTab[Bytes] = BTab::new()
+  for d in decls {
+    let raw = c_decl_own_scan(d)
+    if raw.length() >= 2 {
+      if raw[0] >= 0 {
+        fn_defs.set(d[raw[0]:raw[1]].to_owned(), d)
+      }
+      let mut i = 2
+      while i < raw.length() {
+        let s = raw[i]
+        let e = raw[i + 1]
+        let h = hash_range(d, s, e)
+        if seen_own.t.find_hashed(d, s, e, h) < 0 &&
+          prelude_ids.t.find_hashed(d, s, e, h) < 0 {
+          let tag = d[s:e].to_owned()
+          seen_own.t.put_new(tag, h, ())
+          own.push(tag)
+        }
+        i += 2
+      }
     }
   }
   for d in data {
@@ -138,47 +144,48 @@ fn split_stable(
       add(f.name)
     }
   }
-  for n, _ in data_text {
+  for n in data_names {
     if statics.has(n) {
       add(n)
     }
   }
-  let names = stable_names(own, data_text, fn_defs)
+  let names = stable_names(own, lit_data_text, fn_defs)
   let names_t = Renames::new(names)
   stats.push(("renamed", names.length()))
 
   tick("names")
   // the declarations (and the externs) renamed, each with what it declares and what it uses
-  let file_ids = prelude_ids.copy()
+  c_file_ids_begin()
+  for i, k in prelude_ids.t.keys {
+    c_file_ids_add_bytes(k, 0, k.length(), prelude_ids.t.hashes[i])
+  }
   let ditems : Array[DItem] = []
   // (each type's declaration as renamed blanked, for what follows: the others' are not looked at so)
   let ditems_b : Array[Bytes] = []
   // (a declaration renamed as one before it is that one: function types the same are one type, names.mbt)
-  let decl_seen = BSet::new()
+  let decl_seen = BSet::with_capacity(imax(16, decls.length()))
   for k, d in decls {
     let (kind, info) = decl_kinds[k]
-    let (t, used) = rename(d, names_t)
+    let (t, used_packed) = rename_packed(d, names_t, add_file_ids=true)
     if kind == 1 {
       if decl_seen.has(t) {
         // (kept in its place, declaring nothing: the items are found by their place in decls)
-        ditems.push({ t: b"", declares: BSet::new(), uses: BSet::new(), always: false })
+        ditems.push({ t: b"", decl_name: b"", uses_packed: b"", always: false })
         ditems_b.push(b"")
         continue
       }
       decl_seen.add(t)
     }
-    file_ids.add_all(used)
     if kind == 0 {
-      ditems.push({ t, declares: BSet::new(), uses: used, always: true })
+      ditems.push({ t, decl_name: b"", uses_packed: used_packed, always: true })
       ditems_b.push(b"")
       continue
     }
-    let declares = BSet::new()
-    if kind == 2 {
-      declares.add(names.get_or_default(info, info))
+    let decl_name = if kind == 2 {
       ditems_b.push(b"")
+      names.get_or_default(info, info)
     } else {
-      let b = blank(t)
+      let b = if c_needs_blank(t, 0, t.length()) != 0 { blank(t) } else { t }
       ditems_b.push(b)
       let m = if starts(lstrip(b), b"typedef") {
         typedef_name(b)
@@ -186,49 +193,55 @@ fn split_stable(
         tag_name(b)
       }
       match m {
-        Some(n) => declares.add(n)
-        None => ()
+        Some(n) => n
+        None => b""
       }
     }
     // a struct's definition uses what is in its braces; its declaration alone (struct X;) only declares X
-    ditems.push({ t, declares, uses: used.minus(declares), always: false })
+    ditems.push({ t, decl_name, uses_packed: used_packed, always: false })
   }
   let typedef_names = BSet::new()
   for di in ditems {
-    if !di.always && starts(lstrip(di.t), b"typedef") {
-      typedef_names.add_all(di.declares)
+    if !di.always && di.decl_name.length() > 0 && starts(lstrip(di.t), b"typedef") {
+      typedef_names.add(di.decl_name)
     }
   }
   let eitems : Array[EItem] = []
   for k, e in externs {
-    let (t, used) = rename(e, names_t)
-    file_ids.add_all(used)
+    let (t, used_packed) = rename_packed(e, names_t, add_file_ids=true)
     let n = names.get_or_default(data_names[k], data_names[k])
-    let ds = BSet::of([n])
-    eitems.push({ t, declares: ds, uses: used.minus(ds) })
+    eitems.push({ t, decl_name: n, uses_packed: used_packed })
   }
   tick("decls, externs renamed")
   let data_r : Array[Bytes] = []
-  let data_ids : Array[BSet] = [] // (the identifiers in each, for its unit's declarations)
+  let data_ids : Array[Bytes] = [] // (packed identifiers in each, for its unit's declarations)
   for d in data {
     // (what rename saw is what is in what it made: each identifier, or the name it became; never scanned again)
-    let (t, ids) = rename(d, names_t)
-    file_ids.add_all(ids)
+    let (t, ids_packed) = rename_packed(d, names_t, add_file_ids=true)
     data_r.push(t)
-    data_ids.push(ids)
+    data_ids.push(ids_packed)
   }
+  let file_ids = bset_from_packed(
+    c_file_ids_finish(),
+    cap=imax(16, decls.length() + externs.length() + data.length()),
+  )
   // by_name: what the declarations, the externs and the directives' groups declare or define: (0 a declaration,
   // 1 an extern, its index)
-  let by_name : Map[Bytes, Array[(Int, Int)]] = Map([])
+  let by_name : BTab[Array[(Int, Int)]] = BTab::with_capacity(
+    imax(16, ditems.length() + eitems.length()),
+  )
   let put = fn(n : Bytes, x : (Int, Int)) {
-    match by_name.get(n) {
-      Some(a) => a.push(x)
-      None => by_name[n] = [x]
+    let h = hash_range(n, 0, n.length())
+    let at = by_name.find_hashed(n, 0, n.length(), h)
+    if at >= 0 {
+      by_name.vals[at].push(x)
+    } else {
+      by_name.put_new(n, h, [x])
     }
   }
   for k, di in ditems {
-    for n in di.declares.items() {
-      put(n, (0, k))
+    if di.decl_name.length() > 0 {
+      put(di.decl_name, (0, k))
     }
   }
   // moonc's directives in groups (an #ifndef X … #define X Y … #endif, or a #define alone), a unit taking a group
@@ -273,8 +286,8 @@ fn split_stable(
     always_pp[j] = ()
   }
   for k, ei in eitems {
-    for n in ei.declares.items() {
-      put(n, (1, k))
+    if ei.decl_name.length() > 0 {
+      put(ei.decl_name, (1, k))
     }
   }
 
@@ -356,8 +369,13 @@ fn split_stable(
   for m in layout_matches(init.text) {
     offset_set[parse_int(init.text[m.0:m.1])] = ()
   }
-  for t in data_r {
-    for m in layout_matches(t) {
+  let data_single_layout : Array[(Int, Int, Int)] = []
+  for k, t in data_r {
+    let ms = layout_matches(t)
+    if ms.length() == 1 {
+      data_single_layout.push((k, ms[0].0, ms[0].1))
+    }
+    for m in ms {
       offset_set[parse_int(t[m.0:m.1])] = ()
     }
   }
@@ -380,7 +398,7 @@ fn split_stable(
   let layout_named = by_content(first_keys, b"csplit_layout_")
   let layouts : Map[Bytes, Int] = Map([]) // name: offset
   for k, off in first {
-    layouts[layout_named[k]] = off
+    layouts[layout_named.get(k).unwrap()] = off
   }
   let name_layouts = fn(text : Bytes) -> (Bytes, BSet) {
     let used = BSet::new()
@@ -391,7 +409,7 @@ fn split_stable(
     let buf = Buffer(capacity=text.length())
     let mut last = 0
     for m in ms {
-      let n = layout_named[key_of[parse_int(text[m.0:m.1])]]
+      let n = layout_named.get(key_of[parse_int(text[m.0:m.1])]).unwrap()
       used.add(n)
       buf.write_bytesview(text[last:m.0])
       buf.write_bytesview(n)
@@ -410,10 +428,10 @@ fn split_stable(
       plain.add(n)
     }
   }
-  for n, _ in by_name {
+  for n in by_name.keys {
     plain_ok(n)
   }
-  for n, _ in names {
+  for n in names.keys {
     plain_ok(n)
   }
 
@@ -517,13 +535,13 @@ fn split_stable(
       None => units[unit] = [(new, k)]
     }
   }
-  let init_part = fn(text : Bytes) -> (Bytes, BSet) {
+  let init_part_accum = fn(text : Bytes, used_layouts : BSet) -> Bytes {
     // (moonbit_init too: what it makes, the layouts its objects have, then the same each time it is; and without
     // its #line's: every global's initialiser says where it is in its file)
-    let (t0, used) = rename(text, names_t, local_ok=Some(file_ids), plain=Some(plain))
+    let t0 = rename_c(text, names_t, local_ok=Some(file_ids), plain=Some(plain), mode=1)
     let (t1, lused) = name_layouts(t0)
-    used.add_all(lused)
-    (flatten(drop_line_directives(t1)).to_owned(), used)
+    used_layouts.add_all(lused)
+    flatten(drop_line_directives(t1)).to_owned()
   }
   // moonbit_init in its packages' pieces (init_pieces), each a function in its package's init unit
   // (init.<package>.c; those under init_small together, init.s<k>.c): a package changed compiles its own again;
@@ -593,7 +611,7 @@ fn split_stable(
     }
   }
   for k in ints(always_pp) {
-    pp_uses.add_all(ditems[k].uses)
+    packed_add_to(ditems[k].uses_packed[:], ditems[k].decl_name, pp_uses)
   }
 
   // a unit's declarations in an order of their own, not moonc's: the directives (in moonc's order), the structs
@@ -613,14 +631,16 @@ fn split_stable(
       },
     )
   }
-  let type_of : Map[Bytes, Array[Int]] = Map([])
+  let type_of : BTab[Array[Int]] = BTab::with_capacity(imax(16, ditems.length() / 2))
   for k, kind in kinds {
-    if kind == 3 {
-      for n in ditems[k].declares.items() {
-        match type_of.get(n) {
-          Some(a) => a.push(k)
-          None => type_of[n] = [k]
-        }
+    if kind == 3 && ditems[k].decl_name.length() > 0 {
+      let n = ditems[k].decl_name
+      let h = hash_range(n, 0, n.length())
+      let at = type_of.find_hashed(n, 0, n.length(), h)
+      if at >= 0 {
+        type_of.vals[at].push(k)
+      } else {
+        type_of.put_new(n, h, [k])
       }
     }
   }
@@ -635,13 +655,15 @@ fn split_stable(
       continue
     }
     let held = BSet::of(by_value_all(b))
-    for n in ditems[k].uses.inter(typedef_names).items() {
+    let td_uses = BSet::new()
+    packed_inter_into(ditems[k].uses_packed[:], ditems[k].decl_name, typedef_names, td_uses)
+    for n in td_uses.t.keys {
       if named_not_ptr(b, n) {
         held.add(n)
       }
     }
     let js : Map[Int, Unit] = Map([])
-    for n in held.items() {
+    for n in held.t.keys {
       match type_of.get(n) {
         Some(a) =>
           for j in a {
@@ -665,19 +687,21 @@ fn split_stable(
       }
     }
   }
-  let struct_tags = BSet::new()
+  let struct_tags = BSet::with_capacity(imax(16, struct_defs.length()))
   for k in ints(struct_defs) {
-    struct_tags.add_all(ditems[k].declares)
-  }
-  let typedef_of : Map[Bytes, BSet] = Map([])
-  for k, kind in kinds {
-    if kind == 3 && starts(lstrip(ditems_b[k]), b"typedef") {
-      for n in ditems[k].declares.items() {
-        typedef_of[n] = ditems[k].uses.inter(struct_tags)
-      }
+    if ditems[k].decl_name.length() > 0 {
+      struct_tags.add(ditems[k].decl_name)
     }
   }
-  let fields : Map[Bytes, BTab[(Bytes, Int)]] = Map([])
+  let typedef_of : BTab[BSet] = BTab::new()
+  for k, kind in kinds {
+    if kind == 3 && ditems[k].decl_name.length() > 0 && starts(lstrip(ditems_b[k]), b"typedef") {
+      let s = BSet::new()
+      packed_inter_into(ditems[k].uses_packed[:], ditems[k].decl_name, struct_tags, s)
+      typedef_of.set(ditems[k].decl_name, s)
+    }
+  }
+  let fields : BTab[BTab[(Bytes, Int)]] = BTab::with_capacity(imax(16, struct_defs.length()))
   for k in ints(struct_defs) {
     let b = ditems_b[k]
     let inner = pyslice(b, find_byte(b, b'{', 0) + 1, rfind_byte(b, b'}'))
@@ -685,32 +709,49 @@ fn split_stable(
     for v in decl_vars(inner) {
       f.set(v.0, (v.1, v.2))
     }
-    for n in ditems[k].declares.items() {
-      fields[n] = f
+    if ditems[k].decl_name.length() > 0 {
+      fields.set(ditems[k].decl_name, f)
     }
   }
   let empty_bytes : Array[Bytes] = []
   let extern_by_value : Array[Array[Bytes]] = Array::make(eitems.length(), empty_bytes)
-  let globals : BTab[(Bytes, Int)] = BTab::new()
+  let globals : BTab[(Bytes, Int)] = BTab::with_capacity(imax(16, eitems.length() / 4))
   for k, e in eitems {
-    let b = blank(e.t)
+    let raw = c_extern_scan(e.t)
+    if raw.length() == 0 {
+      continue
+    }
+    let nbv = raw[0]
     let mut bv : BSet? = None
-    for tag in by_value_all(b) {
-      if struct_tags.has(tag) {
+    let mut idx = 1
+    for _ in 0..<nbv {
+      let s = raw[idx]
+      let en = raw[idx + 1]
+      idx += 2
+      let h = hash_range(e.t, s, en)
+      if struct_tags.t.find_hashed(e.t, s, en, h) >= 0 {
+        let tag = e.t[s:en].to_owned()
         match bv {
-          Some(s) => s.add(tag)
+          Some(st) => st.add(tag)
           None => bv = Some(BSet::of([tag]))
         }
       }
     }
     match bv {
-      Some(s) => extern_by_value[k] = s.t.keys
+      Some(st) => extern_by_value[k] = st.t.keys
       None => ()
     }
-    for v in decl_vars(b) {
-      globals.set(v.0, (v.1, v.2))
+    while idx < raw.length() {
+      let ns = raw[idx]
+      let ne = raw[idx + 1]
+      let ts = raw[idx + 2]
+      let te = raw[idx + 3]
+      let stars = raw[idx + 4]
+      idx += 5
+      globals.set(e.t[ns:ne].to_owned(), (e.t[ts:te].to_owned(), stars))
     }
   }
+  let flat_dn = FlatDN::build(globals, fields)
   // (the declarations' texts in one, the externs' and the globals' too, and the declarations' order keys: what a
   // job's process reads of them it reads there, as BTab's keys, not from objects of its parent's)
   let in_one = fn(ts : Array[Bytes]) -> (Bytes, FixedArray[Int]) {
@@ -726,19 +767,20 @@ fn split_stable(
   // keys) is a number, and what each item uses, declares and holds by value are those numbers, each in one array
   // (Csr). Names that are not keys of by_name lead nowhere in it and are left out. A unit's closure is then marks on
   // arrays, set anew by a stamp, not sets of names made for each unit.
-  let syms : BTab[Int] = BTab::new()
-  let sym_names : Array[Bytes] = []
-  for n, _ in by_name {
-    syms.set(n, sym_names.length())
-    sym_names.push(n)
-  }
+  let syms : BTab[Int] = BTab::with_capacity(imax(16, by_name.length()))
+  let sym_names = by_name.keys
   let nsym = sym_names.length()
+  let syms_vals = FixedArray::make(nsym, 0)
+  for i in 0..<nsym {
+    syms.put_new(sym_names[i], by_name.hashes[i], i)
+    syms_vals[i] = i
+  }
   let sym_of = fn(n : BytesView) -> Int {
     let at = syms.find(n)
     if at < 0 {
       -1
     } else {
-      syms.vals[at]
+      syms_vals[at]
     }
   }
   let ids_of = fn(names : Array[Bytes]) -> Array[Int] {
@@ -756,18 +798,46 @@ fn split_stable(
     for i, n in set.t.keys {
       let at = syms.find_hashed(n, 0, n.length(), set.t.hashes[i])
       if at >= 0 {
-        out.push(syms.vals[at])
+        out.push(syms_vals[at])
       }
     }
     out
   }
+  let ids_of_packed = fn(packed : BytesView, excl : Bytes) -> FixedArray[Int] {
+    c_ids_of_packed(
+      packed.data(),
+      packed.start_offset(),
+      packed.length(),
+      excl,
+      0,
+      excl.length(),
+      syms.slots,
+      syms.hashes,
+      syms.key_at,
+      syms.bytes,
+      syms_vals,
+    )
+  }
   // (by_name's entries of each name: (kind, k) as k * 2 + kind)
   let by_sym = Csr::of(
-    sym_names.map(fn(n) { by_name[n].map(fn(x) { x.1 * 2 + x.0 }) }),
+    by_name.vals.map(fn(xs) { xs.map(fn(x) { x.1 * 2 + x.0 }) }),
   )
-  let d_uses = Csr::of(ditems.map(fn(di) { ids_of_set(di.uses) }))
-  let d_declares = Csr::of(ditems.map(fn(di) { ids_of_set(di.declares) }))
-  let e_uses = Csr::of(eitems.map(fn(ei) { ids_of_set(ei.uses) }))
+  let d_uses = Csr::of_fixed(
+    ditems.map(fn(di) { ids_of_packed(di.uses_packed[:], di.decl_name) }),
+  )
+  let d_declares = Csr::of(
+    ditems.map(fn(di) {
+      if di.decl_name.length() == 0 {
+        []
+      } else {
+        let s = sym_of(di.decl_name)
+        if s >= 0 { [s] } else { [] }
+      }
+    }),
+  )
+  let e_uses = Csr::of_fixed(
+    eitems.map(fn(ei) { ids_of_packed(ei.uses_packed[:], ei.decl_name) }),
+  )
   let pp_ids = ids_of_set(pp_uses)
   let is_typedef = FixedArray::make(nsym, false)
   for n in typedef_names.t.keys {
@@ -777,18 +847,18 @@ fn split_stable(
     }
   }
   let typedef_lists : Array[Array[Int]] = Array::make(nsym, [])
-  for n, ts in typedef_of {
+  for i, n in typedef_of.keys {
     let s = sym_of(n)
     if s >= 0 {
-      typedef_lists[s] = ids_of_set(ts)
+      typedef_lists[s] = ids_of_set(typedef_of.vals[i])
     }
   }
   let typedef_ids = Csr::of(typedef_lists)
   let type_lists : Array[Array[Int]] = Array::make(nsym, [])
-  for n, ks in type_of {
+  for i, n in type_of.keys {
     let s = sym_of(n)
     if s >= 0 {
-      type_lists[s] = ks
+      type_lists[s] = type_of.vals[i]
     }
   }
   let type_ids = Csr::of(type_lists)
@@ -1002,27 +1072,14 @@ fn split_stable(
     abort("unreachable")
   }
   // a declaration's order key: (the least name it declares, its text), then its index
-  let key_name = ditems.map(fn(di) {
-    let ns = di.declares.sorted()
-    if ns.length() > 0 {
-      ns[0]
-    } else {
-      b""
-    }
-  })
+  let key_name = ditems.map(fn(di) { di.decl_name })
   let (k_text, k_at) = in_one(key_name)
   let (e_text, e_at) = in_one(eitems.map(fn(ei) { ei.t }))
-  let key_cmp = fn(a : Int, b : Int) {
-    let c = bcmp(k_text[k_at[a]:k_at[a + 1]], k_text[k_at[b]:k_at[b + 1]])
-    if c != 0 {
-      return c
-    }
-    let c = bcmp(decl_text(a), decl_text(b))
-    if c != 0 {
-      return c
-    }
-    a - b
-  }
+  let (e_decl_text, e_decl_at) = in_one(eitems.map(fn(ei) { ei.decl_name }))
+  // Precompute total declaration & extern order once in C so canonical() and unit_text() compare integers.
+  let decl_rank = c_rank_pairs(k_text, k_at, d_text, d_at, ditems.length())
+  let extern_rank = c_rank_single(e_text, e_at, eitems.length())
+  let key_cmp = fn(a : Int, b : Int) { decl_rank[a] - decl_rank[b] }
   let in_types = FixedArray::make(ditems.length(), 0)
   let types_done = FixedArray::make(ditems.length(), 0)
   let left = FixedArray::make(ditems.length(), 0)
@@ -1136,7 +1193,8 @@ fn split_stable(
   }
   let declare_only = env_is("MBC_DECLARE_ONLY", "1") != b"0"
   let unit_text = fn(
-    used : BSet,
+    used_ids : Array[Int],
+    used_layouts : BSet,
     body : Array[BytesView],
     texts : Array[BytesView]?,
     defines : BSet,
@@ -1145,17 +1203,18 @@ fn split_stable(
     // `texts` (its functions), the structs they need defined, the others declared only. `defines`: the globals the
     // unit defines (a data unit's), not declared extern in it (an anonymous struct's type, declared twice in one
     // unit, is two types).
-    let need = match texts {
-      Some(ts) if declare_only => defined_needed(ts, globals, fields)
+    let need_ids : Array[Int]? = match texts {
+      Some(ts) if declare_only =>
+        match defined_needed_packed(ts, flat_dn) {
+          Some(nd) => {
+            let raw = ids_of_packed(nd[:], b"")
+            Some(Array::makei(raw.length(), fn(i) { raw[i] }))
+          }
+          None => None
+        }
       _ => None
     }
-    let (want_d, want_e, fwd_made) = closure(
-      ids_of_set(used),
-      match need {
-        Some(nd) => Some(ids_of_set(nd))
-        None => None
-      },
-    )
+    let (want_d, want_e, fwd_made) = closure(used_ids, need_ids)
     // (its parts, put together once in a text made to their length)
     let parts : Array[BytesView] = [unit_head[:], internal[:], prelude[:], b"\n"[:]]
     for n in fwd_made {
@@ -1169,17 +1228,16 @@ fn split_stable(
         parts.push(b"\n"[:])
       }
     }
-    for t in stable_sort(
-        want_e
-        .filter(fn(k) {
-          defines.size() == 0 || eitems[k].declares.inter(defines).size() == 0
-        })
-        .map(fn(k) { e_text[e_at[k]:e_at[k + 1]] }),
-        bcmp,
+    for k in stable_sort(
+        want_e.filter(fn(k) {
+          defines.size() == 0 ||
+          !defines.has(e_decl_text[e_decl_at[k]:e_decl_at[k + 1]])
+        }),
+        fn(a, b) { extern_rank[a] - extern_rank[b] },
       ) {
-      parts.push(t)
+      parts.push(e_text[e_at[k]:e_at[k + 1]])
     }
-    for n in used.inter(layout_names).sorted() {
+    for n in used_layouts.sorted() {
       parts.push(b"extern CSPLIT_INTERNAL const uint32_t "[:])
       parts.push(n[:])
       parts.push(b";\n"[:])
@@ -1238,20 +1296,20 @@ fn split_stable(
   let fixes : Array[(Bytes, Bytes)] = [] // (a global as renamed, its layout's name)
   if !whole_init && env_is("MBC_DATA_LAYOUTS", "1") != b"0" {
     let head = b"struct { int32_t rc; uint32_t meta;"
-    for k, n in data_names {
+    for entry in data_single_layout {
+      let (k, m0, m1) = entry
+      let n = data_names[k]
       let t = data_r[k]
-      let ms = layout_matches(t)
       let lead = collapse_space(t[0:(if t.length() < 120 { t.length() } else { 120 })])
       let at = find(lead, head, 0)
-      if ms.length() == 1 && at >= 0 && at <= 18 {
-        let m = ms[0]
+      if at >= 0 && at <= 18 {
         fixes.push(
           (
             names.get_or_default(n, n),
-            layout_named[key_of[parse_int(t[m.0:m.1])]],
+            layout_named.get(key_of[parse_int(t[m0:m1])]).unwrap(),
           ),
         )
-        data_r[k] = cat([sub(t, 0, m.0), b"0", sub(t, m.1, t.length())])
+        data_r[k] = cat([sub(t, 0, m0), b"0", sub(t, m1, t.length())])
       }
     }
   }
@@ -1287,8 +1345,22 @@ fn split_stable(
   stats.push(("objects_layouts_fixed", fixes.length()))
   // moonbit_init too: with all of decls.h it was compiled again for any type changed anywhere
   if whole_init {
-    let (t, used) = init_part(init.text.to_owned())
-    put(b"init.c", unit_text(used, [t[:]], None, BSet::new()))
+    c_used_begin()
+    let used_layouts = BSet::new()
+    let t = init_part_accum(init.text.to_owned(), used_layouts)
+    let upacked = c_used_finish()
+    let raw_ids = ids_of_packed(upacked[:], b"")
+    packed_inter_into(upacked[:], b"", layout_names, used_layouts)
+    put(
+      b"init.c",
+      unit_text(
+        Array::makei(raw_ids.length(), fn(i) { raw_ids[i] }),
+        used_layouts,
+        [t[:]],
+        None,
+        BSet::new(),
+      ),
+    )
   } else {
     let buf = Buffer()
     for f in init_calls {
@@ -1310,7 +1382,7 @@ fn split_stable(
     buf.write_bytesview(b"}\n")
     put(
       b"init.c",
-      unit_text(BSet::new(), [buf.to_bytes()[:]], Some([]), BSet::new()),
+      unit_text([], BSet::new(), [buf.to_bytes()[:]], Some([]), BSet::new()),
     )
     let iu = []
     for u, _ in init_units {
@@ -1329,28 +1401,36 @@ fn split_stable(
   let lit = b"moonbit_string_literal_"
   // (which packages use each literal: its functions, its globals; and the first by name of the source files whose
   // functions use it)
-  let lit_users : Map[Bytes, BSet] = Map([])
-  let lit_file : Map[Bytes, Bytes] = Map([])
+  let lit_users : BTab[BSet] = BTab::with_capacity(imax(16, data.length() / 2))
+  let lit_file : BTab[Bytes] = BTab::with_capacity(imax(16, data.length() / 2))
   let note_users = fn(text : BytesView, pkg : Bytes, file : Bytes?) {
-    let mut p = 0
-    while true {
-      let s = find(text, lit, p)
-      if s < 0 {
-        break
-      }
-      let e = ident_end(text, s)
-      let n = text[s:e].to_owned()
-      match lit_users.get(n) {
-        Some(u) => u.add(pkg)
-        None => lit_users[n] = BSet::of([pkg])
-      }
-      if file is Some(fl) {
-        match lit_file.get(n) {
-          Some(old) if bcmp(old, fl) <= 0 => ()
-          _ => lit_file[n] = fl
+    let spans = c_find_str_lits(text.data(), text.start_offset(), text.length())
+    let mut i = 0
+    while i < spans.length() {
+      let s = spans[i]
+      let e = spans[i + 1]
+      i += 2
+      let h = hash_range(text, s, e)
+      let ui = lit_users.find_hashed(text, s, e, h)
+      if ui >= 0 {
+        lit_users.vals[ui].add(pkg)
+        if file is Some(fl) {
+          let fi = lit_file.find_hashed(text, s, e, h)
+          if fi >= 0 {
+            if bcmp(lit_file.vals[fi], fl) > 0 {
+              lit_file.vals[fi] = fl
+            }
+          } else {
+            lit_file.put_new(lit_users.keys[ui], h, fl)
+          }
+        }
+      } else {
+        let n = text[s:e].to_owned()
+        lit_users.put_new(n, h, BSet::of([pkg]))
+        if file is Some(fl) {
+          lit_file.put_new(n, h, fl)
         }
       }
-      p = e
     }
   }
   for k, f in rest {
@@ -1369,16 +1449,21 @@ fn split_stable(
       (b" layout", b"")
     } else if starts(n, lit) {
       let renamed = names.get_or_default(n, n)
-      match lit_users.get(n) {
-        // (a package's literal in its pieces by the source file using it: a test's places, `file.mbt:245:3-245:30`,
-        // move with every line put in above them, and by their names they were in every piece of the package: a
-        // change of 68 lines to one file made all 64 of sfapp's pieces new, 2026-10-23)
-        Some(u) if u.size() == 1 && u.items()[0] != b" init" =>
-          (u.items()[0], lit_file.get_or_default(n, renamed))
-        _ => (b" strings", renamed)
+      let ui = lit_users.find(n)
+      if ui >= 0 {
+        let u = lit_users.vals[ui]
+        if u.size() == 1 && u.t.keys[0] != b" init" {
+          let fi = lit_file.find(n)
+          let fl = if fi >= 0 { lit_file.vals[fi] } else { renamed }
+          (u.t.keys[0], fl)
+        } else {
+          (b" strings", renamed)
+        }
+      } else {
+        (b" strings", renamed)
       }
     } else {
-      (package_of(n), digits_stem(n).0)
+      (package_of(n), digits_stem_only(n))
     }
   }
   let groups = data_names.mapi(fn(k, _) { group_of(k) })
@@ -1452,8 +1537,9 @@ fn split_stable(
     n
   }
   tick("kinds, needs, first units")
-  // (the globals as renamed in one text, as the declarations')
+  // (the globals as renamed in one text, and their packed used tokens in one text, as the declarations')
   let (r_text, r_at) = in_one(data_r)
+  let (dp_text, dp_at) = in_one(data_ids)
   let global_text = fn(k : Int) -> BytesView { r_text[r_at[k]:r_at[k + 1]] }
   let results = run_jobs(jobs.length(), outdir, size_of, fn(i) {
     let (name, kind, entries) = jobs[i]
@@ -1461,11 +1547,10 @@ fn split_stable(
       // (globals: by their names, each after those of the unit it uses, each defined here and declared nowhere else
       // in the unit. In moonc's order, which moves with the program, a unit of the same globals was new text: 77 of
       // sfapp's test's units after a change to one file, 2026-10-23)
-      let used = BSet::new()
-      let defines = BSet::new()
-      let at : Map[Bytes, Int] = Map([])
-      for i, e in entries {
-        at[e.0] = i
+      let defines = BSet::with_capacity(imax(16, entries.length()))
+      let at : BTab[Int] = BTab::with_capacity(imax(16, entries.length()))
+      for idx, e in entries {
+        at.set(e.0, idx)
       }
       let by_name = stable_sort(Array::makei(entries.length(), fn(i) { i }), fn(a, b) {
         let c = bcmp(entries[a].0, entries[b].0)
@@ -1477,62 +1562,103 @@ fn split_stable(
       })
       let placed = Array::make(entries.length(), false)
       let texts : Array[BytesView] = []
-      fn place(i : Int) -> Unit {
-        if placed[i] {
+      fn place(idx : Int) -> Unit {
+        if placed[idx] {
           return
         }
-        placed[i] = true
-        for id in sort_bytes(data_ids[entries[i].1].items()) {
-          match at.get(id) {
-            Some(j) if j != i => place(j)
-            _ => ()
+        placed[idx] = true
+        let gi = entries[idx].1
+        let d0 = dp_at[gi]
+        let d1 = dp_at[gi + 1]
+        let deps : Array[(Bytes, Int)] = []
+        let mut p = d0
+        while p + 8 <= d1 {
+          let len = read_i32_le(dp_text, p)
+          let h = read_i32_le(dp_text, p + 4)
+          p += 8
+          if len < 0 || p + len > d1 {
+            break
           }
+          let ai = at.find_hashed(dp_text, p, p + len, h)
+          if ai >= 0 {
+            let j = at.vals[ai]
+            if j != idx {
+              deps.push((at.keys[ai], j))
+            }
+          }
+          p += len
         }
-        texts.push(global_text(entries[i].1))
+        if deps.length() > 1 {
+          let sorted_deps = stable_sort(deps, fn(a, b) { bcmp(a.0, b.0) })
+          for d in sorted_deps {
+            place(d.1)
+          }
+        } else if deps.length() == 1 {
+          place(deps[0].1)
+        }
+        texts.push(global_text(gi))
       }
-      for i in by_name {
-        place(i)
+      for idx in by_name {
+        place(idx)
       }
+      let used_ids : Array[Int] = []
+      let used_layouts = BSet::new()
       for e in entries {
-        used.add_all(data_ids[e.1])
+        let gi = e.1
+        let pv = dp_text[dp_at[gi]:dp_at[gi + 1]]
+        let raw = ids_of_packed(pv, b"")
+        for r in raw {
+          used_ids.push(r)
+        }
+        packed_inter_into(pv, b"", layout_names, used_layouts)
         defines.add(e.0)
       }
       if name == b"data_layout.c" {
         texts.push(layout_defs[:])
         texts.push(layout_fixes[:])
-        used.add_all(fix_names)
+        for r in ids_of_set(fix_names) {
+          used_ids.push(r)
+        }
+        for k in fix_names.t.keys {
+          if layout_names.has(k) {
+            used_layouts.add(k)
+          }
+        }
       }
-      let text = unit_text(used, lines_between(texts), None, defines)
+      let text = unit_text(used_ids, used_layouts, lines_between(texts), None, defines)
       let ch = if write_if_changed(join_path(outdir, name), text) { 1 } else { 0 }
       return (clen(text), 0, ch)
     }
     let is_init = kind == 1
     let texts : Array[(Bytes, BytesView)] = []
-    let used = BSet::new()
+    c_used_begin()
+    let used_layouts = BSet::new()
     for e in entries {
       if is_init {
         let x = ps[e.1]
-        let (t, u) = init_part(cat([x.1, x.2]))
+        let t = init_part_accum(cat([x.1, x.2]), used_layouts)
         texts.push(
           (
             e.0,
             cat([b"CSPLIT_INTERNAL void ", e.0, b"(void) {\n", t, b"}\n"])[:],
           ),
         )
-        used.add_all(u)
       } else {
-        let (t0, _) = rename(
+        let t0 = rename_c(
           rest[e.1].text,
           names_t,
           local_ok=Some(file_ids),
           plain=Some(plain),
-          used~,
+          mode=1,
         )
         let (t1, lu) = name_layouts(t0)
         texts.push((e.0, flatten(t1)))
-        used.add_all(lu)
+        used_layouts.add_all(lu)
       }
     }
+    let upacked = c_used_finish()
+    let raw_ids = ids_of_packed(upacked[:], b"")
+    packed_inter_into(upacked[:], b"", layout_names, used_layouts)
     let ordered = if is_init {
       texts
     } else {
@@ -1546,7 +1672,8 @@ fn split_stable(
       })
     }
     let text = unit_text(
-      used,
+      Array::makei(raw_ids.length(), fn(i) { raw_ids[i] }),
+      used_layouts,
       lines_between(ordered.map(fn(x) { x.1 })),
       Some(texts.map(fn(x) { x.1 })),
       BSet::new(),
@@ -1589,8 +1716,11 @@ fn split_stable(
     }
   }
   // moonc's statics, global in the split: by their names and as renamed (mbc check)
-  let made = static_names.copy()
-  for n in statics.items() {
+  let made = BSet::with_capacity(
+    imax(16, static_names.size() * 2 + layout_names.size() + init_calls.length() + 4),
+  )
+  made.add_all(static_names)
+  for n in statics.t.keys {
     match names.get(n) {
       Some(r) => made.add(r)
       None => ()

@@ -294,9 +294,9 @@ let msg_time : @ui.TextStyle = @ui.text_style(size=Caption, leading=L5, color=Mu
 let mine_column : @ui.Style = @ui.css("w=Full gap=S1 align=AEnd")
 
 ///|
-/// Its bubble (msgMine msgBubble): 8 by 14 in, 18 round, the neutral ground.
+/// Its plain-text bubble padding (msgMine msgBubble): 8 by 14 in (radius and liquid glass set in mine_bubble_node).
 // kept across runs: a value (no field of it changes)
-let bubble : @ui.Style = @ui.css("px=S3_5 py=S2 radius=Xl2 bg=Neutral")
+let bubble : @ui.Style = @ui.css("px=S3_5 py=S2")
 
 ///|
 /// How far the bubble's words are in from its top and its foot (bubble's S2).

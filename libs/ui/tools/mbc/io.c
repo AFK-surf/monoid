@@ -50,8 +50,8 @@ static char *cpath(moonbit_bytes_t p) {
 }
 
 static moonbit_bytes_t bytes_of(const char *s, size_t n) {
-  moonbit_bytes_t out = moonbit_make_bytes((int32_t)n, 0);
-  memcpy(out, s, n);
+  moonbit_bytes_t out = n > 0 ? moonbit_make_bytes_raw((int32_t)n) : moonbit_make_bytes(0, 0);
+  if (n > 0) memcpy(out, s, n);
   return out;
 }
 
@@ -71,8 +71,8 @@ moonbit_bytes_t mbc_read_file(moonbit_bytes_t path) {
     fclose(f);
     return moonbit_make_bytes(0, 0);
   }
-  moonbit_bytes_t out = moonbit_make_bytes((int32_t)n, 0);
-  size_t got = fread(out, 1, (size_t)n, f);
+  moonbit_bytes_t out = n > 0 ? moonbit_make_bytes_raw((int32_t)n) : moonbit_make_bytes(0, 0);
+  size_t got = n > 0 ? fread(out, 1, (size_t)n, f) : 0;
   fclose(f);
   if ((long)got != n) return moonbit_make_bytes(0, 0);
   mbc_file_ok = 1;
@@ -675,7 +675,19 @@ int32_t mbc_same(uint8_t *k, int32_t ks, moonbit_bytes_t t, int32_t s, int32_t n
 // len() of the text Python decoded t[s:e] to (util.mbt's clen: the bytes that do not continue a character)
 int32_t mbc_clen(moonbit_bytes_t t, int32_t s, int32_t e) {
   int32_t n = 0;
-  for (int32_t i = s; i < e; i++) n += (t[i] & 0xC0) != 0x80;
+  int32_t i = s;
+  while (i + 8 <= e) {
+    uint64_t w;
+    memcpy(&w, t + i, 8);
+    if ((w & 0x8080808080808080ULL) == 0) {
+      n += 8;
+      i += 8;
+      continue;
+    }
+    for (int k = 0; k < 8; k++) n += (t[i + k] & 0xC0) != 0x80;
+    i += 8;
+  }
+  for (; i < e; i++) n += (t[i] & 0xC0) != 0x80;
   return n;
 }
 
@@ -1255,5 +1267,2276 @@ moonbit_bytes_t mbc_file_includes(moonbit_bytes_t path) {
   }
   moonbit_bytes_t res = out_len > 0 ? bytes_of((const char *)out, out_len) : moonbit_make_bytes(0, 0);
   free(out);
+  return res;
+}
+
+// ---------------------------------------------------------------- csplit C accelerators
+// Byte-heavy passes over generated C (hundreds of megabytes) run here against flat read-only arrays so neither
+// per-byte MoonBit bounds checks nor per-identifier FFI round-trips nor parent-heap RC CoW faults dominate.
+
+static uint8_t start_tab[256];
+static uint8_t word_tab[256];
+static uint8_t space_tab[256];
+static uint8_t digit_tab[256];
+static uint8_t item_trig[256];
+static uint8_t blank_trig[256];
+static uint8_t blank_any_trig[256];
+static uint8_t sue_trig[256];
+static uint8_t brack_trig[256];
+static uint8_t mem_follow_tab[256];
+static char ml_strs[4096][10];
+static uint8_t ml_lens[4096];
+static int32_t ml_hashes[4096];
+static int csplit_tabs_ready = 0;
+
+static inline int32_t mbc_hash_raw(const uint8_t *p, int32_t len);
+
+static void csplit_tabs_init(void) {
+  if (csplit_tabs_ready) return;
+  ident_tab_init();
+  for (int c = 'a'; c <= 'z'; c++) { start_tab[c] = 1; word_tab[c] = 1; }
+  for (int c = 'A'; c <= 'Z'; c++) { start_tab[c] = 1; word_tab[c] = 1; }
+  for (int c = '0'; c <= '9'; c++) { digit_tab[c] = 1; word_tab[c] = 1; }
+  start_tab['_'] = 1;
+  start_tab['$'] = 1;
+  word_tab['_'] = 1;
+  for (int c = 0x80; c < 256; c++) word_tab[c] = 1;
+  space_tab[' '] = 1;
+  for (int c = '\t'; c <= '\r'; c++) space_tab[c] = 1;
+  for (int c = 0x1c; c <= 0x1f; c++) space_tab[c] = 1;
+  item_trig['{'] = 1;
+  item_trig['}'] = 2;
+  item_trig['"'] = 3;
+  item_trig['\''] = 3;
+  item_trig['/'] = 3;
+  blank_trig['/'] = 1;
+  blank_trig['"'] = 1;
+  blank_trig['\''] = 1;
+  blank_trig['\n'] = 1;
+  blank_any_trig['/'] = 1;
+  blank_any_trig['"'] = 1;
+  blank_any_trig['\''] = 1;
+  blank_any_trig['#'] = 1;
+  sue_trig['s'] = 1;
+  sue_trig['u'] = 1;
+  sue_trig['e'] = 1;
+  brack_trig[')'] = 1;
+  brack_trig[']'] = 1;
+  for (int c = 0; c < 256; c++) mem_follow_tab[c] = space_tab[c];
+  mem_follow_tab['-'] = 1;
+  mem_follow_tab['.'] = 1;
+  mem_follow_tab['['] = 1;
+  for (int i = 0; i < 4096; i++) {
+    int l = snprintf(ml_strs[i], sizeof ml_strs[i], "_Ml%d", i);
+    ml_lens[i] = (uint8_t)l;
+    ml_hashes[i] = mbc_hash_raw((const uint8_t *)ml_strs[i], (int32_t)l);
+  }
+  csplit_tabs_ready = 1;
+}
+
+static inline int needs_blank_raw(const uint8_t *t, int32_t n) {
+  int32_t i = 0;
+  while (i + 4 <= n) {
+    if (blank_any_trig[t[i]] | blank_any_trig[t[i + 1]] | blank_any_trig[t[i + 2]] | blank_any_trig[t[i + 3]]) {
+      return 1;
+    }
+    i += 4;
+  }
+  while (i < n) {
+    if (blank_any_trig[t[i]]) return 1;
+    i++;
+  }
+  return 0;
+}
+
+int32_t mbc_needs_blank(moonbit_bytes_t tv, int32_t off, int32_t len) {
+  csplit_tabs_init();
+  return needs_blank_raw(tv + off, len);
+}
+
+static inline const uint8_t *mbc_memmem_raw(const uint8_t *hay, size_t hlen, const uint8_t *ndl, size_t nlen) {
+  if (nlen == 0) return hay;
+  if (hlen < nlen) return NULL;
+#if defined(__GLIBC__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__ANDROID__)
+  return (const uint8_t *)memmem(hay, hlen, ndl, nlen);
+#else
+  const uint8_t *q = hay, *last = hay + hlen - nlen;
+  while (q <= last) {
+    q = (const uint8_t *)memchr(q, ndl[0], (size_t)(last - q) + 1);
+    if (!q) return NULL;
+    if (memcmp(q, ndl, nlen) == 0) return q;
+    q++;
+  }
+  return NULL;
+#endif
+}
+
+static inline int32_t mbc_hash_raw(const uint8_t *p, int32_t len) {
+  uint32_t u = 0x811c9dc5u;
+  for (int32_t i = 0; i < len; i++) u = (u ^ p[i]) * 0x01000193u;
+  int32_t h = (int32_t)u;
+  return h ^ (h >> 15);
+}
+
+static inline int32_t mbc_lskip_raw(const uint8_t *t, int32_t i, int32_t n) {
+  while (i < n && space_tab[t[i]]) i++;
+  return i;
+}
+
+static inline int32_t mbc_rskip_raw(const uint8_t *t, int32_t j) {
+  while (j > 0 && space_tab[t[j - 1]]) j--;
+  return j;
+}
+
+static inline int mbc_boundary_raw(const uint8_t *t, int32_t i, int32_t n) {
+  int a = i > 0 && word_tab[t[i - 1]];
+  int b = i < n && word_tab[t[i]];
+  return a != b;
+}
+
+static inline int mbc_starts_at_raw(const uint8_t *t, int32_t i, int32_t n, const char *s, int32_t slen) {
+  return i >= 0 && i + slen <= n && memcmp(t + i, s, (size_t)slen) == 0;
+}
+
+// Lexicographical byte comparison matching util.mbt's bcmp.
+int32_t mbc_bcmp(moonbit_bytes_t a, int32_t ao, int32_t alen, moonbit_bytes_t b, int32_t bo, int32_t blen) {
+  int32_t m = alen < blen ? alen : blen;
+  int r = m > 0 ? memcmp(a + ao, b + bo, (size_t)m) : 0;
+  if (r != 0) return r < 0 ? -1 : 1;
+  return alen - blen;
+}
+
+// Stable bottom-up merge sort of indices 0..<n ordered by bytes[key_at[i]..key_at[i+1]].
+int32_t *mbc_sort_key_indices(uint8_t *bytes, int32_t *key_at, int32_t n) {
+  int32_t *out = n > 0 ? moonbit_make_int32_array_raw(n) : moonbit_make_int32_array(0, 0);
+  if (n <= 0) return out;
+  int32_t *tmp = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+  for (int32_t i = 0; i < n; i++) out[i] = i;
+  int32_t *src = out, *dst = tmp;
+  for (size_t width = 1; width < (size_t)n; width *= 2) {
+    for (size_t lo = 0; lo < (size_t)n; lo += 2 * width) {
+      int32_t mid = (int32_t)(lo + width < (size_t)n ? lo + width : (size_t)n);
+      int32_t hi = (int32_t)(lo + 2 * width < (size_t)n ? lo + 2 * width : (size_t)n);
+      int32_t i = (int32_t)lo, j = mid, k = (int32_t)lo;
+      while (k < hi) {
+        int take_left;
+        if (i >= mid) {
+          take_left = 0;
+        } else if (j >= hi) {
+          take_left = 1;
+        } else {
+          int32_t ai = src[i], bi = src[j];
+          int32_t as = key_at[ai], alen = key_at[ai + 1] - as;
+          int32_t bs = key_at[bi], blen = key_at[bi + 1] - bs;
+          int32_t m = alen < blen ? alen : blen;
+          int r = m > 0 ? memcmp(bytes + as, bytes + bs, (size_t)m) : 0;
+          take_left = r != 0 ? (r < 0) : (alen <= blen);
+        }
+        dst[k++] = take_left ? src[i++] : src[j++];
+      }
+    }
+    int32_t *sw = src; src = dst; dst = sw;
+  }
+  if (src != out) memcpy(out, src, (size_t)n * sizeof(int32_t));
+  free(tmp);
+  return out;
+}
+
+// Single-pass SWAR line_starts returning a FixedArray[Int] directly.
+int32_t *mbc_line_starts_arr(moonbit_bytes_t t) {
+  int32_t n = Moonbit_array_length(t);
+  size_t cap = (size_t)(n / 32) + 64;
+  int32_t *buf = (int32_t *)malloc(cap * sizeof(int32_t));
+  size_t k = 0;
+  int32_t last = 0;
+  buf[k++] = 0;
+  int32_t i = 0;
+  while (i < n) {
+    while (i + 8 <= n) {
+      uint64_t w;
+      memcpy(&w, t + i, 8);
+      if ((w & 0x8080808080808080ULL) == 0 && ((w - 0x2020202020202020ULL) & 0x8080808080808080ULL) == 0) {
+        i += 8;
+        continue;
+      }
+      break;
+    }
+    if (i >= n) break;
+    uint8_t c = t[i];
+    int32_t e = -1;
+    if (c > 0x1e && c != 0xc2 && c != 0xe2) {
+      i++;
+      continue;
+    }
+    if (c == '\n' || c == 0x0b || c == 0x0c || c == 0x1c || c == 0x1d || c == 0x1e) e = i + 1;
+    else if (c == '\r') e = i + 1 < n && t[i + 1] == '\n' ? i + 2 : i + 1;
+    else if (c == 0xc2 && i + 1 < n && t[i + 1] == 0x85) e = i + 2;
+    else if (c == 0xe2 && i + 2 < n && t[i + 1] == 0x80 && (t[i + 2] == 0xa8 || t[i + 2] == 0xa9)) e = i + 3;
+    if (e >= 0) {
+      if (k + 2 > cap) {
+        cap *= 2;
+        buf = (int32_t *)realloc(buf, cap * sizeof(int32_t));
+      }
+      buf[k++] = e;
+      last = e;
+      i = e;
+    } else {
+      i++;
+    }
+  }
+  if (last != n) {
+    if (k + 1 > cap) {
+      cap *= 2;
+      buf = (int32_t *)realloc(buf, cap * sizeof(int32_t));
+    }
+    buf[k++] = n;
+  }
+  int32_t *out = moonbit_make_int32_array_raw((int32_t)k);
+  memcpy(out, buf, k * sizeof(int32_t));
+  free(buf);
+  return out;
+}
+
+static inline int32_t lit_end_line_raw(const uint8_t *t, int32_t p, int32_t e) {
+  uint8_t q = t[p];
+  int32_t k = p + 1;
+  while (k < e) {
+    uint8_t c = t[k];
+    if (c == '\\') {
+      if (k + 1 < e && t[k + 1] != '\n') {
+        k += 2;
+        continue;
+      }
+      return -1;
+    }
+    if (c == q) return k + 1;
+    k++;
+  }
+  return -1;
+}
+
+// C port of csplit.mbt's items_of.
+// Returns 4 ints per item: (kind, start, end, line), or [-err_code, line, a, b] on SplitError.
+int32_t *mbc_items_of(moonbit_bytes_t src, int32_t *ls, int32_t lo, int32_t hi, int32_t lnbase) {
+  csplit_tabs_init();
+  size_t cap = 1024, cnt = 0;
+  int32_t *out = (int32_t *)malloc(cap * sizeof(int32_t));
+  int32_t buf_start = -1;
+  int32_t first = 0;
+  int32_t depth = 0;
+  int32_t paren = 0;
+  int in_comment = 0;
+  int32_t head_end = -1;
+  int32_t err_code = 0, err_line = 0, err_a = 0, err_b = 0;
+  int32_t i = lo;
+  while (i < hi) {
+    int32_t a = ls[i];
+    int32_t e = ls[i + 1];
+    int32_t s = a;
+    while (s < e && space_tab[src[s]]) s++;
+    if (buf_start < 0 && !in_comment) {
+      if (s == e) {
+        i++;
+        continue;
+      }
+      if (src[s] == '#') {
+        int32_t te = e;
+        while (i + 1 < hi) {
+          int32_t k = te;
+          while (k > a && src[k - 1] == '\n') k--;
+          if (!(k > a && src[k - 1] == '\\')) break;
+          i++;
+          te = ls[i + 1];
+        }
+        if (cnt + 4 > cap) {
+          cap *= 2;
+          out = (int32_t *)realloc(out, cap * sizeof(int32_t));
+        }
+        out[cnt++] = 0;
+        out[cnt++] = a;
+        out[cnt++] = te;
+        out[cnt++] = i + 1 - lnbase;
+        i++;
+        continue;
+      }
+    }
+    if (buf_start < 0) {
+      buf_start = a;
+      first = i + 1 - lnbase;
+      head_end = -1;
+    }
+    if (s < e && src[s] == '#' && !in_comment) {
+      i++;
+      continue;
+    }
+    if (depth > 0 && !in_comment) {
+      int plain = 1;
+      int32_t opens = 0, closes = 0;
+      int32_t k = a;
+      while (k + 4 <= e) {
+        if ((item_trig[src[k]] | item_trig[src[k + 1]] | item_trig[src[k + 2]] | item_trig[src[k + 3]]) == 0) {
+          k += 4;
+          continue;
+        }
+        uint8_t tg = item_trig[src[k++]];
+        if (tg == 1) opens++;
+        else if (tg == 2) closes++;
+        else if (tg == 3) { plain = 0; break; }
+      }
+      if (plain) {
+        while (k < e) {
+          uint8_t tg = item_trig[src[k++]];
+          if (tg == 1) opens++;
+          else if (tg == 2) closes++;
+          else if (tg == 3) { plain = 0; break; }
+        }
+      }
+      if (plain && depth - closes > 0) {
+        depth += opens - closes;
+        i++;
+        continue;
+      }
+    }
+    int32_t j = a;
+    int32_t ended_kind = -1;
+    int32_t ended_pos = 0;
+    for (;;) {
+      if (in_comment) {
+        const uint8_t *endc = mbc_memmem_raw(src + j, (size_t)(e - j), (const uint8_t *)"*/", 2);
+        if (!endc) break;
+        in_comment = 0;
+        j = (int32_t)(endc - src) + 2;
+        continue;
+      }
+      int tk = 0;
+      int32_t ts = e, tend = e;
+      int top = depth == 0;
+      int32_t p = j;
+      while (p < e) {
+        uint8_t c = src[p];
+        if (c == '/') {
+          if (p + 1 < e && src[p + 1] == '/') { tk = 1; ts = p; tend = p + 2; break; }
+          if (p + 1 < e && src[p + 1] == '*') { tk = 2; ts = p; tend = p + 2; break; }
+        } else if (c == '"' || c == '\'') {
+          int32_t q = lit_end_line_raw(src, p, e);
+          if (q < 0) { tk = 4; ts = p; tend = p + 1; }
+          else { tk = 3; ts = p; tend = q; }
+          break;
+        } else if (c == '{') {
+          tk = 5; ts = p; tend = p + 1; break;
+        } else if (c == '}') {
+          tk = 6; ts = p; tend = p + 1; break;
+        } else if (top) {
+          if (c == '(' || c == '[') { tk = 7; ts = p; tend = p + 1; break; }
+          if (c == ')' || c == ']') { tk = 8; ts = p; tend = p + 1; break; }
+          if (c == ';') { tk = 9; ts = p; tend = p + 1; break; }
+        }
+        p++;
+      }
+      if (tk == 0) break;
+      j = tend;
+      if (tk == 1) break;
+      if (tk == 2) {
+        in_comment = 1;
+      } else if (tk == 4) {
+        err_code = 1; err_line = i + 1 - lnbase; goto fail;
+      } else if (tk == 5) {
+        if (depth == 0 && paren == 0 && head_end < 0) head_end = ts;
+        depth++;
+      } else if (tk == 6) {
+        depth--;
+        if (depth < 0) { err_code = 2; err_line = i + 1 - lnbase; goto fail; }
+        if (depth == 0 && paren == 0 && head_end >= 0) {
+          int32_t r = head_end;
+          while (r > buf_start && space_tab[src[r - 1]]) r--;
+          if (r > buf_start && src[r - 1] == ')') {
+            ended_kind = 1;
+            ended_pos = ts;
+            break;
+          }
+        }
+      } else if (tk == 7) {
+        paren++;
+      } else if (tk == 8) {
+        paren--;
+        if (paren < 0) { err_code = 3; err_line = i + 1 - lnbase; err_a = ts; err_b = tend; goto fail; }
+      } else if (tk == 9 && depth == 0 && paren == 0) {
+        ended_kind = 2;
+        ended_pos = ts;
+        break;
+      }
+    }
+    if (ended_kind >= 0) {
+      int32_t ra = ended_pos + 1;
+      while (ra < e && space_tab[src[ra]]) ra++;
+      int32_t rz = e;
+      while (rz > ra && space_tab[src[rz - 1]]) rz--;
+      if (ra < rz && !(rz - ra >= 2 && src[ra] == '/' && src[ra + 1] == '/')) {
+        err_code = 4; err_line = i + 1 - lnbase; err_a = ra; err_b = rz; goto fail;
+      }
+      if (cnt + 4 > cap) {
+        cap *= 2;
+        out = (int32_t *)realloc(out, cap * sizeof(int32_t));
+      }
+      out[cnt++] = ended_kind;
+      out[cnt++] = buf_start;
+      out[cnt++] = e;
+      out[cnt++] = first;
+      buf_start = -1;
+    }
+    i++;
+  }
+  if (buf_start >= 0) {
+    int32_t end_hi = ls[hi];
+    int32_t ra = buf_start;
+    while (ra < end_hi && space_tab[src[ra]]) ra++;
+    if (ra < end_hi) { err_code = 5; err_line = first; goto fail; }
+  }
+  if (in_comment) { err_code = 6; goto fail; }
+  {
+    int32_t *res = cnt > 0 ? moonbit_make_int32_array_raw((int32_t)cnt) : moonbit_make_int32_array(0, 0);
+    if (cnt > 0) memcpy(res, out, cnt * sizeof(int32_t));
+    free(out);
+    return res;
+  }
+fail:
+  free(out);
+  {
+    int32_t *res = moonbit_make_int32_array_raw(4);
+    res[0] = -err_code;
+    res[1] = err_line;
+    res[2] = err_a;
+    res[3] = err_b;
+    return res;
+  }
+}
+
+static inline int32_t top_eq_raw(const uint8_t *t, int32_t n) {
+  int32_t depth = 0, p = 0;
+  while (p < n) {
+    uint8_t c = t[p];
+    if (c == '/' || c == '"' || c == '\'' || p == 0 || t[p - 1] == '\n') {
+      int32_t me = blank_end(t, p, n);
+      if (me >= 0) { p = me; continue; }
+    }
+    if (c == '{' || c == '(' || c == '[') depth++;
+    else if (c == '}' || c == ')' || c == ']') depth--;
+    else if (c == '=' && depth == 0) return p;
+    p++;
+  }
+  return -1;
+}
+
+static inline void top_level_raw(const uint8_t *t, int32_t n, uint8_t *out) {
+  int32_t depth = 0, p = 0;
+  while (p < n) {
+    uint8_t c = t[p];
+    if (c == '/' || c == '"' || c == '\'' || p == 0 || t[p - 1] == '\n') {
+      int32_t me = blank_end(t, p, n);
+      if (me >= 0) {
+        if (depth != 0) {
+          memset(out + p, ' ', (size_t)(me - p));
+        } else {
+          int32_t a = p, z = me;
+          if (c == '"' || c == '\'') {
+            out[p] = c;
+            out[me - 1] = t[me - 1];
+            a = p + 1;
+            z = me - 1;
+          }
+          for (int32_t k = a; k < z; k++) out[k] = t[k] == '\n' ? '\n' : ' ';
+        }
+        p = me;
+        continue;
+      }
+    }
+    if (c == '{' || c == '(' || c == '[') {
+      depth++;
+      out[p] = depth == 1 ? c : ' ';
+    } else if (c == '}' || c == ')' || c == ']') {
+      out[p] = depth == 1 ? c : ' ';
+      depth--;
+    } else {
+      out[p] = depth == 0 ? c : ' ';
+    }
+    p++;
+  }
+}
+
+static inline int32_t mbc_word_at_raw(const uint8_t *t, int32_t i, int32_t n, const char *w, int32_t wlen) {
+  if (mbc_starts_at_raw(t, i, n, w, wlen) && mbc_boundary_raw(t, i + wlen, n)) {
+    return i + wlen;
+  }
+  return -1;
+}
+
+static inline void last_ident_raw(const uint8_t *t, int32_t j, int32_t lo, int32_t *out_s, int32_t *out_e) {
+  int32_t e = j;
+  while (e > lo && space_tab[t[e - 1]]) e--;
+  int32_t s = e;
+  while (s > lo && ident_tab[t[s - 1]]) s--;
+  int32_t k = s;
+  while (k < e && !start_tab[t[k]]) k++;
+  if (k >= e) { *out_s = -1; *out_e = -1; }
+  else { *out_s = k; *out_e = e; }
+}
+
+static uint8_t *g_cls_buf = NULL;
+static size_t g_cls_cap = 0;
+
+// Zero-allocation C port of csplit.mbt's classify(text).
+// Returns [kind, ns, ne, es, ee] relative to start:
+//   kind 0: Type
+//   kind 1: Proto (name = tv[start+ns : start+ne])
+//   kind 2: Data (name = tv[start+ns : start+ne], ext body = tv[start+es : start+ee])
+//   kind -1: more than one declarator
+//   kind -2: prototype without a name
+//   kind -3: global without a name
+int32_t *mbc_classify(moonbit_bytes_t tv, int32_t start, int32_t n) {
+  csplit_tabs_init();
+  const uint8_t *text = tv + start;
+  int32_t a = mbc_lskip_raw(text, 0, n);
+  int32_t z = mbc_rskip_raw(text, n);
+  int32_t tn = z > a ? z - a : 0;
+  const uint8_t *t = text + a;
+  if (mbc_word_at_raw(t, 0, tn, "typedef", 7) >= 0) {
+    int32_t *r = moonbit_make_int32_array_raw(1);
+    r[0] = 0;
+    return r;
+  }
+  int32_t eq = top_eq_raw(t, tn);
+  int32_t need = eq >= 0 ? eq : tn;
+  if ((size_t)need + 1 > g_cls_cap) {
+    size_t nc = g_cls_cap ? g_cls_cap * 2 : 4096;
+    while (nc < (size_t)need + 1) nc *= 2;
+    g_cls_buf = (uint8_t *)realloc(g_cls_buf, nc);
+    g_cls_cap = nc;
+  }
+  const uint8_t *decl = t;
+  int32_t decl_len = 0;
+  uint8_t *flat_decl = g_cls_buf;
+  int32_t fdecl_len = 0;
+  if (eq >= 0) {
+    decl_len = eq;
+    top_level_raw(decl, decl_len, flat_decl);
+    fdecl_len = decl_len;
+  } else {
+    top_level_raw(t, tn, flat_decl);
+    // tag_decl_only(flat): (struct|union|enum)\s+IDENT\s*(\{\s*\}\s*)?;$
+    int32_t kw_end = -1;
+    if (tn > 0 && flat_decl[0] == 's' && mbc_starts_at_raw(flat_decl, 0, tn, "struct", 6)) kw_end = 6;
+    else if (tn > 0 && flat_decl[0] == 'u' && mbc_starts_at_raw(flat_decl, 0, tn, "union", 5)) kw_end = 5;
+    else if (tn > 0 && flat_decl[0] == 'e' && mbc_starts_at_raw(flat_decl, 0, tn, "enum", 4)) kw_end = 4;
+    if (kw_end >= 0) {
+      int32_t ti = mbc_lskip_raw(flat_decl, kw_end, tn);
+      if (ti > kw_end && ti < tn && start_tab[flat_decl[ti]]) {
+        int32_t te = ti;
+        while (te < tn && ident_tab[flat_decl[te]]) te++;
+        int32_t k = mbc_lskip_raw(flat_decl, te, tn);
+        if (k < tn && flat_decl[k] == '{') {
+          int32_t k2 = mbc_lskip_raw(flat_decl, k + 1, tn);
+          if (k2 < tn && flat_decl[k2] == '}') k = mbc_lskip_raw(flat_decl, k2 + 1, tn);
+        }
+        if (k < tn && flat_decl[k] == ';' &&
+            (k + 1 == tn || (k + 2 == tn && flat_decl[k + 1] == '\n'))) {
+          int32_t *r = moonbit_make_int32_array_raw(1);
+          r[0] = 0;
+          return r;
+        }
+      }
+    }
+    decl_len = tn > 0 ? tn - 1 : 0;
+    fdecl_len = decl_len;
+  }
+  if (fdecl_len > 0 && memchr(flat_decl, ',', (size_t)fdecl_len) != NULL) {
+    int32_t *r = moonbit_make_int32_array_raw(1);
+    r[0] = -1;
+    return r;
+  }
+  if (eq < 0 && fdecl_len > 0) {
+    const uint8_t *lp = (const uint8_t *)memchr(flat_decl, '(', (size_t)fdecl_len);
+    if (lp != NULL) {
+      int32_t fr = mbc_rskip_raw(flat_decl, fdecl_len);
+      if (fr > 0 && flat_decl[fr - 1] == ')') {
+        int32_t p = (int32_t)(lp - flat_decl);
+        int32_t s, e;
+        last_ident_raw(decl, p, 0, &s, &e);
+        if (s < 0) {
+          int32_t *r = moonbit_make_int32_array_raw(1);
+          r[0] = -2;
+          return r;
+        }
+        int32_t *r = moonbit_make_int32_array_raw(3);
+        r[0] = 1;
+        r[1] = a + s;
+        r[2] = a + e;
+        return r;
+      }
+    }
+  }
+  int32_t dlen = mbc_rskip_raw(flat_decl, fdecl_len);
+  while (dlen > 0 && flat_decl[dlen - 1] == ']') {
+    int32_t k = dlen - 1;
+    while (k >= 0 && flat_decl[k] != '[') k--;
+    if (k < 0) {
+      int32_t *r = moonbit_make_int32_array_raw(1);
+      r[0] = -3;
+      return r;
+    }
+    dlen = mbc_rskip_raw(flat_decl, k);
+  }
+  int32_t s, e;
+  last_ident_raw(flat_decl, dlen, 0, &s, &e);
+  if (s < 0 || e != dlen) {
+    int32_t *r = moonbit_make_int32_array_raw(1);
+    r[0] = -3;
+    return r;
+  }
+  int32_t nlen = e - s;
+  if ((nlen == 5 && memcmp(flat_decl + s, "const", 5) == 0) ||
+      (nlen == 8 && memcmp(flat_decl + s, "volatile", 8) == 0)) {
+    int32_t *r = moonbit_make_int32_array_raw(1);
+    r[0] = -3;
+    return r;
+  }
+  int32_t dr = mbc_rskip_raw(decl, decl_len);
+  int32_t si = mbc_lskip_raw(decl, 0, dr);
+  for (;;) {
+    int32_t we = mbc_word_at_raw(decl, si, dr, "static", 6);
+    if (we < 0) we = mbc_word_at_raw(decl, si, dr, "inline", 6);
+    if (we < 0) break;
+    si = mbc_lskip_raw(decl, we, dr);
+  }
+  if (mbc_word_at_raw(decl, si, dr, "extern", 6) >= 0) {
+    int32_t *r = moonbit_make_int32_array_raw(3);
+    r[0] = 1;
+    r[1] = a + s;
+    r[2] = a + e;
+    return r;
+  }
+  int32_t *r = moonbit_make_int32_array_raw(5);
+  r[0] = 2;
+  r[1] = a + s;
+  r[2] = a + e;
+  r[3] = a + si;
+  r[4] = a + dr;
+  return r;
+}
+
+// Zero-allocation C port of csplit.mbt's func_name on tv[start:start+n].
+// Returns [s, e] relative to start, or [-1, -1] (no '(') or [-2, -2] (no name).
+int32_t *mbc_func_name_span(moonbit_bytes_t tv, int32_t start, int32_t n) {
+  csplit_tabs_init();
+  const uint8_t *t = tv + start;
+  const uint8_t *brace = n > 0 ? (const uint8_t *)memchr(t, '{', (size_t)n) : NULL;
+  int32_t hlen = brace ? (int32_t)(brace - t) : n;
+  int32_t depth = 0, p = 0, lparen = -1;
+  while (p < hlen) {
+    uint8_t c = t[p];
+    if (c == '/' || c == '"' || c == '\'' || p == 0 || t[p - 1] == '\n') {
+      int32_t me = blank_end(t, p, hlen);
+      if (me >= 0) { p = me; continue; }
+    }
+    if (c == '{' || c == '(' || c == '[') {
+      depth++;
+      if (depth == 1 && c == '(') { lparen = p; break; }
+    } else if (c == '}' || c == ')' || c == ']') {
+      depth--;
+    }
+    p++;
+  }
+  int32_t *res = moonbit_make_int32_array_raw(2);
+  if (lparen < 0) { res[0] = -1; res[1] = -1; return res; }
+  int32_t e = lparen;
+  while (e > 0 && space_tab[t[e - 1]]) e--;
+  int32_t s = e;
+  while (s > 0 && ident_tab[t[s - 1]]) s--;
+  int32_t k = s;
+  while (k < e && !start_tab[t[k]]) k++;
+  if (k >= e) { res[0] = -2; res[1] = -2; return res; }
+  res[0] = k;
+  res[1] = e;
+  return res;
+}
+
+// Fast open-addressing lookup matching BTab::find_hashed.
+static inline int32_t btab_find_raw(
+    const int32_t *slots, int32_t slots_len,
+    const int32_t *hashes, const int32_t *key_at, const uint8_t *bytes,
+    const uint8_t *p, int32_t plen, int32_t h) {
+  int32_t mask = slots_len - 1;
+  int32_t i = h & mask;
+  for (;;) {
+    int32_t k = slots[i];
+    if (k == 0) return -1;
+    int32_t idx = k - 1;
+    if (hashes[idx] == h) {
+      int32_t ks = key_at[idx];
+      int32_t klen = key_at[idx + 1] - ks;
+      if (klen == plen && (plen == 0 || memcmp(bytes + ks, p, (size_t)plen) == 0)) {
+        return idx;
+      }
+    }
+    i = (i + 1) & mask;
+  }
+}
+
+int32_t mbc_btab_find(
+    int32_t *slots, int32_t *hashes, int32_t *key_at, uint8_t *bytes,
+    moonbit_bytes_t t, int32_t off, int32_t len, int32_t h) {
+  return btab_find_raw(slots, Moonbit_array_length(slots), hashes, key_at, bytes, t + off, len, h);
+}
+
+static uint8_t *g_flt_buf = NULL;
+static size_t g_flt_cap = 0;
+
+static inline int has_slash_slash(const uint8_t *p, int32_t len) {
+  const uint8_t *cur = p, *end = p + len;
+  while (cur + 1 < end) {
+    const uint8_t *hit = (const uint8_t *)memchr(cur, '/', (size_t)(end - cur - 1));
+    if (!hit) return 0;
+    if (hit[1] == '/') return 1;
+    cur = hit + 1;
+  }
+  return 0;
+}
+
+// C port of match.mbt's flatten on tv[start:start+n].
+moonbit_bytes_t mbc_flatten(moonbit_bytes_t tv, int32_t start, int32_t n) {
+  csplit_tabs_init();
+  const uint8_t *t = tv + start;
+  if ((size_t)n + 1 > g_flt_cap) {
+    size_t nc = g_flt_cap ? g_flt_cap * 2 : 4096;
+    while (nc < (size_t)n + 1) nc *= 2;
+    g_flt_buf = (uint8_t *)realloc(g_flt_buf, nc);
+    g_flt_cap = nc;
+  }
+  uint8_t *tmp = g_flt_buf;
+  int32_t w = 0;
+  int any = 0, cur_open = 0;
+  int32_t p = 0;
+  while (p <= n) {
+    const uint8_t *nl = p < n ? (const uint8_t *)memchr(t + p, '\n', (size_t)(n - p)) : NULL;
+    int32_t e = nl ? (int32_t)(nl - t) : n;
+    int32_t a = p;
+    while (a < e && space_tab[t[a]]) a++;
+    int32_t z = e;
+    while (z > a && space_tab[t[z - 1]]) z--;
+    p = e + 1;
+    if (a == z) continue;
+    int directive = t[a] == '#';
+    if (!directive && cur_open) {
+      tmp[w++] = ' ';
+    } else {
+      if (any) tmp[w++] = '\n';
+      any = 1;
+      cur_open = !directive;
+    }
+    int32_t slen = z - a;
+    memcpy(tmp + w, t + a, (size_t)slen);
+    w += slen;
+    if (!directive) {
+      if (t[z - 1] == '\\' || has_slash_slash(t + a, slen)) {
+        cur_open = 0;
+      }
+    }
+  }
+  tmp[w++] = '\n';
+  moonbit_bytes_t res = moonbit_make_bytes_raw(w);
+  memcpy(res, tmp, (size_t)w);
+  return res;
+}
+
+static inline const uint8_t *find_layout_hdr(const uint8_t *p, int32_t len) {
+  static const char hdr[] = "Moonbit_make_regular_object_header(";
+  if (len < 35) return NULL;
+  const uint8_t *cur = p, *last = p + len - 35;
+  while (cur <= last) {
+    // Search for rare 'j' at offset 23 instead of ubiquitous 'M' (in every _M0... symbol).
+    const uint8_t *hit = (const uint8_t *)memchr(cur + 23, 'j', (size_t)(last - cur) + 1);
+    if (!hit) return NULL;
+    const uint8_t *cand = hit - 23;
+    if (cand[0] == 'M' && cand[34] == '(' && memcmp(cand, hdr, 35) == 0) return cand;
+    cur = cand + 1;
+  }
+  return NULL;
+}
+
+// C port of match.mbt's layout_matches on tv[start:start+n].
+// Returns [d1, d2, match_end, ...] relative to start.
+int32_t *mbc_layout_matches(moonbit_bytes_t tv, int32_t start, int32_t n) {
+  csplit_tabs_init();
+  const uint8_t *t = tv + start;
+  static const int32_t wlen = 35;
+  static const char cls[] = "MOONBIT_REGULAR_LAYOUT_CLASS_INDEXED";
+  static const int32_t clslen = 36;
+  int32_t stack_buf[64];
+  int32_t *buf = stack_buf;
+  size_t cap = 64, cnt = 0;
+  int32_t p = 0;
+  while (p < n) {
+    const uint8_t *hit = find_layout_hdr(t + p, n - p);
+    if (!hit) break;
+    int32_t s = (int32_t)(hit - t);
+    int32_t k = mbc_lskip_raw(t, s + wlen, n);
+    if (mbc_starts_at_raw(t, k, n, cls, clslen)) {
+      int32_t k2 = mbc_lskip_raw(t, k + clslen, n);
+      if (k2 < n && t[k2] == ',') {
+        int32_t d1 = mbc_lskip_raw(t, k2 + 1, n);
+        int32_t d2 = d1;
+        while (d2 < n && digit_tab[t[d2]]) d2++;
+        if (d2 > d1) {
+          int32_t k4 = mbc_lskip_raw(t, d2, n);
+          if (k4 < n && t[k4] == ',') {
+            if (cnt + 3 > cap) {
+              size_t ncap = cap * 2;
+              int32_t *nb = (int32_t *)malloc(ncap * sizeof(int32_t));
+              memcpy(nb, buf, cnt * sizeof(int32_t));
+              if (buf != stack_buf) free(buf);
+              buf = nb;
+              cap = ncap;
+            }
+            buf[cnt++] = d1;
+            buf[cnt++] = d2;
+            buf[cnt++] = k4 + 1;
+            p = k4 + 1;
+            continue;
+          }
+        }
+      }
+    }
+    p = s + 1;
+  }
+  int32_t *res = cnt > 0 ? moonbit_make_int32_array_raw((int32_t)cnt) : moonbit_make_int32_array(0, 0);
+  if (cnt > 0) memcpy(res, buf, cnt * sizeof(int32_t));
+  if (buf != stack_buf) free(buf);
+  return res;
+}
+
+static inline int32_t tag_kw_sue(const uint8_t *t, int32_t i, int32_t n) {
+  if (i < 0 || i >= n) return -1;
+  int32_t k = -1;
+  if (t[i] == 's' && mbc_starts_at_raw(t, i, n, "struct", 6)) k = i + 6;
+  else if (t[i] == 'u' && mbc_starts_at_raw(t, i, n, "union", 5)) k = i + 5;
+  else if (t[i] == 'e' && mbc_starts_at_raw(t, i, n, "enum", 4)) k = i + 4;
+  if (k < 0) return -1;
+  int32_t e = mbc_lskip_raw(t, k, n);
+  return e > k ? e : -1;
+}
+
+static inline int32_t tag_kw_su(const uint8_t *t, int32_t i, int32_t n) {
+  if (i < 0 || i >= n) return -1;
+  int32_t k = -1;
+  if (t[i] == 's' && mbc_starts_at_raw(t, i, n, "struct", 6)) k = i + 6;
+  else if (t[i] == 'u' && mbc_starts_at_raw(t, i, n, "union", 5)) k = i + 5;
+  if (k < 0) return -1;
+  int32_t e = mbc_lskip_raw(t, k, n);
+  return e > k ? e : -1;
+}
+
+static inline int star_after_raw(const uint8_t *t, int32_t i, int32_t n) {
+  int32_t k = mbc_lskip_raw(t, i, n);
+  return k < n && t[k] == '*';
+}
+
+// C port of match.mbt's tag_findall on tv[start:start+n]: returns [s, e, ...].
+int32_t *mbc_tag_findall(moonbit_bytes_t tv, int32_t start, int32_t n) {
+  csplit_tabs_init();
+  const uint8_t *t = tv + start;
+  int32_t stack_buf[64];
+  int32_t *buf = stack_buf;
+  size_t cap = 64, cnt = 0;
+  int32_t p = 0;
+  while (p < n) {
+    uint8_t c = t[p];
+    if ((c == 's' || c == 'u' || c == 'e') && mbc_boundary_raw(t, p, n)) {
+      int32_t j = tag_kw_sue(t, p, n);
+      if (j >= 0 && j < n && start_tab[t[j]]) {
+        int32_t e = j;
+        while (e < n && ident_tab[t[e]]) e++;
+        if (cnt + 2 > cap) {
+          size_t ncap = cap * 2;
+          int32_t *nb = (int32_t *)malloc(ncap * sizeof(int32_t));
+          memcpy(nb, buf, cnt * sizeof(int32_t));
+          if (buf != stack_buf) free(buf);
+          buf = nb;
+          cap = ncap;
+        }
+        buf[cnt++] = j;
+        buf[cnt++] = e;
+        p = e;
+        continue;
+      }
+    }
+    p++;
+  }
+  int32_t *res = cnt > 0 ? moonbit_make_int32_array_raw((int32_t)cnt) : moonbit_make_int32_array(0, 0);
+  if (cnt > 0) memcpy(res, buf, cnt * sizeof(int32_t));
+  if (buf != stack_buf) free(buf);
+  return res;
+}
+
+// C port of match.mbt's by_value_all on tv[start:start+n]: returns [s, e, ...].
+int32_t *mbc_by_value_all(moonbit_bytes_t tv, int32_t start, int32_t n) {
+  csplit_tabs_init();
+  const uint8_t *t = tv + start;
+  int32_t stack_buf[64];
+  int32_t *buf = stack_buf;
+  size_t cap = 64, cnt = 0;
+  int32_t p = 0;
+  while (p < n) {
+    uint8_t c = t[p];
+    if ((c == 's' || c == 'u' || c == 'e') && mbc_boundary_raw(t, p, n)) {
+      int32_t j = tag_kw_sue(t, p, n);
+      if (j >= 0 && j < n && start_tab[t[j]]) {
+        int32_t e = j;
+        while (e < n && ident_tab[t[e]]) e++;
+        int32_t l = e;
+        int matched = 0;
+        while (l > j) {
+          if (mbc_boundary_raw(t, l, n) && !star_after_raw(t, l, n)) {
+            if (cnt + 2 > cap) {
+              size_t ncap = cap * 2;
+              int32_t *nb = (int32_t *)malloc(ncap * sizeof(int32_t));
+              memcpy(nb, buf, cnt * sizeof(int32_t));
+              if (buf != stack_buf) free(buf);
+              buf = nb;
+              cap = ncap;
+            }
+            buf[cnt++] = j;
+            buf[cnt++] = l;
+            p = l;
+            matched = 1;
+            break;
+          }
+          l--;
+        }
+        if (matched) continue;
+      }
+    }
+    p++;
+  }
+  int32_t *res = cnt > 0 ? moonbit_make_int32_array_raw((int32_t)cnt) : moonbit_make_int32_array(0, 0);
+  if (cnt > 0) memcpy(res, buf, cnt * sizeof(int32_t));
+  if (buf != stack_buf) free(buf);
+  return res;
+}
+
+static inline int decl_var_follows(const uint8_t *t, int32_t z, int32_t n) {
+  if (z >= n) return 0;
+  uint8_t c = t[z];
+  return c == ';' || c == ',' || c == ')' || c == '=' || c == '[';
+}
+
+static inline int32_t decl_var_at_raw(
+    const uint8_t *t, int32_t p, int32_t n,
+    int32_t *ns, int32_t *ne, int32_t *ts, int32_t *te, int32_t *stars_out) {
+  int32_t j = tag_kw_su(t, p, n);
+  if (j >= 0 && j < n && start_tab[t[j]]) {
+    int32_t e1 = j;
+    while (e1 < n && ident_tab[t[e1]]) e1++;
+    int32_t q = mbc_lskip_raw(t, e1, n);
+    int32_t r = q;
+    while (r < n && t[r] == '*') r++;
+    int32_t stars = r - q;
+    int32_t r2 = mbc_lskip_raw(t, r, n);
+    if (r2 < n && start_tab[t[r2]]) {
+      int32_t e2 = r2;
+      while (e2 < n && ident_tab[t[e2]]) e2++;
+      int32_t z = mbc_lskip_raw(t, e2, n);
+      if (decl_var_follows(t, z, n)) {
+        *ns = r2; *ne = e2; *ts = j; *te = e1; *stars_out = stars;
+        return z;
+      }
+    }
+    int32_t z = mbc_lskip_raw(t, e1, n);
+    if (decl_var_follows(t, z, n)) {
+      int32_t l = e1 - 1;
+      while (l > j && !start_tab[t[l]]) l--;
+      if (l > j) {
+        *ns = l; *ne = e1; *ts = j; *te = l; *stars_out = 0;
+        return z;
+      }
+    }
+  }
+  return -1;
+}
+
+// C port of match.mbt's decl_vars on tv[start:start+n]: returns [ns, ne, ts, te, stars, ...].
+int32_t *mbc_decl_vars(moonbit_bytes_t tv, int32_t start, int32_t n) {
+  csplit_tabs_init();
+  const uint8_t *t = tv + start;
+  int32_t stack_buf[64];
+  int32_t *buf = stack_buf;
+  size_t cap = 64, cnt = 0;
+  int32_t p = 0;
+  while (p < n) {
+    uint8_t c = t[p];
+    if ((c == 's' || c == 'u') && mbc_boundary_raw(t, p, n)) {
+      int32_t ns, ne, ts, te, st;
+      int32_t r = decl_var_at_raw(t, p, n, &ns, &ne, &ts, &te, &st);
+      if (r >= 0) {
+        if (cnt + 5 > cap) {
+          size_t ncap = cap * 2;
+          int32_t *nb = (int32_t *)malloc(ncap * sizeof(int32_t));
+          memcpy(nb, buf, cnt * sizeof(int32_t));
+          if (buf != stack_buf) free(buf);
+          buf = nb;
+          cap = ncap;
+        }
+        buf[cnt++] = ns;
+        buf[cnt++] = ne;
+        buf[cnt++] = ts;
+        buf[cnt++] = te;
+        buf[cnt++] = st;
+        p = r;
+        continue;
+      }
+    }
+    p++;
+  }
+  int32_t *res = cnt > 0 ? moonbit_make_int32_array_raw((int32_t)cnt) : moonbit_make_int32_array(0, 0);
+  if (cnt > 0) memcpy(res, buf, cnt * sizeof(int32_t));
+  if (buf != stack_buf) free(buf);
+  return res;
+}
+
+// ---- Reusable stamp-cleared C byte-string hash set for rename & defined_needed ----
+
+typedef struct {
+  uint32_t *slot_stamp;
+  int32_t *slot_val; // index into keys
+  int32_t slot_cap;  // power of 2
+  uint32_t stamp;
+
+  int32_t *hashes;
+  int32_t *key_off;
+  int32_t *key_len;
+  int32_t count;
+  int32_t key_cap;
+
+  uint8_t *bytes;
+  size_t bytes_len;
+  size_t bytes_cap;
+} MbcStrSet;
+
+static void strset_reset(MbcStrSet *s, int32_t min_slots) {
+  if (s->slot_cap < min_slots) {
+    int32_t sc = s->slot_cap ? s->slot_cap : 64;
+    while (sc < min_slots) sc *= 2;
+    free(s->slot_stamp);
+    free(s->slot_val);
+    s->slot_stamp = (uint32_t *)calloc((size_t)sc, sizeof(uint32_t));
+    s->slot_val = (int32_t *)malloc((size_t)sc * sizeof(int32_t));
+    s->slot_cap = sc;
+    s->stamp = 1;
+  } else {
+    s->stamp++;
+    if (s->stamp == 0) {
+      memset(s->slot_stamp, 0, (size_t)s->slot_cap * sizeof(uint32_t));
+      s->stamp = 1;
+    }
+  }
+  if (s->key_cap == 0) {
+    s->key_cap = 64;
+    s->hashes = (int32_t *)malloc((size_t)s->key_cap * sizeof(int32_t));
+    s->key_off = (int32_t *)malloc((size_t)s->key_cap * sizeof(int32_t));
+    s->key_len = (int32_t *)malloc((size_t)s->key_cap * sizeof(int32_t));
+  }
+  if (s->bytes_cap == 0) {
+    s->bytes_cap = 1024;
+    s->bytes = (uint8_t *)malloc(s->bytes_cap);
+  }
+  s->count = 0;
+  s->bytes_len = 0;
+}
+
+static void strset_grow_slots(MbcStrSet *s) {
+  int32_t ncap = s->slot_cap * 2;
+  uint32_t *nst = (uint32_t *)calloc((size_t)ncap, sizeof(uint32_t));
+  int32_t *nval = (int32_t *)malloc((size_t)ncap * sizeof(int32_t));
+  uint32_t st = 1;
+  int32_t mask = ncap - 1;
+  for (int32_t idx = 0; idx < s->count; idx++) {
+    int32_t i = s->hashes[idx] & mask;
+    while (nst[i] == st) i = (i + 1) & mask;
+    nst[i] = st;
+    nval[i] = idx;
+  }
+  free(s->slot_stamp);
+  free(s->slot_val);
+  s->slot_stamp = nst;
+  s->slot_val = nval;
+  s->slot_cap = ncap;
+  s->stamp = st;
+}
+
+// Returns existing index >= 0, or inserts and returns new index (if added_out != NULL, sets *added_out).
+static inline int32_t strset_intern(MbcStrSet *s, const uint8_t *p, int32_t len, int32_t h, int *added_out) {
+  int32_t mask = s->slot_cap - 1;
+  uint32_t st = s->stamp;
+  int32_t i = h & mask;
+  for (;;) {
+    if (s->slot_stamp[i] != st) break;
+    int32_t idx = s->slot_val[i];
+    if (s->hashes[idx] == h && s->key_len[idx] == len &&
+        (len == 0 || memcmp(s->bytes + s->key_off[idx], p, (size_t)len) == 0)) {
+      if (added_out) *added_out = 0;
+      return idx;
+    }
+    i = (i + 1) & mask;
+  }
+  if ((s->count + 1) * 2 > s->slot_cap) {
+    strset_grow_slots(s);
+    mask = s->slot_cap - 1;
+    st = s->stamp;
+    i = h & mask;
+    while (s->slot_stamp[i] == st) i = (i + 1) & mask;
+  }
+  if (s->count >= s->key_cap) {
+    s->key_cap *= 2;
+    s->hashes = (int32_t *)realloc(s->hashes, (size_t)s->key_cap * sizeof(int32_t));
+    s->key_off = (int32_t *)realloc(s->key_off, (size_t)s->key_cap * sizeof(int32_t));
+    s->key_len = (int32_t *)realloc(s->key_len, (size_t)s->key_cap * sizeof(int32_t));
+  }
+  if (s->bytes_len + (size_t)len > s->bytes_cap) {
+    size_t nc = s->bytes_cap * 2;
+    while (nc < s->bytes_len + (size_t)len) nc *= 2;
+    s->bytes = (uint8_t *)realloc(s->bytes, nc);
+    s->bytes_cap = nc;
+  }
+  int32_t idx = s->count++;
+  int32_t off = (int32_t)s->bytes_len;
+  if (len > 0) memcpy(s->bytes + off, p, (size_t)len);
+  s->bytes_len += (size_t)len;
+  s->hashes[idx] = h;
+  s->key_off[idx] = off;
+  s->key_len[idx] = len;
+  s->slot_stamp[i] = st;
+  s->slot_val[i] = idx;
+  if (added_out) *added_out = 1;
+  return idx;
+}
+
+// Pack MbcStrSet as sequential [uint32_t le len, uint32_t le hash, uint8_t bytes[len]] records.
+static moonbit_bytes_t strset_pack(const MbcStrSet *s) {
+  size_t total = (size_t)s->count * 8 + s->bytes_len;
+  if (total == 0) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes_raw((int32_t)total);
+  uint8_t *w = out;
+  for (int32_t i = 0; i < s->count; i++) {
+    uint32_t len = (uint32_t)s->key_len[i];
+    uint32_t h = (uint32_t)s->hashes[i];
+    w[0] = (uint8_t)(len & 0xffu);
+    w[1] = (uint8_t)((len >> 8) & 0xffu);
+    w[2] = (uint8_t)((len >> 16) & 0xffu);
+    w[3] = (uint8_t)((len >> 24) & 0xffu);
+    w[4] = (uint8_t)(h & 0xffu);
+    w[5] = (uint8_t)((h >> 8) & 0xffu);
+    w[6] = (uint8_t)((h >> 16) & 0xffu);
+    w[7] = (uint8_t)((h >> 24) & 0xffu);
+    w += 8;
+    if (len > 0) { memcpy(w, s->bytes + s->key_off[i], (size_t)len); w += len; }
+  }
+  return out;
+}
+
+// Exact C port of scan.mbt's is_local.
+static inline int is_local_raw(const uint8_t *t, int32_t n) {
+  if (n <= 0) return 0;
+  for (int32_t i = 0; i < n; i++) {
+    if (!ident_tab[t[i]]) return 0;
+  }
+  if (n >= 5 && memcmp(t, "_M0L", 4) == 0 && digit_tab[t[n - 1]]) return 1;
+  if ((n >= 7 && (memcmp(t, "moonbit", 7) == 0 || memcmp(t, "Moonbit", 7) == 0 || memcmp(t, "MOONBIT", 7) == 0)) ||
+      (n >= 3 && memcmp(t, "_M0", 3) == 0)) {
+    return 0;
+  }
+  if (!(start_tab[t[0]] && t[0] != '$')) return 0;
+  int32_t k = n;
+  while (k > 0 && digit_tab[t[k - 1]]) k--;
+  return k < n && k - 1 >= 1 && t[k - 1] == '_';
+}
+
+static inline int32_t skip_comment_lit_raw(const uint8_t *t, int32_t p, int32_t n) {
+  uint8_t c = t[p];
+  if (c == '/' && p + 1 < n) {
+    if (t[p + 1] == '/') return eol_of(t, p, n);
+    if (t[p + 1] == '*') {
+      const uint8_t *e = mbc_memmem_raw(t + p + 2, (size_t)(n - (p + 2)), (const uint8_t *)"*/", 2);
+      return e ? (int32_t)(e - t) + 2 : -1;
+    }
+    return -1;
+  }
+  if (c == '"' || c == '\'') return lit_end(t, p, n);
+  return -1;
+}
+
+static MbcStrSet g_used = {0};
+static MbcStrSet g_locals = {0};
+static MbcStrSet g_file_ids = {0};
+static uint8_t *g_ren_buf = NULL;
+static size_t g_ren_cap = 0;
+
+static inline void ren_buf_append(size_t *len, const uint8_t *p, size_t n) {
+  if (n == 0) return;
+  if (*len + n > g_ren_cap) {
+    size_t nc = g_ren_cap ? g_ren_cap * 2 : 4096;
+    while (nc < *len + n) nc *= 2;
+    g_ren_buf = (uint8_t *)realloc(g_ren_buf, nc);
+    g_ren_cap = nc;
+  }
+  memcpy(g_ren_buf + *len, p, n);
+  *len += n;
+}
+
+void mbc_used_begin(void) {
+  csplit_tabs_init();
+  strset_reset(&g_used, 256);
+}
+
+moonbit_bytes_t mbc_used_finish(void) {
+  return strset_pack(&g_used);
+}
+
+void mbc_file_ids_begin(void) {
+  csplit_tabs_init();
+  strset_reset(&g_file_ids, 524288);
+}
+
+void mbc_file_ids_add_bytes(moonbit_bytes_t b, int32_t off, int32_t len, int32_t h) {
+  strset_intern(&g_file_ids, b + off, len, h, NULL);
+}
+
+moonbit_bytes_t mbc_file_ids_finish(void) {
+  return strset_pack(&g_file_ids);
+}
+
+// Fast C port of scan.mbt's rename(t, names, local_ok?, plain?, used?).
+// mode flags: bit 0 = accumulate into g_used (0 = reset g_used per call), bit 1 = also add used to g_file_ids.
+// If plain_slots is empty, runs scan(); else runs scan_body() with plain.
+// If ok_slots is non-empty, enables local_ok local renaming.
+moonbit_bytes_t mbc_rename_text(
+    moonbit_bytes_t tv, int32_t start, int32_t n,
+    int32_t *n_slots, int32_t *n_hashes, int32_t *n_key_at, uint8_t *n_bytes,
+    int32_t *n_vals, moonbit_bytes_t n_text, int32_t *n_out_at, int32_t *n_out_hash,
+    int32_t *ok_slots, int32_t *ok_hashes, int32_t *ok_key_at, uint8_t *ok_bytes,
+    int32_t *pl_slots, int32_t *pl_hashes, int32_t *pl_key_at, uint8_t *pl_bytes,
+    int32_t mode) {
+  csplit_tabs_init();
+  int32_t n_slen = Moonbit_array_length(n_slots);
+  int32_t ok_slen = Moonbit_array_length(ok_slots);
+  int32_t pl_slen = Moonbit_array_length(pl_slots);
+  int accum_used = (mode & 1) != 0;
+  int add_file_ids = (mode & 2) != 0;
+  if (!accum_used) strset_reset(&g_used, 64);
+  if (ok_slen > 0) strset_reset(&g_locals, 64);
+
+  const uint8_t *t = tv + start;
+  size_t out_len = 0;
+  int32_t last = 0;
+  int32_t p = 0;
+
+  while (p < n) {
+    uint8_t c = t[p];
+    if (c == '/' || c == '"' || c == '\'') {
+      int32_t e = skip_comment_lit_raw(t, p, n);
+      p = e >= 0 ? e : p + 1;
+      continue;
+    }
+    int32_t s = p, e = p, h = 0;
+    if (pl_slen == 0) {
+      if (start_tab[c]) {
+        uint32_t u = 0x811c9dc5u;
+        while (e < n && ident_tab[t[e]]) {
+          u = (u ^ t[e]) * 0x01000193u;
+          e++;
+        }
+        int32_t hi = (int32_t)u;
+        h = hi ^ (hi >> 15);
+        p = e;
+      } else if (digit_tab[c]) {
+        e = p + 1;
+        while (e < n && (ident_tab[t[e]] || t[e] == '.') && t[e] != '$') e++;
+        p = e;
+        continue;
+      } else {
+        p++;
+        continue;
+      }
+    } else {
+      if (ident_tab[c]) {
+        uint32_t u = 0x811c9dc5u;
+        while (e < n && ident_tab[t[e]]) {
+          u = (u ^ t[e]) * 0x01000193u;
+          e++;
+        }
+        if (s > 0 && ident_tab[t[s - 1]]) {
+          p = e;
+          continue;
+        }
+        int32_t hi = (int32_t)u;
+        h = hi ^ (hi >> 15);
+        p = e;
+        if (!(c == '_' || (start_tab[c] && e - s >= 2 && digit_tab[t[e - 1]]))) {
+          if (btab_find_raw(pl_slots, pl_slen, pl_hashes, pl_key_at, pl_bytes, t + s, e - s, h) < 0) {
+            continue;
+          }
+        }
+      } else {
+        p++;
+        continue;
+      }
+    }
+
+    int32_t tok_len = e - s;
+    int32_t at = n_slen > 0 ? btab_find_raw(n_slots, n_slen, n_hashes, n_key_at, n_bytes, t + s, tok_len, h) : -1;
+    if (at >= 0) {
+      int32_t vi = n_vals[at];
+      int32_t oa = n_out_at[vi];
+      int32_t olen = n_out_at[vi + 1] - oa;
+      int32_t oh = n_out_hash[vi];
+      ren_buf_append(&out_len, t + last, (size_t)(s - last));
+      ren_buf_append(&out_len, n_text + oa, (size_t)olen);
+      last = e;
+      strset_intern(&g_used, n_text + oa, olen, oh, NULL);
+      if (add_file_ids) strset_intern(&g_file_ids, n_text + oa, olen, oh, NULL);
+      continue;
+    }
+    if (ok_slen > 0 &&
+        is_local_raw(t + s, tok_len) &&
+        btab_find_raw(ok_slots, ok_slen, ok_hashes, ok_key_at, ok_bytes, t + s, tok_len, h) < 0) {
+      int32_t i = s - 1;
+      while (i >= 0 && (t[i] == ' ' || t[i] == '\t')) i--;
+      if (!(i >= 0 && (t[i] == '.' || (t[i] == '>' && i > 0 && t[i - 1] == '-')))) {
+        int32_t li = strset_intern(&g_locals, t + s, tok_len, h, NULL);
+        const uint8_t *lptr;
+        int32_t llen, lh;
+        char lbuf[24];
+        if (li < 4096) {
+          lptr = (const uint8_t *)ml_strs[li];
+          llen = ml_lens[li];
+          lh = ml_hashes[li];
+        } else {
+          llen = (int32_t)snprintf(lbuf, sizeof lbuf, "_Ml%d", (int)li);
+          lptr = (const uint8_t *)lbuf;
+          lh = mbc_hash_raw(lptr, llen);
+        }
+        ren_buf_append(&out_len, t + last, (size_t)(s - last));
+        ren_buf_append(&out_len, lptr, (size_t)llen);
+        last = e;
+        strset_intern(&g_used, lptr, llen, lh, NULL);
+        if (add_file_ids) strset_intern(&g_file_ids, lptr, llen, lh, NULL);
+        continue;
+      }
+    }
+    strset_intern(&g_used, t + s, tok_len, h, NULL);
+    if (add_file_ids) strset_intern(&g_file_ids, t + s, tok_len, h, NULL);
+  }
+
+  if (last == 0) {
+    // Nothing was renamed: single copy directly into result.
+    moonbit_bytes_t res = n > 0 ? moonbit_make_bytes_raw(n) : moonbit_make_bytes(0, 0);
+    if (n > 0) memcpy(res, t, (size_t)n);
+    return res;
+  }
+  ren_buf_append(&out_len, t + last, (size_t)(n - last));
+  moonbit_bytes_t res = out_len > 0 ? moonbit_make_bytes_raw((int32_t)out_len) : moonbit_make_bytes(0, 0);
+  if (out_len > 0) memcpy(res, g_ren_buf, out_len);
+  return res;
+}
+
+// Map packed [len, hash, bytes...] records through syms BTab (optionally excluding one name) -> FixedArray[Int] sym_ids.
+int32_t *mbc_ids_of_packed(
+    moonbit_bytes_t packed, int32_t off, int32_t plen,
+    moonbit_bytes_t excl, int32_t excl_off, int32_t excl_len,
+    int32_t *s_slots, int32_t *s_hashes, int32_t *s_key_at, uint8_t *s_bytes, int32_t *s_vals) {
+  int32_t slen = Moonbit_array_length(s_slots);
+  int32_t stack_buf[64];
+  int32_t *buf = stack_buf;
+  size_t cap = 64, cnt = 0;
+  const uint8_t *cur = packed + off;
+  const uint8_t *end = cur + plen;
+  const uint8_t *ex = excl + excl_off;
+  while (cur + 8 <= end) {
+    int32_t len = (int32_t)((uint32_t)cur[0] | ((uint32_t)cur[1] << 8) | ((uint32_t)cur[2] << 16) | ((uint32_t)cur[3] << 24));
+    int32_t h = (int32_t)((uint32_t)cur[4] | ((uint32_t)cur[5] << 8) | ((uint32_t)cur[6] << 16) | ((uint32_t)cur[7] << 24));
+    cur += 8;
+    if (len < 0 || cur + len > end) break;
+    if (slen > 0 && !(excl_len > 0 && len == excl_len && memcmp(cur, ex, (size_t)len) == 0)) {
+      int32_t at = btab_find_raw(s_slots, slen, s_hashes, s_key_at, s_bytes, cur, len, h);
+      if (at >= 0) {
+        if (cnt >= cap) {
+          size_t nc = cap * 2;
+          int32_t *nb = (int32_t *)malloc(nc * sizeof(int32_t));
+          memcpy(nb, buf, cnt * sizeof(int32_t));
+          if (buf != stack_buf) free(buf);
+          buf = nb;
+          cap = nc;
+        }
+        buf[cnt++] = s_vals[at];
+      }
+    }
+    cur += len;
+  }
+  int32_t *res = cnt > 0 ? moonbit_make_int32_array_raw((int32_t)cnt) : moonbit_make_int32_array(0, 0);
+  if (cnt > 0) memcpy(res, buf, cnt * sizeof(int32_t));
+  if (buf != stack_buf) free(buf);
+  return res;
+}
+
+// Scan blanked moonbit_init statement for is_local identifiers: returns [s, e, ...] relative to start.
+int32_t *mbc_scan_locals(moonbit_bytes_t tv, int32_t start, int32_t n) {
+  csplit_tabs_init();
+  const uint8_t *t = tv + start;
+  int32_t stack_buf[64];
+  int32_t *buf = stack_buf;
+  size_t cap = 64, cnt = 0;
+  int32_t p = 0;
+  while (p < n) {
+    uint8_t c = t[p];
+    if (c == '/' || c == '"' || c == '\'') {
+      int32_t e = skip_comment_lit_raw(t, p, n);
+      p = e >= 0 ? e : p + 1;
+    } else if (start_tab[c]) {
+      int32_t e = p;
+      while (e < n && ident_tab[t[e]]) e++;
+      if (is_local_raw(t + p, e - p)) {
+        if (cnt + 2 > cap) {
+          size_t nc = cap * 2;
+          int32_t *nb = (int32_t *)malloc(nc * sizeof(int32_t));
+          memcpy(nb, buf, cnt * sizeof(int32_t));
+          if (buf != stack_buf) free(buf);
+          buf = nb;
+          cap = nc;
+        }
+        buf[cnt++] = p;
+        buf[cnt++] = e;
+      }
+      p = e;
+    } else if (digit_tab[c]) {
+      int32_t e = p + 1;
+      while (e < n && (ident_tab[t[e]] || t[e] == '.') && t[e] != '$') e++;
+      p = e;
+    } else {
+      p++;
+    }
+  }
+  int32_t *res = cnt > 0 ? moonbit_make_int32_array_raw((int32_t)cnt) : moonbit_make_int32_array(0, 0);
+  if (cnt > 0) memcpy(res, buf, cnt * sizeof(int32_t));
+  if (buf != stack_buf) free(buf);
+  return res;
+}
+
+// ---- Fast C defined_needed (init.mbt:221-312) ----
+
+typedef struct {
+  int32_t type_off;
+  int32_t type_len;
+  int32_t ptrs;
+} MbcLocalVar;
+
+static MbcStrSet g_dn_need = {0};
+static MbcStrSet g_dn_lvars = {0};
+static MbcLocalVar *g_dn_lvals = NULL;
+static int32_t g_dn_lvals_cap = 0;
+static uint8_t *g_dn_b = NULL;
+static size_t g_dn_b_cap = 0;
+static uint8_t *g_dn_rest = NULL;
+static size_t g_dn_rest_cap = 0;
+static int32_t *g_dn_steps = NULL;
+static size_t g_dn_steps_cap = 0;
+
+static void dn_ensure_buf(uint8_t **buf, size_t *cap, size_t need) {
+  if (need <= *cap) return;
+  size_t nc = *cap ? *cap * 2 : 4096;
+  while (nc < need) nc *= 2;
+  *buf = (uint8_t *)realloc(*buf, nc);
+  *cap = nc;
+}
+
+static inline void dn_set_local(const uint8_t *name, int32_t nlen, int32_t toff, int32_t tlen, int32_t ptrs) {
+  int32_t h = mbc_hash_raw(name, nlen);
+  int32_t idx = strset_intern(&g_dn_lvars, name, nlen, h, NULL);
+  if (idx >= g_dn_lvals_cap) {
+    int32_t nc = g_dn_lvals_cap ? g_dn_lvals_cap * 2 : 64;
+    while (nc <= idx) nc *= 2;
+    g_dn_lvals = (MbcLocalVar *)realloc(g_dn_lvals, (size_t)nc * sizeof(MbcLocalVar));
+    g_dn_lvals_cap = nc;
+  }
+  g_dn_lvals[idx].type_off = toff;
+  g_dn_lvals[idx].type_len = tlen;
+  g_dn_lvals[idx].ptrs = ptrs;
+}
+
+static inline int32_t dn_find_local(const uint8_t *name, int32_t nlen, int32_t h) {
+  int32_t mask = g_dn_lvars.slot_cap - 1;
+  uint32_t st = g_dn_lvars.stamp;
+  int32_t i = h & mask;
+  for (;;) {
+    if (g_dn_lvars.slot_stamp[i] != st) return -1;
+    int32_t idx = g_dn_lvars.slot_val[i];
+    if (g_dn_lvars.hashes[idx] == h && g_dn_lvars.key_len[idx] == nlen &&
+        (nlen == 0 || memcmp(g_dn_lvars.bytes + g_dn_lvars.key_off[idx], name, (size_t)nlen) == 0)) {
+      return idx;
+    }
+    i = (i + 1) & mask;
+  }
+}
+
+void mbc_dn_begin(void) {
+  csplit_tabs_init();
+  strset_reset(&g_dn_need, 128);
+}
+
+moonbit_bytes_t mbc_dn_finish(void) {
+  return strset_pack(&g_dn_need);
+}
+
+static inline const uint8_t *find_obj_hdr(const uint8_t *p, int32_t len) {
+  static const char hdr[] = "Moonbit_object_header";
+  if (len < 21) return NULL;
+  const uint8_t *cur = p, *last = p + len - 21;
+  while (cur <= last) {
+    // Search for rare 'j' at offset 10 instead of ubiquitous 'M'.
+    const uint8_t *hit = (const uint8_t *)memchr(cur + 10, 'j', (size_t)(last - cur) + 1);
+    if (!hit) return NULL;
+    const uint8_t *cand = hit - 10;
+    if (cand[0] == 'M' && cand[20] == 'r' && memcmp(cand, hdr, 21) == 0) return cand;
+    cur = cand + 1;
+  }
+  return NULL;
+}
+
+static inline void blank_fast_raw(const uint8_t *t, int32_t n, uint8_t *out) {
+  int32_t last = 0, p = 0;
+  if (n > 0) {
+    int32_t me = blank_end(t, 0, n);
+    if (me >= 0) {
+      int32_t a = 0, z = me;
+      uint8_t c = t[0];
+      if (c == '"' || c == '\'') {
+        out[0] = c;
+        out[me - 1] = t[me - 1];
+        a = 1;
+        z = me - 1;
+      }
+      for (int32_t k = a; k < z; k++) out[k] = t[k] == '\n' ? '\n' : ' ';
+      last = me;
+      p = me;
+    } else {
+      p = 1;
+    }
+  }
+  while (p < n) {
+    while (p + 4 <= n && (blank_trig[t[p]] | blank_trig[t[p + 1]] | blank_trig[t[p + 2]] | blank_trig[t[p + 3]]) == 0) {
+      p += 4;
+    }
+    if (p >= n) break;
+    uint8_t c = t[p];
+    if (!blank_trig[c]) { p++; continue; }
+    if (c == '\n') {
+      p++;
+      if (p < n) {
+        int32_t me = blank_end(t, p, n);
+        if (me >= 0) {
+          memcpy(out + last, t + last, (size_t)(p - last));
+          int32_t a = p, z = me;
+          uint8_t c2 = t[p];
+          if (c2 == '"' || c2 == '\'') {
+            out[p] = c2;
+            out[me - 1] = t[me - 1];
+            a = p + 1;
+            z = me - 1;
+          }
+          for (int32_t k = a; k < z; k++) out[k] = t[k] == '\n' ? '\n' : ' ';
+          last = me;
+          p = me;
+        }
+      }
+      continue;
+    }
+    int32_t me = blank_end(t, p, n);
+    if (me < 0) { p++; continue; }
+    memcpy(out + last, t + last, (size_t)(p - last));
+    int32_t a = p, z = me;
+    if (c == '"' || c == '\'') {
+      out[p] = c;
+      out[me - 1] = t[me - 1];
+      a = p + 1;
+      z = me - 1;
+    }
+    for (int32_t k = a; k < z; k++) out[k] = t[k] == '\n' ? '\n' : ' ';
+    last = me;
+    p = me;
+  }
+  memcpy(out + last, t + last, (size_t)(n - last));
+}
+
+// Process one function text tv[start:start+n] for defined_needed.
+// Returns 1 if ok, 0 if member_after_bracket triggers None.
+int32_t mbc_dn_func(
+    moonbit_bytes_t tv, int32_t start, int32_t n,
+    // type_pool: BTab of struct/type names
+    int32_t *tp_slots, int32_t *tp_hashes, int32_t *tp_key_at, uint8_t *tp_bytes,
+    // globals: BTab mapping global var name -> (g_tid[idx], g_ptrs[idx])
+    int32_t *g_slots, int32_t *g_hashes, int32_t *g_key_at, uint8_t *g_bytes,
+    int32_t *g_tid, int32_t *g_ptrs,
+    // fields CSR indexed by tid: f_at[tid]..f_at[tid+1]
+    int32_t *f_at, int32_t *f_hash, int32_t *f_noff, int32_t *f_nlen, uint8_t *f_nbytes,
+    int32_t *f_tid, int32_t *f_ptrs) {
+  csplit_tabs_init();
+  if (n <= 0) return 1;
+  dn_ensure_buf(&g_dn_b, &g_dn_b_cap, (size_t)n + 1);
+  // 1. blank(t) into g_dn_b
+  blank_fast_raw(tv + start, n, g_dn_b);
+  // 2. drop_header_of in-place on g_dn_b
+  int32_t blen = n;
+  {
+    static const int32_t wlen = 21;
+    uint8_t *b = g_dn_b;
+    const uint8_t *first_hit = find_obj_hdr(b, blen);
+    if (first_hit) {
+      int32_t wpos = 0, last = 0, p = (int32_t)(first_hit - b);
+      for (;;) {
+        const uint8_t *hit = find_obj_hdr(b + p, blen - p);
+        if (!hit) break;
+        int32_t s = (int32_t)(hit - b);
+        int32_t k = mbc_lskip_raw(b, s + wlen, blen);
+        int32_t end = -1;
+        if (k < blen && b[k] == '(') {
+          int32_t q = k + 1;
+          while (q < blen && b[q] != '(' && b[q] != ')') q++;
+          if (q < blen && b[q] == ')') {
+            int32_t r = mbc_lskip_raw(b, q + 1, blen);
+            if (mbc_starts_at_raw(b, r, blen, "->", 2)) end = r + 2;
+          }
+        }
+        if (end < 0) { p = s + 1; continue; }
+        if (wpos != last) memmove(b + wpos, b + last, (size_t)(s - last));
+        wpos += s - last;
+        last = end;
+        p = end;
+      }
+      if (last > 0) {
+        memmove(b + wpos, b + last, (size_t)(blen - last));
+        blen = wpos + (blen - last);
+      }
+    }
+  }
+
+  const uint8_t *b = g_dn_b;
+  // 3. cast_accesses(b) -> add casts to g_dn_need, build rest (only copying if a cast matched)
+  const uint8_t *rest = b;
+  int32_t rlen = blen;
+  {
+    int32_t rpos = 0, last = 0, p = 0;
+    int any_cast = 0;
+    while (p < blen) {
+      const uint8_t *lp = (const uint8_t *)memchr(b + p, '(', (size_t)(blen - p));
+      if (!lp) break;
+      int32_t s = (int32_t)(lp - b);
+      int32_t k = mbc_lskip_raw(b, s + 1, blen);
+      if (k < blen && b[k] == '(') {
+        k = mbc_lskip_raw(b, k + 1, blen);
+        int32_t j = tag_kw_su(b, k, blen);
+        if (j >= 0 && j < blen && start_tab[b[j]]) {
+          int32_t e = j;
+          while (e < blen && ident_tab[b[e]]) e++;
+          k = mbc_lskip_raw(b, e, blen);
+          if (k < blen && b[k] == '*') {
+            k = mbc_lskip_raw(b, k + 1, blen);
+            if (k < blen && b[k] == ')') {
+              k = mbc_lskip_raw(b, k + 1, blen);
+              if (k < blen && start_tab[b[k]]) {
+                int32_t e2 = k;
+                while (e2 < blen && ident_tab[b[e2]]) e2++;
+                k = mbc_lskip_raw(b, e2, blen);
+                if (k < blen && b[k] == ')') {
+                  k = mbc_lskip_raw(b, k + 1, blen);
+                  if (mbc_starts_at_raw(b, k, blen, "->", 2)) {
+                    int32_t end = k + 2;
+                    int32_t h = mbc_hash_raw(b + j, e - j);
+                    strset_intern(&g_dn_need, b + j, e - j, h, NULL);
+                    if (!any_cast) {
+                      dn_ensure_buf(&g_dn_rest, &g_dn_rest_cap, (size_t)blen + 1);
+                      any_cast = 1;
+                    }
+                    memcpy(g_dn_rest + rpos, b + last, (size_t)(s - last));
+                    rpos += s - last;
+                    last = end;
+                    p = end;
+                    continue;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      p = s + 1;
+    }
+    if (any_cast) {
+      memcpy(g_dn_rest + rpos, b + last, (size_t)(blen - last));
+      rpos += blen - last;
+      rest = g_dn_rest;
+      rlen = rpos;
+    }
+  }
+
+  // 4. member_after_bracket(rest)
+  {
+    int32_t p = 0;
+    while (p < rlen) {
+      while (p + 4 <= rlen && (brack_trig[rest[p]] | brack_trig[rest[p + 1]] | brack_trig[rest[p + 2]] | brack_trig[rest[p + 3]]) == 0) {
+        p += 4;
+      }
+      if (p >= rlen) break;
+      if (brack_trig[rest[p]]) {
+        int32_t k = mbc_lskip_raw(rest, p + 1, rlen);
+        if (k < rlen && (rest[k] == '.' || (rest[k] == '-' && k + 1 < rlen && rest[k + 1] == '>'))) {
+          return 0;
+        }
+      }
+      p++;
+    }
+  }
+
+  // 5. struct_mentions(b, sizes, by_value, vars)
+  strset_reset(&g_dn_lvars, 64);
+  {
+    int32_t ps = 0, pb = 0, pd = 0, q = 0;
+    while (q < blen) {
+      uint8_t c = b[q];
+      if (!word_tab[c]) { q++; continue; }
+      if (c == 's' || c == 'u' || c == 'e') {
+        if (c == 's' && q >= ps && mbc_starts_at_raw(b, q, blen, "sizeof", 6)) {
+          int32_t r = -1;
+          int32_t k = mbc_lskip_raw(b, q + 6, blen);
+          if (k < blen && b[k] == '(') {
+            int32_t j = tag_kw_su(b, mbc_lskip_raw(b, k + 1, blen), blen);
+            if (j >= 0 && j < blen && start_tab[b[j]]) {
+              int32_t e = j;
+              while (e < blen && ident_tab[b[e]]) e++;
+              int32_t rr = mbc_lskip_raw(b, e, blen);
+              if (rr < blen && b[rr] == ')') {
+                strset_intern(&g_dn_need, b + j, e - j, mbc_hash_raw(b + j, e - j), NULL);
+                r = rr + 1;
+              }
+            }
+          }
+          ps = r >= 0 ? r : q + 1;
+        }
+        if (q >= pb) {
+          int32_t r = -1;
+          int32_t j = tag_kw_sue(b, q, blen);
+          if (j >= 0 && j < blen && start_tab[b[j]]) {
+            int32_t e = j;
+            while (e < blen && ident_tab[b[e]]) e++;
+            int32_t l = e;
+            while (l > j) {
+              if (mbc_boundary_raw(b, l, blen) && !star_after_raw(b, l, blen)) {
+                int32_t nlen = l - j;
+                if (!(nlen >= 4 && memcmp(b + j, "enum", 4) == 0 && mbc_boundary_raw(b + j, 4, nlen))) {
+                  strset_intern(&g_dn_need, b + j, nlen, mbc_hash_raw(b + j, nlen), NULL);
+                }
+                r = l;
+                break;
+              }
+              l--;
+            }
+          }
+          pb = r >= 0 ? r : q + 1;
+        }
+        if (c != 'e' && q >= pd) {
+          int32_t ns, ne, ts, te, st;
+          int32_t r = decl_var_at_raw(b, q, blen, &ns, &ne, &ts, &te, &st);
+          if (r >= 0) {
+            dn_set_local(b + ns, ne - ns, ts, te - ts, st);
+          }
+          pd = r >= 0 ? r : q + 1;
+        }
+      }
+      q++;
+      while (q < blen && word_tab[b[q]]) q++;
+    }
+  }
+
+  // 6. member_uses(b, var_f, acc_f)
+  int32_t tp_slen = Moonbit_array_length(tp_slots);
+  int32_t g_slen = Moonbit_array_length(g_slots);
+  int32_t fat_len = Moonbit_array_length(f_at);
+  if (g_dn_lvars.count == 0 && g_slen == 0) return 1;
+  int32_t pv = 0, pa = 0, q = 0;
+  while (q < blen) {
+    uint8_t c = b[q];
+    if (!ident_tab[c]) { q++; continue; }
+    int32_t e = q;
+    while (e < blen && ident_tab[b[e]]) e++;
+    if (start_tab[c]) {
+      // Fast reject: if b[e] is not whitespace, '-', '.', or '[', neither var_use nor access can match!
+      if (e >= blen || !mem_follow_tab[b[e]]) {
+        q = e;
+        continue;
+      }
+      int32_t k0 = mbc_lskip_raw(b, e, blen);
+      int32_t op0 = -1, r0 = -1;
+      if (k0 < blen) {
+        uint8_t kc = b[k0];
+        if (kc == '-' && k0 + 1 < blen && b[k0 + 1] == '>') { op0 = 0; r0 = k0 + 2; }
+        else if (kc == '[') { op0 = 1; r0 = k0 + 1; }
+        else if (kc == '.') { op0 = 2; r0 = k0 + 1; }
+      }
+      if (op0 < 0) {
+        q = e;
+        continue;
+      }
+      int32_t h_cached = 0, has_h = 0;
+      if (q >= pv) {
+        h_cached = mbc_hash_raw(b + q, e - q);
+        has_h = 1;
+        int32_t li = dn_find_local(b + q, e - q, h_cached);
+        if (li >= 0) {
+          MbcLocalVar lv = g_dn_lvals[li];
+          if (lv.ptrs == 0 || (lv.ptrs == 1 && op0 != 2)) {
+            strset_intern(&g_dn_need, b + lv.type_off, lv.type_len,
+                          mbc_hash_raw(b + lv.type_off, lv.type_len), NULL);
+          }
+        } else if (g_slen > 0) {
+          int32_t gi = btab_find_raw(g_slots, g_slen, g_hashes, g_key_at, g_bytes, b + q, e - q, h_cached);
+          if (gi >= 0) {
+            int32_t ptrs = g_ptrs[gi];
+            if (ptrs == 0 || (ptrs == 1 && op0 != 2)) {
+              int32_t tid = g_tid[gi];
+              int32_t ts = tp_key_at[tid], tlen = tp_key_at[tid + 1] - ts;
+              strset_intern(&g_dn_need, tp_bytes + ts, tlen, tp_hashes[tid], NULL);
+            }
+          }
+        }
+        pv = r0;
+      }
+      if (q >= pa && op0 != 1) {
+        size_t scnt = 0;
+        int32_t cur = e;
+        for (;;) {
+          int32_t k = (cur == e) ? k0 : mbc_lskip_raw(b, cur, blen);
+          int32_t op = -1, k2 = 0;
+          if (mbc_starts_at_raw(b, k, blen, "->", 2)) { op = 0; k2 = k + 2; }
+          else if (k < blen && b[k] == '.') { op = 1; k2 = k + 1; }
+          else break;
+          int32_t k3 = mbc_lskip_raw(b, k2, blen);
+          if (!(k3 < blen && start_tab[b[k3]])) break;
+          int32_t e3 = k3;
+          while (e3 < blen && ident_tab[b[e3]]) e3++;
+          if (scnt + 3 > g_dn_steps_cap) {
+            size_t nc = g_dn_steps_cap ? g_dn_steps_cap * 2 : 64;
+            while (nc < scnt + 3) nc *= 2;
+            g_dn_steps = (int32_t *)realloc(g_dn_steps, nc * sizeof(int32_t));
+            g_dn_steps_cap = nc;
+          }
+          g_dn_steps[scnt++] = op;
+          g_dn_steps[scnt++] = k3;
+          g_dn_steps[scnt++] = e3;
+          cur = e3;
+        }
+        if (scnt > 0) {
+          if (!has_h) { h_cached = mbc_hash_raw(b + q, e - q); has_h = 1; }
+          const uint8_t *tptr = NULL;
+          int32_t tlen = 0, thash = 0, ptrs = 0, tid = -1;
+          int32_t li = dn_find_local(b + q, e - q, h_cached);
+          if (li >= 0) {
+            MbcLocalVar lv = g_dn_lvals[li];
+            tptr = b + lv.type_off;
+            tlen = lv.type_len;
+            thash = mbc_hash_raw(tptr, tlen);
+            ptrs = lv.ptrs;
+            tid = tp_slen > 0 ? btab_find_raw(tp_slots, tp_slen, tp_hashes, tp_key_at, tp_bytes, tptr, tlen, thash) : -1;
+          } else if (g_slen > 0) {
+            int32_t gi = btab_find_raw(g_slots, g_slen, g_hashes, g_key_at, g_bytes, b + q, e - q, h_cached);
+            if (gi >= 0) {
+              tid = g_tid[gi];
+              int32_t ts = tp_key_at[tid];
+              tptr = tp_bytes + ts;
+              tlen = tp_key_at[tid + 1] - ts;
+              thash = tp_hashes[tid];
+              ptrs = g_ptrs[gi];
+            }
+          }
+          for (size_t si = 0; si < scnt && tptr != NULL; si += 3) {
+            int32_t op = g_dn_steps[si];
+            int32_t fs = g_dn_steps[si + 1];
+            int32_t fe = g_dn_steps[si + 2];
+            if ((op == 0) != (ptrs == 1)) break;
+            strset_intern(&g_dn_need, tptr, tlen, thash, NULL);
+            if (tid < 0 || tid + 1 >= fat_len) { tptr = NULL; break; }
+            int32_t fh = mbc_hash_raw(b + fs, fe - fs);
+            int32_t flen = fe - fs;
+            int found_field = 0;
+            for (int32_t fi = f_at[tid]; fi < f_at[tid + 1]; fi++) {
+              if (f_hash[fi] == fh && f_nlen[fi] == flen &&
+                  (flen == 0 || memcmp(f_nbytes + f_noff[fi], b + fs, (size_t)flen) == 0)) {
+                tid = f_tid[fi];
+                ptrs = f_ptrs[fi];
+                int32_t ts = tp_key_at[tid];
+                tptr = tp_bytes + ts;
+                tlen = tp_key_at[tid + 1] - ts;
+                thash = tp_hashes[tid];
+                found_field = 1;
+                break;
+              }
+            }
+            if (!found_field) tptr = NULL;
+          }
+          pa = cur;
+        } else {
+          pa = e;
+        }
+      }
+    }
+    q = e;
+  }
+  return 1;
+}
+
+// Compute rank[0..n-1] for (k_text[k_at[a]..], d_text[d_at[a]..], a) via stable C merge sort.
+int32_t *mbc_rank_pairs(moonbit_bytes_t k_text, int32_t *k_at, moonbit_bytes_t d_text, int32_t *d_at, int32_t n) {
+  int32_t *rank = n > 0 ? moonbit_make_int32_array_raw(n) : moonbit_make_int32_array(0, 0);
+  if (n <= 0) return rank;
+  int32_t *order = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+  int32_t *tmp = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+  for (int32_t i = 0; i < n; i++) order[i] = i;
+  int32_t *src = order, *dst = tmp;
+  for (size_t width = 1; width < (size_t)n; width *= 2) {
+    for (size_t lo = 0; lo < (size_t)n; lo += 2 * width) {
+      int32_t mid = (int32_t)(lo + width < (size_t)n ? lo + width : (size_t)n);
+      int32_t hi = (int32_t)(lo + 2 * width < (size_t)n ? lo + 2 * width : (size_t)n);
+      int32_t i = (int32_t)lo, j = mid, k = (int32_t)lo;
+      while (k < hi) {
+        int take_left;
+        if (i >= mid) {
+          take_left = 0;
+        } else if (j >= hi) {
+          take_left = 1;
+        } else {
+          int32_t a = src[i], b = src[j];
+          int32_t aks = k_at[a], aklen = k_at[a + 1] - aks;
+          int32_t bks = k_at[b], bklen = k_at[b + 1] - bks;
+          int32_t m = aklen < bklen ? aklen : bklen;
+          int r = m > 0 ? memcmp(k_text + aks, k_text + bks, (size_t)m) : 0;
+          if (r == 0) r = aklen - bklen;
+          if (r == 0) {
+            int32_t ads = d_at[a], adlen = d_at[a + 1] - ads;
+            int32_t bds = d_at[b], bdlen = d_at[b + 1] - bds;
+            int32_t m2 = adlen < bdlen ? adlen : bdlen;
+            r = m2 > 0 ? memcmp(d_text + ads, d_text + bds, (size_t)m2) : 0;
+            if (r == 0) r = adlen - bdlen;
+          }
+          take_left = r != 0 ? (r < 0) : (a < b);
+        }
+        dst[k++] = take_left ? src[i++] : src[j++];
+      }
+    }
+    int32_t *sw = src; src = dst; dst = sw;
+  }
+  for (int32_t i = 0; i < n; i++) rank[src[i]] = i;
+  free(order);
+  free(tmp);
+  return rank;
+}
+
+// Compute rank[0..n-1] for (e_text[e_at[a]..], a) via stable C merge sort.
+int32_t *mbc_rank_single(moonbit_bytes_t e_text, int32_t *e_at, int32_t n) {
+  int32_t *rank = n > 0 ? moonbit_make_int32_array_raw(n) : moonbit_make_int32_array(0, 0);
+  if (n <= 0) return rank;
+  int32_t *order = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+  int32_t *tmp = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+  for (int32_t i = 0; i < n; i++) order[i] = i;
+  int32_t *src = order, *dst = tmp;
+  for (size_t width = 1; width < (size_t)n; width *= 2) {
+    for (size_t lo = 0; lo < (size_t)n; lo += 2 * width) {
+      int32_t mid = (int32_t)(lo + width < (size_t)n ? lo + width : (size_t)n);
+      int32_t hi = (int32_t)(lo + 2 * width < (size_t)n ? lo + 2 * width : (size_t)n);
+      int32_t i = (int32_t)lo, j = mid, k = (int32_t)lo;
+      while (k < hi) {
+        int take_left;
+        if (i >= mid) {
+          take_left = 0;
+        } else if (j >= hi) {
+          take_left = 1;
+        } else {
+          int32_t a = src[i], b = src[j];
+          int32_t as = e_at[a], alen = e_at[a + 1] - as;
+          int32_t bs = e_at[b], blen = e_at[b + 1] - bs;
+          int32_t m = alen < blen ? alen : blen;
+          int r = m > 0 ? memcmp(e_text + as, e_text + bs, (size_t)m) : 0;
+          if (r == 0) r = alen - blen;
+          take_left = r != 0 ? (r < 0) : (a < b);
+        }
+        dst[k++] = take_left ? src[i++] : src[j++];
+      }
+    }
+    int32_t *sw = src; src = dst; dst = sw;
+  }
+  for (int32_t i = 0; i < n; i++) rank[src[i]] = i;
+  free(order);
+  free(tmp);
+  return rank;
+}
+
+static inline int has_m0_raw(const uint8_t *t, int32_t n) {
+  if (n < 3) return 0;
+  const uint8_t *cur = t, *last = t + n - 3;
+  while (cur <= last) {
+    const uint8_t *hit = (const uint8_t *)memchr(cur + 2, '0', (size_t)(last - cur) + 1);
+    if (!hit) return 0;
+    const uint8_t *cand = hit - 2;
+    if (cand[0] == '_' && cand[1] == 'M') return 1;
+    cur = cand + 1;
+  }
+  return 0;
+}
+
+// Fast single-pass scan of a declaration d[0..n] for own _M0 names & fn_type_def without allocating blank(d).
+// Returns [fn_s, fn_e, own0_s, own0_e, ...] (fn_s == -1 if not a fn_type_def).
+int32_t *mbc_decl_own_scan(moonbit_bytes_t d) {
+  csplit_tabs_init();
+  int32_t n = Moonbit_array_length(d);
+  if (!has_m0_raw(d, n)) return moonbit_make_int32_array(0, 0);
+  const uint8_t *b = d;
+  if (needs_blank_raw(d, n)) {
+    dn_ensure_buf(&g_dn_b, &g_dn_b_cap, (size_t)n + 1);
+    blank_fast_raw(d, n, g_dn_b);
+    b = g_dn_b;
+  }
+  int32_t stack_buf[64];
+  int32_t *buf = stack_buf;
+  size_t cap = 64, cnt = 2;
+  buf[0] = -1;
+  buf[1] = -1;
+  int32_t li = mbc_lskip_raw(d, 0, n);
+  if (!(li < n && d[li] == '#')) {
+    int32_t p = 0;
+    while (p < n) {
+      while (p + 4 <= n && (sue_trig[b[p]] | sue_trig[b[p + 1]] | sue_trig[b[p + 2]] | sue_trig[b[p + 3]]) == 0) {
+        p += 4;
+      }
+      if (p >= n) break;
+      if (sue_trig[b[p]] && mbc_boundary_raw(b, p, n)) {
+        int32_t j = tag_kw_sue(b, p, n);
+        if (j >= 0 && j < n && start_tab[b[j]]) {
+          int32_t e = j;
+          while (e < n && ident_tab[b[e]]) e++;
+          if (e - j >= 3 && b[j] == '_' && b[j + 1] == 'M' && b[j + 2] == '0') {
+            if (cnt + 2 > cap) {
+              size_t nc = cap * 2;
+              int32_t *nb = (int32_t *)malloc(nc * sizeof(int32_t));
+              memcpy(nb, buf, cnt * sizeof(int32_t));
+              if (buf != stack_buf) free(buf);
+              buf = nb;
+              cap = nc;
+            }
+            buf[cnt++] = j;
+            buf[cnt++] = e;
+          }
+          p = e;
+          continue;
+        }
+      }
+      p++;
+    }
+    // typedef ... _M0...;
+    if (mbc_starts_at_raw(d, li, n, "typedef", 7) && mbc_boundary_raw(d, li + 7, n)) {
+      int32_t rk = mbc_rskip_raw(b, n);
+      if (rk > 0 && b[rk - 1] == ';') {
+        int32_t e = rk - 1;
+        while (e > 0 && space_tab[b[e - 1]]) e--;
+        int32_t s = e;
+        while (s > 0 && ident_tab[b[s - 1]]) s--;
+        int32_t k = s;
+        while (k < e && !start_tab[b[k]]) k++;
+        if (k < e && e - k >= 3 && b[k] == '_' && b[k + 1] == 'M' && b[k + 2] == '0') {
+          if (cnt + 2 > cap) {
+            size_t nc = cap * 2;
+            int32_t *nb = (int32_t *)malloc(nc * sizeof(int32_t));
+            memcpy(nb, buf, cnt * sizeof(int32_t));
+            if (buf != stack_buf) free(buf);
+            buf = nb;
+            cap = nc;
+          }
+          buf[cnt++] = k;
+          buf[cnt++] = e;
+        }
+      }
+    }
+  }
+  // fn_type_def(b): \s*struct\s+(_M0TW[A-Za-z0-9_$]*)\s*\{
+  {
+    int32_t bi = mbc_lskip_raw(b, 0, n);
+    if (mbc_starts_at_raw(b, bi, n, "struct", 6)) {
+      int32_t k = mbc_lskip_raw(b, bi + 6, n);
+      if (k > bi + 6 && mbc_starts_at_raw(b, k, n, "_M0TW", 5)) {
+        int32_t e = k + 5;
+        while (e < n && ident_tab[b[e]]) e++;
+        int32_t l = mbc_lskip_raw(b, e, n);
+        if (l < n && b[l] == '{') {
+          buf[0] = k;
+          buf[1] = e;
+        }
+      }
+    }
+  }
+  if (cnt == 2 && buf[0] < 0) {
+    if (buf != stack_buf) free(buf);
+    return moonbit_make_int32_array(0, 0);
+  }
+  int32_t *res = moonbit_make_int32_array_raw((int32_t)cnt);
+  memcpy(res, buf, cnt * sizeof(int32_t));
+  if (buf != stack_buf) free(buf);
+  return res;
+}
+
+// Fast single-pass scan of extern e.t without memmem or unnecessary blanking:
+// returns [nbv, bv0_s, bv0_e, ..., dv0_ns, dv0_ne, dv0_ts, dv0_te, dv0_stars, ...].
+int32_t *mbc_extern_scan(moonbit_bytes_t e) {
+  csplit_tabs_init();
+  int32_t n = Moonbit_array_length(e);
+  const uint8_t *b = e;
+  if (needs_blank_raw(e, n)) {
+    dn_ensure_buf(&g_dn_b, &g_dn_b_cap, (size_t)n + 1);
+    blank_fast_raw(e, n, g_dn_b);
+    b = g_dn_b;
+  }
+  int32_t stack_buf[64];
+  int32_t *buf = stack_buf;
+  size_t cap = 64, cnt = 1;
+  buf[0] = 0; // nbv count (pairs)
+  // by_value_all (4-byte unrolled sue_trig skip)
+  {
+    int32_t p = 0;
+    while (p < n) {
+      while (p + 4 <= n && (sue_trig[b[p]] | sue_trig[b[p + 1]] | sue_trig[b[p + 2]] | sue_trig[b[p + 3]]) == 0) {
+        p += 4;
+      }
+      if (p >= n) break;
+      uint8_t c = b[p];
+      if (sue_trig[c] && mbc_boundary_raw(b, p, n)) {
+        int32_t j = tag_kw_sue(b, p, n);
+        if (j >= 0 && j < n && start_tab[b[j]]) {
+          int32_t en = j;
+          while (en < n && ident_tab[b[en]]) en++;
+          int32_t l = en;
+          int matched = 0;
+          while (l > j) {
+            if (mbc_boundary_raw(b, l, n) && !star_after_raw(b, l, n)) {
+              if (cnt + 2 > cap) {
+                size_t nc = cap * 2;
+                int32_t *nb = (int32_t *)malloc(nc * sizeof(int32_t));
+                memcpy(nb, buf, cnt * sizeof(int32_t));
+                if (buf != stack_buf) free(buf);
+                buf = nb;
+                cap = nc;
+              }
+              buf[cnt++] = j;
+              buf[cnt++] = l;
+              buf[0]++;
+              p = l;
+              matched = 1;
+              break;
+            }
+            l--;
+          }
+          if (matched) continue;
+        }
+      }
+      p++;
+    }
+  }
+  // decl_vars (unconditional 4-byte sue_trig scan for exact parity even with `$` in identifiers)
+  {
+    int32_t p = 0;
+    while (p < n) {
+      while (p + 4 <= n && (sue_trig[b[p]] | sue_trig[b[p + 1]] | sue_trig[b[p + 2]] | sue_trig[b[p + 3]]) == 0) {
+        p += 4;
+      }
+      if (p >= n) break;
+      uint8_t c = b[p];
+      if ((c == 's' || c == 'u') && mbc_boundary_raw(b, p, n)) {
+        int32_t ns, ne, ts, te, st;
+        int32_t r = decl_var_at_raw(b, p, n, &ns, &ne, &ts, &te, &st);
+        if (r >= 0) {
+          if (cnt + 5 > cap) {
+            size_t nc = cap * 2;
+            int32_t *nb = (int32_t *)malloc(nc * sizeof(int32_t));
+            memcpy(nb, buf, cnt * sizeof(int32_t));
+            if (buf != stack_buf) free(buf);
+            buf = nb;
+            cap = nc;
+          }
+          buf[cnt++] = ns;
+          buf[cnt++] = ne;
+          buf[cnt++] = ts;
+          buf[cnt++] = te;
+          buf[cnt++] = st;
+          p = r;
+          continue;
+        }
+      }
+      p++;
+    }
+  }
+  if (cnt == 1) {
+    if (buf != stack_buf) free(buf);
+    return moonbit_make_int32_array(0, 0);
+  }
+  int32_t *res = moonbit_make_int32_array_raw((int32_t)cnt);
+  memcpy(res, buf, cnt * sizeof(int32_t));
+  if (buf != stack_buf) free(buf);
+  return res;
+}
+
+// Fast search for `moonbit_string_literal_<ident>` in tv[start:start+n].
+// Returns [s0, e0, s1, e1, ...] relative to start.
+int32_t *mbc_find_str_lits(moonbit_bytes_t tv, int32_t start, int32_t n) {
+  csplit_tabs_init();
+  static const char lit[] = "moonbit_string_literal_";
+  if (n < 23) return moonbit_make_int32_array(0, 0);
+  const uint8_t *t = tv + start;
+  int32_t stack_buf[64];
+  int32_t *buf = stack_buf;
+  size_t cap = 64, cnt = 0;
+  int32_t p = 0;
+  while (p + 23 <= n) {
+    const uint8_t *cur = t + p;
+    const uint8_t *last = t + n - 23;
+    const uint8_t *found = NULL;
+    while (cur <= last) {
+      const uint8_t *hit = (const uint8_t *)memchr(cur + 13, 'g', (size_t)(last - cur) + 1);
+      if (!hit) break;
+      const uint8_t *cand = hit - 13;
+      if (cand[0] == 'm' && cand[22] == '_' && memcmp(cand, lit, 23) == 0) {
+        found = cand;
+        break;
+      }
+      cur = cand + 1;
+    }
+    if (!found) break;
+    int32_t s = (int32_t)(found - t);
+    int32_t e = s + 23;
+    while (e < n && ident_tab[t[e]]) e++;
+    if (cnt + 2 > cap) {
+      size_t nc = cap * 2;
+      int32_t *nb = (int32_t *)malloc(nc * sizeof(int32_t));
+      memcpy(nb, buf, cnt * sizeof(int32_t));
+      if (buf != stack_buf) free(buf);
+      buf = nb;
+      cap = nc;
+    }
+    buf[cnt++] = s;
+    buf[cnt++] = e;
+    p = e;
+  }
+  int32_t *res = cnt > 0 ? moonbit_make_int32_array_raw((int32_t)cnt) : moonbit_make_int32_array(0, 0);
+  if (cnt > 0) memcpy(res, buf, cnt * sizeof(int32_t));
+  if (buf != stack_buf) free(buf);
   return res;
 }

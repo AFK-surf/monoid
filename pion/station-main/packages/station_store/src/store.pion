@@ -728,13 +728,39 @@ fn bring_back_in_tx(
 /// - Numbers `n = MAX(entries.n) + 1` when entries exist, or `last_known(thread) + 1` when empty.
 /// - Complements `options` <-> `card` JSON when only one is supplied.
 /// - Persists `agent_identity`, enqueues `deliver_to`, and runs `#bringBack` for auto-archived chats.
+/// Format a canonical non-empty `<sec>.<usec:06d>` message timestamp from millisecond wall time
+/// `at_ms` and monotonic sequence `seq` (unique per `next_n` within the same millisecond).
+pub fn format_message_ts(at_ms : Int64, seq : Int64) -> String {
+  let safe_ms = if at_ms >= 0L { at_ms } else { 0L }
+  let sec = safe_ms / 1000L
+  let ms_part = safe_ms % 1000L
+  let sub = if seq >= 0L { seq % 1000L } else { 0L }
+  let usec = ms_part * 1000L + sub
+  let ustr = usec.to_string()
+  let sb = StringBuilder::new()
+  sb.write_string(sec.to_string())
+  sb.write_string(".")
+  for _ in ustr.length()..<6 {
+    sb.write_string("0")
+  }
+  sb.write_string(ustr)
+  sb.to_string()
+}
+
 pub fn insert_message_in_tx(
   t : sql_db::Db,
   msg : NewMessage,
   deliver_to : Array[String] = [],
 ) -> Result[(Int64, Bool), sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(msg.thread)
-  match msg.ts {
+  let explicit_ts : Option[String] = match msg.ts {
+    Some(ts_val) => {
+      let tr = ts_val.trim()
+      if tr.length() > 0 { Some(tr) } else { None }
+    }
+    None => None
+  }
+  match explicit_ts {
     Some(ts_val) => {
       match t.first(
         "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 LIMIT 1",
@@ -760,6 +786,10 @@ pub fn insert_message_in_tx(
     }
   }
   let next_n = base_n + 1.to_int64()
+  let eff_ts = match explicit_ts {
+    Some(s) => s
+    None => format_message_ts(msg.at, next_n)
+  }
   let (eff_card, eff_options) = complement_card_options(msg.card, msg.options)
   match t.run(
     "INSERT INTO entries (thread, n, kind, ts, author_kind, author, agent_identity, text, attachments, quotes, declared, at, client, options, card, proposal)" +
@@ -767,7 +797,7 @@ pub fn insert_message_in_tx(
     [
       tid_j,
       sql_db::int64_to_json(next_n),
-      opt_str_to_json(msg.ts),
+      base_codec::json_str(eff_ts),
       base_codec::json_str(msg.author_kind),
       base_codec::json_str(msg.author),
       opt_str_to_json(msg.agent_identity),

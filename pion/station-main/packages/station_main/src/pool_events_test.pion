@@ -1,0 +1,14 @@
+import "station_pool"
+
+test "the daemon routes exactly the pool's doorbell range, above every other system event range" {
+  if POOL_EVENTS_FROM != station_pool::POOL_EVENT_BASE || POOL_EVENTS_TO != station_pool::POOL_EVENT_END {
+    panic("daemon_core's pool range differs from station_pool's")
+  }
+  if POOL_EVENTS_FROM != (20L << 32) || POOL_EVENTS_TO != (21L << 32) {
+    panic("the pool range is [20<<32, 21<<32)")
+  }
+  // The highest other system event range is the peer vault runs' `[18<<32, 19<<32)`.
+  if POOL_EVENTS_FROM < PEER_VAULT_EV_END {
+    panic("the pool range overlaps the daemon's other system event ranges")
+  }
+}

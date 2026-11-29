@@ -353,7 +353,11 @@ pub fn fixture_downloads_call(f : Fixture, name : String, params : Json) -> Resu
     }
     "download.retry" => Some(Ok({}))
     "download.saved" => {
-      let id = text(p, "station") + "|" + text(p, "key") + "|" + text(p, "name")
+      let id = if field(p, "root") is Some(_) {
+        text(p, "station") + "|" + text(p, "root") + "|" + text(p, "path")
+      } else {
+        text(p, "station") + "|" + text(p, "key") + "|" + text(p, "name")
+      }
       Some(Ok({ "at": Json::string(fix_saved.get(id).unwrap_or("")) }))
     }
     "fill.want" => {

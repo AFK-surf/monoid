@@ -1,0 +1,433 @@
+// Wave 17G-1 + R2 unit tests:
+// 1. `stillfail/admin/1` 0-RTT early request stream buffering & order-preserving replay after hello admission.
+// 2. Astra P1-1: idempotent `cleanup_admin_conn_state` leaves `admin_conns`, `doors`, and `admin_streams` at 0.
+// 3. Astra P1-2: `DetectingControl` malformed/oversized/over-cap rejects single stream only + dedicated control slot.
+// 4. Astra P2: replay preserves `stream_index` order (indexed) and original arrival order (indexless).
+// 5. Hello / renew reply fields (`expires_at`, workspace `station` name fallback, `lan`, `tailnet`).
+// 6. Opus P2: `station_ops::resolve_version` (`--app` `BUILD` -> `"0.1.<n>"`, fallback `"0.1.0"`).
+
+import "base_codec"
+import "mesh_accept"
+import "mesh_door"
+import "station_cloud"
+import "station_mesh"
+import "station_ops"
+
+fn assert_0rtt(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("0rtt test failed: " + msg)
+  }
+}
+
+fn make_test_cloud_store(ws : String, ws_station_name : String, state_station_name : String) -> station_cloud::CloudStore {
+  let mem = station_cloud::MemCloudFs::new()
+  let cs = station_cloud::CloudStore::open("/tmp/test-w17g1", mem.as_fs())
+  cs.state = Some(station_cloud::CloudState::{
+    provider: None,
+    origin: "https://cloud.example",
+    station: "st-id-001",
+    workspace: ws,
+    workspace_name: "Home WS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: state_station_name,
+    relay_url: "",
+    relay_urls: [],
+    stillfail_relays: None,
+    mesh_relays: None,
+    grant_keys: base_codec::json_arr([]),
+    peers: [],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [
+      station_cloud::Joined::{
+        workspace: "ws-joined",
+        workspace_name: "Joined WS",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: ws_station_name,
+        peers: [],
+        revocations: [],
+        locked: false,
+        rigs: None,
+        ways: None,
+        rig: None,
+      },
+    ],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  })
+  cs
+}
+
+fn make_test_roster(ws : String) -> station_mesh::CloudRoster {
+  station_mesh::CloudRoster::{
+    origin: "https://cloud.example",
+    station_id: "st-id-001",
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [
+      station_mesh::WorkspaceMembership::{
+        workspace: ws,
+        name: "MyBox",
+        home: true,
+        is_rig_here: false,
+        waiting: false,
+        peers: [],
+        unprotected: [],
+        rigs: [],
+        rigs_named: [],
+      },
+    ],
+    moved_offered: Map::new(),
+  }
+}
+
+test "w17g1: 0-RTT early request streams buffer while AwaitingHello and replay FIFO after hello" {
+  let srv = station_mesh::ServeEndpoint::new()
+  let _ = srv.on_connection(mesh_accept::ConnMeta::{
+    conn_id: 10L,
+    remote_id: "dev-a",
+    alpn: station_mesh::ALPN,
+    via: "front",
+    accepted_ms: 1000L,
+  })
+  assert_0rtt(srv.is_member_awaiting_hello(10L), "new conn must be awaiting hello")
+  assert_0rtt(!srv.is_member_open(10L), "new conn must not be open before hello")
+
+  let q = AdminEarlyQueue::new()
+  // Stream 101 (/events, half-open) and Stream 102 (POST /status + body + EOF) arrive before hello completes.
+  assert_0rtt(q.enqueue_early_request(101L, stream_index=Some(1L)), "enqueue 101")
+  assert_0rtt(q.append_bytes(101L, "{\"method\":\"GET\",\"path\":\"/admin/api/events\"}\n".to_bytes()), "append 101")
+  assert_0rtt(q.enqueue_early_request(102L, stream_index=Some(2L)), "enqueue 102")
+  assert_0rtt(q.append_bytes(102L, "{\"method\":\"POST\",\"path\":\"/admin/api/status\"}\n".to_bytes()), "append 102 head")
+  assert_0rtt(q.append_bytes(102L, "{\"ping\":1}".to_bytes()), "append 102 body")
+  q.mark_eof(102L)
+  assert_0rtt(q.total_pending() == 2, "2 early streams pending")
+
+  // Control stream completes hello.
+  let cs = make_test_cloud_store("ws-home", "JoinedBox", "HomeBox")
+  let sess = station_mesh::MemberSession::{
+    workspace: "ws-home",
+    user_sub: "u-1",
+    email: "alice@example.com",
+    role: "owner",
+    device_id: "dev-a",
+    expires_unix: 2000L,
+  }
+  let acts = srv.feed_member_control(
+    10L,
+    "dev-a",
+    "{\"credential\":\"ok\"}\n".to_bytes(),
+    1000L,
+    fn(_h : base_codec::Json, _rid : String) -> Result[(station_mesh::MemberSession, base_codec::Json), mesh_door::Refusal] {
+      let reply = build_member_hello_reply(cs, "st-id-001", sess, 1.0, [], [])
+      Ok((sess, reply))
+    },
+    fn(_cur : station_mesh::MemberSession, _line : base_codec::Json) -> station_mesh::MemberRenewResult {
+      station_mesh::MemberRenewResult::SoftError("n/a")
+    },
+  )
+  assert_0rtt(acts.length() == 2, "expected WriteControl + Opened")
+  assert_0rtt(srv.is_member_open(10L), "door must be open after hello")
+  assert_0rtt(!srv.is_member_awaiting_hello(10L), "door no longer awaiting hello")
+
+  // Replay queued early streams in FIFO order and verify accept_member_stream allows both.
+  let replayed = q.drain_all_for_replay()
+  assert_0rtt(replayed.length() == 2, "must replay 2 streams")
+  assert_0rtt(q.total_pending() == 0, "queue must be empty after replay")
+  assert_0rtt(replayed[0].sid == 101L, "first replayed must be 101")
+  assert_0rtt(!replayed[0].eof, "stream 101 must remain half-open")
+  assert_0rtt(bytes_to_str_local(replayed[0].buf, replayed[0].buf.length()) == "{\"method\":\"GET\",\"path\":\"/admin/api/events\"}\n", "101 bytes intact")
+  assert_0rtt(replayed[1].sid == 102L, "second replayed must be 102")
+  assert_0rtt(replayed[1].eof, "stream 102 must preserve early eof")
+  assert_0rtt(bytes_to_str_local(replayed[1].buf, replayed[1].buf.length()) == "{\"method\":\"POST\",\"path\":\"/admin/api/status\"}\n{\"ping\":1}", "102 head+body intact")
+
+  let roster = make_test_roster("ws-home")
+  let a101 = srv.accept_member_stream(10L, 101L, roster, 1000L, station_mesh::MemberCheckHooks::default())
+  let a102 = srv.accept_member_stream(10L, 102L, roster, 1000L, station_mesh::MemberCheckHooks::default())
+  assert_0rtt(a101.length() == 0, "101 accepted cleanly")
+  assert_0rtt(a102.length() == 0, "102 accepted cleanly")
+}
+
+test "w17g1 R2 P1-1: refusal and local close idempotently drain admin_conns, doors, and admin_streams to 0" {
+  let srv = station_mesh::ServeEndpoint::new()
+  let admin_conns : Map[Int64, AdminConnState] = Map::new()
+  let admin_streams : Map[Int64, AdminStreamState] = Map::new()
+  let closed_sids : Array[Int64] = []
+
+  let cid = 20L
+  let _ = srv.on_connection(mesh_accept::ConnMeta::{
+    conn_id: cid,
+    remote_id: "dev-bad",
+    alpn: station_mesh::ALPN,
+    via: "direct",
+    accepted_ms: 1000L,
+  })
+  let aconn = AdminConnState::{
+    conn_id: cid,
+    remote_id: "dev-bad",
+    is_front: false,
+    control_sid: Some(200L),
+    early: AdminEarlyQueue::new(),
+    iat: 0L,
+    sid_claim: "",
+    cred_role: "",
+    effective_role: "",
+    lock_base: None,
+    lock_proof: None,
+  }
+  admin_conns.set(cid, aconn)
+  admin_streams.set(200L, AdminStreamState::{
+    sid: 200L,
+    conn_id: cid,
+    remote_id: "dev-bad",
+    is_front: false,
+    mode: AdminStreamMode::ControlStream,
+    rx_buf: Bytes::new(0),
+    last_sse_ping_ms: 0L,
+  })
+  assert_0rtt(aconn.early.enqueue_early_request(201L), "enqueue 201")
+  assert_0rtt(aconn.early.append_bytes(201L, "{\"method\":\"GET\",\"path\":\"/status\"}\n".to_bytes()), "append 201")
+  admin_streams.set(201L, AdminStreamState::{
+    sid: 201L,
+    conn_id: cid,
+    remote_id: "dev-bad",
+    is_front: false,
+    mode: AdminStreamMode::AwaitingAuth,
+    rx_buf: Bytes::new(0),
+    last_sse_ping_ms: 0L,
+  })
+  assert_0rtt(aconn.early.enqueue_detecting(202L), "enqueue detecting 202")
+  admin_streams.set(202L, AdminStreamState::{
+    sid: 202L,
+    conn_id: cid,
+    remote_id: "dev-bad",
+    is_front: false,
+    mode: AdminStreamMode::DetectingControl,
+    rx_buf: Bytes::new(0),
+    last_sse_ping_ms: 0L,
+  })
+
+  // Refusal on control stream
+  let _ = srv.feed_member_control(
+    cid,
+    "dev-bad",
+    "{\"credential\":\"bad\"}\n".to_bytes(),
+    1000L,
+    fn(_h : base_codec::Json, _rid : String) -> Result[(station_mesh::MemberSession, base_codec::Json), mesh_door::Refusal] {
+      Err(mesh_door::Refusal::{
+        line: base_codec::json_obj([("error", base_codec::json_str("bad cred"))]),
+        code: 1,
+        reason: "credential_refused",
+        error: "bad cred",
+      })
+    },
+    fn(_cur : station_mesh::MemberSession, _line : base_codec::Json) -> station_mesh::MemberRenewResult {
+      station_mesh::MemberRenewResult::SoftError("n/a")
+    },
+  )
+  assert_0rtt(!srv.is_member_open(cid), "refused conn not open")
+  assert_0rtt(!srv.is_member_awaiting_hello(cid), "refused conn no longer awaiting hello")
+
+  // Local close cleans up all tables to 0
+  cleanup_admin_conn_state(
+    srv,
+    admin_conns,
+    admin_streams,
+    cid,
+    fn(sid : Int64) -> Unit { closed_sids.push(sid) },
+    fn(_s : AdminStreamState) -> Unit { () },
+  )
+  assert_0rtt(admin_conns.length() == 0, "admin_conns must be 0 after cleanup")
+  assert_0rtt(srv.door_of(cid) is None, "serve door must be removed after cleanup")
+  assert_0rtt(admin_streams.length() == 0, "admin_streams (control + early) must be 0 after cleanup")
+  assert_0rtt(closed_sids.length() == 3, "expected 3 streams closed (201, 202, 200)")
+  assert_0rtt(aconn.early.total_pending() == 0 && aconn.early.buffers.length() == 0, "zero leaked early buffers")
+
+  // Second idempotent call is a no-op
+  cleanup_admin_conn_state(
+    srv,
+    admin_conns,
+    admin_streams,
+    cid,
+    fn(sid : Int64) -> Unit { closed_sids.push(sid) },
+    fn(_s : AdminStreamState) -> Unit { () },
+  )
+  assert_0rtt(closed_sids.length() == 3, "second cleanup call must be idempotent no-op")
+}
+
+test "w17g1 R2 P1-2: dedicated control slot survives 100% saturated early request queue and malformed/oversized streams only reject themselves" {
+  assert_0rtt(is_admin_control_hello_line("{\"credential\":\"eyJ...\"}"), "valid credential line is control hello")
+  assert_0rtt(!is_admin_control_hello_line("{\"method\":\"GET\",\"path\":\"/status\"}"), "request line is not control hello")
+  assert_0rtt(!is_admin_control_hello_line("{\"foo\":\"bar\"}"), "unknown json is not control hello")
+  assert_0rtt(!is_admin_control_hello_line("not-json"), "malformed line is not control hello")
+
+  let q = AdminEarlyQueue::new(max_streams=3, max_bytes_per_stream=64, max_head_bytes=48)
+  // Fill all 3 early request slots
+  assert_0rtt(q.enqueue_early_request(1L), "early req 1 allowed")
+  assert_0rtt(q.enqueue_early_request(2L), "early req 2 allowed")
+  assert_0rtt(q.enqueue_early_request(3L), "early req 3 allowed")
+  assert_0rtt(!q.enqueue_early_request(4L), "4th indexed early req rejected")
+
+  // Dedicated +1 control slot still accepts a detecting stream!
+  // If an attacker sends an extra request stream into that slot, it is rejected singly without exceeding cap.
+  assert_0rtt(q.enqueue_detecting(10L), "reserved +1 slot accepts detecting stream")
+  assert_0rtt(q.append_bytes(10L, "{\"method\":\"GET\",\"path\":\"/overflow\"}\n".to_bytes()), "append overflow req")
+  match q.try_classify_detecting(10L) {
+    EarlyClassifyResult::RejectSingleStream(sid) => assert_0rtt(sid == 10L, "overflow req rejected singly")
+    _ => panic("expected RejectSingleStream for over-cap request")
+  }
+  assert_0rtt(q.early_req_sids.length() == 3, "early_req_sids stays capped at 3")
+
+  // Malformed JSON and oversized line on detecting slot only reject that single stream (never promoted to ControlStream)
+  assert_0rtt(q.enqueue_detecting(11L), "reserved +1 slot freed for stream 11")
+  assert_0rtt(q.append_bytes(11L, "not-valid-json\n".to_bytes()), "append garbage")
+  match q.try_classify_detecting(11L) {
+    EarlyClassifyResult::RejectSingleStream(sid) => assert_0rtt(sid == 11L, "garbage rejected singly")
+    _ => panic("expected RejectSingleStream for malformed line")
+  }
+
+  assert_0rtt(q.enqueue_detecting(12L), "reserved +1 slot freed for stream 12")
+  assert_0rtt(q.append_bytes(12L, Bytes::new(50)), "append 50B > max_head_bytes=48 without newline")
+  match q.try_classify_detecting(12L) {
+    EarlyClassifyResult::RejectSingleStream(sid) => assert_0rtt(sid == 12L, "oversized rejected singly")
+    _ => panic("expected RejectSingleStream for oversized line")
+  }
+
+  // Now the legitimate control stream arrives in the reserved +1 slot and succeeds!
+  assert_0rtt(q.enqueue_detecting(99L), "legitimate control stream enters reserved +1 slot")
+  assert_0rtt(q.append_bytes(99L, "{\"credential\":\"valid.jwt.sig\"}\n".to_bytes()), "append hello")
+  match q.try_classify_detecting(99L) {
+    EarlyClassifyResult::ControlStream(sid, buf, eof) => {
+      assert_0rtt(sid == 99L, "99 classified as ControlStream")
+      assert_0rtt(!eof, "control stream not eof")
+      assert_0rtt(bytes_to_str_local(buf, buf.length()) == "{\"credential\":\"valid.jwt.sig\"}\n", "hello bytes intact")
+    }
+    _ => panic("expected ControlStream for legitimate hello")
+  }
+
+  // Per-stream byte cap evicts oversized stream cleanly
+  assert_0rtt(!q.append_bytes(1L, Bytes::new(65)), "65 bytes > 64 rejected")
+  assert_0rtt(!q.buffers.contains(1L), "evicted stream 1 buffer freed")
+}
+
+test "w17g1 R2 P2: replay preserves stream_index order (indexed) and arrival order (indexless)" {
+  // 1. Indexed streams arriving out of order (index 3, 1, 2) must replay as [1, 2, 3].
+  let q_idx = AdminEarlyQueue::new()
+  assert_0rtt(q_idx.enqueue_early_request(300L, stream_index=Some(3L)), "enqueue idx 3")
+  assert_0rtt(q_idx.enqueue_early_request(100L, stream_index=Some(1L)), "enqueue idx 1")
+  assert_0rtt(q_idx.enqueue_early_request(200L, stream_index=Some(2L)), "enqueue idx 2")
+  let r_idx = q_idx.drain_all_for_replay()
+  assert_0rtt(r_idx.length() == 3, "3 indexed streams")
+  assert_0rtt(r_idx[0].sid == 100L && r_idx[1].sid == 200L && r_idx[2].sid == 300L, "replayed in stream_index order 1,2,3")
+
+  // 2. Indexless streams: 501 arrives BEFORE 502, but 502 finishes its first line BEFORE 501!
+  // Replay MUST still preserve original arrival order [501, 502].
+  let q_arr = AdminEarlyQueue::new()
+  assert_0rtt(q_arr.enqueue_detecting(501L), "501 arrives first")
+  assert_0rtt(q_arr.enqueue_detecting(502L), "502 arrives second")
+  // 502 completes first line first
+  assert_0rtt(q_arr.append_bytes(502L, "{\"method\":\"GET\",\"path\":\"/second\"}\n".to_bytes()), "502 complete")
+  match q_arr.try_classify_detecting(502L) {
+    EarlyClassifyResult::EarlyRequest(sid) => assert_0rtt(sid == 502L, "502 -> EarlyRequest")
+    _ => panic("expected EarlyRequest for 502")
+  }
+  // 501 completes first line later
+  assert_0rtt(q_arr.append_bytes(501L, "{\"method\":\"GET\",\"path\":\"/first\"}\n".to_bytes()), "501 complete")
+  match q_arr.try_classify_detecting(501L) {
+    EarlyClassifyResult::EarlyRequest(sid) => assert_0rtt(sid == 501L, "501 -> EarlyRequest")
+    _ => panic("expected EarlyRequest for 501")
+  }
+  let r_arr = q_arr.drain_all_for_replay()
+  assert_0rtt(r_arr.length() == 2, "2 indexless streams")
+  assert_0rtt(r_arr[0].sid == 501L && r_arr[1].sid == 502L, "replayed in original arrival order 501,502")
+}
+
+test "w17g1: hello and renew replies include expires_at, workspace station name fallback, lan, and tailnet" {
+  let cs = make_test_cloud_store("ws-home", "JoinedBox", "HomeBox")
+  let ifaces_json = "[{\"name\":\"eth0\",\"family\":\"IPv4\",\"address\":\"192.168.1.42\",\"netmask\":\"255.255.255.0\",\"internal\":false},{\"name\":\"tailscale0\",\"family\":\"IPv4\",\"address\":\"100.64.10.5\",\"netmask\":\"255.192.0.0\",\"internal\":false},{\"name\":\"lo\",\"family\":\"IPv4\",\"address\":\"127.0.0.1\",\"netmask\":\"255.0.0.0\",\"internal\":true}]"
+  let ifaces = parse_network_interfaces_for_mesh(ifaces_json)
+  assert_0rtt(ifaces.length() == 3, "parsed 3 ifaces")
+
+  let joined_sess = station_mesh::MemberSession::{
+    workspace: "ws-joined",
+    user_sub: "u-1",
+    email: "alice@example.com",
+    role: "admin",
+    device_id: "dev-1",
+    expires_unix: 1900001234L,
+  }
+  let hello = build_member_hello_reply(cs, "st-id-001", joined_sess, 100.0, ["0.0.0.0:45123"], ifaces)
+  match base_codec::json_get(hello, "ok") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("expected ok: true")
+  }
+  match base_codec::json_get(hello, "station") {
+    Some(base_codec::Json::Str(s)) => assert_0rtt(s == "JoinedBox", "expected workspace membership station name, got " + s)
+    _ => panic("expected station string")
+  }
+  match base_codec::json_get(hello, "expires_at") {
+    Some(base_codec::Json::Num(n, _)) => assert_0rtt(n.to_int64() == 1900001234L, "expected expires_at")
+    _ => panic("expected expires_at number")
+  }
+  match base_codec::json_get(hello, "lan") {
+    Some(base_codec::Json::Arr(a)) => {
+      assert_0rtt(a.length() == 1, "expected 1 lan addr")
+      assert_0rtt(base_codec::json_stringify(a[0]) == "\"192.168.1.42:45123\"", "expected lan addr")
+    }
+    _ => panic("expected lan array")
+  }
+  match base_codec::json_get(hello, "tailnet") {
+    Some(base_codec::Json::Arr(a)) => {
+      assert_0rtt(a.length() == 1, "expected 1 tailnet addr")
+      assert_0rtt(base_codec::json_stringify(a[0]) == "\"100.64.10.5:45123\"", "expected tailnet addr")
+    }
+    _ => panic("expected tailnet array")
+  }
+
+  // Renew reply includes ok and expires_at.
+  let renew = build_member_renew_reply(cs, "st-id-001", joined_sess, 100.0)
+  match base_codec::json_get(renew, "ok") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("expected renew ok: true")
+  }
+  match base_codec::json_get(renew, "expires_at") {
+    Some(base_codec::Json::Num(n, _)) => assert_0rtt(n.to_int64() == 1900001234L, "renew expires_at")
+    _ => panic("expected renew expires_at")
+  }
+
+  // Fallback to station_id when both membership name and state.name are empty.
+  let cs_empty = make_test_cloud_store("ws-home", "", "")
+  let home_sess = station_mesh::MemberSession::{
+    workspace: "ws-home",
+    user_sub: "u-1",
+    email: "alice@example.com",
+    role: "owner",
+    device_id: "dev-1",
+    expires_unix: 1900009999L,
+  }
+  let hello_fb = build_member_hello_reply(cs_empty, "st-id-fallback", home_sess, 100.0, [], [])
+  match base_codec::json_get(hello_fb, "station") {
+    Some(base_codec::Json::Str(s)) => assert_0rtt(s == "st-id-fallback", "expected station_id fallback, got " + s)
+    _ => panic("expected station fallback")
+  }
+  assert_0rtt(base_codec::json_get(hello_fb, "lan") is None, "empty lan omitted")
+  assert_0rtt(base_codec::json_get(hello_fb, "tailnet") is None, "empty tailnet omitted")
+}
+
+test "w17g1 R2: station_ops::resolve_version resolves --app BUILD and falls back to 0.1.0" {
+  let mem = station_ops::MemFs::new()
+  let fs = mem.ops()
+  let _ = mem.put_text("/app1/BUILD", "13842\n", 420)
+  let _ = mem.put_text("/app2/BUILD", "not-digits\n", 420)
+  assert_0rtt(station_ops::resolve_version(fs, ["--app", "/app1"], "") == "0.1.13842", "BUILD priority")
+  assert_0rtt(station_ops::resolve_version(fs, ["--app", "/app2"], "") == "0.1.0", "invalid BUILD fallback")
+  assert_0rtt(station_ops::resolve_version(fs, [], "") == "0.1.0", "missing --app fallback")
+}

@@ -241,7 +241,7 @@ export const CommaLive = Layer.effectDiscard(
       let seen = scopeVersion;
       return cloud.listen(() => { if (seen !== scopeVersion) { seen = scopeVersion; changed(); } });
     };
-    yield* connectsPart((options) => makeComma({ ...options, scope, empty, home: () => cloud.home(), within,
+    const comma = yield* connectsPart((options) => makeComma({ ...options, scope, empty, home: () => cloud.home(), within,
       scopeVersion: () => scopeVersion, onScopeChange, previousExited: previous.exited,
       name: (ws) => {
         const m = cloud.membership(ws ?? cloud.home() ?? "");
@@ -263,6 +263,10 @@ export const CommaLive = Layer.effectDiscard(
       ownerActiveAt: (_ws, owner) => activity.get(owner),
       onOwnerActiveChange,
       stationId: () => cloud.state?.station ?? null }), { kind: "comma", shown: (c, raw) => c.shown(raw), entry: commaEntry });
+    yield* Effect.acquireRelease(
+      Effect.sync(() => agents.hub.setTaskMemory((key) => comma.tasks.memoryBySession(key))),
+      () => Effect.sync(() => agents.hub.setTaskMemory(null)),
+    );
     // (what offers Comma as a platform in the connect wizard: a station from before says nothing)
     parts.overview("comma", () => true);
     parts.routes(

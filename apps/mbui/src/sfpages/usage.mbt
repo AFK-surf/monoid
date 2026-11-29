@@ -27,6 +27,8 @@ priv struct UsagePick {
   day : @signals.Signal[String]
   all : @signals.Signal[Bool]
   only : @signals.Signal[(String, String)]
+  station : @signals.Signal[String]
+  scrub : @signals.Signal[Double]
 }
 
 ///|
@@ -40,6 +42,8 @@ let usage_pick : UsagePick = {
   day: @signals.signal("", same=fn(a, b) { a == b }),
   all: @signals.signal(false, same=fn(a, b) { a == b }),
   only: @signals.signal(("", ""), same=fn(a, b) { a == b }),
+  station: @signals.signal("", same=fn(a, b) { a == b }),
+  scrub: @signals.signal(-1.0, same=fn(a, b) { a == b }),
 }
 
 ///|
@@ -52,6 +56,8 @@ fn usage_reset() -> Unit {
   usage_pick.day.set("")
   usage_pick.all.set(false)
   usage_pick.only.set(("", ""))
+  usage_pick.station.set("")
+  usage_pick.scrub.set(-1.0)
 }
 
 ///|
@@ -84,9 +90,38 @@ fn usage_ask(
 }
 
 ///|
-/// What the page reads as it is drawn with these picks (usage_ask's): what was spent, then the chart's.
-fn usage_reads(here : Here, days : Int, split : String, only : (String, String), day : String) -> Array[(String, Map[String, Json])] {
-  [usage_ask(here, days, split, only~, day~), usage_ask(here, days, split)]
+/// Synchronized concurrency and machine resource workload subscription (`usageWorkload`).
+fn usage_workload_ask(
+  here : Here,
+  days : Int,
+  day? : String = "",
+  station? : String = "",
+) -> (String, Map[String, Json]) {
+  let args : Map[String, Json] = { "scope": str(here.workspace), "days": Json::number(days.to_double()) }
+  if day != "" {
+    args["day"] = str(day)
+  }
+  if station != "" {
+    args["station"] = str(station)
+  }
+  ("usageWorkload", args)
+}
+
+///|
+/// What the page reads as it is drawn with these picks (usage_ask's): what was spent, then the chart's, and the workload's.
+fn usage_reads(
+  here : Here,
+  days : Int,
+  split : String,
+  only : (String, String),
+  day : String,
+  station : String,
+) -> Array[(String, Map[String, Json])] {
+  let out = [usage_ask(here, days, split, only~, day~), usage_ask(here, days, split)]
+  if (@sfbase.usage_workload_enabled.val)() {
+    out.push(usage_workload_ask(here, days, day~, station~))
+  }
+  out
 }
 
 ///|
@@ -316,5 +351,414 @@ let ug_legend_cost : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weigh
 
 ///|
 // kept across runs: a value (no field of it changes)
-let ug_scale_label : @ui.TextStyle = @ui.text_style(size=Caption, leading=L3, color=Subtle, wrap=false)
+let ug_scale_label : @ui.TextStyle = @ui.text_style(size=Caption, leading=L3, color=Subtle, wrap=false, tabular=true)
+
+///|
+// kept across runs: a value (no field of it changes)
+let ug_wl_row_title : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weight=Semibold, color=Fg, wrap=false)
+
+///|
+// kept across runs: a value (no field of it changes)
+let ug_wl_stat_value : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weight=Medium, color=Fg, wrap=false, tabular=true)
+
+///|
+// kept across runs: a value (no field of it changes)
+let ug_wl_scrub_time : @ui.TextStyle = @ui.text_style(size=Caption, leading=L4, weight=Medium, color=AccentText, wrap=false, tabular=true)
+
+///|
+// kept across runs: a value (no field of it changes)
+let ug_wl_station_stat : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=Muted, wrap=false, tabular=true)
+
+///|
+// kept across runs: a value (no field of it changes)
+let ug_wl_station_warn : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weight=Medium, color=WarnInk, wrap=false, tabular=true)
+
+///|
+let wl_conc_h : Double = 52.0
+
+///|
+let wl_metric_h : Double = 44.0
+
+///|
+fn wl_scale_w_of(page_w : Double) -> Double {
+  let is_en = @sf.t("core-views.usage.workload.avg") == "Avg"
+  if page_w < 380.0 {
+    if is_en { 50.0 } else { 42.0 }
+  } else if is_en {
+    52.0
+  } else {
+    42.0
+  }
+}
+
+///|
+let wl_scale_gap : Double = 8.0
+
+///|
+fn wl_one_dec(v : Double) -> String {
+  if v <= 0.0 {
+    return "0"
+  }
+  let tenths = (v * 10.0).round().to_int()
+  if tenths == 0 {
+    return "<0.1"
+  }
+  let whole = tenths / 10
+  let rem = tenths % 10
+  if rem == 0 {
+    whole.to_string()
+  } else {
+    whole.to_string() + "." + rem.to_string()
+  }
+}
+
+///|
+fn wl_fmt_cores(milli : Double) -> String {
+  @sf.t("core-views.usage.workload.cores", args=[("n", wl_one_dec(milli / 1000.0))])
+}
+
+///|
+fn wl_fmt_mem(kib : Double) -> String {
+  let gb = kib / 1048576.0
+  if gb >= 1.0 {
+    wl_one_dec(gb) + " GB"
+  } else {
+    @cmp.maximum(1, (kib / 1024.0).round().to_int()).to_string() + " MB"
+  }
+}
+
+///|
+fn wl_opt_number(v : Json?, key : String) -> Double? {
+  match field(v, key) {
+    Some(Number(n, ..)) => Some(n)
+    _ => None
+  }
+}
+
+///|
+fn wl_bucket_at_x(px : Double, lead_w : Double, total_w : Double, count : Int) -> Int {
+  let plot_w = total_w - lead_w
+  if count <= 0 || plot_w <= 0.0 || px < lead_w || px > total_w {
+    return -1
+  }
+  let raw = ((px - lead_w) / plot_w * count.to_double()).to_int()
+  if raw < 0 {
+    0
+  } else if raw >= count {
+    count - 1
+  } else {
+    raw
+  }
+}
+
+///|
+fn wl_grid_shapes(w : Double, h : Double) -> Array[@ui.Shape] {
+  let t = @sf.theme()
+  let hair = @sf.alpha(t.p.text, if t.dark { 0.09 } else { 0.06 })
+  let mid_y = (h / 2.0).round()
+  [
+    @ui.shape_of([([0.0, 0.5, w, 0.5], false), ([0.0, mid_y, w, mid_y], false), ([0.0, h - 0.5, w, h - 0.5], false)], stroke=hair, width=1.0),
+  ]
+}
+
+///|
+fn wl_cursor_shapes(shapes : Array[@ui.Shape], w : Double, h : Double, count : Int, active : Int) -> Unit {
+  if active < 0 || active >= count || count <= 0 {
+    return
+  }
+  let t = @sf.theme()
+  let slot = w / count.to_double()
+  let x0 = active.to_double() * slot
+  let x1 = x0 + slot
+  let cx = x0 + slot / 2.0
+  shapes.push(
+    @ui.shape_of([([x0, 0.0, x1, 0.0, x1, h, x0, h], true)], fill=@sf.alpha(t.p.text, if t.dark { 0.08 } else { 0.05 })),
+  )
+  shapes.push(
+    @ui.shape_of([([cx, 0.0, cx, h], false)], stroke=@sf.alpha(t.p.text, if t.dark { 0.45 } else { 0.30 }), width=1.0),
+  )
+}
+
+///|
+/// Vector stacked bar geometry for Row 1 (`并行任务`: Agent + 后台任务 + 跨站任务 + optional single-station peak ticks).
+fn wl_conc_shapes(buckets : Array[Json], top : Double, w : Double, h : Double, active : Int) -> Array[@ui.Shape] {
+  let n = buckets.length()
+  if n == 0 || w <= 0.0 {
+    return []
+  }
+  let shapes = wl_grid_shapes(w, h)
+  let top = if top > 0.0 { top } else { 1000.0 }
+  let usable_h = h - 2.0
+  let slot = w / n.to_double()
+  let gap = if slot >= 6.0 { 1.5 } else if slot >= 3.0 { 0.75 } else { 0.0 }
+  let bw = @cmp.maximum(1.0, slot - gap)
+  let keys = ["agent", "job", "task"]
+  let has_active = active >= 0 && active < n
+  for k in 0..<3 {
+    let base_ink = @sf.usage_series(k)
+    let full_polys : Array[(Array[Double], Bool)] = []
+    let dim_polys : Array[(Array[Double], Bool)] = []
+    for i, b in buckets {
+      let mut below = 0.0
+      for j in 0..<k {
+        below += @cmp.maximum(0.0, number(Some(b), keys[j]))
+      }
+      let cur = @cmp.maximum(0.0, number(Some(b), keys[k]))
+      if cur <= 0.0 {
+        continue
+      }
+      let y1 = h - @cmp.minimum(1.0, below / top) * usable_h
+      let y0 = h - @cmp.minimum(1.0, (below + cur) / top) * usable_h
+      if y1 - y0 < 0.5 {
+        continue
+      }
+      let x0 = i.to_double() * slot + gap / 2.0
+      let x1 = x0 + bw
+      let quad = ([x0, y0, x1, y0, x1, y1, x0, y1], true)
+      if has_active && i != active {
+        dim_polys.push(quad)
+      } else {
+        full_polys.push(quad)
+      }
+    }
+    if !dim_polys.is_empty() {
+      shapes.push(@ui.shape_of(dim_polys, fill=@sf.alpha(base_ink, 0.36)))
+    }
+    if !full_polys.is_empty() {
+      shapes.push(@ui.shape_of(full_polys, fill=base_ink))
+    }
+  }
+  // Single-station instantaneous peak concurrency ticks
+  let peak_segs : Array[(Array[Double], Bool)] = []
+  for i, b in buckets {
+    match wl_opt_number(Some(b), "peak") {
+      Some(pk) if pk > 0.0 => {
+        let y_pk = h - @cmp.minimum(1.0, pk * 1000.0 / top) * usable_h
+        let x0 = i.to_double() * slot + gap / 2.0
+        let x1 = x0 + bw
+        peak_segs.push(([x0, y_pk, x1, y_pk], false))
+      }
+      _ => ()
+    }
+  }
+  if !peak_segs.is_empty() {
+    let t = @sf.theme()
+    shapes.push(@ui.shape_of(peak_segs, stroke=@sf.alpha(t.p.text, if t.dark { 0.55 } else { 0.42 }), width=1.25))
+  }
+  wl_cursor_shapes(shapes, w, h, n, active)
+  shapes
+}
+
+///|
+/// Vector step-area + stroke geometry for Row 2 (`整机 CPU`) and Row 3 (`整机内存`).
+/// Breaks cleanly across buckets where `val_key` is absent so incomplete/unrecorded ranges remain blank.
+fn wl_metric_shapes(
+  buckets : Array[Json],
+  val_key : String,
+  peak_key : String,
+  top : Double,
+  cap : Double?,
+  w : Double,
+  h : Double,
+  ink : Int64,
+  active : Int,
+) -> Array[@ui.Shape] {
+  let n = buckets.length()
+  if n == 0 || w <= 0.0 {
+    return []
+  }
+  let shapes = wl_grid_shapes(w, h)
+  let top = if top > 0.0 { top } else { 1.0 }
+  let usable_h = h - 2.0
+  let slot = w / n.to_double()
+  let t = @sf.theme()
+  // Optional single-station capacity dashed ceiling line
+  match cap {
+    Some(c) if c > 0.0 && c <= top * 1.01 => {
+      let yc = @cmp.maximum(1.0, h - @cmp.minimum(1.0, c / top) * usable_h)
+      let dashes : Array[(Array[Double], Bool)] = []
+      let mut x = 0.0
+      while x < w {
+        let x_end = @cmp.minimum(w, x + 6.0)
+        dashes.push(([x, yc, x_end, yc], false))
+        x += 10.0
+      }
+      if !dashes.is_empty() {
+        shapes.push(@ui.shape_of(dashes, stroke=@sf.alpha(t.p.text, if t.dark { 0.24 } else { 0.18 }), width=1.0))
+      }
+    }
+    _ => ()
+  }
+  // Contiguous valid runs (step-area + crisp top stroke)
+  let fill_ink = @sf.alpha(ink, if t.dark { 0.20 } else { 0.14 })
+  let mut i = 0
+  while i < n {
+    if wl_opt_number(Some(buckets[i]), val_key) is None {
+      i += 1
+      continue
+    }
+    let start_i = i
+    let line : Array[Double] = []
+    while i < n {
+      match wl_opt_number(Some(buckets[i]), val_key) {
+        Some(v) => {
+          let y = h - @cmp.minimum(1.0, @cmp.maximum(0.0, v) / top) * usable_h
+          let x0 = i.to_double() * slot
+          let x1 = (i + 1).to_double() * slot
+          if i == start_i {
+            line.push(x0)
+            line.push(y)
+          } else {
+            line.push(x0)
+            line.push(y)
+          }
+          line.push(x1)
+          line.push(y)
+          i += 1
+        }
+        None => break
+      }
+    }
+    let end_i = i
+    if line.length() >= 4 {
+      let ground = line.copy()
+      ground.push(end_i.to_double() * slot)
+      ground.push(h)
+      ground.push(start_i.to_double() * slot)
+      ground.push(h)
+      shapes.push(@ui.shape_of([(ground, true)], fill=fill_ink))
+      shapes.push(@ui.shape_of([(line, false)], stroke=ink, width=1.5))
+    }
+  }
+  // Single-station peak whiskers
+  let whiskers : Array[(Array[Double], Bool)] = []
+  for idx, b in buckets {
+    match (wl_opt_number(Some(b), val_key), wl_opt_number(Some(b), peak_key)) {
+      (Some(v), Some(pk)) if pk > v => {
+        let y_v = h - @cmp.minimum(1.0, @cmp.maximum(0.0, v) / top) * usable_h
+        let y_pk = h - @cmp.minimum(1.0, @cmp.maximum(0.0, pk) / top) * usable_h
+        if y_v - y_pk >= 1.5 {
+          let cx = (idx.to_double() + 0.5) * slot
+          whiskers.push(([cx, y_pk, cx, y_v], false))
+        }
+      }
+      _ => ()
+    }
+  }
+  if !whiskers.is_empty() {
+    shapes.push(@ui.shape_of(whiskers, stroke=@sf.alpha(ink, 0.48), width=1.25))
+  }
+  wl_cursor_shapes(shapes, w, h, n, active)
+  // Active scrub value marker dot
+  if active >= 0 && active < n {
+    match wl_opt_number(Some(buckets[active]), val_key) {
+      Some(v) => {
+        let cx = (active.to_double() + 0.5) * slot
+        let cy = h - @cmp.minimum(1.0, @cmp.maximum(0.0, v) / top) * usable_h
+        let r = 3.0
+        let d = r * 0.707
+        let dot = [
+          cx, cy - r,
+          cx + d, cy - d,
+          cx + r, cy,
+          cx + d, cy + d,
+          cx, cy + r,
+          cx - d, cy + d,
+          cx - r, cy,
+          cx - d, cy - d,
+        ]
+        shapes.push(@ui.shape_of([(dot, true)], fill=ink))
+      }
+      None => ()
+    }
+  }
+  shapes
+}
+
+///|
+/// Computes proportional flex segments `(key, weight, label, align_mode)` (`0`=Start, `1`=Middle, `2`=End)
+/// for the non-empty X-axis ticks, adaptively thinning dense tick lists on narrow viewports so labels never
+/// collapse to all-empty or truncate with `…`.
+fn wl_tick_slots(
+  buckets : Array[Json],
+  plot_w? : Double = 0.0,
+  words_scale? : Double = 1.0,
+) -> Array[(String, Double, String, Int)] {
+  let n = buckets.length()
+  if n == 0 {
+    return []
+  }
+  let raw_marks : Array[(Int, String)] = []
+  for i, b in buckets {
+    let tk = text(Some(b), "tick")
+    if tk != "" {
+      raw_marks.push((i, tk))
+    }
+  }
+  if raw_marks.is_empty() {
+    return []
+  }
+  let max_marks = if plot_w > 0.0 {
+    @cmp.maximum(2, (plot_w / (36.0 * @cmp.maximum(1.0, words_scale))).to_int())
+  } else {
+    raw_marks.length()
+  }
+  let marks : Array[(Int, String)] = if raw_marks.length() <= max_marks {
+    raw_marks
+  } else {
+    let m_len = raw_marks.length()
+    let stride = @cmp.maximum(2, (m_len - 1 + max_marks - 2) / (max_marks - 1))
+    let thinned : Array[(Int, String)] = []
+    let mut j = 0
+    while j < m_len - 1 {
+      if (m_len - 1) - j >= (stride + 1) / 2 {
+        thinned.push(raw_marks[j])
+      }
+      j += stride
+    }
+    thinned.push(raw_marks[m_len - 1])
+    thinned
+  }
+  if marks.length() == 1 {
+    return [("t0", 1.0, marks[0].1, 0)]
+  }
+  // Check if ticks divide the grid into equal spans from 0 (e.g. 7-day 7×12 or single-day 4×24).
+  let step0 = marks[1].0 - marks[0].0
+  let mut uniform_from_zero = marks[0].0 == 0 && step0 > 0
+  if uniform_from_zero {
+    for j in 1..<marks.length() {
+      if marks[j].0 - marks[j - 1].0 != step0 {
+        uniform_from_zero = false
+        break
+      }
+    }
+    if n - marks[marks.length() - 1].0 != step0 {
+      uniform_from_zero = false
+    }
+  }
+  if uniform_from_zero {
+    // Single-day clock ticks ("00:00") sit at bucket start; date ticks ("10/1") center in their day's span.
+    let align_mode = if marks[0].1.contains(":") { 0 } else { 1 }
+    return marks.mapi(fn(j, m) { ("u" + j.to_string(), step0.to_double(), m.1, align_mode) })
+  }
+  // General multi-week or thinned layout: midpoint-to-midpoint proportional slots, edge-clamped near ends.
+  let out : Array[(String, Double, String, Int)] = []
+  let centers = marks.map(fn(m) { m.0.to_double() + 0.5 })
+  let mut prev_edge = 0.0
+  for j, m in marks {
+    let c = centers[j]
+    let next_edge = if j + 1 < marks.length() { (c + centers[j + 1]) / 2.0 } else { n.to_double() }
+    let w = @cmp.maximum(1.0, next_edge - prev_edge)
+    let align_mode = if j == 0 && m.0 <= 2 {
+      0
+    } else if j == marks.length() - 1 && n - m.0 <= 12 {
+      2
+    } else {
+      1
+    }
+    out.push(("m" + m.0.to_string(), w, m.1, align_mode))
+    prev_edge = next_edge
+  }
+  out
+}
 

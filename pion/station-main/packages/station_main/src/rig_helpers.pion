@@ -534,6 +534,7 @@ pub fn sync_job_to_store(store : station_store::Store, job : station_jobs::JobRe
         pgid_opt,
         exit_opt,
         job.ended_at,
+        ran_at=job.ran_at,
       )
     }
     Ok(None) => {
@@ -557,6 +558,7 @@ pub fn sync_job_to_store(store : station_store::Store, job : station_jobs::JobRe
         screen: if job.screen { Some(1L) } else { None },
         size: None,
         small: if job.small { Some(1L) } else { None },
+        ran_at: job.ran_at,
       }
       let _ = station_store::insert_job(store.db, rec)
     }
@@ -598,6 +600,7 @@ pub fn store_job_to_job_record(rec : station_store::JobRecord) -> station_jobs::
     queued: match rec.queued { Some(v) => v != 0L; None => false },
     screen: match rec.screen { Some(v) => v != 0L; None => false },
     small: match rec.small { Some(v) => v != 0L; None => false },
+    ran_at: rec.ran_at,
     notices: [],
     next_restart_at: None,
     stop_deadline_at: None,
@@ -626,6 +629,7 @@ pub struct StreamFilePlan {
   pub rel : String
   pub offset : Int64
   pub size : Int64
+  pub ro_file : Option[station_sys::ReadOnlyFile]
 }
 
 /// Wire reply returned by `dispatch_rig_peer_rpc_ext` (JSON header + optional binary tail or streamed file).
@@ -648,6 +652,10 @@ pub struct RigDispatchHooks {
   pub take_grants_write_err : () -> Option[String]
   pub read_under_hook : Option[(String, String, Int64, Int) -> Result[(Bytes, Int64), String]]
   pub write_under_hook : Option[(String, String, Bytes, Int64, Int, Bool) -> Result[Unit, String]]
+  pub open_ro_under_hook : Option[(String, String) -> Result[station_sys::ReadOnlyFile, String]]
+  pub pread_ro_hook : Option[(station_sys::ReadOnlyFile, Int64, Int64) -> Result[Bytes, Int]]
+  pub close_ro_hook : Option[(station_sys::ReadOnlyFile) -> Unit]
+  pub unlink_under_hook : Option[(String, String) -> Bool]
 }
 
 pub fn default_rig_dispatch_hooks() -> RigDispatchHooks {
@@ -677,6 +685,10 @@ pub fn default_rig_dispatch_hooks() -> RigDispatchHooks {
     take_grants_write_err: fn() -> Option[String] { None },
     read_under_hook: None,
     write_under_hook: None,
+    open_ro_under_hook: None,
+    pread_ro_hook: None,
+    close_ro_hook: None,
+    unlink_under_hook: None,
   }
 }
 
@@ -1004,15 +1016,7 @@ fn scan_mirror_files_map(
     Some(ns) => ns
     None => return
   }
-  for i in 1..<names.length() {
-    let cur = names[i]
-    let mut j = i - 1
-    while j >= 0 && names[j] > cur {
-      names[j + 1] = names[j]
-      j = j - 1
-    }
-    names[j + 1] = cur
-  }
+  station_jobs::sort_strings_asc(names)
   for i in 0..<names.length() {
     let name = names[i]
     let child_rel = if rel_prefix.length() == 0 { name } else { rel_prefix + "/" + name }
@@ -1053,17 +1057,36 @@ fn scan_mirror_files_map(
   }
 }
 
+fn files_map_to_json_and_entries(
+  m : Map[String, base_codec::Json],
+) -> (base_codec::Json, Array[base_codec::Json]) {
+  let ks = m.keys()
+  station_jobs::sort_strings_asc(ks)
+  let fields : Array[(String, base_codec::Json)] = []
+  let entries : Array[base_codec::Json] = []
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    match m.get(k) {
+      Some(v) => {
+        fields.push((k, v))
+        match v {
+          base_codec::Json::Arr(ev) => {
+            if ev.length() >= 2 {
+              entries.push(base_codec::json_arr([base_codec::json_str(k), ev[0], ev[1]]))
+            }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  (base_codec::json_obj(fields), entries)
+}
+
 fn files_map_to_json_obj(m : Map[String, base_codec::Json]) -> base_codec::Json {
   let ks = m.keys()
-  for i in 1..<ks.length() {
-    let cur = ks[i]
-    let mut j = i - 1
-    while j >= 0 && ks[j] > cur {
-      ks[j + 1] = ks[j]
-      j = j - 1
-    }
-    ks[j + 1] = cur
-  }
+  station_jobs::sort_strings_asc(ks)
   let fields : Array[(String, base_codec::Json)] = []
   for i in 0..<ks.length() {
     match m.get(ks[i]) {
@@ -1108,15 +1131,7 @@ fn parse_files_map_from_json(v : base_codec::Json) -> Map[String, base_codec::Js
 
 fn files_map_to_sorted_entries(m : Map[String, base_codec::Json]) -> Array[base_codec::Json] {
   let ks = m.keys()
-  for i in 1..<ks.length() {
-    let cur = ks[i]
-    let mut j = i - 1
-    while j >= 0 && ks[j] > cur {
-      ks[j + 1] = ks[j]
-      j = j - 1
-    }
-    ks[j + 1] = cur
-  }
+  station_jobs::sort_strings_asc(ks)
   let out : Array[base_codec::Json] = []
   for i in 0..<ks.length() {
     match m.get(ks[i]) {
@@ -1129,6 +1144,69 @@ fn files_map_to_sorted_entries(m : Map[String, base_codec::Json]) -> Array[base_
     }
   }
   out
+}
+
+/// Converts a parsed `actual.json`/`base.json` document into sorted `[path, hash, mode]` entries.
+/// Uses an O(N) zero-`Map` fast path when the JSON object's keys are already strictly ascending
+/// (always true for files written by `files_map_to_json_obj`, e.g. after a `SIGUSR2` handover),
+/// falling back to `files_map_to_sorted_entries` (O(N log N)) for unsorted or legacy array inputs.
+fn json_to_sorted_entries(v : base_codec::Json) -> Array[base_codec::Json] {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let mut strictly_sorted = true
+      for i in 1..<fs.length() {
+        if !(fs[i - 1].0 < fs[i].0) {
+          strictly_sorted = false
+          break
+        }
+      }
+      if strictly_sorted {
+        let out : Array[base_codec::Json] = []
+        for i in 0..<fs.length() {
+          let (k, ev_j) = fs[i]
+          match ev_j {
+            base_codec::Json::Arr(ev) => {
+              if ev.length() >= 2 {
+                out.push(base_codec::json_arr([base_codec::json_str(k), ev[0], ev[1]]))
+              }
+            }
+            _ => ()
+          }
+        }
+        return out
+      }
+      files_map_to_sorted_entries(parse_files_map_from_json(v))
+    }
+    _ => files_map_to_sorted_entries(parse_files_map_from_json(v))
+  }
+}
+
+/// Returns cached sorted `[path, hash, mode]` entries for `(sync_dir, sid, kind)`, populating
+/// `RemoteManager`'s bounded LRU cache on a miss (e.g. after handover or cache eviction).
+/// Returns `Err` on disk-read or JSON-parse failure without poisoning the cache so callers
+/// never mistake a read error for an empty manifest.
+fn load_sync_entries_cached(
+  remote : station_jobs::RemoteManager,
+  sync_dir : String,
+  sid : String,
+  kind : String,
+  src_path : String,
+) -> Result[Array[base_codec::Json], String] {
+  match remote.get_sync_entries_cache(sync_dir, sid, kind) {
+    Some(cached) => return Ok(cached)
+    None => ()
+  }
+  match (remote.fs.read_file)(src_path) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let all_entries = json_to_sorted_entries(j)
+        remote.put_sync_entries_cache(sync_dir, sid, kind, all_entries)
+        Ok(all_entries)
+      }
+      _ => Err("corrupt sync " + kind + " manifest")
+    }
+    None => Err("failed to read sync " + kind + " manifest")
+  }
 }
 
 fn entry_hash_mode(opt : Option[base_codec::Json]) -> Option[(String, String)] {
@@ -1537,9 +1615,27 @@ pub fn dispatch_rig_peer_rpc_ext(
       let actual_map : Map[String, base_codec::Json] = Map::new()
       scan_mirror_files_map(remote.fs, hooks, mirror_dir, "", actual_map)
       let sid = station_jobs::remote_task_id(ws, peer, session, rec.key + ":" + now_ms.to_string())
+      remote.evict_sync_entries_cache(sync_dir)
       let _ = (remote.fs.remove_dir_all)(sync_dir)
       if !(remote.fs.mkdir_p)(blobs_dir) {
         return Err("failed to create sync staging directory")
+      }
+      let (actual_obj, actual_entries) = files_map_to_json_and_entries(actual_map)
+      let (base_obj, base_entries) = files_map_to_json_and_entries(base_map)
+      if !(remote.fs.write_file_mode)(actual_path, base_codec::json_stringify(actual_obj).to_bytes(), 384, false) {
+        remote.evict_sync_entries_cache(sync_dir)
+        let _ = (remote.fs.remove_dir_all)(sync_dir)
+        return Err("failed to write sync actual.json")
+      }
+      if !(remote.fs.write_file_mode)(base_path, base_codec::json_stringify(base_obj).to_bytes(), 384, false) {
+        remote.evict_sync_entries_cache(sync_dir)
+        let _ = (remote.fs.remove_dir_all)(sync_dir)
+        return Err("failed to write sync base.json")
+      }
+      if !(remote.fs.write_file_mode)(plan_path, Bytes::new(0), 384, false) {
+        remote.evict_sync_entries_cache(sync_dir)
+        let _ = (remote.fs.remove_dir_all)(sync_dir)
+        return Err("failed to write sync plan.jsonl")
       }
       let st_json = base_codec::json_stringify(base_codec::json_obj([
         ("id", base_codec::json_str(sid)),
@@ -1547,11 +1643,12 @@ pub fn dispatch_rig_peer_rpc_ext(
         ("version", base_codec::json_int(prev_version)),
       ]))
       if !(remote.fs.write_file_mode)(state_path, st_json.to_bytes(), 384, false) {
+        remote.evict_sync_entries_cache(sync_dir)
+        let _ = (remote.fs.remove_dir_all)(sync_dir)
         return Err("failed to write sync state.json")
       }
-      let _ = (remote.fs.write_file_mode)(actual_path, base_codec::json_stringify(files_map_to_json_obj(actual_map)).to_bytes(), 384, false)
-      let _ = (remote.fs.write_file_mode)(base_path, base_codec::json_stringify(files_map_to_json_obj(base_map)).to_bytes(), 384, false)
-      let _ = (remote.fs.write_file_mode)(plan_path, Bytes::new(0), 384, false)
+      remote.put_sync_entries_cache(sync_dir, sid, "actual", actual_entries)
+      remote.put_sync_entries_cache(sync_dir, sid, "base", base_entries)
       return Ok(reply_json(base_codec::json_obj([
         ("key", base_codec::json_str(rec.key)),
         ("id", base_codec::json_str(sid)),
@@ -1578,15 +1675,12 @@ pub fn dispatch_rig_peer_rpc_ext(
       return Err("sync session mismatch or superseded")
     }
     if method == "sync.manifest" || method == "sync.base" {
-      let src_path = if method == "sync.manifest" { actual_path } else { base_path }
-      let all_entries : Array[base_codec::Json] = match (remote.fs.read_file)(src_path) {
-        Some(raw) => {
-          match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => files_map_to_sorted_entries(parse_files_map_from_json(j))
-            _ => []
-          }
-        }
-        None => []
+      let is_manifest = method == "sync.manifest"
+      let src_path = if is_manifest { actual_path } else { base_path }
+      let cache_kind = if is_manifest { "actual" } else { "base" }
+      let all_entries = match load_sync_entries_cached(remote, sync_dir, active_sid, cache_kind, src_path) {
+        Ok(es) => es
+        Err(e) => return Err(e)
       }
       let after = json_int_field(env.request, "after", fallback=json_int_field(env.request, "cursor", fallback=0))
       let start = if after < 0 { 0 } else if after > all_entries.length() { all_entries.length() } else { after }
@@ -1751,17 +1845,20 @@ pub fn dispatch_rig_peer_rpc_ext(
       }
       let plan_raw = match (remote.fs.read_file)(plan_path) {
         Some(s) => s
-        None => ""
+        None => return Err("failed to read sync plan")
       }
       let plan_lines = plan_raw.split("\n")
       // Phase 1: load `base.json` and scan live mirror on disk (streaming Git SHA-1, O(1) RAM)
       // to enforce MB conflict protection (`dirsync.mbt:520-542`) and stage all sets on disk (`<sync>/stage`).
       let base_map : Map[String, base_codec::Json] = match (remote.fs.read_file)(base_path) {
         Some(braw) => match base_codec::json_parse(braw) {
-          base_codec::JsonParseResult::Ok(bj) => parse_files_map_from_json(bj)
-          _ => Map::new()
+          base_codec::JsonParseResult::Ok(bj) => match bj {
+            base_codec::Json::Obj(_) | base_codec::Json::Arr(_) => parse_files_map_from_json(bj)
+            _ => return Err("corrupt sync base manifest")
+          }
+          _ => return Err("corrupt sync base manifest")
         }
-        None => Map::new()
+        None => return Err("failed to read sync base manifest")
       }
       let current_map : Map[String, base_codec::Json] = Map::new()
       scan_mirror_files_map(remote.fs, hooks, mirror_dir, "", current_map)
@@ -2187,6 +2284,7 @@ pub fn dispatch_rig_peer_rpc_ext(
           return Err(e)
         }
       }
+      remote.evict_sync_entries_cache(sync_dir)
       let _ = (remote.fs.remove_dir_all)(sync_dir)
       return Ok(reply_json(base_codec::json_obj([
         ("key", base_codec::json_str(rec.key)),
@@ -2588,7 +2686,7 @@ pub fn dispatch_rig_peer_rpc_ext(
               station_jobs::RemoteTaskState::Stopping => {
                 return Err("wait for the task to finish before downloading artifacts")
               }
-              _ => remote.task_base_dir(rec)
+              _ => remote.session_work_dir(ws, peer, session, now_ms)
             }
           }
           None => return Err("unknown remote task: " + k)
@@ -2606,6 +2704,12 @@ pub fn dispatch_rig_peer_rpc_ext(
         Ok(r) => r
         Err(e) => return Err(e)
       }
+      if total_size > station_jobs::REMOTE_MAX_FILE {
+        return Err("file limit exceeded")
+      }
+      if offset > total_size {
+        return Err("offset past end")
+      }
       let rem = if offset >= total_size { 0L } else { total_size - offset }
       return Ok(PeerDispatchReply::{
         json: base_codec::json_obj([
@@ -2619,6 +2723,7 @@ pub fn dispatch_rig_peer_rpc_ext(
           rel: rel,
           offset: offset,
           size: total_size,
+          ro_file: None,
         }),
       })
     }

@@ -56,6 +56,7 @@ import { Net } from "./jobs/load.ts";
 import type { PeerRoute } from "./tools/http.ts";
 import type { HereLocal } from "./mesh/peer-http.ts";
 import type { Traces } from "./mesh/traces.ts";
+import type { RescueDialFn } from "./rescue/client.ts";
 import type { Json } from "./store/store.ts";
 import { StationParts } from "./parts.ts";
 import { wall } from "./ops/fibers.ts";
@@ -310,7 +311,12 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
       });
       // Handed over as the station stops, after the parts made on it (the agents' side has handed over its sessions,
       // the mesh let go of every stream): the last it tells is told by then.
-      yield* Effect.addFinalizer(() => Effect.promise(() => events.handOver()));
+      admin.attachWorkloadStore(store.db, () => events.workloadChanged());
+      yield* Effect.addFinalizer(() => Effect.promise(async () => {
+        await admin.flushWorkload();
+        admin.attachWorkloadStore(null);
+        await events.handOver();
+      }));
       // The screens as they change, and who is on them (`screens`).
       yield* Effect.acquireRelease(
         Effect.sync(() => screens.onChange(() => emitScreens())),
@@ -513,9 +519,11 @@ export type MeshSideShape = {
   device: HereLocal["device"] | null;
   /// Active OTLP trace batcher (mesh/mesh.ts), null when mesh is not up or telemetry.traces is false.
   traces?: Traces | null;
+  /// Dedicated one-shot `stillfail/rescue/1` dialer (mesh/mesh.ts), never sharing PeerCall pools.
+  rescueDial?: RescueDialFn | null;
 };
 export class MeshSide extends Context.Service<MeshSide, MeshSideShape>()("stillfail/MeshSide") {
-  static readonly layer = Layer.sync(MeshSide, (): MeshSideShape => ({ net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null, traces: null }));
+  static readonly layer = Layer.sync(MeshSide, (): MeshSideShape => ({ net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null, traces: null, rescueDial: null }));
 }
 
 /// A device as an agent is shown it (devices/, 2026-11-10): what it is, where it is attached, whose it is, and whether

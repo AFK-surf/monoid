@@ -77,8 +77,8 @@ export const routes = (tools: Tools): Route[] => {
   ];
 };
 
-/// GET /usage, the usage part's (usage/module.ts): `reading`, whether the counter is still reading what was spent.
-export const usageRoutes = ({ read }: Tools, reading: () => boolean): Route[] => [
+/// GET /usage and /usage/workload, the usage part's (usage/module.ts): `reading`, whether the counter is still reading what was spent.
+export const usageRoutes = ({ read, host }: Tools, reading: () => boolean): Route[] => [
   // A bounded page of one session's original calls; aggregates remain a separate, statistics-only read.
   {
     method: "GET",
@@ -120,6 +120,38 @@ export const usageRoutes = ({ read }: Tools, reading: () => boolean): Route[] =>
       // as the event it waits for.
       if ((r.headers["accept"] ?? "").includes("text/event-stream")) return followedUsage(r, run);
       return run(r);
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/usage\/workload\/?$/,
+    handle: async (r: Request): Promise<Answer> => {
+      const from = cursorInteger(r, "from");
+      const to = cursorInteger(r, "to");
+      const stepMs = cursorInteger(r, "stepMs");
+      const rawAsOf = cursorInteger(r, "asOf");
+      if (from === null || to === null || stepMs === null) throw new Refused(400, "from, to and stepMs are required");
+      const quarter = 900_000n;
+      const maxSpan = 35n * 86_400_000n;
+      if (stepMs < quarter || stepMs % quarter !== 0n || from % quarter !== 0n || to % quarter !== 0n || to <= from || to - from > maxSpan) {
+        throw new Refused(400, "invalid workload window");
+      }
+      const buckets = (to - from + stepMs - 1n) / stepMs;
+      if (buckets > 160n) throw new Refused(400, "too many workload buckets");
+      const serverNow = BigInt(Math.trunc(wall.now()));
+      const upper = to < serverNow ? to : serverNow;
+      const requestedAsOf = rawAsOf ?? upper;
+      const asOf = requestedAsOf < from ? from : requestedAsOf > upper ? upper : requestedAsOf;
+      if (to > serverNow - quarter) {
+        await host.flushWorkload();
+      }
+      return read(r, "usageWorkload", {
+        from: String(from),
+        to: String(to),
+        stepMs: String(stepMs),
+        asOf: String(asOf),
+        viewer: r.viewer,
+      });
     },
   },
 ];

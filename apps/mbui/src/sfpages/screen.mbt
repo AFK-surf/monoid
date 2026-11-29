@@ -224,7 +224,7 @@ priv struct ScreenSess {
   mut route_seq : Double
   /// a child browser popup opened from this tab while driving (`childOpened` / `childScreen`), to open over it once built
   mut child_screen : String?
-  /// consecutive `auth_stale` stream failures retried automatically since last heard state or manual open
+  /// consecutive `auth_stale` stream failures retried automatically since last live state or manual open
   mut auth_stale_retries : Int
 }
 
@@ -1020,6 +1020,7 @@ fn ScreenSess::open(self : ScreenSess, src : Source) -> Unit {
   if !self.is_active_principal() || self.call != 0 || own_screen(self.station, self.screen) {
     return
   }
+  @signals.start_batch()
   // again after it ended (重新打开): on its way, not still saying how the last one ended
   if self.finished.get() || self.failure.get() is Some(_) {
     self.state = None
@@ -1128,6 +1129,7 @@ fn ScreenSess::open(self : ScreenSess, src : Source) -> Unit {
   if !done.val && self.view == view {
     self.call = id
   }
+  @signals.end_batch_in_turn()
 }
 
 ///|
@@ -1487,7 +1489,9 @@ fn ScreenSess::take(self : ScreenSess, value : Json, bytes : Bytes?) -> Unit {
         screen_tell(self.src, "screen.micOn", { "view": Json::string(self.view), "on": Json::boolean(true) })
       }
       self.heard = true
-      self.auth_stale_retries = 0
+      if text(Some(s), "phase") == "live" {
+        self.auth_stale_retries = 0
+      }
       // (where it says its pointer, or none; one said on its own kept where a state says nothing of it)
       match field(self.state, "cursor") {
         Some(c) => self.cursor_is(Some(c))

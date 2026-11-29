@@ -29,6 +29,8 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "natives/stillfail-station-w.exe",
     "natives/mesh.node",
     "natives/stillfail-runner",
+    "natives/stillfail-rescue",
+    "natives/stillfail-rescue.exe",
     "natives/stillfail-screen.exe",
     "natives/stillfail-screen-linux",
     "natives/agent-desktop.exe",
@@ -59,6 +61,7 @@ case "$1" in
       launcher) name=stillfail-station ;;
       mesh) name=mesh.node ;;
       runner) name=stillfail-runner ;;
+      rescue) name=stillfail-rescue; [ "$4" = win32-x64 ] && name=stillfail-rescue.exe ;;
       helper) name='still.fail Helper.app' ;;
       reader) name=stillfail-reader; [ "$4" = win32-x64 ] && name=stillfail-reader.exe ;;
       pion-reader) name=stillfail-pion; [ "$4" = win32-x64 ] && name=stillfail-pion.exe ;;
@@ -105,6 +108,8 @@ test("station-bundle.sh bundles stillfail-station-pion for all four platforms in
     const bundled = join(out, "stillfail/station", isWin ? "stillfail-station-pion.exe" : "stillfail-station-pion");
     assert.ok(existsSync(bundled), `${platform}: expected ${bundled}`);
     assert.equal(readFileSync(bundled, "utf8"), isWin ? "orig-station-pion-win32" : "orig-station-pion-unix", `${platform}: bytes`);
+    const bundledRescue = join(out, "stillfail/rescue", isWin ? "stillfail-rescue.exe" : "stillfail-rescue");
+    assert.ok(existsSync(bundledRescue), `${platform}: expected ${bundledRescue}`);
   }
 });
 
@@ -137,6 +142,8 @@ done
   const pairs = readFileSync(signLog, "utf8").trim().split("\n");
   const expectedTarget = `${join(outOk, "stillfail/station/stillfail-station-pion")}|fail.still.station-pion`;
   assert.ok(pairs.includes(expectedTarget), `expected ${expectedTarget} in sign-station.sh args:\n${pairs.join("\n")}`);
+  const expectedRescue = `${join(outOk, "stillfail/rescue/stillfail-rescue")}|fail.still.rescue`;
+  assert.ok(pairs.includes(expectedRescue), `expected ${expectedRescue} in sign-station.sh args:\n${pairs.join("\n")}`);
 
   // 2. Failed signing after mutating the target binary: fallback branch must re-copy the original ad-hoc binary.
   file(

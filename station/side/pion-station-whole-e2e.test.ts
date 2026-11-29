@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
 import { createSocket as createUdpSocket } from "node:dgram";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createConnection, createServer as createNetServer, type Server as NetServer } from "node:net";
@@ -756,6 +756,10 @@ test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
+      // Keep standard POSIX utilities (`sh`, `sleep` for Part G `job_start`) while preventing
+      // `POST /threads/:id/messages` from spawning a real `stillfail-runner` or host `claude`.
+      PATH: "/usr/bin:/bin",
+      STILLFAIL_RUNNER: join(app, "no-such-stillfail-runner"),
       STILLFAIL_NODE: process.execPath,
       STILLFAIL_MB_READER: join(app, "station", "stillfail-reader"),
       STILLFAIL_STATION_PION: installedPion,
@@ -905,7 +909,17 @@ test("W16B.3-6: REAL Rust Launcher + MB Front: admin/1 JWT auth, anti-escalation
 
     const chatsResp = await adminCall(adminConn, "GET", "/chats");
     assert.equal(chatsResp.status, 200);
-    assert.ok(JSON.parse(chatsResp.body.toString("utf8")).total >= 1);
+    const chatsList = JSON.parse(chatsResp.body.toString("utf8"));
+    assert.ok(Array.isArray(chatsList) && chatsList.length >= 1, `expected non-empty chats array, got: ${chatsResp.body.toString("utf8")}`);
+
+    // A read made right after a write sees it, also when it is answered by a read worker on its own connection.
+    const entriesResp = await adminCall(adminConn, "GET", `/threads/${threadId}/entries`);
+    assert.equal(entriesResp.status, 200, entriesResp.body.toString("utf8"));
+    const entriesText = entriesResp.body.toString("utf8");
+    assert.ok(entriesText.includes("only mİx here"), `entries read after the post: ${entriesText.slice(0, 400)}`);
+    if (process.env.STILLFAIL_READ_THREADS !== "0") {
+      assert.ok(logs.includes("read workers took their first read"), `reads go to the read workers; logs:\n${logs.slice(-2000)}`);
+    }
 
     const searchHit = await adminCall(adminConn, "GET", `/search?q=${encodeURIComponent("άννα 300k")}`);
     assert.equal(searchHit.status, 200);
@@ -3076,20 +3090,17 @@ test("W17C2.14: --smoke-vault-sqlite + live Admin/1 Vault HTTP routes, unified C
     await new Promise<void>((resolve) => slowS3.close(() => resolve()));
   }
 
+  // Wave 17E-4A: `mcpServers.reloadAll` returns 200 and `mcpServers.reloadOne` returns 404 for unknown server
+  const reloadAllResp = await adminCall(conn, "POST", "/mcp-servers/reload", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(reloadAllResp.status, 200, `POST /mcp-servers/reload expected 200, got ${reloadAllResp.status}: ${reloadAllResp.body.toString()}`);
+  const reloadMissResp = await adminCall(conn, "POST", "/mcp-servers/s1/reload", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(reloadMissResp.status, 404, `POST /mcp-servers/s1/reload unknown expected 404, got ${reloadMissResp.status}: ${reloadMissResp.body.toString()}`);
+
   // Unimplemented / deferred Wave 17E ops return honest 501 (ZERO fake 200 stubs!)
   for (const [m, p, body] of [
-    ["POST", "/mcp-servers/reload", "{}"],
-    ["POST", "/mcp-servers/s1/reload", "{}"],
-    ["GET", "/profiles/pace?v=2", undefined],
-    ["POST", "/profiles/p1/quota", "{}"],
-    ["POST", "/profiles/p1/reset-quota", "{}"],
-    ["POST", "/profiles/p1/login", "{}"],
-    ["GET", "/profiles/p1/login", undefined],
-    ["DELETE", "/profiles/p1/login", undefined],
-    ["POST", "/profiles/p1/login-code", JSON.stringify({ code: "123456" })],
+    ["POST", "/profiles/p1/login-browser", "{}"],
   ] as const) {
     const hdrs: Record<string, string> = { "content-type": "application/json" };
-    if (p.endsWith("/reset-quota")) hdrs["idempotency-key"] = "test-idem-1";
     const resp = await adminCall(conn, m, p, hdrs, body !== undefined ? Buffer.from(body) : undefined);
     assert.equal(resp.status, 501, `${m} ${p} expected honest 501, got ${resp.status}: ${resp.body.toString()}`);
   }
@@ -3684,10 +3695,344 @@ test("Wave 17E-1: Vault MCP 8 tools + real proxy/file/env secret_run + non-block
   assert.equal(await wd.waitExit(), 0, wd.stderr());
 });
 
+test("W17E4C.15: live Accounts quota/resetQuota non-blocking HTTP, pace persistence & SSE, interactive login CLI lifecycle & zero-orphan cleanup", { skip: process.platform === "win32" }, async () => {
+  const addon = resolveMeshAddon();
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const base = freshDir("w17e4c");
+  const data = join(base, "data");
+  const drive = join(base, "drive");
+  mkdirSync(drive, { recursive: true });
+
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const epOwner = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const epViewer = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epOwner, epViewer);
+
+  const ws = "ws-w17e4c";
+  seedWholeDataDir(data, stSeed, stationId, epOwner.id(), drive, ws, grantKeys, undefined);
+
+  // Seed profiles in config.json + Claude OAuth credentials in homes/p-claude/.credentials.json
+  const claudeHome = join(data, "homes", "p-claude");
+  const cancelHome = join(data, "homes", "p-cancel");
+  mkdirSync(claudeHome, { recursive: true });
+  mkdirSync(cancelHome, { recursive: true });
+  writeFileSync(
+    join(claudeHome, ".credentials.json"),
+    JSON.stringify({ claudeAiOauth: { accessToken: "oauth-test-token-w17e4c" } }),
+    { mode: 0o600 },
+  );
+  const cfgPath = join(data, "config.json");
+  const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+  cfg.profiles = [
+    { id: "p-claude", name: "Test Claude", runtime: "claude", access: { kind: "subscription" }, home: "homes/p-claude", env: {} },
+    { id: "p-cancel", name: "Cancel Claude", runtime: "claude", access: { kind: "subscription" }, home: "homes/p-cancel", env: {} },
+    { id: "p-borrowed", name: "Borrowed Claude", runtime: "claude", access: { kind: "subscription" }, home: "homes/p-borrowed", env: {}, share: { borrowed: true, host: "other-st", workspaces: [ws] } },
+    { id: "p-borrowed-other", name: "Borrowed Other WS", runtime: "claude", access: { kind: "subscription" }, home: "homes/p-borrowed-other", env: {}, share: { borrowed: true, host: "other-st", workspaces: ["ws-other"] } },
+  ];
+  writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+
+  // Mock slow Anthropic quota & reset server (700ms delay on first usage read to prove non-blocking event loop)
+  let quotaPercent = 82;
+  let usageHits = 0;
+  let resetHits = 0;
+  const mockQuotaServer = createHttpServer((req, res) => {
+    const auth = req.headers.authorization;
+    if (auth !== "Bearer oauth-test-token-w17e4c") {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    if (req.method === "GET" && req.url?.startsWith("/api/oauth/usage")) {
+      usageHits += 1;
+      const delay = usageHits === 1 ? 750 : 20;
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          five_hour: { utilization: quotaPercent, resets_at: "2026-11-28T20:00:00Z" },
+          seven_day: { utilization: 24, resets_at: "2026-12-05T00:00:00Z" },
+          juniper_tide: { eligible: true, arm: "reset", available: quotaPercent > 0 },
+        }));
+      }, delay);
+      return;
+    }
+    if (req.method === "GET" && req.url === "/api/oauth/profile") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ organization: { uuid: "org-w17e4c-1" } }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/api/organizations/org-w17e4c-1/reset_rate_limits") {
+      resetHits += 1;
+      quotaPercent = 0;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ result: "reset" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => mockQuotaServer.listen(0, "127.0.0.1", () => resolve()));
+  servers.push(mockQuotaServer);
+  const quotaPort = (mockQuotaServer.address() as { port: number }).port;
+
+  // Mock interactive Claude login CLI script (records PID + handles code submission or spawns sleeper for cancel test)
+  const mockCliPath = join(base, "mock-claude-login.sh");
+  writeFileSync(
+    mockCliPath,
+    `#!/bin/sh
+echo "$$" > "$CLAUDE_CONFIG_DIR/login.pid"
+if [ "$(basename "$CLAUDE_CONFIG_DIR")" = "p-cancel" ]; then
+  sleep 60 &
+  echo "$!" > "$CLAUDE_CONFIG_DIR/child.pid"
+  printf 'Open https://claude.ai/oauth/authorize?client_id=test&state=cancelState1\\nPaste code here:\\n'
+  wait
+  exit 0
+fi
+printf 'Open https://claude.ai/oauth/authorize?client_id=test&state=e2eState1\\nPaste code here:\\n'
+IFS= read -r line
+if [ "$line" = "CODE123#e2eState1" ]; then
+  printf '{"claudeAiOauth":{"accessToken":"tok-fresh-e2e","expiresAt":1899999999000}}\n' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+  echo "ok" > "$CLAUDE_CONFIG_DIR/login.done"
+  exit 0
+fi
+echo "invalid code: $line" >&2
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockCliPath, 0o755);
+
+  const wd = startWholeDaemon(bin, data, {
+    STILLFAIL_ANTHROPIC_API: `http://127.0.0.1:${quotaPort}`,
+    STILLFAIL_CLAUDE_VERSION: "2.1.321",
+    STILLFAIL_LOGIN_CLAUDE_CMD: mockCliPath,
+  });
+  await until("w17e4c daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const meshAddr = await until("w17e4c mesh bound", () => wd.meshAddr());
+
+  const jwtOwner = signMemberJwt({ ws, device: epOwner.id(), sub: "u-owner", email: "owner@example.com", name: "Owner", role: "owner" });
+  const jwtViewer = signMemberJwt({ ws, device: epViewer.id(), sub: "u-viewer", email: "viewer@example.com", name: "Viewer", role: "viewer" });
+  const { conn: ownerConn, helloReply: hOwner } = await openAdminConn(epOwner, stationId, meshAddr, jwtOwner);
+  assert.equal(hOwner?.ok, true, JSON.stringify(hOwner));
+  const { conn: viewerConn, helloReply: hViewer } = await openAdminConn(epViewer, stationId, meshAddr, jwtViewer);
+  assert.equal(hViewer?.ok, true, JSON.stringify(hViewer));
+
+  // Open SSE stream for owner to verify overview updates fire on quota/reset/login changes
+  const sseStream = await ownerConn.openBi();
+  const sseReader = new Reader(sseStream);
+  await writeLine(sseStream, { method: "GET", path: "/events", headers: {} });
+  const sseHeadLine = (await sseReader.line()) as { status?: number } | null;
+  assert.equal(sseHeadLine?.status, 200);
+  let sseBuf = sseReader.carry.toString("utf8");
+  const sseReadLoop = (async () => {
+    try {
+      while (true) {
+        const chunk = await sseStream.read();
+        if (chunk === null) break;
+        sseBuf += chunk.toString("utf8");
+      }
+    } catch {}
+  })();
+
+  // 1. Non-blocking slow `POST /profiles/p-claude/quota` + concurrent `GET /status`
+  const t0 = Date.now();
+  const quotaPromise = adminCall(ownerConn, "POST", "/profiles/p-claude/quota", { "content-type": "application/json" }, Buffer.from("{}"));
+  await new Promise((r) => setTimeout(r, 80));
+  const statusDuringQuota = await adminCall(ownerConn, "GET", "/status");
+  const statusElapsed = Date.now() - t0;
+  assert.equal(statusDuringQuota.status, 200, `concurrent GET /status failed: ${statusDuringQuota.body.toString()}`);
+  assert.ok(statusElapsed < 550, `GET /status was blocked by slow quota fetch! elapsed=${statusElapsed}ms`);
+
+  const quotaResp = await quotaPromise;
+  assert.equal(quotaResp.status, 200, `POST /profiles/p-claude/quota failed: ${quotaResp.body.toString()}`);
+  const quotaJson = JSON.parse(quotaResp.body.toString("utf8"));
+  assert.equal(quotaJson.state, "ok");
+  assert.equal(quotaJson.windows[0].usedPercent, 82);
+  assert.equal(quotaJson.resetCount, 1);
+
+  // 2. Real SQLite `usage` -> `usage_15m` trigger exact-1 rollup (insert w/o rollup_counted, replace, delete) -> `GET /profiles/pace`!
+  {
+    const db = new DatabaseSync(join(data, "stillfail.db"));
+    const nowMs = Date.now();
+    // Insert WITHOUT rollup_counted (defaults to 0): must count EXACTLY ONCE (not twice!).
+    db.prepare(
+      "INSERT INTO usage (id, session, runtime, model, input, output, cache_read, cache_write, cache_write_long, fast, calls, at, profile, gen_ms, gen_output) VALUES ('u-pace-e2e-1', ?, 'claude', ?, ?, ?, 0, 0, 0, 0, 1, ?, ?, ?, ?)",
+    ).run("s-pace-e2e", "claude-opus-5-5", 500_000, 0, nowMs, "p-claude", 1000, 200);
+    const r1 = db.prepare("SELECT records, calls, input, output FROM usage_15m WHERE profile = 'p-claude'").get() as { records: number; calls: number; input: number; output: number };
+    assert.deepEqual({ ...r1 }, { records: 1, calls: 1, input: 500_000, output: 0 }, `insert without rollup_counted must count once: ${JSON.stringify(r1)}`);
+    const t1 = db.prepare("SELECT calls, tokens FROM usage_scope_totals WHERE scope = ''").get() as { calls: number; tokens: number };
+    assert.deepEqual({ ...t1 }, { calls: 1, tokens: 500_000 }, `scope_totals after insert: ${JSON.stringify(t1)}`);
+    // INSERT OR REPLACE same id: staged old row subtracted, new row counted once (1M input -> weight=4).
+    db.prepare(
+      "INSERT OR REPLACE INTO usage (id, session, runtime, model, input, output, cache_read, cache_write, cache_write_long, fast, calls, at, profile, gen_ms, gen_output) VALUES ('u-pace-e2e-1', ?, 'claude', ?, ?, ?, 0, 0, 0, 0, 1, ?, ?, ?, ?)",
+    ).run("s-pace-e2e", "claude-opus-5-5", 1_000_000, 0, nowMs, "p-claude", 2000, 400);
+    const r2 = db.prepare("SELECT records, calls, input, output FROM usage_15m WHERE profile = 'p-claude'").get() as { records: number; calls: number; input: number; output: number };
+    assert.deepEqual({ ...r2 }, { records: 1, calls: 1, input: 1_000_000, output: 0 }, `replace must count once: ${JSON.stringify(r2)}`);
+    // Insert + DELETE temp row: must return to exact 1 / 1_000_000.
+    db.prepare(
+      "INSERT INTO usage (id, session, runtime, model, input, output, cache_read, cache_write, cache_write_long, fast, calls, at, profile, gen_ms, gen_output) VALUES ('u-pace-e2e-tmp', ?, 'claude', ?, 250000, 0, 0, 0, 0, 0, 1, ?, ?, 500, 100)",
+    ).run("s-pace-e2e", "claude-opus-5-5", nowMs, "p-claude");
+    db.prepare("DELETE FROM usage WHERE id = 'u-pace-e2e-tmp'").run();
+    const r3 = db.prepare("SELECT records, calls, input, output FROM usage_15m WHERE profile = 'p-claude'").get() as { records: number; calls: number; input: number; output: number };
+    assert.deepEqual({ ...r3 }, { records: 1, calls: 1, input: 1_000_000, output: 0 }, `delete must restore exact count: ${JSON.stringify(r3)}`);
+    const t3 = db.prepare("SELECT calls, tokens FROM usage_scope_totals WHERE scope = ''").get() as { calls: number; tokens: number };
+    assert.deepEqual({ ...t3 }, { calls: 1, tokens: 1_000_000 }, `scope_totals after delete: ${JSON.stringify(t3)}`);
+    // Seed Node-shaped `profile_status.check_json` with probed `models` to verify `/overview` hot-cutover parity!
+    db.prepare(
+      "INSERT INTO profile_status (profile, check_json, checked_at) VALUES (?, ?, ?) ON CONFLICT(profile) DO UPDATE SET check_json = excluded.check_json, checked_at = excluded.checked_at",
+    ).run("p-claude", JSON.stringify({ ok: true, models: ["claude-opus-5-5", "claude-sonnet-4-6"] }), Date.now());
+    db.close();
+  }
+  // 2b. Verify `/overview` `profiles[*]` matches Node `profilesView` client schema (`name`, `runtimes`, `access`, `models`, `enabled`)!
+  const ovResp = await adminCall(ownerConn, "GET", "/overview");
+  assert.equal(ovResp.status, 200, `GET /overview failed: ${ovResp.body.toString()}`);
+  const ovJson = JSON.parse(ovResp.body.toString("utf8")) as { profiles?: Array<Record<string, unknown>> };
+  assert.ok(Array.isArray(ovJson.profiles) && ovJson.profiles.length >= 1, `overview missing profiles: ${ovResp.body.toString()}`);
+  for (const prof of ovJson.profiles!) {
+    assert.equal(typeof prof.name, "string", `profile missing string name: ${JSON.stringify(prof)}`);
+    assert.ok((prof.name as string).length > 0, `profile has empty name: ${JSON.stringify(prof)}`);
+    assert.ok(Array.isArray(prof.runtimes) && (prof.runtimes as unknown[]).length > 0, `profile missing runtimes: ${JSON.stringify(prof)}`);
+    assert.ok(Array.isArray(prof.models), `profile missing models array: ${JSON.stringify(prof)}`);
+    if (prof.id === "p-claude") {
+      assert.deepEqual(prof.models, ["claude-opus-5-5", "claude-sonnet-4-6"], `p-claude models should read profile_status.check_json: ${JSON.stringify(prof)}`);
+    }
+    assert.equal(typeof prof.access, "object", `profile missing access: ${JSON.stringify(prof)}`);
+    assert.equal(typeof prof.enabled, "boolean", `profile missing enabled: ${JSON.stringify(prof)}`);
+  }
+  const paceV1 = await adminCall(ownerConn, "GET", "/profiles/pace");
+  assert.equal(paceV1.status, 200, `GET /profiles/pace failed: ${paceV1.body.toString()}`);
+  const paceV1Json = JSON.parse(paceV1.body.toString("utf8"));
+  assert.ok(paceV1Json.profiles["p-claude"]?.quotas?.length >= 1, `pace v1 missing p-claude quota: ${paceV1.body.toString()}`);
+  assert.ok(paceV1Json.profiles["p-claude"]?.spend?.length >= 1 && paceV1Json.profiles["p-claude"].spend[0].weight === 4, `pace v1 missing real usage_15m spend=4: ${paceV1.body.toString()}`);
+  assert.ok(paceV1Json.speedHours?.length >= 1 && paceV1Json.speedQuarters?.length >= 1, `pace v1 missing speedHours/speedQuarters: ${paceV1.body.toString()}`);
+
+  const paceV2 = await adminCall(ownerConn, "GET", "/profiles/pace?v=2");
+  assert.equal(paceV2.status, 200);
+  const paceV2Json = JSON.parse(paceV2.body.toString("utf8"));
+  assert.ok(typeof paceV2Json.rev === "string" && paceV2Json.rev.length > 0);
+  const paceUnchanged = await adminCall(ownerConn, "GET", `/profiles/pace?v=2&sinceRev=${encodeURIComponent(paceV2Json.rev)}`);
+  assert.equal(paceUnchanged.status, 200);
+  assert.equal(JSON.parse(paceUnchanged.body.toString("utf8")).unchanged, true);
+
+  // 3. Non-blocking `POST /profiles/p-claude/reset-quota` + idempotency replay + pace v2 delta + SSE
+  const resetResp = await adminCall(
+    ownerConn,
+    "POST",
+    "/profiles/p-claude/reset-quota",
+    { "content-type": "application/json", "idempotency-key": "w17e4c-reset-1" },
+    Buffer.from(JSON.stringify({ reset: "session" })),
+  );
+  assert.equal(resetResp.status, 200, `reset-quota failed: ${resetResp.body.toString()}`);
+  assert.equal(JSON.parse(resetResp.body.toString("utf8")).outcome, "reset");
+  assert.equal(resetHits, 1);
+
+  // Replay with same Idempotency-Key returns cached 200 without hitting upstream again
+  const resetReplay = await adminCall(
+    ownerConn,
+    "POST",
+    "/profiles/p-claude/reset-quota",
+    { "content-type": "application/json", "idempotency-key": "w17e4c-reset-1" },
+    Buffer.from(JSON.stringify({ reset: "session" })),
+  );
+  assert.equal(resetReplay.status, 200);
+  assert.equal(resetHits, 1, "idempotent replay must not re-execute reset");
+
+  const paceDelta = await adminCall(ownerConn, "GET", `/profiles/pace?v=2&sinceRev=${encodeURIComponent(paceV2Json.rev)}`);
+  assert.equal(paceDelta.status, 200);
+  const paceDeltaJson = JSON.parse(paceDelta.body.toString("utf8"));
+  assert.equal(paceDeltaJson.delta, true, `expected delta response, got: ${paceDelta.body.toString()}`);
+  assert.equal(paceDeltaJson.profiles["p-claude"].quotas[0].windows[0].usedPercent, 0);
+
+  // SSE stream must have received overview updates
+  await until("SSE overview event", () => sseBuf.includes("event: overview"), 5_000);
+
+  // Borrowed profile outside `share.workspaces` MUST return 404 (not visible); inside `share.workspaces` returns 409 on reset-quota & login
+  const borOtherQuota = await adminCall(ownerConn, "POST", "/profiles/p-borrowed-other/quota", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(borOtherQuota.status, 404);
+  const borReset = await adminCall(
+    ownerConn,
+    "POST",
+    "/profiles/p-borrowed/reset-quota",
+    { "content-type": "application/json", "idempotency-key": "w17e4c-bor-1" },
+    Buffer.from("{}"),
+  );
+  assert.equal(borReset.status, 409);
+  const borLogin = await adminCall(ownerConn, "POST", "/profiles/p-borrowed/login", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(borLogin.status, 409);
+  const roLogin = await adminCall(viewerConn, "POST", "/profiles/p-claude/login", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(roLogin.status, 403);
+
+  // 4. Interactive login full lifecycle: login -> login.get (role redaction!) -> login-code -> done
+  const startLogin = await adminCall(ownerConn, "POST", "/profiles/p-claude/login", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(startLogin.status, 200, `POST /profiles/p-claude/login failed: ${startLogin.body.toString()}`);
+
+  const needsCodeJob = await until("login reaches needs_code", async () => {
+    const r = await adminCall(ownerConn, "GET", "/profiles/p-claude/login");
+    if (r.status !== 200) return null;
+    const j = JSON.parse(r.body.toString("utf8")).job;
+    return j?.state === "needs_code" ? j : null;
+  }, 10_000);
+  assert.ok(needsCodeJob.url?.includes("state=e2eState1"), JSON.stringify(needsCodeJob));
+
+  // Read-only viewer GET /profiles/p-claude/login MUST redact url & userCode!
+  const roLoginGet = await adminCall(viewerConn, "GET", "/profiles/p-claude/login");
+  assert.equal(roLoginGet.status, 200);
+  const roJob = JSON.parse(roLoginGet.body.toString("utf8")).job;
+  assert.equal(roJob.state, "needs_code");
+  assert.equal(roJob.url, null, `read-only viewer saw login URL: ${roLoginGet.body.toString()}`);
+  assert.equal(roJob.userCode, null);
+
+  // Submit code -> verifying -> done
+  const submitResp = await adminCall(
+    ownerConn,
+    "POST",
+    "/profiles/p-claude/login-code",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ code: "CODE123#e2eState1" })),
+  );
+  assert.equal(submitResp.status, 200, `POST /profiles/p-claude/login-code failed: ${submitResp.body.toString()}`);
+  await until("login reaches done", async () => {
+    const r = await adminCall(ownerConn, "GET", "/profiles/p-claude/login");
+    const j = JSON.parse(r.body.toString("utf8")).job;
+    return j?.state === "done" ? j : null;
+  }, 10_000);
+  assert.ok(existsSync(join(claudeHome, "login.done")), "mock CLI should have received CODE123#e2eState1");
+
+  // 5. Cancel login -> kills entire process group, zero orphan processes!
+  const startCancel = await adminCall(ownerConn, "POST", "/profiles/p-cancel/login", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(startCancel.status, 200);
+  const cancelChildPid = await until("cancel mock CLI wrote child.pid", () => {
+    const p = join(cancelHome, "child.pid");
+    if (!existsSync(p)) return null;
+    const n = Number(readFileSync(p, "utf8").trim());
+    return Number.isInteger(n) && n > 1 ? n : null;
+  }, 10_000);
+  const cancelParentPid = Number(readFileSync(join(cancelHome, "login.pid"), "utf8").trim());
+  assert.ok(isAlive(cancelParentPid), "mock CLI parent should be alive before cancel");
+  assert.ok(isAlive(cancelChildPid), "mock CLI child sleeper should be alive before cancel");
+
+  const delResp = await adminCall(ownerConn, "DELETE", "/profiles/p-cancel/login");
+  assert.equal(delResp.status, 200, `DELETE /profiles/p-cancel/login failed: ${delResp.body.toString()}`);
+  assert.equal(JSON.parse(delResp.body.toString("utf8")).job.state, "cancelled");
+  await until("cancel process group exited with zero orphans", () => !isAlive(cancelParentPid) && !isAlive(cancelChildPid), 5_000);
+
+  try { await sseStream.finish(); } catch {}
+  await ownerConn.close(0, "done");
+  await viewerConn.close(0, "done");
+  await sseReadLoop;
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
+});
+
 test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary notice + cutOffByRestart + cap_paused message/letter + auth 409) & compact gates", { skip: process.platform === "win32" }, async () => {
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const base = mkdtempSync(join(tmpdir(), "stillfail-w17e3a-e2e-"));
+  // Keep temp prefix short so `<data>/run/runners/<runnerId>.sock` stays well below macOS SUN_LEN (104 bytes)
+  // even under `setup-env.mjs`'s `/tmp/sft-XXXXXX` TMPDIR.
+  const base = mkdtempSync(join(tmpdir(), "w17e3a-"));
   dirs.push(base);
   const data = join(base, "data");
   const drive = join(base, "drive");
@@ -3704,7 +4049,18 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   const ws = "ws-w17e3a";
   seedWholeDataDir(data, stSeed, stationId, epOwner.id(), drive, ws, grantKeys, undefined);
 
-  const wd = startWholeDaemon(bin, data);
+  const runnerBin = resolveRunnerBinary();
+  // Isolate Steps 1-7 from any host `claude` binary on PATH so macOS/developer hosts
+  // never spawn a real Claude process or leak orphans during failure-path retry tests.
+  const emptyBinDir = join(base, "empty-bin");
+  mkdirSync(emptyBinDir, { recursive: true });
+
+  // Step 4 exercises the real `stillfail-runner` spawn-failure path (`claude` missing from PATH ->
+  // `ProcStdoutEof` -> `live_runner_finish_turn` -> `insert_retry_about_notice_in_tx`).
+  const wd = startWholeDaemon(bin, data, {
+    STILLFAIL_RUNNER: runnerBin,
+    PATH: emptyBinDir,
+  });
   await until("w17e3a daemon ready", () => wd.messages.find((m) => m.ready === true));
   const meshAddr = await until("w17e3a mesh bound", () => wd.meshAddr());
 
@@ -3738,7 +4094,8 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   const chatsResp = await adminCall(conn, "GET", "/chats");
   assert.equal(chatsResp.status, 200, chatsResp.body.toString());
   const chatsJson = JSON.parse(chatsResp.body.toString("utf8"));
-  const foundChat = (chatsJson.chats ?? []).find((c: any) => c.id === threadId);
+  assert.ok(Array.isArray(chatsJson), `expected production chats array, got: ${chatsResp.body.toString()}`);
+  const foundChat = chatsJson.find((c: any) => c.thread === threadId || c.session === sessKey);
   assert.ok(foundChat, `expected seeded chat ${threadId} in GET /chats: ${chatsResp.body.toString()}`);
 
   // 2. Stale failure (seq=1) and ordinary notice (seq=3) MUST return 409
@@ -3753,16 +4110,23 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   assert.equal(authRetry.status, 409, `auth: failure must be 409, got ${authRetry.status}`);
 
   // 4. Exact bound `cutOffByRestart` (`outcome='aborted', detail='other: cut off by restart'`) MUST succeed (200)
-  //    AND when the resulting resume turn fails before spawn (no claude binary), production `insert_retry_about_notice_in_tx`
-  //    writes a real `author_kind='station', author='station'` entry + `turns.(about_thread, about_n, about_ts)`!
+  //    AND when the resulting resume turn fails on runner spawn (no claude binary in emptyBinDir),
+  //    production `insert_retry_about_notice_in_tx` writes a real `author_kind='station', author='station'`
+  //    entry + `turns.(about_thread, about_n, about_ts)`!
   db.prepare(`UPDATE turns SET outcome = 'aborted', detail = 'other: cut off by restart' WHERE id = 't-fail-2'`).run();
   const cutRetry = await adminCall(conn, "POST", `/sessions/${encodeURIComponent(sessKey)}/retry`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ thread: threadId, seq: 2 })));
   assert.equal(cutRetry.status, 200, `cutOffByRestart seq=2 must be 200, got ${cutRetry.status}: ${cutRetry.body.toString()}`);
   const newTurn = await until("production insert_retry_about_notice_in_tx wrote new resume turn", () => {
-    const r = db.prepare(`SELECT id, kind, outcome, about_thread, about_n, about_ts FROM turns WHERE session_key = ? AND id != 't-fail-1' AND id != 't-fail-2' ORDER BY started_at DESC LIMIT 1`).get(sessKey) as any;
+    const r = db.prepare(`SELECT id, kind, outcome, detail, about_thread, about_n, about_ts FROM turns WHERE session_key = ? AND id != 't-fail-1' AND id != 't-fail-2' ORDER BY started_at DESC LIMIT 1`).get(sessKey) as any;
     return r && r.about_n != null ? r : null;
   }, 5_000);
   assert.equal(newTurn.kind, "resume", `retry must record kind='resume', got ${JSON.stringify(newTurn)}`);
+  assert.equal(newTurn.outcome, "failed", `expected failed resume turn, got ${JSON.stringify(newTurn)}`);
+  assert.match(
+    String(newTurn.detail ?? ""),
+    /^other: runner (?:did not start|stdout closed without ready):/,
+    `expected normalized runner spawn failure detail, got ${JSON.stringify(newTurn)}`,
+  );
   assert.equal(newTurn.about_thread, threadId);
   assert.ok(typeof newTurn.about_ts === "string" && newTurn.about_ts.includes("."), `about_ts must be real station ts, got ${newTurn.about_ts}`);
   const noticeEntry = db.prepare(`SELECT kind, author, author_kind, ts FROM entries WHERE thread = ? AND n = ?`).get(threadId, newTurn.about_n) as any;
@@ -3861,7 +4225,12 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
     JSON.stringify({ id: mockRid, runner: orphanRunnerProc.pid, pid: orphanRunnerProc.pid, pgid: orphanRunnerProc.pid, startedAt: Date.now(), socket: mockSock, cwd: drive }) + "\n",
   );
 
-  const wd2 = startWholeDaemon(bin, data);
+  // Step 7 exercises `fail_before_spawn` (nonexistent STILLFAIL_RUNNER + empty PATH) so retrying
+  // `orphanKey` settles deterministically without spawning any runner or host `claude`.
+  const wd2 = startWholeDaemon(bin, data, {
+    STILLFAIL_RUNNER: join(base, "nonexistent-stillfail-runner"),
+    PATH: emptyBinDir,
+  });
   await until("w17e3a daemon 2 ready after restart", () => wd2.messages.find((m) => m.ready === true));
   const meshAddr2 = await until("w17e3a daemon 2 mesh bound", () => wd2.meshAddr());
   const { conn: conn2, helloReply: hello2 } = await openAdminConn(epOwner, stationId, meshAddr2, jwtOwner);
@@ -3877,9 +4246,16 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   assert.ok(recoveredTurn.about_n != null && typeof recoveredTurn.about_ts === "string" && recoveredTurn.about_ts.includes("."), `expected bound about notice: ${JSON.stringify(recoveredTurn)}`);
   const orphanSess = db.prepare(`SELECT running FROM sessions WHERE key = ?`).get(orphanKey) as any;
   assert.equal(orphanSess.running, 0, "recovered orphan session must reset running=0");
-  // Verify retrying the real startup-recovered turn succeeds with 200!
+  // Verify retrying the real startup-recovered turn succeeds with 200 and settles via `fail_before_spawn`!
   const retryRecovered = await adminCall(conn2, "POST", `/sessions/${encodeURIComponent(orphanKey)}/retry`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ thread: orphanThread, seq: recoveredTurn.about_n })));
   assert.equal(retryRecovered.status, 200, `retry on startup-recovered cutOffByRestart must be 200, got ${retryRecovered.status}: ${retryRecovered.body.toString()}`);
+  const orphanResumeTurn = await until("fail_before_spawn wrote resume turn about notice for orphanKey", () => {
+    const r = db.prepare(`SELECT id, kind, outcome, detail, about_thread, about_n, about_ts FROM turns WHERE session_key = ? AND id != 't-orphan-1' ORDER BY started_at DESC LIMIT 1`).get(orphanKey) as any;
+    return r && r.about_n != null ? r : null;
+  }, 5_000);
+  assert.equal(orphanResumeTurn.kind, "resume");
+  assert.equal(orphanResumeTurn.outcome, "failed");
+  assert.ok(String(orphanResumeTurn.detail ?? "").startsWith("other: stillfail-runner binary not found"), `expected fail_before_spawn detail, got ${JSON.stringify(orphanResumeTurn)}`);
 
   // Verify surviving orphan-compaction runner was isolated/stopped AND SQLite reset `running=0, context_before=NULL`!
   await until("daemon 2 signaled/isolated surviving orphan compaction runner", () => mockGotSignal, 5_000);
@@ -3898,7 +4274,6 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   try { rmSync(mockSock, { force: true }); } catch {}
 
   // 8. R5 P1-2: FULL real human-message -> deliveries settled -> runner fails -> POST /sessions/:key/retry returns 200!
-  const runnerBin = resolveRunnerBinary();
   const mockBinDir = join(base, "mock-bin");
   mkdirSync(mockBinDir, { recursive: true });
   const mockClaudeLog = join(base, "mock-claude.log");
@@ -3963,6 +4338,7 @@ done
     return r && r.about_n != null ? r : null;
   }, 10_000);
   assert.equal(failedTurn.outcome, "failed", JSON.stringify(failedTurn));
+  assert.ok(String(failedTurn.detail ?? "").includes("synthetic transient 502"), JSON.stringify(failedTurn));
   const pendingAfterFail = db3.prepare(`SELECT COUNT(*) AS c FROM deliveries WHERE session = ? AND delivered_at IS NULL`).get(flowKey) as any;
   assert.equal(pendingAfterFail.c, 0, "R5 P1-2: deliveries up to turn watermark MUST be marked delivered once prompt is written to runner");
 
@@ -3985,6 +4361,448 @@ done
   await conn3.close(0, "done");
   wd3.sendCtrl({ op: "stop" });
   assert.equal(await wd3.waitExit(), 0, wd3.stderr());
+});
+
+test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+load), task lifecycle, file.put/get, session.size/close & devices.list", async () => {
+  const bin = resolvePionBinary();
+  const mesh = resolveMeshAddon();
+  const base = freshDir("w17f1");
+  const data = join(base, "data");
+  const drive = join(base, "drive");
+  const appDir = join(base, "app");
+  mkdirSync(appDir, { recursive: true });
+  writeFileSync(join(appDir, "BUILD"), "12040\n");
+
+  const stationSeed = randomBytes(32);
+  const peerSeed = randomBytes(32);
+  const epPeer = await mesh.bind({ secretKey: peerSeed, alpns: [PEER_BYTES_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epPeer);
+  const epTmp = await mesh.bind({ secretKey: stationSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = epTmp.id();
+  await epTmp.close();
+
+  const ws = "ws-w17f1-e2e";
+  seedWholeDataDir(data, stationSeed, stationId, epPeer.id(), drive, ws);
+
+  const wd = startWholeDaemon(bin, data, {}, ["--app", appDir]);
+  await until("w17f1 daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const addr = await until("w17f1 mesh bound", () => wd.meshAddr());
+
+  // 1. `describe`: must return real version `"0.1.12040"` from `<app>/BUILD` and real non-empty `load`!
+  const desc = (await peerRpc(epPeer, stationId, addr, ws, { method: "describe" })).result;
+  assert.equal(desc.protocol, 1, JSON.stringify(desc));
+  assert.equal(desc.version, "0.1.12040", `expected real version 0.1.12040, got ${JSON.stringify(desc)}`);
+  assert.equal(desc.os, process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux");
+  assert.ok(desc.arch === "x86_64" || desc.arch === "aarch64", `unexpected arch: ${desc.arch}`);
+  assert.equal(desc.tasks, true);
+  assert.ok(desc.load && typeof desc.load === "object", "describe must include load object");
+  assert.ok(typeof desc.load.cpus === "number" && desc.load.cpus > 0, `expected load.cpus > 0: ${JSON.stringify(desc.load)}`);
+  assert.ok(desc.load.memory?.totalBytes > 0, `expected load.memory.totalBytes > 0: ${JSON.stringify(desc.load)}`);
+  assert.ok(desc.load.disk?.totalBytes > 0, `expected load.disk.totalBytes > 0: ${JSON.stringify(desc.load)}`);
+  assert.ok(desc.load.running && typeof desc.load.running.remoteTasks === "number", JSON.stringify(desc.load));
+
+  // 2. `devices.list`: seed SQLite `devices` table and verify workspace-scoped listing
+  const db = new DatabaseSync(join(data, "stillfail.db"));
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec(`CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, ws TEXT NOT NULL, body TEXT NOT NULL)`);
+  db.prepare(`INSERT OR REPLACE INTO devices (id, ws, body) VALUES (?, ?, ?)`)
+    .run("dev-w17f1-1", ws, JSON.stringify({ id: "dev-w17f1-1", name: "Office Board", kind: "tcp", target: "10.0.0.5:8080", ws, owner: "u1", owner_email: "u1@example.com", owner_name: "U1", at: 1 }));
+  db.prepare(`INSERT OR REPLACE INTO devices (id, ws, body) VALUES (?, ?, ?)`)
+    .run("dev-other-ws", "ws-other", JSON.stringify({ id: "dev-other-ws", name: "Other Board", kind: "tcp", target: "10.0.0.6:8080", ws: "ws-other", owner: "u2", owner_email: "u2@example.com", owner_name: "U2", at: 1 }));
+  db.close();
+
+  const devList = (await peerRpc(epPeer, stationId, addr, ws, { method: "devices.list" })).result;
+  assert.ok(Array.isArray(devList.devices), JSON.stringify(devList));
+  assert.equal(devList.devices.length, 1, JSON.stringify(devList));
+  assert.equal(devList.devices[0].id, "dev-w17f1-1");
+  assert.equal(devList.devices[0].name, "Office Board");
+
+  // 3. Full remote task lifecycle: `task.prepare` -> `file.put` -> `task.start` -> `task.get` -> `task.log` -> `task.list` -> `task.gets` -> `task.files` -> `file.get` -> `task.collected` -> `session.size` -> `session.close`
+  const sess = "sess-w17f1-e2e";
+  const key = "task-w17f1-1";
+  const prep = (await peerRpc(epPeer, stationId, addr, ws, {
+    method: "task.prepare",
+    session: sess,
+    key,
+    spec: {
+      name: "w17f1-smoke",
+      command: "cat input.txt > out.txt && echo w17f1-hello-log",
+      back: ["out.txt"],
+    },
+  })).result;
+  assert.equal(prep.prepared, true);
+  assert.equal(prep.key, key);
+
+  const inputPayload = Buffer.from("w17f1-artifact-body-42\n", "utf8");
+  const putRes = (await peerRpc(
+    epPeer,
+    stationId,
+    addr,
+    ws,
+    { method: "file.put", session: sess, key, path: "input.txt", offset: 0, size: inputPayload.length },
+    inputPayload,
+  )).result;
+  assert.equal(putRes.bytes, inputPayload.length);
+
+  const pushRef = "a".repeat(64);
+  const started = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.start", session: sess, key, push: pushRef })).result;
+  assert.equal(started.key, key);
+  assert.equal(started.push, true, JSON.stringify(started));
+  assert.ok(started.job && typeof started.job.id === "string", JSON.stringify(started));
+
+  const doneGet = await until("w17f1 remote task exited", async () => {
+    const g = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.get", session: sess, key })).result;
+    return g?.job?.state === "exited" ? g : null;
+  }, 10_000);
+  assert.equal(doneGet.job.exitCode, 0, JSON.stringify(doneGet));
+  assert.equal(doneGet.push, true, JSON.stringify(doneGet));
+
+  const logRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.log", session: sess, key, lines: 20 })).result;
+  assert.ok(String(logRes.log ?? "").includes("w17f1-hello-log"), `unexpected log: ${JSON.stringify(logRes)}`);
+
+  const listRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.list", session: sess })).result;
+  assert.ok(Array.isArray(listRes.tasks) && listRes.tasks.some((t: any) => t.key === key), JSON.stringify(listRes));
+
+  const getsRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.gets", tasks: [{ session: sess, key }] })).result;
+  assert.equal(getsRes.tasks?.length, 1, JSON.stringify(getsRes));
+  assert.equal(getsRes.tasks[0]?.result?.key, key);
+  assert.equal(getsRes.tasks[0]?.result?.push, true, JSON.stringify(getsRes));
+
+  const filesRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.files", session: sess, key, paths: ["out.txt"] })).result;
+  assert.equal(filesRes.files?.length, 1, JSON.stringify(filesRes));
+  assert.equal(filesRes.files[0][0], "out.txt");
+
+  const getFile = await peerRpc(epPeer, stationId, addr, ws, { method: "file.get", session: sess, key, path: "out.txt", offset: 0, whole: true });
+  assert.equal(getFile.result.size, inputPayload.length, JSON.stringify(getFile.result));
+  assert.equal(getFile.binary?.toString("utf8"), inputPayload.toString("utf8"));
+
+  const collRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.collected", session: sess, key })).result;
+  assert.equal(collRes.collected, true);
+
+  // R2 B3: `describe.sandboxes` is empty and `task.prepare` rejects `sandbox`
+  assert.deepEqual(desc.sandboxes, []);
+  await assert.rejects(
+    () => peerRpc(epPeer, stationId, addr, ws, {
+      method: "task.prepare",
+      session: sess,
+      key: "sb-reject",
+      sandbox: "l4es-1",
+      spec: { name: "sb", command: "id" },
+    }),
+    /sandboxes are not supported/i,
+  );
+
+  // R2 B1 + B2: Mirrored task `task.files` -> `file.get("${base}/${p}")` (no double mirror prefix!) + `refuse_mirror_busy` + `task.clean`
+  const mKey = "task-w17f1-mirror-1";
+  const mPrep = (await peerRpc(epPeer, stationId, addr, ws, {
+    method: "task.prepare",
+    session: sess,
+    key: mKey,
+    spec: {
+      name: "mirror-smoke",
+      command: "mkdir -p out && echo mirror-ok-r2 > out/res.txt",
+      dir: "repo-r2",
+      back: ["out/res.txt"],
+    },
+  })).result;
+  assert.equal(mPrep.prepared, true);
+  const mBegin = (await peerRpc(epPeer, stationId, addr, ws, { method: "sync.begin", session: sess, key: mKey })).result;
+  assert.ok(mBegin.id, JSON.stringify(mBegin));
+  const mCommit = (await peerRpc(epPeer, stationId, addr, ws, {
+    method: "sync.commit",
+    session: sess,
+    key: mKey,
+    id: mBegin.id,
+    set: [],
+    remove: [],
+    final: true,
+  })).result;
+  assert.equal(mCommit.synced, true);
+  await peerRpc(epPeer, stationId, addr, ws, { method: "task.start", session: sess, key: mKey });
+  await until("w17f1 mirror task exited", async () => {
+    const g = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.get", session: sess, key: mKey })).result;
+    return g?.job?.state === "exited" ? g : null;
+  }, 10_000);
+  const mFiles = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.files", session: sess, key: mKey, paths: ["out/res.txt"] })).result;
+  assert.ok(typeof mFiles.base === "string" && mFiles.base.length > 0, JSON.stringify(mFiles));
+  assert.equal(mFiles.files?.length, 1, JSON.stringify(mFiles));
+  const mGet = await peerRpc(epPeer, stationId, addr, ws, {
+    method: "file.get",
+    session: sess,
+    key: mKey,
+    path: `${mFiles.base}/out/res.txt`,
+    offset: 0,
+    whole: true,
+  });
+  assert.equal(mGet.binary?.toString("utf8").trim(), "mirror-ok-r2");
+  // B2: `task.clean` refused while uncollected, then succeeds after `task.collected`
+  await assert.rejects(
+    () => peerRpc(epPeer, stationId, addr, ws, { method: "task.clean", session: sess, mirror: mFiles.base }),
+    /still bringing back|PendingRelease|cannot clean/i,
+  );
+  await peerRpc(epPeer, stationId, addr, ws, { method: "task.collected", session: sess, key: mKey });
+  const mClean = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.clean", session: sess, mirror: mFiles.base })).result;
+  assert.equal(mClean.mirror, mFiles.base);
+  assert.equal(mClean.removed, true);
+
+  const sizeBefore = (await peerRpc(epPeer, stationId, addr, ws, { method: "session.size", session: sess })).result;
+  assert.equal(sizeBefore.present, true, JSON.stringify(sizeBefore));
+  assert.equal(sizeBefore.pending, false);
+  assert.ok(sizeBefore.bytes >= inputPayload.length, JSON.stringify(sizeBefore));
+  assert.equal(sizeBefore.complete, true);
+
+  const closeRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "session.close", session: sess })).result;
+  assert.equal(closeRes.closed, true, JSON.stringify(closeRes));
+
+  const sizeAfter = (await peerRpc(epPeer, stationId, addr, ws, { method: "session.size", session: sess })).result;
+  assert.equal(sizeAfter.present, false, JSON.stringify(sizeAfter));
+
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
+});
+
+test("W17F-2: real-binary inbound peer RPCs (session.*, search.query, skill.read, memory.*, vault.*, connect.*, comma.*, login.*)", { skip: process.platform === "win32" }, async () => {
+  const addon = resolveMeshAddon();
+  const data = freshDir("w17f2-data");
+  const drive = freshDir("w17f2-drive");
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const peerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    alpns: [PEER_BYTES_ALPN, PEER_HTTP_ALPN, ADMIN_ALPN],
+    relayUrls: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  endpoints.push(peerEp);
+  const ws = "ws-w17f2";
+  seedWholeDataDir(data, stSeed, stationId, peerEp.id(), drive, ws);
+
+  // Seed agent memory & skill files on disk before boot
+  const skillDir = join(data, "agent", "skills", "e2e-skill");
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(skillDir, "SKILL.md"), "# E2E Skill\nNeedle w17f2_e2e_needle\n", { mode: 0o644 });
+  writeFileSync(join(skillDir, "ref.md"), "# Reference\nExtra ref content\n", { mode: 0o644 });
+  writeFileSync(join(skillDir, "private.key"), "secret-do-not-sync\n", { mode: 0o600 });
+  const outsideSecret = join(data, "outside-secret.md");
+  writeFileSync(outsideSecret, "TOP_SECRET_OUTSIDE_SKILL\n", { mode: 0o644 });
+  symlinkSync(outsideSecret, join(skillDir, "escape.md"));
+  writeFileSync(join(data, "agent", "MEMORY.md"), "- E2E memory rule w17f2_e2e_needle\n", { mode: 0o644 });
+
+  const wd = startWholeDaemon(bin, data);
+  await until("w17f2 daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const meshAddr = await until("w17f2 daemon mesh bound", () => wd.meshAddr());
+
+  // 1. `session.create` (idempotent by key) + explicit rejection of unported `session.create.preset`
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "session.create.preset", session: "leader-sess-1", key: "w17f2-preset", preset: "coder" }),
+    /preset|not supported/i,
+  );
+  const created = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.create",
+    session: "leader-sess-1",
+    key: "w17f2-k1",
+    runtime: "claude",
+    model: "claude-opus-5-5",
+    title: "W17F2 Peer Chat",
+    prompt: "Initial prompt w17f2_e2e_needle",
+    led: true,
+  });
+  const childKey = String(created.result?.session ?? "");
+  const createdThread = String(created.result?.thread ?? "");
+  assert.match(childKey, /^chat:c-[0-9a-f]{10}$/, `expected chat:c-<10hex> session, got ${JSON.stringify(created.result)}`);
+  assert.match(createdThread, /^CHAT\/\d+\.\d{6}$/, `expected CHAT/<sec>.<usec> thread, got ${JSON.stringify(created.result)}`);
+  assert.equal(created.result?.said, true);
+
+  // 2. `session.list`
+  const listed = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.list",
+    args: { query: "W17F2" },
+  });
+  assert.equal(listed.result?.filtered, true);
+  assert.ok(String(listed.result?.text ?? "").includes("W17F2 Peer Chat"), JSON.stringify(listed.result));
+
+  // 3. `session.message`:
+  //    - spoofed `opened: true` from a non-parent session MUST be rejected
+  //    - non-opened letter writes atomically into `letters` + `letter_deliveries` (NOT `entries`)
+  //    - genuine `opened: true` from `leader-sess-1` (verified via `opened_chats`) writes into `entries`
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, {
+      method: "session.message",
+      to: childKey,
+      session: "impostor-sess",
+      text: "Spoofed opened message",
+      opened: true,
+    }),
+    /not opened|denied|opened/i,
+  );
+  const sentLetter = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.message",
+    to: childKey,
+    session: "peer-colleague-1",
+    text: "Peer letter via letters table",
+    from: { title: "Colleague Chat" },
+  });
+  assert.equal(sentLetter.result?.thread, createdThread);
+  const sentOpened = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.message",
+    to: childKey,
+    session: "leader-sess-1",
+    text: "Follow-up message from leader",
+    opened: true,
+    from: { title: "Leader Chat" },
+  });
+  assert.equal(sentOpened.result?.thread, createdThread);
+  // Verify `sessions.profile` is NOT hardcoded to "default", `opened_chats` records `(parent_station, parent, led=1)`,
+  // and `letters` + `letter_deliveries` received the non-opened letter
+  const dbCheck = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true });
+  const createdSessionRow = dbCheck.prepare("SELECT profile FROM sessions WHERE key = ?").get(childKey) as { profile?: string } | undefined;
+  assert.notEqual(createdSessionRow?.profile, "default", `session.create must never hardcode profile='default', got ${JSON.stringify(createdSessionRow)}`);
+  const openedRow = dbCheck.prepare("SELECT child_station, child, parent_station, parent, key, led FROM opened_chats WHERE child_station = '' AND child = ?").get(childKey) as
+    | { child_station?: string; child?: string; parent_station?: string; parent?: string; key?: string; led?: number | null }
+    | undefined;
+  assert.equal(openedRow?.child, childKey, `opened_chats row missing: ${JSON.stringify(openedRow)}`);
+  assert.equal(openedRow?.parent_station, peerEp.id());
+  assert.equal(openedRow?.parent, "leader-sess-1");
+  assert.equal(openedRow?.key, "w17f2-k1");
+  assert.equal(openedRow?.led, 1);
+  const letterRow = dbCheck.prepare("SELECT thread, n, ts, text FROM letters WHERE text LIKE ?").get("%Peer letter via letters table%") as { thread?: number; n?: number; ts?: string; text?: string } | undefined;
+  const deliveryRow = letterRow ? dbCheck.prepare("SELECT session FROM letter_deliveries WHERE thread = ? AND n = ?").get(letterRow.thread!, letterRow.n!) as { session?: string } | undefined : undefined;
+  const wrongEntryRow = dbCheck.prepare("SELECT text FROM entries WHERE text LIKE ?").get("%Peer letter via letters table%") as { text?: string } | undefined;
+  dbCheck.close();
+  assert.ok(letterRow?.text?.includes("Peer letter via letters table"), "non-opened session.message must insert into letters table");
+  assert.ok(/^\d+\.\d{6}$/.test(String(letterRow?.ts ?? "")), `letters.ts must be 6-digit zero-padded: ${letterRow?.ts}`);
+  assert.equal(deliveryRow?.session, childKey, "non-opened session.message must insert into letter_deliveries");
+  assert.equal(wrongEntryRow, undefined, "non-opened session.message must NOT insert into entries table");
+
+  // 4. `session.read` (`chat_read`)
+  const readRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.read",
+    tool: "chat_read",
+    args: { chat: childKey },
+  });
+  const readText = String(readRes.result?.text ?? "");
+  assert.ok(readText.includes("Initial prompt w17f2_e2e_needle"), readText);
+  assert.ok(readText.includes("Follow-up message from leader"), readText);
+
+  // 5. `session.configure`
+  const cfgRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "session.configure",
+    chat: childKey,
+    change: { model: "gemini-4-neon", effort: "high", speed: "fast" },
+    project: "Monoid",
+  });
+  assert.ok(String(cfgRes.result?.text ?? "").includes("gemini-4-neon"), JSON.stringify(cfgRes.result));
+
+  // 6. `search.query`
+  const searchRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "search.query",
+    query: "w17f2_e2e_needle",
+    limit: 5,
+  });
+  const searchJson = JSON.stringify(searchRes.result);
+  assert.ok(searchJson.includes('"kind":"message"'), searchJson);
+  assert.ok(searchJson.includes('"kind":"skill"'), searchJson);
+  assert.ok(searchJson.includes('"kind":"memory"'), searchJson);
+
+  // 7. `skill.read` + path traversal & symlink escape rejection
+  const skRes = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "skill.read",
+    name: "e2e-skill",
+    file: "ref.md",
+  });
+  assert.ok(String(skRes.result?.text ?? "").includes("Extra ref content"), JSON.stringify(skRes.result));
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "skill.read", name: "e2e-skill", file: "../MEMORY.md" }),
+    /Markdown|invalid/i,
+  );
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "skill.read", name: "e2e-skill", file: "escape.md" }),
+    /No skill|not found|no such|symlink|refused/i,
+  );
+
+  // 8. `memory.get` (excludes 0600 private.key, and stores blobs in Node-compatible `share/memory/blobs/<hash>`)
+  const memRes = await peerRpc(peerEp, stationId, meshAddr, ws, { method: "memory.get" });
+  const memJson = JSON.stringify(memRes.result);
+  assert.ok(memJson.includes("MEMORY.md"), memJson);
+  assert.ok(memJson.includes("skills/e2e-skill/SKILL.md"), memJson);
+  assert.equal(memJson.includes("private.key"), false, "0600 file must not sync");
+  const memHash = (memRes.result?.files as Record<string, { hash?: string }> | undefined)?.["MEMORY.md"]?.hash ?? "";
+  assert.ok(memHash.length === 64 && existsSync(join(data, "share", "memory", "blobs", memHash)), `expected Node-compatible share/memory/blobs/${memHash}`);
+
+  // 9. `vault.*`, `connect.*`, `outflow.read` (`readops_usage`), `login.call` (zero fake success checks)
+  const vCap = await peerRpc(peerEp, stationId, meshAddr, ws, { method: "vault.capabilities" });
+  assert.equal(vCap.result?.timeouts, true);
+  // Unsupported vault.run delivery mode (`file`) must error explicitly
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, {
+      method: "vault.run",
+      id: "x_01ABCDEFGHJKLMNPQRSTVWXYZ0",
+      session: "leader-sess-1",
+      command: "echo hi",
+      mode: "file",
+      grant: "g-1",
+      secret: { kind: "token", name: "s", fields: { value: "secret123" } },
+    }),
+    /not supported/i,
+  );
+  const cHolds = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "connect.holds",
+    connect: { id: "c-none", origin: stationId },
+  });
+  assert.equal(cHolds.result?.holds, false);
+  const cBots = await peerRpc(peerEp, stationId, meshAddr, ws, { method: "connect.bots", bots: ["U12345"] });
+  assert.equal(cBots.result?.ok, true);
+  // `connect.take` must explicitly error (never fake `{ok: true}`)
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, {
+      method: "connect.take",
+      connect: { id: "slack-1", origin: stationId },
+      entry: { kind: "slack", workspace: ws },
+    }),
+    /not supported/i,
+  );
+  // `outflow.read` delegates to real `readops_usage` (`outflowMessages` returns real messages; `outflowChats` returns real index-pending error)
+  const dbTid = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true });
+  const threadRow = dbTid.prepare("SELECT id FROM threads WHERE home = ?").get(childKey) as { id?: number } | undefined;
+  dbTid.close();
+  assert.ok(typeof threadRow?.id === "number" && threadRow.id > 0, "created chat thread id");
+  const outMsgs = await peerRpc(peerEp, stationId, meshAddr, ws, {
+    method: "outflow.read",
+    op: "outflowMessages",
+    args: { thread: threadRow!.id, after: 0, limit: 20 },
+  });
+  const outMsgsText = outMsgs.binary ? outMsgs.binary.toString("utf8") : JSON.stringify(outMsgs.result ?? {});
+  assert.ok(outMsgsText.includes("Follow-up message from leader"), `outflowMessages must return real thread messages: ${outMsgsText}`);
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "outflow.read", op: "outflowChats", args: { limit: 10 } }),
+    /outflow chat order is still being prepared/i,
+  );
+  // `login.call` without `command` or `id` must error (zero fake "Active logins: N")
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "login.call", session: "leader-sess-1", args: { action: "status" } }),
+    /command/i,
+  );
+  // `login.told` without a matching remote login for `(peer, ws, session)` MUST be rejected (no arbitrary session injection!)
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "login.told", session: childKey, login: "fake-login-id", text: "injected" }),
+    /no matching remote login/i,
+  );
+
+  // 10. `session.archive` + verify archived chat refuses new messages
+  const archRes = await peerRpc(peerEp, stationId, meshAddr, ws, { method: "session.archive", chat: childKey });
+  assert.ok(String(archRes.result?.text ?? "").includes("Archived"), JSON.stringify(archRes.result));
+  await assert.rejects(
+    () => peerRpc(peerEp, stationId, meshAddr, ws, { method: "session.message", to: childKey, session: "leader-sess-1", text: "after archive" }),
+    /archived/i,
+  );
+
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
 });
 
 test("Wave 17E-4D: real binary E2E for detached updates.install/wait/rollback, non-blocking copies.restore + real restart DB import, and member xshare.hosts.put (0600)", async () => {
@@ -4680,4 +5498,608 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
   const pendingRow = dbAfter.prepare("SELECT pending_info FROM project_rename_events WHERE op_id = ?").get(crashOpId) as { pending_info: number } | undefined;
   dbAfter.close();
   assert.equal(pendingRow?.pending_info, 0, `continuation runner must clear pending_info=0, got ${pendingRow?.pending_info}`);
+});
+
+test("W17E4A: live Managed MCP runtime (stdio + HTTP discovery, reloadAll/reloadOne, non-blocking /mcp tools/call vs GET /status, zero stdio orphans)", { skip: process.platform === "win32" }, async () => {
+  const addon = resolveMeshAddon();
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const base = mkdtempSync(join(tmpdir(), "stillfail-w17e4a-e2e-"));
+  dirs.push(base);
+  const data = join(base, "data");
+  const drive = join(base, "drive");
+  mkdirSync(drive, { recursive: true });
+
+  // 1. Mock stdio MCP server script (writes its PID to file so we verify zero orphans after daemon stop)
+  const stdioPidFile = join(base, "mock-stdio.pid");
+  const stdioScript = join(base, "mock-stdio-mcp.mjs");
+  writeFileSync(
+    stdioScript,
+    `import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+writeFileSync(${JSON.stringify(stdioPidFile)}, String(process.pid));
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "mock-stdio", version: "1.0.0" } } });
+  } else if (msg.method === "tools/list") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { tools: [
+      { name: "stdio_echo", description: "Echo via stdio", inputSchema: { type: "object", properties: { text: { type: "string" } } } },
+      { name: "stdio_slow", description: "Slow stdio op", inputSchema: { type: "object", properties: { tag: { type: "string" } } } }
+    ] } });
+  } else if (msg.method === "tools/call") {
+    const name = msg.params?.name;
+    const args = msg.params?.arguments ?? {};
+    if (name === "stdio_slow") {
+      setTimeout(() => {
+        send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "stdio-slow:" + String(args.tag ?? "") }] } });
+      }, 900);
+    } else {
+      send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "stdio-echo:" + String(args.text ?? "") }] } });
+    }
+  }
+});
+`,
+  );
+
+  // 2. Mock Streamable HTTP MCP server (strictly requires `notifications/initialized` BEFORE `tools/list`, like Python MCP SDK!)
+  let httpDeleteCalled = false;
+  let httpInitialized = false;
+  const httpMcp = createHttpServer((req, res) => {
+    if (req.method === "DELETE") {
+      httpDeleteCalled = true;
+      httpInitialized = false;
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      if (req.headers["x-api-key"] !== "secret-http-key-999") {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "missing api key" }));
+        return;
+      }
+      const raw = Buffer.concat(chunks).toString("utf8");
+      let msg: any = {};
+      try { msg = JSON.parse(raw); } catch {}
+      if (msg.method === "notifications/initialized") {
+        httpInitialized = true;
+        res.writeHead(202, { "mcp-session-id": "mock-http-sess-1" });
+        res.end();
+        return;
+      }
+      if (msg.method === "initialize") {
+        httpInitialized = false;
+        res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "mock-http-sess-1" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "mock-http", version: "1.0.0" } } }));
+        return;
+      }
+      if (msg.method === "tools/list") {
+        if (!httpInitialized) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "Received request before initialization was complete" } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "mock-http-sess-1" });
+        res.end(JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            tools: [
+              { name: "http_echo", description: "Echo via HTTP", inputSchema: { type: "object", properties: { text: { type: "string" } } } },
+              { name: "http_slow", description: "Slow HTTP op", inputSchema: { type: "object", properties: { tag: { type: "string" } } } },
+            ],
+          },
+        }));
+        return;
+      }
+      if (msg.method === "tools/call") {
+        const name = msg.params?.name;
+        const args = msg.params?.arguments ?? {};
+        if (name === "http_slow") {
+          setTimeout(() => {
+            res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "mock-http-sess-1" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "http-slow:" + String(args.tag ?? "") }] } }));
+          }, 900);
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "mock-http-sess-1" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "http-echo:" + String(args.text ?? "") }] } }));
+        return;
+      }
+      res.writeHead(400);
+      res.end();
+    });
+  });
+  servers.push(httpMcp);
+  await new Promise<void>((resolve) => httpMcp.listen(0, "127.0.0.1", () => resolve()));
+  const httpMcpPort = (httpMcp.address() as { port: number }).port;
+
+  // 3. Boot real Pion Whole daemon
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const epOwner = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epOwner);
+
+  const ws = "ws-w17e4a";
+  seedWholeDataDir(data, stSeed, stationId, epOwner.id(), drive, ws, grantKeys, undefined);
+
+  const wd = startWholeDaemon(bin, data);
+  await until("w17e4a daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const meshAddr = await until("w17e4a mesh bound", () => wd.meshAddr());
+  const mcpMsg = await until("w17e4a mcp port announced", () => wd.messages.find((m) => typeof m.port === "number" && m.port > 0));
+  const mcpPort = Number(mcpMsg.port);
+
+  const jwtOwner = signMemberJwt({ ws, device: epOwner.id(), sub: "u-owner", email: "owner@example.com", name: "Owner", role: "owner" });
+  const { conn, helloReply } = await openAdminConn(epOwner, stationId, meshAddr, jwtOwner);
+  assert.equal(helloReply?.ok, true, JSON.stringify(helloReply));
+
+  // Create a session to obtain a valid /mcp Bearer token
+  const sessRes = await adminCall(
+    conn,
+    "POST",
+    "/sessions",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ key: "sess-w17e4a-1", runtime: "claude", title: "W17E4A Test" })),
+  );
+  assert.equal(sessRes.status, 200, `POST /sessions failed: ${sessRes.body.toString()}`);
+  const dbCheck = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+  const tokRow = dbCheck.prepare("SELECT token FROM sessions WHERE key = ?").get("sess-w17e4a-1") as { token: string } | undefined;
+  dbCheck.close();
+  assert.ok(tokRow && /^[0-9a-f]{64}$/.test(tokRow.token), "missing session MCP token");
+  const bearerToken = tokRow!.token;
+
+  // 4. Register mock stdio + mock HTTP MCP servers via PUT /mcp-servers
+  const putResp = await adminCall(
+    conn,
+    "PUT",
+    "/mcp-servers",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({
+      servers: {
+        "mock-stdio": {
+          command: process.execPath,
+          args: [stdioScript],
+          env: { STDIO_SECRET: "stdio_secret_value_9999" },
+        },
+        "mock-http": {
+          type: "http",
+          url: `http://alice:superpass_url_secret@127.0.0.1:${httpMcpPort}/mcp`,
+          headers: { "x-api-key": "secret-http-key-999" },
+        },
+      },
+    })),
+  );
+  assert.equal(putResp.status, 200, `PUT /mcp-servers failed: ${putResp.body.toString()}`);
+  const putStr = putResp.body.toString("utf8");
+  assert.ok(!putStr.includes("stdio_secret_value_9999"), "PUT /mcp-servers leaked env secret");
+  assert.ok(!putStr.includes("superpass_url_secret"), "PUT /mcp-servers leaked URL userinfo");
+  assert.ok(!putStr.includes("secret-http-key-999"), "PUT /mcp-servers leaked header secret");
+
+  // Trigger explicit reloadAll + reloadOne
+  const rAll = await adminCall(conn, "POST", "/mcp-servers/reload", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(rAll.status, 200, `POST /mcp-servers/reload failed: ${rAll.body.toString()}`);
+  const rOne = await adminCall(conn, "POST", "/mcp-servers/mock-http/reload", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(rOne.status, 200, `POST /mcp-servers/mock-http/reload failed: ${rOne.body.toString()}`);
+
+  // Wait until both servers reach `ready` with their discovered tools
+  await until("both mock-stdio and mock-http ready", async () => {
+    const g = await adminCall(conn, "GET", "/mcp-servers");
+    if (g.status !== 200) return false;
+    const body = JSON.parse(g.body.toString("utf8"));
+    const sStdio = body.servers?.find((s: any) => s.name === "mock-stdio");
+    const sHttp = body.servers?.find((s: any) => s.name === "mock-http");
+    return sStdio?.status === "ready" && sHttp?.status === "ready" && sStdio.toolCount === 2 && sHttp.toolCount === 2;
+  }, 15_000);
+
+  const stdioPid = Number(readFileSync(stdioPidFile, "utf8").trim());
+  assert.ok(stdioPid > 0 && isAlive(stdioPid), `mock stdio process ${stdioPid} should be alive`);
+  extraPids.push(stdioPid);
+
+  // 5. Verify tools appear in real `/mcp` `tools/list`
+  const mcpPost = (payload: Record<string, unknown>) =>
+    httpCall(
+      mcpPort,
+      "POST",
+      "/mcp",
+      { "content-type": "application/json", authorization: `Bearer ${bearerToken}`, host: `127.0.0.1:${mcpPort}` },
+      JSON.stringify(payload),
+    );
+
+  const listResp = await mcpPost({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+  assert.equal(listResp.status, 200, listResp.body);
+  const listedNames: string[] = (JSON.parse(listResp.body).result?.tools ?? []).map((t: any) => t.name);
+  for (const want of ["mcp_servers", "mock-stdio__stdio_echo", "mock-stdio__stdio_slow", "mock-http__http_echo", "mock-http__http_slow"]) {
+    assert.ok(listedNames.includes(want), `tools/list missing ${want}; got ${JSON.stringify(listedNames)}`);
+  }
+
+  // 6. Concurrent non-blocking check: slow stdio + slow HTTP tools/call vs concurrent GET /status
+  const t0 = Date.now();
+  const slowStdioP = mcpPost({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "mock-stdio__stdio_slow", arguments: { tag: "s1" } } });
+  const slowHttpP = mcpPost({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "mock-http__http_slow", arguments: { tag: "h1" } } });
+  await new Promise((r) => setTimeout(r, 100));
+  const statusWhileBusy = await adminCall(conn, "GET", "/status");
+  const statusElapsed = Date.now() - t0;
+  assert.equal(statusWhileBusy.status, 200, `concurrent GET /status failed: ${statusWhileBusy.body.toString()}`);
+  assert.ok(statusElapsed < 600, `GET /status was blocked by slow MCP tools/call! elapsed=${statusElapsed}ms`);
+
+  const [stdioCallRes, httpCallRes] = await Promise.all([slowStdioP, slowHttpP]);
+  assert.equal(stdioCallRes.status, 200, stdioCallRes.body);
+  assert.equal(httpCallRes.status, 200, httpCallRes.body);
+  assert.ok(stdioCallRes.body.includes("stdio-slow:s1"), `unexpected stdio_slow reply: ${stdioCallRes.body}`);
+  assert.ok(httpCallRes.body.includes("http-slow:h1"), `unexpected http_slow reply: ${httpCallRes.body}`);
+
+  // 7. Verify `mcp_servers` tool `list` returns redacted view
+  const mcpToolList = await mcpPost({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "mcp_servers", arguments: { action: "list" } } });
+  assert.equal(mcpToolList.status, 200, mcpToolList.body);
+  assert.ok(mcpToolList.body.includes("mock-stdio") && mcpToolList.body.includes("mock-http"), mcpToolList.body);
+  assert.ok(!mcpToolList.body.includes("superpass_url_secret") && !mcpToolList.body.includes("secret-http-key-999"), "mcp_servers list leaked secret");
+
+  // 8. Clean shutdown must terminate mock stdio child process group (zero orphans)
+  await conn.close(0, "done");
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
+  await until("mock stdio child process exited on shutdown", () => !isAlive(stdioPid), 5_000);
+  assert.equal(isAlive(stdioPid), false, `mock stdio child PID ${stdioPid} survived daemon shutdown!`);
+  void httpDeleteCalled;
+});
+
+test("Wave 17G-1: stillfail/admin/1 0-RTT early stream replay, out-of-order control detection, hello/renew fields, and real BUILD version", async () => {
+  const bin = resolvePionBinary();
+  const addon = resolveMeshAddon();
+  const base = freshDir("w17g1");
+  const data = join(base, "data");
+  const drive = join(base, "drive");
+  const appDir = join(base, "app");
+  mkdirSync(drive, { recursive: true });
+  mkdirSync(appDir, { recursive: true });
+  writeFileSync(join(appDir, "BUILD"), "13999\n");
+
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const ep = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(ep);
+  const ws = "ws_w17g1_0rtt";
+  seedWholeDataDir(data, stSeed, stationId, ep.id(), drive, ws, grantKeys, "https://cloud.test");
+  const cloudJsonPath = join(data, "mesh", "cloud.json");
+  const seededCloud = JSON.parse(readFileSync(cloudJsonPath, "utf8"));
+  seededCloud.name = "W17G1-Station";
+  seededCloud.peers = [];
+  writeFileSync(cloudJsonPath, JSON.stringify(seededCloud), { mode: 0o600 });
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expSec = nowSec + 3600;
+  const jwt = signMemberJwt({
+    ws,
+    device: ep.id(),
+    sub: "u-w17g1",
+    email: "w17g1@example.com",
+    name: "W17G1 Tester",
+    role: "owner",
+    iat: nowSec - 10,
+    exp: expSec,
+    sid: "sid-w17g1",
+  });
+
+  const wd = startWholeDaemon(bin, data, {}, ["--app", appDir]);
+  const readyMsg = await until("w17g1 daemon ready", () => wd.messages.find((m) => m.ready === true));
+  assert.equal(readyMsg.version, "0.1.13999", `launcher ready must report real BUILD version, got: ${JSON.stringify(readyMsg)}`);
+  const meshAddr = await until("w17g1 mesh bound", () => wd.meshAddr());
+
+  // 1. 0-RTT pipelining: send hello on control stream and immediately open /status + half-open /events WITHOUT awaiting hello reply!
+  const conn1 = await ep.connect({ id: stationId, relays: [], ips: [meshAddr] }, ADMIN_ALPN);
+  const ctrl1 = await conn1.openBi();
+  const sStatus = await conn1.openBi();
+  const sEvents = await conn1.openBi();
+  await Promise.all([
+    writeLine(ctrl1, { credential: jwt }),
+    (async () => {
+      await writeLine(sStatus, { method: "GET", path: "/status", headers: {} });
+      await sStatus.finish();
+    })(),
+    writeLine(sEvents, { method: "GET", path: "/events", headers: {} }),
+  ]);
+
+  const ctrl1Reader = new Reader(ctrl1);
+  const hello1 = await ctrl1Reader.line();
+  assert.equal(hello1?.ok, true, `0-RTT hello failed: ${JSON.stringify(hello1)}`);
+  assert.equal(hello1?.station, "W17G1-Station", `expected station name in hello: ${JSON.stringify(hello1)}`);
+  assert.equal(hello1?.expires_at, expSec, `expected expires_at in hello: ${JSON.stringify(hello1)}`);
+
+  const statusReader = new Reader(sStatus);
+  const statusHead = await statusReader.line();
+  assert.equal(statusHead?.status, 200, `0-RTT /status must succeed with 200, got: ${JSON.stringify(statusHead)}`);
+  const hdrs = (statusHead?.headers ?? {}) as Record<string, string>;
+  const buildHeader = hdrs["stillfail-build"] ?? hdrs["Stillfail-Build"] ?? hdrs["x-stillfail-build"];
+  assert.equal(buildHeader, "0.1.13999", `stillfail-build header must report real BUILD version, got headers: ${JSON.stringify(hdrs)}`);
+
+  const eventsReader = new Reader(sEvents);
+  const eventsHead = await eventsReader.line();
+  assert.equal(eventsHead?.status, 200, `0-RTT /events SSE must succeed with 200 (not reset), got: ${JSON.stringify(eventsHead)}`);
+
+  // Renew on control stream must include { ok: true, expires_at } (matching station/src/mesh/serve.ts:909)
+  await writeLine(ctrl1, { credential: jwt });
+  const renew1 = await ctrl1Reader.line();
+  assert.equal(renew1?.ok, true, `renew failed: ${JSON.stringify(renew1)}`);
+  assert.equal(renew1?.expires_at, expSec, `renew missing expires_at: ${JSON.stringify(renew1)}`);
+
+  await conn1.close(0, "done");
+
+  // 2. Out-of-order stream arrival: request stream opens & sends head+EOF BEFORE control stream even opens!
+  const conn2 = await ep.connect({ id: stationId, relays: [], ips: [meshAddr] }, ADMIN_ALPN);
+  const earlyReq = await conn2.openBi();
+  await writeLine(earlyReq, { method: "GET", path: "/status", headers: {} });
+  await earlyReq.finish();
+  await new Promise((r) => setTimeout(r, 60));
+  const ctrl2 = await conn2.openBi();
+  await writeLine(ctrl2, { credential: jwt });
+  const ctrl2Reader = new Reader(ctrl2);
+  const hello2 = await ctrl2Reader.line();
+  assert.equal(hello2?.ok, true, `out-of-order hello failed: ${JSON.stringify(hello2)}`);
+  const earlyReader = new Reader(earlyReq);
+  const earlyHead = await earlyReader.line();
+  assert.equal(earlyHead?.status, 200, `out-of-order early /status must replay with 200, got: ${JSON.stringify(earlyHead)}`);
+  await conn2.close(0, "done");
+
+  // 3. 0-RTT auth refusal: early request stream must be reset/closed cleanly without hanging
+  const conn3 = await ep.connect({ id: stationId, relays: [], ips: [meshAddr] }, ADMIN_ALPN);
+  const earlyBad = await conn3.openBi();
+  await writeLine(earlyBad, { method: "GET", path: "/status", headers: {} });
+  await earlyBad.finish();
+  const ctrl3 = await conn3.openBi();
+  await writeLine(ctrl3, { credential: "not.a.valid.jwt" });
+  const ctrl3Reader = new Reader(ctrl3);
+  const badReply = await ctrl3Reader.line();
+  assert.ok(typeof badReply?.error === "string" && badReply.error.length > 0, `expected refusal error: ${JSON.stringify(badReply)}`);
+  let earlyBadClosed = false;
+  try {
+    const r = new Reader(earlyBad);
+    const line = await r.line();
+    if (line === null) earlyBadClosed = true;
+  } catch {
+    earlyBadClosed = true;
+  }
+  assert.equal(earlyBadClosed, true, "early request stream must be reset/closed on hello refusal");
+  await conn3.close(0, "done");
+
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
+});
+
+test("W17G-2: /admin/api path normalization and production readops_* parity (entries, letters, chats, changed/*, sessions, threads, openJobs)", { skip: process.platform === "win32", timeout: 90_000 }, async (t) => {
+  const { digest } = await import("../../client/core-ts/src/digest.ts");
+  const addon = resolveMeshAddon();
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const root = mkdtempSync(join(tmpdir(), "sf-w17g2-e2e-"));
+  dirs.push(root);
+  const data = join(root, "data");
+  const drive = join(root, "drive");
+  mkdirSync(drive, { recursive: true });
+  const ws = "ws-w17g2";
+  const otherWs = "ws-w17g2-other";
+
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stId = probe.id();
+  await probe.close();
+
+  const epOwner = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epOwner);
+
+  seedWholeDataDir(data, stSeed, stId, epOwner.id(), drive, ws, grantKeys, "http://127.0.0.1:1");
+  const seededCloud = JSON.parse(readFileSync(join(data, "mesh", "cloud.json"), "utf8"));
+  seededCloud.peers = [];
+  writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify(seededCloud), { mode: 0o600 });
+
+  const wd = startWholeDaemon(bin, data);
+  t.after(async () => {
+    try { wd.sendCtrl({ op: "stop" }); } catch {}
+    await wd.waitExit(5_000);
+  });
+  await until("w17g2 daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const meshAddr = await until("w17g2 mesh bound", () => wd.meshAddr());
+
+  const jwtOwner = signMemberJwt({ ws, device: epOwner.id(), sub: "sub-owner", email: "owner@w17g2.test", name: "Owner", role: "owner" });
+  const { conn, helloReply } = await openAdminConn(epOwner, stId, meshAddr, jwtOwner);
+  t.after(async () => { try { await conn.close(0, "done"); } catch {} });
+  assert.equal(helloReply?.ok, true, JSON.stringify(helloReply));
+
+  // 1. Verify /admin/api/status routes cleanly
+  const stResp = await adminCall(conn, "GET", "/admin/api/status");
+  assert.equal(stResp.status, 200, `GET /admin/api/status failed: ${stResp.body.toString()}`);
+
+  // 2. Seed SQLite with sessions, threads, entries (messages + edit), letters, reads, turns, jobs, and a cross-workspace thread
+  const dbPath = join(data, "stillfail.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA busy_timeout = 5000;");
+  const now = Date.now();
+  const sessKey = "c-w17g2-main";
+  const otherSessKey = "c-w17g2-other";
+  db.prepare(`INSERT INTO sessions (key, connect, scope, title, runtime, profile, model, workspace, token, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'Main Session', 'claude', 'default', 'claude-sonnet-4-5', ?, 'tok-w17g2-main', ?, ?, 0, ?)`)
+    .run(sessKey, join(data, "sessions", sessKey), now - 5000, now - 1000, ws);
+  db.prepare(`INSERT INTO sessions (key, connect, scope, title, runtime, profile, model, workspace, token, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'Other WS Session', 'claude', 'default', 'claude-sonnet-4-5', ?, 'tok-w17g2-other', ?, ?, 0, ?)`)
+    .run(otherSessKey, join(data, "sessions", otherSessKey), now - 5000, now - 1000, otherWs);
+
+  const tid = Number(
+    db.prepare(`INSERT INTO threads (surface, channel, thread_ts, title, created_by, created_at, home) VALUES ('chat', 'CHAT', '1795870000.000001', 'Alpha Chat', 'owner@w17g2.test', ?, ?)`)
+      .run(now - 4000, sessKey).lastInsertRowid,
+  );
+  const otherTid = Number(
+    db.prepare(`INSERT INTO threads (surface, channel, thread_ts, title, created_by, created_at, home) VALUES ('chat', 'CHAT', '1795870000.000099', 'Secret Other WS', 'other@w17g2.test', ?, ?)`)
+      .run(now - 4000, otherSessKey).lastInsertRowid,
+  );
+  db.prepare(`INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?)`).run(tid, sessKey, now - 4000);
+  db.prepare(`INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?)`).run(otherTid, otherSessKey, now - 4000);
+
+  db.prepare(`INSERT INTO entries (thread, n, kind, author, author_kind, text, at, ts) VALUES (?, 1, 'message', 'owner@w17g2.test', 'person', 'hello world 1', ?, '1795870001.000001')`).run(tid, now - 3000);
+  db.prepare(`INSERT INTO entries (thread, n, kind, author, author_kind, text, at, ts) VALUES (?, 2, 'message', ?, 'agent', 'agent reply 2', ?, '1795870002.000002')`).run(tid, sessKey, now - 2000);
+  db.prepare(`INSERT INTO entries (thread, n, kind, author, author_kind, text, at, ts) VALUES (?, 3, 'message', 'owner@w17g2.test', 'person', 'follow up 3', ?, '1795870003.000003')`).run(tid, now - 1000);
+  db.prepare(`INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (?, 1, '1795870004.000001', 'agent', ?, 'peer letter 1', ?, '{"from":"peer-1"}')`).run(tid, sessKey, now - 900);
+  db.prepare(`INSERT INTO reads (thread, viewer, n, at) VALUES (?, 'owner@w17g2.test', 2, ?)`).run(tid, now - 800);
+  db.prepare(`INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, declared, profile, thread) VALUES ('turn-w17g2-1', ?, 'turn', ?, ?, 'done', 'all_done', 'default', ?)`)
+    .run(sessKey, now - 2500, now - 2000, tid);
+  db.prepare(`INSERT INTO jobs (id, session_key, name, command, cwd, token, state, pgid, started_at, log) VALUES ('job-w17g2-1', ?, 'build-check', 'echo ok', ?, 'jtok-w17g2-1', 'running', 12345, ?, ?)`)
+    .run(sessKey, data, now - 1500, join(data, "job.log"));
+  db.close();
+
+  // 3. GET /admin/api/threads/:id/entries -> must include kind === "message", pagination, and 404 cross-ws
+  const entriesResp = await adminCall(conn, "GET", `/admin/api/threads/${tid}/entries`);
+  assert.equal(entriesResp.status, 200, `GET /admin/api/threads/${tid}/entries failed: ${entriesResp.body.toString()}`);
+  const entriesJson = JSON.parse(entriesResp.body.toString("utf8"));
+  assert.equal(entriesJson.last, 3);
+  assert.equal(entriesJson.entries.length, 3);
+  for (const e of entriesJson.entries) {
+    assert.equal(e.kind, "message", `entry must have kind === "message": ${JSON.stringify(e)}`);
+    assert.equal(typeof e.n, "number");
+    assert.equal(typeof e.ts, "string");
+    assert.equal(typeof e.authorKind, "string");
+    assert.equal(typeof e.author, "string");
+    assert.equal(typeof e.text, "string");
+    assert.equal(typeof e.at, "number");
+  }
+  // P2-1: authorName is populated (note: whole_daemon.pion:4080 currently sets viewer.name = sess.email; ask.names propagates viewer.name)
+  assert.ok(typeof entriesJson.entries[0].authorName === "string" && entriesJson.entries[0].authorName.length > 0, `expected non-empty authorName: ${JSON.stringify(entriesJson.entries[0])}`);
+  const pagedBefore = JSON.parse((await adminCall(conn, "GET", `/admin/api/threads/${tid}/entries?before=3&limit=1`)).body.toString("utf8"));
+  assert.equal(pagedBefore.entries.length, 1);
+  assert.equal(pagedBefore.entries[0].n, 2);
+  const pagedAfter = JSON.parse((await adminCall(conn, "GET", `/admin/api/threads/${tid}/entries?after=1&limit=1`)).body.toString("utf8"));
+  assert.equal(pagedAfter.entries.length, 1);
+  assert.equal(pagedAfter.entries[0].n, 2);
+  const crossWsEntries = await adminCall(conn, "GET", `/admin/api/threads/${otherTid}/entries`);
+  assert.equal(crossWsEntries.status, 404, `cross-ws entries must be 404, got ${crossWsEntries.status}`);
+
+  // 4. GET /admin/api/threads/:id/letters
+  const lettersResp = await adminCall(conn, "GET", `/admin/api/threads/${tid}/letters`);
+  assert.equal(lettersResp.status, 200, lettersResp.body.toString());
+  const lettersJson = JSON.parse(lettersResp.body.toString("utf8"));
+  assert.equal(lettersJson.last, 1);
+  assert.equal(lettersJson.letters.length, 1);
+  assert.equal(lettersJson.letters[0].kind, "message");
+  assert.equal(lettersJson.letters[0].text, "peer letter 1");
+
+  // 5. GET /admin/api/chats?shared=1, ?marks=1&own=1, and default
+  const sharedResp = await adminCall(conn, "GET", "/admin/api/chats?shared=1");
+  assert.equal(sharedResp.status, 200, sharedResp.body.toString());
+  const sharedRows = JSON.parse(sharedResp.body.toString("utf8"));
+  assert.ok(Array.isArray(sharedRows) && sharedRows.length === 1, `expected 1 shared row, got: ${sharedResp.body.toString()}`);
+  assert.equal(sharedRows[0].thread, tid);
+  assert.ok(typeof sharedRows[0].id === "string" && sharedRows[0].id.length > 0);
+
+  const marksResp = await adminCall(conn, "GET", "/admin/api/chats?marks=1&own=1");
+  assert.equal(marksResp.status, 200, marksResp.body.toString());
+  const marksJson = JSON.parse(marksResp.body.toString("utf8"));
+  assert.equal(marksJson.reads?.[String(tid)], 2, `expected read mark 2 for thread ${tid}: ${marksResp.body.toString()}`);
+
+  const chatsDefault = JSON.parse((await adminCall(conn, "GET", "/admin/api/chats")).body.toString("utf8"));
+  assert.ok(Array.isArray(chatsDefault) && chatsDefault.length === 1 && chatsDefault[0].thread === tid);
+
+  // 6. POST /admin/api/changed/shared: digest baseline hit (empty rows), mutation (1 row), invalid body (400)
+  const badChanged = await adminCall(conn, "POST", "/admin/api/changed/shared", { "content-type": "application/json" }, Buffer.from("{}"));
+  assert.equal(badChanged.status, 400);
+  const sharedId = sharedRows[0].id as string;
+  const sharedDigest = digest(sharedRows[0]);
+  const hitChanged = await adminCall(
+    conn,
+    "POST",
+    "/admin/api/changed/shared",
+    { "content-type": "application/json", "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot" },
+    Buffer.from(JSON.stringify({ held: { [sharedId]: sharedDigest } })),
+  );
+  assert.equal(hitChanged.status, 200, hitChanged.body.toString());
+  const hitJson = JSON.parse(hitChanged.body.toString("utf8"));
+  assert.deepEqual(hitJson.order, [sharedId]);
+  assert.deepEqual(hitJson.rows, [], `matching digest baseline must yield empty rows, got: ${hitChanged.body.toString()}`);
+
+  // Mutate thread title in SQLite -> POST /admin/api/changed/shared must return the changed row!
+  const dbMut = new DatabaseSync(dbPath);
+  dbMut.exec("PRAGMA busy_timeout = 5000;");
+  dbMut.prepare(`UPDATE threads SET title = 'Alpha Chat Renamed' WHERE id = ?`).run(tid);
+  dbMut.close();
+  const mutChanged = JSON.parse(
+    (
+      await adminCall(
+        conn,
+        "POST",
+        "/admin/api/changed/shared",
+        { "content-type": "application/json", "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot" },
+        Buffer.from(JSON.stringify({ held: { [sharedId]: sharedDigest } })),
+      )
+    ).body.toString("utf8"),
+  );
+  assert.deepEqual(mutChanged.order, [sharedId]);
+  assert.equal(mutChanged.rows.length, 1, `mutated chat must appear in changed rows: ${JSON.stringify(mutChanged)}`);
+
+  // 7. GET /admin/api/sessions & GET /admin/api/sessions/:key
+  const sessionsResp = await adminCall(conn, "GET", "/admin/api/sessions");
+  assert.equal(sessionsResp.status, 200, sessionsResp.body.toString());
+  const sessionsList = JSON.parse(sessionsResp.body.toString("utf8"));
+  assert.ok(Array.isArray(sessionsList) && sessionsList.length === 1, `expected 1 session, got: ${sessionsResp.body.toString()}`);
+  assert.equal(sessionsList[0].key, sessKey);
+  assert.equal(sessionsList[0].profile, "default");
+  assert.equal(sessionsList[0].model, "claude-sonnet-4-5");
+  assert.equal(sessionsList[0].connect, "chat");
+  assert.ok(sessionsList[0].lastTurn && sessionsList[0].lastTurn.outcome === "done", `missing lastTurn: ${JSON.stringify(sessionsList[0])}`);
+
+  const sessPageResp = await adminCall(conn, "GET", `/admin/api/sessions/${encodeURIComponent(sessKey)}`);
+  assert.equal(sessPageResp.status, 200, sessPageResp.body.toString());
+  const sessPage = JSON.parse(sessPageResp.body.toString("utf8"));
+  assert.equal(sessPage.session?.key, sessKey);
+  assert.ok(Array.isArray(sessPage.threads) && sessPage.threads.length === 1);
+  assert.ok(Array.isArray(sessPage.turns) && sessPage.turns.length === 1);
+  assert.ok(Array.isArray(sessPage.jobs) && sessPage.jobs.length === 1);
+  assert.ok(Array.isArray(sessPage.adoptedOutput));
+
+  // 8. GET /admin/api/threads, GET /admin/api/threads/:id, GET /admin/api/jobs
+  const threadsList = JSON.parse((await adminCall(conn, "GET", "/admin/api/threads")).body.toString("utf8"));
+  assert.ok(Array.isArray(threadsList) && threadsList.length === 1 && threadsList[0].id === tid);
+  const threadOne = JSON.parse((await adminCall(conn, "GET", `/admin/api/threads/${tid}`)).body.toString("utf8"));
+  assert.equal(threadOne.id, tid);
+  assert.equal(threadOne.last, 3);
+  assert.equal(threadOne.read, 2);
+  const openJobs = JSON.parse((await adminCall(conn, "GET", "/admin/api/jobs")).body.toString("utf8"));
+  assert.ok(Array.isArray(openJobs) && openJobs.length === 1 && openJobs[0].id === "job-w17g2-1");
+
+  // 9. P1-1: verify 1:1 installSaidState triggers & markers in SQLite
+  const dbCheck = new DatabaseSync(dbPath);
+  const trRows = dbCheck.prepare(
+    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN ('thread_state_add','said_state_before_insert','said_state_before_delete','said_state_before_update')",
+  ).all() as Array<{ name: string; sql: string }>;
+  dbCheck.close();
+  const trMap = new Map(trRows.map((r) => [r.name, r.sql]));
+  assert.equal(trMap.size, 4, `expected all 4 said-state triggers, got: ${[...trMap.keys()].join(",")}`);
+  assert.ok((trMap.get("thread_state_add") ?? "").includes("said_after_insert_v2") && (trMap.get("thread_state_add") ?? "").includes("entries_said"));
+  assert.ok((trMap.get("said_state_before_insert") ?? "").includes("said_after_insert_v2") && (trMap.get("said_state_before_insert") ?? "").includes("entries_said"));
+  assert.ok((trMap.get("said_state_before_update") ?? "").includes("said_rowid_v2"));
+
+  // 10. P1-2 (words: {}, no baked "Untitled"/"未命名") + P2-1 (ask.clientKeys)
+  const unnamedCreate = await adminCall(
+    conn,
+    "POST",
+    "/admin/api/threads",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ runtime: "claude", clientKey: "ck-w17g2-unnamed" })),
+  );
+  assert.equal(unnamedCreate.status, 200, `POST /admin/api/threads failed: ${unnamedCreate.body.toString()}`);
+  const unnamedCreated = JSON.parse(unnamedCreate.body.toString("utf8")) as { id: number; key: string };
+  const chatsAfterUnnamed = JSON.parse((await adminCall(conn, "GET", "/admin/api/chats")).body.toString("utf8")) as Array<Record<string, unknown>>;
+  const unnamedRow = chatsAfterUnnamed.find((r) => r.thread === unnamedCreated.id);
+  assert.ok(unnamedRow, `unnamed chat ${unnamedCreated.id} missing from GET /admin/api/chats`);
+  assert.ok(unnamedRow.named && typeof unnamedRow.named === "object", `words:{} must preserve named object on unnamed chat: ${JSON.stringify(unnamedRow)}`);
+  assert.notEqual(unnamedRow.title, "Untitled", `must not bake English UI word into title: ${JSON.stringify(unnamedRow)}`);
+  assert.notEqual(unnamedRow.title, "未命名", `must not bake Chinese UI word into title: ${JSON.stringify(unnamedRow)}`);
+  const sharedAfterUnnamed = JSON.parse((await adminCall(conn, "GET", "/admin/api/chats?shared=1")).body.toString("utf8")) as Array<Record<string, unknown>>;
+  const unnamedShared = sharedAfterUnnamed.find((r) => r.thread === unnamedCreated.id);
+  assert.equal(unnamedShared?.clientKey, "ck-w17g2-unnamed", `ask.clientKeys must propagate clientKey on shared chat row: ${JSON.stringify(unnamedShared)}`);
 });

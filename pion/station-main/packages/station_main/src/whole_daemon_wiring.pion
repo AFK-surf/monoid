@@ -743,8 +743,10 @@ pub fn wire_whole_core_runtime_hooks(
   core : station_whole::WholeCore,
   devices : station_whole::DevicesOsRuntime,
   logins : station_whole::LoginsOsRuntime,
+  accounts_logins : station_whole::AccountsLoginManager,
   browser : station_whole::BrowserOsManager,
   seen_members : Map[String, Map[String, Map[String, SeenMember]]],
+  managed_mcp : Option[station_whole::ManagedMcpRuntime] = None,
   live_runners~ : Option[LiveRunnerManager] = None,
 ) -> station_whole::DeviceScreenBrowserRuntime {
   core.api.hooks.lock_of = Some(fn(ws : String) -> Option[lock::LockState] {
@@ -919,27 +921,178 @@ pub fn wire_whole_core_runtime_hooks(
   })
 
   // Wave 17E-4D: `updates.install` (station), `updates.wait`, `copies.restore`, and `xshare.hosts.put`
-  // are wired live in `whole_daemon.pion` / `whole_daemon_w17e4d.pion`. Remaining deferred Wave 17E ops
-  // (runtime installs/Codex repair, `workspaces.join`, `mcpServers.reload*`, `accounts.profiles.{login*,pace,quota,resetQuota}`)
-  // remain honest 501 (hooks stay `None`).
+  // are wired live in `whole_daemon.pion` / `whole_daemon_w17e4d.pion`.
+  // Wave 17E-4A: Managed MCP runtime wiring (`mcpServers.reloadAll/One`, live views, `mcp_servers` tool & cards).
+  // Remaining deferred Wave 17E ops (runtime installs/Codex repair, `workspaces.join`,
+  // `accounts.profiles.{login*,pace,quota,resetQuota}`) remain honest 501 (hooks stay `None`).
   // Network-bound live ops (`updates.check`, `copies.s3.test`, keyed profile check) are intercepted
   // non-blockingly in `whole_daemon_live_ops.pion` via `AdminStreamMode::WaitingAsyncOp`.
-  core.api.hooks.on_mcp_reload = None
+  match managed_mcp {
+    Some(mmcp) => {
+      core.api.hooks.on_mcp_reload = Some(fn(name_opt : Option[String]) -> Unit {
+        mmcp.reload(live_config_raw(core, ctx.cfg_raw), name_opt, host_shim::now_ms())
+      })
+      core.api.hooks.on_mcp_sync = Some(fn() -> Unit {
+        mmcp.sync_config(live_config_raw(core, ctx.cfg_raw), host_shim::now_ms())
+      })
+      core.api.hooks.mcp_servers_view = Some(fn() -> Array[base_codec::Json] {
+        mmcp.view(live_config_raw(core, ctx.cfg_raw))
+      })
+      core.api.hooks.mcp_servers_overview = Some(fn() -> Array[station_api::McpServerOverviewInput] {
+        mmcp.overview_inputs(live_config_raw(core, ctx.cfg_raw))
+      })
+      core.api.hooks.on_mcp_card_notify = Some(fn(skey : String, notice : String) -> Unit {
+        station_whole::deliver_vault_decision_own_notice(
+          core.agents,
+          core.store,
+          core.api.events,
+          core.api.hooks,
+          skey,
+          notice,
+          host_shim::wall_ms(),
+        )
+      })
+      core.agents.dynamic_tools_fn = fn() -> Array[station_tools::ToolDecl] {
+        mmcp.exposed_tool_decls()
+      }
+      core.agents.managed_mcp_config_raw_fn = fn() -> base_codec::Json {
+        live_config_raw(core, ctx.cfg_raw)
+      }
+      core.agents.managed_mcp_view_fn = Some(fn() -> Array[base_codec::Json] {
+        mmcp.view(live_config_raw(core, ctx.cfg_raw))
+      })
+      core.agents.on_mcp_card_posted = Some(fn(tid : Int64) -> Unit {
+        let _ = core.api.events.emit(
+          "thread",
+          base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
+          station_api::EventTarget::everyone(),
+          host_shim::wall_ms(),
+          None,
+        )
+      })
+      mmcp.io.on_status_changed = fn() -> Unit {
+        core.api.events.overview_changed("mcpServers")
+      }
+      // Subscribe to `ConfigFile::listen` so external `config.json` edits live-reconcile Managed MCP servers.
+      match core.config_file {
+        Some(cfg_file) => {
+          let _ = cfg_file.listen(fn(next_raw : base_codec::Json) -> Unit {
+            mmcp.sync_config(next_raw, host_shim::now_ms())
+          })
+        }
+        None => ()
+      }
+    }
+    None => {
+      core.api.hooks.on_mcp_reload = None
+      core.api.hooks.on_mcp_sync = None
+      core.api.hooks.mcp_servers_view = None
+      core.api.hooks.mcp_servers_overview = None
+      core.api.hooks.on_mcp_card_notify = None
+    }
+  }
   core.api.hooks.on_s3_test = None
   core.api.hooks.on_workspace_join = None
   core.api.hooks.on_updates_op = None
 
-  // Wave 17D-2 R6: Live `accounts.profiles.createMachine` executor:
-  // parses real credential JSON (rejects empty/corrupt files), distinguishes `notSignedIn` vs `keychain`,
-  // extracts real email (including Codex JWT id_token), and symlinks Codex `auth.json`.
-  // (`accounts.profiles.login*` remain honest 501 until Wave 17E lands the dedicated `LoginJob` runtime.)
+  // Wave 17E-4C R2: CSPRNG boot epoch for `GET /profiles/pace` v2 revisions (never collides across restarts).
+  match station_sys::random_bytes(4) {
+    Ok(rb) => core.api.hooks.pace_cache.set_boot_epoch(base_codec::hex_encode(rb))
+    Err(_) => core.api.hooks.pace_cache.set_boot_epoch(host_shim::wall_ms().to_string())
+  }
+
+  // Wave 17E-4C: Expose role-redacted active/finished profile login jobs in `/overview`!
+  core.api.hooks.profile_login_of = Some(fn(pid : String, manages : Bool) -> Option[base_codec::Json] {
+    match accounts_logins.get(pid) {
+      Some(j) => Some(j.to_json(manages))
+      None => None
+    }
+  })
+
+  // Wave 17D-2 R6 + Wave 17E-4C: Live `accounts.profiles.createMachine` & `accounts.profiles.login*` executor.
   core.api.hooks.on_profile_live_op = Some(fn(
     op : String,
-    _params : Array[String],
+    params : Array[String],
     body : base_codec::Json,
-    _viewer : station_api::Viewer,
-    _lang : station_api::Lang,
+    viewer : station_api::Viewer,
+    lang : station_api::Lang,
   ) -> Result[base_codec::Json, station_api::ApiError] {
+    let ops_lang = match lang { station_api::Lang::Zh => station_ops::Lang::Zh, station_api::Lang::En => station_ops::Lang::En }
+    if op == "accounts.profiles.login" && params.length() >= 1 {
+      let id = params[0]
+      let rt = match base_codec::json_get(body, "runtime") { Some(base_codec::Json::Str(s)) => s, _ => "claude" }
+      let raw_home = match base_codec::json_get(body, "home") {
+        Some(base_codec::Json::Str(h)) if h.trim().length() > 0 => h.trim()
+        _ => "homes/" + id
+      }
+      let home_dir = if raw_home.starts_with("/") || (raw_home.length() >= 2 && raw_home.code_unit_at(1) == 58) {
+        raw_home
+      } else {
+        nodepath::join(ctx.sep, [ctx.data, raw_home])
+      }
+      // Prefer real account email from profile home (`.claude.json`), validated with `is_valid_login_email`,
+      // before falling back to `body.name` (`station/src/accounts/login.ts`).
+      let mut email_opt : Option[String] = None
+      if rt == "claude" {
+        let cj_path = nodepath::join(ctx.sep, [home_dir, ".claude.json"])
+        match station_sys::read_file_strict_capped(cj_path, 262144L) {
+          Ok(b) if b.length() > 0 => match base_codec::json_parse(b.to_string()) {
+            base_codec::JsonParseResult::Ok(cj) => match base_codec::json_get(cj, "oauthAccount") {
+              Some(oa) => match base_codec::json_get(oa, "emailAddress") {
+                Some(base_codec::Json::Str(em)) if station_whole::is_valid_login_email(em) => email_opt = Some(em.trim())
+                _ => ()
+              }
+              None => ()
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+      if email_opt.is_none() {
+        match base_codec::json_get(body, "name") {
+          Some(base_codec::Json::Str(s)) if station_whole::is_valid_login_email(s) => email_opt = Some(s.trim())
+          _ => ()
+        }
+      }
+      let job = accounts_logins.start(id, rt, home_dir, email_opt, ctx.sep, host_shim::now_ms(), host_shim::wall_ms(), ops_lang)
+      core.api.events.overview_changed("profiles")
+      return Ok(base_codec::json_obj([("job", job.to_json(viewer.manages_station()))]))
+    }
+    if op == "accounts.profiles.login.get" && params.length() >= 1 {
+      let id = params[0]
+      let job_j = match accounts_logins.get(id) {
+        Some(j) => j.to_json(viewer.manages_station())
+        None => base_codec::json_null()
+      }
+      return Ok(base_codec::json_obj([("job", job_j)]))
+    }
+    if op == "accounts.profiles.login.delete" && params.length() >= 1 {
+      let id = params[0]
+      if accounts_logins.cancel(id, now_mono_ms=host_shim::now_ms()) {
+        core.api.events.overview_changed("profiles")
+      }
+      let job_j = match accounts_logins.get(id) {
+        Some(j) => j.to_json(viewer.manages_station())
+        None => base_codec::json_null()
+      }
+      return Ok(base_codec::json_obj([("job", job_j)]))
+    }
+    if op == "accounts.profiles.login-code" && params.length() >= 1 {
+      let id = params[0]
+      let raw_code = match base_codec::json_get(body, "code") {
+        Some(base_codec::Json::Str(s)) => s
+        Some(base_codec::Json::Null) | None => ""
+        Some(other) => base_codec::json_stringify(other)
+      }
+      match accounts_logins.submit_code(id, raw_code, host_shim::now_ms(), ops_lang) {
+        Ok(job) => {
+          core.api.events.overview_changed("profiles")
+          return Ok(base_codec::json_obj([("job", job.to_json(viewer.manages_station()))]))
+        }
+        Err(e) => return Err(e)
+      }
+    }
     if op == "accounts.profiles.createMachine" {
       let rt = match base_codec::json_get(body, "runtime") { Some(base_codec::Json::Str(s)) => s, _ => "" }
       let home = match station_sys::env_get("HOME") {
@@ -1588,6 +1741,7 @@ pub fn DaemonStorageUpkeep::tick(
   log_fn : (String) -> Unit,
   on_checkpoint : Option[() -> Unit],
   on_disk_pressure : (Int64, Bool, Int64) -> Unit,
+  on_runners~ : Option[(Int64) -> Unit] = None,
 ) -> Unit {
   let cfg_machine_key = match base_codec::json_get(raw_cfg, "machine") {
     Some(v) => base_codec::json_stringify(v)
@@ -1625,6 +1779,7 @@ pub fn DaemonStorageUpkeep::tick(
         self.next_round_ms = now_ms + station_jobs::UPKEEP_EVERY_MS
         let hooks = station_jobs::UpkeepHooks::{
           ..station_jobs::empty_upkeep_hooks(),
+          on_runners: on_runners,
           on_checkpoint: on_checkpoint,
           is_dedicated: Some(fn() -> Bool {
             match self.current_role {

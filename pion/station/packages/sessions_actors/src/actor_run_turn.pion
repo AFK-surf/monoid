@@ -6015,7 +6015,7 @@ fn ActorsGen::on_turn_ended_notices_k(
           effect::Exit::Succeeded(model) => {
             sessions_core::try_k(
               fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                self.deps_k(a, "spend", [sessions_core::jstr(a.key), a.profile, model], tk)
+                self.deps_k(a, "spend", [sessions_core::jstr(a.key), a.profile, model, sessions_core::jstr(message)], tk)
               },
               fn(ex_sp : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
                 match ex_sp {
@@ -6132,6 +6132,76 @@ fn ActorsGen::on_turn_ended_notices_k(
                         return
                       }
                       base_codec::Json::Obj(_) => {
+                        match sessions_core::num_of(sessions_core::jget(moved, "retry")) {
+                          Some(secs) if secs > 0.0 => {
+                            let after_wait_for = fn(ex_wf : effect::Exit[Unit]) -> Unit {
+                              match ex_wf {
+                                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                effect::Exit::Succeeded(_) => {
+                                  self.log(a, "info", "credit error on API key; retrying before failover", [
+                                    ("seconds", sessions_core::jnum(secs)),
+                                  ])
+                                  self.await_refill(a, self.gen.counters.now + secs * 1000.0)
+                                  self.notify_store_k(a, fn(ex_ns : effect::Exit[Unit]) -> Unit {
+                                    match ex_ns {
+                                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                      effect::Exit::Succeeded(_) => {
+                                        self.cool_k(a, warm, fn(ex_cl : effect::Exit[Unit]) -> Unit {
+                                          match ex_cl {
+                                            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                            effect::Exit::Succeeded(_) => {
+                                              self.deps_k(a, "idle", [sessions_core::jstr(a.key)], fn(
+                                                ex_id : effect::Exit[base_codec::Json],
+                                              ) -> Unit {
+                                                match ex_id {
+                                                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                                  effect::Exit::Succeeded(_) => finish(effect::Exit::Succeeded(()))
+                                                }
+                                              })
+                                            }
+                                          }
+                                        })
+                                      }
+                                    }
+                                  })
+                                }
+                              }
+                            }
+                            match turn {
+                              Some(t) => {
+                                self.t_k(a, "station.wait.credits", base_codec::json_null(), fn(
+                                  ex_t : effect::Exit[String],
+                                ) -> Unit {
+                                  match ex_t {
+                                    effect::Exit::Interrupted => after_wait_for(effect::Exit::Interrupted)
+                                    effect::Exit::Failed(e) => after_wait_for(effect::Exit::Failed(e))
+                                    effect::Exit::Succeeded(wmsg) => {
+                                      self.store_k(
+                                        a,
+                                        "setWaitFor",
+                                        [sessions_core::jstr(t.id), sessions_core::jstr(wmsg), sessions_core::jbool(false)],
+                                        fn(ex_sw : effect::Exit[base_codec::Json]) -> Unit {
+                                          match ex_sw {
+                                            effect::Exit::Interrupted => after_wait_for(effect::Exit::Interrupted)
+                                            effect::Exit::Failed(e) => after_wait_for(effect::Exit::Failed(e))
+                                            effect::Exit::Succeeded(_) => after_wait_for(effect::Exit::Succeeded(()))
+                                          }
+                                        },
+                                      )
+                                    }
+                                  }
+                                })
+                              }
+                              None => after_wait_for(effect::Exit::Succeeded(()))
+                            }
+                            return
+                          }
+                          _ => ()
+                        }
                         if opt_str_is(sessions_core::str_of(sessions_core::jget(moved, "paused")), "session_cap") {
                           let agent = a.agent
                           self.set_agent(a, None)

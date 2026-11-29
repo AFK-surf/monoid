@@ -219,10 +219,85 @@ if ($said -and $said.pid) {
   $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$said.pid) -ErrorAction SilentlyContinue
   if ($p -and $p.Name -like 'stillfail-station*') { $station = $p }
 }
+$rescueDir = Join-Path $data 'rescue'
+$rescueBin = Join-Path $rescueDir 'bin\\current\\stillfail-rescue.exe'
+$rescueTask = "$task rescue"
+# Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data\\rescue\\bin\\current\\.
+# Seeds the initial binary ONLY when missing (passing --self-check) and idempotently registers its separate scheduled task.
+# Routine daily station updates NEVER overwrite an existing $rescueBin or restart an already-running rescue task.
+# The subsystem of a PE file (2 GUI, 3 console), or 0 when it cannot be read.
+function PeSubsystem([string]$path) {
+  try {
+    $fs = [IO.File]::OpenRead($path)
+    try {
+      $br = New-Object IO.BinaryReader($fs)
+      $fs.Seek(0x3C, 'Begin') | Out-Null
+      $pe = $br.ReadInt32()
+      $fs.Seek($pe, 'Begin') | Out-Null
+      if ($br.ReadUInt32() -ne 0x00004550) { return 0 }
+      # PE signature (4) + COFF header (20), then Subsystem at offset 68 of the optional header (PE32 and PE32+).
+      $fs.Seek($pe + 92, 'Begin') | Out-Null
+      return [int]$br.ReadUInt16()
+    } finally { $fs.Dispose() }
+  } catch { return 0 }
+}
+function EnsureRescue {
+  if ($env:STILLFAIL_NO_RESCUE) { return }
+  $rSrc = $null
+  if (Test-Path -LiteralPath (Join-Path $new 'rescue\\stillfail-rescue.exe')) { $rSrc = Join-Path $new 'rescue\\stillfail-rescue.exe' }
+  elseif (Test-Path -LiteralPath (Join-Path $app 'rescue\\stillfail-rescue.exe')) { $rSrc = Join-Path $app 'rescue\\stillfail-rescue.exe' }
+  if (-not (Test-Path -LiteralPath $rescueBin) -and $rSrc) {
+    try {
+      & $rSrc --self-check | Out-Null
+      if ($LASTEXITCODE -eq 0) {
+        New-Item -ItemType Directory -Force (Join-Path $rescueDir 'bin\\current') | Out-Null
+        $part = $rescueBin + '.part'
+        Copy-Item -LiteralPath $rSrc $part -Force
+        Move-Item -LiteralPath $part $rescueBin -Force
+        $buildFile = if (Test-Path -LiteralPath (Join-Path $new 'BUILD')) { Join-Path $new 'BUILD' } elseif (Test-Path -LiteralPath (Join-Path $app 'BUILD')) { Join-Path $app 'BUILD' } else { $null }
+        if ($buildFile) { Set-Content -Path (Join-Path $rescueDir 'VERSION') -Value ('0.1.' + (Get-Content -Raw $buildFile).Trim()) -Encoding ASCII }
+      }
+    } catch {}
+  }
+  if (-not (Test-Path -LiteralPath $rescueBin)) { return }
+  # The one replacement of an installed rescue: a console-subsystem binary (PE subsystem 3, before rescue was a GUI
+  # program) opens a console window on the desktop at every logon. When this release's is a GUI one (2), its task and
+  # the processes running that exact file stop, the file is replaced, and the task below starts it again.
+  if ($rSrc -and (PeSubsystem $rescueBin) -eq 3 -and (PeSubsystem $rSrc) -eq 2) {
+    try {
+      & $rSrc --self-check | Out-Null
+      if ($LASTEXITCODE -eq 0) {
+        Stop-ScheduledTask -TaskName $rescueTask -ErrorAction SilentlyContinue
+        Get-CimInstance Win32_Process -Filter "Name='stillfail-rescue.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and [IO.Path]::GetFullPath($_.ExecutablePath) -eq [IO.Path]::GetFullPath($rescueBin) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }
+        $part = $rescueBin + '.part'
+        Copy-Item -LiteralPath $rSrc $part -Force
+        Move-Item -LiteralPath $part $rescueBin -Force
+        $buildFile = if (Test-Path -LiteralPath (Join-Path $new 'BUILD')) { Join-Path $new 'BUILD' } elseif (Test-Path -LiteralPath (Join-Path $app 'BUILD')) { Join-Path $app 'BUILD' } else { $null }
+        if ($buildFile) { Set-Content -Path (Join-Path $rescueDir 'VERSION') -Value ('0.1.' + (Get-Content -Raw $buildFile).Trim()) -Encoding ASCII }
+      }
+    } catch {}
+  }
+  try {
+    $haveRescue = Get-ScheduledTask -TaskName $rescueTask -ErrorAction SilentlyContinue
+    if (-not $haveRescue) {
+      $rAct = New-ScheduledTaskAction -Execute $rescueBin -Argument ('run --data "' + $data + '"') -WorkingDirectory $rescueDir
+      $rTrig = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+      $rSet = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable
+      $rPrin = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel $runLevel
+      Register-ScheduledTask -TaskName $rescueTask -Action $rAct -Trigger $rTrig -Settings $rSet -Principal $rPrin -Force | Out-Null
+    }
+    $rInfo = Get-ScheduledTask -TaskName $rescueTask -ErrorAction SilentlyContinue
+    if ($rInfo -and $rInfo.State -ne 'Running') { Start-ScheduledTask -TaskName $rescueTask -ErrorAction SilentlyContinue }
+  } catch {
+    Start-Process -FilePath $rescueBin -ArgumentList ('run --data "' + $data + '"') -WindowStyle Hidden -ErrorAction SilentlyContinue
+  }
+}
+
 $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
 # Already on this release, and running as its task runs it: nothing to do (unless locally replaced).
 $version = Join-Path $app 'VERSION'
 if (-not $Token -and $station -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim())) {
+  EnsureRescue
   Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)
   Say (__SAY(cloud.install.upToDate, version=$short))
@@ -436,6 +511,7 @@ if (-not $handed) { try {
   Start-Process -FilePath $launch -ArgumentList $arguments -WindowStyle Hidden
   $taskSaid = $null
 } }
+EnsureRescue
 
 Say ''
 if ($handed -eq 'yes') { Say (__SAY(cloud.install.updated)) } else { Say (__SAY(cloud.install.installed)) }

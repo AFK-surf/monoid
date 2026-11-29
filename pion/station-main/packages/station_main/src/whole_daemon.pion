@@ -44,6 +44,7 @@ import "station_drivers"
 import "station_http"
 import "station_jobs"
 import "station_mesh"
+import "station_pool"
 import "station_ops"
 import "station_replica"
 import "station_rules_bridge"
@@ -56,6 +57,8 @@ import "websocket"
 let WHOLE_HANDOVER_FILE : String = "whole-handover.json"
 let WHOLE_LIVE_RUNNERS_HANDOVER_FILE : String = "whole-live-runners.json"
 let WHOLE_MAX_ADMIN_HEAD : Int = 65536
+let WHOLE_MAX_EARLY_ADMIN_STREAMS : Int = 64
+let WHOLE_MAX_EARLY_ADMIN_STREAM_BYTES : Int = 262144
 let WHOLE_MAX_PROXY_HEAD : Int = 262144
 let WHOLE_MAX_HTTP_BODY : Int64 = 4194304L
 let WHOLE_MAX_PRE_CONNECT_BODY : Int = 1048576
@@ -186,7 +189,9 @@ struct LinkPreviewAsyncState {
 }
 
 enum AdminStreamMode {
+  DetectingControl
   ControlStream
+  AwaitingAuth
   ReadingHeadLine
   ReadingBody(AdminReqHead, Bytes)
   StreamingDriveUpload(DriveUploadStreamState)
@@ -196,9 +201,469 @@ enum AdminStreamMode {
   WaitingAsyncOp(AsyncAdminHttpState)
   WaitingLinkPreview(LinkPreviewAsyncState)
   WaitingFeedbackReport(Int64)
+  /// A read handed to the read workers; their answer comes through the pool's doorbell.
+  WaitingRead
   SendingBody(AdminBodySendingState)
   SseStreaming(Int)
   Done
+}
+
+pub struct AdminEarlyBuf {
+  pub sid : Int64
+  pub has_stream_index : Bool
+  pub order_key : Int64
+  pub mut buf : Bytes
+  pub mut eof : Bool
+}
+
+pub enum EarlyClassifyResult {
+  NeedMore
+  EarlyRequest(Int64)
+  ControlStream(Int64, Bytes, Bool)
+  RejectSingleStream(Int64)
+}
+
+pub struct AdminEarlyQueue {
+  pub max_streams : Int
+  pub max_bytes_per_stream : Int
+  pub max_head_bytes : Int
+  pub mut next_arrival_seq : Int64
+  pub mut early_req_sids : Array[Int64]
+  pub mut detecting_sids : Array[Int64]
+  pub mut buffers : Map[Int64, AdminEarlyBuf]
+}
+
+fn remove_sid_from_array(arr : Array[Int64], sid : Int64) -> Unit {
+  let kept : Array[Int64] = []
+  let mut removed = false
+  for i in 0..<arr.length() {
+    if arr[i] == sid {
+      removed = true
+    } else {
+      kept.push(arr[i])
+    }
+  }
+  if removed {
+    arr.clear()
+    for i in 0..<kept.length() {
+      arr.push(kept[i])
+    }
+  }
+}
+
+/// Strictly recognize a `stillfail/admin/1` control-stream hello line (`{"credential":"..."}\n`)
+/// on indexless transports so malformed/cancelled request streams are never promoted to `ControlStream`.
+pub fn is_admin_control_hello_line(line : String) -> Bool {
+  match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "credential") {
+        Some(base_codec::Json::Str(_)) => true
+        _ => false
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
+/// Distinguish an out-of-order `stillfail/admin/1` request head line (`{"method":...,"path":"/..."}\n`)
+/// from a control hello line (`{"credential":...}\n`) when the transport does not expose QUIC stream index.
+pub fn is_early_admin_request_line(line : String) -> Bool {
+  match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => {
+      if base_codec::json_get(j, "credential") is Some(_) {
+        return false
+      }
+      match base_codec::json_get(j, "path") {
+        Some(base_codec::Json::Str(_)) => true
+        _ => false
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
+pub fn AdminEarlyQueue::new(
+  max_streams : Int = WHOLE_MAX_EARLY_ADMIN_STREAMS,
+  max_bytes_per_stream : Int = WHOLE_MAX_EARLY_ADMIN_STREAM_BYTES,
+  max_head_bytes : Int = WHOLE_MAX_ADMIN_HEAD,
+) -> AdminEarlyQueue {
+  AdminEarlyQueue::{
+    max_streams: max_streams,
+    max_bytes_per_stream: max_bytes_per_stream,
+    max_head_bytes: max_head_bytes,
+    next_arrival_seq: 1L,
+    early_req_sids: [],
+    detecting_sids: [],
+    buffers: Map::new(),
+  }
+}
+
+pub fn AdminEarlyQueue::total_pending(self : AdminEarlyQueue) -> Int {
+  self.early_req_sids.length() + self.detecting_sids.length()
+}
+
+pub fn AdminEarlyQueue::enqueue_early_request(
+  self : AdminEarlyQueue,
+  sid : Int64,
+  stream_index : Option[Int64] = None,
+) -> Bool {
+  if self.early_req_sids.length() >= self.max_streams {
+    return false
+  }
+  let (has_idx, order_key) = match stream_index {
+    Some(idx) => (true, idx)
+    None => {
+      let seq = self.next_arrival_seq
+      self.next_arrival_seq = seq + 1L
+      (false, seq)
+    }
+  }
+  self.early_req_sids.push(sid)
+  self.buffers.set(
+    sid,
+    AdminEarlyBuf::{
+      sid: sid,
+      has_stream_index: has_idx,
+      order_key: order_key,
+      buf: Bytes::new(0),
+      eof: false,
+    },
+  )
+  true
+}
+
+/// Reserve 1 dedicated control-stream handshake slot beyond `max_streams` so saturating
+/// the early request queue never blocks a legitimate hello stream on indexless transports.
+pub fn AdminEarlyQueue::enqueue_detecting(self : AdminEarlyQueue, sid : Int64) -> Bool {
+  if self.early_req_sids.length() + self.detecting_sids.length() >= self.max_streams + 1 {
+    return false
+  }
+  let seq = self.next_arrival_seq
+  self.next_arrival_seq = seq + 1L
+  self.detecting_sids.push(sid)
+  self.buffers.set(
+    sid,
+    AdminEarlyBuf::{
+      sid: sid,
+      has_stream_index: false,
+      order_key: seq,
+      buf: Bytes::new(0),
+      eof: false,
+    },
+  )
+  true
+}
+
+pub fn AdminEarlyQueue::append_bytes(self : AdminEarlyQueue, sid : Int64, chunk : Bytes) -> Bool {
+  match self.buffers.get(sid) {
+    Some(entry) => {
+      if entry.buf.length() + chunk.length() > self.max_bytes_per_stream {
+        self.remove(sid)
+        return false
+      }
+      if chunk.length() > 0 {
+        entry.buf = concat_bytes_local(entry.buf, chunk)
+      }
+      true
+    }
+    None => false
+  }
+}
+
+pub fn AdminEarlyQueue::mark_eof(self : AdminEarlyQueue, sid : Int64) -> Unit {
+  match self.buffers.get(sid) {
+    Some(entry) => entry.eof = true
+    None => ()
+  }
+}
+
+pub fn AdminEarlyQueue::try_classify_detecting(self : AdminEarlyQueue, sid : Int64) -> EarlyClassifyResult {
+  match self.buffers.get(sid) {
+    None => EarlyClassifyResult::NeedMore
+    Some(entry) => {
+      let nl = find_newline_byte(entry.buf)
+      if nl < 0 {
+        if entry.buf.length() > self.max_head_bytes {
+          self.remove(sid)
+          return EarlyClassifyResult::RejectSingleStream(sid)
+        }
+        return EarlyClassifyResult::NeedMore
+      }
+      if nl > self.max_head_bytes {
+        self.remove(sid)
+        return EarlyClassifyResult::RejectSingleStream(sid)
+      }
+      let line = bytes_to_str_local(entry.buf, nl)
+      remove_sid_from_array(self.detecting_sids, sid)
+      if is_admin_control_hello_line(line) {
+        self.buffers.remove(sid)
+        EarlyClassifyResult::ControlStream(sid, entry.buf, entry.eof)
+      } else if is_early_admin_request_line(line) {
+        if self.early_req_sids.length() >= self.max_streams {
+          self.buffers.remove(sid)
+          return EarlyClassifyResult::RejectSingleStream(sid)
+        }
+        self.early_req_sids.push(sid)
+        EarlyClassifyResult::EarlyRequest(sid)
+      } else {
+        self.buffers.remove(sid)
+        EarlyClassifyResult::RejectSingleStream(sid)
+      }
+    }
+  }
+}
+
+pub fn AdminEarlyQueue::remove(self : AdminEarlyQueue, sid : Int64) -> Unit {
+  remove_sid_from_array(self.early_req_sids, sid)
+  remove_sid_from_array(self.detecting_sids, sid)
+  self.buffers.remove(sid)
+}
+
+fn early_buf_before(a : AdminEarlyBuf, b : AdminEarlyBuf) -> Bool {
+  if a.has_stream_index != b.has_stream_index {
+    return a.has_stream_index
+  }
+  a.order_key < b.order_key
+}
+
+pub fn AdminEarlyQueue::drain_all_for_replay(self : AdminEarlyQueue) -> Array[AdminEarlyBuf] {
+  let out : Array[AdminEarlyBuf] = []
+  for i in 0..<self.early_req_sids.length() {
+    let sid = self.early_req_sids[i]
+    match self.buffers.get(sid) {
+      Some(entry) => out.push(entry)
+      None => ()
+    }
+  }
+  for i in 0..<self.detecting_sids.length() {
+    let sid = self.detecting_sids[i]
+    match self.buffers.get(sid) {
+      Some(entry) => out.push(entry)
+      None => ()
+    }
+  }
+  // Stable insertion sort by `(stream_index asc)` or `(original arrival_seq asc)`.
+  for i in 1..<out.length() {
+    let key = out[i]
+    let mut j = i - 1
+    while j >= 0 && early_buf_before(key, out[j]) {
+      out[j + 1] = out[j]
+      j = j - 1
+    }
+    out[j + 1] = key
+  }
+  self.early_req_sids.clear()
+  self.detecting_sids.clear()
+  self.buffers = Map::new()
+  out
+}
+
+pub fn AdminEarlyQueue::drain_all_for_reset(self : AdminEarlyQueue) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for i in 0..<self.early_req_sids.length() {
+    out.push(self.early_req_sids[i])
+  }
+  for i in 0..<self.detecting_sids.length() {
+    out.push(self.detecting_sids[i])
+  }
+  self.early_req_sids.clear()
+  self.detecting_sids.clear()
+  self.buffers = Map::new()
+  out
+}
+
+/// Idempotently clean up all state for a closed `stillfail/admin/1` connection (`admin_conns`,
+/// `ServeEndpoint` door/member, queued early streams, and any remaining streams bound to `conn_id`).
+pub fn cleanup_admin_conn_state(
+  serve : station_mesh::ServeEndpoint,
+  admin_conns : Map[Int64, AdminConnState],
+  admin_streams : Map[Int64, AdminStreamState],
+  conn_id : Int64,
+  close_stream_fn : (Int64) -> Unit,
+  on_stream_cleanup : (AdminStreamState) -> Unit,
+) -> Unit {
+  match admin_conns.get(conn_id) {
+    Some(aconn) => {
+      let early_sids = aconn.early.drain_all_for_reset()
+      for i in 0..<early_sids.length() {
+        let esid = early_sids[i]
+        match admin_streams.get(esid) {
+          Some(es) => {
+            es.rx_buf = Bytes::new(0)
+            es.mode = AdminStreamMode::Done
+            admin_streams.remove(esid)
+          }
+          None => ()
+        }
+        close_stream_fn(esid)
+      }
+      let all_sids = admin_streams.keys()
+      for i in 0..<all_sids.length() {
+        let sid = all_sids[i]
+        match admin_streams.get(sid) {
+          Some(as_st) => {
+            if as_st.conn_id == conn_id {
+              on_stream_cleanup(as_st)
+              as_st.rx_buf = Bytes::new(0)
+              as_st.mode = AdminStreamMode::Done
+              admin_streams.remove(sid)
+              close_stream_fn(sid)
+            }
+          }
+          None => ()
+        }
+      }
+      let _ = serve.close_connection(conn_id, aconn.remote_id)
+      admin_conns.remove(conn_id)
+    }
+    None => ()
+  }
+}
+
+/// Parse `station_sys::network_interfaces_json()` into `station_mesh::NetIfaceAddr` entries.
+pub fn parse_network_interfaces_for_mesh(raw_json : String) -> Array[station_mesh::NetIfaceAddr] {
+  let out : Array[station_mesh::NetIfaceAddr] = []
+  match base_codec::json_parse(raw_json) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        let it = items[i]
+        let name = match base_codec::json_get(it, "name") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let family = match base_codec::json_get(it, "family") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let address = match base_codec::json_get(it, "address") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let netmask = match base_codec::json_get(it, "netmask") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let internal = match base_codec::json_get(it, "internal") {
+          Some(base_codec::Json::Bool(b)) => b
+          _ => false
+        }
+        if name.length() > 0 && address.length() > 0 {
+          out.push(station_mesh::NetIfaceAddr::{
+            name: name,
+            family: family,
+            address: address,
+            netmask: netmask,
+            internal: internal,
+          })
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn resolve_member_station_name(
+  cloud : station_cloud::CloudStore,
+  station_id : String,
+  workspace : String,
+  now_secs : Double,
+) -> String {
+  let ms = cloud.memberships(now_secs)
+  for i in 0..<ms.length() {
+    if ms[i].workspace == workspace && ms[i].name.length() > 0 {
+      return ms[i].name
+    }
+  }
+  match cloud.state {
+    Some(cs) => if cs.name.length() > 0 { return cs.name }
+    None => ()
+  }
+  station_id
+}
+
+fn member_lock_head_json(
+  cloud : station_cloud::CloudStore,
+  workspace : String,
+) -> Option[base_codec::Json] {
+  let home_ws = match cloud.home() {
+    Some(h) => h
+    None => ""
+  }
+  let jw : Option[String] = if workspace == home_ws { None } else { Some(workspace) }
+  match cloud.chain(ws=jw) {
+    Some(kept) => match kept.state {
+      Some(ls) => Some(base_codec::json_obj([
+        ("seq", base_codec::json_int64(ls.seq.to_int64())),
+        ("hash", base_codec::json_str(ls.head)),
+        ("genesis", base_codec::json_str(ls.genesis)),
+      ]))
+      None => None
+    }
+    None => None
+  }
+}
+
+fn str_arr_json_local(items : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<items.length() {
+    out.push(base_codec::json_str(items[i]))
+  }
+  base_codec::json_arr(out)
+}
+
+/// Build the `stillfail/admin/1` control-stream hello reply aligned 1:1 with `station/src/mesh/serve.ts:829`.
+pub fn build_member_hello_reply(
+  cloud : station_cloud::CloudStore,
+  station_id : String,
+  sess : station_mesh::MemberSession,
+  now_secs : Double,
+  sockets : Array[String],
+  ifaces : Array[station_mesh::NetIfaceAddr],
+) -> base_codec::Json {
+  let station_name = resolve_member_station_name(cloud, station_id, sess.workspace, now_secs)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ok", base_codec::json_bool(true)),
+    ("station", base_codec::json_str(station_name)),
+    ("workspace", base_codec::json_str(sess.workspace)),
+    ("role", base_codec::json_str(sess.role)),
+    ("expires_at", base_codec::json_int64(sess.expires_unix)),
+  ]
+  match member_lock_head_json(cloud, sess.workspace) {
+    Some(head_j) => fields.push(("lock", head_j))
+    None => ()
+  }
+  let lan = station_mesh::lan_addrs(sockets, ifaces)
+  if lan.length() > 0 {
+    fields.push(("lan", str_arr_json_local(lan)))
+  }
+  let tailnet = station_mesh::tailnet_addrs(sockets, ifaces)
+  if tailnet.length() > 0 {
+    fields.push(("tailnet", str_arr_json_local(tailnet)))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Build the `stillfail/admin/1` control-stream renew reply aligned with `station/src/mesh/serve.ts:909`.
+pub fn build_member_renew_reply(
+  cloud : station_cloud::CloudStore,
+  station_id : String,
+  sess : station_mesh::MemberSession,
+  now_secs : Double,
+) -> base_codec::Json {
+  let station_name = resolve_member_station_name(cloud, station_id, sess.workspace, now_secs)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ok", base_codec::json_bool(true)),
+    ("station", base_codec::json_str(station_name)),
+    ("workspace", base_codec::json_str(sess.workspace)),
+    ("role", base_codec::json_str(sess.role)),
+    ("expires_at", base_codec::json_int64(sess.expires_unix)),
+  ]
+  match member_lock_head_json(cloud, sess.workspace) {
+    Some(head_j) => fields.push(("lock", head_j))
+    None => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 struct AdminConnState {
@@ -206,6 +671,7 @@ struct AdminConnState {
   remote_id : String
   is_front : Bool
   mut control_sid : Option[Int64]
+  early : AdminEarlyQueue
   mut iat : Int64
   mut sid_claim : String
   mut cred_role : String
@@ -1835,6 +2301,19 @@ pub fn route_whole_config_fs_event(
   }
 }
 
+pub struct BgSidAllocator {
+  mut seq : Int64
+}
+
+pub fn BgSidAllocator::new() -> BgSidAllocator {
+  BgSidAllocator::{ seq: 0L }
+}
+
+pub fn BgSidAllocator::next(self : BgSidAllocator) -> Int64 {
+  self.seq = self.seq - 1L
+  self.seq
+}
+
 struct WholeRuntimeState {
   copilot : CopilotDoorState
   core : station_whole::WholeCore
@@ -1842,9 +2321,15 @@ struct WholeRuntimeState {
   devices : station_whole::DevicesOsRuntime
   terminals : station_whole::TerminalsOsRuntime
   logins : station_whole::LoginsOsRuntime
+  accounts_logins : station_whole::AccountsLoginManager
+  quota_generations : Map[String, Int64]
+  quota_req_seq : Map[String, Int64]
+  quota_applied_seq : Map[String, Int64]
+  claude_refresh_inflight : Map[String, Array[Int64]]
   browser : station_whole::BrowserOsManager
   dsb : station_whole::DeviceScreenBrowserRuntime
   connects : station_whole::ConnectsOsRuntime
+  managed_mcp : station_whole::ManagedMcpRuntime
   upkeep : AsyncUpkeepRunner
   storage_upkeep : DaemonStorageUpkeep
   connect_meta : Map[String, ConnectMeta]
@@ -1865,12 +2350,13 @@ struct WholeRuntimeState {
   proxy_streams : Map[Int64, ProxyStreamState]
   proxy_by_sock : Map[Int64, Int64]
   drive_rpc_puts : Map[Int64, WholeDriveRpcPutState]
-  rig_put_streams : Map[Int64, StreamPutCtx]
+  rig_put_streams : Map[Int64, (WholeStreamPutState, String)]
   adopted_runners : Map[Int, AdoptedRunnerConn]
   adopted_runner_by_sock : Map[Int64, Int]
   live_runners : LiveRunnerManager
   w17e4d : W17e4dRuntime
   secret_runs : SecretRunManager
+  peer_inbound : PeerInboundState
   mut next_runner_conn_id : Int
   mut carried_handover_failed : Option[String]
   mut mcp_announced : Bool
@@ -1884,6 +2370,11 @@ struct WholeRuntimeState {
   mut continuation_cursor_seq : Int64
   mut continuation_next_tick_ms : Int64
   mut next_durable_op_id : Int64
+  bg_sids : BgSidAllocator
+}
+
+fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
+  self.bg_sids.next()
 }
 
 fn devices_table_exists_sql(db : sql_db::Db) -> Bool {
@@ -2603,7 +3094,7 @@ fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole:
   }
   station_whole::WholeCoreConfig::{
     station_id: ctx.station_key.id,
-    station_build: "0.1.0",
+    station_build: ctx.station_version,
     data_dir: ctx.data,
     drive_roots: home_drive_roots,
     drive_protected: [ctx.data],
@@ -3890,9 +4381,67 @@ fn build_upstream_http_request(
 }
 
 /// Entrypoint for `stillfail-station-pion run --whole-daemon ...` (or `STILLFAIL_PION_WHOLE_DAEMON=1`).
-pub fn run_whole_daemon(argv : Array[String]) -> Int {
+/// How many reads may wait for a read worker before more are answered busy.
+let READ_QUEUE_MOST : Int = 256
+/// How long a read may wait for a worker before it is answered without running.
+let READ_JOB_MS : Int64 = 30000L
+
+/// Interactive read workers: `STILLFAIL_READ_THREADS` (0 runs every read on the main loop), else the machine's cores
+/// less two, at least 2 and at most 4.
+fn read_threads_wanted() -> Int {
+  match station_sys::env_get("STILLFAIL_READ_THREADS") {
+    Some(v) => {
+      let mut n = 0
+      let mut ok = v.length() > 0
+      for i in 0..<v.length() {
+        let c = v.code_unit_at(i)
+        if c >= 48 && c <= 57 {
+          n = n * 10 + (c - 48)
+        } else {
+          ok = false
+        }
+      }
+      if ok {
+        return if n > 16 { 16 } else { n }
+      }
+    }
+    None => ()
+  }
+  let cpus = match base_codec::json_parse(station_sys::machine_stats_json()) {
+    base_codec::JsonParseResult::Ok(v) => match base_codec::json_get(v, "cpus") {
+      Some(base_codec::Json::Arr(cs)) => cs.length()
+      _ => 0
+    }
+    base_codec::JsonParseResult::Err(_) => 0
+  }
+  let n = cpus - 2
+  if n < 2 { 2 } else if n > 4 { 4 } else { n }
+}
+
+pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
   let mut state_opt : Option[WholeRuntimeState] = None
   let mut shutdown_exit_code = 0
+  // Read workers (`station_pool`): device reads run off the main loop. `read_opened` moves on each time the primary
+  // store opens, so every worker opens (again) its read-only connection.
+  let read_pool = station_pool::Pool::new(READ_QUEUE_MOST)
+  let read_client = station_pool::Client::of(read_pool)
+  let read_opened = AtomicInt::new(0)
+  let mut read_first_told = false
+  // Which admin stream each read is for: a stream that goes away drops its reads (`forget`), and a read refused for
+  // something pending is not brought on for a stream no longer waiting. `read_sid` is the stream being handled now.
+  let read_jobs_by_sid : Map[Int64, Array[Int64]] = Map::new()
+  let mut read_sid = 0L
+  let read_forget_sid = fn(sid : Int64) -> Unit {
+    match read_jobs_by_sid.get(sid) {
+      Some(ids) => {
+        for i in 0..<ids.length() {
+          read_client.forget(ids[i])
+        }
+        let _ = read_jobs_by_sid.remove(sid)
+      }
+      None => ()
+    }
+  }
 
   let pump_admin_body_chunk = fn(
     ctx : DaemonCtx,
@@ -4003,7 +4552,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               base_role
             }
             match state_opt {
-              Some(st) => record_seen_member(st.seen_members, sess.workspace, sess.user_sub, seen_member_session_key(aconn.sid_claim, aconn.conn_id), sess.email, aconn.effective_role, aconn.iat, aconn.sid_claim, sess.expires_unix)
+              Some(st) => {
+                record_seen_member(st.seen_members, sess.workspace, sess.user_sub, seen_member_session_key(aconn.sid_claim, aconn.conn_id), sess.email, aconn.effective_role, aconn.iat, aconn.sid_claim, sess.expires_unix)
+                sync_conn_sse_role(st, aconn, sess)
+              }
               None => ()
             }
             true
@@ -4014,7 +4566,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             }
             let r = if aconn.effective_role.length() > 0 { aconn.effective_role } else { sess.role }
             match state_opt {
-              Some(st) => record_seen_member(st.seen_members, sess.workspace, sess.user_sub, seen_member_session_key(aconn.sid_claim, aconn.conn_id), sess.email, r, aconn.iat, aconn.sid_claim, sess.expires_unix)
+              Some(st) => {
+                record_seen_member(st.seen_members, sess.workspace, sess.user_sub, seen_member_session_key(aconn.sid_claim, aconn.conn_id), sess.email, r, aconn.iat, aconn.sid_claim, sess.expires_unix)
+                sync_conn_sse_role(st, aconn, sess)
+              }
               None => ()
             }
             true
@@ -4046,11 +4601,41 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         }
         mesh_door::DoorAction::ResetControl(_) => {
           match conn.control_sid {
-            Some(csid) => ctx.close_peer_http(csid)
+            Some(csid) => {
+              match state_opt {
+                Some(st) => {
+                  match st.admin_streams.get(csid) {
+                    Some(cs) => {
+                      cs.rx_buf = Bytes::new(0)
+                      cs.mode = AdminStreamMode::Done
+                    }
+                    None => ()
+                  }
+                  st.admin_streams.remove(csid)
+                }
+                None => ()
+              }
+              ctx.close_peer_http(csid)
+            }
             None => ()
           }
         }
-        mesh_door::DoorAction::ResetStream(rsid, _) => ctx.close_peer_http(rsid)
+        mesh_door::DoorAction::ResetStream(rsid, _) => {
+          match state_opt {
+            Some(st) => {
+              match st.admin_streams.get(rsid) {
+                Some(rs) => {
+                  rs.rx_buf = Bytes::new(0)
+                  rs.mode = AdminStreamMode::Done
+                }
+                None => ()
+              }
+              st.admin_streams.remove(rsid)
+            }
+            None => ()
+          }
+          ctx.close_peer_http(rsid)
+        }
         mesh_door::DoorAction::FinishStream(fsid) => ctx.finish_peer_http(fsid)
         mesh_door::DoorAction::CloseConn(code, reason) => {
           ctx.close_mesh_conn(conn.conn_id, conn.is_front, code, reason)
@@ -4545,7 +5130,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             || norm_path == "/copies/s3/test"
             || norm_path == "/profiles"
             || norm_path == "/workspaces/join"))
-        if is_live_async_route {
+        let accounts_async_route = if head.method == "POST" {
+          parse_async_accounts_profile_route(norm_path)
+        } else {
+          None
+        }
+        if is_live_async_route || accounts_async_route.is_some() {
           match check_oldest_core_fast(st, head.method, head.path, head.headers) {
             Some(old_resp) => {
               send_admin_resp_and_finish(ctx, astream.sid, old_resp)
@@ -4561,7 +5151,17 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           // Authorization MUST run BEFORE idempotency claim/replay so a downgraded member
           // can never replay a cached 200 admin response with a prior Idempotency-Key!
-          if is_project_write_route {
+          let is_quota_only = match accounts_async_route {
+            Some((_, sub)) => sub == "quota"
+            None => false
+          }
+          if is_quota_only {
+            if v.is_read_only() {
+              astream.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only member cannot refresh profile quota"))
+              return
+            }
+          } else if is_project_write_route {
             if v.role == "read-only" || v.role == "readonly" || v.role == "viewer" {
               astream.mode = AdminStreamMode::Done
               send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only members cannot rename or merge projects"))
@@ -4630,7 +5230,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               }
             }
           }
-          match try_intercept_async_admin_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim) {
+          let intercepted = if accounts_async_route.is_some() {
+            try_intercept_async_accounts_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, head.headers, body, v, req_lang, idem_claim)
+          } else {
+            try_intercept_async_admin_op(ctx, st, astream.sid, astream.conn_id, head.method, norm_path, body, v, req_lang, idem_claim)
+          }
+          match intercepted {
             Some(Ok(async_st)) => {
               astream.mode = AdminStreamMode::WaitingAsyncOp(async_st)
               return
@@ -4886,8 +5491,32 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       }
     }
 
-    let action = st.core.handle_peer_http(peer_id, head.method, head.path, head.headers, body, now_w)
+    let later_sid = astream.sid
+    astream.mode = AdminStreamMode::WaitingRead
+    read_sid = later_sid
+    let action = st.core.handle_peer_http(
+      peer_id,
+      head.method,
+      head.path,
+      head.headers,
+      body,
+      now_w,
+      later_to=Some(fn(later_resp : station_http::HttpResponse) -> Unit {
+        match st.admin_streams.get(later_sid) {
+          Some(waiting) => match waiting.mode {
+            AdminStreamMode::WaitingRead => {
+              waiting.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, later_sid, later_resp)
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }),
+    )
+    read_sid = 0L
     match action {
+      station_http::HandlerAction::Defer => return
       station_http::HandlerAction::Respond(resp) => {
         if resp.status >= 200 && resp.status < 300 {
           match extract_session_stop_key(head.method, head.path) {
@@ -5202,97 +5831,32 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
     astream.mode = AdminStreamMode::Done
   }
 
-  let process_admin_stream_rx = fn(
+  let reset_and_clear_early_streams = fn(
+    ctx : DaemonCtx,
+    st : WholeRuntimeState,
+    aconn : AdminConnState,
+  ) -> Unit {
+    let early_sids = aconn.early.drain_all_for_reset()
+    for i in 0..<early_sids.length() {
+      let esid = early_sids[i]
+      match st.admin_streams.get(esid) {
+        Some(es) => {
+          es.rx_buf = Bytes::new(0)
+          es.mode = AdminStreamMode::Done
+          st.admin_streams.remove(esid)
+        }
+        None => ()
+      }
+      ctx.close_peer_http(esid)
+    }
+  }
+
+  let process_admin_request_stream_rx = fn(
     ctx : DaemonCtx,
     st : WholeRuntimeState,
     astream : AdminStreamState,
   ) -> Result[Unit, String] {
     match astream.mode {
-      AdminStreamMode::Done
-      | AdminStreamMode::SseStreaming(_)
-      | AdminStreamMode::DriveDownloading(_)
-      | AdminStreamMode::SessionFileDownloading(_)
-      | AdminStreamMode::WaitingArchiveExtract(_)
-      | AdminStreamMode::WaitingAsyncOp(_)
-      | AdminStreamMode::WaitingLinkPreview(_)
-      | AdminStreamMode::WaitingFeedbackReport(_)
-      | AdminStreamMode::SendingBody(_) => {
-        astream.rx_buf = Bytes::new(0)
-        return Ok(())
-      }
-      AdminStreamMode::ControlStream => {
-        let chunk = astream.rx_buf
-        astream.rx_buf = Bytes::new(0)
-        if chunk.length() == 0 {
-          return Ok(())
-        }
-        match st.admin_conns.get(astream.conn_id) {
-          Some(aconn) => {
-            let now_w = host_shim::wall_ms()
-            let now_s = (now_w / 1000L).to_double()
-            let acts = st.serve.feed_member_control(
-              aconn.conn_id,
-              aconn.remote_id,
-              chunk,
-              now_w,
-              fn(hello : base_codec::Json, rid : String) -> Result[(station_mesh::MemberSession, base_codec::Json), mesh_door::Refusal] {
-                match verify_member_credential(ctx.cloud, hello, rid, now_s) {
-                  Ok(vm) => {
-                    aconn.iat = vm.iat
-                    aconn.sid_claim = vm.sid_claim
-                    aconn.cred_role = vm.cred_role
-                    aconn.effective_role = vm.session.role
-                    aconn.lock_base = vm.lock_base
-                    aconn.lock_proof = vm.lock_proof
-                    record_seen_member(st.seen_members, vm.session.workspace, vm.session.user_sub, seen_member_session_key(vm.sid_claim, aconn.conn_id), vm.session.email, vm.session.role, vm.iat, vm.sid_claim, vm.session.expires_unix)
-                    let reply = base_codec::json_obj([
-                      ("ok", base_codec::json_bool(true)),
-                      ("station", base_codec::json_str(st.core.config.station_id)),
-                      ("workspace", base_codec::json_str(vm.session.workspace)),
-                      ("role", base_codec::json_str(vm.session.role)),
-                    ])
-                    Ok((vm.session, reply))
-                  }
-                  Err(refusal) => Err(refusal)
-                }
-              },
-              fn(_cur : station_mesh::MemberSession, line : base_codec::Json) -> station_mesh::MemberRenewResult {
-                let prior_lock : Option[(String, String)] = match (aconn.lock_base, aconn.lock_proof) {
-                  (Some(b), Some(p)) => Some((b, p))
-                  _ => None
-                }
-                match verify_member_credential(ctx.cloud, line, aconn.remote_id, now_s, prior_lock=prior_lock) {
-                  Ok(vm) => {
-                    aconn.iat = vm.iat
-                    aconn.sid_claim = vm.sid_claim
-                    aconn.cred_role = vm.cred_role
-                    aconn.effective_role = vm.session.role
-                    aconn.lock_base = vm.lock_base
-                    aconn.lock_proof = vm.lock_proof
-                    record_seen_member(st.seen_members, vm.session.workspace, vm.session.user_sub, seen_member_session_key(vm.sid_claim, aconn.conn_id), vm.session.email, vm.session.role, vm.iat, vm.sid_claim, vm.session.expires_unix)
-                    let reply = base_codec::json_obj([
-                      ("ok", base_codec::json_bool(true)),
-                      ("station", base_codec::json_str(st.core.config.station_id)),
-                      ("workspace", base_codec::json_str(vm.session.workspace)),
-                      ("role", base_codec::json_str(vm.session.role)),
-                    ])
-                    station_mesh::MemberRenewResult::Updated(vm.session, reply)
-                  }
-                  Err(refusal) => station_mesh::MemberRenewResult::SoftError(refusal.error)
-                }
-              },
-            )
-            // Exempt control stream 1 from generic 60s idle sweep ONLY AFTER authentication succeeds!
-            match st.serve.member_of(aconn.conn_id) {
-              Some(_) => ctx.set_stream_idle_exempt(astream.sid, true)
-              None => ()
-            }
-            apply_door_actions(ctx, aconn, acts)
-          }
-          None => ()
-        }
-        return Ok(())
-      }
       AdminStreamMode::ReadingHeadLine => {
         let nl = find_newline_byte(astream.rx_buf)
         if nl < 0 {
@@ -5430,6 +5994,321 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         }
         return Ok(())
       }
+      _ => {
+        astream.rx_buf = Bytes::new(0)
+        return Ok(())
+      }
+    }
+  }
+
+  let handle_admin_request_stream_eof = fn(
+    ctx : DaemonCtx,
+    st : WholeRuntimeState,
+    astream : AdminStreamState,
+  ) -> Unit {
+    let sid = astream.sid
+    match astream.mode {
+      AdminStreamMode::ReadingHeadLine => {
+        if astream.rx_buf.length() > 0 {
+          send_admin_resp_and_finish(ctx, sid, station_api::json_error(400, "incomplete request head"))
+        } else {
+          ctx.finish_peer_http(sid)
+        }
+        astream.rx_buf = Bytes::new(0)
+        astream.mode = AdminStreamMode::Done
+      }
+      AdminStreamMode::ReadingBody(req_head, acc) => {
+        let body = concat_bytes_local(acc, astream.rx_buf)
+        astream.rx_buf = Bytes::new(0)
+        match req_head.expected_cl {
+          Some(exp) => {
+            if body.length().to_int64() != exp {
+              send_admin_resp_and_finish(ctx, sid, station_api::json_error(400, "content-length mismatch"))
+              astream.mode = AdminStreamMode::Done
+              return
+            }
+          }
+          None => ()
+        }
+        dispatch_admin_request(ctx, st, astream, req_head, body)
+      }
+      AdminStreamMode::StreamingDriveUpload(up) => {
+        if astream.rx_buf.length() > 0 {
+          let rem = astream.rx_buf
+          astream.rx_buf = Bytes::new(0)
+          feed_drive_upload_chunk(st, up, rem)
+        }
+        finish_admin_drive_upload(ctx, st, astream, up)
+      }
+      _ => ()
+    }
+  }
+
+  let replay_early_admin_streams = fn(
+    ctx : DaemonCtx,
+    st : WholeRuntimeState,
+    aconn : AdminConnState,
+  ) -> Unit {
+    let entries = aconn.early.drain_all_for_replay()
+    if entries.length() == 0 {
+      return
+    }
+    let now_w = host_shim::wall_ms()
+    let now_s = (now_w / 1000L).to_double()
+    let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+    let mut conn_closed = false
+    for i in 0..<entries.length() {
+      let entry = entries[i]
+      let rsid = entry.sid
+      match st.admin_streams.get(rsid) {
+        None => ()
+        Some(astream) => {
+          if conn_closed {
+            astream.rx_buf = Bytes::new(0)
+            astream.mode = AdminStreamMode::Done
+            st.admin_streams.remove(rsid)
+            ctx.close_peer_http(rsid)
+            continue
+          }
+          let check_hooks = build_member_check_hooks(ctx, aconn, now_s)
+          let acts = st.serve.accept_member_stream(aconn.conn_id, rsid, roster, now_w, check_hooks)
+          let mut rejected = false
+          for ai in 0..<acts.length() {
+            match acts[ai] {
+              mesh_door::DoorAction::ResetStream(_, _) => rejected = true
+              mesh_door::DoorAction::CloseConn(_, _) => {
+                rejected = true
+                conn_closed = true
+              }
+              _ => ()
+            }
+          }
+          apply_door_actions(ctx, aconn, acts)
+          if rejected {
+            astream.rx_buf = Bytes::new(0)
+            astream.mode = AdminStreamMode::Done
+            st.admin_streams.remove(rsid)
+            continue
+          }
+          astream.mode = AdminStreamMode::ReadingHeadLine
+          if entry.buf.length() > 0 {
+            astream.rx_buf = concat_bytes_local(astream.rx_buf, entry.buf)
+            let _ = process_admin_request_stream_rx(ctx, st, astream)
+          }
+          if entry.eof {
+            handle_admin_request_stream_eof(ctx, st, astream)
+          }
+        }
+      }
+    }
+  }
+
+  let process_admin_control_bytes = fn(
+    ctx : DaemonCtx,
+    st : WholeRuntimeState,
+    aconn : AdminConnState,
+    astream : AdminStreamState,
+    chunk : Bytes,
+    eof_after : Bool,
+  ) -> Unit {
+    let was_awaiting = st.serve.is_member_awaiting_hello(aconn.conn_id)
+    if chunk.length() > 0 {
+      let now_w = host_shim::wall_ms()
+      let now_s = (now_w / 1000L).to_double()
+      let acts = st.serve.feed_member_control(
+        aconn.conn_id,
+        aconn.remote_id,
+        chunk,
+        now_w,
+        fn(hello : base_codec::Json, rid : String) -> Result[(station_mesh::MemberSession, base_codec::Json), mesh_door::Refusal] {
+          match verify_member_credential(ctx.cloud, hello, rid, now_s) {
+            Ok(vm) => {
+              aconn.iat = vm.iat
+              aconn.sid_claim = vm.sid_claim
+              aconn.cred_role = vm.cred_role
+              aconn.effective_role = vm.session.role
+              aconn.lock_base = vm.lock_base
+              aconn.lock_proof = vm.lock_proof
+              record_seen_member(st.seen_members, vm.session.workspace, vm.session.user_sub, seen_member_session_key(vm.sid_claim, aconn.conn_id), vm.session.email, vm.session.role, vm.iat, vm.sid_claim, vm.session.expires_unix)
+              let sockets = ctx.mesh_sockets()
+              let ifaces = if sockets.length() > 0 {
+                parse_network_interfaces_for_mesh(station_sys::network_interfaces_json())
+              } else {
+                []
+              }
+              let reply = build_member_hello_reply(
+                ctx.cloud,
+                st.core.config.station_id,
+                vm.session,
+                now_s,
+                sockets,
+                ifaces,
+              )
+              Ok((vm.session, reply))
+            }
+            Err(refusal) => Err(refusal)
+          }
+        },
+        fn(_cur : station_mesh::MemberSession, line : base_codec::Json) -> station_mesh::MemberRenewResult {
+          let prior_lock : Option[(String, String)] = match (aconn.lock_base, aconn.lock_proof) {
+            (Some(b), Some(p)) => Some((b, p))
+            _ => None
+          }
+          match verify_member_credential(ctx.cloud, line, aconn.remote_id, now_s, prior_lock=prior_lock) {
+            Ok(vm) => {
+              aconn.iat = vm.iat
+              aconn.sid_claim = vm.sid_claim
+              aconn.cred_role = vm.cred_role
+              aconn.effective_role = vm.session.role
+              aconn.lock_base = vm.lock_base
+              aconn.lock_proof = vm.lock_proof
+              record_seen_member(st.seen_members, vm.session.workspace, vm.session.user_sub, seen_member_session_key(vm.sid_claim, aconn.conn_id), vm.session.email, vm.session.role, vm.iat, vm.sid_claim, vm.session.expires_unix)
+              sync_conn_sse_role(st, aconn, vm.session)
+              let reply = build_member_renew_reply(
+                ctx.cloud,
+                st.core.config.station_id,
+                vm.session,
+                now_s,
+              )
+              station_mesh::MemberRenewResult::Updated(vm.session, reply)
+            }
+            Err(refusal) => station_mesh::MemberRenewResult::SoftError(refusal.error)
+          }
+        },
+      )
+      // Exempt control stream from generic 60s idle sweep ONLY AFTER authentication succeeds!
+      match st.serve.member_of(aconn.conn_id) {
+        Some(_) => ctx.set_stream_idle_exempt(astream.sid, true)
+        None => ()
+      }
+      apply_door_actions(ctx, aconn, acts)
+    }
+    if eof_after {
+      let eof_acts = st.serve.eof_member_control(aconn.conn_id)
+      if eof_acts.length() > 0 {
+        apply_door_actions(ctx, aconn, eof_acts)
+      }
+    }
+    if was_awaiting && st.serve.is_member_open(aconn.conn_id) {
+      replay_early_admin_streams(ctx, st, aconn)
+    } else if !st.serve.is_member_open(aconn.conn_id) && !st.serve.is_member_awaiting_hello(aconn.conn_id) {
+      reset_and_clear_early_streams(ctx, st, aconn)
+    }
+  }
+
+  let process_admin_stream_rx = fn(
+    ctx : DaemonCtx,
+    st : WholeRuntimeState,
+    astream : AdminStreamState,
+  ) -> Result[Unit, String] {
+    match astream.mode {
+      AdminStreamMode::Done
+      | AdminStreamMode::SseStreaming(_)
+      | AdminStreamMode::DriveDownloading(_)
+      | AdminStreamMode::SessionFileDownloading(_)
+      | AdminStreamMode::WaitingArchiveExtract(_)
+      | AdminStreamMode::WaitingAsyncOp(_)
+      | AdminStreamMode::WaitingLinkPreview(_)
+      | AdminStreamMode::WaitingFeedbackReport(_)
+      | AdminStreamMode::WaitingRead
+      | AdminStreamMode::SendingBody(_) => {
+        astream.rx_buf = Bytes::new(0)
+        return Ok(())
+      }
+      AdminStreamMode::AwaitingAuth => {
+        let chunk = astream.rx_buf
+        astream.rx_buf = Bytes::new(0)
+        if chunk.length() == 0 {
+          return Ok(())
+        }
+        match st.admin_conns.get(astream.conn_id) {
+          Some(aconn) => {
+            if !aconn.early.append_bytes(astream.sid, chunk) {
+              astream.mode = AdminStreamMode::Done
+              st.admin_streams.remove(astream.sid)
+              return Err("early admin stream buffer exceeded")
+            }
+          }
+          None => {
+            astream.mode = AdminStreamMode::Done
+            st.admin_streams.remove(astream.sid)
+            return Err("admin connection gone")
+          }
+        }
+        return Ok(())
+      }
+      AdminStreamMode::DetectingControl => {
+        let chunk = astream.rx_buf
+        astream.rx_buf = Bytes::new(0)
+        if chunk.length() == 0 {
+          return Ok(())
+        }
+        match st.admin_conns.get(astream.conn_id) {
+          Some(aconn) => {
+            if !aconn.early.append_bytes(astream.sid, chunk) {
+              astream.mode = AdminStreamMode::Done
+              st.admin_streams.remove(astream.sid)
+              return Err("early admin stream buffer exceeded")
+            }
+            match aconn.early.try_classify_detecting(astream.sid) {
+              EarlyClassifyResult::NeedMore => return Ok(())
+              EarlyClassifyResult::EarlyRequest(_) => {
+                astream.mode = AdminStreamMode::AwaitingAuth
+                return Ok(())
+              }
+              EarlyClassifyResult::ControlStream(_, ctrl_buf, ctrl_eof) => {
+                if aconn.control_sid is None {
+                  aconn.control_sid = Some(astream.sid)
+                  astream.mode = AdminStreamMode::ControlStream
+                  process_admin_control_bytes(ctx, st, aconn, astream, ctrl_buf, ctrl_eof)
+                  return Ok(())
+                }
+                // Another stream already claimed control_sid; fall back to early request if awaiting hello.
+                if st.serve.is_member_awaiting_hello(aconn.conn_id) {
+                  if aconn.early.enqueue_early_request(astream.sid)
+                  && aconn.early.append_bytes(astream.sid, ctrl_buf)
+                  {
+                    if ctrl_eof {
+                      aconn.early.mark_eof(astream.sid)
+                    }
+                    astream.mode = AdminStreamMode::AwaitingAuth
+                    return Ok(())
+                  }
+                }
+                astream.mode = AdminStreamMode::Done
+                st.admin_streams.remove(astream.sid)
+                return Err("member stream refused")
+              }
+              EarlyClassifyResult::RejectSingleStream(_) => {
+                // Only reset this single invalid/oversized/over-cap stream; never kill the connection
+                // or block a legitimate hello stream arriving on the same connection.
+                astream.rx_buf = Bytes::new(0)
+                astream.mode = AdminStreamMode::Done
+                st.admin_streams.remove(astream.sid)
+                return Err("invalid or over-cap early stream")
+              }
+            }
+          }
+          None => {
+            astream.mode = AdminStreamMode::Done
+            st.admin_streams.remove(astream.sid)
+            return Err("admin connection gone")
+          }
+        }
+      }
+      AdminStreamMode::ControlStream => {
+        let chunk = astream.rx_buf
+        astream.rx_buf = Bytes::new(0)
+        if chunk.length() == 0 {
+          return Ok(())
+        }
+        match st.admin_conns.get(astream.conn_id) {
+          Some(aconn) => process_admin_control_bytes(ctx, st, aconn, astream, chunk, false)
+          None => ()
+        }
+        return Ok(())
+      }
+      _ => process_admin_request_stream_rx(ctx, st, astream)
     }
   }
 
@@ -5996,6 +6875,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
     if st.live_runners.handle_role_done(ctx, st.core, tok, d, host_shim::now_ms(), host_shim::wall_ms()) {
       return
     }
+    if st.managed_mcp.handle_role_done(tok, d, host_shim::now_ms()) {
+      return
+    }
     if st.secret_runs.handle_role_done(st.mcp_srv, st.mcp_cb, ctx.mux_role, tok, d, host_shim::now_ms(), host_shim::wall_ms()) {
       return
     }
@@ -6011,6 +6893,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         // - If `stream.open` arrives with no active op, decodes and immediately `stream.close`s.
         if kind == LIVE_OP_TOK_HTTP_OPEN
         || kind == LIVE_OP_TOK_HTTP_READ
+        || kind == ACCOUNTS_TOK_HTTP_OPEN
+        || kind == ACCOUNTS_TOK_HTTP_READ
         || kind == W17E4D_TOK_UPDATE_FEED_OPEN
         || kind == W17E4D_TOK_UPDATE_FEED_READ {
           let mut handled = false
@@ -6022,7 +6906,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 match step_async_admin_http_done(ctx, st, kind, async_st, d) {
                   Some(resp) => {
                     astream.mode = AdminStreamMode::Done
-                    send_admin_resp_and_finish(ctx, sid, resp)
+                    if sid < 0L {
+                      st.admin_streams.remove(sid)
+                    } else {
+                      send_admin_resp_and_finish(ctx, sid, resp)
+                    }
                   }
                   None => ()
                 }
@@ -6030,7 +6918,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               _ => ()
             }
           }
-          if !handled && (kind == LIVE_OP_TOK_HTTP_OPEN || kind == W17E4D_TOK_UPDATE_FEED_OPEN) {
+          if !handled && (kind == LIVE_OP_TOK_HTTP_OPEN || kind == ACCOUNTS_TOK_HTTP_OPEN || kind == W17E4D_TOK_UPDATE_FEED_OPEN) {
             close_orphaned_async_stream_open(ctx, d)
           }
           return
@@ -7118,6 +8006,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         verify_fn=verify_fn,
         config_file_override=Some(ctx.config_file),
       )
+      core.load_sampler = Some(station_whole::CachedLoadSampler::new_live(ctx.data))
+      wire_whole_remote_callbacks(ctx, core)
       // Watch `config.json` directory so external edits hot-reload `disabledRuntimes` via `ConfigFile::listen`.
       match core.config_file {
         Some(cfg_file) => {
@@ -7342,6 +8232,28 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         ])
       })
 
+      // Wave 17E-4A: Non-blocking Managed MCP runtime (stdio via station_sys + HTTP/SSE via ctx.mux_role).
+      let managed_mcp_io = station_whole::ManagedMcpIo::production(ctx.mux_role, ctx.edge_hub)
+      let managed_mcp = station_whole::ManagedMcpRuntime::new(managed_mcp_io)
+      managed_mcp.io.on_deferred_mcp_reply = fn(conn_id : Int, status : Int, body : String) -> Unit {
+        match state_opt {
+          Some(st) => {
+            let _ = st.mcp_srv.respond_with_callbacks(
+              conn_id,
+              station_http::HandlerAction::Respond(station_http::HttpResponse::json(status, body)),
+              st.mcp_cb,
+            )
+          }
+          None => ()
+        }
+      }
+      managed_mcp.io.on_deferred_mcp_cancel = fn(conn_id : Int) -> Unit {
+        match state_opt {
+          Some(st) => st.mcp_srv.cancel_deferred(conn_id, st.mcp_cb)
+          None => ()
+        }
+      }
+
       // Bind inherited `mcp_fd` (or `127.0.0.1:0` when `< 0`) BEFORE handover completes so `/mcp`
       // immediately answers `503` (zero internal info leaked) until `open_after_predecessor_gone` succeeds.
       let copilot_door = CopilotDoorState::new()
@@ -7367,6 +8279,103 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           let host_hdr = req.header("host")
           let origin_hdr = req.header("origin")
           let auth_hdr = req.header("authorization")
+          // Wave 17E-4A: Non-blocking deferred dispatch for exposed managed MCP `tools/call`
+          // strictly AFTER ready + local-origin + Bearer auth + call-guard checks.
+          if core.ready && req.method == "POST" && req.path == "/mcp" {
+            if station_tools::check_local_origin(host_hdr, origin_hdr, [core.agents.config.mcp_port]).is_none() {
+              let bearer = station_tools::extract_bearer_token(auth_hdr)
+              let auth_sess = if bearer.length() > 0 { core.agents.resolve_token_ct(bearer) } else { None }
+              match auth_sess {
+                Some(session_key) => match base_codec::json_parse(req_body) {
+                  base_codec::JsonParseResult::Ok(j) => {
+                    let mname = match base_codec::json_get(j, "method") {
+                      Some(base_codec::Json::Str(s)) => s
+                      _ => ""
+                    }
+                    if mname == "tools/call" {
+                      match (base_codec::json_get(j, "id"), base_codec::json_get(j, "params")) {
+                        (Some(rpc_id_v), Some(p)) => {
+                          let mut tname = match base_codec::json_get(p, "name") {
+                            Some(base_codec::Json::Str(s)) => s
+                            _ => ""
+                          }
+                          let mut targs = match base_codec::json_get(p, "arguments") {
+                            Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
+                            _ => base_codec::json_obj([])
+                          }
+                          // Support `station_tool` indirect forwarding to exposed managed MCP tools.
+                          if tname == station_tools::INDIRECT_TOOL {
+                            match (base_codec::json_get(targs, "name"), base_codec::json_get(targs, "arguments")) {
+                              (Some(base_codec::Json::Str(inner_name)), Some(base_codec::Json::Obj(inner_args))) => {
+                                if managed_mcp.lookup_exposed_tool(inner_name).is_some() {
+                                  tname = inner_name
+                                  targs = base_codec::json_obj(inner_args)
+                                }
+                              }
+                              _ => ()
+                            }
+                          }
+                          match managed_mcp.lookup_exposed_decl(tname) {
+                            Some(decl) => {
+                              let coerced_args = station_tools::typed_args(targs, decl.input_schema)
+                              let call_ctx = station_tools::CallContext::{
+                                session: session_key,
+                                unbound_reason: if core.agents.bound_to_workspace { None } else { Some(station_tools::UNBOUND_REFUSAL) },
+                              }
+                              match station_tools::check_call_guard(call_ctx, tname, true, coerced_args) {
+                                Some(refusal) => {
+                                  let err_rpc = base_codec::json_obj([
+                                    ("jsonrpc", base_codec::json_str("2.0")),
+                                    ("id", rpc_id_v),
+                                    ("result", base_codec::json_obj([
+                                      ("isError", base_codec::json_bool(true)),
+                                      ("content", base_codec::json_arr([
+                                        base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(refusal))]),
+                                      ])),
+                                    ])),
+                                  ])
+                                  return station_http::HandlerAction::Respond(
+                                    station_http::HttpResponse::json(200, base_codec::json_stringify(err_rpc)),
+                                  )
+                                }
+                                None => ()
+                              }
+                              let prev_h = core.agents.mcp.heard(session_key)
+                              core.agents.mcp.heard_by.set(session_key, prev_h + 1)
+                              match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None) {
+                                Ok(_) => return station_http::HandlerAction::Defer
+                                Err(err_reply) => {
+                                  let c_arr : Array[base_codec::Json] = []
+                                  for ci in 0..<err_reply.content.length() {
+                                    c_arr.push(station_tools::content_item_to_json(err_reply.content[ci]))
+                                  }
+                                  let err_rpc = base_codec::json_obj([
+                                    ("jsonrpc", base_codec::json_str("2.0")),
+                                    ("id", rpc_id_v),
+                                    ("result", base_codec::json_obj([
+                                      ("isError", base_codec::json_bool(true)),
+                                      ("content", base_codec::json_arr(c_arr)),
+                                    ])),
+                                  ])
+                                  return station_http::HandlerAction::Respond(
+                                    station_http::HttpResponse::json(200, base_codec::json_stringify(err_rpc)),
+                                  )
+                                }
+                              }
+                            }
+                            None => ()
+                          }
+                        }
+                        _ => ()
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+                None => ()
+              }
+            }
+          }
           // Inspect `tools/call` for `chat_post` / `chat_state` so we can validate Feishu `reply_to`
           // strictly AFTER ready + local-origin + Bearer auth (no unauthenticated probing oracle),
           // and forward outbound posts/cards/status-lines to local or remote external connects.
@@ -7860,7 +8869,17 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             Some(a) => a
             None => ""
           }
-          let rep = core.agents.jobs.handle_notify(auth, req.body, host_shim::wall_ms())
+          let now_w = host_shim::wall_ms()
+          let rep = core.agents.jobs.handle_notify(auth, req.body, now_w)
+          if rep.status == 200 {
+            let tok = if auth.starts_with("Bearer ") { auth.slice(7, auth.length()) } else { "" }
+            match (core.agents.jobs.token_to_job.get(tok), core.store.require_open()) {
+              (Some(jid), Ok(st_db)) => {
+                let _ = station_store::add_job_notice(st_db.db, jid, now_w, req.body_text().trim())
+              }
+              _ => ()
+            }
+          }
           return station_http::HandlerAction::Respond(
             station_http::HttpResponse::json(rep.status, base_codec::json_stringify(rep.body)),
           )
@@ -7898,11 +8917,30 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       }
 
       let live_runners = LiveRunnerManager::new()
+      live_runners.set_comma_memory_lookup(
+        Some(fn(skey : String) -> Option[String] {
+          match connects_cell[0] {
+            Some(rt) => rt.comma_task_memory(skey)
+            None => None
+          }
+        }),
+      )
       live_runners_cell[0] = Some(live_runners)
       mcp_cb_cell[0] = Some(mcp_cb)
       let now0 = host_shim::now_ms()
       let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
-      let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, browser, seen_members, live_runners=Some(live_runners))
+      let no_browser_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-browser"])
+      let accounts_logins = station_whole::AccountsLoginManager::production(no_browser_dir=Some(no_browser_dir))
+      if station_sys::os_name() == "darwin" {
+        let nk_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-keychain"])
+        if station_sys::mkdir_p(nk_dir) {
+          let sec_path = nodepath::join(ctx.sep, [nk_dir, "security"])
+          if station_sys::write_file_mode(sec_path, station_drivers::NO_KEYCHAIN_STUB.to_bytes(), mode=493) {
+            accounts_logins.file_creds_stub_dir = Some(nk_dir)
+          }
+        }
+      }
+      let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp), live_runners=Some(live_runners))
       let ways_store = build_daemon_ways_store(ctx)
       let move_sched = build_daemon_move_scheduler(core)
       wire_daemon_mcp_remote_system(ctx, core, logins, ways_store, move_sched, mcp_defer_capture, remote_outbox)
@@ -7921,9 +8959,15 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         devices: devices,
         terminals: terminals,
         logins: logins,
+        accounts_logins: accounts_logins,
+        quota_generations: Map::new(),
+        quota_req_seq: Map::new(),
+        quota_applied_seq: Map::new(),
+        claude_refresh_inflight: Map::new(),
         browser: browser,
         dsb: dsb,
         connects: connects,
+        managed_mcp: managed_mcp,
         upkeep: upkeep,
         storage_upkeep: storage_upkeep,
         connect_meta: connect_meta,
@@ -7950,6 +8994,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         live_runners: live_runners,
         w17e4d: W17e4dRuntime::new(),
         secret_runs: secret_runs,
+        peer_inbound: PeerInboundState::new(),
         next_runner_conn_id: 1,
         carried_handover_failed: None,
         mcp_announced: false,
@@ -7964,6 +9009,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         continuation_cursor_seq: 0L,
         continuation_next_tick_ms: 0L,
         next_durable_op_id: 1L,
+        bg_sids: BgSidAllocator::new(),
       }
       core.api.hooks.resolved_update_channel = Some(fn() -> String {
         resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
@@ -8184,6 +9230,8 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             now_ms=w_now,
           ) {
             Ok(_) => {
+              let _ = read_opened.fetch_add(1)
+              ctx.sync_rescue_trust_now()
               st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
               recover_pending_workspace_join(ctx, st)
               run_pending_project_rename_continuations(ctx, st)
@@ -8212,6 +9260,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 home_ws,
               )
               load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
+              st.managed_mcp.start(live_config_raw(st.core, ctx.cfg_raw), host_shim::now_ms())
               let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
               // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.
               let bs_ok = st.replica_before_store_ok
@@ -8309,7 +9358,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
     on_peer_rpc: fn(
       ctx : DaemonCtx,
       sid : Int64,
-      _line : String,
+      line : String,
       bin_opt : Option[Bytes],
       auth : PeerAuthInfo,
       v2_bytes : Bool,
@@ -8374,7 +9423,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           if method == "share.changed" {
             // The share protocol retains responsibility for accepting moves and updating profiles.
             // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
-            st.copilot.forget(auth.remote_id, json_str_field(req, "id"))
+            let changed_id = json_str_field(req, "id")
+            st.copilot.forget(auth.remote_id, changed_id)
+            st.live_runners.forget_lent_claude_by_share(auth.remote_id, changed_id)
           }
           if method == "share.autoChats" || method == "share.copilotInvalidate" {
             if method == "share.autoChats" {
@@ -8387,6 +9438,10 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           if method == "share.copilotLease" {
             copilot_host_lease(ctx, st, auth, sid, v2_bytes, is_front)
+            return
+          }
+          if method == "share.lend" {
+            share_lend_host_handle(ctx, st, auth, sid, v2_bytes, is_front)
             return
           }
 
@@ -8754,7 +9809,41 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             return
           }
 
-          // Standard `WholeCore::handle_peer_rpc` (full-station `describe` + isolated `MixedRig` RPCs).
+          // Wave 17F-1: Full-station & mixed-rig read-only `describe` / `devices.list` with live role check.
+          if method == "describe" || method == "devices.list" {
+            let now_secs = (now_w / 1000L).to_double()
+            let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
+            match dispatch_whole_peer_readonly_rpc(st.core, ws, auth.remote_id, method, now_w, live_role_fn=live_role) {
+              Ok(res_base) => {
+                let final_res = if method == "describe" {
+                  rescue_attach_describe_binding(ctx.data, ctx.sep, ctx.station_key, res_base)
+                } else {
+                  res_base
+                }
+                let reply_b = station_mesh::encode_peer_answer_ok(final_res, false, v2_bytes)
+                ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+              }
+              Err(msg) => {
+                let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+                ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+              }
+            }
+            return
+          }
+
+          // Wave 17F-1: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
+          if is_whole_peer_task_method(method) {
+            handle_whole_peer_task_rpc_request(ctx, st.core, sid, line, bin_opt, auth, v2_bytes, is_front)
+            return
+          }
+
+          // Wave 17F-2: Full-station inbound peer RPCs (`session.*`, `search.query`, `skill.read`,
+          // `memory.*`, `vault.*`, `connect.*`, `comma.{read,say}` / `outflow.read`, `login.*`).
+          if handle_daemon_peer_sessions_rpc(ctx, st, sid, auth, bin_opt, v2_bytes, is_front, now_w) {
+            return
+          }
+
+          // Standard `WholeCore::handle_peer_rpc` (full-station `describe`, `devices.list` + isolated `MixedRig` RPCs).
           let params_form = station_rules_bridge::base_to_form(req)
           match st.core.handle_peer_rpc(auth.remote_id, ws, method, params_form, now_w) {
             Ok(res_form) => {
@@ -8832,12 +9921,18 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             )
             return StreamStartAction::Streaming
           }
+          if method == "sync.put" {
+            return StreamStartAction::BufferBinary(station_jobs::DIRSYNC_PACKED_MAX + 65536)
+          }
           if method == "file.put" {
             let now_ms = host_shim::wall_ms()
-            let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current)
-            match begin_streaming_file_put(roster, auth.remote_id, auth.env, st.core.rig, st.core.remote, now_ms) {
-              Ok(put_ctx) => {
-                st.rig_put_streams.set(sid, put_ctx)
+            let now_secs = (now_ms / 1000L).to_double()
+            let live_role = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_secs) })
+            let target_rel = json_str_field(req, "path")
+            let os_hooks = whole_peer_os_dispatch_hooks()
+            match begin_whole_streaming_file_put(st.core, auth.env.workspace, auth.remote_id, req, sid, now_ms, live_role_fn=live_role, hooks=os_hooks) {
+              Ok(put_st) => {
+                st.rig_put_streams.set(sid, (put_st, target_rel))
                 return StreamStartAction::Streaming
               }
               Err(e) => return StreamStartAction::Reject(e)
@@ -8877,7 +9972,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               }
             }
             None => match st.rig_put_streams.get(sid) {
-              Some(put_ctx) => feed_streaming_put(put_ctx, chunk)
+              Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk, hooks=whole_peer_os_dispatch_hooks())
               None => Err("streaming upload state missing")
             }
           }
@@ -8911,9 +10006,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             None => ()
           }
           match st.rig_put_streams.get(sid) {
-            Some(put_ctx) => {
+            Some((put_st, target_rel)) => {
               st.rig_put_streams.remove(sid)
-              finalize_streaming_put_to_stream(ctx, st.core.remote, sid, put_ctx, v2_bytes, is_front)
+              finalize_whole_streaming_put(ctx, st.core, sid, put_st, target_rel, v2_bytes, is_front)
             }
             None => ()
           }
@@ -8925,7 +10020,13 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       match state_opt {
         Some(st) => {
           st.drive_rpc_puts.remove(sid)
-          st.rig_put_streams.remove(sid)
+          match st.rig_put_streams.get(sid) {
+            Some((put_st, _)) => {
+              cleanup_whole_streaming_put(st.core.remote.fs, put_st, hooks=whole_peer_os_dispatch_hooks())
+              st.rig_put_streams.remove(sid)
+            }
+            None => ()
+          }
         }
         None => ()
       }
@@ -8947,6 +10048,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               remote_id: remote_id,
               is_front: is_front,
               control_sid: None,
+              early: AdminEarlyQueue::new(),
               iat: 0L,
               sid_claim: "",
               cred_role: "",
@@ -8959,16 +10061,56 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
         None => ()
       }
     },
-    on_admin_conn_close: fn(_ctx : DaemonCtx, conn_id : Int64) -> Unit {
+    on_admin_conn_close: fn(ctx : DaemonCtx, conn_id : Int64) -> Unit {
       match state_opt {
         Some(st) => {
-          match st.admin_conns.get(conn_id) {
-            Some(aconn) => {
-              let _ = st.serve.close_connection(conn_id, aconn.remote_id)
-              st.admin_conns.remove(conn_id)
-            }
-            None => ()
-          }
+          cleanup_admin_conn_state(
+            st.serve,
+            st.admin_conns,
+            st.admin_streams,
+            conn_id,
+            fn(sid : Int64) -> Unit { ctx.close_peer_http(sid) },
+            fn(astream : AdminStreamState) -> Unit {
+              match astream.mode {
+                AdminStreamMode::WaitingRead => read_forget_sid(astream.sid)
+                AdminStreamMode::SseStreaming(cid) => {
+                  let _ = st.core.api.events.disconnect(cid)
+                }
+                AdminStreamMode::SessionFileDownloading(dl) => {
+                  if dl.unlink_on_done {
+                    let _ = (st.core.agents.jobs.fs.remove_file)(dl.path)
+                  }
+                }
+                AdminStreamMode::WaitingArchiveExtract(spec) => {
+                  let _ = (st.core.agents.jobs.fs.remove_file)(spec.out_path)
+                }
+                AdminStreamMode::WaitingAsyncOp(async_st) => {
+                  cancel_async_admin_op(ctx, st, async_st)
+                }
+                AdminStreamMode::WaitingLinkPreview(lp) => {
+                  if lp.dns_ev_id > 0L {
+                    st.dns_streams.remove(lp.dns_ev_id)
+                  }
+                  if lp.call_id > 0L {
+                    let _ = ctx.mux_role.cancel(lp.call_id)
+                  }
+                  if lp.stream_id > 0 {
+                    let _ = ctx.edge_hub.call_async_discard(
+                      "stream.close",
+                      "{\"id\":" + lp.stream_id.to_string() + "}",
+                      None,
+                    )
+                  }
+                }
+                AdminStreamMode::WaitingFeedbackReport(fb_cid) => {
+                  if fb_cid > 0L {
+                    let _ = ctx.mux_role.cancel(fb_cid)
+                  }
+                }
+                _ => ()
+              }
+            },
+          )
         }
         None => ()
       }
@@ -8999,6 +10141,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                   remote_id: remote_id,
                   is_front: is_front,
                   control_sid: None,
+                  early: AdminEarlyQueue::new(),
                   iat: 0L,
                   sid_claim: "",
                   cred_role: "",
@@ -9010,10 +10153,14 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 fresh
               }
             }
-            match aconn.control_sid {
-              None => {
-                // Stream 1: member credential control stream.
-                // Remains subject to generic idle sweep until authentication succeeds (`DoorPhase::Open`)!
+            let sidx = ctx.stream_index(sid)
+            let door_awaiting = st.serve.is_member_awaiting_hello(conn_id)
+            match sidx {
+              Some(idx) if idx == 0L => {
+                // Guaranteed first bidi stream (QUIC open index 0 via `front.sock` kbyte == 2): control stream.
+                if aconn.control_sid is Some(_) {
+                  return Err("duplicate control stream")
+                }
                 aconn.control_sid = Some(sid)
                 st.admin_streams.set(
                   sid,
@@ -9029,39 +10176,102 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 )
                 return Ok(())
               }
-              Some(_) => {
-                // Streams 2..N: member AdminApi request streams (guarded by real `MemberCheckHooks`).
-                let now_w = host_shim::wall_ms()
-                let now_s = (now_w / 1000L).to_double()
-                let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
-                let check_hooks = build_member_check_hooks(ctx, aconn, now_s)
-                let acts = st.serve.accept_member_stream(conn_id, sid, roster, now_w, check_hooks)
-                let mut rejected = false
-                for ai in 0..<acts.length() {
-                  match acts[ai] {
-                    mesh_door::DoorAction::ResetStream(_, _) | mesh_door::DoorAction::CloseConn(_, _) => rejected = true
-                    _ => ()
+              Some(idx) => {
+                // Guaranteed request stream (QUIC open index > 0): queue while `AwaitingHello`, else accept now.
+                if door_awaiting {
+                  if !aconn.early.enqueue_early_request(sid, stream_index=Some(idx)) {
+                    return Err("too many early streams before hello")
                   }
+                  st.admin_streams.set(
+                    sid,
+                    AdminStreamState::{
+                      sid: sid,
+                      conn_id: conn_id,
+                      remote_id: remote_id,
+                      is_front: is_front,
+                      mode: AdminStreamMode::AwaitingAuth,
+                      rx_buf: Bytes::new(0),
+                      last_sse_ping_ms: host_shim::now_ms(),
+                    },
+                  )
+                  return Ok(())
                 }
-                apply_door_actions(ctx, aconn, acts)
-                if rejected {
-                  return Err("member stream refused")
+              }
+              None => {
+                if aconn.control_sid is None {
+                  if !door_awaiting {
+                    return Err("member stream refused")
+                  }
+                  // Transport did not provide QUIC open index (direct iroh / legacy front):
+                  // inspect the first JSON line so an out-of-order request stream is never mistaken for control!
+                  if !aconn.early.enqueue_detecting(sid) {
+                    return Err("too many early streams before hello")
+                  }
+                  st.admin_streams.set(
+                    sid,
+                    AdminStreamState::{
+                      sid: sid,
+                      conn_id: conn_id,
+                      remote_id: remote_id,
+                      is_front: is_front,
+                      mode: AdminStreamMode::DetectingControl,
+                      rx_buf: Bytes::new(0),
+                      last_sse_ping_ms: host_shim::now_ms(),
+                    },
+                  )
+                  return Ok(())
                 }
-                st.admin_streams.set(
-                  sid,
-                  AdminStreamState::{
-                    sid: sid,
-                    conn_id: conn_id,
-                    remote_id: remote_id,
-                    is_front: is_front,
-                    mode: AdminStreamMode::ReadingHeadLine,
-                    rx_buf: Bytes::new(0),
-                    last_sse_ping_ms: host_shim::now_ms(),
-                  },
-                )
-                return Ok(())
+                // `control_sid` is already bound: this is a request stream.
+                if door_awaiting {
+                  if !aconn.early.enqueue_early_request(sid) {
+                    return Err("too many early streams before hello")
+                  }
+                  st.admin_streams.set(
+                    sid,
+                    AdminStreamState::{
+                      sid: sid,
+                      conn_id: conn_id,
+                      remote_id: remote_id,
+                      is_front: is_front,
+                      mode: AdminStreamMode::AwaitingAuth,
+                      rx_buf: Bytes::new(0),
+                      last_sse_ping_ms: host_shim::now_ms(),
+                    },
+                  )
+                  return Ok(())
+                }
               }
             }
+            // Door is no longer `AwaitingHello`: accept request stream immediately (guarded by real `MemberCheckHooks`).
+            let now_w = host_shim::wall_ms()
+            let now_s = (now_w / 1000L).to_double()
+            let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+            let check_hooks = build_member_check_hooks(ctx, aconn, now_s)
+            let acts = st.serve.accept_member_stream(conn_id, sid, roster, now_w, check_hooks)
+            let mut rejected = false
+            for ai in 0..<acts.length() {
+              match acts[ai] {
+                mesh_door::DoorAction::ResetStream(_, _) | mesh_door::DoorAction::CloseConn(_, _) => rejected = true
+                _ => ()
+              }
+            }
+            apply_door_actions(ctx, aconn, acts)
+            if rejected {
+              return Err("member stream refused")
+            }
+            st.admin_streams.set(
+              sid,
+              AdminStreamState::{
+                sid: sid,
+                conn_id: conn_id,
+                remote_id: remote_id,
+                is_front: is_front,
+                mode: AdminStreamMode::ReadingHeadLine,
+                rx_buf: Bytes::new(0),
+                last_sse_ping_ms: host_shim::now_ms(),
+              },
+            )
+            return Ok(())
           }
           // `stillfail/http/1` (`PEER_HTTP_ALPN`): station-to-station local port forward.
           st.proxy_streams.set(
@@ -9107,6 +10317,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 | AdminStreamMode::WaitingAsyncOp(_)
                 | AdminStreamMode::WaitingLinkPreview(_)
                 | AdminStreamMode::WaitingFeedbackReport(_)
+                | AdminStreamMode::WaitingRead
                 | AdminStreamMode::SendingBody(_) => {
                   return Ok(())
                 }
@@ -9140,39 +10351,37 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           match st.admin_streams.get(sid) {
             Some(astream) => {
               match astream.mode {
-                AdminStreamMode::ReadingHeadLine => {
-                  if astream.rx_buf.length() > 0 {
-                    send_admin_resp_and_finish(ctx, sid, station_api::json_error(400, "incomplete request head"))
-                  } else {
-                    ctx.finish_peer_http(sid)
+                AdminStreamMode::AwaitingAuth => {
+                  match st.admin_conns.get(astream.conn_id) {
+                    Some(aconn) => aconn.early.mark_eof(sid)
+                    None => ()
                   }
-                  astream.rx_buf = Bytes::new(0)
-                  astream.mode = AdminStreamMode::Done
                 }
-                AdminStreamMode::ReadingBody(req_head, acc) => {
-                  let body = concat_bytes_local(acc, astream.rx_buf)
-                  astream.rx_buf = Bytes::new(0)
-                  match req_head.expected_cl {
-                    Some(exp) => {
-                      if body.length().to_int64() != exp {
-                        send_admin_resp_and_finish(ctx, sid, station_api::json_error(400, "content-length mismatch"))
+                AdminStreamMode::DetectingControl => {
+                  match st.admin_conns.get(astream.conn_id) {
+                    Some(aconn) => {
+                      if aconn.control_sid is None {
+                        // Early EOF before a complete first line on an indexless transport:
+                        // reset ONLY this single stream so a cancelled request cannot abort a legitimate hello!
+                        aconn.early.remove(sid)
+                        astream.rx_buf = Bytes::new(0)
                         astream.mode = AdminStreamMode::Done
-                        return
+                        st.admin_streams.remove(sid)
+                        ctx.close_peer_http(sid)
+                      } else {
+                        aconn.early.mark_eof(sid)
                       }
                     }
                     None => ()
                   }
-                  dispatch_admin_request(ctx, st, astream, req_head, body)
                 }
-                AdminStreamMode::StreamingDriveUpload(up) => {
-                  if astream.rx_buf.length() > 0 {
-                    let rem = astream.rx_buf
-                    astream.rx_buf = Bytes::new(0)
-                    feed_drive_upload_chunk(st, up, rem)
+                AdminStreamMode::ControlStream => {
+                  match st.admin_conns.get(astream.conn_id) {
+                    Some(aconn) => process_admin_control_bytes(ctx, st, aconn, astream, Bytes::new(0), true)
+                    None => ()
                   }
-                  finish_admin_drive_upload(ctx, st, astream, up)
                 }
-                _ => ()
+                _ => handle_admin_request_stream_eof(ctx, st, astream)
               }
               return
             }
@@ -9232,7 +10441,32 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           match st.admin_streams.get(sid) {
             Some(astream) => {
               let is_ctrl = match astream.mode {
-                AdminStreamMode::ControlStream => true
+                AdminStreamMode::ControlStream => {
+                  match st.admin_conns.get(astream.conn_id) {
+                    Some(aconn) => {
+                      if st.serve.is_member_awaiting_hello(astream.conn_id) {
+                        let eof_acts = st.serve.eof_member_control(astream.conn_id)
+                        if eof_acts.length() > 0 {
+                          apply_door_actions(ctx, aconn, eof_acts)
+                        }
+                        reset_and_clear_early_streams(ctx, st, aconn)
+                      }
+                    }
+                    None => ()
+                  }
+                  true
+                }
+                AdminStreamMode::AwaitingAuth | AdminStreamMode::DetectingControl => {
+                  match st.admin_conns.get(astream.conn_id) {
+                    Some(aconn) => aconn.early.remove(sid)
+                    None => ()
+                  }
+                  true
+                }
+                AdminStreamMode::WaitingRead => {
+                  read_forget_sid(astream.sid)
+                  false
+                }
                 AdminStreamMode::SseStreaming(cid) => {
                   let _ = st.core.api.events.disconnect(cid)
                   false
@@ -9327,11 +10561,110 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       }
     },
     on_outbound_reply: fn(_ctx : DaemonCtx, _method : String, _ref_id : String, _until_opt : Option[Int64]) -> Unit {},
+    on_pool_event: fn(ev_id : Int64) -> Unit {
+      let _ = read_client.on_event(ev_id)
+    },
+    start_threads: fn(s : Scope) -> Unit {
+      let interactive = read_threads_wanted()
+      if interactive <= 0 {
+        return
+      }
+      match state_opt {
+        Some(st) => {
+          let db_path = st.core.store.db_path
+          let data_dir = st.core.agents.config.data_dir
+          let sep = st.core.agents.jobs.fs.sep
+          let mut w = 0
+          while w < interactive {
+            spawn(s, fn() -> Unit {
+              let worker = station_whole::ReadWorker::new(db_path, data_dir, sep)
+              read_pool.serve(false, station_pool::HostBell::new(), fn(job : station_pool::Job) -> station_pool::Done {
+                station_pool::Done::{ id: job.id, ok: true, body: worker.run(read_opened.load(), job.op, job.args) }
+              })
+              worker.close()
+            })
+            w = w + 1
+          }
+          let _ = host_shim::write_stderr_line("[whole] read workers: " + interactive.to_string() + " threads")
+          let stream_waiting = fn(sid : Int64) -> Bool {
+            if sid == 0L {
+              return true
+            }
+            match st.admin_streams.get(sid) {
+              Some(a) => match a.mode {
+                AdminStreamMode::WaitingRead => true
+                _ => false
+              }
+              None => false
+            }
+          }
+          st.core.api.read_offload.set_submit(
+            fn(name : String, ask_text : String, on_answer : (String) -> Unit) -> Int {
+              let sid = read_sid
+              if !stream_waiting(sid) {
+                return station_whole::GONE
+              }
+              let deadline = host_shim::now_ms() + READ_JOB_MS
+              let id = read_client.submit(name, ask_text, false, deadline, fn(d : station_pool::Done) -> Unit {
+                match read_jobs_by_sid.get(sid) {
+                  Some(ids) => {
+                    let kept : Array[Int64] = []
+                    for i in 0..<ids.length() {
+                      if ids[i] != d.id {
+                        kept.push(ids[i])
+                      }
+                    }
+                    if kept.length() == 0 {
+                      let _ = read_jobs_by_sid.remove(sid)
+                    } else {
+                      read_jobs_by_sid.set(sid, kept)
+                    }
+                  }
+                  None => ()
+                }
+                let before = read_sid
+                read_sid = sid
+                on_answer(if d.ok { d.body } else { station_whole::offload_not_run(d.body) })
+                read_sid = before
+              })
+              match id {
+                Some(job_id) => {
+                  if sid != 0L {
+                    match read_jobs_by_sid.get(sid) {
+                      Some(ids) => ids.push(job_id)
+                      None => read_jobs_by_sid.set(sid, [job_id])
+                    }
+                  }
+                  if !read_first_told {
+                    read_first_told = true
+                    let _ = host_shim::write_stderr_line("[whole] read workers took their first read: " + name)
+                  }
+                  station_whole::TAKEN
+                }
+                None => station_whole::REFUSED
+              }
+            },
+            fn() -> Bool { stream_waiting(read_sid) },
+          )
+        }
+        None => ()
+      }
+    },
+    stop_threads: fn() -> Unit {
+      match state_opt {
+        Some(st) => st.core.api.read_offload.clear_submit()
+        None => ()
+      }
+      read_client.close()
+    },
     on_sys_event: fn(ctx : DaemonCtx, ev_id : Int64, sev : station_sys::SysEvent) -> Unit {
       match state_opt {
         Some(st) => {
           if route_whole_config_fs_event(st.core, ev_id, sev) {
             copilot_recheck_recipients(ctx, st)
+            return
+          }
+          if handle_peer_inbound_sys_event(ctx, st, ev_id, sev) {
             return
           }
           if w17e4d_handle_sys_event(ctx, st, ev_id, sev) {
@@ -9453,6 +10786,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             _ => ()
           }
           let now_sys = host_shim::now_ms()
+          if st.managed_mcp.handle_sys_event(ev_id, sev, now_sys) {
+            return
+          }
           if st.devices.handle_sys_event(ev_id, sev, now_sys) {
             return
           }
@@ -9461,6 +10797,35 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           if st.terminals.handle_sys_event(ev_id, sev, now_sys) {
             return
+          }
+          if station_whole::is_accounts_live_event_id(ev_id) {
+            let (handled, changed) = st.accounts_logins.handle_sys_event(ev_id, sev)
+            let done_pids = st.accounts_logins.take_completed_profiles()
+            for dpi in 0..<done_pids.length() {
+              let pid = done_pids[dpi]
+              // Post-login `afterSignIn`: advance per-profile quota generation so stale pre-login reads
+              // cannot overwrite the fresh sign-in, clear stale blocked/unavailable status, and mark pace dirty.
+              let prev_g = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
+              st.quota_generations.set(pid, prev_g + 1L)
+              match st.core.store.require_open() {
+                Ok(sst) => {
+                  let _ = sst.db.run(
+                    "UPDATE profile_status SET quota_json = NULL, quota_at = NULL WHERE profile = ?1",
+                    [base_codec::json_str(pid)],
+                  )
+                }
+                Err(_) => ()
+              }
+              st.core.api.hooks.pace_cache.mark_quotas_dirty()
+              st.core.api.events.overview_changed("profiles")
+              trigger_post_login_profile_quota(ctx, st, pid)
+            }
+            if changed {
+              st.core.api.events.overview_changed("profiles")
+            }
+            if handled {
+              return
+            }
           }
           if st.logins.handle_sys_event(ev_id, sev, now_sys) {
             return
@@ -9486,7 +10851,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
             DaemonExtraEvent::SysEvent(_, _) => ()
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
-              flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox)
+              flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
             }
             DaemonExtraEvent::RoleDone(tok, d) => {
               if !copilot_stream_done(ctx, st, tok, d) { handle_proxy_role_done(ctx, st, tok, d) }
@@ -9509,6 +10874,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           copilot_start_queued(ctx, st)
           let _ = st.mcp_srv.tick(st.mcp_cb)
+          let _ = st.managed_mcp.cancel_disconnected_calls(fn(cid : Int) -> Bool {
+            st.mcp_srv.is_deferred_open(cid)
+          })
           st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), _now, _wall)
         }
         None => ()
@@ -9537,6 +10905,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               let _ = st.core.agents.jobs.upkeep(w_ms)
               let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
             },
+            on_runners=Some(fn(w_ms : Int64) -> Unit {
+              st.live_runners.sweep_runners(ctx, st.core, w_ms)
+            }),
           )
           // Enforce hard monotonic deadlines on all in-flight `WaitingAsyncOp` and `WaitingLinkPreview` streams.
           let async_sids = st.admin_streams.keys()
@@ -9548,7 +10919,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                   if now >= async_st.deadline_ms {
                     cancel_async_admin_op(ctx, st, async_st)
                     astream.mode = AdminStreamMode::Done
-                    send_admin_resp_and_finish(ctx, asid, station_api::json_error(504, "request timed out"))
+                    if asid < 0L {
+                      st.admin_streams.remove(asid)
+                    } else {
+                      send_admin_resp_and_finish(ctx, asid, station_api::json_error(504, "request timed out"))
+                    }
                   }
                 }
                 AdminStreamMode::WaitingLinkPreview(lp) if now >= lp.deadline_ms => {
@@ -9576,6 +10951,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           tick_durable_project_ops(ctx, st, now, send_admin_resp_and_finish)
           st.live_runners.tick(ctx, st.core, now, wall)
           st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), now, wall)
+          let _ = st.managed_mcp.tick(now)
           w17e4d_tick(ctx, st, now)
           st.secret_runs.tick(st.mcp_srv, st.mcp_cb, ctx.mux_role, now, wall)
           let _ = st.core.agents.jobs.poll_followed(wall)
@@ -9584,7 +10960,11 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           let _ = st.devices.adb_runner.tick(now)
           let _ = st.terminals.tick(now)
           let _ = st.logins.tick(now)
-          flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox)
+          if st.accounts_logins.tick(now) {
+            st.core.api.events.overview_changed("profiles")
+          }
+          tick_peer_inbound(ctx, st, wall)
+          flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
           sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
           dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
           dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, now)
@@ -9671,6 +11051,9 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
                 if acts.length() > 0 {
                   apply_door_actions(ctx, aconn, acts)
                 }
+                if !st.serve.is_member_open(cid) && !st.serve.is_member_awaiting_hello(cid) {
+                  reset_and_clear_early_streams(ctx, st, aconn)
+                }
               }
               None => ()
             }
@@ -9714,6 +11097,12 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
               None => None
             }
             let _ = st.core.remote.sweep(wall, low_disk=false, disk_total=dt_opt)
+            match st.core.store.require_open() {
+              Ok(open_st) => {
+                let _ = station_store::prune_host_15m(open_st.db, wall)
+              }
+              Err(_) => ()
+            }
             // timer: periodic jobs and remote upkeep (10m)
             st.next_upkeep_ms = now + WHOLE_UPKEEP_EVERY_MS
           }
@@ -9920,6 +11309,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
       match state_opt {
         Some(st) => {
           st.secret_runs.shutdown(ctx.mux_role)
+          st.peer_inbound.shutdown()
           let as_keys = st.admin_streams.keys()
           for ai in 0..<as_keys.length() {
             let sid = as_keys[ai]
@@ -9980,12 +11370,23 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
           }
           st.adopted_runners.clear()
           st.adopted_runner_by_sock.clear()
+          st.accounts_logins.stop_all()
           st.admin_conns.clear()
           st.drive_rpc_puts.clear()
           st.rig_put_streams.clear()
           st.mcp_srv.close_with_callbacks(st.mcp_cb)
 
-          // Cleanly stop all 4 Wave 16C edge OS adapters with zero orphan processes / leaked FDs.
+          // Cleanly stop all Wave 16C/17E edge OS adapters with zero orphan processes / leaked FDs.
+          st.managed_mcp.shutdown(host_shim::now_ms())
+          let _ = st.managed_mcp.drain_kills_with_hub(
+            ctx.edge_hub,
+            max_ms=500L,
+            on_shell_mux_done=Some(fn(done : host_shim::ShellDone, now : Int64) -> Bool {
+              ctx.dispatch_role_shell_done(done, fn(tok : builders_core::MuxToken, d : host_shim::ShellDone) -> Bool {
+                st.managed_mcp.handle_role_done(tok, d, now)
+              })
+            }),
+          )
           st.connects.stop()
           st.upkeep.shutdown()
           st.dsb.shutdown()
@@ -10040,7 +11441,7 @@ pub fn run_whole_daemon(argv : Array[String]) -> Int {
     },
   }
 
-  let rc = run_daemon(argv, hooks)
+  let rc = run_daemon(argv, hooks, world)
   if rc != 0 { rc } else { shutdown_exit_code }
 }
 

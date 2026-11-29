@@ -1,0 +1,786 @@
+// Wave 17F-1 unit tests for `whole_peer_tasks.pion`:
+// - `resolve_station_version` (`<app>/BUILD`, `<app>/package.json`, fallback `"0.1.0"`)
+// - `CachedLoadSampler` (TTL cache, `cpuBusy` delta, live `running`, OS/arch normalization)
+// - Full-station `WholeCore::handle_peer_rpc`: `describe`, `devices.list`, `task.*`, `session.{size,close}`
+// - Strict workspace / peer / session isolation & `rig_workspaces` `guard_request` preservation.
+
+import "base_codec"
+import "form"
+import "nodepath"
+import "station_jobs"
+import "station_ops"
+import "station_screens"
+import "station_sys"
+
+fn w17f1_str_field(v : form::Json, key : String) -> String {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(form::Json::Str(s)) => s
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+fn w17f1_bool_field(v : form::Json, key : String) -> Bool {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(form::Json::Bool(b)) => b
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn w17f1_num_field(v : form::Json, key : String) -> Double {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(form::Json::Num(n)) => n
+      _ => -1.0
+    }
+    _ => -1.0
+  }
+}
+
+fn w17f1_obj_field(v : form::Json, key : String) -> form::Json {
+  match v {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, key) {
+      Some(x) => x
+      None => form::Json::Null
+    }
+    _ => form::Json::Null
+  }
+}
+
+fn w17f1_fake_proc_backend() -> station_jobs::ProcBackend {
+  let next_pid = [4000]
+  station_jobs::ProcBackend::{
+    spawn_proc: fn(_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      next_pid[0] = next_pid[0] + 1
+      let p = next_pid[0]
+      Ok(station_sys::ChildProcess::{ handle: p.to_int64(), pid: p })
+    },
+    kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int { 0 },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { 0 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(1000L) },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("w17f1-job-token-0123456789abcdef0123456789") },
+  }
+}
+
+fn w17f1_make_core(
+  now_ref : Array[Int64],
+  job_fs : station_jobs::FsPort,
+  proc_backend : station_jobs::ProcBackend,
+  station_build : String = "0.1.12040",
+  cfg_fs : Option[station_ops::OpsFs] = None,
+) -> WholeCore {
+  let cfg = WholeCoreConfig::{
+    station_id: "st-w17f1",
+    station_build: station_build,
+    data_dir: "/data-w17f1",
+    drive_roots: ["/data-w17f1/drive"],
+    drive_protected: ["/data-w17f1"],
+    assets_dir: "/data-w17f1/assets",
+    runner_bin: "/bin/true",
+    mcp_port: 0,
+    home_workspace: "ws-main",
+    allowed_workspaces: ["ws-main"],
+    rig_workspaces: ["ws-rig"],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  }
+  let drive_fs = station_screens::MemDriveFs::new().fs()
+  WholeCore::init_pre_handover_with_deps(
+    cfg,
+    drive_fs,
+    None,
+    job_fs,
+    proc_backend,
+    fn(n : Int) -> Result[Bytes, String] {
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = ((i + 7) & 0xFF) as Byte
+      }
+      Ok(b)
+    },
+    None,
+    fn() -> Int64 { now_ref[0] },
+    held_rig=false,
+    config_fs=cfg_fs,
+  )
+}
+
+test "w17f1: resolve_station_version prefers BUILD then package.json then 0.1.0" {
+  let mfs = station_ops::MemFs::new()
+  let _ = mfs.put_text("/app1/BUILD", "12040\n", 420)
+  let _ = mfs.put_text("/app1/package.json", "{\"version\":\"0.1.9999\"}\n", 420)
+  if resolve_station_version(mfs.ops(), Some("/app1")) != "0.1.12040" {
+    panic("expected 0.1.12040 from BUILD")
+  }
+  let _ = mfs.put_text("/app2/package.json", "{\"version\":\"0.1.12041\"}\n", 420)
+  if resolve_station_version(mfs.ops(), Some("/app2")) != "0.1.12041" {
+    panic("expected 0.1.12041 from package.json")
+  }
+  if resolve_station_version(mfs.ops(), Some("/missing")) != "0.1.0" {
+    panic("expected 0.1.0 fallback for missing app")
+  }
+  if resolve_station_version(mfs.ops(), None) != "0.1.0" {
+    panic("expected 0.1.0 fallback for None")
+  }
+}
+
+test "w17f1: CachedLoadSampler normalizes os/arch, caches within TTL, computes cpuBusy delta" {
+  let calls = [0]
+  let now_ref = [100000L]
+  let probe = station_jobs::SysLoadProbe::{
+    os_name: fn() -> String { "darwin" },
+    arch_name: fn() -> String { "arm64" },
+    machine_stats_json: fn() -> String {
+      calls[0] = calls[0] + 1
+      if calls[0] == 1 {
+        "{\"cpus\":[{\"model\":\"Apple M4\",\"times\":{\"user\":1000,\"nice\":0,\"sys\":500,\"idle\":8500,\"irq\":0}}],\"totalmem\":68719476736,\"freemem\":34359738368,\"loadavg\":[1.25,1.5,1.75]}"
+      } else {
+        "{\"cpus\":[{\"model\":\"Apple M4\",\"times\":{\"user\":2000,\"nice\":0,\"sys\":1000,\"idle\":12000,\"irq\":0}}],\"totalmem\":68719476736,\"freemem\":30000000000,\"loadavg\":[2.0,1.8,1.6]}"
+      }
+    },
+    disk_of_json: fn(_p : String) -> Option[String] {
+      Some("{\"total\":1000000000000,\"free\":500000000000}")
+    },
+    psi_pressure_json: fn() -> Option[String] { None },
+    wall_ms: fn() -> Int64 { now_ref[0] },
+    gpus: fn() -> Option[Array[station_jobs::GpuLoad]] { None },
+    running: fn() -> station_jobs::RunningCounts {
+      station_jobs::RunningCounts::{ remote_tasks: 0, jobs: 0, services: 0, turns: 0 }
+    },
+    relay: fn() -> Option[station_jobs::RelayLoad] { None },
+  }
+  let sampler = CachedLoadSampler::new_with_probe(probe, "/data-w17f1", cache_ttl_ms=10000L)
+  let r1 = station_jobs::RunningCounts::{ remote_tasks: 1, jobs: 2, services: 0, turns: 3 }
+  let ld1 = sampler.sample(100000L, r1)
+  if ld1.os != "darwin" || ld1.arch != "arm64" {
+    panic("expected raw darwin/arm64 inside load, got " + ld1.os + "/" + ld1.arch)
+  }
+  if calls[0] != 1 {
+    panic("expected 1 probe call")
+  }
+  if ld1.running.remote_tasks != 1 || ld1.running.turns != 3 {
+    panic("expected live running counts on first sample")
+  }
+  // Within 10s TTL: must NOT re-invoke probe, but MUST refresh running counts!
+  let r2 = station_jobs::RunningCounts::{ remote_tasks: 4, jobs: 1, services: 1, turns: 2 }
+  let ld2 = sampler.sample(105000L, r2)
+  if calls[0] != 1 {
+    panic("expected cached sample within TTL (calls=" + calls[0].to_string() + ")")
+  }
+  if ld2.running.remote_tasks != 4 || ld2.running.services != 1 {
+    panic("expected refreshed running counts on cached sample")
+  }
+  // Past 10s TTL: re-samples and computes cpuBusy delta (dt=5000, di=3500 => busy=0.30, seconds=15).
+  now_ref[0] = 115000L
+  let ld3 = sampler.sample(115000L, r2)
+  if calls[0] != 2 {
+    panic("expected fresh sample past TTL")
+  }
+  match ld3.cpu_busy {
+    Some(cb) => {
+      if cb.share < 0.29 || cb.share > 0.31 {
+        panic("expected cpuBusy ~0.30, got " + cb.share.to_string())
+      }
+      match cb.seconds {
+        Some(15) => ()
+        _ => panic("expected 15s window")
+      }
+    }
+    None => panic("expected cpuBusy on second sample")
+  }
+}
+
+test "w17f1: WholeCore handle_peer_rpc describe returns full Node-aligned version and load" {
+  let now_ref = [200000L]
+  let job_fs = mem_job_fs_port(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_fake_proc_backend()
+  let cfg_mfs = station_ops::MemFs::new()
+  let _ = cfg_mfs.put_text("/data-w17f1/config.json", "{\"acceptAutoChats\":true,\"sandboxes\":[{\"name\":\"sb1\",\"kind\":\"local\"}]}\n", 420)
+  let core = w17f1_make_core(now_ref, job_fs, fake_proc, station_build="0.1.12040", cfg_fs=Some(cfg_mfs.ops()))
+  let probe = station_jobs::SysLoadProbe::{
+    os_name: fn() -> String { "linux" },
+    arch_name: fn() -> String { "x64" },
+    machine_stats_json: fn() -> String {
+      "{\"cpus\":[{\"model\":\"AMD EPYC\",\"times\":{\"user\":100,\"nice\":0,\"sys\":50,\"idle\":850,\"irq\":0}},{\"model\":\"AMD EPYC\",\"times\":{\"user\":100,\"nice\":0,\"sys\":50,\"idle\":850,\"irq\":0}}],\"totalmem\":17179869184,\"freemem\":8589934592,\"loadavg\":[0.5,0.4,0.3]}"
+    },
+    disk_of_json: fn(_p : String) -> Option[String] {
+      Some("{\"total\":214748364800,\"free\":107374182400}")
+    },
+    psi_pressure_json: fn() -> Option[String] { None },
+    wall_ms: fn() -> Int64 { now_ref[0] },
+    gpus: fn() -> Option[Array[station_jobs::GpuLoad]] { None },
+    running: fn() -> station_jobs::RunningCounts {
+      station_jobs::RunningCounts::{ remote_tasks: 0, jobs: 0, services: 0, turns: 0 }
+    },
+    relay: fn() -> Option[station_jobs::RelayLoad] { None },
+  }
+  core.load_sampler = Some(CachedLoadSampler::new_with_probe(probe, "/data-w17f1"))
+  let res = match core.handle_peer_rpc("peer-a", "ws-main", "describe", form::Json::Obj([]), 200000L) {
+    Ok(v) => v
+    Err(e) => panic("describe failed: " + e)
+  }
+  if w17f1_str_field(res, "version") != "0.1.12040" {
+    panic("expected version 0.1.12040, got " + w17f1_str_field(res, "version"))
+  }
+  if w17f1_str_field(res, "os") != "linux" || w17f1_str_field(res, "arch") != "x86_64" {
+    panic("expected linux/x86_64")
+  }
+  if !w17f1_bool_field(res, "tasks") || !w17f1_bool_field(res, "acceptAutoChats") {
+    panic("expected tasks=true and acceptAutoChats=true")
+  }
+  let ld = w17f1_obj_field(res, "load")
+  if w17f1_num_field(ld, "cpus") != 2.0 || w17f1_str_field(ld, "cpuModel") != "AMD EPYC" {
+    panic("expected load.cpus=2 and cpuModel=AMD EPYC")
+  }
+  let mem = w17f1_obj_field(ld, "memory")
+  if w17f1_num_field(mem, "totalBytes") != 17179869184.0 {
+    panic("expected memory.totalBytes")
+  }
+  let disk = w17f1_obj_field(ld, "disk")
+  if w17f1_num_field(disk, "freeBytes") != 107374182400.0 {
+    panic("expected disk.freeBytes")
+  }
+  // B3: `describe.sandboxes` MUST NOT leak raw config.json sandboxes!
+  match w17f1_obj_field(res, "sandboxes") {
+    form::Json::Arr(sbs) => if sbs.length() != 0 { panic("describe.sandboxes must not leak config.json sandboxes") }
+    _ => panic("expected sandboxes array")
+  }
+  // B3: `task.prepare` MUST reject non-empty `sandbox`!
+  let sb_prep = form::Json::Obj([
+    ("session", form::Json::Str("s-sb")),
+    ("key", form::Json::Str("k-sb")),
+    ("sandbox", form::Json::Str("sb1")),
+    ("spec", form::Json::Obj([("command", form::Json::Str("id"))])),
+  ])
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", sb_prep, 200010L) {
+    Ok(_) => panic("task.prepare must reject sandbox param")
+    Err(_) => ()
+  }
+  // P2: `task.gets` > 200 must be rejected (not silently truncated)
+  let many : Array[form::Json] = []
+  for _ in 0..<201 {
+    many.push(form::Json::Obj([("session", form::Json::Str("s")), ("key", form::Json::Str("k"))]))
+  }
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.gets", form::Json::Obj([("tasks", form::Json::Arr(many))]), 200020L) {
+    Ok(_) => panic("task.gets must reject > 200 items")
+    Err(_) => ()
+  }
+}
+
+fn w17f1_mem_fs_with_dirs(now_fn : () -> Int64) -> station_jobs::FsPort {
+  let base = mem_job_fs_port(now_fn)
+  let dirs : Map[String, Bool] = Map::new()
+  let dir_stat = fn() -> station_jobs::FsStat {
+    station_jobs::FsStat::{
+      kind: "dir",
+      size: 0L,
+      mtime_ms: now_fn(),
+      mode: 493,
+      executable: true,
+      dev: 0L,
+      ino: 0L,
+    }
+  }
+  let mark_parents = fn(p : String) -> Unit {
+    let parts = p.split("/")
+    let mut cur = ""
+    for i in 0..<parts.length() {
+      if parts[i].length() == 0 {
+        continue
+      }
+      cur = cur + "/" + parts[i]
+      dirs.set(cur, true)
+    }
+  }
+  station_jobs::FsPort::{
+    ..base,
+    mkdir_p: fn(p : String) -> Bool {
+      mark_parents(p)
+      (base.mkdir_p)(p)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match (base.lstat)(p) {
+        Some(st) => Some(st)
+        None => if dirs.contains(p) { Some(dir_stat()) } else { None }
+      }
+    },
+    stat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match (base.stat)(p) {
+        Some(st) => Some(st)
+        None => if dirs.contains(p) { Some(dir_stat()) } else { None }
+      }
+    },
+    write_file_mode: fn(p : String, b : Bytes, m : Int, a : Bool) -> Bool {
+      let dir = nodepath::dirname("/", p)
+      if dir.length() > 0 && dir != "." {
+        mark_parents(dir)
+      }
+      (base.write_file_mode)(p, b, m, a)
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      if dirs.contains(from) {
+        dirs.remove(from)
+        dirs.set(to, true)
+        return true
+      }
+      (base.rename)(from, to)
+    },
+  }
+}
+
+test "w17f1: WholeCore handle_peer_rpc full-station task lifecycle, devices.list, and isolation" {
+  let now_ref = [300000L]
+  let job_fs = w17f1_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_fake_proc_backend()
+  let core = w17f1_make_core(now_ref, job_fs, fake_proc)
+
+  // 1. `devices.list` returns workspace-scoped devices list
+  core.devices_list_override = Some(fn(ws : String) -> form::Json {
+    if ws == "ws-main" {
+      form::Json::Obj([
+        (
+          "devices",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("id", form::Json::Str("dev-1")),
+              ("name", form::Json::Str("Lab Phone")),
+              ("kind", form::Json::Str("adb")),
+            ]),
+          ]),
+        ),
+      ])
+    } else {
+      form::Json::Obj([("devices", form::Json::Arr([]))])
+    }
+  })
+  let dev_res = match core.handle_peer_rpc("peer-a", "ws-main", "devices.list", form::Json::Obj([]), 300000L) {
+    Ok(v) => v
+    Err(e) => panic("devices.list failed: " + e)
+  }
+  match w17f1_obj_field(dev_res, "devices") {
+    form::Json::Arr(arr) => if arr.length() != 1 || w17f1_str_field(arr[0], "id") != "dev-1" {
+      panic("expected 1 device dev-1")
+    }
+    _ => panic("expected devices array")
+  }
+
+  // 2. `task.prepare` -> `task.start` -> `task.get` -> `task.gets` -> `task.log` -> `task.list`
+  let prep_params = form::Json::Obj([
+    ("session", form::Json::Str("sess-1")),
+    ("key", form::Json::Str("k1")),
+    ("spec", form::Json::Obj([
+      ("name", form::Json::Str("echo-test")),
+      ("command", form::Json::Str("echo hello")),
+      ("back", form::Json::Arr([form::Json::Str("out.txt")])),
+    ])),
+  ])
+  let prep = match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", prep_params, 300000L) {
+    Ok(v) => v
+    Err(e) => panic("task.prepare failed: " + e)
+  }
+  if !w17f1_bool_field(prep, "prepared") || w17f1_str_field(prep, "key") != "k1" {
+    panic("expected prepared=true for k1")
+  }
+  let start_params = form::Json::Obj([
+    ("session", form::Json::Str("sess-1")),
+    ("key", form::Json::Str("k1")),
+  ])
+  let started = match core.handle_peer_rpc("peer-a", "ws-main", "task.start", start_params, 300010L) {
+    Ok(v) => v
+    Err(e) => panic("task.start failed: " + e)
+  }
+  let job_id = w17f1_str_field(w17f1_obj_field(started, "job"), "id")
+  if job_id.length() == 0 {
+    panic("expected started job id")
+  }
+  // Cross-peer isolation: `peer-b` MUST NOT see `peer-a`'s task!
+  match core.handle_peer_rpc("peer-b", "ws-main", "task.get", start_params, 300020L) {
+    Ok(_) => panic("peer-b must not see peer-a task")
+    Err(_) => ()
+  }
+  // `task.list` & `task.gets`
+  let listed = match core.handle_peer_rpc("peer-a", "ws-main", "task.list", form::Json::Obj([("session", form::Json::Str("sess-1"))]), 300020L) {
+    Ok(v) => v
+    Err(e) => panic("task.list failed: " + e)
+  }
+  match w17f1_obj_field(listed, "tasks") {
+    form::Json::Arr(arr) => if arr.length() != 1 { panic("expected 1 task in task.list") }
+    _ => panic("expected tasks array")
+  }
+  let gets_params = form::Json::Obj([
+    ("tasks", form::Json::Arr([
+      form::Json::Obj([("session", form::Json::Str("sess-1")), ("key", form::Json::Str("k1"))]),
+    ])),
+  ])
+  let gets_res = match core.handle_peer_rpc("peer-a", "ws-main", "task.gets", gets_params, 300025L) {
+    Ok(v) => v
+    Err(e) => panic("task.gets failed: " + e)
+  }
+  match w17f1_obj_field(gets_res, "tasks") {
+    form::Json::Arr(arr) => if arr.length() != 1 { panic("expected 1 task in task.gets") }
+    _ => panic("expected tasks array in task.gets")
+  }
+  // `task.stop` -> `task.files` -> `task.collected`
+  let _ = match core.handle_peer_rpc("peer-a", "ws-main", "task.stop", start_params, 300030L) {
+    Ok(v) => v
+    Err(e) => panic("task.stop failed: " + e)
+  }
+  // Simulate process exit so task transitions from Stopping -> Stopped via `on_remote_changed` -> `on_job_event`.
+  match core.agents.jobs.get(job_id) {
+    Some(j) => {
+      j.state = station_jobs::JobState::Exited
+      j.exit_code = Some(0)
+      j.ended_at = Some(300035L)
+      let _ = core.remote.on_job_event(j, 300035L)
+    }
+    None => panic("missing job")
+  }
+  let work_dir = core.remote.session_work_dir("ws-main", "peer-a", "sess-1", 300035L)
+  let _ = (job_fs.write_file_mode)(work_dir + "/out.txt", "artifact-data".to_bytes(), 420, false)
+  let files_res = match core.handle_peer_rpc("peer-a", "ws-main", "task.files", start_params, 300040L) {
+    Ok(v) => v
+    Err(e) => panic("task.files failed: " + e)
+  }
+  match w17f1_obj_field(files_res, "files") {
+    form::Json::Arr(arr) => if arr.length() != 1 { panic("expected 1 artifact in task.files") }
+    _ => panic("expected files array")
+  }
+  let coll = match core.handle_peer_rpc("peer-a", "ws-main", "task.collected", start_params, 300045L) {
+    Ok(v) => v
+    Err(e) => panic("task.collected failed: " + e)
+  }
+  if !w17f1_bool_field(coll, "collected") {
+    panic("expected collected=true")
+  }
+  // `session.size` & `session.close`
+  let sz = match core.handle_peer_rpc("peer-a", "ws-main", "session.size", form::Json::Obj([("session", form::Json::Str("sess-1"))]), 300050L) {
+    Ok(v) => v
+    Err(e) => panic("session.size failed: " + e)
+  }
+  if !w17f1_bool_field(sz, "present") || w17f1_num_field(sz, "bytes") < 13.0 {
+    panic("expected present=true and bytes>=13 in session.size")
+  }
+  let cl = match core.handle_peer_rpc("peer-a", "ws-main", "session.close", form::Json::Obj([("session", form::Json::Str("sess-1"))]), 300055L) {
+    Ok(v) => v
+    Err(e) => panic("session.close failed: " + e)
+  }
+  if !w17f1_bool_field(cl, "closed") {
+    panic("expected closed=true in session.close")
+  }
+  // 3. `rig_workspaces` STILL enforces `guard_request` (no grant -> refused!)
+  match core.handle_peer_rpc("peer-a", "ws-rig", "task.prepare", prep_params, 300060L) {
+    Ok(_) => panic("rig_workspaces must refuse task.prepare without grant")
+    Err(_) => ()
+  }
+}
+
+test "w17f1 R8: task.gets returns push=true and Node->Pion cutover adopts incoming + session meta tasks & logs" {
+  let now_ref = [310000L]
+  let job_fs = w17f1_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_fake_proc_backend()
+  let core = w17f1_make_core(now_ref, job_fs, fake_proc)
+  let data_dir = core.config.data_dir
+  let push_hex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  // 1. LIVE P0: task.start with push ref -> task.get AND task.gets MUST both include `"push": true`.
+  let prep = form::Json::Obj([
+    ("session", form::Json::Str("sess-p0")),
+    ("key", form::Json::Str("k-push")),
+    ("spec", form::Json::Obj([
+      ("name", form::Json::Str("push-check")),
+      ("command", form::Json::Str("echo hi")),
+    ])),
+  ])
+  let _ = match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", prep, 310000L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P0 prepare failed: " + e)
+  }
+  let start_p = form::Json::Obj([
+    ("session", form::Json::Str("sess-p0")),
+    ("key", form::Json::Str("k-push")),
+    ("push", form::Json::Str(push_hex)),
+  ])
+  let started = match core.handle_peer_rpc("peer-a", "ws-main", "task.start", start_p, 310001L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P0 start failed: " + e)
+  }
+  if !w17f1_bool_field(started, "push") {
+    panic("R8 P0: task.start must return push=true")
+  }
+  let gets_p = form::Json::Obj([
+    ("tasks", form::Json::Arr([
+      form::Json::Obj([("session", form::Json::Str("sess-p0")), ("key", form::Json::Str("k-push"))]),
+    ])),
+  ])
+  let gets_r = match core.handle_peer_rpc("peer-a", "ws-main", "task.gets", gets_p, 310002L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P0 task.gets failed: " + e)
+  }
+  match w17f1_obj_field(gets_r, "tasks") {
+    form::Json::Arr(arr) => {
+      if arr.length() != 1 { panic("R8 P0: expected 1 task") }
+      let res = w17f1_obj_field(arr[0], "result")
+      if !w17f1_bool_field(res, "push") {
+        panic("R8 P0: task.gets result MUST include push=true when push_ref is set")
+      }
+    }
+    _ => panic("R8 P0: expected tasks array")
+  }
+  // 2. LIVE P1: Place pre-cutover Node incoming task.json + finished job log + exit file,
+  //    AND a sessions/<room>/tasks/<key>/meta.json task, plus a symlink/escape attempt.
+  let tid1 = station_jobs::remote_task_id("ws-main", "peer-a", "sess-node", "k-node-inc")
+  let inc_dir = data_dir + "/remote/incoming/" + tid1
+  let _ = (job_fs.mkdir_p)(inc_dir)
+  let _ = (job_fs.mkdir_p)(data_dir + "/jobs/logs")
+  let _ = (job_fs.mkdir_p)(data_dir + "/jobs/exit")
+  let jid1 = "remote_" + tid1
+  let _ = (job_fs.write_file_mode)(data_dir + "/jobs/logs/" + jid1 + ".log", "node-pre-cutover-line-1\nnode-pre-cutover-line-2\n".to_bytes(), 384, false)
+  let _ = (job_fs.write_file_mode)(data_dir + "/jobs/exit/" + jid1, "0\n".to_bytes(), 384, false)
+  let node_task_json = "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-node\",\"key\":\"k-node-inc\",\"push\":\"" + push_hex + "\",\"spec\":{\"name\":\"pre-cutover\",\"command\":\"echo ok\"}}"
+  let _ = (job_fs.write_file_mode)(inc_dir + "/task.json", node_task_json.to_bytes(), 384, false)
+  // Also place sessions/<room>/tasks/<key>/meta.json
+  let room_dir = data_dir + "/remote/sessions/room-legacy"
+  let _ = (job_fs.mkdir_p)(room_dir + "/tasks/k-node-meta")
+  let sess_json = "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-node\"}"
+  let _ = (job_fs.write_file_mode)(room_dir + "/session.json", sess_json.to_bytes(), 384, false)
+  let meta_log = data_dir + "/jobs/logs/legacy-meta.log"
+  let _ = (job_fs.write_file_mode)(meta_log, "legacy-meta-log-ok\n".to_bytes(), 384, false)
+  let meta_json = "{\"key\":\"k-node-meta\",\"name\":\"meta-task\",\"command\":\"id\",\"job\":\"legacy-meta\",\"state\":\"exited\",\"exitCode\":0,\"log\":\"" + meta_log + "\"}"
+  let _ = (job_fs.write_file_mode)(room_dir + "/tasks/k-node-meta/meta.json", meta_json.to_bytes(), 384, false)
+  // Also place a traversal log escape attempt in another meta.json -> log must NOT be read outside allowed roots.
+  let _ = (job_fs.mkdir_p)(room_dir + "/tasks/k-escape")
+  let esc_json = "{\"key\":\"k-escape\",\"name\":\"esc\",\"command\":\"id\",\"state\":\"exited\",\"log\":\"" + data_dir + "/jobs/logs/../../etc/passwd\"}"
+  let _ = (job_fs.write_file_mode)(room_dir + "/tasks/k-escape/meta.json", esc_json.to_bytes(), 384, false)
+  let adopted = core.remote.adopt_incoming_tasks(310010L)
+  if adopted < 3 {
+    panic("R8 P1: expected >=3 adopted tasks, got " + adopted.to_string())
+  }
+  // Verify task.get, task.log, task.list on adopted Node incoming task
+  let g1 = match core.handle_peer_rpc("peer-a", "ws-main", "task.get", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+    ("key", form::Json::Str("k-node-inc")),
+  ]), 310011L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.get on adopted Node task failed: " + e)
+  }
+  if !w17f1_bool_field(g1, "push") {
+    panic("R8 P1: adopted Node task should preserve push=true")
+  }
+  if w17f1_str_field(w17f1_obj_field(g1, "job"), "state") != "exited" {
+    panic("R8 P1: adopted Node task with exit file should reconcile state=exited")
+  }
+  let l1 = match core.handle_peer_rpc("peer-a", "ws-main", "task.log", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+    ("key", form::Json::Str("k-node-inc")),
+    ("lines", form::Json::Num(10.0)),
+  ]), 310012L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.log on adopted Node task failed: " + e)
+  }
+  if !w17f1_str_field(l1, "log").contains("node-pre-cutover-line-2") {
+    panic("R8 P1: task.log missing persisted Node log content")
+  }
+  let l2 = match core.handle_peer_rpc("peer-a", "ws-main", "task.log", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+    ("key", form::Json::Str("k-node-meta")),
+    ("lines", form::Json::Num(10.0)),
+  ]), 310013L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.log on adopted meta.json task failed: " + e)
+  }
+  if !w17f1_str_field(l2, "log").contains("legacy-meta-log-ok") {
+    panic("R8 P1: task.log missing meta.json log content")
+  }
+  let l_esc = match core.handle_peer_rpc("peer-a", "ws-main", "task.log", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+    ("key", form::Json::Str("k-escape")),
+    ("lines", form::Json::Num(10.0)),
+  ]), 310014L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.log on k-escape failed: " + e)
+  }
+  if w17f1_str_field(l_esc, "log").length() != 0 {
+    panic("R8 P1: traversal log path must be rejected and return empty log")
+  }
+  let list_node = match core.handle_peer_rpc("peer-a", "ws-main", "task.list", form::Json::Obj([
+    ("session", form::Json::Str("sess-node")),
+  ]), 310015L) {
+    Ok(v) => v
+    Err(e) => panic("R8 P1: task.list on sess-node failed: " + e)
+  }
+  match w17f1_obj_field(list_node, "tasks") {
+    form::Json::Arr(arr) => if arr.length() != 3 { panic("R8 P1: expected 3 tasks in sess-node task.list, got " + arr.length().to_string()) }
+    _ => panic("R8 P1: expected tasks array")
+  }
+}
+
+test "w17j: WholeCore startup reconciles zombie small tasks via SQLite jobs table and unblocks new small tasks" {
+  let now_ref = [320000L]
+  let job_fs = w17f1_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_fake_proc_backend()
+  let core = w17f1_make_core(now_ref, job_fs, fake_proc)
+  let data_dir = core.config.data_dir
+  let rid = station_jobs::remote_room_id_v2("ws-main", "peer-a", "sess-z")
+  let room_dir = data_dir + "/remote/sessions/" + rid
+  let _ = (job_fs.mkdir_p)(room_dir + "/mirrors")
+  let _ = (job_fs.mkdir_p)(room_dir + "/work/job-m")
+  let _ = (job_fs.write_file_mode)(room_dir + "/mirrors/job-m.json", "{\"version\":1,\"files\":{}}".to_bytes(), 384, false)
+
+  // Place zombie running small task (occupying job-m), SQLite-exited small task, and zombie queued small task
+  let tid_zrun = station_jobs::remote_task_id("ws-main", "peer-a", "sess-z", "k-zrun")
+  let _ = (job_fs.mkdir_p)(data_dir + "/remote/incoming/" + tid_zrun)
+  let _ = (job_fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid_zrun + "/task.json",
+    "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-zrun\",\"mirror\":\"job-m\",\"state\":\"running\",\"spec\":{\"name\":\"zrun\",\"command\":\"echo z\",\"dir\":\"/src/job-m\",\"small\":true}}".to_bytes(),
+    384,
+    false,
+  )
+  let tid_sql = station_jobs::remote_task_id("ws-main", "peer-a", "sess-z", "k-sql")
+  let jid_sql = "remote_" + tid_sql
+  let _ = (job_fs.mkdir_p)(data_dir + "/remote/incoming/" + tid_sql)
+  let _ = (job_fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid_sql + "/task.json",
+    "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-sql\",\"state\":\"running\",\"spec\":{\"name\":\"sql\",\"command\":\"echo s\",\"small\":true}}".to_bytes(),
+    384,
+    false,
+  )
+  let tid_zq = station_jobs::remote_task_id("ws-main", "peer-a", "sess-z", "k-zq")
+  let jid_zq = "remote_" + tid_zq
+  let _ = (job_fs.mkdir_p)(data_dir + "/remote/incoming/" + tid_zq)
+  let _ = (job_fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid_zq + "/task.json",
+    ("{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-zq\",\"job_id\":\"" + jid_zq + "\",\"state\":\"queued\",\"spec\":{\"name\":\"zq\",\"command\":\"echo q\",\"small\":true}}").to_bytes(),
+    384,
+    false,
+  )
+
+  // Also place a Node-format task.json (NO state, NO job_id) whose SQLite row is `stopped`
+  let tid_node_stop = station_jobs::remote_task_id("ws-main", "peer-a", "sess-z", "k-node-stop")
+  let jid_node_stop = "remote_" + tid_node_stop
+  let _ = (job_fs.mkdir_p)(data_dir + "/remote/incoming/" + tid_node_stop)
+  let _ = (job_fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid_node_stop + "/task.json",
+    "{\"workspace\":\"ws-main\",\"station\":\"peer-a\",\"session\":\"sess-z\",\"key\":\"k-node-stop\",\"spec\":{\"name\":\"ns\",\"command\":\"echo ns\"}}".to_bytes(),
+    384,
+    false,
+  )
+
+  // Run adopt_existing + adopt_incoming_tasks with lookup_job (simulating SQLite jobs table lookup)
+  let _ = core.remote.adopt_existing(320010L)
+  let _ = core.remote.adopt_incoming_tasks(
+    320010L,
+    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+      if jid == jid_sql {
+        Ok(Some(("exited", Some(0), Some(319500L))))
+      } else if jid == jid_node_stop {
+        Ok(Some(("stopped", None, Some(319600L))))
+      } else {
+        Ok(None)
+      }
+    }),
+  )
+
+  // 1. SQLite-reconciled task returns state=exited, exitCode=0 via task.get
+  let g_sql = match core.handle_peer_rpc("peer-a", "ws-main", "task.get", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-sql")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.get k-sql failed: " + e)
+  }
+  if w17f1_str_field(w17f1_obj_field(g_sql, "job"), "state") != "exited" {
+    panic("expected k-sql job.state == exited")
+  }
+  if w17f1_num_field(w17f1_obj_field(g_sql, "job"), "exitCode") != 0.0 {
+    panic("expected k-sql job.exitCode == 0")
+  }
+
+  // 1b. Node-format task.json (no state/job_id) + SQLite stopped -> task.get shows stopped + endedAt, task.start does NOT re-run!
+  let g_ns = match core.handle_peer_rpc("peer-a", "ws-main", "task.get", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-node-stop")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.get k-node-stop failed: " + e)
+  }
+  if w17f1_str_field(w17f1_obj_field(g_ns, "job"), "state") != "stopped" {
+    panic("expected k-node-stop job.state == stopped")
+  }
+  if w17f1_num_field(w17f1_obj_field(g_ns, "job"), "endedAt") != 319600.0 {
+    panic("expected k-node-stop job.endedAt == 319600")
+  }
+  let st_ns = match core.handle_peer_rpc("peer-a", "ws-main", "task.start", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-node-stop")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.start k-node-stop failed: " + e)
+  }
+  if w17f1_str_field(w17f1_obj_field(st_ns, "job"), "state") != "stopped" {
+    panic("task.start on stopped Node task must NOT re-run it")
+  }
+
+  // 2. Zombie `k-zrun` returns non-null `job` with state=failed & endedAt != null
+  let g_zr = match core.handle_peer_rpc("peer-a", "ws-main", "task.get", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-zrun")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.get k-zrun failed: " + e)
+  }
+  if w17f1_str_field(w17f1_obj_field(g_zr, "job"), "state") != "failed" {
+    panic("P1-3: zombie k-zrun must return non-null job with state=failed")
+  }
+  if w17f1_num_field(w17f1_obj_field(g_zr, "job"), "endedAt") <= 0.0 {
+    panic("P1-3: zombie k-zrun must have endedAt > 0")
+  }
+
+  // 2b. Mirror `job-m` is PendingRelease after zombie `k-zrun` reconcile -> refused until `task.collected`, then allowed!
+  match refuse_mirror_busy(core.remote, "ws-main", "peer-a", "sess-z", "k-fresh", "job-m") {
+    Ok(_) => panic("P1-5: job-m must be refused while k-zrun has uncollected results")
+    Err(_) => ()
+  }
+  let _ = match core.handle_peer_rpc("peer-a", "ws-main", "task.collected", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-zrun")),
+  ]), 320011L) {
+    Ok(v) => v
+    Err(e) => panic("task.collected k-zrun failed: " + e)
+  }
+  match refuse_mirror_busy(core.remote, "ws-main", "peer-a", "sess-z", "k-fresh", "job-m") {
+    Ok(_) => ()
+    Err(e) => panic("job-m should be released after task.collected: " + e)
+  }
+
+  // 3. Submit a brand-new `small: true` task and start it -> MUST immediately run (job != null, state == running)
+  let _ = match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-fresh-small")),
+    ("spec", form::Json::Obj([
+      ("name", form::Json::Str("fresh")),
+      ("command", form::Json::Str("echo fresh")),
+      ("small", form::Json::Bool(true)),
+    ])),
+  ]), 320012L) {
+    Ok(v) => v
+    Err(e) => panic("prepare k-fresh-small failed: " + e)
+  }
+  let st_fresh = match core.handle_peer_rpc("peer-a", "ws-main", "task.start", form::Json::Obj([
+    ("session", form::Json::Str("sess-z")),
+    ("key", form::Json::Str("k-fresh-small")),
+  ]), 320013L) {
+    Ok(v) => v
+    Err(e) => panic("start k-fresh-small failed: " + e)
+  }
+  let job_fresh = w17f1_obj_field(st_fresh, "job")
+  if w17f1_str_field(job_fresh, "state") != "running" {
+    panic("new small:true task must start immediately with state=running, not blocked by zombies")
+  }
+}

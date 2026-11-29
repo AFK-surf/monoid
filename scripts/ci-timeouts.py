@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Every job of every workflow (.github/workflows/*.yml) that runs on a runner says how long it may take, and that is 5
-# minutes at most (2026-10-31, as asked: the aim is 3; 10 since 2026-10-22): a job stuck on something (a flow waiting on
+# minutes at most (2026-10-31, as asked: the aim is 3; 10 since 2026-10-22; Pion workflows in PION_WORKFLOWS are capped
+# at PION_LIMIT = 3): a job stuck on something (a flow waiting on
 # what never comes, a simulator, a lock) fails within 5 minutes instead of holding its PR for 10, or for GitHub's
 # default of 6 hours. A job that needs longer is to be made faster, not given longer (2026-10-22: mbui-ios hung 25
 # minutes on a PR). Only those in LONGER may exceed 5, up to their listed limits: runs of the day's or by hand, which hold no push back, and two
@@ -11,6 +12,13 @@
 import glob, os, re, sys
 
 LIMIT = 5
+PION_LIMIT = 3
+PION_WORKFLOWS = frozenset({
+    "pion-station.yml",
+    "pion-station-main.yml",
+    "pion-ui.yml",
+    "mbui-sync-invar.yml",
+})
 # (workflow, job): minutes. sfapp's pages in one process of the day's (mbui-check.yml native), the emulator's checks of the day's (2026-10-31: android-devices 430-575 s), the Windows
 # app's end to end of the day's (preview.yml windows' runs that are no push), prebuild's Windows shell (cold builds around
 # 540 s, repeatedly cancelled at 10 minutes across three branches on 2026-11-20; 15 minutes approved by the user), and
@@ -84,13 +92,15 @@ for path in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
         if not j["runs"]:
             continue
         t = j["timeout"]
-        most = LONGER.get((os.path.basename(path), j["name"]), LIMIT)
+        wf = os.path.basename(path)
+        base_limit = PION_LIMIT if wf in PION_WORKFLOWS else LIMIT
+        most = LONGER.get((wf, j["name"]), base_limit)
         m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'schedule') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
         if t is None:
             bad.append(f"{name}: {j['name']}: no timeout-minutes")
         elif m:
-            if int(m.group(1)) > LIMIT or int(m.group(2)) > most:
-                bad.append(f"{name}: {j['name']}: timeout-minutes {t} (a push's at most {LIMIT}, the others' {most})")
+            if int(m.group(1)) > base_limit or int(m.group(2)) > most:
+                bad.append(f"{name}: {j['name']}: timeout-minutes {t} (a push's at most {base_limit}, the others' {most})")
         elif not t.isdigit() or int(t) > most:
             bad.append(f"{name}: {j['name']}: timeout-minutes {t} (at most {most})")
 for b in bad:

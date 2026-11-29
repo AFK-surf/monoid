@@ -2123,6 +2123,21 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     } else {
       None
     }
+    if tree.is_section_slot_id(c.id) {
+      match tree.section_clip_of(c.id) {
+        Some((sx0, sy0, sx1, sy1)) => {
+          let ck = clip_top()
+          push_clip(
+            dmax(sx0, clip_stack[ck]),
+            dmax(sy0, clip_stack[ck + 1]),
+            dmin(sx1, clip_stack[ck + 2]),
+            dmin(sy1, clip_stack[ck + 3]),
+          )
+          clipping.push(c.id)
+        }
+        None => ()
+      }
+    }
     if fading.length() == 0 &&
       stretching.length() == 0 &&
       unveiling.length() == 0 &&
@@ -2303,19 +2318,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let (cut_l, cut_r) = if from_right { (-1.0e9, cx1) } else { (cx0, 1.0e9) }
         nav_clips_now.push((c.id, cut_l, cut_r))
         nav_clipping.push((c.id, cut_l, cut_r, text_runs.runs.length()))
-        push_clip(cx0, y, cx1, y + c.h * s)
+        let ck = clip_top()
+        push_clip(
+          dmax(cx0, clip_stack[ck]),
+          dmax(y, clip_stack[ck + 1]),
+          dmin(cx1, clip_stack[ck + 2]),
+          dmin(y + c.h * s, clip_stack[ck + 3]),
+        )
         clipping.push(c.id)
       }
       None => ()
-    }
-    if tree.is_section_slot_id(c.id) {
-      match tree.section_clip_of(c.id) {
-        Some((sx0, sy0, sx1, sy1)) => {
-          push_clip(sx0, sy0, sx1, sy1)
-          clipping.push(c.id)
-        }
-        None => ()
-      }
     }
     if nav_clip is Some(_) || nav_veil is Some(_) {
       nav_scope_gen += 1
@@ -2583,7 +2595,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         Some((from, to)) => {
           let from = dclamp(from, 0.0, c.w)
           let to = dclamp(to, 0.0, c.w)
-          push_clip(x + from * s, y, x + dmax(from, to) * s, y + ch)
+          let ck = clip_top()
+          push_clip(
+            dmax(x + from * s, clip_stack[ck]),
+            dmax(y, clip_stack[ck + 1]),
+            dmin(x + dmax(from, to) * s, clip_stack[ck + 2]),
+            dmin(y + ch, clip_stack[ck + 3]),
+          )
           clipping.push(c.id)
         }
         None => ()
@@ -3418,7 +3436,17 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
   // bones.mbt, as an old view's are)
   let bones = c.bones
   let bone_whole = bones != 0L && c.bone_as == 1
-  let ground_c = if bones != 0L { self.bone_ground(c.ground, bones) } else { c.ground }
+  let ground_c = {
+    let g = if bones != 0L { self.bone_ground(c.ground, bones) } else { c.ground }
+    if bones != 0L && !bone_whole && (g & 0xFFL) == 0L {
+      match c.glass {
+        Some(gl) if gl.strength > 0.001 => self.bone_ground(gl.solid, bones)
+        _ => g
+      }
+    } else {
+      g
+    }
+  }
   let edge_c = if bones != 0L { self.bone_ground(c.edge.1, bones) } else { c.edge.1 }
   // (the shadow it casts, as a box with a shadow casts it, Ctx::paint's and paint_glass's: under its ground; glass's
   // solid ground over it; glass's, frosted or liquid, after the glass, outside it only, so the glass neither frosts nor
@@ -3440,7 +3468,7 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
       self.notch_last_at(ny, nr, nf)
     }
   }
-  let eff_glass = match (if bone_whole { None } else { c.glass }) {
+  let eff_glass = match (if bones != 0L { None } else { c.glass }) {
     Some(gl) if gl.strength > 0.001 => Some(material_glass(gl, glass_paint.material))
     _ => None
   }
@@ -3453,6 +3481,12 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
       self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, gl.solid, 0.0, 0L, gl.strength)
       notched()
       each()
+      if gl.tail != 0 {
+        let b = (self.ninst - 1) * inst_size
+        self.inst[b + 21] = 0.0
+        self.inst[b + 22] = 0.0
+        self.inst[b + 23] = if gl.tail > 0 { -1.0 } else { -2.0 }
+      }
     }
     Some(gl) => {
       glass_at = self.ninst - start
@@ -3475,6 +3509,9 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
         Some(said) if frosted_made(said, gl) && (c.edge.0 <= 0.0 || (edge_c & 0xFFL) == 0L) => {
           self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, frosted_ring_w, frosted_ring(gl), gl.strength)
           notched()
+          if gl.tail != 0 {
+            self.notch_last_at(0.0, 0.0, if gl.tail > 0 { -1.0 } else { -2.0 })
+          }
           each()
         }
         _ => ()
@@ -3927,6 +3964,18 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double) -> Bool {
   let sc = self.scale
   let n = b.glyphs.length()
   let zoom = words_zoom.val
+  if paint_phase.val == 1 && n >= paint_ahead_min_batch && paint_ahead_able() {
+    let has_kept = b.kept.length() == n
+    for i in 0..<n {
+      let gl = b.glyphs[i]
+      let key = glyph_sub_at(gl.key, origin_x + gl.x, sc, gl.z)
+      if has_kept && key == b.kept[i].0 {
+        continue
+      }
+      paint_ahead_push(key)
+    }
+    paint_ahead_flush()
+  }
   if b.kept.length() == n {
     // (one kept a glyph, in the glyphs' order: view_made's. A glyph at another phase than it was made at is taken
     // again, its slot written anew; the rest stay as they were, nothing looked up for them: as a page slides in, most

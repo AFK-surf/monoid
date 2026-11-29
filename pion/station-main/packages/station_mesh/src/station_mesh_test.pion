@@ -148,6 +148,8 @@ test "serve endpoint enforces expires_unix=1 at now=1_000_000 and keeps conn ope
   }
 
   // Admitted at t=500ms (before expires_unix=1s => 1000ms)
+  assert(srv.is_member_awaiting_hello(100.to_int64()))
+  assert(!srv.is_member_open(100.to_int64()))
   let a1 = srv.feed_member_control(
     100.to_int64(),
     "dev-1",
@@ -157,6 +159,8 @@ test "serve endpoint enforces expires_unix=1 at now=1_000_000 and keeps conn ope
     renew_fn,
   )
   assert(a1.length() == 2)
+  assert(!srv.is_member_awaiting_hello(100.to_int64()))
+  assert(srv.is_member_open(100.to_int64()))
 
   // Soft renew error writes {error} and keeps connection open
   let a2 = srv.feed_member_control(

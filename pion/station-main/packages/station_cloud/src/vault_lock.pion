@@ -138,18 +138,29 @@ fn lock_of_one(ws : String, sub : String, f : FoldedPerson) -> lock::LockState {
   let mut i = 0
   while i < f.devices.length() {
     let d = f.devices[i]
+    let sign_key = match d.sign_key {
+      Some(k) => Some(k)
+      None => match devices.get(d.id) {
+        Some(existing) => existing.sign_key
+        None => None
+      }
+    }
     devices.set(d.id, lock::Device::{
       id: d.id,
       sub: sub,
       kind: "app",
       label: d.label,
-      sign_key: d.sign_key,
+      sign_key: sign_key,
       endpoints: None,
       exp: None,
       by: None,
       own: true,
     })
-    sign_keys.set(d.id, d.sign_keys)
+    let merged = match sign_keys.get(d.id) {
+      Some(prev) => merge_unique_strings(prev, d.sign_keys)
+      None => d.sign_keys
+    }
+    sign_keys.set(d.id, merged)
     i = i + 1
   }
   let persons : form::OrderedMap[String] = form::OrderedMap::new()
@@ -384,20 +395,39 @@ pub fn personal_vault_lock(
     let mut di = 0
     while di < f.devices.length() {
       let d = f.devices[di]
+      let same_sub = match devices.get(d.id) {
+        Some(existing) => existing.sub == sub
+        None => false
+      }
+      let sign_key = match d.sign_key {
+        Some(k) => Some(k)
+        None => if same_sub {
+          match devices.get(d.id) {
+            Some(existing) => existing.sign_key
+            None => None
+          }
+        } else {
+          None
+        }
+      }
       devices.set(d.id, lock::Device::{
         id: d.id,
         sub: sub,
         kind: "app",
         label: d.label,
-        sign_key: d.sign_key,
+        sign_key: sign_key,
         endpoints: None,
         exp: None,
         by: None,
         own: true,
       })
-      let merged = match sign_keys.get(d.id) {
-        Some(prev) => merge_unique_strings(prev, d.sign_keys)
-        None => d.sign_keys
+      let merged = if same_sub {
+        match sign_keys.get(d.id) {
+          Some(prev) => merge_unique_strings(prev, d.sign_keys)
+          None => d.sign_keys
+        }
+      } else {
+        d.sign_keys
       }
       sign_keys.set(d.id, merged)
       di = di + 1

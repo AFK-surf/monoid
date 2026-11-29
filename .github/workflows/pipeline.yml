@@ -28,9 +28,9 @@ permissions:
   contents: read
 env:
   # The parts a branch consumes, split between GitHub Linux and the Apple runners.
-  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 screen:win32-x64 agent-desktop:win32-x64
+  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
   BRANCH_WIN_READER: reader:win32-x64 pion-reader:win32-x64 station-pion:win32-x64
-  BRANCH_MAC_NATIVES: mesh:darwin-arm64 launcher:darwin-arm64 runner:darwin-arm64 archive-rs:darwin-arm64 shell-apple:darwin-arm64 helper:darwin-arm64
+  BRANCH_MAC_NATIVES: mesh:darwin-arm64 launcher:darwin-arm64 runner:darwin-arm64 rescue:darwin-arm64 archive-rs:darwin-arm64 shell-apple:darwin-arm64 helper:darwin-arm64
   # The Mac's readers, built in a job of their own (natives-mac-reader) beside natives-mac: desktop-build uses none of them
   # and waits for natives-mac alone, never for the reader's minutes; check-mac, mac-build and the station wait for both.
   BRANCH_MAC_READER: reader:darwin-arm64 pion-reader:darwin-arm64
@@ -127,7 +127,7 @@ jobs:
           else
             want="$BRANCH_NATIVES $BRANCH_WIN_READER $BRANCH_HARNESS"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              want="$want pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+              want="$want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             fi
             # (check-station runs the Pion reader beside MoonBit's, scripts/check.sh station_natives: built for its tests
             # where the station's own release is not planned, a change to its tests alone)
@@ -149,7 +149,7 @@ jobs:
           else
             missing_want="$BRANCH_NATIVES"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              missing_want="$missing_want pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64"
+              missing_want="$missing_want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64"
               missing_win=$(pick $BRANCH_WIN_READER)
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
@@ -177,26 +177,45 @@ jobs:
             target_parts=$(printf '%s\n' $missing | awk -F: -v target="$target" '$2 == target')
             has_shell=$(printf '%s\n' "$target_parts" | grep -x "shell-station:$target" || true)
             has_mesh=$(printf '%s\n' "$target_parts" | grep -x "mesh:$target" || true)
+            has_rescue=$(printf '%s\n' "$target_parts" | grep -x "rescue:$target" || true)
             if [ -n "$has_shell" ]; then
               matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "shell" --arg label "$target · shell" --arg parts "$has_shell" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
               if [ -n "$has_mesh" ]; then
                 matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
               fi
+              if [ -n "$has_rescue" ]; then
+                matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+              fi
               readers=$({ printf '%s\n' "$target_parts" | grep -E '^(pion-)?reader:|^station-pion:' || true; } | xargs)
               if [ -n "$readers" ]; then
                 reader_entries+=("$(jq -cn --arg target "$target" --arg parts "$readers" '{target: $target, parts: $parts}')")
               fi
-              other=$({ printf '%s\n' "$target_parts" | grep -vE '^(shell-station|mesh|reader|pion-reader|station-pion):' || true; } | xargs)
+              other=$({ printf '%s\n' "$target_parts" | grep -vE '^(shell-station|mesh|rescue|reader|pion-reader|station-pion):' || true; } | xargs)
               if [ -n "$other" ]; then
                 matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "other" --arg label "$target · other" --arg parts "$other" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
               fi
-            elif [ -n "$has_mesh" ]; then
-              rest=$({ printf '%s\n' "$target_parts" | grep -vE '^mesh:' || true; } | xargs)
-              if [ -n "$rest" ]; then
+            elif [ -n "$has_mesh" ] || [ -n "$has_rescue" ]; then
+              rest=$({ printf '%s\n' "$target_parts" | grep -vE '^(mesh|rescue):' || true; } | xargs)
+              if [ -n "$has_mesh" ] && [ -n "$has_rescue" ]; then
                 matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                if [ -n "$rest" ]; then
+                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                fi
+              elif [ -n "$has_mesh" ]; then
+                if [ -n "$rest" ]; then
+                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                else
+                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                fi
               else
-                matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                if [ -n "$rest" ]; then
+                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                else
+                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                fi
               fi
             else
               parts=$(printf '%s\n' "$target_parts" | xargs)
@@ -230,7 +249,7 @@ jobs:
           # there were evicted from the Actions cache within 17 minutes; Mini1's MBC_STORE stays on its disk, main's
           # whole build 111 s). The lighter parts use macos-26, and every run while vars.MINI1 is 'off' (a branch's
           # reader then in 8 MB units with moonbit_init one unit, kept by mbui-reader-mac-branch-v2-).
-          if [ "${{ vars.MINI1 }}" != off ] && { [ "$GITHUB_REF" = refs/heads/main ] || printf '%s\n' ${missing_mac:-} | grep -qE '^(mesh|shell-apple):darwin-arm64$'; }; then
+          if [ "${{ vars.MINI1 }}" != off ] && { [ "$GITHUB_REF" = refs/heads/main ] || printf '%s\n' ${missing_mac:-} | grep -qE '^(mesh|rescue|shell-apple):darwin-arm64$'; }; then
             echo 'natives_mac_runner=["self-hosted","quick"]' >> "$GITHUB_OUTPUT"
           else
             echo 'natives_mac_runner="macos-26"' >> "$GITHUB_OUTPUT"
@@ -290,7 +309,17 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-mesh-
             check-rust-ubuntu-24.04-mesh-
-      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:')
+      - if: contains(matrix.parts, 'rescue:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:')
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: native-cargo-reg-v2-rescue-${{ hashFiles('station/native/rescue/Cargo.lock') }}
+          restore-keys: |
+            native-cargo-reg-v2-rescue-
+            check-rust-ubuntu-24.04-rescue-
+      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
         uses: actions/cache@v4
         with:
           path: |
@@ -322,6 +351,13 @@ jobs:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
           key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
           restore-keys: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+      - id: native-rescue-cargo
+        if: contains(matrix.parts, 'rescue:')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
+          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock') }}
+          restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - if: contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')
         uses: actions/cache@v4
         with:
@@ -361,7 +397,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "${{ env.MANIFEST }}-${{ github.sha }}", path: "${{ runner.temp }}/${{ env.MANIFEST }}.r2.json", if-no-files-found: ignore, retention-days: 7 }
       - id: cargo-save-budget
-        if: always() && !cancelled() && ((steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true')) && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+        if: always() && !cancelled() && ((steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true')) && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         run: |
           left=$((JOB_END - $(date +%s)))
           if [ "$left" -ge 35 ]; then
@@ -400,6 +436,20 @@ jobs:
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
           key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/mesh/Cargo.lock') || format('{0}-{1}', github.run_id, github.run_attempt) }}
+      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+        continue-on-error: ${{ steps.build.outcome != 'success' }}
+        run: |
+          d="$RUNNER_TEMP/native-target/native/rescue-$TARGET"
+          if [ -d "$d" ]; then
+            find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete 2>/dev/null || true
+            find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
+          fi
+      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+        continue-on-error: ${{ steps.build.outcome != 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
+          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/rescue/Cargo.lock') || format('{0}-{1}', github.run_id, github.run_attempt) }}
 
   # Linux readers deferred from natives-build when shell-station was rebuilt in the same run.
   natives-linux-readers:
@@ -1120,6 +1170,7 @@ jobs:
           - { crate: launcher, dir: station/native/launcher }
           - { crate: runner, dir: station/native/runner }
           - { crate: mesh, dir: station/native/mesh }
+          - { crate: rescue, dir: station/native/rescue }
           - { crate: screen, dir: station/native/screen }
           - { crate: screen-linux, dir: station/native/screen-linux }
           - { crate: mesh-transport, dir: libs/mesh-transport }

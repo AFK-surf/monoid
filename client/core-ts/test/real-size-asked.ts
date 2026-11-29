@@ -14,8 +14,9 @@ import {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, PEOPLE, CHAT_MESSAGES, DRIVE, LETTERS_COUNT, JOB, JOB_LOG_LINES, OPENS, OTHER_WORKSPACE, OUTLINED, PEEKS, PLAIN_WORKSPACE, SEARCH, UP, VAULT_ITEM, cardCame, changelogFeed, changelogReleased,
   chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
   netOf, outlinedEdit, outlinedLog, outlinedSaid, outlinedWorking, overviewMoved, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
-  usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf,
+  usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf,
 } from "./real-size.ts";
+import { workloadWindow } from "../src/views/usage-workload.ts";
 import { logged } from "../src/log-lines.ts";
 import type { Inner } from "../src/core.ts";
 import type { Owner } from "../src/core/routing.ts";
@@ -92,6 +93,9 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   "history": { topic: "history", station, key },
   "agentCard": { topic: "agentCard", station, key },
   "usage": { topic: "usage", scope: "ws", days: 7 },
+  "usageWorkload": { topic: "usageWorkload", scope: "ws", days: 7 },
+  "usageWorkload 30d": { topic: "usageWorkload", scope: "ws", days: 30 },
+  "usageWorkload station": { topic: "usageWorkload", scope: "ws", days: 30, station },
   "agentRates": { topic: "agentRates", scope: "ws" },
   "fleet": { topic: "fleet", scope: "ws" },
   "railCard": { topic: "railCard", scope: "ws", place: "chats" },
@@ -636,6 +640,15 @@ export const CAUSES: Record<string, Cause> = {
         },
         false,
       );
+    },
+  },
+  // Maple's current workload bucket updated (its `workload` event).
+  workload: {
+    run: ({ t, base }) => {
+      for (const days of [7, 30] as const) {
+        const w = workloadWindow(days, undefined, base, () => 0);
+        t.set({ topic: "stationWorkload", station, from: w.from, to: w.to, stepMs: w.stepMs }, workloadOf(base, 0, days, 1));
+      }
     },
   },
 };

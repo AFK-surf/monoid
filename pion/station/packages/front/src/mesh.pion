@@ -2285,6 +2285,9 @@ pub fn run_mesh(
   socket_path : String,
   stringify : (base_codec::Json) -> String = mesh_stringify,
 ) -> Int {
+  // Front never spawns user child processes, so disabling Linux THP before starting the tokio shell
+  // prevents 2 MiB AnonHugePages pinning without affecting station/runner/job processes.
+  host_shim::disable_thp()
   if !host_shim::start(shell_dir, true) {
     let _ = host_shim::write_stderr_line("mesh: shell start failed")
     return 1
@@ -2303,8 +2306,21 @@ pub fn run_mesh(
     stringify=stringify,
   )
   runner.start()
+  let mut last_trim_ms = host_shim::now_ms()
+  let trim_interval_ms = 60000.to_int64()
+  let slow_trim_ms = 20.to_int64()
   while runner.is_running() && !accept_ended {
     let _ = runner.step(5000.to_int64())
+    let now = host_shim::now_ms()
+    if now - last_trim_ms >= trim_interval_ms {
+      let t0 = host_shim::now_ms()
+      host_shim::malloc_trim()
+      let elapsed = host_shim::now_ms() - t0
+      if elapsed >= slow_trim_ms {
+        let _ = host_shim::write_stderr_line("mesh: slow malloc_trim ms=" + elapsed.to_string())
+      }
+      last_trim_ms = now
+    }
   }
   let code = if accept_ended { 1 } else { runner.exit_code() }
   host_shim::stop()

@@ -1,0 +1,432 @@
+// Wave 17F-2 Pure Pion Unit Tests for `whole_peer_sessions.pion` (zero C FFI so `pionc test` links cleanly).
+// Full live SQLite + disk + mesh binary E2E is verified in `station/side/pion-station-whole-e2e.test.ts`.
+
+import "base_codec"
+import "crypto"
+
+fn wps_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_peer_sessions_test failed: " + msg)
+  }
+}
+
+test "w17f2: parse_linked_session parses /o/, /chats/, and ?history=&entry= links" {
+  match parse_linked_session("https://app.still.fail/o/ws-1/st-1/chat-abc123") {
+    Some((k, ent)) => {
+      wps_assert(k == "chat-abc123", "parsed /o/ session key")
+      wps_assert(ent.is_none(), "/o/ has no entry")
+    }
+    None => panic("failed to parse /o/ link")
+  }
+  match parse_linked_session("https://app.still.fail/w/ws-1/s/st-1/chats/chat%3A99") {
+    Some((k, ent)) => {
+      wps_assert(k == "chat:99", "percent-decoded /chats/ key")
+      wps_assert(ent.is_none(), "/chats/ has no entry")
+    }
+    None => panic("failed to parse /chats/ link")
+  }
+  match parse_linked_session("https://app.still.fail/?history=sess-42&entry=7") {
+    Some((k, ent)) => {
+      wps_assert(k == "sess-42", "parsed history key")
+      wps_assert(ent == Some(7), "parsed entry=7")
+    }
+    None => panic("failed to parse history link")
+  }
+  wps_assert(parse_linked_session("not-a-link").is_none(), "non-link returns None")
+}
+
+test "w17f2: path traversal and memory/skill path validation guards" {
+  // Skill component validation
+  wps_assert(is_safe_skill_component("demo-skill"), "valid skill name")
+  wps_assert(is_safe_skill_component("SKILL.md"), "valid SKILL.md")
+  wps_assert(!is_safe_skill_component("../etc"), "rejects .. traversal")
+  wps_assert(!is_safe_skill_component("a/b"), "rejects slash")
+  wps_assert(!is_safe_skill_component("a\\b"), "rejects backslash")
+  wps_assert(!is_safe_skill_component(""), "rejects empty")
+  wps_assert(!is_safe_skill_component("."), "rejects dot")
+  wps_assert(!is_safe_skill_component(".."), "rejects dotdot")
+
+  // `ps_has_dotdot`
+  wps_assert(!ps_has_dotdot("/data/sessions/chat-1/uploads/report.txt"), "clean path ok")
+  wps_assert(ps_has_dotdot("/data/sessions/../etc/passwd"), "detects /../")
+  wps_assert(ps_has_dotdot("foo\\..\\bar"), "detects \\..\\")
+
+  // Memory path validation (1:1 with Node `memory.ts:470-486`: root only MEMORY.md / PROJECTS.jsonl; skills allow conflict copies)
+  wps_assert(is_valid_memory_path("MEMORY.md"), "MEMORY.md valid")
+  wps_assert(is_valid_memory_path("PROJECTS.jsonl"), "PROJECTS.jsonl valid")
+  wps_assert(!is_valid_memory_path("MEMORY.conflict-st-b.md"), "root MEMORY.conflict-*.md rejected 1:1 with Node memoryPath")
+  wps_assert(is_valid_memory_path("skills/my-skill/SKILL.md"), "team skill valid")
+  wps_assert(is_valid_memory_path("skills/my-skill/SKILL.conflict-st-b.md"), "skill conflict copy valid")
+  wps_assert(!is_valid_memory_path("skills/my-skill/.git/config"), "rejects .git")
+  wps_assert(!is_valid_memory_path("skills/../MEMORY.md"), "rejects .. in memory path")
+  wps_assert(!is_valid_memory_path("/etc/passwd"), "rejects absolute path")
+
+  // `ps_parse_stat_pipe` 7-field POSIX stat format (`kind|size|is_exec|mtime_ms|dev|ino|mode`)
+  let (skind, ssize, smtime, smode) = ps_parse_stat_pipe("file|1234|0|1700000000123|1|2|384")
+  wps_assert(skind == "file" && ssize == 1234L && smtime == 1700000000123L && smode == 384, "parsed 0600 mode from 7-field stat")
+
+  // `mem_rec_from_json` validation
+  let valid_h = crypto::sha256_hex("hello".to_bytes())
+  let valid_by = crypto::sha256_hex("station-1".to_bytes())
+  let good_rec = base_codec::json_obj([
+    ("hash", base_codec::json_str(valid_h)),
+    ("at", base_codec::json_int64(1700000000000L)),
+    ("by", base_codec::json_str(valid_by)),
+    ("prev", base_codec::json_arr([])),
+    ("size", base_codec::json_int(5)),
+    ("mode", base_codec::json_int(420)),
+  ])
+  wps_assert(mem_rec_from_json(good_rec).is_some(), "valid MemRec parses")
+
+  let bad_mode_rec = base_codec::json_obj([
+    ("hash", base_codec::json_str(valid_h)),
+    ("at", base_codec::json_int64(1700000000000L)),
+    ("by", base_codec::json_str(valid_by)),
+    ("prev", base_codec::json_arr([])),
+    ("size", base_codec::json_int(5)),
+    ("mode", base_codec::json_int(384)), // 0600 forbidden
+  ])
+  wps_assert(mem_rec_from_json(bad_mode_rec).is_none(), "0600 mode rejected in MemRec")
+
+  let bad_hash_rec = base_codec::json_obj([
+    ("hash", base_codec::json_str("not-hex64")),
+    ("at", base_codec::json_int64(1700000000000L)),
+    ("by", base_codec::json_str(valid_by)),
+    ("prev", base_codec::json_arr([])),
+    ("size", base_codec::json_int(5)),
+    ("mode", base_codec::json_int(420)),
+  ])
+  wps_assert(mem_rec_from_json(bad_hash_rec).is_none(), "malformed hash rejected")
+}
+
+test "w17f2: WholeCore readiness and workspace authorization gate on peer RPCs" {
+  let allowed = ["ws-home", "ws-team"]
+  match validate_peer_sessions_gate(false, false, allowed, "ws-home", "session.list") {
+    Err(e) => wps_assert(e.contains("not ready"), "refused before ready: " + e)
+    Ok(_) => panic("expected Err before ready")
+  }
+  match validate_peer_sessions_gate(true, true, allowed, "ws-home", "session.list") {
+    Err(e) => wps_assert(e.contains("not ready"), "refused after shutdown: " + e)
+    Ok(_) => panic("expected Err after shutdown")
+  }
+  match validate_peer_sessions_gate(true, false, allowed, "ws-unauthorized", "session.list") {
+    Err(e) => wps_assert(e.contains("not authorized"), "refused unauthorized ws: " + e)
+    Ok(_) => panic("expected Err for unauthorized workspace")
+  }
+  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "session.create.preset.tui") {
+    Ok(true) => ()
+    _ => panic("expected session.create.preset.tui to be handled")
+  }
+  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "search.query") {
+    Ok(true) => ()
+    _ => panic("expected search.query to be handled")
+  }
+  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "skill.read") {
+    Ok(true) => ()
+    _ => panic("expected skill.read to be handled")
+  }
+  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "memory.put") {
+    Ok(true) => ()
+    _ => panic("expected memory.put to be handled")
+  }
+  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "outflow.read") {
+    Ok(true) => ()
+    _ => panic("expected outflow.read to be handled")
+  }
+  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "comma.say") {
+    Ok(true) => ()
+    _ => panic("expected comma.say to be handled")
+  }
+  match validate_peer_sessions_gate(true, false, allowed, "ws-home", "unknown.method") {
+    Ok(false) => ()
+    _ => panic("unknown method must return Ok(false)")
+  }
+}
+
+test "w17f2: URL percent encoding, profile share/withheld filter, monotonic ts, close option, and decide_records_pure" {
+  wps_assert(ps_percent_encode_segment("chat:abc-123_x.y~z") == "chat%3Aabc-123_x.y~z", "percent-encodes colon while keeping unreserved")
+  wps_assert(ps_percent_encode_segment("a/b c") == "a%2Fb%20c", "percent-encodes slash and space")
+
+  // Production profile visibility (`share.borrowed`/`share.workspaces` + `withheld`)
+  let p_local = base_codec::json_obj([("name", base_codec::json_str("default"))])
+  let p_withheld = base_codec::json_obj([
+    ("name", base_codec::json_str("local-wh")),
+    ("withheld", base_codec::json_arr([base_codec::json_str("ws-b")])),
+  ])
+  let p_borrowed = base_codec::json_obj([
+    ("name", base_codec::json_str("lent")),
+    (
+      "share",
+      base_codec::json_obj([
+        ("borrowed", base_codec::json_bool(true)),
+        ("workspaces", base_codec::json_arr([base_codec::json_str("ws-a")])),
+      ]),
+    ),
+  ])
+  wps_assert(profile_visible_in_ws(p_local, "ws-home", "ws-home"), "local profile visible in home")
+  wps_assert(profile_visible_in_ws(p_withheld, "ws-home", "ws-home"), "withheld profile still visible in home")
+  wps_assert(profile_visible_in_ws(p_withheld, "ws-a", "ws-home"), "withheld profile visible in non-withheld ws")
+  wps_assert(!profile_visible_in_ws(p_withheld, "ws-b", "ws-home"), "withheld profile hidden in withheld ws")
+  wps_assert(profile_visible_in_ws(p_borrowed, "ws-a", "ws-home"), "borrowed profile visible in shared ws")
+  wps_assert(!profile_visible_in_ws(p_borrowed, "ws-home", "ws-home"), "borrowed profile hidden outside shared workspaces")
+  let p_borrowed_empty = base_codec::json_obj([
+    ("name", base_codec::json_str("lent-no-ws")),
+    ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true))])),
+  ])
+  wps_assert(!profile_visible_in_ws(p_borrowed_empty, "ws-home", "ws-home"), "borrowed profile without share.workspaces fails closed")
+
+  // `ps_ws_rel_prefix_checked`: cross-platform fail-closed joined workspace prefix
+  wps_assert(ps_ws_rel_prefix_checked("ws-home", "ws-home") == Ok(""), "home ws prefix is empty")
+  wps_assert(ps_ws_rel_prefix_checked("ws-team-1", "ws-home") == Ok("workspaces/ws-team-1/"), "joined ws prefix uses workspaces/<ws>/")
+  wps_assert(ps_ws_rel_prefix_checked("../escape", "ws-home").is_err(), "invalid joined ws fails closed instead of falling back to home")
+
+  // Monotonic 6-digit-padded `<sec>.<usec>` timestamp
+  wps_assert(ps_next_monotonic_ts(1700000000L, 5000L, "") == "1700000000.005000", "6-digit zero-padded usec")
+  wps_assert(ps_next_monotonic_ts(1700000000L, 5000L, "1700000000.005000") == "1700000000.005001", "bumps usec monotonically")
+  wps_assert(ps_next_monotonic_ts(1700000000L, 5000L, "1700000000.999999") == "1700000001.000000", "carries into next second")
+
+  // `ps_match_close_option`: ONLY matches `options` card with `action: "close"` (never system/approval cards)
+  let opts_card = "{\"type\":\"options\",\"options\":[{\"label\":\"Skip\",\"action\":\"close\"},{\"label\":\"Proceed\",\"action\":\"reply\"}]}"
+  let login_card = "{\"type\":\"login\",\"login\":\"l-1\",\"options\":[{\"label\":\"Skip\",\"action\":\"close\"}]}"
+  wps_assert(ps_match_close_option(opts_card, "Skip") == Some("Skip"), "matches options action=close")
+  wps_assert(ps_match_close_option(opts_card, "Proceed").is_none(), "does not silently close reply option")
+  wps_assert(ps_match_close_option(login_card, "Skip").is_none(), "never closes login system card")
+
+  // `station_replica::decide_records_pure`: 3-way merge produces identical deterministic hash
+  let base_b = "line1\nline2\nline3\n".to_bytes()
+  let mine_b = "line1-a\nline2\nline3\n".to_bytes()
+  let theirs_b = "line1\nline2\nline3-b\n".to_bytes()
+  let hb = crypto::sha256_hex(base_b)
+  let hm = crypto::sha256_hex(mine_b)
+  let ht = crypto::sha256_hex(theirs_b)
+  let store_blobs : Map[String, Bytes] = Map::new()
+  store_blobs.set(hb, base_b)
+  store_blobs.set(hm, mine_b)
+  let given_blobs : Map[String, Bytes] = Map::new()
+  given_blobs.set(ht, theirs_b)
+  let mine_rec = station_replica::MemDecideRec::{ hash: hm, at: 100L, by: "st-a", prev: [hb], size: mine_b.length(), mode: 420, origin: false }
+  let their_rec = station_replica::MemDecideRec::{ hash: ht, at: 101L, by: "st-b", prev: [hb], size: theirs_b.length(), mode: 420, origin: false }
+  let kept_map : Map[String, Bytes] = Map::new()
+  match station_replica::decide_records_pure(
+    "MEMORY.md",
+    Some(mine_rec),
+    their_rec,
+    fn(h : String) -> Option[Bytes] { store_blobs.get(h) },
+    fn(b : Bytes) -> Result[String, String] {
+      let h = crypto::sha256_hex(b)
+      kept_map.set(h, b)
+      Ok(h)
+    },
+    given_blobs,
+    Map::new(),
+    16,
+  ) {
+    Ok(station_replica::MemDecideOutcome::Merge(mrec, None)) => {
+      let expected = "line1-a\nline2\nline3-b\n".to_bytes()
+      wps_assert(mrec.hash == crypto::sha256_hex(expected), "3-way merge matches expected content hash")
+    }
+    _ => panic("expected clean 3-way Merge from decide_records_pure")
+  }
+
+  // Byte-level parity test for `dedup_memory_lines_in_mem` (indented code, HTML, duplicate `---`, table, duplicate headings)
+  let tricky_md = "## Rules\n- keep me\n- keep me\n---\n---\n    indented()\n    indented()\n<div>raw</div>\n<div>raw</div>\n| a | b |\n| a | b |\n## Rules\n- keep me\n"
+  let deduped = station_replica::dedup_memory_lines_in_mem(tricky_md)
+  let expected_md = "## Rules\n- keep me\n---\n---\n    indented()\n    indented()\n<div>raw</div>\n<div>raw</div>\n| a | b |\n| a | b |\n"
+  wps_assert(deduped == expected_md, "dedup_memory_lines_in_mem must preserve ---/indented/HTML/table and drop duplicate heading+bullet, got: " + deduped)
+
+  // Byte-level parity test for `compact_projects_jsonl_in_mem` (deleted watermark, note/refs merge, noteClearedAt, >512 KiB)
+  let pj = "{\"name\":\"Alpha\",\"note\":\"old\",\"noteAt\":10,\"refs\":[\"r1\"],\"refsAt\":10,\"updatedAt\":10}\n" +
+  "{\"name\":\"Alpha\",\"note\":\"new\",\"noteAt\":20,\"refs\":[\"r2\"],\"refsAt\":20,\"updatedAt\":20}\n" +
+  "{\"name\":\"Gone\",\"note\":\"bye\",\"updatedAt\":15}\n" +
+  "{\"name\":\"Gone\",\"deleted\":true,\"updatedAt\":25}\n" +
+  "{\"name\":\"Cleared\",\"note\":\"wiped\",\"noteAt\":10,\"noteClearedAt\":15,\"updatedAt\":20}\n"
+  let compacted = station_replica::compact_projects_jsonl_in_mem(pj)
+  wps_assert(compacted.contains("\"name\":\"Alpha\"") && compacted.contains("\"note\":\"new\"") && compacted.contains("\"r1\"") && compacted.contains("\"r2\""), "compacts Alpha note+refs: " + compacted)
+  wps_assert(compacted.contains("\"name\":\"Gone\",\"deleted\":true,\"updatedAt\":25"), "preserves Gone tombstone: " + compacted)
+  wps_assert(compacted.contains("\"name\":\"Cleared\"") && !compacted.contains("\"wiped\""), "suppresses cleared note: " + compacted)
+
+  // >512 KiB `PROJECTS.jsonl` compaction triggered inside `decide_records_pure`
+  let sb_big_a = StringBuilder::new()
+  let sb_big_b = StringBuilder::new()
+  for idx in 0..<4000 {
+    sb_big_a.write_string("{\"name\":\"DupProj\",\"note\":\"old-" + idx.to_string() + "\",\"noteAt\":" + idx.to_string() + ",\"updatedAt\":" + idx.to_string() + "}\n")
+    sb_big_b.write_string("{\"name\":\"DupProj\",\"note\":\"peer-" + idx.to_string() + "\",\"noteAt\":" + (idx + 5000).to_string() + ",\"updatedAt\":" + (idx + 5000).to_string() + "}\n")
+  }
+  let big_a_b = sb_big_a.to_string().to_bytes()
+  let big_b_b = sb_big_b.to_string().to_bytes()
+  wps_assert(big_a_b.length() + big_b_b.length() > 512 * 1024, "combined PROJECTS.jsonl exceeds 512 KiB")
+  let ha = crypto::sha256_hex(big_a_b)
+  let hb2 = crypto::sha256_hex(big_b_b)
+  let sb2 : Map[String, Bytes] = Map::new()
+  sb2.set(ha, big_a_b)
+  let gb2 : Map[String, Bytes] = Map::new()
+  gb2.set(hb2, big_b_b)
+  let rec_a2 = station_replica::MemDecideRec::{ hash: ha, at: 10L, by: "st-a", prev: [], size: big_a_b.length(), mode: 420, origin: false }
+  let rec_b2 = station_replica::MemDecideRec::{ hash: hb2, at: 20L, by: "st-b", prev: [], size: big_b_b.length(), mode: 420, origin: false }
+  let kept2 : Map[String, Bytes] = Map::new()
+  match station_replica::decide_records_pure(
+    "PROJECTS.jsonl",
+    Some(rec_a2),
+    rec_b2,
+    fn(h : String) -> Option[Bytes] { sb2.get(h) },
+    fn(b : Bytes) -> Result[String, String] {
+      let h = crypto::sha256_hex(b)
+      kept2.set(h, b)
+      Ok(h)
+    },
+    gb2,
+    Map::new(),
+    16,
+  ) {
+    Ok(station_replica::MemDecideOutcome::Merge(mrec2, None)) => {
+      wps_assert(mrec2.size < 512 * 1024, "compacted PROJECTS.jsonl must be under 512 KiB")
+      match kept2.get(mrec2.hash) {
+        Some(kb) => {
+          let ks = kb.to_string()
+          wps_assert(ks == "{\"name\":\"DupProj\",\"note\":\"peer-3999\",\"noteAt\":8999,\"updatedAt\":8999}\n", "exact compacted PROJECTS.jsonl bytes: " + ks)
+        }
+        None => panic("expected compacted blob in kept2")
+      }
+    }
+    _ => panic("expected compacted Merge for >512 KiB PROJECTS.jsonl")
+  }
+
+  // Skill 3-way binary conflict produces `skills/.../SKILL.conflict-*.md` which passes `is_valid_memory_path`
+  // (while root `MEMORY.conflict-*.md` is skipped 1:1 with Node `memory.ts:470-486` without failing merge).
+  let bin_base = "\u{0000}base".to_bytes()
+  let bin_mine = "\u{0000}mine".to_bytes()
+  let bin_theirs = "\u{0000}theirs".to_bytes()
+  let h_bb = crypto::sha256_hex(bin_base)
+  let h_bm = crypto::sha256_hex(bin_mine)
+  let h_bt = crypto::sha256_hex(bin_theirs)
+  let sb_c : Map[String, Bytes] = Map::new()
+  sb_c.set(h_bb, bin_base)
+  sb_c.set(h_bm, bin_mine)
+  let gb_c : Map[String, Bytes] = Map::new()
+  gb_c.set(h_bt, bin_theirs)
+  let rec_cm = station_replica::MemDecideRec::{ hash: h_bm, at: 100L, by: "st-a", prev: [h_bb], size: 5, mode: 420, origin: false }
+  let rec_ct = station_replica::MemDecideRec::{ hash: h_bt, at: 101L, by: "st-b", prev: [h_bb], size: 7, mode: 420, origin: false }
+  let kept_c : Map[String, Bytes] = Map::new()
+  match station_replica::decide_records_pure(
+    "skills/my-skill/SKILL.md",
+    Some(rec_cm),
+    rec_ct,
+    fn(h : String) -> Option[Bytes] { sb_c.get(h) },
+    fn(b : Bytes) -> Result[String, String] {
+      let h = crypto::sha256_hex(b)
+      kept_c.set(h, b)
+      Ok(h)
+    },
+    gb_c,
+    Map::new(),
+    16,
+  ) {
+    Ok(station_replica::MemDecideOutcome::Merge(_, Some((cpath, _)))) => {
+      wps_assert(cpath.starts_with("skills/my-skill/SKILL.conflict-") && cpath.ends_with(".md"), "expected skill conflict path, got: " + cpath)
+      wps_assert(is_valid_memory_path(cpath), "skill conflict copy must be accepted by is_valid_memory_path: " + cpath)
+    }
+    _ => panic("expected Merge with skills/my-skill/SKILL.conflict-*.md beside path")
+  }
+
+  // `ps_build_letter_sse_payload` emits `{ id, letters: [view] }` aligned 1:1 with `entries.pion:309-338`
+  let att_j = [base_codec::json_obj([("name", base_codec::json_str("doc.txt")), ("path", base_codec::json_str("/tmp/doc.txt")), ("size", base_codec::json_int(5))])]
+  let l_sse = ps_build_letter_sse_payload(42L, 7L, "1700000000.000001", "peer/s1", "hello", att_j, 1700000000001L, "FromChat", None)
+  let l_sse_s = base_codec::json_stringify(l_sse)
+  wps_assert(l_sse_s.contains("\"id\":42") && l_sse_s.contains("\"letters\":[{"), "letters SSE payload has {id, letters:[...]}: " + l_sse_s)
+  wps_assert(l_sse_s.contains("\"thread\":42") && l_sse_s.contains("\"kind\":\"message\"") && l_sse_s.contains("\"target\":null"), "letters SSE view has thread/kind/target: " + l_sse_s)
+  wps_assert(l_sse_s.contains("\"attachments\":[{\"name\":\"doc.txt\"") && l_sse_s.contains("\"quotes\":[]") && l_sse_s.contains("\"declared\":null"), "letters SSE view has attachments/quotes/declared: " + l_sse_s)
+
+  // R8 Codex R7-1: `staged_file_name` matches Node `sha256(JSON.stringify([peer, from, id]))` byte-for-byte
+  let expected_staged = crypto::sha256_hex("[\"peer-a\",\"sess-1\",\"f-1\"]".to_bytes())
+  wps_assert(staged_file_name("peer-a", "sess-1", "f-1") == expected_staged, "staged_file_name matches Node JSON.stringify tuple hash")
+  let expected_esc = crypto::sha256_hex("[\"p\\\"1\",\"s\\\\2\",\"id-3\"]".to_bytes())
+  wps_assert(staged_file_name("p\"1", "s\\2", "id-3") == expected_esc, "staged_file_name JSON-escapes quotes and backslashes")
+
+  // R8 LIVE P1: `ps_format_chat_session_key` formats Node `chat:c-<10hex>`
+  wps_assert(ps_format_chat_session_key("0123456789") == "chat:c-0123456789", "session key format is chat:c-<10hex>")
+
+  // R8 LIVE P0: `ps_pick_profile_for_session_create` NEVER hardcodes "default", respects workspace/borrowed/withheld/disabled
+  match ps_pick_profile_for_session_create([], None, "claude", [], "ws-home", "ws-home", None, "/data", 1000L) {
+    Ok((pid, pinned, _)) => wps_assert(pid == "" && !pinned, "empty profiles config returns empty profile id (never default)")
+    Err(e) => panic("empty profiles config should succeed with empty profile: " + e)
+  }
+  let p_cfg_local = base_codec::json_obj([
+    ("id", base_codec::json_str("sh-prod-claude")),
+    ("runtime", base_codec::json_str("claude")),
+    ("enabled", base_codec::json_bool(true)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("withheld", base_codec::json_arr([base_codec::json_str("ws-other")])),
+  ])
+  let p_cfg_borrowed = base_codec::json_obj([
+    ("id", base_codec::json_str("sh-borrowed-claude")),
+    ("runtime", base_codec::json_str("claude")),
+    ("enabled", base_codec::json_bool(true)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    (
+      "share",
+      base_codec::json_obj([
+        ("borrowed", base_codec::json_bool(true)),
+        ("workspaces", base_codec::json_arr([base_codec::json_str("ws-other")])),
+      ]),
+    ),
+  ])
+  match ps_pick_profile_for_session_create([p_cfg_local, p_cfg_borrowed], None, "claude", [], "ws-home", "ws-home", None, "/data", 1000L) {
+    Ok((pid, pinned, _)) => wps_assert(pid == "sh-prod-claude" && !pinned, "picks local profile in home ws, got: " + pid)
+    Err(e) => panic("expected sh-prod-claude in ws-home: " + e)
+  }
+  match ps_pick_profile_for_session_create([p_cfg_local, p_cfg_borrowed], None, "claude", [], "ws-other", "ws-home", None, "/data", 1000L) {
+    Ok((pid, pinned, _)) => wps_assert(pid == "sh-borrowed-claude" && !pinned, "picks borrowed profile in ws-other (skipping withheld), got: " + pid)
+    Err(e) => panic("expected sh-borrowed-claude in ws-other: " + e)
+  }
+  match ps_pick_profile_for_session_create([p_cfg_local], None, "claude", ["claude"], "ws-home", "ws-home", None, "/data", 1000L) {
+    Err(e) => wps_assert(e.contains("disabled"), "disabled runtime rejected: " + e)
+    Ok(_) => panic("disabled runtime must be rejected")
+  }
+  match ps_pick_profile_for_session_create([p_cfg_local], Some("sh-prod-claude"), "claude", [], "ws-home", "ws-home", None, "/data", 1000L) {
+    Ok((pid, pinned, _)) => wps_assert(pid == "sh-prod-claude" && pinned, "explicit profile is pinned")
+    Err(e) => panic("explicit valid profile failed: " + e)
+  }
+
+  // R9 #1: `config.json` `models: []` + `profile_status.check_json = {"models":["gemini-4-neon"]}`
+  // MUST succeed for `session.create(runtime="agy", model="gemini-4-neon")` (1:1 with Node `config.ts:139-147`)
+  let p_cfg_agy = base_codec::json_obj([
+    ("id", base_codec::json_str("sh-agy-1")),
+    ("runtime", base_codec::json_str("agy")),
+    ("enabled", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  match ps_pick_profile_for_session_create([p_cfg_agy], None, "agy", [], "ws-home", "ws-home", Some("gemini-4-neon"), "/data", 1000L) {
+    Err(e) => wps_assert(e.contains("gemini-4-neon"), "without profile_status models, strict pick fails: " + e)
+    Ok(_) => panic("expected strict failure when neither config nor profile_status lists gemini-4-neon")
+  }
+  let agy_status_models : Map[String, Array[String]] = Map::new()
+  agy_status_models.set("sh-agy-1", ps_extract_check_json_models("{\"state\":\"ok\",\"models\":[\"gemini-4-neon\",\"claude-sonnet-4-5\"]}"))
+  match ps_pick_profile_for_session_create(
+    [p_cfg_agy],
+    None,
+    "agy",
+    [],
+    "ws-home",
+    "ws-home",
+    Some("gemini-4-neon"),
+    "/data",
+    1000L,
+    status_models=agy_status_models,
+  ) {
+    Ok((pid, pinned, eff_m)) => {
+      wps_assert(pid == "sh-agy-1" && !pinned && eff_m == Some("gemini-4-neon"), "merged profile_status models picks sh-agy-1")
+    }
+    Err(e) => panic("expected sh-agy-1 via profile_status check_json.models: " + e)
+  }
+  let merged_dedup = ps_merge_profile_models(["gemini-4-neon"], ["GEMINI-4-NEON", "gemini-4-pro"])
+  wps_assert(merged_dedup.length() == 2 && merged_dedup[0] == "gemini-4-neon" && merged_dedup[1] == "gemini-4-pro", "merges and deduplicates by model key")
+
+  // R9 #2: `ps_parse_opened_meta` handles `led`, `for: "me"|"person"`, `from.title`, and `opener`
+  let (ot1, l1) = ps_parse_opened_meta(base_codec::json_obj([("for", base_codec::json_str("me")), ("opener", base_codec::json_obj([("title", base_codec::json_str("Arch Chat"))]))]))
+  wps_assert(ot1 == Some("Arch Chat") && l1 == Some(true), "for=me sets led=true and opener.title")
+  let (ot2, l2) = ps_parse_opened_meta(base_codec::json_obj([("for", base_codec::json_str("person")), ("from", base_codec::json_obj([("title", base_codec::json_str("User Chat"))]))]))
+  wps_assert(ot2 == Some("User Chat") && l2 == Some(false), "for=person sets led=false and from.title")
+  let (ot3, l3) = ps_parse_opened_meta(base_codec::json_obj([("led", base_codec::json_bool(true)), ("for", base_codec::json_str("person"))]))
+  wps_assert(ot3.is_none() && l3 == Some(true), "explicit led takes precedence over for")
+}

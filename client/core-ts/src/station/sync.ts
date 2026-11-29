@@ -32,7 +32,7 @@ import { digest } from "../digest.ts";
 import { logged } from "../log-lines.ts";
 import { type Channel, Channels } from "../channels/channels.ts";
 import { ENTRIES, LETTERS, PAGE, TRANSCRIPT, TRANSCRIPT_PAGE, entriesOf, heldIn, lettersOf, transcriptOf } from "./channel-kinds.ts";
-import { type HistoryRead, type Link, Links, type LiveView, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, filePeekKey, linkPreviewKey, logKey, messagePeekKey } from "./link.ts";
+import { type HistoryRead, type Link, Links, type LiveView, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
 import { concat, readAll, replyHeader, type StationWire } from "./wire.ts";
 import { SseParser } from "../sse.ts";
 import * as logins from "./machine-logins.ts";
@@ -777,6 +777,7 @@ export class StationsSync {
       else if (topic.topic === "drive" && this.#core.store.inUse(topic)) this.driveShown(address, String(topic.root), String(topic.path));
       else if (topic.topic === "profilePace" && this.#core.store.inUse(topic)) this.paceShown(address);
       else if (topic.topic === "presets" && this.#core.store.inUse(topic)) this.presetsShown(address);
+      else if (topic.topic === "stationWorkload" && this.#core.store.inUse(topic)) this.workloadShown(topic);
       else if (topic.topic === "jobLog" && this.#core.store.inUse(topic) && typeof topic.job === "string" && typeof topic.lines === "number") {
         this.readLog(address, topic.job, topic.lines);
       }
@@ -786,6 +787,7 @@ export class StationsSync {
   /// Monotonic per-station sequence numbers for `screens` and `terminals` so an older in-flight GET cannot overwrite a newer SSE or GET.
   readonly #screensSeq = new Map<string, number>();
   readonly #terminalsSeq = new Map<string, number>();
+  readonly #workloadSeq = new Map<string, number>();
   /// Monotonic per-station confirmation sequence numbers: advanced ONLY on station-confirmed replies (200/404/SSE) or `clearProtectedMemory`,
   /// never by local optimistic `#screensWithout`, so `screenGone` can block stale 200s without swallowing an in-flight 401/403.
   readonly #screensConfirmSeq = new Map<string, number>();
@@ -1129,6 +1131,61 @@ export class StationsSync {
       link.errors.delete(key);
       if (equal(link.memory.get(key), held)) return;
       link.memory.set(key, held);
+      this.onChange(address, "log", key);
+    });
+  }
+
+  /// Windowed concurrency and whole-machine CPU & memory (`GET /usage/workload`, the `stationWorkload` topic), read as
+  /// the Usage page shows a window and as the station tells `workload` (`changed`). A station from before (404) is kept
+  /// as `{ unsupported: true }` so the workspace view degrades without error.
+  workloadShown(topic: Topic): void {
+    this.#enqueue(topic.station as string, `workload ${topicKey(topic)}`, Priority.shown, this.#workload(topic));
+  }
+
+  #workloadsShown(address: string): void {
+    for (const t of this.#core.store.liveTopics()) {
+      if (t.topic === "stationWorkload" && t.station === address && this.#core.store.inUse(t)) this.workloadShown(t);
+    }
+  }
+
+  #workload(topic: Topic): Effect.Effect<void, CoreError> {
+    const address = topic.station as string;
+    const key = topicKey(topic);
+    const from = typeof topic.from === "number" ? topic.from : 0;
+    const to = typeof topic.to === "number" ? topic.to : 0;
+    const stepMs = typeof topic.stepMs === "number" ? topic.stepMs : 0;
+    const memKey = workloadKey(from, to, stepMs);
+    return Effect.gen({ self: this }, function* () {
+      const link = this.#links.get(address);
+      if (!link || !this.reachable(address)) return;
+      const ws = ofAddress(address);
+      const authGen = this.#core.store.authGen.workspaceAuthGen(ws);
+      const seq = this.#nextSeq(this.#workloadSeq, `${address}\n${memKey}`);
+      const asOf = Math.min(to, Math.max(from, this.#core.host.nowMs()));
+      const path = `/usage/workload?from=${from}&to=${to}&stepMs=${stepMs}&asOf=${asOf}`;
+      const answer = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, { quiet: true }));
+      if (this.#links.get(address) !== link) return;
+      if (this.#core.store.authGen.workspaceAuthGen(ws) !== authGen) return;
+      if ((this.#workloadSeq.get(`${address}\n${memKey}`) ?? 0) !== seq) return;
+      if (answer._tag === "Failure") {
+        if (answer.failure.status === 404) {
+          const fallback = { unsupported: true };
+          link.errors.delete(key);
+          if (!equal(link.memory.get(memKey), fallback)) {
+            link.memory.set(memKey, fallback);
+            this.onChange(address, "log", key);
+          }
+          return;
+        }
+        if (answer.failure.status !== undefined && !link.memory.has(memKey)) {
+          link.errors.set(key, answer.failure);
+          this.onChange(address, "errors", key);
+        }
+        return;
+      }
+      link.errors.delete(key);
+      if (equal(link.memory.get(memKey), answer.success)) return;
+      link.memory.set(memKey, answer.success);
       this.onChange(address, "log", key);
     });
   }
@@ -2315,6 +2372,9 @@ export class StationsSync {
     if (RETOLD.has(name)) {
       this.#retold.told(address, name, data, effectiveReadGen);
       this.#held(address, name, data, true, effectiveReadGen);
+      if (!again && (name === "job" || name === "job-removed" || name === "session" || name === "session-removed")) {
+        this.#workloadsShown(address);
+      }
       return;
     }
     switch (name) {
@@ -2455,6 +2515,10 @@ export class StationsSync {
       // What moves to another station changed (an item moved, went on, stopped, how far one is): read again where shown.
       case "move":
         this.#movesShown(address);
+        return;
+      // Windowed concurrency or whole-machine 15m sample changed: read again where shown.
+      case "workload":
+        this.#workloadsShown(address);
         return;
       // The presets, or the folders offered for one, changed (one made on another device, the machine's repositories
       // found after they were asked for): read again where shown or held.

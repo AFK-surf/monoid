@@ -355,7 +355,9 @@ test "a desktop's: the bar's way back under the pointer uses dark media hover in
     let t = player_tester(false, "a.mp4", [], [], [], dark~)
     t.host_says_finger(Some(false))
     t.draw()
-    let (x, y) = t.find("影片").unwrap()
+    assert_true(t.find("影片") is None, msg="dark=\{dark}: viewer_bar_node back button is icon-only")
+    let (bx, by, bw, bh) = t.get(Button, label="影片").rect
+    let (x, y) = (bx + bw / 2.0, by + bh / 2.0)
     let under = fn(colour : Int64) {
       t.drawn_rects().iter().any(fn(r) { r.4 == colour && r.0 <= x && x <= r.0 + r.2 && r.1 <= y && y <= r.1 + r.3 })
     }

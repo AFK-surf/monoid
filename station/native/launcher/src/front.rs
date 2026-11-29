@@ -45,11 +45,11 @@ const ENGINE_MB: &str = "mb";
 const ENGINE_PION: &str = "pion";
 /// Unified default Pion rollout table by installed `<app>/CHANNEL` and canonical target.
 /// Must stay 1:1 with `PION_DEFAULT_TARGETS_BY_CHANNEL` in `station/src/read/reader-select.ts`.
-/// Stage 9B-unix-beta enables `darwin-arm64` and `linux-x64` on `beta`, while keeping `stable`,
-/// `linux-arm64`, `win32-x64`, and missing/unknown `CHANNEL` on `"mb"`.
+/// Every target defaults to Pion on both `beta` and `stable`; missing/unknown `CHANNEL` (dev checkouts)
+/// and unknown targets stay on `"mb"`.
 const PION_DEFAULT_TARGETS_BY_CHANNEL: &[(&str, &[&str])] = &[
-    ("beta", &["darwin-arm64", "linux-x64"]),
-    ("stable", &[]),
+    ("beta", &["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"]),
+    ("stable", &["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"]),
 ];
 /// Persisted default-only Pion crash circuit breaker file under `<data>/run/`.
 const DEMOTED_FILE: &str = "front-pion-demoted.json";
@@ -61,6 +61,11 @@ const DEFAULT_BREAKER_WINDOW_MS: u64 = 5 * 60 * 1000;
 /// Monotonic sequence number for unique atomic temp filenames.
 static DEMOTED_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// How long `--version` capability probing of `stillfail-pion` may take.
+/// macOS verifies a freshly replaced binary on its first run, which right after an update on a loaded
+/// machine can take longer than 3 s. Tests keep 3 s so their `sleep 5` stand-ins still time out.
+#[cfg(not(test))]
+const PROBE_VERSION_WITHIN: Duration = Duration::from_secs(10);
+#[cfg(test)]
 const PROBE_VERSION_WITHIN: Duration = Duration::from_secs(3);
 /// Cooldown after a `--version` probe timeout for the same binary stamp (matches TS 30s cooldown).
 const PROBE_TIMEOUT_COOLDOWN: Duration = Duration::from_secs(30);
@@ -809,6 +814,8 @@ impl Front {
             log::warn(&format!("the front (pid {}) was started by another launcher identity: ending it so macOS can match its local network permission", self.pid));
         } else if self.streams < STREAMS {
             log::warn(&format!("the front (pid {}) hands streams as {} and this release as {STREAMS}: ending it for the release's", self.pid, self.streams));
+        } else if front_runs_without_arena_cap(self.pid) {
+            log::warn(&format!("the front (pid {}) was started without MALLOC_ARENA_MAX: ending it once so the next keeps its memory down", self.pid));
         } else {
             return match self.decide_transition_with(
                 app,
@@ -881,6 +888,57 @@ const ENDS_WITHIN: Duration = Duration::from_secs(1);
 /// How long a front left from before is waited for to be gone once killed.
 const ORPHAN_GONE_WITHIN: Duration = Duration::from_secs(2);
 
+/// Whether a running front on Linux was started before fronts got `MALLOC_ARENA_MAX`: its glibc arenas (one per tokio
+/// thread) hold 200-350 MiB on 8-16 core machines, so it is replaced once (its devices reconnect) rather than kept until
+/// the machine restarts. Only a process running a front's program (`stillfail-pion` or `stillfail-reader`, by
+/// `/proc/<pid>/exe`) counts, and its environment is read from `/proc/<pid>/environ`; one that cannot be read is kept.
+fn front_runs_without_arena_cap(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let runs_front = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .is_some_and(|name| is_front_program_name(&name));
+        if !runs_front {
+            return false;
+        }
+        match std::fs::read(format!("/proc/{pid}/environ")) {
+            Ok(env) => !env_has_arena_cap(&env),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Whether `/proc/<pid>/exe`'s last part names a front's program. A front kept across updates runs a binary since
+/// replaced (`app` moved to `app.old`, then deleted), which Linux shows as `<name> (deleted)`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_front_program_name(name: &str) -> bool {
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    name == "stillfail-pion" || name == "stillfail-reader"
+}
+
+/// Whether a NUL-separated environment sets `MALLOC_ARENA_MAX` to a value (empty counts as unset, as in
+/// `front_malloc_arena_max`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn env_has_arena_cap(env: &[u8]) -> bool {
+    const KEY: &[u8] = b"MALLOC_ARENA_MAX=";
+    env.split(|b| *b == 0).any(|kv| kv.len() > KEY.len() && kv.starts_with(KEY))
+}
+
+/// Default glibc arena cap for the Linux mesh front when `MALLOC_ARENA_MAX` is unset or empty.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn front_malloc_arena_max(existing: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    match existing {
+        Some(v) if !v.is_empty() => None,
+        _ => Some("2"),
+    }
+}
+
 fn spawn_front(
     program: &Path,
     engine: &str,
@@ -907,6 +965,13 @@ fn spawn_front(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .process_group(0);
+    // On Linux glibc, default MALLOC_ARENA_MAX (8 * cores) gives every tokio worker thread its own 64 MiB arena;
+    // transient 256 KiB stream buffers fragment and pin 12-24 MiB per arena (212-354 MiB RSS on 8-16 core hosts vs
+    // 26-45 MiB on macOS). Cap to 2 arenas unless the caller explicitly overrides MALLOC_ARENA_MAX.
+    #[cfg(target_os = "linux")]
+    if let Some(arenas) = front_malloc_arena_max(std::env::var_os("MALLOC_ARENA_MAX").as_deref()) {
+        command.env("MALLOC_ARENA_MAX", arenas);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -2172,6 +2237,7 @@ mod engine_tests {
     use std::time::{Duration, Instant};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    /// Serializes engine tests that exercise process-global probe caches and timeout backoff state.
     static EXEC_LOCK: Mutex<()> = Mutex::new(());
 
     fn select_requested_engine(
@@ -2206,14 +2272,7 @@ mod engine_tests {
     }
 
     fn write_script(path: &Path, body: &str, executable: bool) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        let tmp = path.with_extension(format!("tmp-{}", SEQ.fetch_add(1, Ordering::Relaxed)));
-        std::fs::write(&tmp, body).unwrap();
-        let mode = if executable { 0o755 } else { 0o644 };
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)).unwrap();
-        std::fs::rename(&tmp, path).unwrap();
+        crate::tests::write_test_executable(path, body, executable);
     }
 
     fn os(s: &str) -> Option<&OsStr> {
@@ -2849,11 +2908,12 @@ mod engine_tests {
 
     #[test]
     fn default_policy_table_and_wildcard_precedence_matrix() {
-        // Stage 9B-unix-beta: beta enables darwin-arm64 and linux-x64; stable, linux-arm64, win32-x64, and missing/unknown stay mb.
+        // Every target defaults to Pion on beta and stable; missing/unknown CHANNEL and unknown targets stay mb.
         let targets = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
+        assert_eq!(default_engine_for(Some("stable"), Some("freebsd-x64"), PION_DEFAULT_TARGETS_BY_CHANNEL), ENGINE_MB);
         for target in targets {
             for ch in [Some("beta"), Some("stable"), Some("nightly"), None] {
-                let expected = if ch == Some("beta") && (target == "darwin-arm64" || target == "linux-x64") {
+                let expected = if ch == Some("beta") || ch == Some("stable") {
                     ENGINE_PION
                 } else {
                     ENGINE_MB
@@ -3689,5 +3749,62 @@ mod engine_tests {
         clear_probe_timeout_backoff(Some(&data), &slow_pion_9c2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_front_started_without_the_arena_cap_is_replaced_once() {
+        let dir = temp_dir("arena-cap");
+        // A stand-in for the front's program: `sleep` under the front's name, so `/proc/<pid>/exe` names it.
+        // Copied by `/bin/cp` (a child process) rather than `std::fs::copy` so this test binary never holds a writable
+        // fd to `front_bin` across concurrent tests' `fork()` calls (which otherwise fails `execve` with `ETXTBSY`).
+        let front_bin = dir.join("stillfail-pion");
+        let status = Command::new("/bin/cp")
+            .arg("/bin/sleep")
+            .arg(&front_bin)
+            .status()
+            .expect("cp sleep");
+        assert!(status.success(), "cp sleep failed: {status}");
+        let running = |child: &std::process::Child| {
+            // The child has exec'd once its exe is the stand-in (before that, it is still this test's fork).
+            let exe = format!("/proc/{}/exe", child.id());
+            while std::fs::read_link(&exe).map(|p| p != front_bin).unwrap_or(true) {
+                std::thread::yield_now();
+            }
+        };
+        let mut capped = Command::new(&front_bin).arg("30").env("MALLOC_ARENA_MAX", "2").spawn().expect("spawn capped");
+        let mut uncapped = Command::new(&front_bin).arg("30").env_remove("MALLOC_ARENA_MAX").spawn().expect("spawn uncapped");
+        let mut other = Command::new("/bin/sleep").arg("30").env_remove("MALLOC_ARENA_MAX").spawn().expect("spawn other");
+        running(&capped);
+        running(&uncapped);
+        assert!(!super::front_runs_without_arena_cap(capped.id() as i32), "a capped front is kept");
+        assert!(super::front_runs_without_arena_cap(uncapped.id() as i32), "an uncapped front is replaced");
+        assert!(!super::front_runs_without_arena_cap(other.id() as i32), "a process that is not a front is never touched");
+        assert!(!super::front_runs_without_arena_cap(i32::MAX), "a pid that cannot be read is kept");
+        for c in [&mut capped, &mut uncapped, &mut other] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_front_program_is_known_by_its_name_also_once_its_binary_was_replaced() {
+        assert!(super::is_front_program_name("stillfail-pion"));
+        assert!(super::is_front_program_name("stillfail-reader"));
+        assert!(super::is_front_program_name("stillfail-pion (deleted)"));
+        assert!(super::is_front_program_name("stillfail-reader (deleted)"));
+        assert!(!super::is_front_program_name("sleep"));
+        assert!(!super::is_front_program_name("stillfail-pion-old"));
+        assert!(super::env_has_arena_cap(b"A=1\0MALLOC_ARENA_MAX=2\0"));
+        assert!(!super::env_has_arena_cap(b"A=1\0MALLOC_ARENA_MAX=\0"));
+        assert!(!super::env_has_arena_cap(b"A=1\0B=2\0"));
+    }
+
+    #[test]
+    fn front_malloc_arena_max_defaults_to_two_and_respects_override() {
+        assert_eq!(super::front_malloc_arena_max(None), Some("2"));
+        assert_eq!(super::front_malloc_arena_max(Some(std::ffi::OsStr::new(""))), Some("2"));
+        assert_eq!(super::front_malloc_arena_max(Some(std::ffi::OsStr::new("4"))), None);
     }
 }

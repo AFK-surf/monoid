@@ -28,6 +28,9 @@ pub fn dispatch_domain_route(
     if m == "GET" && n == 2 && segs[1] == "pace" {
       return Some(call_with_json(host, "accounts.profiles.pace", r, []))
     }
+    if m == "PUT" && n == 2 && segs[1] == "priorities" {
+      return Some(call_with_json(host, "accounts.profiles.priorities", r, []))
+    }
     if n == 2 {
       let id = segment_decode(segs[1])
       if m == "PUT" {

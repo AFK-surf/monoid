@@ -1281,7 +1281,7 @@ fn should_run_whole_daemon(argv : Array[String]) -> Bool {
   }
 }
 
-fn main(_world : World) -> Unit {
+fn main(world : World) -> Unit {
   let argv = host_shim::args()
   if argv.length() == 2 && argv[1] == "--version" {
     let _ = host_shim::write_stdout_line(version_line())
@@ -1296,6 +1296,13 @@ fn main(_world : World) -> Unit {
   }
   if argv.length() == 3 && argv[1] == "--smoke-runner" {
     let rc = run_smoke_runner(argv[2])
+    if rc != 0 {
+      host_shim::exit_process(rc)
+    }
+    return
+  }
+  if argv.length() == 2 && argv[1] == "--smoke-pool" {
+    let rc = run_smoke_pool(world)
     if rc != 0 {
       host_shim::exit_process(rc)
     }
@@ -1357,6 +1364,18 @@ fn main(_world : World) -> Unit {
     }
     return
   }
+  if argv.length() == 2 && argv[1] == "--smoke-w17h-share-lend" {
+    match smoke_w17h_share_lend() {
+      Ok(line) => {
+        let _ = host_shim::write_stdout_line(line)
+      }
+      Err(e) => {
+        let _ = host_shim::write_stderr_line("smoke-w17h-share-lend: " + e)
+        host_shim::exit_process(1)
+      }
+    }
+    return
+  }
   if argv.length() >= 2 && argv[1] == "--internal-replica-restore" {
     let rc = run_internal_replica_restore(argv)
     if rc != 0 {
@@ -1386,9 +1405,9 @@ fn main(_world : World) -> Unit {
         // Wave 17C-1: live `stillfail-runner` spawning & turn execution are wired in Pion
         // `whole_daemon`; external connects & cross-station `connect.event` run natively on Pion.
         let rc = if should_run_whole_daemon(argv) {
-          run_whole_daemon(argv)
+          run_whole_daemon(argv, world)
         } else {
-          run_rig_daemon(argv)
+          run_rig_daemon(argv, world)
         }
         if rc != 0 {
           host_shim::exit_process(rc)

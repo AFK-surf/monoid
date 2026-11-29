@@ -3,7 +3,7 @@
 // build makes again is removed from its own directory, and the rest of its workspace and the transcripts its runtime
 // keeps in station storage are packed (archive.ts); they are restored before its runtime starts again, or when it is
 // shown again. The hub calls it (ColdStorage) from the session's queue, so no turn starts halfway through.
-import { access, readdir, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, readdir, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -124,6 +124,18 @@ export function legacyClaudeTmp(workspace: string): string | null {
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/// Where subagent transcript `file` of Claude runtime session `id` (in project directory `parent`) went on, carried to
+/// the runtime session `current` the session goes on with (afresh.ts `carrySubagents`): the same name in its
+/// `subagents/`. Null for any other file. `packLeft` lets the left copy go when it is the start of that one.
+export function carriedOn(parent: string, id: string, current: string | null, file: string): string | null {
+  if (current === null || current === id || dirname(file) !== join(parent, id, "subagents")) return null;
+  return join(parent, current, "subagents", basename(file));
+}
+/// Packed left subagent transcripts restored aside to be checked against where they went on, at most, a `packLeft`.
+export const LEFT_UNPACK_CHECKED_PER_CALL = 4;
+const NOT_CARRIED_MOST = 4096;
+const isFile = (path: string) => lstat(path).then((s) => s.isFile(), () => false);
+
 /// Whether `path`, one of a session's transcript files, is of runtime session `id` (its own file, or a subagent's in
 /// its directory): Claude's `<id>.jsonl` and `<id>/subagents/`, Codex's `rollout-…-<id>.jsonl`.
 const ofRuntimeSession = (path: string, id: string): boolean => path.includes(id);
@@ -133,6 +145,9 @@ export class ColdRooms implements ColdStorage {
   private readonly hub: () => Hub;
   private readonly measure: typeof measureRoom;
   private readonly maxPackWorkspaceBytes: number;
+  /// Packed left subagent transcripts found not to be the start of where they went on (`packLeft`), by both paths: not
+  /// restored to be checked against it again while the station runs.
+  private readonly notCarried = new Set<string>();
   private readonly readers: (() => ReaderSelectConfig) | undefined;
   private readonly packed: PackedProgram | undefined;
   private readonly packing = new Map<string, Set<AbortController>>();
@@ -583,7 +598,9 @@ export class ColdRooms implements ColdStorage {
   /// Packs the transcripts of runtime session `id`, one session `key` went on from (afresh.ts) and is not archived: its
   /// own file and its subagents', each in segments as archiving packs them, once none of them was written for
   /// `LEFT_PACK_AFTER_MS` and no other session in use goes on with it. A session going on on one account after another
-  /// left one such for each, hundreds of MB apiece, none of them written again. Returns the bytes let go.
+  /// left one such for each, hundreds of MB apiece, none of them written again. A subagent's carried on to the runtime
+  /// session it goes on with, and still the start of the copy there, is let go instead (`carriedOn`, also once packed).
+  /// Returns the bytes let go.
   async packLeft(key: string, id: string, now: number): Promise<number> {
     const hub = this.hub();
     const row = hub.store.getSession(key);
@@ -603,22 +620,49 @@ export class ColdRooms implements ColdStorage {
     if (parent === null || !within(parent, root)) return 0;
     const found = [join(parent, basename(path))];
     if (runtime === "claude") await archive.jsonlFilesSoon(join(parent, basename(path, ".jsonl")), found);
+    const current = row.runtimeSessionId;
     // (those packed already left out: a round cut short goes on with the rest)
     const files: string[] = [];
     const sizes: number[] = [];
+    const packedCarried: string[] = [];
     for (const file of found) {
       const st = await stat(file).catch(() => null);
-      if (st === null) continue;
+      if (st === null) {
+        // (packed before a copy went on was let go instead, `carriedOn`: a few a call, each one checked once)
+        const whole = carriedOn(parent, id, current, file);
+        if (whole !== null && !this.notCarried.has(`${file}\0${whole}`) && (await isFile(whole)) && (await there(archive.packed(file)))) packedCarried.push(file);
+        continue;
+      }
       // (one written since: the whole of it waits for a later round)
       if (now - st.mtimeMs < LEFT_PACK_AFTER_MS) return 0;
       files.push(file);
       sizes.push(st.size);
     }
+    // Deleting, not packing: also while no archived session still names it, and while the session goes on with the same
+    // runtime session it was found carried to.
+    const droppable = () => left() && !hub.store.transcriptReferenced(source.runtime, id, key) && hub.store.getSession(key)?.runtimeSessionId === current;
     let freed = 0;
     for (const [i, file] of files.entries()) {
+      const whole = carriedOn(parent, id, current, file);
+      if (whole !== null && (await isFile(whole))) {
+        const { dropped } = await archive.dropIfStartOf(file, whole, droppable, { program: this.packed });
+        if (dropped > 0) {
+          freed += dropped;
+          continue;
+        }
+      }
       await archive.packFileIf(file, left, { program: this.packed });
       if (await there(file)) continue;
       freed += sizes[i]! - (await stat(archive.packed(file)).then((s) => s.size, () => sizes[i]!));
+    }
+    for (const file of packedCarried.slice(0, LEFT_UNPACK_CHECKED_PER_CALL)) {
+      const whole = carriedOn(parent, id, current, file)!;
+      const { dropped, differs } = await archive.dropIfStartOf(file, whole, droppable, { program: this.packed });
+      freed += dropped;
+      if (differs) {
+        this.notCarried.add(`${file}\0${whole}`);
+        if (this.notCarried.size > NOT_CARRIED_MOST) this.notCarried.delete(this.notCarried.values().next().value!);
+      }
     }
     return Math.max(0, freed);
   }

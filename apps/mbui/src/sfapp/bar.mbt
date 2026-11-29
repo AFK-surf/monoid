@@ -462,14 +462,29 @@ fn bar_flex_v0(peak : Double) -> Double {
 }
 
 ///|
-/// Current `(x, v)` of a possibly-delayed flex impulse `Way`, zeroing `v` before `fire_at` so interrupting before
-/// a delayed impulse fires never inherits its queued `v0` as a phantom impulse.
+/// Smooth onset ramp duration (ms) for delayed `_UIFlexInteraction` impulses (`flex_launch` / `flex_brake`):
+/// eliminates the C0 velocity kink at `fire_at` (which snapped the lens edge on 60/120fps frames) while reaching
+/// `1.0` before `liquid_flex_spring`'s peak (~101.6ms), keeping peak jelly amplitude (`sx`/`sy`) identical.
+let bar_flex_onset_ms : Double = 60.0
+
+///|
+/// Current `(x, v)` of a possibly-delayed flex impulse `Way`, applying a C1 smooth onset envelope across
+/// `[fire_at, fire_at + bar_flex_onset_ms]` (with exact product-rule velocity) and zeroing before `fire_at` so
+/// interrupting before a delayed impulse fires never inherits its queued `v0` as a phantom impulse.
 fn bar_flex_state_at(w : @motion.Way, fire_at : Double, at : Double) -> (Double, Double) {
-  let (x, v) = w.at(at)
-  if at < fire_at {
-    (x, 0.0)
+  if fire_at < 0.0 || at < fire_at {
+    (0.0, 0.0)
   } else {
-    (x, v)
+    let (x, v) = w.at(at)
+    let tau = at - fire_at
+    if tau >= bar_flex_onset_ms {
+      (x, v)
+    } else {
+      let u = tau / bar_flex_onset_ms
+      let env = u * u * (3.0 - 2.0 * u)
+      let denv_ds = 6.0 * u * (1.0 - u) * (1000.0 / bar_flex_onset_ms)
+      (env * x, denv_ds * x + env * v)
+    }
   }
 }
 
@@ -589,9 +604,11 @@ fn BarModel::held_at(self : BarModel, t : Double) -> Double {
 /// (`u > 0`: horizontal stretch + vertical flatten; `u < 0`: horizontal narrow + vertical bulge).
 fn BarModel::flex_at(self : BarModel, t : Double) -> Double {
   let drag_u = bar_tanh(self.flex_drag.value_at(t) / 0.17) * 0.17
+  let launch_x = bar_flex_state_at(self.flex_launch, self.flex_launch_fire_at, t).0
+  let brake_x = bar_flex_state_at(self.flex_brake, self.flex_brake_fire_at, t).0
   dclamp(
-    self.flex_launch.value_at(t) +
-    self.flex_brake.value_at(t) +
+    launch_x +
+    brake_x +
     self.flex_decay.value_at(t) +
     drag_u +
     self.flex_wall.value_at(t),

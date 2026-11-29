@@ -3065,36 +3065,45 @@ fn Client::take(self : Client, msg : Json) -> Unit {
                     stale = true
                   }
                   let cur_auth = self.auth_gen_of(workspace=c_ws)
-                  match m.get("conn") {
-                    Some(Number(d, ..)) if d.to_int64() == self.conn_id => ()
-                    _ => stale = true
-                  }
-                  let mut wire_ag = c_auth_gen
-                  match m.get("authGen") {
-                    Some(Number(d, ..)) => {
-                      wire_ag = d.to_int()
-                      if cur_auth > 0 && wire_ag != cur_auth {
-                        stale = true
-                      }
+                  if is_shell_tapped_screen_progress(c_name, m, v) {
+                    if cur_auth > 0 && c_auth_gen != cur_auth {
+                      stale = true
                     }
-                    _ => stale = true
-                  }
-                  let is_vault = c_name.has_prefix("vault.") && c_name != "vault.lock"
-                  let mut wire_vg = c_vault_gen
-                  if is_vault {
-                    let cur_vault = self.vault_gen_of(c_ws, vault=c_vault)
-                    match m.get("vaultGen") {
+                    if self.is_call_masked(c_name, c_ws, c_vault, c_auth_gen, c_vault_gen) {
+                      stale = true
+                    }
+                  } else {
+                    match m.get("conn") {
+                      Some(Number(d, ..)) if d.to_int64() == self.conn_id => ()
+                      _ => stale = true
+                    }
+                    let mut wire_ag = c_auth_gen
+                    match m.get("authGen") {
                       Some(Number(d, ..)) => {
-                        wire_vg = d.to_int()
-                        if cur_vault > 0 && wire_vg != cur_vault {
+                        wire_ag = d.to_int()
+                        if cur_auth > 0 && wire_ag != cur_auth {
                           stale = true
                         }
                       }
                       _ => stale = true
                     }
-                  }
-                  if self.is_call_masked(c_name, c_ws, c_vault, wire_ag, wire_vg) {
-                    stale = true
+                    let is_vault = c_name.has_prefix("vault.") && c_name != "vault.lock"
+                    let mut wire_vg = c_vault_gen
+                    if is_vault {
+                      let cur_vault = self.vault_gen_of(c_ws, vault=c_vault)
+                      match m.get("vaultGen") {
+                        Some(Number(d, ..)) => {
+                          wire_vg = d.to_int()
+                          if cur_vault > 0 && wire_vg != cur_vault {
+                            stale = true
+                          }
+                        }
+                        _ => stale = true
+                      }
+                    }
+                    if self.is_call_masked(c_name, c_ws, c_vault, wire_ag, wire_vg) {
+                      stale = true
+                    }
                   }
                 }
                 _ => ()
@@ -3419,5 +3428,25 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
       Some(first) => self.kept.remove(first)
       None => ()
     }
+  }
+}
+
+///|
+/// Native `client/shell/src/screen_tap.rs` (`istream.tap`) forwards tapped remote-screen media/cursor
+/// frames directly to the app as `{"id": <call>, "value": {<kind>: ...}}` bypassing Core JS, so those
+/// envelopes omit wire `conn`/`authGen`. Accept them only for an active `screen.view` call whose own
+/// `(conn, authGen)` and mask state are still current.
+fn is_shell_tapped_screen_progress(name : String, m : Map[String, Json], v : Json) -> Bool {
+  if name != "screen.view" || m.length() != 2 || !m.contains("id") || !m.contains("value") {
+    return false
+  }
+  match v {
+    Object(vo) if vo.length() == 1 =>
+      vo.contains("config") ||
+      vo.contains("frame") ||
+      vo.contains("audioConfig") ||
+      vo.contains("audio") ||
+      vo.contains("cursor")
+    _ => false
   }
 }

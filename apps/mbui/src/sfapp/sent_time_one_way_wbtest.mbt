@@ -52,8 +52,18 @@ fn sent_time_frames(screen : (String, Double, Double, Int), script : String, tex
     let (cx, cy) = (wd.x + wd.w / 2.0, wd.y + 4.0)
     let mut ground = 0.0
     for d in drawn {
-      if (d.ground & 0xFFL) > 0L && d.w < 0.6 * w && d.h < 200.0 && d.x <= cx && d.x + d.w >= cx && d.y <= cy && d.y + d.h >= cy {
-        ground = @sf.dmax(ground, (d.ground & 0xFFL).to_double() / 255.0)
+      if d.w < 0.6 * w && d.h < 200.0 && d.x <= cx && d.x + d.w >= cx && d.y <= cy && d.y + d.h >= cy {
+        let g_alpha = if (d.ground & 0xFFL) > 0L {
+          (d.ground & 0xFFL).to_double() / 255.0
+        } else {
+          match d.glass {
+            Some(gl) => (gl.tint & 0xFFL).to_double() / 255.0
+            None => 0.0
+          }
+        }
+        if g_alpha > 0.0 {
+          ground = @sf.dmax(ground, g_alpha * d.alpha)
+        }
       }
     }
     out.push({

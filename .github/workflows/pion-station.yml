@@ -345,8 +345,11 @@ permissions:
 jobs:
   c-shims:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/node
@@ -460,12 +463,24 @@ jobs:
           "$zbin" cc -target x86_64-windows-gnu -std=c11 -O2 -Wall -Wextra -Werror -c \
             pion/station/packages/builders_replica/native/carry_fs.c -o "$RUNNER_TEMP/carry_fs_win.o"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::c-shims took ${ELAPSED}s (> 60s budget)"
+          fi
+
   pion-unit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
 
@@ -528,13 +543,26 @@ jobs:
           "$PIONC" test --json pion/station
           "$PIONC" test --json pion/base
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-unit took ${ELAPSED}s (> 60s budget)"
+          fi
+
   wait-shell:
     needs: [pion-unit]
     if: ${{ !cancelled() && needs.pion-unit.result == 'success' && needs.pion-unit.outputs.shell_missing == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
       - name: Wait for same-SHA pipeline shell-station:linux-x64
@@ -608,18 +636,29 @@ jobs:
           fi
           exit "$rc"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::wait-shell took ${ELAPSED}s (> 60s budget)"
+          fi
+
   build-linux:
     needs: [c-shims, pion-unit, wait-shell]
     if: ${{ !cancelled() && needs.c-shims.result == 'success' && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     outputs:
       has_reader: ${{ steps.reader.outputs.has_reader }}
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - uses: ./.github/actions/setup
 
@@ -702,7 +741,7 @@ jobs:
           # stillfail-pion (build.sh) links libstillfail_shell.a (shell-station:linux-x64).
           # When client/shell/** changed, the pipeline's Linux x64 shell job builds it with cargo-zigbuild.
           # Wait only for shell-station here; if reader:linux-x64 is still missing afterwards, build-linux-reader
-          # acquires it in its own 5-minute job so build-linux never times out waiting for stage-2 readers.
+          # acquires it in its own 3-minute job so build-linux never times out waiting for stage-2 readers.
           run="" shell_state="" natives_state=""
           if [ -n "$missing_shell" ]; then
             echo "shell-station:linux-x64 not published yet; waiting for same-SHA pipeline shell-station"
@@ -802,7 +841,7 @@ jobs:
           if [ -f "$inbox/$shell_asset" ]; then missing_shell=""; fi
           if [ -f "$inbox/$reader_asset" ]; then missing_reader=""; fi
           if [ -n "$missing_shell" ]; then
-            echo "::error::shell-station:linux-x64 ($shell_key) is not prebuilt and same-SHA pipeline natives did not provide it (run=${run:-none}, state=${shell_state:-${natives_state:-none}}; may have failed, been cancelled/superseded by a newer push, or timed out). Cold-building Rust shell-station does not fit in this 5m job."
+            echo "::error::shell-station:linux-x64 ($shell_key) is not prebuilt and same-SHA pipeline natives did not provide it (run=${run:-none}, state=${shell_state:-${natives_state:-none}}; may have failed, been cancelled/superseded by a newer push, or timed out). Cold-building Rust shell-station does not fit in this 3m job."
             exit 1
           fi
           has_reader=$([ -z "$missing_reader" ] && echo true || echo false)
@@ -883,13 +922,26 @@ jobs:
           path: ~/.cache/zig
           key: pion-station-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station/**') }}
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::build-linux took ${ELAPSED}s (> 60s budget)"
+          fi
+
   build-linux-reader:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: build-linux
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && needs.build-linux.outputs.has_reader != 'true' }}
     steps:
-      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
 
@@ -923,8 +975,8 @@ jobs:
             echo "reader:linux-x64 not published yet; waiting for same-SHA pipeline reader"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
-            # Leave >= 120 s in this fresh 5m job to fall back to a local -O0 reader build if pipeline did not run.
-            deadline=$(( JOB_END - 120 ))
+            # Leave >= 105 s in this fresh 3m job to fall back to a local -O0 reader build if pipeline did not run.
+            deadline=$(( JOB_END - 105 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ]; then
                 missing_reader="$(node scripts/native.ts missing reader:linux-x64)"
@@ -1095,12 +1147,24 @@ jobs:
           path: ${{ runner.temp }}/pion-station-bins
           retention-days: 1
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::build-linux-reader took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-workers:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1140,12 +1204,24 @@ jobs:
           STILLFAIL_MB_READER="$BIN_PION" node --test station/test/mb-packed.test.ts
           STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test station/test/packed-pion-switch.test.ts
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-workers took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-sqlite-w14:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1195,12 +1271,24 @@ jobs:
             station/test/builders-index-pion-switch.test.ts \
             station/test/builders-stateful-pion-switch.test.ts
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-sqlite-w14 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-sqlite-w5:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1250,12 +1338,24 @@ jobs:
             station/test/builders-legacy-pion-switch.test.ts \
             station/test/builders-recent-pion-switch.test.ts
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-sqlite-w5 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w6-locate-search:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1308,12 +1408,24 @@ jobs:
           grep -qE '^# tests [1-9][0-9]*$' <<<"$SW_SRCH_OUT"
           grep -qE '^# skipped 0$' <<<"$SW_SRCH_OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w6-locate-search took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w6-usage:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1381,12 +1493,24 @@ jobs:
             node --test --test-reporter=tap station/test/builders-usage-pion-switch.test.ts)"
           check_tap_strict "builders-usage-pion-switch.test.ts" "$SW_OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w6-usage took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w6-replica:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1416,23 +1540,27 @@ jobs:
             printf ',%s,\n' "$MODES_CSV" | grep -Fq ",$m," || { echo "FAIL: missing exact mode $m in $MODES_CSV" >&2; exit 1; }
           done
 
-          for suite in \
-            station/test/mb-replica.test.ts \
-            station/test/mb-replica-carry.test.ts \
-            station/test/replica-manifest.test.ts \
-            station/test/replica-transcript.test.ts \
-            station/test/carry-walk-bounded.test.ts; do
-            echo "=== Forced Pion suite: $suite ==="
-            if ! OUT="$(STILLFAIL_MB_READER="$BIN_PION" node --test --test-reporter=tap "$suite" 2>&1)"; then
-              printf '%s\n' "$OUT"
-              exit 1
-            fi
-            printf '%s\n' "$OUT"
-            grep -qE '^# tests [1-9]' <<<"$OUT"
-            grep -qE '^# skipped 0$' <<<"$OUT"
-          done
+          # Run the 9 independent suites concurrently across 4 lanes on the 4-vCPU runner (buffered per-lane logs)
+          # so the test step stays ~40 s instead of ~115-155 s serially under the 3-minute job cap.
+          LOG_DIR="$RUNNER_TEMP/w6-logs"
+          rm -rf "$LOG_DIR"
+          mkdir -p "$LOG_DIR"
 
-          echo "=== Pion replica-carry in Retire suite: station/test/replica-retire.test.ts ==="
+          run_tap_suite() {
+            local header="$1"
+            shift
+            echo "=== $header ==="
+            local out
+            if ! out="$("$@" 2>&1)"; then
+              printf '%s\n' "$out"
+              return 1
+            fi
+            printf '%s\n' "$out"
+            grep -qE '^# tests [1-9]' <<<"$out"
+            grep -qE '^# fail 0$' <<<"$out"
+            grep -qE '^# skipped 0$' <<<"$out"
+          }
+
           # Wrap BIN_PION to prove replica-carry spawns genuinely executed Pion (never silently fell back to MB).
           RETIRE_LOG="$RUNNER_TEMP/retire-pion-spawns.log"
           RETIRE_PION_WRAP="$RUNNER_TEMP/retire-pion-wrap.sh"
@@ -1443,19 +1571,7 @@ jobs:
           exec "$BIN_PION" "\$@"
           EOF
           chmod +x "$RETIRE_PION_WRAP"
-          if ! RET_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$RETIRE_PION_WRAP" STILLFAIL_READER_ENGINE=pion \
-            node --test --test-reporter=tap station/test/replica-retire.test.ts 2>&1)"; then
-            printf '%s\n' "$RET_OUT"
-            exit 1
-          fi
-          printf '%s\n' "$RET_OUT"
-          grep -qE '^# tests [1-9]' <<<"$RET_OUT"
-          grep -qE '^# skipped 0$' <<<"$RET_OUT"
-          CARRY_SPAWNS="$(grep -c -- '--builder replica-carry' "$RETIRE_LOG" || true)"
-          echo "replica-retire Pion replica-carry spawns: $CARRY_SPAWNS"
-          test "${CARRY_SPAWNS:-0}" -gt 0
 
-          echo "=== Pion replica-chat through the reader selection: station/test/replica-chat-bounded.test.ts ==="
           # Wrap BIN_PION to prove readChatSoon's spawns genuinely executed Pion (never a hard-coded MB binary).
           CHAT_LOG="$RUNNER_TEMP/chat-pion-spawns.log"
           CHAT_PION_WRAP="$RUNNER_TEMP/chat-pion-wrap.sh"
@@ -1466,46 +1582,91 @@ jobs:
           exec "$BIN_PION" "\$@"
           EOF
           chmod +x "$CHAT_PION_WRAP"
-          if ! CHAT_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$CHAT_PION_WRAP" STILLFAIL_READER_REPLICA_CHAT=pion \
-            node --test --test-reporter=tap station/test/replica-chat-bounded.test.ts 2>&1)"; then
-            printf '%s\n' "$CHAT_OUT"
-            exit 1
-          fi
-          printf '%s\n' "$CHAT_OUT"
-          grep -qE '^# tests [1-9]' <<<"$CHAT_OUT"
-          grep -qE '^# fail 0$' <<<"$CHAT_OUT"
-          grep -qE '^# skipped 0$' <<<"$CHAT_OUT"
-          CHAT_SPAWNS="$(grep -c -- '--builder replica-chat' "$CHAT_LOG" || true)"
-          echo "replica-chat-bounded Pion replica-chat spawns: $CHAT_SPAWNS"
-          test "${CHAT_SPAWNS:-0}" -ge 5
 
-          echo "=== Dual-engine 0-diff suite: station/test/replica-chat-pion-switch.test.ts ==="
-          if ! CSW_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap station/test/replica-chat-pion-switch.test.ts 2>&1)"; then
-            printf '%s\n' "$CSW_OUT"
-            exit 1
-          fi
-          printf '%s\n' "$CSW_OUT"
-          grep -qE '^# tests [1-9]' <<<"$CSW_OUT"
-          grep -qE '^# fail 0$' <<<"$CSW_OUT"
-          grep -qE '^# skipped 0$' <<<"$CSW_OUT"
+          (
+            set -euo pipefail
+            run_tap_suite "Pion replica-carry in Retire suite: station/test/replica-retire.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$RETIRE_PION_WRAP" STILLFAIL_READER_ENGINE=pion \
+              node --test --test-reporter=tap station/test/replica-retire.test.ts
+            CARRY_SPAWNS="$(grep -c -- '--builder replica-carry' "$RETIRE_LOG" || true)"
+            echo "replica-retire Pion replica-carry spawns: $CARRY_SPAWNS"
+            test "${CARRY_SPAWNS:-0}" -gt 0
+          ) > "$LOG_DIR/lane-1.log" 2>&1 &
+          pid1=$!
 
-          echo "=== Dual-engine switch suite: station/test/builders-replica-pion-switch.test.ts ==="
-          if ! SW_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap station/test/builders-replica-pion-switch.test.ts 2>&1)"; then
-            printf '%s\n' "$SW_OUT"
-            exit 1
+          (
+            set -euo pipefail
+            run_tap_suite "Dual-engine switch suite: station/test/builders-replica-pion-switch.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+              node --test --test-reporter=tap station/test/builders-replica-pion-switch.test.ts
+          ) > "$LOG_DIR/lane-2.log" 2>&1 &
+          pid2=$!
+
+          (
+            set -euo pipefail
+            for suite in \
+              station/test/mb-replica.test.ts \
+              station/test/replica-manifest.test.ts \
+              station/test/mb-replica-carry.test.ts; do
+              run_tap_suite "Forced Pion suite: $suite" \
+                env STILLFAIL_MB_READER="$BIN_PION" \
+                node --test --test-reporter=tap "$suite"
+            done
+          ) > "$LOG_DIR/lane-3.log" 2>&1 &
+          pid3=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "Forced Pion suite: station/test/replica-transcript.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_PION" \
+              node --test --test-reporter=tap station/test/replica-transcript.test.ts
+            run_tap_suite "Dual-engine 0-diff suite: station/test/replica-chat-pion-switch.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+              node --test --test-reporter=tap station/test/replica-chat-pion-switch.test.ts
+            run_tap_suite "Pion replica-chat through the reader selection: station/test/replica-chat-bounded.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$CHAT_PION_WRAP" STILLFAIL_READER_REPLICA_CHAT=pion \
+              node --test --test-reporter=tap station/test/replica-chat-bounded.test.ts
+            CHAT_SPAWNS="$(grep -c -- '--builder replica-chat' "$CHAT_LOG" || true)"
+            echo "replica-chat-bounded Pion replica-chat spawns: $CHAT_SPAWNS"
+            test "${CHAT_SPAWNS:-0}" -ge 5
+            run_tap_suite "Forced Pion suite: station/test/carry-walk-bounded.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_PION" \
+              node --test --test-reporter=tap station/test/carry-walk-bounded.test.ts
+          ) > "$LOG_DIR/lane-4.log" 2>&1 &
+          pid4=$!
+
+          failed=0
+          lane_pids=("$pid1" "$pid2" "$pid3" "$pid4")
+          for idx in 0 1 2 3; do
+            lane=$((idx + 1))
+            rc=0
+            wait "${lane_pids[$idx]}" || rc=$?
+            cat "$LOG_DIR/lane-$lane.log"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::gate-w6-replica lane $lane failed (exit $rc)"
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w6-replica took ${ELAPSED}s (> 60s budget)"
           fi
-          printf '%s\n' "$SW_OUT"
-          grep -qE '^# tests [1-9]' <<<"$SW_OUT"
-          grep -qE '^# skipped 0$' <<<"$SW_OUT"
 
   gate-w7-front:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1572,12 +1733,24 @@ jobs:
           fi
           check_tap_strict "builders-front-pion-switch.test.ts" "$SW_OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w7-front took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w7-data-1:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1654,12 +1827,24 @@ jobs:
           fi
           check_tap_strict "gate-w7-data-1 forced Pion suites" "$DATA1_OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w7-data-1 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w7-data-2:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1726,12 +1911,24 @@ jobs:
           fi
           check_tap_strict "gate-w7-data-2 dual-engine suites" "$DUAL_OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w7-data-2 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w7-serve:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1793,12 +1990,24 @@ jobs:
           fi
           check_tap_strict "gate-w7-serve suites" "$OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w7-serve took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w8-foundation:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1852,12 +2061,24 @@ jobs:
           fi
           check_tap_strict "gate-w8-foundation suites" "$OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w8-foundation took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w8-sessions-1:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -1930,12 +2151,24 @@ jobs:
           fi
           check_tap_strict "gate-w8-sessions-1 suites" "$OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w8-sessions-1 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w8-sessions-2:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -2008,12 +2241,24 @@ jobs:
           fi
           check_tap_strict "gate-w8-sessions-2 suites" "$OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w8-sessions-2 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   gate-w8-sessions-3:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [build-linux, build-linux-reader]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/setup
@@ -2092,12 +2337,24 @@ jobs:
           fi
           check_tap_strict "gate-w8-sessions-3 dirsync cross-engine" "$CROSS_OUT"
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::gate-w8-sessions-3 took ${ELAPSED}s (> 60s budget)"
+          fi
+
   verify-linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     needs: [c-shims, pion-unit, wait-shell, build-linux, build-linux-reader, gate-workers, gate-sqlite-w14, gate-sqlite-w5, gate-w6-locate-search, gate-w6-usage, gate-w6-replica, gate-w7-front, gate-w7-data-1, gate-w7-data-2, gate-w7-serve, gate-w8-foundation, gate-w8-sessions-1, gate-w8-sessions-2, gate-w8-sessions-3]
     if: always()
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Require all upstream jobs to succeed
         env:
           R_CSHIMS: ${{ needs.c-shims.result }}
@@ -2136,3 +2393,12 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::verify-linux took ${ELAPSED}s (> 60s budget)"
+          fi

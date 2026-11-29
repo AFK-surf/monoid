@@ -1,0 +1,375 @@
+// Dedicated one-shot `stillfail/rescue/1` outbound dial manager (`daemon_rescue_dial.pion`).
+//
+// Strictly isolated from `peer_out_pool` and `outbound_queue`:
+// - NEVER reuses or poisons regular station RPC connections or pools.
+// - Always dials `RESCUE_ALPN` (`stillfail/rescue/1`) to the peer's verified `rescueId`.
+// - Supports both direct iroh (`iroh.connect` + `mux.cancel` on timeout/cancel) and shared front
+//   (`front.connect` + `front.giveUp` on timeout/cancel).
+// - Always closes the one-shot QUIC connection immediately on response, error, cancel, timeout, or shutdown.
+// 1:1 parity with Node `station/src/rescue/client.ts`.
+
+import "base_codec"
+import "station_cloud"
+
+pub let RESCUE_MAX_ACTIVE_DIALS : Int = 16
+pub let RESCUE_MAX_RESPONSE_BYTES : Int = 8388620 // 4 + 4 MiB header + 4 MiB body
+pub let RESCUE_CANCELLED_STREAM_TTL_MS : Int64 = 60000L
+
+pub struct ResolvedRescueTarget {
+  pub rescue_id : String
+  pub relays : Array[String]
+  pub disabled_relays : Array[String]
+}
+
+pub struct ActiveRescueDial {
+  pub id : Int64
+  pub rescue_node_id : String
+  pub wire_req : Bytes
+  pub is_front : Bool
+  pub deadline_mono_ms : Int64
+  pub mut direct_connect_call_id : Int64
+  pub mut front_connect_req_id : Int64
+  pub mut conn_id : Option[Int64]
+  pub mut stream_id : Option[Int64]
+  pub mut sock_id : Option[Int64]
+  pub reply_chunks : Array[Bytes]
+  pub mut reply_len : Int
+  pub mut expected_total : Option[Int]
+  pub on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit
+}
+
+pub fn ActiveRescueDial::append_reply_chunk(self : ActiveRescueDial, chunk : Bytes) -> Unit {
+  if chunk.length() > 0 {
+    self.reply_chunks.push(chunk)
+    self.reply_len = self.reply_len + chunk.length()
+  }
+}
+
+pub fn ActiveRescueDial::flatten_reply(self : ActiveRescueDial) -> Bytes {
+  if self.reply_chunks.length() == 0 {
+    return Bytes::new(0)
+  }
+  if self.reply_chunks.length() == 1 {
+    return self.reply_chunks[0]
+  }
+  let out = Bytes::new(self.reply_len)
+  let mut off = 0
+  for i in 0..<self.reply_chunks.length() {
+    let c = self.reply_chunks[i]
+    for j in 0..<c.length() {
+      out[off + j] = c[j]
+    }
+    off = off + c.length()
+  }
+  out
+}
+
+pub struct RescueDialCleanup {
+  pub is_front : Bool
+  pub direct_connect_call_id : Int64
+  pub front_connect_req_id : Int64
+  pub conn_id : Option[Int64]
+  pub stream_id : Option[Int64]
+  pub sock_id : Option[Int64]
+}
+
+pub struct RescueDialManager {
+  mut next_id : Int64
+  active : Map[Int64, ActiveRescueDial]
+  front_by_stream : Map[Int64, Int64]
+  front_by_sock : Map[Int64, Int64]
+  front_cancelled_streams : Map[Int64, Int64]
+}
+
+pub fn RescueDialManager::new() -> RescueDialManager {
+  RescueDialManager::{
+    next_id: 1L,
+    active: Map::new(),
+    front_by_stream: Map::new(),
+    front_by_sock: Map::new(),
+    front_cancelled_streams: Map::new(),
+  }
+}
+
+pub fn RescueDialManager::count(self : RescueDialManager) -> Int {
+  self.active.length()
+}
+
+pub fn RescueDialManager::start(
+  self : RescueDialManager,
+  rescue_node_id : String,
+  wire_req : Bytes,
+  is_front : Bool,
+  now_mono_ms : Int64,
+  timeout_ms : Int64,
+  on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit,
+) -> Result[ActiveRescueDial, String] {
+  if !station_cloud::is_valid_rescue_node_id(rescue_node_id) {
+    return Err("invalid rescue node id")
+  }
+  if self.active.length() >= RESCUE_MAX_ACTIVE_DIALS {
+    return Err("too many concurrent rescue dials in flight")
+  }
+  let eff_timeout = if timeout_ms < 500L {
+    500L
+  } else if timeout_ms > station_cloud::RESCUE_MAX_TIMEOUT_MS {
+    station_cloud::RESCUE_MAX_TIMEOUT_MS
+  } else {
+    timeout_ms
+  }
+  let id = self.next_id
+  self.next_id = id + 1L
+  let dial = ActiveRescueDial::{
+    id: id,
+    rescue_node_id: rescue_node_id,
+    wire_req: wire_req,
+    is_front: is_front,
+    deadline_mono_ms: now_mono_ms + eff_timeout,
+    direct_connect_call_id: 0L,
+    front_connect_req_id: 0L,
+    conn_id: None,
+    stream_id: None,
+    sock_id: None,
+    reply_chunks: [],
+    reply_len: 0,
+    expected_total: None,
+    on_done: on_done,
+  }
+  self.active.set(id, dial)
+  Ok(dial)
+}
+
+pub fn RescueDialManager::get(self : RescueDialManager, id : Int64) -> Option[ActiveRescueDial] {
+  self.active.get(id)
+}
+
+pub fn RescueDialManager::bind_front_stream(self : RescueDialManager, stream_id : Int64, dial_id : Int64) -> Unit {
+  self.front_by_stream.set(stream_id, dial_id)
+}
+
+pub fn RescueDialManager::take_by_front_stream(self : RescueDialManager, stream_id : Int64) -> Option[Int64] {
+  match self.front_by_stream.get(stream_id) {
+    Some(did) => {
+      self.front_by_stream.remove(stream_id)
+      Some(did)
+    }
+    None => None
+  }
+}
+
+pub fn RescueDialManager::bind_front_sock(self : RescueDialManager, sock_id : Int64, dial_id : Int64) -> Unit {
+  self.front_by_sock.set(sock_id, dial_id)
+}
+
+pub fn RescueDialManager::has_front_sock(self : RescueDialManager, sock_id : Int64) -> Bool {
+  self.front_by_sock.contains(sock_id)
+}
+
+pub fn RescueDialManager::take_by_front_sock(self : RescueDialManager, sock_id : Int64) -> Option[Int64] {
+  match self.front_by_sock.get(sock_id) {
+    Some(did) => {
+      self.front_by_sock.remove(sock_id)
+      Some(did)
+    }
+    None => None
+  }
+}
+
+pub fn RescueDialManager::take_cancelled_front_stream(self : RescueDialManager, stream_id : Int64) -> Bool {
+  if self.front_cancelled_streams.contains(stream_id) {
+    self.front_cancelled_streams.remove(stream_id)
+    true
+  } else {
+    false
+  }
+}
+
+fn build_cleanup(self : RescueDialManager, d : ActiveRescueDial, now_mono_ms : Int64) -> RescueDialCleanup {
+  match d.stream_id {
+    Some(fsid) => {
+      if d.is_front {
+        self.front_by_stream.remove(fsid)
+        if d.sock_id is None {
+          self.front_cancelled_streams.set(fsid, now_mono_ms)
+        }
+      }
+    }
+    None => ()
+  }
+  match d.sock_id {
+    Some(sid) => self.front_by_sock.remove(sid)
+    None => ()
+  }
+  RescueDialCleanup::{
+    is_front: d.is_front,
+    direct_connect_call_id: d.direct_connect_call_id,
+    front_connect_req_id: d.front_connect_req_id,
+    conn_id: d.conn_id,
+    stream_id: d.stream_id,
+    sock_id: d.sock_id,
+  }
+}
+
+pub fn RescueDialManager::take_and_cleanup(
+  self : RescueDialManager,
+  id : Int64,
+  now_mono_ms : Int64,
+) -> Option[(ActiveRescueDial, RescueDialCleanup)] {
+  match self.active.get(id) {
+    Some(d) => {
+      self.active.remove(id)
+      let cleanup = build_cleanup(self, d, now_mono_ms)
+      Some((d, cleanup))
+    }
+    None => None
+  }
+}
+
+pub fn RescueDialManager::sweep_expired(
+  self : RescueDialManager,
+  now_mono_ms : Int64,
+) -> Array[(ActiveRescueDial, RescueDialCleanup)] {
+  let out : Array[(ActiveRescueDial, RescueDialCleanup)] = []
+  let ks = self.active.keys()
+  for i in 0..<ks.length() {
+    let id = ks[i]
+    match self.active.get(id) {
+      Some(d) => {
+        if now_mono_ms >= d.deadline_mono_ms {
+          self.active.remove(id)
+          let cleanup = build_cleanup(self, d, now_mono_ms)
+          out.push((d, cleanup))
+        }
+      }
+      None => ()
+    }
+  }
+  let cks = self.front_cancelled_streams.keys()
+  for i in 0..<cks.length() {
+    let fsid = cks[i]
+    match self.front_cancelled_streams.get(fsid) {
+      Some(ts) => {
+        if now_mono_ms - ts >= RESCUE_CANCELLED_STREAM_TTL_MS {
+          self.front_cancelled_streams.remove(fsid)
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+pub fn RescueDialManager::drain_front_only(
+  self : RescueDialManager,
+  now_mono_ms : Int64,
+) -> Array[(ActiveRescueDial, RescueDialCleanup)] {
+  let out : Array[(ActiveRescueDial, RescueDialCleanup)] = []
+  let ks = self.active.keys()
+  for i in 0..<ks.length() {
+    let id = ks[i]
+    match self.active.get(id) {
+      Some(d) => {
+        if d.is_front {
+          self.active.remove(id)
+          let cleanup = build_cleanup(self, d, now_mono_ms)
+          out.push((d, cleanup))
+        }
+      }
+      None => ()
+    }
+  }
+  let cks = self.front_cancelled_streams.keys()
+  for i in 0..<cks.length() {
+    self.front_cancelled_streams.remove(cks[i])
+  }
+  out
+}
+
+pub fn RescueDialManager::drain_all(
+  self : RescueDialManager,
+  now_mono_ms : Int64,
+) -> Array[(ActiveRescueDial, RescueDialCleanup)] {
+  let out : Array[(ActiveRescueDial, RescueDialCleanup)] = []
+  let ks = self.active.keys()
+  for i in 0..<ks.length() {
+    let id = ks[i]
+    match self.active.get(id) {
+      Some(d) => {
+        self.active.remove(id)
+        let cleanup = build_cleanup(self, d, now_mono_ms)
+        out.push((d, cleanup))
+      }
+      None => ()
+    }
+  }
+  let cks = self.front_cancelled_streams.keys()
+  for i in 0..<cks.length() {
+    self.front_cancelled_streams.remove(cks[i])
+  }
+  out
+}
+
+/// Build `front` `connect` arguments for a dedicated one-shot `stillfail/rescue/1` dial.
+/// Passes `ips: []` intentionally because `stillfail-rescue` binds its own ephemeral UDP port
+/// separate from the main station's cached UDP sockets.
+pub fn build_front_rescue_connect_args(
+  rescue_node_id : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+) -> Array[(String, base_codec::Json)] {
+  let relays_j : Array[base_codec::Json] = []
+  for i in 0..<relays.length() {
+    relays_j.push(base_codec::json_str(relays[i]))
+  }
+  let addr_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(rescue_node_id)),
+    ("relays", base_codec::json_arr(relays_j)),
+    ("ips", base_codec::json_arr([])),
+  ]
+  if disabled_relays.length() > 0 {
+    let dis_j : Array[base_codec::Json] = []
+    for i in 0..<disabled_relays.length() {
+      dis_j.push(base_codec::json_str(disabled_relays[i]))
+    }
+    addr_fields.push(("disabledRelays", base_codec::json_arr(dis_j)))
+  }
+  [
+    ("addr", base_codec::json_obj(addr_fields)),
+    ("alpn", base_codec::json_str(station_cloud::RESCUE_ALPN_HEX)),
+    ("additional", base_codec::json_arr([])),
+  ]
+}
+
+/// Resolve a cached rescue target for `peer_id`, re-verifying the Ed25519 binding signature
+/// and merging live workspace relays with cached peer relays.
+pub fn resolve_verified_rescue_target(
+  cache : station_cloud::RescuePeerCache,
+  peer_id : String,
+  live_relays : Array[String],
+  live_off : Array[String],
+) -> Result[ResolvedRescueTarget, String] {
+  let entry = match cache.get(peer_id) {
+    Some(e) => e
+    None => {
+      return Err(
+        "no verified rescue identity cached for station " +
+        peer_id +
+        " (wait for a describe exchange or ensure stillfail-rescue is running on the target)",
+      )
+    }
+  }
+  if !station_cloud::verify_rescue_binding(peer_id, entry.rescue_id, entry.rescue_bind_sig) {
+    return Err("cached rescue identity binding signature is invalid for station " + peer_id)
+  }
+  let (relays, disabled_relays) = station_cloud::merge_rescue_relays(
+    live_relays,
+    live_off,
+    entry.relays,
+    entry.disabled_relays,
+  )
+  Ok(ResolvedRescueTarget::{
+    rescue_id: entry.rescue_id,
+    relays: relays,
+    disabled_relays: disabled_relays,
+  })
+}

@@ -756,6 +756,7 @@ pub struct StationEvents {
   mut on_marks_applied : (base_codec::Json, Bool, Array[String], Array[String], Array[Int]) -> Unit
   mut on_thread_dirty : (Int) -> Unit
   mut on_admission_needed : (String) -> Unit
+  mut on_workload_changed : () -> Unit
   mut auth : Option[AuthGenTracker]
   mut admitted_gate : Option[() -> Bool]
   mut serving_link_getter : Option[() -> (Int, Int64)]
@@ -811,6 +812,7 @@ pub fn StationEvents::new(
     on_marks_applied: fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int]) -> Unit {},
     on_thread_dirty: fn(_th : Int) -> Unit {},
     on_admission_needed: fn(_st : String) -> Unit {},
+    on_workload_changed: fn() -> Unit {},
     auth: None,
     admitted_gate: None,
     serving_link_getter: None,
@@ -825,6 +827,10 @@ pub fn StationEvents::new(
 
 pub fn StationEvents::set_on_admission_needed(self : StationEvents, cb : (String) -> Unit) -> Unit {
   self.on_admission_needed = cb
+}
+
+pub fn StationEvents::set_on_workload_changed(self : StationEvents, cb : () -> Unit) -> Unit {
+  self.on_workload_changed = cb
 }
 
 pub fn StationEvents::jobs_sse_seq(self : StationEvents) -> Int64 {
@@ -3500,6 +3506,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let newly_dirty : Array[Int] = []
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
+  let workload_flag : Array[Bool] = [false]
   let mut pending_last_event_id : Option[String] = None
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
@@ -3513,6 +3520,11 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
           }
         }
         None => ()
+      }
+      if ev.name == "workload" {
+        workload_flag[0] = true
+        applied += 1
+        continue
       }
       if ev.data.length() == 0 {
         continue
@@ -3531,7 +3543,12 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       match self.apply_one_sse_event(b, ev.name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(n) => { applied += n }
+        sql::SqlResult::Ok(n) => {
+          applied += n
+          if n > 0 && (ev.name == "job" || ev.name == "job-removed" || ev.name == "session" || ev.name == "session-removed") {
+            workload_flag[0] = true
+          }
+        }
       }
     }
     sql::SqlResult::Ok(applied)
@@ -3567,6 +3584,10 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       if missed_flag[0] {
         self.resync_needed += 1
         let cb = self.on_missed
+        cb()
+      }
+      if workload_flag[0] {
+        let cb = self.on_workload_changed
         cb()
       }
       sql::SqlResult::Ok(applied)

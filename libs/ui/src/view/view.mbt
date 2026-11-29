@@ -2040,6 +2040,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
   self.hits_bump()
   let at = match self.free.pop() {
     Some(i) => {
+      self.perf_slot_recycled(i)
       let n = self.nodes[i]
       n.gen = n.gen + 1
       n.live = true
@@ -2114,6 +2115,9 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       n.look.sx = 0.0
       n.look.sy = 0.0
       n.look.scale = 1.0
+      if n.look.pivot.drawn() {
+        self.drawn_pivots_add(-1)
+      }
       n.look.pivot = At(0.5, 0.5)
       n.look.scale_shift = 0.0
       n.look.scale_peak = 0.0
@@ -3217,6 +3221,7 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.inputs_at.clear()
   self.inputs_whole = false
   self.inputs_aux_clear()
+  self.perf_aux_clear()
   self.cycle_readers_clear()
   self.drawn_marks.clear()
   self.looks_due.clear()
@@ -3434,18 +3439,27 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within? : Bool = false) -> Unit
   self.measured_gen = -1
   self.hits_bump()
   self.marked()
+  let aux = self.perf_aux()
+  aux.ox_rev = aux.ox_rev + 1
+  let ep = aux.layout_mark_epoch
+  let seen = aux.layout_mark_seen
   let mut i = at
   while i >= 0 {
-    let n = self.nodes[i]
-    n.flex.dirty = true
-    // (in what lays out alone, laid out as big as it was asked before: laid out again from it, nothing above it)
-    if (i != at || within) && n.alone && n.flex.laid_given() {
-      // (once a pass however much under it is marked: what is made in it marks each node it makes)
-      if !self.alone_due[self.alone_at:].contains(i) {
-        self.alone_due.push(i)
-      }
+    let n = self.nodes.unsafe_get(i)
+    let stop_alone = (i != at || within) && n.alone && n.flex.laid_given()
+    if !stop_alone && i < seen.length() && seen.unsafe_get(i) == ep {
       return
     }
+    n.flex.dirty = true
+    n.flex.pre_gen = -1
+    // (in what lays out alone, laid out as big as it was asked before: laid out again from it, nothing above it)
+    if stop_alone {
+      // (once a pass however much under it is marked: what is made in it marks each node it makes)
+      self.alone_due_push(aux, i)
+      return
+    }
+    ensure_int_slot(seen, i)
+    seen.unsafe_set(i, ep)
     i = n.parent
   }
 }
@@ -3457,7 +3471,9 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within? : Bool = false) -> Unit
 fn Tree::laid_over_alone(self : Tree, at : Int, holder : Int) -> Int {
   self.work.computes = self.work.computes + 1
   self.laids = self.laids + 1
-  @flex.absolute_relaid(self.nodes[holder].flex, self.nodes[at].flex)
+  let g = @flex.absolute_relaid(self.nodes[holder].flex, self.nodes[at].flex)
+  self.layout_marks_invalidate()
+  g
 }
 
 ///|
@@ -3469,6 +3485,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
   while self.alone_at < self.alone_due.length() {
     let at = self.alone_due[self.alone_at]
     self.alone_at += 1
+    self.alone_due_popped(at)
     let n = self.nodes[at]
     if n.live && n.flex.dirty {
       let mut anc_dirty = false
@@ -3512,6 +3529,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           @flex.relayout(n.flex)
           self.alone_laid.push((at, @flex.computes()))
         }
+        self.layout_marks_invalidate()
         // (what it holds came out another size than it is counted: what holds it laid out again, from the nearest that
         // lays out alone above it as a change in it is (Tree::layout_marked_at), which measures it there)
         match self.alone_asks.get(at) {
@@ -3551,6 +3569,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
   }
   self.alone_due.clear()
   self.alone_at = 0
+  self.alone_marks_invalidate()
   // (what what was asked told meanwhile (a list's block measured as tall as it was counted, what shows under it worked
   // out by that) worked out once all of it is laid out, and laid out in this same pass)
   if !self.bindings_due.is_empty() {
@@ -3562,6 +3581,9 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
 /// Node `at` changed what of it is drawn, or where (from itself on up): each that holds it, or it, grown about the
 /// middle of what it draws (View::scale's Drawn) to work that out again and be placed again by it.
 fn Tree::drawn_stale_from(self : Tree, at : Int) -> Unit {
+  if !self.has_drawn_pivots() {
+    return
+  }
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
@@ -7706,6 +7728,7 @@ fn Tree::measured_now(self : Tree) -> Unit {
         self.measuring = true
         self.laids = self.laids + 1
         @flex.compute(root, width=self.last_w, height=self.last_h, round=false, reuse=true)
+        self.layout_marks_invalidate()
         self.measuring = false
       }
       // (what goes beside another as wide as it, as wide as that is laid out now, laid out so: Tree::besides_widened_now)
@@ -7828,6 +7851,11 @@ pub fn View::scale(
     // (grown about another point: what it draws worked out afresh for the middle of it, where it says so)
     if n.look.pivot != about {
       n.drawn_stale = true
+      let was_drawn = n.look.pivot.drawn()
+      let now_drawn = about.drawn()
+      if was_drawn != now_drawn {
+        self.tree.drawn_pivots_add(if now_drawn { 1 } else { -1 })
+      }
     }
     n.look.pivot = about
   })
@@ -8201,6 +8229,9 @@ fn Tree::modals_settled(self : Tree, withins? : Bool = true) -> Unit {
 ///|
 /// Whether node `at` or any ancestor has a `Drawn` / `DrawnSide` scale pivot whose placement depends on `draws_of`.
 fn Tree::has_drawn_pivot_ancestor(self : Tree, at : Int) -> Bool {
+  if !self.has_drawn_pivots() {
+    return false
+  }
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
     let n = self.nodes[i]
@@ -8557,8 +8588,12 @@ pub fn View::words(
     let prev_tabular = tree.measuring_tabular
     let prev_origin_x = tree.measuring_origin_x
     let prev_origin_known = tree.measuring_origin_known
+    let aux = tree.perf_aux()
+    let prev_measuring_at = aux.measuring_at
+    let prev_measuring_ready = aux.measuring_ox_ready
     tree.measuring_tabular = look.words_tabular
-    tree.measuring_origin_x = tree.estimate_origin_x(at)
+    aux.measuring_at = at
+    aux.measuring_ox_ready = false
     tree.measuring_origin_known = true
     // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written)
     let (mw, mh) = if look.runs.is_empty() {
@@ -8592,6 +8627,8 @@ pub fn View::words(
     tree.measuring_tabular = prev_tabular
     tree.measuring_origin_x = prev_origin_x
     tree.measuring_origin_known = prev_origin_known
+    aux.measuring_at = prev_measuring_at
+    aux.measuring_ox_ready = prev_measuring_ready
     match wm {
       Exactly => (w, mh)
       _ => (mw, mh)
@@ -10839,7 +10876,13 @@ fn View::let_go(self : View) -> Unit {
   }
   // (what it holds as this begins, each by its handle: one's going may take another out of it (View::lives_with, the
   // tip of a row held beside it in one layer), which is then let go already, its handle on nothing)
-  if !n.kids.is_empty() {
+  if n.kids.length() == 1 {
+    let k = self.tree.handle(n.kids[0])
+    n.kids.clear()
+    self.tree.letting.push(self.at)
+    k.let_go()
+    self.tree.letting.pop() |> ignore
+  } else if !n.kids.is_empty() {
     let kids = n.kids.map(fn(k) { self.tree.handle(k) })
     n.kids.clear()
     // (what it holds goes out of the order with it, its run whole: none of theirs taken out by itself)
@@ -10930,8 +10973,15 @@ fn View::let_go(self : View) -> Unit {
     Some((f, _)) if f.at == self.at && f.gen == self.gen => self.tree.forwarding = None
     _ => ()
   }
+  if n.said is Some(_) || n.hosted || n.scroll_held >= 0 {
+    self.tree.kids_seek_invalidate()
+  }
   n.said = None
   n.said_hidden = false
+  if n.look.pivot.drawn() {
+    self.tree.drawn_pivots_add(-1)
+    n.look.pivot = At(0.5, 0.5)
+  }
   if n.behind {
     self.tree.behind_set -= 1
   }
@@ -11046,7 +11096,11 @@ fn View::let_go(self : View) -> Unit {
 fn View::retire_parked(self : View) -> Unit {
   guard self.live() is Some(n) else { return }
   self.tree.share_let_go(self.at)
-  if !n.kids.is_empty() {
+  if n.kids.length() == 1 {
+    let k = self.tree.handle(n.kids[0])
+    n.kids.clear()
+    k.retire_parked()
+  } else if !n.kids.is_empty() {
     let kids = n.kids.map(fn(k) { self.tree.handle(k) })
     n.kids.clear()
     for k in kids {
@@ -11108,6 +11162,13 @@ fn View::retire_parked(self : View) -> Unit {
     Some((f, _)) if f.at == self.at && f.gen == self.gen => self.tree.forwarding = None
     _ => ()
   }
+  if n.said is Some(_) || n.hosted || n.scroll_held >= 0 {
+    self.tree.kids_seek_invalidate()
+  }
+  if n.look.pivot.drawn() {
+    self.tree.drawn_pivots_add(-1)
+    n.look.pivot = At(0.5, 0.5)
+  }
   if n.behind {
     self.tree.behind_set -= 1
   }
@@ -11148,7 +11209,10 @@ fn View::retire_parked(self : View) -> Unit {
 /// it, as Flutter's relayout boundary. Only while it was last laid out given both, else with what holds it.
 pub fn View::lays_out_alone(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  n.alone = true
+  if !n.alone {
+    n.alone = true
+    self.tree.layout_marks_invalidate()
+  }
   self
 }
 
@@ -11512,6 +11576,7 @@ fn View::park(self : View, v : View, rest? : Bool = true) -> () -> Unit {
     }
   }
   m.parent = -1
+  self.tree.reparent_invalidate()
   self.tree.marked_up(self.at, true, true, false, false, true)
   self.tree.order_marked_in(self.at)
   self.tree.said_marked(self.at, holds=true)
@@ -12035,6 +12100,7 @@ fn Tree::wake_subtree_preorder(self : Tree, book : RestBook, at : Int, parent_co
 fn View::take_in(self : View, v : View) -> Unit {
   guard self.live() is Some(n) && v.live() is Some(m) && m.parent < 0 else { return }
   m.parent = self.at
+  self.tree.reparent_invalidate()
   n.kids.push(v.at)
   if m.inputs_in != 0 {
     self.tree.inputs_count(self.at, m.inputs_in)
@@ -15422,6 +15488,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
         self.work.computes = self.work.computes + 1
         self.laids = self.laids + 1
         @flex.compute(root, width=w, height=h, round=false, reuse=true)
+        self.layout_marks_invalidate()
       }
       if self.walk_from >= 0 && self.walk_from < g {
         self.walk_from
@@ -16408,15 +16475,22 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
     self.composed.push({ at, gen: n.gen })
   }
   if sized || n.look_due {
-    self.made_again(at)
+    self.made_again_inner(at, (went || sized) && came)
   }
 }
 
 ///|
 /// Node `at`'s content made again, as it looks now and as big as it is: one of the frame's changes.
 fn Tree::made_again(self : Tree, at : Int) -> Unit {
+  self.made_again_inner(at, false)
+}
+
+///|
+fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit {
   let n = self.nodes[at]
-  self.touched(at)
+  if !already_touched {
+    self.touched(at)
+  }
   n.look_due = false
   let id = { at, gen: n.gen }
   self.work.instances = self.work.instances + 1
@@ -16856,14 +16930,45 @@ fn Tree::marked_up(
   } else {
     i = at
   }
+  if seek {
+    let aux = self.perf_aux()
+    let ks_ep = aux.kids_seek_epoch
+    let ks_seen = aux.kids_seek_seen
+    while i >= 0 && i < self.nodes.length() {
+      let n = self.nodes.unsafe_get(i)
+      if seek {
+        if i == 0 || self.said_entry_at(i) {
+          n.kids_rev = sr
+          seek = false
+          ensure_int_slot(ks_seen, i)
+          ks_seen.unsafe_set(i, ks_ep)
+        } else if i < ks_seen.length() && ks_seen.unsafe_get(i) == ks_ep {
+          seek = false
+        } else {
+          ensure_int_slot(ks_seen, i)
+          ks_seen.unsafe_set(i, ks_ep)
+        }
+      }
+      if !seek &&
+        n.said_rev == sr &&
+        (!words || n.words_rev == sr) &&
+        (!drawn || n.drawn_rev == r) {
+        break
+      }
+      n.said_rev = sr
+      if words {
+        n.words_rev = sr
+      }
+      if drawn {
+        n.drawn_rev = r
+      }
+      i = n.parent
+    }
+    return
+  }
   while i >= 0 && i < self.nodes.length() {
     let n = self.nodes.unsafe_get(i)
-    if seek && (i == 0 || self.said_entry_at(i)) {
-      n.kids_rev = sr
-      seek = false
-    }
-    if !seek &&
-      n.said_rev == sr &&
+    if n.said_rev == sr &&
       (!words || n.words_rev == sr) &&
       (!drawn || n.drawn_rev == r) {
       break
@@ -17877,6 +17982,7 @@ pub fn View::hosted(self : View, make? : (View) -> Unit = fn(v) { v.grow(Is(1.0)
   let tree = self.tree
   self.box(fn(v) {
     tree.nodes[v.at].hosted = true
+    tree.kids_seek_invalidate()
     tree.soft_min_applied(v.at)
     tree.inputs_own_said(v.at)
     tree.said_marked(v.at, kids=true)

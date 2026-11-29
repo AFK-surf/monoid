@@ -888,6 +888,55 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
           }
         }
       }
+    } else if kind == 5.0 || kind == 6.0 {
+      glass_run_break()
+      let orig_glass_alpha = snap.unsafe_get(o + 15)
+      if pf.bare {
+        let m = particle_smoothstep(0.32, 0.92, t)
+        if m > 0.001 {
+          let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
+          let a = self.inst
+          a.unsafe_set(b, ex)
+          a.unsafe_set(b + 1, ey)
+          a.unsafe_set(b + 15, dmin(orig_glass_alpha * m * box_fade, 1.0))
+          particle_set_outer_clip(a, b, at.outer_clip)
+        }
+      } else {
+        if !pf.shared_box || pf.old || !pf.has_old {
+          let fade_out = 1.0 - particle_smoothstep(0.0, 0.32, t)
+          if fade_out > 0.001 {
+            let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
+            let a = self.inst
+            if !pf.old && !pf.has_old {
+              a.unsafe_set(b, pf.from_x)
+              a.unsafe_set(b + 1, pf.from_y)
+              a.unsafe_set(b + 2, pf.from_w)
+              a.unsafe_set(b + 3, pf.from_h)
+            } else if pf.shared_box {
+              a.unsafe_set(b, sx)
+              a.unsafe_set(b + 1, sy)
+            } else {
+              a.unsafe_set(b, pf.from_x + rx * kx)
+              a.unsafe_set(b + 1, pf.from_y + ry * ky)
+              a.unsafe_set(b + 2, gw * kx)
+              a.unsafe_set(b + 3, gh * ky)
+            }
+            a.unsafe_set(b + 15, dmin(orig_glass_alpha * fade_out * box_fade, 1.0))
+            particle_set_outer_clip(a, b, at.outer_clip)
+          }
+        }
+        if !pf.shared_box || !pf.old {
+          let fade_in = particle_smoothstep(0.62, 0.96, t)
+          if fade_in > 0.001 {
+            let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
+            let a = self.inst
+            a.unsafe_set(b, ex)
+            a.unsafe_set(b + 1, ey)
+            a.unsafe_set(b + 15, dmin(orig_glass_alpha * fade_in * box_fade, 1.0))
+            particle_set_outer_clip(a, b, at.outer_clip)
+          }
+        }
+      }
     } else {
       let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
       self.inst.unsafe_set(b + 11, snap.unsafe_get(o + 11) * box_fade)

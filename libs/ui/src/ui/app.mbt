@@ -919,6 +919,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool = false) -> Unit {
   c.sync_edit_can()
   frame_hook_told(c)
   paint_glyph_flush()
+  paint_ahead_clear()
   paint_phase.val = 2
 }
 

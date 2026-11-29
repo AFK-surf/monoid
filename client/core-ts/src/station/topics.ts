@@ -24,7 +24,7 @@ import { screenCard, screensChanged, screensView } from "../screens.ts";
 import { terminalCard, terminalsChanged, terminalsView } from "../terminals.ts";
 import { isStationAuthor } from "../titles.ts";
 import { down, downWords, isLetter, members } from "../views/views.ts";
-import { type Link, MEMORY, filePeekKey, linkPreviewKey, logKey, messagePeekKey } from "./link.ts";
+import { type Link, MEMORY, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
 import * as logins from "./machine-logins.ts";
 import { laterSleep } from "../runtime.ts";
 import { timed } from "../spent.ts";
@@ -68,11 +68,11 @@ export function packetsSince(was: LinkNet["packets"], now: LinkNet["packets"]): 
   return { sent: now.sent - was.sent, lost: now.lost - was.lost };
 }
 
-const STATION_TOPICS = new Set(["link", "overview", "sessions", "host", "hostLive", "net", "way", "threads", "chatRows", "jobs", "archivedRows", "stationUsage", "stationRates", "stationResources", "session", "live", "thread", "letters", "slackApp", "jobLog", "job", "drive", "screens", "terminals", "screenCard", "terminalCard", "machineLogins", "machineLogin", "machineLoginScreen", "stationSearch", "memory", "presets", "profilePace", "stationMove", "linkPreview", "filePeek", "messagePeek"]);
+const STATION_TOPICS = new Set(["link", "overview", "sessions", "host", "hostLive", "net", "way", "threads", "chatRows", "jobs", "archivedRows", "stationUsage", "stationWorkload", "stationRates", "stationResources", "session", "live", "thread", "letters", "slackApp", "jobLog", "job", "drive", "screens", "terminals", "screenCard", "terminalCard", "machineLogins", "machineLogin", "machineLoginScreen", "stationSearch", "memory", "presets", "profilePace", "stationMove", "linkPreview", "filePeek", "messagePeek"]);
 
 const u64 = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
 
-/// Where a chat was left short of its end (`chat.place`).
+/// Where a chat was left (`chat.place`).
 export type LeftAt = { at: number; offset: number | null };
 
 /// A thread topic's window: entries `first ..= last` (`last` null: up to the end as it grows), opened `at` an entry.
@@ -83,7 +83,7 @@ export function placeKey(station: string, thread: number): string {
 }
 
 /// The station topics made from how its link is (up, down, why): made again as it changes.
-const LINKED = new Set(["link", "live", "stationRates", "screens", "terminals", "screenCard", "terminalCard", "drive", "presets", "profilePace", "memory", "stationMove", "linkPreview", "filePeek", "messagePeek", "job", "machineLogins", "machineLogin"]);
+const LINKED = new Set(["link", "live", "stationRates", "stationWorkload", "screens", "terminals", "screenCard", "terminalCard", "drive", "presets", "profilePace", "memory", "stationMove", "linkPreview", "filePeek", "messagePeek", "job", "machineLogins", "machineLogin"]);
 
 export class StationTopics implements Owner {
   readonly #core: Inner;
@@ -267,6 +267,8 @@ export class StationTopics implements Owner {
     if (topic.topic === "profilePace") this.#sync.paceShown(station);
     // What moves to another station: read each time shown, and as its station says it changed.
     if (topic.topic === "stationMove") this.#sync.moveShown(topic);
+    // Windowed concurrency and machine resource curves: read while shown, and as the station tells `workload`.
+    if (topic.topic === "stationWorkload") this.#sync.workloadShown(topic);
     // What a web link in a message is: read each time its card shows (a pull request's state moves), what was read
     // last shown meanwhile.
     if (topic.topic === "linkPreview") this.#sync.linkPreviewShown(station, topic.url as string);
@@ -450,6 +452,12 @@ export class StationTopics implements Owner {
         // nothing read yet, as `memory`.
         const v = link?.memory.get(topicKey(topic));
         if (v !== undefined) return { ok: this.#moveShown(topic, v) };
+        if (link && down(link.state)) return { err: new CoreError("offline", downWords(link.state, this.#core.views.stationName(station))) };
+        return error ? { err: error } : undefined;
+      }
+      case "stationWorkload": {
+        const v = link?.memory.get(workloadKey(topic.from as number, topic.to as number, topic.stepMs as number));
+        if (v !== undefined) return { ok: v };
         if (link && down(link.state)) return { err: new CoreError("offline", downWords(link.state, this.#core.views.stationName(station))) };
         return error ? { err: error } : undefined;
       }

@@ -67,13 +67,13 @@ fn Tree::width_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
         let mut others = 0.0
         for o in items {
           if o != k {
-            others = others + @flex.measured_width(self.nodes[o].flex, 0.0 / 0.0) + side(o)
+            others = others + self.measured_width_of(self.nodes[o].flex, 0.0 / 0.0) + side(o)
           }
         }
         let gaps = pt(ps.gap_col_kind(), ps.gap_col_value()) * (items.length() - 1).to_double()
         room - others - gaps - side(k)
       } else {
-        dmin(@flex.measured_width(self.nodes[k].flex, 0.0 / 0.0), room - side(k))
+        dmin(self.measured_width_of(self.nodes[k].flex, 0.0 / 0.0), room - side(k))
       }
     } else {
       room - side(k)
@@ -110,7 +110,7 @@ fn Tree::sought_in(
 ) -> (Double, Double)? {
   guard self.start_in(mark, block, w, laying, t) is Some(start) else { return None }
   let nw = self.width_in(mark, block, w)
-  let nh = @flex.measured_height(self.nodes[mark].flex, nw)
+  let nh = self.measured_height_of(self.nodes[mark].flex, nw)
   match piece(nw, nh) {
     Some((_, y, _, h)) => Some((start + y, start + y + h))
     None => None

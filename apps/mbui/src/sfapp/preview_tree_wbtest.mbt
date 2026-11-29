@@ -1730,19 +1730,19 @@ test "viewer on the tree, a wide window: a toast said as it shows (a call's answ
 }
 
 ///|
-/// The bar across the top of a wide window as it is drawn: its top (the viewer bar's outer box holding its back label,
+/// The bar across the top of a wide window as it is drawn: its top (the viewer bar's outer box holding its file name,
 /// as wide as the window, at its top: the window's tree's, else an old view's glass), None where none is drawn.
 fn wide_bar_top(t : @ui.Tester) -> Double? {
   let tree = @ui.view_tree().unwrap()
-  let back = match (viewer.get(), preview_src.val) {
-    (Some(v), Some(src)) => v.desk_back(src)
+  let title = match viewer.get() {
+    Some(v) => v.file.name
     _ => ""
   }
-  if back != "" {
+  if title != "" {
     let all = tree.drawn_held()
     for e in all {
       let (d, up, _) = e
-      if d.words == back && d.alpha > 0.0 {
+      if d.words == title && d.alpha > 0.0 {
         let mut h = up
         while h >= 0 {
           let (hd, hu, _) = all[h]

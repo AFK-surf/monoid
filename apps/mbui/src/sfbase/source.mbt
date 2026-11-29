@@ -393,6 +393,12 @@ fn read_topic_state(src : Source, name : String, params : Map[String, Json]) -> 
 pub let topic_policy_enabled : Ref[() -> Bool] = Ref(fn() { true })
 
 ///|
+/// Whether `MBUI_USAGE_WORKLOAD` (synchronized concurrency & machine resource charts on Usage) is enabled for this run.
+/// Production (`stillfail`) keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_USAGE_WORKLOAD")`.
+// kept across runs: wired once by host/replay init
+pub let usage_workload_enabled : Ref[() -> Bool] = Ref(fn() { true })
+
+///|
 // kept across runs: a value (nothing of it changes)
 let empty_topic_params : Json = Json::object({})
 

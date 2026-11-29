@@ -450,3 +450,70 @@ test "desktop & medium push-out: outgoing Above/Below headings dissolve smoothly
   assert_eq(sticky_desk_audit(tm), [])
   tm.assert_idle()
 }
+
+///|
+test "desktop & medium: switching between 所有对话 and 我参与的 clips project group headers strictly within sidebar bounds" {
+  for win_w in [1280.0, 800.0] {
+    let src = fixture_app("projects-sticky")
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win_w, h=800.0, platform=0)
+    t.check_looks(false)
+    t.run_for(@ui.move_most_ms)
+
+    // Measure resting sidebar horizontal bounds from the resting group header background slab
+    // (on 1280x800 Side: [48, 296] right of the 48pt rail; on 800x800 Tape: floating sheet bounds right of the rail)
+    let mut side_x0 = 1.0e9
+    let mut side_x1 = -1.0e9
+    for inst in t.drawn_instances() {
+      if inst[5] == 0.0 && (inst[3] - 36.0).abs() <= 1.0 && inst[2] > 180.0 && inst[2] < 320.0 {
+        let x0 = if inst[0] > inst[16] { inst[0] } else { inst[16] }
+        let x1 = if inst[0] + inst[2] < inst[18] { inst[0] + inst[2] } else { inst[18] }
+        if x1 > x0 && inst[19] > inst[17] {
+          if x0 < side_x0 { side_x0 = x0 }
+          if x1 > side_x1 { side_x1 = x1 }
+        }
+      }
+    }
+    assert_true(
+      side_x0 >= 40.0 && side_x1 <= 420.0 && side_x1 > side_x0,
+      msg="unexpected resting sidebar slab bounds at w=\{win_w}: \{side_x0}..\{side_x1}",
+    )
+
+    // Switch to 我参与的 via filter menu and let it settle, so both lanes are mounted and rail has 对话
+    let filter_btn = t.semantics().iter().find_first(fn(s) {
+      !s.hidden && s.role is Button && s.label.contains("筛选")
+    }).unwrap()
+    t.tap(filter_btn.rect.0 + filter_btn.rect.2 / 2.0, filter_btn.rect.1 + filter_btn.rect.3 / 2.0)
+    t.run_for(@ui.move_most_ms)
+    t.tap_text("我参与的")
+    t.key(@ui.key_escape)
+    t.run_for(@ui.move_most_ms * 2.0)
+
+    // Click 对话 in the left rail to slide back from 我参与的 -> 所有对话 and verify every mid-slide frame's
+    // sticky section header instances stay clipped inside [side_x0, side_x1] (never bleeding over the rail or pane)
+    let chats_rail = t.semantics().iter().find_first(fn(s) {
+      !s.hidden && s.role is Button && s.label == "对话" && s.rect.0 < side_x0
+    }).unwrap()
+    t.tap(chats_rail.rect.0 + chats_rail.rect.2 / 2.0, chats_rail.rect.1 + chats_rail.rect.3 / 2.0)
+    for dt in [45.0, 95.0, 155.0] {
+      t.run_for(dt)
+      for inst in t.drawn_instances() {
+        // Group header background slabs are full-lane-width (~232pt) 36pt-tall rects in the sidebar vertical band
+        if inst[5] == 0.0 && (inst[3] - 36.0).abs() <= 1.0 && inst[2] > 180.0 && inst[2] < 320.0 {
+          let vis_x0 = if inst[0] > inst[16] { inst[0] } else { inst[16] }
+          let vis_x1 = if inst[0] + inst[2] < inst[18] { inst[0] + inst[2] } else { inst[18] }
+          if vis_x1 > vis_x0 && inst[19] > inst[17] {
+            assert_true(
+              vis_x0 >= side_x0 - 1.0 && vis_x1 <= side_x1 + 1.0,
+              msg="w=\{win_w} dt=\{dt}: group header slab bled outside sidebar [\{side_x0}, \{side_x1}]: rect=(\{inst[0]}, \{inst[2]}) clip=[\{inst[16]}, \{inst[18]}]",
+            )
+          }
+        }
+      }
+    }
+    t.run_for(@ui.move_most_ms * 2.0)
+    t.check_looks(true)
+    t.draw()
+    assert_eq(sticky_desk_audit(t), [])
+    t.assert_idle()
+  }
+}

@@ -330,6 +330,40 @@ fn seed_all_views_fixture(sess : ParityCoreSession, now_ms : Int64) -> Unit {
       ])),
     ])),
   )
+  let wl_win = views::workload_window(7, None, now_ms, 0)
+  sim.put_station_doc(
+    st,
+    "workload",
+    base_codec::json_stringify(base_codec::json_obj([
+      ("from", base_codec::json_int64(wl_win.from_ms)),
+      ("to", base_codec::json_int64(wl_win.to_ms)),
+      ("stepMs", base_codec::json_int(wl_win.step_ms)),
+      ("asOf", base_codec::json_int64(now_ms)),
+      ("standingCount", base_codec::json_int(1)),
+      ("hostSince", base_codec::json_int64(wl_win.from_ms + 86400000.to_int64())),
+      ("cpus", base_codec::json_int(16)),
+      ("memTotalKib", base_codec::json_int64((64 * 1024 * 1024).to_int64())),
+      ("buckets", base_codec::json_arr([
+        base_codec::json_obj([
+          ("at", base_codec::json_int64(wl_win.from_ms)),
+          ("end", base_codec::json_int64(wl_win.from_ms + wl_win.step_ms.to_int64())),
+          ("agentAvgMilli", base_codec::json_int(2000)),
+          ("agentPeak", base_codec::json_int(2)),
+          ("jobAvgMilli", base_codec::json_int(500)),
+          ("jobPeak", base_codec::json_int(1)),
+          ("taskAvgMilli", base_codec::json_int(0)),
+          ("taskPeak", base_codec::json_int(0)),
+          ("totalPeak", base_codec::json_int(3)),
+          ("cpuAvgMilli", base_codec::json_int(4200)),
+          ("cpuPeakMilli", base_codec::json_int(6000)),
+          ("cpuComplete", base_codec::json_bool(true)),
+          ("memAvgKib", base_codec::json_int64((24 * 1024 * 1024).to_int64())),
+          ("memPeakKib", base_codec::json_int64((28 * 1024 * 1024).to_int64())),
+          ("memComplete", base_codec::json_bool(true)),
+        ]),
+      ])),
+    ])),
+  )
 
   // 5. Active & archived chats + thread + entries + outbox
   sim.put_chat_row(ParityChatRow::{
@@ -471,6 +505,7 @@ fn seed_all_views_fixture(sess : ParityCoreSession, now_ms : Int64) -> Unit {
     name: "Default Agent",
     instructions: "Be helpful",
     dirs: [],
+    station: None,
     stations: [st],
     auto_station: false,
     model: None,
@@ -487,6 +522,7 @@ fn seed_all_views_fixture(sess : ParityCoreSession, now_ms : Int64) -> Unit {
     name: "Bob Preset",
     instructions: "",
     dirs: [],
+    station: None,
     stations: [st],
     auto_station: false,
     model: None,
@@ -835,6 +871,10 @@ pub fn handle_l3_op(
     match views::project_usage(fresh.db, ws, briefs, now_ms) {
       sql::SqlResult::Ok(v) => out.push(("usage", v))
       sql::SqlResult::Err(e) => return Some(err_resp("usage: " + e.to_string()))
+    }
+    match views::project_usage_workload(fresh.db, ws, briefs, now_ms) {
+      sql::SqlResult::Ok(v) => out.push(("usageWorkload", v))
+      sql::SqlResult::Err(e) => return Some(err_resp("usageWorkload: " + e.to_string()))
     }
     match views::project_agent_rates(fresh.db, ws, briefs) {
       sql::SqlResult::Ok(v) => out.push(("agentRates", v))

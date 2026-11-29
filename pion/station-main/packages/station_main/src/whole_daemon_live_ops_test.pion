@@ -601,6 +601,7 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
     OutboundTell::{
       ask_id: 1L,
       peer: "peer-offline",
+      ws: None,
       method: "thread.classify",
       ref_id: "",
       payload: Bytes::new(0),
@@ -613,6 +614,7 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
     OutboundTell::{
       ask_id: 2L,
       peer: "peer-default",
+      ws: None,
       method: "thread.classify",
       ref_id: "",
       payload: Bytes::new(0),
@@ -683,5 +685,21 @@ test "wave17e4b R5: join journal fail-closed, queued outbound RPC finite timeout
   ) {
     Ok(_) => panic("first-time home promotion must propagate remove_file Err")
     Err(e) => if !e.contains("EPERM") { panic("expected EPERM from remove_file, got: " + e) }
+  }
+}
+
+test "wave17e4c R6: shared BgSidAllocator yields strictly unique negative SIDs for concurrent post-login quota and OAuth refresh" {
+  let alloc = BgSidAllocator::new()
+  let post_login_sid = alloc.next()
+  let oauth_refresh_sid = alloc.next()
+  let second_quota_sid = alloc.next()
+  if post_login_sid >= 0L || oauth_refresh_sid >= 0L || second_quota_sid >= 0L {
+    panic("background SIDs must be strictly negative")
+  }
+  if post_login_sid == oauth_refresh_sid || oauth_refresh_sid == second_quota_sid || post_login_sid == second_quota_sid {
+    panic("concurrent background SIDs collided")
+  }
+  if post_login_sid != -1L || oauth_refresh_sid != -2L || second_quota_sid != -3L {
+    panic("expected monotonic -1, -2, -3 sequence")
   }
 }

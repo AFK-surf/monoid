@@ -263,18 +263,40 @@ test "the viewer's words in their bubble at the column's end, as wide as the com
   let now = @signals.signal(760.0)
   let t = said_new_row(760.0, fn() { said_msg(mine=true, long=true) }, width_now=now)
   t.run_for(@ui.move_most_ms)
-  // (its ground: the neutral one round its words)
+  // (its ground: the neutral liquid glass bubble round its words, or solid rect when MBUI_GLASS=solid)
   let bubble_of = fn(t : @ui.Tester) {
     let (wx, wy, _, _) = t.rect_of("安装包签名已经核对完了，发布说明在").unwrap()
-    t.drawn_rects().filter(fn(r) { r.4 != 0L && r.0 < wx && r.1 < wy && r.0 + r.2 > wx && r.1 + r.3 > wy }).iter().fold(
-      init=None,
-      fn(a : (Double, Double, Double, Double, Int64)?, r) {
-        match a {
-          Some(b) if b.2 * b.3 <= r.2 * r.3 => a
-          _ => Some(r)
-        }
-      },
-    ).unwrap()
+    let glass_hit = t
+      .drawn_glass()
+      .filter(fn(g) { g.4 == 6 && g.0 < wx && g.1 < wy && g.0 + g.2 > wx && g.1 + g.3 > wy })
+      .iter()
+      .fold(
+        init=None,
+        fn(a : (Double, Double, Double, Double, Int64)?, g) {
+          match a {
+            Some(b) if b.2 * b.3 <= g.2 * g.3 => a
+            _ => Some((g.0, g.1, g.2, g.3, g.5.to_int64()))
+          }
+        },
+      )
+    match glass_hit {
+      Some(b) => b
+      None =>
+        t
+        .drawn_rects()
+        .filter(fn(r) { r.4 != 0L && r.0 < wx && r.1 < wy && r.0 + r.2 > wx && r.1 + r.3 > wy })
+        .iter()
+        .fold(
+          init=None,
+          fn(a : (Double, Double, Double, Double, Int64)?, r) {
+            match a {
+              Some(b) if b.2 * b.3 <= r.2 * r.3 => a
+              _ => Some(r)
+            }
+          },
+        )
+        .unwrap()
+    }
   }
   let b = bubble_of(t)
   assert_true(b.2 <= mine_most_of(760.0) + 0.5, msg="\{Repr(b)}")
@@ -569,4 +591,219 @@ test "what is sent from here flies as long as it is far up to flight_desk_ms, af
   assert_true((sent_part_flight.way)(40.0).0 < @sfbase.flight_desk_ms)
   // (going nowhere: none)
   assert_eq((sent_part_flight.way)(0.2).0, 0.0)
+}
+
+///|
+test "mine_said_node pure text emits neutral liquid glass with tail when unfollowed and no tail when followed" {
+  for followed in [false, true] {
+    let t = said_new_row(760.0, fn() { said_msg(mine=true, followed~) })
+    t.run_for(@ui.move_most_ms)
+    let liq = t.drawn_instances().filter(fn(a) { a.length() > 39 && a[5] == 6.0 })
+    assert_eq(liq.length(), 1, msg="followed=\{followed}: expected 1 liquid glass bubble")
+    assert_eq(liq[0][23], if followed { 0.0 } else { -1.0 }, msg="followed=\{followed}: tail slot 23")
+    assert_eq((liq[0][36], liq[0][37], liq[0][38], liq[0][39]), (18.0, 18.0, 18.0, 18.0))
+    let faults = said_audit(t, 0)
+    assert_true(faults.is_empty(), msg="followed=\{followed}: " + faults.join(" | "))
+  }
+}
+
+///|
+test "mine_said_node embeds single plain-text non-pin quote inside unified liquid glass bubble with inline quote style" {
+  let m : Message = {
+    ..said_msg(mine=true),
+    quotes: [{ author: "Ana", text: "先把签名核对一遍", comment: "", ts: "ts2", role: "person", file: "" }],
+  }
+  let t = said_new_row(760.0, fn() { m })
+  t.run_for(@ui.move_most_ms)
+  let liq = t.drawn_glass().filter(fn(g) { g.4 == 6 })
+  assert_eq(liq.length(), 1, msg="must emit single liquid glass bubble with zero nested glass")
+  let b = liq[0]
+  let (qx, qy, _, qh) = t.rect_of("Ana：先把签名核对一遍").unwrap()
+  let (wx, wy, _, _) = t.rect_of("好，就这么办").unwrap()
+  // inline quote text ("Ana：...") and reply text both live inside the same bubble
+  assert_true(qx > b.0 && qy > b.1 && qx < b.0 + b.2 && qy + qh < wy && wy < b.1 + b.3, msg="\{Repr((b, (qx, qy, qh), (wx, wy)))}")
+  let faults = said_audit(t, 0)
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}
+
+///|
+test "mine_said_node embeds single non-media file inside unified liquid glass bubble" {
+  let m = said_with_files(true, ["report.pdf"])
+  let t = said_new_row(760.0, fn() { m })
+  t.run_for(@ui.move_most_ms)
+  let liq = t.drawn_glass().filter(fn(g) { g.4 == 6 })
+  assert_eq(liq.length(), 1, msg="must emit single liquid glass bubble with zero nested glass")
+  let b = liq[0]
+  let (fx, fy, _, _) = t.rect_of("report").unwrap()
+  let (wx, wy, _, _) = t.rect_of("好，就这么办").unwrap()
+  assert_true(fx > b.0 && fy > b.1 && fx < b.0 + b.2 && fy < wy && wy < b.1 + b.3, msg="\{Repr((b, (fx, fy), (wx, wy)))}")
+  let faults = said_audit(t, 0)
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}
+
+///|
+test "mine_said_node keeps non-eligible attachments and quotes outside the bubble" {
+  // 1. two files -> stay outside bubble
+  let two_files = said_with_files(true, ["notes.pdf", "release.zip"])
+  let t1 = said_new_row(760.0, fn() { two_files })
+  t1.run_for(@ui.move_most_ms)
+  let b1 = t1.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let (_, fy1, _, fh1) = t1.rect_of("notes").unwrap()
+  assert_true(fy1 + fh1 <= b1.1 + 1.0, msg="two files must stay above bubble: \{Repr((fy1, fh1, b1))}")
+  assert_true(said_audit(t1, 0).is_empty())
+
+  // 2. two quotes -> stay outside bubble
+  let two_quotes : Message = {
+    ..said_msg(mine=true),
+    quotes: [
+      { author: "Ana", text: "第一条引用", comment: "", ts: "ts1", role: "person", file: "" },
+      { author: "Bo", text: "第二条引用", comment: "", ts: "ts2", role: "person", file: "" },
+    ],
+  }
+  let t2 = said_new_row(760.0, fn() { two_quotes })
+  t2.run_for(@ui.move_most_ms)
+  let b2 = t2.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let (_, qy2, _, qh2) = t2.rect_of("第一条引用").unwrap()
+  assert_true(qy2 + qh2 <= b2.1 + 1.0, msg="two quotes must stay above bubble")
+  assert_true(said_audit(t2, 0).is_empty())
+
+  // 3. pin quote -> stays outside bubble
+  let pin_quote : Message = {
+    ..said_msg(mine=true),
+    quotes: [{ author: "发布说明 · 标记 2", text: "第一行", comment: "", ts: "", role: "page", file: "" }],
+  }
+  let t3 = said_new_row(760.0, fn() { pin_quote })
+  t3.run_for(@ui.move_most_ms)
+  let b3 = t3.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let (_, qy3, _, qh3) = t3.rect_of("第一行").unwrap()
+  assert_true(qy3 + qh3 <= b3.1 + 1.0, msg="pin quote must stay above bubble")
+
+  // 4. textless single file -> no liquid bubble emitted
+  let textless : Message = { ..said_with_files(true, ["report.pdf"]), text: "", words: None }
+  let t4 = said_new_row(760.0, fn() { textless })
+  t4.run_for(@ui.move_most_ms)
+  assert_eq(t4.drawn_glass().filter(fn(g) { g.4 == 6 }).length(), 0)
+  assert_true(said_audit(t4, 0).is_empty())
+
+  // 5. single file + pin quote (non-empty quotes) -> file stays outside bubble (P2-11)
+  let file_and_pin : Message = {
+    ..said_with_files(true, ["report.pdf"]),
+    quotes: [{ author: "发布说明 · 标记 2", text: "第一行", comment: "", ts: "", role: "page", file: "" }],
+  }
+  let t5 = said_new_row(760.0, fn() { file_and_pin })
+  t5.run_for(@ui.move_most_ms)
+  let b5 = t5.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let (_, fy5, _, fh5) = t5.rect_of("report").unwrap()
+  assert_true(fy5 + fh5 <= b5.1 + 1.0, msg="file with external quote must stay outside bubble")
+}
+
+///|
+test "mine_said_node embedded quote and file resize cleanly from 760 to 390" {
+  let cases : Array[(String, Message)] = [
+    ("quote", { ..said_msg(mine=true), quotes: [{ author: "Ana", text: "先把签名核对一遍", comment: "", ts: "ts2", role: "person", file: "" }] }),
+    ("file", said_with_files(true, ["report.pdf"])),
+  ]
+  for c in cases {
+    let now = @signals.signal(760.0)
+    let t = said_new_row(760.0, fn() { c.1 }, width_now=now)
+    t.run_for(@ui.move_most_ms)
+    now.set(390.0)
+    t.resize(390.0, 320.0)
+    let turned = head_drawn(t)
+    let made = said_new_row(390.0, fn() { c.1 })
+    made.run_for(@ui.move_most_ms)
+    assert_eq(turned, head_drawn(made), msg=c.0)
+    let faults = said_audit(made, 0)
+    assert_true(faults.is_empty(), msg="\{c.0}: " + faults.join(" | "))
+  }
+}
+
+///|
+test "mine_said_node degrades cleanly under MBUI_GLASS=solid with tail preserved" {
+  let t = said_new_row(760.0, fn() { said_msg(mine=true) })
+  t.run_for(@ui.move_most_ms)
+  @ui.set_glass_solid(Some(true))
+  t.draw()
+  assert_eq(t.drawn_glass().filter(fn(g) { g.4 == 6 }).length(), 0)
+  let solid_tails = t.drawn_instances().filter(fn(a) {
+    a.length() > 23 && a[5] == 0.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] == -1.0
+  })
+  assert_eq(solid_tails.length(), 1, msg="solid fallback must preserve outgoing tail slot 23 == -1.0")
+  let faults = said_audit(t, 0)
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+  @ui.set_glass_solid(None)
+}
+
+///|
+test "mine_said_node single outbox upload transitions to attachment without bubble geometry jump or duplicate card" {
+  let uploading = @signals.signal(true)
+  let up_entry : Outgoing = {
+    ..out_entry("sending"),
+    text: "好，就这么办",
+    words: said_msg(mine=true).words,
+    uploads: [("report.pdf", 2048, 1024)],
+  }
+  let sent_msg = said_with_files(true, ["report.pdf"])
+  let t = said_new(760.0, fn(v, src, here) {
+    mine_said_node(
+      v,
+      src,
+      here,
+      fn() { "o:o-1" },
+      fn() { 0.0 },
+      fn() { 0.0 },
+      fn() { if uploading.get() { outgoing_row(up_entry) } else { sent_msg } },
+      out=fn() { if uploading.get() { Some(up_entry) } else { None } },
+    )
+    |> ignore
+  })
+  t.run_for(@ui.move_most_ms)
+  let b_before = t.drawn_glass().filter(fn(g) { g.4 == 6 })
+  assert_eq(b_before.length(), 1, msg="uploading outbox must emit 1 bubble")
+  let locs_before = t.locate("report")
+  assert_eq(locs_before.length(), 1, msg="uploading file must appear once (embedded inside bubble)")
+  let (_, ry0, _, rh0) = t.rect_of("report").unwrap()
+  assert_true(ry0 >= b_before[0].1 && ry0 + rh0 <= b_before[0].1 + b_before[0].3, msg="uploading card must sit inside bubble")
+  uploading.set(false)
+  t.run_for(@ui.move_most_ms)
+  let b_after = t.drawn_glass().filter(fn(g) { g.4 == 6 })
+  assert_eq(b_after.length(), 1, msg="settled message must emit 1 bubble")
+  let locs_after = t.locate("report")
+  assert_eq(locs_after.length(), 1, msg="settled file must appear once (no duplicate card)")
+  assert_true((b_after[0].3 - b_before[0].3).abs() <= 2.0, msg="bubble height must stay steady across upload->attachment transition: \{b_before[0].3} -> \{b_after[0].3}")
+  let (_, ry1, _, rh1) = t.rect_of("report").unwrap()
+  assert_true(ry1 >= b_after[0].1 && ry1 + rh1 <= b_after[0].1 + b_after[0].3, msg="settled file card must stay embedded inside bubble")
+}
+
+///|
+test "mine_said_node keeps single file external via pic.file in share/publish picture mode" {
+  let pic_file_called = Ref(false)
+  let t = said_new(760.0, fn(v, src, here) {
+    let pic_here : MessageNodeHere = {
+      ..here,
+      picture: Some({
+        taking: true,
+        file: fn(parent, _key, _a, draw) {
+          pic_file_called.val = true
+          draw(parent)
+        },
+        viz: fn(parent, _key, _a, draw) { draw(parent) },
+      }),
+    }
+    mine_said_node(
+      v,
+      src,
+      pic_here,
+      fn() { "m:5" },
+      fn() { 0.0 },
+      fn() { 0.0 },
+      fn() { said_with_files(true, ["report.pdf"]) },
+    )
+    |> ignore
+  })
+  t.run_for(@ui.move_most_ms)
+  assert_true(pic_file_called.val, msg="publish/share mode must route single file through pic.file callback")
+  let b = t.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let (_, fy, _, fh) = t.rect_of("report").unwrap()
+  assert_true(fy + fh <= b.1 + 1.0, msg="publish/share mode single file must stay external above bubble")
 }

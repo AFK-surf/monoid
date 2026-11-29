@@ -151,6 +151,7 @@ pub struct JobRecord {
   pub queued : Bool
   pub screen : Bool
   pub small : Bool
+  pub mut ran_at : Option[Int64]
   pub notices : Array[JobNotice]
   pub mut next_restart_at : Option[Int64]
   pub mut stop_deadline_at : Option[Int64]
@@ -249,6 +250,7 @@ fn job_state_persist_json(j : JobRecord) -> String {
     ("queued", base_codec::json_bool(j.queued)),
     ("screen", base_codec::json_bool(j.screen)),
     ("small", base_codec::json_bool(j.small)),
+    ("ranAt", opt_i64_json(j.ran_at)),
   ]
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
@@ -316,6 +318,7 @@ fn parse_persisted_job(text : String) -> Option[JobRecord] {
     queued: job_json_bool(j, "queued"),
     screen: job_json_bool(j, "screen"),
     small: job_json_bool(j, "small"),
+    ran_at: json_opt_i64(j, "ranAt"),
     notices: [],
     next_restart_at: None,
     stop_deadline_at: None,
@@ -420,7 +423,7 @@ pub struct JobManager {
   pub backend : ProcBackend
   pub mut notify_url : String
   pub on_notify : (String, String) -> Unit
-  pub on_remote_changed : (JobRecord) -> Unit
+  pub mut on_remote_changed : (JobRecord) -> Unit
   pub jobs : Map[String, JobRecord]
   pub job_ids : Array[String]
   pub token_to_job : Map[String, String]
@@ -640,6 +643,14 @@ fn JobManager::spawn_job_record(
         None => Some(now_ms)
       }
       job.started_at = now_ms
+      job.ran_at = if job.restarts == 0 {
+        match job.ran_at {
+          Some(t) => Some(t)
+          None => Some(now_ms)
+        }
+      } else {
+        Some(now_ms)
+      }
       job.ended_at = None
       job.exit_code = None
       job.next_restart_at = None
@@ -722,6 +733,7 @@ pub fn JobManager::start(
     queued: req.queued,
     screen: req.screen,
     small: req.small,
+    ran_at: None,
     notices: [],
     next_restart_at: None,
     stop_deadline_at: None,
@@ -916,7 +928,11 @@ fn JobManager::still_ours(self : JobManager, job : JobRecord, pgid : Int) -> Boo
 /// adopts still-running jobs into `followed_jobs`, finalizes jobs that ended while the station
 /// was down, marks lost `remote_*` jobs as `Failed` (never re-spawning remote tasks), and
 /// relaunches non-remote jobs whose process died without an exit file (e.g. machine reboot).
-pub fn JobManager::relaunch(self : JobManager, now_ms : Int64) -> JobRelaunchReport {
+pub fn JobManager::relaunch(
+  self : JobManager,
+  now_ms : Int64,
+  lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]] = None,
+) -> JobRelaunchReport {
   let adopted : Array[String] = []
   let finished : Array[String] = []
   let relaunched : Array[String] = []
@@ -956,6 +972,43 @@ pub fn JobManager::relaunch(self : JobManager, now_ms : Int64) -> JobRelaunchRep
     let ours = match job.pgid {
       Some(pgid) => self.still_ours(job, pgid)
       None => false
+    }
+    // When the process is no longer ours, check authoritative SQLite terminal state BEFORE
+    // exit files or `remote_` Failed fallback so we never overwrite a persisted `exited`/`stopped`
+    // row in SQLite with `failed` or leave stale `Failed` in memory.
+    if !ours {
+      let mut adopted_from_db = false
+      match lookup_job {
+        Some(f) => match f(job.id) {
+          Ok(Some((jst, jec, jended))) => {
+            if jst == "exited" || jst == "stopped" || jst == "failed" {
+              job.pgid = None
+              job.state = if jst == "exited" {
+                JobState::Exited
+              } else if jst == "stopped" {
+                JobState::Stopped
+              } else {
+                JobState::Failed
+              }
+              job.exit_code = jec
+              job.ended_at = match jended {
+                Some(e) => Some(e)
+                None => Some(now_ms)
+              }
+              job.next_restart_at = None
+              job.stop_deadline_at = None
+              self.persist_job(job)
+              finished.push(job.id)
+              adopted_from_db = true
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+      if adopted_from_db {
+        continue
+      }
     }
     match self.read_exit_file(job.id) {
       Some(code) => {
@@ -1244,33 +1297,32 @@ fn count_newlines(b : Bytes) -> Int {
   n
 }
 
-/// Reads only from the tail of the job's log file via `fs.read_range`, avoiding full-file loads
-/// on multi-GB logs.
-pub fn JobManager::log(
+/// Reads only from the tail of a validated non-symlink log file via `fs.read_range`, avoiding
+/// full-file loads on multi-GB logs.
+pub fn JobManager::read_log_file(
   self : JobManager,
-  id : String,
+  log_path : String,
   lines : Int = JOB_LOG_LINES_DEFAULT,
 ) -> Result[String, String] {
-  let job = match self.jobs.get(id) {
-    Some(j) => j
-    None => return Err("unknown job: " + id)
-  }
   if lines <= 0 {
     return Ok("")
   }
-  let st = match (self.fs.stat)(job.log_path) {
+  let lst = match (self.fs.lstat)(log_path) {
     Some(s) => s
     None => return Ok("")
   }
-  if st.size <= 0.to_int64() {
+  if lst.is_symlink() || !lst.is_file() {
+    return Err("refusing non-regular log file")
+  }
+  if lst.size <= 0.to_int64() {
     return Ok("")
   }
   let mut window = TAIL_INIT_CHUNK
   let mut text = ""
   while true {
-    let clamped = if window > st.size { st.size } else { window }
-    let off = st.size - clamped
-    let chunk = match (self.fs.read_range)(job.log_path, off, clamped) {
+    let clamped = if window > lst.size { lst.size } else { window }
+    let off = lst.size - clamped
+    let chunk = match (self.fs.read_range)(log_path, off, clamped) {
       Some(b) => b
       None => return Ok("")
     }
@@ -1285,6 +1337,20 @@ pub fn JobManager::log(
     }
   }
   Ok(tail_text_lines(text, lines))
+}
+
+/// Reads only from the tail of the job's log file via `fs.read_range`, avoiding full-file loads
+/// on multi-GB logs.
+pub fn JobManager::log(
+  self : JobManager,
+  id : String,
+  lines : Int = JOB_LOG_LINES_DEFAULT,
+) -> Result[String, String] {
+  let job = match self.jobs.get(id) {
+    Some(j) => j
+    None => return Err("unknown job: " + id)
+  }
+  self.read_log_file(job.log_path, lines=lines)
 }
 
 /// Stops a job safely:

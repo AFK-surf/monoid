@@ -236,11 +236,67 @@ pub struct RemoteSweepReport {
   pub budget_evicted_rooms : Array[String]
 }
 
+let SYNC_ENTRIES_CACHE_MAX : Int = 8
+let SYNC_ENTRIES_CACHE_MAX_TOTAL : Int = 200000
+
+struct SyncEntriesCacheItem {
+  sync_dir : String
+  sid : String
+  kind : String
+  entries : Array[base_codec::Json]
+}
+
+fn sift_down_strings(arr : Array[String], start : Int, end : Int) -> Unit {
+  let mut root = start
+  while true {
+    let left = root * 2 + 1
+    if left >= end {
+      break
+    }
+    let mut swap = root
+    if arr[swap] < arr[left] {
+      swap = left
+    }
+    let right = left + 1
+    if right < end && arr[swap] < arr[right] {
+      swap = right
+    }
+    if swap == root {
+      break
+    }
+    let tmp = arr[root]
+    arr[root] = arr[swap]
+    arr[swap] = tmp
+    root = swap
+  }
+}
+
+/// Sorts `arr` lexicographically ascending in place in O(N log N) worst-case time and O(1) extra space.
+pub fn sort_strings_asc(arr : Array[String]) -> Unit {
+  let n = arr.length()
+  if n <= 1 {
+    return
+  }
+  let mut start = n / 2 - 1
+  while start >= 0 {
+    sift_down_strings(arr, start, n)
+    start = start - 1
+  }
+  let mut end = n - 1
+  while end > 0 {
+    let tmp = arr[end]
+    arr[end] = arr[0]
+    arr[0] = tmp
+    sift_down_strings(arr, 0, end)
+    end = end - 1
+  }
+}
+
 pub struct RemoteManager {
   pub root : String
   pub fs : FsPort
   pub jobs : JobManager
-  pub callbacks : RemoteCallbacks
+  pub mut callbacks : RemoteCallbacks
   pub rooms : Map[String, RemoteRoomRecord]
   pub room_ids : Array[String]
   pub tasks : Map[String, RemoteTaskRecord]
@@ -248,8 +304,13 @@ pub struct RemoteManager {
   pub mirrors_map : Map[String, MirrorRecord]
   pub mirror_keys : Array[String]
   pub job_to_task : Map[String, String]
+  pub adopted_log_paths : Map[String, String]
+  pub upload_epochs : Map[String, Int64]
+  pub json_upload_epochs : Map[String, Int64]
+  pub pending_db_reconcile : Map[String, Bool]
   pub mut can_start : Option[(String, String, String) -> Bool]
   mut tombstone_seq : Int64
+  mut sync_entries_cache : Array[SyncEntriesCacheItem]
 }
 
 pub fn RemoteManager::new(
@@ -277,9 +338,121 @@ pub fn RemoteManager::new(
     mirrors_map: Map::new(),
     mirror_keys: [],
     job_to_task: Map::new(),
+    adopted_log_paths: Map::new(),
+    upload_epochs: Map::new(),
+    json_upload_epochs: Map::new(),
+    pending_db_reconcile: Map::new(),
     can_start: None,
     tombstone_seq: 0.to_int64(),
+    sync_entries_cache: [],
   }
+}
+
+/// Caches sorted `[[path, hash, mode], ...]` sync entries for `(sync_dir, sid, kind)` with bounded
+/// slot (`SYNC_ENTRIES_CACHE_MAX`) and total-entry (`SYNC_ENTRIES_CACHE_MAX_TOTAL`) LRU caps.
+pub fn RemoteManager::put_sync_entries_cache(
+  self : RemoteManager,
+  sync_dir : String,
+  sid : String,
+  kind : String,
+  entries : Array[base_codec::Json],
+) -> Unit {
+  let kept : Array[SyncEntriesCacheItem] = []
+  let mut kept_total = 0
+  for i in 0..<self.sync_entries_cache.length() {
+    let it = self.sync_entries_cache[i]
+    if !(it.sync_dir == sync_dir && it.kind == kind) {
+      kept.push(it)
+      kept_total = kept_total + it.entries.length()
+    }
+  }
+  let incoming = entries.length()
+  if incoming > SYNC_ENTRIES_CACHE_MAX_TOTAL {
+    self.sync_entries_cache = kept
+    return
+  }
+  let mut drop_n = 0
+  while drop_n < kept.length()
+  && (kept.length() - drop_n >= SYNC_ENTRIES_CACHE_MAX || kept_total + incoming > SYNC_ENTRIES_CACHE_MAX_TOTAL) {
+    kept_total = kept_total - kept[drop_n].entries.length()
+    drop_n = drop_n + 1
+  }
+  let next : Array[SyncEntriesCacheItem] = []
+  for i in drop_n..<kept.length() {
+    next.push(kept[i])
+  }
+  next.push(SyncEntriesCacheItem::{ sync_dir: sync_dir, sid: sid, kind: kind, entries: entries })
+  self.sync_entries_cache = next
+}
+
+/// Looks up cached sorted sync entries for `(sync_dir, sid, kind)` and refreshes LRU position on hit.
+pub fn RemoteManager::get_sync_entries_cache(
+  self : RemoteManager,
+  sync_dir : String,
+  sid : String,
+  kind : String,
+) -> Option[Array[base_codec::Json]] {
+  let n = self.sync_entries_cache.length()
+  let mut found = -1
+  for i in 0..<n {
+    let it = self.sync_entries_cache[i]
+    if it.sync_dir == sync_dir && it.sid == sid && it.kind == kind {
+      found = i
+      break
+    }
+  }
+  if found < 0 {
+    return None
+  }
+  let hit = self.sync_entries_cache[found]
+  if found != n - 1 {
+    let reordered : Array[SyncEntriesCacheItem] = []
+    for i in 0..<n {
+      if i != found {
+        reordered.push(self.sync_entries_cache[i])
+      }
+    }
+    reordered.push(hit)
+    self.sync_entries_cache = reordered
+  }
+  Some(hit.entries)
+}
+
+/// Evicts all cached sync entries belonging to `sync_dir`.
+pub fn RemoteManager::evict_sync_entries_cache(
+  self : RemoteManager,
+  sync_dir : String,
+) -> Unit {
+  if self.sync_entries_cache.length() == 0 {
+    return
+  }
+  let kept : Array[SyncEntriesCacheItem] = []
+  for i in 0..<self.sync_entries_cache.length() {
+    let it = self.sync_entries_cache[i]
+    if it.sync_dir != sync_dir {
+      kept.push(it)
+    }
+  }
+  self.sync_entries_cache = kept
+}
+
+/// Evicts all cached sync entries under `dir_prefix` (e.g. a closed session room directory).
+pub fn RemoteManager::evict_sync_entries_cache_prefix(
+  self : RemoteManager,
+  dir_prefix : String,
+) -> Unit {
+  if self.sync_entries_cache.length() == 0 {
+    return
+  }
+  let with_sep = dir_prefix + self.fs.sep
+  let kept : Array[SyncEntriesCacheItem] = []
+  for i in 0..<self.sync_entries_cache.length() {
+    let it = self.sync_entries_cache[i]
+    if it.sync_dir != dir_prefix && !it.sync_dir.starts_with(with_sep) {
+      kept.push(it)
+    }
+  }
+  self.sync_entries_cache = kept
 }
 
 enum TombstoneOutcome {
@@ -563,9 +736,86 @@ pub fn RemoteManager::adopt_existing(
     let mirrors_dir = nodepath::join(self.fs.sep, [room_dir, "mirrors"])
     match (self.fs.read_dir)(mirrors_dir) {
       Some(mnames) => {
+        // Pass 1: Node/MB standard layout (`<room>/mirrors/<mname>.json` + `<room>/work/<mname>`).
+        for mi in 0..<mnames.length() {
+          let entry = mnames[mi]
+          if sj_starts_with(entry, ".") || is_stray_tombstone_name(entry) || !entry.ends_with(".json") {
+            continue
+          }
+          let epath = nodepath::join(self.fs.sep, [mirrors_dir, entry])
+          let est = match (self.fs.lstat)(epath) {
+            Some(s) => s
+            None => continue
+          }
+          if !est.is_file() || est.is_symlink() {
+            continue
+          }
+          let mname = sj_slice_str(entry, 0, entry.length() - 5)
+          if !is_valid_mirror_name(mname) {
+            continue
+          }
+          let mpath = nodepath::join(self.fs.sep, [room_dir, "work", mname])
+          let mut live_in_mirror = false
+          let mut m_used = if est.mtime_ms > 0.to_int64() { est.mtime_ms } else { now_ms }
+          match (self.fs.lstat)(mpath) {
+            Some(wst) => {
+              if wst.is_symlink() {
+                continue
+              }
+              if wst.is_dir() {
+                live_in_mirror = self.path_has_live_remote_job(mpath)
+                m_used = if live_in_mirror {
+                  now_ms
+                } else {
+                  match latest_in_checked(self.fs, mpath, latest_limit) {
+                    LatestInStatus::Found(ts) => ts
+                    LatestInStatus::Truncated => now_ms
+                    LatestInStatus::Empty => if wst.mtime_ms > 0.to_int64() {
+                      wst.mtime_ms
+                    } else if est.mtime_ms > 0.to_int64() {
+                      est.mtime_ms
+                    } else {
+                      now_ms
+                    }
+                  }
+                }
+              }
+            }
+            None => ()
+          }
+          let mk = mirror_compound_key(rid, mname)
+          if !self.mirrors_map.contains(mk) {
+            self.mirrors_map.set(
+              mk,
+              MirrorRecord::{
+                name: mname,
+                room_id: rid,
+                path: mpath,
+                state: if live_in_mirror { MirrorState::InUse } else { MirrorState::Idle },
+                active_task: None,
+                last_used_at: m_used,
+                bytes: 0.to_int64(),
+                manifest_hash: "",
+              },
+            )
+            self.mirror_keys.push(mk)
+          } else if live_in_mirror {
+            match self.mirrors_map.get(mk) {
+              Some(m) => {
+                m.state = MirrorState::InUse
+                m.last_used_at = now_ms
+              }
+              None => ()
+            }
+          }
+        }
+        // Pass 2: Legacy directory fallback (`<room>/mirrors/<mname>/`) when not already registered.
         for mi in 0..<mnames.length() {
           let mname = mnames[mi]
-          if sj_starts_with(mname, ".") || is_stray_tombstone_name(mname) {
+          if sj_starts_with(mname, ".") || is_stray_tombstone_name(mname) || mname.ends_with(".json") {
+            continue
+          }
+          if !is_valid_mirror_name(mname) {
             continue
           }
           let mpath = nodepath::join(self.fs.sep, [mirrors_dir, mname])
@@ -799,6 +1049,21 @@ fn RemoteManager::spawn_task_job(
     Err(e) => {
       task.state = RemoteTaskState::Failed
       task.ended_at = Some(now_ms)
+      match task.mirror_name {
+        Some(mname) => {
+          let mk = mirror_compound_key(task.room_id, mname)
+          match self.mirrors_map.get(mk) {
+            Some(m) => {
+              if match m.active_task { Some(at) => at == task.task_id; None => false } {
+                m.state = MirrorState::Idle
+                m.active_task = None
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
       let _ = self.persist_incoming_task(task)
       (self.callbacks.on_task_changed)(task)
       Err(e)
@@ -850,6 +1115,15 @@ fn RemoteManager::start(
               let _ = (self.fs.mkdir_p)(m.path)
               m.state = MirrorState::Idle
             }
+            MirrorState::Syncing => {
+              let same_owner = match m.active_task { Some(at) => at == task.task_id; None => false }
+              if !same_owner {
+                if self.has_live_sync(task.room_id, mname) {
+                  return Err("mirror busy (syncing): " + mname)
+                }
+                self.invalidate_mirror_sync(task.room_id, mname)
+              }
+            }
             _ => return Err("mirror busy (" + mirror_state_str(m.state) + "): " + mname)
           }
           if needs_sync {
@@ -861,6 +1135,9 @@ fn RemoteManager::start(
             (self.callbacks.on_task_changed)(task)
             return Ok(task)
           }
+          m.state = MirrorState::InUse
+          m.active_task = Some(task.task_id)
+          m.last_used_at = now_ms
         }
         None => return Err("mirror missing: " + mname)
       }
@@ -871,6 +1148,272 @@ fn RemoteManager::start(
   task.queued_at = Some(now_ms)
   let _ = self.drain_queue(now_ms, pressure, person_present)
   Ok(task)
+}
+
+pub fn RemoteManager::mirror_sync_dir(
+  self : RemoteManager,
+  room_id : String,
+  mname : String,
+) -> String {
+  nodepath::join(self.fs.sep, [self.root, "sessions", room_id, "sync", mname])
+}
+
+/// Unified mirror sync invalidation: resets any non-terminal `Syncing` owner task back to
+/// `Prepared`, clears `mirror.active_task` / sets `MirrorState::Idle`, and removes the entire
+/// `sync/<m>` directory so every prior `sync_id` is invalidated immediately across all RPCs.
+pub fn RemoteManager::invalidate_mirror_sync(
+  self : RemoteManager,
+  room_id : String,
+  mname : String,
+) -> Unit {
+  let mk = mirror_compound_key(room_id, mname)
+  match self.mirrors_map.get(mk) {
+    Some(m) => {
+      match m.active_task {
+        Some(prev_tid) => match self.tasks.get(prev_tid) {
+          Some(prev_t) => match prev_t.state {
+            RemoteTaskState::Syncing => {
+              prev_t.state = RemoteTaskState::Prepared
+              let _ = self.persist_incoming_task(prev_t)
+            }
+            _ => ()
+          }
+          None => ()
+        }
+        None => ()
+      }
+      match m.state {
+        MirrorState::Syncing => {
+          m.state = MirrorState::Idle
+          m.active_task = None
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  let sdir = self.mirror_sync_dir(room_id, mname)
+  self.evict_sync_entries_cache(sdir)
+  let _ = (self.fs.remove_dir_all)(sdir)
+}
+
+/// Returns `true` iff `mname` currently has an active, consistent sync generation:
+/// `mirror.state == Syncing`, `active_task` exists with `state == Syncing` & `job_id is None`,
+/// and `sync/<m>/state.json` exists with non-empty `id` and `key == active_task.key`.
+pub fn RemoteManager::has_live_sync(
+  self : RemoteManager,
+  room_id : String,
+  mname : String,
+) -> Bool {
+  let mk = mirror_compound_key(room_id, mname)
+  let m = match self.mirrors_map.get(mk) {
+    Some(rec) => rec
+    None => return false
+  }
+  match m.state {
+    MirrorState::Syncing => ()
+    _ => return false
+  }
+  let tid = match m.active_task {
+    Some(id) => id
+    None => return false
+  }
+  let task = match self.tasks.get(tid) {
+    Some(t) => t
+    None => return false
+  }
+  if task.job_id is Some(_) {
+    return false
+  }
+  match task.state {
+    RemoteTaskState::Syncing => ()
+    _ => return false
+  }
+  let state_path = nodepath::join(self.fs.sep, [self.mirror_sync_dir(room_id, mname), "state.json"])
+  match (self.fs.read_file)(state_path) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let sid_ok = match base_codec::json_get(j, "id") {
+          Some(base_codec::Json::Str(s)) => s.length() > 0
+          _ => false
+        }
+        let key_ok = match base_codec::json_get(j, "key") {
+          Some(base_codec::Json::Str(k)) => k == task.key
+          _ => false
+        }
+        sid_ok && key_ok
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
+/// Unified sync-generation owner check for `sync.manifest`, `sync.base`, `sync.put`, and `sync.commit`.
+/// Returns `Ok(prev_version)` iff `task.state == Syncing`, `task.job_id is None`, mirror is `Syncing`
+/// owned by `task.task_id`, and `sync/<m>/state.json` matches `(req_sid, task.key)`.
+pub fn RemoteManager::verify_sync_owner(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  req_sid : String,
+) -> Result[Int, String] {
+  if req_sid.length() == 0 {
+    return Err("sync session id is required")
+  }
+  let mname = match task.mirror_name {
+    Some(m) => m
+    None => return Err("this task has no directory to sync")
+  }
+  if task.job_id is Some(_) {
+    return Err("sync session is no longer active for this task")
+  }
+  match task.state {
+    RemoteTaskState::Syncing => ()
+    _ => return Err("sync session is no longer active for this task")
+  }
+  let mk = mirror_compound_key(task.room_id, mname)
+  match self.mirrors_map.get(mk) {
+    Some(m) => {
+      let ok_state = match m.state { MirrorState::Syncing => true; _ => false }
+      let ok_owner = match m.active_task { Some(at) => at == task.task_id; None => false }
+      if !ok_state || !ok_owner {
+        return Err("sync session mismatch or superseded")
+      }
+    }
+    None => return Err("mirror missing: " + mname)
+  }
+  let state_path = nodepath::join(self.fs.sep, [self.mirror_sync_dir(task.room_id, mname), "state.json"])
+  let st_obj = match (self.fs.read_file)(state_path) {
+    Some(sraw) => match base_codec::json_parse(sraw) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => return Err("corrupt sync state")
+    }
+    None => return Err("no active sync session for this mirror")
+  }
+  let active_sid = match base_codec::json_get(st_obj, "id") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let active_key = match base_codec::json_get(st_obj, "key") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let prev_ver = match base_codec::json_get(st_obj, "version") {
+    Some(base_codec::Json::Num(d, _)) => d.to_int()
+    _ => 0
+  }
+  if req_sid != active_sid || active_key != task.key {
+    return Err("sync session mismatch or superseded")
+  }
+  Ok(prev_ver)
+}
+
+/// Claims `Syncing` ownership of `task`'s mirror for `sync.begin`.
+/// Pre-checks `task.state` (`Prepared` or `Syncing` with `job_id is None` ONLY — terminal/queued/running
+/// tasks are rejected without touching mirror state). If another unstarted/abandoned/terminal/orphaned
+/// task held `Syncing`, calls `invalidate_mirror_sync` to cleanly take over (preserving Opus M1).
+pub fn RemoteManager::begin_mirror_sync(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  if task.job_id is Some(_) {
+    return Err("cannot sync task after it has started")
+  }
+  match task.state {
+    RemoteTaskState::Prepared | RemoteTaskState::Syncing => ()
+    _ => return Err("cannot sync task in state: " + remote_task_state_str(task.state))
+  }
+  let mname = match task.mirror_name {
+    Some(m) => m
+    None => return Err("this task has no directory to sync")
+  }
+  let mk = mirror_compound_key(task.room_id, mname)
+  let m = match self.mirrors_map.get(mk) {
+    Some(rec) => rec
+    None => return Err("mirror missing: " + mname)
+  }
+  match m.state {
+    MirrorState::Idle => ()
+    MirrorState::Cleaned => {
+      let _ = (self.fs.mkdir_p)(m.path)
+      m.state = MirrorState::Idle
+    }
+    MirrorState::Syncing => {
+      let can_takeover = match m.active_task {
+        None => true
+        Some(prev_tid) => if prev_tid == task.task_id {
+          true
+        } else {
+          match self.tasks.get(prev_tid) {
+            None => true
+            Some(prev_t) => {
+              remote_task_is_done(prev_t.state)
+              || (prev_t.job_id is None
+                && (match prev_t.state {
+                  RemoteTaskState::Prepared | RemoteTaskState::Syncing => true
+                  _ => false
+              }))
+            }
+          }
+        }
+      }
+      if !can_takeover {
+        return Err("mirror " + mname + " is busy syncing another active task")
+      }
+      self.invalidate_mirror_sync(task.room_id, mname)
+    }
+    _ => return Err("mirror busy (" + mirror_state_str(m.state) + "): " + mname)
+  }
+  m.state = MirrorState::Syncing
+  m.active_task = Some(task.task_id)
+  m.last_used_at = now_ms
+  match task.state {
+    RemoteTaskState::Prepared => {
+      task.state = RemoteTaskState::Syncing
+      let _ = self.persist_incoming_task(task)
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+/// Releases `Syncing` ownership of `task`'s mirror after `sync.commit` finishes or sync fails.
+/// Only releases the mirror if `m.active_task == Some(task.task_id)`.
+pub fn RemoteManager::end_mirror_sync(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  now_ms : Int64,
+) -> Unit {
+  match task.mirror_name {
+    Some(mname) => {
+      self.evict_sync_entries_cache(self.mirror_sync_dir(task.room_id, mname))
+      let mk = mirror_compound_key(task.room_id, mname)
+      match self.mirrors_map.get(mk) {
+        Some(m) => {
+          if match m.active_task { Some(at) => at == task.task_id; None => false } {
+            match m.state {
+              MirrorState::Syncing => {
+                m.state = MirrorState::Idle
+                m.active_task = None
+                m.last_used_at = now_ms
+              }
+              _ => ()
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  match task.state {
+    RemoteTaskState::Syncing => {
+      task.state = RemoteTaskState::Prepared
+      let _ = self.persist_incoming_task(task)
+    }
+    _ => ()
+  }
 }
 
 /// Marks a mirror dirsync as complete and advances the task into the admission queue.
@@ -892,6 +1435,7 @@ fn RemoteManager::sync_complete(
   }
   match task.mirror_name {
     Some(mname) => {
+      self.evict_sync_entries_cache(self.mirror_sync_dir(task.room_id, mname))
       let mk = mirror_compound_key(task.room_id, mname)
       match self.mirrors_map.get(mk) {
         Some(m) => {
@@ -943,19 +1487,62 @@ pub fn RemoteManager::drain_queue(
                 small: t.small,
               })
             }
-            RemoteTaskState::Running => {
-              running.push(admit::Started::{
-                id: t.task_id,
-                screen: t.screen,
-                small: t.small,
-              })
-            }
-            RemoteTaskState::Stopping => {
-              running.push(admit::Started::{
-                id: t.task_id,
-                screen: t.screen,
-                small: t.small,
-              })
+            RemoteTaskState::Running | RemoteTaskState::Stopping => {
+              if self.pending_db_reconcile.contains(t.task_id) {
+                continue
+              }
+              let mut live_job = false
+              match t.job_id {
+                Some(jid) => match self.jobs.get(jid) {
+                  Some(j) => {
+                    if job_state_is_up(j.state) {
+                      live_job = true
+                    } else {
+                      t.state = match j.state {
+                        JobState::Exited => RemoteTaskState::Exited
+                        JobState::Stopped => RemoteTaskState::Stopped
+                        _ => RemoteTaskState::Failed
+                      }
+                      t.exit_code = j.exit_code
+                      t.ended_at = match j.ended_at {
+                        Some(e) => Some(e)
+                        None => Some(now_ms)
+                      }
+                      self.finalize_orphan_mirror(t)
+                      let _ = self.persist_incoming_task(t)
+                      (self.callbacks.on_task_changed)(t)
+                    }
+                  }
+                  None => {
+                    t.state = RemoteTaskState::Failed
+                    if t.ended_at is None {
+                      t.ended_at = Some(now_ms)
+                    }
+                    self.finalize_orphan_mirror(t)
+                    let _ = self.persist_incoming_task(t)
+                    (self.callbacks.on_task_changed)(t)
+                  }
+                }
+                None => {
+                  let default_jid = "remote_" + t.task_id
+                  t.job_id = Some(default_jid)
+                  self.job_to_task.set(default_jid, t.task_id)
+                  t.state = RemoteTaskState::Failed
+                  if t.ended_at is None {
+                    t.ended_at = Some(now_ms)
+                  }
+                  self.finalize_orphan_mirror(t)
+                  let _ = self.persist_incoming_task(t)
+                  (self.callbacks.on_task_changed)(t)
+                }
+              }
+              if live_job {
+                running.push(admit::Started::{
+                  id: t.task_id,
+                  screen: t.screen,
+                  small: t.small,
+                })
+              }
             }
             _ => ()
           }
@@ -1033,6 +1620,10 @@ pub fn RemoteManager::on_job_event(
       task.exit_code = job.exit_code
       task.ended_at = Some(now_ms)
     }
+    JobState::Running => {
+      (self.callbacks.on_task_changed)(task)
+      return true
+    }
     _ => return true
   }
   match task.mirror_name {
@@ -1045,12 +1636,15 @@ pub fn RemoteManager::on_job_event(
             JobState::Stopped => true
             _ => false
           }
-          if was_stopped || results_saved || task.back_paths.length() == 0 {
-            m.state = MirrorState::Idle
-            m.active_task = None
+          if was_stopped || results_saved {
+            if match m.active_task { Some(at) => at == task.task_id; None => true } {
+              m.state = MirrorState::Idle
+              m.active_task = None
+            }
             task.pending_results = false
           } else {
             m.state = MirrorState::PendingRelease
+            m.active_task = Some(task.task_id)
             task.pending_results = true
           }
         }
@@ -1078,8 +1672,24 @@ fn RemoteManager::log(
     None => return Err("unknown remote task: " + key)
   }
   match task.job_id {
-    Some(jid) => self.jobs.log(jid, lines)
-    None => Ok("")
+    Some(jid) => {
+      if self.jobs.get(jid) is Some(_) {
+        return self.jobs.log(jid, lines)
+      }
+      match self.adopted_log_paths.get(task.task_id) {
+        Some(lp) => return self.jobs.read_log_file(lp, lines=lines)
+        None => ()
+      }
+      if is_safe_adopt_component(jid) {
+        let fallback = nodepath::join(self.fs.sep, [self.jobs.jobs_dir, "logs", jid + ".log"])
+        return self.jobs.read_log_file(fallback, lines=lines)
+      }
+      Ok("")
+    }
+    None => match self.adopted_log_paths.get(task.task_id) {
+      Some(lp) => self.jobs.read_log_file(lp, lines=lines)
+      None => Ok("")
+    }
   }
 }
 
@@ -1126,6 +1736,7 @@ fn RemoteManager::stop(
             Some(ak) => ak == task.task_id
             None => false
           } {
+            self.invalidate_mirror_sync(task.room_id, mname)
             m.state = MirrorState::Idle
             m.active_task = None
           }
@@ -1157,8 +1768,10 @@ fn RemoteManager::release(self : RemoteManager, key : String) -> Result[RemoteTa
         Some(m) => {
           match m.state {
             MirrorState::PendingRelease => {
-              m.state = MirrorState::Idle
-              m.active_task = None
+              if match m.active_task { Some(at) => at == task.task_id; None => true } {
+                m.state = MirrorState::Idle
+                m.active_task = None
+              }
             }
             _ => ()
           }
@@ -1219,6 +1832,47 @@ fn RemoteManager::mirrors(
   out
 }
 
+fn RemoteManager::remove_mirror_metadata(
+  self : RemoteManager,
+  room_id : String,
+  mirror_name : String,
+) -> Unit {
+  let manifest_path = nodepath::join(self.fs.sep, [self.root, "sessions", room_id, "mirrors", mirror_name + ".json"])
+  let _ = (self.fs.remove_file)(manifest_path)
+  let sdir = self.mirror_sync_dir(room_id, mirror_name)
+  self.evict_sync_entries_cache(sdir)
+  let _ = (self.fs.remove_dir_all)(sdir)
+}
+
+fn RemoteManager::reset_mirror_tasks_synced(
+  self : RemoteManager,
+  room_id : String,
+  mirror_name : String,
+) -> Unit {
+  for i in 0..<self.task_keys.length() {
+    match self.tasks.get(self.task_keys[i]) {
+      Some(t) => {
+        if t.room_id == room_id && t.synced {
+          match t.mirror_name {
+            Some(tm) if tm == mirror_name => {
+              let is_running = match t.state {
+                RemoteTaskState::Running | RemoteTaskState::Stopping => true
+                _ => false
+              }
+              if !is_running {
+                t.synced = false
+                let _ = self.persist_incoming_task(t)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
 /// Removes an idle mirror directory and marks it cleaned. Refuses if busy or pending release.
 fn RemoteManager::clean_mirror(
   self : RemoteManager,
@@ -1233,11 +1887,22 @@ fn RemoteManager::clean_mirror(
   match m.state {
     MirrorState::Idle => ()
     MirrorState::Cleaned => return Ok(false)
+    MirrorState::Syncing => {
+      if self.has_live_sync(room_id, mirror_name) {
+        return Err("cannot clean mirror while syncing")
+      }
+      self.invalidate_mirror_sync(room_id, mirror_name)
+    }
     _ => return Err("cannot clean mirror while " + mirror_state_str(m.state))
   }
   let _ = (self.fs.remove_dir_all)(m.path)
+  if (self.fs.exists)(m.path) {
+    return Err("mirror could not be removed completely")
+  }
+  self.remove_mirror_metadata(room_id, mirror_name)
   m.state = MirrorState::Cleaned
   m.bytes = 0.to_int64()
+  self.reset_mirror_tasks_synced(room_id, mirror_name)
   Ok(true)
 }
 
@@ -1464,14 +2129,18 @@ pub fn RemoteManager::step_sweep(
           if can_clean {
             match self.tombstone_dir(m.path, cur.now_ms) {
               TombstoneOutcome::Renamed(tomb) => {
+                self.remove_mirror_metadata(m.room_id, m.name)
                 m.state = MirrorState::Cleaned
                 m.bytes = 0.to_int64()
+                self.reset_mirror_tasks_synced(m.room_id, m.name)
                 cur.mirrors_removed.push(mk)
                 cur.rm_cursor = Some(RemoveTreeCursor::new(self.fs, tomb))
               }
               TombstoneOutcome::Missing => {
+                self.remove_mirror_metadata(m.room_id, m.name)
                 m.state = MirrorState::Cleaned
                 m.bytes = 0.to_int64()
+                self.reset_mirror_tasks_synced(m.room_id, m.name)
                 cur.mirrors_removed.push(mk)
               }
               TombstoneOutcome::Failed => ()
@@ -1525,11 +2194,13 @@ pub fn RemoteManager::step_sweep(
             let room_dir = nodepath::join(self.fs.sep, [self.root, "sessions", rid])
             match self.tombstone_dir(room_dir, cur.now_ms) {
               TombstoneOutcome::Renamed(tomb) => {
+                self.evict_sync_entries_cache_prefix(room_dir)
                 r.closed = true
                 cur.rooms_removed.push(rid)
                 cur.rm_cursor = Some(RemoveTreeCursor::new(self.fs, tomb))
               }
               TombstoneOutcome::Missing => {
+                self.evict_sync_entries_cache_prefix(room_dir)
                 r.closed = true
                 cur.rooms_removed.push(rid)
               }
@@ -1683,12 +2354,14 @@ pub fn RemoteManager::step_sweep(
               let room_dir = nodepath::join(self.fs.sep, [self.root, "sessions", u.room_id])
               match self.tombstone_dir(room_dir, cur.now_ms) {
                 TombstoneOutcome::Renamed(tomb) => {
+                  self.evict_sync_entries_cache_prefix(room_dir)
                   r.closed = true
                   cur.budget_evicted_rooms.push(u.room_id)
                   cur.pending_evict_bytes = u.bytes
                   cur.rm_cursor = Some(RemoveTreeCursor::new(self.fs, tomb))
                 }
                 TombstoneOutcome::Missing => {
+                  self.evict_sync_entries_cache_prefix(room_dir)
                   r.closed = true
                   cur.budget_evicted_rooms.push(u.room_id)
                   cur.total_bytes = cur.total_bytes - u.bytes
@@ -1856,6 +2529,32 @@ fn remote_task_state_from_str(s : String) -> RemoteTaskState {
   }
 }
 
+fn RemoteManager::finalize_orphan_mirror(self : RemoteManager, task : RemoteTaskRecord) -> Unit {
+  let keep_pending = match task.state {
+    RemoteTaskState::Exited | RemoteTaskState::Failed => !task.collected && task.mirror_name is Some(_)
+    _ => false
+  }
+  if keep_pending {
+    task.pending_results = true
+    match task.mirror_name {
+      Some(mname) => {
+        let mk = mirror_compound_key(task.room_id, mname)
+        match self.mirrors_map.get(mk) {
+          Some(m) => {
+            self.invalidate_mirror_sync(task.room_id, mname)
+            m.state = MirrorState::PendingRelease
+            m.active_task = Some(task.task_id)
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  } else {
+    self.release_task_mirror_idle(task)
+  }
+}
+
 fn RemoteManager::release_task_mirror_idle(self : RemoteManager, task : RemoteTaskRecord) -> Unit {
   match task.mirror_name {
     Some(mname) => {
@@ -1866,6 +2565,7 @@ fn RemoteManager::release_task_mirror_idle(self : RemoteManager, task : RemoteTa
             Some(ak) => ak == task.task_id
             None => false
           } {
+            self.invalidate_mirror_sync(task.room_id, mname)
             m.state = MirrorState::Idle
             m.active_task = None
           }
@@ -1995,6 +2695,34 @@ fn RemoteManager::persist_incoming_task(self : RemoteManager, task : RemoteTaskR
     None => ()
   }
   let path = nodepath::join(self.fs.sep, [dir, "task.json"])
+  // Preserve unknown top-level fields from an existing on-disk `task.json` (e.g. Node's `safe`,
+  // `sandbox`, `pushed`) so rollback/cutover never drops foreign metadata.
+  match (self.fs.read_file)(path) {
+    Some(existing_raw) => match base_codec::json_parse(existing_raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(old_fields)) => {
+        let managed : Map[String, Bool] = Map::new()
+        for fi in 0..<fields.length() {
+          let (fk, _) = fields[fi]
+          managed.set(fk, true)
+        }
+        managed.set("mirror", true)
+        managed.set("push", true)
+        managed.set("job_id", true)
+        managed.set("exit_code", true)
+        managed.set("queued_at", true)
+        managed.set("started_at", true)
+        managed.set("ended_at", true)
+        for oi in 0..<old_fields.length() {
+          let (ok, ov) = old_fields[oi]
+          if !managed.contains(ok) {
+            fields.push((ok, ov))
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
   let tmp = path + ".tmp"
   let data = (base_codec::json_stringify(base_codec::json_obj(fields)) + "\n").to_bytes()
   if !(self.fs.write_file_mode)(tmp, data, 384, false) {
@@ -2009,19 +2737,373 @@ fn RemoteManager::persist_incoming_task(self : RemoteManager, task : RemoteTaskR
 
 /// Reloads persisted `<data>/remote/incoming/<task_id>/task.json` records (both Node/MB and Pion format)
 /// and reconciles them against adopted `self.jobs` records.
-pub fn RemoteManager::adopt_incoming_tasks(self : RemoteManager, now_ms : Int64) -> Int {
+fn is_safe_adopt_component(name : String) -> Bool {
+  if name.length() == 0 || name == "." || name == ".." || sj_starts_with(name, ".") {
+    return false
+  }
+  let bs = name.to_bytes()
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int()
+    if c == 47 || c == 92 || c == 0 {
+      return false
+    }
+  }
+  true
+}
+
+fn path_has_dotdot(p : String) -> Bool {
+  let mut start = 0
+  let bs = p.to_bytes()
+  let n = bs.length()
+  for i in 0..<(n + 1) {
+    if i == n || bs[i].to_int() == 47 || bs[i].to_int() == 92 {
+      if i - start == 2 && bs[start].to_int() == 46 && bs[start + 1].to_int() == 46 {
+        return true
+      }
+      start = i + 1
+    }
+  }
+  false
+}
+
+fn validate_adopted_log_path(
+  fs : FsPort,
+  allowed_roots : Array[String],
+  raw_path : String,
+) -> Option[String] {
+  if raw_path.length() == 0 || path_has_dotdot(raw_path) {
+    return None
+  }
+  let mut inside = false
+  for i in 0..<allowed_roots.length() {
+    let r = allowed_roots[i]
+    let prefix = if r.ends_with(fs.sep) { r } else { r + fs.sep }
+    if sj_starts_with(raw_path, prefix) {
+      inside = true
+      break
+    }
+  }
+  if !inside {
+    return None
+  }
+  match (fs.lstat)(raw_path) {
+    Some(st) if !st.is_symlink() && st.is_file() => Some(raw_path)
+    _ => None
+  }
+}
+
+fn parse_exit_code_file(fs : FsPort, path : String) -> Option[Int] {
+  match (fs.lstat)(path) {
+    Some(st) if !st.is_symlink() && st.is_file() => {
+      match (fs.read_file)(path) {
+        Some(raw) => {
+          let trimmed = raw.trim().to_string()
+          if trimmed.length() == 0 {
+            return None
+          }
+          match base_codec::json_parse(trimmed) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Num(d, _)) => Some(d.to_int())
+            _ => None
+          }
+        }
+        None => None
+      }
+    }
+    _ => None
+  }
+}
+
+fn RemoteManager::ensure_adopted_mirror(
+  self : RemoteManager,
+  room : RemoteRoomRecord,
+  mname : String,
+  task_id : String,
+  task_state : RemoteTaskState,
+  pending_results : Bool,
+  now_ms : Int64,
+) -> Unit {
+  if !is_valid_mirror_name(mname) {
+    return
+  }
+  let mpath = nodepath::join(self.fs.sep, [room.work_dir, mname])
+  match (self.fs.lstat)(mpath) {
+    Some(st) if st.is_symlink() => return
+    _ => ()
+  }
+  let is_live = match task_state {
+    RemoteTaskState::Running | RemoteTaskState::Stopping | RemoteTaskState::Queued => true
+    _ => false
+  }
+  let is_terminal = remote_task_is_done(task_state)
+  let mk = mirror_compound_key(room.room_id, mname)
+  match self.mirrors_map.get(mk) {
+    Some(m) => {
+      if is_live {
+        m.state = MirrorState::InUse
+        m.active_task = Some(task_id)
+        m.last_used_at = now_ms
+      } else if pending_results {
+        match m.state {
+          MirrorState::Idle => {
+            m.state = MirrorState::PendingRelease
+            m.active_task = Some(task_id)
+          }
+          _ => ()
+        }
+      }
+    }
+    None => {
+      if is_terminal && !pending_results && !(self.fs.exists)(mpath) {
+        return
+      }
+      let mstate = if is_live {
+        MirrorState::InUse
+      } else if pending_results {
+        MirrorState::PendingRelease
+      } else {
+        MirrorState::Idle
+      }
+      let active = if is_live || pending_results { Some(task_id) } else { None }
+      self.mirrors_map.set(
+        mk,
+        MirrorRecord::{
+          name: mname,
+          room_id: room.room_id,
+          path: mpath,
+          state: mstate,
+          active_task: active,
+          last_used_at: now_ms,
+          bytes: 0.to_int64(),
+          manifest_hash: "",
+        },
+      )
+      self.mirror_keys.push(mk)
+    }
+  }
+}
+
+/// Unified handover reconciliation order (Pass 1 `task.json` & Pass 2 `meta.json`):
+/// 1. Live in-memory `self.jobs.get(lookup_jid)` (if up -> preserve; if terminal -> hold as fallback).
+/// 2. SQLite `jobs` via `lookup_job(lookup_jid)` for ALL states when not live (including `Prepared`/`Syncing`);
+///    SQLite terminal state takes precedence over `relaunch()`'s terminal `Failed` fallback and over exit files.
+/// 3. Exit file `<jobs_dir>/exit/<lookup_jid>` when still unresolved.
+/// 4. Zombie fallback (only when `!db_err`): `Running`/`Stopping` or (`Queued` with `job_id is Some(_)`) ->
+///    `Failed` with `job_id = Some(lookup_jid)` and `ended_at = Some(now_ms)`; `Queued` with `job_id is None`
+///    and `Prepared`/`Syncing` are preserved intact.
+/// Returns `(state, job_id, exit_code, ended_at, should_persist, became_terminal, db_err)`.
+fn RemoteManager::reconcile_adopted_task_state(
+  self : RemoteManager,
+  task_id : String,
+  default_jid : String,
+  state : RemoteTaskState,
+  job_id : Option[String],
+  exit_code : Option[Int],
+  ended_at : Option[Int64],
+  now_ms : Int64,
+  lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]],
+) -> (RemoteTaskState, Option[String], Option[Int], Option[Int64], Bool, Bool, Bool) {
+  // R2-P2-2: Already-released tasks stay `Released` untouched (never regress to `Exited` or re-lock).
+  match state {
+    RemoteTaskState::Released => {
+      match job_id {
+        Some(jid) => self.job_to_task.set(jid, task_id)
+        None => ()
+      }
+      return (RemoteTaskState::Released, job_id, exit_code, ended_at, false, false, false)
+    }
+    _ => ()
+  }
+  let was_non_terminal = match state {
+    RemoteTaskState::Prepared | RemoteTaskState::Syncing | RemoteTaskState::Queued | RemoteTaskState::Running | RemoteTaskState::Stopping => true
+    _ => false
+  }
+  let mut st = state
+  let mut jid_opt = job_id
+  let mut ec = exit_code
+  let mut ended = ended_at
+  let lookup_jid = match jid_opt {
+    Some(j) => j
+    None => default_jid
+  }
+  let mut has_live_job = false
+  let mut resolved_terminal = false
+  let mut db_err = false
+  let mut mem_terminal : Option[JobRecord] = None
+
+  // Step 1: Check live in-memory `self.jobs.get(lookup_jid)`.
+  match self.jobs.get(lookup_jid) {
+    Some(j) => {
+      if job_state_is_up(j.state) {
+        jid_opt = Some(lookup_jid)
+        self.job_to_task.set(lookup_jid, task_id)
+        st = match j.state {
+          JobState::Running => RemoteTaskState::Running
+          JobState::Stopping => RemoteTaskState::Stopping
+          _ => RemoteTaskState::Queued
+        }
+        has_live_job = true
+      } else {
+        mem_terminal = Some(j)
+      }
+    }
+    None => ()
+  }
+
+  // Step 2: When not live, query SQLite `jobs` (even for `Prepared`/`Syncing` — Node `task.json`
+  // omits `state`/`job_id`, and SQLite terminal beats `relaunch()`'s fallback `Failed` & exit files).
+  if !has_live_job {
+    match lookup_job {
+      Some(f) => {
+        match f(lookup_jid) {
+          Ok(Some((jst, jec, jended))) => {
+            if jst == "exited" || jst == "stopped" || jst == "failed" {
+              st = if jst == "exited" {
+                RemoteTaskState::Exited
+              } else if jst == "stopped" {
+                RemoteTaskState::Stopped
+              } else {
+                RemoteTaskState::Failed
+              }
+              if jec is Some(_) {
+                ec = jec
+              }
+              if jended is Some(_) {
+                ended = jended
+              }
+              jid_opt = Some(lookup_jid)
+              self.job_to_task.set(lookup_jid, task_id)
+              // R2-P1-2: Keep any in-memory `JobRecord` in `self.jobs` 100% in sync with SQLite
+              // so wire (`task.get`/`task.list`) and `on_task_changed` never serve or write back stale `Failed`.
+              match self.jobs.get(lookup_jid) {
+                Some(j) => {
+                  j.state = if jst == "exited" {
+                    JobState::Exited
+                  } else if jst == "stopped" {
+                    JobState::Stopped
+                  } else {
+                    JobState::Failed
+                  }
+                  j.pgid = None
+                  j.exit_code = ec
+                  j.ended_at = ended
+                }
+                None => ()
+              }
+              resolved_terminal = true
+            }
+          }
+          Ok(None) => ()
+          Err(_) => db_err = true
+        }
+      }
+      None => ()
+    }
+    if !resolved_terminal {
+      match mem_terminal {
+        Some(j) => {
+          st = match j.state {
+            JobState::Exited => RemoteTaskState::Exited
+            JobState::Stopped => RemoteTaskState::Stopped
+            _ => RemoteTaskState::Failed
+          }
+          ec = j.exit_code
+          ended = j.ended_at
+          jid_opt = Some(lookup_jid)
+          self.job_to_task.set(lookup_jid, task_id)
+          resolved_terminal = true
+        }
+        None => ()
+      }
+    }
+  }
+
+  // Step 3: Check exit file `<jobs_dir>/exit/<lookup_jid>` when still unresolved.
+  if !has_live_job && !resolved_terminal {
+    if is_safe_adopt_component(lookup_jid) {
+      let exit_file = nodepath::join(self.fs.sep, [self.jobs.jobs_dir, "exit", lookup_jid])
+      match parse_exit_code_file(self.fs, exit_file) {
+        Some(code) => {
+          ec = Some(code)
+          jid_opt = Some(lookup_jid)
+          self.job_to_task.set(lookup_jid, task_id)
+          match st {
+            RemoteTaskState::Prepared | RemoteTaskState::Syncing | RemoteTaskState::Queued | RemoteTaskState::Running | RemoteTaskState::Stopping => {
+              st = RemoteTaskState::Exited
+            }
+            _ => ()
+          }
+          if ended is None {
+            ended = Some(now_ms)
+          }
+          resolved_terminal = true
+        }
+        None => ()
+      }
+    }
+  }
+
+  // Step 4: Dead-zombie fallback (only when `!db_err`).
+  // Never infer `Exited` from `pushed`; preserve `Queued` when `job_id is None` (valid queued task).
+  if !has_live_job && !resolved_terminal && !db_err {
+    let is_zombie = match st {
+      RemoteTaskState::Running | RemoteTaskState::Stopping => true
+      RemoteTaskState::Queued => jid_opt is Some(_)
+      _ => false
+    }
+    if is_zombie {
+      st = RemoteTaskState::Failed
+      jid_opt = Some(lookup_jid)
+      self.job_to_task.set(lookup_jid, task_id)
+      if ended is None {
+        ended = Some(now_ms)
+      }
+    }
+  }
+
+  match jid_opt {
+    Some(jid) => self.job_to_task.set(jid, task_id)
+    None => ()
+  }
+  let now_terminal = match st {
+    RemoteTaskState::Exited | RemoteTaskState::Stopped | RemoteTaskState::Failed => true
+    _ => false
+  }
+  let became_terminal = was_non_terminal && now_terminal
+  let should_persist = became_terminal && !db_err
+  (st, jid_opt, ec, ended, should_persist, became_terminal, db_err)
+}
+
+/// Reloads persisted `<data>/remote/incoming/<task_id>/task.json` AND
+/// `<data>/remote/sessions/<room>/tasks/<key>/meta.json` records (both Node/MB and Pion formats)
+/// with symlink/`..` rejection, and reconciles them against adopted `self.jobs` and persisted logs.
+pub fn RemoteManager::adopt_incoming_tasks(
+  self : RemoteManager,
+  now_ms : Int64,
+  lookup_job : Option[(String) -> Result[Option[(String, Option[Int], Option[Int64])], String]] = None,
+) -> Int {
+  let mut count = 0
+  let logs_root = nodepath::join(self.fs.sep, [self.jobs.jobs_dir, "logs"])
+  let allowed_log_roots : Array[String] = [logs_root, self.root]
   let inc_root = nodepath::join(self.fs.sep, [self.root, "incoming"])
   let dirs = match (self.fs.read_dir)(inc_root) {
     Some(ds) => ds
-    None => return 0
+    None => []
   }
-  let mut count = 0
   for i in 0..<dirs.length() {
     let tid = dirs[i]
-    if sj_starts_with(tid, ".") {
+    if !is_safe_adopt_component(tid) {
       continue
     }
-    let path = nodepath::join(self.fs.sep, [inc_root, tid, "task.json"])
+    let tid_dir = nodepath::join(self.fs.sep, [inc_root, tid])
+    match (self.fs.lstat)(tid_dir) {
+      Some(dst) if !dst.is_symlink() && dst.is_dir() => ()
+      _ => continue
+    }
+    let path = nodepath::join(self.fs.sep, [tid_dir, "task.json"])
+    match (self.fs.lstat)(path) {
+      Some(fst) if !fst.is_symlink() && fst.is_file() => ()
+      _ => continue
+    }
     let raw = match (self.fs.read_file)(path) {
       Some(s) => s
       None => continue
@@ -2112,18 +3194,77 @@ pub fn RemoteManager::adopt_incoming_tasks(self : RemoteManager, now_ms : Int64)
       Some(base_codec::Json::Bool(b)) => b
       _ => false
     }
+    let job_obj_opt : Option[base_codec::Json] = match base_codec::json_get(parsed, "job") {
+      Some(jv) => match jv {
+        base_codec::Json::Obj(_) => Some(jv)
+        _ => None
+      }
+      _ => None
+    }
     let mut state = match base_codec::json_get(parsed, "state") {
       Some(base_codec::Json::Str(s)) => remote_task_state_from_str(s)
-      _ => RemoteTaskState::Prepared
+      _ => match job_obj_opt {
+        Some(jo) => match base_codec::json_get(jo, "state") {
+          Some(base_codec::Json::Str(s)) => remote_task_state_from_str(s)
+          _ => RemoteTaskState::Prepared
+        }
+        None => RemoteTaskState::Prepared
+      }
     }
     let default_jid = "remote_" + task_id
+    let default_log = nodepath::join(self.fs.sep, [logs_root, default_jid + ".log"])
     let mut job_id : Option[String] = match base_codec::json_get(parsed, "job_id") {
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-      _ => if self.jobs.get(default_jid) is Some(_) { Some(default_jid) } else { None }
+      _ => match base_codec::json_get(parsed, "job") {
+        Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+        Some(jv) => match jv {
+          base_codec::Json::Obj(_) => match base_codec::json_get(jv, "id") {
+            Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+            _ => None
+          }
+          _ => None
+        }
+        _ => None
+      }
+    }
+    if job_id is None {
+      if self.jobs.get(default_jid) is Some(_) {
+        job_id = Some(default_jid)
+      } else if validate_adopted_log_path(self.fs, allowed_log_roots, default_log) is Some(_) {
+        job_id = Some(default_jid)
+      }
     }
     let mut exit_code : Option[Int] = match base_codec::json_get(parsed, "exit_code") {
       Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
-      _ => None
+      _ => match base_codec::json_get(parsed, "exitCode") {
+        Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+        _ => match job_obj_opt {
+          Some(jo) => match base_codec::json_get(jo, "exitCode") {
+            Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+            _ => match base_codec::json_get(jo, "exit_code") {
+              Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+              _ => None
+            }
+          }
+          None => None
+        }
+      }
+    }
+    match base_codec::json_get(parsed, "log") {
+      Some(base_codec::Json::Str(lp)) => match validate_adopted_log_path(self.fs, allowed_log_roots, lp) {
+        Some(valid_lp) => self.adopted_log_paths.set(task_id, valid_lp)
+        None => ()
+      }
+      _ => match job_obj_opt {
+        Some(jo) => match base_codec::json_get(jo, "log") {
+          Some(base_codec::Json::Str(lp)) => match validate_adopted_log_path(self.fs, allowed_log_roots, lp) {
+            Some(valid_lp) => self.adopted_log_paths.set(task_id, valid_lp)
+            None => ()
+          }
+          _ => ()
+        }
+        None => ()
+      }
     }
     let created_at = match base_codec::json_get(parsed, "created_at") {
       Some(base_codec::Json::Num(d, _)) => d.to_int64()
@@ -2141,40 +3282,53 @@ pub fn RemoteManager::adopt_incoming_tasks(self : RemoteManager, now_ms : Int64)
       Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
       _ => None
     }
-    let pending_results = match base_codec::json_get(parsed, "pending_results") {
+    let mut pending_results = match base_codec::json_get(parsed, "pending_results") {
       Some(base_codec::Json::Bool(b)) => b
       _ => false
     }
+    let has_safe = match base_codec::json_get(parsed, "safe") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let orig_was_prepared = match state {
+      RemoteTaskState::Prepared => true
+      _ => false
+    }
     let room = self.ensure_room_v2(ws, src_st, src_sess, now_ms)
-    match job_id {
-      Some(jid) => {
-        self.job_to_task.set(jid, task_id)
-        match self.jobs.get(jid) {
-          Some(j) => {
-            match j.state {
-              JobState::Running => state = RemoteTaskState::Running
-              JobState::Stopping => state = RemoteTaskState::Stopping
-              JobState::Exited => {
-                state = RemoteTaskState::Exited
-                exit_code = j.exit_code
-                ended_at = j.ended_at
-              }
-              JobState::Stopped => {
-                state = RemoteTaskState::Stopped
-                exit_code = j.exit_code
-                ended_at = j.ended_at
-              }
-              JobState::Failed => {
-                state = RemoteTaskState::Failed
-                exit_code = j.exit_code
-                ended_at = j.ended_at
-              }
-              _ => ()
+    let (r_state, r_job_id, r_exit_code, r_ended_at, should_persist, became_terminal, db_err) = self.reconcile_adopted_task_state(
+      task_id,
+      default_jid,
+      state,
+      job_id,
+      exit_code,
+      ended_at,
+      now_ms,
+      lookup_job,
+    )
+    state = r_state
+    job_id = r_job_id
+    exit_code = r_exit_code
+    ended_at = r_ended_at
+    if db_err {
+      self.pending_db_reconcile.set(task_id, true)
+    }
+    match state {
+      RemoteTaskState::Released => pending_results = false
+      RemoteTaskState::Exited | RemoteTaskState::Failed => {
+        if !collected && mirror_name is Some(_) {
+          if orig_was_prepared {
+            if has_safe || pending_results {
+              pending_results = true
             }
+          } else if became_terminal || has_safe || pending_results {
+            pending_results = true
           }
-          None => ()
         }
       }
+      _ => ()
+    }
+    match mirror_name {
+      Some(mname) => self.ensure_adopted_mirror(room, mname, task_id, state, pending_results, now_ms)
       None => ()
     }
     let uploads_map : Map[String, Bool] = Map::new()
@@ -2220,7 +3374,335 @@ pub fn RemoteManager::adopt_incoming_tasks(self : RemoteManager, now_ms : Int64)
     }
     self.tasks.set(task_id, rec)
     self.task_keys.push(task_id)
+    if should_persist {
+      let _ = self.persist_incoming_task(rec)
+    }
+    if became_terminal {
+      (self.callbacks.on_task_changed)(rec)
+    }
     count = count + 1
+  }
+  // Also adopt `<data>/remote/sessions/<room>/tasks/<key>/meta.json` if present (rejecting symlinks & `..`).
+  let sess_root = nodepath::join(self.fs.sep, [self.root, "sessions"])
+  let room_dirs = match (self.fs.read_dir)(sess_root) {
+    Some(ds) => ds
+    None => []
+  }
+  for ri in 0..<room_dirs.length() {
+    let rname = room_dirs[ri]
+    if !is_safe_adopt_component(rname) {
+      continue
+    }
+    let rdir = nodepath::join(self.fs.sep, [sess_root, rname])
+    match (self.fs.lstat)(rdir) {
+      Some(rst) if !rst.is_symlink() && rst.is_dir() => ()
+      _ => continue
+    }
+    let tasks_dir = nodepath::join(self.fs.sep, [rdir, "tasks"])
+    match (self.fs.lstat)(tasks_dir) {
+      Some(tst) if !tst.is_symlink() && tst.is_dir() => ()
+      _ => continue
+    }
+    let mut room_ws = ""
+    let mut room_st = ""
+    let mut room_sess = ""
+    let sess_meta_path = nodepath::join(self.fs.sep, [rdir, "session.json"])
+    match (self.fs.lstat)(sess_meta_path) {
+      Some(sst) if !sst.is_symlink() && sst.is_file() => match (self.fs.read_file)(sess_meta_path) {
+        Some(sraw) => match base_codec::json_parse(sraw) {
+          base_codec::JsonParseResult::Ok(sj) => {
+            room_ws = match base_codec::json_get(sj, "workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+            room_st = match base_codec::json_get(sj, "station") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => match base_codec::json_get(sj, "source_station") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+            }
+            room_sess = match base_codec::json_get(sj, "session") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => match base_codec::json_get(sj, "source_session") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+      _ => ()
+    }
+    let key_dirs = match (self.fs.read_dir)(tasks_dir) {
+      Some(ks) => ks
+      None => []
+    }
+    for ki in 0..<key_dirs.length() {
+      let kentry = key_dirs[ki]
+      if !is_safe_adopt_component(kentry) {
+        continue
+      }
+      let kdir = nodepath::join(self.fs.sep, [tasks_dir, kentry])
+      match (self.fs.lstat)(kdir) {
+        Some(kst) if !kst.is_symlink() && kst.is_dir() => ()
+        _ => continue
+      }
+      let meta_path = nodepath::join(self.fs.sep, [kdir, "meta.json"])
+      match (self.fs.lstat)(meta_path) {
+        Some(mst) if !mst.is_symlink() && mst.is_file() => ()
+        _ => continue
+      }
+      let mraw = match (self.fs.read_file)(meta_path) {
+        Some(s) => s
+        None => continue
+      }
+      let mparsed = match base_codec::json_parse(mraw) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => continue
+      }
+      let key = match base_codec::json_get(mparsed, "key") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => kentry
+      }
+      let ws = match base_codec::json_get(mparsed, "workspace") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => room_ws
+      }
+      let src_st = match base_codec::json_get(mparsed, "station") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => match base_codec::json_get(mparsed, "source_station") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+          _ => room_st
+        }
+      }
+      let src_sess = match base_codec::json_get(mparsed, "session") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => match base_codec::json_get(mparsed, "source_session") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+          _ => room_sess
+        }
+      }
+      if ws.length() == 0 || src_st.length() == 0 || src_sess.length() == 0 {
+        continue
+      }
+      let task_id = remote_task_id(ws, src_st, src_sess, key)
+      if self.tasks.contains(task_id) {
+        continue
+      }
+      let spec_v = match base_codec::json_get(mparsed, "spec") {
+        Some(s) => s
+        None => mparsed
+      }
+      let spec_json = base_codec::json_stringify(spec_v)
+      let name = match base_codec::json_get(spec_v, "name") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => key
+      }
+      let command = match base_codec::json_get(spec_v, "command") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let job_obj_opt : Option[base_codec::Json] = match base_codec::json_get(mparsed, "job") {
+        Some(jv) => match jv {
+          base_codec::Json::Obj(_) => Some(jv)
+          _ => None
+        }
+        _ => None
+      }
+      let mut state = match base_codec::json_get(mparsed, "state") {
+        Some(base_codec::Json::Str(s)) => remote_task_state_from_str(s)
+        _ => match job_obj_opt {
+          Some(jo) => match base_codec::json_get(jo, "state") {
+            Some(base_codec::Json::Str(s)) => remote_task_state_from_str(s)
+            _ => RemoteTaskState::Prepared
+          }
+          None => RemoteTaskState::Prepared
+        }
+      }
+      let mut job_id : Option[String] = match base_codec::json_get(mparsed, "job_id") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+        _ => match base_codec::json_get(mparsed, "job") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+          Some(jv) => match jv {
+            base_codec::Json::Obj(_) => match base_codec::json_get(jv, "id") {
+              Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+              _ => None
+            }
+            _ => None
+          }
+          _ => None
+        }
+      }
+      let mut exit_code : Option[Int] = match base_codec::json_get(mparsed, "exit_code") {
+        Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+        _ => match base_codec::json_get(mparsed, "exitCode") {
+          Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+          _ => match job_obj_opt {
+            Some(jo) => match base_codec::json_get(jo, "exitCode") {
+              Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+              _ => match base_codec::json_get(jo, "exit_code") {
+                Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+                _ => None
+              }
+            }
+            None => None
+          }
+        }
+      }
+      let push_ref : Option[String] = match base_codec::json_get(mparsed, "push") {
+        Some(base_codec::Json::Str(s)) => if is_hex64(s) { Some(s) } else { None }
+        _ => None
+      }
+      match base_codec::json_get(mparsed, "log") {
+        Some(base_codec::Json::Str(lp)) => match validate_adopted_log_path(self.fs, allowed_log_roots, lp) {
+          Some(valid_lp) => self.adopted_log_paths.set(task_id, valid_lp)
+          None => ()
+        }
+        _ => match job_obj_opt {
+          Some(jo) => match base_codec::json_get(jo, "log") {
+            Some(base_codec::Json::Str(lp)) => match validate_adopted_log_path(self.fs, allowed_log_roots, lp) {
+              Some(valid_lp) => self.adopted_log_paths.set(task_id, valid_lp)
+              None => ()
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      let dir_source : Option[String] = match base_codec::json_get(spec_v, "dir") {
+        Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+        _ => None
+      }
+      let mirror_name : Option[String] = match base_codec::json_get(mparsed, "mirror") {
+        Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+        _ => match base_codec::json_get(mparsed, "mirror_name") {
+          Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+          _ => None
+        }
+      }
+      let back_paths : Array[String] = []
+      match base_codec::json_get(spec_v, "back") {
+        Some(base_codec::Json::Arr(arr)) => {
+          for ai in 0..<arr.length() {
+            match arr[ai] {
+              base_codec::Json::Str(s) => back_paths.push(s)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      let screen = match base_codec::json_get(spec_v, "screen") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      let small = match base_codec::json_get(spec_v, "small") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      let synced = match base_codec::json_get(mparsed, "synced") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      let collected = match base_codec::json_get(mparsed, "collected") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      let mut pending_results = match base_codec::json_get(mparsed, "pending_results") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      let has_safe = match base_codec::json_get(mparsed, "safe") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      let created_at = match base_codec::json_get(mparsed, "created_at") {
+        Some(base_codec::Json::Num(d, _)) => d.to_int64()
+        _ => now_ms
+      }
+      let queued_at : Option[Int64] = match base_codec::json_get(mparsed, "queued_at") {
+        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+        _ => None
+      }
+      let started_at : Option[Int64] = match base_codec::json_get(mparsed, "started_at") {
+        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+        _ => None
+      }
+      let mut ended_at : Option[Int64] = match base_codec::json_get(mparsed, "ended_at") {
+        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+        _ => None
+      }
+      let orig_was_prepared = match state {
+        RemoteTaskState::Prepared => true
+        _ => false
+      }
+      let default_jid = "remote_" + task_id
+      let room = self.ensure_room_v2(ws, src_st, src_sess, now_ms)
+      let (r_state, r_job_id, r_exit_code, r_ended_at, _should_persist, became_terminal, db_err) = self.reconcile_adopted_task_state(
+        task_id,
+        default_jid,
+        state,
+        job_id,
+        exit_code,
+        ended_at,
+        now_ms,
+        lookup_job,
+      )
+      state = r_state
+      job_id = r_job_id
+      exit_code = r_exit_code
+      ended_at = r_ended_at
+      if db_err {
+        self.pending_db_reconcile.set(task_id, true)
+      }
+      match state {
+        RemoteTaskState::Released => pending_results = false
+        RemoteTaskState::Exited | RemoteTaskState::Failed => {
+          if !collected && mirror_name is Some(_) {
+            if orig_was_prepared {
+              if has_safe || pending_results {
+                pending_results = true
+              }
+            } else if became_terminal || has_safe || pending_results {
+              pending_results = true
+            }
+          }
+        }
+        _ => ()
+      }
+      match mirror_name {
+        Some(mname) => self.ensure_adopted_mirror(room, mname, task_id, state, pending_results, now_ms)
+        None => ()
+      }
+      let rec = RemoteTaskRecord::{
+        task_id: task_id,
+        key: key,
+        room_id: room.room_id,
+        workspace: ws,
+        source_station: src_st,
+        source_session: src_sess,
+        name: name,
+        command: command,
+        mirror_name: mirror_name,
+        dir_source: dir_source,
+        spec_json: spec_json,
+        back_paths: back_paths,
+        screen: screen,
+        small: small,
+        push_ref: push_ref,
+        uploads: Map::new(),
+        synced: synced,
+        collected: collected,
+        state: state,
+        job_id: job_id,
+        exit_code: exit_code,
+        created_at: created_at,
+        queued_at: queued_at,
+        started_at: started_at,
+        ended_at: ended_at,
+        pending_results: pending_results,
+      }
+      self.tasks.set(task_id, rec)
+      self.task_keys.push(task_id)
+      if became_terminal {
+        (self.callbacks.on_task_changed)(rec)
+      }
+      count = count + 1
+    }
   }
   count
 }
@@ -2257,6 +3739,13 @@ pub fn RemoteManager::prepare_scoped(
       }
       if existing.command != req.command || existing.name != (if req.name.length() > 0 { req.name } else { req.key }) {
         return Err("task key already used with different inputs; choose a new key for new work")
+      }
+      match existing.mirror_name {
+        Some(mname) => {
+          let room = self.ensure_room_v2(existing.workspace, existing.source_station, existing.source_session, now_ms)
+          self.ensure_adopted_mirror(room, mname, existing.task_id, existing.state, existing.pending_results, now_ms)
+        }
+        None => ()
       }
       return Ok(existing)
     }
@@ -2362,6 +3851,54 @@ pub fn RemoteManager::set_task_push_ref(
     self.persist_incoming_task(task)
   } else {
     Ok(())
+  }
+}
+
+pub fn RemoteManager::bump_upload_epoch(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  rel_path : String,
+) -> Int64 {
+  let k = task.task_id + "\n" + rel_path
+  let next = match self.upload_epochs.get(k) {
+    Some(v) => v + 1L
+    None => 1L
+  }
+  self.upload_epochs.set(k, next)
+  next
+}
+
+pub fn RemoteManager::current_upload_epoch(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  rel_path : String,
+) -> Int64 {
+  let k = task.task_id + "\n" + rel_path
+  match self.upload_epochs.get(k) {
+    Some(v) => v
+    None => 0L
+  }
+}
+
+pub fn RemoteManager::record_json_upload_epoch(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  rel_path : String,
+  epoch : Int64,
+) -> Unit {
+  let k = task.task_id + "\n" + rel_path
+  self.json_upload_epochs.set(k, epoch)
+}
+
+pub fn RemoteManager::current_json_upload_epoch(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  rel_path : String,
+) -> Int64 {
+  let k = task.task_id + "\n" + rel_path
+  match self.json_upload_epochs.get(k) {
+    Some(v) => v
+    None => 0L
   }
 }
 
@@ -2613,16 +4150,8 @@ pub fn visit_files_recursive(
           Some(ns) => ns
           None => return Ok(())
         }
-        // Sort names lexicographically (insertion sort).
-        for i in 1..<names.length() {
-          let cur = names[i]
-          let mut j = i - 1
-          while j >= 0 && names[j] > cur {
-            names[j + 1] = names[j]
-            j = j - 1
-          }
-          names[j + 1] = cur
-        }
+        // Sort names lexicographically in O(N log N).
+        sort_strings_asc(names)
         let mut base = rel
         while base.ends_with("/") && base.length() > 0 {
           base = sj_slice_str(base, 0, base.length() - 1)
@@ -2747,6 +4276,7 @@ pub fn RemoteManager::close_session_room(
   let _ = self.cancel_session_tasks(workspace, source_station, source_session, now_ms)
   let rid = remote_room_id_v2(workspace, source_station, source_session)
   let room_dir = nodepath::join(self.fs.sep, [self.root, "sessions", rid])
+  self.evict_sync_entries_cache_prefix(room_dir)
   match self.tombstone_dir(room_dir, now_ms) {
     TombstoneOutcome::Renamed(tomb) => {
       match self.rooms.get(rid) {

@@ -911,6 +911,8 @@ export interface Profile {
 	maxConcurrentSessions?: number;
 	/** True while the default new-account protection cap is active; absent otherwise. */
 	newAccountProtection?: boolean;
+	/** Explicit priority for pay-as-you-go API key profiles (smaller integer = higher priority); absent when unset or from an older station. */
+	priority?: number;
 	/**
 	 * An Antigravity CLI subscription's: whether what its CLI leaves out of its quota is asked of Google's API with
 	 * its sign-in, as the CLI would; absent on other profiles and from a station of before the setting.
@@ -2066,6 +2068,11 @@ export interface PrefsView {
 	 * of it is used; or (none) how much is idle.
 	 */
 	cpuDial?: string;
+	/**
+	 * Whose usage the rail's 用量 card shows on this device (the choice at its head): `mine`, this person's own; or
+	 * (none) the whole workspace's.
+	 */
+	railUsage?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
 	/**

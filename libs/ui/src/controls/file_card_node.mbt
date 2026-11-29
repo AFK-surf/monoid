@@ -30,17 +30,33 @@ pub fn file_card_node(
   pending? : () -> Bool,
   progress? : () -> Double? = fn() { None },
   open? : () -> Bool = fn() { true },
+  embedded? : Bool = false,
   loc~ : SourceLoc,
 ) -> @view.View {
   parent.box(made_for=loc, fn(card) {
-    style_node(card, fn() {
-      if retry() || remove() {
-        card_box.then(card_box_round).then(card_end_justified)
-      } else {
-        card_box.then(card_box_round)
-      }
-    })
-    hover_ground_node(card, on=open)
+    if embedded {
+      style_node(card, fn() {
+        if retry() || remove() {
+          card_box_embedded_end
+        } else {
+          card_box_embedded
+        }
+      })
+      card.ground(By(fn() { if @glass.is_dark() { embedded_ground_dark } else { embedded_ground_light } })) |> ignore
+      hover_ground_node(card, on=open, color=fn() {
+        if @glass.is_dark() { embedded_hover_dark } else { embedded_hover_light }
+      })
+      card.lends(@view.runs_picker, fn(_) { Is((0, 0)) }) |> ignore
+    } else {
+      style_node(card, fn() {
+        if retry() || remove() {
+          card_box.then(card_box_round).then(card_end_justified)
+        } else {
+          card_box.then(card_box_round)
+        }
+      })
+      hover_ground_node(card, on=open)
+    }
     card.says(By(fn() { Some(@view.said(Group, label=name())) })) |> ignore
     // (its name whole by it while what it says shows cut short: file_card's tip)
     tip_node(tips, card, name, repeats=true) |> ignore

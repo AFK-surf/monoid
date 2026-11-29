@@ -85,6 +85,10 @@ const APP_FILES: [RegExp, string][] = [
   [/^site\/film-[a-z]+-[0-9]+\.mp4$/, "video/mp4"],
   // The station's latest release, for stations to say a newer one is out.
   [/^station\.json$/, "application/json"],
+  // Independent slow release channel for `stillfail-rescue` (scripts/release.sh rescue, scripts/release-sign.ts rescue).
+  [/^rescue\.json$/, "application/json"],
+  [/^rescue\/stillfail-rescue-[0-9.]+-(darwin-arm64|linux-x64|linux-arm64)$/, "application/octet-stream"],
+  [/^rescue\/stillfail-rescue-[0-9.]+-win32-x64\.exe$/, "application/vnd.microsoft.portable-executable"],
   // The test channel's (scripts/release.sh --beta): the station's latest, and the beta apps' (fail.still.desktop.beta,
   // fail.still.android.beta, apps of their own beside the released ones): the desktop one's feed (electron-updater's
   // channel stillfail-beta) and the Android one's, with the builds they name (stillfail-beta-…).
@@ -164,7 +168,7 @@ const APP_FILES: [RegExp, string][] = [
  * upstreamRelease); never an app's feed or build, which would update its apps to another product's.
  */
 export function sharedRelease(file: string): boolean {
-  return RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file) || STATION_ARCHIVE.test(file) || STATION_INCLUDED.test(file) || NODE_FILE.test(file) || /^station(-beta)?\.json$|^(fonts|natives|relay)\//.test(file);
+  return RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file) || STATION_ARCHIVE.test(file) || STATION_INCLUDED.test(file) || NODE_FILE.test(file) || /^(station(-beta)?|rescue)\.json$|^(fonts|natives|relay|rescue)\//.test(file);
 }
 
 /** The content type a file of the releases bucket is served with; null for a name that is not one of its files. */
@@ -261,6 +265,11 @@ for pr in $owners; do [ "$pr" = "$svc_owner" ] || dup_products="$dup_products $p
 label="$reverse.station"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 unit="$product-station.service"
+rescue_label="$reverse.rescue"
+rescue_plist="$HOME/Library/LaunchAgents/$rescue_label.plist"
+rescue_unit="$product-rescue.service"
+rescue_dir="$data/rescue"
+rescue_bin="$rescue_dir/bin/current/stillfail-rescue"
 # Every directory the install writes in is checked before anything is downloaded or joined: one a sudo made root's
 # (~/.config after a \`sudo\` command made it, mkdir's "Permission denied" at the service once the machine had joined,
 # 2026-11-17) stops it here with the command that gives it back. Not run as root instead: the station is the user's,
@@ -510,8 +519,110 @@ done
 echo $$ > "$lock_dir/pid"
 trap 'rm -rf "$tmp" "$lock_dir" "$app.new"' EXIT
 
+# Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data/rescue/bin/current/.
+# Seeds the initial binary ONLY when missing (passing --self-check) and idempotently registers its separate OS service.
+# Routine daily station updates NEVER overwrite an existing $rescue_bin or restart an already-running rescue service.
+ensure_rescue() {
+  [ -z "\${STILLFAIL_NO_RESCUE:-}" ] || return 0
+  r_src=""
+  if [ -x "$tmp/stillfail/rescue/stillfail-rescue" ]; then
+    r_src="$tmp/stillfail/rescue/stillfail-rescue"
+  elif [ -x "$app/rescue/stillfail-rescue" ]; then
+    r_src="$app/rescue/stillfail-rescue"
+  fi
+  if [ ! -x "$rescue_bin" ] && [ -n "$r_src" ]; then
+    if "$r_src" --self-check >/dev/null 2>&1; then
+      mkdir -p "$rescue_dir/bin/current"
+      chmod 700 "$rescue_dir" 2>/dev/null || true
+      cp "$r_src" "$rescue_bin.part" && chmod 755 "$rescue_bin.part" && mv "$rescue_bin.part" "$rescue_bin"
+      if [ -f "$tmp/stillfail/BUILD" ]; then
+        printf '0.1.%s\n' "$(cat "$tmp/stillfail/BUILD")" > "$rescue_dir/VERSION"
+      elif [ -f "$app/BUILD" ]; then
+        printf '0.1.%s\n' "$(cat "$app/BUILD")" > "$rescue_dir/VERSION"
+      fi
+    fi
+  fi
+  [ -x "$rescue_bin" ] || return 0
+  if [ "$os" = Darwin ]; then
+    mkdir -p "$(dirname "$rescue_plist")"
+    cat > "$tmp/rescue.plist" <<RPLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$rescue_label</string>
+    <key>ProgramArguments</key><array><string>$(xml "$rescue_bin")</string><string>run</string><string>--data</string><string>$(xml "$data")</string></array>
+    <key>EnvironmentVariables</key><dict><key>STILLFAIL_DATA</key><string>$(xml "$data")</string></dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>5</integer>
+    <key>StandardOutPath</key><string>$(xml "$rescue_dir/rescue.log")</string>
+    <key>StandardErrorPath</key><string>$(xml "$rescue_dir/rescue.log")</string>
+</dict>
+</plist>
+RPLIST
+    if [ ! -f "$rescue_plist" ] || ! cmp -s "$tmp/rescue.plist" "$rescue_plist"; then
+      cp "$tmp/rescue.plist" "$rescue_plist"
+      launchctl bootout "gui/$(id -u)/$rescue_label" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$(id -u)/$rescue_label" >/dev/null 2>&1 || break; sleep 1; done
+      launchctl enable "gui/$(id -u)/$rescue_label" 2>/dev/null || true
+      launchctl bootstrap "gui/$(id -u)" "$rescue_plist" 2>/dev/null || true
+    elif ! launchctl print "gui/$(id -u)/$rescue_label" >/dev/null 2>&1; then
+      launchctl enable "gui/$(id -u)/$rescue_label" 2>/dev/null || true
+      launchctl bootstrap "gui/$(id -u)" "$rescue_plist" 2>/dev/null || true
+    fi
+  elif user_systemd; then
+    mkdir -p "$unit_dir"
+    cat > "$tmp/rescue.service" <<RUNIT
+[Unit]
+Description=still.fail rescue daemon
+After=network-online.target
+
+[Service]
+ExecStart="$rescue_bin" run --data "$data"
+Environment="STILLFAIL_DATA=$data"
+Environment="MALLOC_ARENA_MAX=2"
+Restart=always
+RestartPreventExitStatus=0
+RestartSec=3
+KillMode=process
+OOMScoreAdjust=-500
+StandardOutput=append:$rescue_dir/rescue.log
+StandardError=append:$rescue_dir/rescue.log
+
+[Install]
+WantedBy=default.target
+RUNIT
+    if [ ! -f "$unit_dir/$rescue_unit" ] || ! cmp -s "$tmp/rescue.service" "$unit_dir/$rescue_unit"; then
+      cp "$tmp/rescue.service" "$unit_dir/$rescue_unit"
+      systemctl --user daemon-reload 2>/dev/null || true
+      systemctl --user enable "$rescue_unit" >/dev/null 2>&1 || true
+      systemctl --user restart "$rescue_unit" 2>/dev/null || true
+    else
+      systemctl --user is-active --quiet "$rescue_unit" 2>/dev/null || systemctl --user start "$rescue_unit" 2>/dev/null || true
+    fi
+  elif [ -n "\${STILLFAIL_CONTAINER:-}" ]; then
+    :
+  else
+    r_alive=""
+    if command -v flock >/dev/null 2>&1 && [ -f "$rescue_dir/rescue.lock" ]; then
+      flock -n "$rescue_dir/rescue.lock" true 2>/dev/null || r_alive=yes
+    elif [ -f "$rescue_dir/rescue.pid" ]; then
+      r_pid=$(cat "$rescue_dir/rescue.pid" 2>/dev/null || true)
+      case "$(ps -p "\${r_pid:-0}" -o command= 2>/dev/null)" in
+        *stillfail-rescue*) r_alive=yes ;;
+      esac
+    fi
+    if [ -z "$r_alive" ]; then
+      nohup env MALLOC_ARENA_MAX=2 STILLFAIL_DATA="$data" "$rescue_bin" run --data "$data" >> "$rescue_dir/rescue.log" 2>&1 &
+      echo $! > "$rescue_dir/rescue.pid"
+    fi
+  fi
+}
+
 # Already on this release, and running as its service would: nothing to do (unless locally replaced).
 if [ -n "$pid" ] && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; then
+  ensure_rescue
   cp "$tmp/stillfail/CHANNEL" "$app/CHANNEL" 2>/dev/null || true
   echo "${say("cloud.install.upToDate", { version: '$(cut -c1-7 "$app/VERSION")' })}"
   exit 0
@@ -649,7 +760,7 @@ if [ -n "$token" ]; then
 fi
 
 if [ -n "$handed" ]; then
-  :
+  ensure_rescue
 elif [ "$os" = Darwin ]; then
   mkdir -p "$(dirname "$plist")"
   cp "$tmp/service" "$plist"
@@ -679,6 +790,7 @@ else
     no_service="yes"
   fi
 fi
+[ -n "$handed" ] || ensure_rescue
 
 echo
 if [ "$handed" = yes ]; then

@@ -468,7 +468,7 @@ function parseRustDefaultPolicyTable(): Record<string, string[]> {
   return result;
 }
 
-test("cross-language contract: TS and Rust front.rs PION_DEFAULT_TARGETS_BY_CHANNEL match 1:1 for Stage 9B-unix-beta", () => {
+test("cross-language contract: TS and Rust front.rs PION_DEFAULT_TARGETS_BY_CHANNEL match 1:1 for the full default rollout", () => {
   const rustTable = parseRustDefaultPolicyTable();
   assert.deepEqual(
     rustTable,
@@ -478,14 +478,14 @@ test("cross-language contract: TS and Rust front.rs PION_DEFAULT_TARGETS_BY_CHAN
     },
     "TS and Rust front.rs PION_DEFAULT_TARGETS_BY_CHANNEL must stay identical",
   );
-  // Stage 9B-unix-beta: beta flips darwin-arm64 + linux-x64; stable, linux-arm64, and win32-x64 stay mb.
+  // Every target defaults to Pion on both beta and stable.
   assert.deepEqual(PION_DEFAULT_TARGETS_BY_CHANNEL, {
-    beta: ["darwin-arm64", "linux-x64"],
-    stable: [],
+    beta: ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"],
+    stable: ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"],
   });
 });
 
-test("default policy matrix across all 4 targets x (stable, beta, missing, unknown CHANNEL) for production 9B-unix-beta and injected full table", () => {
+test("default policy matrix across all 4 targets x (stable, beta, missing, unknown CHANNEL) for the production table and an injected partial table", () => {
   const targets = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"] as const;
   const stage9bTable: DefaultPolicyTable = {
     beta: ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"],
@@ -493,12 +493,21 @@ test("default policy matrix across all 4 targets x (stable, beta, missing, unkno
   };
 
   for (const target of targets) {
-    // Production Stage 9B-unix-beta table: beta enables darwin-arm64 & linux-x64; stable, arm64, win32, and missing/unknown stay mb.
-    const expectedBeta = target === "darwin-arm64" || target === "linux-x64" ? "pion" : "mb";
-    assert.equal(defaultEngineFor("beta", target), expectedBeta);
-    for (const ch of ["stable", "nightly", null, undefined] as const) {
+    // Production table: beta and stable default every target to Pion; missing/unknown CHANNEL stays mb.
+    const expectedBeta = "pion";
+    assert.equal(defaultEngineFor("beta", target), "pion");
+    assert.equal(defaultEngineFor("stable", target), "pion");
+    for (const ch of ["nightly", null, undefined] as const) {
       assert.equal(defaultEngineFor(ch, target), "mb");
     }
+    const prodStableSel = resolveReaderEngine("data", {
+      config: { channel: "stable" },
+      env: {},
+      hasPionBinary: true,
+      target,
+    });
+    assert.equal(prodStableSel.engine, "pion");
+    assert.equal(prodStableSel.source, "default");
 
     const prodBetaSel = resolveReaderEngine("data", {
       config: { channel: "beta" },
@@ -510,7 +519,7 @@ test("default policy matrix across all 4 targets x (stable, beta, missing, unkno
     assert.equal(prodBetaSel.source, "default");
     assert.equal(prodBetaSel.fallback, false);
 
-    // Unimplemented mode (`forward`) under production beta default stays silent (`fallback: false`).
+    // Unimplemented mode (`forward`) under production default stays silent (`fallback: false`).
     const prodForwardSel = resolveReaderEngine("forward", {
       config: { channel: "beta" },
       env: {},

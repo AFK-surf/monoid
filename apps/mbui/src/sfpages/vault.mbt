@@ -244,11 +244,9 @@ fn vault_library_block(
             f,
             fn() { @sf.t("web-pages.vault.setUp") },
             fn() {
-              if flag(@signals.untracked(v), "hasRecovery") {
-                @settings.act(core, @sf.t("web-pages.vault.createWhat"), "vault.create", obj([("workspace", str(@signals.untracked(ws))), ("name", str(@sf.t("web-pages.vault.personal")))]))
-              } else {
-                vault_setup(core, @signals.untracked(ws))
-              }
+              let v_now = @signals.untracked(v)
+              let h_now = @signals.untracked(here)
+              vault_setup_confirm(core, h_now, v_now, create_only=flag(v_now, "hasRecovery"))
             },
             tone=Primary,
             busy=fn() { is_doing(core, ["vault.create", "vault.setup"], [("workspace", ws())]) },
@@ -272,17 +270,7 @@ fn vault_library_block(
             f,
             fn() { @sf.t("web-pages.vault.workspaceCreate") },
             fn() {
-              @settings.act(
-                core,
-                @sf.t("web-pages.vault.workspaceCreateWhat"),
-                "vault.create",
-                obj([
-                  ("workspace", str(@signals.untracked(ws))),
-                  ("name", str(@sf.t("web-pages.vault.workspaceVault"))),
-                  ("scope", str("workspace")),
-                ]),
-                done=@sf.t("web-pages.vault.workspaceCreated"),
-              )
+              vault_workspace_create_confirm(core, @signals.untracked(here), @signals.untracked(v))
             },
             tone=Primary,
             busy=fn() { is_doing(core, ["vault.create"], [("workspace", ws())]) },
@@ -810,8 +798,74 @@ fn vault_waits_node(b : @view.View, rv : () -> Json?) -> Unit {
 }
 
 ///|
+/// Facts shown at the top of a vault setup or workspace-vault creation confirmation dialog: workspace and this device.
+fn vault_confirm_facts(here : Here, v : Json?) -> Array[(String, String)] {
+  let facts : Array[(String, String)] = []
+  if here.name != "" {
+    facts.push((@sf.t("common.confirmFact.workspace"), here.name))
+  }
+  let dev = text(v, "thisDeviceText")
+  if dev != "" {
+    facts.push((@sf.t("common.confirmFact.device"), dev))
+  }
+  facts
+}
+
+///|
+/// Confirm before turning on Secrets (`vault.setup`) or creating the personal vault (`vault.create`), warning that
+/// other devices will need online approval and explaining what the 24 recovery words cover.
+fn vault_setup_confirm(core : Core, here : Here, v : Json?, create_only~ : Bool) -> Unit {
+  let has_recovery = create_only || flag(v, "hasRecovery")
+  @sf.confirm(
+    @sf.t("web-pages.vault.setupConfirm.title"),
+    @sf.t(if has_recovery { "web-pages.vault.setupConfirm.bodyExisting" } else { "web-pages.vault.setupConfirm.body" }),
+    @sf.t("web-pages.vault.setupConfirm.action"),
+    warning=@sf.t(if has_recovery { "web-pages.vault.setupConfirm.warningExisting" } else { "web-pages.vault.setupConfirm.warning" }),
+    facts=vault_confirm_facts(here, v),
+    fn() {
+      if create_only {
+        @settings.act(
+          core,
+          @sf.t("web-pages.vault.createWhat"),
+          "vault.create",
+          obj([("workspace", str(here.workspace)), ("name", str(@sf.t("web-pages.vault.personal")))]),
+        )
+      } else {
+        vault_setup(core, here.workspace)
+      }
+    },
+  )
+}
+
+///|
+/// Confirm before creating the shared workspace vault, warning that only currently configured devices receive the key
+/// immediately and that workspace vaults have no recovery words.
+fn vault_workspace_create_confirm(core : Core, here : Here, v : Json?) -> Unit {
+  @sf.confirm(
+    @sf.t("web-pages.vault.workspaceCreateConfirm.title"),
+    @sf.t("web-pages.vault.workspaceCreateConfirm.body"),
+    @sf.t("web-pages.vault.workspaceCreateConfirm.action"),
+    warning=@sf.t("web-pages.vault.workspaceCreateConfirm.warning"),
+    facts=vault_confirm_facts(here, v),
+    fn() {
+      @settings.act(
+        core,
+        @sf.t("web-pages.vault.workspaceCreateWhat"),
+        "vault.create",
+        obj([
+          ("workspace", str(here.workspace)),
+          ("name", str(@sf.t("web-pages.vault.workspaceVault"))),
+          ("scope", str("workspace")),
+        ]),
+        done=@sf.t("web-pages.vault.workspaceCreated"),
+      )
+    },
+  )
+}
+
+///|
 /// This device set up (`vault.setup`, which makes the person's own vault when they have none): the first time the
-/// recovery words come back, to be written down.
+/// recovery words come back, to be saved.
 fn vault_setup(core : Core, ws : String) -> Unit {
   vault_act(core, ws, "setup", [], @sf.t("android-settings.vault.turnOn"), then=fn(said) {
     if opt_text(Some(said), "words") is Some(words) {
@@ -1034,7 +1088,7 @@ fn vault_first_node(
 ) -> Bool {
   let ws = fn() { here().workspace }
   match key {
-    "words" => vault_words_node(b, ws)
+    "words" => vault_words_node(b, core, ws)
     "waiting" =>
       @sf.waiting_node(b, fn(s) { shown(s, core.quiet(), Some(vaults_sample())) }, error=fn() {
         match view().error {
@@ -1049,7 +1103,7 @@ fn vault_first_node(
     // (what it waits for, in the core's words, nothing to press: it comes by itself)
     "lock-waiting" =>
       @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { "" }, words=fn() { text(view().value, "stateText") }) })
-    "off" => vault_off_node(b, core, ws)
+    "off" => vault_off_node(b, core, here, view)
     k if k.has_prefix("named/") => {
       let id = k.exact_view(start=6).to_owned()
       vault_named_node(b, core, ws, fn() { named.get(id) })
@@ -1112,8 +1166,9 @@ fn vault_confirm_node(b : @view.View, core : Core, ws : () -> String, view : () 
 
 ///|
 /// Not set up on this device yet (Off): what it is, what agents do with it and how it is opened, a line each; 开启
-/// (`vault.setup`) at its foot.
-fn vault_off_node(b : @view.View, core : Core, ws : () -> String) -> Unit {
+/// (confirmed first, then `vault.setup`) at its foot.
+fn vault_off_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read) -> Unit {
+  let ws = fn() { here().workspace }
   @sf.page_card_node(b, footed=true, fn(k) {
     @sf.card_lines_node(
       k,
@@ -1125,7 +1180,7 @@ fn vault_off_node(b : @view.View, core : Core, ws : () -> String) -> Unit {
       @sf.button_node(
         f,
         fn() { @sf.t("android-settings.vault.turnOn") },
-        fn() { vault_setup(core, @signals.untracked(ws)) },
+        fn() { vault_setup_confirm(core, @signals.untracked(here), @signals.untracked(view).value, create_only=false) },
         tone=Primary,
         busy=fn() { is_doing(core, ["vault.setup"], [("workspace", ws())]) },
         card_words=true,
@@ -1136,9 +1191,10 @@ fn vault_off_node(b : @view.View, core : Core, ws : () -> String) -> Unit {
 }
 
 ///|
-/// The 24 recovery words, numbered, three to a row, for the person to copy out (Words): why, and that they are shown
-/// this once (the core gives them the once); written down, the person says so at its foot.
-fn vault_words_node(b : @view.View, ws : () -> String) -> Unit {
+/// The 24 recovery words, numbered, three to a row, for the person to copy, save as a file, or select directly
+/// (index numbers excluded from drag selection): why, and that they are shown this once; dismissing asks for
+/// confirmation first so the words are never lost on a stray click.
+fn vault_words_node(b : @view.View, core : Core, ws : () -> String) -> Unit {
   let words = fn() {
     recovery_words_turned.get() |> ignore
     recovery_words.get(ws()).unwrap_or([])
@@ -1163,6 +1219,8 @@ fn vault_words_node(b : @view.View, ws : () -> String) -> Unit {
       all.each(fn() { Array::makei(words().length(), fn(i) { i }) }, fn(i) { i }, fn(w, i) {
         w.row(Is(true)).gap(Is(vt_word_gap)).lines_up(Is(Some(End))).width(By(fn() { Some(cell_w()) })).shrink(Is(0.0)) |> ignore
         w.box(fn(n) {
+          // Keep index numbers out of drag selection so dragging the grid copies only the 24 words.
+          n.lends(@view.runs_picker, fn(_) { Is((0, 0)) }) |> ignore
           @sf.style_node(n, fn() { vt_word_number })
           @sf.mono_line_node(n, fn() { (i.get() + 1).to_string() }, Meta, fn() { @sf.theme().p.subtle })
         })
@@ -1171,16 +1229,59 @@ fn vault_words_node(b : @view.View, ws : () -> String) -> Unit {
       })
     })
     |> ignore
-    @sf.card_foot_node(k, fn(f) {
+    @sf.card_foot_node(k, at_end=true, fn(f) {
+      @sf.button_node(
+        f,
+        fn() { @sf.t("web-pages.vault.words.copy") },
+        fn() {
+          let list = @signals.untracked(words)
+          if !list.is_empty() {
+            @ui.clipboard_secret(list.join(" "), clear_ms=@sf.secret_copied_life)
+            @ui.haptic(KeyboardTap)
+            (core.say)(@sf.t("android-settings.vault.copied"))
+          }
+        },
+        tone=Plain,
+        icon="copy",
+      )
+      |> ignore
+      @sf.button_node(
+        f,
+        fn() { @sf.t("web-pages.vault.words.download") },
+        fn() {
+          let list = @signals.untracked(words)
+          if !list.is_empty() {
+            let content = list.join(" ") + "\n"
+            @sfbase.keep_bytes_now(
+              "stillfail-vault-recovery-words.txt",
+              "text/plain; charset=utf-8",
+              @utf8.encode(content),
+              way=Downloads,
+            )
+          }
+        },
+        tone=Plain,
+        icon="download",
+      )
+      |> ignore
       @sf.button_node(
         f,
         fn() { @sf.t("android-settings.vault.wordsDone") },
         fn() {
-          recovery_words.remove(@signals.untracked(ws))
-          recovery_words_changed()
+          let w = @signals.untracked(ws)
+          @sf.confirm(
+            @sf.t("web-pages.vault.words.confirmTitle"),
+            @sf.t("web-pages.vault.words.confirmBody"),
+            @sf.t("web-pages.vault.words.confirmAction"),
+            warning=@sf.t("web-pages.vault.words.confirmWarning"),
+            fn() {
+              recovery_words.remove(w)
+              recovery_words_changed()
+            },
+          )
         },
         tone=Primary,
-        card_words=true,
+        icon="check",
       )
       |> ignore
     })

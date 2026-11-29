@@ -55,6 +55,96 @@ static inline void mb_raw_premul_target_size(int w, int h, int max_px, int devic
 static inline void mb_raw_premul_downscale(const uint8_t *src, int sw, int sh, uint8_t *dst, int dw, int dh) {
   double sx_scale = (double)sw / (double)dw;
   double sy_scale = (double)sh / (double)dh;
+  if (dw <= sw && dh <= sh) {
+    // Exact box / area averaging (Fant filter): prevents aliasing, vanishing 1px lines, and animated flicker at >2x
+    // downscale ratios while preserving premultiplied RGBA8888 invariants with zero temporary allocation.
+    for (int y = 0; y < dh; y++) {
+      double sy0 = (double)y * sy_scale;
+      double sy1 = (y + 1 == dh) ? (double)sh : (double)(y + 1) * sy_scale;
+      if (sy1 > (double)sh) sy1 = (double)sh;
+      int iy0 = (int)sy0;
+      if (iy0 < 0) iy0 = 0;
+      if (iy0 >= sh) iy0 = sh - 1;
+      int iy1 = (int)sy1;
+      if ((double)iy1 >= sy1) iy1--;
+      if (iy1 < iy0) iy1 = iy0;
+      if (iy1 >= sh) iy1 = sh - 1;
+      uint8_t *out = dst + (size_t)y * (size_t)dw * 4u;
+      for (int x = 0; x < dw; x++) {
+        double sx0 = (double)x * sx_scale;
+        double sx1 = (x + 1 == dw) ? (double)sw : (double)(x + 1) * sx_scale;
+        if (sx1 > (double)sw) sx1 = (double)sw;
+        int ix0 = (int)sx0;
+        if (ix0 < 0) ix0 = 0;
+        if (ix0 >= sw) ix0 = sw - 1;
+        int ix1 = (int)sx1;
+        if ((double)ix1 >= sx1) ix1--;
+        if (ix1 < ix0) ix1 = ix0;
+        if (ix1 >= sw) ix1 = sw - 1;
+        double wx0 = (ix0 == ix1) ? (sx1 - sx0) : ((double)(ix0 + 1) - sx0);
+        double wx1 = (ix0 == ix1) ? 0.0 : (sx1 - (double)ix1);
+        if (wx0 < 0.0) wx0 = 0.0;
+        if (wx1 < 0.0) wx1 = 0.0;
+        double sr = 0.0, sg = 0.0, sb = 0.0, sa = 0.0, sw_total = 0.0;
+        for (int iy = iy0; iy <= iy1; iy++) {
+          double y_hi = (double)(iy + 1) < sy1 ? (double)(iy + 1) : sy1;
+          double y_lo = (double)iy > sy0 ? (double)iy : sy0;
+          double wy = y_hi - y_lo;
+          if (wy <= 0.0) continue;
+          const uint8_t *row = src + (size_t)iy * (size_t)sw * 4u;
+          const uint8_t *p0 = row + (size_t)ix0 * 4u;
+          double rr = (double)p0[0] * wx0;
+          double rg = (double)p0[1] * wx0;
+          double rb = (double)p0[2] * wx0;
+          double ra = (double)p0[3] * wx0;
+          double rw = wx0;
+          if (ix0 + 1 < ix1) {
+            uint32_t ir = 0u, ig = 0u, ib = 0u, ia = 0u;
+            for (int ix = ix0 + 1; ix < ix1; ix++) {
+              const uint8_t *p = row + (size_t)ix * 4u;
+              ir += p[0];
+              ig += p[1];
+              ib += p[2];
+              ia += p[3];
+            }
+            rr += (double)ir;
+            rg += (double)ig;
+            rb += (double)ib;
+            ra += (double)ia;
+            rw += (double)(ix1 - ix0 - 1);
+          }
+          if (ix1 > ix0) {
+            const uint8_t *p1 = row + (size_t)ix1 * 4u;
+            rr += (double)p1[0] * wx1;
+            rg += (double)p1[1] * wx1;
+            rb += (double)p1[2] * wx1;
+            ra += (double)p1[3] * wx1;
+            rw += wx1;
+          }
+          sr += rr * wy;
+          sg += rg * wy;
+          sb += rb * wy;
+          sa += ra * wy;
+          sw_total += rw * wy;
+        }
+        double inv = sw_total > 0.0 ? (1.0 / sw_total) : 0.0;
+        int a = (int)(sa * inv + 0.5);
+        if (a < 0) a = 0;
+        if (a > 255) a = 255;
+        int r = (int)(sr * inv + 0.5);
+        int g = (int)(sg * inv + 0.5);
+        int b = (int)(sb * inv + 0.5);
+        if (r < 0) r = 0; else if (r > a) r = a;
+        if (g < 0) g = 0; else if (g > a) g = a;
+        if (b < 0) b = 0; else if (b > a) b = a;
+        out[(size_t)x * 4u + 0u] = (uint8_t)r;
+        out[(size_t)x * 4u + 1u] = (uint8_t)g;
+        out[(size_t)x * 4u + 2u] = (uint8_t)b;
+        out[(size_t)x * 4u + 3u] = (uint8_t)a;
+      }
+    }
+    return;
+  }
   for (int y = 0; y < dh; y++) {
     double fy = ((double)y + 0.5) * sy_scale - 0.5;
     int y0 = fy < 0.0 ? 0 : (int)fy;

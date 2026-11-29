@@ -65,15 +65,14 @@ fn imax(a : Int, b : Int) -> Int {
 ///|
 /// Bytes in the order of their bytes (Python's str order for UTF-8), not Bytes::compare's (length first)
 fn bcmp(a : BytesView, b : BytesView) -> Int {
-  let n = imin(a.length(), b.length())
-  for i in 0..<n {
-    let x = a[i]
-    let y = b[i]
-    if x != y {
-      return if x < y { -1 } else { 1 }
-    }
-  }
-  a.length() - b.length()
+  c_bcmp(
+    a.data(),
+    a.start_offset(),
+    a.length(),
+    b.data(),
+    b.start_offset(),
+    b.length(),
+  )
 }
 
 ///|
@@ -298,19 +297,6 @@ fn hash_range(t : BytesView, s : Int, e : Int) -> Int {
 }
 
 ///|
-/// k[ks:ke] is t[s:e]
-fn same_range(
-  k : FixedArray[Byte],
-  ks : Int,
-  ke : Int,
-  t : BytesView,
-  s : Int,
-  e : Int,
-) -> Bool {
-  ke - ks == e - s && c_same(k, ks, t.data(), t.start_offset() + s, e - s)
-}
-
-///|
 /// A table keyed by byte strings, in the order keys came in, that a range of a text can be looked up in without
 /// copying it (an identifier in a function's text: most are looked up, few added). A key is looked up in a copy of
 /// all of them in one array (`bytes`), never as the object it is: reading an object counts a reference to it, a
@@ -318,23 +304,34 @@ fn same_range(
 /// on its own.
 struct BTab[V] {
   keys : Array[Bytes]
-  hashes : Array[Int] // each key's hash_range: never worked out again
-  key_at : Array[Int] // where each key starts in `bytes`, and where the last ends
+  mut hashes : FixedArray[Int] // each key's hash_range: never worked out again
+  mut key_at : FixedArray[Int] // where each key starts in `bytes`, and where the last ends
   mut bytes : FixedArray[Byte]
   vals : Array[V]
   mut slots : FixedArray[Int] // index + 1 into keys; 0 empty
 }
 
 ///|
-fn[V] BTab::new() -> BTab[V] {
+fn[V] BTab::with_capacity(cap : Int) -> BTab[V] {
+  let mut sc = 16
+  let need = imax(16, cap * 2)
+  while sc < need {
+    sc *= 2
+  }
+  let kc = imax(16, cap)
   {
     keys: [],
-    hashes: [],
-    key_at: [0],
+    hashes: FixedArray::make(kc, 0),
+    key_at: FixedArray::make(kc + 1, 0),
     bytes: FixedArray::make(0, b'\x00'),
     vals: [],
-    slots: FixedArray::make(16, 0),
+    slots: FixedArray::make(sc, 0),
   }
+}
+
+///|
+fn[V] BTab::new() -> BTab[V] {
+  BTab::with_capacity(8)
 }
 
 ///|
@@ -351,20 +348,16 @@ fn[V] BTab::find_hashed(
   e : Int,
   h : Int,
 ) -> Int {
-  let mask = self.slots.length() - 1
-  let mut i = h & mask
-  while true {
-    let k = self.slots[i]
-    if k == 0 {
-      return -1
-    }
-    if self.hashes[k - 1] == h &&
-      same_range(self.bytes, self.key_at[k - 1], self.key_at[k], t, s, e) {
-      return k - 1
-    }
-    i = (i + 1) & mask
-  }
-  -1
+  c_btab_find(
+    self.slots,
+    self.hashes,
+    self.key_at,
+    self.bytes,
+    t.data(),
+    t.start_offset() + s,
+    e - s,
+    h,
+  )
 }
 
 ///|
@@ -373,11 +366,38 @@ fn[V] BTab::find(self : BTab[V], k : BytesView) -> Int {
 }
 
 ///|
+fn[V] BTab::contains(self : BTab[V], k : BytesView) -> Bool {
+  self.find(k) >= 0
+}
+
+///|
+fn[V] BTab::get(self : BTab[V], k : BytesView) -> V? {
+  let at = self.find(k)
+  if at < 0 {
+    None
+  } else {
+    Some(self.vals[at])
+  }
+}
+
+///|
+fn[V] BTab::get_or_default(self : BTab[V], k : BytesView, def : V) -> V {
+  let at = self.find(k)
+  if at < 0 {
+    def
+  } else {
+    self.vals[at]
+  }
+}
+
+///|
 fn[V] BTab::grow(self : BTab[V]) -> Unit {
   let n = self.slots.length() * 2
   let slots = FixedArray::make(n, 0)
   let mask = n - 1
-  for idx, h in self.hashes {
+  let len = self.keys.length()
+  for idx in 0..<len {
+    let h = self.hashes[idx]
     let mut i = h & mask
     while slots[i] != 0 {
       i = (i + 1) & mask
@@ -402,12 +422,23 @@ fn[V] BTab::set(self : BTab[V], k : Bytes, v : V) -> Unit {
 ///|
 /// Adds k (not there: found not to be), its hash h, with v
 fn[V] BTab::put_new(self : BTab[V], k : Bytes, h : Int, v : V) -> Unit {
-  if (self.keys.length() + 1) * 2 > self.slots.length() {
+  let idx = self.keys.length()
+  if (idx + 1) * 2 > self.slots.length() {
     self.grow()
   }
+  if idx >= self.hashes.length() {
+    let nh = FixedArray::make(self.hashes.length() * 2, 0)
+    self.hashes.blit_to(nh, len=idx)
+    self.hashes = nh
+  }
+  if idx + 1 >= self.key_at.length() {
+    let na = FixedArray::make(self.key_at.length() * 2, 0)
+    self.key_at.blit_to(na, len=idx + 1)
+    self.key_at = na
+  }
   self.keys.push(k)
-  self.hashes.push(h)
-  let at = self.key_at[self.key_at.length() - 1]
+  self.hashes[idx] = h
+  let at = self.key_at[idx]
   if at + k.length() > self.bytes.length() {
     let bytes = FixedArray::make(
       imax(self.bytes.length() * 2, at + k.length()),
@@ -417,14 +448,14 @@ fn[V] BTab::put_new(self : BTab[V], k : Bytes, h : Int, v : V) -> Unit {
     self.bytes = bytes
   }
   self.bytes.blit_from_bytes(at, k, 0, k.length())
-  self.key_at.push(at + k.length())
+  self.key_at[idx + 1] = at + k.length()
   self.vals.push(v)
   let mask = self.slots.length() - 1
   let mut i = h & mask
   while self.slots[i] != 0 {
     i = (i + 1) & mask
   }
-  self.slots[i] = self.keys.length()
+  self.slots[i] = idx + 1
 }
 
 ///|
@@ -459,9 +490,34 @@ fn Csr::of(lists : Array[Array[Int]]) -> Csr {
 }
 
 ///|
+fn Csr::of_fixed(lists : Array[FixedArray[Int]]) -> Csr {
+  let at = FixedArray::make(lists.length() + 1, 0)
+  let mut n = 0
+  for i, l in lists {
+    n += l.length()
+    at[i + 1] = n
+  }
+  let v = FixedArray::make(n, 0)
+  let mut w = 0
+  for l in lists {
+    let k = l.length()
+    if k > 0 {
+      l.blit_to(v, len=k, dst_offset=w)
+      w += k
+    }
+  }
+  { at, v }
+}
+
+///|
 /// A set of byte strings, in the order they came in
 struct BSet {
   t : BTab[Unit]
+}
+
+///|
+fn BSet::with_capacity(cap : Int) -> BSet {
+  { t: BTab::with_capacity(cap) }
 }
 
 ///|
@@ -539,20 +595,97 @@ fn BSet::minus(self : BSet, o : BSet) -> BSet {
 }
 
 ///|
-fn BSet::inter(self : BSet, o : BSet) -> BSet {
-  let s = BSet::new()
-  for i, k in self.t.keys {
-    let h = self.t.hashes[i]
-    if o.t.find_hashed(k, 0, k.length(), h) >= 0 {
-      s.t.put_new(k, h, ())
+fn BSet::sorted(self : BSet) -> Array[Bytes] {
+  let n = self.t.keys.length()
+  if n <= 64 {
+    return sort_bytes(self.items())
+  }
+  let order = c_sort_key_indices(self.t.bytes, self.t.key_at, n)
+  let keys = self.t.keys
+  Array::makei(n, fn(i) { keys[order[i]] })
+}
+
+///|
+/// Unpacks [int32 len, int32 hash, bytes[len]] records produced by C strset_pack into a BSet.
+/// Keys in `packed` from strset_pack are already unique, so `put_new` runs directly.
+fn bset_from_packed(packed : Bytes, cap? : Int = 8) -> BSet {
+  let s = BSet::with_capacity(cap)
+  let n = packed.length()
+  let mut p = 0
+  while p + 8 <= n {
+    let len = read_i32_le(packed, p)
+    let h = read_i32_le(packed, p + 4)
+    p += 8
+    if len < 0 || p + len > n {
+      break
     }
+    s.t.put_new(packed[p:p + len].to_owned(), h, ())
+    p += len
   }
   s
 }
 
 ///|
-fn BSet::sorted(self : BSet) -> Array[Bytes] {
-  sort_bytes(self.items())
+/// Adds every token from a packed [len, hash, bytes] buffer (except `excl` when non-empty) into `dst`.
+fn packed_add_to(packed : BytesView, excl : Bytes, dst : BSet) -> Unit {
+  let data = packed.data()
+  let base = packed.start_offset()
+  let n = packed.length()
+  let elen = excl.length()
+  let mut p = 0
+  while p + 8 <= n {
+    let len = read_i32_le(data, base + p)
+    let h = read_i32_le(data, base + p + 4)
+    p += 8
+    if len < 0 || p + len > n {
+      break
+    }
+    if !(elen > 0 && len == elen && c_bcmp(data, base + p, len, excl, 0, elen) == 0) {
+      dst.add_hashed(packed, p, p + len, h)
+    }
+    p += len
+  }
+}
+
+///|
+/// Adds every token from a packed [len, hash, bytes] buffer (except `excl`) that is present in `filter` into `dst`.
+fn packed_inter_into(
+  packed : BytesView,
+  excl : Bytes,
+  filter : BSet,
+  dst : BSet,
+) -> Unit {
+  if filter.size() == 0 {
+    return
+  }
+  let data = packed.data()
+  let base = packed.start_offset()
+  let n = packed.length()
+  let elen = excl.length()
+  let mut p = 0
+  while p + 8 <= n {
+    let len = read_i32_le(data, base + p)
+    let h = read_i32_le(data, base + p + 4)
+    p += 8
+    if len < 0 || p + len > n {
+      break
+    }
+    if !(elen > 0 && len == elen && c_bcmp(data, base + p, len, excl, 0, elen) == 0) {
+      if filter.t.find_hashed(packed, p, p + len, h) >= 0 {
+        dst.add_hashed(packed, p, p + len, h)
+      }
+    }
+    p += len
+  }
+}
+
+///|
+/// Little-endian int32 written by io.c's strset_pack.
+fn read_i32_le(b : Bytes, off : Int) -> Int {
+  b[off].to_int() |
+  (b[off + 1].to_int() << 8) |
+  (b[off + 2].to_int() << 16) |
+  (b[off + 3].to_int() << 24)
 }
 
 ///|

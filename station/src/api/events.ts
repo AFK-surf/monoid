@@ -61,6 +61,7 @@ const HOST_MS = 10_000;
 /// changes with every model call, some seconds apart while agents work, and each telling has a page showing usage read
 /// again what changed (every client from before it, all of it: some 200 KB).
 const USAGE_EVERY_MS = 60_000;
+const WORKLOAD_EVERY_MS = 60_000;
 /// Background overview changes (process state, profile checks, backup progress, decision checks) coalesce so bursts
 /// emit one full overview at most this often; direct `overviewChanged()` calls remain immediate.
 const OVERVIEW_SOON_MS = 10_000;
@@ -701,6 +702,8 @@ export class Events {
   private usageTold = -Infinity;
   private usageLater: (() => void) | null = null;
   private usageFrom: number | null | undefined = undefined;
+  private workloadTold = -Infinity;
+  private workloadLater: (() => void) | null = null;
   /// When a broadcast overview was last flushed and any pending coalesced flush for background changes.
   private overviewToldAt = -Infinity;
   private overviewLater: (() => void) | null = null;
@@ -820,6 +823,11 @@ export class Events {
       this.usageLater();
       this.usageLater = null;
       this.tellUsage();
+    }
+    if (this.workloadLater !== null) {
+      this.workloadLater();
+      this.workloadLater = null;
+      this.tellWorkload();
     }
     if (this.overviewLater !== null) {
       this.overviewLater();
@@ -1606,6 +1614,24 @@ export class Events {
     this.usageFrom = undefined;
     this.usageTold = this.time.now();
     this.emit("usage", typeof from === "number" ? { from } : {});
+  }
+
+  /// Coalesced low-frequency notification that concurrency or `host_15m` aggregates changed (at most once per minute;
+  /// never triggered by token streaming).
+  workloadChanged() {
+    if (this.workloadLater !== null) return;
+    const tell = () => {
+      this.workloadLater = null;
+      this.tellWorkload();
+    };
+    const wait = this.workloadTold + WORKLOAD_EVERY_MS - this.time.now();
+    if (wait <= 0) tell();
+    else this.workloadLater = this.time.after(wait, tell); // timer: coalesce workload SSE invalidations to at most once a minute
+  }
+
+  private tellWorkload() {
+    this.workloadTold = this.time.now();
+    this.emit("workload", {}, {}, "workload");
   }
 
   /// Changes gathered into one round: after what happens now, once.

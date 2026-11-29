@@ -550,6 +550,12 @@ let fx_new_login_done : Ref[Bool] = Ref(false)
 let fx_google_profiles : Ref[Bool] = Ref(false)
 
 ///|
+let fx_key_priority_profiles : Ref[Bool] = Ref(false)
+
+///|
+let fx_key_order : Ref[Array[String]] = Ref(["ds", "vertex", "or"])
+
+///|
 /// Whether the person's Google account asks Google's API for its quota beside its CLI (`directQuota`; on in
 /// settings-profile-google-direct).
 // kept across runs: the fixture's state, reset with the rest of it (fixture_reset)
@@ -738,6 +744,8 @@ fn fixture_reset() -> Unit {
   fx_google_login.val = ""
   fx_new_login_done.val = false
   fx_google_profiles.val = false
+  fx_key_priority_profiles.val = false
+  fx_key_order.val = ["ds", "vertex", "or"]
   fx_google_direct.val = false
   fx_colab_profiles.val = false
   fx_colab_login.val = false
@@ -1281,6 +1289,7 @@ pub fn fixture_page(mode : String) -> String {
       fx_google_login.val = "needs_project"
     }
     "settings-profiles-google" | "settings-profile-google" => fx_google_profiles.val = true
+    "settings-profiles-keys" => fx_key_priority_profiles.val = true
     "settings-profile-google-direct" => {
       fx_google_profiles.val = true
       fx_google_direct.val = true
@@ -1555,7 +1564,7 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
     "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer"
-    | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" => "profiles"
+    | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
@@ -1752,13 +1761,43 @@ fn fx_profiles() -> Array[Json] {
       ),
     ])),
     fx_profile("cx", "ChatGPT 团队", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", fx_cx_more()),
-    fx_profile("k2", "备用 key", "anthropic-api", if fx.key_enabled { "red" } else { "neutral" }, if fx.key_enabled { "没能使用" } else { "已停用" }, "key", "API key", [
-      ("enabled", Json::boolean(fx.key_enabled)),
-      // (as the core says it: present.ts issue, trouble.key_next, trouble.key_label)
-      ("trouble", if fx.key_enabled { obj([("title", str("key 已失效")), ("detail", str("服务商拒绝了这个 key")), ("next", str("核对服务商的 key 是否有效、余额和权限是否足够；可以更换 key，保存后会自动检查")), ("action", str("key")), ("label", str("更换 key"))]) } else { Json::null() }),
-      ("quota", obj([("state", str("unsupported")), ("windows", []), ("checkedAt", Json::number(0.0))])),
-      ("usedBy", []),
-    ]),
+    ..if fx_key_priority_profiles.val {
+      let key_defs : Map[String, (String, String, String, String)] = Map([
+        ("ds", ("DeepSeek", "deepseek", "deepseek", "DeepSeek Harness · Claude Code")),
+        ("vertex", ("Google Vertex AI", "google-vertex", "google", "Antigravity CLI")),
+        ("or", ("OpenRouter", "openrouter", "openrouter", "Claude Code · Codex · DeepSeek Harness")),
+      ])
+      let keys : Array[Json] = []
+      for idx, kid in fx_key_order.val {
+        match key_defs.get(kid) {
+          Some((label, prov, mark, uses)) =>
+            keys.push(
+              fx_profile(kid, label, "api-provider", "green", "可用", "key", "API Key", [
+                ("access", obj([("kind", str("api-provider")), ("key", str("sk-•••" + kid)), ("provider", str(prov)), ("login", Json::boolean(false))])),
+                ("providerName", str(label)),
+                ("providerMark", str(mark)),
+                ("usesText", str(uses)),
+                ("kindText", str(label)),
+                ("priority", Json::number(idx.to_double())),
+                ("quota", obj([("state", str("unsupported")), ("windows", []), ("checkedAt", Json::number(0.0))])),
+                ("usedBy", []),
+              ]),
+            )
+          None => ()
+        }
+      }
+      keys
+    } else {
+      [
+        fx_profile("k2", "备用 key", "anthropic-api", if fx.key_enabled { "red" } else { "neutral" }, if fx.key_enabled { "没能使用" } else { "已停用" }, "key", "API key", [
+          ("enabled", Json::boolean(fx.key_enabled)),
+          // (as the core says it: present.ts issue, trouble.key_next, trouble.key_label)
+          ("trouble", if fx.key_enabled { obj([("title", str("key 已失效")), ("detail", str("服务商拒绝了这个 key")), ("next", str("核对服务商的 key 是否有效、余额和权限是否足够；可以更换 key，保存后会自动检查")), ("action", str("key")), ("label", str("更换 key"))]) } else { Json::null() }),
+          ("quota", obj([("state", str("unsupported")), ("windows", []), ("checkedAt", Json::number(0.0))])),
+          ("usedBy", []),
+        ]),
+      ]
+    },
   ]
   if fx_google_profiles.val {
     // Google accounts signed in to (settings-profiles-google): a company's on Gemini Enterprise, a person's on Ultra 5x,
@@ -3684,6 +3723,347 @@ fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : 
 }
 
 ///|
+fn fx_wl_one_dec(v : Double) -> String {
+  let tenths = (v * 10.0).round().to_int()
+  let whole = tenths / 10
+  let rem = tenths % 10
+  if rem == 0 {
+    whole.to_string()
+  } else {
+    whole.to_string() + "." + rem.to_string()
+  }
+}
+
+///|
+fn fx_wl_two(n : Int) -> String {
+  if n < 10 { "0" + n.to_string() } else { n.to_string() }
+}
+
+///|
+fn fx_usage_workload(
+  days : Int,
+  day? : String = "",
+  station? : String = "",
+  details_pending? : Bool = false,
+) -> Json {
+  let today_word = @sf.t("core-views.usage.today")
+  let series = Json::array([
+    str(@sf.t("core-views.usage.workload.agents")),
+    str(@sf.t("core-views.usage.workload.jobs")),
+    str(@sf.t("core-views.usage.workload.tasks")),
+  ])
+  if details_pending {
+    let empty_row = fn(title : String) {
+      obj([
+        ("title", str(title)),
+        ("peakLabel", str(@sf.t("core-views.usage.workload.peak"))),
+        ("peakValue", str("—")),
+        ("avgLabel", str(@sf.t("core-views.usage.workload.avg"))),
+        ("avgValue", str("—")),
+        ("top", Json::number(1000.0)),
+        ("topLabel", str("1")),
+        ("midLabel", str("0.5")),
+        ("zeroLabel", str("0")),
+        ("empty", Json::boolean(true)),
+      ])
+    }
+    return obj([
+      ("title", str(@sf.t("core-views.usage.workload.title"))),
+      ("station", str("")),
+      ("stationName", str("")),
+      ("empty", Json::boolean(true)),
+      ("reading", Json::boolean(true)),
+      ("concurrent", empty_row(@sf.t("core-views.usage.workload.concurrent"))),
+      ("cpu", empty_row(@sf.t("core-views.usage.workload.cpu"))),
+      ("memory", empty_row(@sf.t("core-views.usage.workload.memory"))),
+      ("series", series),
+      ("buckets", []),
+      ("stations", []),
+      ("notes", []),
+    ])
+  }
+  // Three realistic workspace stations matching fx_usage / settings-usage-real.
+  let station_defs = [
+    ("ws/willow", "Willow", true, 24, 128.0, 1.0),
+    ("ws/maple", "Maple", true, 16, 64.0, 0.58),
+    ("ws/birch", "Birch", true, 8, 32.0, 0.28),
+  ]
+  let mut sel_id = ""
+  let mut sel_name = ""
+  let mut sel_cpus = 0
+  let mut sel_mem_gb = 0.0
+  let mut scale_k = 1.86
+  for s in station_defs {
+    if s.0 == station {
+      sel_id = s.0
+      sel_name = s.1
+      sel_cpus = s.3
+      sel_mem_gb = s.4
+      scale_k = s.5
+    }
+  }
+  let is_single = sel_id != ""
+  let day_picked = day != ""
+  let (bucket_count, per_day, step_ms) = if day_picked {
+    (96, 96, 900000.0)
+  } else if days > 10 {
+    (120, 4, 21600000.0)
+  } else {
+    (84, 12, 7200000.0)
+  }
+  let sample_at = fn(idx : Int, sk : Double, scpus : Int, smem_gb : Double, single_mode : Bool) -> (Int, Int, Int, Int, Int, Int, Double, Double) {
+    let in_day = idx % per_day
+    let start_min = in_day * (1440 / per_day)
+    let hour = start_min.to_double() / 60.0
+    let diurnal = if hour < 6.0 {
+      0.22
+    } else if hour < 10.0 {
+      0.48
+    } else if hour < 14.0 {
+      0.92
+    } else if hour < 19.0 {
+      1.08
+    } else if hour < 22.0 {
+      0.76
+    } else {
+      0.38
+    }
+    let ripple = 0.72 + ((idx * 17 + 5) % 9).to_double() * 0.08
+    let burst = if (idx + 3) % 19 == 0 { 1.38 } else if (idx + 7) % 13 == 0 { 1.18 } else { 1.0 }
+    let load = diurnal * ripple * burst * (sk / 1.86)
+    let agent_m = (load * 2650.0).round().to_int()
+    let job_m = (load * (if (idx + 2) % 5 == 0 { 1550.0 } else { 920.0 })).round().to_int()
+    let task_m = if (idx + 4) % 4 == 0 { (load * 780.0).round().to_int() } else { (load * 220.0).round().to_int() }
+    let tot_m = agent_m + job_m + task_m
+    let pk = @cmp.maximum(1, ((tot_m.to_double() / 1000.0) * 1.45 + 0.8).to_int())
+    let cpu_cap_m = if single_mode { scpus * 1000 } else { 48000 }
+    let cpu_m = @cmp.minimum(cpu_cap_m, (tot_m.to_double() * 3.4 + 1400.0 * (sk / 1.86)).round().to_int())
+    let cpu_pk_m = @cmp.minimum(cpu_cap_m, (cpu_m.to_double() * 1.36 + 900.0).round().to_int())
+    let mem_base_gb = if single_mode { smem_gb * 0.46 } else { 104.0 }
+    let mem_swing_gb = (if single_mode { smem_gb * 0.32 } else { 58.0 }) * @cmp.minimum(1.25, load)
+    let mem_gb = @cmp.minimum(if single_mode { smem_gb * 0.94 } else { 208.0 }, mem_base_gb + mem_swing_gb)
+    let mem_pk_gb = @cmp.minimum(if single_mode { smem_gb * 0.97 } else { 216.0 }, mem_gb * 1.12)
+    (agent_m, job_m, task_m, pk, cpu_m, cpu_pk_m, (mem_gb * 1048576.0).round(), (mem_pk_gb * 1048576.0).round())
+  }
+  let base_ms = 1790812800000.0
+  let buckets : Array[Json] = []
+  let mut max_conc_milli = 0
+  let mut max_single_peak = 0
+  let mut conc_sum = 0.0
+  let mut max_cpu_milli = 0
+  let mut max_cpu_peak_milli = 0
+  let mut cpu_sum = 0.0
+  let mut cpu_cnt = 0
+  let mut max_mem_kib = 0.0
+  let mut max_mem_peak_kib = 0.0
+  let mut mem_sum_kib = 0.0
+  let mut mem_cnt = 0
+  let day_short = if day_picked && day.length() >= 10 {
+    let dd = day[8:].to_owned()
+    "10/" + (if dd.has_prefix("0") { dd[1:].to_owned() } else { dd })
+  } else {
+    ""
+  }
+  for idx in 0..<bucket_count {
+    let d_idx = idx / per_day
+    let in_day = idx % per_day
+    let is_today = if day_picked {
+      day == "2026-10-07"
+    } else {
+      d_idx == days - 1
+    }
+    let day_prefix = if is_today {
+      today_word
+    } else if day_picked {
+      day_short
+    } else {
+      "10/" + (d_idx + 1).to_string()
+    }
+    let start_min = in_day * (1440 / per_day)
+    let end_min = (in_day + 1) * (1440 / per_day)
+    let t0 = fx_wl_two(start_min / 60) + ":" + fx_wl_two(start_min % 60)
+    let t1 = fx_wl_two(end_min / 60) + ":" + fx_wl_two(end_min % 60)
+    let label = if day_picked { t0 + "–" + t1 } else { day_prefix + " " + t0 + "–" + t1 }
+    let tick = if day_picked {
+      if start_min % 360 == 0 { t0 } else { "" }
+    } else if in_day == 0 {
+      let from_end = days - 1 - d_idx
+      if days <= 10 || from_end == 0 || from_end % 7 == 0 { day_prefix } else { "" }
+    } else {
+      ""
+    }
+    let (agent_m, job_m, task_m, pk, cpu_m, cpu_pk_m, mem_kib, mem_pk_kib) = sample_at(idx, scale_k, sel_cpus, sel_mem_gb, is_single)
+    let tot_m = agent_m + job_m + task_m
+    if tot_m > max_conc_milli {
+      max_conc_milli = tot_m
+    }
+    conc_sum += tot_m.to_double()
+    // On 30-day multi-station view, first 2 days simulate pre-hostSince blank gap.
+    let has_host = !(days > 10 && !day_picked && !is_single && idx < 8)
+    let fields : Array[(String, Json)] = [
+      ("at", Json::number(base_ms + idx.to_double() * step_ms)),
+      ("label", str(label)),
+    ]
+    if tick != "" {
+      fields.push(("tick", str(tick)))
+    }
+    fields.push(("agent", Json::number(agent_m.to_double())))
+    fields.push(("job", Json::number(job_m.to_double())))
+    fields.push(("task", Json::number(task_m.to_double())))
+    if is_single {
+      if pk > max_single_peak {
+        max_single_peak = pk
+      }
+      fields.push(("peak", Json::number(pk.to_double())))
+    }
+    if has_host {
+      if cpu_m > max_cpu_milli {
+        max_cpu_milli = cpu_m
+      }
+      if cpu_pk_m > max_cpu_peak_milli {
+        max_cpu_peak_milli = cpu_pk_m
+      }
+      cpu_sum += cpu_m.to_double()
+      cpu_cnt += 1
+      fields.push(("cpu", Json::number(cpu_m.to_double())))
+      if is_single {
+        fields.push(("cpuPeak", Json::number(cpu_pk_m.to_double())))
+      }
+      if mem_kib > max_mem_kib {
+        max_mem_kib = mem_kib
+      }
+      if mem_pk_kib > max_mem_peak_kib {
+        max_mem_peak_kib = mem_pk_kib
+      }
+      mem_sum_kib += mem_kib
+      mem_cnt += 1
+      fields.push(("mem", Json::number(mem_kib)))
+      if is_single {
+        fields.push(("memPeak", Json::number(mem_pk_kib)))
+      }
+    }
+    buckets.push(obj(fields))
+  }
+  let busiest_label = if day_picked {
+    @sf.t("core-views.usage.workload.busiest_15m")
+  } else if days > 10 {
+    @sf.t("core-views.usage.workload.busiest_6h")
+  } else {
+    @sf.t("core-views.usage.workload.busiest_2h")
+  }
+  let conc_top = if is_single {
+    @cmp.maximum(max_conc_milli, max_single_peak * 1000).to_double()
+  } else {
+    max_conc_milli.to_double()
+  }
+  let conc_ceil = if conc_top <= 4000.0 { 4000.0 } else if conc_top <= 6000.0 { 6000.0 } else if conc_top <= 8000.0 { 8000.0 } else { 10000.0 }
+  let conc_avg = conc_sum / bucket_count.to_double() / 1000.0
+  let cpu_ceil = if is_single {
+    (sel_cpus * 1000).to_double()
+  } else if max_cpu_milli <= 16000 {
+    16000.0
+  } else if max_cpu_milli <= 24000 {
+    24000.0
+  } else {
+    32000.0
+  }
+  let cpu_avg = if cpu_cnt > 0 { cpu_sum / cpu_cnt.to_double() / 1000.0 } else { 0.0 }
+  let mem_ceil_gb = if is_single { sel_mem_gb } else { 200.0 }
+  let mem_ceil_kib = mem_ceil_gb * 1048576.0
+  let mem_avg_gb = if mem_cnt > 0 { mem_sum_kib / mem_cnt.to_double() / 1048576.0 } else { 0.0 }
+  let conc_row = obj([
+    ("title", str(@sf.t("core-views.usage.workload.concurrent"))),
+    ("peakLabel", str(if is_single { @sf.t("core-views.usage.workload.peak") } else { busiest_label })),
+    ("peakValue", str(if is_single { max_single_peak.to_string() } else { fx_wl_one_dec(max_conc_milli.to_double() / 1000.0) })),
+    ("avgLabel", str(@sf.t("core-views.usage.workload.avg"))),
+    ("avgValue", str(fx_wl_one_dec(conc_avg))),
+    ("top", Json::number(conc_ceil)),
+    ("topLabel", str(fx_wl_one_dec(conc_ceil / 1000.0))),
+    ("midLabel", str(fx_wl_one_dec(conc_ceil / 2000.0))),
+    ("zeroLabel", str("0")),
+    ("empty", Json::boolean(false)),
+  ])
+  let cpu_fields : Array[(String, Json)] = [
+    ("title", str(@sf.t("core-views.usage.workload.cpu"))),
+    ("peakLabel", str(if is_single { @sf.t("core-views.usage.workload.peak") } else { busiest_label })),
+    ("peakValue", str(@sf.t("core-views.usage.workload.cores", args=[("n", fx_wl_one_dec((if is_single { max_cpu_peak_milli } else { max_cpu_milli }).to_double() / 1000.0))]))),
+    ("avgLabel", str(@sf.t("core-views.usage.workload.avg"))),
+    ("avgValue", str(@sf.t("core-views.usage.workload.cores", args=[("n", fx_wl_one_dec(cpu_avg))]))),
+    ("top", Json::number(cpu_ceil)),
+    ("topLabel", str(@sf.t("core-views.usage.workload.cores", args=[("n", (cpu_ceil / 1000.0).round().to_int().to_string())]))),
+    ("midLabel", str(@sf.t("core-views.usage.workload.cores", args=[("n", (cpu_ceil / 2000.0).round().to_int().to_string())]))),
+    ("zeroLabel", str("0")),
+    ("empty", Json::boolean(false)),
+  ]
+  if is_single {
+    cpu_fields.push(("cap", Json::number((sel_cpus * 1000).to_double())))
+    cpu_fields.push(("capValue", str(@sf.t("core-views.usage.workload.cores", args=[("n", sel_cpus.to_string())]))))
+  }
+  let mem_fields : Array[(String, Json)] = [
+    ("title", str(@sf.t("core-views.usage.workload.memory"))),
+    ("peakLabel", str(if is_single { @sf.t("core-views.usage.workload.peak") } else { busiest_label })),
+    ("peakValue", str(fx_wl_one_dec((if is_single { max_mem_peak_kib } else { max_mem_kib }) / 1048576.0) + " GB")),
+    ("avgLabel", str(@sf.t("core-views.usage.workload.avg"))),
+    ("avgValue", str(fx_wl_one_dec(mem_avg_gb) + " GB")),
+    ("top", Json::number(mem_ceil_kib)),
+    ("topLabel", str(mem_ceil_gb.round().to_int().to_string() + " GB")),
+    ("midLabel", str((mem_ceil_gb / 2.0).round().to_int().to_string() + " GB")),
+    ("zeroLabel", str("0")),
+    ("empty", Json::boolean(false)),
+  ]
+  if is_single {
+    mem_fields.push(("cap", Json::number(sel_mem_gb * 1048576.0)))
+    mem_fields.push(("capValue", str(sel_mem_gb.round().to_int().to_string() + " GB")))
+  }
+  let st_rows = station_defs.map(fn(s) {
+    let (sid, sname, sonline, scpus, smem, ssk) = s
+    let mut spk = 0
+    let mut scpu_pk_m = 0
+    let mut smem_pk_kib = 0.0
+    for idx in 0..<bucket_count {
+      let (_, _, _, pk, _, cpu_pk_m, _, mem_pk_kib) = sample_at(idx, ssk, scpus, smem, true)
+      if pk > spk { spk = pk }
+      if cpu_pk_m > scpu_pk_m { scpu_pk_m = cpu_pk_m }
+      if mem_pk_kib > smem_pk_kib { smem_pk_kib = mem_pk_kib }
+    }
+    let scpu_pk = scpu_pk_m.to_double() / 1000.0
+    let smem_pk = smem_pk_kib / 1048576.0
+    let cpu_warn = scpu_pk_m.to_double() >= (scpus * 1000).to_double() * 0.9
+    let mem_warn = smem_pk >= smem * 0.9
+    obj([
+      ("id", str(sid)),
+      ("name", str(sname)),
+      ("online", Json::boolean(sonline)),
+      ("reported", Json::boolean(true)),
+      ("peakText", str(@sf.t("core-views.usage.workload.peak") + " " + spk.to_string())),
+      ("cpuText", str(fx_wl_one_dec(scpu_pk) + " / " + @sf.t("core-views.usage.workload.cores", args=[("n", scpus.to_string())]))),
+      ("cpuWarn", Json::boolean(cpu_warn)),
+      ("memText", str(fx_wl_one_dec(smem_pk) + " GB / " + smem.round().to_int().to_string() + " GB")),
+      ("memWarn", Json::boolean(mem_warn)),
+    ])
+  })
+  let notes : Array[Json] = [str(@sf.t("core-views.usage.workload.standing", args=[("n", "2")]))]
+  if days > 10 && !day_picked && !is_single {
+    notes.push(str(@sf.t("core-views.usage.workload.host_since", args=[("date", "10/3")])))
+  }
+  notes.push(str(@sf.t("core-views.usage.workload.basis")))
+  obj([
+    ("title", str(@sf.t("core-views.usage.workload.title"))),
+    ("station", str(sel_id)),
+    ("stationName", str(sel_name)),
+    ("empty", Json::boolean(false)),
+    ("reading", Json::boolean(false)),
+    ("concurrent", conc_row),
+    ("cpu", obj(cpu_fields)),
+    ("memory", obj(mem_fields)),
+    ("series", series),
+    ("buckets", Json::array(buckets)),
+    ("stations", Json::array(st_rows)),
+    ("notes", Json::array(notes)),
+  ])
+}
+
+///|
 fn fx_memory() -> Json {
   obj([
     (
@@ -4559,6 +4939,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           // (the core's words of it: its requests wait; none where no vault of theirs is kept)
           ("statusText", str(if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" { "" } else if fx.vault_workspace == "has" { "2 个待批准" } else { "1 个待批准" })),
           ("statusBad", Json::boolean(!(fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != ""))),
+          ("thisDeviceText", str("林的 MacBook Pro")),
         ] +
         (if fx.vault_discover != "" {
           let disc_fields : Array[(String, Json)] = [
@@ -4706,6 +5087,24 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           },
           day=match params.get("day") {
             Some(String(d)) => d
+            _ => ""
+          },
+          details_pending=mode == "settings-usage-details-pending",
+        ),
+      )
+    "usageWorkload" =>
+      Some(
+        fx_usage_workload(
+          match params.get("days") {
+            Some(Number(n, ..)) => n.to_int()
+            _ => 7
+          },
+          day=match params.get("day") {
+            Some(String(d)) => d
+            _ => ""
+          },
+          station=match params.get("station") {
+            Some(String(s)) => s
             _ => ""
           },
           details_pending=mode == "settings-usage-details-pending",
@@ -5185,6 +5584,20 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       fx.cc_follows = flag(p, "allowAuto")
       fx_changed()
       Some(Ok(obj([])))
+    }
+    "profiles.reorder" => {
+      let next : Array[String] = []
+      for k in items(p, "keys") {
+        if k is String(s) {
+          let id = if s.has_prefix("ws1/st1/") { s.unsafe_substring(start=8, end=s.length()) } else { s }
+          next.push(id)
+        }
+      }
+      if next.length() > 0 {
+        fx_key_order.val = next
+        fx_changed()
+      }
+      Some(Ok(obj([("updated", Json::number(next.length().to_double()))])))
     }
     "profile.quota" | "profile.check" | "profile.put" | "profile.share" => Some(Ok(obj([])))
     // the subscription's sign-in begun: as settings-profile-login has it, waiting on the code

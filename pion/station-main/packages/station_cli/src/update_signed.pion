@@ -347,6 +347,45 @@ pub fn verify_feed(
   })
 }
 
+/// Verify an Ed25519-signed slow-channel rescue daemon release feed (`rescue.json`),
+/// matching `shared/release-signed.ts` `verifyRescueFeed`.
+pub fn verify_rescue_feed(
+  feed : base_codec::Json,
+  trusted : Map[String, String],
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Result[base_codec::Json, String] {
+  let r = match verify_signed(feed, trusted, verify_fn=verify_fn) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let kind = cli_json_str(base_codec::json_get(r, "kind"), "")
+  let version = cli_json_str(base_codec::json_get(r, "version"), "")
+  let build = match cli_json_i64(base_codec::json_get(r, "build")) {
+    Some(b) => b
+    None => return Err("the release's words are not a rescue release")
+  }
+  if kind != "stillfail-rescue-release" || version == "" || build <= 0L {
+    return Err("the release's words are not a rescue release")
+  }
+  let parsed_b = match version_build(Some(version)) {
+    Some(b) => b
+    None => return Err("the rescue feed's version is not the signed one")
+  }
+  if parsed_b != build {
+    return Err("the rescue feed's version is not the signed one")
+  }
+  match base_codec::json_get(feed, "version") {
+    Some(base_codec::Json::Str(fv)) => if fv != version { return Err("the rescue feed's version is not the signed one") }
+    Some(_) => return Err("the rescue feed's version is not the signed one")
+    None => ()
+  }
+  match base_codec::json_get(r, "builds") {
+    Some(base_codec::Json::Obj(fs)) => if fs.length() == 0 { return Err("the rescue release has no platform builds") }
+    _ => return Err("the release's words are not a rescue release")
+  }
+  Ok(r)
+}
+
 /// Whether updating from `current` (from `installed` channel) to `release` on `channel` is allowed.
 pub fn release_allowed(
   release : SignedRelease,

@@ -213,6 +213,9 @@ void *sts_getcwd(int64_t *out_len);
 // Read whole regular file strictly distinguishing ENOENT (*out_err=1) vs EACCES/EPERM (*out_err=2) vs other (*out_err=3).
 // Returns heap buffer (free via `sts_free`, *out_err=0) on success, or NULL on error.
 void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err);
+// Bounded regular-file read: rejects files larger than `max_bytes` BEFORE allocation and caps the read loop
+// at `max_bytes + 1` bytes (*out_err=4 on overflow, 1=ENOENT, 2=EACCES/EPERM, 3=other, 0=ok).
+void *sts_read_file_strict_capped(const char *path, int64_t max_bytes, int64_t *out_len, int32_t *out_err);
 // Atomic file write: short unique temp file in same parent dir (`<parent>.sf-tmp.<pid>.<16hex>`)
 // + write + fsync/FlushFileBuffers + atomic rename (unlinks tmp on error).
 // On POSIX: `mode < 0` opens with 0666 and respects process umask (no fchmod); `mode >= 0` enforces `mode & 0777`.
@@ -315,6 +318,16 @@ int32_t sts_publish_noreplace_under_nofollow(
     const char *root,
     const char *src_rel,
     const char *dst_rel);
+int32_t sts_publish_replace_under_nofollow(
+    const char *root,
+    const char *src_rel,
+    const char *dst_rel);
+int32_t sts_write_atomic_under_nofollow(
+    const char *root,
+    const char *rel,
+    const uint8_t *data,
+    int64_t len,
+    int32_t mode);
 int32_t sts_unlink_under_nofollow(const char *root, const char *rel);
 
 // Pure C11 V8 String.prototype.toLowerCase() (1:1 aligned with `jscase::lower`).

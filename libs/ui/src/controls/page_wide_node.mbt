@@ -545,6 +545,36 @@ pub fn section_heading_node(
   lead? : (@view.View) -> Unit,
   loc~ : SourceLoc,
 ) -> Unit {
+  section_heading_node_impl(parent, title, title_after?, note?, trailing?, lead?, None, loc)
+}
+
+///|
+/// As `section_heading_node`, with trailing `ends` controls aligned at the end of the heading line.
+#callsite(autofill(loc))
+pub fn section_heading_with_ends_node(
+  parent : @view.View,
+  title : () -> String,
+  title_after? : (@view.View) -> Unit,
+  note? : () -> String,
+  trailing? : () -> String,
+  lead? : (@view.View) -> Unit,
+  ends : (@view.View) -> Unit,
+  loc~ : SourceLoc,
+) -> Unit {
+  section_heading_node_impl(parent, title, title_after?, note?, trailing?, lead?, Some(ends), loc)
+}
+
+///|
+fn section_heading_node_impl(
+  parent : @view.View,
+  title : () -> String,
+  title_after? : (@view.View) -> Unit,
+  note? : () -> String,
+  trailing? : () -> String,
+  lead? : (@view.View) -> Unit,
+  ends : ((@view.View) -> Unit)?,
+  loc : SourceLoc,
+) -> Unit {
   // (`trailing`: how many, how much, narrow at its title's line's end in the meta's muted (SectionHeader's trailing),
   // wide under its title as what it holds said)
   let note = match (look_node(parent), trailing) {
@@ -557,10 +587,10 @@ pub fn section_heading_node(
   }
   if look_node(parent) is Narrow {
     match note {
-      None => heading_node(loc~, parent, title, lead?)
+      None => heading_node(loc~, parent, title, ends?, lead?)
       Some(note) =>
         parent.box(made_for=loc, fn(h) {
-          heading_node(h, title, lead?)
+          heading_node(h, title, ends?, lead?)
           h.show(fn() { note() != "" }, fn(n) { page_note_node(n, note) })
         })
         |> ignore
@@ -572,21 +602,37 @@ pub fn section_heading_node(
     line.padding(Is((side, 0.0, side, title_card_wide))) |> ignore
     // (as section_node's title line has it: what leads its words (a kind's mark), its words and what is after them in a
     // line, across its middle)
-    if lead is Some(_) || title_after is Some(_) {
+    if lead is Some(_) || title_after is Some(_) || ends is Some(_) {
       line.box(fn(l) {
         l.row(Is(true)).gap(Is(section_title_after_gap)).lines_up(Is(Some(Middle))) |> ignore
-        match lead {
+        if ends is Some(_) {
+          l.lies_along(Is(Between)) |> ignore
+        }
+        l.box(fn(left) {
+          left.row(Is(true)).gap(Is(section_title_after_gap)).lines_up(Is(Some(Middle))).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+          match lead {
+            Some(make) =>
+              left.box(fn(m) {
+                m.row(Is(true)).lines_up(Is(Some(Middle))).margin(Is((0.0, 0.0, heading_lead_gap - section_title_after_gap, 0.0))) |> ignore
+                make(m)
+              })
+              |> ignore
+            None => ()
+          }
+          words_node(left, title, fn() { section_title }) |> ignore
+          match title_after {
+            Some(after) => after(left)
+            None => ()
+          }
+        })
+        |> ignore
+        match ends {
           Some(make) =>
-            l.box(fn(m) {
-              m.row(Is(true)).lines_up(Is(Some(Middle))).margin(Is((0.0, 0.0, heading_lead_gap - section_title_after_gap, 0.0))) |> ignore
-              make(m)
+            l.box(fn(e) {
+              e.row(Is(true)).gap(Is(8.0)).lines_up(Is(Some(Middle))) |> ignore
+              make(e)
             })
             |> ignore
-          None => ()
-        }
-        words_node(l, title, fn() { section_title }) |> ignore
-        match title_after {
-          Some(after) => after(l)
           None => ()
         }
       })

@@ -22,6 +22,7 @@ import { RecentChatBuilder } from "./recent-chat-builder.ts";
 import { RECENT_CHAT_PENDING } from "./recent-chat.ts";
 import { SessionListBuilder } from "./session-list-builder.ts";
 import { SESSION_LIST_PENDING } from "../store/session-list-index.ts";
+import { JOB_ENDED_TIME_PENDING } from "../store/job-ended-time.ts";
 import { SessionBindingsBuilder } from "./session-bindings-builder.ts";
 import { ArchiveMarkBuilder } from "./archive-mark-builder.ts";
 import { JobNameFirstBuilder, SessionUpJobsBuilder } from "./session-up-jobs-builder.ts";
@@ -56,7 +57,7 @@ const IDLE_MS = 60_000;
 export const READS_PENDING = [LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, LAST_MESSAGE_PENDING, SESSION_BINDINGS_PENDING,
   CC_SESSIONS_PENDING, JOB_NAME_FIRST_PENDING, CARD_POSTS_PENDING, CLOSED_CARDS_PENDING, PEOPLE_TIME_PENDING, TURN_COUNT_PENDING,
   SAID_PENDING, USAGE_CHATS_PENDING, REMOTE_RUNS_PENDING, OUTFLOW_CHATS_PENDING, RECENT_CHAT_PENDING,
-  SESSION_LIST_PENDING];
+  SESSION_LIST_PENDING, JOB_ENDED_TIME_PENDING];
 
 /// A read that waited or took longer than this is logged, with what it was.
 const SLOW_MS = 2_000;
@@ -210,7 +211,7 @@ const PAGES = new Set(["timeline", "machineSessions"]);
 const HISTORY = new Set(["timeline", "transcriptState", "tailRead"]);
 /// The reads the MoonBit reader answers itself (station/mb src/readops), on readers of their own (`moved`): with HISTORY
 /// and the checkpoint, every read there is.
-const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "outflowUsage", "sessionPlace", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl"]);
+const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "sessionPlace", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl"]);
 /// The reads of this machine's own Claude Code and Codex sessions: the MoonBit reader is told where they are kept, from
 /// this process's environment (read/machine.ts `roots`).
 const MACHINE = new Set(["machineSessions", "machineSession"]);
@@ -268,6 +269,7 @@ export class Readers {
   private archiveLast: RequestedBuilder<number> | null = null;
   private legacyEdits: RequestedBuilder<number> | null = null;
   private legacySaid: RequestedBuilder<number> | null = null;
+  private jobEndedTime: RequestedBuilder<number> | null = null;
   private pageLetters: RequestedBuilder<number> | null = null;
   private turns: TurnBuilder | null = null;
   private recentChats: RecentChatBuilder | null = null;
@@ -645,6 +647,14 @@ export class Readers {
     return this.covered(this.legacySaid.ready([0], signal), signal);
   }
 
+  prepareJobEndedTime(signal?: AbortSignal): Promise<void> {
+    if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
+    const path = join(this.data, "stillfail.db");
+    this.jobEndedTime ??= new RequestedBuilder(this.backfill, { select: { mode: "session-backfill", options: { config: this.backfill.readers, logAt: "readers" } }, args: ["--builder", "session-backfill", "--db", path] },
+      "thread", "job ended time", (_thread, cancel) => ({ kind: "job-ended-time", cancel }));
+    return this.covered(this.jobEndedTime.ready([0], signal), signal);
+  }
+
   /// Prepare only the requested old chats' letter-message keys, sharing progress and handover with other readers.
   preparePageLetters(threads: readonly number[], signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new HttpError(502, "station stopping"));
@@ -750,6 +760,10 @@ export class Readers {
         }
         if (error.message === LEGACY_SAID_PENDING) {
           await this.prepareLegacySaid(signal);
+          continue;
+        }
+        if (error.message === JOB_ENDED_TIME_PENDING) {
+          await this.prepareJobEndedTime(signal);
           continue;
         }
         if (error.message.startsWith(PAGE_LETTER_PENDING)) {
@@ -1069,7 +1083,7 @@ export class Readers {
         trimmed++;
       }
     }
-    const builders = [this.said, this.archiveLast, this.legacyEdits, this.legacySaid, this.pageLetters, this.turns, this.recentChats, this.sessionList,
+    const builders = [this.said, this.archiveLast, this.legacyEdits, this.legacySaid, this.jobEndedTime, this.pageLetters, this.turns, this.recentChats, this.sessionList,
       this.sessionBindings, this.archiveMarks, this.sessionUpJobs, this.workspaceUpJobs, this.jobNameFirst, this.widgetSources, this.cardPosts,
       this.closedCards, this.peopleSince, this.ccIndex];
     for (const b of builders) if (b?.trimIdle()) trimmed++;
@@ -1100,6 +1114,7 @@ export class Readers {
     if (this.archiveLast !== null) void this.archiveLast.close();
     if (this.legacyEdits !== null) void this.legacyEdits.close();
     if (this.legacySaid !== null) void this.legacySaid.close();
+    if (this.jobEndedTime !== null) void this.jobEndedTime.close();
     if (this.pageLetters !== null) void this.pageLetters.close();
     if (this.turns !== null) void this.turns.close();
     if (this.recentChats !== null) void this.recentChats.close();

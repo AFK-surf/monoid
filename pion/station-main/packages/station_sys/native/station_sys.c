@@ -3544,6 +3544,177 @@ int32_t sts_publish_noreplace_under_nofollow(
     return rc;
 }
 
+static int sts_win_rename_handle_replace(HANDLE h, const wchar_t *dst_wide) {
+    size_t dst_wlen = wcslen(dst_wide);
+    size_t info_sz = sizeof(FILE_RENAME_INFO) + (dst_wlen + 1) * sizeof(wchar_t);
+    FILE_RENAME_INFO *ri = (FILE_RENAME_INFO *)calloc(1, info_sz);
+    if (ri == NULL) return 0;
+    ri->ReplaceIfExists = TRUE;
+    ri->RootDirectory = NULL;
+    ri->FileNameLength = (DWORD)(dst_wlen * sizeof(wchar_t));
+    memcpy(ri->FileName, dst_wide, (dst_wlen + 1) * sizeof(wchar_t));
+    BOOL ok = SetFileInformationByHandle(h, FileRenameInfo, ri, (DWORD)info_sz);
+    free(ri);
+    return ok ? 1 : 0;
+}
+
+int32_t sts_publish_replace_under_nofollow(
+    const char *root,
+    const char *src_rel,
+    const char *dst_rel) {
+    if (root == NULL || src_rel == NULL || dst_rel == NULL) return -1;
+    HANDLE src_parents[128], dst_parents[128];
+    size_t n_src = 0, n_dst = 0;
+    char *src_full = sts_win_walk_lock_parents(root, src_rel, 0, src_parents, 128, &n_src);
+    if (src_full == NULL) return -5;
+    char *dst_full = sts_win_walk_lock_parents(root, dst_rel, 1, dst_parents, 128, &n_dst);
+    if (dst_full == NULL) {
+        free(src_full);
+        sts_win_close_handles(src_parents, n_src);
+        return -5;
+    }
+    wchar_t *sw = utf8_to_wide(src_full);
+    wchar_t *dw = utf8_to_wide(dst_full);
+    free(src_full);
+    free(dst_full);
+    int32_t rc = -1;
+    if (sw != NULL && dw != NULL) {
+        // Open source with DELETE access and no FILE_SHARE_WRITE so we rename via handle (`SetFileInformationByHandle`).
+        HANDLE sh = CreateFileW(
+            sw, FILE_READ_ATTRIBUTES | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+            NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (sh == INVALID_HANDLE_VALUE) {
+            DWORD gle = GetLastError();
+            if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) rc = -2;
+            else rc = -5;
+        } else {
+            FILE_ATTRIBUTE_TAG_INFO sati;
+            int src_ok = GetFileType(sh) == FILE_TYPE_DISK
+                && GetFileInformationByHandleEx(sh, FileAttributeTagInfo, &sati, sizeof(sati))
+                && (sati.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+                && !sts_win_is_name_surrogate_reparse(&sati)
+                && n_src > 0
+                && sts_win_verify_leaf_under_parent(sh, src_parents[n_src - 1]);
+            int dst_ok = 1;
+            if (src_ok) {
+                HANDLE dh = CreateFileW(
+                    dw, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+                if (dh != INVALID_HANDLE_VALUE) {
+                    FILE_ATTRIBUTE_TAG_INFO dati;
+                    dst_ok = GetFileType(dh) == FILE_TYPE_DISK
+                        && GetFileInformationByHandleEx(dh, FileAttributeTagInfo, &dati, sizeof(dati))
+                        && (dati.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+                        && !sts_win_is_name_surrogate_reparse(&dati)
+                        && n_dst > 0
+                        && sts_win_verify_leaf_under_parent(dh, dst_parents[n_dst - 1]);
+                    CloseHandle(dh);
+                }
+            }
+            if (!src_ok || !dst_ok) {
+                rc = -5;
+            } else if (sts_win_rename_handle_replace(sh, dw)) {
+                rc = 0;
+            } else {
+                DWORD gle = GetLastError();
+                if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) rc = -2;
+            }
+            CloseHandle(sh);
+        }
+    }
+    if (sw != NULL) free(sw);
+    if (dw != NULL) free(dw);
+    sts_win_close_handles(dst_parents, n_dst);
+    sts_win_close_handles(src_parents, n_src);
+    return rc;
+}
+
+int32_t sts_write_atomic_under_nofollow(
+    const char *root,
+    const char *rel,
+    const uint8_t *data,
+    int64_t len,
+    int32_t mode) {
+    (void)mode;
+    if (root == NULL || rel == NULL || len < 0 || (len > 0 && data == NULL)) return -1;
+    HANDLE parents[128];
+    size_t n_parents = 0;
+    char *dst_full = sts_win_walk_lock_parents(root, rel, 1, parents, 128, &n_parents);
+    if (dst_full == NULL) return -5;
+    size_t flen = strlen(dst_full);
+    char *tmp_full = (char *)malloc(flen + 64);
+    if (tmp_full == NULL) {
+        free(dst_full);
+        sts_win_close_handles(parents, n_parents);
+        return -1;
+    }
+    uint8_t rnd[8];
+    if (!sts_random_bytes(rnd, 8)) {
+        for (int i = 0; i < 8; i++) rnd[i] = (uint8_t)(GetTickCount64() >> (i * 4));
+    }
+    static const char hx[] = "0123456789abcdef";
+    char suffix[20];
+    for (int i = 0; i < 8; i++) {
+        suffix[i * 2] = hx[(rnd[i] >> 4) & 0xF];
+        suffix[i * 2 + 1] = hx[rnd[i] & 0xF];
+    }
+    suffix[16] = '\0';
+    snprintf(tmp_full, flen + 64, "%s.tmp.%s", dst_full, suffix);
+    wchar_t *tw = utf8_to_wide(tmp_full);
+    wchar_t *dw = utf8_to_wide(dst_full);
+    free(tmp_full);
+    free(dst_full);
+    int32_t rc = -1;
+    if (tw != NULL && dw != NULL) {
+        int dst_ok = 1;
+        HANDLE dh = CreateFileW(
+            dw, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (dh != INVALID_HANDLE_VALUE) {
+            FILE_ATTRIBUTE_TAG_INFO dati;
+            dst_ok = GetFileType(dh) == FILE_TYPE_DISK
+                && GetFileInformationByHandleEx(dh, FileAttributeTagInfo, &dati, sizeof(dati))
+                && (dati.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+                && !sts_win_is_name_surrogate_reparse(&dati)
+                && n_parents > 0
+                && sts_win_verify_leaf_under_parent(dh, parents[n_parents - 1]);
+            CloseHandle(dh);
+        }
+        if (!dst_ok) {
+            rc = -5;
+        } else {
+            HANDLE h = CreateFileW(
+                tw, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+            if (h != INVALID_HANDLE_VALUE) {
+                int wrote_ok = 1;
+                int64_t off = 0;
+                while (off < len) {
+                    DWORD chunk = (len - off > 67108864) ? 67108864 : (DWORD)(len - off);
+                    DWORD wrote = 0;
+                    if (!WriteFile(h, data + off, chunk, &wrote, NULL) || wrote == 0) {
+                        wrote_ok = 0;
+                        break;
+                    }
+                    off += (int64_t)wrote;
+                }
+                if (wrote_ok && FlushFileBuffers(h) && sts_win_rename_handle_replace(h, dw)) {
+                    rc = 0;
+                } else {
+                    FILE_DISPOSITION_INFO fdi;
+                    fdi.DeleteFile = TRUE;
+                    (void)SetFileInformationByHandle(h, FileDispositionInfo, &fdi, sizeof(fdi));
+                }
+                CloseHandle(h);
+            }
+        }
+    }
+    if (tw != NULL) free(tw);
+    if (dw != NULL) free(dw);
+    sts_win_close_handles(parents, n_parents);
+    return rc;
+}
+
 int32_t sts_unlink_under_nofollow(const char *root, const char *rel) {
     if (root == NULL || rel == NULL) return -1;
     HANDLE parents[128];
@@ -3748,10 +3919,10 @@ void *sts_getcwd(int64_t *out_len) {
     return u8;
 }
 
-void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err) {
+void *sts_read_file_strict_capped(const char *path, int64_t max_bytes, int64_t *out_len, int32_t *out_err) {
     if (out_len != NULL) *out_len = 0;
     if (out_err != NULL) *out_err = 3;
-    if (path == NULL || path[0] == '\0') return NULL;
+    if (path == NULL || path[0] == '\0' || max_bytes < 0) return NULL;
     wchar_t *w = utf8_to_wide(path);
     if (w == NULL) return NULL;
     HANDLE h = CreateFileW(
@@ -3772,24 +3943,52 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
         }
         return NULL;
     }
-    LARGE_INTEGER fsz;
-    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 0 || fsz.QuadPart > (1LL << 30)) {
+    if (GetFileType(h) != FILE_TYPE_DISK) {
         CloseHandle(h);
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
-    size_t sz = (size_t)fsz.QuadPart;
-    uint8_t *buf = (uint8_t *)malloc(sz + 1);
+    LARGE_INTEGER fsz;
+    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 0) {
+        CloseHandle(h);
+        if (out_err != NULL) *out_err = 3;
+        return NULL;
+    }
+    if (fsz.QuadPart > max_bytes || fsz.QuadPart > (1LL << 30)) {
+        CloseHandle(h);
+        if (out_err != NULL) *out_err = 4;
+        return NULL;
+    }
+    size_t cap = (size_t)max_bytes;
+    size_t max_alloc = cap + 1;
+    size_t init_cap = (size_t)fsz.QuadPart + 1;
+    if (init_cap < 4096) init_cap = 4096;
+    if (init_cap > max_alloc) init_cap = max_alloc;
+    uint8_t *buf = (uint8_t *)malloc(init_cap + 1);
     if (buf == NULL) {
         CloseHandle(h);
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
     size_t off = 0;
-    while (off < sz) {
-        DWORD chunk = (DWORD)((sz - off) > 0x7fffffffULL ? 0x7fffffffULL : (sz - off));
+    while (off <= cap) {
+        if (off == init_cap) {
+            size_t next_cap = init_cap < (max_alloc / 2) ? (init_cap * 2) : max_alloc;
+            if (next_cap <= init_cap) next_cap = max_alloc;
+            uint8_t *nb = (uint8_t *)realloc(buf, next_cap + 1);
+            if (nb == NULL) {
+                free(buf);
+                CloseHandle(h);
+                if (out_err != NULL) *out_err = 3;
+                return NULL;
+            }
+            buf = nb;
+            init_cap = next_cap;
+        }
+        size_t avail = init_cap - off;
+        DWORD want = (DWORD)(avail > 65536ULL ? 65536ULL : avail);
         DWORD got = 0;
-        if (!ReadFile(h, buf + off, chunk, &got, NULL)) {
+        if (!ReadFile(h, buf + off, want, &got, NULL)) {
             free(buf);
             CloseHandle(h);
             if (out_err != NULL) *out_err = 3;
@@ -3797,12 +3996,22 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
         }
         if (got == 0) break;
         off += (size_t)got;
+        if (off > cap) {
+            free(buf);
+            CloseHandle(h);
+            if (out_err != NULL) *out_err = 4;
+            return NULL;
+        }
     }
     CloseHandle(h);
     buf[off] = 0;
     if (out_len != NULL) *out_len = (int64_t)off;
     if (out_err != NULL) *out_err = 0;
     return buf;
+}
+
+void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err) {
+    return sts_read_file_strict_capped(path, (int64_t)(1LL << 30), out_len, out_err);
 }
 
 int32_t sts_write_file_atomic(const char *path, const uint8_t *data, int64_t len, int32_t mode) {
@@ -8246,6 +8455,128 @@ int32_t sts_publish_noreplace_under_nofollow(
     return urc == 0 ? 0 : -1;
 }
 
+int32_t sts_publish_replace_under_nofollow(
+    const char *root,
+    const char *src_rel,
+    const char *dst_rel) {
+    if (root == NULL || src_rel == NULL || dst_rel == NULL) return -1;
+    char src_leaf[512], dst_leaf[512];
+    int src_dirfd = sts_open_dir_nofollow_walk(root, src_rel, 0, src_leaf, sizeof(src_leaf));
+    if (src_dirfd < 0) return -5;
+    int dst_dirfd = sts_open_dir_nofollow_walk(root, dst_rel, 1, dst_leaf, sizeof(dst_leaf));
+    if (dst_dirfd < 0) {
+        close(src_dirfd);
+        return -5;
+    }
+    struct stat st;
+    if (fstatat(src_dirfd, src_leaf, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
+        close(dst_dirfd);
+        close(src_dirfd);
+        return -5;
+    }
+    struct stat dst_st;
+    if (fstatat(dst_dirfd, dst_leaf, &dst_st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(dst_st.st_mode)) {
+        close(dst_dirfd);
+        close(src_dirfd);
+        return -5;
+    }
+    if (renameat(src_dirfd, src_leaf, dst_dirfd, dst_leaf) != 0) {
+        int saved_err = errno;
+        close(dst_dirfd);
+        close(src_dirfd);
+        if (saved_err == ENOENT) return -2;
+        if (saved_err == ELOOP || saved_err == EISDIR) return -5;
+        return -1;
+    }
+    close(dst_dirfd);
+    close(src_dirfd);
+    return 0;
+}
+
+int32_t sts_write_atomic_under_nofollow(
+    const char *root,
+    const char *rel,
+    const uint8_t *data,
+    int64_t len,
+    int32_t mode) {
+    if (root == NULL || rel == NULL || len < 0 || (len > 0 && data == NULL)) return -1;
+    char leaf[512];
+    int dirfd = sts_open_dir_nofollow_walk(root, rel, 1, leaf, sizeof(leaf));
+    if (dirfd < 0) return -5;
+    struct stat dst_st;
+    if (fstatat(dirfd, leaf, &dst_st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(dst_st.st_mode)) {
+        close(dirfd);
+        return -5;
+    }
+    uint8_t rnd[8];
+    if (!sts_random_bytes(rnd, 8)) {
+        for (int i = 0; i < 8; i++) rnd[i] = (uint8_t)((unsigned long)getpid() >> (i * 3));
+    }
+    static const char hx[] = "0123456789abcdef";
+    char tmp_leaf[64];
+    tmp_leaf[0] = '.'; tmp_leaf[1] = 's'; tmp_leaf[2] = 't'; tmp_leaf[3] = 's';
+    tmp_leaf[4] = '-'; tmp_leaf[5] = 'a'; tmp_leaf[6] = 't'; tmp_leaf[7] = 'o';
+    tmp_leaf[8] = 'm'; tmp_leaf[9] = '-';
+    for (int i = 0; i < 8; i++) {
+        tmp_leaf[10 + i * 2] = hx[(rnd[i] >> 4) & 0xF];
+        tmp_leaf[10 + i * 2 + 1] = hx[rnd[i] & 0xF];
+    }
+    tmp_leaf[26] = '\0';
+    mode_t eff_mode = (mode > 0) ? (mode_t)(mode & 0777) : (mode_t)0600;
+    int fd = openat(dirfd, tmp_leaf, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, (mode_t)0600);
+    if (fd < 0) {
+        close(dirfd);
+        return -1;
+    }
+    int64_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, (size_t)(len - off));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            (void)unlinkat(dirfd, tmp_leaf, 0);
+            close(dirfd);
+            return -1;
+        }
+        off += (int64_t)w;
+    }
+    if (eff_mode != (mode_t)0600 && fchmod(fd, eff_mode) != 0) {
+        close(fd);
+        (void)unlinkat(dirfd, tmp_leaf, 0);
+        close(dirfd);
+        return -1;
+    }
+    if (fsync(fd) != 0) {
+        close(fd);
+        (void)unlinkat(dirfd, tmp_leaf, 0);
+        close(dirfd);
+        return -1;
+    }
+    /* Keep `fd` open across `renameat` and verify `(st_dev, st_ino)` identity before publishing. */
+    struct stat fd_st;
+    struct stat tmp_st;
+    if (fstat(fd, &fd_st) != 0 ||
+        fstatat(dirfd, tmp_leaf, &tmp_st, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !S_ISREG(tmp_st.st_mode) ||
+        fd_st.st_dev != tmp_st.st_dev ||
+        fd_st.st_ino != tmp_st.st_ino) {
+        close(fd);
+        close(dirfd);
+        return -5;
+    }
+    if (renameat(dirfd, tmp_leaf, dirfd, leaf) != 0) {
+        int saved_err = errno;
+        close(fd);
+        (void)unlinkat(dirfd, tmp_leaf, 0);
+        close(dirfd);
+        if (saved_err == ELOOP || saved_err == EISDIR) return -5;
+        return -1;
+    }
+    (void)close(fd);
+    close(dirfd);
+    return 0;
+}
+
 int32_t sts_unlink_under_nofollow(const char *root, const char *rel) {
     if (root == NULL || rel == NULL) return -1;
     char leaf[512];
@@ -8373,10 +8704,10 @@ void *sts_getcwd(int64_t *out_len) {
     return out;
 }
 
-void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err) {
+void *sts_read_file_strict_capped(const char *path, int64_t max_bytes, int64_t *out_len, int32_t *out_err) {
     if (out_len != NULL) *out_len = 0;
     if (out_err != NULL) *out_err = 3;
-    if (path == NULL || path[0] == '\0') return NULL;
+    if (path == NULL || path[0] == '\0' || max_bytes < 0) return NULL;
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         if (out_err != NULL) {
@@ -8392,70 +8723,47 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
-    if (st.st_size < 0 || (uint64_t)st.st_size > (1ULL << 30)) {
+    if (st.st_size < 0) {
         close(fd);
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
-    if (st.st_size == 0) {
-        // Zero-size regular files include Linux procfs/sysfs (`/proc/cmdline`), which report
-        // `st_size == 0` until read to EOF. Stream in chunks up to a 1 MiB safety cap.
-        const size_t max_virtual = 1ULL << 20;
-        size_t cap = 4096;
-        uint8_t *buf = (uint8_t *)malloc(cap + 1);
-        if (buf == NULL) {
-            close(fd);
-            if (out_err != NULL) *out_err = 3;
-            return NULL;
-        }
-        size_t off = 0;
-        for (;;) {
-            if (off == cap) {
-                if (cap >= max_virtual) {
-                    free(buf);
-                    close(fd);
-                    if (out_err != NULL) *out_err = 3;
-                    return NULL;
-                }
-                size_t next_cap = cap * 2;
-                if (next_cap > max_virtual) next_cap = max_virtual;
-                uint8_t *grown = (uint8_t *)realloc(buf, next_cap + 1);
-                if (grown == NULL) {
-                    free(buf);
-                    close(fd);
-                    if (out_err != NULL) *out_err = 3;
-                    return NULL;
-                }
-                buf = grown;
-                cap = next_cap;
-            }
-            ssize_t n = read(fd, buf + off, cap - off);
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                free(buf);
-                close(fd);
-                if (out_err != NULL) *out_err = 3;
-                return NULL;
-            }
-            if (n == 0) break;
-            off += (size_t)n;
-        }
+    if ((int64_t)st.st_size > max_bytes || (uint64_t)st.st_size > (1ULL << 30)) {
         close(fd);
-        buf[off] = 0;
-        if (out_len != NULL) *out_len = (int64_t)off;
-        if (out_err != NULL) *out_err = 0;
-        return buf;
+        if (out_err != NULL) *out_err = 4;
+        return NULL;
     }
-    size_t cap = (size_t)st.st_size;
-    uint8_t *buf = (uint8_t *)malloc(cap + 1);
+    // Handles both normal regular files and zero-size procfs/sysfs files (`/proc/cmdline`)
+    // via incremental 4 KiB -> `max_alloc` growth up to `max_bytes`.
+    size_t cap = (size_t)max_bytes;
+    size_t max_alloc = cap + 1;
+    size_t alloc_sz = (size_t)st.st_size + 1;
+    if (alloc_sz < 4096) alloc_sz = 4096;
+    if (alloc_sz > max_alloc) alloc_sz = max_alloc;
+    uint8_t *buf = (uint8_t *)malloc(alloc_sz + 1);
     if (buf == NULL) {
         close(fd);
         if (out_err != NULL) *out_err = 3;
         return NULL;
     }
     size_t off = 0;
-    while (off < cap) {
-        ssize_t n = read(fd, buf + off, cap - off);
+    while (off <= cap) {
+        if (off == alloc_sz) {
+            size_t next_sz = alloc_sz < (max_alloc / 2) ? (alloc_sz * 2) : max_alloc;
+            if (next_sz <= alloc_sz) next_sz = max_alloc;
+            uint8_t *nb = (uint8_t *)realloc(buf, next_sz + 1);
+            if (nb == NULL) {
+                free(buf);
+                close(fd);
+                if (out_err != NULL) *out_err = 3;
+                return NULL;
+            }
+            buf = nb;
+            alloc_sz = next_sz;
+        }
+        size_t want = alloc_sz - off;
+        if (want > 65536) want = 65536;
+        ssize_t n = read(fd, buf + off, want);
         if (n < 0) {
             if (errno == EINTR) continue;
             free(buf);
@@ -8465,12 +8773,22 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
         }
         if (n == 0) break;
         off += (size_t)n;
+        if (off > cap) {
+            free(buf);
+            close(fd);
+            if (out_err != NULL) *out_err = 4;
+            return NULL;
+        }
     }
     close(fd);
     buf[off] = 0;
     if (out_len != NULL) *out_len = (int64_t)off;
     if (out_err != NULL) *out_err = 0;
     return buf;
+}
+
+void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err) {
+    return sts_read_file_strict_capped(path, (int64_t)(1LL << 30), out_len, out_err);
 }
 
 int32_t sts_write_file_atomic(const char *path, const uint8_t *data, int64_t len, int32_t mode) {
@@ -10362,14 +10680,18 @@ static void posix_mem_part(sbuf_t *b) {
     sysctlbyname("hw.memsize", &total, &sz, NULL, 0);
     vm_statistics64_data_t vm;
     mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
-    double free_b = 0;
-    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &n) == KERN_SUCCESS) {
-        free_b = (double)(vm.free_count + vm.inactive_count) * (double)vm_page_size;
-    }
     sb_str(b, ",\"totalmem\":");
     sb_fmt_u64(b, (unsigned long long)total);
-    sb_str(b, ",\"freemem\":");
-    sb_fmt_f64(b, "%.0f", free_b);
+    if (total > 0 && host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &n) == KERN_SUCCESS) {
+        /* Match station/src/platform/unix.ts macMemoryOf: max(anonymous - purgeable + wired + compressed, 0) * page_size */
+        int64_t used_pages = (int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count + (int64_t)vm.wire_count + (int64_t)vm.compressor_page_count;
+        if (used_pages < 0) used_pages = 0;
+        uint64_t used_b = (uint64_t)used_pages * (uint64_t)vm_page_size;
+        if (used_b > total) used_b = total;
+        double free_b = (double)(total - used_b);
+        sb_str(b, ",\"freemem\":");
+        sb_fmt_f64(b, "%.0f", free_b);
+    }
     struct timeval boot;
     sz = sizeof(boot);
     int mib[2] = { CTL_KERN, KERN_BOOTTIME };

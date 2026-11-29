@@ -32,8 +32,11 @@ permissions:
 jobs:
   pion-ui-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/node
@@ -98,10 +101,22 @@ jobs:
             INVAR_TEST_FPS="$fps" INVAR_FPS="$fps" "$PIONC" test --json --package app_state pion/app
           done
 
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-ui-check took ${ELAPSED}s (> 60s budget)"
+          fi
+
   mbt2pion-pilot-gates:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       - uses: ./.github/actions/node
@@ -160,3 +175,12 @@ jobs:
         run: |
           sh pion/tools/mbt2pion-monoid/test_negative_gates.sh
           sh pion/tools/mbt2pion-monoid/pilot/run_pilot.sh
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::mbt2pion-pilot-gates took ${ELAPSED}s (> 60s budget)"
+          fi

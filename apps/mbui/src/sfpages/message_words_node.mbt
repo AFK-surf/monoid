@@ -102,42 +102,98 @@ fn mine_most_of(pane : Double) -> Double {
 }
 
 ///|
-/// The viewer's words in their bubble (mine_bubble's, as they rest: none flying in) in `v`: 8 by 14 in, 18 round, on
-/// the neutral ground, as wide as the composer sets its words at most (mine_most_of the pane's width, as it changes);
-/// its links' cards as `cards` says (person_words_node's: none for what is not in the chat yet, as the old one's).
+// kept across runs: a value (no field of it changes)
+let bubble_embedded_pad : @ui.Style = @ui.css("p=S1_5 gap=S1_25")
+
+///|
+// kept across runs: a value (no field of it changes)
+let bubble_plain_words : @ui.Style = @ui.css("p=S0")
+
+///|
+// kept across runs: a value (no field of it changes)
+let bubble_embedded_words : @ui.Style = @ui.css("px=S2 pt=SPx pb=S0_5")
+
+///|
+/// The viewer's words in their neutral liquid glass bubble in `v`: symmetric 18pt Apple G² smooth corners,
+/// integrated C-hook tail when `tail()` is true, as wide as the composer sets its words at most (mine_most_of the
+/// pane's width, as it changes). When `embed_quote()` or `embed_file()` is `Some`, renders that single plain-text
+/// non-pin quote or single non-media file as a compact recessed slot inside the same liquid glass bubble.
 /// Sent from here a moment ago (`flies_from`: where its words stood in the composer's field), it flies from there with
 /// the rest of what was sent (`fly`: SentFly's, its words' part "words").
 fn mine_bubble_node(
   v : @view.View,
+  src : Source,
   here : MessageNodeHere,
   m : () -> Message,
   found : () -> Array[String],
   found_at : () -> Int?,
   lit? : () -> (String, Int64) = fn() { ("", 0L) },
   cards? : (@sf.TipLayer, (@sf.LinkOf) -> @sf.LinkCard?),
+  tail? : () -> Bool = fn() { true },
+  embed_quote? : () -> Quote? = fn() { None },
+  embed_file? : () -> Attachment? = fn() { None },
+  embed_upload? : () -> (String, Int, Int)? = fn() { None },
+  out? : () -> Outgoing? = fn() { None },
+  files_place? : MessageFilesAt,
+  file_by? : () -> (String, String, String)? = fn() { None },
+  file_at? : () -> String = fn() { "" },
+  quote_shared_id? : String = "",
+  flies_of? : (String) -> (Double, Double, Double, Double)? = fn(_) { None },
+  lead_view? : @signals.Signal[@view.View?],
   flies_from? : (Double, Double)? = None,
   words_room? : (Double, Double, Double, Double)? = None,
   fly? : SentFly = sent_fly_alone,
 ) -> Unit {
-  v.box(fn(b) {
-    @sf.style_node(b, fn() { bubble.then(@ui.style(max_w=Fixed(mine_most_of((here.width)())))) })
-    // (sent from here a moment ago: from where its words stood in the composer's field, its words there as they were
-    // typed, its ground coming in round them as they go across (the old page's desktop flight, flight_ground: what
-    // every composer sends with): a flight, sf/motion.mbt's kind 4; View::flies_in)
-    // (words the field had scrolled, some of them out of its room (`words_room`): none of those seen as they set out,
-    // what is seen of them opening to the whole bubble on its way; words all in it, all of them seen)
-    match flies_from {
-      Some((x, y)) => {
-        let cut_from = fn(to : (Double, Double, Double, Double)) {
-          match words_room {
-            Some((_, ry, _, rh)) if y < ry - 1.0 || y + (to.3 - 2.0 * bubble_top) > ry + rh + 1.0 =>
-              Some((x - bubble_side, ry - bubble_top, x - bubble_side + to.2, ry + rh + bubble_top))
-            _ => None
+  let has_embedded = fn() { embed_quote() is Some(_) || embed_file() is Some(_) || embed_upload() is Some(_) }
+  let embedded_at_start = @signals.untracked(has_embedded)
+  let outbox_at_start = @signals.untracked(fn() { out() is Some(_) })
+  let may_fly = flies_from is Some(_) || quote_shared_id != "" || outbox_at_start
+  let fly_strength = fn() {
+    match lead_view {
+      Some(lv) =>
+        match lv.get() {
+          Some(lead) if lead.flying_now() => {
+            let p = lead.flight_across_now()
+            let u = @sf.dclamp((p - 0.32) / 0.60, 0.0, 1.0)
+            u * u * (3.0 - 2.0 * u)
           }
+          _ => 1.0
         }
-        fly.flies_in(b, sent_words_part, fn(to) { Some((x - bubble_side, y - bubble_top, to.2, to.3)) }, bare_from=true, cut_from~, particle=true)
+      None => 1.0
+    }
+  }
+  v.box(fn(b) {
+    let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
+    if !embedded_at_start {
+      b.padding(Is((bubble_side, bubble_top, bubble_side, bubble_top))) |> ignore
+      @glass.liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, max_w=bubble_max_w) |> ignore
+      // (sent from here a moment ago: plain text bubble flies as one from the composer field)
+      match flies_from {
+        Some((x, y)) => {
+          let cut_from = fn(to : (Double, Double, Double, Double)) {
+            match words_room {
+              Some((_, ry, _, rh)) if y < ry - 1.0 || y + (to.3 - 2.0 * bubble_top) > ry + rh + 1.0 =>
+                Some((x - bubble_side, ry - bubble_top, x - bubble_side + to.2, ry + rh + bubble_top))
+              _ => None
+            }
+          }
+          fly.flies_in(b, sent_words_part, fn(to) { Some((x - bubble_side, y - bubble_top, to.2, to.3)) }, bare_from=true, cut_from~, particle=true)
+        }
+        None => ()
       }
-      None => ()
+    } else if !outbox_at_start {
+      b.padding(Is((6.0, 6.0, 6.0, 6.0))).gap(Is(5.0)) |> ignore
+      if may_fly {
+        @glass.liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, strength=fly_strength, max_w=bubble_max_w) |> ignore
+      } else {
+        @glass.liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, max_w=bubble_max_w) |> ignore
+      }
+    } else {
+      @sf.style_node(b, fn() {
+        let pad = if has_embedded() { bubble_embedded_pad } else { bubble }
+        pad.then(@ui.style(max_w=Fixed(mine_most_of((here.width)()))))
+      })
+      @glass.liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, strength=fly_strength) |> ignore
     }
     // (on the page's way to a wider column (a side panel sliding out), laid out as wide as where it goes, as long as it
     // is wider than it may be at the width the column is drawn at: drawn in from the column's right by as much, its words'
@@ -177,7 +233,185 @@ fn mine_bubble_node(
         }
       })
     }
-    person_words_node(b, m, found~, found_at~, lit~, cards?) |> ignore
+    if !embedded_at_start {
+      person_words_node(b, m, found~, found_at~, lit~, cards?) |> ignore
+    } else if !outbox_at_start {
+      if @signals.untracked(embed_quote) is Some(_) {
+        let eq = fn() -> Quote {
+          match embed_quote() {
+            Some(q) => q
+            None => { author: "", text: "", comment: "", ts: "", role: "", file: "" }
+          }
+        }
+        let jumps = fn() { here.jump is Some(_) && eq().ts != "" }
+        let qcard = @sf.quote_card_node(
+          b,
+          here.tips,
+          fn() { eq().author },
+          fn() { eq().text },
+          fn() { eq().role },
+          fn() { eq().comment },
+          jumps,
+          fn() {
+            match here.jump {
+              Some(go) => {
+                let now = eq()
+                if now.ts != "" {
+                  go(now.ts, now.text)
+                }
+              }
+              None => ()
+            }
+          },
+          embedded=true,
+        )
+        if quote_shared_id != "" {
+          fly.shares(qcard, sent_quote_part(0), quote_shared_id, particle=true)
+        }
+      } else if @signals.untracked(embed_file) is Some(_) {
+        match files_place {
+          Some(place) => {
+            let ef = fn() -> Attachment {
+              match embed_file() {
+                Some(a) => a
+                None => attachment_of({ "name": Json::string(""), "path": Json::string("") })
+              }
+            }
+            let fcard = message_file_card_node(b, src, here.tips, place, ef, file_by, file_at, embedded=true)
+            let part = @sfbase.file_key(@signals.untracked(ef))
+            match @signals.untracked(fn() { flies_of(part) }) {
+              Some(from) => fly.flies_in(fcard, part, fn(_) { Some(from) }, container=true, particle=true)
+              None => ()
+            }
+          }
+          None => ()
+        }
+      }
+      b.box(fn(wbox) {
+        wbox.padding(Is((8.0, 1.0, 8.0, 2.0))) |> ignore
+        match flies_from {
+          Some((x, y)) => {
+            let cut_from = fn(to : (Double, Double, Double, Double)) {
+              match words_room {
+                Some((_, ry, _, rh)) if y < ry - 1.0 || y + (to.3 - 3.0) > ry + rh + 1.0 =>
+                  Some((x - 8.0, ry - 1.0, x - 8.0 + to.2, ry + rh + 2.0))
+                _ => None
+              }
+            }
+            fly.flies_in(wbox, sent_words_part, fn(to) { Some((x - 8.0, y - 1.0, to.2, to.3)) }, bare_from=true, cut_from~, particle=true)
+          }
+          None => ()
+        }
+        person_words_node(wbox, m, found~, found_at~, lit~, cards?) |> ignore
+      })
+      |> ignore
+    } else {
+      let made_at = b.cause_at()
+      b.show(fn() { embed_quote() is Some(_) }, fn(qslot) {
+        let eq = fn() -> Quote {
+          match embed_quote() {
+            Some(q) => q
+            None => { author: "", text: "", comment: "", ts: "", role: "", file: "" }
+          }
+        }
+        let jumps = fn() { here.jump is Some(_) && eq().ts != "" }
+        let qcard = @sf.quote_card_node(
+          qslot,
+          here.tips,
+          fn() { eq().author },
+          fn() { eq().text },
+          fn() { eq().role },
+          fn() { eq().comment },
+          jumps,
+          fn() {
+            match here.jump {
+              Some(go) => {
+                let now = eq()
+                if now.ts != "" {
+                  go(now.ts, now.text)
+                }
+              }
+              None => ()
+            }
+          },
+          embedded=true,
+        )
+        if quote_shared_id != "" && qslot.cause_at() == made_at {
+          fly.shares(qcard, sent_quote_part(0), quote_shared_id, particle=true)
+        }
+      })
+      match files_place {
+        Some(place) =>
+          b.show(fn() { embed_file() is Some(_) }, fn(fslot) {
+            let ef = fn() -> Attachment {
+              match embed_file() {
+                Some(a) => a
+                None => attachment_of({ "name": Json::string(""), "path": Json::string("") })
+              }
+            }
+            let fcard = message_file_card_node(fslot, src, here.tips, place, ef, file_by, file_at, embedded=true)
+            if fslot.cause_at() == made_at {
+              let part = @sfbase.file_key(@signals.untracked(ef))
+              match @signals.untracked(fn() { flies_of(part) }) {
+                Some(from) => fly.flies_in(fcard, part, fn(_) { Some(from) }, container=true, particle=true)
+                None => ()
+              }
+            }
+          })
+        None => ()
+      }
+      b.show(fn() { embed_upload() is Some(_) }, fn(uslot) {
+        let up = fn() { embed_upload().unwrap_or(("", 0, 0)) }
+        let failed = fn() { out().map_or(false, fn(o) { o.state == "failed" }) }
+        @sf.file_card_node(
+          uslot,
+          here.tips,
+          fn() { up().0 },
+          fn() {
+            match out() {
+              Some(o) => upload_meta(o, up().1, up().2)
+              None => ""
+            }
+          },
+          failed,
+          fn() { false },
+          fn() { false },
+          fn() { "" },
+          fn() { "" },
+          fn(_) {  },
+          pending=fn() { !failed() },
+          progress=fn() {
+            let (_, size, sent) = up()
+            if size > 0 {
+              Some(sent.to_double() / size.to_double())
+            } else {
+              None
+            }
+          },
+          open=fn() { false },
+          embedded=true,
+        )
+        |> ignore
+      })
+      b.box(fn(wbox) {
+        @sf.style_node(wbox, fn() { if has_embedded() { bubble_embedded_words } else { bubble_plain_words } })
+        match flies_from {
+          Some((x, y)) => {
+            let cut_from = fn(to : (Double, Double, Double, Double)) {
+              match words_room {
+                Some((_, ry, _, rh)) if y < ry - 1.0 || y + (to.3 - 3.0) > ry + rh + 1.0 =>
+                  Some((x - 8.0, ry - 1.0, x - 8.0 + to.2, ry + rh + 2.0))
+                _ => None
+              }
+            }
+            fly.flies_in(wbox, sent_words_part, fn(to) { Some((x - 8.0, y - 1.0, to.2, to.3)) }, bare_from=true, cut_from~, particle=true)
+          }
+          None => ()
+        }
+        person_words_node(wbox, m, found~, found_at~, lit~, cards?) |> ignore
+      })
+      |> ignore
+    }
   })
   |> ignore
 }
@@ -299,26 +533,98 @@ fn mine_said_node(
           |> ignore
         None => ()
       }
-      message_quotes_node(col, src, here, fn() { m().quotes }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of~, fly~)
+      let is_followed = fn() {
+        match out() {
+          Some(o) => o.followed
+          None => m().followed
+        }
+      }
+      let has_uploads = fn() { out().map(fn(o) { o.uploads.length() > 0 }).unwrap_or(false) }
+      let embed_quote = fn() -> Quote? {
+        let now = m()
+        if now.text != "" && now.quotes.length() == 1 {
+          let q = now.quotes[0]
+          if quote_file(q, now.attachments) is None && !@sf.is_quote_pin(q.author, q.role) && q.comment == "" {
+            Some(q)
+          } else {
+            None
+          }
+        } else {
+          None
+        }
+      }
+      let embed_upload = fn() -> (String, Int, Int)? {
+        if here.picture is Some(_) {
+          return None
+        }
+        match out() {
+          Some(o) if o.text != "" && o.quotes.is_empty() && o.attachments.is_empty() && o.uploads.length() == 1 => {
+            let u = o.uploads[0]
+            let k = file_kind(u.0)
+            if k != "image" && k != "video" {
+              Some(u)
+            } else {
+              None
+            }
+          }
+          _ => None
+        }
+      }
+      let embed_file = fn() -> Attachment? {
+        if here.picture is Some(_) || embed_quote() is Some(_) || embed_upload() is Some(_) || has_uploads() {
+          return None
+        }
+        let now = m()
+        if now.text != "" && now.quotes.is_empty() {
+          let beside = beside_quotes(now.quotes, now.attachments)
+          if beside.length() == 1 {
+            let k = file_kind(beside[0].name)
+            if k != "image" && k != "video" {
+              return Some(beside[0])
+            }
+          }
+        }
+        None
+      }
+      let files_place = message_files_at(here, fn() { m().said }, share=fn() { if said() { share } else { None } })
+      let file_by = fn() { if said() { Some((@sf.t("web-main.chat.you"), "person", m().ts)) } else { None } }
+      message_quotes_node(
+        col,
+        src,
+        here,
+        fn() { if embed_quote() is Some(_) { [] } else { m().quotes } },
+        fn() { m().attachments },
+        true,
+        at,
+        said=fn() { m().said },
+        shared_ids=quote_ids,
+        flies_of~,
+        fly~,
+      )
       message_files_node(
         col,
         src,
         here.tips,
         // (once it is the chat's, by the message it is then)
-        message_files_at(here, fn() { m().said }, share=fn() { if said() { share } else { None } }),
+        files_place,
         fn() {
-          let now = m()
-          beside_quotes(now.quotes, now.attachments)
+          if embed_file() is Some(_) {
+            []
+          } else {
+            let now = m()
+            beside_quotes(now.quotes, now.attachments)
+          }
         },
         fn() { true },
-        fn() { if said() { Some((@sf.t("web-main.chat.you"), "person", m().ts)) } else { None } },
+        file_by,
         fn() { at() + "/f" },
         flies_of~,
         fly~,
       )
-      // (on its way, its other files still going up: how far, or why it did not go)
+      // (on its way, its other files still going up: how far, or why it did not go; single non-media upload with text
+      // is embedded directly inside the bubble so layout never jumps on upload completion)
       if !@signals.untracked(said) {
-        outbox_uploads_node(col, here, out)
+        outbox_uploads_node(col, here, out, skip_embedded=fn() { embed_upload() is Some(_) })
       }
       col.show(fn() { m().text != "" }, fn(b) {
         // (what is read in it starts here, its bubble's words: View::read_from)
@@ -329,12 +635,24 @@ fn mine_said_node(
         let cards = message_link_card(src, here.station, fn() { "" }, m)
         mine_bubble_node(
           b,
+          src,
           here,
           m,
           fn() { if said() { found() } else { [] } },
           fn() { if said() { found_at() } else { None } },
           lit=fn() { if said() { lit() } else { ("", 0L) } },
           cards=(here.tips, fn(l) { if said() { cards(l) } else { None } }),
+          tail=fn() { !is_followed() },
+          embed_quote~,
+          embed_file~,
+          embed_upload~,
+          out~,
+          files_place~,
+          file_by~,
+          file_at=fn() { at() + "/f" },
+          quote_shared_id=quote_ids.get(0).unwrap_or(""),
+          flies_of~,
+          lead_view~,
           // (made as it was sent, flying from the field; made later (its words come once a quote alone was sent): in its
           // row, no second flight from where the field was then, as its "under" has it)
           flies_from=if b.cause_at() == made_at { flies_from } else { None },

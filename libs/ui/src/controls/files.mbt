@@ -443,3 +443,64 @@ let quote_comment_composer : @ui.Style = @ui.style(w=Full, px=S4, pt=room(quote_
 ///|
 // kept across runs: a value (no field of it changes)
 let quote_said : @ui.TextStyle = @ui.text_style(size=Ui, leading=L6, color=Fg)
+
+///|
+/// Concentric inner corner radius for a quote or file card embedded inside an 18pt bubble at 6pt inset (18 - 6 = 12).
+let embedded_card_corner : Double = 12.0
+
+///|
+// kept across runs: a value (no field of it changes)
+let embedded_card_radius : @ui.Radius = rounded(embedded_card_corner)
+
+///|
+let embedded_ground_light : Int64 = 0x24272B09L
+
+///|
+let embedded_ground_dark : Int64 = 0x00000024L
+
+///|
+let embedded_hover_light : Int64 = 0x24272B12L
+
+///|
+let embedded_hover_dark : Int64 = 0x00000018L
+
+///|
+let file_embedded_px : Double = 10.0
+
+///|
+let file_embedded_py : Double = 8.0
+
+///|
+// kept across runs: a value (no field of it changes)
+let quote_box_embedded : @ui.Style = @ui.style(
+  w=Full,
+  radius=embedded_card_radius,
+  px=S2_5,
+  py=S2,
+  gap=S1_5,
+  clip=true,
+)
+
+///|
+// kept across runs: a value (no field of it changes)
+let quote_source_embedded : @ui.Style = @ui.css("w=Full")
+
+///|
+// kept across runs: a value (no field of it changes)
+let quote_embedded_comment : @ui.Style = @ui.css("w=Full")
+
+///|
+// kept across runs: a value (no field of it changes)
+let card_box_embedded : @ui.Style = @ui.style(
+  row=true,
+  w=Full,
+  px=room(file_embedded_px),
+  py=room(file_embedded_py),
+  gap=S2,
+  radius=embedded_card_radius,
+  align=ACenter,
+)
+
+///|
+// kept across runs: a value (no field of it changes)
+let card_box_embedded_end : @ui.Style = card_box_embedded.then(@ui.css("justify=JBetween"))

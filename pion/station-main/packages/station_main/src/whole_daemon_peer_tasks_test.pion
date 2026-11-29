@@ -1,0 +1,4687 @@
+// Wave 17F-1 unit tests for `whole_daemon_peer_tasks.pion`:
+// - Full `sync.begin` -> `sync.manifest` -> `sync.base` -> `sync.put` -> `sync.commit` -> `sync.changes`
+// - Path traversal & bad hash rejection on `sync.put` / `sync.commit` / `file.put` / `file.get`
+// - `file.put` (streaming & inline) + `file.get` (`whole: true` `StreamFilePlan` & chunked base64)
+// - `rig_workspaces` grant guard preservation vs `allowed_workspaces` direct execution.
+
+import "base64"
+import "base_codec"
+import "nodepath"
+import "station_jobs"
+import "station_screens"
+import "station_sys"
+import "station_whole"
+
+fn w17f1_d_fake_proc_backend() -> station_jobs::ProcBackend {
+  let next_pid = [5000]
+  station_jobs::ProcBackend::{
+    spawn_proc: fn(_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      next_pid[0] = next_pid[0] + 1
+      let p = next_pid[0]
+      Ok(station_sys::ChildProcess::{ handle: p.to_int64(), pid: p })
+    },
+    kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int { 0 },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { 0 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(1000L) },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("w17f1-d-job-token-0123456789abcdef01234567") },
+  }
+}
+
+fn w17f1_git_blob_sha1(data : Bytes) -> String {
+  let hasher = Sha1Hasher::new()
+  hasher.update(("blob " + data.length().to_string()).to_bytes())
+  let nul = Bytes::new(1)
+  nul[0] = 0 as Byte
+  hasher.update(nul)
+  hasher.update(data)
+  hasher.finish_hex()
+}
+
+fn w17f1_daemon_test_core(
+  now_ref : Array[Int64],
+  job_fs : station_jobs::FsPort,
+  proc_backend : station_jobs::ProcBackend,
+) -> station_whole::WholeCore {
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: "st-w17f1-d",
+    station_build: "0.1.12040",
+    data_dir: "/data-w17f1-d",
+    drive_roots: ["/data-w17f1-d/drive"],
+    drive_protected: ["/data-w17f1-d"],
+    assets_dir: "/data-w17f1-d/assets",
+    runner_bin: "/bin/true",
+    mcp_port: 0,
+    home_workspace: "ws-main",
+    allowed_workspaces: ["ws-main"],
+    rig_workspaces: ["ws-rig"],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  }
+  let drive_fs = station_screens::MemDriveFs::new().fs()
+  station_whole::WholeCore::init_pre_handover_with_deps(
+    cfg,
+    drive_fs,
+    None,
+    job_fs,
+    proc_backend,
+    fn(n : Int) -> Result[Bytes, String] {
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = ((i + 11) & 0xFF) as Byte
+      }
+      Ok(b)
+    },
+    None,
+    fn() -> Int64 { now_ref[0] },
+    held_rig=false,
+  )
+}
+
+fn w17f1_d_mem_fs_with_dirs(now_fn : () -> Int64) -> station_jobs::FsPort {
+  let base = station_whole::mem_job_fs_port(now_fn)
+  let dirs : Map[String, Bool] = Map::new()
+  let dir_stat = fn() -> station_jobs::FsStat {
+    station_jobs::FsStat::{
+      kind: "dir",
+      size: 0L,
+      mtime_ms: now_fn(),
+      mode: 493,
+      executable: true,
+      dev: 0L,
+      ino: 0L,
+    }
+  }
+  let mark_parents = fn(p : String) -> Unit {
+    let parts = p.split("/")
+    let mut cur = ""
+    for i in 0..<parts.length() {
+      if parts[i].length() == 0 {
+        continue
+      }
+      cur = cur + "/" + parts[i]
+      dirs.set(cur, true)
+    }
+  }
+  station_jobs::FsPort::{
+    ..base,
+    mkdir_p: fn(p : String) -> Bool {
+      mark_parents(p)
+      (base.mkdir_p)(p)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match (base.lstat)(p) {
+        Some(st) => Some(st)
+        None => if dirs.contains(p) { Some(dir_stat()) } else { None }
+      }
+    },
+    stat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match (base.stat)(p) {
+        Some(st) => Some(st)
+        None => if dirs.contains(p) { Some(dir_stat()) } else { None }
+      }
+    },
+    write_file_mode: fn(p : String, b : Bytes, m : Int, a : Bool) -> Bool {
+      let dir = nodepath::dirname("/", p)
+      if dir.length() > 0 && dir != "." {
+        mark_parents(dir)
+      }
+      (base.write_file_mode)(p, b, m, a)
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      match (base.read_bytes)(from) {
+        Some(b) => {
+          let dir = nodepath::dirname("/", to)
+          if dir.length() > 0 && dir != "." {
+            mark_parents(dir)
+          }
+          let ok = (base.write_file_mode)(to, b, 420, false)
+          let _ = (base.remove_file)(from)
+          ok
+        }
+        None => if dirs.contains(from) {
+          dirs.remove(from)
+          dirs.set(to, true)
+          true
+        } else {
+          (base.rename)(from, to)
+        }
+      }
+    },
+  }
+}
+
+test "w17f1 daemon: sync.begin/put/commit/changes + path traversal guard" {
+  let now_ref = [400000L]
+  let job_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, job_fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+
+  // 1. Prepare a mirrored task in full-station workspace `ws-main`
+  let prep_req = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("build")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-a")),
+    ])),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep_req, None, true, hooks, 400000L) {
+    Ok(_) => ()
+    Err(e) => panic("task.prepare failed: " + e)
+  }
+
+  // 2. `sync.begin`
+  let begin_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.begin")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+  ])
+  let begin_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", begin_req, None, true, hooks, 400010L) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin failed: " + e)
+  }
+  let sid = json_str_field(begin_rep.json, "id")
+  if sid.length() == 0 {
+    panic("expected sync session id")
+  }
+
+  // 3. `sync.put` with binary tail
+  let content = "hello-sync-v1\n".to_bytes()
+  let blob_hash = w17f1_git_blob_sha1(content)
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.put")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("id", base_codec::json_str(sid)),
+    ("pieces", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str(blob_hash),
+        base_codec::json_int(content.length()),
+        base_codec::json_int(0),
+        base_codec::json_int(content.length()),
+      ]),
+    ])),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", put_req, Some(content), true, hooks, 400020L) {
+    Ok(r) => if json_int_field(r.json, "pieces") != 1 { panic("expected pieces=1") }
+    Err(e) => panic("sync.put failed: " + e)
+  }
+
+  // 4. `sync.commit` MUST reject path traversal `../escape.txt`
+  let bad_commit = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("id", base_codec::json_str(sid)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("../escape.txt"),
+        base_codec::json_str(blob_hash),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", bad_commit, None, true, hooks, 400025L) {
+    Ok(_) => panic("sync.commit must reject ../escape.txt")
+    Err(_) => ()
+  }
+
+  // Re-begin clean sync session and commit valid path `src/a.txt`
+  let begin_rep2 = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", begin_req, None, true, hooks, 400030L) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin 2 failed: " + e)
+  }
+  let sid2 = json_str_field(begin_rep2.json, "id")
+  let put_req2 = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.put")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("id", base_codec::json_str(sid2)),
+    ("pieces", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str(blob_hash),
+        base_codec::json_int(content.length()),
+        base_codec::json_int(0),
+        base_codec::json_int(content.length()),
+      ]),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", put_req2, Some(content), true, hooks, 400035L) {
+    Ok(r) => r
+    Err(e) => panic("sync.put 2 failed: " + e)
+  }
+  let ok_commit = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+    ("id", base_codec::json_str(sid2)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("src/a.txt"),
+        base_codec::json_str(blob_hash),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", ok_commit, None, true, hooks, 400040L) {
+    Ok(r) => if !json_bool_field(r.json, "synced") { panic("expected synced=true") }
+    Err(e) => panic("sync.commit failed: " + e)
+  }
+
+  // 5. Start task, finish it, mutate `src/a.txt` in mirror, and verify `sync.changes` reports the diff!
+  let start_req = base_codec::json_obj([
+    ("method", base_codec::json_str("task.start")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+  ])
+  let st_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", start_req, None, true, hooks, 400050L) {
+    Ok(r) => r
+    Err(e) => panic("task.start failed: " + e)
+  }
+  let job_id = match base_codec::json_get(st_rep.json, "job") {
+    Some(j) => json_str_field(j, "id")
+    None => ""
+  }
+  // `sync.changes` before task finishes must fail
+  let chg_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.changes")),
+    ("session", base_codec::json_str("s-sync")),
+    ("key", base_codec::json_str("k-sync")),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", chg_req, None, true, hooks, 400055L) {
+    Ok(_) => panic("sync.changes must fail while running")
+    Err(_) => ()
+  }
+  // Finish job and mutate `src/a.txt`
+  match core.agents.jobs.get(job_id) {
+    Some(j) => {
+      j.state = station_jobs::JobState::Exited
+      j.exit_code = Some(0)
+      j.ended_at = Some(400060L)
+      let _ = core.remote.on_job_event(j, 400060L)
+    }
+    None => panic("missing job")
+  }
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-sync", "k-sync") {
+    Some(r) => r
+    None => panic("missing rec")
+  }
+  let mdir = core.remote.task_base_dir(rec)
+  let mutated = "hello-sync-v2-modified\n".to_bytes()
+  let _ = (job_fs.write_file_mode)(mdir + "/src/a.txt", mutated, 420, false)
+  let chg_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", chg_req, None, true, hooks, 400070L) {
+    Ok(r) => r
+    Err(e) => panic("sync.changes failed: " + e)
+  }
+  if json_str_field(chg_rep.json, "base") != "repo-a" {
+    panic("expected base=repo-a")
+  }
+  match base_codec::json_get(chg_rep.json, "changes") {
+    Some(base_codec::Json::Arr(arr)) => {
+      if arr.length() != 1 || json_str_field(arr[0], "path") != "src/a.txt" {
+        panic("expected 1 change for src/a.txt")
+      }
+      if json_str_field(arr[0], "old") != blob_hash {
+        panic("expected old hash to match committed blob")
+      }
+      if json_str_field(arr[0], "hash") != w17f1_git_blob_sha1(mutated) {
+        panic("expected new hash to match mutated file")
+      }
+    }
+    _ => panic("expected changes array")
+  }
+}
+
+test "w17f1 daemon: file.put + file.get whole/chunked + path traversal & rig guard" {
+  let now_ref = [500000L]
+  let job_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, job_fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+
+  let prep_req = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("files")),
+      ("command", base_codec::json_str("true")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep_req, None, true, hooks, 500000L) {
+    Ok(r) => r
+    Err(e) => panic("task.prepare failed: " + e)
+  }
+
+  // `file.put` inline base64
+  let payload = "payload-12345".to_bytes()
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("in/data.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("data", base_codec::json_str(base64::encode(payload))),
+    ("final", base_codec::json_bool(true)),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", put_req, None, false, hooks, 500010L) {
+    Ok(r) => if json_int_field(r.json, "bytes") != payload.length() { panic("expected bytes match") }
+    Err(e) => panic("file.put failed: " + e)
+  }
+
+  // `begin_whole_streaming_file_put` rejects traversal & allows valid path in full workspace
+  let bad_stream_put = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("../evil.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("size", base_codec::json_int(4)),
+  ])
+  match begin_whole_streaming_file_put(core, "ws-main", "peer-1", bad_stream_put, 101L, 500015L) {
+    Ok(_) => panic("begin_whole_streaming_file_put must reject ../evil.bin")
+    Err(_) => ()
+  }
+  // Rig workspace MUST still be rejected by `begin_whole_streaming_file_put` without grant!
+  let rig_stream_put = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("ok.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("size", base_codec::json_int(4)),
+  ])
+  match begin_whole_streaming_file_put(core, "ws-rig", "peer-1", rig_stream_put, 102L, 500015L) {
+    Ok(_) => panic("rig workspace must reject file.put without grant")
+    Err(_) => ()
+  }
+
+  // `file.get` `whole: true` on v2_bytes returns `StreamFilePlan`
+  let get_whole_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.get")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("in/data.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("whole", base_codec::json_bool(true)),
+  ])
+  let whole_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", get_whole_req, None, true, hooks, 500020L) {
+    Ok(r) => r
+    Err(e) => panic("file.get whole failed: " + e)
+  }
+  match whole_rep.stream_file {
+    Some(plan) => if plan.rel != "in/data.bin" || plan.size != payload.length().to_int64() {
+      panic("unexpected StreamFilePlan")
+    }
+    None => panic("expected StreamFilePlan for whole=true v2_bytes")
+  }
+
+  // `file.get` chunked base64 (v1)
+  let get_b64_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.get")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("in/data.bin")),
+    ("offset", base_codec::json_int(0)),
+  ])
+  let b64_rep = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", get_b64_req, None, false, hooks, 500025L) {
+    Ok(r) => r
+    Err(e) => panic("file.get base64 failed: " + e)
+  }
+  if json_str_field(b64_rep.json, "data") != base64::encode(payload) || !json_bool_field(b64_rep.json, "eof") {
+    panic("expected matching base64 payload and eof=true")
+  }
+
+  // `file.get` rejects path traversal
+  let bad_get = base_codec::json_obj([
+    ("method", base_codec::json_str("file.get")),
+    ("session", base_codec::json_str("s-file")),
+    ("key", base_codec::json_str("k-file")),
+    ("path", base_codec::json_str("../../etc/passwd")),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", bad_get, None, true, hooks, 500030L) {
+    Ok(_) => panic("file.get must reject path traversal")
+    Err(_) => ()
+  }
+}
+
+test "w17f1 R2: B1 mirrored file.get, B2 refuse_mirror_busy, P1 link_inside + non-terminal task.changed + live role" {
+  let now_ref = [600000L]
+  let job_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, job_fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+
+  // `link_inside` checks
+  if !link_inside("sub/link", "../a.txt") {
+    panic("expected sub/link -> ../a.txt to be inside")
+  }
+  if link_inside("sub/link", "../../escape.txt") || link_inside("a", "/etc/passwd") {
+    panic("expected escaping symlink targets to be rejected")
+  }
+
+  // Non-terminal `task.changed` on Running job (`stillfail-job notify`)
+  let changed_count = [0]
+  core.remote.callbacks = station_jobs::RemoteCallbacks::{
+    on_task_changed: fn(_t : station_jobs::RemoteTaskRecord) -> Unit {
+      changed_count[0] = changed_count[0] + 1
+    },
+  }
+
+  // Prepare mirrored task `t1` on mirror `repo-b1`
+  let prep1 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-b1")),
+    ("key", base_codec::json_str("t1")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("m1")),
+      ("command", base_codec::json_str("true")),
+      ("dir", base_codec::json_str("repo-b1")),
+      ("back", base_codec::json_arr([base_codec::json_str("out/res.txt")])),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep1, None, true, hooks, 600000L) {
+    Ok(r) => r
+    Err(e) => panic("prep1 failed: " + e)
+  }
+  let rec1 = match core.remote.get_scoped("ws-main", "peer-1", "s-b1", "t1") {
+    Some(r) => r
+    None => panic("missing rec1")
+  }
+  let _ = core.remote.mark_task_synced(rec1)
+  let st1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.start")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t1")),
+    ]),
+    None,
+    true,
+    hooks,
+    600010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("start t1 failed: " + e)
+  }
+  let jid1 = match base_codec::json_get(st1.json, "job") {
+    Some(j) => json_str_field(j, "id")
+    None => ""
+  }
+  // Fire non-terminal `on_job_event` while job is Running -> MUST emit `on_task_changed`!
+  let before_n = changed_count[0]
+  match core.agents.jobs.get(jid1) {
+    Some(j) => { let _ = core.remote.on_job_event(j, 600015L, results_saved=false) }
+    None => panic("missing job1")
+  }
+  if changed_count[0] <= before_n {
+    panic("expected non-terminal on_job_event(Running) to trigger on_task_changed")
+  }
+
+  // Finish t1 with `results_saved=false` -> mirror stays PendingRelease until `task.collected`!
+  match core.agents.jobs.get(jid1) {
+    Some(j) => {
+      j.state = station_jobs::JobState::Exited
+      j.exit_code = Some(0)
+      j.ended_at = Some(600020L)
+      let _ = core.remote.on_job_event(j, 600020L, results_saved=false)
+    }
+    None => panic("missing job1")
+  }
+  let mdir1 = core.remote.task_base_dir(rec1)
+  let _ = (job_fs.write_file_mode)(mdir1 + "/out/res.txt", "mirror-artifact-ok".to_bytes(), 420, false)
+
+  // B1: `task.files` returns `base = mname`, then `file.get(key="t1", path="${base}/out/res.txt")` reads it WITHOUT double mirror prefix!
+  let tf = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.files")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t1")),
+      ("paths", base_codec::json_arr([base_codec::json_str("out/res.txt")])),
+    ]),
+    None,
+    true,
+    hooks,
+    600025L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("task.files failed: " + e)
+  }
+  let mbase = json_str_field(tf.json, "base")
+  let fg = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.get")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t1")),
+      ("path", base_codec::json_str(mbase + "/out/res.txt")),
+      ("offset", base_codec::json_int(0)),
+    ]),
+    None,
+    false,
+    hooks,
+    600030L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("B1 file.get with ${base}/out/res.txt failed: " + e)
+  }
+  if json_str_field(fg.json, "data") != base64::encode("mirror-artifact-ok".to_bytes()) {
+    panic("B1 file.get returned wrong bytes")
+  }
+
+  // B2: second task `t2` on SAME mirror MUST be refused by `sync.begin` while `t1` is uncollected!
+  let prep2 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-b1")),
+    ("key", base_codec::json_str("t2")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("m2")),
+      ("command", base_codec::json_str("true")),
+      ("dir", base_codec::json_str("repo-b1")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep2, None, true, hooks, 600035L) {
+    Ok(r) => r
+    Err(e) => panic("prep2 failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t2")),
+    ]),
+    None,
+    true,
+    hooks,
+    600040L,
+  ) {
+    Ok(_) => panic("B2: sync.begin must be refused while t1 has uncollected results")
+    Err(_) => ()
+  }
+  // After `task.collected` on `t1`, `t2` `sync.begin` MUST succeed!
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.collected")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t1")),
+    ]),
+    None,
+    true,
+    hooks,
+    600045L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("task.collected t1 failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-b1")),
+      ("key", base_codec::json_str("t2")),
+    ]),
+    None,
+    true,
+    hooks,
+    600050L,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("B2: sync.begin t2 should succeed after t1 collected: " + e)
+  }
+
+  // P1-5: live role switching ws-main -> rig (2) immediately refuses without rig grant (fail-closed)
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.list")),
+      ("session", base_codec::json_str("s-b1")),
+    ]),
+    None,
+    true,
+    hooks,
+    600055L,
+    live_role_fn=Some(fn(_w : String) -> Int { 2 }),
+  ) {
+    Ok(_) => panic("P1-5: live rig role without grant must fail-closed")
+    Err(_) => ()
+  }
+}
+
+test "w17f1 R3: strict merged role blocks rig-to-full promotion and covers describe, devices.list, can_start, file.put EOF" {
+  let now = [700000L]
+  let fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+
+  // 1) Adversarial: config says `ws-rig` is rig, live says full (1) -> MUST stay rig & reject ungranted `task.prepare`!
+  let prep_rig = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r3")),
+    ("key", base_codec::json_str("k-rig")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n")),
+      ("command", base_codec::json_str("echo hi")),
+    ])),
+  ])
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-rig",
+    "peer-1",
+    prep_rig,
+    None,
+    true,
+    hooks,
+    700001L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+  ) {
+    Ok(_) => panic("R3-1: config=rig + live=full must NEVER promote rig to full")
+    Err(_) => ()
+  }
+  // `devices.list` on config=rig + live=full must also be rejected
+  match dispatch_whole_peer_readonly_rpc(
+    core,
+    "ws-rig",
+    "peer-1",
+    "devices.list",
+    700002L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+  ) {
+    Ok(_) => panic("R3-1: devices.list on config=rig + live=full must be rejected")
+    Err(_) => ()
+  }
+  // `describe` on config=full + live=rig (2) must fail-closed
+  match dispatch_whole_peer_readonly_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    "describe",
+    700003L,
+    live_role_fn=Some(fn(_w : String) -> Int { 2 }),
+  ) {
+    Ok(_) => panic("R3-1: describe on config=full + live=rig must fail-closed")
+    Err(_) => ()
+  }
+  // `describe` & `devices.list` on config=full + live=0 (removed) must fail-closed
+  match dispatch_whole_peer_readonly_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    "describe",
+    700004L,
+    live_role_fn=Some(fn(_w : String) -> Int { 0 }),
+  ) {
+    Ok(_) => panic("R3-1: describe on live=0 must be rejected")
+    Err(_) => ()
+  }
+  match dispatch_whole_peer_readonly_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    "devices.list",
+    700005L,
+    live_role_fn=Some(fn(_w : String) -> Int { 0 }),
+  ) {
+    Ok(_) => panic("R3-1: devices.list on live=0 must be rejected")
+    Err(_) => ()
+  }
+  // `can_start_whole_remote_task` enforces strictest merge
+  if !can_start_whole_remote_task(core, "ws-main", "peer-1", "s-r3", live_role_fn=Some(fn(_w : String) -> Int { 1 })) {
+    panic("R3-1: can_start should allow config=full + live=full")
+  }
+  if can_start_whole_remote_task(core, "ws-main", "peer-1", "s-r3", live_role_fn=Some(fn(_w : String) -> Int { 2 })) {
+    panic("R3-1: can_start must refuse config=full + live=rig")
+  }
+  if can_start_whole_remote_task(core, "ws-rig", "peer-1", "s-r3", live_role_fn=Some(fn(_w : String) -> Int { 1 })) {
+    panic("R3-1: can_start must refuse config=rig + live=full without grant")
+  }
+
+  // `file.put` EOF commit re-verifies live role & cleans up temp file on downgrade
+  let prep_full = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r3")),
+    ("key", base_codec::json_str("k-put")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n")),
+      ("command", base_codec::json_str("true")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep_full, None, true, hooks, 700010L) {
+    Ok(r) => r
+    Err(e) => panic("prep_full failed: " + e)
+  }
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r3")),
+    ("key", base_codec::json_str("k-put")),
+    ("path", base_codec::json_str("input.bin")),
+    ("size", base_codec::json_int(5)),
+    ("final", base_codec::json_bool(true)),
+  ])
+  let put_st = match begin_whole_streaming_file_put(
+    core,
+    "ws-main",
+    "peer-1",
+    put_req,
+    99L,
+    700011L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("begin_whole_streaming_file_put failed: " + e)
+  }
+  put_st.ctx.written = 5L
+  put_st.ctx.cur_offset = 5L
+  match commit_whole_streaming_put_core(
+    core,
+    put_st,
+    "input.bin",
+    hooks,
+    live_role_fn=Some(fn(_w : String) -> Int { 0 }),
+  ) {
+    Ok(_) => panic("R3-1: file.put EOF commit must reject when live role downgraded to 0")
+    Err(_) => ()
+  }
+}
+
+test "w17f1 R3: mirror Syncing/Queued exclusivity, untracked conflict protection, symlink leaf replace, single-fd file.get & file.put offset cap" {
+  let now = [710000L]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let links : Map[String, String] = Map::new()
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match links.get(p) {
+        Some(t) => Some(station_jobs::FsStat::{
+          kind: "link",
+          size: t.to_bytes().length().to_int64(),
+          mtime_ms: now[0],
+          ino: 9001L,
+          dev: 1L,
+          mode: 41471,
+          executable: false,
+        })
+        None => (base_fs.lstat)(p)
+      }
+    },
+    readlink: fn(p : String) -> Option[String] { links.get(p) },
+    remove_file: fn(p : String) -> Bool {
+      if links.contains(p) {
+        links.remove(p)
+        return true
+      }
+      (base_fs.remove_file)(p)
+    },
+    rename: fn(src : String, dst : String) -> Bool {
+      match links.get(src) {
+        Some(t) => {
+          links.remove(src)
+          let _ = (base_fs.remove_file)(dst)
+          links.set(dst, t)
+          true
+        }
+        None => {
+          links.remove(dst)
+          (base_fs.rename)(src, dst)
+        }
+      }
+    },
+  }
+  let symlink_fn = Some(fn(target : String, dst : String) -> Bool {
+    links.set(dst, target)
+    true
+  })
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+
+  // Prepare two tasks sharing mirror `repo-r3`
+  for k in ["a", "b"] {
+    let prep = base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str(k)),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("n-" + k)),
+        ("command", base_codec::json_str("true")),
+        ("dir", base_codec::json_str("repo-r3")),
+      ])),
+    ])
+    let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep, None, true, hooks, 710001L) {
+      Ok(r) => r
+      Err(e) => panic("prep " + k + " failed: " + e)
+    }
+  }
+
+  // R4-M1: `sync.begin` on task `a` sets `Syncing`, and abandoning `a` (`job_id == None`) MUST NOT
+  // permanently wedge the mirror: task `b` can take over via `sync.begin` (resetting `a` to `Prepared`),
+  // commit, start, and after collection `task.clean` works; meanwhile a `Queued` task DOES block!
+  let sb_a = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("a")),
+    ]),
+    None,
+    true,
+    hooks,
+    710005L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin a failed: " + e)
+  }
+  let sid_a = json_str_field(sb_a.json, "id")
+  // Verify `Queued` state (even with `job_id == None`) DOES block `b`'s `sync.begin` & `task.clean`
+  let rec_a_q = match core.remote.get_scoped("ws-main", "peer-1", "s-r3m", "a") {
+    Some(r) => r
+    None => panic("rec_a missing")
+  }
+  rec_a_q.state = station_jobs::RemoteTaskState::Queued
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+    ]),
+    None,
+    true,
+    hooks,
+    710006L,
+  ) {
+    Ok(_) => panic("R3-2/R4: Queued task must block concurrent sync.begin")
+    Err(_) => ()
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("mirror", base_codec::json_str("repo-r3")),
+    ]),
+    None,
+    true,
+    hooks,
+    710007L,
+  ) {
+    Ok(_) => panic("R3-2/R4: Queued task must block task.clean")
+    Err(_) => ()
+  }
+  // Restore `a` to `Syncing` for the rest of the test
+  rec_a_q.state = station_jobs::RemoteTaskState::Syncing
+
+  // R3-3: Untracked remote file on disk MUST block `sync.commit` `set` with conflict (and release Syncing lock on error!)
+  let rec_a = match core.remote.get_scoped("ws-main", "peer-1", "s-r3m", "a") {
+    Some(r) => r
+    None => panic("rec_a missing")
+  }
+  let mdir = core.remote.task_base_dir(rec_a)
+  let _ = (fs.write_file_mode)(mdir + "/untracked.txt", "remote-artifact".to_bytes(), 420, false)
+  let new_bytes = "overwrite-attempt".to_bytes()
+  let new_hash = w17f1_git_blob_sha1(new_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("a")),
+      ("id", base_codec::json_str(sid_a)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(new_hash),
+          base_codec::json_int(new_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(new_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(new_bytes),
+    true,
+    hooks,
+    710008L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.put failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("a")),
+      ("id", base_codec::json_str(sid_a)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("untracked.txt"),
+          base_codec::json_str(new_hash),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    710009L,
+    symlink_fn=symlink_fn,
+  ) {
+    Ok(_) => panic("R3-3: sync.commit must NOT silently overwrite untracked remote file")
+    Err(_) => ()
+  }
+  // Confirm untracked file was preserved untouched
+  if match (fs.read_file)(mdir + "/untracked.txt") { Some(s) => s; None => "" } != "remote-artifact" {
+    panic("R3-3: untracked file content was corrupted")
+  }
+
+  // After failed commit, Syncing lock was released, so task `b` can now sync a symlink leaf and then replace it with a regular file!
+  let sb_b1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+    ]),
+    None,
+    true,
+    hooks,
+    710010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R3-2: sync.begin b should succeed after a commit failed: " + e)
+  }
+  let sid_b1 = json_str_field(sb_b1.json, "id")
+  let lnk_tgt = "target-v1.txt".to_bytes()
+  let lnk_hash = w17f1_git_blob_sha1(lnk_tgt)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+      ("id", base_codec::json_str(sid_b1)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(lnk_hash),
+          base_codec::json_int(lnk_tgt.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(lnk_tgt.length()),
+        ]),
+      ])),
+    ]),
+    Some(lnk_tgt),
+    true,
+    hooks,
+    710011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.put symlink failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+      ("id", base_codec::json_str(sid_b1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("link.txt"),
+          base_codec::json_str(lnk_hash),
+          base_codec::json_str("120000"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    710012L,
+    symlink_fn=symlink_fn,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R3-3: symlink creation failed: " + e)
+  }
+  if match links.get(mdir + "/link.txt") { Some(t) => t; None => "" } != "target-v1.txt" {
+    panic("R3-3: symlink leaf not created")
+  }
+  // Now replace the existing symlink leaf `link.txt` with a regular file via `sync.commit`!
+  let sb_b2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+    ]),
+    None,
+    true,
+    hooks,
+    710013L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin b2 failed: " + e)
+  }
+  let sid_b2 = json_str_field(sb_b2.json, "id")
+  let reg_bytes = "now-regular-file".to_bytes()
+  let reg_hash = w17f1_git_blob_sha1(reg_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+      ("id", base_codec::json_str(sid_b2)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(reg_hash),
+          base_codec::json_int(reg_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(reg_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(reg_bytes),
+    true,
+    hooks,
+    710014L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.put regular replacement failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("b")),
+      ("id", base_codec::json_str(sid_b2)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("link.txt"),
+          base_codec::json_str(reg_hash),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    710015L,
+    symlink_fn=symlink_fn,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R3-3: replacing symlink leaf with regular file failed: " + e)
+  }
+  if links.contains(mdir + "/link.txt") {
+    panic("R3-3: symlink leaf was not replaced")
+  }
+  if match (fs.read_file)(mdir + "/link.txt") { Some(s) => s; None => "" } != "now-regular-file" {
+    panic("R3-3: regular file content missing after replacing symlink leaf")
+  }
+
+  // R3-4: Single-fd `file.get` passes the opened `ReadOnlyFile` handle directly and closes it on >1GiB error!
+  let closed_handles : Array[Int64] = []
+  let ro_hooks = RigDispatchHooks::{
+    ..hooks,
+    open_ro_under_hook: Some(fn(_root : String, rel : String) -> Result[station_sys::ReadOnlyFile, String] {
+      if rel == "huge.bin" {
+        Ok(station_sys::ReadOnlyFile::{ handle: 777L, size: station_jobs::REMOTE_MAX_FILE + 1L })
+      } else {
+        Ok(station_sys::ReadOnlyFile::{ handle: 555L, size: 16L })
+      }
+    }),
+    close_ro_hook: Some(fn(rf : station_sys::ReadOnlyFile) -> Unit { closed_handles.push(rf.handle) }),
+  }
+  let fg_ok = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.get")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("path", base_codec::json_str("small.bin")),
+      ("whole", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    ro_hooks,
+    710020L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R3-4 single-fd file.get failed: " + e)
+  }
+  match fg_ok.stream_file {
+    Some(plan) => match plan.ro_file {
+      Some(rf) => if rf.handle != 555L || rf.size != 16L { panic("R3-4 wrong ro_file handle/size") }
+      None => panic("R3-4 expected pre-opened ro_file in StreamFilePlan")
+    }
+    None => panic("R3-4 expected StreamFilePlan")
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.get")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("path", base_codec::json_str("huge.bin")),
+      ("whole", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    ro_hooks,
+    710021L,
+  ) {
+    Ok(_) => panic("R3-4 >1GiB file.get must be rejected")
+    Err(_) => ()
+  }
+  if closed_handles.length() != 1 || closed_handles[0] != 777L {
+    panic("R3-4 failed to close rejected ReadOnlyFile handle")
+  }
+
+  // R3-4: `begin_whole_streaming_file_put` rejects offset > 1 GiB
+  match begin_whole_streaming_file_put(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r3m")),
+      ("key", base_codec::json_str("a")),
+      ("path", base_codec::json_str("big.bin")),
+      ("offset", base_codec::json_int64(station_jobs::REMOTE_MAX_FILE + 1L)),
+    ]),
+    101L,
+    710022L,
+  ) {
+    Ok(_) => panic("R3-4 offset > 1GiB must be rejected")
+    Err(_) => ()
+  }
+}
+
+test "w17f1 R4 M1: abandoned sync.begin does not wedge mirror; new key takes over sync -> commit -> start -> clean" {
+  let now = [720000L]
+  let fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+
+  // Prepare A and B sharing mirror `repo-m1`
+  for k in ["abandoned-a", "takeover-b"] {
+    let prep = base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str(k)),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("n-" + k)),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-m1")),
+      ])),
+    ])
+    let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep, None, true, hooks, 720001L) {
+      Ok(r) => r
+      Err(e) => panic("M1 prep " + k + " failed: " + e)
+    }
+  }
+
+  // A calls `sync.begin` and abandons (never calls `sync.commit` or `task.start`)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("abandoned-a")),
+    ]),
+    None,
+    true,
+    hooks,
+    720005L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 sync.begin A failed: " + e)
+  }
+
+  // B takes over the same mirror with a new key: `sync.begin` -> `sync.put` -> `sync.commit` -> `task.start`
+  let sb_b = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+    ]),
+    None,
+    true,
+    hooks,
+    720010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1: B sync.begin must take over abandoned Syncing mirror: " + e)
+  }
+  // Confirm abandoned A was reset back to `Prepared`
+  match core.remote.get_scoped("ws-main", "peer-1", "s-m1", "abandoned-a") {
+    Some(ra) => match ra.state {
+      station_jobs::RemoteTaskState::Prepared => ()
+      _ => panic("M1: abandoned task A should be reset to Prepared")
+    }
+    None => panic("M1: abandoned task A missing")
+  }
+  let sid_b = json_str_field(sb_b.json, "id")
+  let data = "m1-ok".to_bytes()
+  let h = w17f1_git_blob_sha1(data)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+      ("id", base_codec::json_str(sid_b)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h),
+          base_codec::json_int(data.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(data.length()),
+        ]),
+      ])),
+    ]),
+    Some(data),
+    true,
+    hooks,
+    720011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 sync.put B failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+      ("id", base_codec::json_str(sid_b)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("f.txt"),
+          base_codec::json_str(h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    720012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 sync.commit B failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.start")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+    ]),
+    None,
+    true,
+    hooks,
+    720015L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 task.start B failed: " + e)
+  }
+  // Finish B and collect, then verify `task.clean` succeeds!
+  let rec_b = match core.remote.get_scoped("ws-main", "peer-1", "s-m1", "takeover-b") {
+    Some(r) => r
+    None => panic("M1 rec_b missing")
+  }
+  let jid = match rec_b.job_id { Some(id) => id; None => panic("M1 job_id missing") }
+  let job = match core.agents.jobs.get(jid) { Some(j) => j; None => panic("M1 job missing") }
+  job.state = station_jobs::JobState::Exited
+  job.exit_code = Some(0)
+  let _ = core.remote.on_job_event(job, 720020L, results_saved=false)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.collected")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("takeover-b")),
+    ]),
+    None,
+    true,
+    hooks,
+    720025L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 task.collected B failed: " + e)
+  }
+  let cleaned = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-m1")),
+      ("mirror", base_codec::json_str("repo-m1")),
+    ]),
+    None,
+    true,
+    hooks,
+    720030L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("M1 task.clean after B finished failed: " + e)
+  }
+  if !json_bool_field(cleaned.json, "removed") {
+    panic("M1 task.clean should report removed=true")
+  }
+
+  // Codex R3-1: `task.stop` on a `Syncing` task invalidates `state.json` and rejects late `sync.commit`!
+  let prep_c = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-m1")),
+    ("key", base_codec::json_str("stop-c")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n-stop-c")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-m1")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep_c, None, true, hooks, 720035L) {
+    Ok(r) => r
+    Err(e) => panic("prep_c failed: " + e)
+  }
+  let sb_c = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("stop-c")),
+    ]),
+    None,
+    true,
+    hooks,
+    720036L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin c failed: " + e)
+  }
+  let sid_c = json_str_field(sb_c.json, "id")
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.stop")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("stop-c")),
+    ]),
+    None,
+    true,
+    hooks,
+    720037L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("task.stop c failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-m1")),
+      ("key", base_codec::json_str("stop-c")),
+      ("id", base_codec::json_str(sid_c)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    720038L,
+  ) {
+    Ok(_) => panic("Codex R3-1: late sync.commit after task.stop must be rejected")
+    Err(_) => ()
+  }
+
+  // Codex R3-3: `can_start_whole_remote_task` rejects when calling peer is no longer admitted
+  if can_start_whole_remote_task(
+    core,
+    "ws-main",
+    "peer-1",
+    "s-m1",
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  ) {
+    panic("Codex R3-3: can_start must reject unadmitted calling peer")
+  }
+}
+
+test "w17f1 R5: unified sync state machine (stop->begin rejected & cleanable, live sync protected, same-mtime conflict, partial commit retry, staged file.put & async sync.put peer check)" {
+  let now = [730000L]
+  let fail_second_rename = [false]
+  let fail_target_suffix = ["second.txt"]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    rename: fn(src : String, dst : String) -> Bool {
+      if fail_second_rename[0] && dst.ends_with(fail_target_suffix[0]) {
+        fail_second_rename[0] = false
+        return false
+      }
+      (base_fs.rename)(src, dst)
+    },
+  }
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+
+  // --- Test 1: `task.stop` cancels sync -> same key `sync.begin` REJECTED, mirror stays Idle, `task.clean` succeeds ---
+  let prep1 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r5-1")),
+    ("key", base_codec::json_str("k1")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n1")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r5-1")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep1, None, true, hooks, 730001L) {
+    Ok(r) => r
+    Err(e) => panic("R5-1 prep1 failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-1 sync.begin failed: " + e)
+  }
+  // While live sync is active, `task.clean` MUST be refused (Test 2a: protect slow sync!)
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("mirror", base_codec::json_str("repo-r5-1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730003L,
+  ) {
+    Ok(_) => panic("R5-2: task.clean must be refused while live sync is in progress")
+    Err(_) => ()
+  }
+  // Stop `k1` -> invalidates sync/<m>, resets mirror Idle
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.stop")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730004L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-1 task.stop failed: " + e)
+  }
+  // Re-sending `sync.begin` on stopped key `k1` MUST be rejected and mirror MUST stay Idle!
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730005L,
+  ) {
+    Ok(_) => panic("R5-1: sync.begin on Stopped task must be rejected")
+    Err(_) => ()
+  }
+  // `task.clean` must IMMEDIATELY succeed because mirror stayed Idle!
+  let clean1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-r5-1")),
+      ("mirror", base_codec::json_str("repo-r5-1")),
+    ]),
+    None,
+    true,
+    hooks,
+    730006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-1: task.clean after stop + rejected sync.begin must succeed: " + e)
+  }
+  if !json_bool_field(clean1.json, "removed") {
+    panic("R5-1: task.clean should remove mirror")
+  }
+
+  // --- Test 2b: Old `sync.put` rejected immediately after new `sync.begin` takeover ---
+  for k in ["old-a", "new-b"] {
+    let prep = base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str(k)),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("n-" + k)),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-r5-2")),
+      ])),
+    ])
+    let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep, None, true, hooks, 730010L) {
+      Ok(r) => r
+      Err(e) => panic("R5-2 prep failed: " + e)
+    }
+  }
+  let sb_old = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("old-a")),
+    ]),
+    None,
+    true,
+    hooks,
+    730011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-2 sb_old failed: " + e)
+  }
+  let sid_old = json_str_field(sb_old.json, "id")
+  let sb_new = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("new-b")),
+    ]),
+    None,
+    true,
+    hooks,
+    730012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-2 sb_new takeover failed: " + e)
+  }
+  let sid_new = json_str_field(sb_new.json, "id")
+  let b1 = "aaaa".to_bytes()
+  let h1 = w17f1_git_blob_sha1(b1)
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("old-a")),
+      ("id", base_codec::json_str(sid_old)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h1),
+          base_codec::json_int(b1.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b1.length()),
+        ]),
+      ])),
+    ]),
+    Some(b1),
+    true,
+    hooks,
+    730013L,
+  ) {
+    Ok(_) => panic("R5-2: stale sync.put from superseded owner old-a must be rejected")
+    Err(_) => ()
+  }
+
+  // --- Test 4: Partial commit failure preserves `blobs/`, persists applied subset to manifest, and retry converges ---
+  let b2 = "bbbb".to_bytes()
+  let h2 = w17f1_git_blob_sha1(b2)
+  let both = concat_bytes_local(b1, b2)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("new-b")),
+      ("id", base_codec::json_str(sid_new)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h1),
+          base_codec::json_int(b1.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b1.length()),
+        ]),
+        base_codec::json_arr([
+          base_codec::json_str(h2),
+          base_codec::json_int(b2.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b2.length()),
+        ]),
+      ])),
+    ]),
+    Some(both),
+    true,
+    hooks,
+    730014L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-4 sync.put failed: " + e)
+  }
+  fail_second_rename[0] = true
+  let commit_req = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-r5-2")),
+    ("key", base_codec::json_str("new-b")),
+    ("id", base_codec::json_str(sid_new)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("first.txt"),
+        base_codec::json_str(h1),
+        base_codec::json_str("100644"),
+      ]),
+      base_codec::json_arr([
+        base_codec::json_str("second.txt"),
+        base_codec::json_str(h2),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit_req, None, true, hooks, 730015L) {
+    Ok(_) => panic("R5-4: simulated mid-apply failure must return Err")
+    Err(_) => ()
+  }
+  // Retry the exact same `sync.commit` -> `blobs/` intact, `first.txt` persisted in manifest/base, converges cleanly!
+  let retry_res = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit_req, None, true, hooks, 730016L) {
+    Ok(r) => r
+    Err(e) => panic("R5-4: retry after partial commit must converge cleanly: " + e)
+  }
+  if !json_bool_field(retry_res.json, "synced") {
+    panic("R5-4: retry should report synced=true")
+  }
+
+  // --- Test 3: Same-size, same-mtime, different-bytes in-place edit MUST be caught as conflict on `sync.commit` ---
+  let rec_b = match core.remote.get_scoped("ws-main", "peer-1", "s-r5-2", "new-b") {
+    Some(r) => r
+    None => panic("R5-3 rec_b missing")
+  }
+  let mdir2 = core.remote.task_base_dir(rec_b)
+  // Prepare `k3` on same mirror, begin sync, then overwrite `first.txt` IN-PLACE with SAME size (4) & SAME mtime (`now[0]`)!
+  let prep3 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r5-2")),
+    ("key", base_codec::json_str("k3")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("n3")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r5-2")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep3, None, true, hooks, 730020L) {
+    Ok(r) => r
+    Err(e) => panic("R5-3 prep3 failed: " + e)
+  }
+  let sb3 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("k3")),
+    ]),
+    None,
+    true,
+    hooks,
+    730021L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-3 sb3 failed: " + e)
+  }
+  let sid3 = json_str_field(sb3.json, "id")
+  // Same `now[0]` (`730000L`), same 4-byte length, DIFFERENT bytes `"zzzz"`!
+  let _ = (fs.write_file_mode)(mdir2 + "/first.txt", "zzzz".to_bytes(), 420, false)
+  let b3 = "cccc".to_bytes()
+  let h3 = w17f1_git_blob_sha1(b3)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("k3")),
+      ("id", base_codec::json_str(sid3)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h3),
+          base_codec::json_int(b3.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b3.length()),
+        ]),
+      ])),
+    ]),
+    Some(b3),
+    true,
+    hooks,
+    730022L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R5-3 sync.put failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("k3")),
+      ("id", base_codec::json_str(sid3)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("first.txt"),
+          base_codec::json_str(h3),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    730023L,
+  ) {
+    Ok(_) => panic("R5-3: same-size same-mtime in-place modification must be caught as sync conflict")
+    Err(_) => ()
+  }
+  if match (fs.read_file)(mdir2 + "/first.txt") { Some(s) => s; None => "" } != "zzzz" {
+    panic("R5-3: remote modified file was overwritten")
+  }
+
+  // --- Test 5: Streaming `file.put` (offset > 0 / non-final) stays staged; EOF peer removal leaves target untouched & cleans temp; async `sync.put` with unadmitted peer rejected ---
+  let work2 = core.remote.session_work_dir("ws-main", "peer-1", "s-r5-2", 730030L)
+  let _ = (fs.write_file_mode)(work2 + "/target.bin", "orig-data".to_bytes(), 384, false)
+  let seg_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r5-2")),
+    ("key", base_codec::json_str("k3")),
+    ("path", base_codec::json_str("target.bin")),
+    ("offset", base_codec::json_int(4)),
+    ("final", base_codec::json_bool(false)),
+  ])
+  let seg_st = match begin_whole_streaming_file_put(
+    core,
+    "ws-main",
+    "peer-1",
+    seg_req,
+    777L,
+    730031L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("R5-5 begin segmented put failed: " + e)
+  }
+  // Confirm it staged into `.sf-put-777.part` rather than `target.bin`
+  if seg_st.temp_rel is None || seg_st.ctx.rel == "target.bin" {
+    panic("R5-5 segmented file.put must stage into temp file")
+  }
+  // Simulate EOF after peer was removed (`peer_admitted_fn = false`)
+  match commit_whole_streaming_put_core(
+    core,
+    seg_st,
+    "target.bin",
+    hooks,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  ) {
+    Ok(_) => panic("R5-5: EOF commit must reject unadmitted peer")
+    Err(_) => ()
+  }
+  // Target file untouched and temp file cleaned up!
+  if match (fs.read_file)(work2 + "/target.bin") { Some(s) => s; None => "" } != "orig-data" {
+    panic("R5-5: target.bin was modified before EOF admission check")
+  }
+  let expected_stage_rel = make_stream_put_stage_rel("target.bin", 777L)
+  if (fs.lstat)(work2 + "/" + expected_stage_rel) is Some(_) {
+    panic("R5-5: temp file " + expected_stage_rel + " was not cleaned up")
+  }
+  // Async `sync.put` callback with unadmitted peer must refuse to write
+  let b4 = "dddd".to_bytes()
+  let h4 = w17f1_git_blob_sha1(b4)
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r5-2")),
+      ("key", base_codec::json_str("k3")),
+      ("id", base_codec::json_str(sid3)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h4),
+          base_codec::json_int(b4.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(b4.length()),
+        ]),
+      ])),
+    ]),
+    Some(b4),
+    true,
+    hooks,
+    730035L,
+    live_role_fn=Some(fn(_w : String) -> Int { 1 }),
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  ) {
+    Ok(_) => panic("R5-5: sync.put must reject unadmitted peer")
+    Err(_) => ()
+  }
+}
+
+test "w17f1 R6: zero-copy single-use blob rename, reuse+remove partial failure retry, and O(n) staged 10-chunk JSON file.put" {
+  let now = [740000L]
+  let fail_new2 = [false]
+  let write_bytes_counter = [0L]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    rename: fn(src : String, dst : String) -> Bool {
+      if fail_new2[0] && dst.ends_with("new2.txt") {
+        fail_new2[0] = false
+        return false
+      }
+      (base_fs.rename)(src, dst)
+    },
+  }
+  let counting_hooks = RigDispatchHooks::{
+    ..default_rig_dispatch_hooks(),
+    write_under_hook: Some(fn(root : String, rel : String, data : Bytes, offset : Int64, mode : Int, truncate : Bool) -> Result[Unit, String] {
+      write_bytes_counter[0] = write_bytes_counter[0] + data.length().to_int64()
+      safe_write_under(fs, default_rig_dispatch_hooks(), root, rel, data, offset, mode, truncate)
+    }),
+  }
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+
+  // --- R6-1: Single-use blob in `sync.commit` uses pure zero-copy `rename` (0 bytes copied!) ---
+  let prep1 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r6")),
+    ("key", base_codec::json_str("k-zc")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("zc")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r6")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep1, None, true, counting_hooks, 740001L) {
+    Ok(r) => r
+    Err(e) => panic("R6-1 prep1 failed: " + e)
+  }
+  let sb1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-zc")),
+    ]),
+    None,
+    true,
+    counting_hooks,
+    740002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-1 sync.begin failed: " + e)
+  }
+  let sid1 = json_str_field(sb1.json, "id")
+  let blob_data = "zero-copy-single-use-blob-payload".to_bytes()
+  let blob_h = w17f1_git_blob_sha1(blob_data)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-zc")),
+      ("id", base_codec::json_str(sid1)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(blob_h),
+          base_codec::json_int(blob_data.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(blob_data.length()),
+        ]),
+      ])),
+    ]),
+    Some(blob_data),
+    true,
+    counting_hooks,
+    740003L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-1 sync.put failed: " + e)
+  }
+  // Reset write byte counter right before `sync.commit`!
+  write_bytes_counter[0] = 0L
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-zc")),
+      ("id", base_codec::json_str(sid1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("old.txt"),
+          base_codec::json_str(blob_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    counting_hooks,
+    740004L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-1 sync.commit failed: " + e)
+  }
+  if write_bytes_counter[0] != 0L {
+    panic("R6-1: single-use blob sync.commit copied " + write_bytes_counter[0].to_string() + " bytes; expected 0 (pure rename)")
+  }
+
+  // --- R6-2: Reuse `old.txt` (`by_hash`) into `new1.txt` + `new2.txt` AND remove `old.txt`;
+  //     fail `new2.txt` rename once -> retry converges cleanly without `the content ... was not sent`! ---
+  let prep2 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r6")),
+    ("key", base_codec::json_str("k-reuse")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("reuse")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r6")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep2, None, true, counting_hooks, 740010L) {
+    Ok(r) => r
+    Err(e) => panic("R6-2 prep2 failed: " + e)
+  }
+  let sb2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-reuse")),
+    ]),
+    None,
+    true,
+    counting_hooks,
+    740011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-2 sync.begin failed: " + e)
+  }
+  let sid2 = json_str_field(sb2.json, "id")
+  // Notice: NO `sync.put`! Both `new1.txt` and `new2.txt` reuse `old.txt` by hash while removing `old.txt`!
+  let reuse_commit = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-r6")),
+    ("key", base_codec::json_str("k-reuse")),
+    ("id", base_codec::json_str(sid2)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("new1.txt"),
+        base_codec::json_str(blob_h),
+        base_codec::json_str("100644"),
+      ]),
+      base_codec::json_arr([
+        base_codec::json_str("new2.txt"),
+        base_codec::json_str(blob_h),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([base_codec::json_str("old.txt")])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  fail_new2[0] = true
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", reuse_commit, None, true, counting_hooks, 740012L) {
+    Ok(_) => panic("R6-2: expected simulated new2.txt failure")
+    Err(_) => ()
+  }
+  // Retry MUST converge because `old.txt` was NOT removed before all `safe_set` items succeeded!
+  let reuse_ok = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", reuse_commit, None, true, counting_hooks, 740013L) {
+    Ok(r) => r
+    Err(e) => panic("R6-2: retry after reuse+remove partial failure must converge: " + e)
+  }
+  if !json_bool_field(reuse_ok.json, "synced") {
+    panic("R6-2: retry should report synced=true")
+  }
+  let rec2 = match core.remote.get_scoped("ws-main", "peer-1", "s-r6", "k-reuse") {
+    Some(r) => r
+    None => panic("R6-2 rec2 missing")
+  }
+  let mdir = core.remote.task_base_dir(rec2)
+  if (fs.lstat)(mdir + "/old.txt") is Some(_) {
+    panic("R6-2: old.txt should be removed after retry converged")
+  }
+  if match (fs.read_file)(mdir + "/new2.txt") { Some(s) => s; None => "" } != "zero-copy-single-use-blob-payload" {
+    panic("R6-2: new2.txt content mismatch after retry")
+  }
+
+  // --- R6-3: 10-chunk JSON `file.put` -> intermediate chunks never touch target `rel`,
+  //     total bytes written is strictly O(n) (== 1000), final chunk atomically publishes,
+  //     and mid-upload revocation cleans `.part` without touching target! ---
+  let work = core.remote.session_work_dir("ws-main", "peer-1", "s-r6", 740020L)
+  write_bytes_counter[0] = 0L
+  let chunk_str = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+  let chunk_b64 = base64::encode(chunk_str.to_bytes()) // 100 bytes per chunk
+  for ci in 0..<10 {
+    let is_last = ci == 9
+    let put_req = base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-reuse")),
+      ("path", base_codec::json_str("chunked.bin")),
+      ("offset", base_codec::json_int(ci * 100)),
+      ("data", base_codec::json_str(chunk_b64)),
+      ("final", base_codec::json_bool(is_last)),
+    ])
+    let _ = match dispatch_whole_peer_task_rpc(
+      core,
+      "ws-main",
+      "peer-1",
+      put_req,
+      None,
+      false,
+      counting_hooks,
+      740021L + ci.to_int64(),
+    ) {
+      Ok(r) => r
+      Err(e) => panic("R6-3 chunk " + ci.to_string() + " failed: " + e)
+    }
+    if !is_last && (fs.lstat)(work + "/chunked.bin") is Some(_) {
+      panic("R6-3: intermediate chunk " + ci.to_string() + " must NOT create final target chunked.bin")
+    }
+  }
+  if write_bytes_counter[0] != 1000L {
+    panic("R6-3: expected O(n)=1000 bytes written across 10 chunks, got " + write_bytes_counter[0].to_string())
+  }
+  match (fs.lstat)(work + "/chunked.bin") {
+    Some(st) => if st.size != 1000L { panic("R6-3: final chunked.bin size mismatch: " + st.size.to_string()) }
+    None => panic("R6-3: final chunked.bin missing after final=true")
+  }
+  // Mid-upload peer revocation cleans `.part` and leaves existing target untouched!
+  let _ = (fs.write_file_mode)(work + "/keep.bin", "keep-me".to_bytes(), 384, false)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-reuse")),
+      ("path", base_codec::json_str("keep.bin")),
+      ("offset", base_codec::json_int(0)),
+      ("data", base_codec::json_str(base64::encode("part1".to_bytes()))),
+      ("final", base_codec::json_bool(false)),
+    ]),
+    None,
+    false,
+    counting_hooks,
+    740040L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R6-3 revoke chunk 0 failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r6")),
+      ("key", base_codec::json_str("k-reuse")),
+      ("path", base_codec::json_str("keep.bin")),
+      ("offset", base_codec::json_int(5)),
+      ("data", base_codec::json_str(base64::encode("part2".to_bytes()))),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    false,
+    counting_hooks,
+    740041L,
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  ) {
+    Ok(_) => panic("R6-3: revoked peer final chunk must be rejected")
+    Err(_) => ()
+  }
+  if match (fs.read_file)(work + "/keep.bin") { Some(s) => s; None => "" } != "keep-me" {
+    panic("R6-3: keep.bin was modified despite mid-upload revocation")
+  }
+  let keep_stage = make_put_stage_rel("k-reuse", "keep.bin")
+  if (fs.lstat)(work + "/" + keep_stage) is Some(_) {
+    panic("R6-3: staging file " + keep_stage + " was not cleaned on revocation")
+  }
+}
+
+test "w17f1 R7: isolated stream vs JSON staging with unlink hook, manifest-write-fail retry, and overwritten reuse-source preservation" {
+  let now = [750000L]
+  let fail_manifest_once = [false]
+  let fail_b_once = [false]
+  let unlink_hook_calls = [0]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    rename: fn(src : String, dst : String) -> Bool {
+      if fail_manifest_once[0] && dst.ends_with("repo-r7.json") {
+        fail_manifest_once[0] = false
+        return false
+      }
+      if fail_b_once[0] && dst.ends_with("b.txt") {
+        fail_b_once[0] = false
+        return false
+      }
+      (base_fs.rename)(src, dst)
+    },
+  }
+  let hooks = RigDispatchHooks::{
+    ..default_rig_dispatch_hooks(),
+    unlink_under_hook: Some(fn(root : String, rel : String) -> Bool {
+      unlink_hook_calls[0] = unlink_hook_calls[0] + 1
+      match station_jobs::safe_transfer_path(fs, root, rel, false) {
+        Ok(abs) => (fs.remove_file)(abs)
+        Err(_) => false
+      }
+    }),
+  }
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+
+  // --- R7-1: Concurrent streaming `file.put` streams have isolated `.sf-put-s<sid>.part` & cleanup uses `unlink_under_hook` ---
+  let prep = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k1")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("r7")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r7")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep, None, true, hooks, 750001L) {
+    Ok(r) => r
+    Err(e) => panic("R7-1 prep failed: " + e)
+  }
+  let sreq = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k1")),
+    ("path", base_codec::json_str("shared.bin")),
+    ("offset", base_codec::json_int(0)),
+    ("final", base_codec::json_bool(true)),
+  ])
+  let st1 = match begin_whole_streaming_file_put(core, "ws-main", "peer-1", sreq, 801L, 750002L, hooks=hooks) {
+    Ok(s) => s
+    Err(e) => panic("R7-1 st1 failed: " + e)
+  }
+  let st2 = match begin_whole_streaming_file_put(core, "ws-main", "peer-1", sreq, 802L, 750003L, hooks=hooks) {
+    Ok(s) => s
+    Err(e) => panic("R7-1 st2 failed: " + e)
+  }
+  let json_stage = make_put_stage_rel("k1", "shared.bin")
+  if st1.ctx.rel == st2.ctx.rel || st1.ctx.rel == json_stage || st2.ctx.rel == json_stage {
+    panic("R7-1: stream staging paths must be isolated from each other and JSON chunk staging")
+  }
+  // Trigger overflow in `feed_whole_streaming_put` and verify `unlink_under_hook` was invoked!
+  st1.ctx.cur_offset = station_jobs::REMOTE_MAX_FILE
+  match feed_whole_streaming_put(fs, st1, "x".to_bytes(), hooks=hooks) {
+    Ok(_) => panic("R7-1 expected 1 GiB overflow error")
+    Err(_) => ()
+  }
+  if unlink_hook_calls[0] != 1 {
+    panic("R7-1: feed_whole_streaming_put cleanup must call hooks.unlink_under_hook")
+  }
+
+  // --- R7-2a: Manifest write failure after zero-copy blob rename -> retrying exact same `sync.commit` converges! ---
+  let sb1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r7")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    750010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R7-2a sync.begin failed: " + e)
+  }
+  let sid1 = json_str_field(sb1.json, "id")
+  let d_old = "old-source-content".to_bytes()
+  let h_old = w17f1_git_blob_sha1(d_old)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r7")),
+      ("key", base_codec::json_str("k1")),
+      ("id", base_codec::json_str(sid1)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h_old),
+          base_codec::json_int(d_old.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(d_old.length()),
+        ]),
+      ])),
+    ]),
+    Some(d_old),
+    true,
+    hooks,
+    750011L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R7-2a sync.put failed: " + e)
+  }
+  let commit1 = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k1")),
+    ("id", base_codec::json_str(sid1)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("a.txt"),
+        base_codec::json_str(h_old),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  fail_manifest_once[0] = true
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit1, None, true, hooks, 750012L) {
+    Ok(_) => panic("R7-2a expected simulated manifest write failure")
+    Err(_) => ()
+  }
+  // Retry exact same `sync.commit` (zero-copy already moved `blobs/<h_old>` to `a.txt`!) -> MUST converge!
+  let c1_ok = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit1, None, true, hooks, 750013L) {
+    Ok(r) => r
+    Err(e) => panic("R7-2a: retry after manifest write failure must converge: " + e)
+  }
+  if !json_bool_field(c1_ok.json, "synced") {
+    panic("R7-2a: retry should report synced=true")
+  }
+
+  // --- R7-2b: `safe_set` overwrites `a.txt` with `h_new` AND reuses old `a.txt` (`h_old`) for `b.txt`;
+  //     fail `b.txt` once after `a.txt` was overwritten -> retry still has `h_old` in `blobs/` and converges! ---
+  let prep2 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k2")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("r7-2")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r7")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep2, None, true, hooks, 750020L) {
+    Ok(r) => r
+    Err(e) => panic("R7-2b prep2 failed: " + e)
+  }
+  let sb2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r7")),
+      ("key", base_codec::json_str("k2")),
+    ]),
+    None,
+    true,
+    hooks,
+    750021L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R7-2b sync.begin failed: " + e)
+  }
+  let sid2 = json_str_field(sb2.json, "id")
+  let d_new = "new-a-content".to_bytes()
+  let h_new = w17f1_git_blob_sha1(d_new)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r7")),
+      ("key", base_codec::json_str("k2")),
+      ("id", base_codec::json_str(sid2)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h_new),
+          base_codec::json_int(d_new.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(d_new.length()),
+        ]),
+      ])),
+    ]),
+    Some(d_new),
+    true,
+    hooks,
+    750022L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R7-2b sync.put failed: " + e)
+  }
+  let commit2 = base_codec::json_obj([
+    ("method", base_codec::json_str("sync.commit")),
+    ("session", base_codec::json_str("s-r7")),
+    ("key", base_codec::json_str("k2")),
+    ("id", base_codec::json_str(sid2)),
+    ("set", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("a.txt"),
+        base_codec::json_str(h_new),
+        base_codec::json_str("100644"),
+      ]),
+      base_codec::json_arr([
+        base_codec::json_str("b.txt"),
+        base_codec::json_str(h_old),
+        base_codec::json_str("100644"),
+      ]),
+    ])),
+    ("remove", base_codec::json_arr([])),
+    ("final", base_codec::json_bool(true)),
+  ])
+  fail_b_once[0] = true
+  match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit2, None, true, hooks, 750023L) {
+    Ok(_) => panic("R7-2b expected simulated b.txt rename failure")
+    Err(_) => ()
+  }
+  let c2_ok = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", commit2, None, true, hooks, 750024L) {
+    Ok(r) => r
+    Err(e) => panic("R7-2b: retry after overwritten reuse-source must converge: " + e)
+  }
+  if !json_bool_field(c2_ok.json, "synced") {
+    panic("R7-2b: retry should report synced=true")
+  }
+  let rec2 = match core.remote.get_scoped("ws-main", "peer-1", "s-r7", "k2") {
+    Some(r) => r
+    None => panic("R7-2b rec2 missing")
+  }
+  let mdir = core.remote.task_base_dir(rec2)
+  if match (fs.read_file)(mdir + "/a.txt") { Some(s) => s; None => "" } != "new-a-content" {
+    panic("R7-2b: a.txt content mismatch")
+  }
+  if match (fs.read_file)(mdir + "/b.txt") { Some(s) => s; None => "" } != "old-source-content" {
+    panic("R7-2b: b.txt reused content mismatch")
+  }
+}
+
+test "w17f1 R8: sync.commit reuse post-copy hash verification and file.put upload generation/epoch" {
+  let now = [760000L]
+  let corrupt_stage_copy = [false]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    write_file_mode: fn(p : String, data : Bytes, mode : Int, append : Bool) -> Bool {
+      if corrupt_stage_copy[0] && (p.ends_with("/s_0") || p.ends_with(".part")) {
+        corrupt_stage_copy[0] = false
+        return (base_fs.write_file_mode)(p, "corrupted-concurrent-bytes".to_bytes(), mode, append)
+      }
+      (base_fs.write_file_mode)(p, data, mode, append)
+    },
+  }
+  let hooks = default_rig_dispatch_hooks()
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  // 1. Seed mirror with `src.txt`, then reuse `src.txt` into `dst.txt` while simulating concurrent
+  //    corruption during `stream_copy_file` -> post-copy hash check MUST reject and clean stage file!
+  let prep1 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r8")),
+    ("key", base_codec::json_str("k1")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("seed-r8")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r8")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep1, None, true, hooks, 760001L) {
+    Ok(r) => r
+    Err(e) => panic("R8 prep1 failed: " + e)
+  }
+  let sb1 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k1")),
+    ]),
+    None,
+    true,
+    hooks,
+    760002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 sync.begin 1 failed: " + e)
+  }
+  let sid1 = json_str_field(sb1.json, "id")
+  let src_bytes = "reuse-source-payload-012345".to_bytes()
+  let h_src = w17f1_git_blob_sha1(src_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k1")),
+      ("id", base_codec::json_str(sid1)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h_src),
+          base_codec::json_int(src_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(src_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(src_bytes),
+    true,
+    hooks,
+    760003L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 sync.put failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k1")),
+      ("id", base_codec::json_str(sid1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("src.txt"),
+          base_codec::json_str(h_src),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    760004L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 sync.commit 1 failed: " + e)
+  }
+  let prep2 = base_codec::json_obj([
+    ("method", base_codec::json_str("task.prepare")),
+    ("session", base_codec::json_str("s-r8")),
+    ("key", base_codec::json_str("k2")),
+    ("spec", base_codec::json_obj([
+      ("name", base_codec::json_str("reuse-r8")),
+      ("command", base_codec::json_str("echo ok")),
+      ("dir", base_codec::json_str("repo-r8")),
+    ])),
+  ])
+  let _ = match dispatch_whole_peer_task_rpc(core, "ws-main", "peer-1", prep2, None, true, hooks, 760005L) {
+    Ok(r) => r
+    Err(e) => panic("R8 prep2 failed: " + e)
+  }
+  let sb2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+    ]),
+    None,
+    true,
+    hooks,
+    760006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 sync.begin 2 failed: " + e)
+  }
+  let sid2 = json_str_field(sb2.json, "id")
+  corrupt_stage_copy[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+      ("id", base_codec::json_str(sid2)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("dst.txt"),
+          base_codec::json_str(h_src),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    760007L,
+  ) {
+    Ok(_) => panic("R8 reuse copy post-copy hash mismatch must be rejected")
+    Err(e) => if !e.contains("copied reused blob hash mismatch") {
+      panic("R8 unexpected reuse copy error: " + e)
+    }
+  }
+  // 2. Upload generation/epoch:
+  //    a) Stream 1 starts at offset 0 -> newer JSON offset=0 upload supersedes it -> Stream 1 EOF rejected!
+  let work = core.remote.session_work_dir("ws-main", "peer-1", "s-r8", 760010L)
+  let s1_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r8")),
+    ("key", base_codec::json_str("k2")),
+    ("path", base_codec::json_str("gen.txt")),
+    ("offset", base_codec::json_int(0)),
+    ("size", base_codec::json_int(9)),
+  ])
+  let s1 = match begin_whole_streaming_file_put(core, "ws-main", "peer-1", s1_req, 8801L, 760011L, hooks=hooks) {
+    Ok(s) => s
+    Err(e) => panic("R8 stream 1 begin failed: " + e)
+  }
+  match feed_whole_streaming_put(fs, s1, "old-bytes".to_bytes(), hooks=hooks) {
+    Ok(_) => ()
+    Err(e) => panic("R8 stream 1 feed failed: " + e)
+  }
+  // Newer JSON upload starts at offset=0 and finishes with "new-winner"
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+      ("path", base_codec::json_str("gen.txt")),
+      ("offset", base_codec::json_int(0)),
+      ("data", base_codec::json_str(base64::encode("new-winner".to_bytes()))),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    false,
+    hooks,
+    760012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 newer JSON upload failed: " + e)
+  }
+  // Stale stream 1 EOF MUST be rejected and must NOT overwrite "new-winner"!
+  match commit_whole_streaming_put_core(core, s1, "gen.txt", hooks) {
+    Ok(_) => panic("R8 stale stream 1 commit must be rejected after newer upload")
+    Err(e) => if !e.contains("stale upload superseded") {
+      panic("R8 unexpected stale stream error: " + e)
+    }
+  }
+  if match (fs.read_file)(work + "/gen.txt") { Some(s) => s; None => "" } != "new-winner" {
+    panic("R8 stale stream overwrote newer upload target")
+  }
+  if (fs.lstat)(work + "/" + make_stream_put_stage_rel("gen.txt", 8801L)) is Some(_) {
+    panic("R8 stale stream staging file was not cleaned up")
+  }
+  //    b) JSON chunk 0 starts at offset=0 -> Stream 2 starts at offset=0 -> stale JSON chunk 1 rejected!
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+      ("path", base_codec::json_str("gen2.txt")),
+      ("offset", base_codec::json_int(0)),
+      ("data", base_codec::json_str(base64::encode("first".to_bytes()))),
+      ("final", base_codec::json_bool(false)),
+    ]),
+    None,
+    false,
+    hooks,
+    760015L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("R8 JSON chunk 0 failed: " + e)
+  }
+  let s2_req = base_codec::json_obj([
+    ("method", base_codec::json_str("file.put")),
+    ("session", base_codec::json_str("s-r8")),
+    ("key", base_codec::json_str("k2")),
+    ("path", base_codec::json_str("gen2.txt")),
+    ("offset", base_codec::json_int(0)),
+    ("size", base_codec::json_int(11)),
+  ])
+  let s2 = match begin_whole_streaming_file_put(core, "ws-main", "peer-1", s2_req, 8802L, 760016L, hooks=hooks) {
+    Ok(s) => s
+    Err(e) => panic("R8 stream 2 begin failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("file.put")),
+      ("session", base_codec::json_str("s-r8")),
+      ("key", base_codec::json_str("k2")),
+      ("path", base_codec::json_str("gen2.txt")),
+      ("offset", base_codec::json_int(5)),
+      ("data", base_codec::json_str(base64::encode("stale".to_bytes()))),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    false,
+    hooks,
+    760017L,
+  ) {
+    Ok(_) => panic("R8 stale JSON chunk 1 must be rejected after stream 2 superseded it")
+    Err(e) => if !e.contains("stale upload superseded") {
+      panic("R8 unexpected stale JSON chunk error: " + e)
+    }
+  }
+  match feed_whole_streaming_put(fs, s2, "stream2-win".to_bytes(), hooks=hooks) {
+    Ok(_) => ()
+    Err(e) => panic("R8 stream 2 feed failed: " + e)
+  }
+  let _ = match commit_whole_streaming_put_core(core, s2, "gen2.txt", hooks) {
+    Ok(r) => r
+    Err(e) => panic("R8 stream 2 commit failed: " + e)
+  }
+  if match (fs.read_file)(work + "/gen2.txt") { Some(s) => s; None => "" } != "stream2-win" {
+    panic("R8 stream 2 final content mismatch")
+  }
+}
+
+test "w17j daemon: Node handover mirror.json + work/<m> adoption runs sync.begin/commit/task.start and clean_mirror prevents resurrection" {
+  let now_ref = [770000L]
+  let fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+  let data_dir = core.config.data_dir
+
+  // Seed Node/MB standard layout on disk:
+  // `<data>/remote/sessions/<room>/mirrors/job-m.json` + `<data>/remote/sessions/<room>/work/job-m/`
+  // + `<data>/remote/incoming/<tid>/task.json` (`prepared`, `mirror: "job-m"`, `spec.dir: ".../stack4/job-m"`).
+  let rid = station_jobs::remote_room_id_v2("ws-main", "peer-1", "s-handover")
+  let room_dir = data_dir + "/remote/sessions/" + rid
+  let _ = (fs.mkdir_p)(room_dir + "/mirrors")
+  let _ = (fs.mkdir_p)(room_dir + "/work/job-m")
+  let _ = (fs.write_file_mode)(room_dir + "/mirrors/job-m.json", "{\"version\":1,\"files\":{}}".to_bytes(), 384, false)
+
+  let tid = station_jobs::remote_task_id("ws-main", "peer-1", "s-handover", "k-handover")
+  let _ = (fs.mkdir_p)(data_dir + "/remote/incoming/" + tid)
+  let _ = (fs.write_file_mode)(
+    data_dir + "/remote/incoming/" + tid + "/task.json",
+    "{\"workspace\":\"ws-main\",\"station\":\"peer-1\",\"session\":\"s-handover\",\"key\":\"k-handover\",\"mirror\":\"job-m\",\"state\":\"prepared\",\"spec\":{\"name\":\"build-m\",\"command\":\"echo ok\",\"dir\":\"/stack4/job-m\"}}".to_bytes(),
+    384,
+    false,
+  )
+
+  let _ = core.remote.adopt_existing(770001L)
+  let adopted = core.remote.adopt_incoming_tasks(770001L)
+  if adopted < 1 {
+    panic("w17j: expected adopted >= 1")
+  }
+
+  // 1. `task.mirrors` must return `job-m` with path `<room>/work/job-m`
+  let m_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.mirrors")),
+      ("session", base_codec::json_str("s-handover")),
+    ]),
+    None,
+    true,
+    hooks,
+    770002L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j task.mirrors failed: " + e)
+  }
+  let mut saw_job_m = false
+  match base_codec::json_get(m_rep.json, "mirrors") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        if json_str_field(arr[i], "name") == "job-m" {
+          saw_job_m = true
+        }
+      }
+    }
+    _ => panic("w17j: task.mirrors missing mirrors array")
+  }
+  if !saw_job_m {
+    panic("w17j: task.mirrors missing job-m")
+  }
+  match core.remote.mirrors_map.get(rid + "/job-m") {
+    Some(m) => {
+      if m.path != room_dir + "/work/job-m" {
+        panic("w17j: expected job-m path=" + room_dir + "/work/job-m, got " + m.path)
+      }
+    }
+    None => panic("w17j: mirrors_map missing job-m")
+  }
+
+  // 2. `sync.begin` -> `sync.put` -> `sync.commit` -> `task.start` must all succeed (never `mirror missing: job-m`)!
+  let begin_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover")),
+    ]),
+    None,
+    true,
+    hooks,
+    770005L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j sync.begin failed: " + e)
+  }
+  let sid = json_str_field(begin_rep.json, "id")
+  let content = "handover-file\n".to_bytes()
+  let blob_hash = w17f1_git_blob_sha1(content)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover")),
+      ("id", base_codec::json_str(sid)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(blob_hash),
+          base_codec::json_int(content.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(content.length()),
+        ]),
+      ])),
+    ]),
+    Some(content),
+    true,
+    hooks,
+    770006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j sync.put failed: " + e)
+  }
+  let commit_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("hello.txt"),
+          base_codec::json_str(blob_hash),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    770007L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j sync.commit failed: " + e)
+  }
+  if !json_bool_field(commit_rep.json, "synced") {
+    panic("w17j sync.commit expected synced=true")
+  }
+  let start_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.start")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover")),
+    ]),
+    None,
+    true,
+    hooks,
+    770008L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j task.start failed: " + e)
+  }
+  let jid = match base_codec::json_get(start_rep.json, "job") {
+    Some(j) => json_str_field(j, "id")
+    None => ""
+  }
+  if jid.length() == 0 {
+    panic("w17j task.start expected live job id")
+  }
+  // Finish job + mark collected so `task.clean` can remove `job-m`, then verify no resurrection
+  match core.agents.jobs.get(jid) {
+    Some(j) => {
+      j.state = station_jobs::JobState::Exited
+      j.exit_code = Some(0)
+      j.ended_at = Some(770010L)
+      let _ = core.remote.on_job_event(j, 770010L, results_saved=true)
+    }
+    None => panic("w17j job missing")
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.clean")),
+      ("session", base_codec::json_str("s-handover")),
+      ("mirror", base_codec::json_str("job-m")),
+    ]),
+    None,
+    true,
+    hooks,
+    770012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j task.clean failed: " + e)
+  }
+  if (fs.exists)(room_dir + "/mirrors/job-m.json") {
+    panic("w17j task.clean must remove mirrors/job-m.json")
+  }
+  if (fs.exists)(room_dir + "/sync/job-m") {
+    panic("w17j task.clean must remove sync/job-m")
+  }
+  // R2 P2-4: clean_mirror resets synced=false on non-running tasks in this mirror
+  match core.remote.get_scoped("ws-main", "peer-1", "s-handover", "k-handover") {
+    Some(t) => if t.synced { panic("w17j R2: clean_mirror must reset t.synced = false") }
+    None => panic("w17j: k-handover missing")
+  }
+  // Re-running adopt_existing + adopt_incoming_tasks on a fresh core must NOT resurrect job-m,
+  // and preparing a new task with the same dir + sync.begin must succeed cleanly!
+  let core2 = w17f1_daemon_test_core(now_ref, fs, fake_proc)
+  let _ = core2.remote.adopt_existing(770020L)
+  let _ = core2.remote.adopt_incoming_tasks(770020L)
+  let m_rep2 = match dispatch_whole_peer_task_rpc(
+    core2,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.mirrors")),
+      ("session", base_codec::json_str("s-handover")),
+    ]),
+    None,
+    true,
+    hooks,
+    770021L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j R2 task.mirrors after clean failed: " + e)
+  }
+  match base_codec::json_get(m_rep2.json, "mirrors") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        if json_str_field(arr[i], "name") == "job-m" {
+          panic("w17j R2: cleaned job-m must not resurrect after adopt_existing + adopt_incoming_tasks")
+        }
+      }
+    }
+    _ => panic("w17j R2: task.mirrors missing mirrors array")
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core2,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover-2")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("build-m-2")),
+        ("command", base_codec::json_str("echo ok2")),
+        ("dir", base_codec::json_str("/stack4/job-m")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    770022L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j R2 prepare after clean failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core2,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-handover")),
+      ("key", base_codec::json_str("k-handover-2")),
+    ]),
+    None,
+    true,
+    hooks,
+    770023L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17j R2 sync.begin after clean failed: " + e)
+  }
+}
+
+test "w17l: sort_strings_asc heapsort + 12000-entry json_to_sorted_entries fast-path and fallback" {
+  let empty : Array[String] = []
+  station_jobs::sort_strings_asc(empty)
+  if empty.length() != 0 {
+    panic("expected empty array")
+  }
+  let one = ["solo"]
+  station_jobs::sort_strings_asc(one)
+  if one[0] != "solo" {
+    panic("expected solo")
+  }
+  let dups = ["b", "a", "c", "a", "b", ""]
+  station_jobs::sort_strings_asc(dups)
+  if dups[0] != "" || dups[1] != "a" || dups[2] != "a" || dups[3] != "b" || dups[4] != "b" || dups[5] != "c" {
+    panic("unexpected duplicate sort order")
+  }
+  // 12,000 pseudo-shuffled repository paths (reproduces live monoid worktree mirror scale).
+  let n = 12000
+  let m : Map[String, base_codec::Json] = Map::new()
+  let h = "0123456789abcdef0123456789abcdef01234567"
+  for i in 0..<n {
+    let idx = (i * 7919 + 104729) % n
+    let p_dir = (idx / 200).to_string()
+    let s_dir = ((idx / 20) % 10).to_string()
+    let fname = idx.to_string()
+    let rel = "pkg_" + p_dir + "/sub_" + s_dir + "/file_" + fname + ".pion"
+    m.set(rel, base_codec::json_arr([base_codec::json_str(h), base_codec::json_str("100644")]))
+  }
+  let (obj_j, entries_a) = files_map_to_json_and_entries(m)
+  if entries_a.length() != n {
+    panic("expected 12000 sorted entries, got " + entries_a.length().to_string())
+  }
+  // Verify strictly ascending order across all 12,000 entries.
+  let mut prev = ""
+  for i in 0..<entries_a.length() {
+    let cur = match entries_a[i] {
+      base_codec::Json::Arr(t) => match t[0] { base_codec::Json::Str(s) => s; _ => "" }
+      _ => ""
+    }
+    if i > 0 && !(prev < cur) {
+      panic("entries not strictly sorted at " + i.to_string() + ": " + prev + " >= " + cur)
+    }
+    prev = cur
+  }
+  // Fast-path (`json_to_sorted_entries` on already-sorted `Json::Obj`) must match 1:1.
+  let entries_fast = json_to_sorted_entries(obj_j)
+  if entries_fast.length() != n {
+    panic("fast-path entry count mismatch")
+  }
+  if base_codec::json_stringify(entries_fast[0]) != base_codec::json_stringify(entries_a[0])
+  || base_codec::json_stringify(entries_fast[n - 1]) != base_codec::json_stringify(entries_a[n - 1]) {
+    panic("fast-path endpoints mismatch")
+  }
+  // Unsorted object + legacy array fallback must produce identical sorted output.
+  let unsorted = base_codec::json_obj([
+    ("z/b.txt", base_codec::json_arr([base_codec::json_str(h), base_codec::json_str("100644")])),
+    ("a/a.txt", base_codec::json_arr([base_codec::json_str(h), base_codec::json_str("100755")])),
+    ("m/c.txt", base_codec::json_arr([base_codec::json_str(h), base_codec::json_str("100644")])),
+  ])
+  let sorted_fb = json_to_sorted_entries(unsorted)
+  if sorted_fb.length() != 3 {
+    panic("expected 3 entries from unsorted fallback")
+  }
+  let legacy_arr = base_codec::json_arr([
+    base_codec::json_arr([base_codec::json_str("z/b.txt"), base_codec::json_str(h), base_codec::json_str("100644")]),
+    base_codec::json_arr([base_codec::json_str("a/a.txt"), base_codec::json_str(h), base_codec::json_str("100755")]),
+    base_codec::json_arr([base_codec::json_str("m/c.txt"), base_codec::json_str(h), base_codec::json_str("100644")]),
+  ])
+  let sorted_leg = json_to_sorted_entries(legacy_arr)
+  if base_codec::json_stringify(base_codec::json_arr(sorted_fb)) != base_codec::json_stringify(base_codec::json_arr(sorted_leg)) {
+    panic("unsorted obj vs legacy arr fallback mismatch")
+  }
+}
+
+test "w17l: sync.manifest/base LRU cache (zero redundant reads), handover miss reload, lstat dedup, and commit invalidation" {
+  let now_ref = [880000L]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let sync_json_reads = [0]
+  let lstat_calls = [0]
+  let tracked_fs = station_jobs::FsPort::{
+    ..base_fs,
+    read_file: fn(p : String) -> Option[String] {
+      if p.ends_with("/actual.json") || p.ends_with("/base.json") {
+        sync_json_reads[0] = sync_json_reads[0] + 1
+      }
+      (base_fs.read_file)(p)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      lstat_calls[0] = lstat_calls[0] + 1
+      (base_fs.lstat)(p)
+    },
+  }
+  let fake_proc = w17f1_d_fake_proc_backend()
+  let core = w17f1_daemon_test_core(now_ref, tracked_fs, fake_proc)
+  let hooks = default_rig_dispatch_hooks()
+
+  // Prepare mirrored task `repo-perf`
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-perf")),
+      ("key", base_codec::json_str("k-perf")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("perf")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-perf")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    880000L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17l prepare failed: " + e)
+  }
+
+  // Seed 1,200 tracked files across 20 4-level directories (`a/b/c/d_00/f_00.txt` .. `d_19/f_59.txt`)
+  // directly into mirror & manifest so `sync.begin` scans all 1,200 files.
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-perf", "k-perf") {
+    Some(r) => r
+    None => panic("missing prepared record")
+  }
+  let mirror_dir = core.remote.task_base_dir(rec)
+  let room_dir = nodepath::join("/", [core.remote.root, "sessions", rec.room_id])
+  let manifest_path = nodepath::join("/", [room_dir, "mirrors", "repo-perf.json"])
+  let sync_dir = core.remote.mirror_sync_dir(rec.room_id, "repo-perf")
+  let content = "x\n".to_bytes()
+  let blob_h = w17f1_git_blob_sha1(content)
+  let manifest_files : Map[String, base_codec::Json] = Map::new()
+  for d in 0..<20 {
+    let dname = if d < 10 { "d_0" + d.to_string() } else { "d_" + d.to_string() }
+    for f in 0..<60 {
+      let fname = if f < 10 { "f_0" + f.to_string() } else { "f_" + f.to_string() }
+      let rel = "a/b/c/" + dname + "/" + fname + ".txt"
+      let abs = nodepath::join("/", [mirror_dir, rel])
+      let _ = (base_fs.write_file_mode)(abs, content, 420, false)
+      let st = match (base_fs.lstat)(abs) {
+        Some(s) => s
+        None => panic("missing seeded file")
+      }
+      manifest_files.set(
+        rel,
+        base_codec::json_arr([
+          base_codec::json_str(blob_h),
+          base_codec::json_str("100644"),
+          base_codec::json_int64(st.size),
+          base_codec::json_int64(st.mtime_ms),
+          base_codec::json_int64(st.ino),
+          base_codec::json_int64(st.mtime_ms),
+        ]),
+      )
+    }
+  }
+  let m_json = base_codec::json_stringify(base_codec::json_obj([
+    ("dir", base_codec::json_str("repo-perf")),
+    ("name", base_codec::json_str("repo-perf")),
+    ("version", base_codec::json_int(1)),
+    ("files", files_map_to_json_obj(manifest_files)),
+  ]))
+  let _ = (base_fs.write_file_mode)(manifest_path, m_json.to_bytes(), 384, false)
+
+  // Run `sync.begin` and assert parent directory `lstat` deduplication (1,200 files * 5 ancestors would be >7,200 without memoization; with memoization it is ~1,224).
+  lstat_calls[0] = 0
+  let begin_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-perf")),
+      ("key", base_codec::json_str("k-perf")),
+    ]),
+    None,
+    true,
+    hooks,
+    880010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17l sync.begin failed: " + e)
+  }
+  if lstat_calls[0] > 1400 {
+    panic("expected parent-dir memoized lstat_calls <= 1400 for 1200 files across 20 dirs, got " + lstat_calls[0].to_string())
+  }
+  let sid = json_str_field(begin_rep.json, "id")
+
+  // Page ALL 1,200 entries from `sync.manifest` AND `sync.base` (3 pages each = 6 RPCs):
+  // MUST perform ZERO disk reads of `actual.json`/`base.json`!
+  sync_json_reads[0] = 0
+  let methods = ["sync.manifest", "sync.base"]
+  for mi in 0..<methods.length() {
+    let meth = methods[mi]
+    let mut cursor = 0
+    let mut total = 0
+    let mut prev_p = ""
+    while true {
+      let rep = match dispatch_whole_peer_task_rpc(
+        core,
+        "ws-main",
+        "peer-1",
+        base_codec::json_obj([
+          ("method", base_codec::json_str(meth)),
+          ("session", base_codec::json_str("s-perf")),
+          ("key", base_codec::json_str("k-perf")),
+          ("id", base_codec::json_str(sid)),
+          ("after", base_codec::json_int(cursor)),
+        ]),
+        None,
+        true,
+        hooks,
+        880020L,
+      ) {
+        Ok(r) => r
+        Err(e) => panic("w17l " + meth + " failed: " + e)
+      }
+      let page = match base_codec::json_get(rep.json, "entries") {
+        Some(base_codec::Json::Arr(a)) => a
+        _ => panic("missing entries array")
+      }
+      for pi in 0..<page.length() {
+        let p = match page[pi] {
+          base_codec::Json::Arr(t) => match t[0] { base_codec::Json::Str(s) => s; _ => "" }
+          _ => ""
+        }
+        if total > 0 && !(prev_p < p) {
+          panic("out-of-order page entry: " + prev_p + " >= " + p)
+        }
+        prev_p = p
+        total = total + 1
+      }
+      match base_codec::json_get(rep.json, "next") {
+        Some(base_codec::Json::Num(d, _)) => cursor = d.to_int()
+        _ => break
+      }
+    }
+    if total != 1200 {
+      panic("expected 1200 entries for " + meth + ", got " + total.to_string())
+    }
+  }
+  if sync_json_reads[0] != 0 {
+    panic("expected 0 disk reads during cached sync.manifest/base paging, got " + sync_json_reads[0].to_string())
+  }
+
+  // Simulate mid-sync handover cache miss: evict cache, then page all 3 pages of `sync.manifest`.
+  // `actual.json` MUST be read from disk EXACTLY ONCE (page 1 populates cache, pages 2-3 hit cache).
+  core.remote.evict_sync_entries_cache(sync_dir)
+  sync_json_reads[0] = 0
+  let mut cursor2 = 0
+  let mut total2 = 0
+  while true {
+    let rep = match dispatch_whole_peer_task_rpc(
+      core,
+      "ws-main",
+      "peer-1",
+      base_codec::json_obj([
+        ("method", base_codec::json_str("sync.manifest")),
+        ("session", base_codec::json_str("s-perf")),
+        ("key", base_codec::json_str("k-perf")),
+        ("id", base_codec::json_str(sid)),
+        ("after", base_codec::json_int(cursor2)),
+      ]),
+      None,
+      true,
+      hooks,
+      880030L,
+    ) {
+      Ok(r) => r
+      Err(e) => panic("w17l handover fallback sync.manifest failed: " + e)
+    }
+    let page = match base_codec::json_get(rep.json, "entries") {
+      Some(base_codec::Json::Arr(a)) => a
+      _ => panic("missing entries")
+    }
+    total2 = total2 + page.length()
+    match base_codec::json_get(rep.json, "next") {
+      Some(base_codec::Json::Num(d, _)) => cursor2 = d.to_int()
+      _ => break
+    }
+  }
+  if total2 != 1200 || sync_json_reads[0] != 1 {
+    panic("expected 1200 entries with exactly 1 disk read after cache eviction, got total=" + total2.to_string() + " reads=" + sync_json_reads[0].to_string())
+  }
+
+  // Complete `sync.commit` (no-op) and verify cache is evicted immediately.
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-perf")),
+      ("key", base_codec::json_str("k-perf")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    880040L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("w17l sync.commit failed: " + e)
+  }
+  if core.remote.get_sync_entries_cache(sync_dir, sid, "actual") is Some(_) {
+    panic("expected actual cache entry to be evicted after sync.commit")
+  }
+  if core.remote.get_sync_entries_cache(sync_dir, sid, "base") is Some(_) {
+    panic("expected base cache entry to be evicted after sync.commit")
+  }
+
+  // Verify bounded LRU eviction on `RemoteManager` (capacity = 8).
+  for i in 0..<10 {
+    core.remote.put_sync_entries_cache("/sync/d_" + i.to_string(), "sid-1", "actual", [])
+  }
+  if core.remote.get_sync_entries_cache("/sync/d_0", "sid-1", "actual") is Some(_)
+  || core.remote.get_sync_entries_cache("/sync/d_1", "sid-1", "actual") is Some(_) {
+    panic("expected oldest 2 entries evicted past LRU cap 8")
+  }
+  if core.remote.get_sync_entries_cache("/sync/d_9", "sid-1", "actual") is None {
+    panic("expected newest entry retained in LRU cache")
+  }
+}
+
+test "w17l hardening: transient read miss not cached, total-entries budget, negative lstat memo, and post-set symlink remove guard" {
+  // 1. `json_to_sorted_entries`: duplicate keys (last wins) + non-array values skipped.
+  let h1 = "1111111111111111111111111111111111111111"
+  let h2 = "2222222222222222222222222222222222222222"
+  let dup_obj = base_codec::json_obj([
+    ("a.txt", base_codec::json_arr([base_codec::json_str(h1), base_codec::json_str("100644")])),
+    ("a.txt", base_codec::json_arr([base_codec::json_str(h2), base_codec::json_str("100755")])),
+    ("bad", base_codec::json_str("not-an-array")),
+    ("b.txt", base_codec::json_arr([base_codec::json_str(h1), base_codec::json_str("100644")])),
+  ])
+  let dup_out = json_to_sorted_entries(dup_obj)
+  if dup_out.length() != 2 {
+    panic("expected 2 valid entries from duplicate+non-array fallback, got " + dup_out.length().to_string())
+  }
+  if !base_codec::json_stringify(dup_out[0]).contains(h2) {
+    panic("expected duplicate key last-wins h2")
+  }
+
+  // 2. Negative `safe_mirror_leaf_path_cached` memoization (`-1` symlink, `-2` non-dir, `0` absent)
+  //    reuses cached negative results on second path with zero extra `lstat` calls.
+  let now_ref = [910000L]
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let symlinks : Map[String, String] = Map::new()
+  let lstat_count = [0]
+  let sym_fs = station_jobs::FsPort::{
+    ..base_fs,
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      lstat_count[0] = lstat_count[0] + 1
+      match symlinks.get(p) {
+        Some(t) => Some(station_jobs::FsStat::{
+          kind: "link",
+          size: t.length().to_int64(),
+          mtime_ms: now_ref[0],
+          mode: 41471,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => (base_fs.lstat)(p)
+      }
+    },
+    readlink: fn(p : String) -> Option[String] {
+      symlinks.get(p)
+    },
+  }
+  let _ = (base_fs.mkdir_p)("/mroot")
+  let _ = (base_fs.write_file_mode)("/mroot/fparent", "x".to_bytes(), 420, false)
+  symlinks.set("/mroot/sparent", "other")
+  let vd : Map[String, Int] = Map::new()
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "sparent/a.txt", vd) {
+    Err(e) if e.contains("symbolic link") => ()
+    _ => panic("expected symlink parent rejection 1")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "fparent/a.txt", vd) {
+    Err(e) if e.contains("not a directory") => ()
+    _ => panic("expected non-dir parent rejection 1")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "absent_dir/a.txt", vd) {
+    Ok(p) if p == "/mroot/absent_dir/a.txt" => ()
+    _ => panic("expected absent parent ok 1")
+  }
+  let before_second = lstat_count[0]
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "sparent/b.txt", vd) {
+    Err(e) if e.contains("symbolic link") => ()
+    _ => panic("expected symlink parent rejection 2")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "fparent/b.txt", vd) {
+    Err(e) if e.contains("not a directory") => ()
+    _ => panic("expected non-dir parent rejection 2")
+  }
+  match safe_mirror_leaf_path_cached(sym_fs, "/mroot", "absent_dir/b.txt", vd) {
+    Ok(p) if p == "/mroot/absent_dir/b.txt" => ()
+    _ => panic("expected absent parent ok 2")
+  }
+  if lstat_count[0] != before_second {
+    panic("expected 0 extra lstat calls on cached -1/-2/0 parent hits, got " + (lstat_count[0] - before_second).to_string())
+  }
+
+  // 3. Transient `actual.json` read failure MUST NOT poison cache, AND post-`set` symlink
+  //    replacement (`set d -> symlink("e")` + `remove d/x`) MUST NOT follow symlink to delete `e/x`!
+  let fail_actual_once = [false]
+  let hooks = default_rig_dispatch_hooks()
+  let mut_symlinks : Map[String, String] = Map::new()
+  let base_fs2 = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let guard_fs = station_jobs::FsPort::{
+    ..base_fs2,
+    read_file: fn(p : String) -> Option[String] {
+      if fail_actual_once[0] && p.ends_with("/actual.json") {
+        fail_actual_once[0] = false
+        return None
+      }
+      (base_fs2.read_file)(p)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match mut_symlinks.get(p) {
+        Some(t) => Some(station_jobs::FsStat::{
+          kind: "link",
+          size: t.length().to_int64(),
+          mtime_ms: now_ref[0],
+          mode: 41471,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => {
+          // Simulate OS symlink resolution if `.../d/x` is accessed after `.../d` became symlink -> `e`!
+          if p.ends_with("/d/x") {
+            let parent = nodepath::dirname("/", p)
+            if mut_symlinks.contains(parent) {
+              let resolved = nodepath::join("/", [nodepath::dirname("/", parent), "e", "x"])
+              return (base_fs2.lstat)(resolved)
+            }
+          }
+          (base_fs2.lstat)(p)
+        }
+      }
+    },
+    remove_file: fn(p : String) -> Bool {
+      if p.ends_with("/d/x") {
+        let parent = nodepath::dirname("/", p)
+        if mut_symlinks.contains(parent) {
+          // If code blindly followed symlink `d -> e`, this would delete `e/x`!
+          let resolved = nodepath::join("/", [nodepath::dirname("/", parent), "e", "x"])
+          return (base_fs2.remove_file)(resolved)
+        }
+      }
+      if mut_symlinks.contains(p) {
+        mut_symlinks.remove(p)
+        return true
+      }
+      (base_fs2.remove_file)(p)
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      match mut_symlinks.get(from) {
+        Some(t) => {
+          mut_symlinks.remove(from)
+          mut_symlinks.set(to, t)
+          true
+        }
+        None => (base_fs2.rename)(from, to)
+      }
+    },
+    readlink: fn(p : String) -> Option[String] {
+      mut_symlinks.get(p)
+    },
+  }
+  let symlink_fn = Some(fn(target : String, link_path : String) -> Bool {
+    mut_symlinks.set(link_path, target)
+    true
+  })
+  let core = w17f1_daemon_test_core(now_ref, guard_fs, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("guard")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-guard")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    910000L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare failed: " + e)
+  }
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-guard", "k-guard") {
+    Some(r) => r
+    None => panic("missing rec")
+  }
+  let mirror_dir = core.remote.task_base_dir(rec)
+  let room_dir = nodepath::join("/", [core.remote.root, "sessions", rec.room_id])
+  let manifest_path = nodepath::join("/", [room_dir, "mirrors", "repo-guard.json"])
+  let sync_dir = core.remote.mirror_sync_dir(rec.room_id, "repo-guard")
+  let ex_bytes = "precious-e-x\n".to_bytes()
+  let ex_hash = w17f1_git_blob_sha1(ex_bytes)
+  let ex_abs = nodepath::join("/", [mirror_dir, "e/x"])
+  let _ = (base_fs2.write_file_mode)(ex_abs, ex_bytes, 420, false)
+  let ex_st = match (base_fs2.lstat)(ex_abs) { Some(s) => s; None => panic("missing e/x") }
+  // Manifest tracks BOTH `d/x` (already gone on disk) and `e/x` (present on disk).
+  let init_files : Map[String, base_codec::Json] = Map::new()
+  init_files.set("d/x", base_codec::json_arr([base_codec::json_str(ex_hash), base_codec::json_str("100644"), base_codec::json_int64(13L), base_codec::json_int64(1L), base_codec::json_int64(0L), base_codec::json_int64(1L)]))
+  init_files.set("e/x", base_codec::json_arr([base_codec::json_str(ex_hash), base_codec::json_str("100644"), base_codec::json_int64(ex_st.size), base_codec::json_int64(ex_st.mtime_ms), base_codec::json_int64(ex_st.ino), base_codec::json_int64(ex_st.mtime_ms)]))
+  let _ = (base_fs2.write_file_mode)(
+    manifest_path,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-guard")),
+      ("name", base_codec::json_str("repo-guard")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(init_files)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_rep = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+    ]),
+    None,
+    true,
+    hooks,
+    910010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.begin failed: " + e)
+  }
+  let sid = json_str_field(b_rep.json, "id")
+  // Evict cache and inject a 1-shot read failure on `actual.json`: MUST return Err (never fake empty list)
+  // AND MUST NOT poison cache so immediate retry returns the real 1 entry (`e/x`)!
+  core.remote.evict_sync_entries_cache(sync_dir)
+  fail_actual_once[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.manifest")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+    ]),
+    None,
+    true,
+    hooks,
+    910011L,
+  ) {
+    Ok(_) => panic("expected Err on transient actual.json read failure, not silent empty list")
+    Err(e) if e.contains("failed to read sync actual manifest") => ()
+    Err(e) => panic("unexpected error on transient actual.json read failure: " + e)
+  }
+  // Immediate retry MUST recover and read the real 1 entry (`e/x`) because failure was NOT cached!
+  let m_ok = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.manifest")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+    ]),
+    None,
+    true,
+    hooks,
+    910012L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.manifest recovery failed: " + e)
+  }
+  match base_codec::json_get(m_ok.json, "entries") {
+    Some(base_codec::Json::Arr(a)) if a.length() == 1 => ()
+    _ => panic("expected transient failure NOT to poison cache; retry must return 1 entry")
+  }
+
+  // Send symlink blob `e` for `d`, then commit `set d -> symlink("e")` + `remove d/x`.
+  let sym_bytes = "e".to_bytes()
+  let sym_hash = w17f1_git_blob_sha1(sym_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(sym_hash),
+          base_codec::json_int(sym_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(sym_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(sym_bytes),
+    true,
+    hooks,
+    910015L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.put symlink failed: " + e)
+  }
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-guard")),
+      ("key", base_codec::json_str("k-guard")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("d"),
+          base_codec::json_str(sym_hash),
+          base_codec::json_str("120000"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([base_codec::json_str("d/x")])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    910020L,
+    symlink_fn=symlink_fn,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sync.commit symlink+remove failed: " + e)
+  }
+  // `e/x` MUST still exist on disk untouched!
+  match (base_fs2.read_file)(ex_abs) {
+    Some(s) if s == "precious-e-x\n" => ()
+    _ => panic("P2-5 regression: remove d/x followed newly-created symlink d -> e and deleted e/x!")
+  }
+  // Manifest MUST drop `d/x` and retain `d` and `e/x`!
+  let final_m = match (base_fs2.read_file)(manifest_path) { Some(s) => s; None => "" }
+  if final_m.contains("\"d/x\"") || !final_m.contains("\"e/x\"") {
+    panic("expected manifest to drop d/x and keep e/x, got: " + final_m)
+  }
+
+  // 4. Total-entries budget (`SYNC_ENTRIES_CACHE_MAX_TOTAL = 200_000`) & prefix eviction:
+  let big_a : Array[base_codec::Json] = []
+  let big_b : Array[base_codec::Json] = []
+  for i in 0..<120000 {
+    big_a.push(base_codec::json_int(i))
+    big_b.push(base_codec::json_int(i))
+  }
+  core.remote.put_sync_entries_cache("/room1/sync/m1", "sid-a", "actual", big_a)
+  if core.remote.get_sync_entries_cache("/room1/sync/m1", "sid-a", "actual") is None {
+    panic("expected 120k entry table to fit within 200k budget")
+  }
+  core.remote.put_sync_entries_cache("/room1/sync/m2", "sid-b", "actual", big_b)
+  if core.remote.get_sync_entries_cache("/room1/sync/m1", "sid-a", "actual") is Some(_) {
+    panic("expected oldest 120k entry table evicted when total exceeds 200k budget")
+  }
+  if core.remote.get_sync_entries_cache("/room1/sync/m2", "sid-b", "actual") is None {
+    panic("expected newer 120k entry table retained within 200k budget")
+  }
+  core.remote.evict_sync_entries_cache_prefix("/room1")
+  if core.remote.get_sync_entries_cache("/room1/sync/m2", "sid-b", "actual") is Some(_) {
+    panic("expected prefix eviction to remove /room1/sync/m2")
+  }
+}
+
+test "w17l R2: EACCES/uncommitted-symlink fail closed on remove, dir->file replacement converges, and case-only rename preserves file on retry and re-begin" {
+  let now_ref = [920000L]
+  let hooks = default_rig_dispatch_hooks()
+
+  // --- Case A: P1-1 EACCES (`lstat_err` returns Err(-3)) MUST fail closed and keep path in manifest ---
+  let base_a = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let eacces_target = [""]
+  let fs_a = station_jobs::FsPort::{
+    ..base_a,
+    lstat_err: Some(fn(p : String) -> Result[station_jobs::FsStat, Int] {
+      if eacces_target[0].length() > 0 && p == eacces_target[0] {
+        return Err(-3)
+      }
+      match (base_a.lstat)(p) {
+        Some(st) => Ok(st)
+        None => Err(-2)
+      }
+    }),
+  }
+  let core_a = w17f1_daemon_test_core(now_ref, fs_a, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_a,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-eacces")),
+      ("key", base_codec::json_str("k-eacces")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("eacces")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-eacces")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    920000L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare eacces failed: " + e)
+  }
+  let rec_a = match core_a.remote.get_scoped("ws-main", "peer-1", "s-eacces", "k-eacces") {
+    Some(r) => r
+    None => panic("missing rec_a")
+  }
+  let mdir_a = core_a.remote.task_base_dir(rec_a)
+  let rdir_a = nodepath::join("/", [core_a.remote.root, "sessions", rec_a.room_id])
+  let mpath_a = nodepath::join("/", [rdir_a, "mirrors", "repo-eacces.json"])
+  let locked_bytes = "secret-locked\n".to_bytes()
+  let locked_h = w17f1_git_blob_sha1(locked_bytes)
+  let locked_abs = nodepath::join("/", [mdir_a, "d/x"])
+  let _ = (base_a.write_file_mode)(locked_abs, locked_bytes, 420, false)
+  let fa_map : Map[String, base_codec::Json] = Map::new()
+  fa_map.set("d/x", base_codec::json_arr([base_codec::json_str(locked_h), base_codec::json_str("100644"), base_codec::json_int64(14L), base_codec::json_int64(1L), base_codec::json_int64(0L), base_codec::json_int64(1L)]))
+  let _ = (base_a.write_file_mode)(
+    mpath_a,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-eacces")),
+      ("name", base_codec::json_str("repo-eacces")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fa_map)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_a = match dispatch_whole_peer_task_rpc(
+    core_a,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-eacces")),
+      ("key", base_codec::json_str("k-eacces")),
+    ]),
+    None,
+    true,
+    hooks,
+    920010L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin eacces failed: " + e)
+  }
+  let sid_a = json_str_field(b_a.json, "id")
+  // Make `d/x` return EACCES (-3) on `lstat_err` during remove phase: commit MUST fail and manifest MUST keep `d/x`!
+  eacces_target[0] = locked_abs
+  match dispatch_whole_peer_task_rpc(
+    core_a,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-eacces")),
+      ("key", base_codec::json_str("k-eacces")),
+      ("id", base_codec::json_str(sid_a)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([base_codec::json_str("d/x")])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920020L,
+  ) {
+    Ok(_) => panic("P1-1: EACCES on remove must fail closed, not return synced:true")
+    Err(e) if e.contains("failed to stat d/x") => ()
+    Err(e) => panic("unexpected error on EACCES remove: " + e)
+  }
+  let m_after_a = match (base_a.read_file)(mpath_a) { Some(s) => s; None => "" }
+  if !m_after_a.contains("\"d/x\"") {
+    panic("P1-1: manifest must retain d/x after EACCES failure")
+  }
+
+  // --- Case B: P1-1 external uncommitted ancestor symlink injected during set phase MUST fail closed ---
+  let base_b = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let inject_ext_sym = [false]
+  let ext_sym_path = [""]
+  let fs_b = station_jobs::FsPort::{
+    ..base_b,
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      if inject_ext_sym[0] && p == ext_sym_path[0] {
+        return Some(station_jobs::FsStat::{
+          kind: "link",
+          size: 3L,
+          mtime_ms: now_ref[0],
+          mode: 41471,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+      }
+      (base_b.lstat)(p)
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      // Simulate an external process swapping `extdir` into a symlink right as the `set` write lands!
+      if to.ends_with("/trigger.txt") {
+        inject_ext_sym[0] = true
+      }
+      (base_b.rename)(from, to)
+    },
+  }
+  let core_b = w17f1_daemon_test_core(now_ref, fs_b, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_b,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-ext")),
+      ("key", base_codec::json_str("k-ext")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("ext")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-ext")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    920100L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare ext failed: " + e)
+  }
+  let rec_b = match core_b.remote.get_scoped("ws-main", "peer-1", "s-ext", "k-ext") {
+    Some(r) => r
+    None => panic("missing rec_b")
+  }
+  let mdir_b = core_b.remote.task_base_dir(rec_b)
+  let rdir_b = nodepath::join("/", [core_b.remote.root, "sessions", rec_b.room_id])
+  let mpath_b = nodepath::join("/", [rdir_b, "mirrors", "repo-ext.json"])
+  ext_sym_path[0] = nodepath::join("/", [mdir_b, "extdir"])
+  let fb_map : Map[String, base_codec::Json] = Map::new()
+  fb_map.set("extdir/old.txt", base_codec::json_arr([base_codec::json_str(locked_h), base_codec::json_str("100644"), base_codec::json_int64(14L), base_codec::json_int64(1L), base_codec::json_int64(0L), base_codec::json_int64(1L)]))
+  let _ = (base_b.write_file_mode)(
+    mpath_b,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-ext")),
+      ("name", base_codec::json_str("repo-ext")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fb_map)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_b = match dispatch_whole_peer_task_rpc(
+    core_b,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-ext")),
+      ("key", base_codec::json_str("k-ext")),
+    ]),
+    None,
+    true,
+    hooks,
+    920110L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin ext failed: " + e)
+  }
+  let sid_b = json_str_field(b_b.json, "id")
+  let trig_bytes = "trig\n".to_bytes()
+  let trig_h = w17f1_git_blob_sha1(trig_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_b,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-ext")),
+      ("key", base_codec::json_str("k-ext")),
+      ("id", base_codec::json_str(sid_b)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(trig_h),
+          base_codec::json_int(trig_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(trig_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(trig_bytes),
+    true,
+    hooks,
+    920115L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("put trig failed: " + e)
+  }
+  match dispatch_whole_peer_task_rpc(
+    core_b,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ext")),
+      ("key", base_codec::json_str("k-ext")),
+      ("id", base_codec::json_str(sid_b)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("trigger.txt"),
+          base_codec::json_str(trig_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([base_codec::json_str("extdir/old.txt")])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920120L,
+  ) {
+    Ok(_) => panic("P1-1: external uncommitted ancestor symlink must fail closed")
+    Err(e) if e.contains("failed to remove extdir/old.txt") => ()
+    Err(e) => panic("unexpected error on external ancestor symlink: " + e)
+  }
+  let m_after_b = match (base_b.read_file)(mpath_b) { Some(s) => s; None => "" }
+  if !m_after_b.contains("\"extdir/old.txt\"") {
+    panic("P1-1: manifest must retain extdir/old.txt after uncommitted symlink error")
+  }
+
+  // --- Case C: P1-2 case-only rename (`git mv Foo foo`) on case-insensitive FS (APFS/Windows) ---
+  // Both `Foo` and `foo` resolve to the same physical inode `(dev=7, ino=42)`.
+  // `sync.commit` MUST keep the file intact on disk, return `removed == 0`, and manifest ONLY `foo`!
+  let base_c = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let ci_files : Map[String, Bytes] = Map::new()
+  let ci_inos : Map[String, Int64] = Map::new()
+  let next_ino = [40L]
+  let ci_root = [""]
+  let ci_norm = fn(p : String) -> String {
+    if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+      ci_root[0] + "/" + jscase::lower(p.slice(ci_root[0].length() + 1, p.length()))
+    } else {
+      p
+    }
+  }
+  let fs_c = station_jobs::FsPort::{
+    ..base_c,
+    write_file_mode: fn(p : String, b : Bytes, m : Int, a : Bool) -> Bool {
+      if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+        let k = ci_norm(p)
+        ci_files.set(k, b)
+        if !ci_inos.contains(k) {
+          next_ino[0] = next_ino[0] + 1L
+          ci_inos.set(k, next_ino[0])
+        }
+        return true
+      }
+      (base_c.write_file_mode)(p, b, m, a)
+    },
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+        let k = ci_norm(p)
+        match ci_files.get(k) {
+          Some(b) => {
+            let ino = match ci_inos.get(k) { Some(v) => v; None => 0L }
+            return Some(station_jobs::FsStat::{
+              kind: "file",
+              size: b.length().to_int64(),
+              mtime_ms: now_ref[0],
+              mode: 420,
+              executable: false,
+              dev: 7L,
+              ino: ino,
+            })
+          }
+          None => ()
+        }
+      }
+      (base_c.lstat)(p)
+    },
+    read_range: fn(p : String, off : Int64, len : Int64) -> Option[Bytes] {
+      if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+        match ci_files.get(ci_norm(p)) {
+          Some(b) => {
+            let start = off.to_int()
+            let end = if start + len.to_int() < b.length() { start + len.to_int() } else { b.length() }
+            return Some(slice_bytes_helper(b, start, end))
+          }
+          None => return None
+        }
+      }
+      (base_c.read_range)(p, off, len)
+    },
+    remove_file: fn(p : String) -> Bool {
+      if ci_root[0].length() > 0 && p.starts_with(ci_root[0] + "/") {
+        let k = ci_norm(p)
+        if ci_files.contains(k) {
+          ci_files.remove(k)
+          ci_inos.remove(k)
+          return true
+        }
+        return false
+      }
+      (base_c.remove_file)(p)
+    },
+  }
+  let core_c = w17f1_daemon_test_core(now_ref, fs_c, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_c,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-ci")),
+      ("key", base_codec::json_str("k-ci")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("ci")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-ci")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    920200L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare ci failed: " + e)
+  }
+  let rec_c = match core_c.remote.get_scoped("ws-main", "peer-1", "s-ci", "k-ci") {
+    Some(r) => r
+    None => panic("missing rec_c")
+  }
+  let mdir_c = core_c.remote.task_base_dir(rec_c)
+  ci_root[0] = mdir_c
+  let rdir_c = nodepath::join("/", [core_c.remote.root, "sessions", rec_c.room_id])
+  let mpath_c = nodepath::join("/", [rdir_c, "mirrors", "repo-ci.json"])
+  let foo_bytes = "same-content-rename\n".to_bytes()
+  let foo_h = w17f1_git_blob_sha1(foo_bytes)
+  let _ = (base_c.mkdir_p)(mdir_c)
+  let _ = (fs_c.write_file_mode)(nodepath::join("/", [mdir_c, "Foo"]), foo_bytes, 420, false)
+  let foo_st = match (fs_c.lstat)(nodepath::join("/", [mdir_c, "Foo"])) { Some(s) => s; None => panic("missing Foo") }
+  let fc_map : Map[String, base_codec::Json] = Map::new()
+  fc_map.set("Foo", base_codec::json_arr([base_codec::json_str(foo_h), base_codec::json_str("100644"), base_codec::json_int64(foo_st.size), base_codec::json_int64(foo_st.mtime_ms), base_codec::json_int64(foo_st.ino), base_codec::json_int64(foo_st.mtime_ms)]))
+  let _ = (base_c.write_file_mode)(
+    mpath_c,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-ci")),
+      ("name", base_codec::json_str("repo-ci")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fc_map)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_c = match dispatch_whole_peer_task_rpc(
+    core_c,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-ci")),
+      ("key", base_codec::json_str("k-ci")),
+    ]),
+    None,
+    true,
+    hooks,
+    920210L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin ci failed: " + e)
+  }
+  let sid_c = json_str_field(b_c.json, "id")
+  let c_rep = match dispatch_whole_peer_task_rpc(
+    core_c,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ci")),
+      ("key", base_codec::json_str("k-ci")),
+      ("id", base_codec::json_str(sid_c)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("foo"),
+          base_codec::json_str(foo_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([base_codec::json_str("Foo")])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920220L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("commit case-only rename failed: " + e)
+  }
+  if json_int_field(c_rep.json, "removed") != 0 {
+    panic("P1-2: case-only rename must report removed=0, got " + json_int_field(c_rep.json, "removed").to_string())
+  }
+  if !ci_files.contains(ci_norm(nodepath::join("/", [mdir_c, "foo"]))) {
+    panic("P1-2 regression: case-only rename git mv Foo foo deleted the only copy of the file!")
+  }
+  let m_after_c = match (base_c.read_file)(mpath_c) { Some(s) => s; None => "" }
+  if m_after_c.contains("\"Foo\"") || !m_after_c.contains("\"foo\"") {
+    panic("P1-2: manifest must contain foo and drop Foo, got: " + m_after_c)
+  }
+
+  // --- Case D: R2 P1 retry & fresh-begin after partial failure on case-only rename (`git mv Bar bar`) ---
+  // First commit has `set bar` + `remove [blocked/x, Bar]`; `blocked/x` returns EACCES -> partial checkpoint
+  // writes BOTH `bar` and `Bar` into manifest & base. After unblocking `blocked/x`:
+  // - D1: same-sid retry MUST keep `bar` intact on disk (`removed == 1` for `blocked/x` only, manifest drops `Bar`).
+  // - D2: fresh `sync.begin` + `remove: ["Baz"]` only (when `baz` is already in base) MUST also keep `baz` intact!
+  let block_x = [true]
+  let blocked_abs = [""]
+  let fs_d = station_jobs::FsPort::{
+    ..fs_c,
+    lstat_err: Some(fn(p : String) -> Result[station_jobs::FsStat, Int] {
+      if block_x[0] && blocked_abs[0].length() > 0 && p == blocked_abs[0] {
+        return Err(-3)
+      }
+      match (fs_c.lstat)(p) {
+        Some(st) => Ok(st)
+        None => Err(-2)
+      }
+    }),
+  }
+  let core_d = w17f1_daemon_test_core(now_ref, fs_d, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("ci-retry")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-ci-retry")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    920300L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare ci-retry failed: " + e)
+  }
+  let rec_d = match core_d.remote.get_scoped("ws-main", "peer-1", "s-ci-retry", "k-ci-retry") {
+    Some(r) => r
+    None => panic("missing rec_d")
+  }
+  let mdir_d = core_d.remote.task_base_dir(rec_d)
+  ci_root[0] = mdir_d
+  let rdir_d = nodepath::join("/", [core_d.remote.root, "sessions", rec_d.room_id])
+  let mpath_d = nodepath::join("/", [rdir_d, "mirrors", "repo-ci-retry.json"])
+  let _ = (base_c.mkdir_p)(nodepath::join("/", [mdir_d, "blocked"]))
+  let bx_abs = nodepath::join("/", [mdir_d, "blocked/x"])
+  blocked_abs[0] = bx_abs
+  let bx_bytes = "blk\n".to_bytes()
+  let bx_h = w17f1_git_blob_sha1(bx_bytes)
+  let _ = (fs_d.write_file_mode)(bx_abs, bx_bytes, 420, false)
+  let bx_st = match (fs_d.lstat)(bx_abs) { Some(s) => s; None => panic("missing blocked/x") }
+  let bar_bytes = "bar-precious\n".to_bytes()
+  let bar_h = w17f1_git_blob_sha1(bar_bytes)
+  let _ = (fs_d.write_file_mode)(nodepath::join("/", [mdir_d, "Bar"]), bar_bytes, 420, false)
+  let bar_st = match (fs_d.lstat)(nodepath::join("/", [mdir_d, "Bar"])) { Some(s) => s; None => panic("missing Bar") }
+  let baz_bytes = "baz-precious\n".to_bytes()
+  let baz_h = w17f1_git_blob_sha1(baz_bytes)
+  let _ = (fs_d.write_file_mode)(nodepath::join("/", [mdir_d, "Baz"]), baz_bytes, 420, false)
+  let baz_st = match (fs_d.lstat)(nodepath::join("/", [mdir_d, "Baz"])) { Some(s) => s; None => panic("missing Baz") }
+  let fd_map : Map[String, base_codec::Json] = Map::new()
+  fd_map.set("blocked/x", base_codec::json_arr([base_codec::json_str(bx_h), base_codec::json_str("100644"), base_codec::json_int64(bx_st.size), base_codec::json_int64(bx_st.mtime_ms), base_codec::json_int64(bx_st.ino), base_codec::json_int64(bx_st.mtime_ms)]))
+  fd_map.set("Bar", base_codec::json_arr([base_codec::json_str(bar_h), base_codec::json_str("100644"), base_codec::json_int64(bar_st.size), base_codec::json_int64(bar_st.mtime_ms), base_codec::json_int64(bar_st.ino), base_codec::json_int64(bar_st.mtime_ms)]))
+  fd_map.set("Baz", base_codec::json_arr([base_codec::json_str(baz_h), base_codec::json_str("100644"), base_codec::json_int64(baz_st.size), base_codec::json_int64(baz_st.mtime_ms), base_codec::json_int64(baz_st.ino), base_codec::json_int64(baz_st.mtime_ms)]))
+  fd_map.set("baz", base_codec::json_arr([base_codec::json_str(baz_h), base_codec::json_str("100644"), base_codec::json_int64(baz_st.size), base_codec::json_int64(baz_st.mtime_ms), base_codec::json_int64(baz_st.ino), base_codec::json_int64(baz_st.mtime_ms)]))
+  // Also seed `rdir/old.txt` (absent on disk) to test Case E: `set rdir (100644)` + `remove rdir/old.txt`!
+  fd_map.set("rdir/old.txt", base_codec::json_arr([base_codec::json_str(bx_h), base_codec::json_str("100644"), base_codec::json_int64(4L), base_codec::json_int64(1L), base_codec::json_int64(0L), base_codec::json_int64(1L)]))
+  let _ = (base_c.write_file_mode)(
+    mpath_d,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-ci-retry")),
+      ("name", base_codec::json_str("repo-ci-retry")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fd_map)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+  let b_d1 = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+    ]),
+    None,
+    true,
+    hooks,
+    920310L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin d1 failed: " + e)
+  }
+  let sid_d1 = json_str_field(b_d1.json, "id")
+  // Step 1: commit fails on `blocked/x` EACCES AFTER `bar` entered `applied_sets` -> partial checkpoint writes BOTH `bar` & `Bar`.
+  match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("id", base_codec::json_str(sid_d1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("bar"),
+          base_codec::json_str(bar_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([
+        base_codec::json_str("blocked/x"),
+        base_codec::json_str("Bar"),
+      ])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920320L,
+  ) {
+    Ok(_) => panic("expected partial failure on blocked/x EACCES")
+    Err(_) => ()
+  }
+  let m_mid = match (base_c.read_file)(mpath_d) { Some(s) => s; None => "" }
+  if !m_mid.contains("\"bar\"") || !m_mid.contains("\"Bar\"") {
+    panic("expected partial checkpoint to contain both bar and Bar, got: " + m_mid)
+  }
+  // Step 2 (D1): unblock `blocked/x` and retry SAME sid -> `bar` MUST NOT be deleted!
+  block_x[0] = false
+  let d1_rep = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("id", base_codec::json_str(sid_d1)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("bar"),
+          base_codec::json_str(bar_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([
+        base_codec::json_str("blocked/x"),
+        base_codec::json_str("Bar"),
+      ])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920330L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("D1 same-sid retry failed: " + e)
+  }
+  if json_int_field(d1_rep.json, "removed") != 1 {
+    panic("D1: expected removed=1 (blocked/x only, not Bar), got " + json_int_field(d1_rep.json, "removed").to_string())
+  }
+  if !ci_files.contains(ci_norm(nodepath::join("/", [mdir_d, "bar"]))) {
+    panic("D1 regression: same-sid retry deleted the only copy of bar!")
+  }
+  let m_d1 = match (base_c.read_file)(mpath_d) { Some(s) => s; None => "" }
+  if m_d1.contains("\"Bar\"") || !m_d1.contains("\"bar\"") {
+    panic("D1: manifest must drop Bar and retain bar")
+  }
+  // Step 3 (D2 + Case E): fresh `sync.begin`, remove `Baz` (while `baz` is already in base, no `set baz`),
+  // AND replace absent dir `rdir` with regular file `rdir` (100644) + `remove rdir/old.txt`!
+  let b_d2 = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+    ]),
+    None,
+    true,
+    hooks,
+    920340L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("begin d2 failed: " + e)
+  }
+  let sid_d2 = json_str_field(b_d2.json, "id")
+  let rdir_bytes = "now-a-regular-file\n".to_bytes()
+  let rdir_h = w17f1_git_blob_sha1(rdir_bytes)
+  let _ = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("id", base_codec::json_str(sid_d2)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(rdir_h),
+          base_codec::json_int(rdir_bytes.length()),
+          base_codec::json_int(0),
+          base_codec::json_int(rdir_bytes.length()),
+        ]),
+      ])),
+    ]),
+    Some(rdir_bytes),
+    true,
+    hooks,
+    920345L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("put rdir file failed: " + e)
+  }
+  let d2_rep = match dispatch_whole_peer_task_rpc(
+    core_d,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-ci-retry")),
+      ("key", base_codec::json_str("k-ci-retry")),
+      ("id", base_codec::json_str(sid_d2)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("rdir"),
+          base_codec::json_str(rdir_h),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([
+        base_codec::json_str("Baz"),
+        base_codec::json_str("rdir/old.txt"),
+      ])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    920350L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("D2 fresh-begin + dir->file replacement failed: " + e)
+  }
+  if json_int_field(d2_rep.json, "removed") != 0 {
+    panic("D2: expected removed=0, got " + json_int_field(d2_rep.json, "removed").to_string())
+  }
+  if !ci_files.contains(ci_norm(nodepath::join("/", [mdir_d, "baz"]))) {
+    panic("D2 regression: fresh sync.begin remove-only deleted the only copy of baz!")
+  }
+  let m_d2 = match (base_c.read_file)(mpath_d) { Some(s) => s; None => "" }
+  if m_d2.contains("\"Baz\"") || !m_d2.contains("\"baz\"") || m_d2.contains("\"rdir/old.txt\"") || !m_d2.contains("\"rdir\"") {
+    panic("D2/E: unexpected final manifest: " + m_d2)
+  }
+}
+
+test "w17m: sync.begin write failures and sync.commit corrupt/missing base.json fail closed without wiping manifest" {
+  let now_ref = [930000L]
+  let hooks = default_rig_dispatch_hooks()
+  let base_fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now_ref[0] })
+  let fail_write_base = [false]
+  let fail_read_base = [false]
+  let corrupt_read_base = [false]
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    write_file_mode: fn(p : String, b : Bytes, m : Int, a : Bool) -> Bool {
+      if fail_write_base[0] && p.ends_with("/base.json") {
+        return false
+      }
+      (base_fs.write_file_mode)(p, b, m, a)
+    },
+    read_file: fn(p : String) -> Option[String] {
+      if p.ends_with("/base.json") {
+        if fail_read_base[0] {
+          return None
+        }
+        if corrupt_read_base[0] {
+          return Some("{not-valid-json")
+        }
+      }
+      (base_fs.read_file)(p)
+    },
+  }
+  let core = w17f1_daemon_test_core(now_ref, fs, w17f1_d_fake_proc_backend())
+  let _ = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.prepare")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+      ("spec", base_codec::json_obj([
+        ("name", base_codec::json_str("bf")),
+        ("command", base_codec::json_str("echo ok")),
+        ("dir", base_codec::json_str("repo-bf")),
+      ])),
+    ]),
+    None,
+    true,
+    hooks,
+    930000L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare bf failed: " + e)
+  }
+  let rec = match core.remote.get_scoped("ws-main", "peer-1", "s-bf", "k-bf") {
+    Some(r) => r
+    None => panic("missing rec")
+  }
+  let mdir = core.remote.task_base_dir(rec)
+  let rdir = nodepath::join("/", [core.remote.root, "sessions", rec.room_id])
+  let mpath = nodepath::join("/", [rdir, "mirrors", "repo-bf.json"])
+  let sdir = core.remote.mirror_sync_dir(rec.room_id, "repo-bf")
+  let keep_b = "keep-me\n".to_bytes()
+  let keep_h = w17f1_git_blob_sha1(keep_b)
+  let keep_abs = nodepath::join("/", [mdir, "keep.txt"])
+  let _ = (base_fs.write_file_mode)(keep_abs, keep_b, 420, false)
+  let keep_st = match (base_fs.lstat)(keep_abs) { Some(s) => s; None => panic("missing keep.txt") }
+  let fm : Map[String, base_codec::Json] = Map::new()
+  fm.set("keep.txt", base_codec::json_arr([base_codec::json_str(keep_h), base_codec::json_str("100644"), base_codec::json_int64(keep_st.size), base_codec::json_int64(keep_st.mtime_ms), base_codec::json_int64(keep_st.ino), base_codec::json_int64(keep_st.mtime_ms)]))
+  let _ = (base_fs.write_file_mode)(
+    mpath,
+    base_codec::json_stringify(base_codec::json_obj([
+      ("dir", base_codec::json_str("repo-bf")),
+      ("name", base_codec::json_str("repo-bf")),
+      ("version", base_codec::json_int(1)),
+      ("files", files_map_to_json_obj(fm)),
+    ])).to_bytes(),
+    384,
+    false,
+  )
+
+  // 1. `sync.begin` write failure on `base.json` MUST return Err and leave no state.json or cache.
+  fail_write_base[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+    ]),
+    None,
+    true,
+    hooks,
+    930010L,
+  ) {
+    Ok(_) => panic("expected sync.begin to fail when base.json write fails")
+    Err(e) if e.contains("failed to write sync base.json") => ()
+    Err(e) => panic("unexpected error on base.json write fail: " + e)
+  }
+  if (base_fs.read_file)(nodepath::join("/", [sdir, "state.json"])) is Some(_) {
+    panic("expected no state.json left behind when sync.begin fails writing base.json")
+  }
+  fail_write_base[0] = false
+
+  // 2. Clean `sync.begin`, then fail/corrupt `base.json` during `sync.commit`:
+  //    MUST fail closed and NEVER wipe `keep.txt` from `manifest_path`!
+  let b_ok = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+    ]),
+    None,
+    true,
+    hooks,
+    930020L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("clean sync.begin failed: " + e)
+  }
+  let sid = json_str_field(b_ok.json, "id")
+  fail_read_base[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    930030L,
+  ) {
+    Ok(_) => panic("expected sync.commit to fail closed when base.json is unreadable")
+    Err(e) if e.contains("failed to read sync base manifest") => ()
+    Err(e) => panic("unexpected error on unreadable base.json: " + e)
+  }
+  fail_read_base[0] = false
+  corrupt_read_base[0] = true
+  match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-bf")),
+      ("key", base_codec::json_str("k-bf")),
+      ("id", base_codec::json_str(sid)),
+      ("set", base_codec::json_arr([])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    true,
+    hooks,
+    930035L,
+  ) {
+    Ok(_) => panic("expected sync.commit to fail closed when base.json is corrupt")
+    Err(e) if e.contains("corrupt sync base manifest") => ()
+    Err(e) => panic("unexpected error on corrupt base.json: " + e)
+  }
+  corrupt_read_base[0] = false
+  let m_final = match (base_fs.read_file)(mpath) { Some(s) => s; None => "" }
+  if !m_final.contains("\"keep.txt\"") {
+    panic("expected manifest to retain keep.txt untouched after base.json errors, got: " + m_final)
+  }
+}

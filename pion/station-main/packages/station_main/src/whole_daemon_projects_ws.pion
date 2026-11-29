@@ -692,6 +692,9 @@ pub fn start_durable_workspace_join(
     max_bytes: 0,
     deadline_ms: now_mono + 20000L,
     idem_claim: None,
+    tok_open: LIVE_OP_TOK_HTTP_OPEN,
+    tok_read: LIVE_OP_TOK_HTTP_READ,
+    inflight_call_id: 0L,
   })
 }
 
@@ -2192,6 +2195,9 @@ pub fn start_durable_project_rename_or_merge(
             max_bytes: 0,
             deadline_ms: op.deadline_ms + 5000L,
             idem_claim: None,
+            tok_open: LIVE_OP_TOK_HTTP_OPEN,
+            tok_read: LIVE_OP_TOK_HTTP_READ,
+            inflight_call_id: 0L,
           })
         }
       }
@@ -2266,6 +2272,9 @@ pub fn start_durable_project_rename_or_merge(
           max_bytes: 0,
           deadline_ms: op.deadline_ms + 5000L,
           idem_claim: None,
+          tok_open: LIVE_OP_TOK_HTTP_OPEN,
+          tok_read: LIVE_OP_TOK_HTTP_READ,
+          inflight_call_id: 0L,
         })
       }
     }
@@ -2369,6 +2378,9 @@ pub fn start_durable_project_rename_or_merge(
     max_bytes: 0,
     deadline_ms: op.deadline_ms + 5000L,
     idem_claim: None,
+    tok_open: LIVE_OP_TOK_HTTP_OPEN,
+    tok_read: LIVE_OP_TOK_HTTP_READ,
+    inflight_call_id: 0L,
   })
 }
 

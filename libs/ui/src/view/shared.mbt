@@ -2275,6 +2275,7 @@ fn Tree::paired(
       }
     }
     g.parent = -1
+    self.reparent_invalidate()
     if !held_go.contains(d.held) {
       held_go.push(d.held)
     }
@@ -2464,6 +2465,7 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
       }
     }
     g.parent = -1
+    self.reparent_invalidate()
     self.handle(at).let_go()
     false
   } else {

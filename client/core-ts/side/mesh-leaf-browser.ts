@@ -82,7 +82,10 @@ test("browser core authenticates target across ingress and forwarder and loses d
     after(()=>station.close());
     void (async()=>{for(;;){const conn=await nodes[i].accept();if(!conn)return;void station.serveConnection(conn).catch(e=>console.log("member ended:",String(e)));}})();
   }
-  const peers=descriptors.map((d,i)=>({...d,address:{id:d.address.id,addrs:i===0?[{Relay:relay}]:[]}}));
+  const staleNode:any=await addon.bind({secretKey:randomBytes(32),alpns:[alpn],relayUrls:[],lookup:false,discovery:false});
+  after(()=>staleNode.close());
+  const staleDescriptor=await staleNode.meshConfigure({scope,transit:true,peers:[],relayUrls:[]});
+  const peers=[...descriptors.map((d,i)=>({...d,address:{id:d.address.id,addrs:i===0?[{Relay:relay}]:[]}})),{...staleDescriptor,address:{id:staleDescriptor.address.id,addrs:[]}}];
   const bundled=await build({stdin:{contents:`
     import {Effect} from "effect";
     import {wrapIroh} from "./src/iroh-bindings.ts";

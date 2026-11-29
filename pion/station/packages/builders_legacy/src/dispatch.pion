@@ -40,6 +40,7 @@ pub fn session_backfill_kinds() -> Array[String] {
     "legacy-decision-session-repair",
     "conversation-backfill",
     "job-ends",
+    "job-ended-time",
   ]
 }
 
@@ -140,6 +141,11 @@ pub fn dispatch_session_backfill(
     }
   } else if kind == "job-ends" {
     match job_ends_step(db) {
+      Ok(done) => Ok(Some(done))
+      Err(e) => Err(e)
+    }
+  } else if kind == "job-ended-time" {
+    match job_ended_time_step(db) {
       Ok(done) => Ok(Some(done))
       Err(e) => Err(e)
     }

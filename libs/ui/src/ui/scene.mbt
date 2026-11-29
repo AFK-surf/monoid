@@ -1315,6 +1315,30 @@ fn Ctx::emit_text(
     cy0,
     cy1,
   )
+  if paint_phase.val == 1 &&
+    n >= paint_ahead_min_batch &&
+    !rec_whole.val &&
+    glyph_look.val is None &&
+    paint_ahead_able() {
+    for c in 0..<n {
+      let base_key = keys[c]
+      if base_key < 0 {
+        continue
+      }
+      let line = tl.line_of[c]
+      let top = oy + line.to_double() * tl.line_h
+      if top > cy1 || top + tl.line_h < cy0 {
+        continue
+      }
+      let dx = if center_in >= 0.0 && line < tl.line_w.length() {
+        dmax((center_in - tl.line_w[line]) / 2.0, 0.0)
+      } else {
+        0.0
+      }
+      paint_ahead_push(glyph_sub(base_key, ox + dx + tl.xs[c] + s.pad, sc, z))
+    }
+    paint_ahead_flush()
+  }
   for c in 0..<n {
     let key = keys[c]
     if key < 0 {
@@ -1674,19 +1698,24 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     }
     None => ()
   }
-  match n.glass {
-    Some(gl) => {
-      let made = material_glass(gl, glass_paint.material)
-      self.paint_glass(n, made, alpha)
-      // (frosted made of liquid: its hairline round it)
-      // (none where it has an edge of its own: one edge round it, not two)
-      if frosted_made(gl, made) && n.border_w <= 0.0 {
-        self.emit_rect(n.x, n.y, n.fw, n.fh, n.radius, 0L, frosted_ring_w, frosted_ring(made), alpha * made.strength)
-        self.notch_last(n)
-        self.corners_last(n)
+  if n.bones == 0L {
+    match n.glass {
+      Some(gl) => {
+        let made = material_glass(gl, glass_paint.material)
+        self.paint_glass(n, made, alpha)
+        // (frosted made of liquid: its hairline round it)
+        // (none where it has an edge of its own: one edge round it, not two)
+        if frosted_made(gl, made) && n.border_w <= 0.0 {
+          self.emit_rect(n.x, n.y, n.fw, n.fh, n.radius, 0L, frosted_ring_w, frosted_ring(made), alpha * made.strength)
+          self.notch_last(n)
+          self.corners_last(n)
+          if made.tail != 0 {
+            self.notch_last_at(0.0, 0.0, if made.tail > 0 { -1.0 } else { -2.0 })
+          }
+        }
       }
+      None => ()
     }
-    None => ()
   }
   if n.shadow > 0.0 && n.glass is None {
     let dy = if n.shadow_y >= 0.0 { n.shadow_y } else { n.shadow * 0.35 }
@@ -1731,7 +1760,19 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     }
   }
   // (in a page's bones, a ground or an edge that says something by its colour in theirs: bones.mbt)
-  let bg = if n.bones != 0L { self.bone_ground(bg, n.bones) } else { bg }
+  let bg = if n.bones != 0L {
+    let b = self.bone_ground(bg, n.bones)
+    if (b & 0xFFL) == 0L {
+      match n.glass {
+        Some(gl) if gl.strength > 0.001 => self.bone_ground(gl.solid, n.bones)
+        _ => b
+      }
+    } else {
+      b
+    }
+  } else {
+    bg
+  }
   let border_c = if n.bones != 0L { self.bone_ground(n.border_c, n.bones) } else { n.border_c }
   if (bg & 0xFFL) != 0L || (n.border_w > 0.0 && !border_over) {
     // (where its border is drawn over what it holds, its ground stops at the border's inside, the border's band left

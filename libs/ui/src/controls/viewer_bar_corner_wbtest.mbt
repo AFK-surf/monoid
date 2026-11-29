@@ -1,12 +1,12 @@
-// The bar across the top of a file opened over a wide window as nodes (viewer_bar_node): both its left back pill (32pt
-// high -> 16pt full capsule) and its right tools pill (36pt high -> 18pt full capsule) keep full capsule corners across
-// macOS (16pt window corners, inset and non-inset), Windows 11 (8pt), and square windows (0pt), standing clear of
-// rounded window corners so `corner_faults` stays clean at rest and under hover.
+// The bar across the top of a file opened over a wide window as nodes (viewer_bar_node): both its circular left back
+// button (36×36 -> 18pt circle, icon-only chevron) and its right tools pill (36pt high -> 18pt full capsule) keep full
+// capsule corners across macOS (16pt window corners, inset and non-inset), Windows 11 (8pt), and square windows (0pt),
+// standing clear of rounded window corners so `corner_faults` stays clean at rest and under hover.
 
 ///|
 /// The bar's corner faults, its way back pointed at, in a window `corner` round; and whether its hover ground is drawn
 /// there then (what is held to the rule: no ground, nothing to hold).
-fn back_pointed_faults(corner : Double) -> (Bool, Array[String]) {
+fn back_pointed_faults(corner : Double) -> (Bool, Array[String]) raise {
   let ink : ViewerInk = {
     ground: 0x222222FFL,
     ink: 0xFFFFFFFFL,
@@ -18,7 +18,8 @@ fn back_pointed_faults(corner : Double) -> (Bool, Array[String]) {
   let t = @ui.Tester::new(fn(_c) {  }, w=1280.0, h=800.0, window_corner=corner, platform=0, corners_held=false)
   @ui.set_view_app(fn(root) { viewer_bar_test_node(root, ink, fn() { false }) })
   t.draw()
-  let (x, y, w, h) = t.rect_of("整理发布清单").unwrap()
+  assert_true(t.rect_of("整理发布清单") is None, msg="viewer_bar_node back button must be icon-only without visible text")
+  let (x, y, w, h) = t.get(Button, label="整理发布清单").rect
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.frame()
   t.frame()
@@ -39,7 +40,7 @@ test "the viewer's bar across the top: its way back pointed at, its hover ground
 }
 
 ///|
-test "viewer_bar_node: left back pill (16pt) and right tools pill (18pt) are full capsules across platforms with zero corner faults" {
+test "viewer_bar_node: circular left back button (36x36, r=18) and right tools pill (36pt, r=18) are full capsules across platforms with zero corner faults" {
   let ink : ViewerInk = {
     ground: 0xF7F7FAFFL,
     ink: 0x111111FFL,
@@ -102,8 +103,10 @@ test "viewer_bar_node: left back pill (16pt) and right tools pill (18pt) are ful
     let title_pill = glass[1]
     let right_pill = glass[2]
     assert_true(
-      (left_pill.3 - 32.0).abs() < 0.01 && (left_pill.4 - 16.0).abs() < 0.01,
-      msg="platform=\{platform} corner=\{corner} inset=\{inset}: back pill must be 32pt full capsule (r=16), got \{Repr(left_pill)}",
+      (left_pill.2 - 36.0).abs() < 0.01 &&
+      (left_pill.3 - 36.0).abs() < 0.01 &&
+      (left_pill.4 - 18.0).abs() < 0.01,
+      msg="platform=\{platform} corner=\{corner} inset=\{inset}: back button must be 36x36 circle (r=18), got \{Repr(left_pill)}",
     )
     assert_true(
       title_pill.3 >= 36.0 && title_pill.3 <= 40.0 && title_pill.4 >= title_pill.3 / 2.0,
@@ -118,6 +121,47 @@ test "viewer_bar_node: left back pill (16pt) and right tools pill (18pt) are ful
     let lit_faults = t.lit_all_faults()
     assert_eq(lit_faults, [], msg="platform=\{platform} corner=\{corner} inset=\{inset} lit:\n" + lit_faults.join("\n"))
   }
+}
+
+///|
+test "viewer_bar_node: circular back button shows tooltip on hover and touch long-press, dismisses when hidden, and rests with no clock reads" {
+  let ink : ViewerInk = {
+    ground: 0xF7F7FAFFL,
+    ink: 0x111111FFL,
+    muted: 0x666666FFL,
+    line: 0xE0E0E4FFL,
+    hover: 0x2427E70FL,
+    chosen: 0x2427E71FL,
+  }
+  let hidden = @signals.signal(false, same=fn(a, b) { a == b })
+  let t = @ui.Tester::new(fn(_c) {  }, w=1280.0, h=800.0, platform=0, window_corner=16.0)
+  @ui.set_view_app(fn(root) { viewer_bar_test_node(root, ink, fn() { hidden.get() }) })
+  t.draw()
+  assert_true(t.find("整理发布清单") is None, msg="no tooltip before hover")
+  let (x, y, w, h) = t.get(Button, label="整理发布清单").rect
+  let (cx, cy) = (x + w / 2.0, y + h / 2.0)
+  t.move_to(cx, cy)
+  t.run_for(tip_delay_ms + tip_in_ms + 20.0)
+  assert_true(t.find("整理发布清单") is Some(_), msg="hover reveals back destination tooltip")
+  // Hiding the bar dismisses the tooltip and leaves the tree idle with no clock reads.
+  @ui.view_tree().unwrap().event(t.time(), fn() { hidden.set(true) })
+  t.run_for(viewer_bar_ms + tip_in_ms + 40.0)
+  assert_true(t.find("整理发布清单") is None, msg="hidden bar dismisses back tooltip")
+  assert_false(@ui.view_tree().unwrap().clock_read(), msg="settled hidden bar reads no clock")
+  // Touch long-press on the circular back button shows the tooltip and releasing dismisses it.
+  let t2 = @ui.Tester::new(fn(_c) {  }, w=1280.0, h=800.0, platform=2)
+  t2.host_says_finger(Some(true))
+  @ui.set_view_app(fn(root) { viewer_bar_test_node(root, ink, fn() { false }) })
+  t2.draw()
+  let (x2, y2, w2, h2) = t2.get(Button, label="整理发布清单").rect
+  let (cx2, cy2) = (x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t2.press_at(cx2, cy2)
+  t2.run_for(@ui.long_press_ms + tip_in_ms + 20.0)
+  assert_true(t2.find("整理发布清单") is Some(_), msg="touch long-press reveals back destination tooltip")
+  t2.release(cx2, cy2)
+  t2.run_for(@headless.tooltip_lifted_ms + tip_in_ms + 40.0)
+  assert_true(t2.find("整理发布清单") is None, msg="lifting finger dismisses back tooltip after linger")
+  assert_false(@ui.view_tree().unwrap().clock_read(), msg="settled touch release reads no clock")
 }
 
 ///|
