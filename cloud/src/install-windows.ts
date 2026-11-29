@@ -225,6 +225,20 @@ $rescueTask = "$task rescue"
 # Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data\\rescue\\bin\\current\\.
 # Seeds the initial binary ONLY when missing (passing --self-check) and idempotently registers its separate scheduled task.
 # Routine daily station updates NEVER overwrite an existing $rescueBin or restart an already-running rescue task.
+# The subsystem of a PE file (2 GUI, 3 console), or 0 when it cannot be read.
+function PeSubsystem([string]$path) {
+  try {
+    $fs = [IO.File]::OpenRead($path)
+    try {
+      $br = New-Object IO.BinaryReader($fs)
+      $fs.Seek(0x3C, 'Begin') | Out-Null
+      $pe = $br.ReadInt32()
+      # PE signature (4) + COFF header (20), then Subsystem at offset 68 of the optional header (PE32 and PE32+).
+      $fs.Seek($pe + 92, 'Begin') | Out-Null
+      return [int]$br.ReadUInt16()
+    } finally { $fs.Dispose() }
+  } catch { return 0 }
+}
 function EnsureRescue {
   if ($env:STILLFAIL_NO_RESCUE) { return }
   $rSrc = $null
@@ -244,6 +258,21 @@ function EnsureRescue {
     } catch {}
   }
   if (-not (Test-Path -LiteralPath $rescueBin)) { return }
+  # The one replacement of an installed rescue: a console-subsystem binary (PE subsystem 3, before rescue was a GUI
+  # program) opens a console window on the desktop at every logon. When this release's is a GUI one (2), its task and
+  # the processes running that exact file stop, the file is replaced, and the task below starts it again.
+  if ($rSrc -and (PeSubsystem $rescueBin) -eq 3 -and (PeSubsystem $rSrc) -eq 2) {
+    try {
+      & $rSrc --self-check | Out-Null
+      if ($LASTEXITCODE -eq 0) {
+        Stop-ScheduledTask -TaskName $rescueTask -ErrorAction SilentlyContinue
+        Get-CimInstance Win32_Process -Filter "Name='stillfail-rescue.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq $rescueBin } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }
+        $part = $rescueBin + '.part'
+        Copy-Item -LiteralPath $rSrc $part -Force
+        Move-Item -LiteralPath $part $rescueBin -Force
+      }
+    } catch {}
+  }
   try {
     $haveRescue = Get-ScheduledTask -TaskName $rescueTask -ErrorAction SilentlyContinue
     if (-not $haveRescue) {

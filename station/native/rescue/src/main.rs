@@ -6,6 +6,9 @@
 //! - `stillfail-rescue --version`
 //! - `stillfail-rescue --self-check`
 
+// A GUI program on Windows: started at logon by a scheduled task it opens no console window (`winlog.rs`).
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod audit;
 mod identity;
 mod lifecycle;
@@ -13,6 +16,7 @@ mod mesh;
 mod ops;
 mod proto;
 mod trust;
+mod winlog;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,6 +80,9 @@ fn main() {
         print_usage();
         std::process::exit(2);
     };
+    if cmd == "run" {
+        winlog::log_to_file_if_detached(&data);
+    }
 
     match cmd {
         "--version" | "-V" => {

@@ -367,8 +367,11 @@ async fn handle_exec(ctx: &OpsContext, args: &Value) -> OpOutcome {
     };
     #[cfg(windows)]
     let mut cmd = {
+        // rescue has no console (a GUI program): without CREATE_NO_WINDOW each command would open a window.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut c = Command::new("cmd.exe");
         c.args(["/C", cmd_str]);
+        c.creation_flags(CREATE_NO_WINDOW);
         c
     };
 
