@@ -724,9 +724,76 @@ pub fn parse_task_files_reply(
   Ok((base_prefix, present, missing))
 }
 
+fn ds_has_invisible_format_utf8(b : Bytes) -> Bool {
+  let n = b.length()
+  let mut i = 0
+  while i + 2 < n {
+    let b0 = b[i].to_int() & 0xFF
+    let b1 = b[i + 1].to_int() & 0xFF
+    let b2 = b[i + 2].to_int() & 0xFF
+    // U+200B..U+200F (ZWSP..RLM) & U+202A..U+202E (bidi overrides)
+    if b0 == 0xE2 && b1 == 0x80 && ((b2 >= 0x8B && b2 <= 0x8F) || (b2 >= 0xAA && b2 <= 0xAE)) {
+      return true
+    }
+    // U+2060..U+206F (WJ, invisible operators, format controls)
+    if b0 == 0xE2 && b1 == 0x81 && b2 >= 0xA0 && b2 <= 0xAF {
+      return true
+    }
+    // U+FEFF (BOM / ZWNBSP)
+    if b0 == 0xEF && b1 == 0xBB && b2 == 0xBF {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn ds_is_forbidden_git_segment(seg : String) -> Bool {
+  let b = seg.to_bytes()
+  if ds_has_invisible_format_utf8(b) {
+    return true
+  }
+  // Strip trailing ASCII '.' (0x2E) and ' ' (0x20) (Windows NTFS normalization).
+  let mut end = b.length()
+  while end > 0 && (b[end - 1] == b'.' || b[end - 1] == b' ') {
+    end = end - 1
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<end {
+    let c = b[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32).to_byte())
+    } else {
+      sb.write_byte(b[i])
+    }
+  }
+  let norm = sb.to_string()
+  if norm == ".git" {
+    return true
+  }
+  // Windows 8.3 short-name aliases for `.git`: `git~1`, `git~2`, ...
+  if norm.starts_with("git~") && norm.length() > 4 {
+    let nb = norm.to_bytes()
+    let mut all_digits = true
+    for i in 4..<nb.length() {
+      let c = nb[i].to_int() & 0xFF
+      if c < 48 || c > 57 {
+        all_digits = false
+        break
+      }
+    }
+    if all_digits {
+      return true
+    }
+  }
+  false
+}
+
 /// Validates a relative path from `sync.changes` (fail-closed):
 /// rejects empty, `..`, `.`, leading `/`, `\`, control chars (`validate_remote_file_path`),
-/// and any `.git` segment (`.git`, `.git/config`, `sub/.git/...`) to prevent scratch repo hijacking.
+/// and any cross-platform `.git` variant (case-insensitive `.GIT`, trailing `.`/` `,
+/// Windows 8.3 `git~<digits>`, and invisible UTF-8 format chars such as `U+200B..U+200F`,
+/// `U+202A..U+202E`, `U+2060..U+206F`, `U+FEFF`).
 pub fn validate_sync_change_path(raw_path : String) -> Result[String, String] {
   let clean = match station_whole::validate_remote_file_path(raw_path) {
     Ok(p) => p
@@ -734,7 +801,7 @@ pub fn validate_sync_change_path(raw_path : String) -> Result[String, String] {
   }
   let segs = clean.split("/")
   for i in 0..<segs.length() {
-    if segs[i] == ".git" {
+    if ds_is_forbidden_git_segment(segs[i]) {
       return Err("invalid sync.changes path: .git segment is forbidden")
     }
   }
@@ -814,21 +881,74 @@ pub fn check_git_ls_files_exit(subcmd : String, rc : Int) -> Result[Unit, String
   Ok(())
 }
 
-/// Extra environment variables applied to every dirsync `git` subprocess (1:1 with `dirsync_source.mbt`).
+/// Extra environment variables applied to every dirsync `git` subprocess (1:1 with `dirsync_source.mbt` + hardened config isolation).
 pub fn dirsync_git_extra_env() -> Map[String, String] {
   let m : Map[String, String] = Map::new()
   m.set("GIT_OPTIONAL_LOCKS", "0")
   m.set("GIT_TERMINAL_PROMPT", "0")
+  m.set("GIT_CONFIG_NOSYSTEM", "1")
   m
 }
 
-/// Canonical `git diff --binary` arguments matching `station/src/jobs/dirsync.ts:104` `patchOf`.
+/// Hardened `git init --bare <meta>` arguments for the physically separated scratch gitdir (`<scratch>/meta`).
+pub fn dirsync_scratch_git_init_args(meta : String) -> Array[String] {
+  [
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=",
+    "init", "-q", "--bare", meta,
+  ]
+}
+
+/// Hardened `git --git-dir=<meta> --work-tree=<tree> add -A` arguments for the separated scratch repo.
+pub fn dirsync_scratch_git_add_args(meta : String, tree : String) -> Array[String] {
+  [
+    "--git-dir=" + meta,
+    "--work-tree=" + tree,
+    "-c", "core.bare=false",
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=",
+    "add", "-A",
+  ]
+}
+
+/// Hardened `git --git-dir=<meta> --work-tree=<tree> diff --binary` arguments for the separated scratch repo.
+pub fn dirsync_scratch_git_diff_args(meta : String, tree : String, prefix : String) -> Array[String] {
+  [
+    "--git-dir=" + meta,
+    "--work-tree=" + tree,
+    "-c", "core.bare=false",
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=",
+    "diff", "--binary",
+    "--no-ext-diff", "--no-textconv",
+    "--src-prefix=a/" + prefix,
+    "--dst-prefix=b/" + prefix,
+  ]
+}
+
+/// Canonical hardened `git diff --binary` arguments matching `station/src/jobs/dirsync.ts:104` `patchOf`.
 pub fn dirsync_git_diff_args(prefix : String) -> Array[String] {
   [
     "-c", "core.autocrlf=false",
     "-c", "core.symlinks=true",
     "-c", "core.filemode=true",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=",
     "diff", "--binary",
+    "--no-ext-diff", "--no-textconv",
     "--src-prefix=a/" + prefix,
     "--dst-prefix=b/" + prefix,
   ]
@@ -2536,7 +2656,8 @@ fn back_pull_publish_patch_bytes(
 
 /// Async `git diff --binary` patch generation (1:1 with `station/src/jobs/dirsync.ts:49-109` `patchOf`):
 /// resolves `before` off the main loop via `fs.scan` + `fs.bytes` (never following symlinks) or
-/// `git cat-file blob <old>`, stages before/after in a scratch git repo, and runs `git diff --binary`.
+/// `git cat-file blob <old>`, stages before/after strictly inside `<scratch>/tree` while keeping
+/// the bare gitdir physically separated in `<scratch>/meta`, and runs hardened `git diff --binary`.
 fn back_pull_stage_before_next(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
@@ -2547,6 +2668,8 @@ fn back_pull_stage_before_next(
   dir_path : String,
   prefix : String,
   scratch : String,
+  meta : String,
+  tree : String,
   idx : Int,
   kept : Array[(SyncChangeItem, Option[Bytes])],
 ) -> Unit {
@@ -2556,11 +2679,8 @@ fn back_pull_stage_before_next(
       back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
       return
     }
-    let add_args : Array[String] = [
-      "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true",
-      "add", "-A",
-    ]
-    ds_spawn_git(table, scratch, add_args, fn(arc : Int, _aout : Bytes) -> Unit {
+    let add_args = dirsync_scratch_git_add_args(meta, tree)
+    ds_spawn_git(table, tree, add_args, fn(arc : Int, _aout : Bytes) -> Unit {
       if arc != 0 {
         let _ = (fs.remove_dir_all)(scratch)
         st.failed.push("changes.patch (git add failed)")
@@ -2573,14 +2693,14 @@ fn back_pull_stage_before_next(
           Some(m) if m.length() > 0 => m
           _ => item.old_mode
         }
-        if !back_pull_stage_scratch_entry(fs, scratch, item.path, after_opt, amode) {
+        if !back_pull_stage_scratch_entry(fs, tree, item.path, after_opt, amode) {
           let _ = (fs.remove_dir_all)(scratch)
           st.failed.push("changes.patch (failed to stage after for " + item.path + ")")
           back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
           return
         }
       }
-      ds_spawn_git(table, scratch, dirsync_git_diff_args(prefix), fn(drc : Int, dout : Bytes) -> Unit {
+      ds_spawn_git(table, tree, dirsync_scratch_git_diff_args(meta, tree, prefix), fn(drc : Int, dout : Bytes) -> Unit {
         let _ = (fs.remove_dir_all)(scratch)
         if drc != 0 {
           st.failed.push("changes.patch (git diff failed)")
@@ -2597,15 +2717,15 @@ fn back_pull_stage_before_next(
     match before_opt {
       None => {
         st.not_in_patch.push(item.path)
-        back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, idx + 1, kept)
+        back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, meta, tree, idx + 1, kept)
       }
       Some(before_bytes) => {
-        if back_pull_stage_scratch_entry(fs, scratch, item.path, Some(before_bytes), item.old_mode) {
+        if back_pull_stage_scratch_entry(fs, tree, item.path, Some(before_bytes), item.old_mode) {
           kept.push((item, after_opt))
         } else {
           st.not_in_patch.push(item.path)
         }
-        back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, idx + 1, kept)
+        back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, meta, tree, idx + 1, kept)
       }
     }
   }
@@ -2723,7 +2843,10 @@ fn back_pull_run_git_patch(
     Err(_) => host_shim::now_ms().to_string()
   }
   let scratch = nodepath::join(fs.sep, [ctx.args.data, "run", "dirsync-tmp", "patch-" + sfx])
-  if !(fs.mkdir_p)(scratch) {
+  let meta = nodepath::join(fs.sep, [scratch, "meta"])
+  let tree = nodepath::join(fs.sep, [scratch, "tree"])
+  if !(fs.mkdir_p)(meta) || !(fs.mkdir_p)(tree) {
+    let _ = (fs.remove_dir_all)(scratch)
     st.failed.push("changes.patch (failed to create scratch dir)")
     back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
     return
@@ -2733,10 +2856,7 @@ fn back_pull_run_git_patch(
       Ok(Some(p)) => p
       _ => ""
     }
-    let init_args : Array[String] = [
-      "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true",
-      "init", "-q",
-    ]
+    let init_args = dirsync_scratch_git_init_args(meta)
     ds_spawn_git(table, scratch, init_args, fn(irc : Int, _iout : Bytes) -> Unit {
       if irc != 0 {
         let _ = (fs.remove_dir_all)(scratch)
@@ -2744,7 +2864,7 @@ fn back_pull_run_git_patch(
         back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
         return
       }
-      back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, 0, [])
+      back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, meta, tree, 0, [])
     })
   })
 }

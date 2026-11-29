@@ -520,12 +520,12 @@ test "wave_b1_r5 real git diff --binary + git apply --check (no trailing newline
   ": > \"$TD/scratch/empty.txt\"; cp \"$TD/scratch/empty.txt\" \"$TD/target/sub/empty.txt\"; " +
   "printf '#!/bin/sh\\necho hi\\n' > \"$TD/scratch/run.sh\"; chmod 644 \"$TD/scratch/run.sh\"; " +
   "cp \"$TD/scratch/run.sh\" \"$TD/target/sub/run.sh\"; chmod 644 \"$TD/target/sub/run.sh\"; " +
-  "GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" -c core.autocrlf=false -c core.symlinks=true -c core.filemode=true init -q; " +
-  "GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" -c core.autocrlf=false -c core.symlinks=true -c core.filemode=true add -A; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" -c core.autocrlf=false -c core.symlinks=true -c core.filemode=true init -q; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" -c core.autocrlf=false -c core.symlinks=true -c core.filemode=true add -A; " +
   "printf 'line1-edited' > \"$TD/scratch/no_nl.txt\"; " +
   "printf 'now-populated' > \"$TD/scratch/empty.txt\"; " +
   "chmod 755 \"$TD/scratch/run.sh\"; " +
-  "GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" " + sb.to_string() + " > \"$TD/changes.patch\"; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/scratch\" " + sb.to_string() + " > \"$TD/changes.patch\"; " +
   "grep -q 'No newline at end of file' \"$TD/changes.patch\"; " +
   "grep -q 'new mode 100755' \"$TD/changes.patch\"; " +
   "git -C \"$TD/target\" init -q; " +
@@ -533,4 +533,109 @@ test "wave_b1_r5 real git diff --binary + git apply --check (no trailing newline
   let rc = system(cmd.as_cstr())
   let _ = cmd.length()
   wb1_assert(rc == 0, "real git diff --binary + git apply --check must succeed (rc=" + rc.to_string() + ")")
+}
+
+fn wb1_join_args(args : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<args.length() {
+    if i > 0 { sb.write_string(" ") }
+    sb.write_string(args[i])
+  }
+  sb.to_string()
+}
+
+test "wave_b1_r6 separated meta/tree scratch gitdir blocks case-insensitive .GIT RCE & filters cross-platform variants" {
+  // 1. Cross-platform `.git` variant filtering (case-insensitive APFS/NTFS, trailing dot/space, 8.3 short names, invisible UTF-8).
+  let bad_variants = [
+    ".GIT/config",
+    ".Git/hooks/pre-commit",
+    "sub/.GiT/HEAD",
+    "GIT~1/config",
+    "git~2/HEAD",
+    "sub/GIT~12/config",
+    ".git./config",
+    ".git /config",
+    ".git. . /config",
+    ".\u{200c}git/config",
+    ".\u{200b}git/hooks/x",
+    "\u{feff}.git/config",
+    ".\u{202e}git/config",
+    ".\u{2060}git/config",
+  ]
+  for i in 0..<bad_variants.length() {
+    let bp = bad_variants[i]
+    match validate_sync_change_path(bp) {
+      Err(_) => ()
+      Ok(_) => panic("validate_sync_change_path MUST reject variant: " + bp)
+    }
+    let reply = base_codec::json_obj([
+      ("key", base_codec::json_str("k1")),
+      ("base", base_codec::json_str("m-1")),
+      (
+        "changes",
+        base_codec::json_arr([
+          base_codec::json_obj([
+            ("path", base_codec::json_str(bp)),
+            ("old", base_codec::json_str("1111111111111111111111111111111111111111")),
+            ("mode", base_codec::json_str("100644")),
+            ("hash", base_codec::json_str("2222222222222222222222222222222222222222")),
+            ("newMode", base_codec::json_str("100644")),
+          ]),
+        ]),
+      ),
+      ("more", base_codec::json_bool(false)),
+    ])
+    match parse_sync_changes_reply(reply) {
+      Err(_) => ()
+      Ok(_) => panic("parse_sync_changes_reply MUST reject variant: " + bp)
+    }
+  }
+  // Legitimate dot-git* filenames remain allowed.
+  let ok_paths = [".gitignore", ".gitmodules", ".github/workflows/ci.yml", "src/git~notnum/a.txt"]
+  for i in 0..<ok_paths.length() {
+    match validate_sync_change_path(ok_paths[i]) {
+      Ok(p) => wb1_assert(p == ok_paths[i], "allowed path preserved: " + ok_paths[i])
+      Err(e) => panic("legitimate path rejected (" + ok_paths[i] + "): " + e)
+    }
+  }
+  // 2. Hardened git env includes GIT_CONFIG_NOSYSTEM=1.
+  let env = dirsync_git_extra_env()
+  wb1_assert(env.get("GIT_CONFIG_NOSYSTEM") == Some("1"), "GIT_CONFIG_NOSYSTEM=1 set")
+  wb1_assert(env.get("GIT_OPTIONAL_LOCKS") == Some("0"), "GIT_OPTIONAL_LOCKS=0 set")
+  wb1_assert(env.get("GIT_TERMINAL_PROMPT") == Some("0"), "GIT_TERMINAL_PROMPT=0 set")
+
+  // 3. Real git separated `<TD>/meta` (bare gitdir) + `<TD>/tree` (work-tree):
+  //    even if an attacker plants `<TD>/tree/.GIT/config` with `[diff] external = touch $TD/pwned`,
+  //    `<TD>/tree/.git` does not exist, `<TD>/meta/config` is untouched, `$TD/pwned` is NEVER created,
+  //    and `git diff --binary` + `git apply --check` still succeed cleanly.
+  let init_s = wb1_join_args(dirsync_scratch_git_init_args("\"$TD/meta\""))
+  let add_s = wb1_join_args(dirsync_scratch_git_add_args("\"$TD/meta\"", "\"$TD/tree\""))
+  let diff_s = wb1_join_args(dirsync_scratch_git_diff_args("\"$TD/meta\"", "\"$TD/tree\"", "sub/"))
+  let cmd =
+  "set -eu; TD=$(mktemp -d); trap 'rm -rf \"$TD\"' EXIT; " +
+  "mkdir -p \"$TD/meta\" \"$TD/tree\" \"$TD/target/sub\"; " +
+  "printf 'line1' > \"$TD/tree/no_nl.txt\"; cp \"$TD/tree/no_nl.txt\" \"$TD/target/sub/no_nl.txt\"; " +
+  ": > \"$TD/tree/empty.txt\"; cp \"$TD/tree/empty.txt\" \"$TD/target/sub/empty.txt\"; " +
+  "printf '#!/bin/sh\\necho hi\\n' > \"$TD/tree/run.sh\"; chmod 644 \"$TD/tree/run.sh\"; " +
+  "cp \"$TD/tree/run.sh\" \"$TD/target/sub/run.sh\"; chmod 644 \"$TD/target/sub/run.sh\"; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD\" " + init_s + "; " +
+  "cp \"$TD/meta/config\" \"$TD/meta_config.orig\"; " +
+  "test ! -e \"$TD/tree/.git\"; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/tree\" " + add_s + "; " +
+  "mkdir -p \"$TD/tree/.GIT\"; " +
+  "printf '[diff]\\n\\texternal = touch %s/pwned\\n' \"$TD\" > \"$TD/tree/.GIT/config\"; " +
+  "printf 'line1-edited' > \"$TD/tree/no_nl.txt\"; " +
+  "printf 'now-populated' > \"$TD/tree/empty.txt\"; " +
+  "chmod 755 \"$TD/tree/run.sh\"; " +
+  "GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 git -C \"$TD/tree\" " + diff_s + " > \"$TD/changes.patch\"; " +
+  "test ! -e \"$TD/tree/.git\"; " +
+  "test ! -e \"$TD/pwned\"; " +
+  "cmp -s \"$TD/meta/config\" \"$TD/meta_config.orig\"; " +
+  "grep -q 'No newline at end of file' \"$TD/changes.patch\"; " +
+  "grep -q 'new mode 100755' \"$TD/changes.patch\"; " +
+  "git -C \"$TD/target\" init -q; " +
+  "git -C \"$TD/target\" apply --check \"$TD/changes.patch\""
+  let rc = system(cmd.as_cstr())
+  let _ = cmd.length()
+  wb1_assert(rc == 0, "separated meta/tree real git diff + RCE defense + git apply --check must succeed (rc=" + rc.to_string() + ")")
 }

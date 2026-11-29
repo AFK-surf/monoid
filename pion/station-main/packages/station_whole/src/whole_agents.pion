@@ -7204,8 +7204,6 @@ pub fn WholeAgents::commit_deferred_thumb_bytes(
   }
 }
 
-/// Fetches only a platform-hosted thumbnail or video cover (`def.thumb_url`) into `<data>/thumbs/deferred-<hash>.<ext>`
-/// without downloading the original file or resolving `deferred_files`.
 /// Downloads a deferred platform attachment via `on_platform_download`, enforces the 50 MiB cap,
 /// and atomically stages it into `dest_path` (shared by `chat_history(fetch=[...])` and unit tests).
 pub fn download_and_stage_deferred_attachment(
@@ -7246,6 +7244,8 @@ pub fn download_and_stage_deferred_attachment(
   }
 }
 
+/// Fetches only a platform-hosted thumbnail or video cover (`def.thumb_url`) into `<data>/thumbs/deferred-<hash>.<ext>`
+/// without downloading the original file or resolving `deferred_files`.
 pub fn WholeAgents::download_deferred_thumb(
   self : WholeAgents,
   whole_store : WholeStore,
