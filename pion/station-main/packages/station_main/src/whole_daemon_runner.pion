@@ -9050,34 +9050,168 @@ pub fn LiveRunnerManager::reassign_session(
     Ok(s) => s
     Err(e) => return Err(station_api::ApiError::new(503, e))
   }
-  match st.db.run("UPDATE sessions SET profile_pinned = 0 WHERE key = ?1", [base_codec::json_str(session_key)]) {
+  let row = match st.get_session(session_key) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  let profile_pinned = match st.db.all(
+    "SELECT profile_pinned FROM sessions WHERE key = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(rows) if rows.length() > 0 => match rows[0].get("profile_pinned") {
+      Some(base_codec::Json::Num(d, _)) => d.to_int() != 0
+      _ => false
+    }
+    _ => false
+  }
+  if profile_pinned {
+    return Err(station_api::ApiError::new(400, "session profile is pinned"))
+  }
+  let rt_kind = match station_drivers::runtime_kind_from_str(row.runtime) {
+    Some(k) => k
+    None => station_drivers::RuntimeKind::Claude
+  }
+  let sess_ws = match row.ws {
+    Some(w) if w.length() > 0 => w
+    _ => core.config.home_workspace
+  }
+  let live_cfg = live_config_raw(core, cfg_raw)
+  let mut next_profile_opt : Option[String] = None
+  match base_codec::json_get(live_cfg, "profiles") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        let pid = match base_codec::json_get(arr[i], "id") {
+          Some(base_codec::Json::Str(s)) => s.trim()
+          _ => ""
+        }
+        if pid.length() == 0 || pid == row.profile {
+          continue
+        }
+        match resolve_authorized_profile(
+          live_cfg,
+          pid,
+          rt_kind,
+          sess_ws,
+          core.config.home_workspace,
+          ctx.data,
+          ctx.sep,
+          model=row.model,
+          now_ms=wall_ms,
+        ) {
+          Ok(_) => {
+            next_profile_opt = Some(pid)
+            break
+          }
+          Err(_) => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let next_profile = match next_profile_opt {
+    Some(p) => p
+    None => return Err(station_api::ApiError::new(400, "no other eligible profile available for reassignment"))
+  }
+  match st.db.run(
+    "UPDATE sessions SET profile = ?1, profile_pinned = 0 WHERE key = ?2",
+    [base_codec::json_str(next_profile), base_codec::json_str(session_key)],
+  ) {
     Ok(_) => ()
     Err(e) => return Err(station_api::ApiError::new(500, e.message))
   }
-  self.retry_session(ctx, core, cfg_raw, session_key, tid, seq, now_ms, wall_ms)
+  let _ = self.evict_session(ctx, core, session_key, now_ms)
+  match self.retry_session(ctx, core, cfg_raw, session_key, tid, seq, now_ms, wall_ms) {
+    Ok(_) => Ok(())
+    Err(e) => {
+      let _ = st.db.run(
+        "UPDATE sessions SET profile = ?1, profile_pinned = ?2 WHERE key = ?3",
+        [
+          base_codec::json_str(row.profile),
+          base_codec::json_int(if profile_pinned { 1 } else { 0 }),
+          base_codec::json_str(session_key),
+        ],
+      )
+      Err(e)
+    }
+  }
 }
 
-/// Cancels a pending retry notice if still queued (`hub.session.cancel-retry`).
+/// Cancels a pending retry notice if still queued and matching `(tid, seq)` (`hub.session.cancel-retry`).
 pub fn LiveRunnerManager::cancel_retry_session(
   self : LiveRunnerManager,
   core : station_whole::WholeCore,
   session_key : String,
-  _tid : Int64,
-  _seq : Int64,
+  tid : Int64,
+  seq : Int64,
 ) -> Result[Unit, station_api::ApiError] {
-  let _ = self
   let st = match core.store.require_open() {
     Ok(s) => s
     Err(e) => return Err(station_api::ApiError::new(503, e))
   }
   match st.get_session(session_key) {
-    Ok(Some(_)) => {
-      let _ = self.reprompt_restarts.remove(session_key)
-      Ok(())
-    }
-    Ok(None) => Err(station_api::ApiError::new(404, "unknown session " + session_key))
-    Err(e) => Err(station_api::ApiError::new(500, e.message))
+    Ok(Some(_)) => ()
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
   }
+  let runner_busy = match self.sessions.get(session_key) {
+    Some(s) => s.current_turn_id is Some(_) || s.pending_end_turn is Some(_)
+    None => false
+  }
+  let actor_busy = match core.agents.hub.actors.get(session_key) {
+    Some(a) => a.is_busy()
+    None => false
+  }
+  if runner_busy || actor_busy {
+    return Ok(())
+  }
+  // Match `actor_run.mbt` `cancelRetry`: only cancel when the latest turn matches `(tid, seq)`.
+  let matched = match st.db.all(
+    "SELECT about_thread, about_n FROM turns WHERE session = ?1 ORDER BY id DESC LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(rows) if rows.length() > 0 => {
+      let row_m = rows[0]
+      let at_ok = match row_m.get("about_thread") {
+        Some(base_codec::Json::Num(d, _)) => d.to_int64() == tid
+        _ => false
+      }
+      let an_ok = match row_m.get("about_n") {
+        Some(base_codec::Json::Num(d, _)) => d.to_int64() == seq
+        _ => false
+      }
+      at_ok && an_ok
+    }
+    _ => false
+  }
+  if !matched {
+    return Ok(())
+  }
+  let _ = self.reprompt_restarts.remove(session_key)
+  let _ = self.interrupted_by_restart.remove(session_key)
+  if self.pending_prompts.length() > 0 {
+    let kept : Array[CarriedHandoverPrompt] = []
+    for i in 0..<self.pending_prompts.length() {
+      if self.pending_prompts[i].session_key != session_key {
+        kept.push(self.pending_prompts[i])
+      }
+    }
+    if kept.length() != self.pending_prompts.length() {
+      self.pending_prompts.clear()
+      for i in 0..<kept.length() {
+        self.pending_prompts.push(kept[i])
+      }
+    }
+  }
+  match core.agents.hub.actors.get(session_key) {
+    Some(actor) => {
+      if !actor.is_busy() {
+        actor.clear_started_prompts()
+      }
+    }
+    None => ()
+  }
+  Ok(())
 }
 
 /// Clears a session's runtime context between turns (`hub.session.clear`).
@@ -9220,84 +9354,12 @@ pub fn LiveRunnerManager::dismiss_interrupted_sessions(
           continue
         }
       }
-      _ => ()
+      Ok(None) | Err(_) => continue
     }
     let _ = self.interrupted_by_restart.remove(key)
     dismissed = dismissed + 1
   }
   Ok(dismissed)
-}
-
-/// Regenerates a thread's title from its recent conversation messages (`hub.thread.regenerate-title`).
-pub fn regenerate_thread_title_local(
-  core : station_whole::WholeCore,
-  tid : Int64,
-  lang : station_api::Lang,
-  wall_ms : Int64,
-) -> Result[base_codec::Json, station_api::ApiError] {
-  let ops_lang = match lang {
-    station_api::Lang::Zh => station_ops::Lang::Zh
-    station_api::Lang::En => station_ops::Lang::En
-  }
-  let st = match core.store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(station_api::ApiError::new(503, e))
-  }
-  let rows = match st.db.all(
-    "SELECT text FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind IN ('person', 'agent') AND text IS NOT NULL AND TRIM(text) != '' ORDER BY n ASC LIMIT 1",
-    [sql_db::int64_to_json(tid)],
-  ) {
-    Ok(r) => r
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
-  }
-  if rows.length() == 0 {
-    return Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.title.empty")))
-  }
-  let raw_text = match rows[0].get("text") {
-    Some(base_codec::Json::Str(s)) => s.trim()
-    _ => ""
-  }
-  if raw_text.length() == 0 {
-    return Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.title.empty")))
-  }
-  // Extract first non-empty line, trimmed and capped to 60 UTF-8 bytes without splitting mid-codepoint.
-  let mut line = raw_text
-  let nl = line.index_of("\n")
-  if nl >= 0 {
-    line = line.slice(0, nl).trim()
-  }
-  let cr = line.index_of("\r")
-  if cr >= 0 {
-    line = line.slice(0, cr).trim()
-  }
-  let title = if line.length() > 60 {
-    let b = line.to_bytes()
-    let mut cut = 60
-    while cut > 0 && ((b[cut].to_int() & 0xC0) == 0x80) {
-      cut = cut - 1
-    }
-    line.slice(0, cut).trim()
-  } else {
-    line
-  }
-  if title.length() == 0 {
-    return Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.title.empty")))
-  }
-  match st.db.run(
-    "UPDATE threads SET auto_title = ?1, auto_title_changes = auto_title_changes + 1 WHERE id = ?2",
-    [base_codec::json_str(title), sql_db::int64_to_json(tid)],
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
-  }
-  let _ = core.api.events.emit(
-    "thread",
-    base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
-    station_api::EventTarget::{ ..station_api::EventTarget::everyone(), sees_thread: Some(tid.to_int()) },
-    wall_ms,
-    None,
-  )
-  Ok(base_codec::json_obj([("id", base_codec::json_int64(tid)), ("title", base_codec::json_str(title))]))
 }
 
 /// Starts manual context compaction (`hub.session.compact`) using the first-class

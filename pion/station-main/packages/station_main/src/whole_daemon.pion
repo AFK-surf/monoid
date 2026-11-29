@@ -13352,12 +13352,12 @@ test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handov
   test_wd_assert(whole_http_body_limit("/lock/device-keys") == 8192L, "direct /lock/device-keys must cap at 8192")
   test_wd_assert(whole_http_body_limit("/admin/api/lock/device-keys") == 8192L, "admin /lock/device-keys must cap at 8192")
 
-  // GET /lock/person advertises full capabilities including "device-keys" and "logs"
+  // GET /lock/person advertises ONLY "device-keys" (never unimplemented logs/builds/carried/bind/rootout)
   let (r_p0, _) = handle_whole_lock_person(cloud, dk, "GET", Bytes::new(0), alice_v, false, now_secs=now)
   let p0_body = r_p0.body.to_string()
   test_wd_assert(
-    r_p0.status == 200 && p0_body.contains("\"device-keys\"") && p0_body.contains("\"logs\""),
-    "GET /lock/person must advertise device-keys and logs",
+    r_p0.status == 200 && p0_body.contains("\"serves\":[\"device-keys\"]") && !p0_body.contains("\"logs\""),
+    "GET /lock/person must advertise only device-keys",
   )
 
   // POST /lock/person no longer returns 501 for keep:true or bodies; empty chain returns 409

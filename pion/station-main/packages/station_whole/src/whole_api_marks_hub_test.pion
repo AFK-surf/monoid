@@ -241,3 +241,71 @@ test "p0-g2: hub.session.* and hub.thread.* ops dispatch, hooks, validation, and
     Ok(_) => panic("invalid reassign must fail")
   }
 }
+
+test "p0-g2: R2 adversarial checks — read-only handover 503 on marks.*, 64-bit tid overflow 404, unhooked regenerate-title 501" {
+  let seen = station_api::SeenStore::{
+    session_exists: fn(k : String) -> Bool { k == "s-main" },
+    session_ws: fn(k : String) -> Option[Option[String]] {
+      if k == "s-main" { Some(Some("ws-main")) } else { None }
+    },
+    thread_exists: fn(tid : Int) -> Bool { tid == 10 },
+    thread_sessions: fn(tid : Int) -> Array[String] {
+      if tid == 10 { ["s-main"] } else { [] }
+    },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
+  }
+  let (_, _, api, _, _, hooks) = make_mem_whole_api_fixture(seen_store_override=Some(seen))
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+
+  // 1. Read-only handover mode -> 503 on ALL marks.* write ops
+  hooks.read_only_handover_cell[0] = true
+  let ro_cases : Array[(String, String, String, Array[String], base_codec::Json)] = [
+    ("marks.session.title", "PUT", "/sessions/s-main/title", ["s-main"], base_codec::json_obj([("title", base_codec::json_str("t"))])),
+    ("marks.session.widgetState", "PUT", "/sessions/s-main/widget-state", ["s-main"], base_codec::json_obj([("path", base_codec::json_str("/a")), ("state", base_codec::json_obj([]))])),
+    ("marks.session.pin.PUT", "PUT", "/sessions/s-main/pin", ["s-main"], base_codec::json_obj([])),
+    ("marks.session.pin.DELETE", "DELETE", "/sessions/s-main/pin", ["s-main"], base_codec::json_obj([])),
+    ("marks.thread.title", "PUT", "/threads/10/title", ["10"], base_codec::json_obj([("title", base_codec::json_str("t"))])),
+    ("marks.thread.read", "PUT", "/threads/10/read", ["10"], base_codec::json_obj([("n", base_codec::json_int(1))])),
+    ("marks.thread.hidden", "PUT", "/threads/10/hidden", ["10"], base_codec::json_obj([("hidden", base_codec::json_bool(true))])),
+    ("marks.thread.muted", "PUT", "/threads/10/muted", ["10"], base_codec::json_obj([("muted", base_codec::json_bool(true))])),
+    ("marks.thread.keep", "PUT", "/threads/10/keep", ["10"], base_codec::json_obj([])),
+    ("marks.thread.keep.delete", "DELETE", "/threads/10/keep", ["10"], base_codec::json_obj([])),
+    ("marks.thread.dismissed", "PUT", "/threads/10/dismissed", ["10"], base_codec::json_obj([("n", base_codec::json_int(1))])),
+  ]
+  for i in 0..<ro_cases.length() {
+    let (op, method, path, params, body) = ro_cases[i]
+    match (api.admin.host.call)(op, make_test_api_req_as(method, path, owner), params, body) {
+      Err(e) => marks_test_assert(e.status == 503, op + " must return 503 during read-only handover, got " + e.status.to_string())
+      Ok(_) => panic(op + " must fail during read-only handover")
+    }
+  }
+
+  // 2. 64-bit tid overflow ("4294967306" = 2^32 + 10, which truncates to 10 in 32-bit Int) -> 404 everywhere
+  hooks.read_only_handover_cell[0] = false
+  let overflow_tid = "4294967306"
+  let overflow_cases : Array[(String, String, String, base_codec::Json)] = [
+    ("marks.thread.read", "PUT", "/threads/" + overflow_tid + "/read", base_codec::json_obj([("n", base_codec::json_int(1))])),
+    ("marks.thread.hidden", "PUT", "/threads/" + overflow_tid + "/hidden", base_codec::json_obj([("hidden", base_codec::json_bool(true))])),
+    ("marks.thread.muted", "PUT", "/threads/" + overflow_tid + "/muted", base_codec::json_obj([("muted", base_codec::json_bool(true))])),
+    ("marks.thread.keep", "PUT", "/threads/" + overflow_tid + "/keep", base_codec::json_obj([])),
+    ("marks.thread.dismissed", "PUT", "/threads/" + overflow_tid + "/dismissed", base_codec::json_obj([("n", base_codec::json_int(1))])),
+    ("hub.thread.sessions", "POST", "/threads/" + overflow_tid + "/sessions", base_codec::json_obj([("session", base_codec::json_str("s-main"))])),
+    ("hub.thread.archive.POST", "POST", "/threads/" + overflow_tid + "/archive", base_codec::json_obj([])),
+    ("hub.thread.regenerate-title", "POST", "/threads/" + overflow_tid + "/regenerate-title", base_codec::json_obj([])),
+  ]
+  for i in 0..<overflow_cases.length() {
+    let (op, method, path, body) = overflow_cases[i]
+    match (api.admin.host.call)(op, make_test_api_req_as(method, path, owner), [overflow_tid], body) {
+      Err(e) => marks_test_assert(e.status == 404, op + " must reject 64-bit tid overflow with 404, got " + e.status.to_string())
+      Ok(_) => panic(op + " must reject 64-bit tid overflow")
+    }
+  }
+
+  // 3. P1-5: Unhooked hub.thread.regenerate-title returns honest 501 (never fake first-line truncation)
+  hooks.on_thread_regenerate_title = None
+  match (api.admin.host.call)("hub.thread.regenerate-title", make_test_api_req_as("POST", "/threads/10/regenerate-title", owner), ["10"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 501, "unhooked regenerate-title must return 501, got " + e.status.to_string())
+    Ok(_) => panic("unhooked regenerate-title must return 501")
+  }
+}

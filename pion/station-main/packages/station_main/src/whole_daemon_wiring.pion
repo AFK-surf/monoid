@@ -804,9 +804,8 @@ pub fn wire_whole_core_runtime_hooks(
       core.api.hooks.on_sessions_dismiss_interrupted = Some(fn(viewer : station_api::Viewer, keys : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
         lr.dismiss_interrupted_sessions(core, viewer, keys)
       })
-      core.api.hooks.on_thread_regenerate_title = Some(fn(tid : Int64, _viewer : station_api::Viewer, lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
-        regenerate_thread_title_local(core, tid, lang, host_shim::wall_ms())
-      })
+      // P1-5: Honest 501 until a real text-only model call is wired for title regeneration.
+      core.api.hooks.on_thread_regenerate_title = None
     }
     None => {
       core.api.hooks.on_session_retry = None

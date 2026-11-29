@@ -195,6 +195,15 @@ pub struct WholeApiRuntimePort {
   pub accounts_store : AccountsStorePort
 }
 
+/// Parses a thread ID string ensuring it fits safely in a positive 32-bit `Int` (`1..=2147483647`),
+/// preventing 64-bit truncation (`tid.to_int()`) from aliasing another thread in `thread_seen`.
+fn parse_safe_tid(raw : String) -> Option[(Int64, Int)] {
+  match base_codec::parse_int64_str(raw) {
+    Some(n) if n > 0L && n <= 2147483647L => Some((n, n.to_int()))
+    _ => None
+  }
+}
+
 pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
   let stars_mem : Map[String, base_codec::Json] = Map::new()
   let progress_mem : Map[String, base_codec::Json] = Map::new()
@@ -2305,11 +2314,11 @@ pub fn dispatch_extra_call_op(
     }
   }
   if (op == "hub.thread.archive.POST" || op == "hub.thread.archive.DELETE") && params.length() >= 1 {
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     let archiving = op == "hub.thread.archive.POST"
@@ -2540,11 +2549,11 @@ pub fn dispatch_extra_call_op(
     if req.viewer.is_read_only() {
       return Some(Err(station_api::ApiError::new(403, "read-only members cannot add sessions to threads")))
     }
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     let key = match json_field_str(body, "session") {
@@ -2560,7 +2569,7 @@ pub fn dispatch_extra_call_op(
         let _ = events.emit(
           "thread",
           base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
-          station_api::EventTarget::{ ..station_api::EventTarget::everyone(), sees_thread: Some(tid.to_int()) },
+          station_api::EventTarget::{ ..station_api::EventTarget::everyone(), sees_thread: Some(tid_i) },
           now_ms,
           None,
         )
@@ -2580,11 +2589,11 @@ pub fn dispatch_extra_call_op(
     if req.viewer.is_read_only() {
       return Some(Err(station_api::ApiError::new(403, "read-only members cannot regenerate titles")))
     }
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     match (port.thread_surface)(tid) {
@@ -2599,6 +2608,9 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "marks.session.title" && params.length() >= 1 {
+    if hooks.read_only_handover_cell[0] {
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
+    }
     let key = params[0]
     if !station_api::session_seen(seen_store, req.viewer, key) {
       return Some(Err(station_api::ApiError::new(404, "unknown session " + key)))
@@ -2613,6 +2625,9 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "marks.session.widgetState" && params.length() >= 1 {
+    if hooks.read_only_handover_cell[0] {
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
+    }
     let key = params[0]
     if !station_api::session_seen(seen_store, req.viewer, key) {
       return Some(Err(station_api::ApiError::new(404, "unknown session " + key)))
@@ -2625,11 +2640,14 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "marks.thread.title" && params.length() >= 1 {
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    if hooks.read_only_handover_cell[0] {
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
+    }
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     let title = match json_field_str(body, "title") { Some(s) => s, None => "" }
@@ -2637,6 +2655,9 @@ pub fn dispatch_extra_call_op(
     return Some(Ok(base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("title", base_codec::json_str(title))])))
   }
   if (op == "marks.session.pin.PUT" || op == "marks.session.pin.DELETE") && params.length() >= 1 {
+    if hooks.read_only_handover_cell[0] {
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
+    }
     let key = params[0]
     if !station_api::session_seen(seen_store, req.viewer, key) {
       return Some(Err(station_api::ApiError::new(404, "unknown session " + key)))
@@ -2664,11 +2685,14 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "marks.thread.read" && params.length() >= 1 {
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    if hooks.read_only_handover_cell[0] {
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
+    }
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     let n = match base_codec::json_get(body, "n") {
@@ -2690,7 +2714,7 @@ pub fn dispatch_extra_call_op(
           station_api::EventTarget::{
             ..station_api::EventTarget::everyone(),
             email: Some(req.viewer.email),
-            sees_thread: Some(tid.to_int()),
+            sees_thread: Some(tid_i),
           },
           now_ms,
           None,
@@ -2705,11 +2729,14 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "marks.thread.hidden" && params.length() >= 1 {
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    if hooks.read_only_handover_cell[0] {
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
+    }
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     let hidden = match base_codec::json_get(body, "hidden") {
@@ -2724,7 +2751,7 @@ pub fn dispatch_extra_call_op(
           station_api::EventTarget::{
             ..station_api::EventTarget::everyone(),
             email: Some(req.viewer.email),
-            sees_thread: Some(tid.to_int()),
+            sees_thread: Some(tid_i),
           },
           now_ms,
           None,
@@ -2735,11 +2762,14 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "marks.thread.muted" && params.length() >= 1 {
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    if hooks.read_only_handover_cell[0] {
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
+    }
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     let muted = match base_codec::json_get(body, "muted") {
@@ -2754,7 +2784,7 @@ pub fn dispatch_extra_call_op(
           station_api::EventTarget::{
             ..station_api::EventTarget::everyone(),
             email: Some(req.viewer.email),
-            sees_thread: Some(tid.to_int()),
+            sees_thread: Some(tid_i),
           },
           now_ms,
           None,
@@ -2765,11 +2795,14 @@ pub fn dispatch_extra_call_op(
     }
   }
   if (op == "marks.thread.keep" || op == "marks.thread.keep.delete") && params.length() >= 1 {
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    if hooks.read_only_handover_cell[0] {
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
+    }
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     let kept = op == "marks.thread.keep"
@@ -2781,7 +2814,7 @@ pub fn dispatch_extra_call_op(
           station_api::EventTarget::{
             ..station_api::EventTarget::everyone(),
             email: Some(req.viewer.email),
-            sees_thread: Some(tid.to_int()),
+            sees_thread: Some(tid_i),
           },
           now_ms,
           None,
@@ -2792,11 +2825,14 @@ pub fn dispatch_extra_call_op(
     }
   }
   if op == "marks.thread.dismissed" && params.length() >= 1 {
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    if hooks.read_only_handover_cell[0] {
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
+    }
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     let entry_n = match base_codec::json_get(body, "n") {
@@ -2820,7 +2856,7 @@ pub fn dispatch_extra_call_op(
           station_api::EventTarget::{
             ..station_api::EventTarget::everyone(),
             email: Some(req.viewer.email),
-            sees_thread: Some(tid.to_int()),
+            sees_thread: Some(tid_i),
           },
           now_ms,
           None,
@@ -2832,13 +2868,13 @@ pub fn dispatch_extra_call_op(
   }
   if op == "marks.thread.closed-card" && params.length() >= 1 {
     if hooks.read_only_handover_cell[0] {
-      return Some(Err(station_api::ApiError::new(403, "station is in read-only handover mode")))
+      return Some(Err(station_api::ApiError::new(503, "station is in read-only handover mode")))
     }
-    let tid = match base_codec::parse_int64_str(params[0]) {
-      Some(n) => n
+    let (tid, tid_i) = match parse_safe_tid(params[0]) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + params[0])))
     }
     let entry_n = match base_codec::json_get(body, "n") {

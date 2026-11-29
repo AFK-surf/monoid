@@ -1,15 +1,23 @@
 // Unit tests for P0-G1 device-side HTTP routes in `whole_daemon_lock_http.pion`:
-// - `GET/POST /lock`, `POST /lock/entries` (incl. `?after=`, `serves` advertising `"device-keys"`, owner pin & non-owner 403)
-// - `GET/POST /lock/person` (with `keep: true` and `bodies`, no longer 501)
-// - `GET/POST /lock/bodies`, `GET/POST /lock/logs`, `GET /lock/heads`, `POST/GET /lock/given`, `GET /lock/devices`
-// - `GET/PUT/POST /ways` (relays list, way toggle, read-only 403, last-relay 409, persist rollback)
-// - `GET /station-marks`, `PUT/POST/DELETE /station-mark` (manager-only 403, validation 400, persist rollback)
+// - `GET/POST /lock`, `POST /lock/entries` (incl. `?after=`, narrowed `serves` advertising `"device-keys"`
+//   without unimplemented `told`/`logs`/`builds`/`carried`/`bind`/`rootout`/`devices`, real Ed25519
+//   unpinned `pinBrought` moved-chain validation with zero-write 403 on every attack vector)
+// - `GET/POST /lock/person` (real Ed25519 signed personal chain, `keep: true` fork choice vs `keep: false`
+//   `#onHead` prefix/breakpoint semantics, invalid sig 409, `device_keys` copy-on-write rollback,
+//   `person` SSE `{genesis, length}` meta)
+// - `GET/POST /lock/bodies`, `GET /lock/logs` (`POST /lock/logs` -> 404), `GET /lock/heads`,
+//   `POST /lock/given` (`GET` -> 405), `GET /lock/devices`
+// - `GET/POST /ways` (`PUT` -> 405, read-only 403, persist rollback)
+// - `GET /station-marks`, `PUT /station-mark` (`POST`/`DELETE` -> 405, manager-only 403, persist rollback)
 
 import "base_codec"
+import "crypto"
 import "form"
+import "lock"
 import "station_api"
 import "station_cloud"
 import "station_mesh"
+import "station_rules_bridge"
 import "station_vault"
 
 fn lock_http_test_assert(cond : Bool, msg : String) -> Unit {
@@ -32,7 +40,88 @@ fn lock_http_test_viewer(ws : String, sub : String, email : String, role : Strin
   }
 }
 
-test "p0-g1: GET /lock advertises device-keys and handles ?after=, POST /lock rejects non-owner and read-only handover" {
+fn lock_http_test_sign_ep_proof(dev_key : station_cloud::StationKey, ws : String, ep_hex : String) -> String {
+  match crypto::ed25519_sign(dev_key.seed, station_rules_bridge::endpoint_bytes(ws, ep_hex)) {
+    Ok(sig) => base_codec::hex_encode(sig)
+    Err(_) => panic("ed25519_sign ep_proof failed")
+  }
+}
+
+fn lock_http_test_sign_moved_chain(
+  owner_key : station_cloud::StationKey,
+  ws : String,
+  owner_sub : String,
+  station_pub : String,
+  person_root : String,
+) -> Array[form::Json] {
+  let owner_id = "ed25519:" + owner_key.id
+  let gen = ps_sign_lock_entry(owner_key, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000000.0)),
+    ("kind", form::Json::Str("genesis")),
+    (
+      "body",
+      form::Json::Obj([
+        ("owner", form::Json::Str(owner_sub)),
+        ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+        ("rp_id", form::Json::Str("app.still.fail")),
+        ("cloud_keys", form::Json::Obj([])),
+        (
+          "members",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("sub", form::Json::Str(owner_sub)),
+              ("email", form::Json::Str("owner@m.test")),
+              ("role", form::Json::Str("owner")),
+            ]),
+          ]),
+        ),
+        (
+          "devices",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("id", form::Json::Str(owner_key.id)),
+              ("sub", form::Json::Str(owner_sub)),
+              ("kind", form::Json::Str("app")),
+              ("label", form::Json::Str("Owner Mac")),
+              ("sign_key", form::Json::Str(owner_id)),
+            ]),
+          ]),
+        ),
+        ("passkeys", form::Json::Arr([])),
+        (
+          "stations",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("key", form::Json::Str(station_pub)),
+              ("name", form::Json::Str("Station M")),
+            ]),
+          ]),
+        ),
+        ("gateways", form::Json::Arr([])),
+      ]),
+    ),
+  ])
+  let gen_h = match station_rules_bridge::entry_hash(gen) {
+    Ok(h) => h
+    Err(e) => panic(lock::error_msg(e))
+  }
+  let moved = ps_sign_lock_entry(owner_key, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(gen_h)),
+    ("at", form::Json::Num(1700000001.0)),
+    ("kind", form::Json::Str("moved")),
+    ("body", form::Json::Obj([("root", form::Json::Str(person_root))])),
+  ])
+  [gen, moved]
+}
+
+test "p0-g1: GET /lock narrowed serves (no unimplemented flags) and POST /lock basic validation" {
   let mem = station_cloud::MemCloudFs::new()
   let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
   let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
@@ -42,11 +131,22 @@ test "p0-g1: GET /lock advertises device-keys and handles ?after=, POST /lock re
   let member = lock_http_test_viewer("ws-a", "sub-mem", "mem@a.test", "member")
   let now = 1700000000.0
 
-  // GET /lock must return 200 with "device-keys" in serves and head=null when unpinned
+  // GET /lock advertises ONLY truly implemented capabilities; MUST NOT advertise told/logs/builds/carried/bind/rootout/devices
   let (r_get, _) = handle_whole_lock_root(cloud, dk, "GET", "after=-1", Bytes::new(0), member, now, false)
   let body_s = r_get.body.to_string()
   lock_http_test_assert(r_get.status == 200, "GET /lock must return 200")
-  lock_http_test_assert(body_s.contains("\"device-keys\""), "GET /lock serves must advertise device-keys, got: " + body_s)
+  lock_http_test_assert(body_s.contains("\"device-keys\""), "GET /lock serves must advertise device-keys")
+  lock_http_test_assert(body_s.contains("\"person\"") && body_s.contains("\"forks\"") && body_s.contains("\"bodies\"") && body_s.contains("\"heads\""), "GET /lock serves must advertise implemented capabilities")
+  lock_http_test_assert(
+    !body_s.contains("\"told\"") &&
+    !body_s.contains("\"logs\"") &&
+    !body_s.contains("\"builds\"") &&
+    !body_s.contains("\"carried\"") &&
+    !body_s.contains("\"bind\"") &&
+    !body_s.contains("\"rootout\"") &&
+    !body_s.contains("\"devices\""),
+    "GET /lock serves MUST NOT advertise unimplemented capabilities, got: " + body_s,
+  )
   lock_http_test_assert(body_s.contains("\"head\":null"), "unpinned GET /lock must have head:null")
   lock_http_test_assert(body_s.contains("\"entries\":[]"), "unpinned GET /lock must have entries:[]")
 
@@ -59,50 +159,7 @@ test "p0-g1: GET /lock advertises device-keys and handles ?after=, POST /lock re
   lock_http_test_assert(r_ro.status == 403, "read-only handover must return 403")
 }
 
-test "p0-g1: GET/POST /lock/bodies, /lock/logs, /lock/heads, /lock/given, /lock/devices" {
-  let mem = station_cloud::MemCloudFs::new()
-  let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
-  let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
-  let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
-  let dk = station_vault::PreRegDeviceKeys::new()
-  let owner = lock_http_test_viewer("ws-a", "sub-owner", "owner@a.test", "owner")
-  let member = lock_http_test_viewer("ws-a", "sub-mem", "mem@a.test", "member")
-  let now = 1700000000.0
-
-  // Unpinned workspace: GET bodies/logs/heads/given return empty arrays cleanly (200)
-  let (r_b, _) = handle_whole_lock_bodies(cloud, "GET", Bytes::new(0), owner, now, false)
-  lock_http_test_assert(r_b.status == 200 && r_b.body.to_string().contains("\"bodies\":[]"), "GET /lock/bodies empty")
-  let (r_bp, _) = handle_whole_lock_bodies(cloud, "POST", "{\"bodies\":[{\"ws\":\"ws-a\"}]}".to_bytes(), owner, now, false)
-  lock_http_test_assert(r_bp.status == 200 && r_bp.body.to_string().contains("\"taken\":0"), "POST /lock/bodies unpinned returns taken:0 with refused")
-  let (r_l, _) = handle_whole_lock_logs(cloud, dk, "GET", Bytes::new(0), owner, now, false)
-  lock_http_test_assert(r_l.status == 200 && r_l.body.to_string().contains("\"chains\":[]"), "GET /lock/logs empty")
-  let r_h = handle_whole_lock_heads(cloud, "GET", owner, now)
-  lock_http_test_assert(r_h.status == 200 && r_h.body.to_string().contains("\"logs\":[]"), "GET /lock/heads empty")
-  let r_g1 = handle_whole_lock_given(cloud, "POST", "", "{\"logs\":[],\"bodies\":[]}".to_bytes(), owner, now)
-  lock_http_test_assert(r_g1.status == 200 && r_g1.body.to_string().contains("\"chains\":[]"), "POST /lock/given empty")
-  let r_g2 = handle_whole_lock_given(cloud, "GET", "", Bytes::new(0), owner, now)
-  lock_http_test_assert(r_g2.status == 200 && r_g2.body.to_string().contains("\"bodies\":[]"), "GET /lock/given empty")
-
-  // GET /lock/devices: owner sees all workspace devices; member sees only own sub
-  let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
-  record_seen_member(seen_members, "ws-a", "sub-owner", "conn:1", "owner@a.test", "owner", 1699999000L, "dev-1", 1700009999L)
-  record_seen_member(seen_members, "ws-a", "sub-mem", "conn:2", "mem@a.test", "member", 1699999100L, "dev-2", 1700009999L)
-  record_seen_member(seen_members, "ws-b", "sub-other", "conn:3", "other@b.test", "owner", 1699999200L, "dev-3", 1700009999L)
-  let r_dev_owner = handle_whole_lock_devices(seen_members, "GET", owner, now)
-  let owner_s = r_dev_owner.body.to_string()
-  lock_http_test_assert(
-    r_dev_owner.status == 200 && owner_s.contains("owner@a.test") && owner_s.contains("mem@a.test") && !owner_s.contains("other@b.test"),
-    "owner GET /lock/devices must see only ws-a members",
-  )
-  let r_dev_mem = handle_whole_lock_devices(seen_members, "GET", member, now)
-  let mem_s = r_dev_mem.body.to_string()
-  lock_http_test_assert(
-    r_dev_mem.status == 200 && mem_s.contains("mem@a.test") && !mem_s.contains("owner@a.test"),
-    "non-manager GET /lock/devices must see only own sub",
-  )
-}
-
-test "p0-g1: GET/PUT/POST /ways and GET /station-marks + PUT/POST/DELETE /station-mark" {
+test "p0-g1: strict HTTP methods — POST /lock/logs 404, GET /lock/given 405, PUT /ways 405, POST/DELETE /station-mark 405" {
   let st_id = "0000000000000000000000000000000000000000000000000000000000000001"
   let mem = station_cloud::MemCloudFs::new()
   let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + st_id + "\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
@@ -118,33 +175,278 @@ test "p0-g1: GET/PUT/POST /ways and GET /station-marks + PUT/POST/DELETE /statio
   let ok_persist = fn() -> Result[Unit, String] { Ok(()) }
   let fail_persist = fn() -> Result[Unit, String] { Err("disk full") }
 
-  // Ways: GET -> POST set relays -> PUT toggle way -> last relay 409 -> read-only 403 -> persist failure rollback
+  // P0-1: POST /lock/logs MUST return 404 (never exists in Node station)
+  let r_logs_post = handle_whole_lock_logs(cloud, "POST", owner, now_s)
+  lock_http_test_assert(r_logs_post.status == 404, "POST /lock/logs must return 404")
+  let r_logs_get = handle_whole_lock_logs(cloud, "GET", owner, now_s)
+  lock_http_test_assert(r_logs_get.status == 200 && r_logs_get.body.to_string().contains("\"chains\":[]"), "GET /lock/logs empty 200")
+
+  // P1-7: /lock/given accepts POST only (GET -> 405)
+  let r_g_post = handle_whole_lock_given(cloud, "POST", "{\"logs\":[],\"bodies\":[]}".to_bytes(), owner, now_s)
+  lock_http_test_assert(r_g_post.status == 200 && r_g_post.body.to_string().contains("\"chains\":[]"), "POST /lock/given empty 200")
+  let r_g_get = handle_whole_lock_given(cloud, "GET", Bytes::new(0), owner, now_s)
+  lock_http_test_assert(r_g_get.status == 405, "GET /lock/given must return 405")
+
+  // GET /lock/bodies, POST /lock/bodies, GET /lock/heads
+  let (r_b, _) = handle_whole_lock_bodies(cloud, "GET", Bytes::new(0), owner, now_s, false)
+  lock_http_test_assert(r_b.status == 200 && r_b.body.to_string().contains("\"bodies\":[]"), "GET /lock/bodies empty")
+  let (r_bp, _) = handle_whole_lock_bodies(cloud, "POST", "{\"bodies\":[{\"ws\":\"ws-a\"}]}".to_bytes(), owner, now_s, false)
+  lock_http_test_assert(r_bp.status == 200 && r_bp.body.to_string().contains("\"taken\":0"), "POST /lock/bodies unpinned returns taken:0")
+  let r_h = handle_whole_lock_heads(cloud, "GET", owner, now_s)
+  lock_http_test_assert(r_h.status == 200 && r_h.body.to_string().contains("\"logs\":[]"), "GET /lock/heads empty")
+
+  // GET /lock/devices: owner sees all workspace devices; member sees only own sub
+  let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
+  record_seen_member(seen_members, "ws-a", "sub-owner", "conn:1", "owner@a.test", "owner", 1699999000L, "dev-1", 1700009999L)
+  record_seen_member(seen_members, "ws-a", "sub-mem", "conn:2", "mem@a.test", "member", 1699999100L, "dev-2", 1700009999L)
+  record_seen_member(seen_members, "ws-b", "sub-other", "conn:3", "other@b.test", "owner", 1699999200L, "dev-3", 1700009999L)
+  let r_dev_owner = handle_whole_lock_devices(seen_members, "GET", owner, now_s)
+  let owner_s = r_dev_owner.body.to_string()
+  lock_http_test_assert(
+    r_dev_owner.status == 200 && owner_s.contains("owner@a.test") && owner_s.contains("mem@a.test") && !owner_s.contains("other@b.test"),
+    "owner GET /lock/devices must see only ws-a members",
+  )
+  let r_dev_mem = handle_whole_lock_devices(seen_members, "GET", member, now_s)
+  let mem_s = r_dev_mem.body.to_string()
+  lock_http_test_assert(
+    r_dev_mem.status == 200 && mem_s.contains("mem@a.test") && !mem_s.contains("owner@a.test"),
+    "non-manager GET /lock/devices must see only own sub",
+  )
+
+  // P1-7: /ways accepts GET and POST only (PUT -> 405), plus rollback on persist error
   let (rw0, _) = handle_whole_ways_http(ways, cloud, ok_persist, "GET", Bytes::new(0), member, now_ms, now_s, false)
   lock_http_test_assert(rw0.status == 200 && rw0.body.to_string().contains("\"relays\":[]"), "initial GET /ways")
+  let (rw_put, _) = handle_whole_ways_http(ways, cloud, ok_persist, "PUT", "{\"way\":\"lan\",\"on\":false}".to_bytes(), member, now_ms, now_s, false)
+  lock_http_test_assert(rw_put.status == 405, "PUT /ways must return 405")
   let (rw_ro, _) = handle_whole_ways_http(ways, cloud, ok_persist, "POST", "{\"relays\":[\"https://custom.relay.io\"]}".to_bytes(), ro, now_ms, now_s, false)
   lock_http_test_assert(rw_ro.status == 403, "read-only POST /ways must be 403")
   let (rw_set, ch1) = handle_whole_ways_http(ways, cloud, ok_persist, "POST", "{\"relays\":[\"https://custom.relay.io\"]}".to_bytes(), member, now_ms, now_s, false)
-  lock_http_test_assert(rw_set.status == 200 && ch1 && rw_set.body.to_string().contains("https://custom.relay.io"), "POST /ways sets custom relay")
-  let (rw_way, ch2) = handle_whole_ways_http(ways, cloud, ok_persist, "PUT", "{\"way\":\"lan\",\"on\":false}".to_bytes(), member, now_ms + 1L, now_s, false)
-  lock_http_test_assert(rw_way.status == 200 && ch2 && rw_way.body.to_string().contains("\"lan\""), "PUT /ways toggles lan off")
+  lock_http_test_assert(rw_set.status == 200 && (ch1 is Some(_)) && rw_set.body.to_string().contains("https://custom.relay.io"), "POST /ways sets custom relay")
+  let (rw_way, ch2) = handle_whole_ways_http(ways, cloud, ok_persist, "POST", "{\"way\":\"lan\",\"on\":false}".to_bytes(), member, now_ms + 1L, now_s, false)
+  lock_http_test_assert(rw_way.status == 200 && (ch2 is Some(_)) && rw_way.body.to_string().contains("\"lan\""), "POST /ways toggles lan off")
   let (rw_fail, _) = handle_whole_ways_http(ways, cloud, fail_persist, "POST", "{\"relays\":[]}".to_bytes(), member, now_ms + 2L, now_s, false)
   lock_http_test_assert(rw_fail.status == 500, "persist error must return 500")
   let (rw_after_fail, _) = handle_whole_ways_http(ways, cloud, ok_persist, "GET", Bytes::new(0), member, now_ms + 3L, now_s, false)
   lock_http_test_assert(rw_after_fail.body.to_string().contains("https://custom.relay.io"), "persist failure must roll back ways store")
 
-  // Station marks: non-manager 403 -> owner PUT -> GET /station-marks -> persist failure rollback -> DELETE
+  // P1-7: /station-mark accepts PUT only (POST/DELETE -> 405), plus manager 403 & persist rollback
   let (rm_mem, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "PUT", "{\"name\":\"Mac Studio\"}".to_bytes(), member, true, now_ms, now_s, false)
   lock_http_test_assert(rm_mem.status == 403, "non-manager PUT /station-mark must be 403")
+  let (rm_post, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "POST", "{\"name\":\"Mac Studio\"}".to_bytes(), owner, true, now_ms, now_s, false)
+  lock_http_test_assert(rm_post.status == 405, "POST /station-mark must return 405")
+  let (rm_del_405, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "DELETE", Bytes::new(0), owner, true, now_ms, now_s, false)
+  lock_http_test_assert(rm_del_405.status == 405, "DELETE /station-mark must return 405")
   let (rm_put, mch) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "PUT", "{\"name\":\"Mac Studio\",\"icon\":\"glyph:cpu:blue\"}".to_bytes(), owner, true, now_ms, now_s, false)
-  lock_http_test_assert(rm_put.status == 200 && mch && rm_put.body.to_string().contains("Mac Studio"), "owner PUT /station-mark must return 200")
+  lock_http_test_assert(rm_put.status == 200 && (mch is Some(_)) && rm_put.body.to_string().contains("Mac Studio"), "owner PUT /station-mark must return 200")
   let (rm_get, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "GET", Bytes::new(0), member, false, now_ms, now_s, false)
   lock_http_test_assert(rm_get.status == 200 && rm_get.body.to_string().contains(st_id) && rm_get.body.to_string().contains("Mac Studio"), "GET /station-marks returns station mark")
-  let (rm_fail, _) = handle_whole_station_marks_http(marks, cloud, st_id, fail_persist, "POST", "{\"name\":\"Broken\"}".to_bytes(), owner, true, now_ms + 1L, now_s, false)
+  let (rm_fail, _) = handle_whole_station_marks_http(marks, cloud, st_id, fail_persist, "PUT", "{\"name\":\"Broken\"}".to_bytes(), owner, true, now_ms + 1L, now_s, false)
   lock_http_test_assert(rm_fail.status == 500, "marks persist failure must return 500")
   let (rm_check, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "GET", Bytes::new(0), member, false, now_ms + 2L, now_s, false)
   lock_http_test_assert(rm_check.body.to_string().contains("Mac Studio") && !rm_check.body.to_string().contains("Broken"), "marks persist failure must roll back")
-  let (rm_del, dch) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "DELETE", Bytes::new(0), owner, true, now_ms + 3L, now_s, false)
-  lock_http_test_assert(rm_del.status == 200 && dch, "DELETE /station-mark must succeed")
-  let (rm_empty, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "GET", Bytes::new(0), member, false, now_ms + 4L, now_s, false)
-  lock_http_test_assert(!rm_empty.body.to_string().contains("Mac Studio"), "station mark removed after DELETE")
+}
+
+test "p0-g1: real Ed25519 POST /lock/person (accept, invalid sig 409, #onHead keep=false, person SSE meta, device_keys COW rollback)" {
+  let st_id = "0000000000000000000000000000000000000000000000000000000000000001"
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + st_id + "\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
+  let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
+  let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
+  let dk = station_vault::PreRegDeviceKeys::new()
+  let dev1 = ps_make_key(11)
+  let dev2 = ps_make_key(22)
+  let ep_hex = ps_make_key(33).id
+  let ep_proof = lock_http_test_sign_ep_proof(dev1, "ws-a", ep_hex)
+  let alice = station_api::Viewer::{
+    email: "alice@a.test",
+    name: "Alice",
+    sub: "sub-alice",
+    workspace: "ws-a",
+    home: true,
+    role: "owner",
+    device: Some(ep_hex),
+    lock_base: Some(dev1.id),
+    lock_proof: Some(ep_proof),
+  }
+  let now = 1700000000L
+
+  // 1. Valid Ed25519 personal genesis accepted -> 200 + person SSE meta (genesis, 1)
+  let p0 = ps_sign_person_genesis(dev1, "sub-alice")
+  let p0_hash = match station_rules_bridge::entry_hash(p0) {
+    Ok(h) => h
+    Err(e) => panic(lock::error_msg(e))
+  }
+  let post0 = form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([p0]))])).to_bytes()
+  let (r0, _, meta0) = handle_whole_lock_person_with_meta(cloud, dk, "POST", post0, alice, false, now_secs=now)
+  lock_http_test_assert(r0.status == 200, "valid Ed25519 personal genesis must return 200, got: " + r0.body.to_string())
+  match meta0 {
+    Some((gen_h, len)) => lock_http_test_assert(gen_h == p0_hash && len == 1, "person SSE meta must report (genesis, 1)")
+    None => panic("expected person SSE meta after new personal genesis")
+  }
+
+  // 2. Tampered signature -> 409
+  let bad_p0 = ps_sign_lock_entry(dev2, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:sub-alice")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(p0_hash)),
+    ("at", form::Json::Num(1700000010.0)),
+    ("kind", form::Json::Str("device")),
+    (
+      "body",
+      form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + dev2.id)),
+        ("id", form::Json::Str(dev2.id)),
+        ("label", form::Json::Str("Phone")),
+        ("sign_key", form::Json::Str("ed25519:" + dev2.id)),
+      ]),
+    ),
+  ])
+  let post_bad = form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([p0, bad_p0]))])).to_bytes()
+  let (r_bad, _, _) = handle_whole_lock_person_with_meta(cloud, dk, "POST", post_bad, alice, false, now_secs=now)
+  lock_http_test_assert(r_bad.status == 409, "unauthorized signer on personal chain must return 409, got: " + r_bad.status.to_string())
+
+  // 3. Valid seq 1 signed by dev1 -> accepted via keep=false (#onHead)
+  let p1 = ps_sign_lock_entry(dev1, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:sub-alice")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(p0_hash)),
+    ("at", form::Json::Num(1700000020.0)),
+    ("kind", form::Json::Str("device")),
+    (
+      "body",
+      form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + dev2.id)),
+        ("id", form::Json::Str(dev2.id)),
+        ("label", form::Json::Str("iPad")),
+        ("sign_key", form::Json::Str("ed25519:" + dev2.id)),
+      ]),
+    ),
+  ])
+  let post1 = form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([p0, p1])), ("keep", form::Json::Bool(false))])).to_bytes()
+  let (r1, _, meta1) = handle_whole_lock_person_with_meta(cloud, dk, "POST", post1, alice, false, now_secs=now)
+  lock_http_test_assert(r1.status == 200, "valid seq 1 must return 200, got: " + r1.body.to_string())
+  match meta1 {
+    Some((gen_h, len)) => lock_http_test_assert(gen_h == p0_hash && len == 2, "person SSE meta must report (genesis, 2)")
+    None => panic("expected person SSE meta after extending personal chain")
+  }
+
+  // 4. P1-1: device_keys copy-on-write rollback when persistence callback fails
+  let dk2 = station_vault::PreRegDeviceKeys::new()
+  let dk_rec = station_vault::PreRegDeviceKey::{
+    ws: "ws-a",
+    sub: "sub-alice",
+    base: dev1.id,
+    key: "ed25519:" + dev1.id,
+    sign_key: "ed25519:" + dev1.id,
+    box_key: "x25519:0000000000000000000000000000000000000000000000000000000000000001",
+    label: "Mac",
+    at: now,
+    key_sig: "00",
+    sign_sig: "00",
+    base_sig: "00",
+    box_cert: form::Json::Obj([]),
+    raw: form::Json::Obj([]),
+  }
+  let _ = dk2.put(dk_rec, now)
+  lock_http_test_assert(dk2.of("ws-a", "sub-alice", now).length() == 1, "dk2 must hold 1 pre-reg key before test")
+  let mem_dk = station_cloud::MemCloudFs::new()
+  let _ = (mem_dk.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
+  let cloud_dk = station_cloud::CloudStore::open("/data", mem_dk.as_fs())
+  match lock_http_take_person_chain(
+    cloud_dk,
+    dk2,
+    "sub-alice",
+    "ws-a",
+    [p0],
+    true,
+    now.to_double(),
+    Some(fn(_next : station_vault::PreRegDeviceKeys) -> Bool { false }),
+  ) {
+    Ok((_, _, _, _, cleared_dk)) => {
+      lock_http_test_assert(!cleared_dk, "cleared_dk must be false when device_keys persistence fails")
+      // Live dk2 MUST remain untouched (copy-on-write rollback)
+      lock_http_test_assert(
+        dk2.of("ws-a", "sub-alice", now).length() == 1,
+        "device_keys MUST remain untouched in memory when persistence callback fails",
+      )
+    }
+    Err((_, msg)) => panic("unexpected Err on person chain take: " + msg)
+  }
+}
+
+test "p0-g1: P0-2 unpinned moved-chain pinBrought rejects forged/non-owner/unlisted-station with 403 and ZERO writes, accepts valid owner+admit+station" {
+  let st_id = "0000000000000000000000000000000000000000000000000000000000000001"
+  let other_st = "0000000000000000000000000000000000000000000000000000000000000002"
+  let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + st_id + "\",\"workspace\":\"ws-m\",\"name\":\"Station M\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
+  let owner_key = ps_make_key(41)
+  let ep_hex = ps_make_key(42).id
+  let ep_proof = lock_http_test_sign_ep_proof(owner_key, "ws-m", ep_hex)
+  let p_gen = ps_sign_person_genesis(owner_key, "sub-owner")
+  let p_root = match station_rules_bridge::entry_hash(p_gen) {
+    Ok(h) => h
+    Err(e) => panic(lock::error_msg(e))
+  }
+  let moved_chain = lock_http_test_sign_moved_chain(owner_key, "ws-m", "sub-owner", st_id, p_root)
+  let wrong_st_chain = lock_http_test_sign_moved_chain(owner_key, "ws-m", "sub-owner", other_st, p_root)
+  let owner_v = station_api::Viewer::{
+    email: "owner@m.test",
+    name: "Owner",
+    sub: "sub-owner",
+    workspace: "ws-m",
+    home: true,
+    role: "owner",
+    device: Some(ep_hex),
+    lock_base: Some(owner_key.id),
+    lock_proof: Some(ep_proof),
+  }
+  let member_v = station_api::Viewer::{ ..owner_v, sub: "sub-member", role: "member", lock_proof: None }
+  let no_proof_v = station_api::Viewer::{ ..owner_v, lock_proof: None }
+  let now = 1700000010.0
+
+  // Attack 1: Missing logs/bodies arrays -> 403 and ZERO writes
+  let mem1 = station_cloud::MemCloudFs::new()
+  let _ = (mem1.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
+  let cloud1 = station_cloud::CloudStore::open("/data", mem1.as_fs())
+  let dk1 = station_vault::PreRegDeviceKeys::new()
+  let body_no_logs = form::json_stringify(form::Json::Obj([("entries", form::Json::Arr(moved_chain))])).to_bytes()
+  let (r1, _) = handle_whole_lock_root(cloud1, dk1, "POST", "", body_no_logs, owner_v, now, false)
+  lock_http_test_assert(r1.status == 403, "moved pinBrought without logs/bodies arrays must return 403, got: " + r1.status.to_string())
+  lock_http_test_assert(cloud1.chain(Some("ws-m")) is None && cloud1.person_chains.length() == 0, "failed pinBrought MUST perform ZERO writes")
+
+  // Attack 2: Station NOT named in state.stations -> 403 and ZERO writes (logs MUST NOT be written beforehand!)
+  let body_wrong_st = form::json_stringify(
+    form::Json::Obj([
+      ("entries", form::Json::Arr(wrong_st_chain)),
+      ("logs", form::Json::Arr([form::Json::Arr([p_gen])])),
+      ("bodies", form::Json::Arr([])),
+    ]),
+  ).to_bytes()
+  let (r2, _) = handle_whole_lock_root(cloud1, dk1, "POST", "", body_wrong_st, owner_v, now, false)
+  lock_http_test_assert(r2.status == 403, "moved pinBrought not naming this station must return 403, got: " + r2.status.to_string())
+  lock_http_test_assert(cloud1.chain(Some("ws-m")) is None && cloud1.person_chains.length() == 0, "wrong-station pinBrought MUST perform ZERO writes to chain or person_chains")
+
+  // Attack 3: Missing device proof (admit fails) -> 403 and ZERO writes
+  let body_valid = form::json_stringify(
+    form::Json::Obj([
+      ("entries", form::Json::Arr(moved_chain)),
+      ("logs", form::Json::Arr([form::Json::Arr([p_gen])])),
+      ("bodies", form::Json::Arr([])),
+    ]),
+  ).to_bytes()
+  let (r3, _) = handle_whole_lock_root(cloud1, dk1, "POST", "", body_valid, no_proof_v, now, false)
+  lock_http_test_assert(r3.status == 403, "moved pinBrought without valid device proof must return 403, got: " + r3.status.to_string())
+  lock_http_test_assert(cloud1.chain(Some("ws-m")) is None && cloud1.person_chains.length() == 0, "no-proof pinBrought MUST perform ZERO writes")
+
+  // Attack 4: Non-owner caller -> 403 and ZERO writes
+  let (r4, _) = handle_whole_lock_root(cloud1, dk1, "POST", "", body_valid, member_v, now, false)
+  lock_http_test_assert(r4.status == 403, "non-owner moved pinBrought must return 403, got: " + r4.status.to_string())
+  lock_http_test_assert(cloud1.chain(Some("ws-m")) is None && cloud1.person_chains.length() == 0, "non-owner pinBrought MUST perform ZERO writes")
+
+  // Valid case: Owner + admitted device proof + station named in state.stations -> 200 and persisted
+  let (r_ok, changed) = handle_whole_lock_root(cloud1, dk1, "POST", "", body_valid, owner_v, now, false)
+  lock_http_test_assert(r_ok.status == 200 && changed, "valid moved pinBrought must return 200, got: " + r_ok.body.to_string())
+  lock_http_test_assert(cloud1.chain(Some("ws-m")) is Some(_), "valid moved pinBrought must pin workspace chain")
+  lock_http_test_assert(cloud1.person_chains.length() == 1, "valid moved pinBrought must persist brought person chain")
 }
