@@ -1790,3 +1790,82 @@ test "an iPhone Duo: 下方栏 in the settings sets the places of the system's t
   assert_true(t.nav_said().contains("\"selected\":\"place/remote\""), msg="远程 not lit: \{t.nav_said()}")
   assert_eq(t.audit(), [])
 }
+
+///|
+test "an iPhone Duo upright: a web service over the whole window hands close and 移到侧边 to the native bar, drops viewer_bar_node, and fills to the foot" {
+  let t = native_chat(669.0, 951.0, true, mode="chat-jobs")
+  t.post(@hostapi.system_channel, "{\"bars\":{\"top\":59,\"bottom\":90,\"left\":0,\"right\":0}}")
+  t.run_for(@ui.move_most_ms)
+  open_page(Service("ws1/st1", "j-web"))
+  t.run_for(@ui.move_most_ms)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.tab_full.get() is Some(_), msg="web service over the whole window")
+  let said = t.nav_said()
+  for id in ["\"bare\":true", "\"title\":\"\"", "lead/over/close", "over/move-beside"] {
+    assert_true(said.contains(id), msg="upright native bar missing \{id}: \{said}")
+  }
+  assert_false(said.contains("page/chat/"), msg="chat actions still in native bar: \{said}")
+  // (once bare hides the floating tab bar, iOS drops safeAreaInsets.bottom from 90 to the home indicator 20)
+  t.post(@hostapi.system_channel, "{\"bars\":{\"top\":59,\"bottom\":20,\"left\":0,\"right\":0}}")
+  t.run_for(@ui.move_most_ms)
+  // (viewer_bar_node omitted: no duplicate bar naming the chat or drawing 移到侧边 inside the page)
+  assert_false(t.sources_of("整理发布清单").contains("viewer_bar"), msg="viewer_bar_node still drawn")
+  assert_true(said_at(t, @sf.t("web-main.preview.moveBeside")) is None, msg="in-page 移到侧边 still drawn")
+  // (single browser bar directly under the 59pt top safe area, not pushed down by a 45pt viewer_bar_node)
+  guard said_at(t, @sf.t("web-main.preview.reload")) is Some((_, ry, _, _)) else {
+    fail("browser reload key missing: \{Repr(t.words())}")
+  }
+  assert_true(ry >= 59.0 && ry < 105.0, msg="browser bar pushed down to y=\{ry}")
+  // (webview fills edge-to-edge to the foot without a bottom white strip)
+  let holes = t.holes()
+  assert_eq(holes.length(), 1, msg="service webview hole")
+  let (_, hy, _, hh) = holes[0]
+  assert_true(hy >= 95.0 && hy < 130.0, msg="webview top y=\{hy}")
+  assert_true(hy + hh >= 951.0 - 0.5, msg="webview foot at \{hy + hh}, expected 951")
+  assert_eq(t.audit(), [])
+  // (移到侧边 puts it in the side panel and restores the system's tabs)
+  t.post(@hostapi.system_channel, "{\"nav\":\"over/move-beside\"}")
+  t.run_for(@ui.move_most_ms)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.tab_full.get() is None, msg="tab_full closed after 移到侧边")
+  assert_eq(@sfdesk.wide.tape_at.get(), @sfdesk.TapePane::Panel)
+  assert_true(t.nav_said().contains("\"bare\":false"), msg=t.nav_said())
+  // (re-opened in tab_full and closed via native close: restores the chat's bars)
+  let r : ChatRef = { station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  @sfbase.tab_full_open(r, "service:j-web")
+  t.run_for(@ui.move_most_ms)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.nav_said().contains("\"bare\":true"), msg=t.nav_said())
+  t.post(@hostapi.system_channel, "{\"nav\":\"lead/over/close\"}")
+  t.run_for(@ui.move_most_ms)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.tab_full.get() is None)
+  assert_true(t.nav_said().contains("\"bare\":false"), msg=t.nav_said())
+}
+
+///|
+test "an iPhone Duo on its side: a web service over the whole window keeps its browser bar and webview clear of the system's column and fills to the foot" {
+  let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-jobs")
+  open_page(Service("ws1/st1", "j-web"))
+  t.run_for(@ui.move_most_ms)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.tab_full.get() is Some(_))
+  let said = t.nav_said()
+  for id in ["\"bare\":true", "\"title\":\"\"", "lead/over/close", "over/move-beside"] {
+    assert_true(said.contains(id), msg="sideways native bar missing \{id}: \{said}")
+  }
+  assert_false(said.contains("page/chat/"), msg="chat actions still in native bar: \{said}")
+  assert_false(t.sources_of("整理发布清单").contains("viewer_bar"), msg="viewer_bar_node still drawn")
+  assert_true(said_at(t, @sf.t("web-main.preview.moveBeside")) is None, msg="in-page 移到侧边 still drawn")
+  guard said_at(t, @sf.t("web-main.preview.reload")) is Some((rx, ry, rw, _)) else {
+    fail("browser reload key missing: \{Repr(t.words())}")
+  }
+  assert_true(ry < 50.0, msg="browser bar pushed down sideways to y=\{ry}")
+  assert_true(rx + rw <= 951.0 - 84.0 + 0.5, msg="browser bar under right column at \{rx}..\{rx + rw}")
+  let holes = t.holes()
+  assert_eq(holes.length(), 1, msg="service webview hole")
+  let (hx, hy, hw, hh) = holes[0]
+  assert_true(hx + hw <= 951.0 - 84.0 + 0.5, msg="webview under right column at \{hx}..\{hx + hw}")
+  assert_true(hy + hh >= 669.0 - 0.5, msg="webview foot at \{hy + hh}, expected 669")
+  assert_eq(t.audit(), [])
+}

@@ -188,17 +188,67 @@ fn tab_full_node(n : @view.View, src : Source, f : @sfbase.TabFull) -> Unit {
     Some(f) => @sfbase.is_mbui_viz(f.file.name)
     None => false
   }
+  let web_tab = @sfbase.view_tab_file(tab) is None && (tab_service(tab) is Some(_) || tab_file(tab) is Some(_))
+  let native_replaces_bar = web_tab || mini
+  let title_now = fn() {
+    match @sfbase.viewer_tab_title(src, tabs_key(r), tab) {
+      (name, _) if name != "" && !mini => name
+      _ => side_tab_names(src, r, @sfbase.chat_view_now(src, r), tab).0
+    }
+  }
+  // beside the system's bars (an iPhone Duo's): the tabs and the chat's actions put away while a tab is over the
+  // whole window (@sf.native_over_up); web services, visualizations and mini-programs move close and 移到侧边 into
+  // the system's bars in place of viewer_bar_node, while file tabs with viewer tools keep viewer_bar_node
+  let alive = fn() { @sfbase.tab_full.untracked() == Some(f) }
+  n.reacts(
+    fn() {
+      (
+        @sf.native_on(),
+        @sf.native_side(),
+        if mini { title_now() } else { "" },
+        @sf.t("common.close"),
+        @sf.t("web-main.preview.moveBeside"),
+      )
+    },
+    fn(said) {
+      let (on, side, title, close_words, beside_words) = said
+      if !on {
+        return
+      }
+      // (web services and HTML visualizations already show their title in their own browser bar right underneath;
+      // sideways on Duo, no native title so it never floats over the page's top left)
+      let bar_title = if mini && !side { title } else { "" }
+      if !@sf.native_over_up(bar_title, alive~, owner="tab-full", over=1) {
+        return
+      }
+      if native_replaces_bar {
+        @sf.native_over_act("close", close_words, "close", back, lead=true)
+        @sf.native_over_act("move-beside", beside_words, "panel-open", fn() { side_put_beside(r) })
+      }
+    },
+  )
+  let bar_shown = fn() { !(@sf.native_on() && native_replaces_bar) }
   n.box(fn(page) {
     page.grow(Is(1.0)).min_height(Is(Some(0.0))) |> ignore
     // (under the bar, clear of the column of the system's bars down its trailing edge: an iPhone Duo's on its side)
-    page.box(fn(top) { top.height(By(fn() { Some(room().0 + @sf.viewer_bar_h_now()) })).shrink(Is(0.0)) |> ignore }) |> ignore
+    page.box(fn(top) {
+      top.height(By(fn() { Some(room().0 + (if bar_shown() { @sf.viewer_bar_h_now() } else { 0.0 })) })).shrink(Is(0.0)) |> ignore
+    })
+    |> ignore
     page.box(fn(body) {
       body
       .grow(Is(1.0))
       .shrink(Is(1.0))
       .basis(Is(Some(0.0)))
       .min_height(Is(Some(0.0)))
-      .padding(By(fn() { (0.0, 0.0, @sf.native_clear(), room().1) }))
+      .padding(
+        By(fn() {
+          // (web service and visualization pages beside Duo's native bars with their browser bar at top run edge to
+          // edge at the foot rather than leaving a strip of page background under a dark webview)
+          let foot = if web_tab && @sf.native_on() && !@sf.keys_at_foot(width()) { 0.0 } else { room().1 }
+          (0.0, 0.0, @sf.native_clear(), foot)
+        }),
+      )
       |> ignore
       if @sfbase.view_tab_file(tab) is Some(_) {
         side_view_node(body, src, r, tab, fn(b) { dmax(0.0, b.window_w() - @sf.native_clear()) }, None, tools=false)
@@ -211,65 +261,64 @@ fn tab_full_node(n : @view.View, src : Source, f : @sfbase.TabFull) -> Unit {
     |> ignore
   })
   |> ignore
-  // its bar across the top, over it: back to the chat by its name, the tab's name, 移到侧边
-  n.box(fn(b) {
-    b.over(Is(true)) |> ignore
-    let ink = full_ink
-    @sf.viewer_bar_node(
-      b,
-      fn() {
-        match @sfbase.chat_view_now(src, r) {
-          Some(v) if v.title != "" => v.title
-          _ => if r.title != "" { r.title } else { @sf.t("common.back") }
-        }
-      },
-      // (a file's name and the line about it as its tools' row has them; anything else, a mini-program too, as its tab
-      // is named)
-      fn() {
-        match @sfbase.viewer_tab_title(src, tabs_key(r), tab) {
-          (name, _) if name != "" && !mini => name
-          _ => side_tab_names(src, r, @sfbase.chat_view_now(src, r), tab).0
-        }
-      },
-      fn() { if mini { "" } else { @sfbase.viewer_tab_title(src, tabs_key(r), tab).1 } },
-      fn() { "" },
-      fn() { false },
-      fn(_) { 1.0 },
-      fn() { room().0 },
-      width,
-      ink,
-      fn(row, corner) {
-        // (a file's keys as its tools' row beside the chat has them: 预览 / 源码, the reader's panels, 下载; a
-        // mini-program has none there)
-        if @sfbase.view_tab_file(tab) is Some(_) && !mini {
-          @sfbase.viewer_tab_bar_tools(row, corner, src, tabs_key(r), tab, tips)
-        }
-        // (在新窗口打开 where a window of its own can show it: the tab there, this put away as it goes: tab_window_open)
-        row.show(at_once=true, fn() { tab_window_offered(r, tab) }, fn(w) {
+  // its bar across the top, over it: back to the chat by its name, the tab's name, 移到侧边 (omitted beside Duo's
+  // native bars when those hold close and 移到侧边)
+  n.box(fn(layer) {
+    layer.over(Is(true)) |> ignore
+    layer.show(at_once=true, bar_shown, fn(b) {
+      b.over(Is(true)) |> ignore
+      let ink = full_ink
+      @sf.viewer_bar_node(
+        b,
+        fn() {
+          match @sfbase.chat_view_now(src, r) {
+            Some(v) if v.title != "" => v.title
+            _ => if r.title != "" { r.title } else { @sf.t("common.back") }
+          }
+        },
+        // (a file's name and the line about it as its tools' row has them; anything else, a mini-program too, as its tab
+        // is named)
+        title_now,
+        fn() { if mini { "" } else { @sfbase.viewer_tab_title(src, tabs_key(r), tab).1 } },
+        fn() { "" },
+        fn() { false },
+        fn(_) { 1.0 },
+        fn() { room().0 },
+        width,
+        ink,
+        fn(row, corner) {
+          // (a file's keys as its tools' row beside the chat has them: 预览 / 源码, the reader's panels, 下载; a
+          // mini-program has none there)
+          if @sfbase.view_tab_file(tab) is Some(_) && !mini {
+            @sfbase.viewer_tab_bar_tools(row, corner, src, tabs_key(r), tab, tips)
+          }
+          // (在新窗口打开 where a window of its own can show it: the tab there, this put away as it goes: tab_window_open)
+          row.show(at_once=true, fn() { tab_window_offered(r, tab) }, fn(w) {
+            @sf.tool_node(
+              w,
+              fn() { { icon: "external", label: @sf.t("web-pages.screen.window"), on: false, disabled: false } },
+              ink,
+              corner,
+              fn() { tab_window_open(src, r, tab) |> ignore },
+              tip=tips,
+            )
+            |> ignore
+          })
           @sf.tool_node(
-            w,
-            fn() { { icon: "external", label: @sf.t("web-pages.screen.window"), on: false, disabled: false } },
+            row,
+            fn() { { icon: "panel-open", label: @sf.t("web-main.preview.moveBeside"), on: false, disabled: false } },
             ink,
             corner,
-            fn() { tab_window_open(src, r, tab) |> ignore },
+            fn() { side_put_beside(r) },
             tip=tips,
           )
           |> ignore
-        })
-        @sf.tool_node(
-          row,
-          fn() { { icon: "panel-open", label: @sf.t("web-main.preview.moveBeside"), on: false, disabled: false } },
-          ink,
-          corner,
-          fn() { side_put_beside(r) },
-          tip=tips,
-        )
-        |> ignore
-      },
-      back,
-      tips,
-    )
-    |> ignore
+        },
+        back,
+        tips,
+      )
+      |> ignore
+    })
   })
   |> ignore
   tips_at.val = Some(n.box(fn(l) { l.over(Is(true)) |> ignore }))
