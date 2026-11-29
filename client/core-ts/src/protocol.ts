@@ -259,6 +259,7 @@ export const TOPICS = {
   lockDraft: { workspace: S },
   lockPrompts: {},
   vaults: { workspace: S },
+  passwords: { workspace: S },
   vaultItems: { workspace: S, vault: S },
   driveTransfers: { workspace: S },
   driveBrowse: { owner: S, place: S, view: S, station: S, root: S, path: ["string", "def"], write: ["bool", "skipFalse"] },

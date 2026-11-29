@@ -135,6 +135,11 @@ fn settings_parts_of(core : Core, here : @settings.Here, bars~ : Bool, kept~ : S
   access.push(
     settings_row(Vault, "vault", "key", @sf.t("android-settings.vault.title"), value=text(vaults, "statusText"), bad=flag(vaults, "statusBad"), words=settings_words_vault),
   )
+  if @settings.experimental_on(core, "passwordManagers") {
+    access.push(
+      settings_row(Passwords, "passwords", "lock", @sf.t("web-pages.passwords.title"), words="Bitwarden 密码管理器 password manager"),
+    )
+  }
   parts.push({ key: "access", heading: "", rows: access })
   // where its agents run: its stations, the chats' ways in, the agents' accounts (as many as their list has, those
   // that need a look as the core counts them)

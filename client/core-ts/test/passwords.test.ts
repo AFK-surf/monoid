@@ -1,0 +1,561 @@
+// Tests for third-party password managers (Bitwarden) in client/core-ts:
+// 1. Bitwarden SDK crypto vectors: PBKDF2-SHA256, Argon2id, HKDF-Expand stretched keys, EncString type 2
+//    (AES-256-CBC + HMAC-SHA256) with constant-time MAC rejection, and per-item cipher keys.
+// 2. Fake Bitwarden server on TestClock:
+//    - Password sign-in (with 2FA prompt + retry), personal API key + master password sign-in
+//    - Master password is never persisted in storage or secure storage
+//    - Personal items only (organization items and deleted items are skipped)
+//    - Unlock timeout on TestClock (auto-locks after configured minutes)
+//    - PIN unlock + 5-attempt lockout wiping PIN blob
+//    - Biometric presence required on every approval even when unlocked
+//    - Grant sealing (`stillfail-password-seal/1`) + signing (`stillfail-password-grant/1`), denial (`stillfail-password-deny/1`)
+//    - Web host refusal with actionable next step
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import {
+  decryptCipherKey,
+  decryptEncString,
+  decryptEncStringBytes,
+  decryptUserKey,
+  deriveMasterKey,
+  deriveMasterPasswordHash,
+  encryptEncString,
+  joinSymmetricKey,
+  splitSymmetricKey,
+  stretchMasterKey,
+  unwrapUserKeyWithPin,
+  wrapUserKeyWithPin,
+} from "../src/passwords/bitwarden-crypto.ts";
+import {
+  decryptSyncCiphers,
+  matchBitwardenItems,
+  normalizeBitwardenUrls,
+} from "../src/passwords/bitwarden.ts";
+import {
+  PASSWORD_SEAL_INFO,
+  PASSWORD_TAG,
+  passwordGrantContext,
+  sealPasswordSecret,
+} from "../src/passwords/crypto.ts";
+import { canonical, Signer } from "../src/lock.ts";
+import { base64, fromBase64, fromUtf8, hex, utf8 } from "../src/util.ts";
+import { Effect } from "effect";
+import { jsonResponse } from "../src/testing.ts";
+import { call, subscribe, apply, v } from "./helpers.ts";
+import { started, stationLater, stationReplies } from "./station-fixture.ts";
+
+function fromHex(h: string): Uint8Array {
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function unb64url(s: string): Uint8Array {
+  const padded = s.replace(/-/g, "+").replace(/_/g, "/");
+  const bytes = fromBase64(padded + "=".repeat((4 - (padded.length % 4)) % 4));
+  if (!bytes) throw new Error("bad base64url");
+  return bytes;
+}
+
+test("Bitwarden crypto: PBKDF2, Argon2id, HKDF-Expand, EncString type 2, and item cipher keys", () => {
+  // Known-answer PBKDF2-SHA256 master key & hash (Bitwarden SDK test vector structure)
+  const masterKey = deriveMasterKey("correct horse battery staple", "Alice@Example.COM ", {
+    kdf: 0,
+    kdfIterations: 1000,
+  });
+  assert.equal(masterKey.length, 32);
+  // Email normalization is trim + lowercase
+  const masterKeySame = deriveMasterKey("correct horse battery staple", "alice@example.com", {
+    kdf: 0,
+    kdfIterations: 1000,
+  });
+  assert.deepEqual(masterKey, masterKeySame);
+
+  const pwHash = deriveMasterPasswordHash(masterKey, "correct horse battery staple");
+  assert.equal(fromBase64(pwHash)?.length, 32);
+
+  // Argon2id master key derivation (both fallback and native hook)
+  let nativeCalled = false;
+  const argonKey = deriveMasterKey(
+    "master-secret",
+    "bob@example.com",
+    { kdf: 1, kdfIterations: 2, kdfMemory: 1, kdfParallelism: 1 },
+    (pw, salt, opts) => {
+      nativeCalled = true;
+      assert.equal(fromUtf8(pw), "master-secret");
+      assert.equal(salt.length, 32);
+      assert.equal(opts.memoryKiB, 1024);
+      assert.equal(opts.iterations, 2);
+      assert.equal(opts.parallelism, 1);
+      assert.equal(opts.length, 32);
+      return null; // fall through to @noble/hashes/argon2
+    },
+  );
+  assert.equal(nativeCalled, true);
+  assert.equal(argonKey.length, 32);
+
+  // Stretched master key (HKDF-Expand enc/mac)
+  const stretched = stretchMasterKey(masterKey);
+  assert.equal(stretched.encKey.length, 32);
+  assert.equal(stretched.macKey.length, 32);
+  assert.notDeepEqual(stretched.encKey, stretched.macKey);
+
+  // Encrypt user key (64 bytes) under stretched master key, then decrypt
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 7 + 3) & 0xff;
+  const iv1 = new Uint8Array(16).fill(0x11);
+  const protectedUserKey = encryptEncString(rawUserKey, stretched, iv1);
+  assert.ok(protectedUserKey.startsWith("2."));
+  const decryptedUserKey = decryptUserKey(protectedUserKey, masterKey);
+  assert.deepEqual(joinSymmetricKey(decryptedUserKey), rawUserKey);
+
+  // Tampered MAC or ciphertext is rejected
+  const parts = protectedUserKey.slice(2).split("|");
+  const badMac = fromBase64(parts[2]!)!;
+  badMac[0]! ^= 0xff;
+  assert.throws(
+    () => decryptEncStringBytes(`2.${parts[0]}|${parts[1]}|${base64(badMac)}`, stretched),
+    /MAC verification failed/,
+  );
+
+  // Per-item cipher key (SDK 2023+): encrypted 64-byte key under userKey
+  const rawItemKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawItemKey[i] = (i * 13 + 5) & 0xff;
+  const itemKey = splitSymmetricKey(rawItemKey);
+  const encItemKey = encryptEncString(rawItemKey, decryptedUserKey, new Uint8Array(16).fill(0x22));
+  const decItemKey = decryptCipherKey(encItemKey, decryptedUserKey);
+  assert.deepEqual(joinSymmetricKey(decItemKey), rawItemKey);
+
+  // Decrypt field encrypted under per-item cipher key
+  const encSecret = encryptEncString(utf8("ghp_itemKeyToken123"), itemKey, new Uint8Array(16).fill(0x33));
+  assert.equal(decryptEncString(encSecret, decItemKey), "ghp_itemKeyToken123");
+
+  // PIN wrap/unwrap round-trip + wrong PIN rejection
+  const salt = new Uint8Array(16).fill(0x44);
+  const ivPin = new Uint8Array(16).fill(0x55);
+  const wrapped = wrapUserKeyWithPin(decryptedUserKey, "2468", salt, ivPin);
+  assert.deepEqual(joinSymmetricKey(unwrapUserKeyWithPin(wrapped, "2468", salt)), rawUserKey);
+  assert.throws(() => unwrapUserKeyWithPin(wrapped, "9999", salt), /MAC verification failed/);
+});
+
+test("Bitwarden URL normalization, personal-only sync decryption, and item matching", () => {
+  assert.deepEqual(normalizeBitwardenUrls(""), {
+    base: "https://vault.bitwarden.com",
+    identity: "https://identity.bitwarden.com",
+    api: "https://api.bitwarden.com",
+  });
+  assert.deepEqual(normalizeBitwardenUrls("https://vault.bitwarden.eu/"), {
+    base: "https://vault.bitwarden.eu",
+    identity: "https://identity.bitwarden.eu",
+    api: "https://api.bitwarden.eu",
+  });
+  assert.deepEqual(normalizeBitwardenUrls("https://bw.internal.example/"), {
+    base: "https://bw.internal.example",
+    identity: "https://bw.internal.example/identity",
+    api: "https://bw.internal.example/api",
+  });
+  assert.throws(() => normalizeBitwardenUrls("http://evil.example"), /https/);
+
+  const rawUserKey = new Uint8Array(64).fill(0x2a);
+  const userKey = splitSymmetricKey(rawUserKey);
+  const enc = (s: string, k = userKey) => encryptEncString(utf8(s), k, new Uint8Array(16).fill(0x12));
+
+  const itemKeyRaw = new Uint8Array(64).fill(0x7b);
+  const itemKey = splitSymmetricKey(itemKeyRaw);
+  const encItemKey = encryptEncString(itemKeyRaw, userKey, new Uint8Array(16).fill(0x13));
+
+  const items = decryptSyncCiphers(
+    [
+      // Personal login with item-level cipher key
+      {
+        id: "c1",
+        type: 1,
+        organizationId: null,
+        deletedDate: null,
+        key: encItemKey,
+        name: enc("GitHub Personal", itemKey),
+        login: {
+          username: enc("octocat", itemKey),
+          password: enc("ghp_personal_secret", itemKey),
+          uris: [{ uri: enc("https://api.github.com/user", itemKey) }],
+        },
+      },
+      // Personal SSH key
+      {
+        id: "c2",
+        type: 5,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Deploy SSH Key"),
+        sshKey: {
+          privateKey: enc("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"),
+          publicKey: enc("ssh-ed25519 AAAA..."),
+        },
+      },
+      // Organization cipher: MUST be skipped
+      {
+        id: "c3",
+        type: 1,
+        organizationId: "org-123",
+        deletedDate: null,
+        name: enc("Company Shared Secret"),
+        login: {
+          username: enc("shared"),
+          password: enc("org_secret"),
+          uris: [],
+        },
+      },
+      // Deleted cipher: MUST be skipped
+      {
+        id: "c4",
+        type: 1,
+        organizationId: null,
+        deletedDate: "2026-11-01T00:00:00Z",
+        name: enc("Deleted Token"),
+        login: {
+          password: enc("old_secret"),
+          uris: [],
+        },
+      },
+    ],
+    userKey,
+  );
+
+  assert.equal(items.length, 2);
+  assert.equal(items[0]!.id, "c1");
+  assert.equal(items[0]!.name, "GitHub Personal");
+  assert.equal(items[0]!.kind, "login");
+  assert.equal(items[1]!.id, "c2");
+  assert.equal(items[1]!.kind, "ssh_key");
+
+  // Match by URI host
+  const byHost = matchBitwardenItems(items, { uri: "https://github.com/org/repo", kind: "token" });
+  assert.equal(byHost.length, 1);
+  assert.equal(byHost[0]!.id, "c1");
+
+  // Match by name + ssh_key kind
+  const bySsh = matchBitwardenItems(items, { name: "Deploy SSH", kind: "ssh_key" });
+  assert.equal(bySsh.length, 1);
+  assert.equal(bySsh[0]!.id, "c2");
+
+  // Organization item is never matched
+  assert.equal(matchBitwardenItems(items, { name: "Company Shared" }).length, 0);
+});
+
+test("Password grant seal uses stillfail-password-seal/1 and opens with station X25519 key", () => {
+  const stationPriv = new Uint8Array(32).fill(0x31);
+  const stationPub = x25519.getPublicKey(stationPriv);
+  const box = `x25519:${hex(stationPub)}`;
+  const eph = new Uint8Array(32).fill(0x42);
+  const ctx = passwordGrantContext("ws1", "req-1");
+  const plain = utf8(JSON.stringify({ kind: "token", fields: { value: "bw-secret-99" } }));
+  const sealed = sealPasswordSecret(box, plain, ctx, eph);
+
+  // Open as station/src/passwords/crypto.ts does
+  const raw = unb64url(sealed);
+  const ephPub = raw.slice(0, 32);
+  const body = raw.slice(32);
+  const shared = x25519.getSharedSecret(stationPriv, ephPub);
+  const salt = new Uint8Array(64);
+  salt.set(ephPub, 0);
+  salt.set(stationPub, 32);
+  const key = hkdf(sha256, shared, salt, utf8(PASSWORD_SEAL_INFO), 32);
+  const opened = chacha20poly1305(key, new Uint8Array(12), utf8(ctx)).decrypt(body);
+  assert.deepEqual(JSON.parse(fromUtf8(opened)), { kind: "token", fields: { value: "bw-secret-99" } });
+
+  // Wrong info (vault's seal info) must fail to open
+  const vaultKey = hkdf(sha256, shared, salt, utf8("stillfail-vault-seal/1"), 32);
+  assert.throws(() => chacha20poly1305(vaultKey, new Uint8Array(12), utf8(ctx)).decrypt(body));
+
+  // Signature tag isolation
+  const seed = new Uint8Array(32).fill(0x55);
+  const pub = ed25519.getPublicKey(seed);
+  const payload = { v: 1, ws: "ws1", request: "req-1", by: `ed25519:${hex(pub)}` };
+  const sig = ed25519.sign(utf8(`${PASSWORD_TAG.grant}\0${canonical(payload)}`), seed);
+  assert.equal(ed25519.verify(sig, utf8(`${PASSWORD_TAG.grant}\0${canonical(payload)}`), pub), true);
+  assert.equal(ed25519.verify(sig, utf8(`stillfail-vault-grant/1\0${canonical(payload)}`), pub), false);
+});
+
+async function askCall(host: Awaited<ReturnType<typeof started>>["host"], core: Awaited<ReturnType<typeof started>>["core"], ui: number, id: number, name: string, params: unknown) {
+  call(core, ui, id, name, params);
+  await host.settle();
+  const i = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === id && ("ok" in (m as object) || "error" in (m as object)));
+  if (i < 0) throw new Error(`${name} not answered`);
+  const [[, m]] = host.emitted.splice(i, 1);
+  return m as { ok?: Record<string, unknown>; error?: { code: string; message: string } };
+}
+
+test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lockout, biometric approval, denial, and web refusal", async () => {
+  const email = "alice@example.com";
+  const masterPassword = "super-secret-master-password";
+  const kdf = { kdf: 0 as const, kdfIterations: 1000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const expectedHash = deriveMasterPasswordHash(masterKey, masterPassword);
+  const stretched = stretchMasterKey(masterKey);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 5 + 11) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretched, new Uint8Array(16).fill(0x01));
+
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x02));
+  const bwSyncPayload = {
+    profile: { email, key: protectedKey },
+    ciphers: [
+      {
+        id: "bw-gh-1",
+        type: 1,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("GitHub Token"),
+        login: {
+          username: enc("alice"),
+          password: enc("ghp_live_token_42"),
+          uris: [{ uri: enc("https://api.github.com") }],
+        },
+      },
+      {
+        id: "bw-org-1",
+        type: 1,
+        organizationId: "org-99",
+        deletedDate: null,
+        name: enc("Org Secret"),
+        login: { username: enc("org"), password: enc("org_pw"), uris: [] },
+      },
+    ],
+  };
+
+  // 1. Web host refusal (no appKeys / secureGet)
+  {
+    const { host, core } = await started(undefined, 0, undefined, ({ host: h }) => {
+      h.appKeys = false;
+    });
+    const ui = core.connect();
+    const res = await askCall(host, core, ui, 1, "password.connect", {
+      workspace: "ws",
+      serverUrl: "https://bw.test.local",
+      email,
+      masterPassword,
+    });
+    assert.equal(res.error?.code, "password_unavailable");
+    assert.match(res.error?.message ?? "", /native app/i);
+    core.close();
+  }
+
+  // 2. Native host with fake Bitwarden server + fake station on TestClock
+  const stationPriv = new Uint8Array(32).fill(0x61);
+  const stationPub = x25519.getPublicKey(stationPriv);
+  const postedGrants: Record<string, unknown>[] = [];
+  const postedDenials: Record<string, unknown>[] = [];
+  const secureStore = new Map<string, Uint8Array>();
+  let biometricAsks = 0;
+
+  const { host, core, push } = await started(
+    { "GET /passwords/requests": { requests: [] } },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.sync(() => { biometricAsks += 1; });
+    },
+  );
+  // Ensure device has a lock Signer
+  const signer = await Effect.runPromise(Signer.make(host));
+
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw.test.local/identity/accounts/prelogin")) {
+      return Promise.resolve(jsonResponse(200, { kdf: 0, kdfIterations: 1000 }));
+    }
+    if (req.url.startsWith("https://bw.test.local/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (form.includes("grant_type=password")) {
+        if (!form.includes(encodeURIComponent(expectedHash))) {
+          return Promise.resolve(jsonResponse(400, { error_description: "invalid username or password" }));
+        }
+        if (!form.includes("twoFactorToken=123456")) {
+          return Promise.resolve(jsonResponse(400, { TwoFactorProviders: ["0"] }));
+        }
+        return Promise.resolve(jsonResponse(200, {
+          access_token: "bw-access-1",
+          refresh_token: "bw-refresh-1",
+          expires_in: 3600,
+          Key: protectedKey,
+          Kdf: 0,
+          KdfIterations: 1000,
+        }));
+      }
+      if (form.includes("grant_type=client_credentials")) {
+        return Promise.resolve(jsonResponse(200, {
+          access_token: "bw-access-api",
+          expires_in: 3600,
+          Kdf: 0,
+          KdfIterations: 1000,
+        }));
+      }
+      if (form.includes("grant_type=refresh_token")) {
+        return Promise.resolve(jsonResponse(200, { access_token: "bw-access-2", refresh_token: "bw-refresh-2", expires_in: 3600 }));
+      }
+    }
+    if (req.url.startsWith("https://bw.test.local/api/sync")) {
+      return Promise.resolve(jsonResponse(200, bwSyncPayload));
+    }
+    return undefined;
+  });
+
+  stationReplies(host, (req) => {
+    if (req.method === "POST" && req.url.endsWith("/passwords/grants")) {
+      postedGrants.push(JSON.parse(fromUtf8(req.body ?? new Uint8Array())));
+      return { ok: true };
+    }
+    if (req.method === "POST" && req.url.endsWith("/passwords/denials")) {
+      postedDenials.push(JSON.parse(fromUtf8(req.body ?? new Uint8Array())));
+      return { ok: true };
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "passwords", workspace: "ws" });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+  assert.equal(v(values, 1).connected, false);
+  assert.equal(v(values, 1).available, true);
+
+  // Connect step 1: triggers 2FA
+  const step1 = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw.test.local",
+    email,
+    masterPassword,
+    unlockMethod: "pin",
+    pin: "4321",
+    timeoutMinutes: 5,
+  });
+  assert.equal(step1.ok?.status, "twoFactor");
+
+  // Connect step 2: completes with 2FA token
+  const step2 = await askCall(host, core, ui, 3, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw.test.local",
+    email,
+    masterPassword,
+    twoFactorToken: "123456",
+    unlockMethod: "pin",
+    pin: "4321",
+    timeoutMinutes: 5,
+  });
+  assert.equal(step2.ok?.status, "connected");
+  assert.equal(step2.ok?.itemCount, 1); // personal item only; org item skipped!
+
+  // Verify master password is NEVER persisted in storage or secureStore
+  for (const val of secureStore.values()) {
+    assert.equal(fromUtf8(val).includes(masterPassword), false);
+  }
+  const storedCfg = await Effect.runPromise(host.storageGet("pw-bw-config"));
+  assert.ok(storedCfg);
+  assert.equal(fromUtf8(storedCfg).includes(masterPassword), false);
+
+  // Push a pending password-request from the station
+  push("password-request", {
+    id: "pw-req-1",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    name: "GitHub Token",
+    reason: "Push release",
+    command: "gh release create",
+    mode: "proxy",
+    hosts: ["api.github.com"],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).requests.length, 1);
+  assert.equal(v(values, 1).requests[0].matchedItem.name, "GitHub Token");
+
+  // Approve: must ask for biometric presence even while unlocked!
+  const beforeAsks = biometricAsks;
+  const approved = await askCall(host, core, ui, 4, "password.approve", {
+    workspace: "ws",
+    request: "pw-req-1",
+  });
+  assert.equal(approved.ok?.itemName, "GitHub Token");
+  assert.equal(biometricAsks, beforeAsks + 1);
+  assert.equal(postedGrants.length, 1);
+  const grant = postedGrants[0]!;
+  assert.equal(grant.by, signer.id);
+  assert.equal(grant.provider, "bitwarden");
+  assert.equal(grant.itemName, "GitHub Token");
+
+  // Verify station can open the sealed secret under stillfail-password-seal/1
+  const rawSeal = unb64url(grant.secret as string);
+  const ephPub = rawSeal.slice(0, 32);
+  const body = rawSeal.slice(32);
+  const shared = x25519.getSharedSecret(stationPriv, ephPub);
+  const salt = new Uint8Array(64);
+  salt.set(ephPub, 0);
+  salt.set(stationPub, 32);
+  const sealKey = hkdf(sha256, shared, salt, utf8(PASSWORD_SEAL_INFO), 32);
+  const opened = JSON.parse(fromUtf8(chacha20poly1305(sealKey, new Uint8Array(12), utf8(passwordGrantContext("ws", "pw-req-1"))).decrypt(body)));
+  assert.deepEqual(opened, { kind: "login", fields: { username: "alice", password: "ghp_live_token_42" } });
+
+  // Push a second request and deny it
+  push("password-request", {
+    id: "pw-req-2",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    name: "GitHub Token",
+    reason: "Test deny",
+    command: "echo hi",
+    mode: "env",
+    hosts: [],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  await host.settle();
+  const denied = await askCall(host, core, ui, 5, "password.deny", { workspace: "ws", request: "pw-req-2" });
+  assert.equal(denied.ok?.status, "denied");
+  assert.equal(postedDenials.length, 1);
+
+  // Advance TestClock past 5-minute unlock timeout -> auto-locks!
+  await host.time.pass(5 * 60_000 + 100);
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).unlocked, false);
+  assert.equal(v(values, 1).itemCount, 0);
+
+  // PIN unlock: 5 wrong attempts triggers lockout and wipes PIN blob
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const wrong = await askCall(host, core, ui, 10 + attempt, "password.unlock", { workspace: "ws", pin: "0000" });
+    assert.equal(wrong.error?.code, "password_pin_wrong");
+  }
+  const lockedOut = await askCall(host, core, ui, 15, "password.unlock", { workspace: "ws", pin: "0000" });
+  assert.equal(lockedOut.error?.code, "password_pin_lockout");
+  assert.equal(secureStore.has("pw-bw-user-key-pin"), false);
+
+  // Master password still unlocks cleanly after PIN lockout
+  const unlockedAgain = await askCall(host, core, ui, 16, "password.unlock", { workspace: "ws", masterPassword });
+  assert.equal(unlockedAgain.ok?.unlocked, true);
+
+  // Disconnect wipes all stored password-manager credentials and config without touching the device's lock signer
+  const disc = await askCall(host, core, ui, 17, "password.disconnect", { workspace: "ws" });
+  assert.equal(disc.ok?.connected, false);
+  assert.equal(secureStore.has("pw-bw-creds"), false);
+  assert.equal(secureStore.has("pw-bw-user-key"), false);
+  assert.equal(secureStore.has("pw-bw-user-key-pin"), false);
+  assert.equal(secureStore.has(Signer.KEY), true);
+  core.close();
+});

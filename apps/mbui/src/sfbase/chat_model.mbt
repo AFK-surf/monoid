@@ -140,12 +140,36 @@ pub(all) struct Card {
   vault : String
   /// with `vault`: the request as the card says it (MessageCard.vaultAsk), drawn in place of the post's words
   ask : VaultAsk?
+  /// an agent's request for a third-party password manager item (MessageCard.passwordAsk)
+  password : PasswordAsk?
   /// an agent's request for its person's phone (MessageCard.phoneAsk), drawn in place of the post's words
   phone : PhoneAsk?
   /// an agent's ask to sign in to a site (MessageCard.signinAsk), drawn in place of the post's words
   signin : SignInAsk?
   /// an agent's request for a rig of the workspace (MessageCard.rigAsk), drawn in place of the post's words
   rig : RigAsk?
+}
+
+///|
+/// An agent's request for a third-party password manager item (PasswordAsk).
+#derive(Eq)
+pub(all) struct PasswordAsk {
+  request : String
+  name : String
+  uri : String
+  kind : String
+  reason : String
+  mode : String
+  hosts : Array[String]
+  how_text : String
+  command : String
+  status : String
+  provider : String
+  item_name : String
+  answer : String
+  matched_id : String
+  matched_name : String
+  matched_kind : String
 }
 
 ///|
@@ -633,6 +657,33 @@ pub fn message_of(m : Json) -> Message {
                 station: text(a, "station"),
                 answer: text(a, "answer"),
                 lasts: text(a, "lasts"),
+              })
+            _ => None
+          },
+          password: match field(c, "passwordAsk") {
+            Some(Object(_)) as a =>
+              Some({
+                request: text(a, "request"),
+                name: text(a, "name"),
+                uri: text(a, "uri"),
+                kind: text(a, "kind"),
+                reason: text(a, "reason"),
+                mode: text(a, "mode"),
+                hosts: items(a, "hosts").filter_map(fn(x) {
+                  match x {
+                    String(s) => Some(s)
+                    _ => None
+                  }
+                }),
+                how_text: text(a, "howText"),
+                command: text(a, "command"),
+                status: text(a, "status"),
+                provider: text(a, "provider"),
+                item_name: text(a, "itemName"),
+                answer: text(a, "answer"),
+                matched_id: text(field(a, "matchedItem"), "id"),
+                matched_name: text(field(a, "matchedItem"), "name"),
+                matched_kind: text(field(a, "matchedItem"), "kind"),
               })
             _ => None
           },

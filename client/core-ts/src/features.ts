@@ -25,6 +25,7 @@ export const FEATURES = {
   board: { stage: "experimental" },
   selectionIntent: { stage: "experimental" },
   cmdQuote: { stage: "experimental" },
+  passwordManagers: { stage: "experimental", betaOnly: true },
   terminal: { stage: "beta", station: true },
   projects: { stage: "beta", station: true },
 } as const satisfies Record<string, FeatureSpec>;

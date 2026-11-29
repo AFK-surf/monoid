@@ -1193,6 +1193,7 @@ fn setting_kind(r : @settings.Route) -> String {
     Security => "Security"
     SecurityOpen => "SecurityOpen"
     Vault => "Vault"
+    Passwords => "Passwords"
     Stations => "Stations"
     Station(_) => "Station"
     Profiles(_) => "Profiles"
@@ -1842,6 +1843,7 @@ pub fn back_label(p : Page) -> String {
     Setting(@settings.Route::Usage) => @sf.t("web-pages.settings.nav.usage")
     Setting(@settings.Route::Security) => @sf.t("web-pages.security.title")
     Setting(@settings.Route::Vault) => @sf.t("web-pages.vault.title")
+    Setting(@settings.Route::Passwords) => @sf.t("web-pages.passwords.title")
     Setting(@settings.Route::VaultItems) => @sf.t("web-pages.vault.all")
     Setting(@settings.Route::KeptFiles) => @sf.t("android-settings.files.title")
     Setting(@settings.Route::Connects(_)) | Place("connects") => @sf.t("android-settings.connects.title")

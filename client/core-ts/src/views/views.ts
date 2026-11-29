@@ -48,6 +48,7 @@ import { KINDS as THING_KINDS, OUTLINE_FOUND, isVideo, mediaDays, thingsHaving, 
 import { archive, archiveSearch } from "./archive.ts";
 import { Local, PENDING_PREFIX } from "./local.ts";
 import { askAnswers } from "./vault.ts";
+import { passwordCardAnswer } from "./passwords.ts";
 import * as logins from "../station/machine-logins.ts";
 import { StationAddr } from "../station/addr.ts";
 import type { LinkDiag } from "../station/link.ts";
@@ -1113,6 +1114,8 @@ export type ViewsEnv = {
   /// How agents' requests about vault items are answered on this device, from the vault as the core holds it
   /// (views/vault.ts askAnswers): each `{answer, lasts?}`, in the order asked.
   vaultAnswers?: (workspace: string, asks: VaultAskOf[]) => J[];
+  /// How an agent's request for a third-party password manager item is answered on this device (views/passwords.ts).
+  passwordAnswer?: (workspace: string, ask: { request: string; name?: string; uri?: string; kind?: "token" | "login" | "ssh_key" }) => J;
   /// How a workspace's members' devices reach its stations (views/ways.ts), from `/v1/me`; undefined while no account's
   /// is held.
   ways?: (workspace: string) => WaysView | undefined;
@@ -1194,6 +1197,7 @@ export function envOf(core: Inner): ViewsEnv {
     homeName: (workspace, id) => memberships.homeName(core, workspace, id),
     guard: (workspace) => stationsGuard(core, workspace),
     vaultAnswers: (workspace, asks) => askAnswers(core, workspace, asks),
+    passwordAnswer: (workspace, ask) => passwordCardAnswer(core, workspace, ask),
     heard: (workspace) => core.attention?.attend.heard(workspace) ?? true,
     ways: (workspace) => {
       for (const account of core.accounts.list()) {
@@ -1352,6 +1356,7 @@ export class Views implements Owner {
   readonly #marks = new Map<string, Derived<J>>();
   /// What reads how the vault of a workspace answers agents' requests (a chat's cards): made again as it changes.
   readonly #vaultSeen = new Marks();
+  readonly #passwordsSeen = new Marks();
   /// What reads what the views keep of their own (an update notice open, copying to a thread, a scope's rows loaded, a
   /// list's window).
   readonly #seen = new Marks();
@@ -1482,6 +1487,26 @@ export class Views implements Owner {
     else this.#vaultSeen.touch(ws);
   }
 
+  passwordsChanged(ws: string | null): void {
+    if (ws === null) this.#passwordsSeen.touch();
+    else this.#passwordsSeen.touch(ws);
+  }
+
+  #passwordCard(card: J, ws: string): J {
+    const ask = get(card, "passwordAsk");
+    if (!isObject(ask) || typeof ask.request !== "string" || ask.request === "") return card;
+    this.#passwordsSeen.read(ws);
+    if (typeof ask.status === "string" && ask.status !== "") return card;
+    const ans = this.#core.passwordAnswer?.(ws, {
+      request: ask.request,
+      ...(typeof ask.name === "string" ? { name: ask.name } : {}),
+      ...(typeof ask.uri === "string" ? { uri: ask.uri } : {}),
+      ...(ask.kind === "token" || ask.kind === "login" || ask.kind === "ssh_key" ? { kind: ask.kind } : {}),
+    });
+    if (!isObject(ans)) return card;
+    return { ...card, passwordAsk: { ...ask, ...ans } };
+  }
+
   /// Card `card` of a message in workspace `ws` as the clients draw it, an agent's request about a vault item it names
   /// answered: how it is answered on this device (`vaultAsk.answer`, `lasts`: the vault as the core holds it, so the
   /// card is whole with its message and no client asks for more), and, decided here, how it went before its station
@@ -1510,9 +1535,17 @@ export class Views implements Owner {
   #vaultCards<V extends Value | undefined>(view: Topic, out: V): V {
     if (out === undefined || !("ok" in out) || !isObject(out.ok) || !Array.isArray(out.ok.messages)) return out;
     const ws = ofAddress(String(view.station ?? ""));
-    const cards = (out.ok.messages as J[]).flatMap((m): [string, J][] => (isObject(m) && vaultAskOf(get(m, "card")) !== null ? [[ws, m.card]] : []));
-    if (cards.length === 0) return out;
-    const messages = (out.ok.messages as J[]).map((m) => (isObject(m) && vaultAskOf(get(m, "card")) !== null ? { ...m, card: this.#vaultCard(m.card, ws) } : m));
+    const hasAny = (out.ok.messages as J[]).some(
+      (m) => isObject(m) && (vaultAskOf(get(m, "card")) !== null || isObject(get(get(m, "card"), "passwordAsk"))),
+    );
+    if (!hasAny) return out;
+    const messages = (out.ok.messages as J[]).map((m) => {
+      if (!isObject(m)) return m;
+      const c = get(m, "card");
+      if (vaultAskOf(c) !== null) return { ...m, card: this.#vaultCard(c, ws) };
+      if (isObject(get(c, "passwordAsk"))) return { ...m, card: this.#passwordCard(c, ws) };
+      return m;
+    });
     return { ...out, ok: { ...(out.ok as J), messages } } as V;
   }
 
@@ -5016,7 +5049,13 @@ export class Views implements Owner {
     const messages = foldNotices(decisions.inMessages(this.#shown(station, thread, agents, merge(entries).filter((m) => !isLetter(m, keys)), []), null));
     const out = drawn({ ok: { agents, messages } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`));
     const ws = ofAddress(station);
-    return arr(get(out.ok, "messages")).map((m) => (isObject(m) && vaultAskOf(get(m, "card")) !== null ? { ...m, card: this.#vaultCard(m.card, ws) } : m));
+    return arr(get(out.ok, "messages")).map((m) => {
+      if (!isObject(m)) return m;
+      const c = get(m, "card");
+      if (vaultAskOf(c) !== null) return { ...m, card: this.#vaultCard(c, ws) };
+      if (isObject(get(c, "passwordAsk"))) return { ...m, card: this.#passwordCard(c, ws) };
+      return m;
+    });
   }
 
   /// Whether what is sent to a chat from here is copied to its Slack or Feishu thread `to` (`chat.cc`): off until ticked,

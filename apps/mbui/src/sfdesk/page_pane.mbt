@@ -406,6 +406,8 @@ fn pane_made(
       made("appearance", fn(a, core, _here, _stint, frame, width) { @sfpages.appearance_node(a, core, on_back=core.pop, frame~, width~) })
     Setting(Experimental) =>
       made("experimental", fn(a, core, _here, _stint, frame, width) { @sfpages.experimental_node(a, core, on_back=core.pop, frame~, width~) })
+    Setting(Passwords) =>
+      made("passwords", fn(a, core, here, _stint, frame, width) { @sfpages.passwords_node(a, core, here, on_back=core.pop, frame~, width~) })
     Setting(Projects) =>
       made("projects", fn(a, core, here, _stint, frame, width) { @sfpages.projects_page_node(a, src, core, here(), on_back=core.pop, frame~, width~) })
     Setting(Project(name)) =>

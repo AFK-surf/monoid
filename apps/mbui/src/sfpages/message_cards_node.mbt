@@ -19,6 +19,8 @@ priv enum InPlace {
   Rig
   /// a request about a vault item
   Vault
+  /// a request for a third-party password manager item
+  Password
   /// an ask to sign in to a site
   SignIn
 }
@@ -28,6 +30,7 @@ priv enum InPlace {
 fn in_place_of(m : Message) -> InPlace {
   match m.card {
     Some({ ask: Some(_), .. }) => Vault
+    Some({ password: Some(_), .. }) => Password
     Some({ phone: Some(_), .. }) => Phone
     Some({ signin: Some(_), .. }) => SignIn
     Some({ rig: Some(_), .. }) => Rig
@@ -46,6 +49,7 @@ fn message_card_node(v : @view.View, here : MessageNodeHere, core : @settings.Co
       Phone => phone_ask_node(p, here, core, m)
       Rig => rig_ask_node(p, here, core, m)
       Vault => vault_ask_node(p, here, core, m)
+      Password => password_ask_node(p, here, core, m)
       SignIn => signin_ask_node(p, here, core, m)
       Words => ()
     }
@@ -475,5 +479,85 @@ fn vault_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core?
         history=card_history_in(here, fn(from) { card_history_node(from, fn(b) { @settings.vault_ask_details_node(b, asked) }) }),
       )
     },
+  )
+}
+
+///|
+// kept across runs: immutable empty sentinel
+let password_ask_none : @sfbase.PasswordAsk = {
+  request: "",
+  name: "",
+  uri: "",
+  kind: "",
+  reason: "",
+  mode: "",
+  hosts: [],
+  how_text: "",
+  command: "",
+  status: "",
+  provider: "",
+  item_name: "",
+  answer: "",
+  matched_id: "",
+  matched_name: "",
+  matched_kind: "",
+}
+
+///|
+fn password_asked_of(a : @sfbase.PasswordAsk) -> @settings.PasswordAsked {
+  {
+    request: a.request,
+    name: a.name,
+    uri: a.uri,
+    kind: a.kind,
+    reason: a.reason,
+    mode: a.mode,
+    hosts: a.hosts,
+    how_text: a.how_text,
+    command: a.command,
+    status: a.status,
+    provider: a.provider,
+    item_name: a.item_name,
+    answer: a.answer,
+    matched_id: a.matched_id,
+    matched_name: a.matched_name,
+    matched_kind: a.matched_kind,
+  }
+}
+
+///|
+fn password_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core?, m : () -> Message) -> Unit {
+  let ask_of = fn(m : Message) {
+    match m.card {
+      Some({ password: Some(a), .. }) => a
+      _ => password_ask_none
+    }
+  }
+  let asking = @signals.computed(fn(_) { ask_of(m()) })
+  let ask = fn() { asking.get() }
+  let asked_now = @signals.computed(fn(_) { password_asked_of(ask()) })
+  let asked = fn() { asked_now.get() }
+  ask_in_place_node(
+    v,
+    fn() { ask().status != "" },
+    m,
+    fn(_open_m) { @sf.ask_card_room.then(ask_card_under_head) },
+    fn(r, open_m) {
+      let open_asking = @signals.computed(fn(_) { ask_of(open_m()) })
+      let open_asked = @signals.computed(fn(_) { password_asked_of(open_asking.get()) })
+      let card = fn() { open_m().card }
+      match core {
+        Some(core) =>
+          @settings.password_card_node(
+            r,
+            core,
+            fn() { workspace_of(here.station) },
+            fn() { open_asked.get() },
+            fn() { mine_to_node(here, card().map(fn(c) { c.assignee }).unwrap_or("")) },
+          )
+        None => @settings.password_ask_details_node(r, fn() { open_asked.get() })
+      }
+    },
+    fn(p) { @settings.password_outcome_node(p, asked) },
   )
 }

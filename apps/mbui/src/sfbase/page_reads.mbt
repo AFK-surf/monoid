@@ -167,6 +167,7 @@ pub fn route_reads(src : Source, ws : String, r : @settings.Route) -> OpenReads 
     }
     SecurityOpen => reads_of([("lockDraft", { "workspace": of })])
     Vault => reads_of([("vaults", { "workspace": of })])
+    Passwords => reads_of([("passwords", { "workspace": of })])
     // (how each station up is reached, sampled, is asked by its card alone; the workspace's devices are listed under
     // the stations, a block made as it comes into view: neither waited for)
     Stations => reads_of([stations, ("workspace", { "workspace": of })])

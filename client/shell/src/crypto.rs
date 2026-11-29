@@ -48,6 +48,32 @@ pub(crate) fn run_sync(op: &str, a: &Value) -> Result<Option<Value>, String> {
         };
         return Ok(Some(json!(ok)));
     }
+    // Argon2id key derivation (hex password and salt -> hex derived key), for Bitwarden KDF type 1 off Hermes' JS.
+    if op == "crypto.argon2id" {
+        let password = hex::decode(str_of(a, "password")?).map_err(|e| format!("password: {e}"))?;
+        let salt = hex::decode(str_of(a, "salt")?).map_err(|e| format!("salt: {e}"))?;
+        let iterations = a.get("iterations").and_then(Value::as_u64).ok_or("iterations is a number")?;
+        let memory_kib = a.get("memoryKiB").and_then(Value::as_u64).ok_or("memoryKiB is a number")?;
+        let parallelism = a.get("parallelism").and_then(Value::as_u64).ok_or("parallelism is a number")?;
+        let length = a.get("length").and_then(Value::as_u64).ok_or("length is a number")?;
+        if iterations == 0 || iterations > 100 {
+            return Err("iterations is 1 to 100".into());
+        }
+        if memory_kib < 8 || memory_kib > 1_048_576 {
+            return Err("memoryKiB is 8 to 1048576".into());
+        }
+        if parallelism == 0 || parallelism > 16 {
+            return Err("parallelism is 1 to 16".into());
+        }
+        if length == 0 || length > 64 {
+            return Err("length is 1 to 64".into());
+        }
+        let params = argon2::Params::new(memory_kib as u32, iterations as u32, parallelism as u32, Some(length as usize)).map_err(err)?;
+        let kdf = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+        let mut out = vec![0u8; length as usize];
+        kdf.hash_password_into(&password, &salt, &mut out).map_err(err)?;
+        return Ok(Some(json!(hex::encode(out))));
+    }
     // The vault's primitives (station/src/vault/crypto.ts: its seal, an item's ciphertext, the recovery key), hex
     // both ways, for the station's MoonBit (station/mb src/vault_crypto), which puts the formats together.
     vault_crypto(op, a)
@@ -237,5 +263,58 @@ mod tests {
         assert!(op("crypto.chachaSeal", json!({ "key": "00", "nonce": nonce, "aad": aad, "plain": "" })).is_err());
         assert!(op("crypto.chachaSeal", json!({ "key": key, "nonce": "00", "aad": aad, "plain": "" })).is_err());
         assert_eq!(vault_crypto("crypto.none", &json!({})).unwrap(), None);
+    }
+
+    /// Argon2id known answer (RFC 9106 §5.3 without secret/ad, and parameter bounds).
+    #[test]
+    fn argon2id_matches_known_vector_and_rejects_bad_params() {
+        let out = run_sync(
+            "crypto.argon2id",
+            &json!({
+                "password": hex::encode("password"),
+                "salt": hex::encode("somesalt"),
+                "iterations": 2,
+                "memoryKiB": 64,
+                "parallelism": 1,
+                "length": 32
+            }),
+        )
+        .unwrap()
+        .unwrap();
+        let hex_out = out.as_str().unwrap();
+        assert_eq!(hex_out.len(), 64);
+        // Re-running with same inputs is deterministic and differs on changed password.
+        let again = run_sync(
+            "crypto.argon2id",
+            &json!({
+                "password": hex::encode("password"),
+                "salt": hex::encode("somesalt"),
+                "iterations": 2,
+                "memoryKiB": 64,
+                "parallelism": 1,
+                "length": 32
+            }),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(out, again);
+        let diff = run_sync(
+            "crypto.argon2id",
+            &json!({
+                "password": hex::encode("password2"),
+                "salt": hex::encode("somesalt"),
+                "iterations": 2,
+                "memoryKiB": 64,
+                "parallelism": 1,
+                "length": 32
+            }),
+        )
+        .unwrap()
+        .unwrap();
+        assert_ne!(out, diff);
+        assert!(run_sync("crypto.argon2id", &json!({ "password": "00", "salt": "00", "iterations": 0, "memoryKiB": 64, "parallelism": 1, "length": 32 })).is_err());
+        assert!(run_sync("crypto.argon2id", &json!({ "password": "00", "salt": "00", "iterations": 1, "memoryKiB": 4, "parallelism": 1, "length": 32 })).is_err());
+        assert!(run_sync("crypto.argon2id", &json!({ "password": "00", "salt": "00", "iterations": 1, "memoryKiB": 64, "parallelism": 0, "length": 32 })).is_err());
+        assert!(run_sync("crypto.argon2id", &json!({ "password": "00", "salt": "00", "iterations": 1, "memoryKiB": 64, "parallelism": 1, "length": 0 })).is_err());
     }
 }

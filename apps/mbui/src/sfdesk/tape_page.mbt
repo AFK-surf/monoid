@@ -514,6 +514,10 @@ fn tape_made(
       made("experimental", fn(p, core, _here, _stint, told, _acts) {
         @sfpages.experimental_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width~)
       })
+    Setting(Passwords) =>
+      made("passwords", fn(p, core, here, _stint, told, _acts) {
+        @sfpages.passwords_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width~)
+      })
     Setting(Projects) =>
       made("projects", fn(p, core, here, _stint, told, _acts) {
         @sfpages.projects_page_node(p, src, core, here(), on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width~)

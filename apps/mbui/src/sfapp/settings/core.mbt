@@ -162,6 +162,8 @@ pub(all) enum Route {
   /// 安全 › 开启安全模式: what turning it on would sign
   SecurityOpen
   Vault
+  /// Third-party password manager settings (Bitwarden)
+  Passwords
   Stations
   /// a station's page, by its address (ws/st)
   Station(String)
@@ -624,6 +626,7 @@ pub fn reset() -> Unit {
   browser_tabs_seen.clear()
   tabs_made.val = 0
   vault_ask_reset()
+  password_ask_reset()
   keymap_reset()
   login_marked.val = None
   station_parts.clear()
@@ -710,6 +713,7 @@ pub fn route_of(name : String) -> Route? {
     "me" => Some(Me)
     "appearance" => Some(Appearance)
     "experimental" => Some(Experimental)
+    "passwords" => Some(Passwords)
     "projects" => Some(Projects)
     "fonts" => Some(Fonts)
     "workspace" => Some(Workspace)

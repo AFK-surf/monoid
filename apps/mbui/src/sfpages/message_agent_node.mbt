@@ -18,6 +18,7 @@
 fn agent_card_kind(m : Message) -> String {
   match in_place_of(m) {
     Vault => "vault"
+    Password => "password"
     Phone => "phone"
     SignIn => "signin"
     Rig => "rig"

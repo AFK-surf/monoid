@@ -208,6 +208,7 @@ export class WakingHost<Message = never> implements HostOf<Message> {
   readonly unzstd?: HostOf<Message>["unzstd"];
   readonly ed25519Sign?: HostOf<Message>["ed25519Sign"];
   readonly verify?: HostOf<Message>["verify"];
+  readonly argon2id?: HostOf<Message>["argon2id"];
 
   constructor(inner: HostOf<Message>, wakes: Wakes, hedge?: string) {
     this.inner = inner;
@@ -239,6 +240,7 @@ export class WakingHost<Message = never> implements HostOf<Message> {
     // A signature: the device's, at once.
     if (inner.ed25519Sign) this.ed25519Sign = (seed, message) => inner.ed25519Sign!(seed, message);
     if (inner.verify) this.verify = (alg, key, signature, message) => inner.verify!(alg, key, signature, message);
+    if (inner.argon2id) this.argon2id = (password, salt, opts) => inner.argon2id!(password, salt, opts);
   }
 
   /// Names in the order people read them: the system's, at once (the files page's: drive-browse.ts).

@@ -669,6 +669,8 @@ fn narrow_made_as(
       made("appearance", fn(p, core, _here, frame, _stint, _acts) { @sfpages.appearance_node(p, core, on_back=core.pop, frame~) })
     Setting(Experimental) =>
       made("experimental", fn(p, core, _here, frame, _stint, _acts) { @sfpages.experimental_node(p, core, on_back=core.pop, frame~) })
+    Setting(Passwords) =>
+      made("passwords", fn(p, core, here, frame, _stint, _acts) { @sfpages.passwords_node(p, core, here, on_back=core.pop, frame~) })
     Setting(Projects) =>
       made("projects", fn(p, core, here, frame, _stint, _acts) { @sfpages.projects_page_node(p, src, core, here(), on_back=core.pop, frame~) })
     Setting(Project(name)) =>

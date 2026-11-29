@@ -2592,6 +2592,41 @@ export interface VaultAsk {
 	saveTargets?: VaultTarget[];
 }
 
+/** A matched personal item in the connected password manager. */
+export interface PasswordMatch {
+	id: string;
+	name: string;
+	kind: string;
+}
+
+/** An agent's request to use an item from a third-party password manager. */
+export interface PasswordAsk {
+	/** Its id (`password.approve`, `password.deny`). */
+	request: string;
+	/** Requested item name, if any. */
+	name?: string;
+	/** Requested URI or host, if any. */
+	uri?: string;
+	/** Requested credential kind: token | login | ssh_key. */
+	kind?: string;
+	reason: string;
+	/** Delivery mode: proxy | env | ssh | file. */
+	mode: string;
+	hosts?: string[];
+	howText?: string;
+	command?: string;
+	/** Decided: granted | denied | expired | withdrawn. Absent while waiting. */
+	status?: string;
+	/** Password manager provider name (e.g. bitwarden). */
+	provider?: string;
+	/** Matched item name once granted. */
+	itemName?: string;
+	/** How it is answered on this device: approve | disconnected | locked | notFound | elsewhere | decided. */
+	answer?: string;
+	/** Best matched item on this device while unlocked. */
+	matchedItem?: PasswordMatch;
+}
+
 /** A site's sign-in asked of the person on a card, as it stands. */
 export interface SignInAsk {
 	/** Its id (`signin.fill`, `signin.self`, `signin.deny`). */
@@ -2652,6 +2687,8 @@ export interface MessageCard {
 	 * from before it did (the words say it).
 	 */
 	vaultAsk?: VaultAsk;
+	/** An agent's request for a third-party password manager item (station/src/passwords/): drawn in place of the post's words, answered with `password.approve` / `password.deny`. */
+	passwordAsk?: PasswordAsk;
 	/**
 	 * An agent's ask to sign in to a site (station/src/vault/signin.ts): drawn in place of the post's words, answered
 	 * with `signin.fill` (from this device's password manager), `signin.self`, `signin.deny` (the chat's station).
