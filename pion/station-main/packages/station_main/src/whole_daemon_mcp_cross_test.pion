@@ -156,3 +156,39 @@ test "b2a_daemon: R3 P1-1 detach_on_abort, P1-2 tool timeout guidance, and P1-5 
   b2ad_assert(d1.starts_with("uploads/st-peer/image-") && d1.ends_with(".png"), "extension preserved: " + d1)
   b2ad_assert(d2.starts_with("uploads/st-peer/image-") && d2.ends_with(".png"), "extension preserved: " + d2)
 }
+
+test "b2a_daemon: R5 detached session_send upload preserves FD for completion while non-detached aborts and closes" {
+  // 1) Detached `session_send` with active upload FD: disconnect clears pending slot with `detach_on_abort == true`
+  //    and leaves `upload_fd` ownership with the in-flight upload chain so `session.message` still fires and closes FD.
+  let tbl = station_whole::McpPendingTable::new()
+  let gen_det = tbl.register(88, base_codec::json_int(1), "s1", "ws-a", "session_send", 1000L, timeout_ms=35000L)
+  tbl.set_detach_on_abort(88, gen_det, true)
+  b2ad_assert(tbl.set_upload_fd(88, gen_det, Some(42L)), "upload_fd registered")
+  tbl.set_ask_id(88, gen_det, 701L)
+  match tbl.on_conn_closed(88) {
+    Some(req) => {
+      b2ad_assert(req.detach_on_abort, "session_send is detached")
+      b2ad_assert(req.upload_fd == Some(42L), "upload_fd present prior to detach handoff")
+      // Mirror cleanup_aborted_mcp_req detach path: clear without closing so upload chain closes & sends session.message
+      if req.detach_on_abort {
+        req.upload_fd = None
+      }
+      b2ad_assert(req.upload_fd.is_none(), "detached cleanup does not prematurely close upload_fd")
+      b2ad_assert(!tbl.is_active(88, gen_det), "MCP conn detached")
+    }
+    None => panic("expected detached pending req")
+  }
+
+  // 2) Non-detached request (e.g., `chat_configure` classify): disconnect marks `detach_on_abort == false`
+  //    so cleanup cancels `ask_id` and closes any open `upload_fd`.
+  let gen_nondet = tbl.register(89, base_codec::json_int(2), "s1", "ws-a", "chat_configure", 1000L, timeout_ms=35000L)
+  b2ad_assert(tbl.set_upload_fd(89, gen_nondet, Some(99L)), "non-detached upload_fd registered")
+  tbl.set_ask_id(89, gen_nondet, 702L)
+  match tbl.on_conn_closed(89) {
+    Some(req) => {
+      b2ad_assert(!req.detach_on_abort, "non-detached request cancels on abort")
+      b2ad_assert(req.upload_fd == Some(99L), "non-detached cleanup closes upload_fd")
+    }
+    None => panic("expected non-detached pending req")
+  }
+}

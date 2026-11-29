@@ -442,6 +442,7 @@ fn csm_pump_session_put_chunks(
   allow_detached : Bool = false,
 ) -> Unit {
   if !allow_detached && !mcp_pending.is_active(conn_id, req_gen) {
+    let _ = ro.close()
     return
   }
   let want = station_whole::PEER_SESSION_CHUNK_BYTES.to_int64()
@@ -476,6 +477,7 @@ fn csm_pump_session_put_chunks(
     req,
     fn(res : Result[base_codec::Json, String]) -> Unit {
       if !allow_detached && !mcp_pending.is_active(conn_id, req_gen) {
+        let _ = ro.close()
         return
       }
       match res {
@@ -1110,7 +1112,6 @@ pub fn dispatch_cross_station_deferred_mcp(
       now_mono,
       timeout_ms=35000L,
     )
-    mcp_pending.set_detach_on_abort(intent.conn_id, req_gen, true)
     match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
       Err(e) => {
         complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
@@ -1195,22 +1196,22 @@ pub fn dispatch_cross_station_deferred_mcp(
       0,
       [],
       fn(up_res : Result[Array[base_codec::Json], String]) -> Unit {
-        if !mcp_pending.is_active(intent.conn_id, req_gen) {
-          return
-        }
         match up_res {
           Err(e) => {
-            complete_deferred_mcp(
-              mcp_srv,
-              mcp_cb,
-              mcp_pending,
-              fs,
-              intent.conn_id,
-              req_gen,
-              station_tools::error_reply("not sent to " + raw_to + ": " + e),
-            )
+            if mcp_pending.is_active(intent.conn_id, req_gen) {
+              complete_deferred_mcp(
+                mcp_srv,
+                mcp_cb,
+                mcp_pending,
+                fs,
+                intent.conn_id,
+                req_gen,
+                station_tools::error_reply("not sent to " + raw_to + ": " + e),
+              )
+            }
           }
           Ok(sent_files) => {
+            let _ = mcp_pending.touch(intent.conn_id, req_gen, host_shim::now_ms() + 35000L)
             let msg_fields : Array[(String, base_codec::Json)] = [
               ("method", base_codec::json_str("session.message")),
               ("workspace", base_codec::json_str(intent.caller_ws)),
@@ -1254,6 +1255,7 @@ pub fn dispatch_cross_station_deferred_mcp(
           }
         }
       },
+      allow_detached=true,
     )
     return true
   }

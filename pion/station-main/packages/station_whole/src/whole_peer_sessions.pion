@@ -2444,7 +2444,7 @@ fn handle_session_configure(
               let who = match validated_lead_ptitle { Some(t) => t, None => validated_lead_parent }
               let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Now led by " + who + ".", now_ms)
               match prev {
-                Some((prev_ps, _)) if prev_ps.length() > 0 && prev_ps != peer => match core.agents.on_clear_remote_mirror {
+                Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
                   Some(cb) => cb(prev_ps, ws, target_key)
                   None => ()
                 }
