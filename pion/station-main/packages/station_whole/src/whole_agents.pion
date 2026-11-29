@@ -8147,7 +8147,10 @@ pub fn WholeAgents::validate_and_persist_turn_state(
     Some(s) => base_codec::json_str(s)
     None => base_codec::json_null()
   }
-  match st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  // Temporarily set busy_timeout=0 so SQLite lock contention immediately surfaces `SQLITE_BUSY`
+  // (`StateWriteBusy`) for `ActorsHost` async retry without blocking the main event loop for 5s!
+  let _ = st.db.exec("PRAGMA busy_timeout = 0")
+  let tx_res = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match t.run(
       "UPDATE turns SET declared = ?1, wait_seconds = ?2, wait_for = ?3, need = ?4, about_ts = ?5, wait_watch = ?6 WHERE id = ?7 AND session_key = ?8",
       [
@@ -8161,7 +8164,11 @@ pub fn WholeAgents::validate_and_persist_turn_state(
         base_codec::json_str(session),
       ],
     ) {
-      Ok(_) => ()
+      Ok(changed) => {
+        if changed <= 0 {
+          return Err(sql_db::SqlError::{ code: 0, message: "no matching active turn row for " + turn_id })
+        }
+      }
       Err(e) => return Err(e)
     }
     match t.run(
@@ -8171,7 +8178,9 @@ pub fn WholeAgents::validate_and_persist_turn_state(
       Ok(_) => Ok(())
       Err(e) => Err(e)
     }
-  }) {
+  })
+  let _ = st.db.exec("PRAGMA busy_timeout = 5000")
+  match tx_res {
     Ok(_) => {
       match self.hub.actors.get(session) {
         Some(a) => a.record_state(decl)

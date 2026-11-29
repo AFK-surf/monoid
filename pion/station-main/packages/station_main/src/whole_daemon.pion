@@ -10933,31 +10933,32 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           let ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_HANDOVER_FILE])
           let mut snap_valid_to_remove = false
           let mut snap_opt : Option[station_whole::WholeHandoverSnapshot] = None
-          if !st.sessions_host.enabled {
-            match ctx.ops_fs.read_text(ho_path) {
-              Ok(raw) => {
-                match station_whole::WholeHandoverSnapshot::from_json(raw) {
-                  Ok(s) => {
-                    snap_opt = Some(s)
-                    snap_valid_to_remove = true
-                  }
-                  Err(e) => {
-                    // Snapshot exists on disk but is corrupt/unparseable: KEEP the file AND fail takeover!
-                    let msg = "handover snapshot parse failed (preserving " + ho_path + "): " + e
-                    ctx.log(msg)
-                    ctx.fail_and_stop(msg)
-                    return false
-                  }
+          // Parse `whole-handover.json` even when `sessions_host.enabled` (OFF->ON upgrade) so
+          // `WholeCore` restores `keptSends` + `activeJobIds`; when `sessions_host.enabled`, defer
+          // unlink until `sessions_host` finishes all `cutOffByRestart` commits and checks `unlink`!
+          match ctx.ops_fs.read_text(ho_path) {
+            Ok(raw) => {
+              match station_whole::WholeHandoverSnapshot::from_json(raw) {
+                Ok(s) => {
+                  snap_opt = Some(s)
+                  snap_valid_to_remove = !st.sessions_host.enabled
+                }
+                Err(e) => {
+                  // Snapshot exists on disk but is corrupt/unparseable: KEEP the file AND fail takeover!
+                  let msg = "handover snapshot parse failed (preserving " + ho_path + "): " + e
+                  ctx.log(msg)
+                  ctx.fail_and_stop(msg)
+                  return false
                 }
               }
-              Err(station_ops::FsErr::NotFound) => ()
-              Err(fe) => {
-                // Snapshot exists on disk but could not be read: KEEP the file AND fail takeover!
-                let msg = "handover snapshot read failed (preserving " + ho_path + "): " + station_ops::fs_err_msg(fe)
-                ctx.log(msg)
-                ctx.fail_and_stop(msg)
-                return false
-              }
+            }
+            Err(station_ops::FsErr::NotFound) => ()
+            Err(fe) => {
+              // Snapshot exists on disk but could not be read: KEEP the file AND fail takeover!
+              let msg = "handover snapshot read failed (preserving " + ho_path + "): " + station_ops::fs_err_msg(fe)
+              ctx.log(msg)
+              ctx.fail_and_stop(msg)
+              return false
             }
           }
           let lr_ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_LIVE_RUNNERS_HANDOVER_FILE])

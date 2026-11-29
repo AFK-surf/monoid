@@ -469,6 +469,7 @@ test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed l
     { mode: 0o600 },
   );
   const runnerBin = resolveRunnerBinary();
+  assert.ok(runnerBin, "stillfail-runner binary is required (never silently skip real runner turn E2E)");
   const mockBinDir = freshDir("mock-bin");
   const mockClaudePath = join(mockBinDir, "claude");
   // Deterministic mock Claude CLI wrapped by real `stillfail-runner`:
@@ -603,23 +604,30 @@ rl.on("line", async (line) => {
     assert.equal(k1After, k1Before + 1, `expected session 1 kicked once (${k1Before} -> ${k1After})`);
     assert.equal(k2After, k2Before, `unrelated session 2 MUST NOT be woken (${k2Before} -> ${k2After})`);
 
-    // If `stillfail-runner` is available, verify the REAL agent turn closed loop:
-    // `--sessions` -> `node.pendingAndFormat` -> `node.open` -> real `stillfail-runner` -> mock `claude`
-    // -> `/mcp` `chat_post` -> assistant reply persisted in SQLite `entries` for thread 1 ONLY!
-    if (runnerBin) {
-      step = "realRunnerTurnClosedLoop";
-      await until("real runner turn posted assistant reply into entries", () => {
-        const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
-        try {
-          const row = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%hello from real runner turn%' LIMIT 1").get(threadId1) as { text: string } | undefined;
-          return !!row;
-        } finally {
-          dbTurn.close();
-        }
-      }, 6_000);
-      const afterTurnStatus = JSON.parse((await adminCall(adminConn1, "GET", "/status")).body);
-      assert.equal(afterTurnStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey2] ?? 0, k2Before, "unrelated session 2 must still never be woken");
-    }
+    // Mandatory REAL agent turn closed loop (no conditional skip!):
+    // `--sessions` -> `node.pendingAndFormat` -> `store.markDelivered` -> `node.open` -> real `stillfail-runner`
+    // -> mock `claude` -> `/mcp` `chat_post` -> assistant reply persisted in `entries` + `turns` row recorded!
+    step = "realRunnerTurnClosedLoop";
+    await until("real runner turn posted assistant reply into entries", () => {
+      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        const row = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%hello from real runner turn%' LIMIT 1").get(threadId1) as { text: string } | undefined;
+        return !!row;
+      } finally {
+        dbTurn.close();
+      }
+    }, 6_000);
+    await until("real runner turn recorded in turns table", () => {
+      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        const trow = dbTurn.prepare("SELECT id, outcome FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(sessionKey1) as { id: string; outcome: string | null } | undefined;
+        return !!trow && !!trow.id;
+      } finally {
+        dbTurn.close();
+      }
+    }, 4_000);
+    const afterTurnStatus = JSON.parse((await adminCall(adminConn1, "GET", "/status")).body);
+    assert.equal(afterTurnStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey2] ?? 0, k2Before, "unrelated session 2 must still never be woken");
 
     // 3. `/mcp` real wiring: `chat_list`, `chat_state` (refuses when no active turn!), `#jobs` start/log/list/stop,
     //    and cross-workspace `job_log`/`job_stop` authorization denial!
@@ -654,6 +662,11 @@ rl.on("line", async (line) => {
     const idleState = await mcpCallWithToken(mcpPort1, tokRow2!.token, "chat_state", { kind: "waiting", for: "idle test", seconds: 60 });
     assert.equal(idleState.status, 200, idleState.body);
     assert.ok(idleState.body.includes('"isError":true'), `expected chat_state without active turn to fail, got: ${idleState.body}`);
+
+    // Bypass host pre-check with an explicit non-matching turn ID -> MUST hit worker `Ok(Bool(false))` and return `isError: true`!
+    const falseState = await mcpCallWithToken(mcpPort1, tokRow2!.token, "chat_state", { turn: "nonexistent-turn-id", kind: "waiting", for: "worker false test", seconds: 60 });
+    assert.equal(falseState.status, 200, falseState.body);
+    assert.ok(falseState.body.includes('"isError":true') && falseState.body.includes("no matching active turn"), `expected worker Ok(Bool(false)) rejection, got: ${falseState.body}`);
 
     const jobStart1 = await mcpCall(mcpPort1, "job_start", { command: "echo hello-from-sessions-jobs && sleep 30", name: "e2e-survivor" });
     assert.equal(jobStart1.status, 200, jobStart1.body);

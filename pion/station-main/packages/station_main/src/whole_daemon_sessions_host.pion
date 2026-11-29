@@ -447,11 +447,11 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, e))
     }
-    let dest = sh_json_str(parsed, "dest")
-    let sep = sh_json_str(parsed, "sep", "/")
+    let root = sh_json_str(parsed, "root")
+    let rel = sh_json_str(parsed, "rel")
     let b64 = sh_json_str(parsed, "b64")
-    if dest.length() == 0 {
-      return Some(station_pool::Done::failed(job.id, "empty dest"))
+    if root.length() == 0 || rel.length() == 0 {
+      return Some(station_pool::Done::failed(job.id, "empty root or rel"))
     }
     let raw = if b64.length() == 0 {
       Bytes::new()
@@ -464,17 +464,18 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
     if raw.length() > SESSIONS_BRING_BACK_FILE_MAX {
       return Some(station_pool::Done::failed(job.id, "bringBack file exceeds 64 MiB limit"))
     }
-    let parent = nodepath::dirname(sep, dest)
-    if parent.length() > 0 {
-      let _ = station_sys::mkdir_p(parent)
+    if station_sys::readlink(root) is Some(_) {
+      return Some(station_pool::Done::failed(job.id, "refused symlink root"))
     }
-    if station_sys::readlink(dest) is Some(_) {
-      return Some(station_pool::Done::failed(job.id, "refused symlink destination"))
+    let _ = station_sys::mkdir_p(root)
+    if station_sys::readlink(root) is Some(_) {
+      return Some(station_pool::Done::failed(job.id, "refused symlink root"))
     }
-    if !station_sys::write_file_atomic(dest, raw, 384) {
-      return Some(station_pool::Done::failed(job.id, "atomic write failed"))
+    // Dirfd-anchored `O_NOFOLLOW` atomic write eliminates symlink TOCTOU!
+    match station_sys::write_atomic_under_nofollow(root, rel, raw, 384) {
+      Ok(_) => return Some(station_pool::Done::{ id: job.id, ok: true, body: "ok" })
+      Err(rc) => return Some(station_pool::Done::failed(job.id, "write_atomic_under_nofollow failed: " + rc.to_string()))
     }
-    return Some(station_pool::Done::{ id: job.id, ok: true, body: "ok" })
   }
   None
 }
@@ -589,9 +590,9 @@ pub fn tidy_landing_dir_os(landing_root : String, own_pid : Int, sep : String) -
         return
       }
       let full = nodepath::join(sep, [landing_root, name])
-      // Symlink-safe: unlink symlinks directly without recursing into their target!
+      // Dirfd-anchored `O_NOFOLLOW` unlink: unlink symlinks directly without ever following!
       if station_sys::readlink(full) is Some(_) {
-        let _ = station_sys::unlink(full)
+        let _ = station_sys::unlink_under_nofollow(landing_root, name)
         return
       }
       match station_sys::lstat_raw(full) {
@@ -603,9 +604,7 @@ pub fn tidy_landing_dir_os(landing_root : String, own_pid : Int, sep : String) -
                 if cn == "." || cn == ".." || cn.contains("/") || cn.contains("\\") {
                   continue
                 }
-                let child_full = nodepath::join(sep, [full, cn])
-                // Never follow symlinks inside dead-PID subdir either; unlink link directly.
-                let _ = station_sys::unlink(child_full)
+                let _ = station_sys::unlink_under_nofollow(full, cn)
               }
               let _ = station_sys::rmdir(full)
             }
@@ -613,7 +612,7 @@ pub fn tidy_landing_dir_os(landing_root : String, own_pid : Int, sep : String) -
           }
         }
         Some(_) => {
-          let _ = station_sys::unlink(full)
+          let _ = station_sys::unlink_under_nofollow(landing_root, name)
         }
         None => ()
       }
@@ -685,6 +684,76 @@ pub fn resolve_ws_sandboxes_from_config(
     )
   }
   out
+}
+
+/// Look up the latest recorded runtime session ID for `session_key` from `runtime_sessions.id`
+/// (with fallback to `sessions.runtime_session_id`). Never falls back to `session_key` itself!
+pub fn lookup_latest_runtime_session_id(sdb : station_store::Store, session_key : String) -> Option[String] {
+  match sdb.db.first(
+    "SELECT id FROM runtime_sessions WHERE session_key = ?1 ORDER BY at DESC, rowid DESC LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => match r.get("id") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => return Some(s)
+      _ => ()
+    }
+    _ => ()
+  }
+  match sdb.db.first(
+    "SELECT runtime_session_id FROM sessions WHERE key = ?1 AND runtime_session_id IS NOT NULL AND runtime_session_id != '' LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => match r.get("runtime_session_id") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Fail-closed workspace authorization for `/mcp` `job_log` & `job_stop`:
+/// BOTH caller and target job workspace lookups must succeed with `Ok(Some(ws))` and match!
+/// Never silently falls back to `home_workspace` when caller lookup returns `Ok(None)` or `Err`.
+pub fn authorize_mcp_job_workspace(
+  caller_res : Result[Option[String], String],
+  job_res : Result[Option[String], String],
+  jid : String,
+) -> Result[Unit, String] {
+  let caller_ws = match caller_res {
+    Ok(Some(w)) if w.length() > 0 => w
+    Ok(_) => return Err("access denied: unknown caller workspace")
+    Err(e) => return Err("access denied: caller workspace lookup failed: " + e)
+  }
+  match job_res {
+    Ok(Some(jws)) => {
+      if jws != caller_ws {
+        Err("access denied: job belongs to another workspace")
+      } else {
+        Ok(())
+      }
+    }
+    Ok(None) => Err("no job " + jid)
+    Err(e) => Err(e)
+  }
+}
+
+/// Slice a raw byte chunk up to and including the last complete `\n` (0x0A), returning
+/// `(complete_utf8_text, bytes_consumed)`. Never splits a partial line or UTF-8 multi-byte character!
+pub fn slice_complete_lines_utf8(chunk : Bytes) -> (String, Int) {
+  let mut last_nl = -1
+  let mut i = chunk.length() - 1
+  while i >= 0 {
+    if (chunk[i].to_int() & 0xFF) == 10 {
+      last_nl = i
+      break
+    }
+    i = i - 1
+  }
+  if last_nl < 0 {
+    return ("", 0)
+  }
+  let consumed = last_nl + 1
+  (bytes_to_str_local(chunk, consumed), consumed)
 }
 
 /// Read bounded last `lines` lines from `path` (capped at last 64 KiB, never full-file read).
@@ -931,7 +1000,10 @@ pub fn WholeSessionsHostBridge::is_ready(self : WholeSessionsHostBridge) -> Bool
 }
 
 pub fn WholeSessionsHostBridge::is_active(self : WholeSessionsHostBridge) -> Bool {
-  self.enabled && self.started && !self.fail_stopped && !self.handover_freezing
+  match self.phase {
+    SessionsHostPhase::Ready => self.enabled && !self.fail_stopped && !self.handover_freezing
+    _ => false
+  }
 }
 
 fn phase_name(p : SessionsHostPhase) -> String {
@@ -1283,15 +1355,28 @@ fn build_actor_dispatch_ports(
         let _ = station_sys::mkdir_p(policy.cwd)
         let rdir = nodepath::join(bridge.sep, [bridge.data_dir, "run", "runners"])
         let _ = station_sys::mkdir_p(rdir)
-        let rt_sid_opt : Option[String] = match sdb.db.first(
-          "SELECT runtime_session_id FROM runtime_sessions WHERE session_key = ?1 ORDER BY rowid DESC LIMIT 1",
-          [base_codec::json_str(actor_key)],
-        ) {
-          Ok(Some(r)) => match r.get("runtime_session_id") {
-            Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
-            _ => None
+        let rt_sid_opt = lookup_latest_runtime_session_id(sdb, actor_key)
+        let rid = station_drivers::runner_id(rt_kind, actor_key)
+        // Barrier 2 (handover runner continuity): if a live detached runner already holds `rid`'s socket
+        // after handover, reattach directly via `AgentsHost` instead of colliding on the same socket!
+        match runner_deterministic_socket_path(rdir, rid, bridge.sep, bridge.os == "win32") {
+          Some(existing_sock) if station_sys::lstat_raw(existing_sock) is Some(_) => {
+            let rsid_reuse = match rt_sid_opt {
+              Some(s) => s
+              None => ""
+            }
+            match bridge.attach_hosted_runner_socket(st, actor_key, rt_kind, row.runtime, row.model, rsid_reuse, existing_sock) {
+              Ok(opened_j) => {
+                reply(Ok(opened_j))
+                return
+              }
+              Err(_) => {
+                // Stale socket left by a dead runner; unlink before spawning a fresh runner.
+                let _ = station_sys::unlink_under_nofollow(rdir, nodepath::basename(bridge.sep, existing_sock))
+              }
+            }
           }
-          _ => None
+          _ => ()
         }
         let spec = match st.core.agents.build_driver_launch_spec(
           actor_key,
@@ -1313,7 +1398,6 @@ fn build_actor_dispatch_ports(
           let (ek, ev) = spec.env[ei]
           env_list.push(ek + "=" + ev)
         }
-        let rid = station_drivers::runner_id(rt_kind, actor_key)
         let runner_args = build_live_runner_args(rdir, rid, policy.cwd, spec.program, spec.args)
         bridge.next_runner_spawn_local = bridge.next_runner_spawn_local + 1L
         let ev_id = match encode_event_id(EventDomain::SessionsWorker, bridge.next_runner_spawn_local) {
@@ -1338,7 +1422,7 @@ fn build_actor_dispatch_ports(
           Ok(child) => {
             let rsid = match rt_sid_opt {
               Some(s) => s
-              None => actor_key
+              None => ""
             }
             // timer: bounded async `stillfail-runner` ready handshake deadline (8s)
             bridge.pending_runner_spawns.set(
@@ -1477,26 +1561,94 @@ fn build_actor_dispatch_ports(
         )
         return
       }
-      if op == "node.notice" || op == "node.told" || op == "node.saidLast" || op == "node.cardAsks" ||
-      op == "node.keepAsk" || op == "node.withChoices" || op == "node.profileId" || op == "node.prompt" ||
-      op == "node.read" || op == "node.retune" || op == "node.timed" || op == "node.limitAfter" ||
-      op == "node.outlived" || op == "node.codexBefore" || op == "node.updateCodex" {
+      if op == "node.notice" {
+        let text = sh_arg_str(args, 0)
+        if text.length() > 0 {
+          ctx.log("[sessions-notice] " + actor_key + ": " + text)
+          st.core.api.events.overview_changed("sessions_notice")
+        }
         reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "node.prompt" {
+        let text = sh_arg_str(args, 0)
+        let note = sh_arg_str(args, 1)
+        let out = if note.length() > 0 && text.length() > 0 {
+          note + "\n\n" + text
+        } else if note.length() > 0 {
+          note
+        } else {
+          text
+        }
+        reply(Ok(base_codec::json_str(out)))
+        return
+      }
+      if op == "node.withChoices" {
+        let text = sh_arg_str(args, 0)
+        reply(Ok(base_codec::json_str(text)))
+        return
+      }
+      if op == "node.profileId" {
+        match st.core.store.require_open() {
+          Ok(sdb) => match sdb.get_session(actor_key) {
+            Ok(Some(row)) => {
+              match station_drivers::runtime_kind_from_str(row.runtime) {
+                Some(rt_kind) => {
+                  let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
+                  match resolve_session_launch_policy(
+                    live_cfg,
+                    sys_realpath_checked,
+                    row,
+                    rt_kind,
+                    st.core.config.home_workspace,
+                    bridge.data_dir,
+                    bridge.sep,
+                  ) {
+                    Ok(pol) => reply(Ok(base_codec::json_str(pol.profile.id)))
+                    Err(_) => reply(Ok(base_codec::json_null()))
+                  }
+                }
+                None => reply(Ok(base_codec::json_null()))
+              }
+            }
+            _ => reply(Ok(base_codec::json_null()))
+          }
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+        }
         return
       }
       if op == "t" {
         let key = sh_arg_str(args, 0)
-        reply(Ok(base_codec::json_str(key)))
+        reply(Ok(base_codec::json_str(station_ops::tr(station_ops::station_lang(), key))))
         return
       }
-      reply(Err(station_sessions_host::RpcError::simple("unsupported node op: " + op)))
+      reply(Err(station_sessions_host::RpcError::simple("unsupported actor node op: " + op)))
     },
     words_call: fn(
       key : String,
-      _args : Array[base_codec::Json],
+      args : Array[base_codec::Json],
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      reply(Ok(base_codec::json_str(key)))
+      let kv : Array[(String, String)] = []
+      if args.length() > 0 {
+        match args[0] {
+          base_codec::Json::Obj(entries) => {
+            for i in 0..<entries.length() {
+              let (k, v) = entries[i]
+              let vs = match v {
+                base_codec::Json::Str(s) => s
+                base_codec::Json::Num(n, _) => n.to_int64().to_string()
+                base_codec::Json::Bool(b) => if b { "true" } else { "false" }
+                _ => ""
+              }
+              kv.push((k, vs))
+            }
+          }
+          _ => ()
+        }
+      }
+      let translated = station_ops::tr(station_ops::station_lang(), key, kv)
+      reply(Ok(base_codec::json_str(translated)))
     },
     on_tell: fn(op : String, args : Array[base_codec::Json]) -> Unit {
       if op == "log" {
@@ -1504,6 +1656,21 @@ fn build_actor_dispatch_ports(
         let extra = if args.length() > 2 { " " + base_codec::json_stringify(args[2]) } else { "" }
         if msg.length() > 0 {
           ctx.log("[sessions-host] " + msg + extra)
+        }
+      } else if op == "node.cancelOpen" {
+        // Abort and kill any in-flight `PendingHostedRunnerSpawn` for this actor (zero orphan subprocesses!).
+        let sp_evs = bridge.pending_runner_spawns.keys()
+        for i in 0..<sp_evs.length() {
+          let ev_id = sp_evs[i]
+          match bridge.pending_runner_spawns.get(ev_id) {
+            Some(sp) if sp.actor_key == actor_key => {
+              let _ = sp.child.kill(station_sys::SIG_KILL, false)
+              let _ = sp.child.close()
+              let _ = bridge.pending_runner_spawns.remove(ev_id)
+              (sp.reply)(Err(station_sessions_host::RpcError::actor_closed()))
+            }
+            _ => ()
+          }
         }
       } else if op == "chat.standsAt" {
         st.core.api.events.overview_changed("sessions_host")
@@ -1526,14 +1693,19 @@ fn build_live_host_ports(
         Ok(sdb) => {
           match sdb.get_session(key) {
             Ok(Some(row)) => {
-              reply(
-                Ok(
-                  base_codec::json_obj([
-                    ("key", base_codec::json_str(row.key)),
-                    ("runtime", base_codec::json_str(row.runtime)),
-                  ]),
-                ),
-              )
+              let fields : Array[(String, base_codec::Json)] = [
+                ("key", base_codec::json_str(row.key)),
+                ("runtime", base_codec::json_str(row.runtime)),
+              ]
+              match lookup_latest_runtime_session_id(sdb, row.key) {
+                Some(rt_id) => {
+                  let tpath = nodepath::join(ctx.sep, [ctx.data, "transcripts", rt_id + ".jsonl"])
+                  fields.push(("runtimeSessionId", base_codec::json_str(rt_id)))
+                  fields.push(("path", base_codec::json_str(tpath)))
+                }
+                None => ()
+              }
+              reply(Ok(base_codec::json_obj(fields)))
             }
             _ => reply(Ok(base_codec::json_null()))
           }
@@ -1696,14 +1868,16 @@ fn build_live_host_ports(
       }
       let max_read = 65536L
       let to_read = if sz - prev_off > max_read { max_read } else { sz - prev_off }
-      let chunk = match station_sys::read_range(path, prev_off, to_read) {
-        Some(b) => b.to_string()
+      let raw_bytes = match station_sys::read_range(path, prev_off, to_read) {
+        Some(b) => b
         None => {
           reply(Err(station_sessions_host::RpcError::simple("tail_read failed to read transcript")))
           return
         }
       }
-      let lines = chunk.split("\n")
+      // Advance offset ONLY to the last complete `\n` boundary so lines & UTF-8 chars never split across 64 KiB!
+      let (chunk, consumed) = slice_complete_lines_utf8(raw_bytes)
+      let lines = if consumed > 0 { chunk.split("\n") } else { [] }
       let parsed_entries : Array[base_codec::Json] = []
       for i in 0..<lines.length() {
         let ln = sh_trim_ascii(lines[i])
@@ -1714,7 +1888,7 @@ fn build_live_host_ports(
           }
         }
       }
-      let new_off = prev_off + to_read
+      let new_off = prev_off + consumed.to_int64()
       let new_cnt = prev_cnt + parsed_entries.length()
       reply(
         Ok(
@@ -1935,11 +2109,25 @@ fn build_jobs_host_ports(
       reply(Ok(base_codec::json_null()))
     },
     follow: fn(
-      _job_id : String,
-      _pgid : Int,
+      job_id : String,
+      pgid : Int,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      reply(Ok(base_codec::json_null()))
+      // Update in-memory JobManager tracking & confirm process group liveness for followed jobs.
+      let alive = pgid > 0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid, 0, false))
+      match st.core.agents.jobs.get(job_id) {
+        Some(rec) => {
+          if pgid > 0 {
+            rec.pgid = Some(pgid)
+          }
+          if alive {
+            rec.state = station_jobs::JobState::Running
+          }
+          let _ = st.core.store.update_job_state(rec)
+        }
+        None => ()
+      }
+      reply(Ok(base_codec::json_bool(alive)))
     },
     grace: fn(
       job_id : String,
@@ -2247,8 +2435,15 @@ fn build_remote_host_ports(
       None => false
     }
   }
+  // Regular non-symlink file check for Colab auth files (rejects dirs and dangling symlinks).
   let has_file_fn = fn(p : String) -> Bool {
-    station_sys::lstat_raw(p) is Some(_)
+    if station_sys::readlink(p) is Some(_) {
+      return false
+    }
+    match station_sys::lstat_raw(p) {
+      Some(raw) => raw.starts_with("file|")
+      None => false
+    }
   }
   station_sessions_host::RemoteHostPorts::{
     store_call: fn(
@@ -2308,8 +2503,63 @@ fn build_remote_host_ports(
         }
         return
       }
-      if op == "jobsUp" || op == "jobNotices" || op == "jobsEnds" {
-        reply(Ok(base_codec::json_arr([])))
+      if op == "jobsUp" {
+        let items : Array[base_codec::Json] = []
+        let all = st.core.agents.jobs.list(None)
+        for i in 0..<all.length() {
+          let j = all[i]
+          if job_state_to_str(j.state) == "running" {
+            items.push(j.to_json())
+          }
+        }
+        reply(Ok(base_codec::json_arr(items)))
+        return
+      }
+      if op == "jobNotices" {
+        let jid = sh_arg_str(args, 0)
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            match sdb.db.all(
+              "SELECT id, text, at FROM job_notices WHERE job_id = ?1 ORDER BY id ASC LIMIT 200",
+              [base_codec::json_str(jid)],
+            ) {
+              Ok(rows) => {
+                let out : Array[base_codec::Json] = []
+                for i in 0..<rows.length() {
+                  let r = rows[i]
+                  let id_j = match r.get("id") {
+                    Some(v) => v
+                    None => base_codec::json_null()
+                  }
+                  let txt_j = match r.get("text") {
+                    Some(v) => v
+                    None => base_codec::json_str("")
+                  }
+                  let at_j = match r.get("at") {
+                    Some(v) => v
+                    None => base_codec::json_int(0)
+                  }
+                  out.push(base_codec::json_obj([("id", id_j), ("text", txt_j), ("at", at_j)]))
+                }
+                reply(Ok(base_codec::json_arr(out)))
+              }
+              Err(e) => reply(Err(station_sessions_host::RpcError::simple("jobNotices query failed: " + e.message)))
+            }
+          }
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+        }
+        return
+      }
+      if op == "jobsEnds" {
+        let items : Array[base_codec::Json] = []
+        let all = st.core.agents.jobs.list(None)
+        for i in 0..<all.length() {
+          let j = all[i]
+          if job_state_to_str(j.state) != "running" {
+            items.push(j.to_json())
+          }
+        }
+        reply(Ok(base_codec::json_arr(items)))
         return
       }
       reply(Err(station_sessions_host::RpcError::simple("unsupported remote store op: " + op)))
@@ -2417,6 +2667,18 @@ fn build_remote_host_ports(
           Some(j) => reply(Ok(j.to_json()))
           None => reply(Ok(base_codec::json_null()))
         }
+        return
+      }
+      if op == "fileGet" {
+        let peer_id = sh_arg_str(args, 0)
+        let ws = sh_arg_str(args, 1, st.core.config.home_workspace)
+        let req = if args.length() > 2 { args[2] } else { base_codec::json_obj([]) }
+        let _ = ctx.ask_peer_rpc_v2(peer_id, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+          match res {
+            Ok(v) => reply(Ok(v))
+            Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+          }
+        })
         return
       }
       reply(Err(station_sessions_host::RpcError::simple("unsupported remote node op: " + op)))
@@ -2559,10 +2821,15 @@ fn build_remote_host_ports(
         return
       }
       let ws_root = server_session_workspace_dir(bridge.data_dir, ws, session_key, bridge.sep)
-      let run_bring_back_with_paths = fn(peer_paths : Array[String]) -> Unit {
+      let safe_key = station_sessions_host::portable_component(key)
+      let back_root = nodepath::join(bridge.sep, [ws_root, "station-back", safe_key])
+      let run_bring_back_with_paths = fn(peer_paths : Array[String], pre_missing : Array[String]) -> Unit {
         let plan = validate_bring_back_paths_plan(is_symlink_fn, ws_root, key, peer_paths, bridge.sep, is_win)
         let saved_json : Array[base_codec::Json] = []
         let missing_json : Array[base_codec::Json] = []
+        for i in 0..<pre_missing.length() {
+          missing_json.push(base_codec::json_str(pre_missing[i]))
+        }
         for i in 0..<plan.missing.length() {
           missing_json.push(base_codec::json_str(plan.missing[i]))
         }
@@ -2597,7 +2864,7 @@ fn build_remote_host_ports(
           }
         }
         for i in 0..<total {
-          let (rel, dest) = plan.valid_pairs[i]
+          let (rel, _dest) = plan.valid_pairs[i]
           let req_get = base_codec::json_obj([
             ("method", base_codec::json_str("file.get")),
             ("session", base_codec::json_str(session_key)),
@@ -2629,8 +2896,8 @@ fn build_remote_host_ports(
                       Some(submit) => {
                         let wargs = base_codec::json_stringify(
                           base_codec::json_obj([
-                            ("dest", base_codec::json_str(dest)),
-                            ("sep", base_codec::json_str(bridge.sep)),
+                            ("root", base_codec::json_str(back_root)),
+                            ("rel", base_codec::json_str(rel)),
                             ("b64", base_codec::json_str(data_b64)),
                           ]),
                         )
@@ -2670,12 +2937,12 @@ fn build_remote_host_ports(
           })
         }
       }
-      let peer_paths : Array[String] = []
+      let requested_paths : Array[String] = []
       match base_codec::json_get(entry, "paths") {
         Some(base_codec::Json::Arr(arr)) => {
           for i in 0..<arr.length() {
             match arr[i] {
-              base_codec::Json::Str(s) => peer_paths.push(s)
+              base_codec::Json::Str(s) => requested_paths.push(s)
               _ => ()
             }
           }
@@ -2685,7 +2952,7 @@ fn build_remote_host_ports(
             Some(base_codec::Json::Arr(arr)) => {
               for i in 0..<arr.length() {
                 match arr[i] {
-                  base_codec::Json::Str(s) => peer_paths.push(s)
+                  base_codec::Json::Str(s) => requested_paths.push(s)
                   _ => ()
                 }
               }
@@ -2694,35 +2961,41 @@ fn build_remote_host_ports(
           }
         }
       }
-      if peer_paths.length() > 0 || peer_station.length() == 0 {
-        run_bring_back_with_paths(peer_paths)
+      if peer_station.length() == 0 {
+        run_bring_back_with_paths(requested_paths, [])
         return
       }
-      // Query peer `task.files` manifest (aligned with `remote.ts:1528`) when explicit paths are absent.
+      // Reuse real `task.files` wire protocol (`whole_daemon_dirsync.pion:697, 3226`):
+      // pass `paths`, parse `{ base, files: [[path, size|null], ...] }` via `parse_task_files_reply`,
+      // and explicitly propagate RPC / protocol errors (never swallow into empty `saved`/`missing`!).
+      let parr : Array[base_codec::Json] = []
+      for i in 0..<requested_paths.length() {
+        parr.push(base_codec::json_str(requested_paths[i]))
+      }
       let req_files = base_codec::json_obj([
         ("method", base_codec::json_str("task.files")),
+        ("workspace", base_codec::json_str(ws)),
         ("session", base_codec::json_str(session_key)),
         ("key", base_codec::json_str(key)),
+        ("paths", base_codec::json_arr(parr)),
       ])
       let _ = ctx.ask_peer_rpc_v2(peer_station, ws, req_files, fn(res : Result[base_codec::Json, String]) -> Unit {
-        let fetched : Array[String] = []
         match res {
+          Err(e) => reply(Err(station_sessions_host::RpcError::simple("task.files failed: " + e)))
           Ok(j) => {
-            match base_codec::json_get(j, "files") {
-              Some(base_codec::Json::Arr(arr)) => {
-                for i in 0..<arr.length() {
-                  match arr[i] {
-                    base_codec::Json::Str(s) => fetched.push(s)
-                    _ => ()
-                  }
+            match parse_task_files_reply(j) {
+              Err(why) => reply(Err(station_sessions_host::RpcError::simple("task.files protocol error: " + why)))
+              Ok((_base_p, present_files, missing_entries)) => {
+                let fetched : Array[String] = []
+                for fi in 0..<present_files.length() {
+                  let (p, _sz) = present_files[fi]
+                  fetched.push(p)
                 }
+                run_bring_back_with_paths(fetched, missing_entries)
               }
-              _ => ()
             }
           }
-          Err(_) => ()
         }
-        run_bring_back_with_paths(fetched)
       })
     },
     sandboxes_for: fn(
@@ -3065,8 +3338,15 @@ fn WholeSessionsHostBridge::on_worker_ready_now(
       Ok(_) => {
         self.remote_start_done = true
         // Relaunch `#jobs` adoption so surviving background jobs are tracked via `node.follow` -> `b.jobs.running`!
-        let _ = b.jobs.relaunch(fn(_jr : Result[base_codec::Json, String]) -> Unit {
-          self.begin_takeover_after_remote_start(ctx, st)
+        // Never swallow `relaunch` errors: fail-closed startup if `#jobs` relaunch fails!
+        let _ = b.jobs.relaunch(fn(jr : Result[base_codec::Json, String]) -> Unit {
+          match jr {
+            Err(e) => {
+              self.phase = SessionsHostPhase::Stopped
+              ctx.fail_and_stop("sessions #jobs relaunch failed: " + e)
+            }
+            Ok(_) => self.begin_takeover_after_remote_start(ctx, st)
+          }
         })
       }
     }
@@ -3115,8 +3395,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
           ctx.fail_and_stop("failed to unlink empty unified handover.json")
           return
         }
-        self.phase = SessionsHostPhase::Ready
-        ctx.log("[sessions-host] started --sessions worker (" + self.binary_path + ")")
+        self.enter_ready_and_sweep(ctx, st)
         return
       }
       self.phase = SessionsHostPhase::AdoptingHandover
@@ -3198,7 +3477,12 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
             return
           }
           if plan.found_legacy_handover {
-            let _ = station_sessions_host::unlink_legacy_whole_handover(hfs, self.data_dir)
+            let legacy_p = station_sessions_host::legacy_whole_handover_path(self.data_dir, self.sep)
+            if !station_sessions_host::unlink_legacy_whole_handover(hfs, self.data_dir) && (hfs.exists)(legacy_p) {
+              self.phase = SessionsHostPhase::Stopped
+              ctx.fail_and_stop("failed to unlink legacy whole-handover.json")
+              return
+            }
             if self.alive_legacy_runners == 0 && !st.core.agents.is_adopted_db_open() {
               let _ = station_sessions_host::cleanup_adopted_runners_db_if_drained(hfs, self.data_dir, 0)
             }
@@ -3210,9 +3494,55 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
           return
         }
       }
-      self.phase = SessionsHostPhase::Ready
-      ctx.log("[sessions-host] started --sessions worker (" + self.binary_path + ")")
+      self.enter_ready_and_sweep(ctx, st)
     }
+  }
+}
+
+/// Transition into `SessionsHostPhase::Ready` and immediately sweep all pending `deliveries`
+/// so messages that arrived during startup, handover freeze, or restart are never stranded!
+fn WholeSessionsHostBridge::enter_ready_and_sweep(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Unit {
+  self.phase = SessionsHostPhase::Ready
+  ctx.log("[sessions-host] started --sessions worker (" + self.binary_path + ")")
+  let _ = self.kick_all_pending_deliveries(ctx, st)
+}
+
+/// Barrier 1: sweep `SELECT DISTINCT session FROM deliveries WHERE delivered_at IS NULL`
+/// and kick every session with undelivered messages.
+pub fn WholeSessionsHostBridge::kick_all_pending_deliveries(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Int {
+  if !self.is_active() {
+    return 0
+  }
+  let sdb = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return 0
+  }
+  match sdb.db.all(
+    "SELECT DISTINCT session FROM deliveries WHERE delivered_at IS NULL LIMIT 512",
+    [],
+  ) {
+    Ok(rows) => {
+      let mut kicked = 0
+      for i in 0..<rows.length() {
+        match rows[i].get("session") {
+          Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
+            self.notify_session_message(ctx, st, skey)
+            kicked = kicked + 1
+          }
+          _ => ()
+        }
+      }
+      kicked
+    }
+    Err(_) => 0
   }
 }
 
@@ -3238,7 +3568,12 @@ fn WholeSessionsHostBridge::check_adopt_complete(
     return
   }
   if self.adopt_is_legacy {
-    let _ = station_sessions_host::unlink_legacy_whole_handover(hfs, self.data_dir)
+    let legacy_p = station_sessions_host::legacy_whole_handover_path(self.data_dir, self.sep)
+    if !station_sessions_host::unlink_legacy_whole_handover(hfs, self.data_dir) && (hfs.exists)(legacy_p) {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.fail_and_stop("failed to unlink legacy whole-handover.json after adopt")
+      return
+    }
     if self.alive_legacy_runners == 0 && !st.core.agents.is_adopted_db_open() {
       let _ = station_sessions_host::cleanup_adopted_runners_db_if_drained(hfs, self.data_dir, 0)
     }
@@ -3250,8 +3585,7 @@ fn WholeSessionsHostBridge::check_adopt_complete(
       return
     }
   }
-  self.phase = SessionsHostPhase::Ready
-  ctx.log("[sessions-host] started --sessions worker (" + self.binary_path + ")")
+  self.enter_ready_and_sweep(ctx, st)
 }
 
 // ---------------------------------------------------------------------------
@@ -3342,6 +3676,7 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
       self.handover_freezing = false
       self.phase = SessionsHostPhase::Ready
       ctx.finish_async_handover(Err(e))
+      let _ = self.kick_all_pending_deliveries(ctx, st)
       return
     }
     None => ()
@@ -3353,6 +3688,7 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
       self.handover_freezing = false
       self.phase = SessionsHostPhase::Ready
       ctx.finish_async_handover(Err("failed to write unified handover.json: " + e))
+      let _ = self.kick_all_pending_deliveries(ctx, st)
       return
     }
     Ok(_) => ()
@@ -3411,6 +3747,143 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
 // 4.5 Main Event Loop Hooks (`handle_sys_event`, `on_tick`, `/mcp`, HTTP, Peer RPC)
 // ---------------------------------------------------------------------------
 
+/// Shared helper wiring a ready `stillfail-runner` Unix socket into `AgentsHost` + `AgentSessionHandle`:
+/// - Checks every `AgentsHost` send return value (never swallows transport write failures into `Ok(true)`).
+/// - Preserves Codex per-thread routing (`post_route(..., Some(thread))`, never process-level `set_route`).
+fn WholeSessionsHostBridge::attach_hosted_runner_socket(
+  self : WholeSessionsHostBridge,
+  st : WholeRuntimeState,
+  actor_key : String,
+  runtime_kind : station_drivers::RuntimeKind,
+  runtime_str : String,
+  model : Option[String],
+  runtime_sid : String,
+  socket : String,
+) -> Result[base_codec::Json, station_sessions_host::RpcError] {
+  let (b, actor) = match (self.bundle, self.actors_by_key.get(actor_key)) {
+    (Some(bundle), Some(a)) => (bundle, a)
+    _ => return Err(station_sessions_host::RpcError::simple("actor unavailable after runner ready"))
+  }
+  let mut is_busy = false
+  let mut disposed = false
+  let mut req_seq = 0
+  let mcp_port = st.mcp_srv.port()
+  let mcp_url_opt = if mcp_port > 0 {
+    Some("http://127.0.0.1:" + mcp_port.to_string() + "/mcp")
+  } else {
+    None
+  }
+  let is_codex = is_codex_runtime(runtime_kind)
+  let cbs = station_sessions_host::HostedProcessCallbacks::noop()
+  let router_opt = if is_codex {
+    None
+  } else {
+    Some(station_sessions_host::make_actors_batch_router(b.actors, actor_key, actor.instance_id))
+  }
+  let proc = b.agents.new_process(socket, runtime_str, cbs, router=router_opt)
+  if !b.agents.attach(proc) {
+    return Err(station_sessions_host::RpcError::simple("agents.attach failed for " + actor_key))
+  }
+  if is_codex {
+    if runtime_sid.length() > 0 {
+      let _ = b.agents.post_route(proc.n, true, Some(runtime_sid))
+    }
+  } else {
+    b.agents.set_route(proc, router_opt)
+  }
+  let sess = station_sessions_host::AgentSessionHandle::{
+    busy: fn() -> Bool { is_busy && !disposed },
+    background: fn() -> Array[base_codec::Json] { [] },
+    mcp_url: fn() -> Option[String] { mcp_url_opt },
+    can_compact: fn() -> Bool { !disposed },
+    dispose: fn(done : (Result[Unit, station_sessions_host::RpcError]) -> Unit) -> Unit {
+      disposed = true
+      is_busy = false
+      if self.handover_freezing {
+        b.agents.detach_process(proc)
+      } else {
+        let _ = b.agents.post_signal(proc.n, "SIGTERM")
+        let _ = b.agents.post_done(proc.n)
+        b.agents.forget(proc.n)
+      }
+      done(Ok(()))
+    },
+    call_method: fn(
+      method : String,
+      margs : Array[base_codec::Json],
+      done : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+    ) -> Unit {
+      if disposed {
+        done(Err(station_sessions_host::RpcError::actor_closed()))
+        return
+      }
+      req_seq = req_seq + 1
+      if method == "prompt" {
+        let text = sh_arg_str(margs, 0)
+        let line = encode_runtime_prompt(runtime_kind, text, runtime_sid, req_seq, model=model)
+        if !b.agents.post_begin(proc.n, false) || !b.agents.post_write(proc.n, line) {
+          done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on prompt")))
+          return
+        }
+        is_busy = true
+        done(Ok(base_codec::json_bool(true)))
+        return
+      }
+      if method == "steer" {
+        let text = sh_arg_str(margs, 0)
+        let line = encode_runtime_steer(runtime_kind, text, runtime_sid, req_seq)
+        if !b.agents.post_write(proc.n, line) {
+          done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on steer")))
+          return
+        }
+        done(Ok(base_codec::json_bool(true)))
+        return
+      }
+      if method == "abort" {
+        is_busy = false
+        let _ = b.agents.post_aborting(proc.n)
+        let cancel_line = encode_runtime_cancel(runtime_kind, runtime_sid, req_seq)
+        if cancel_line.length() > 0 {
+          let _ = b.agents.post_write(proc.n, cancel_line)
+        }
+        let _ = b.agents.post_signal(proc.n, "SIGTERM")
+        done(Ok(base_codec::json_bool(true)))
+        return
+      }
+      if method == "compact" {
+        match encode_runtime_compact(runtime_kind, runtime_sid, "compact-" + req_seq.to_string()) {
+          Some(cline) => {
+            if !b.agents.post_begin(proc.n, true) || !b.agents.post_write(proc.n, cline) {
+              done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on compact")))
+              return
+            }
+            done(Ok(base_codec::json_bool(true)))
+          }
+          None => done(Ok(base_codec::json_bool(false)))
+        }
+        return
+      }
+      if method == "backgroundTools" {
+        done(Ok(base_codec::json_arr([])))
+        return
+      }
+      if method == "lentExpired" || method == "signInExpired" {
+        done(Ok(base_codec::json_bool(true)))
+        return
+      }
+      done(Err(station_sessions_host::RpcError::simple("unsupported agent method: " + method)))
+    },
+  }
+  let h = b.actors.alloc_handle(actor, sess)
+  Ok(
+    base_codec::json_obj([
+      ("handle", base_codec::json_int(h)),
+      ("generation", base_codec::json_int(actor.instance_id)),
+      ("runtime", base_codec::json_str(runtime_str)),
+    ]),
+  )
+}
+
 /// Dispatch `HostEvent::Sys` events for `SessionsWorker`, `SessionsLiveWatch`, and `SessionsJobs`.
 pub fn WholeSessionsHostBridge::handle_sys_event(
   self : WholeSessionsHostBridge,
@@ -3468,111 +3941,17 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
           let finish_ready = fn(info : station_drivers::RunnerInfo) -> Unit {
             let _ = sp.child.close()
             let _ = self.pending_runner_spawns.remove(ev_id)
-            match (self.bundle, self.actors_by_key.get(sp.actor_key)) {
-              (Some(b), Some(actor)) => {
-                let mut is_busy = false
-                let mut disposed = false
-                let mut req_seq = 0
-                let mcp_port = st.mcp_srv.port()
-                let mcp_url_opt = if mcp_port > 0 {
-                  Some("http://127.0.0.1:" + mcp_port.to_string() + "/mcp")
-                } else {
-                  None
-                }
-                let router = station_sessions_host::make_actors_batch_router(b.actors, sp.actor_key, actor.instance_id)
-                let cbs = station_sessions_host::HostedProcessCallbacks::noop()
-                let proc = b.agents.new_process(info.socket, sp.runtime_str, cbs, router=Some(router))
-                let _ = b.agents.attach(proc)
-                b.agents.set_route(proc, Some(router))
-                let sess = station_sessions_host::AgentSessionHandle::{
-                  busy: fn() -> Bool { is_busy && !disposed },
-                  background: fn() -> Array[base_codec::Json] { [] },
-                  mcp_url: fn() -> Option[String] { mcp_url_opt },
-                  can_compact: fn() -> Bool { !disposed },
-                  dispose: fn(done : (Result[Unit, station_sessions_host::RpcError]) -> Unit) -> Unit {
-                    disposed = true
-                    is_busy = false
-                    if self.handover_freezing {
-                      b.agents.detach_process(proc)
-                    } else {
-                      let _ = b.agents.post_signal(proc.n, "SIGTERM")
-                      let _ = b.agents.post_done(proc.n)
-                      b.agents.forget(proc.n)
-                    }
-                    done(Ok(()))
-                  },
-                  call_method: fn(
-                    method : String,
-                    margs : Array[base_codec::Json],
-                    done : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
-                  ) -> Unit {
-                    if disposed {
-                      done(Err(station_sessions_host::RpcError::actor_closed()))
-                      return
-                    }
-                    req_seq = req_seq + 1
-                    if method == "prompt" {
-                      let text = sh_arg_str(margs, 0)
-                      is_busy = true
-                      let line = encode_runtime_prompt(sp.runtime_kind, text, sp.runtime_sid, req_seq, model=sp.model)
-                      let _ = b.agents.post_begin(proc.n, false)
-                      let _ = b.agents.post_write(proc.n, line)
-                      done(Ok(base_codec::json_bool(true)))
-                      return
-                    }
-                    if method == "steer" {
-                      let text = sh_arg_str(margs, 0)
-                      let line = encode_runtime_steer(sp.runtime_kind, text, sp.runtime_sid, req_seq)
-                      let _ = b.agents.post_write(proc.n, line)
-                      done(Ok(base_codec::json_bool(true)))
-                      return
-                    }
-                    if method == "abort" {
-                      is_busy = false
-                      let _ = b.agents.post_aborting(proc.n)
-                      let cancel_line = encode_runtime_cancel(sp.runtime_kind, sp.runtime_sid, req_seq)
-                      if cancel_line.length() > 0 {
-                        let _ = b.agents.post_write(proc.n, cancel_line)
-                      }
-                      let _ = b.agents.post_signal(proc.n, "SIGTERM")
-                      done(Ok(base_codec::json_bool(true)))
-                      return
-                    }
-                    if method == "compact" {
-                      let _ = b.agents.post_begin(proc.n, true)
-                      match encode_runtime_compact(sp.runtime_kind, sp.runtime_sid, "compact-" + req_seq.to_string()) {
-                        Some(cline) => {
-                          let _ = b.agents.post_write(proc.n, cline)
-                          done(Ok(base_codec::json_bool(true)))
-                        }
-                        None => done(Ok(base_codec::json_bool(false)))
-                      }
-                      return
-                    }
-                    if method == "backgroundTools" {
-                      done(Ok(base_codec::json_arr([])))
-                      return
-                    }
-                    if method == "lentExpired" || method == "signInExpired" {
-                      done(Ok(base_codec::json_bool(true)))
-                      return
-                    }
-                    done(Err(station_sessions_host::RpcError::simple("unsupported agent method: " + method)))
-                  },
-                }
-                let h = b.actors.alloc_handle(actor, sess)
-                (sp.reply)(
-                  Ok(
-                    base_codec::json_obj([
-                      ("handle", base_codec::json_int(h)),
-                      ("generation", base_codec::json_int(actor.instance_id)),
-                      ("runtime", base_codec::json_str(sp.runtime_str)),
-                    ]),
-                  ),
-                )
-              }
-              _ => (sp.reply)(Err(station_sessions_host::RpcError::simple("actor unavailable after runner ready")))
-            }
+            (sp.reply)(
+              self.attach_hosted_runner_socket(
+                st,
+                sp.actor_key,
+                sp.runtime_kind,
+                sp.runtime_str,
+                sp.model,
+                sp.runtime_sid,
+                info.socket,
+              ),
+            )
           }
           match sev {
             station_sys::SysEvent::ProcStdout(b) => {
@@ -3635,6 +4014,7 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 self.finalize_handover_after_worker_exit(ctx, st)
               }
               SessionsHostPhase::HandoverCollecting => {
+                self.handover_freezing = false
                 self.phase = SessionsHostPhase::Stopped
                 ctx.finish_async_handover(Err("sessions worker exited during handover snapshot collection"))
               }
@@ -3747,6 +4127,7 @@ pub fn WholeSessionsHostBridge::on_tick(
         self.handover_freezing = false
         self.phase = SessionsHostPhase::Ready
         ctx.finish_async_handover(Err("timed out waiting for actor snapshots during handover"))
+        let _ = self.kick_all_pending_deliveries(ctx, st)
         return
       }
     }
@@ -3769,7 +4150,11 @@ pub fn WholeSessionsHostBridge::on_tick(
           // timer: bounded SIGKILL reap wait for old --sessions worker (1s)
           self.ho_deadline_ms = now_ms + 1000L
         } else {
-          // Worker still did not confirm exit after SIGKILL + 1s: fail handover and preserve handover.json!
+          // Worker still did not confirm exit after SIGKILL + 1s: remove the stale handover.json we
+          // just wrote (so a later boot does not adopt a failed handover) and fail handover!
+          let hfs = station_sessions_host::HandoverFs::live(self.sep)
+          let _ = (hfs.unlink)(station_sessions_host::handover_file_path(self.data_dir, self.sep))
+          self.handover_written = false
           self.handover_freezing = false
           self.phase = SessionsHostPhase::Stopped
           ctx.finish_async_handover(Err("sessions worker did not exit after SIGKILL"))
@@ -3905,10 +4290,16 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     }
     let caller_ws = match st.core.store.require_open() {
       Ok(sdb) => match station_whole::session_effective_ws(sdb, sess_key, st.core.config.home_workspace) {
-        Ok(Some(w)) => w
-        _ => st.core.config.home_workspace
+        Ok(Some(w)) if w.length() > 0 => w
+        _ => {
+          let body = encode_mcp_tool_rpc_result(rpc_id, "access denied: unknown caller workspace", true, ended_meta=ended_meta)
+          return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+        }
       }
-      Err(_) => st.core.config.home_workspace
+      Err(e) => {
+        let body = encode_mcp_tool_rpc_result(rpc_id, e, true, ended_meta=ended_meta)
+        return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
+      }
     }
     let commit_fn = fn(tid : String, state_j : base_codec::Json) -> Result[Unit, station_sessions_host::RpcError] {
       if self.fail_stopped || self.db_writes_blocked {
@@ -4045,7 +4436,8 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
         return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
       }
     }
-    // Cross-workspace authorization reusing `station_whole::session_effective_ws` (1:1 with `whole_agents.pion`).
+    // Cross-workspace authorization reusing `station_whole::session_effective_ws` (fail-closed on BOTH
+    // caller and job workspace lookup errors or `Ok(None)` — NEVER silently fall back to `home_ws`!).
     let sdb = match st.core.store.require_open() {
       Ok(s) => s
       Err(e) => {
@@ -4053,30 +4445,14 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
         return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
       }
     }
-    let caller_ws = match station_whole::session_effective_ws(sdb, sess_key, st.core.config.home_workspace) {
-      Ok(Some(w)) => w
-      _ => st.core.config.home_workspace
-    }
-    match station_whole::session_effective_ws(sdb, job_rec.session, st.core.config.home_workspace) {
-      Ok(Some(jws)) => {
-        if jws != caller_ws {
-          let body = encode_mcp_tool_rpc_result(
-            rpc_id,
-            "access denied: job belongs to another workspace",
-            true,
-            ended_meta=ended_meta,
-          )
-          return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
-        }
-      }
-      Ok(None) => {
-        let body = encode_mcp_tool_rpc_result(rpc_id, "no job " + jid, true, ended_meta=ended_meta)
+    let caller_res = station_whole::session_effective_ws(sdb, sess_key, st.core.config.home_workspace)
+    let job_res = station_whole::session_effective_ws(sdb, job_rec.session, st.core.config.home_workspace)
+    match authorize_mcp_job_workspace(caller_res, job_res, jid) {
+      Err(deny_msg) => {
+        let body = encode_mcp_tool_rpc_result(rpc_id, deny_msg, true, ended_meta=ended_meta)
         return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
       }
-      Err(e) => {
-        let body = encode_mcp_tool_rpc_result(rpc_id, e, true, ended_meta=ended_meta)
-        return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
-      }
+      Ok(_) => ()
     }
     if tool == "job_log" {
       let lines = sh_json_int(args, "lines", 50)

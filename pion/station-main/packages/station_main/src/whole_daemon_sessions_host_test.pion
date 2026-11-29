@@ -297,3 +297,45 @@ test "sessions_host: extract_thread_messages_id, sanitize_peer_landing_error, ws
   sh_t_assert(parse_stat_size("file|12345|1700000000|0644") == 12345L, "parse_stat_size reads 2nd pipe field")
   sh_t_assert(parse_stat_size("dir|0|1700000000|0755") == 0L, "parse_stat_size handles 0")
 }
+
+test "sessions_host R4: Barrier 1 is_active, Barrier 2 line-aligned tail_read, Barrier 3 fail-closed job ws auth, Barrier 4 strict legacy handover" {
+  // Barrier 1: `is_active()` MUST be false in `StartingWorker` / `AdoptingHandover`, true ONLY in `Ready`.
+  let b = WholeSessionsHostBridge::new(true, "/tmp/data", "/", "linux", 100)
+  b.started = true
+  b.phase = SessionsHostPhase::StartingWorker
+  sh_t_assert(!b.is_active(), "StartingWorker must NOT be active")
+  b.phase = SessionsHostPhase::AdoptingHandover
+  sh_t_assert(!b.is_active(), "AdoptingHandover must NOT be active")
+  b.phase = SessionsHostPhase::Ready
+  sh_t_assert(b.is_active(), "Ready must be active")
+  b.handover_freezing = true
+  sh_t_assert(!b.is_active(), "handover_freezing must NOT be active")
+
+  // Barrier 2: `slice_complete_lines_utf8` advances ONLY to last complete `\n` (never splits partial UTF-8/JSON).
+  let (s1, n1) = slice_complete_lines_utf8("{\"a\":1}\n{\"b\":".to_bytes())
+  sh_t_assert(s1 == "{\"a\":1}\n" && n1 == 8, "complete line up to last newline only")
+  let (s2, n2) = slice_complete_lines_utf8("partial-no-newline".to_bytes())
+  sh_t_assert(s2 == "" && n2 == 0, "no newline consumes 0 bytes")
+
+  // Barrier 3: `authorize_mcp_job_workspace` fails closed on BOTH caller and job lookup failures.
+  sh_t_assert(authorize_mcp_job_workspace(Ok(None), Ok(Some("ws-1")), "j1") is Err(_), "caller Ok(None) must fail closed")
+  sh_t_assert(authorize_mcp_job_workspace(Err("db err"), Ok(Some("ws-1")), "j1") is Err(_), "caller Err must fail closed")
+  sh_t_assert(authorize_mcp_job_workspace(Ok(Some("ws-1")), Ok(None), "j1") is Err(_), "job Ok(None) must fail closed")
+  sh_t_assert(authorize_mcp_job_workspace(Ok(Some("ws-1")), Err("db err"), "j1") is Err(_), "job Err must fail closed")
+  sh_t_assert(authorize_mcp_job_workspace(Ok(Some("ws-1")), Ok(Some("ws-2")), "j1") is Err(_), "mismatched ws must fail closed")
+  sh_t_assert(authorize_mcp_job_workspace(Ok(Some("ws-1")), Ok(Some("ws-1")), "j1") is Ok(_), "matching ws allowed")
+
+  // Barrier 4: `plan_legacy_migration` rejects legacy entries with missing key (never silently skips).
+  let corrupt_legacy = "{\"version\":1,\"sessions\":[{\"runtime\":\"claude\",\"hasTurn\":true}]}"
+  let fs = station_sessions_host::HandoverFs::{
+    sep: "/",
+    read_file: fn(p : String) -> Result[Option[String], String] {
+      if p.ends_with("whole-handover.json") { Ok(Some(corrupt_legacy)) } else { Ok(None) }
+    },
+    write_atomic: fn(_p : String, _s : String) -> Result[Unit, String] { Ok(()) },
+    unlink: fn(_p : String) -> Bool { true },
+    exists: fn(p : String) -> Bool { p.ends_with("whole-handover.json") },
+    mkdir_p: fn(_p : String) -> Bool { true },
+  }
+  sh_t_assert(station_sessions_host::plan_legacy_migration(fs, "/data", 0) is Err(_), "missing key in legacy handover must error")
+}
