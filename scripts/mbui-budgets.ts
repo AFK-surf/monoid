@@ -226,6 +226,48 @@ export function raiseLetBy(messages: string): { ok: boolean; refused: string[] }
   return { ok: reasons.length > refused.length, refused };
 }
 
+/**
+ * Newly added `// Budget-raise: <why>` comment lines in a unified diff of a budget table file.
+ * Subtracts identical removed lines so moving or re-indenting an older comment does not count as new.
+ */
+export function addedCommentReasons(diff: string): string[] {
+  const removed = new Map<string, number>();
+  for (const m of diff.matchAll(/^-[ \t]*\/\/[ \t]*Budget-raise:(.*)$/gm)) {
+    const why = m[1]!.trim();
+    removed.set(why, (removed.get(why) ?? 0) + 1);
+  }
+  const added: string[] = [];
+  for (const m of diff.matchAll(/^\+[ \t]*\/\/[ \t]*Budget-raise:(.*)$/gm)) {
+    const why = m[1]!.trim();
+    const n = removed.get(why) ?? 0;
+    if (n > 0) removed.set(why, n - 1);
+    else added.push(why);
+  }
+  return added;
+}
+
+/**
+ * Fallback for range checks (`base..head`, e.g. after a squash-merge drops an intermediate commit's `Budget-raise:`
+ * trailer): lets a raise through only when EVERY raised table file adds at least one valid `// Budget-raise: <why>`
+ * comment line in its diff.
+ */
+export function raiseLetByTableComments(
+  paths: readonly string[],
+  diffOf: (path: string) => string,
+): { ok: boolean; refused: string[] } {
+  const unique = [...new Set(paths)];
+  if (unique.length === 0) return { ok: false, refused: [] };
+  const refused: string[] = [];
+  let allOk = true;
+  for (const path of unique) {
+    const reasons = addedCommentReasons(diffOf(path));
+    const pathRefused = reasons.map(reasonRefused).filter((r): r is string => r !== undefined);
+    refused.push(...pathRefused);
+    if (reasons.length <= pathRefused.length) allOk = false;
+  }
+  return { ok: allOk, refused };
+}
+
 export function describe(r: Raised): string {
   return r.slot ? `${r.path}: "${r.key}" ${r.slot} ${r.before} -> ${r.after}` : `${r.path}: "${r.key}": ${r.why}`;
 }
@@ -313,11 +355,26 @@ if (import.meta.main) {
     process.exit(2);
   }
   if (found.length === 0) process.exit(0);
-  const { ok, refused } = raiseLetBy(messages);
-  if (ok) {
+  const byMsg = raiseLetBy(messages);
+  if (byMsg.ok) {
     console.error(`mbui budgets raised, said why (Budget-raise):\n${found.map((r) => `  ${describe(r)}`).join("\n")}`);
     process.exit(0);
   }
+  // When a multi-commit PR is squash-merged without carrying an inner commit's `Budget-raise:` trailer, still accept
+  // range checks (`base..head`) if every raised table file added a valid `// Budget-raise: <why>` comment in its diff.
+  // Local `.githooks/commit-msg` (`head === "index"`) still requires the commit-message trailer.
+  const byTable =
+    head === "index"
+      ? { ok: false, refused: [] as string[] }
+      : raiseLetByTableComments(
+          found.map((r) => r.path),
+          (path) => git(["diff", "-U0", base, head, "--", path]),
+        );
+  if (byTable.ok) {
+    console.error(`mbui budgets raised, said why (// Budget-raise in table diff):\n${found.map((r) => `  ${describe(r)}`).join("\n")}`);
+    process.exit(0);
+  }
+  const refused = [...byMsg.refused, ...byTable.refused];
   console.error(`the mbui app's budgets only fall, and this raises them:
 ${found.map((r) => `  ${describe(r)}`).join("\n")}
 ${refused.map((r) => `${r}\n`).join("")}
