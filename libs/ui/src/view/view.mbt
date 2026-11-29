@@ -4412,8 +4412,14 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
   // yet: held till the flush telling it is over, as it was while that flush ran nested in this one)
   if in_turn && answer_held.val.length() > held_was.length() {
     // (only what this change held let go: another's put back before it is not set again)
-    let mine = answer_held.val.filter(fn(at) { !held_was.contains(at) })
-    @signals.after_flush(fn() { answer_held.val = answer_held.val.filter(fn(at) { !mine.contains(at) }) })
+    let mine = answer_held.val.filter(fn(e) {
+      !held_was.iter().any(fn(w) { physical_equal(w.0, e.0) && w.1 == e.1 })
+    })
+    @signals.after_flush(fn() {
+      answer_held.val = answer_held.val.filter(fn(e) {
+        !mine.iter().any(fn(m) { physical_equal(m.0, e.0) && m.1 == e.1 })
+      })
+    })
   } else {
     answer_held.val = held_was
   }
@@ -12575,7 +12581,7 @@ fn View::pick_by(
               Some(f) => f(pv, k)
               None => ()
             }
-            answering(fn() { wake() })
+            answering(within=pv, fn() { wake() })
             had.val = Some((k, pv))
           }
           _ => {
@@ -18780,7 +18786,11 @@ pub fn[T : Eq] View::reacts(self : View, read : () -> T, f : (T) -> Unit, at_sta
   // (made, and done each time, owned by the node's scope: what it makes let go with the node, its watch none of what
   // was running as it was said, whose running again would let it go)
   self.owning(fn() {
-    let stop = self.tree.structured(read, fn(v) { self.owning(fn() { f(v) }) }, at_start~)
+    let stop = self.tree.structured(
+      read,
+      fn(v) { self.owning(fn() { self.tree.with_answer_held(self.at, fn() { f(v) }) }) },
+      at_start~,
+    )
     self.owns(stop) |> ignore
   })
 }

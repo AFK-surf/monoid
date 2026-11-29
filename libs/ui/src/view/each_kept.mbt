@@ -116,7 +116,7 @@ fn[K : Hash + Eq, T] each_kept_takes(
   slot.take_in(v)
   item.set(it)
   e.wakes.push(fn() {
-    answering(fn() {
+    answering(within=v, fn() {
       for w in wakes {
         w()
       }

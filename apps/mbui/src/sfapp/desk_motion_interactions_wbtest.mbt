@@ -1,4 +1,4 @@
-// 大屏高频交互动效：右侧面板开合打断速度连续、面板多 Tab 切换柔和进场、左侧栏顶层切栏微滑入。
+// 大屏高频交互动效：右侧面板开合打断速度连续、面板多 Tab 切换柔和进场、左侧栏顶层切栏无纵向滑入/行动画（仅保留宽度过渡）。
 
 ///|
 test "大屏聊天右侧面板开合途中反向打断，速度连续无瞬移并在 move_most_ms 内静止" {
@@ -83,7 +83,7 @@ test "大屏聊天右侧面板多 Tab 切换柔和进场，冷启动不动画且
 }
 
 ///|
-test "大屏左侧栏顶层切栏：冷启动无动画，切换板块按纵向方向微滑入并在 move_most_ms 内静止" {
+test "大屏左侧栏顶层切栏：冷启动与切换板块均无纵向滑入动画，首帧即落定目标纵向位置" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   // (cold start on chats: no entrance offset)
@@ -98,7 +98,7 @@ test "大屏左侧栏顶层切栏：冷启动无动画，切换板块按纵向�
   let chats_y_rest = chats_rest_w.2
   assert_true((cold_y - chats_y_rest).abs() < 0.5, msg="cold start sidebar has no offset: cold=\{cold_y}, rest=\{chats_y_rest}")
 
-  // (switch downward: chats (0) -> files (2); dir = +1.0, enters from below rest y)
+  // (switch downward: chats -> files; settled immediately on frame 0/1 with zero vertical slide)
   t.click(Button, label="文件")
   let mut files_mid_y : Double? = None
   if !@ui.test_at_a_rate() {
@@ -111,21 +111,154 @@ test "大屏左侧栏顶层切栏：冷启动无动画，切换板块按纵向�
   }
   let files_y_rest = files_rest_w.2
   if files_mid_y is Some(my) {
-    assert_true(my > files_y_rest, msg="downward rail switch enters from +y: rest=\{files_y_rest}, mid=\{my}")
+    assert_true((my - files_y_rest).abs() < 0.5, msg="downward rail switch must not slide vertically: rest=\{files_y_rest}, mid=\{my}")
   }
 
-  // (switch upward: files (2) -> chats (0); dir = -1.0, enters from above rest y)
+  // (switch upward: files -> chats; settled immediately on frame 0/1 with zero vertical slide)
   t.click(Button, label="对话")
   if !@ui.test_at_a_rate() {
     t.frame()
     guard t.words().iter().find_first(fn(w) { w.0 == "新建对话" }) is Some(chats_mid) else {
       @halt.saying("sidebar upward mid missing 新建对话")
     }
-    assert_true(chats_mid.2 < chats_y_rest, msg="upward rail switch enters from -y: rest=\{chats_y_rest}, mid=\{chats_mid.2}")
+    assert_true((chats_mid.2 - chats_y_rest).abs() < 0.5, msg="upward rail switch must not slide vertically: rest=\{chats_y_rest}, mid=\{chats_mid.2}")
   }
   t.run_for(@ui.move_most_ms)
   guard t.words().iter().find_first(fn(w) { w.0 == "新建对话" }) is Some(chats_end) else {
     @halt.saying("sidebar upward end missing 新建对话")
   }
   assert_true((chats_end.2 - chats_y_rest).abs() < 0.5, msg="chats sidebar settled y matches rest: rest=\{chats_y_rest}, end=\{chats_end.2}")
+}
+
+///|
+test "大屏左侧栏在 Station 与账号之间来回切换：侧边栏各行纵向位置首帧静止，无跳动或列表进出场动画" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls)
+  t.run_for(@ui.move_most_ms)
+  // First visit both places so both subtrees are kept (parked on switch away)
+  @sfbase.go_place("stations") |> ignore
+  t.run_for(@ui.move_most_ms)
+  let st_label = @sf.t("web-pages.settings.stations.add")
+  guard t.words().iter().find_first(fn(w) { w.0 == st_label }) is Some(st_rest_w) else {
+    @halt.saying("stations sidebar missing \{st_label}")
+  }
+  let st_y_rest = st_rest_w.2
+
+  @sfbase.go_place("profiles") |> ignore
+  t.run_for(@ui.move_most_ms)
+  let prof_label = @sf.t("web-pages.profiles.overview.title")
+  guard t.words().iter().find_first(fn(w) { w.0 == prof_label }) is Some(prof_rest_w) else {
+    @halt.saying("profiles sidebar missing \{prof_label}")
+  }
+  let prof_y_rest = prof_rest_w.2
+
+  // Hot-return to Station: row y must stay locked to rest on every drawn frame (no vertical slide or row bounce)
+  @sfbase.go_place("stations") |> ignore
+  if !@ui.test_at_a_rate() {
+    let start = t.time()
+    let mut drawn = 0
+    while t.time() < start + @ui.move_most_ms {
+      if !t.frame_as_host() {
+        continue
+      }
+      drawn += 1
+      guard t.words().iter().find_first(fn(w) { w.0 == st_label }) is Some(w) else {
+        @halt.saying("stations hot-return missing \{st_label}")
+      }
+      assert_true((w.2 - st_y_rest).abs() < 0.5, msg="stations hot-return y drifted: rest=\{st_y_rest}, got=\{w.2}")
+    }
+    assert_true(drawn >= 1, msg="stations hot-return drew no frame")
+  }
+  t.run_for(@ui.move_most_ms)
+
+  // Hot-return to Profiles: row y must stay locked to rest on every drawn frame
+  @sfbase.go_place("profiles") |> ignore
+  if !@ui.test_at_a_rate() {
+    let start = t.time()
+    let mut drawn = 0
+    while t.time() < start + @ui.move_most_ms {
+      if !t.frame_as_host() {
+        continue
+      }
+      drawn += 1
+      guard t.words().iter().find_first(fn(w) { w.0 == prof_label }) is Some(w) else {
+        @halt.saying("profiles hot-return missing \{prof_label}")
+      }
+      assert_true((w.2 - prof_y_rest).abs() < 0.5, msg="profiles hot-return y drifted: rest=\{prof_y_rest}, got=\{w.2}")
+    }
+    assert_true(drawn >= 1, msg="profiles hot-return drew no frame")
+  }
+  t.run_for(@ui.move_most_ms)
+}
+
+///|
+test "大屏迟答 core 真实退订重订：聊天/Station 切回账号首帧保留「批量管理」且选中「批量管理」切走再回不丢失" {
+  let late_ms = 40.0
+  let settle_ms = late_ms + @ui.move_most_ms
+  let late = fn(_ : String) { late_ms }
+  let (t, _src) = switch_on(late, [], 1280.0, 800.0, 0, late_ms)
+  let manage_label = @sf.t("web-pages.profiles.sharing.title")
+  let go_settled = fn(place : String) {
+    @ui.view_tree().unwrap().event(t.time(), fn() { @sfbase.go_place(place) |> ignore })
+    t.run_for(settle_ms)
+  }
+  // Warm chats, profiles, and stations so all three sidebars are kept/parked on switch away.
+  go_settled("chats")
+  go_settled("profiles")
+  assert_true(
+    t.words().iter().any(fn(w) { w.1 < 330.0 && w.0 == manage_label }),
+    msg="warm profiles must show \{manage_label}",
+  )
+  let settled_account_y = t.words().iter().find_first(fn(w) { w.1 < 330.0 && w.0 == "Claude 主账号" }).map(fn(w) { w.2 }).unwrap_or(-1.0)
+  assert_true(settled_account_y > 0.0, msg="warm profiles missing account row")
+  go_settled("stations")
+  go_settled("chats")
+
+  // P1-1: chats -> profiles with 40ms delayed core must keep 「批量管理」 on frame 1 (before live core arrives)
+  // and keep the account row locked to settled y across wake + core arrival.
+  @ui.view_tree().unwrap().event(t.time(), fn() { @sfbase.go_place("profiles") |> ignore })
+  if !@ui.test_at_a_rate() {
+    t.frame()
+    assert_true(
+      t.words().iter().any(fn(w) { w.1 < 330.0 && w.0 == manage_label }),
+      msg="chats->profiles frame 1 must keep \{manage_label} while waiting on 40ms core",
+    )
+    let y_f1 = t.words().iter().find_first(fn(w) { w.1 < 330.0 && w.0 == "Claude 主账号" }).map(fn(w) { w.2 }).unwrap_or(-2.0)
+    assert_true((y_f1 - settled_account_y).abs() < 0.5, msg="chats->profiles frame 1 row y shifted: rest=\{settled_account_y}, f1=\{y_f1}")
+  }
+  t.run_for(settle_ms)
+
+  // P1-2: selecting 「批量管理」 and switching profiles -> stations -> profiles with 40ms delayed core
+  // must preserve place_pick = ProfilesManage("") across sanitized SWR wake (no false demotion to Overview).
+  let prof_key = @sfbase.place_key("ws1", "profiles")
+  @sfbase.place_pick[prof_key] = @settings.Route::ProfilesManage("")
+  t.run_for(settle_ms)
+  assert_true(@sfbase.place_pick.get(prof_key) is Some(ProfilesManage(_)), msg="place_pick must hold ProfilesManage before switch")
+  go_settled("stations")
+  @ui.view_tree().unwrap().event(t.time(), fn() { @sfbase.go_place("profiles") |> ignore })
+  if !@ui.test_at_a_rate() {
+    t.frame()
+    assert_true(
+      @sfbase.place_pick.get(prof_key) is Some(ProfilesManage(_)),
+      msg="stations->profiles frame 1 must not clear ProfilesManage pick on sanitized SWR profiles",
+    )
+    assert_true(
+      t.words().iter().any(fn(w) { w.1 < 330.0 && w.0 == manage_label }),
+      msg="stations->profiles frame 1 must keep \{manage_label}",
+    )
+    assert_eq(
+      t.bones_drawn(),
+      0,
+      msg="stations->profiles frame 1 on ProfilesManage must not flash skeleton bones",
+    )
+    assert_true(
+      t.words().iter().any(fn(w) { w.1 > 330.0 && w.0 == "Claude 主账号" }),
+      msg="stations->profiles frame 1 on ProfilesManage must keep right-side table rows rendered",
+    )
+  }
+  t.run_for(settle_ms)
+  assert_true(
+    @sfbase.place_pick.get(prof_key) is Some(ProfilesManage(_)),
+    msg="stations->profiles after live core must still keep ProfilesManage pick",
+  )
 }

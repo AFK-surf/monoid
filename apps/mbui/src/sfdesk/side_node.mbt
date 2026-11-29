@@ -5,29 +5,6 @@
 // for theirs (files_side_node.mbt).
 
 ///|
-/// The vertical order of a top-level place in the current workspace's left rail (side_node's switch direction).
-/// Maps chat-list places (`"chats"`, `"mine"`, `"watching"`, `"hidden"`, `"archive"`) to the first matching rail item,
-/// places `"settings"` after all rail items, and returns `None` when the place is absent from the rail.
-fn side_place_rail_index(src : Source, ws : String, place : String) -> Int? {
-  if ws == "" {
-    return None
-  }
-  let items = rail_items(src, ws)
-  if place == "settings" {
-    return Some(items.length())
-  }
-  if place == "chats" {
-    for i, it in items {
-      if it is ("chats" | "mine" | "watching" | "hidden" | "archive") {
-        return Some(i)
-      }
-    }
-    return None
-  }
-  items.search(place)
-}
-
-///|
 /// The sidebar the block holds now in node `n` (as large as what holds the block, over it), where `at` says the block
 /// has it: cut to the block's room, its corners the block's (its line over it, dock_edge_node's); shown while what is in
 /// it is drawn.
@@ -82,40 +59,25 @@ fn side_node(n : @view.View, src : Source, tips : @sf.TipLayer, at : () -> SideA
       // (settings_side_node's own reacts sleeps while parked; keep resetting search when leaving settings)
       let in_settings = fn() { app.nav.pages().iter().any(fn(p) { p is (Settings | Setting(_)) }) }
       side.reacts(in_settings, fn(on) { if !on { @sfpages.settings_search_reset() } })
-      let prev_place : Ref[(String, String)?] = Ref(None)
-      let slide_dir : Ref[Double] = Ref(1.0)
-      let slide_way = @motion.NodeWay::new(1.0)
+      // Keep the workspace role topic live across rail switches once profiles or stations has been
+      // visited in this workspace, so waking a parked profiles sidebar from chats/files sees a
+      // confirmed live workspace role (version >= 0) on frame 0 without adding cold-start Home reads.
       side.reacts(
-        fn() { (@sfbase.workspace_in_view(src).0.map_or("", fn(w) { w.id }), cur_place()) },
-        fn(now) {
-          let (ws, place) = now
-          match prev_place.val {
-            Some((old_ws, old_place)) if old_ws == ws && old_place != place => {
-              let (old_idx, cur_idx) = @signals.untracked(fn() {
-                (side_place_rail_index(src, ws, old_place), side_place_rail_index(src, ws, place))
-              })
-              match (old_idx, cur_idx) {
-                (Some(oi), Some(ci)) if !fold_showing_toggling(side.cause_at()) => {
-                  slide_dir.val = if ci >= oi { 1.0 } else { -1.0 }
-                  slide_way.go_from(side, 0.0, 1.0, @motion.tween(160.0, ease=Out))
-                }
-                _ => slide_way.put(1.0)
-              }
-            }
-            Some((old_ws, old_place)) if old_ws != ws || old_place != place => slide_way.put(1.0)
-            _ => ()
+        fn() {
+          let ws = @sfbase.workspace_in_view(src).0.map_or("", fn(w) { w.id })
+          let kept = kept_places.get()
+          if ws != "" && (kept.contains("profiles") || kept.contains("stations")) {
+            src.topic("workspace", { "workspace": Json::string(ws) }).get().version
+          } else {
+            -1
           }
-          prev_place.val = Some((ws, place))
         },
+        fn(_) {  },
       )
       side
       .width(By(fn() { Some(at().laid_w) }))
       .height(By(fn() { Some(at().box.3) }))
-      .offset(By(fn() {
-        let dy = slide_dir.val * 10.0 * (1.0 - slide_way.shown(side))
-        (at().box.0 - at().block.0, at().box.1 - at().block.1 + dy)
-      }))
-      .carries_until(fn() { slide_way.ends_at() })
+      .offset(By(fn() { (at().box.0 - at().block.0, at().box.1 - at().block.1) }))
       |> ignore
       side.each(
         fn() { [cur_place()] },

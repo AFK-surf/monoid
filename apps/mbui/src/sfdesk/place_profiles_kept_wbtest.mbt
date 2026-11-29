@@ -196,3 +196,133 @@ test "stations_place_node parks up to 4 stations via pick_kept, zeroes parked po
   @sfbase.place_pick.remove(@sfbase.place_key(ws_id, "stations"))
   @ui.run_let_go()
 }
+
+///|
+test "profiles_side_node keeps 批量管理 on sanitized kept wake when workspace role is owner and drops it once revoked" {
+  @sfbase.reset()
+  @settings.reset()
+  @sf.presenters_reset()
+  @sf.set_words(@sfbase.fill)
+  let ws_id = "ws-prof-kept"
+  let ws_role : @signals.Signal[Json?] = @signals.signal(
+    Some({ "id": Json::string(ws_id), "name": "W", "role": "owner", "rigs": [] }),
+  )
+  // Sanitized kept profiles copy (version = -2): PR-B2s strips `manages` from last_said.
+  let prof_ver : @signals.Signal[Int] = @signals.signal(-2)
+  let prof_val : @signals.Signal[Json?] = @signals.signal(
+    Some({
+      "items": [
+        {
+          "key": "p1",
+          "group": "claude",
+          "groupTitle": "Claude",
+          "station": "st1",
+          "profile": { "id": "p1", "name": "Claude", "runtime": "claude" },
+        },
+      ],
+    }),
+  )
+  let base = @sfbase.made_source()
+  let src : @sfbase.Source = {
+    ..base,
+    topic_read: fn(name, _params) {
+      match name {
+        "workspaces" =>
+          {
+            value: Some(
+              Json::array([
+                {
+                  "loaded": Json::boolean(true),
+                  "account": { "email": "me@x.com" },
+                  "workspaces": [{ "id": Json::string(ws_id), "name": "W", "emoji": "", "icon": "" }],
+                },
+              ]),
+            ),
+            error: None,
+            version: 1,
+          }
+        "prefs" => { value: Some({ "workspace": Json::string(ws_id) }), error: None, version: 1 }
+        "workspace" => { value: ws_role.get(), error: None, version: 1 }
+        "profiles" => { value: prof_val.get(), error: None, version: prof_ver.get() }
+        _ => { value: None, error: None, version: 0 }
+      }
+    },
+  }
+  let side_at = fn() -> SideAt {
+    {
+      shown: true,
+      block: (0.0, 0.0, 240.0, 700.0),
+      box: (0.0, 0.0, 240.0, 700.0),
+      laid_w: 240.0,
+      rail_w: 0.0,
+      seen: 1.0,
+      band: 1.0,
+      brand: 0.0,
+      list_band: 1.0,
+      list_brand: 0.0,
+      bar: false,
+      tape: false,
+      round: 0.0,
+      links: None,
+      ground: @sf.theme().p.sidebar,
+      shadow: (0.0, 0.0, 0L),
+      glass: 0.0,
+      edge: (0.0, 0L),
+    }
+  }
+  let t = @ui.Tester::tree(
+    fn(root) {
+      @ui.set_tree_theme(@sf.ui_theme_now)
+      @sf.look_lent(root, @sf.look_for(1280.0))
+      let tips = @sf.TipLayer::new(fn() { None })
+      root.box(fn(box) {
+        box.width(Is(Some(240.0))).height(Is(Some(700.0))) |> ignore
+        profiles_side_node(box, src, tips, side_at)
+      })
+      |> ignore
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    keeps_sources=true,
+  )
+  t.draw()
+  let manage_label = @sf.t("web-pages.profiles.sharing.title")
+  assert_true(
+    t.words().iter().any(fn(w) { w.0 == manage_label }),
+    msg="sanitized kept profiles must keep \{manage_label} using live workspace manager role",
+  )
+  // Live response confirms manages=true: row stays in place without shifting.
+  let y_kept = t.words().iter().find_first(fn(w) { w.0 == "Claude" }).map(fn(w) { w.2 }).unwrap_or(-1.0)
+  @view.answering(fn() {
+    prof_val.set(
+      Some({
+        "manages": Json::boolean(true),
+        "items": [
+          {
+            "key": "p1",
+            "group": "claude",
+            "groupTitle": "Claude",
+            "station": "st1",
+            "profile": { "id": "p1", "name": "Claude", "runtime": "claude" },
+          },
+        ],
+      }),
+    )
+    prof_ver.set(1)
+  })
+  t.draw()
+  let y_live = t.words().iter().find_first(fn(w) { w.0 == "Claude" }).map(fn(w) { w.2 }).unwrap_or(-2.0)
+  assert_true((y_live - y_kept).abs() < 0.5, msg="account row y must not shift from kept to live: kept=\{y_kept}, live=\{y_live}")
+  // If workspace auth is cleared while kept, 批量管理 is hidden immediately without animating (PR-B2s safety preserved).
+  @view.answering(fn() {
+    prof_ver.set(-2)
+    ws_role.set(None)
+  })
+  t.draw()
+  assert_false(
+    t.words().iter().any(fn(w) { w.0 == manage_label }),
+    msg="cleared workspace role must hide \{manage_label} while kept",
+  )
+  @ui.run_let_go()
+}

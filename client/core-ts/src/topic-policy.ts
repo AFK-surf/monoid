@@ -107,7 +107,15 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   memory: LIVE,
   presets: viewKeptPolicy(8),
   profilePace: LIVE,
-  stationMove: LIVE,
+  stationMove: {
+    retention: "live",
+    byParam: {
+      key: "to",
+      values: {
+        "": { retention: "swr", keep: 8, showKept: true, topicPolicy: true },
+      },
+    },
+  },
   net: LIVE,
   way: LIVE,
   threads: LIVE,

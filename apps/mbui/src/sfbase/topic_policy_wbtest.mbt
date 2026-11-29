@@ -97,6 +97,28 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
     assert_false(topic_policy_show_kept("stationPart", p, false))
   }
 
+  // stationMove byParam branches: overview banner (`to: ""`) uses SWR under policy (including when `module` is set),
+  // while interactive target selection (`to != ""`) or missing `to` stays live.
+  let move_overview = Json::object({ "station": Json::string("w1/s1"), "to": Json::string("") })
+  let move_overview_mod = Json::object({ "station": Json::string("w1/s1"), "to": Json::string(""), "module": Json::string("chats") })
+  let move_target = Json::object({ "station": Json::string("w1/s1"), "to": Json::string("w1/s2") })
+  let move_missing = Json::object({ "station": Json::string("w1/s1") })
+  for p in [move_overview, move_overview_mod] {
+    assert_false(topic_policy_sensitive("stationMove", p))
+    assert_eq(topic_policy_keep_by("stationMove", p, true, true), 8)
+    assert_eq(topic_policy_keep_by("stationMove", p, false, true), 0)
+    assert_eq(topic_policy_keep_by("stationMove", p, true, false), 0)
+    assert_true(topic_policy_show_kept_by("stationMove", p, true, true))
+    assert_false(topic_policy_show_kept_by("stationMove", p, false, true))
+    assert_false(topic_policy_show_kept_by("stationMove", p, true, false))
+  }
+  for p in [move_target, move_missing] {
+    for policy in [true, false] {
+      assert_eq(topic_policy_keep_by("stationMove", p, true, policy), 0)
+      assert_false(topic_policy_show_kept_by("stationMove", p, true, policy))
+    }
+  }
+
   for name in ["chats", "longJobs", "changelog"] {
     assert_true(home_lasting_of(name))
   }
