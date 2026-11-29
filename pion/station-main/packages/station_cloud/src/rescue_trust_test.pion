@@ -140,3 +140,60 @@ test "rescue peer cache verifies signatures on record and reload" {
     None => panic("reloaded cache missing verified peer")
   }
 }
+
+test "rescue binding v2 signs/verifies directAddrs with expiry and survives peer cache roundtrip" {
+  let k = match StationKey::from_seed(rescue_test_seed(0x66)) {
+    Ok(k) => k
+    Err(e) => panic("from_seed failed: " + e)
+  }
+  let rid = rescue_test_hex64("d")
+  let (_, sig_v1) = match sign_rescue_binding(k, rid) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let (canon_addrs, sig_v2) = match sign_rescue_binding_v2(
+    k,
+    rid,
+    ["198.51.100.10:4433", "169.254.169.254:4433", "[2001:0db8::10]:4433"],
+    50000L,
+  ) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  if canon_addrs.length() != 2 || canon_addrs[0] != "198.51.100.10:4433" || canon_addrs[1] != "[2001:db8::10]:4433" {
+    panic("unexpected canonical direct addrs")
+  }
+  if verify_rescue_binding_v2(k.id, rid, canon_addrs, 50000L, sig_v2, now_ms=40000L) is None {
+    panic("valid binding v2 must verify")
+  }
+  if verify_rescue_binding_v2(k.id, rid, canon_addrs, 50000L, sig_v2, now_ms=50001L) is Some(_) {
+    panic("expired binding v2 must fail")
+  }
+  if verify_rescue_binding_v2(k.id, rid, ["198.51.100.99:4433"], 50000L, sig_v2, now_ms=40000L) is Some(_) {
+    panic("tampered addr must fail binding v2")
+  }
+  let cache = RescuePeerCache::new()
+  let desc_v2 = base_codec::json_obj([
+    ("name", base_codec::json_str("peer-v2")),
+    ("rescueId", base_codec::json_str(rid)),
+    ("rescueBindSig", base_codec::json_str(sig_v1)),
+    (
+      "rescueDirectAddrs",
+      base_codec::json_arr([base_codec::json_str(canon_addrs[0]), base_codec::json_str(canon_addrs[1])]),
+    ),
+    ("rescueDirectExpiryMs", base_codec::json_int64(50000L)),
+    ("rescueBindV2Sig", base_codec::json_str(sig_v2)),
+  ])
+  if !cache.record_from_describe(k.id, "peer-v2", desc_v2, ["https://r.example"], [], 40000L) {
+    panic("record_from_describe v2 failed")
+  }
+  let reloaded = RescuePeerCache::from_json(base_codec::json_stringify(cache.to_json()))
+  match reloaded.get(k.id) {
+    Some(e) => {
+      if e.direct_addrs.length() != 2 || e.direct_expiry_ms != 50000L {
+        panic("reloaded v2 direct_addrs mismatch")
+      }
+    }
+    None => panic("missing reloaded v2 entry")
+  }
+}

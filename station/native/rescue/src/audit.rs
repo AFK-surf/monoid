@@ -17,6 +17,8 @@ pub struct AuditEntry<'a> {
     pub remote_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<&'a str>,
     pub admitted: bool,
     pub op: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,6 +113,7 @@ mod tests {
                 ts_ms: 1000 + i,
                 remote_id: "aa",
                 workspace: Some("ws-1"),
+                path: Some("direct"),
                 admitted: true,
                 op: "diag",
                 summary: Some("ok"),
@@ -123,6 +126,8 @@ mod tests {
         }
         assert!(dir.join("rescue/audit.log").exists());
         assert!(dir.join("rescue/audit.log.1").exists());
+        let logged = fs::read_to_string(dir.join("rescue/audit.log")).unwrap();
+        assert!(logged.contains("\"path\":\"direct\""));
         let _ = fs::remove_dir_all(&dir);
     }
 }

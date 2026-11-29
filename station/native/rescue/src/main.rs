@@ -10,6 +10,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod audit;
+mod direct;
 mod identity;
 mod lifecycle;
 mod mesh;
@@ -151,6 +152,7 @@ fn main() {
                     ts_ms: 0,
                     remote_id: "self",
                     workspace: None,
+                    path: None,
                     admitted: true,
                     op: "lifecycle.auto_rollback",
                     summary: Some(&summary),
@@ -219,6 +221,22 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
+                // Persist validated rescue-owned UDP bind addresses for the main station to sign in `binding v2`.
+                let raw_bind_addrs: Vec<String> = endpoint
+                    .addr()
+                    .ip_addrs()
+                    .map(ToString::to_string)
+                    .collect();
+                let direct_policy = direct::DirectDialPolicy {
+                    allow_loopback: test_no_relays,
+                };
+                let validated_bind = direct::validate_direct_candidates(&raw_bind_addrs, direct_policy);
+                let mut direct_addrs_sync = mesh::DirectAddrsSyncState::new();
+                direct_addrs_sync.maybe_sync(
+                    validated_bind.accepted,
+                    std::time::Instant::now(),
+                    |addrs| identity::write_direct_addrs(&data, &rescue_id, addrs, audit::now_ms()),
+                );
                 #[cfg(debug_assertions)]
                 if let Ok(addr_file) = std::env::var("STILLFAIL_RESCUE_TEST_ADDR_FILE") {
                     if !addr_file.is_empty() {
@@ -244,7 +262,7 @@ fn main() {
                     let _ = wait_shutdown().await;
                     let _ = tx.send(mesh::ShutdownMode::Exit);
                 });
-                mesh::serve(endpoint, relay_state, trust, audit, ops, rx).await
+                mesh::serve(endpoint, relay_state, trust, audit, ops, rx, direct_addrs_sync).await
             });
             drop(rt);
             if final_mode == mesh::ShutdownMode::ExecUpgrade {
@@ -376,7 +394,15 @@ mod tests {
         .unwrap();
         let ep1_handle = ep1.clone();
         let (_tx1, rx1) = watch::channel(mesh::ShutdownMode::Running);
-        let t1 = tokio::spawn(mesh::serve(ep1, rs1, trust.clone(), audit.clone(), ops.clone(), rx1));
+        let t1 = tokio::spawn(mesh::serve(
+            ep1,
+            rs1,
+            trust.clone(),
+            audit.clone(),
+            ops.clone(),
+            rx1,
+            mesh::DirectAddrsSyncState::new(),
+        ));
         ep1_handle.close().await;
         let mode1 = t1.await.unwrap();
         assert_eq!(mode1, mesh::ShutdownMode::Running);
@@ -394,7 +420,15 @@ mod tests {
         .await
         .unwrap();
         let (tx2, rx2) = watch::channel(mesh::ShutdownMode::Running);
-        let t2 = tokio::spawn(mesh::serve(ep2, rs2, trust, audit, ops, rx2));
+        let t2 = tokio::spawn(mesh::serve(
+            ep2,
+            rs2,
+            trust,
+            audit,
+            ops,
+            rx2,
+            mesh::DirectAddrsSyncState::new(),
+        ));
         let _ = tx2.send(mesh::ShutdownMode::Exit);
         let mode2 = t2.await.unwrap();
         assert_eq!(mode2, mesh::ShutdownMode::Exit);

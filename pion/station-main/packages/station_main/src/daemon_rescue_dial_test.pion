@@ -277,3 +277,213 @@ test "split_rescue_budgets and RescueDialManager split connect vs post-connect e
   rd_assert(d_max.deadline_mono_ms == 121000L, "max-timeout dial must cap at started + RESCUE_MAX_TIMEOUT_MS")
   let _ = mgr.take_and_cleanup(d_max.id, 6001L)
 }
+
+test "rescue validate_direct_dial_candidates enforces filter->dedupe->truncate(4) and blocks SSRF, metadata, NAT64, 6to4, Teredo, fake-IP, loopback, and privileged ports" {
+  let prod = station_cloud::DirectDialPolicy::{ allow_loopback: false }
+  let ok = validate_direct_dial_candidates(
+    ["192.168.1.25:4433", "100.64.10.5:55123", "198.51.100.10:4433", "[2001:0db8:0000:0000::10]:4433"],
+    prod,
+  )
+  rd_assert(ok.accepted.length() == RESCUE_MAX_DIRECT_CANDIDATES, "4 valid candidates must pass")
+  rd_assert(ok.accepted[3] == "[2001:db8::10]:4433", "IPv6 must be RFC 5952 canonicalized")
+  rd_assert(ok.rejected.length() == 0, "no rejections expected for valid candidates")
+
+  // Filter -> dedupe -> truncate to 4: dirty entries never poison valid candidates.
+  let mixed = validate_direct_dial_candidates(
+    [
+      "169.254.169.254:4433",
+      "198.51.100.1:4433",
+      "198.51.100.1:4433",
+      "198.51.100.2:4433",
+      "0.0.0.0:4433",
+      "198.51.100.3:4433",
+      "198.51.100.4:4433",
+      "198.51.100.5:4433",
+    ],
+    prod,
+  )
+  rd_assert(mixed.accepted.length() == 4, "must keep first 4 unique valid candidates")
+  rd_assert(mixed.accepted[0] == "198.51.100.1:4433" && mixed.accepted[3] == "198.51.100.4:4433", "order preserved")
+
+  let malicious = [
+    "169.254.169.254:4433",
+    "169.254.0.1:4433",
+    "100.100.100.200:4433",
+    "198.18.0.1:4433",
+    "198.19.255.254:4433",
+    "0.0.0.0:4433",
+    "0.1.2.3:4433",
+    "127.0.0.1:4433",
+    "[::]:4433",
+    "[::1]:4433",
+    "[fe80::1]:4433",
+    "[fec0::1]:4433",
+    "[fd00:ec2::254]:4433",
+    "[ff02::1]:4433",
+    "[::ffff:169.254.169.254]:4433",
+    "[::ffff:127.0.0.1]:4433",
+    "[::ffff:a9fe:a9fe]:4433",
+    "[::ffff:0:a9fe:a9fe]:4433",
+    "[2001:db8::192.0.2.1]:4433",
+    "[64:ff9b::1]:4433",
+    "[64:ff9b:1::1]:4433",
+    "[2002:c000:201::1]:4433",
+    "[2001:0::1]:4433",
+    "224.0.0.1:4433",
+    "255.255.255.255:4433",
+    "240.0.0.1:4433",
+    "198.51.100.10:0",
+    "198.51.100.10:53",
+    "198.51.100.10:80",
+    "198.51.100.10:1023",
+    "0177.0.0.1:4433",
+    "0x7f000001:4433",
+    "metadata.google.internal:4433",
+    "http://198.51.100.10:4433",
+    "[fe80::1%eth0]:4433",
+    " 198.51.100.10:4433",
+  ]
+  for i in 0..<malicious.length() {
+    let bad = malicious[i]
+    let res = validate_direct_dial_candidates([bad], prod)
+    rd_assert(res.accepted.length() == 0 && res.rejected.length() == 1, "expected rejected: " + bad)
+  }
+
+  let lo_pol = station_cloud::DirectDialPolicy::{ allow_loopback: true }
+  let lo = validate_direct_dial_candidates(["127.0.0.1:4433", "[::1]:4433"], lo_pol)
+  rd_assert(lo.accepted.length() == 2 && lo.rejected.length() == 0, "loopback allowed under test policy")
+}
+
+test "rescue direct single-connect front ask, binding v2 resolution, and pre-openBi EndpointId verification" {
+  let rid = rd_hex64("a")
+  let wrong_rid = rd_hex64("b")
+  rd_assert(verify_rescue_peer_id(rid, rid) is Ok(_), "matching EndpointId must pass")
+  rd_assert(verify_rescue_peer_id(rid, wrong_rid) is Err(_), "MITM mismatched EndpointId must fail")
+  rd_assert(verify_rescue_peer_id(rid, "not-hex") is Err(_), "invalid EndpointId must fail")
+
+  // Front connect reply pre-openBi verification.
+  let ok_reply = base_codec::json_obj([("conn", base_codec::json_int(7)), ("remote", base_codec::json_str(rid))])
+  let mitm_reply = base_codec::json_obj([("conn", base_codec::json_int(7)), ("remote", base_codec::json_str(wrong_rid))])
+  let missing_reply = base_codec::json_obj([("conn", base_codec::json_int(7))])
+  rd_assert(verify_front_rescue_connect_reply(rid, ok_reply) is Ok(_), "matching front remote must pass")
+  rd_assert(verify_front_rescue_connect_reply(rid, mitm_reply) is Err(_), "mismatched front remote must fail")
+  rd_assert(verify_front_rescue_connect_reply(rid, missing_reply) is Err(_), "missing front remote must fail")
+  rd_assert(extract_direct_remote_id(base_codec::json_str(rid)) == rid, "extract_direct_remote_id string")
+
+  // build_front_rescue_connect_ask filters direct_addrs and preserves relays concurrently.
+  let ask = build_front_rescue_connect_ask(
+    rid,
+    ["https://r1.example.com"],
+    ["https://off.example.com"],
+    direct_addrs=["198.51.100.10:4433", "169.254.169.254:4433"],
+  )
+  let s = match ask {
+    front_wire::FrontAsk::Connect(addr, _, _) => base_codec::json_stringify(addr)
+    _ => panic("expected FrontAsk::Connect")
+  }
+  rd_assert(s.contains("198.51.100.10:4433"), "valid direct addr must be included")
+  rd_assert(!s.contains("169.254.169.254"), "metadata ip must be stripped")
+  rd_assert(s.contains("https://r1.example.com"), "relay must be preserved for concurrent race")
+
+  // resolve_verified_rescue_target surfaces verified binding v2 direct_addrs and drops expired ones.
+  let key = rd_make_key(55)
+  let (_, sig_v1) = match station_cloud::sign_rescue_binding(key, rid) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let (canon, sig_v2) = match station_cloud::sign_rescue_binding_v2(key, rid, ["198.51.100.10:4433"], 50000L) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let cache = station_cloud::RescuePeerCache::new()
+  let desc = base_codec::json_obj([
+    ("name", base_codec::json_str("peer-v2")),
+    ("rescueId", base_codec::json_str(rid)),
+    ("rescueBindSig", base_codec::json_str(sig_v1)),
+    ("rescueDirectAddrs", base_codec::json_arr([base_codec::json_str(canon[0])])),
+    ("rescueDirectExpiryMs", base_codec::json_int64(50000L)),
+    ("rescueBindV2Sig", base_codec::json_str(sig_v2)),
+  ])
+  rd_assert(cache.record_from_describe(key.id, "peer-v2", desc, ["https://r1.example.com"], [], 40000L), "record v2")
+  match resolve_verified_rescue_target(cache, key.id, [], [], now_ms=45000L) {
+    Ok(t) => rd_assert(t.direct_addrs.length() == 1 && t.direct_addrs[0] == "198.51.100.10:4433", "v2 direct addr surfaced")
+    Err(e) => panic(e)
+  }
+  match resolve_verified_rescue_target(cache, key.id, [], [], now_ms=50001L) {
+    Ok(t) => rd_assert(t.direct_addrs.length() == 0, "expired v2 direct addr must be dropped")
+    Err(e) => panic(e)
+  }
+
+  // Reloading from JSON with expired now_ms also drops expired direct_addrs.
+  let reloaded_exp = station_cloud::RescuePeerCache::from_json(base_codec::json_stringify(cache.to_json()), now_ms=50001L)
+  match reloaded_exp.get(key.id) {
+    Some(e) => rd_assert(e.direct_addrs.length() == 0, "from_json(now_ms) must drop expired v2 direct_addrs")
+    None => panic("v1 entry must remain after v2 expiry")
+  }
+}
+
+test "rescue native direct connect verifies conn.remoteId via sync shell dispatch before open_bi" {
+  let rid = rd_hex64("a")
+  let wrong_rid = rd_hex64("b")
+
+  // Mock transport faithfully mirrors client/shell: async `conn.remoteId` fails with `no operation`,
+  // while sync `conn.remoteId` returns the authenticated peer EndpointId.
+  let mock_async = fn(op : String) -> Result[base_codec::Json, String] { Err("no operation " + op) }
+  rd_assert(mock_async("conn.remoteId") is Err(_), "async conn.remoteId must fail like client/shell")
+
+  let mut opened_cid = -1L
+  let mut closed_code = 0
+  let mut closed_reason = ""
+  verify_direct_rescue_before_open_bi(
+    rid,
+    42L,
+    fn(cid : Int64) -> Result[base_codec::Json, String] {
+      rd_assert(cid == 42L, "expected cid 42")
+      Ok(base_codec::json_str(rid))
+    },
+    fn(cid : Int64) -> Unit { opened_cid = cid },
+    fn(_cid : Int64, code : Int, reason : String, _err : String) -> Unit {
+      closed_code = code
+      closed_reason = reason
+    },
+  )
+  rd_assert(opened_cid == 42L && closed_code == 0, "matching sync conn.remoteId must open_bi")
+
+  // Mismatched EndpointId closes with 403 before open_bi.
+  opened_cid = -1L
+  verify_direct_rescue_before_open_bi(
+    rid,
+    43L,
+    fn(_cid : Int64) -> Result[base_codec::Json, String] { Ok(base_codec::json_str(wrong_rid)) },
+    fn(cid : Int64) -> Unit { opened_cid = cid },
+    fn(_cid : Int64, code : Int, reason : String, _err : String) -> Unit {
+      closed_code = code
+      closed_reason = reason
+    },
+  )
+  rd_assert(opened_cid == -1L, "mismatched EndpointId must never call open_bi")
+  rd_assert(closed_code == 403 && closed_reason == "rescue-id-mismatch", "must close with 403 rescue-id-mismatch")
+
+  // Stable binding v2 expiry anchored to writtenAtMs (no infinite renewal, zero describe churn).
+  let key = rd_make_key(77)
+  let base = base_codec::json_obj([("name", base_codec::json_str("box"))])
+  let written_at = 1795900000000L
+  let read_addrs = fn(_r : String) -> Option[(Array[String], Int64)] { Some((["198.51.100.10:4433"], written_at)) }
+  let d1 = base_codec::json_stringify(
+    rescue_attach_describe_with(fn() -> Option[String] { Some(rid) }, key, base, read_addrs=read_addrs, now_ms=written_at + 1000L),
+  )
+  let d2 = base_codec::json_stringify(
+    rescue_attach_describe_with(fn() -> Option[String] { Some(rid) }, key, base, read_addrs=read_addrs, now_ms=written_at + 50000L),
+  )
+  rd_assert(d1 == d2 && d1.contains("rescueBindV2Sig"), "unchanged direct_addrs.json must produce identical v2 describe")
+  let d_stale = base_codec::json_stringify(
+    rescue_attach_describe_with(
+      fn() -> Option[String] { Some(rid) },
+      key,
+      base,
+      read_addrs=read_addrs,
+      now_ms=written_at + station_cloud::RESCUE_BIND_V2_TTL_MS + 1L,
+    ),
+  )
+  rd_assert(!d_stale.contains("rescueBindV2Sig") && d_stale.contains("rescueBindSig"), "stale direct_addrs.json must fall back to v1")
+}

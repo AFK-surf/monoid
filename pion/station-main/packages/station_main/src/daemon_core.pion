@@ -274,15 +274,24 @@ pub fn build_front_rescue_connect_ask(
   rescue_node_id : String,
   relays : Array[String],
   disabled_relays : Array[String],
+  direct_addrs : Array[String] = [],
 ) -> front_wire::FrontAsk {
   let relays_j : Array[base_codec::Json] = []
   for i in 0..<relays.length() {
     relays_j.push(base_codec::json_str(relays[i]))
   }
+  let validated = validate_direct_dial_candidates(
+    direct_addrs,
+    station_cloud::DirectDialPolicy::{ allow_loopback: false },
+  )
+  let ips_j : Array[base_codec::Json] = []
+  for i in 0..<validated.accepted.length() {
+    ips_j.push(base_codec::json_str(validated.accepted[i]))
+  }
   let addr_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(rescue_node_id)),
     ("relays", base_codec::json_arr(relays_j)),
-    ("ips", base_codec::json_arr([])),
+    ("ips", base_codec::json_arr(ips_j)),
   ]
   if disabled_relays.length() > 0 {
     let dis_j : Array[base_codec::Json] = []
@@ -1621,7 +1630,7 @@ pub struct DaemonCtx {
   sync_rescue_trust_now_fn : () -> Unit
   record_rescue_describe_fn : (String, String, String, base_codec::Json) -> Unit
   resolve_rescue_target_fn : (String, String) -> Result[ResolvedRescueTarget, String]
-  dial_rescue_once_fn : (String, Array[String], Array[String], Bytes, Int64, (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit) -> Int64
+  dial_rescue_once_fn : (String, Array[String], Array[String], Array[String], Bytes, Int64, (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit) -> Int64
   cancel_rescue_dial_fn : (Int64) -> Bool
   fetch_url_once_fn : (String, Int64, (Result[(Int, Bytes), String]) -> Unit) -> Int64
   cancel_fetch_once_fn : (Int64) -> Bool
@@ -1666,11 +1675,12 @@ pub fn DaemonCtx::dial_rescue_once(
   rescue_node_id : String,
   relays : Array[String],
   disabled_relays : Array[String],
+  direct_addrs : Array[String],
   wire_req : Bytes,
   timeout_ms : Int64,
   on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit,
 ) -> Int64 {
-  (self.dial_rescue_once_fn)(rescue_node_id, relays, disabled_relays, wire_req, timeout_ms, on_done)
+  (self.dial_rescue_once_fn)(rescue_node_id, relays, disabled_relays, direct_addrs, wire_req, timeout_ms, on_done)
 }
 
 pub fn DaemonCtx::cancel_rescue_dial(self : DaemonCtx, dial_id : Int64) -> Bool {
@@ -2872,11 +2882,12 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let resolve_rescue_target_impl = fn(peer_id : String, ws : String) -> Result[ResolvedRescueTarget, String] {
     let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
     let addr = current_peer_dial_addr(peer_id, ws_opt)
+    let w_ms = host_shim::wall_ms()
     match rescue_peer_cache.get(peer_id) {
-      Some(_) => resolve_verified_rescue_target(rescue_peer_cache, peer_id, addr.relays, addr.disabled_relays)
+      Some(_) => resolve_verified_rescue_target(rescue_peer_cache, peer_id, addr.relays, addr.disabled_relays, now_ms=w_ms)
       None => {
         let disk_cache = rescue_load_peer_cache(data, sep)
-        resolve_verified_rescue_target(disk_cache, peer_id, addr.relays, addr.disabled_relays)
+        resolve_verified_rescue_target(disk_cache, peer_id, addr.relays, addr.disabled_relays, now_ms=w_ms)
       }
     }
   }
@@ -2884,10 +2895,19 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     rescue_node_id : String,
     relays : Array[String],
     disabled_relays : Array[String],
+    direct_addrs : Array[String],
     wire_req : Bytes,
     timeout_ms : Int64,
     on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit,
   ) -> Int64 {
+    let validated_direct = validate_direct_dial_candidates(
+      direct_addrs,
+      station_cloud::DirectDialPolicy::{ allow_loopback: false },
+    )
+    if direct_addrs.length() > 0 && validated_direct.accepted.length() == 0 && relays.length() == 0 {
+      on_done(Err("all direct dial candidates rejected"))
+      return 0L
+    }
     let is_front = match mesh_ep_id {
       Some(_) => false
       None => {
@@ -2919,7 +2939,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
             station_cloud::RESCUE_ALPN,
             [],
             relays,
-            ips=[],
+            ips=validated_direct.accepted,
             disabled_relays=disabled_relays,
           ),
         )
@@ -2928,7 +2948,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
       None => {
         let req_id = front_send_ask(
-          build_front_rescue_connect_ask(rescue_node_id, relays, disabled_relays),
+          build_front_rescue_connect_ask(rescue_node_id, relays, disabled_relays, direct_addrs=validated_direct.accepted),
           "rescue_connect",
           d.id,
         )
@@ -6823,12 +6843,24 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       Some(rd) => {
                                         rd.front_connect_req_id = 0L
                                         if fconn >= 0L {
-                                          rd.conn_id = Some(fconn)
-                                          let _ = front_send_ask(
-                                            front_wire::open_bi_ask(base_codec::json_int64(fconn)),
-                                            "rescue_open",
-                                            oid,
-                                          )
+                                          match verify_front_rescue_connect_reply(rd.rescue_node_id, ok_val) {
+                                            Ok(()) => {
+                                              rd.conn_id = Some(fconn)
+                                              let _ = front_send_ask(
+                                                front_wire::open_bi_ask(base_codec::json_int64(fconn)),
+                                                "rescue_open",
+                                                oid,
+                                              )
+                                            }
+                                            Err(msg) => {
+                                              let _ = front_send_ask(
+                                                front_wire::conn_close_int(fconn, 403, "rescue-id-mismatch"),
+                                                "rescue_close",
+                                                0L,
+                                              )
+                                              finish_rescue_dial_err(oid, msg)
+                                            }
+                                          }
                                         } else {
                                           finish_rescue_dial_err(oid, "rescue connect returned invalid connection")
                                         }
@@ -7753,8 +7785,29 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                         Some(rd) => {
                           rd.direct_connect_call_id = 0L
                           if dial_cid >= 0L {
-                            rd.conn_id = Some(dial_cid)
-                            call_envelope(mux_mesh, 0, RESCUE_TOK_OPEN_BI, did, mesh_door::direct_conn_open_bi(dial_cid))
+                            verify_direct_rescue_before_open_bi(
+                              rd.rescue_node_id,
+                              dial_cid,
+                              fn(cid : Int64) -> Result[base_codec::Json, String] {
+                                // sync: read peer Ed25519 id from in-memory iroh connection handle (`run_iroh_sync`)
+                                match shell_client.shell_sync_json(
+                                  "conn.remoteId",
+                                  base_codec::json_obj([("id", base_codec::json_int64(cid))]),
+                                ) {
+                                  Ok(v) => Ok(v)
+                                  Err(e) => Err(e.message)
+                                }
+                              },
+                              fn(cid : Int64) -> Unit {
+                                rd.conn_id = Some(cid)
+                                call_envelope(mux_mesh, 0, RESCUE_TOK_OPEN_BI, did, mesh_door::direct_conn_open_bi(cid))
+                              },
+                              fn(cid : Int64, code : Int, reason : String, err_msg : String) -> Unit {
+                                rd.conn_id = None
+                                call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, cid, mesh_door::direct_conn_close(cid, code, reason))
+                                finish_rescue_dial_err(did, err_msg)
+                              },
+                            )
                           } else {
                             finish_rescue_dial_err(did, err_str)
                           }

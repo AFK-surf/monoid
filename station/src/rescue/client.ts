@@ -14,9 +14,28 @@ import { sameUrl } from "../mesh/ways.ts";
 import { wall } from "../ops/fibers.ts";
 import { rescuePlatformKey } from "../platform/text.ts";
 import { sha256, verifyRescueFeed } from "../../../shared/release-signed.ts";
-import { type RescuePeerCache, isValidRescueNodeId, verifyRescueBinding } from "./trust.ts";
+import {
+  type DirectCandidateValidation,
+  type DirectDialPolicy,
+  RESCUE_MAX_DIRECT_CANDIDATES,
+  RESCUE_MIN_DIRECT_PORT,
+  type RejectedDirectCandidate,
+  type RescuePeerCache,
+  isValidRescueNodeId,
+  validateDirectDialCandidates,
+  verifyRescueBinding,
+  verifyRescueBindingV2,
+} from "./trust.ts";
 
-export { rescuePlatformKey };
+export {
+  RESCUE_MAX_DIRECT_CANDIDATES,
+  RESCUE_MIN_DIRECT_PORT,
+  rescuePlatformKey,
+  validateDirectDialCandidates,
+  type DirectCandidateValidation,
+  type DirectDialPolicy,
+  type RejectedDirectCandidate,
+};
 
 export const RESCUE_ALPN = Buffer.from("stillfail/rescue/1");
 export const MAX_REQ_HEADER_BYTES = 1024 * 1024;
@@ -34,6 +53,19 @@ export type RescueTimeoutBudgets = {
   connectMs: number;
   execMs: number;
   maxTotalMs: number;
+};
+
+export type RescueDialPath = "relay" | "direct" | "unknown";
+
+export type RescueDialOptions = {
+  directPolicy?: DirectDialPolicy;
+  /// Monotonic clock source (defaults to `performance.now()`). Tests may override for determinism.
+  monoNow?: () => number;
+  onPath?: (info: {
+    path: RescueDialPath;
+    directCandidatesUsed: number;
+    rejectedDirect?: RejectedDirectCandidate[];
+  }) => void;
 };
 
 /// Splits a rescue call timeout into independent connect and post-connect execution/read budgets,
@@ -79,6 +111,7 @@ export type RescueResponseHead = {
 export type RescueWireResponse = {
   head: RescueResponseHead;
   body: Buffer;
+  dialPath?: RescueDialPath;
 };
 
 export type RescueDialFn = (
@@ -163,14 +196,14 @@ export function decodeRescueResponse(raw: Buffer): RescueWireResponse {
   return { head, body };
 }
 
-async function readRescueStream(stream: Stream, deadlineAtMs: number): Promise<RescueWireResponse> {
+async function readRescueStream(stream: Stream, deadlineAtMs: number, monoNow: () => number): Promise<RescueWireResponse> {
   const chunks: Buffer[] = [];
   let total = 0;
   let headLen: number | null = null;
   let expectedTotal: number | null = null;
 
   const needRemainingMs = () => {
-    const rem = deadlineAtMs - wall.now();
+    const rem = deadlineAtMs - monoNow();
     if (rem <= 0) throw new Error("rescue request timed out");
     return rem;
   };
@@ -216,19 +249,41 @@ async function readRescueStream(stream: Stream, deadlineAtMs: number): Promise<R
 }
 
 /// Dials a target `stillfail-rescue` daemon on a dedicated one-shot iroh connection (`stillfail/rescue/1`),
-/// never sharing `PeerCall` connection pools. Splits the connect handshake budget from the post-connect
-/// execution/read budget via `splitRescueBudgets`, cancels the handshake via `givenUp` on connect timeout,
-/// and always closes the connection in `finally`.
+/// never sharing `PeerCall` connection pools. Uses a single `endpoint.connect` call with 100% of the
+/// `connectMs` budget so iroh QUIC races relays and validated direct UDP candidates concurrently under
+/// the same Ed25519 `EndpointId`, performs a defense-in-depth post-connect `remoteId` check, closes
+/// late-arriving connections if connect timed out, uses monotonic timing for all deadlines, and always
+/// closes the connection in `finally`.
 export async function dialRescueOnce(
   endpoint: Endpoint,
   addr: Addr,
   req: RescueWireRequest,
   timeoutMs = RESCUE_DEFAULT_TIMEOUT_MS,
+  options: RescueDialOptions = {},
 ): Promise<RescueWireResponse> {
+  if (!isValidRescueNodeId(addr.id)) {
+    throw new Error("invalid rescue node id");
+  }
+  const validatedDirect = validateDirectDialCandidates(addr.ips, options.directPolicy);
+  const hasExplicitEmptyRelays = Array.isArray(addr.relays) && addr.relays.length === 0;
+  if (addr.ips && addr.ips.length > 0 && validatedDirect.accepted.length === 0 && hasExplicitEmptyRelays) {
+    const reasons = validatedDirect.rejected.map((r) => r.reason).join(", ");
+    throw new Error(`all direct dial candidates rejected: ${reasons}`);
+  }
+
+  const mono = options.monoNow ?? (() => performance.now());
   const budgets = splitRescueBudgets(timeoutMs);
-  const startedAt = wall.now();
+  const startedAt = mono();
   const totalDeadlineAt = startedAt + budgets.maxTotalMs;
   const frame = encodeRescueRequest(req);
+
+  const dialAddr: Addr = {
+    id: addr.id,
+    ...(addr.meshScope !== undefined ? { meshScope: addr.meshScope } : {}),
+    ...(addr.relays !== undefined ? { relays: addr.relays } : {}),
+    ...(addr.disabledRelays !== undefined ? { disabledRelays: addr.disabledRelays } : {}),
+    ips: validatedDirect.accepted,
+  };
 
   let triggerGiveUp!: () => void;
   const givenUp = new Promise<void>((resolve) => {
@@ -238,23 +293,63 @@ export async function dialRescueOnce(
   const cancelConnectTimer = wall.after(budgets.connectMs, () => triggerGiveUp());
 
   let conn = null as Awaited<ReturnType<Endpoint["connect"]>> | null;
+  let timedOutOrFailed = false;
+  const connectP = endpoint.connect(dialAddr, RESCUE_ALPN, [], givenUp);
+  void connectP.then(
+    (lateConn) => {
+      if (timedOutOrFailed) {
+        try {
+          lateConn.close(0, "too late");
+        } catch {
+          // ignore close errors on late connection
+        }
+      }
+    },
+    () => undefined,
+  );
+
   try {
-    conn = await wall.within(
-      budgets.connectMs,
-      endpoint.connect(addr, RESCUE_ALPN, [], givenUp),
-      `rescue dial timed out after ${budgets.connectMs} ms`,
-    );
+    try {
+      conn = await wall.within(
+        budgets.connectMs,
+        connectP,
+        `rescue dial timed out after ${budgets.connectMs} ms`,
+      );
+    } catch (err) {
+      timedOutOrFailed = true;
+      throw err;
+    }
     cancelConnectTimer();
-    const connectedAt = wall.now();
+
+    if (conn.remoteId().toLowerCase() !== addr.id.toLowerCase()) {
+      try {
+        conn.close(403, "rescue-id-mismatch");
+      } catch {
+        // ignore close error on mismatched peer
+      }
+      conn = null;
+      throw new Error("rescue peer EndpointId mismatch");
+    }
+
+    const rawVia = conn.via();
+    const dialPath: RescueDialPath = rawVia === "direct" ? "direct" : rawVia === "relay" ? "relay" : "unknown";
+    options.onPath?.({
+      path: dialPath,
+      directCandidatesUsed: validatedDirect.accepted.length,
+      ...(validatedDirect.rejected.length > 0 ? { rejectedDirect: validatedDirect.rejected } : {}),
+    });
+
+    const connectedAt = mono();
     const execDeadlineAt = Math.min(totalDeadlineAt, connectedAt + budgets.execMs);
     const stream = await wall.within(
-      Math.max(1, execDeadlineAt - wall.now()),
+      Math.max(1, execDeadlineAt - mono()),
       conn.openBi(),
       "rescue openBi timed out",
     );
-    await wall.within(Math.max(1, execDeadlineAt - wall.now()), stream.write(frame), "rescue write timed out");
-    await wall.within(Math.max(1, execDeadlineAt - wall.now()), stream.finish(), "rescue finish timed out");
-    return await readRescueStream(stream, execDeadlineAt);
+    await wall.within(Math.max(1, execDeadlineAt - mono()), stream.write(frame), "rescue write timed out");
+    await wall.within(Math.max(1, execDeadlineAt - mono()), stream.finish(), "rescue finish timed out");
+    const resp = await readRescueStream(stream, execDeadlineAt, mono);
+    return { ...resp, dialPath };
   } finally {
     cancelConnectTimer();
     triggerGiveUp();
@@ -376,6 +471,17 @@ export async function resolveRescueTarget(
 
   const live = addrFor(stationId, workspace);
   const { relays, disabledRelays } = mergeRescueRelays(live.relays, live.disabledRelays, cached.relays, cached.disabledRelays);
+  const verifiedCachedDirect =
+    cached.directAddrs && cached.directAddrs.length > 0 && cached.directExpiryMs && cached.rescueBindV2Sig
+      ? verifyRescueBindingV2(
+          cached.stationId,
+          cached.rescueId,
+          cached.directAddrs,
+          cached.directExpiryMs,
+          cached.rescueBindV2Sig,
+          wall.now(),
+        )
+      : null;
   return {
     stationId,
     name: stationName,
@@ -384,6 +490,7 @@ export async function resolveRescueTarget(
       id: cached.rescueId,
       ...(relays.length > 0 ? { relays } : {}),
       ...(disabledRelays.length > 0 ? { disabledRelays } : {}),
+      ...(verifiedCachedDirect !== null && verifiedCachedDirect.length > 0 ? { ips: verifiedCachedDirect } : {}),
     },
   };
 }
