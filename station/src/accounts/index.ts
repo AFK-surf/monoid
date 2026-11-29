@@ -278,6 +278,9 @@ export class Accounts {
   /// The profiles whose allowance was last asked without an answer while the one read before stood: what was said of
   /// it (told to a person who asks it again: askedQuota) and when (it is not asked again before the next round).
   private quotaUnanswered = new Map<string, { detail: string; at: number }>();
+  /// Each profile's checks in the order they started, and the latest kept (`check`).
+  private checksStarted = new Map<string, number>();
+  private checksKept = new Map<string, number>();
   /// A host on an older version may know the reset count but not the cards' expiries. Try the borrowed login at most
   /// once a round for the same count, including when the provider cannot supply all of the details.
   private resetDetailsAsked = new Map<string, { at: number; count: number }>();
@@ -1654,6 +1657,9 @@ export class Accounts {
     // The plan its models are read under: its allowance's as the check starts (an allowance read meanwhile says
     // nothing of a list asked before it), else the one the check itself says.
     const planAtStart = tierOf(this.quotas.get(id)?.plan);
+    // Its order among this profile's checks: one answering after a later one was kept is dropped (`checksKept`).
+    const order = (this.checksStarted.get(id) ?? 0) + 1;
+    this.checksStarted.set(id, order);
     const kimi = kimiSignedIn(profile);
     if (kimi) await this.renewKimi(id);
     const kimiLogin = kimi ? await readKimi(profile.home) : null;
@@ -1778,6 +1784,9 @@ export class Accounts {
       if (check.state === "ok" && !kept && (check.models?.length ?? 0) > 0 && plan !== "") check.modelsPlan = plan;
       else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
     }
+    // A later check of it kept already: this one (a list asked under Pro answering after a Free one) is older news.
+    if (order < (this.checksKept.get(id) ?? 0)) return this.checks.get(id) ?? check;
+    this.checksKept.set(id, order);
     this.keepCheck(id, check);
     // One never asked yet (just made, however): its allowance now, not at the next round.
     if (check.state === "ok" && !this.quotas.has(id)) this.background.spawn(() => this.refreshQuota(id));
@@ -2036,14 +2045,14 @@ export class Accounts {
   }
 
   /// Whether subscription `id`'s models were read under another plan than the one an allowance names now: its check's
-  /// `modelsPlan` (kept with it, so a restart or a check that kept the models of before still says so), else its
-  /// login's plan; one naming neither (from before the field) is read again to know. A check listing no models has
-  /// nothing a tier leaves out (sessions/config.ts `hubConfig`).
+  /// `modelsPlan` alone (kept with it, so a restart or a check that kept the models of before still says so; its
+  /// login's `plan` says nothing of the list). One without it (from before the field, or never read under a known
+  /// plan) is read again. A check listing no models has nothing a tier leaves out (sessions/config.ts `hubConfig`).
   private tierStale(id: string, plan: string | undefined): boolean {
     const now = tierOf(plan);
     const check = this.checks.get(id);
     if (now === "" || (check?.models?.length ?? 0) === 0) return false;
-    return tierOf(check?.modelsPlan ?? check?.plan) !== now;
+    return tierOf(check?.modelsPlan) !== now;
   }
 
   /// Checks a subscription again for its tier's models; a copy of another station's asks its host, which reads them

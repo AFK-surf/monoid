@@ -2060,15 +2060,14 @@ test("a list asked under Pro and answered after a Free allowance is said read un
     plan = "free";
     await t.accounts.refreshQuota("cx");
     await settle();
+    // (the Free allowance had it read again: kept before the held one answers)
+    assert.equal(t.accounts.health("cx").check?.modelsPlan, "free");
     held!();
     await late;
     await settle();
-    // Whichever answered last, a Pro list is never said read under Free.
-    const c = t.accounts.health("cx").check!;
-    if (c.models!.includes("gpt-6.2-astra")) assert.equal(c.modelsPlan, "pro");
-    await t.accounts.refreshQuota("cx");
-    await until(() => t.accounts.health("cx").check?.modelsPlan === "free", "read again under Free");
-    await settle();
+    // The held Pro answer, older than the Free one kept, is dropped.
+    assert.equal(t.accounts.health("cx").check?.modelsPlan, "free");
+    assert.ok(!t.accounts.health("cx").check!.models!.includes("gpt-6.2-astra"));
     assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna"]);
   } finally {
     await t.close();
@@ -2103,6 +2102,61 @@ test("a check kept from before modelsPlan (Pro models, no plan) is read again on
     await settle();
     assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna"]);
     assert.equal(t.accounts.health("cx").check?.modelsPlan, "free");
+  } finally {
+    await t.close();
+  }
+});
+
+test("a login saying Free while its model list fails keeps the Pro list unconfirmed, read again until a Free list comes", async () => {
+  const data = temp("plan-login-free");
+  const db = join(data, "stillfail.db");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "cx", runtime: "codex", home: "homes/cx", access: { kind: "subscription" }, models: ["gpt-6-luna", "gpt-6.2-astra"] }],
+    connects: [],
+  }));
+  const before = Store.open(db, null);
+  before.setProfileCheck("cx", { state: "ok", detail: "old", models: ["gpt-6-luna", "gpt-6.2-astra"], checkedAt: 1 });
+  before.close();
+  let listFails = 1;
+  let checks = 0;
+  const codex = () => ({
+    rateLimits: async () => ({}),
+    resetQuota: async () => ({}),
+    loginChanged: async () => {},
+    models: async () => {
+      if (listFails > 0) {
+        listFails--;
+        throw new Error("model/list unreachable");
+      }
+      return { models: ["gpt-6-luna"], efforts: new Map() };
+    },
+  });
+  const t = await rig({
+    data,
+    store: Store.open(db, null),
+    codex: codex as any,
+    check: async () => {
+      checks++;
+      return { state: "ok", detail: "free", plan: "free", models: null, checkedAt: checks };
+    },
+    readQuota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0, plan: "free" }),
+  });
+  try {
+    await t.accounts.refreshQuota("cx");
+    await until(() => checks === 1, "read again: no list known under a plan");
+    await settle();
+    // Its login says Free, its list is Pro's kept: not confirmed.
+    assert.equal(t.accounts.health("cx").check?.plan, "free");
+    assert.equal(t.accounts.health("cx").check?.modelsPlan, undefined);
+    assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna", "gpt-6.2-astra"]);
+    await t.accounts.refreshQuota("cx");
+    await until(() => checks === 2, "asked again");
+    await settle();
+    assert.equal(t.accounts.health("cx").check?.modelsPlan, "free");
+    assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna"]);
+    await t.accounts.refreshQuota("cx");
+    await settle();
+    assert.equal(checks, 2, "confirmed: nothing more");
   } finally {
     await t.close();
   }
