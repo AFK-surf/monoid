@@ -482,6 +482,31 @@ fn new_profile_plan_node(
           )
       }
     })
+    // (a Claude subscription's, on a station that takes it: the token `claude setup-token` makes, instead of the browser's steps)
+    f.show(
+      fn() {
+        !(install() is Some(Object(_))) &&
+        flag(field(s(), "overview"), "claudeTokenSignIn") &&
+        text(field(d(), "signIn"), "runtime") == "claude" &&
+        text(field(d(), "signIn"), "access") == "" &&
+        text(field(d(), "signIn"), "service") == ""
+      },
+      fn(t) {
+        claude_token_node(t, fn() { is_doing(core, ["profile.newClaudeToken"], [("station", station)]) }, fn(token, sent, refused) {
+          let params = [("station", str(station)), ("token", str(token))]
+          // (the sign-in under way is let go by the station as the profile is made)
+          if n.login.untracked() != "" {
+            params.push(("login", str(n.login.untracked())))
+          }
+          login_token_sent(core, "profile.newClaudeToken", obj(params), fn(v) {
+            n.login.set("")
+            sent()
+            (core.say)(@sf.t("web-pages.profiles.signedInAdded"))
+            (core.in_place)(Profile(station, text(Some(v), "id")))
+          }, refused)
+        })
+      },
+    )
     f.show(fn() { text(d(), "usesLine") != "" }, fn(u) {
       @sf.style_node(u, fn() { ap_uses_below })
       @sf.words_node(u, fn() { text(d(), "usesLine") }, fn() { pf_muted }) |> ignore

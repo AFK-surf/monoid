@@ -243,18 +243,62 @@ function notRenewed(dir: string, began: number, expiresAt: number, error: unknow
 }
 
 async function renewLocked(env: Env, dir: string, machine: boolean, rejected: string | null, endpoint: string, lang: Lang, margin: number, version: string | null): Promise<[string, number]> {
+  return withClaudeLocks(dir, lang, () => renew(env, dir, machine, rejected, endpoint, lang, margin, version));
+}
+
+/// `f` under Claude Code's own locks of the config directory `dir` (its current one in it and its legacy one beside
+/// it), as a renewal takes them: what changes its login never races a renewal of the login before.
+async function withClaudeLocks<T>(dir: string, lang: Lang, f: () => Promise<T>): Promise<T> {
   await mkdir(dir, { recursive: true });
   const current = await RefreshLock.acquire(join(dir, ".oauth_refresh.lock"), lang);
   try {
     const legacy = await RefreshLock.acquire(`${await realpath(dir)}.lock`, lang);
     try {
-      return await renew(env, dir, machine, rejected, endpoint, lang, margin, version);
+      return await f();
     } finally {
       await legacy.release();
     }
   } finally {
     await current.release();
   }
+}
+
+/// How long a token `claude setup-token` makes is good for, as it says (about a year): when one given here is taken to
+/// run out. It cannot be read off the token, and a login with no end would never be kept by a station borrowing it
+/// (share/index.ts `lendClaude`, Pion `share_lend_local_reusable` take 0 for run out).
+export const CLAUDE_TOKEN_LIFE_MS = 365 * 86_400_000;
+/// What such a token may do: run models, never read the account (its allowance, its profile: 403
+/// `oauth_scope_insufficient`).
+export const CLAUDE_TOKEN_SCOPES = ["user:inference"];
+
+/// Whether a login (`claudeAiOauth`) is a token given here rather than signed in to: none to renew it with, and no
+/// leave to read the account (`user:profile`). A sign-in always has both.
+export function claudeTokenLogin(oauth: Json): boolean {
+  if (oauth === null || typeof oauth !== "object") return false;
+  if (typeof oauth.refreshToken === "string" && oauth.refreshToken !== "") return false;
+  return Array.isArray(oauth.scopes) && !oauth.scopes.includes("user:profile");
+}
+
+/// Whether the login kept in config directory `home` is such a token (false when there is none or it cannot be read).
+export async function claudeTokenLoginIn(home: string): Promise<boolean> {
+  try {
+    return claudeTokenLogin(JSON.parse(await readFile(join(home, ".credentials.json"), "utf8"))?.claudeAiOauth);
+  } catch {
+    return false;
+  }
+}
+
+/// A token from `claude setup-token` kept as config directory `home`'s login, in Claude Code's own form and under its
+/// locks: what was signed in there before (and any renewal of it) is replaced. Its end is `now` plus a year.
+export async function saveClaudeToken(home: string, token: string, now: number, lang: Lang = stationLang()): Promise<void> {
+  const data = { claudeAiOauth: { accessToken: token, expiresAt: now + CLAUDE_TOKEN_LIFE_MS, scopes: CLAUDE_TOKEN_SCOPES } };
+  await withClaudeLocks(home, lang, async () => {
+    try {
+      await writePrivateSoon(join(home, ".credentials.json"), JSON.stringify(data));
+    } catch {
+      throw new Said(tr(lang, "station.claudeToken.saveFailed"));
+    }
+  });
 }
 
 async function renew(env: Env, home: string, machine: boolean, rejected: string | null, endpoint: string, lang: Lang, margin: number, version: string | null): Promise<[string, number]> {

@@ -74,6 +74,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["windows", vec("QuotaWindow")],
     ["detail", opt("String"), { said: true }],
     ["checkedAt", "i64", { client: "I54" }],
+    ["seenAt", opt("i64"), { client: opt("I54"), doc: "Its windows are what Claude Code told as a turn ran (a `claude setup-token` login's, which cannot ask its\nprovider), not read from the provider: when they were last seen (`time.seenAt`). None: read from the provider." }],
     ["time", opt(map("Stamp")), { doc: "Its times in words, by field (`createdAt`, `lastActiveAt`, …)." }],
   ], { doc: "An allowance: its windows shortest first." }),
   LoginJob: struct([

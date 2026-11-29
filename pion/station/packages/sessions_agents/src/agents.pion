@@ -1830,6 +1830,12 @@ fn AgentsState::heard(self : AgentsState, h : Hosted, lines : Array[(Bytes, Int6
       }
       None => ()
     }
+    match rate_limit_told(frame) {
+      Some(info) => {
+        events.push(live_wire::obj([("type", live_wire::jstr("rateLimit")), ("info", info)]))
+      }
+      None => ()
+    }
     parse_claude::on_frame_with(
       frame,
       h.turn,
@@ -2085,6 +2091,23 @@ fn merge_into(out : Array[js_json::JValue], events : Array[js_json::JValue]) -> 
       }
     }
     out.push(e)
+  }
+}
+
+/// What a frame tells of the account's allowance (`rate_limit_event`): its `rate_limit_info` as it is, read by the
+/// session's owner (the station's accounts).
+fn rate_limit_told(frame : js_json::JValue) -> Option[js_json::JValue] {
+  if !live_wire::is_str(frame.get("type"), "rate_limit_event") {
+    return None
+  }
+  match frame.get("rate_limit_info") {
+    Some(info) => {
+      match info {
+        js_json::JValue::Obj(_) => Some(info)
+        _ => None
+      }
+    }
+    None => None
   }
 }
 

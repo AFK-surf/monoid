@@ -20,7 +20,7 @@ import type { Profile } from "../sessions/config.ts";
 import { accessKind, KIMI_CODE, kimiSignedIn } from "../agents/profiles.ts";
 import { readKimi } from "./kimi.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
-import { claudeOAuthToken } from "./oauth.ts";
+import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
 import { claudeAuthStatus, type ProfileQuota, type QuotaWindow, URLS, type Urls } from "./profiles.ts";
 import { profileFetch } from "../ops/agent-env.ts";
@@ -151,6 +151,8 @@ async function opencode(urls: Urls, key: string, lang: Lang): Promise<ProfileQuo
 /// token is not good. `home`: the profile's (null: the machine's own login). `version`: the installed Claude Code's,
 /// which its limit resets are offered to (none: they are not asked).
 export async function claudeWithRefresh(env: Env, home: string | null, urls: Urls = URLS, lang: Lang = stationLang(), version: string | null = null): Promise<ProfileQuota> {
+  // A token `claude setup-token` made may not read the account's allowance (claude-token.ts): not asked.
+  if (home !== null && (await claudeTokenLoginIn(home))) return quota("unsupported", [], tr(lang, "station.quota.claudeTokenUnsupported"));
   const [token] = await claudeOAuthToken(env, home, null, urls.claudeToken, lang, undefined, undefined, version);
   const [first, unauthorized] = await claudeUsageResponse(urls.anthropic, token, lang, version);
   if (!unauthorized) return first;
@@ -168,18 +170,20 @@ async function claudeUsageResponse(base: string, token: string, lang: Lang, vers
   const response = await get(`${base}${version !== null ? USAGE_PATH : "/api/oauth/usage"}`, claudeHeaders(token, version));
   if (!response.ok) {
     const text = await refusalText(response);
+    // A token with no leave to read the account (`claude setup-token`'s, one asked of before it was known for one) is
+    // not refused: its allowance is only not told.
+    if (response.status === 403 && text.includes("oauth_scope_insufficient")) return [quota("unsupported", [], tr(lang, "station.quota.claudeTokenUnsupported")), false];
     // An account the provider refuses stays blocked; otherwise a 401 or a 403 is the OAuth token refused (one revoked is
     // answered 403, FB-44): renewed and asked again, then the login is over.
     if (!blocked(text) && claudeAuthStatus(response.status)) return [quota("unavailable", [], tr(lang, "station.quota.signInExpired")), true];
     return [refusedSaying("Anthropic ", response.status, text, lang), false];
   }
   const body: Json = await response.json();
-  const labels: Record<string, string> = { five_hour: "5 小时", seven_day: "每周", seven_day_opus: "每周 · Opus", seven_day_sonnet: "每周 · Sonnet" };
   const windows: QuotaWindow[] =
     body !== null && typeof body === "object" && !Array.isArray(body)
       ? Object.keys(body)
-          .filter((k) => body[k] !== null && typeof body[k] === "object" && !Array.isArray(body[k]) && labels[k] !== undefined)
-          .map((k) => ({ label: labels[k]!, usedPercent: percent(body[k].utilization), resetsAt: at(body[k].resets_at), minutes: k === "five_hour" ? 300 : WEEK_MINUTES }))
+          .filter((k) => body[k] !== null && typeof body[k] === "object" && !Array.isArray(body[k]) && CLAUDE_WINDOWS.has(k))
+          .map((k) => ({ label: CLAUDE_WINDOWS.get(k)!.label, usedPercent: percent(body[k].utilization), resetsAt: at(body[k].resets_at), minutes: CLAUDE_WINDOWS.get(k)!.minutes }))
       : [];
   const q = quota("ok", windows, null);
   const scoped = claudeScoped(body?.limits).filter((s) => !windows.some((w) => w.label === s.label));
@@ -188,6 +192,56 @@ async function claudeUsageResponse(base: string, token: string, lang: Lang, vers
   const resets = version !== null ? claudeResets(body, scoped.length === 1 ? (scoped[0]!.scope ?? null) : null) : [];
   if (resets.length > 0) withResets(q, resets);
   return [q, false];
+}
+
+/// The windows `/api/oauth/usage` and `claude -p`'s `rate_limit_event` name, as the pages show them.
+const CLAUDE_WINDOWS = new Map<string, { label: string; minutes: number }>([
+  ["five_hour", { label: "5 小时", minutes: 300 }],
+  ["seven_day", { label: "每周", minutes: WEEK_MINUTES }],
+  ["seven_day_opus", { label: "每周 · Opus", minutes: WEEK_MINUTES }],
+  ["seven_day_sonnet", { label: "每周 · Sonnet", minutes: WEEK_MINUTES }],
+]);
+
+/// The allowance `claude -p` told as a turn ran, or as a probe of it did (claude-probe.ts: its `rate_limit_event`'s
+/// `rate_limit_info`), over `before` (what was told last of the same `claude setup-token` login; never what was read of
+/// /api/oauth/usage): the windows it names replaced, the others kept. Its `utilization` is a fraction (0.08: 8%, where
+/// /api/oauth/usage says 8) and its `resetsAt` epoch seconds. A window it says `rejected` is used up. Null where it
+/// names no window it can be read for.
+export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): ProfileQuota | null {
+  if (!isObject(info)) return null;
+  const told = new Map<string, QuotaWindow>();
+  const windowOf = (kind: string, w: Json): void => {
+    const known = CLAUDE_WINDOWS.get(kind);
+    if (known === undefined || !isObject(w)) return;
+    const rejected = w.status === "rejected";
+    const fraction = typeof w.utilization === "number" && Number.isFinite(w.utilization) ? w.utilization : null;
+    if (fraction === null && !rejected) return;
+    const resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? at(w.resetsAt) : null;
+    told.set(known.label, { label: known.label, usedPercent: rejected ? 100 : percent((fraction ?? 0) * 100), resetsAt, minutes: known.minutes });
+  };
+  if (isObject(info.unifiedWindows)) for (const [kind, w] of Object.entries(info.unifiedWindows)) windowOf(kind, w);
+  // (a Claude Code from before `unifiedWindows` says one window, the one it names)
+  const named = typeof info.rateLimitType === "string" ? CLAUDE_WINDOWS.get(info.rateLimitType) : undefined;
+  if (named !== undefined && !told.has(named.label)) windowOf(info.rateLimitType, info);
+  // The window it names refused: used up, though its fraction said less.
+  if (info.status === "rejected" && named !== undefined) {
+    const w = told.get(named.label);
+    if (w !== undefined) told.set(named.label, { ...w, usedPercent: 100 });
+  }
+  if (told.size === 0) return null;
+  const seen = before?.state === "ok" ? before : null;
+  const kept = seen !== null ? seen.windows.filter((w) => !told.has(w.label)) : [];
+  const order = [...CLAUDE_WINDOWS.values()].map((w) => w.label);
+  const windows = [...kept, ...told.values()].sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
+  const q = quota("ok", windows, null);
+  // Extra usage only where it says: on (in use, or allowed), off (a reason it is not), else as before.
+  const overage = info.isUsingOverage === true || info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
+    ? true
+    : typeof info.overageDisabledReason === "string" && info.overageDisabledReason !== ""
+      ? false
+      : seen?.extraUsage;
+  if (overage !== undefined) q.extraUsage = overage;
+  return q;
 }
 
 /// The resets of each kind, and their count and expiries all together as a core from before kinds reads them.

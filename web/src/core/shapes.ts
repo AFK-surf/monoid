@@ -818,6 +818,11 @@ export interface Quota {
 	windows: QuotaWindow[];
 	detail?: string;
 	checkedAt: number;
+	/**
+	 * Its windows are what Claude Code told as a turn ran (a `claude setup-token` login's, which cannot ask its
+	 * provider), not read from the provider: when they were last seen (`time.seenAt`). None: read from the provider.
+	 */
+	seenAt?: number;
 	/** Its times in words, by field (`createdAt`, `lastActiveAt`, …). */
 	time?: Record<string, Stamp>;
 }
@@ -1604,6 +1609,11 @@ export interface Overview {
 	 * older than it: not offered).
 	 */
 	consoleSignIn?: boolean;
+	/**
+	 * A Claude subscription can be signed in with a token pasted from `claude setup-token`. Absent from a station older
+	 * than it: not offered.
+	 */
+	claudeTokenSignIn?: boolean;
 	/** The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them). */
 	updates?: SoftwareVersion[];
 	/** Its agents' processes, in a line. */

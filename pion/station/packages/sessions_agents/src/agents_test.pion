@@ -963,6 +963,33 @@ test "sessions_agents R2: stderr 300-unit clip preserves lone high surrogate \\u
   assert_holding_zero(host)
 }
 
+test "sessions_agents: rate_limit_event's rate_limit_info goes to the owner as rateLimit, as it is" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let a = Agents::new_with(host, test_fmt_num)
+  a.told("{\"attach\":1,\"socket\":\"/x\"}")
+  let h = match a.state.sessions.get(1) {
+    Some(x) => x
+    None => panic("no session")
+  }
+  let told_l = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"resetsAt\":1795960200,\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.08}}}}"
+  let no_info_l = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":[1]}"
+  let other_l = "{\"type\":\"system\",\"rate_limit_info\":{\"status\":\"allowed\"}}"
+  a.state.heard(h, [(no_info_l.to_bytes(), 10.to_int64()), (other_l.to_bytes(), 20.to_int64())])
+  assert(!raw_stdout_text(mem).contains("\"rateLimit\""))
+  a.state.heard(h, [(told_l.to_bytes(), 30.to_int64())])
+  let raw_s = raw_stdout_text(mem)
+  assert(
+    raw_s.contains(
+      "{\"type\":\"rateLimit\",\"info\":{\"status\":\"allowed\",\"resetsAt\":1795960200,\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.08}}}}",
+    ),
+  )
+
+  a.close()
+  host.tick()
+  assert_holding_zero(host)
+}
+
 test "sessions_agents R2: blocked tcp.write cancelled on reader EOF leaves 0 tasks/children/waiters" {
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)

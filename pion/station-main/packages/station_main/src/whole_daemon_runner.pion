@@ -109,6 +109,13 @@ pub fn is_acp_runtime(kind : station_drivers::RuntimeKind) -> Bool {
   }
 }
 
+fn is_claude_kind(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Claude => true
+    _ => false
+  }
+}
+
 /// Whether `kind` is Codex app-server JSON-RPC.
 pub fn is_codex_runtime(kind : station_drivers::RuntimeKind) -> Bool {
   match kind {
@@ -1030,6 +1037,8 @@ pub enum ParsedAgentEvent {
   PiAssistantMessageEnd(Option[String], Bool, Option[ParsedUsage])
   PiSettled(Bool)
   CompactedNote
+  /// What Claude Code told of its account's allowance as the turn ran: its `rate_limit_event`'s `rate_limit_info`.
+  ClaudeRateLimit(base_codec::Json)
   TurnCompleted(Option[String], Option[ParsedUsage])
   TurnFailed(String, Option[ParsedUsage])
   TurnAborted
@@ -1348,6 +1357,15 @@ pub fn parse_agent_stdout_line(
   let ev_type = match base_codec::json_get(j, "type") {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
+  }
+  if ev_type == "rate_limit_event" && is_claude_kind(kind) {
+    match base_codec::json_get(j, "rate_limit_info") {
+      Some(info) => match info {
+        base_codec::Json::Obj(_) => return ParsedAgentEvent::ClaudeRateLimit(info)
+        _ => ()
+      }
+      None => ()
+    }
   }
   if ev_type == "system" {
     let sub = match base_codec::json_get(j, "subtype") {
@@ -2215,6 +2233,8 @@ pub struct LiveRunnerManager {
   /// same-turn failover can atomically re-dispatch the original prompt on the new profile without losing it).
   active_turn_prompt : Map[String, String]
   mut comma_memory_lookup : Option[(String) -> Option[String]]
+  /// Where what a Claude process told of its profile's allowance goes (`live_claude_rate_limit`; none: nothing keeps it).
+  mut rate_limit : Option[(String, base_codec::Json) -> Unit]
   mut next_conn_id : Int
   mut next_ev_id : Int64
   mut next_turn_seq : Int
@@ -2246,6 +2266,7 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     resume_fallback_turn_ids: Map::new(),
     active_turn_prompt: Map::new(),
     comma_memory_lookup: None,
+    rate_limit: None,
     next_conn_id: 1,
     next_ev_id: LIVE_RUNNER_EV_BASE,
     next_turn_seq: 1,
@@ -2374,6 +2395,18 @@ pub fn LiveRunnerManager::set_comma_memory_lookup(
   lookup : Option[(String) -> Option[String]],
 ) -> Unit {
   self.comma_memory_lookup = lookup
+}
+
+pub fn LiveRunnerManager::set_rate_limit(self : LiveRunnerManager, told : Option[(String, base_codec::Json) -> Unit]) -> Unit {
+  self.rate_limit = told
+}
+
+/// What a Claude process on profile `profile_id` told of its account's allowance (`rate_limit_info`).
+fn LiveRunnerManager::rate_limit_told(self : LiveRunnerManager, profile_id : String, info : base_codec::Json) -> Unit {
+  match self.rate_limit {
+    Some(f) => f(profile_id, info)
+    None => ()
+  }
 }
 
 fn LiveRunnerManager::lookup_comma_memory(
@@ -3350,6 +3383,21 @@ pub fn LiveRunnerManager::consume_reprompt_restart_budget(self : LiveRunnerManag
 
 pub fn LiveRunnerManager::reset_reprompt_restart_budget(self : LiveRunnerManager, session_key : String) -> Unit {
   self.reprompt_restarts.remove(session_key)
+}
+
+/// Whether a turn runs on profile `profile_id` here now (Node `profileActive`).
+pub fn LiveRunnerManager::profile_active(self : LiveRunnerManager, profile_id : String) -> Bool {
+  let keys = self.sessions.keys()
+  for i in 0..<keys.length() {
+    match self.sessions.get(keys[i]) {
+      Some(s) if s.profile_id == profile_id && s.current_turn_id.is_some() => match s.phase {
+        LiveRunnerPhase::Exited => ()
+        _ => return true
+      }
+      _ => ()
+    }
+  }
+  false
 }
 
 pub fn LiveRunnerManager::active_count(self : LiveRunnerManager) -> Int {
@@ -5946,6 +5994,7 @@ fn live_runner_handle_agent_line(
           ParsedAgentEvent::ClaudeOAuthRefresh(req_id) => {
             live_runner_handle_claude_oauth_refresh(mgr, ctx, core, sess, req_id)
           }
+          ParsedAgentEvent::ClaudeRateLimit(info) => mgr.rate_limit_told(sess.profile_id, info)
           _ => ()
         }
         return
@@ -6080,6 +6129,7 @@ fn live_runner_handle_agent_line(
         }
       }
     }
+    ParsedAgentEvent::ClaudeRateLimit(info) => mgr.rate_limit_told(sess.profile_id, info)
     ParsedAgentEvent::SessionId(sid) => {
       sess.runtime_session_id = Some(sid)
       live_runner_record_runtime_session_id(core, sess.session_key, sess.runtime_str, sid, wall_ms)

@@ -442,7 +442,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone settings-profile-quota-kinds": (730, 485, 79),
   "phone settings-profile-lower": (730, 485, 79),
   "phone settings-profile-login": (730, 485, 79),
-  "phone settings-profile-login-failed": (800, 535, 52),
+  // Budget-raise: settings-profile-login-failed now opens profile:ws1/st1#cc (failed sign-in card and token entry) instead of falling back to the settings root
+  "phone settings-profile-login-failed": (730, 485, 79),
   "phone settings-profile-quota-failed": (730, 485, 79),
   "phone settings-profile-unshareable": (653, 425, 64),
   "phone settings-profile-blocked": (730, 485, 79),
@@ -864,7 +865,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide settings-profile-quota-kinds": (820, 609, 124),
   "wide settings-profile-lower": (820, 609, 124),
   "wide settings-profile-login": (820, 609, 124),
-  "wide settings-profile-login-failed": (1353, 890, 89),
+  // Budget-raise: settings-profile-login-failed now opens profile:ws1/st1#cc (failed sign-in card and token entry) instead of falling back to the settings root
+  "wide settings-profile-login-failed": (818, 607, 122),
   "wide settings-profile-quota-failed": (820, 609, 124),
   "phone settings-profile-verify": (730, 485, 79),
   "wide settings-profile-verify": (765, 587, 124),

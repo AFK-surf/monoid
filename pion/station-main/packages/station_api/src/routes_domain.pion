@@ -25,6 +25,9 @@ pub fn dispatch_domain_route(
     if m == "POST" && n == 2 && segs[1] == "machine" {
       return Some(call_with_json(host, "accounts.profiles.createMachine", r, []))
     }
+    if m == "POST" && n == 2 && segs[1] == "claude-token" {
+      return Some(call_with_json(host, "accounts.profiles.claudeToken", r, []))
+    }
     if m == "GET" && n == 2 && segs[1] == "pace" {
       return Some(call_with_json(host, "accounts.profiles.pace", r, []))
     }
@@ -61,7 +64,7 @@ pub fn dispatch_domain_route(
         }
         return Some(call_with_json(host, "accounts.profiles." + sub, r, [id]))
       }
-      if m == "POST" && (sub == "check" || sub == "quota" || sub == "login" || sub == "login-code" || sub == "login-browser") {
+      if m == "POST" && (sub == "check" || sub == "quota" || sub == "login" || sub == "login-code" || sub == "login-browser" || sub == "login-token") {
         return Some(call_with_json(host, "accounts.profiles." + sub, r, [id]))
       }
       if m == "GET" && (sub == "fusion" || sub == "login") {

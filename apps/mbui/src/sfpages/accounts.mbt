@@ -18,8 +18,8 @@ priv struct EnvRow {
 }
 
 ///|
-/// What a profile's page opens of its own while it is made (each its node's, let go with it): the command to sign in
-/// by hand shown, its variables opened to be written, a device's code copied.
+/// What a profile's page opens of its own while it is made (each its node's, let go with it): the manual sign-in
+/// steps shown, its variables opened to be written, a device's code copied.
 priv struct ProfileOpen {
   command : @signals.Signal[Bool]
   env : @signals.Signal[Bool]
@@ -178,7 +178,7 @@ fn profile_found_node(
     width?,
     tips?,
     head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, tips) },
-    actions=fn(a) { profile_more_node(a, core, here, address, p) },
+    actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
     // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
     fn() {
@@ -411,7 +411,7 @@ fn profile_head_node(
     tags=fn(t) { runtime_tags_node(t, p) },
     lines=fn() { [facts()] },
     state=fn(st) { profile_state_node(st, core, address, id, p, tips) },
-    actions=fn(a) { profile_more_node(a, core, here, address, p) },
+    actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
   )
 }
 
@@ -547,12 +547,13 @@ fn pill_tone(tone : String) -> @sf.PillTone {
 ///|
 /// Its ⋯ in node `a` (a copy of another station's: only where its station says it pauses it, `share.pausable`; one from
 /// before refuses that): pressed, its menu beside it (profile_menu), lined up at its end.
-fn profile_more_node(a : @view.View, core : Core, here : () -> Here, address : String, p : () -> Json?) -> Unit {
+fn profile_more_node(a : @view.View, core : Core, here : () -> Here, address : String, s : () -> Json?, p : () -> Json?) -> Unit {
   a.show(at_once=true, fn() { !profile_copy(p()) || profile_pausable(p()) }, fn(m) {
     // (beside itself, as it is pressed)
     @sf.icon_action_opens_node(m, "more", fn() { @sf.t("common.more") }, fn(at) {
       let (x, y, w, h) = at.placed_window_now()
-      profile_menu(core, here(), address, @signals.untracked(p), At(x, y, w, h))
+      let pv = @signals.untracked(p)
+      profile_menu(core, here(), address, pv, token_signs_in(field(@signals.untracked(s), "overview"), pv), At(x, y, w, h))
     })
     |> ignore
   })
@@ -563,7 +564,7 @@ fn profile_more_node(a : @view.View, core : Core, here : () -> Here, address : S
 /// it (the machine's own login: stopping it, the login stays the machine's), asked first. A copy of another station's
 /// is edited there: here only whether this station uses it (停用, 启用: `profile.put` `enabled`, kept by its station as
 /// the copy is refreshed).
-fn profile_menu(core : Core, here : Here, address : String, p : Json?, from : @sf.Beside) -> Unit {
+fn profile_menu(core : Core, here : Here, address : String, p : Json?, token : Bool, from : @sf.Beside) -> Unit {
   let id = text(p, "id")
   let on = [("station", address), ("id", id)]
   let machine = flag(p, "machine")
@@ -615,15 +616,47 @@ fn profile_menu(core : Core, here : Here, address : String, p : Json?, from : @s
         ),
       )
       let command = text(p, "loginCommand")
-      if command != "" {
+      if command != "" || token {
         items.push(
           Some(
-            @sf.menu_item_of(@sf.t("web-pages.profiles.manual"), icon="terminal", fn() {
-              @sf.panel_nodes(
-                @sf.t("web-pages.profiles.manual"),
-                fn(v, _) { v.box(fn(b) { @sf.code_block_node(b, fn() { command }, fn() { "" }, fn() { None }, command=true) }) |> ignore },
-                from=Unanchored,
-              )
+            @sf.menu_item_of(@sf.t("web-pages.profiles.manual"), icon="terminal", further=token, fn() {
+              if token {
+                @sf.panel_nodes(
+                  @sf.t("web-pages.profiles.manual"),
+                  fn(v, close) {
+                    v.box(fn(col) {
+                      col.row(Is(false)).width_share(Is(1.0)) |> ignore
+                      @sf.style_node(col, fn() { ap_form.then(@sf.panel_words_in_node(col)) })
+                      if command != "" {
+                        col.box(fn(b) { @sf.code_block_node(b, fn() { command }, fn() { "" }, fn() { None }, command=true) }) |> ignore
+                      }
+                      claude_token_node(col, fn() { is_doing(core, ["profile.loginToken"], on) }, fn(token, sent, refused) {
+                        login_token_sent(
+                          core,
+                          "profile.loginToken",
+                          obj([("station", str(address)), ("id", str(id)), ("token", str(token))]),
+                          fn(_) {
+                            (core.say)(@sf.t("web-pages.profiles.tokenSaved"))
+                            sent()
+                            close()
+                          },
+                          refused,
+                        )
+                      }, show_command=command != "claude setup-token")
+                    })
+                    |> ignore
+                  },
+                  from=Unanchored,
+                  // (the room it is given as it opens, not what it holds: the reason a refusal gives, under the field, comes in it)
+                  tall=pf_token_share,
+                )
+              } else {
+                @sf.panel_nodes(
+                  @sf.t("web-pages.profiles.manual"),
+                  fn(v, _) { v.box(fn(b) { @sf.code_block_node(b, fn() { command }, fn() { "" }, fn() { None }, command=true) }) |> ignore },
+                  from=Unanchored,
+                )
+              }
             }),
           ),
         )
@@ -793,6 +826,15 @@ fn profile_sign_in_node(
         q.show(fn() { open.command.get() && command() != "" }, fn(b) {
           @sf.code_block_node(b, command, fn() { "" }, fn() { None }, command=true)
         })
+        q.show(fn() { open.command.get() && token_signs_in(field(s(), "overview"), p()) }, fn(x) {
+          claude_token_node(x, fn() { is_doing(core, ["profile.loginToken"], on) }, fn(token, sent, refused) {
+            login_token_sent(core, "profile.loginToken", obj([("station", str(address)), ("id", str(id)), ("token", str(token))]), fn(_) {
+              (core.say)(@sf.t("web-pages.profiles.tokenSaved"))
+              open.command.set(false)
+              sent()
+            }, refused)
+          }, show_command=@signals.untracked(command) != "claude setup-token")
+        })
         @sf.card_foot_node(q, fn(f) {
           // (登录 at the foot's start, the way on the machine at its end; where the two have not the room on one line,
           // words set large, 登录 keeps the foot's line and its corner (the line wrapped up, View::wraps' `reverse`) and
@@ -807,7 +849,7 @@ fn profile_sign_in_node(
             busy=fn() { is_doing(core, ["profile.login"], on) },
           )
           |> ignore
-          f.show(at_once=true, fn() { command() != "" }, fn(x) {
+          f.show(at_once=true, fn() { command() != "" || token_signs_in(field(s(), "overview"), p()) }, fn(x) {
             @sf.button_node(
               x,
               // (the short words, the phone's: beside 登录 on a card's foot they fit a phone, the long ones ran past its
@@ -852,6 +894,108 @@ fn profile_sign_in_node(
       }
     })
   })
+}
+
+///|
+/// What is typed in and sent by its button (or Enter) under a step's words, in node `q`: a code pasted back, a project's
+/// id, a token. `send`: what is typed sent, then `sent` (the field emptied), or `refused` with why (said under the
+/// field, what is in it kept to be mended, till it is edited); `sending` while it is.
+fn typed_step_node(
+  q : @view.View,
+  words : () -> String,
+  placeholder : String,
+  sending : () -> Bool,
+  send : (String, () -> Unit, (String) -> Unit) -> Unit,
+  secret? : Bool = false,
+) -> Unit {
+  q.box(fn(st) {
+    @sf.style_node(st, fn() { pf_step })
+    @sf.words_node(st, words, fn() { pf_words }) |> ignore
+    let f = @ui.Field::new()
+    let typed = fn() { f.text().trim(chars=" \t\n").to_owned() }
+    // why what was sent was refused, under the field till the person edits it (programmatic clear on send keeps it)
+    let bad : @signals.Signal[String] = @signals.signal("")
+    let go = fn() {
+      let code = @signals.untracked(typed)
+      if code != "" && !@signals.untracked(sending) {
+        bad.set("")
+        if secret {
+          f.set("")
+        }
+        send(code, fn() { if !secret { f.set("") } }, fn(why) { bad.set(why) })
+      }
+    }
+    st.box(fn(r) {
+      @sf.style_node(r, fn() { pf_input_row })
+      // (as wide as the step, its steps standing at their start: the field what the button leaves)
+      r.width_share(Is(1.0)) |> ignore
+      r.box(fn(g) {
+        @sf.style_node(g, fn() { pf_input_grow }, in_row=true)
+        g.min_width(Is(Some(0.0))) |> ignore
+        @sf.input_node(g, f, placeholder~, secret~, edited=fn(_) { if bad.untracked() != "" { bad.set("") } }, submitted=fn(_) { go() }) |> ignore
+      })
+      |> ignore
+      @sf.button_node(r, fn() { @sf.t("web-pages.profiles.finish") }, go, tone=Primary, busy=sending, disabled=fn() { typed().is_empty() })
+      |> ignore
+    })
+    |> ignore
+    st.show(fn() { bad.get() != "" }, fn(x) { @sf.words_node(x, fn() { bad.get() }, fn() { ap_note_bad }) |> ignore })
+  })
+  |> ignore
+}
+
+///|
+/// A token pasted for the call `name` (a Claude subscription signed in with what `claude setup-token` prints): gone
+/// through, `sent` is given what the station answered (`{id, overview}`); refused, felt so and `refused` given why,
+/// which the field shows under it.
+fn login_token_sent(core : Core, name : String, params : Json, sent : (Json) -> Unit, refused : (String) -> Unit) -> Unit {
+  (core.call)(name, params, fn(r) {
+    match r {
+      Ok(v) => sent(v)
+      Err(e) => {
+        @ui.haptic(Reject)
+        refused(@settings.error_text(e))
+      }
+    }
+  })
+}
+
+///|
+/// The way to sign a Claude subscription in with a token rather than the browser's steps, in node `v` (a card's or a
+/// panel's body): where the token comes from, the command that makes it, its field and button, and what such an
+/// account does not have (no limits shown, none to reset) or counts apart (beside the same account added by the
+/// browser). `send` as typed_step_node's.
+fn claude_token_node(
+  v : @view.View,
+  sending : () -> Bool,
+  send : (String, () -> Unit, (String) -> Unit) -> Unit,
+  show_command? : Bool = true,
+) -> Unit {
+  // (in a column of its own, as wide as the room: what a `show` or a panel gives lays what it holds along)
+  v.box(fn(col) {
+    col.row(Is(false)).width_share(Is(1.0)) |> ignore
+    @sf.style_node(col, fn() { ap_form })
+    @sf.words_node(col, fn() { @sf.t("web-pages.profiles.tokenIntro") }, fn() { pf_words }) |> ignore
+    if show_command {
+      // (in a box of its own: it lays its box out as it likes, the command and its copy key along)
+      col.box(fn(c) { @sf.code_block_node(c, fn() { "claude setup-token" }, fn() { "" }, fn() { None }, command=true) }) |> ignore
+    }
+    typed_step_node(col, fn() { @sf.t("web-pages.profiles.tokenStep") }, @sf.t("web-pages.profiles.tokenPlaceholder"), sending, send, secret=true)
+    @sf.words_node(col, fn() { @sf.t("web-pages.profiles.tokenNote") }, fn() { pf_muted }) |> ignore
+    @sf.words_node(col, fn() { @sf.t("web-pages.profiles.tokenTwice") }, fn() { pf_muted }) |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// Whether the profile `p` of a station whose overview is `o` can be signed in with a pasted token: its station says
+/// so, and it is a Claude subscription of this station's own (not the machine's login, not another station's copy).
+fn token_signs_in(o : Json?, p : Json?) -> Bool {
+  flag(o, "claudeTokenSignIn") &&
+  text(p, "runtime") == "claude" &&
+  text(field(p, "access"), "kind") == "subscription" &&
+  !flag(p, "machine") &&
+  !profile_copy(p)
 }
 
 ///|
@@ -963,38 +1107,7 @@ pub fn login_steps_node(
   }
   // what is typed in and sent by its button (or Enter) under the step's words: a code pasted back, a project's id
   let typed_step = fn(q : @view.View, words : () -> String, placeholder : String) {
-    q.box(fn(st) {
-      @sf.style_node(st, fn() { pf_step })
-      @sf.words_node(st, words, fn() { pf_words }) |> ignore
-      let f = @ui.Field::new()
-      let typed = fn() { f.text().trim(chars=" \t\n").to_owned() }
-      // why what was sent was refused, under the field till what is in it is edited
-      let bad : @signals.Signal[String] = @signals.signal("")
-      st.reacts(fn() { f.text() }, fn(_) { if bad.untracked() != "" { bad.set("") } })
-      let go = fn() {
-        let code = @signals.untracked(typed)
-        if code != "" && !@signals.untracked(sending) {
-          bad.set("")
-          send(code, fn() { f.set("") }, fn(why) { bad.set(why) })
-        }
-      }
-      st.box(fn(r) {
-        @sf.style_node(r, fn() { pf_input_row })
-        // (as wide as the step, its steps standing at their start: the field what the button leaves)
-        r.width_share(Is(1.0)) |> ignore
-        r.box(fn(g) {
-          @sf.style_node(g, fn() { pf_input_grow }, in_row=true)
-          g.min_width(Is(Some(0.0))) |> ignore
-          @sf.input_node(g, f, placeholder~, submitted=fn(_) { go() }) |> ignore
-        })
-        |> ignore
-        @sf.button_node(r, fn() { @sf.t("web-pages.profiles.finish") }, go, tone=Primary, busy=sending, disabled=fn() { typed().is_empty() })
-        |> ignore
-      })
-      |> ignore
-      st.show(fn() { bad.get() != "" }, fn(x) { @sf.words_node(x, fn() { bad.get() }, fn() { ap_note_bad }) |> ignore })
-    })
-    |> ignore
+    typed_step_node(q, words, placeholder, sending, send)
   }
   v.pick(at_once=true, step, fn(q, k) {
     q.gap(Is(pf_card_gap)) |> ignore
@@ -1354,21 +1467,23 @@ fn profile_quota_node(
               @sf.block_node(x, fn(bl) {
                 @sf.dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2)
                 // (`read_under`: when it was read, 12 under its dials, being read said so; quota_section's, where no head
-                // says it, as on an account on several stations' page)
-                if read_under {
-                  let read = fn() { @settings.stamp(quota(), "checkedAt", "ago") }
-                  bl.show(fn() { refreshing() || read() != "" }, fn(r) {
-                    @sf.style_node(r, fn() { pq_read_room })
-                    @sf.words_node(r, fn() {
-                      if refreshing() {
-                        @sf.t("android-settings.quota.checking")
-                      } else {
-                        @sf.t("android-settings.quota.checkedAt", args=[("ago", read())])
-                      }
-                    }, fn() { pq_read_words })
-                    |> ignore
-                  })
-                }
+                // says it, as on an account on several stations' page. Dials its turns told (`seenAt`: a login that
+                // cannot ask its provider) say when they were last seen, on every page: they are not read)
+                let read = fn() { @settings.stamp(quota(), "checkedAt", "ago") }
+                let seen = fn() { @settings.stamp(quota(), "seenAt", "ago") }
+                bl.show(fn() { seen() != "" || (read_under && (refreshing() || read() != "")) }, fn(r) {
+                  @sf.style_node(r, fn() { pq_read_room })
+                  @sf.words_node(r, fn() {
+                    if seen() != "" {
+                      @sf.t("android-settings.quota.seenAt", args=[("ago", seen())])
+                    } else if refreshing() {
+                      @sf.t("android-settings.quota.checking")
+                    } else {
+                      @sf.t("android-settings.quota.checkedAt", args=[("ago", read())])
+                    }
+                  }, fn() { pq_read_words })
+                  |> ignore
+                })
               })
             }
           })
@@ -2760,6 +2875,11 @@ let pf_like_box : Double = 18.0
 /// The share of the window its models' panel is at most (as tall as what it holds up to it): all the dialog or the
 /// sheet leaves it, as the old panel's lists had.
 let pf_models_share : Double = 1.0
+
+///|
+/// The share of the window the token's panel is as tall as, whatever it holds: a refusal's reason comes in under its
+/// field without the panel growing by it.
+let pf_token_share : Double = 0.7
 
 ///|
 // kept across runs: a value (no field of it changes)
