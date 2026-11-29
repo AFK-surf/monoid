@@ -285,6 +285,9 @@ export class Accounts {
   /// until a check started after the change answers `ok` (its number, so an older check does not count).
   private tierUnchecked = new Map<string, number>();
   private tierChanges = 0;
+  /// Codex subscriptions whose last check could not list models and kept the ones listed before: such a check does
+  /// not end the asking for a changed plan (`checkTier`).
+  private modelsKept = new Set<string>();
   /// A host on an older version may know the reset count but not the cards' expiries. Try the borrowed login at most
   /// once a round for the same count, including when the provider cannot supply all of the details.
   private resetDetailsAsked = new Map<string, { at: number; count: number }>();
@@ -375,7 +378,12 @@ export class Accounts {
         this.checks.set(id, status.check as ProfileCheck);
         this.checksChanged++;
       }
-      if (isObject(status.quota)) this.quotas.set(id, status.quota as ProfileQuota);
+      if (isObject(status.quota)) {
+        this.quotas.set(id, status.quota as ProfileQuota);
+        // (a plan read before a restart is the one a plan read after it is held to)
+        const plan = tierOf((status.quota as ProfileQuota).plan);
+        if (plan !== "") this.tierSeen.set(id, plan);
+      }
     }
   }
 
@@ -1670,6 +1678,7 @@ export class Accounts {
       try {
         const catalog = await codex.models(profile);
         if (codexSubscription && check.models === null) check.models = catalog.models;
+        this.modelsKept.delete(id);
         check.modelEfforts = { codex: Object.fromEntries(catalog.efforts) };
         if (catalog.defaults !== undefined) check.modelEffortDefaults = { codex: Object.fromEntries(catalog.defaults) };
         if (catalog.ultrafastModels !== undefined) check.codexUltrafastModels = catalog.ultrafastModels;
@@ -1680,7 +1689,10 @@ export class Accounts {
           if (previous.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
           if (previous.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
           if (previous.codexUltrafastModels !== undefined) check.codexUltrafastModels = previous.codexUltrafastModels;
-          if (codexSubscription && check.models === null) check.models = previous.models;
+          if (codexSubscription && check.models === null) {
+            check.models = previous.models;
+            this.modelsKept.add(id);
+          }
         }
         check.detail = tr(lang, "station.profile.modelsStale", { detail: check.detail });
         log.warn("accounts", "could not list codex model capabilities", { profile: id, error: (e as Error).message });
@@ -1940,6 +1952,8 @@ export class Accounts {
         this.#keepQuota(id, read);
         if (profile.runtime === "codex") this.codexLogin(id, false);
         this.changed();
+        // A plan its lent login reads otherwise: its host's check is asked again for the tier's models.
+        if (this.tierRead(id, read.plan)) this.checkTier(id);
         return read;
       }
       if (own?.signedOut) {
@@ -2036,7 +2050,7 @@ export class Accounts {
     const change = this.tierUnchecked.get(id);
     this.background.spawn(async () => {
       const check = await this.check(id).catch(() => null);
-      if (check?.state === "ok" && this.tierUnchecked.get(id) === change) this.tierUnchecked.delete(id);
+      if (check?.state === "ok" && !this.modelsKept.has(id) && this.tierUnchecked.get(id) === change) this.tierUnchecked.delete(id);
     });
   }
 

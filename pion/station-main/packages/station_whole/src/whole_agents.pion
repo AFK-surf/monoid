@@ -1260,7 +1260,15 @@ pub fn pick_profile_id_from_config(
   if profiles.length() == 0 {
     return Ok(if req.length() > 0 { req } else { "default" })
   }
-  if req.length() > 0 && req != "default" {
+  let mut named_here = false
+  for i in 0..<profiles.length() {
+    if profiles[i].id == req {
+      named_here = true
+      break
+    }
+  }
+  // One named `default` that config.json has is asked for by name like any other.
+  if req.length() > 0 && (req != "default" || named_here) {
     // A profile asked for by name runs the model asked for (`lifecycle.ts` `station.profile.modelOff`).
     match model {
       Some(m) => if m.length() > 0 {
@@ -1273,13 +1281,6 @@ pub fn pick_profile_id_from_config(
       None => ()
     }
     return Ok(req)
-  }
-  if req == "default" {
-    for i in 0..<profiles.length() {
-      if profiles[i].id == "default" {
-        return Ok("default")
-      }
-    }
   }
   let rt_kind = match station_drivers::runtime_kind_from_str(runtime) {
     Some(k) => k
@@ -1352,6 +1353,9 @@ pub fn WholeAgents::resolve_profile_for_create(
     now_ms,
     discovered_models=discovered_models,
     allowed_models=allowed_models,
+    // A model asked for runs only on a profile that runs it (`lifecycle.ts` `accounts.pick(..., true)`): never
+    // a Free account picked for a Pro model because no other is left.
+    strict=match model { Some(m) => m.length() > 0, None => false },
   )
 }
 
