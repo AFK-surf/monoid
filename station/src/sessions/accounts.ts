@@ -11,7 +11,7 @@ import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
 import { type HubConfig, noProfileHere, type Profile, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
-import { apiKeyPriority, availableEfforts, cheapToLeave, commonEfforts, isSessionCapped, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf } from "./pool.ts";
+import { apiKeyPriority, availableEfforts, cheapToLeave, commonEfforts, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
 import { accountRestricted, isCreditFailure, type RuntimeKind } from "../agents/runtime.ts";
 import { accessKind, billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
@@ -267,9 +267,10 @@ export class Accounts {
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const at = this.spent.get(key);
     if (at !== undefined) {
-      // Read again since: what it says now counts.
+      // Read again since: what it says now counts, except when its windows remain full (an overage-credit account that
+      // actually hit a provider rate limit stays spent until a window refills, an explicit reset clears it, or SPENT_FOR_MS).
       const checked = health.quota?.checkedAt;
-      if ((typeof checked === "number" && checked > at) || now - at > SPENT_FOR_MS) this.spent.delete(key);
+      if ((typeof checked === "number" && checked > at && (!overageCredits(health.quota) || withinWindows(health.quota, now))) || now - at > SPENT_FOR_MS) this.spent.delete(key);
       else health.spent = true;
     }
     const creditAt = this.creditSpent.get(key);
@@ -528,6 +529,7 @@ export class Accounts {
     const capped = (p: Profile) => !billedPerUse(p) && (excludeCapped?.has(p.id) === true || isSessionCapped(p, capOf(p), activeOf(p)));
     // Of the windows that weigh on its model alone (an Antigravity account's Claude / GPT ones do not on Gemini).
     const crowded = (p: Profile) => urgency(this.healthFor(p.id, row.model).quota, now).crowded;
+    const overage = (p: Profile) => !withinWindows(this.healthFor(p.id, row.model).quota, now);
     // (Its model counts only where one of them has it enabled, as in `spend` and the pool: else each call would move it
     // to the least loaded, its own process counted where it is, back and forth.)
     const strict = candidates.some((p) => serves(p, row.model));
@@ -557,7 +559,7 @@ export class Accounts {
           fits(p) &&
           this.can(p.id, row.model) &&
           (paid(p) === paid(current)
-            ? ((unavailable(current) && !unavailable(p)) || (!unavailable(p) && crowded(current) && !crowded(p)) || higherApiPriority(p)) && (forceCap || !capped(p))
+            ? ((unavailable(current) && !unavailable(p)) || (!unavailable(p) && overage(current) && !overage(p) && !crowded(p)) || (!unavailable(p) && !overage(p) && crowded(current) && !crowded(p)) || higherApiPriority(p)) && (forceCap || !capped(p))
             : paid(p) && (capOf(p) === undefined || (!capped(p) && !crowded(p))));
         among = candidates.filter(better);
         // Billed per use, none of its runtime's paid for able to take it: back to another runtime's paid for that can
@@ -578,8 +580,8 @@ export class Accounts {
           if (moved) return moved;
         }
         const upgrading = (!paid(current) && among.some(paid)) || (unavailable(current) && among.some((p) => !unavailable(p)));
-        const freshHigherPriority = row.runtimeSessionId === null && among.some(higherApiPriority);
-        if (among.length === 0 || holding || (!upgrading && !freshHigherPriority && !this.cheapToLeave(key))) return withSpelling(current);
+        const freshIncludedOrHigherPriority = row.runtimeSessionId === null && (among.some(higherApiPriority) || (overage(current) && among.some((p) => paid(p) && !overage(p))));
+        if (among.length === 0 || holding || (!upgrading && !freshIncludedOrHigherPriority && !this.cheapToLeave(key))) return withSpelling(current);
       }
     } else {
       // It goes to those that can run it now; none can: to those that at least sign in (it waits for their refill).
@@ -931,7 +933,7 @@ export class Accounts {
   private refillOf(id: string, model: string | null, since: number): number {
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const quota = this.modelQuota(id, this.healthOf(id).quota, model);
-    const full = windowsOf(quota).filter((w) => Number(w.usedPercent) >= 100 && typeof w.resetsAt === "number" && w.resetsAt > now);
+    const full = overageCredits(quota) ? [] : windowsOf(quota).filter((w) => Number(w.usedPercent) >= 100 && typeof w.resetsAt === "number" && w.resetsAt > now);
     if (full.length > 0) return Math.max(...full.map((w) => w.resetsAt as number));
     const creditAt = this.creditSpent.get(this.accountKey(id));
     if (creditAt !== undefined) return creditAt + CREDIT_COOLDOWN_MS;

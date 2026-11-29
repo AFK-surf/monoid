@@ -139,11 +139,30 @@ export function quotaUnavailable(health?: ProfileHealth): boolean {
   return health?.quota?.state === "unavailable";
 }
 
-/// Whether a profile can run now: it signs in, its key was not rejected, none of its windows is used up, and no turn
-/// ran into its allowance since. `now`: a used-up window whose refill is due by then no longer counts (the allowance
-/// is read every few minutes: a session woken at the refill would find its account still full).
+/// Whether none of a profile's included windows is used up (counting windows past their refill time as empty).
+export function withinWindows(quota: Json | null | undefined, now?: number): boolean {
+  return used(quota, now) < 100;
+}
+
+/// Whether a subscription quota reports usable overage credits beyond its included windows (e.g. ChatGPT / Codex credits,
+/// excluding Copilot's `remaining / entitlement` included-request counter).
+export function overageCredits(quota: Json | null | undefined): boolean {
+  if (quota?.state !== "ok") return false;
+  const c = quota?.credits;
+  if (c === null || typeof c !== "object" || c.hasCredits !== true) return false;
+  if (c.unlimited === true) return true;
+  if (typeof c.balance !== "string" || c.balance.includes("/")) return false;
+  const cleaned = c.balance.trim().replace(/^\$/, "");
+  if (cleaned === "") return false;
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0;
+}
+
+/// Whether a profile can run now: it signs in, its key was not rejected, either none of its windows is used up or it has
+/// usable overage credits, and no turn ran into its allowance since. `now`: a used-up window whose refill is due by then
+/// no longer counts (the allowance is read every few minutes: a session woken at the refill would find its account still full).
 export function usable(health: ProfileHealth, now?: number): boolean {
-  return !health.spent && signsIn(health) && used(health.quota, now) < 100;
+  return !health.spent && signsIn(health) && (withinWindows(health.quota, now) || overageCredits(health.quota));
 }
 
 /// A chosen model needs the profile to run it; no model means the profile's own default.
@@ -224,7 +243,8 @@ export function pickProfile(candidates: Profile[], model: string | null | undefi
       if (prioA !== prioB) return prioA < prioB ? -1 : 1;
     }
     const [ua, ub] = [urgencies.get(a)!, urgencies.get(b)!];
-    return Number(ua.crowded) - Number(ub.crowded) || share(a) - share(b) || signals.lastPicked(pa.id) - signals.lastPicked(pb.id);
+    const [overA, overB] = [!withinWindows(rank[a]![1].quota, now), !withinWindows(rank[b]![1].quota, now)];
+    return Number(overA) - Number(overB) || Number(ua.crowded) - Number(ub.crowded) || share(a) - share(b) || signals.lastPicked(pa.id) - signals.lastPicked(pb.id);
   });
   return rank[pool[0]!]![0];
 }

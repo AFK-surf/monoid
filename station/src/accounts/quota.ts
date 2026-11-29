@@ -227,10 +227,18 @@ export function codexWindows(result: Json): QuotaWindow[] {
   });
 }
 
+function codexCreditsBlocked(limits: Json, c: Json): boolean {
+  if (c?.overage_limit_reached === true || c?.overageLimitReached === true) return true;
+  if (limits?.spendControlReached === true || limits?.spend_control_reached === true || limits?.spend_control?.reached === true) return true;
+  const reachedType = limits?.rateLimitReachedType ?? limits?.rate_limit_reached_type;
+  return typeof reachedType === "string" && reachedType.trim() !== "";
+}
+
 function withCodexCredits(q: ProfileQuota, limits: Json, resets: Json): ProfileQuota {
   const c = limits?.credits;
   if (isObject(c)) {
-    const has = typeof c.hasCredits === "boolean" ? c.hasCredits : typeof c.has_credits === "boolean" ? c.has_credits : false;
+    const rawHas = typeof c.hasCredits === "boolean" ? c.hasCredits : typeof c.has_credits === "boolean" ? c.has_credits : false;
+    const has = rawHas && !codexCreditsBlocked(limits, c);
     const balance = typeof c.balance === "string" ? c.balance : typeof c.balance === "number" ? String(c.balance) : null;
     q.credits = { hasCredits: has, unlimited: c.unlimited === true, balance };
   }
@@ -372,7 +380,7 @@ async function copilotQuota(profile: Profile, lang: Lang): Promise<ProfileQuota>
   }
   const remaining = typeof snap.quota_remaining === "number" ? snap.quota_remaining : typeof snap.remaining === "number" ? snap.remaining : null;
   const entitlement = typeof snap.entitlement === "number" ? snap.entitlement : typeof snap.overage_entitlement === "number" ? snap.overage_entitlement : null;
-  if (remaining !== null) q.credits = { hasCredits: true, unlimited: snap.unlimited === true, balance: entitlement !== null ? `${remaining} / ${entitlement}` : String(remaining) };
+  if (remaining !== null) q.credits = { hasCredits: snap.unlimited === true || remaining > 0, unlimited: snap.unlimited === true, balance: entitlement !== null ? `${remaining} / ${entitlement}` : String(remaining) };
   return q;
 }
 

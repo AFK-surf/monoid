@@ -1663,3 +1663,66 @@ test("the Copilot host replaces a rejected token even when it has time left", as
   assert.notEqual(second.token, first.token);
   assert.deepEqual(await leases.get("p", "login", 0, exchange, first.token), second);
 });
+
+test("an unanswered peer hanging outbound share notifications never blocks quota resets between reachable stations", async () => {
+  const D = "d".repeat(64);
+  const cloud = new FakeCloud();
+  cloud.peers = [...cloud.peers, { id: D, name: "wedged" }];
+  const all = new Map<string, Station>();
+  const CODEX = { id: "plus", name: "ChatGPT Pro", runtime: "codex", access: { kind: "subscription" }, home: "homes/plus", env: {} };
+  const received: boolean[] = [];
+  const a = station(cloud, A, () => all, [CODEX]);
+  const b = station(cloud, B, () => all, [KEY], undefined, {
+    profileChanged: async (_id, reset) => {
+      received.push(reset);
+    },
+  });
+  all.set(A, a).set(B, b);
+  mkdirSync(join(a.data, "homes", "plus"), { recursive: true });
+  writeFileSync(join(a.data, "homes", "plus", "auth.json"), JSON.stringify({ tokens: { access_token: "a", refresh_token: "r" } }));
+  await a.sharing.shareProfile("plus", true, null);
+  await b.sharing.shareProfile("deepseek", true, null);
+  // Wait for A and B to sync with each other while D was simply absent.
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setImmediate(r));
+    await Promise.all([a.sharing.reconcile(), b.sharing.reconcile()]);
+  }
+
+  // Now D hangs indefinitely in-flight on both A and B (simulating a wedged 30s mesh timeout).
+  const hungOnD = Promise.withResolvers<void>();
+  const enteredA = Promise.withResolvers<void>();
+  const enteredB = Promise.withResolvers<void>();
+  for (const [st, entered] of [[a, enteredA], [b, enteredB]] as const) {
+    const deps = (st.sharing as any).deps;
+    const origAsk = deps.ask;
+    deps.ask = async (to: string, ws: string | null, request: any) => {
+      if (to === D) {
+        entered.resolve();
+        await hungOnD.promise;
+        throw new Error("peer request timed out");
+      }
+      return origAsk(to, ws, request);
+    };
+  }
+
+  // Bump another share on A and B so both enter an in-flight RPC to D and stay blocked on `hungOnD`.
+  writeFileSync(join(a.data, "homes", "plus", "auth.json"), JSON.stringify({ tokens: { access_token: "a2", refresh_token: "r" } }));
+  await b.config.updateSoon((raw: any) => {
+    raw.profiles[0].name = "DeepSeek Renamed";
+  });
+  void a.sharing.reconcile();
+  void b.sharing.reconcile();
+  await Promise.all([enteredA.promise, enteredB.promise]);
+  received.length = 0;
+
+  // Redeem a quota reset on A while BOTH A and B have in-flight outbound RPCs stuck on D:
+  // B must receive `share.changed`, pull `share.get`, and invoke `profileChanged(..., true)` without waiting on D.
+  await a.sharing.quotaReset("plus", "reset-while-d-hung");
+  await until(() => received.includes(true), "borrower receives reset while third peer hangs");
+  assert.deepEqual(received, [true]);
+
+  hungOnD.resolve();
+  await Promise.all([a.sharing.reconcile(), b.sharing.reconcile()]);
+  await a.sharing.close();
+  await b.sharing.close();
+});

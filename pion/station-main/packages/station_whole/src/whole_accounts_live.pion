@@ -756,10 +756,26 @@ pub fn parse_codex_quota(body : base_codec::Json, now_ms : Int64, lang : station
   match base_codec::json_get(body, "credits") {
     Some(c) => match c {
       base_codec::Json::Obj(_) => {
-        let has = match json_field_bool(c, "hasCredits") {
+        let raw_has = match json_field_bool(c, "hasCredits") {
           Some(b) => b
           None => json_field_bool(c, "has_credits") == Some(true)
         }
+        let overage_blocked = json_field_bool(c, "overage_limit_reached") == Some(true) ||
+        json_field_bool(c, "overageLimitReached") == Some(true) ||
+        json_field_bool(body, "spendControlReached") == Some(true) ||
+        json_field_bool(body, "spend_control_reached") == Some(true) ||
+        (match base_codec::json_get(body, "spend_control") {
+          Some(sc) => json_field_bool(sc, "reached") == Some(true)
+          None => false
+        }) ||
+        (match json_field_str(body, "rateLimitReachedType") {
+          Some(s) if s.trim().length() > 0 => true
+          _ => match json_field_str(body, "rate_limit_reached_type") {
+            Some(s) if s.trim().length() > 0 => true
+            _ => false
+          }
+        })
+        let has = raw_has && !overage_blocked
         let unlim = json_field_bool(c, "unlimited") == Some(true)
         let bal : base_codec::Json = match base_codec::json_get(c, "balance") {
           Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
