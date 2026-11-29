@@ -1119,3 +1119,129 @@ pub fn SlackConnector::post_message(
     SlackPostOutcome::Failed(e) => Err(e)
   }
 }
+
+// ---------------------------------------------------------------------------
+// Inbound Slack File Download (`station/src/slack/web.ts:117-137`)
+// ---------------------------------------------------------------------------
+
+fn slack_parse_url_origin(raw : String) -> Option[(String, String, String)] {
+  let u = str_trim(raw)
+  let scheme_idx = str_index_of(u, "://", 0)
+  if scheme_idx <= 0 {
+    return None
+  }
+  let scheme = str_to_lower_ascii(str_slice(u, 0, scheme_idx))
+  if scheme != "http" && scheme != "https" {
+    return None
+  }
+  let rest = str_slice(u, scheme_idx + 3, u.to_bytes().length())
+  let rb = rest.to_bytes()
+  let mut auth_end = rb.length()
+  for i in 0..<rb.length() {
+    let b = rb[i].to_int() & 0xFF
+    if b == 47 || b == 63 || b == 35 {
+      auth_end = i
+      break
+    }
+  }
+  if auth_end <= 0 {
+    return None
+  }
+  let authority = str_to_lower_ascii(str_slice(rest, 0, auth_end))
+  if str_contains(authority, "@") {
+    return None
+  }
+  let colon = str_index_of(authority, ":", 0)
+  let host = if colon >= 0 { str_slice(authority, 0, colon) } else { authority }
+  if host == "" {
+    return None
+  }
+  let origin = scheme + "://" + authority
+  Some((scheme, host, origin))
+}
+
+pub fn slack_url_allowed_for_download(url : String, base_url : String) -> Result[Unit, String] {
+  let (scheme, host, origin) = match slack_parse_url_origin(url) {
+    Some(p) => p
+    None => return Err("not an address: " + url)
+  }
+  let is_slack_host = scheme == "https"
+  && (host == "slack.com" || str_ends_with(host, ".slack.com") || str_ends_with(host, ".slack-edge.com"))
+  if is_slack_host {
+    return Ok(())
+  }
+  match slack_parse_url_origin(base_url) {
+    Some((_, _, base_origin)) => if origin == base_origin { return Ok(()) }
+    None => ()
+  }
+  Err("not a Slack address: " + origin)
+}
+
+pub fn SlackConnector::download_file(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  file : InboundFile,
+) -> Result[Bytes, String] {
+  let initial_url = match file.url {
+    Some(u) => if str_trim(u) != "" { str_trim(u) } else { return Err("Slack does not give its contents") }
+    None => return Err("Slack does not give its contents")
+  }
+  match slack_url_allowed_for_download(initial_url, self.base_url) {
+    Ok(()) => ()
+    Err(e) => return Err(e)
+  }
+  let mut cur_url = initial_url
+  let mut redirected = false
+  for _ in 0..<6 {
+    let headers : Array[(String, String)] = match slack_url_allowed_for_download(cur_url, self.base_url) {
+      Ok(()) => [("authorization", "Bearer " + self.bot_token)]
+      Err(_) => []
+    }
+    let resp = (transport.fetch)(HttpRequest::new("GET", cur_url, headers, None, 120000.to_int64()))
+    match resp.error {
+      Some(e) => return Err("slack download: " + e)
+      None => ()
+    }
+    if resp.redirected {
+      redirected = true
+    }
+    if resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308 {
+      match header_get(resp.headers, "location") {
+        Some(loc_raw) => {
+          let loc = str_trim(loc_raw)
+          if str_starts_with(loc, "http://") || str_starts_with(loc, "https://") {
+            cur_url = loc
+            redirected = true
+            continue
+          }
+          if str_starts_with(loc, "/") {
+            match slack_parse_url_origin(cur_url) {
+              Some((_, _, orig)) => {
+                cur_url = orig + loc
+                redirected = true
+                continue
+              }
+              None => return Err("slack download: invalid redirect")
+            }
+          }
+          return Err("slack download: disallowed redirect target")
+        }
+        None => return Err("HTTP " + resp.status.to_string())
+      }
+    }
+    if resp.status < 200 || resp.status >= 300 {
+      return Err("HTTP " + resp.status.to_string())
+    }
+    let ct = match header_get(resp.headers, "content-type") {
+      Some(v) => str_to_lower_ascii(str_trim(v))
+      None => ""
+    }
+    let lname = str_to_lower_ascii(file.name)
+    let is_html_name = str_ends_with(lname, ".html") || str_ends_with(lname, ".htm")
+    if str_starts_with(ct, "text/html") && (redirected || !is_html_name) {
+      return Err("Slack answered with its sign-in page: the app lacks files:read")
+    }
+    return Ok(resp.body)
+  }
+  Err("slack download: too many redirects")
+}

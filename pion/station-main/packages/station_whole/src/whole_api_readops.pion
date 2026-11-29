@@ -4571,6 +4571,219 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     }
     _ => return Err("slack thread lookup failed")
   }
+  // 13d-bis. External surface `chat_post(files=[...])` via `on_external_post` (failure cleanup + success persistence)
+  // and `chat_history(fetch=[...])` via `on_platform_download` (download + edit SSE + cross-session `downloaded_files` cache + >50MB rejection).
+  let ext_ws2 = tmp + "/sessions/s-ext2/workspace"
+  let _ = station_sys::mkdir_p(ext_ws2)
+  let _ = st.insert_session(station_store::NewSession::{
+    key: "s-ext2",
+    connect: "comma-1",
+    sess_scope: "TASK/100.000002",
+    title: None,
+    created_by: Some("u1"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: ext_ws2,
+    cwd: None,
+    token: "tok-s-ext2",
+    created_at: 1700000006040L,
+    last_active_at: 1700000006040L,
+    ws: Some("ws-main"),
+    told_notes: 0L,
+  })
+  agents.register_adopted_token("s-ext2", "tok-s-ext2")
+  let comma_tid1 = match st.ensure_thread("comma:comma-1", "TASK", "100.000001", Some("Keep Comma Title"), Some("u1"), 1700000006045L, home=Some("s-main")) {
+    Ok(id) => id
+    Err(e) => return Err("ensure comma_tid1 failed: " + e.message)
+  }
+  let _ = st.join_thread(comma_tid1, "s-main", "comma-1", 1700000006045L)
+  let comma_tid2 = match st.ensure_thread("comma:comma-1", "TASK", "100.000002", Some("Comma 2"), Some("u1"), 1700000006046L, home=Some("s-ext2")) {
+    Ok(id) => id
+    Err(e) => return Err("ensure comma_tid2 failed: " + e.message)
+  }
+  let _ = st.join_thread(comma_tid2, "s-ext2", "comma-1", 1700000006046L)
+  let ext_fail : Array[Bool] = [true]
+  let ext_reqs : Array[ExternalPostRequest] = []
+  agents.on_external_post = Some(fn(req : ExternalPostRequest) -> Result[Option[String], String] {
+    ext_reqs.push(req)
+    if ext_fail[0] {
+      Err("Comma offline")
+    } else {
+      Ok(Some("42.000000"))
+    }
+  })
+  let rpc_comma_post = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(20)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_post")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("TASK/100.000001")),
+              ("title", base_codec::json_str("New Comma Title")),
+              ("text", base_codec::json_str("verified screenshot")),
+              ("files", base_codec::json_arr([base_codec::json_str(inline_png)])),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let ext_fail_resp = agents.handle_mcp_http(store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_comma_post, 1700000006050L)
+  if !ext_fail_resp.body.contains("\"isError\":true") || !ext_fail_resp.body.contains("Comma offline") {
+    return Err("failed external chat_post did not surface error: " + ext_fail_resp.body)
+  }
+  if ext_reqs.length() != 1 || ext_reqs[0].files.length() != 1 || (agents.jobs.fs.exists)(ext_reqs[0].files[0].path) {
+    return Err("failed external chat_post must remove copied upload file")
+  }
+  match st.db.first("SELECT title FROM threads WHERE id = ?1", [sql_db::int64_to_json(comma_tid1)]) {
+    Ok(Some(r)) => match r.get("title") {
+      Some(base_codec::Json::Str(t)) => if t != "Keep Comma Title" { return Err("failed external chat_post mutated title to " + t) }
+      _ => return Err("comma_tid1 title missing")
+    }
+    _ => return Err("comma_tid1 missing")
+  }
+  ext_fail[0] = false
+  let ext_ok_resp = agents.handle_mcp_http(store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_comma_post, 1700000006060L)
+  if ext_ok_resp.body.contains("\"isError\":true") || !ext_ok_resp.body.contains("42.000000") {
+    return Err("successful external chat_post missing platform ts: " + ext_ok_resp.body)
+  }
+  if ext_reqs.length() != 2 || ext_reqs[1].connect_id != "comma-1" || !(agents.jobs.fs.exists)(ext_reqs[1].files[0].path) {
+    return Err("successful external chat_post must keep upload and pass connect_id")
+  }
+  match st.db.first("SELECT ts, attachments FROM entries WHERE thread = ?1 AND kind = 'message' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(comma_tid1)]) {
+    Ok(Some(r)) => {
+      match r.get("ts") {
+        Some(base_codec::Json::Str(ts)) => if ts != "42.000000" { return Err("stored external ts mismatch: " + ts) }
+        _ => return Err("stored external ts missing")
+      }
+      match r.get("attachments") {
+        Some(base_codec::Json::Str(att)) => if !att.contains("agent-shot.png") || !att.contains("640") { return Err("stored external attachments missing filename/dims: " + att) }
+        _ => return Err("stored external attachments missing")
+      }
+    }
+    _ => return Err("stored external entry missing")
+  }
+  let ext_png_bytes = match (agents.jobs.fs.read_bytes)(inline_png) {
+    Some(b) => b
+    None => return Err("failed reading inline_png for download smoke")
+  }
+  let (cm_n1, _) = match st.insert_message(station_store::NewMessage::{
+    thread: comma_tid1,
+    ts: Some("1.000000"),
+    author_kind: "person",
+    author: "u1",
+    agent_identity: None,
+    text: Some("see attached"),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: 1700000006070L,
+  }) {
+    Ok(v) => v
+    Err(e) => return Err("insert cm_n1 failed: " + e.message)
+  }
+  let (cm_n2, _) = match st.insert_message(station_store::NewMessage::{
+    thread: comma_tid2,
+    ts: Some("1.000000"),
+    author_kind: "person",
+    author: "u1",
+    agent_identity: None,
+    text: Some("same file in session 2"),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: 1700000006075L,
+  }) {
+    Ok(v) => v
+    Err(e) => return Err("insert cm_n2 failed: " + e.message)
+  }
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 'cm-fid-1', 'image.png', ?3, 'comma:{\"task\":\"t1\",\"session\":\"s1\",\"seq\":1,\"index\":0}', 0)",
+    [sql_db::int64_to_json(comma_tid1), sql_db::int64_to_json(cm_n1), sql_db::int64_to_json(ext_png_bytes.length().to_int64())],
+  )
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 'cm-fid-big', 'huge.bin', ?3, 'comma:{\"task\":\"t1\",\"session\":\"s1\",\"seq\":1,\"index\":1}', 1)",
+    [sql_db::int64_to_json(comma_tid1), sql_db::int64_to_json(cm_n1), sql_db::int64_to_json(MAX_AGENT_FILE_BYTES + 1L)],
+  )
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 'cm-fid-1', 'image.png', ?3, 'comma:{\"task\":\"t1\",\"session\":\"s1\",\"seq\":1,\"index\":0}', 0)",
+    [sql_db::int64_to_json(comma_tid2), sql_db::int64_to_json(cm_n2), sql_db::int64_to_json(ext_png_bytes.length().to_int64())],
+  )
+  let dl_count : Array[Int] = [0]
+  agents.on_platform_download = Some(fn(req : PlatformDownloadRequest) -> Result[Bytes, String] {
+    dl_count[0] = dl_count[0] + 1
+    if req.connect_id != "comma-1" || req.file_id != "cm-fid-1" {
+      return Err("unexpected download req: " + req.connect_id + "/" + req.file_id)
+    }
+    Ok(ext_png_bytes)
+  })
+  let rpc_fetch1 = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(21)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_history")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("TASK/100.000001")),
+              ("fetch", base_codec::json_arr([base_codec::json_str("cm-fid-1"), base_codec::json_str("cm-fid-big")])),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let rf1 = agents.handle_mcp_http(store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer " + s_main_tok), rpc_fetch1, 1700000006080L)
+  if dl_count[0] != 1 || !rf1.body.contains("cm-fid-1-image.png") || !rf1.body.contains("over 50 MB") {
+    return Err("chat_history fetch 1 unexpected: count=" + dl_count[0].to_string() + " body=" + rf1.body)
+  }
+  let rpc_fetch2 = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(22)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_history")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("TASK/100.000002")),
+              ("fetch", base_codec::json_arr([base_codec::json_str("cm-fid-1")])),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let rf2 = agents.handle_mcp_http(store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer tok-s-ext2"), rpc_fetch2, 1700000006085L)
+  if dl_count[0] != 1 || !rf2.body.contains(ext_ws2) || !rf2.body.contains("cm-fid-1-image.png") {
+    return Err("chat_history fetch 2 must hit downloaded_files cache: count=" + dl_count[0].to_string() + " body=" + rf2.body)
+  }
+  agents.on_external_post = None
+  agents.on_platform_download = None
   // 13e. Real SQLite `update_job_state` token guard + `list_adoptable_jobs` indexed UNION ALL + `adopt_active_jobs` `pgid+token` guard
   let smoke_job = station_jobs::JobRecord::{
     id: "job_smoke_tok1",

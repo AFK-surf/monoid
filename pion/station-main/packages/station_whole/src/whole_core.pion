@@ -731,6 +731,8 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.on_thread_entry = None
+  self.agents.on_external_post = None
+  self.agents.on_platform_download = None
   self.remote.callbacks = station_jobs::noop_remote_callbacks()
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()
@@ -1615,6 +1617,8 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.on_thread_entry = None
+  self.agents.on_external_post = None
+  self.agents.on_platform_download = None
   self.remote.callbacks = station_jobs::noop_remote_callbacks()
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()

@@ -1834,3 +1834,195 @@ test "W17C-1 R12 Feishu multi-page (>10 pages) deferred read.token, on-demand ta
   }
   rt.stop()
 }
+
+test "ConnectsOsRuntime Comma outbound task.post + task.posted_file & inbound multi-chunk task.file" {
+  let mem = station_ops::MemFs::new()
+  let mut pending_ws_next_id = 0L
+  let incoming_ws_frames : Array[String] = []
+  let received_chunks : Array[String] = []
+  let file_a_bytes = "FIRST-FILE-BYTES".to_bytes()
+  let file_b_bytes = "SECOND-FILE-PAYLOAD".to_bytes()
+  let dl_chunk_1 = "CHUNK-ONE-".to_bytes()
+  let dl_chunk_2 = "CHUNK-TWO".to_bytes()
+
+  let flush_ws_next = fn(q : Array[host_shim::HostEvent]) -> Unit {
+    if pending_ws_next_id != 0L && incoming_ws_frames.length() > 0 {
+      let frame_txt = incoming_ws_frames[0]
+      let rest : Array[String] = []
+      for i in 1..<incoming_ws_frames.length() {
+        rest.push(incoming_ws_frames[i])
+      }
+      incoming_ws_frames.clear()
+      for i in 0..<rest.length() {
+        incoming_ws_frames.push(rest[i])
+      }
+      let rid = pending_ws_next_id
+      pending_ws_next_id = 0L
+      q.push(
+        host_shim::HostEvent::ShellDone(
+          host_shim::ShellDone::{
+            id: rid,
+            error: "",
+            json: base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(frame_txt))])),
+            bytes: None,
+          },
+        ),
+      )
+    }
+  }
+
+  let mut post_req_id = ""
+  let h = MockMuxHarness::new(
+    5000L,
+    fn(id : Int64, op : String, json : String, _payload : Option[Bytes], q : Array[host_shim::HostEvent]) -> Unit {
+      if op == "ws.open" {
+        q.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":77}", bytes: None }))
+      } else if op == "ws.next" {
+        pending_ws_next_id = id
+        flush_ws_next(q)
+      } else if op == "ws.send" {
+        q.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{}", bytes: None }))
+        let txt = match base_codec::json_parse(json) {
+          base_codec::JsonParseResult::Ok(wj) => match base_codec::json_get(wj, "text") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
+          _ => ""
+        }
+        match base_codec::json_parse(txt) {
+          base_codec::JsonParseResult::Ok(j) => {
+            let ftype = match base_codec::json_get(j, "type") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let method_name = match base_codec::json_get(j, "method") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let req_id = match base_codec::json_get(j, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            if ftype == "request" && method_name == "task.post" {
+              post_req_id = req_id
+              let key = match base_codec::json_get(j, "params") {
+                Some(p) => match base_codec::json_get(p, "key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                None => ""
+              }
+              // Comma server requests both files via task.posted_file before answering task.post
+              incoming_ws_frames.push(
+                "{\"id\":\"pf-0\",\"type\":\"request\",\"method\":\"task.posted_file\",\"params\":{\"key\":\""
+                + key
+                + "\",\"task\":\"t/99\",\"index\":0,\"offset\":0}}",
+              )
+              incoming_ws_frames.push(
+                "{\"id\":\"pf-1\",\"type\":\"request\",\"method\":\"task.posted_file\",\"params\":{\"key\":\""
+                + key
+                + "\",\"task\":\"t/99\",\"index\":1,\"offset\":0}}",
+              )
+              flush_ws_next(q)
+            } else if ftype == "response" && (req_id == "pf-0" || req_id == "pf-1") {
+              match base_codec::json_get(j, "result") {
+                Some(res) => match base_codec::json_get(res, "data") {
+                  Some(base_codec::Json::Str(b64)) => match base_codec::base64_decode(b64) {
+                    Some(dec) => received_chunks.push(dec.to_string())
+                    None => ()
+                  }
+                  _ => ()
+                }
+                None => ()
+              }
+              if req_id == "pf-1" {
+                incoming_ws_frames.push("{\"id\":\"" + post_req_id + "\",\"type\":\"response\",\"result\":{\"seq\":42}}")
+              }
+              flush_ws_next(q)
+            } else if ftype == "request" && method_name == "task.file" {
+              let off = match base_codec::json_get(j, "params") {
+                Some(p) => match base_codec::json_get(p, "offset") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
+                None => 0
+              }
+              if off == 0 {
+                incoming_ws_frames.push(
+                  "{\"id\":\""
+                  + req_id
+                  + "\",\"type\":\"response\",\"result\":{\"offset\":0,\"data\":\""
+                  + base_codec::base64_encode(dl_chunk_1)
+                  + "\"}}",
+                )
+              } else {
+                incoming_ws_frames.push(
+                  "{\"id\":\""
+                  + req_id
+                  + "\",\"type\":\"response\",\"result\":{\"offset\":"
+                  + off.to_string()
+                  + ",\"data\":\""
+                  + base_codec::base64_encode(dl_chunk_2)
+                  + "\"}}",
+                )
+              }
+              flush_ws_next(q)
+            }
+          }
+          _ => ()
+        }
+      } else if op == "ws.close" {
+        q.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{}", bytes: None }))
+      }
+    },
+  )
+
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-cm", ConnectsCallbacks::noop())
+  h.hub.set_router(fn(tok : builders_core::MuxToken, done : host_shim::ShellDone) -> Bool {
+    rt.handle_mux_reply(tok, done)
+  })
+  rt.register_comma("cm-live", "https://comma.example.com", "tok", "mac", "inst-1")
+  edge_assert(rt.start_connect("cm-live") is Ok(()))
+
+  // Invite task t/99 on the live Comma connector
+  incoming_ws_frames.push(
+    "{\"id\":\"inv1\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/99\",\"start\":{\"requester\":\"u1\"}}}",
+  )
+  flush_ws_next(h.queue)
+  let _ = h.hub.pump_one(10L)
+
+  // 1. Outbound send_message with await_comma_post=true serves both files & returns real seq ts "42.000000"
+  let tts = station_connects::comma_thread_ts("t/99")
+  let out_files = [
+    station_connects::OutboundFile::{ name: "a.png", mime: "image/png", bytes: file_a_bytes },
+    station_connects::OutboundFile::{ name: "b.txt", mime: "text/plain", bytes: file_b_bytes },
+  ]
+  match rt.send_message(
+    "cm-live",
+    station_connects::ThreadRef::new(station_connects::COMMA_TASK_CHANNEL, tts),
+    "here are the screenshots",
+    files=out_files,
+    post_key="pk-live-1",
+    await_comma_post=true,
+  ) {
+    Ok(ts_out) => edge_assert(ts_out == "42.000000")
+    Err(e) => panic("comma send_message with files failed: " + e)
+  }
+  edge_assert(received_chunks.length() == 2)
+  edge_assert(received_chunks[0] == "FIRST-FILE-BYTES")
+  edge_assert(received_chunks[1] == "SECOND-FILE-PAYLOAD")
+  match rt.connectors.get("cm-live") {
+    Some(ConnectorEntry::Comma(c)) => edge_assert(c.posted_file_count() == 0)
+    _ => panic("missing cm-live")
+  }
+
+  // 2. Inbound download_file reassembles multi-chunk task.file response
+  let loc_url = "comma:{\"task\":\"t/99\",\"session\":\"cm-live:TASK/" + tts + "\",\"seq\":3,\"id\":\"m3\",\"index\":0}"
+  let in_file = station_connects::InboundFile::{
+    id: "t/99:3-0",
+    name: "image.png",
+    size: (dl_chunk_1.length() + dl_chunk_2.length()).to_int64(),
+    url: Some(loc_url),
+  }
+  match rt.download_file("cm-live", in_file) {
+    Ok(b) => edge_assert(b.to_string() == "CHUNK-ONE-CHUNK-TWO")
+    Err(e) => panic("comma download_file failed: " + e)
+  }
+
+  // 3. Rejects > 50 MiB upfront
+  let huge = station_connects::InboundFile::{
+    id: "t/99:4-0",
+    name: "huge.bin",
+    size: (CONNECTS_MAX_ATTACHMENT_BYTES + 1).to_int64(),
+    url: Some(loc_url),
+  }
+  edge_assert(rt.download_file("cm-live", huge) is Err(_))
+
+  rt.stop()
+}

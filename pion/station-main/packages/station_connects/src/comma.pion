@@ -11,10 +11,12 @@ pub let COMMA_PING_MS : Int64 = 15000.to_int64()
 pub let COMMA_STALE_MS : Int64 = 45000.to_int64()
 pub let COMMA_FILE_PART_BYTES : Int = 262144
 pub let COMMA_READ_FILE_MAX_BYTES : Int64 = 52428800.to_int64()
+pub let COMMA_MAX_INBOUND_FILE_BYTES : Int64 = 52428800.to_int64()
 pub let COMMA_POST_FILES_MAX : Int = 20
 pub let COMMA_TASKS_VERSION : Int = 2
 pub let COMMA_MEMORY_MAX_BYTES : Int = 16384
 pub let COMMA_ASK_DEFAULT_TIMEOUT_MS : Int64 = 30000.to_int64()
+pub let COMMA_FILE_POST_TIMEOUT_MS : Int64 = 1800000.to_int64()
 pub let COMMA_FAST_SETTLE_MS : Int64 = 1000.to_int64()
 pub let COMMA_UNREAD_RETRY_MS : Int64 = 5000.to_int64()
 pub let COMMA_UNREAD_RETRY_MAX_MS : Int64 = 60000.to_int64()
@@ -314,6 +316,7 @@ pub struct CommaConnector {
   mut task_order : Array[String]
   mut by_thread : Map[String, String]
   mut posted_files : Map[String, PostedEntry]
+  mut ask_post_keys : Map[String, String]
   mut pending_asks : Map[String, CommaPendingAsk]
   mut next_req_id : Int64
 }
@@ -346,6 +349,7 @@ pub fn CommaConnector::new(
     task_order: [],
     by_thread: Map::new(),
     posted_files: Map::new(),
+    ask_post_keys: Map::new(),
     pending_asks: Map::new(),
     next_req_id: 1.to_int64(),
   }
@@ -436,6 +440,10 @@ pub fn CommaConnector::register_posted_files(
 
 pub fn CommaConnector::clear_posted_files(self : CommaConnector, post_key : String) -> Unit {
   self.posted_files.remove(post_key)
+}
+
+pub fn CommaConnector::posted_file_count(self : CommaConnector) -> Int {
+  self.posted_files.length()
 }
 
 fn comma_send_json(
@@ -1178,6 +1186,9 @@ pub fn CommaConnector::send_post(
     }
     None => {}
   }
+  let req_id = "req-" + self.next_req_id.to_string()
+  self.next_req_id = self.next_req_id + 1.to_int64()
+  let ask_timeout = if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_DEFAULT_TIMEOUT_MS }
   if files.length() > 0 {
     let fmeta : Array[base_codec::Json] = []
     for i in 0..<files.length() {
@@ -1191,10 +1202,9 @@ pub fn CommaConnector::send_post(
     }
     params_fields.push(("files", base_codec::json_arr(fmeta)))
     self.register_posted_files(post_key, t.task, files)
+    self.ask_post_keys.set(req_id, post_key)
   }
-  let req_id = "req-" + self.next_req_id.to_string()
-  self.next_req_id = self.next_req_id + 1.to_int64()
-  self.register_ask(req_id, "task.post", (transport.now_ms)(), COMMA_ASK_DEFAULT_TIMEOUT_MS)
+  self.register_ask(req_id, "task.post", (transport.now_ms)(), ask_timeout)
   comma_send_json(
     self,
     transport,
@@ -1206,6 +1216,118 @@ pub fn CommaConnector::send_post(
     ]),
   )
   Ok(req_id)
+}
+
+// ---------------------------------------------------------------------------
+// Inbound Comma File Download (`task.file`, 1:1 `comma/surface.ts:977-998`)
+// ---------------------------------------------------------------------------
+
+pub struct CommaFileLoc {
+  pub task : String
+  pub session : String
+  pub seq : Int64
+  pub id : Option[String]
+  pub index : Int64
+}
+
+pub fn comma_parse_file_url(url : String) -> Option[CommaFileLoc] {
+  if !str_starts_with(url, "comma:") {
+    return None
+  }
+  let raw_json = str_slice(url, 6, url.to_bytes().length())
+  let parsed = match base_codec::json_parse(raw_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  let task = json_str_field(parsed, "task")
+  let session = json_str_field(parsed, "session")
+  let seq = match json_safe_count_field(parsed, "seq") {
+    Some(v) => v
+    None => return None
+  }
+  let idx = match json_safe_count_field(parsed, "index") {
+    Some(v) => v
+    None => return None
+  }
+  if task == "" || session == "" {
+    return None
+  }
+  let mid_raw = json_str_field(parsed, "id")
+  let mid_opt = if mid_raw != "" { Some(mid_raw) } else { None }
+  Some(CommaFileLoc::{ task: task, session: session, seq: seq, id: mid_opt, index: idx })
+}
+
+pub fn CommaConnector::send_file_chunk_req(
+  self : CommaConnector,
+  transport : ConnectTransport,
+  loc : CommaFileLoc,
+  offset : Int64,
+) -> Result[String, String] {
+  match self.ws_handle {
+    None => return Err("Comma is not connected")
+    Some(_) => ()
+  }
+  let req_id = "req-" + self.next_req_id.to_string()
+  self.next_req_id = self.next_req_id + 1.to_int64()
+  let params_fields : Array[(String, base_codec::Json)] = [
+    ("task", base_codec::json_str(loc.task)),
+    ("session", base_codec::json_str(loc.session)),
+    ("seq", base_codec::json_int64(loc.seq)),
+    ("index", base_codec::json_int64(loc.index)),
+    ("offset", base_codec::json_int64(offset)),
+  ]
+  match loc.id {
+    Some(mid) => if mid != "" { params_fields.push(("id", base_codec::json_str(mid))) }
+    None => ()
+  }
+  self.register_ask(req_id, "task.file", (transport.now_ms)(), COMMA_ASK_DEFAULT_TIMEOUT_MS)
+  comma_send_json(
+    self,
+    transport,
+    base_codec::json_obj([
+      ("id", base_codec::json_str(req_id)),
+      ("type", base_codec::json_str("request")),
+      ("method", base_codec::json_str("task.file")),
+      ("params", base_codec::json_obj(params_fields)),
+    ]),
+  )
+  Ok(req_id)
+}
+
+pub fn comma_parse_file_chunk_response(
+  res : base_codec::Json,
+  expected_offset : Int64,
+  file_name : String,
+  file_size : Int64,
+) -> Result[Bytes, String] {
+  let missing = json_str_field(res, "missing")
+  if missing != "" {
+    return Err(missing)
+  }
+  let wrong_err = "Comma gave a wrong part of " + file_name + " at " + expected_offset.to_string()
+  match json_safe_count_field(res, "offset") {
+    Some(off) => if off != expected_offset { return Err(wrong_err) }
+    None => return Err(wrong_err)
+  }
+  let data_b64 = match base_codec::json_get(res, "data") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return Err(wrong_err)
+  }
+  let decoded = match base_codec::base64_decode(data_b64) {
+    Some(b) => b
+    None => return Err(wrong_err)
+  }
+  if decoded.length() == 0 || expected_offset + decoded.length().to_int64() > file_size {
+    return Err(wrong_err)
+  }
+  Ok(decoded)
+}
+
+pub fn comma_parse_post_seq(res : base_codec::Json) -> Result[Int64, String] {
+  match json_safe_count_field(res, "seq") {
+    Some(seq) => Ok(seq)
+    None => Err("Comma answered without the Message's seq")
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1233,8 +1355,16 @@ pub fn CommaConnector::register_ask(
   )
 }
 
-/// Immediately cancels the timeout entry for `req_id` upon settlement (`#8908`).
+/// Immediately cancels the timeout entry for `req_id` upon settlement (`#8908`),
+/// and releases any staged `posted_files` bound to that `task.post` request.
 pub fn CommaConnector::settle_ask(self : CommaConnector, req_id : String) -> Bool {
+  match self.ask_post_keys.get(req_id) {
+    Some(pk) => {
+      self.ask_post_keys.remove(req_id)
+      self.clear_posted_files(pk)
+    }
+    None => ()
+  }
   if self.pending_asks.contains(req_id) {
     self.pending_asks.remove(req_id)
     true
@@ -1243,7 +1373,8 @@ pub fn CommaConnector::settle_ask(self : CommaConnector, req_id : String) -> Boo
   }
 }
 
-/// Cancels all in-flight ask timers immediately on socket close (`#8908`).
+/// Cancels all in-flight ask timers immediately on socket close (`#8908`) and
+/// releases all staged `posted_files`.
 pub fn CommaConnector::close_asks(self : CommaConnector) -> Array[CommaPendingAsk] {
   let out : Array[CommaPendingAsk] = []
   let keys = self.pending_asks.keys()
@@ -1254,6 +1385,8 @@ pub fn CommaConnector::close_asks(self : CommaConnector) -> Array[CommaPendingAs
     }
   }
   self.pending_asks.clear()
+  self.ask_post_keys.clear()
+  self.posted_files.clear()
   out
 }
 
@@ -1274,6 +1407,13 @@ pub fn CommaConnector::poll_expired_asks(
       Some(a) => {
         if now_ms >= a.deadline_ms {
           self.pending_asks.remove(k)
+          match self.ask_post_keys.get(k) {
+            Some(pk) => {
+              self.ask_post_keys.remove(k)
+              self.clear_posted_files(pk)
+            }
+            None => ()
+          }
           expired.push((a.id, "Comma did not answer " + a.method + " in time"))
         }
       }

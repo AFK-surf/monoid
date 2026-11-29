@@ -8231,6 +8231,110 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       ctx.edge_hub.set_router(fn(tok : builders_core::MuxToken, done : host_shim::ShellDone) -> Bool {
         connects.handle_mux_reply(tok, done)
       })
+      core.agents.on_external_post = Some(fn(req : station_whole::ExternalPostRequest) -> Result[Option[String], String] {
+        let cid = req.connect_id
+        if cid.length() == 0 {
+          if req.files.length() > 0 {
+            return Err("no platform connector bound to thread " + req.thread_id.to_string())
+          }
+          return Ok(None)
+        }
+        if connects.has_connect(cid) {
+          let outbound_files : Array[station_connects::OutboundFile] = []
+          for fi in 0..<req.files.length() {
+            let att = req.files[fi]
+            let raw = match (core.agents.jobs.fs.read_bytes)(att.path) {
+              Some(b) => b
+              None => return Err("failed to read attachment: " + att.name)
+            }
+            outbound_files.push(
+              station_connects::OutboundFile::{
+                name: att.name,
+                mime: station_whole::guess_mime_for_filename(att.name),
+                bytes: raw,
+              },
+            )
+          }
+          let tref = station_connects::ThreadRef::new(req.channel, req.thread_ts, reply_to=req.reply_to)
+          match connects.send_message(
+            cid,
+            tref,
+            req.text,
+            files=outbound_files,
+            post_key=req.post_key,
+            card=req.card,
+            await_comma_post=true,
+          ) {
+            Ok(ts_out) => Ok(if ts_out.length() > 0 { Some(ts_out) } else { None })
+            Err(e) => Err(e)
+          }
+        } else {
+          match remote_connects.get(cid) {
+            Some(rec) => {
+              if req.files.length() > 0 {
+                return Err("attaching files via chat_post to a connect hosted on another station is not supported on Pion station yet")
+              }
+              let at_idx = station_connects::str_index_of(cid, "@", 0)
+              let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
+              let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+              let ws_for = match connect_meta.get(cid) {
+                Some(m) => m.ws
+                None => core.config.home_workspace
+              }
+              let call_req = build_connect_call_post_request(
+                ws_for,
+                raw_id,
+                raw_origin,
+                req.channel,
+                req.thread_ts,
+                req.reply_to,
+                req.text,
+                req.card,
+              )
+              ctx.ask_peer_rpc(
+                rec.station,
+                ws_for,
+                call_req,
+                fn(res : Result[base_codec::Json, String]) -> Unit {
+                  match res {
+                    Ok(_) => ()
+                    Err(err_msg) => ctx.log(
+                      "[connect.call] remote post to "
+                      + rec.station
+                      + " for "
+                      + cid
+                      + " failed: "
+                      + err_msg,
+                    )
+                  }
+                },
+              )
+              Ok(None)
+            }
+            None => {
+              if req.files.length() > 0 {
+                Err("connect " + cid + " is not running on this station")
+              } else {
+                Ok(None)
+              }
+            }
+          }
+        }
+      })
+      core.agents.on_platform_download = Some(fn(req : station_whole::PlatformDownloadRequest) -> Result[Bytes, String] {
+        if req.connect_id.length() == 0 || !connects.has_connect(req.connect_id) {
+          return Err("platform download unavailable for " + req.file_id)
+        }
+        connects.download_file(
+          req.connect_id,
+          station_connects::InboundFile::{
+            id: req.file_id,
+            name: req.name,
+            size: req.size,
+            url: req.url,
+          },
+        )
+      })
       let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
       let replica_bs_cell : Array[Bool] = [false]
       core.api.edge_status_fn = Some(fn() -> base_codec::Json {
@@ -8427,10 +8531,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           // Inspect `tools/call` for `chat_post` / `chat_state` so we can validate Feishu `reply_to`
           // strictly AFTER ready + local-origin + Bearer auth (no unauthenticated probing oracle),
-          // and forward outbound posts/cards/status-lines to local or remote external connects.
-          let mut post_text_opt : Option[String] = None
+          // and apply `#9052` Feishu status-card gating on turn state transitions.
           let mut post_reply_to_opt : Option[String] = None
-          let mut post_card_opt : Option[base_codec::Json] = None
           let mut post_kind_opt : Option[String] = None
           let mut post_for_opt : Option[String] = None
           let mut rpc_id_opt : Option[base_codec::Json] = None
@@ -8460,10 +8562,6 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                             Some(base_codec::Json::Str(s)) => post_to_raw = s.trim()
                             _ => ()
                           }
-                          match base_codec::json_get(a, "text") {
-                            Some(base_codec::Json::Str(s)) => post_text_opt = Some(s)
-                            _ => ()
-                          }
                           match base_codec::json_get(a, "kind") {
                             Some(base_codec::Json::Str(s)) => post_kind_opt = Some(s)
                             _ => ()
@@ -8481,7 +8579,6 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                             }
                             _ => ()
                           }
-                          post_card_opt = base_codec::json_get(a, "card")
                         }
                         None => ()
                       }
@@ -8761,15 +8858,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               }
             }
           }
-          // Forward successful `chat_post` (including card-only posts with empty/omitted text!)
-          // to local external connects or via `connect.call` peer RPC to the origin station,
-          // and apply `#9052` Feishu status-card gating on `chat_post` / `chat_state`.
-          if (is_chat_post || is_chat_state) && mresp.status == 200 {
-            let txt = match post_text_opt {
-              Some(s) => s
-              None => ""
-            }
-            let has_outbound = is_chat_post && (txt.length() > 0 || post_card_opt is Some(_))
+          // Apply `#9052` Feishu status-card gating on successful `chat_post` / `chat_state`
+          // (outbound posts, files, and cards are delivered synchronously via `on_external_post`
+          // inside `chat_post` before SQLite commit).
+          if (is_chat_post || is_chat_state) && mresp.status == 200 && post_kind_opt is Some(_) {
             match base_codec::json_parse(mresp.body) {
               base_codec::JsonParseResult::Ok(rj) => {
                 let is_err = match base_codec::json_get(rj, "result") {
@@ -8794,10 +8886,6 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                                 Some(base_codec::Json::Num(n, _)) => n.to_int64()
                                 _ => 0L
                               }
-                              let n_seq = match base_codec::json_get(pj, "n") {
-                                Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                                _ => 0L
-                              }
                               if tid > 0L {
                                 match core.store.require_open() {
                                   Ok(st_db) => {
@@ -8810,71 +8898,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                                         let ch = match row.get("ch") { Some(base_codec::Json::Str(s)) => s, _ => "" }
                                         let tts = match row.get("tts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
                                         let cid = match row.get("cid") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                                        if cid.length() > 0 {
-                                          if has_outbound {
-                                            if connects.has_connect(cid) {
-                                              let tref = station_connects::ThreadRef::new(ch, tts, reply_to=post_reply_to_opt)
-                                              let pkey = tid.to_string() + ":" + n_seq.to_string()
-                                              let _ = connects.send_message(cid, tref, txt, post_key=pkey, card=post_card_opt)
-                                            } else {
-                                              // Remote connect: forward outbound post/card via `connect.call` peer RPC to origin station.
-                                              match remote_connects.get(cid) {
-                                                Some(rec) => {
-                                                  let at_idx = station_connects::str_index_of(cid, "@", 0)
-                                                  let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
-                                                  let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
-                                                  let ws_for = match connect_meta.get(cid) {
-                                                    Some(m) => m.ws
-                                                    None => core.config.home_workspace
-                                                  }
-                                                  let call_req = build_connect_call_post_request(
-                                                    ws_for,
-                                                    raw_id,
-                                                    raw_origin,
-                                                    ch,
-                                                    tts,
-                                                    post_reply_to_opt,
-                                                    txt,
-                                                    post_card_opt,
-                                                  )
-                                                  ctx.ask_peer_rpc(
-                                                    rec.station,
-                                                    ws_for,
-                                                    call_req,
-                                                    fn(res : Result[base_codec::Json, String]) -> Unit {
-                                                      match res {
-                                                        Ok(_) => ()
-                                                        Err(err_msg) => ctx.log(
-                                                          "[connect.call] remote post to "
-                                                          + rec.station
-                                                          + " for "
-                                                          + cid
-                                                          + " failed: "
-                                                          + err_msg,
-                                                        )
-                                                      }
-                                                    },
-                                                  )
-                                                }
-                                                None => ()
+                                        if cid.length() > 0 && surf.starts_with("feishu:") && connects.has_connect(cid) {
+                                          match post_kind_opt {
+                                            Some("waiting") => {
+                                              let st_txt = match post_for_opt {
+                                                Some(f) => f
+                                                None => ""
                                               }
+                                              let _ = connects.feishu_apply_status_line(cid, ch + "/" + tts, st_txt, false)
                                             }
-                                          }
-                                          // `#9052`: apply Feishu status-card gating on turn state transitions.
-                                          if surf.starts_with("feishu:") && connects.has_connect(cid) {
-                                            match post_kind_opt {
-                                              Some("waiting") => {
-                                                let st_txt = match post_for_opt {
-                                                  Some(f) => f
-                                                  None => ""
-                                                }
-                                                let _ = connects.feishu_apply_status_line(cid, ch + "/" + tts, st_txt, false)
-                                              }
-                                              Some("all_done") | Some("need_human") => {
-                                                let _ = connects.feishu_apply_status_line(cid, ch + "/" + tts, "", true)
-                                              }
-                                              _ => ()
+                                            Some("all_done") | Some("need_human") => {
+                                              let _ = connects.feishu_apply_status_line(cid, ch + "/" + tts, "", true)
                                             }
+                                            _ => ()
                                           }
                                         }
                                       }

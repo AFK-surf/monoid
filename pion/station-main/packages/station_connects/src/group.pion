@@ -1406,3 +1406,37 @@ pub fn GroupConnector::post_message(
   }
   Err("group post: retries exhausted")
 }
+
+pub fn GroupConnector::download_file(
+  self : GroupConnector,
+  transport : ConnectTransport,
+  file : InboundFile,
+) -> Result[Bytes, String] {
+  let raw_url = match file.url {
+    Some(u) => u
+    None => return Err("the anchor does not give its contents")
+  }
+  let slash = str_index_of(raw_url, "/", 0)
+  if slash <= 0 {
+    return Err("the anchor does not give its contents")
+  }
+  let space = str_slice(raw_url, 0, slash)
+  let sha = str_slice(raw_url, slash + 1, raw_url.to_bytes().length())
+  if space == "" || sha == "" {
+    return Err("the anchor does not give its contents")
+  }
+  let url = self.anchor_url
+  + "/spaces/"
+  + url_encode_component(space)
+  + "/files/"
+  + url_encode_component(sha)
+  let resp = (transport.fetch)(HttpRequest::new("GET", url, [], None, 120000.to_int64()))
+  match resp.error {
+    Some(e) => return Err("group download: " + e)
+    None => ()
+  }
+  if resp.status != 200 {
+    return Err("the anchor answered " + resp.status.to_string() + " for " + file.name)
+  }
+  Ok(resp.body)
+}

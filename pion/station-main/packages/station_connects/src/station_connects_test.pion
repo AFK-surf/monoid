@@ -1236,3 +1236,281 @@ test "CommaUnreadRetry preserves pending usage retry across 1s chats-only fast b
   debug_assert(ur.on_build_result_for(0, false, true, i64(16000)) is None, "clean full build clears retry")
   debug_assert(!ur.has_unread && !ur.unread_needs_usage, "both unread flags cleared")
 }
+
+test "Comma outbound file post timeout/cleanup & inbound task.file chunk codec" {
+  let comma = CommaConnector::new("cm-att", "https://comma.example.com", "tok", "mac", "inst-att")
+  let mock = MockNet::new(i64(1000))
+  let tr = mock.transport()
+  let _ = comma.connect(tr)
+  let _ = comma.handle_frame(
+    tr,
+    WsFrame::Text(
+      "{\"id\":\"i1\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/att\",\"start\":{\"requester\":\"u1\"}}}",
+    ),
+  )
+  let tts = comma_thread_ts("t/att")
+  let file_bytes = "PNG-PAYLOAD-123456".to_bytes()
+  let files = [OutboundFile::{ name: "shot.png", mime: "image/png", bytes: file_bytes }]
+
+  // 1. send_post with files uses 30m COMMA_FILE_POST_TIMEOUT_MS, serves task.posted_file, and cleans up on Response
+  let req1 = match comma.send_post(tr, ThreadRef::new(COMMA_TASK_CHANNEL, tts), "fixed", "pk-1", files=files) {
+    Ok(id) => id
+    Err(e) => {
+      debug_assert(false, "send_post failed: " + e)
+      return
+    }
+  }
+  debug_assert(comma.posted_file_count() == 1, "posted_files registered for in-flight post")
+  // Must NOT expire at 30s (normal ask timeout)
+  debug_assert(comma.poll_expired_asks(i64(1000) + COMMA_ASK_DEFAULT_TIMEOUT_MS + i64(1000)).length() == 0, "file post must not expire at 30s")
+  // Serve task.posted_file chunk at offset 0
+  let sent_before = mock.ws_sent.length()
+  let step_pf = comma.handle_frame(
+    tr,
+    WsFrame::Text(
+      "{\"id\":\"pf1\",\"type\":\"request\",\"method\":\"task.posted_file\",\"params\":{\"key\":\"pk-1\",\"task\":\"t/att\",\"index\":0,\"offset\":0}}",
+    ),
+  )
+  match step_pf {
+    CommaStep::NoOp => ()
+    _ => debug_assert(false, "task.posted_file returns NoOp")
+  }
+  debug_assert(mock.ws_sent.length() == sent_before + 1, "task.posted_file replied over WS")
+  match mock.ws_sent[mock.ws_sent.length() - 1] {
+    WsFrame::Text(raw) => {
+      debug_assert(str_contains(raw, base_codec::base64_encode(file_bytes)), "task.posted_file returned exact base64 bytes")
+    }
+    _ => debug_assert(false, "expected text ws frame")
+  }
+  // Response settles ask & releases posted_files memory
+  match comma.handle_frame(tr, WsFrame::Text("{\"id\":\"" + req1 + "\",\"type\":\"response\",\"result\":{\"seq\":42}}")) {
+    CommaStep::Response(id, res) => {
+      debug_assert(id == req1, "response req id matches")
+      match comma_parse_post_seq(res) {
+        Ok(seq) => debug_assert(seq == i64(42), "parsed seq 42")
+        Err(e) => debug_assert(false, "comma_parse_post_seq failed: " + e)
+      }
+    }
+    _ => debug_assert(false, "expected Response step")
+  }
+  debug_assert(comma.posted_file_count() == 0, "Response must release posted_files")
+
+  // 2. Timeout (30m) releases posted_files too
+  let _ = match comma.send_post(tr, ThreadRef::new(COMMA_TASK_CHANNEL, tts), "tmo", "pk-2", files=files) {
+    Ok(id) => id
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  debug_assert(comma.posted_file_count() == 1, "pk-2 registered")
+  let exp = comma.poll_expired_asks(i64(1000) + COMMA_FILE_POST_TIMEOUT_MS)
+  debug_assert(exp.length() == 1, "file post expires at 30m")
+  debug_assert(comma.posted_file_count() == 0, "poll_expired_asks releases posted_files")
+
+  // 3. ErrorResponse and Closed release posted_files
+  let req3 = match comma.send_post(tr, ThreadRef::new(COMMA_TASK_CHANNEL, tts), "err", "pk-3", files=files) {
+    Ok(id) => id
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let _ = comma.handle_frame(tr, WsFrame::Text("{\"id\":\"" + req3 + "\",\"type\":\"error\",\"error\":\"rejected\"}"))
+  debug_assert(comma.posted_file_count() == 0, "ErrorResponse releases posted_files")
+
+  let _ = match comma.send_post(tr, ThreadRef::new(COMMA_TASK_CHANNEL, tts), "cls", "pk-4", files=files) {
+    Ok(id) => id
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let _ = comma.handle_frame(tr, WsFrame::Text("{\"type\":\"close\"}"))
+  debug_assert(comma.posted_file_count() == 0, "close releases posted_files")
+
+  // 4. Inbound comma_parse_file_url + send_file_chunk_req + comma_parse_file_chunk_response
+  let loc_url = "comma:{\"task\":\"t/att\",\"session\":\"cm-att:TASK/" + tts + "\",\"seq\":7,\"id\":\"m7\",\"index\":0}"
+  let loc = match comma_parse_file_url(loc_url) {
+    Some(l) => l
+    None => {
+      debug_assert(false, "comma_parse_file_url must succeed")
+      return
+    }
+  }
+  debug_assert(loc.task == "t/att" && loc.seq == i64(7) && loc.index == i64(0), "loc fields parsed")
+  debug_assert(comma_parse_file_url("https://example.com/a.png") is None, "non-comma url rejected")
+
+  let _ = comma.connect(tr)
+  let fq_id = match comma.send_file_chunk_req(tr, loc, i64(0)) {
+    Ok(id) => id
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  debug_assert(fq_id != "", "send_file_chunk_req returned req_id")
+  let ok_chunk_j = base_codec::json_obj([
+    ("offset", base_codec::json_int(0)),
+    ("data", base_codec::json_str(base_codec::base64_encode("hello".to_bytes()))),
+  ])
+  match comma_parse_file_chunk_response(ok_chunk_j, i64(0), "a.txt", i64(5)) {
+    Ok(b) => debug_assert(b.to_string() == "hello", "chunk decoded")
+    Err(e) => debug_assert(false, "chunk decode failed: " + e)
+  }
+  let miss_j = base_codec::json_obj([("missing", base_codec::json_str("gone"))])
+  match comma_parse_file_chunk_response(miss_j, i64(0), "a.txt", i64(5)) {
+    Err(e) => debug_assert(e == "gone", "missing propagated")
+    Ok(_) => debug_assert(false, "missing must error")
+  }
+  let bad_off_j = base_codec::json_obj([
+    ("offset", base_codec::json_int(4)),
+    ("data", base_codec::json_str(base_codec::base64_encode("hello".to_bytes()))),
+  ])
+  debug_assert(comma_parse_file_chunk_response(bad_off_j, i64(0), "a.txt", i64(5)) is Err(_), "wrong offset rejected")
+  let over_j = base_codec::json_obj([
+    ("offset", base_codec::json_int(0)),
+    ("data", base_codec::json_str(base_codec::base64_encode("too-long".to_bytes()))),
+  ])
+  debug_assert(comma_parse_file_chunk_response(over_j, i64(0), "a.txt", i64(5)) is Err(_), "oversized chunk rejected")
+}
+
+test "Slack, Feishu, and Group file upload & download parity" {
+  // 1. Slack download: strips Authorization on off-origin redirect, rejects non-Slack URL & HTML sign-in page
+  let sl = match SlackConnector::new("xapp-tok", "xoxb-secret", "https://slack.com/api") {
+    Ok(c) => c
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let sm = MockNet::new(i64(2000))
+  let strp = sm.transport()
+  debug_assert(slack_url_allowed_for_download("https://evil.example/a.png", sl.base_url) is Err(_), "non-Slack URL rejected")
+  let redir_resp = HttpResponse::{
+    status: 302,
+    headers: [("location", "https://cdn.example.net/obj/img.png")],
+    body: Bytes::new(0),
+    redirected: false,
+    error: None,
+  }
+  sm.push_http(redir_resp)
+  sm.push_http(HttpResponse::{
+    status: 200,
+    headers: [("content-type", "image/png")],
+    body: "PNGDATA".to_bytes(),
+    redirected: false,
+    error: None,
+  })
+  let sfile = InboundFile::{
+    id: "F1",
+    name: "shot.png",
+    size: i64(7),
+    url: Some("https://files.slack.com/files-pri/T1-F1/shot.png"),
+  }
+  match sl.download_file(strp, sfile) {
+    Ok(b) => debug_assert(b.to_string() == "PNGDATA", "slack redirect download succeeded")
+    Err(e) => debug_assert(false, "slack download failed: " + e)
+  }
+  debug_assert(sm.http_reqs.length() == 2, "2 requests (slack -> cdn)")
+  debug_assert(header_get(sm.http_reqs[0].headers, "authorization") is Some(_), "1st hop sends Authorization to Slack")
+  debug_assert(header_get(sm.http_reqs[1].headers, "authorization") is None, "2nd off-origin hop MUST strip Authorization")
+
+  sm.push_http(HttpResponse::{
+    status: 200,
+    headers: [("content-type", "text/html; charset=utf-8")],
+    body: "<html>Sign in</html>".to_bytes(),
+    redirected: false,
+    error: None,
+  })
+  match sl.download_file(strp, sfile) {
+    Err(e) => debug_assert(str_contains(e, "files:read"), "HTML sign-in page error mentions files:read")
+    Ok(_) => debug_assert(false, "HTML sign-in page must fail")
+  }
+
+  // 2. Feishu post_thread_text with image + file + token refresh, and download_file
+  let fs = match FeishuConnector::new("cli_a", "cli_s", FeishuDomain::Feishu, Some("https://feishu.test")) {
+    Ok(c) => c
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let fm = MockNet::new(i64(3000))
+  let ftr = fm.transport()
+  // Token response -> image upload -> file upload -> text send -> image send -> file send
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"tenant_access_token\":\"tok1\",\"expire\":7200}"))
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"image_key\":\"img_k1\"}}"))
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"file_key\":\"file_k2\"}}"))
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"message_id\":\"om_text\"}}"))
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"message_id\":\"om_img\"}}"))
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"message_id\":\"om_file\"}}"))
+  let ffiles = [
+    OutboundFile::{ name: "shot.png", mime: "image/png", bytes: "IMG".to_bytes() },
+    OutboundFile::{ name: "report.pdf", mime: "application/pdf", bytes: "PDF".to_bytes() },
+  ]
+  match fs.post_thread_text(ftr, ThreadRef::new("oc_1", "om_root"), "see attached", files=ffiles) {
+    Ok(mid) => debug_assert(mid == "om_text", "feishu post returns first message_id")
+    Err(e) => debug_assert(false, "feishu post with files failed: " + e)
+  }
+  debug_assert(fm.http_reqs.length() == 6, "token + 2 uploads + text + 2 media sends")
+  debug_assert(str_contains(fm.http_reqs[1].url, "/open-apis/im/v1/images"), "png uploaded via /im/v1/images")
+  debug_assert(str_contains(fm.http_reqs[2].url, "/open-apis/im/v1/files"), "pdf uploaded via /im/v1/files")
+
+  // Feishu download_file with expired token retry
+  fm.push_http(HttpResponse::{
+    status: 200,
+    headers: [("content-type", "application/json")],
+    body: "{\"code\":99991663,\"msg\":\"token expired\"}".to_bytes(),
+    redirected: false,
+    error: None,
+  })
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"tenant_access_token\":\"tok2\",\"expire\":7200}"))
+  fm.push_http(HttpResponse::{
+    status: 200,
+    headers: [("content-type", "image/png")],
+    body: "FEISHU_IMG".to_bytes(),
+    redirected: false,
+    error: None,
+  })
+  let f_in = InboundFile::{
+    id: "img_v3_1",
+    name: "a.png",
+    size: i64(10),
+    url: Some("feishu:image:om_src:img_v3_1"),
+  }
+  match fs.download_file(ftr, f_in) {
+    Ok(b) => debug_assert(b.to_string() == "FEISHU_IMG", "feishu download retried after token expiry")
+    Err(e) => debug_assert(false, "feishu download failed: " + e)
+  }
+
+  // 3. Group download_file
+  let grp = match GroupConnector::new("grp-1", "https://anchor.test", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "u_bot", "Bot") {
+    Ok(g) => g
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let gm = MockNet::new(i64(4000))
+  let gtr = gm.transport()
+  gm.push_http(HttpResponse::{
+    status: 200,
+    headers: [("content-type", "application/octet-stream")],
+    body: "GROUP_FILE".to_bytes(),
+    redirected: false,
+    error: None,
+  })
+  let g_in = InboundFile::{
+    id: "deadbeef",
+    name: "doc.txt",
+    size: i64(10),
+    url: Some("s_space1/deadbeef"),
+  }
+  match grp.download_file(gtr, g_in) {
+    Ok(b) => debug_assert(b.to_string() == "GROUP_FILE", "group download succeeded")
+    Err(e) => debug_assert(false, "group download failed: " + e)
+  }
+  debug_assert(str_contains(gm.http_reqs[0].url, "/spaces/s_space1/files/deadbeef"), "group download hit anchor file URL")
+  debug_assert(grp.download_file(gtr, InboundFile::{ id: "x", name: "x", size: i64(1), url: Some("badurl") }) is Err(_), "group rejects malformed url")
+}

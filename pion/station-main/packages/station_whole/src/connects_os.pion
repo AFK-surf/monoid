@@ -943,9 +943,10 @@ pub fn ConnectMuxBridge::push_ws_frame(
   }
 }
 
-pub fn ConnectMuxBridge::fetch(
+pub fn ConnectMuxBridge::fetch_with_max_bytes(
   self : ConnectMuxBridge,
   req : station_connects::HttpRequest,
+  max_body_bytes : Int,
 ) -> station_connects::HttpResponse {
   let timeout_ms = if req.timeout_ms > 0L { req.timeout_ms } else { self.default_timeout_ms }
   match self.hub.fetch_bounded_stream(
@@ -953,7 +954,7 @@ pub fn ConnectMuxBridge::fetch(
     req.url,
     req.headers,
     req.body,
-    self.max_body_bytes,
+    max_body_bytes,
     timeout_ms,
   ) {
     Err(e) => station_connects::HttpResponse::fail(e)
@@ -964,6 +965,13 @@ pub fn ConnectMuxBridge::fetch(
       redirected=resp.redirected,
     )
   }
+}
+
+pub fn ConnectMuxBridge::fetch(
+  self : ConnectMuxBridge,
+  req : station_connects::HttpRequest,
+) -> station_connects::HttpResponse {
+  self.fetch_with_max_bytes(req, self.max_body_bytes)
 }
 
 pub fn ConnectMuxBridge::ws_open(
@@ -1209,6 +1217,19 @@ pub fn ConnectMuxBridge::transport(
   }
 }
 
+pub fn ConnectMuxBridge::transport_for_download(
+  self : ConnectMuxBridge,
+  async_ws_writes : Bool = true,
+) -> station_connects::ConnectTransport {
+  let base = self.transport(async_ws_writes=async_ws_writes)
+  station_connects::ConnectTransport::{
+    ..base,
+    fetch: fn(req : station_connects::HttpRequest) -> station_connects::HttpResponse {
+      self.fetch_with_max_bytes(req, CONNECTS_MAX_ATTACHMENT_BYTES)
+    },
+  }
+}
+
 pub fn ConnectMuxBridge::load_outbound_file(
   self : ConnectMuxBridge,
   path : String,
@@ -1284,6 +1305,8 @@ pub struct ConnectsOsRuntime {
   mut feishu_threads_dir : Option[String]
   mut on_comma_read_file : Option[(String, station_connects::CommaReadFileReq) -> Result[base_codec::Json, String]]
   mut on_comma_connected : Option[(String) -> Unit]
+  comma_inflight_asks : Map[String, String]
+  comma_ask_results : Map[String, Result[base_codec::Json, String]]
   mut stopped : Bool
 }
 
@@ -1315,6 +1338,8 @@ pub fn ConnectsOsRuntime::new(
     feishu_threads_dir: None,
     on_comma_read_file: None,
     on_comma_connected: None,
+    comma_inflight_asks: Map::new(),
+    comma_ask_results: Map::new(),
     stopped: false,
   }
   bridge.hub.set_router(
@@ -1847,8 +1872,27 @@ pub fn ConnectsOsRuntime::start_connect(
   }
 }
 
+fn ConnectsOsRuntime::fail_comma_inflight_asks(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  reason : String,
+) -> Unit {
+  let ks = self.comma_inflight_asks.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    match self.comma_inflight_asks.get(k) {
+      Some(cid) => if cid == connect_id {
+        self.comma_inflight_asks.remove(k)
+        self.comma_ask_results.set(k, Err(reason))
+      }
+      None => ()
+    }
+  }
+}
+
 pub fn ConnectsOsRuntime::stop_connect(self : ConnectsOsRuntime, connect_id : String) -> Unit {
   self.running_connects.remove(connect_id)
+  self.fail_comma_inflight_asks(connect_id, "Comma connect stopped")
   self.feishu_catchup_retry_at.remove(connect_id)
   let _ = self.reset_group_stream_state(connect_id)
   self.group_utf8_decoders.remove(connect_id)
@@ -1877,6 +1921,7 @@ pub fn ConnectsOsRuntime::stop_connect(self : ConnectsOsRuntime, connect_id : St
         ConnectorEntry::Comma(c) => {
           let h = c.ws_handle
           c.ws_handle = None
+          let _ = c.close_asks()
           h
         }
         ConnectorEntry::Group(_) => None
@@ -2118,12 +2163,29 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
         }
         true
       }
+      station_connects::CommaStep::Response(req_id, res) => {
+        let k = connect_id + "\u{0000}" + req_id
+        if self.comma_inflight_asks.contains(k) {
+          self.comma_inflight_asks.remove(k)
+          self.comma_ask_results.set(k, Ok(res))
+        }
+        true
+      }
+      station_connects::CommaStep::ErrorResponse(req_id, err) => {
+        let k = connect_id + "\u{0000}" + req_id
+        if self.comma_inflight_asks.contains(k) {
+          self.comma_inflight_asks.remove(k)
+          self.comma_ask_results.set(k, Err(err))
+        }
+        true
+      }
       station_connects::CommaStep::Closed(reason_opt) => {
         let reason = match reason_opt {
           Some(r) => r
           None => "closed"
         }
         self.running_connects.remove(connect_id)
+        self.fail_comma_inflight_asks(connect_id, "Comma disconnected: " + reason)
         self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(reason))
         if !self.stopped {
           (self.callbacks.on_disconnect)(connect_id, reason)
@@ -2415,6 +2477,59 @@ pub fn ConnectsOsRuntime::feed_group_sse(
   }
 }
 
+fn ConnectsOsRuntime::comma_await_ask(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  req_id : String,
+  timeout_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  let key = connect_id + "\u{0000}" + req_id
+  match self.comma_ask_results.get(key) {
+    Some(done) => {
+      self.comma_ask_results.remove(key)
+      self.comma_inflight_asks.remove(key)
+      return done
+    }
+    None => ()
+  }
+  self.comma_inflight_asks.set(key, connect_id)
+  let eff_timeout = if timeout_ms > 0L { timeout_ms } else { station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS }
+  // timer: bounded Comma JSON-RPC ask deadline while pumping EdgeMuxHub WS frames (`task.posted_file`, responses)
+  let deadline = (self.bridge.now_fn)() + eff_timeout
+  while true {
+    match self.comma_ask_results.get(key) {
+      Some(done) => {
+        self.comma_ask_results.remove(key)
+        self.comma_inflight_asks.remove(key)
+        return done
+      }
+      None => ()
+    }
+    if self.stopped || !self.is_connect_running(connect_id) {
+      self.comma_inflight_asks.remove(key)
+      self.comma_ask_results.remove(key)
+      match self.connectors.get(connect_id) {
+        Some(ConnectorEntry::Comma(c)) => { let _ = c.settle_ask(req_id) }
+        _ => ()
+      }
+      return Err("Comma is not connected")
+    }
+    let rem = deadline - (self.bridge.now_fn)()
+    if rem <= 0L {
+      self.comma_inflight_asks.remove(key)
+      self.comma_ask_results.remove(key)
+      match self.connectors.get(connect_id) {
+        Some(ConnectorEntry::Comma(c)) => { let _ = c.settle_ask(req_id) }
+        _ => ()
+      }
+      return Err("Comma did not answer in time")
+    }
+    let slice = if rem > 200L { 200L } else { rem }
+    let _ = self.bridge.hub.pump_one(slice)
+  }
+  Err("Comma ask abandoned")
+}
+
 pub fn ConnectsOsRuntime::send_message(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -2423,6 +2538,7 @@ pub fn ConnectsOsRuntime::send_message(
   files : Array[station_connects::OutboundFile] = [],
   post_key : String = "",
   card : Option[base_codec::Json] = None,
+  await_comma_post : Bool = false,
 ) -> Result[String, String] {
   if self.stopped {
     return Err("connects runtime is stopped")
@@ -2434,12 +2550,97 @@ pub fn ConnectsOsRuntime::send_message(
   let tr = self.bridge.transport(async_ws_writes=true)
   match entry {
     ConnectorEntry::Slack(s) => s.post_message(tr, thread, markdown, files=files, card=card)
-    ConnectorEntry::Feishu(f) => f.post_thread_text(tr, thread, markdown, card=card)
+    ConnectorEntry::Feishu(f) => f.post_thread_text(tr, thread, markdown, card=card, files=files)
     ConnectorEntry::Comma(c) => {
       let pk = if post_key.length() > 0 { post_key } else { thread.channel + "/" + thread.thread_ts }
-      c.send_post(tr, thread, markdown, pk, files=files, card=card)
+      match c.send_post(tr, thread, markdown, pk, files=files, card=card) {
+        Err(e) => Err(e)
+        Ok(req_id) => {
+          if !await_comma_post {
+            Ok(req_id)
+          } else {
+            let wait_ms = if files.length() > 0 {
+              station_connects::COMMA_FILE_POST_TIMEOUT_MS
+            } else {
+              station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS
+            }
+            match self.comma_await_ask(connect_id, req_id, wait_ms) {
+              Err(e) => {
+                let _ = c.settle_ask(req_id)
+                Err(e)
+              }
+              Ok(res) => match station_connects::comma_parse_post_seq(res) {
+                Ok(seq) => Ok(station_connects::comma_seq_ts(seq))
+                Err(e) => Err(e)
+              }
+            }
+          }
+        }
+      }
     }
     ConnectorEntry::Group(g) => g.post_message(tr, thread, markdown, files=files)
+  }
+}
+
+pub fn ConnectsOsRuntime::download_file(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  file : station_connects::InboundFile,
+) -> Result[Bytes, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if file.size > CONNECTS_MAX_ATTACHMENT_BYTES.to_int64() {
+    return Err("over 50 MB")
+  }
+  let entry = match self.connectors.get(connect_id) {
+    Some(e) => e
+    None => return Err("unknown connect_id: " + connect_id)
+  }
+  let bytes_res = match entry {
+    ConnectorEntry::Comma(c) => {
+      let loc = match file.url {
+        Some(u) => match station_connects::comma_parse_file_url(u) {
+          Some(l) => l
+          None => return Err("no such file of the Task")
+        }
+        None => return Err("no such file of the Task")
+      }
+      if file.size < 0L {
+        return Err("invalid file size")
+      }
+      if file.size == 0L {
+        Ok(Bytes::new(0))
+      } else {
+        let tr = self.bridge.transport(async_ws_writes=true)
+        let parts : Array[Bytes] = []
+        let mut have = 0L
+        while have < file.size {
+          let req_id = match c.send_file_chunk_req(tr, loc, have) {
+            Ok(rid) => rid
+            Err(e) => return Err(e)
+          }
+          let res = match self.comma_await_ask(connect_id, req_id, station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS) {
+            Ok(v) => v
+            Err(e) => return Err(e)
+          }
+          let chunk = match station_connects::comma_parse_file_chunk_response(res, have, file.name, file.size) {
+            Ok(b) => b
+            Err(e) => return Err(e)
+          }
+          parts.push(chunk)
+          have = have + chunk.length().to_int64()
+        }
+        Ok(conn_concat_bytes(parts))
+      }
+    }
+    ConnectorEntry::Slack(s) => s.download_file(self.bridge.transport_for_download(), file)
+    ConnectorEntry::Feishu(f) => f.download_file(self.bridge.transport_for_download(), file)
+    ConnectorEntry::Group(g) => g.download_file(self.bridge.transport_for_download(), file)
+  }
+  match bytes_res {
+    Ok(b) => if b.length() > CONNECTS_MAX_ATTACHMENT_BYTES { Err("over 50 MB") } else { Ok(b) }
+    Err(e) => Err(e)
   }
 }
 
@@ -2576,7 +2777,15 @@ pub fn ConnectsOsRuntime::tick(self : ConnectsOsRuntime, now_ms : Int64) -> Arra
       }
       Some(ConnectorEntry::Comma(c)) => {
         c.dedupe.prune(now_ms)
-        let _ = c.poll_expired_asks(now_ms)
+        let expired = c.poll_expired_asks(now_ms)
+        for ei in 0..<expired.length() {
+          let (rid, emsg) = expired[ei]
+          let k = cid + "\u{0000}" + rid
+          if self.comma_inflight_asks.contains(k) {
+            self.comma_inflight_asks.remove(k)
+            self.comma_ask_results.set(k, Err(emsg))
+          }
+        }
         match c.machine.tick(now_ms) {
           station_connects::SocketAction::SendPing => {
             match c.ws_handle {
