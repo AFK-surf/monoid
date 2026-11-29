@@ -214,7 +214,8 @@ test "wave_a3 P0-G3: turn state validation (done/need/waiting), card validation,
   core.agents.delete_held_post("s1", hid)
   wa3_assert(core.agents.find_held_post("s1", hid).is_none(), "deleted held post is gone")
 
-  // B1b: `actor.unreadIn` tracks mid-turn steered messages and clears on turn end / new prompt
+  // B1b: `actor.unreadIn` tracks mid-turn steered messages, clears issued entries on `on_requesting()`
+  // (`mb-actor.ts` `#readAt` semantics), preserves pending-flush steers until issued, and holds on subsequent steers.
   let act = core.agents.hub.ensure_actor("s1", "claude")
   act.record_unread(42L, 7L, "1700000007.000100")
   act.record_unread(42L, 9L, "1700000009.000200")
@@ -224,6 +225,29 @@ test "wave_a3 P0-G3: turn state validation (done/need/waiting), card validation,
   wa3_assert(u_before_8.length() == 1 && u_before_8[0] == "1700000007.000100", "unread_in filters by thread and before_n")
   let u_all = act.unread_in(42L, 9223372036854775807L)
   wa3_assert(u_all.length() == 2, "unread_in returns both unread ts in thread 42")
+
+  // Pending (not-yet-flushed) steer survives an earlier `requesting`, while already-issued steers clear:
+  act.record_unread_pending(42L, 11L, "1700000011.000400")
+  act.on_requesting()
+  let u_after_req1 = act.unread_in(42L, 9223372036854775807L)
+  wa3_assert(
+    u_after_req1.length() == 1 && u_after_req1[0] == "1700000011.000400",
+    "on_requesting clears issued steers but preserves not-yet-flushed pending steers",
+  )
+  // Once flushed to runtime and next `requesting` fires, `unread_in` is empty -> chat_post allowed:
+  act.mark_pending_unread_issued()
+  act.on_requesting()
+  wa3_assert(
+    !act.has_unread() && act.unread_in(42L, 9223372036854775807L).length() == 0,
+    "steer -> requesting clears unread so chat_post is not held",
+  )
+  // A new steer AFTER requesting is still unread and holds chat_post again:
+  act.record_unread(42L, 12L, "1700000012.000500")
+  let u_after_steer2 = act.unread_in(42L, 9223372036854775807L)
+  wa3_assert(
+    u_after_steer2.length() == 1 && u_after_steer2[0] == "1700000012.000500",
+    "steer after requesting re-arms unread hold until next requesting",
+  )
   act.clear_unread()
   wa3_assert(!act.has_unread() && act.unread_in(42L, 9223372036854775807L).length() == 0, "clear_unread empties actor unread list")
 }

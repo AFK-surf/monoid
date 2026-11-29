@@ -11675,8 +11675,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           // Heavy inbound `sync.*` disk work is offloaded onto `read_pool`'s dedicated bulk worker thread.
           if is_whole_peer_task_method(method) {
             let submit_bulk = if read_workers_active {
-              Some(fn(op : String, args : String, deadline : Int64, cb : (station_pool::Done) -> Unit) -> Option[Int64] {
-                read_client.submit(op, args, true, deadline, cb)
+              Some(fn(op : String, args : String, bin : Option[Bytes], deadline : Int64, cb : (station_pool::Done) -> Unit) -> Option[Int64] {
+                read_client.submit(op, args, true, deadline, cb, bytes=bin)
               })
             } else {
               None
@@ -12778,6 +12778,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               } else {
                 None
               }
+              let ws_ov : Map[String, String] = Map::new()
+              let cm_ks = st.connect_meta.keys()
+              for ci in 0..<cm_ks.length() {
+                match st.connect_meta.get(cm_ks[ci]) {
+                  Some(m) => ws_ov.set(cm_ks[ci], m.ws)
+                  None => ()
+                }
+              }
               flush_deferred_mcp_starts(
                 ctx,
                 st.core,
@@ -12791,6 +12799,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 connects=Some(st.connects),
                 local_async=Some(st.local_async_mcp),
                 submit_interactive=submit_interactive,
+                connect_ws_override=ws_ov,
               )
             }
             DaemonExtraEvent::RoleDone(tok, d) => {
@@ -12948,6 +12957,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           } else {
             None
           }
+          let ws_ov2 : Map[String, String] = Map::new()
+          let cm_ks2 = st.connect_meta.keys()
+          for ci in 0..<cm_ks2.length() {
+            match st.connect_meta.get(cm_ks2[ci]) {
+              Some(m) => ws_ov2.set(cm_ks2[ci], m.ws)
+              None => ()
+            }
+          }
           flush_deferred_mcp_starts(
             ctx,
             st.core,
@@ -12961,9 +12978,11 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             connects=Some(st.connects),
             local_async=Some(st.local_async_mcp),
             submit_interactive=submit_interactive,
+            connect_ws_override=ws_ov2,
           )
           tick_active_dirsyncs(st.mcp_srv, st.mcp_cb, st.mcp_pending, st.core.agents.jobs.fs, st.active_dirsyncs, now)
           sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
+          st.local_async_mcp.prune_inactive(st.mcp_pending)
           dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
           dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, st.active_dirsyncs, now)
           let _ = st.browser.tick(now)

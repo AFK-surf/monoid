@@ -299,6 +299,9 @@ pub fn sort_strings_asc(arr : Array[String]) -> Unit {
   }
 }
 
+/// Maximum total raw bytes allowed queued/in-flight across bulk `sync.put` jobs (64 MiB).
+pub let SYNC_PUT_QUEUE_BYTES_MAX : Int64 = 67108864L
+
 pub struct RemoteManager {
   pub root : String
   pub fs : FsPort
@@ -318,6 +321,14 @@ pub struct RemoteManager {
   pub mut can_start : Option[(String, String, String) -> Bool]
   mut tombstone_seq : Int64
   mut sync_entries_cache : Array[SyncEntriesCacheItem]
+  /// In-flight bulk dirsync job counts per `(room_id, mname)` mirror compound key.
+  sync_inflight_mirror : Map[String, Int]
+  /// In-flight bulk dirsync job counts per `room_id`.
+  sync_inflight_room : Map[String, Int]
+  /// Monotonic sync generation per `(room_id, mname)` mirror compound key (bumped on begin & invalidate).
+  sync_mirror_gen : Map[String, Int64]
+  /// Total raw bytes currently queued/in-flight across bulk `sync.put` jobs.
+  mut sync_queued_bytes : Int64
 }
 
 pub fn RemoteManager::new(
@@ -352,6 +363,110 @@ pub fn RemoteManager::new(
     can_start: None,
     tombstone_seq: 0.to_int64(),
     sync_entries_cache: [],
+    sync_inflight_mirror: Map::new(),
+    sync_inflight_room: Map::new(),
+    sync_mirror_gen: Map::new(),
+    sync_queued_bytes: 0L,
+  }
+}
+
+/// Number of in-flight bulk dirsync worker jobs currently touching `(room_id, mname)`.
+pub fn RemoteManager::mirror_sync_inflight(self : RemoteManager, room_id : String, mname : String) -> Int {
+  match self.sync_inflight_mirror.get(mirror_compound_key(room_id, mname)) {
+    Some(n) => n
+    None => 0
+  }
+}
+
+/// Number of in-flight bulk dirsync worker jobs currently touching any mirror in `room_id`.
+pub fn RemoteManager::room_sync_inflight(self : RemoteManager, room_id : String) -> Int {
+  match self.sync_inflight_room.get(room_id) {
+    Some(n) => n
+    None => 0
+  }
+}
+
+/// Current monotonic sync generation for `(room_id, mname)`.
+pub fn RemoteManager::mirror_sync_gen(self : RemoteManager, room_id : String, mname : String) -> Int64 {
+  match self.sync_mirror_gen.get(mirror_compound_key(room_id, mname)) {
+    Some(g) => g
+    None => 0L
+  }
+}
+
+/// Total raw bytes currently queued/in-flight across bulk `sync.put` jobs.
+pub fn RemoteManager::sync_queued_bytes_total(self : RemoteManager) -> Int64 {
+  self.sync_queued_bytes
+}
+
+fn RemoteManager::bump_mirror_sync_gen(self : RemoteManager, room_id : String, mname : String) -> Int64 {
+  let mk = mirror_compound_key(room_id, mname)
+  let next = match self.sync_mirror_gen.get(mk) { Some(g) => g + 1L; None => 1L }
+  self.sync_mirror_gen.set(mk, next)
+  next
+}
+
+/// Reserve an in-flight bulk dirsync slot (and optional `sync.put` byte budget capped at 64 MiB).
+/// Returns the current mirror generation on success.
+pub fn RemoteManager::acquire_sync_inflight(
+  self : RemoteManager,
+  room_id : String,
+  mname : String,
+  bytes : Int64,
+) -> Result[Int64, String] {
+  let eff_bytes = if bytes > 0L { bytes } else { 0L }
+  if eff_bytes > 0L && self.sync_queued_bytes + eff_bytes > SYNC_PUT_QUEUE_BYTES_MAX {
+    return Err("busy: sync upload queue byte budget exceeded")
+  }
+  let mk = mirror_compound_key(room_id, mname)
+  let mc = match self.sync_inflight_mirror.get(mk) { Some(n) => n; None => 0 }
+  self.sync_inflight_mirror.set(mk, mc + 1)
+  let rc = match self.sync_inflight_room.get(room_id) { Some(n) => n; None => 0 }
+  self.sync_inflight_room.set(room_id, rc + 1)
+  self.sync_queued_bytes = self.sync_queued_bytes + eff_bytes
+  Ok(self.mirror_sync_gen(room_id, mname))
+}
+
+/// Release a previously acquired in-flight bulk dirsync slot and byte budget.
+pub fn RemoteManager::release_sync_inflight(
+  self : RemoteManager,
+  room_id : String,
+  mname : String,
+  bytes : Int64,
+) -> Unit {
+  let mk = mirror_compound_key(room_id, mname)
+  match self.sync_inflight_mirror.get(mk) {
+    Some(n) if n > 1 => self.sync_inflight_mirror.set(mk, n - 1)
+    _ => self.sync_inflight_mirror.remove(mk)
+  }
+  match self.sync_inflight_room.get(room_id) {
+    Some(n) if n > 1 => self.sync_inflight_room.set(room_id, n - 1)
+    _ => self.sync_inflight_room.remove(room_id)
+  }
+  let eff_bytes = if bytes > 0L { bytes } else { 0L }
+  if eff_bytes > 0L {
+    self.sync_queued_bytes = if self.sync_queued_bytes > eff_bytes { self.sync_queued_bytes - eff_bytes } else { 0L }
+  }
+}
+
+/// Verify that `(room_id, mname)` is still owned by `task_id` at generation `gen`.
+pub fn RemoteManager::sync_gen_matches(
+  self : RemoteManager,
+  room_id : String,
+  mname : String,
+  task_id : String,
+  gen : Int64,
+) -> Bool {
+  if self.mirror_sync_gen(room_id, mname) != gen {
+    return false
+  }
+  let mk = mirror_compound_key(room_id, mname)
+  match self.mirrors_map.get(mk) {
+    Some(m) => match m.active_task {
+      Some(at) => at == task_id
+      None => false
+    }
+    None => false
   }
 }
 
@@ -1184,6 +1299,7 @@ pub fn RemoteManager::invalidate_mirror_sync(
   room_id : String,
   mname : String,
 ) -> Unit {
+  let _ = self.bump_mirror_sync_gen(room_id, mname)
   let mk = mirror_compound_key(room_id, mname)
   match self.mirrors_map.get(mk) {
     Some(m) => {
@@ -1347,6 +1463,9 @@ pub fn RemoteManager::begin_mirror_sync(
     None => return Err("this task has no directory to sync")
   }
   let mk = mirror_compound_key(task.room_id, mname)
+  if self.mirror_sync_inflight(task.room_id, mname) > 0 {
+    return Err("mirror " + mname + " has an in-flight sync operation; retry shortly")
+  }
   let m = match self.mirrors_map.get(mk) {
     Some(rec) => rec
     None => return Err("mirror missing: " + mname)
@@ -1386,6 +1505,7 @@ pub fn RemoteManager::begin_mirror_sync(
   m.state = MirrorState::Syncing
   m.active_task = Some(task.task_id)
   m.last_used_at = now_ms
+  let _ = self.bump_mirror_sync_gen(task.room_id, mname)
   match task.state {
     RemoteTaskState::Prepared => {
       task.state = RemoteTaskState::Syncing
@@ -2043,6 +2163,9 @@ fn RemoteManager::clean_mirror(
   mirror_name : String,
 ) -> Result[Bool, String] {
   let mk = mirror_compound_key(room_id, mirror_name)
+  if self.mirror_sync_inflight(room_id, mirror_name) > 0 {
+    return Err("cannot clean mirror while sync worker is running")
+  }
   let m = match self.mirrors_map.get(mk) {
     Some(rec) => rec
     None => return Err("unknown mirror: " + mirror_name)
@@ -4493,8 +4616,11 @@ pub fn RemoteManager::close_session_room(
   source_session : String,
   now_ms : Int64,
 ) -> Bool {
-  let _ = self.cancel_session_tasks(workspace, source_station, source_session, now_ms)
   let rid = remote_room_id_v2(workspace, source_station, source_session)
+  if self.room_sync_inflight(rid) > 0 {
+    return false
+  }
+  let _ = self.cancel_session_tasks(workspace, source_station, source_session, now_ms)
   let room_dir = nodepath::join(self.fs.sep, [self.root, "sessions", rid])
   self.evict_sync_entries_cache_prefix(room_dir)
   match self.tombstone_dir(room_dir, now_ms) {

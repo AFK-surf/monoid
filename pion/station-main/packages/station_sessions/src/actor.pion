@@ -327,8 +327,10 @@ pub struct SessionActor {
   pub mut last_live_event_at : Option[Int64]
   /// Messages steered into the turn while waiting under `steer_silent_due_at` (`36bef9f96a`).
   pub steered_during_silence : Array[String]
-  /// Messages given/steered into the active turn but not yet read by the model: `(thread_id, n, ts)`.
+  /// Messages given/steered into the active turn (already issued to runtime) but not yet read by the model: `(thread_id, n, ts)`.
   pub unread : Array[(Int64, Int64, String)]
+  /// Messages steered into the active turn but still queued pending flush to the runtime (not cleared by earlier `requesting`).
+  pub unread_pending : Array[(Int64, Int64, String)]
   /// Last hung turn end result recorded by `check_steer_silent` (`36bef9f96a`).
   pub mut last_hung_end : Option[SteerHungResult]
   pub mut compacting : Bool
@@ -367,6 +369,7 @@ pub fn SessionActor::new(key : String, runtime : String) -> SessionActor {
     last_live_event_at: None,
     steered_during_silence: [],
     unread: [],
+    unread_pending: [],
     last_hung_end: None,
     compacting: false,
     pending_compaction: None,
@@ -421,7 +424,7 @@ pub fn SessionActor::next_generation(self : SessionActor) -> Int {
   self.generation
 }
 
-/// Record a message steered into the active turn that the model has not yet read (`actor.unreadIn`).
+/// Record a message steered into the active turn (already issued to the runtime) that the model has not yet read (`actor.unreadIn`).
 pub fn SessionActor::record_unread(self : SessionActor, thread_id : Int64, n : Int64, ts : String) -> Unit {
   if ts.length() == 0 {
     return
@@ -435,9 +438,42 @@ pub fn SessionActor::record_unread(self : SessionActor, thread_id : Int64, n : I
   self.unread.push((thread_id, n, ts))
 }
 
+/// Record a message steered into the active turn that is queued pending flush to the runtime
+/// (NOT cleared by an earlier `requesting` phase until it is actually issued via `mark_pending_unread_issued`).
+pub fn SessionActor::record_unread_pending(self : SessionActor, thread_id : Int64, n : Int64, ts : String) -> Unit {
+  if ts.length() == 0 {
+    return
+  }
+  for i in 0..<self.unread_pending.length() {
+    let (t, en, ets) = self.unread_pending[i]
+    if t == thread_id && en == n && ets == ts {
+      return
+    }
+  }
+  self.unread_pending.push((thread_id, n, ts))
+}
+
+/// Promote queued pending unread steers to issued once written to the runtime.
+pub fn SessionActor::mark_pending_unread_issued(self : SessionActor) -> Unit {
+  for i in 0..<self.unread_pending.length() {
+    let (t, en, ets) = self.unread_pending[i]
+    self.record_unread(t, en, ets)
+  }
+  self.unread_pending.clear()
+}
+
+/// Clear issued in-turn unread messages when the runtime enters `phase: "requesting"`
+/// (1:1 with `mb-actor.ts:940,961` `#readAt` semantics: only clears messages already issued
+/// to the runtime before `requesting`, preserving any pending steers not yet flushed and
+/// any subsequent steers recorded after `requesting`).
+pub fn SessionActor::on_requesting(self : SessionActor) -> Unit {
+  self.unread.clear()
+}
+
 /// Clear all in-turn unread messages (when the turn completes or a new prompt consumes them).
 pub fn SessionActor::clear_unread(self : SessionActor) -> Unit {
   self.unread.clear()
+  self.unread_pending.clear()
 }
 
 /// Return the `ts` values of messages steered into the running turn in `thread_id` with `n < before_n`
@@ -450,12 +486,27 @@ pub fn SessionActor::unread_in(self : SessionActor, thread_id : Int64, before_n 
       out.push(ets)
     }
   }
+  for i in 0..<self.unread_pending.length() {
+    let (t, en, ets) = self.unread_pending[i]
+    if t == thread_id && en < before_n {
+      let mut dup = false
+      for j in 0..<out.length() {
+        if out[j] == ets {
+          dup = true
+          break
+        }
+      }
+      if !dup {
+        out.push(ets)
+      }
+    }
+  }
   out
 }
 
 /// Whether a message was steered into the running turn and not read yet (`mb-actor.ts::hasUnread`).
 pub fn SessionActor::has_unread(self : SessionActor) -> Bool {
-  self.unread.length() > 0
+  self.unread.length() > 0 || self.unread_pending.length() > 0
 }
 
 /// Enqueues a work item with exact delivery metadata on the serial actor queue.
@@ -557,6 +608,7 @@ fn SessionActor::start_prompt_now(
   self.last_live_event_at = None
   self.steered_during_silence.clear()
   self.unread.clear()
+  self.unread_pending.clear()
   self.running_history.push(true)
   self.started_prompts.push(text)
   self.started_prompts_internal.push(is_internal)
@@ -823,6 +875,7 @@ pub fn SessionActor::on_turn_ended(
       self.open_tools = []
       self.steered_during_silence.clear()
       self.unread.clear()
+      self.unread_pending.clear()
       if self.has_process {
         self.idle_since_ms = Some(now_ms)
       }

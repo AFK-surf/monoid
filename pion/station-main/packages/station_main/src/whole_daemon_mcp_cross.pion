@@ -2033,13 +2033,40 @@ pub fn LocalAsyncMcpState::start_fetch(
     ("headers", local_mcp_encode_headers(req.headers)),
     ("timeoutMs", base_codec::json_int64(req.timeout_ms)),
   ])
-  let _ = ctx.mux_role.call_async_raw(
+  let call_id = ctx.mux_role.call_async_raw(
     builders_core::MuxToken::Tagged(0, MCP_LOCAL_TOK_FETCH, fid),
     "fetch",
     base_codec::json_stringify(fetch_args),
     req.body,
   )
+  if call_id <= 0L {
+    self.fetches.remove(fid)
+    on_done(host_shim::ShellDone::{
+      id: 0L,
+      error: "async fetch dispatch failed",
+      json: "",
+      bytes: None,
+    })
+    return 0L
+  }
   fid
+}
+
+/// Remove any in-flight fetch entries whose parent `mcp_pending` request is no longer active.
+pub fn LocalAsyncMcpState::prune_inactive(
+  self : LocalAsyncMcpState,
+  mcp_pending : station_whole::McpPendingTable,
+) -> Unit {
+  let ks = self.fetches.keys()
+  for i in 0..<ks.length() {
+    let fid = ks[i]
+    match self.fetches.get(fid) {
+      Some(entry) => if !mcp_pending.is_active(entry.conn_id, entry.req_gen) {
+        self.fetches.remove(fid)
+      }
+      None => ()
+    }
+  }
 }
 
 pub fn LocalAsyncMcpState::handle_role_done(
@@ -2069,6 +2096,81 @@ fn local_mcp_truncate_reply(s : String, suffix : String) -> String {
   }
 }
 
+fn attach_chat_link_to_hit(
+  hit : base_codec::Json,
+  caller_ws : String,
+  chat_link_fn : Option[(String, String) -> String],
+) -> base_codec::Json {
+  match chat_link_fn {
+    None => hit
+    Some(lf) => match hit {
+      base_codec::Json::Obj(entries) => {
+        let mut kind = ""
+        let mut chat_key = ""
+        let mut has_link = false
+        for i in 0..<entries.length() {
+          let (k, v) = entries[i]
+          if k == "kind" {
+            match v { base_codec::Json::Str(s) => kind = s, _ => () }
+          } else if k == "chat" {
+            match v { base_codec::Json::Str(s) => chat_key = s, _ => () }
+          } else if k == "link" {
+            has_link = true
+          }
+        }
+        if has_link || chat_key.length() == 0 || (kind != "chat" && kind != "message") {
+          hit
+        } else {
+          let lnk = lf(caller_ws, chat_key)
+          if lnk.length() == 0 {
+            hit
+          } else {
+            let out : Array[(String, base_codec::Json)] = []
+            for i in 0..<entries.length() { out.push(entries[i]) }
+            out.push(("link", base_codec::json_str(lnk)))
+            base_codec::json_obj(out)
+          }
+        }
+      }
+      _ => hit
+    }
+  }
+}
+
+fn attach_chat_links_to_group(
+  group : base_codec::Json,
+  caller_ws : String,
+  chat_link_fn : Option[(String, String) -> String],
+) -> base_codec::Json {
+  match chat_link_fn {
+    None => group
+    Some(_) => match group {
+      base_codec::Json::Obj(entries) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for i in 0..<entries.length() {
+          let (k, v) = entries[i]
+          if k == "hits" {
+            match v {
+              base_codec::Json::Arr(hs) => {
+                let mapped : Array[base_codec::Json] = []
+                for j in 0..<hs.length() {
+                  mapped.push(attach_chat_link_to_hit(hs[j], caller_ws, chat_link_fn))
+                }
+                out.push((k, base_codec::json_arr(mapped)))
+              }
+              _ => out.push((k, v))
+            }
+          } else {
+            out.push((k, v))
+          }
+        }
+        base_codec::json_obj(out)
+      }
+      _ => group
+    }
+  }
+}
+
 /// Dispatch local offloaded MCP intents (`local_session_history`, `local_search` via `station_pool`
 /// interactive worker; `local_slack_api`, `local_feishu_api` via non-blocking `ctx.mux_role` `"fetch"`).
 pub fn dispatch_local_async_mcp(
@@ -2083,6 +2185,7 @@ pub fn dispatch_local_async_mcp(
   intent : station_whole::DeferredMcpIntent,
   now_mono : Int64,
   submit_interactive : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]],
+  connect_ws_override~ : Map[String, String] = Map::new(),
 ) -> Bool {
   // 1) `local_session_history` -> `station_pool` interactive worker (`op = "timeline"`)
   if intent.tool == "local_session_history" {
@@ -2131,10 +2234,14 @@ pub fn dispatch_local_async_mcp(
     return true
   }
 
-  // 2) `local_search` -> `station_pool` interactive worker (`op = "mcp_sql_search"`)
+  // 2) `local_search` -> `station_pool` interactive worker (`op = "mcp_sql_search"`),
+  //    then attach `chat_link_fn` links and (when `intent.action == "all"`) fan out to remote peers.
   if intent.tool == "local_search" {
     let req_gen = mcp_pending.register(intent.conn_id, intent.rpc_id, intent.session, intent.caller_ws, "search", now_mono, timeout_ms=25000L)
     let ask_text = base_codec::json_stringify(intent.args)
+    let query = csm_str(intent.args, "query")
+    let kinds_j = match base_codec::json_get(intent.args, "kinds") { Some(k) => k, None => base_codec::json_arr([]) }
+    let limit = match dm_json_int(intent.args, "limit") { Some(n) => n, None => 5 }
     let non_sql_groups : Array[base_codec::Json] = match base_codec::json_get(intent.args, "non_sql_groups") {
       Some(base_codec::Json::Arr(xs)) => xs
       _ => []
@@ -2155,13 +2262,17 @@ pub fn dispatch_local_async_mcp(
             base_codec::JsonParseResult::Ok(rj) => {
               match base_codec::json_get(rj, "groups") {
                 Some(base_codec::Json::Arr(gs)) => {
-                  for i in 0..<gs.length() { merged_groups.push(gs[i]) }
+                  for i in 0..<gs.length() {
+                    merged_groups.push(attach_chat_links_to_group(gs[i], intent.caller_ws, core.agents.chat_link_fn))
+                  }
                 }
                 _ => ()
               }
               match base_codec::json_get(rj, "hits") {
                 Some(base_codec::Json::Arr(hs)) => {
-                  for i in 0..<hs.length() { merged_hits.push(hs[i]) }
+                  for i in 0..<hs.length() {
+                    merged_hits.push(attach_chat_link_to_hit(hs[i], intent.caller_ws, core.agents.chat_link_fn))
+                  }
                 }
                 _ => ()
               }
@@ -2171,6 +2282,60 @@ pub fn dispatch_local_async_mcp(
         }
         for i in 0..<non_sql_groups.length() { merged_groups.push(non_sql_groups[i]) }
         for i in 0..<non_sql_hits.length() { merged_hits.push(non_sql_hits[i]) }
+        // When `station` was omitted (`intent.action == "all"`), fan out to verified remote peers
+        // so async SQL search never drops cross-station results!
+        if intent.action == "all" {
+          let peers = station_whole::cs_list_remote_peers(core.agents, intent.caller_ws, allow_rig=true)
+          let verified_peers : Array[(String, String)] = []
+          for pi in 0..<peers.length() {
+            match verify_peer_in_full_memberships(ctx, intent.caller_ws, peers[pi].id, allow_rig=true) {
+              Ok(pname) => verified_peers.push((peers[pi].id, pname))
+              Err(_) => ()
+            }
+          }
+          if verified_peers.length() > 0 {
+            let self_name = if core.agents.this_station_name.length() > 0 { core.agents.this_station_name } else { "this station" }
+            let self_id = if core.agents.this_station_id.length() > 0 { core.agents.this_station_id } else { self_name }
+            let local_section = station_whole::cs_format_search_station_section(self_name + " (this station)", merged_groups, self_id)
+            let collector = CrossFanoutCollector::new(1 + verified_peers.length(), verified_peers.length())
+            collector.set_fixed(0, local_section)
+            for vi in 0..<verified_peers.length() {
+              let (pid, pname) = verified_peers[vi]
+              let slot_idx = vi + 1
+              let rpc_req = build_cross_search_rpc(intent.caller_ws, intent.session, query, kinds_j, limit)
+              let aid = ctx.ask_peer_rpc_cancellable(
+                pid,
+                intent.caller_ws,
+                rpc_req,
+                fn(res : Result[base_codec::Json, String]) -> Unit {
+                  if !mcp_pending.is_active(intent.conn_id, req_gen) {
+                    return
+                  }
+                  let sec = match res {
+                    Err(e) => "## " + pname + "\nNot searched: " + e
+                    Ok(ans) => {
+                      let groups = match base_codec::json_get(ans, "groups") {
+                        Some(base_codec::Json::Arr(xs)) => xs
+                        _ => []
+                      }
+                      station_whole::cs_format_search_station_section(pname, groups, pid)
+                    }
+                  }
+                  match collector.finish_slot(slot_idx, sec) {
+                    Some(parts) => {
+                      let body = "Search for \"" + query + "\":\n\n" + parts.join("\n\n")
+                      complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
+                    }
+                    None => ()
+                  }
+                },
+                timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+              )
+              mcp_pending.add_ask_id(intent.conn_id, req_gen, aid)
+            }
+            return
+          }
+        }
         let body = base_codec::json_stringify(base_codec::json_obj([
           ("groups", base_codec::json_arr(merged_groups)),
           ("hits", base_codec::json_arr(merged_hits)),
@@ -2246,7 +2411,7 @@ pub fn dispatch_local_async_mcp(
     return true
   }
 
-  // 4) `local_feishu_api` -> non-blocking `ctx.mux_role` `"fetch"` (with async tenant token refresh if expired)
+  // 4) `local_feishu_api` -> non-blocking `ctx.mux_role` `"fetch"` (with 1-shot async tenant token refresh on expiry)
   if intent.tool == "local_feishu_api" {
     let req_gen = mcp_pending.register(intent.conn_id, intent.rpc_id, intent.session, intent.caller_ws, "feishu_api", now_mono, timeout_ms=30000L)
     let verb = csm_str(intent.args, "verb")
@@ -2257,11 +2422,10 @@ pub fn dispatch_local_async_mcp(
       Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
       _ => None
     }
-    let home_ws = match ctx.cloud.home() { Some(h) => h, None => core.config.home_workspace }
     let (allowed_ids, _, _) = station_whole::collect_ws_connect_meta_from_config(
       live_config_raw(core, ctx.cfg_raw),
-      Map::new(),
-      home_ws,
+      connect_ws_override,
+      core.config.home_workspace,
       intent.caller_ws,
       "feishu",
     )
@@ -2280,7 +2444,7 @@ pub fn dispatch_local_async_mcp(
         return true
       }
     }
-    let send_api = fn(tok : String) -> Unit {
+    let send_api_final = fn(tok : String) -> Unit {
       let api_req = station_connects::HttpRequest::new(
         eff_verb,
         url,
@@ -2320,33 +2484,79 @@ pub fn dispatch_local_async_mcp(
         complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
       })
     }
+    let refresh_and_send = fn() -> Unit {
+      let _ = local_async.start_fetch(ctx, intent.conn_id, req_gen, refresh_req, fn(td : host_shim::ShellDone) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        let resp = local_mcp_shell_done_to_http_resp(td)
+        match resp.error {
+          Some(e) => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("feishu tenant_access_token: " + e))
+          None => match base_codec::json_parse(resp.body.to_string()) {
+            base_codec::JsonParseResult::Ok(tj) => {
+              let code = match base_codec::json_get(tj, "code") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
+              let tok = match base_codec::json_get(tj, "tenant_access_token") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+              let exp = match base_codec::json_get(tj, "expire") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 7200L }
+              if code != 0 || tok.length() == 0 {
+                complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("feishu tenant_access_token failed (code=" + code.to_string() + ")"))
+              } else {
+                connects.store_feishu_token(cid, tok, exp, host_shim::wall_ms())
+                send_api_final(tok)
+              }
+            }
+            _ => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("feishu tenant_access_token: invalid JSON"))
+          }
+        }
+      })
+    }
     match tok_opt {
-      Some(tok) => send_api(tok)
-      None => {
-        let _ = local_async.start_fetch(ctx, intent.conn_id, req_gen, refresh_req, fn(td : host_shim::ShellDone) -> Unit {
+      Some(tok) => {
+        let api_req = station_connects::HttpRequest::new(
+          eff_verb,
+          url,
+          [
+            ("authorization", "Bearer " + tok),
+            ("content-type", "application/json; charset=utf-8"),
+          ],
+          body_opt,
+          30000L,
+        )
+        let _ = local_async.start_fetch(ctx, intent.conn_id, req_gen, api_req, fn(d : host_shim::ShellDone) -> Unit {
           if !mcp_pending.is_active(intent.conn_id, req_gen) {
             return
           }
-          let resp = local_mcp_shell_done_to_http_resp(td)
-          match resp.error {
-            Some(e) => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("feishu tenant_access_token: " + e))
-            None => match base_codec::json_parse(resp.body.to_string()) {
-              base_codec::JsonParseResult::Ok(tj) => {
-                let code = match base_codec::json_get(tj, "code") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
-                let tok = match base_codec::json_get(tj, "tenant_access_token") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                let exp = match base_codec::json_get(tj, "expire") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => 7200L }
-                if code != 0 || tok.length() == 0 {
-                  complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("feishu tenant_access_token failed (code=" + code.to_string() + ")"))
-                } else {
-                  connects.store_feishu_token(cid, tok, exp, host_shim::wall_ms())
-                  send_api(tok)
+          let resp = local_mcp_shell_done_to_http_resp(d)
+          let reply = match resp.error {
+            Some(e) => station_tools::error_reply("feishu " + eff_verb + " " + clean_path + ": " + e)
+            None => {
+              let body_s = resp.body.to_string()
+              match base_codec::json_parse(body_s) {
+                base_codec::JsonParseResult::Ok(j) => {
+                  let code = match base_codec::json_get(j, "code") {
+                    Some(base_codec::Json::Num(n, _)) => n.to_int()
+                    _ => 0
+                  }
+                  // Match `feishu.pion::call_api_parsed` token-expired retry (`99991663` / `99991661`).
+                  if code == 99991663 || code == 99991661 {
+                    connects.store_feishu_token(cid, "", 0L, 0L)
+                    refresh_and_send()
+                    return
+                  }
+                  if code != 0 {
+                    let emsg = match base_codec::json_get(j, "msg") { Some(base_codec::Json::Str(m)) => m, _ => "feishu api error" }
+                    station_tools::error_reply("feishu " + eff_verb + " " + clean_path + ": " + emsg + " (code=" + code.to_string() + ")")
+                  } else {
+                    station_tools::text_reply(local_mcp_truncate_reply(base_codec::json_stringify(j), "… (cut at 60000 characters; ask for less, e.g. a smaller page_size)"))
+                  }
                 }
+                _ => station_tools::error_reply("feishu " + eff_verb + " " + clean_path + ": invalid JSON response (HTTP " + resp.status.to_string() + ")")
               }
-              _ => complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply("feishu tenant_access_token: invalid JSON"))
             }
           }
+          complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
         })
       }
+      None => refresh_and_send()
     }
     return true
   }

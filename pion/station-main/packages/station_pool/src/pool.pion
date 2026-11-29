@@ -22,15 +22,26 @@ pub let POOL_EVENT_BASE : Int64 = 85899345920L
 pub let POOL_EVENT_END : Int64 = 90194313216L
 pub let JOB_ID_MASK : Int64 = 4294967295L
 
-/// What a worker is asked: `op` and `args` as the consumer's worker reads them.
+/// What a worker is asked: `op`, `args`, and optional raw binary payload (`bytes`) as the consumer's worker reads them.
 pub val struct Job {
   pub id : Int64
   pub op : String
   pub args : String
+  /// Optional raw binary payload (e.g. `sync.put` chunk) stored in immutable `Send` byte-exact `String`
+  /// to pass across worker threads without base64/JSON double-copying on the main loop.
+  pub raw_bytes : Option[String]
   /// `host_shim::now_ms()` past which the job is answered `timed out` without running (0: none).
   pub deadline_ms : Int64
   /// Set to 1 by the main loop to ask the job to stop: checked before it runs, and by long loops while it runs.
   pub cancel : AtomicInt
+}
+
+/// Read the optional binary payload attached to this job as raw `Bytes`.
+pub fn Job::get_bytes(self : Job) -> Option[Bytes] {
+  match self.raw_bytes {
+    Some(s) => Some(s.to_bytes())
+    None => None
+  }
 }
 
 /// A job's answer.

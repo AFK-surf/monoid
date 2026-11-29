@@ -1068,9 +1068,48 @@ test "B1b: memory_sync offline peer backoff 30s->60s->120s->300s->600s, log supp
   a.mgr.tick_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
   ms_assert(net.total_rpcs == rpcs_after_1 + 1, "must wait 60s before third attempt")
 
-  // Peer comes online -> immediately clears backoff and suppressed log state!
+  // Peer comes online -> immediately clears offline backoff, marks ws dirty, and syncs on tick!
   fail_rpc = false
   a.mgr.on_peer_online("ws-1", id_off)
-  a.mgr.look_all_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
-  ms_assert(net.total_rpcs > rpcs_after_1 + 1, "on_peer_online must allow immediate sync without waiting 60s")
+  a.mgr.tick_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
+  ms_assert(net.total_rpcs > rpcs_after_1 + 1, "on_peer_online must allow immediate sync on next tick without waiting 60s")
+}
+
+test "wave_b1b R2: memory_sync distinguishes offline vs online errors and on_peer_online preserves non-offline backoff" {
+  ms_assert(memory_is_offline_error("dial tcp timeout"), "dial timeout is offline")
+  ms_assert(memory_is_offline_error("peer offline"), "peer offline is offline")
+  ms_assert(memory_is_offline_error("connection reset by peer"), "reset is offline")
+  ms_assert(!memory_is_offline_error("invalid record checksum"), "checksum error is not offline")
+  ms_assert(!memory_is_offline_error("apply failed: dirty skip"), "dirty skip is not offline")
+
+  let net = SimNet::new()
+  let id_b = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let a = net.add_node("host-a", "ws-1", [(id_b, "node-b")])
+  let a_ops = a.fs.as_ops()
+  let transport = MemoryRpcTransport::{
+    ask: fn(_peer : String, _ws : String, _req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int64 {
+      net.total_rpcs = net.total_rpcs + 1
+      on_done(Err("invalid record payload"))
+      net.total_rpcs.to_int64()
+    },
+    cancel: fn(_aid : Int64) -> Unit { () },
+    log: fn(_m : String) -> Unit { () },
+    now_ms: fn() -> Int64 { net.clock.now_ms },
+    wall_ms: fn() -> Int64 { net.clock.wall_ms },
+  }
+  a.mgr.start_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
+  let rpcs_after_1 = net.total_rpcs
+  // Non-offline error uses 5s (`MEMORY_RETRY_MS`) rather than 30s offline backoff:
+  // Calling `on_peer_online` must NOT clear a non-offline retry!
+  a.mgr.on_peer_online("ws-1", id_b)
+  net.clock.now_ms = net.clock.now_ms + 2000L
+  net.clock.wall_ms = net.clock.wall_ms + 2000L
+  a.mgr.tick_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
+  ms_assert(net.total_rpcs == rpcs_after_1, "on_peer_online must preserve non-offline retry backoff (2s < 5s)")
+
+  // At 5s, non-offline error retries (not 30s!):
+  net.clock.now_ms = net.clock.now_ms + 3000L
+  net.clock.wall_ms = net.clock.wall_ms + 3000L
+  a.mgr.tick_with(a.cfg, a_ops, a.cloud, transport, fn() -> Unit { () }, net.clock.now_ms, net.clock.wall_ms)
+  ms_assert(net.total_rpcs == rpcs_after_1 + 1, "non-offline error must retry at 5s (not 30s)")
 }

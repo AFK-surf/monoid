@@ -35,6 +35,7 @@ pub fn Client::submit(
   bulk : Bool,
   deadline_ms : Int64,
   on_done : (Done) -> Unit,
+  bytes~ : Option[Bytes] = None,
 ) -> Option[Int64] {
   self.next = (self.next + 1L) & JOB_ID_MASK
   while self.pending.contains(self.next) {
@@ -42,7 +43,11 @@ pub fn Client::submit(
   }
   let id = self.next
   let cancel = AtomicInt::new(0)
-  let job = Job::{ id: id, op: op, args: args, deadline_ms: deadline_ms, cancel: cancel }
+  let raw_bytes = match bytes {
+    Some(b) => Some(b.to_string())
+    None => None
+  }
+  let job = Job::{ id: id, op: op, args: args, raw_bytes: raw_bytes, deadline_ms: deadline_ms, cancel: cancel }
   match self.inline {
     Some(run) => {
       on_done(run(job))

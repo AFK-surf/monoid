@@ -4978,8 +4978,8 @@ test "B1b: inbound dirsync sync.begin/put/commit/changes offload via station_poo
     pool_jobs_run = pool_jobs_run + 1
     run_dirsync_pool_job(core.remote.fs, hooks, job)
   })
-  let submit_bulk = fn(op : String, args : String, deadline : Int64, cb : (station_pool::Done) -> Unit) -> Option[Int64] {
-    inline_client.submit(op, args, true, deadline, cb)
+  let submit_bulk = fn(op : String, args : String, bin : Option[Bytes], deadline : Int64, cb : (station_pool::Done) -> Unit) -> Option[Int64] {
+    inline_client.submit(op, args, true, deadline, cb, bytes=bin)
   }
   let run_offloaded = fn(req : base_codec::Json, bin : Option[Bytes], now : Int64) -> Result[PeerDispatchReply, String] {
     let mut got : Option[Result[PeerDispatchReply, String]] = None
@@ -5083,5 +5083,306 @@ test "B1b: inbound dirsync sync.begin/put/commit/changes offload via station_poo
   let mdir = core.remote.task_base_dir(rec)
   if match (core.remote.fs.read_file)(mdir + "/hello.txt") { Some(s) => s; None => "" } != "hello-offloaded-dirsync" {
     panic("offloaded sync.commit did not write hello.txt to mirror")
+  }
+}
+
+test "wave_b1b R2: steppable dirsync inflight guards, gen ownership, clean/close race, admission, and 64MiB byte cap" {
+  let now = [960000L]
+  let fs = w17f1_d_mem_fs_with_dirs(fn() -> Int64 { now[0] })
+  let core = w17f1_daemon_test_core(now, fs, w17f1_d_fake_proc_backend())
+  let hooks = default_rig_dispatch_hooks()
+  // Prepare two tasks sharing the same mirror "repo-r2"
+  for k in ["k-r2-a", "k-r2-b"] {
+    match dispatch_whole_peer_task_rpc(
+      core,
+      "ws-main",
+      "peer-1",
+      base_codec::json_obj([
+        ("method", base_codec::json_str("task.prepare")),
+        ("session", base_codec::json_str("s-r2")),
+        ("key", base_codec::json_str(k)),
+        ("spec", base_codec::json_obj([
+          ("name", base_codec::json_str("r2 sync")),
+          ("command", base_codec::json_str("echo ok")),
+          ("dir", base_codec::json_str("/repo")),
+          ("mirror", base_codec::json_str("repo-r2")),
+        ])),
+      ]),
+      None,
+      true,
+      hooks,
+      960001L,
+    ) {
+      Ok(_) => ()
+      Err(e) => panic("task.prepare " + k + " failed: " + e)
+    }
+  }
+
+  // Steppable manual queue (NOT Client::inline) so callbacks fire ONLY when stepped!
+  let pending_jobs : Array[(station_pool::Job, (station_pool::Done) -> Unit)] = []
+  let mut next_jid = 1L
+  let submit_steppable = fn(
+    op : String,
+    args : String,
+    bin : Option[Bytes],
+    deadline : Int64,
+    cb : (station_pool::Done) -> Unit,
+  ) -> Option[Int64] {
+    let jid = next_jid
+    next_jid = next_jid + 1L
+    let raw_bytes = match bin { Some(b) => Some(b.to_string()); None => None }
+    let job = station_pool::Job::{
+      id: jid,
+      op: op,
+      args: args,
+      raw_bytes: raw_bytes,
+      deadline_ms: deadline,
+      cancel: AtomicInt::new(0),
+    }
+    pending_jobs.push((job, cb))
+    Some(jid)
+  }
+  let step_front = fn() -> Bool {
+    if pending_jobs.length() == 0 {
+      return false
+    }
+    let (job, cb) = pending_jobs[0]
+    let rest : Array[(station_pool::Job, (station_pool::Done) -> Unit)] = []
+    for i in 1..<pending_jobs.length() { rest.push(pending_jobs[i]) }
+    pending_jobs.clear()
+    for i in 0..<rest.length() { pending_jobs.push(rest[i]) }
+    cb(run_dirsync_pool_job(core.remote.fs, hooks, job))
+    true
+  }
+
+  // (P1 #4) Disallowed peer must be rejected BEFORE dispatching offloaded sync.begin!
+  let mut denied_res : Option[Result[PeerDispatchReply, String]] = None
+  let _ = try_offload_whole_peer_sync_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r2")),
+      ("key", base_codec::json_str("k-r2-a")),
+    ]),
+    None,
+    960002L,
+    960002L,
+    submit_steppable,
+    fn(r) { denied_res = Some(r) },
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { false }),
+  )
+  match denied_res {
+    Some(Err(e)) if e.contains("admitted") => ()
+    _ => panic("P1 #4: expected peer_admitted_fn=false to reject sync.begin")
+  }
+  if pending_jobs.length() != 0 {
+    panic("P1 #4: rejected peer must not enqueue any bulk worker job")
+  }
+
+  // (P1 #3a) Start sync.begin for k-r2-a (remains in-flight in pending_jobs!)
+  let mut begin_a_res : Option[Result[PeerDispatchReply, String]] = None
+  let _ = try_offload_whole_peer_sync_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r2")),
+      ("key", base_codec::json_str("k-r2-a")),
+    ]),
+    None,
+    960003L,
+    960003L,
+    submit_steppable,
+    fn(r) { begin_a_res = Some(r) },
+  )
+  if pending_jobs.length() != 1 || begin_a_res is Some(_) {
+    panic("P1 #3a: sync.begin A must be queued in-flight")
+  }
+
+  // While sync.begin A is in-flight:
+  // 1) Concurrent sync.begin B takeover MUST be rejected (no rm -rf race with worker!)
+  let mut begin_b_res : Option[Result[PeerDispatchReply, String]] = None
+  let _ = try_offload_whole_peer_sync_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.begin")),
+      ("session", base_codec::json_str("s-r2")),
+      ("key", base_codec::json_str("k-r2-b")),
+    ]),
+    None,
+    960004L,
+    960004L,
+    submit_steppable,
+    fn(r) { begin_b_res = Some(r) },
+  )
+  match begin_b_res {
+    Some(Err(e)) if e.contains("in-flight") => ()
+    _ => panic("P1 #3a: concurrent sync.begin takeover while worker in-flight must be refused")
+  }
+
+  // 2) Concurrent clean_mirror_scoped and close_session_room MUST be refused while worker is in-flight!
+  let rec_a = match core.remote.get_scoped("ws-main", "peer-1", "s-r2", "k-r2-a") {
+    Some(r) => r
+    None => panic("missing k-r2-a")
+  }
+  let mname = match rec_a.mirror_name {
+    Some(m) => m
+    None => panic("missing mirror_name")
+  }
+  match core.remote.clean_mirror_scoped("ws-main", "peer-1", "s-r2", mname) {
+    Err(e) if e.contains("sync worker") => ()
+    Err(e) => panic("P1 #3b: unexpected clean_mirror_scoped error: " + e)
+    Ok(_) => panic("P1 #3b: clean_mirror_scoped must refuse while sync.begin worker is in-flight")
+  }
+  if core.remote.close_session_room("ws-main", "peer-1", "s-r2", 960005L) {
+    panic("P1 #3b: close_session_room must return false while sync.begin worker is in-flight")
+  }
+
+  // Complete sync.begin A -> now sid_a is active
+  if !step_front() { panic("expected sync.begin A job") }
+  let sid_a = match begin_a_res {
+    Some(Ok(rep)) => json_str_field(rep.json, "id")
+    _ => panic("sync.begin A should have succeeded after step")
+  }
+
+  // (P1 #5) Full 256-byte binary fidelity (0x00..0xFF) through Job.raw_bytes without base64/JSON copy!
+  let bin256 = Bytes::new(256)
+  for bi in 0..<256 { bin256[bi] = bi.to_byte() }
+  let h256 = w17f1_git_blob_sha1(bin256)
+  let mut put256_res : Option[Result[PeerDispatchReply, String]] = None
+  let _ = try_offload_whole_peer_sync_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.put")),
+      ("session", base_codec::json_str("s-r2")),
+      ("key", base_codec::json_str("k-r2-a")),
+      ("id", base_codec::json_str(sid_a)),
+      ("pieces", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str(h256),
+          base_codec::json_int(256),
+          base_codec::json_int(0),
+          base_codec::json_int(256),
+        ]),
+      ])),
+    ]),
+    Some(bin256),
+    960006L,
+    960006L,
+    submit_steppable,
+    fn(r) { put256_res = Some(r) },
+  )
+  // Verify byte budget accounted while queued:
+  if core.remote.sync_queued_bytes_total() != 256L {
+    panic("P1 #5: expected sync_queued_bytes_total == 256, got " + core.remote.sync_queued_bytes_total().to_string())
+  }
+  // Verify exceeding 64 MiB byte budget is rejected immediately!
+  match core.remote.acquire_sync_inflight(rec_a.room_id, mname, station_jobs::SYNC_PUT_QUEUE_BYTES_MAX) {
+    Err(e) if e.contains("budget") => ()
+    _ => panic("P1 #5: exceeding 64 MiB sync.put byte budget must return busy error")
+  }
+  if !step_front() { panic("expected sync.put job") }
+  match put256_res {
+    Some(Ok(rep)) if json_int_field(rep.json, "pieces", fallback=0) == 1 => ()
+    _ => panic("P1 #5: 256-byte raw binary sync.put failed SHA-1 verification through Job.get_bytes()")
+  }
+  if core.remote.sync_queued_bytes_total() != 0L {
+    panic("P1 #5: sync_queued_bytes_total must return to 0 after sync.put completes")
+  }
+
+  // (P1 #4) Revoking peer admission mid-flight while sync.commit is running prevents mark_task_synced!
+  let mut peer_still_ok = true
+  let mut commit_res : Option[Result[PeerDispatchReply, String]] = None
+  let _ = try_offload_whole_peer_sync_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("sync.commit")),
+      ("session", base_codec::json_str("s-r2")),
+      ("key", base_codec::json_str("k-r2-a")),
+      ("id", base_codec::json_str(sid_a)),
+      ("set", base_codec::json_arr([
+        base_codec::json_arr([
+          base_codec::json_str("all256.bin"),
+          base_codec::json_str(h256),
+          base_codec::json_str("100644"),
+        ]),
+      ])),
+      ("remove", base_codec::json_arr([])),
+      ("final", base_codec::json_bool(true)),
+    ]),
+    None,
+    960007L,
+    960007L,
+    submit_steppable,
+    fn(r) { commit_res = Some(r) },
+    peer_admitted_fn=Some(fn(_w : String, _p : String) -> Bool { peer_still_ok }),
+  )
+  // Revoke peer BEFORE sync.commit callback runs:
+  peer_still_ok = false
+  if !step_front() { panic("expected sync.commit job") }
+  match commit_res {
+    Some(Err(e)) if e.contains("admitted") => ()
+    _ => panic("P1 #4: mid-flight peer revocation must reject sync.commit before mark_task_synced")
+  }
+  if rec_a.synced {
+    panic("P1 #4: revoked peer must not mark task synced")
+  }
+
+  // Once no bulk worker is in-flight, invalidate + clean_mirror_scoped + close_session_room all succeed!
+  core.remote.invalidate_mirror_sync(rec_a.room_id, mname)
+  match core.remote.clean_mirror_scoped("ws-main", "peer-1", "s-r2", mname) {
+    Ok(true) => ()
+    _ => panic("P1 #3b: clean_mirror_scoped must succeed after in-flight workers finish")
+  }
+  if !core.remote.close_session_room("ws-main", "peer-1", "s-r2", 960010L) {
+    panic("P1 #3b: close_session_room must succeed after in-flight workers finish")
+  }
+}
+
+test "wave_b1b R2: live_event_is_requesting and async search chat_link_fn attachment" {
+  // P0 #1: live_event_is_requesting recognizes both bare and wrapped phase=requesting events
+  match js_json::parse("{\"kind\":\"phase\",\"phase\":\"requesting\"}") {
+    Ok(jv) => if !live_event_is_requesting(jv) { panic("bare requesting event must match") }
+    Err(_) => panic("parse bare")
+  }
+  match js_json::parse("{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}}") {
+    Ok(jv) => if !live_event_is_requesting(jv) { panic("wrapped requesting event must match") }
+    Err(_) => panic("parse wrapped")
+  }
+  match js_json::parse("{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"responding\"}}") {
+    Ok(jv) => if live_event_is_requesting(jv) { panic("responding phase must not match requesting") }
+    Err(_) => panic("parse responding")
+  }
+
+  // P2 #8: attach_chat_links_to_group attaches chat_link_fn URLs to chat & message hits
+  let lf = Some(fn(ws : String, key : String) -> String { "https://app.still.fail/o/" + ws + "/st1/" + key })
+  let grp = base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")),
+    ("hits", base_codec::json_arr([
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("chat")),
+        ("chat", base_codec::json_str("chat:c-abc")),
+        ("title", base_codec::json_str("Hello")),
+      ]),
+    ])),
+  ])
+  let linked = attach_chat_links_to_group(grp, "ws-1", lf)
+  match base_codec::json_get(linked, "hits") {
+    Some(base_codec::Json::Arr(hs)) if hs.length() == 1 => {
+      let lnk = json_str_field(hs[0], "link")
+      if lnk != "https://app.still.fail/o/ws-1/st1/chat:c-abc" {
+        panic("P2 #8: expected attached chat link, got: " + lnk)
+      }
+    }
+    _ => panic("P2 #8: missing hits in linked group")
   }
 }

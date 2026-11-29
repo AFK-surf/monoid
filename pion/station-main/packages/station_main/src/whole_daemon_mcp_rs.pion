@@ -1563,6 +1563,7 @@ pub fn flush_deferred_mcp_starts(
   connects : Option[station_whole::ConnectsOsRuntime] = None,
   local_async : Option[LocalAsyncMcpState] = None,
   submit_interactive : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]] = None,
+  connect_ws_override~ : Map[String, String] = Map::new(),
 ) -> Unit {
   let intents = mcp_pending.drain_starts()
   if intents.length() == 0 {
@@ -1573,7 +1574,7 @@ pub fn flush_deferred_mcp_starts(
     let intent = intents[i]
     match (connects, local_async) {
       (Some(conn), Some(la)) => {
-        if dispatch_local_async_mcp(ctx, core, conn, la, fs, mcp_srv, mcp_cb, mcp_pending, intent, now_mono, submit_interactive) {
+        if dispatch_local_async_mcp(ctx, core, conn, la, fs, mcp_srv, mcp_cb, mcp_pending, intent, now_mono, submit_interactive, connect_ws_override=connect_ws_override) {
           continue
         }
       }

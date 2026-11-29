@@ -2776,10 +2776,15 @@ pub fn run_dirsync_pool_job(
       Ok(p) => p
       Err(e) => return station_pool::Done::failed(job.id, e)
     }
-    let data_b64 = json_str_field(arg_j, "data_b64")
-    let raw_data = match base64::decode(data_b64) {
-      Ok(b) => b
-      Err(_) => return station_pool::Done::failed(job.id, "invalid base64 sync.put data")
+    let raw_data = match job.get_bytes() {
+      Some(b) => b
+      None => {
+        let data_b64 = json_str_field(arg_j, "data_b64")
+        match base64::decode(data_b64) {
+          Ok(b) => b
+          Err(_) => return station_pool::Done::failed(job.id, "invalid base64 sync.put data")
+        }
+      }
     }
     match sync_put_disk_exec(fs, hooks, blobs_dir, parsed_pieces, total_expected, raw_data) {
       Ok(n) => {
@@ -2848,8 +2853,9 @@ pub fn run_dirsync_pool_job(
 }
 
 /// Offload heavy inbound `sync.begin`/`sync.put`/`sync.commit`/`sync.changes` disk work onto the
-/// `station_pool` bulk worker while performing fast auth, mirror-lock, and state transitions on the
-/// main loop. Returns `true` if handled (either offloaded or answered immediately with an error).
+/// `station_pool` bulk worker while performing fast auth, peer-admission, mirror-lock, inflight
+/// generation tracking, and byte-budget checks on the main loop.
+/// Returns `true` if handled (either offloaded or answered immediately with an error).
 fn try_offload_whole_peer_sync_rpc(
   core : station_whole::WholeCore,
   ws : String,
@@ -2858,12 +2864,20 @@ fn try_offload_whole_peer_sync_rpc(
   binary_tail : Option[Bytes],
   now_mono : Int64,
   now_w : Int64,
-  submit_bulk : (String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64],
+  submit_bulk : (String, String, Option[Bytes], Int64, (station_pool::Done) -> Unit) -> Option[Int64],
   send_reply : (Result[PeerDispatchReply, String]) -> Unit,
+  peer_admitted_fn~ : Option[(String, String) -> Bool] = None,
 ) -> Bool {
   let method = json_str_field(req, "method")
   if method != "sync.begin" && method != "sync.put" && method != "sync.commit" && method != "sync.changes" {
     return false
+  }
+  match peer_admitted_fn {
+    Some(admitted) => if !admitted(ws, peer) {
+      send_reply(Err("station no longer admitted to workspace"))
+      return true
+    }
+    None => ()
   }
   let remote = core.remote
   let session = match require_session(req) {
@@ -2894,7 +2908,10 @@ fn try_offload_whole_peer_sync_rpc(
       return true
     }
   }
-  let room_dir = nodepath::join(remote.fs.sep, [remote.root, "sessions", rec.room_id])
+  let room_id = rec.room_id
+  let task_id = rec.task_id
+  let rec_key = rec.key
+  let room_dir = nodepath::join(remote.fs.sep, [remote.root, "sessions", room_id])
   let sync_dir = nodepath::join(remote.fs.sep, [room_dir, "sync", mname])
   let blobs_dir = nodepath::join(remote.fs.sep, [sync_dir, "blobs"])
   let state_path = nodepath::join(remote.fs.sep, [sync_dir, "state.json"])
@@ -2922,13 +2939,21 @@ fn try_offload_whole_peer_sync_rpc(
       }
       _ => ()
     }
+    match remote.acquire_sync_inflight(room_id, mname, 0L) {
+      Ok(_) => ()
+      Err(e) => {
+        send_reply(Err(e))
+        return true
+      }
+    }
     let job_args = base_codec::json_stringify(base_codec::json_obj([
-      ("rec_key", base_codec::json_str(rec.key)),
+      ("rec_key", base_codec::json_str(rec_key)),
       ("mname", base_codec::json_str(mname)),
       ("manifest_path", base_codec::json_str(manifest_path)),
       ("mirror_dir", base_codec::json_str(mirror_dir)),
     ]))
-    match submit_bulk("sync.changes", job_args, deadline, fn(d : station_pool::Done) -> Unit {
+    match submit_bulk("sync.changes", job_args, None, deadline, fn(d : station_pool::Done) -> Unit {
+      remote.release_sync_inflight(room_id, mname, 0L)
       if !d.ok {
         send_reply(Err(d.body))
         return
@@ -2939,13 +2964,16 @@ fn try_offload_whole_peer_sync_rpc(
       }
     }) {
       Some(_) => ()
-      None => send_reply(Err("busy: too many sync jobs queued"))
+      None => {
+        remote.release_sync_inflight(room_id, mname, 0L)
+        send_reply(Err("busy: too many sync jobs queued"))
+      }
     }
     return true
   }
 
   if method == "sync.begin" {
-    match station_whole::refuse_mirror_busy(remote, ws, peer, session, rec.key, mname, for_sync_begin=true) {
+    match station_whole::refuse_mirror_busy(remote, ws, peer, session, rec_key, mname, for_sync_begin=true) {
       Ok(_) => ()
       Err(e) => {
         send_reply(Err(e))
@@ -2959,7 +2987,15 @@ fn try_offload_whole_peer_sync_rpc(
         return true
       }
     }
-    let sid_str = station_jobs::remote_task_id(ws, peer, session, rec.key + ":" + now_w.to_string())
+    let sync_gen = match remote.acquire_sync_inflight(room_id, mname, 0L) {
+      Ok(g) => g
+      Err(e) => {
+        remote.invalidate_mirror_sync(room_id, mname)
+        send_reply(Err(e))
+        return true
+      }
+    }
+    let sid_str = station_jobs::remote_task_id(ws, peer, session, rec_key + ":" + now_w.to_string() + ":" + sync_gen.to_string())
     remote.evict_sync_entries_cache(sync_dir)
     let job_args = base_codec::json_stringify(base_codec::json_obj([
       ("mirror_dir", base_codec::json_str(mirror_dir)),
@@ -2971,12 +3007,15 @@ fn try_offload_whole_peer_sync_rpc(
       ("base_path", base_codec::json_str(base_path)),
       ("plan_path", base_codec::json_str(plan_path)),
       ("state_path", base_codec::json_str(state_path)),
-      ("rec_key", base_codec::json_str(rec.key)),
+      ("rec_key", base_codec::json_str(rec_key)),
       ("sid", base_codec::json_str(sid_str)),
     ]))
-    let room_id = rec.room_id
-    let rec_key = rec.key
-    match submit_bulk("sync.begin", job_args, deadline, fn(d : station_pool::Done) -> Unit {
+    match submit_bulk("sync.begin", job_args, None, deadline, fn(d : station_pool::Done) -> Unit {
+      remote.release_sync_inflight(room_id, mname, 0L)
+      if !remote.sync_gen_matches(room_id, mname, task_id, sync_gen) {
+        send_reply(Err("sync superseded"))
+        return
+      }
       if !d.ok {
         remote.invalidate_mirror_sync(room_id, mname)
         send_reply(Err(d.body))
@@ -3009,7 +3048,10 @@ fn try_offload_whole_peer_sync_rpc(
     }) {
       Some(_) => ()
       None => {
-        remote.invalidate_mirror_sync(room_id, mname)
+        remote.release_sync_inflight(room_id, mname, 0L)
+        if remote.sync_gen_matches(room_id, mname, task_id, sync_gen) {
+          remote.invalidate_mirror_sync(room_id, mname)
+        }
         send_reply(Err("busy: too many sync jobs queued"))
       }
     }
@@ -3033,16 +3075,29 @@ fn try_offload_whole_peer_sync_rpc(
         return true
       }
     }
-    let data_b64 = match binary_tail {
-      Some(b) => base64::encode(b)
-      None => json_str_field(req, "data")
+    // Pass raw binary chunk directly via `Job.bytes` (zero main-thread base64+JSON double copy)
+    // and enforce the 64 MiB total queued `sync.put` byte budget.
+    let (put_bytes_opt, data_b64, charge_bytes) = match binary_tail {
+      Some(b) => (Some(b), "", b.length().to_int64())
+      None => {
+        let s = json_str_field(req, "data")
+        (None, s, s.length().to_int64())
+      }
+    }
+    match remote.acquire_sync_inflight(room_id, mname, charge_bytes) {
+      Ok(_) => ()
+      Err(e) => {
+        send_reply(Err(e))
+        return true
+      }
     }
     let job_args = base_codec::json_stringify(base_codec::json_obj([
       ("blobs_dir", base_codec::json_str(blobs_dir)),
       ("req", req),
       ("data_b64", base_codec::json_str(data_b64)),
     ]))
-    match submit_bulk("sync.put", job_args, deadline, fn(d : station_pool::Done) -> Unit {
+    match submit_bulk("sync.put", job_args, put_bytes_opt, deadline, fn(d : station_pool::Done) -> Unit {
+      remote.release_sync_inflight(room_id, mname, charge_bytes)
       if !d.ok {
         send_reply(Err(d.body))
         return
@@ -3053,7 +3108,10 @@ fn try_offload_whole_peer_sync_rpc(
       }
     }) {
       Some(_) => ()
-      None => send_reply(Err("busy: too many sync jobs queued"))
+      None => {
+        remote.release_sync_inflight(room_id, mname, charge_bytes)
+        send_reply(Err("busy: too many sync jobs queued"))
+      }
     }
     return true
   }
@@ -3061,12 +3119,19 @@ fn try_offload_whole_peer_sync_rpc(
   // method == "sync.commit"
   let is_final = json_bool_field(req, "final", fallback=true)
   if is_final {
-    match station_whole::refuse_mirror_busy(remote, ws, peer, session, rec.key, mname) {
+    match station_whole::refuse_mirror_busy(remote, ws, peer, session, rec_key, mname) {
       Ok(_) => ()
       Err(e) => {
         send_reply(Err(e))
         return true
       }
+    }
+  }
+  let sync_gen = match remote.acquire_sync_inflight(room_id, mname, 0L) {
+    Ok(g) => g
+    Err(e) => {
+      send_reply(Err(e))
+      return true
     }
   }
   let dir_label = match rec.dir_source { Some(d) => d; None => mname }
@@ -3083,8 +3148,12 @@ fn try_offload_whole_peer_sync_rpc(
     ("now_ms", base_codec::json_int64(now_w)),
     ("req", req),
   ]))
-  let rec_key = rec.key
-  match submit_bulk("sync.commit", job_args, deadline, fn(d : station_pool::Done) -> Unit {
+  match submit_bulk("sync.commit", job_args, None, deadline, fn(d : station_pool::Done) -> Unit {
+    remote.release_sync_inflight(room_id, mname, 0L)
+    if !remote.sync_gen_matches(room_id, mname, task_id, sync_gen) {
+      send_reply(Err("sync superseded"))
+      return
+    }
     if !d.ok {
       send_reply(Err(d.body))
       return
@@ -3107,6 +3176,13 @@ fn try_offload_whole_peer_sync_rpc(
             ("planned", base_codec::json_bool(true)),
           ]))))
           return
+        }
+        match peer_admitted_fn {
+          Some(admitted) => if !admitted(ws, peer) {
+            send_reply(Err("station no longer admitted to workspace"))
+            return
+          }
+          None => ()
         }
         let written = json_int_field(j, "written", fallback=0)
         let removed = json_int_field(j, "removed", fallback=0)
@@ -3131,7 +3207,10 @@ fn try_offload_whole_peer_sync_rpc(
     }
   }) {
     Some(_) => ()
-    None => send_reply(Err("busy: too many sync jobs queued"))
+    None => {
+      remote.release_sync_inflight(room_id, mname, 0L)
+      send_reply(Err("busy: too many sync jobs queued"))
+    }
   }
   true
 }
@@ -3149,7 +3228,7 @@ pub fn handle_whole_peer_task_rpc_request(
   auth : PeerAuthInfo,
   v2_bytes : Bool,
   is_front : Bool,
-  submit_bulk : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]] = None,
+  submit_bulk : Option[(String, String, Option[Bytes], Int64, (station_pool::Done) -> Unit) -> Option[Int64]] = None,
 ) -> Unit {
   let ws = auth.env.workspace
   let peer = auth.remote_id
@@ -3204,11 +3283,12 @@ pub fn handle_whole_peer_task_rpc_request(
             let now_w = host_shim::wall_ms()
             let now_s2 = (now_w / 1000L).to_double()
             let live_r2 = Some(fn(w : String) -> Int { live_cloud_ws_role(ctx.cloud, w, now_s2) })
+            let peer_ok2 = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_s2) })
             match submit_bulk {
               Some(sub) => {
                 match authorize_whole_peer_task(core, ws, peer, method, req, live_role_fn=live_r2) {
                   Ok(_) => {
-                    if try_offload_whole_peer_sync_rpc(core, ws, peer, req, Some(plain), host_shim::now_ms(), now_w, sub, send_reply) {
+                    if try_offload_whole_peer_sync_rpc(core, ws, peer, req, Some(plain), host_shim::now_ms(), now_w, sub, send_reply, peer_admitted_fn=peer_ok2) {
                       return
                     }
                   }
@@ -3220,7 +3300,6 @@ pub fn handle_whole_peer_task_rpc_request(
               }
               None => ()
             }
-            let peer_ok2 = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_s2) })
             send_reply(
               dispatch_whole_peer_task_rpc(
                 core,
@@ -3246,15 +3325,15 @@ pub fn handle_whole_peer_task_rpc_request(
     }
     None => {
       let now_w = host_shim::wall_ms()
+      let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_secs) })
       match submit_bulk {
         Some(sub) => {
-          if try_offload_whole_peer_sync_rpc(core, ws, peer, req, bin_opt, host_shim::now_ms(), now_w, sub, send_reply) {
+          if try_offload_whole_peer_sync_rpc(core, ws, peer, req, bin_opt, host_shim::now_ms(), now_w, sub, send_reply, peer_admitted_fn=peer_ok) {
             return
           }
         }
         None => ()
       }
-      let peer_ok = Some(fn(w : String, p : String) -> Bool { live_cloud_peer_admitted(ctx.cloud, w, p, method, now_secs) })
       send_reply(
         dispatch_whole_peer_task_rpc(
           core,
