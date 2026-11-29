@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [16bf41cb2](https://github.com/AFK-surf/monoid/commit/16bf41cb227ab58f9ae9c031c880dd16ddec4138) feat(rescue): add security-hardened initiator dire | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 128.38 |
 | [e6e31a101](https://github.com/AFK-surf/monoid/commit/e6e31a10171d2c367ce072d73bfa17956dce38de) test(station): update codex golden corpus expectat | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 128.38 |
 | [a8f7cc5af](https://github.com/AFK-surf/monoid/commit/a8f7cc5af82e31d9a6d189c30edc908324d165dd) ci(mbui): compile app-layer test units at -O0 via  | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 128.38 |
 | [f80863611](https://github.com/AFK-surf/monoid/commit/f8086361181c2833fe8a0cbcee3b25af716532ff) ci: stop unbounded Zig/reader cache bloat and keep | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cb8740007](https://github.com/AFK-surf/monoid/commit/cb8740007e6ee644678634f36edaf8d1955d9a93) feat(mbui,ui): move wide update prompt above botto | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.58 | 117.89 |
 | [6d73758cf](https://github.com/AFK-surf/monoid/commit/6d73758cf60a17b1356bd2e0e3664f07f43b3a50) feat(pion-station): wire outbound dirsync/back, /p | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.69 | 121.16 |
 | [df34cd926](https://github.com/AFK-surf/monoid/commit/df34cd92696cde683f14a690183003dd6c6d4471) fix(station,core): use subscription overage credit | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.84 | 71.28 | 113.43 | 137.26 |
-| [5dc35971c](https://github.com/AFK-surf/monoid/commit/5dc35971c61f6dba332d755f1dda79e128f1192c) fix(mbui): remove opaque band scrim and badge halo | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.84 | 71.28 | 113.43 | 137.26 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [16bf41cb2](https://github.com/AFK-surf/monoid/commit/16bf41cb227ab58f9ae9c031c880dd16ddec4138) feat(rescue): add security-hardened initiator dire | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.93 |
 | [e6e31a101](https://github.com/AFK-surf/monoid/commit/e6e31a10171d2c367ce072d73bfa17956dce38de) test(station): update codex golden corpus expectat | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59 |
 | [a8f7cc5af](https://github.com/AFK-surf/monoid/commit/a8f7cc5af82e31d9a6d189c30edc908324d165dd) ci(mbui): compile app-layer test units at -O0 via  | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.77 |
 | [f80863611](https://github.com/AFK-surf/monoid/commit/f8086361181c2833fe8a0cbcee3b25af716532ff) ci: stop unbounded Zig/reader cache bloat and keep | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.87 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cb8740007](https://github.com/AFK-surf/monoid/commit/cb8740007e6ee644678634f36edaf8d1955d9a93) feat(mbui,ui): move wide update prompt above botto | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.74 |
 | [6d73758cf](https://github.com/AFK-surf/monoid/commit/6d73758cf60a17b1356bd2e0e3664f07f43b3a50) feat(pion-station): wire outbound dirsync/back, /p | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.95 |
 | [df34cd926](https://github.com/AFK-surf/monoid/commit/df34cd92696cde683f14a690183003dd6c6d4471) fix(station,core): use subscription overage credit | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.67 |
-| [5dc35971c](https://github.com/AFK-surf/monoid/commit/5dc35971c61f6dba332d755f1dda79e128f1192c) fix(mbui): remove opaque band scrim and badge halo | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.9 |
