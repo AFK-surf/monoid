@@ -1121,13 +1121,22 @@ fn split_jobs(
     ")",
   )
   let ext = if msvc { b".obj" } else { b".o" }
-  // MBC_TEST_OPT (-O1): the level a test's units (is_test_unit) compile at in a program at its own level, the store's
-  // object at that level taken first (alt_argv): -O2 took a change of mbui's 297 of sfapp's test units past the app
-  // build's five minutes on CI's four cores (44452414116, 2026-11-19), -O0 (MBC_LIGHT_TESTS) ran its tests 2.5 times
-  // as long (44243493008). Not in a program of MBC_LIGHT_TESTS, which is lighter already, nor with MSVC or LTO
+  // MBC_TEST_OPT (-O1): the level a test's units (is_test_unit) and any unit prefixes listed in MBC_TEST_OPT_UNITS
+  // compile at in a program at its own level, the store's object at that level taken first (alt_argv): -O2 took a
+  // change of mbui's 297 of sfapp's test units past the app build's five minutes on CI's four cores (44452414116,
+  // 2026-11-19), -O0 (MBC_LIGHT_TESTS) ran its tests 2.5 times as long (44243493008). Not in a program of
+  // MBC_LIGHT_TESTS, which is lighter already, nor with MSVC or LTO
   let test_level = match getenv("MBC_TEST_OPT") {
     Some(t) if !msvc && !lto && alt_flags is None => split_words(strip(t))
     _ => []
+  }
+  let test_opt_prefixes = if test_level.length() > 0 {
+    match getenv("MBC_TEST_OPT_UNITS") {
+      Some(list) => split_words(list).filter(fn(p) { p.length() > 0 })
+      None => []
+    }
+  } else {
+    []
   }
   // MBC_LIGHT_KEEP_OPT (e.g. -O1): the level kept units (is_light_keep) in an MBC_LIGHT_TESTS program compile at
   // when cold while still preferring the program's own level (alt_flags, -O2) from MBC_STORE first. Cold-compiling
@@ -1160,7 +1169,9 @@ fn split_jobs(
         }
       _ => (None, None)
     }
-    let tested = if test_level.length() > 0 && !unopt && !is_init(name) && is_test_unit(name) {
+    let in_test_opt = is_test_unit(name) ||
+      test_opt_prefixes.iter().any(fn(prefix) { starts(name, prefix) })
+    let tested = if test_level.length() > 0 && !unopt && !is_init(name) && in_test_opt {
       let f = with_level(flags, test_level)
       if f != flags {
         Some(f)
@@ -2173,6 +2184,7 @@ fn core_obj_key(
   for name in [
     "MBC_GROUP",
     "MBC_TEST_OPT",
+    "MBC_TEST_OPT_UNITS",
     "MBC_LIGHT_UNITS",
     "MBC_LIGHT_KEEP",
     "MBC_LIGHT_KEEP_OPT",
