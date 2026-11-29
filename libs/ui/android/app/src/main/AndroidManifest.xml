@@ -14,12 +14,27 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Passkeys (Passkeys.java, Android 14+): CredentialManager asked with the page's origin and clientDataHash -->
     <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_SET_ORIGIN" />
-    <!-- BrowserLogin asks whether there is a browser to open a login page in; Passkeys checks third-party providers -->
+    <!-- BrowserLogin and Host.openUrl query browsers and host-scoped app handlers; Passkeys checks providers -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" android:host="*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" android:host="*" />
         </intent>
         <intent>
             <action android:name="android.service.credentials.CredentialProviderService" />
