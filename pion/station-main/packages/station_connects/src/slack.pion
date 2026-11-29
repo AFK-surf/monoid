@@ -9,6 +9,12 @@ pub let SLACK_API_BASE : String = "https://slack.com/api"
 pub let SLACK_PING_MS : Int64 = 5000.to_int64()
 pub let SLACK_STALE_MS : Int64 = 20000.to_int64()
 pub let SLACK_POST_SPLIT_LIMIT : Int = 3500
+pub let SLACK_ACTION_SEND : String = "sf_answer"
+pub let SLACK_ACTION_PICK : String = "sf_pick"
+pub let SLACK_ACTION_FIELD : String = "sf_text"
+pub let SLACK_ACTION_CODE : String = "sf_code"
+pub let SLACK_ACTION_LOGIN : String = "sf_login"
+pub let SLACK_NEW_CHAT_COMMAND : String = "/sf"
 
 // ---------------------------------------------------------------------------
 // Token Validation & Web API Request Builders
@@ -643,6 +649,8 @@ pub struct SlackConnector {
   pub mut dedupe : InboundDedupe
   pub mut throttle : OutboundThrottle
   mut pending_dedupe : Map[String, String]
+  mut answered_cards : Map[String, Bool]
+  mut answered_cards_order : Array[String]
 }
 
 pub fn SlackConnector::new(
@@ -669,6 +677,8 @@ pub fn SlackConnector::new(
       dedupe: InboundDedupe::new(),
       throttle: OutboundThrottle::new(5, 30000.to_int64()),
       pending_dedupe: Map::new(),
+      answered_cards: Map::new(),
+      answered_cards_order: [],
     },
   )
 }
@@ -882,8 +892,49 @@ pub fn SlackConnector::handle_frame(
             }
           }
         }
-        SlackEnvelopeKind::Interactive(payload) => SlackStep::Interactive(env.envelope_id, payload)
-        SlackEnvelopeKind::SlashCommands(payload) => SlackStep::SlashCommand(env.envelope_id, payload)
+        SlackEnvelopeKind::Interactive(payload) => {
+          let ptype = json_str_field(payload, "type")
+          if ptype == "block_actions" {
+            // Fast ACK immediately per Slack Socket Mode 3s requirement (`surface.ts:428-434`).
+            let _ = self.ack(transport, env.envelope_id)
+            let trig = json_str_field(payload, "trigger_id")
+            let act_ts = match base_codec::json_get(payload, "actions") {
+              Some(base_codec::Json::Arr(acts)) => {
+                if acts.length() > 0 { json_str_field(acts[0], "action_ts") } else { "" }
+              }
+              _ => ""
+            }
+            let uid = if act_ts != "" {
+              act_ts
+            } else if trig != "" {
+              trig
+            } else {
+              env.envelope_id
+            }
+            if uid != "" {
+              let dk = "slack:act:" + uid
+              if self.dedupe.is_duplicate(dk, now) {
+                return SlackStep::DuplicateIgnored(env.envelope_id, dk)
+              }
+              self.dedupe.remember(dk, now)
+            }
+          }
+          SlackStep::Interactive(env.envelope_id, payload)
+        }
+        SlackEnvelopeKind::SlashCommands(payload) => {
+          // Fast ACK `/sf` and other slash commands immediately (trigger_id expires in 3s, `surface.ts:398-402`).
+          let _ = self.ack(transport, env.envelope_id)
+          let trig = json_str_field(payload, "trigger_id")
+          let uid = if trig != "" { trig } else { env.envelope_id }
+          if uid != "" {
+            let dk = "slack:slash:" + uid
+            if self.dedupe.is_duplicate(dk, now) {
+              return SlackStep::DuplicateIgnored(env.envelope_id, dk)
+            }
+            self.dedupe.remember(dk, now)
+          }
+          SlackStep::SlashCommand(env.envelope_id, payload)
+        }
         SlackEnvelopeKind::Unknown(_) => SlackStep::NoOp
       }
     }
@@ -1292,4 +1343,328 @@ pub fn SlackConnector::call_api(
     SlackApiOutcome::RateLimited(sec) => Err("slack " + method + ": rate_limited (retry after " + sec.to_string() + "s)")
     SlackApiOutcome::ApiError(e) => Err(e)
   }
+}
+
+// ---------------------------------------------------------------------------
+// Slack Interactive Cards (`block_actions`, `/sf`, `chat.update`, `cardEnded`, `edit`)
+// 1:1 with `station/src/slack/cards.ts` & `surface.ts`
+// ---------------------------------------------------------------------------
+
+pub struct SlackCardAnswer {
+  pub channel : String
+  pub thread_ts : String
+  pub message_ts : String
+  pub user : String
+  pub said : String
+  pub is_login : Bool
+  pub action_ts : String
+}
+
+fn slack_escape_mrkdwn(s : String) -> String {
+  let s1 = str_replace_all(s, "&", "&amp;")
+  let s2 = str_replace_all(s1, "<", "&lt;")
+  str_replace_all(s2, ">", "&gt;")
+}
+
+pub fn slack_is_sf_slash_command(payload : base_codec::Json) -> Bool {
+  str_trim(json_str_field(payload, "command")) == SLACK_NEW_CHAT_COMMAND
+}
+
+pub fn slack_answered_blocks(
+  text : String,
+  who : String,
+  said : String,
+) -> Array[base_codec::Json] {
+  let blocks : Array[base_codec::Json] = []
+  if str_trim(text) != "" {
+    let md = slack_markdown_blocks(text)
+    for i in 0..<md.length() {
+      blocks.push(md[i])
+    }
+  }
+  blocks.push(
+    base_codec::json_obj([
+      ("type", base_codec::json_str("context")),
+      (
+        "elements",
+        base_codec::json_arr([
+          base_codec::json_obj([
+            ("type", base_codec::json_str("mrkdwn")),
+            ("text", base_codec::json_str("✓ " + slack_escape_mrkdwn(who + ": " + said))),
+          ]),
+        ]),
+      ),
+    ]),
+  )
+  blocks
+}
+
+pub fn slack_ended_blocks(text : String, words : String) -> Array[base_codec::Json] {
+  let blocks : Array[base_codec::Json] = []
+  if str_trim(text) != "" {
+    let md = slack_markdown_blocks(text)
+    for i in 0..<md.length() {
+      blocks.push(md[i])
+    }
+  }
+  blocks.push(
+    base_codec::json_obj([
+      ("type", base_codec::json_str("context")),
+      (
+        "elements",
+        base_codec::json_arr([
+          base_codec::json_obj([
+            ("type", base_codec::json_str("mrkdwn")),
+            ("text", base_codec::json_str(slack_escape_mrkdwn(words))),
+          ]),
+        ]),
+      ),
+    ]),
+  )
+  blocks
+}
+
+pub fn slack_stands_block(kind : String, words : Option[String]) -> base_codec::Json {
+  let w = match words {
+    Some(s) => str_trim(s)
+    None => ""
+  }
+  let line = if kind == "left" {
+    "🔕 Left thread"
+  } else if kind == "done" {
+    if w != "" { "✓ " + w } else { "✓ Done" }
+  } else {
+    if w != "" { "🔔 " + w } else { "🔔 Waiting for input" }
+  }
+  base_codec::json_obj([
+    ("type", base_codec::json_str("context")),
+    (
+      "elements",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("type", base_codec::json_str("mrkdwn")),
+          ("text", base_codec::json_str(slack_escape_mrkdwn(line))),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+/// Parses a Slack `block_actions` interactive payload (`sf_answer`, `sf_login`, or `card_option_*`).
+pub fn slack_parse_block_action(payload : base_codec::Json) -> Option[SlackCardAnswer] {
+  if json_str_field(payload, "type") != "block_actions" {
+    return None
+  }
+  let actions = match base_codec::json_get(payload, "actions") {
+    Some(base_codec::Json::Arr(arr)) => arr
+    _ => return None
+  }
+  if actions.length() == 0 {
+    return None
+  }
+  let channel = match base_codec::json_get(payload, "channel") {
+    Some(ch) => json_str_field(ch, "id")
+    None => ""
+  }
+  let (msg_ts, thread_ts) = match base_codec::json_get(payload, "message") {
+    Some(m) => {
+      let mts = json_str_field(m, "ts")
+      let tts = json_str_field(m, "thread_ts")
+      (mts, if tts != "" { tts } else { mts })
+    }
+    None => ("", "")
+  }
+  let user = match base_codec::json_get(payload, "user") {
+    Some(u) => json_str_field(u, "id")
+    None => ""
+  }
+  if channel == "" || msg_ts == "" || user == "" {
+    return None
+  }
+  // Helper to look up a state.values[*][field_key] object
+  let find_state_val = fn(field_key : String) -> Option[base_codec::Json] {
+    match base_codec::json_get(payload, "state") {
+      Some(st) => match base_codec::json_get(st, "values") {
+        Some(base_codec::Json::Obj(blocks)) => {
+          for i in 0..<blocks.length() {
+            let (_, blk_val) = blocks[i]
+            match base_codec::json_get(blk_val, field_key) {
+              Some(v) => return Some(v)
+              None => ()
+            }
+          }
+          None
+        }
+        _ => None
+      }
+      None => None
+    }
+  }
+  for i in 0..<actions.length() {
+    let act = actions[i]
+    let aid = json_str_field(act, "action_id")
+    let ats = json_str_field(act, "action_ts")
+    if aid == SLACK_ACTION_LOGIN {
+      let code = match find_state_val(SLACK_ACTION_CODE) {
+        Some(f) => str_trim(json_str_field(f, "value"))
+        None => ""
+      }
+      return Some(
+        SlackCardAnswer::{
+          channel: channel,
+          thread_ts: thread_ts,
+          message_ts: msg_ts,
+          user: user,
+          said: code,
+          is_login: true,
+          action_ts: ats,
+        },
+      )
+    }
+    if aid == SLACK_ACTION_SEND {
+      let said = match find_state_val(SLACK_ACTION_FIELD) {
+        Some(f) => str_trim(json_str_field(f, "value"))
+        None => {
+          match find_state_val(SLACK_ACTION_PICK) {
+            Some(pick_obj) => match base_codec::json_get(pick_obj, "selected_option") {
+              Some(opt) => {
+                let idx_s = json_str_field(opt, "value")
+                let mut resolved = ""
+                match base_codec::json_parse(json_str_field(act, "value")) {
+                  base_codec::JsonParseResult::Ok(sent_j) => {
+                    match (base_codec::json_get(sent_j, "l"), base_codec::parse_int64_str(idx_s)) {
+                      (Some(base_codec::Json::Arr(labels)), Some(idx64)) => {
+                        let idx = idx64.to_int()
+                        if idx >= 0 && idx < labels.length() {
+                          match labels[idx] {
+                            base_codec::Json::Str(lbl) => resolved = lbl
+                            _ => ()
+                          }
+                        }
+                      }
+                      _ => ()
+                    }
+                  }
+                  _ => ()
+                }
+                if resolved != "" {
+                  resolved
+                } else {
+                  match base_codec::json_get(opt, "text") {
+                    Some(tx) => json_str_field(tx, "text")
+                    None => ""
+                  }
+                }
+              }
+              None => ""
+            }
+            None => ""
+          }
+        }
+      }
+      return Some(
+        SlackCardAnswer::{
+          channel: channel,
+          thread_ts: thread_ts,
+          message_ts: msg_ts,
+          user: user,
+          said: said,
+          is_login: false,
+          action_ts: ats,
+        },
+      )
+    }
+    if str_starts_with(aid, "card_option_") {
+      let opt_val = str_trim(json_str_field(act, "value"))
+      if opt_val != "" {
+        return Some(
+          SlackCardAnswer::{
+            channel: channel,
+            thread_ts: thread_ts,
+            message_ts: msg_ts,
+            user: user,
+            said: opt_val,
+            is_login: false,
+            action_ts: ats,
+          },
+        )
+      }
+    }
+  }
+  None
+}
+
+pub fn SlackConnector::update_message(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  channel : String,
+  ts : String,
+  text : String,
+  blocks_json : String,
+) -> Result[Unit, String] {
+  let params : Array[(String, String)] = [
+    ("channel", channel),
+    ("ts", ts),
+    ("text", text),
+    ("blocks", blocks_json),
+  ]
+  let resp = (transport.fetch)(slack_api_request(self.base_url, self.bot_token, "chat.update", params))
+  match parse_slack_api_response("chat.update", resp) {
+    SlackApiOutcome::Ok(_) => {
+      self.throttle.on_success()
+      Ok(())
+    }
+    SlackApiOutcome::RateLimited(sec) => Err("slack chat.update: rate_limited (retry after " + sec.to_string() + "s)")
+    SlackApiOutcome::ApiError(e) => Err(e)
+  }
+}
+
+pub fn SlackConnector::edit_message(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  thread : ThreadRef,
+  ts : String,
+  markdown : String,
+) -> Result[Bool, String] {
+  if split_for_slack(markdown, SLACK_POST_SPLIT_LIMIT).length() > 1 {
+    return Ok(false)
+  }
+  let blocks_str = base_codec::json_stringify(base_codec::json_arr(slack_markdown_blocks(markdown)))
+  match self.update_message(transport, thread.channel, ts, markdown, blocks_str) {
+    Ok(()) => Ok(true)
+    Err(e) => Err(e)
+  }
+}
+
+fn SlackConnector::mark_card_answered(self : SlackConnector, ts : String) -> Bool {
+  if self.answered_cards.contains(ts) {
+    return false
+  }
+  self.answered_cards.set(ts, true)
+  self.answered_cards_order.push(ts)
+  if self.answered_cards_order.length() > 500 {
+    let oldest = self.answered_cards_order[0]
+    let next : Array[String] = []
+    for i in 1..<self.answered_cards_order.length() {
+      next.push(self.answered_cards_order[i])
+    }
+    self.answered_cards_order = next
+    self.answered_cards.remove(oldest)
+  }
+  true
+}
+
+pub fn SlackConnector::close_card(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  channel : String,
+  ts : String,
+  text : String,
+  end_words : String,
+) -> Result[Unit, String] {
+  if !self.mark_card_answered(ts) {
+    return Ok(())
+  }
+  let blocks_str = base_codec::json_stringify(base_codec::json_arr(slack_ended_blocks(text, end_words)))
+  self.update_message(transport, channel, ts, text, blocks_str)
 }

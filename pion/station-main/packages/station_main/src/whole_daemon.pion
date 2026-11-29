@@ -9554,8 +9554,31 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       let comma_notifier = station_connects::PeerChangeNotifier::new()
       connects.set_on_comma_connected(fn(cid : String) -> Unit {
         let now_w = host_shim::wall_ms()
-        connects.comma_on_fresh_event(cid)
-        let _ = connects.comma_on_build_result(cid, 0, false, now_w)
+        match state_opt {
+          Some(st) => comma_on_connected_sync(ctx, st, cid, now_w)
+          None => {
+            connects.comma_on_fresh_event(cid)
+            let _ = connects.comma_on_build_result(cid, 0, false, now_w)
+          }
+        }
+      })
+      connects.set_on_comma_task_read(fn(cid : String, req : station_connects::CommaReadReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+        match state_opt {
+          Some(st) => dispatch_comma_task_read(ctx, st, cid, req, on_done)
+          None => on_done(Err("station state not ready"))
+        }
+      })
+      connects.set_on_comma_task_say(fn(cid : String, req : station_connects::CommaSayReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+        match state_opt {
+          Some(st) => dispatch_comma_task_say(ctx, st, cid, req, on_done)
+          None => on_done(Err("station state not ready"))
+        }
+      })
+      connects.set_on_comma_read_file_async(fn(cid : String, req : station_connects::CommaReadFileReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+        match state_opt {
+          Some(st) => dispatch_comma_task_read_file(ctx, st, cid, req, on_done)
+          None => on_done(Err("station state not ready"))
+        }
       })
       connects.set_on_comma_read_file(fn(cid : String, req : station_connects::CommaReadFileReq) -> Result[base_codec::Json, String] {
         let ws = match connect_meta.get(cid) {
@@ -11866,6 +11889,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         None => ()
       }
     },
+    on_alpn_line_rpc: Some(fn(ctx : DaemonCtx, sid : Int64, remote_id : String, alpn : String, line : String, is_front : Bool) -> Unit {
+      match state_opt {
+        Some(st) => handle_daemon_alpn_line_rpc(ctx, st, sid, remote_id, alpn, line, is_front)
+        None => ()
+      }
+    }),
     on_peer_http_open: fn(
       ctx : DaemonCtx,
       sid : Int64,

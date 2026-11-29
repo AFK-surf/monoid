@@ -1471,6 +1471,13 @@ pub fn handle_daemon_peer_sessions_rpc(
   }
 
   // 3. `connect.*` (`connect.holds`, `connect.moved`, `connect.call`, `connect.list`, `connect.take`, `connect.bots`, `connect.route`)
+  if method == "connect.call" {
+    match handle_connect_call_full(ctx, st, ws, req, bin_opt, v2_bytes, now_w) {
+      Ok((ans, opt_bin)) => pi_reply_ok(ctx, sid, ans, opt_bin, v2_bytes, is_front)
+      Err(msg) => pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
+    }
+    return true
+  }
   match handle_connect_peer_rpc(ctx, st, peer, ws, method, req) {
     Some(Ok(ans)) => {
       pi_reply_ok(ctx, sid, ans, None, v2_bytes, is_front)

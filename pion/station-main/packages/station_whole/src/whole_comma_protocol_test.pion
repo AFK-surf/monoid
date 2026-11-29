@@ -1,0 +1,89 @@
+// Wave B3b (P0-G9): Pure Pion adversarial & protocol unit tests for `whole_comma_protocol.pion`
+// and `ConnectsOsRuntime::read_only_handover` guard (zero C FFI so `pionc test` links cleanly).
+
+import "base_codec"
+import "station_connects"
+import "station_ops"
+
+test "Wave B3b: comma_path_strictly_within & path traversal guards" {
+  if !comma_path_strictly_within("/data/sess/uploads/report.txt", "/data/sess/uploads", "/") {
+    panic("valid file inside uploads must pass")
+  }
+  if comma_path_strictly_within("/data/sess/uploads-evil/report.txt", "/data/sess/uploads", "/") {
+    panic("sibling prefix directory must be rejected")
+  }
+  if comma_path_strictly_within("/data/sess/secret.txt", "/data/sess/uploads", "/") {
+    panic("parent file outside uploads must be rejected")
+  }
+  if !wc_has_path_traversal("../secret.txt") || !wc_has_path_traversal("a/b.txt") || !wc_has_path_traversal("a\\b.txt") || !wc_has_path_traversal("..") || !wc_has_path_traversal("") {
+    panic("traversal filenames must be rejected")
+  }
+  if wc_has_path_traversal("report-2026.png") {
+    panic("normal filename must be accepted")
+  }
+}
+
+test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields" {
+  let meta = station_connects::CommaWorkspaceMeta::{
+    id: "ws-home",
+    name: "Main",
+    station: "box-1",
+    emoji: None,
+    icon: None,
+    stations: [station_connects::CommaWorkspaceStation::{ id: "st-1", name: "box-1" }],
+  }
+  let caps = build_comma_capabilities_for_core(
+    default_comma_task_models(),
+    Some(meta),
+    Some("owner@cue.surf"),
+    Some(1700000045123L),
+    true,
+    stats_enabled=true,
+    read_file_enabled=true,
+  )
+  let frame = station_connects::comma_build_metadata_frame("box-1", caps)
+  let s = base_codec::json_stringify(frame)
+  if !s.contains("\"comma_memory\":1") || !s.contains("\"stats_index\":1") || !s.contains("\"task_index\":1") || !s.contains("\"task_say_cas\":1") || !s.contains("\"task_read_file\":1") {
+    panic("missing expected capability fields: " + s)
+  }
+  if !s.contains("\"claude\":[]") || !s.contains("\"codex\":[]") {
+    panic("missing default task_models: " + s)
+  }
+  if !s.contains("\"stillfail_owner_active_at\":1700000040000") {
+    panic("expected quantized owner active_at: " + s)
+  }
+}
+
+test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes" {
+  let mem = station_ops::MemFs::new()
+  let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  rt.set_read_only_handover(true)
+  let tref = station_connects::ThreadRef::new("C1", "1.1")
+  match rt.send_message("s1", tref, "hi") {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("send_message must fail during read_only_handover")
+  }
+  match rt.edit_message("s1", tref, "1.2", "edit") {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("edit_message must fail during read_only_handover")
+  }
+  match rt.close_card("s1", tref, "1.2", "q", "Closed") {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("close_card must fail during read_only_handover")
+  }
+  match rt.update_working("s1", tref, None, "Thinking", None, 1000L) {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("update_working must fail during read_only_handover")
+  }
+  match rt.update_stands_at("s1", tref, "done", Some("ok")) {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("update_stands_at must fail during read_only_handover")
+  }
+  let pg = station_connects::comma_probe_page("ep-1.gc1", 0L)
+  match rt.comma_send_index_page("cm-1", "task.index", pg) {
+    Err(e) => if !e.contains("read-only handover") { panic("unexpected err: " + e) }
+    Ok(_) => panic("comma_send_index_page must fail during read_only_handover")
+  }
+}

@@ -1,0 +1,150 @@
+// Wave B3b: Pure Pion adversarial & protocol unit tests for `whole_daemon_comma.pion`
+// (TOOLS_ALPN, ENROLLMENT_ALPN, outbound connect.call builders, CloudStore full_memberships checks).
+
+import "base_codec"
+import "station_cloud"
+import "station_mesh"
+
+fn wdc_test_cloud_store(ws : String, origin : String, gw_keys : Array[String], peer_id : String) -> station_cloud::CloudStore {
+  let mem = station_cloud::MemCloudFs::new()
+  let gw_arr : Array[base_codec::Json] = []
+  for i in 0..<gw_keys.length() {
+    gw_arr.push(base_codec::json_str(gw_keys[i]))
+  }
+  let cloud_json = base_codec::json_obj([
+    ("origin", base_codec::json_str(origin)),
+    ("provider", base_codec::json_str("comma")),
+    ("station", base_codec::json_str("st-self")),
+    ("workspace", base_codec::json_str(ws)),
+    ("workspace_name", base_codec::json_str("Core")),
+    ("name", base_codec::json_str("self-box")),
+    ("email", base_codec::json_str("alice@cue.surf")),
+    ("token", base_codec::json_str("tok")),
+    ("relay_url", base_codec::json_str("https://r1.example.com")),
+    ("relay_urls", base_codec::json_arr([base_codec::json_str("https://r1.example.com")])),
+    ("grant_keys", base_codec::json_obj([])),
+    ("revocations", base_codec::json_arr([])),
+    (
+      "peers",
+      base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str(peer_id)), ("name", base_codec::json_str("peer-box"))]),
+      ]),
+    ),
+    ("gateway_keys", base_codec::json_arr(gw_arr)),
+  ])
+  let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", base_codec::json_stringify(cloud_json))
+  station_cloud::CloudStore::open("/data", mem.as_fs())
+}
+
+test "Wave B3b: comma/tools/1 ALPN gateway & workspace admission" {
+  let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
+  match validate_tools_alpn_admission(cloud, "evil-peer", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("not a gateway") { panic("unexpected err") }
+    Ok(_) => panic("non-gateway must be refused")
+  }
+  match validate_tools_alpn_admission(cloud, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-other\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("another workspace") { panic("unexpected err") }
+    Ok(_) => panic("cross-workspace must be refused")
+  }
+  match validate_tools_alpn_admission(cloud, "gw-1", "{\"context\":{\"workspace\":\"ws-1\"}}") {
+    Err(j) => if !base_codec::json_stringify(j).contains("names its op") { panic("unexpected err") }
+    Ok(_) => panic("missing op must be refused")
+  }
+  match validate_tools_alpn_admission(cloud, "gw-1", "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-1\"},\"args\":{\"thread\":\"1\"}}") {
+    Ok((op, ws, _)) => if op != "session.status" || ws != "ws-1" { panic("unexpected admission result") }
+    Err(j) => panic("valid gateway request must pass: " + base_codec::json_stringify(j))
+  }
+}
+
+test "Wave B3b: stillfail/mesh-enrollment/1 ALPN scope admission" {
+  let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
+  let valid_scope = station_mesh::workspace_scope("https://app.still.fail", "ws-1")
+
+  // 1. Wrong scope -> relay_scope_unavailable
+  let r_bad = handle_enrollment_alpn_request(cloud, "node-1", "{\"op\":\"resume\",\"scope\":\"deadbeef\"}", 10000L)
+  if !base_codec::json_stringify(r_bad).contains("relay_scope_unavailable") {
+    panic("wrong scope must fail with relay_scope_unavailable: " + base_codec::json_stringify(r_bad))
+  }
+
+  // 2. Missing token on enroll -> relay_scope_unavailable
+  let r_notok = handle_enrollment_alpn_request(cloud, "node-1", "{\"op\":\"enroll\",\"scope\":\"" + valid_scope + "\"}", 10000L)
+  if !base_codec::json_stringify(r_notok).contains("relay_scope_unavailable") {
+    panic("enroll without token must fail: " + base_codec::json_stringify(r_notok))
+  }
+
+  // 3. Valid workspace scope -> passes scope check and returns relay_not_registered
+  let r_good = handle_enrollment_alpn_request(cloud, "node-1", "{\"op\":\"resume\",\"scope\":\"" + valid_scope + "\"}", 10000L)
+  if !base_codec::json_stringify(r_good).contains("relay_not_registered") {
+    panic("valid scope should reach relay_not_registered: " + base_codec::json_stringify(r_good))
+  }
+}
+
+test "Wave B3b: outbound connect.call full-action builders & CloudStore full_memberships check" {
+  let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
+  if !comma_peer_in_full_membership(cloud, "st-self", "peer-1", "ws-1", 10000L) {
+    panic("peer-1 should be allowed in ws-1")
+  }
+  if comma_peer_in_full_membership(cloud, "st-self", "stranger", "ws-1", 10000L) {
+    panic("stranger must not be allowed in ws-1")
+  }
+  if comma_peer_in_full_membership(cloud, "st-self", "peer-1", "ws-other", 10000L) {
+    panic("peer-1 must not be allowed in ws-other")
+  }
+  match comma_workspace_meta_for(cloud, "st-self", "ws-1", 10000L) {
+    Some(meta) => {
+      if meta.id != "ws-1" || meta.stations.length() != 2 {
+        panic("unexpected workspace meta")
+      }
+    }
+    None => panic("expected workspace meta for ws-1")
+  }
+
+  // Verify outbound connect.call wire shapes for all actions
+  let upload_j = build_connect_call_upload_request("ws-1", "slack1", "st-orig", "shot.png", 1024L)
+  let upload_s = base_codec::json_stringify(upload_j)
+  if !upload_s.contains("\"op\":\"upload\"") || !upload_s.contains("\"shot.png\"") {
+    panic("bad upload payload: " + upload_s)
+  }
+  let edit_j = build_connect_call_edit_request("ws-1", "slack1", "st-orig", "C1", "1.1", "1.2", "updated")
+  let edit_s = base_codec::json_stringify(edit_j)
+  if !edit_s.contains("\"op\":\"edit\"") || !edit_s.contains("\"updated\"") {
+    panic("bad edit payload: " + edit_s)
+  }
+  let card_end_j = build_connect_call_card_ended_request(
+    "ws-1",
+    "slack1",
+    "st-orig",
+    "C1",
+    "1.1",
+    "1.2",
+    "Pick one",
+    base_codec::json_obj([("type", base_codec::json_str("options"))]),
+    base_codec::json_obj([("why", base_codec::json_str("withdrawn"))]),
+  )
+  if !base_codec::json_stringify(card_end_j).contains("\"op\":\"cardEnded\"") {
+    panic("bad cardEnded payload")
+  }
+  let dl_j = build_connect_call_download_request("ws-1", "slack1", "st-orig", base_codec::json_obj([("id", base_codec::json_str("f1"))]))
+  let dl_s = base_codec::json_stringify(dl_j)
+  if !dl_s.contains("\"op\":\"download\"") || !dl_s.contains("\"whole\":true") {
+    panic("bad download payload: " + dl_s)
+  }
+  let post_j = build_connect_call_post_with_files_request(
+    "ws-1",
+    "feishu1",
+    "st-orig",
+    "oc_1",
+    "om_1",
+    Some("om_reply"),
+    "hello",
+    [base_codec::json_obj([("name", base_codec::json_str("a.png")), ("path", base_codec::json_str("/tmp/a.png"))])],
+    Some(base_codec::json_obj([("type", base_codec::json_str("options"))])),
+  )
+  let post_s = base_codec::json_stringify(post_j)
+  if !post_s.contains("\"replyTo\":\"om_reply\"") || !post_s.contains("\"a.png\"") || !post_s.contains("\"options\"") {
+    panic("bad post payload: " + post_s)
+  }
+  if wdc_safe_basename("../../etc/passwd") != "passwd" || wdc_safe_basename("..") != "file" {
+    panic("wdc_safe_basename failed")
+  }
+}

@@ -1748,6 +1748,8 @@ pub struct DaemonRoleHooks {
   pub on_admin_conn_open : (DaemonCtx, Int64, String, Bool) -> Unit
   /// Member `stillfail/admin/1` connection closed (`conn_id`).
   pub on_admin_conn_close : (DaemonCtx, Int64) -> Unit
+  /// Single-line ALPN request dispatch for `comma/tools/1` and `stillfail/mesh-enrollment/1`.
+  pub on_alpn_line_rpc : Option[(DaemonCtx, Int64, String, String, String, Bool) -> Unit]
   /// Notify role of a completed outbound tell reply (`method`, `ref_id`, `until_opt`).
   pub on_outbound_reply : (DaemonCtx, String, String, Option[Int64]) -> Unit
   /// Handle role-owned `HostEvent::Sys` events drained from the unified `EdgeMuxHub` (PTY/proc/watch).
@@ -4246,6 +4248,28 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         write_peer_reply_to_stream(sid, err_b, None, v2_bytes, is_front)
       }
       return
+    }
+    if alpn == station_mesh::TOOLS_ALPN || alpn == station_mesh::ENROLLMENT_ALPN {
+      match hooks.on_alpn_line_rpc {
+        Some(cb) => {
+          cb(ctx, sid, remote_id, alpn, line, is_front)
+          return
+        }
+        None => {
+          let err_j = base_codec::json_obj([
+            ("ok", base_codec::json_bool(false)),
+            (
+              "error",
+              base_codec::json_obj([
+                ("code", base_codec::json_str("forbidden")),
+                ("message", base_codec::json_str("alpn not supported on this station role")),
+              ]),
+            ),
+          ])
+          write_peer_reply_to_stream(sid, (base_codec::json_stringify(err_j) + "\n").to_bytes(), None, false, is_front)
+          return
+        }
+      }
     }
     authenticate_and_dispatch_peer_rpc(sid, line, bin_opt, remote_id, alpn, v2_bytes, is_front)
   }

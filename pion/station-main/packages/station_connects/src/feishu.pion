@@ -1217,6 +1217,14 @@ pub fn feishu_send_message_request(
 // Feishu Connector (at-least-once ACK + TS routing + `post` outbound)
 // ---------------------------------------------------------------------------
 
+pub struct FeishuStatusCard {
+  pub card_id : Option[String]
+  pub message_id : Option[String]
+  pub mut sequence : Int
+  pub started_at_ms : Int64
+  pub mut said : Bool
+}
+
 pub struct FeishuConnector {
   pub domain : FeishuDomain
   pub mut bot_open_id : String
@@ -1231,6 +1239,9 @@ pub struct FeishuConnector {
   pub mut throttle : OutboundThrottle
   pub mut threads : FeishuThreadsState
   pub mut last_event_create_time_ms : Int64
+  pub mut no_card_entities : Bool
+  mut status_cards : Map[String, FeishuStatusCard]
+  mut inflight_dedupe : Map[String, Bool]
   mut chat_topics : Map[String, Bool]
   mut current_threads : Map[String, String]
   mut topic_roots : Map[String, String]
@@ -1269,6 +1280,9 @@ pub fn FeishuConnector::new(
       throttle: OutboundThrottle::new(4, 30000.to_int64()),
       threads: FeishuThreadsState::new(),
       last_event_create_time_ms: 0.to_int64(),
+      no_card_entities: false,
+      status_cards: Map::new(),
+      inflight_dedupe: Map::new(),
       chat_topics: Map::new(),
       current_threads: Map::new(),
       topic_roots: Map::new(),
@@ -1306,11 +1320,18 @@ pub fn FeishuConnector::ack_frame(
   dedupe_key : String = "",
 ) -> Result[Unit, String] {
   if dedupe_key != "" {
+    self.inflight_dedupe.remove(dedupe_key)
     self.dedupe.remember(dedupe_key, (transport.now_ms)())
   }
   match self.ws_handle {
     Some(h) => (transport.ws_send)(h, WsFrame::Binary(build_feishu_ack_frame(req, code, answer_json)))
     None => Err("feishu socket is not open")
+  }
+}
+
+pub fn FeishuConnector::release_inflight_dedupe(self : FeishuConnector, dedupe_key : String) -> Unit {
+  if dedupe_key != "" {
+    self.inflight_dedupe.remove(dedupe_key)
   }
 }
 
@@ -1472,6 +1493,7 @@ pub fn FeishuConnector::handle_frame(
         }
         None => {}
       }
+      self.inflight_dedupe = Map::new()
       let err = if reason != "" { Some(reason) } else { None }
       self.machine.on_close(now, err)
       FeishuStep::Closed(err)
@@ -3318,5 +3340,311 @@ pub fn FeishuConnector::catch_up(
   match err_out {
     Some(e) => Err(e)
     None => Ok(delivered)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Feishu CardKit Status Card & Card Update / Edit
+// 1:1 with `station/src/feishu/status.ts` & `cards.ts`
+// ---------------------------------------------------------------------------
+
+fn feishu_card_v2_json(elements : Array[base_codec::Json], summary : Option[String] = None) -> String {
+  let cfg_fields : Array[(String, base_codec::Json)] = [
+    ("update_multi", base_codec::json_bool(true)),
+    ("enable_forward", base_codec::json_bool(true)),
+  ]
+  match summary {
+    Some(s) => {
+      if s != "" {
+        cfg_fields.push(("summary", base_codec::json_obj([("content", base_codec::json_str(s))])))
+      }
+    }
+    None => ()
+  }
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("schema", base_codec::json_str("2.0")),
+      ("config", base_codec::json_obj(cfg_fields)),
+      ("body", base_codec::json_obj([("elements", base_codec::json_arr(elements))])),
+    ]),
+  )
+}
+
+fn feishu_note_el(content : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("tag", base_codec::json_str("markdown")),
+    ("content", base_codec::json_str("<font color='grey'>" + content + "</font>")),
+  ])
+}
+
+pub fn feishu_working_card_json(status : String) -> String {
+  feishu_card_v2_json([feishu_note_el(status)], summary=Some(status))
+}
+
+pub fn feishu_done_card_json(elapsed_ms : Int64, page_url : Option[String] = None) -> String {
+  let raw_s = (elapsed_ms + 500.to_int64()) / 1000.to_int64()
+  let s = if raw_s < 1.to_int64() { 1.to_int64() } else { raw_s }
+  let took = if s < 60.to_int64() {
+    s.to_string() + "s"
+  } else {
+    let m = s / 60.to_int64()
+    let rem = s % 60.to_int64()
+    m.to_string() + "m " + rem.to_string() + "s"
+  }
+  let line = "Done (" + took + ")"
+  let full = match page_url {
+    Some(u) => if str_trim(u) != "" { line + " · [History](" + str_trim(u) + ")" } else { line }
+    None => line
+  }
+  feishu_card_v2_json([feishu_note_el(full)], summary=Some(line))
+}
+
+pub fn feishu_card_entity_content(card_id : String) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("type", base_codec::json_str("card")),
+      ("data", base_codec::json_obj([("card_id", base_codec::json_str(card_id))])),
+    ]),
+  )
+}
+
+pub fn feishu_ended_card_json(text : String, words : String) -> String {
+  let els : Array[base_codec::Json] = []
+  if str_trim(text) != "" {
+    els.push(
+      base_codec::json_obj([
+        ("tag", base_codec::json_str("markdown")),
+        ("content", base_codec::json_str(text)),
+      ]),
+    )
+  }
+  els.push(feishu_note_el(words))
+  feishu_card_v2_json(els)
+}
+
+pub fn feishu_answered_card_json(text : String, who : String, said : String) -> String {
+  feishu_ended_card_json(text, who + ": " + said)
+}
+
+pub fn FeishuConnector::mark_status_spoke(self : FeishuConnector, thread : ThreadRef) -> Unit {
+  let key = thread.channel + "/" + thread.thread_ts
+  match self.status_cards.get(key) {
+    Some(sc) => sc.said = true
+    None => ()
+  }
+}
+
+pub fn FeishuConnector::get_status_card(self : FeishuConnector, thread : ThreadRef) -> Option[FeishuStatusCard] {
+  self.status_cards.get(thread.channel + "/" + thread.thread_ts)
+}
+
+/// Opens, updates, or finishes a Feishu CardKit status card for `thread`, falling back to
+/// inline `PATCH /open-apis/im/v1/messages/<id>` if `cardkit:card:write` is unavailable.
+pub fn FeishuConnector::update_status_card(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  thread : ThreadRef,
+  message_ts : Option[String],
+  status : String,
+  page_url : Option[String],
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  let key = thread.channel + "/" + thread.thread_ts
+  if status == "" {
+    match self.status_cards.get(key) {
+      None => return Ok(())
+      Some(sc) => {
+        self.status_cards.remove(key)
+        if !sc.said {
+          match sc.message_id {
+            Some(mid) => {
+              match self.call_api_parsed(transport, "DELETE", "/open-apis/im/v1/messages/" + mid, "", base_codec::json_null()) {
+                Ok(_) => return Ok(())
+                Err(_) => ()
+              }
+            }
+            None => ()
+          }
+        }
+        let elapsed = if now_ms > sc.started_at_ms { now_ms - sc.started_at_ms } else { 1000.to_int64() }
+        let done_json = feishu_done_card_json(elapsed, page_url=page_url)
+        match sc.card_id {
+          Some(cid) => {
+            sc.sequence = sc.sequence + 1
+            let body = base_codec::json_obj([
+              (
+                "card",
+                base_codec::json_obj([
+                  ("type", base_codec::json_str("card_json")),
+                  ("data", base_codec::json_str(done_json)),
+                ]),
+              ),
+              ("sequence", base_codec::json_int(sc.sequence)),
+            ])
+            match self.call_api_parsed(transport, "PUT", "/open-apis/cardkit/v1/cards/" + cid, "", body) {
+              Ok(_) => return Ok(())
+              Err(e) => return Err(e)
+            }
+          }
+          None => match sc.message_id {
+            Some(mid) => {
+              let body = base_codec::json_obj([("content", base_codec::json_str(done_json))])
+              match self.call_api_parsed(transport, "PATCH", "/open-apis/im/v1/messages/" + mid, "", body) {
+                Ok(_) => return Ok(())
+                Err(e) => return Err(e)
+              }
+            }
+            None => return Ok(())
+          }
+        }
+      }
+    }
+  }
+
+  let card_json = feishu_working_card_json(status)
+  match self.status_cards.get(key) {
+    Some(sc) => {
+      match sc.card_id {
+        Some(cid) => {
+          sc.sequence = sc.sequence + 1
+          let body = base_codec::json_obj([
+            (
+              "card",
+              base_codec::json_obj([
+                ("type", base_codec::json_str("card_json")),
+                ("data", base_codec::json_str(card_json)),
+              ]),
+            ),
+            ("sequence", base_codec::json_int(sc.sequence)),
+          ])
+          match self.call_api_parsed(transport, "PUT", "/open-apis/cardkit/v1/cards/" + cid, "", body) {
+            Ok(_) => Ok(())
+            Err(e) => Err(e)
+          }
+        }
+        None => match sc.message_id {
+          Some(mid) => {
+            let body = base_codec::json_obj([("content", base_codec::json_str(card_json))])
+            match self.call_api_parsed(transport, "PATCH", "/open-apis/im/v1/messages/" + mid, "", body) {
+              Ok(_) => Ok(())
+              Err(e) => Err(e)
+            }
+          }
+          None => Ok(())
+        }
+      }
+    }
+    None => {
+      let called = match message_ts {
+        Some(ts) => ts != "" && self.is_called(ts)
+        None => false
+      }
+      let heard = match message_ts {
+        Some(ts) => ts != "" && self.is_heard(ts)
+        None => false
+      }
+      let is_idle = status == "Thinking" || status == "Reading chat" || status == "思考中" || status == "读取对话"
+      let has_msg = match message_ts {
+        Some(ts) => ts != ""
+        None => false
+      }
+      if !called && (!has_msg || !heard || is_idle) {
+        return Ok(())
+      }
+      let reply_root = self.resolve_reply_root(thread.thread_ts, thread.reply_to)
+      if !self.no_card_entities {
+        let create_body = base_codec::json_obj([
+          ("type", base_codec::json_str("card_json")),
+          ("data", base_codec::json_str(card_json)),
+        ])
+        match self.call_api_parsed(transport, "POST", "/open-apis/cardkit/v1/cards", "", create_body) {
+          Ok(res) => {
+            let cid = match base_codec::json_get(res, "data") {
+              Some(d) => json_str_field(d, "card_id")
+              None => ""
+            }
+            if cid != "" {
+              match self.post_card(transport, thread.channel, reply_root, feishu_card_entity_content(cid)) {
+                Ok(mid) => {
+                  self.status_cards.set(
+                    key,
+                    FeishuStatusCard::{
+                      card_id: Some(cid),
+                      message_id: Some(mid),
+                      sequence: 0,
+                      started_at_ms: now_ms,
+                      said: false,
+                    },
+                  )
+                  return Ok(())
+                }
+                Err(e) => return Err(e)
+              }
+            } else {
+              self.no_card_entities = true
+            }
+          }
+          Err(_) => {
+            self.no_card_entities = true
+          }
+        }
+      }
+      match self.post_card(transport, thread.channel, reply_root, card_json) {
+        Ok(mid) => {
+          self.status_cards.set(
+            key,
+            FeishuStatusCard::{
+              card_id: None,
+              message_id: Some(mid),
+              sequence: 0,
+              started_at_ms: now_ms,
+              said: false,
+            },
+          )
+          Ok(())
+        }
+        Err(e) => Err(e)
+      }
+    }
+  }
+}
+
+pub fn FeishuConnector::close_card(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  message_id : String,
+  text : String,
+  end_words : String,
+) -> Result[Unit, String] {
+  if str_trim(message_id) == "" {
+    return Err("message_id is required")
+  }
+  let body = base_codec::json_obj([("content", base_codec::json_str(feishu_ended_card_json(text, end_words)))])
+  match self.call_api_parsed(transport, "PATCH", "/open-apis/im/v1/messages/" + message_id, "", body) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+pub fn FeishuConnector::edit_message(
+  self : FeishuConnector,
+  transport : ConnectTransport,
+  message_id : String,
+  markdown : String,
+) -> Result[Bool, String] {
+  if str_trim(message_id) == "" {
+    return Err("message_id is required")
+  }
+  let posts = feishu_text_posts(markdown)
+  if posts.length() != 1 {
+    return Ok(false)
+  }
+  let body = base_codec::json_obj([
+    ("msg_type", base_codec::json_str("post")),
+    ("content", base_codec::json_str(posts[0])),
+  ])
+  match self.call_api_parsed(transport, "PUT", "/open-apis/im/v1/messages/" + message_id, "", body) {
+    Ok(_) => Ok(true)
+    Err(e) => Err(e)
   }
 }
