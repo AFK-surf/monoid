@@ -185,7 +185,10 @@ pub fn provider_mark_node(
   size : Double,
   loc~ : SourceLoc,
 ) -> Unit {
-  parent.pick(loc~, of, fn(l, k) { @sf.provider_logo_node(l, k.0, k.1, size, k.2) |> ignore })
+  parent.pick(loc~, of, fn(l, k) {
+    l.shrink(Is(0.0)) |> ignore
+    @sf.provider_logo_node(l, k.0, k.1, size, k.2) |> ignore
+  })
 }
 
 ///|
