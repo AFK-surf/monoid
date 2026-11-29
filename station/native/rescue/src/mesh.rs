@@ -761,41 +761,93 @@ mod tests {
 
     #[test]
     fn transport_constants_match_station_mesh_lib_rs() {
+        fn eval_mul_expr(expr: &str) -> u64 {
+            expr.split('*')
+                .map(|part| {
+                    part.trim()
+                        .replace('_', "")
+                        .parse::<u64>()
+                        .unwrap_or_else(|e| panic!("failed to parse u64 factor '{part}' in '{expr}': {e}"))
+                })
+                .product()
+        }
+
+        fn extract_between<'a>(haystack: &'a str, start: &str, end: &str) -> &'a str {
+            let after = haystack
+                .split_once(start)
+                .unwrap_or_else(|| panic!("missing '{start}' in station/native/mesh/src/lib.rs"))
+                .1;
+            after
+                .split_once(end)
+                .unwrap_or_else(|| panic!("missing closing '{end}' after '{start}'"))
+                .0
+                .trim()
+        }
+
         let mesh_src_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mesh/src/lib.rs");
         let mesh_src = fs::read_to_string(&mesh_src_path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", mesh_src_path.display()));
 
-        let required_snippets = [
-            "const PATH_KEEP_ALIVE: Duration = Duration::from_secs(1);",
-            "const PATH_IDLE: Duration = Duration::from_secs(3);",
-            "const CONNECTION_IDLE_MS: u32 = 10 * 60_000;",
-            "Bbr3Config::default()",
-            ".initial_window(256 * 1024)",
-            ".loss_thresh(0.30)",
-            ".gate_lower_bounds_on_loss_thresh(true)",
-            ".stream_receive_window(iroh::endpoint::VarInt::from_u32(4 * 1024 * 1024))",
-            ".datagram_send_buffer_size(4 * 1024 * 1024)",
-            ".datagram_receive_buffer_size(Some(4 * 1024 * 1024))",
-            ".default_path_keep_alive_interval(PATH_KEEP_ALIVE)",
-            ".default_path_max_idle_timeout(PATH_IDLE)",
-            ".max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(CONNECTION_IDLE_MS).into()))",
-        ];
-        for snippet in required_snippets {
-            assert!(
-                mesh_src.contains(snippet),
-                "station/native/mesh/src/lib.rs drifted from rescue transport config; missing snippet: {snippet}"
-            );
-        }
+        // Parse top-level transport constants directly from `station/native/mesh/src/lib.rs`
+        // and assert exact equality with rescue's compiled constants (no duplicate hardcoded literals).
+        let mesh_path_keep_alive_secs = eval_mul_expr(extract_between(
+            &mesh_src,
+            "const PATH_KEEP_ALIVE: Duration = Duration::from_secs(",
+            ");",
+        ));
+        let mesh_path_idle_secs = eval_mul_expr(extract_between(
+            &mesh_src,
+            "const PATH_IDLE: Duration = Duration::from_secs(",
+            ");",
+        ));
+        let mesh_conn_idle_ms = eval_mul_expr(extract_between(
+            &mesh_src,
+            "const CONNECTION_IDLE_MS: u32 = ",
+            ";",
+        ));
+        assert_eq!(PATH_KEEP_ALIVE, Duration::from_secs(mesh_path_keep_alive_secs));
+        assert_eq!(PATH_IDLE, Duration::from_secs(mesh_path_idle_secs));
+        assert_eq!(CONNECTION_IDLE_MS as u64, mesh_conn_idle_ms);
 
-        // Verify rescue's own compiled constants match those exact values.
-        assert_eq!(BBR3_INITIAL_WINDOW, 256 * 1024);
-        assert!((BBR3_LOSS_THRESH - 0.30).abs() < f64::EPSILON);
-        assert!(BBR3_GATE_LOWER_BOUNDS);
-        assert_eq!(STREAM_RECEIVE_WINDOW_BYTES, 4 * 1024 * 1024);
-        assert_eq!(DATAGRAM_BUFFER_BYTES, 4 * 1024 * 1024);
-        assert_eq!(PATH_KEEP_ALIVE, Duration::from_secs(1));
-        assert_eq!(PATH_IDLE, Duration::from_secs(3));
-        assert_eq!(CONNECTION_IDLE_MS, 10 * 60_000);
+        // Parse the `"bbr"` branch + `QuicTransportConfig::builder()` chain from `fn transport`.
+        let bbr_block = extract_between(&mesh_src, "\"bbr\" => {", "Arc::new(config)");
+        assert!(
+            bbr_block.contains("Bbr3Config::default()"),
+            "mesh/src/lib.rs bbr branch must use Bbr3Config::default()"
+        );
+        let mesh_bbr_init_win = eval_mul_expr(extract_between(bbr_block, ".initial_window(", ")"));
+        let mesh_bbr_loss_thresh: f64 = extract_between(bbr_block, ".loss_thresh(", ")")
+            .parse()
+            .expect("parse mesh loss_thresh f64");
+        let mesh_bbr_gate: bool = extract_between(bbr_block, ".gate_lower_bounds_on_loss_thresh(", ")")
+            .parse()
+            .expect("parse mesh gate_lower_bounds_on_loss_thresh bool");
+        assert_eq!(BBR3_INITIAL_WINDOW, mesh_bbr_init_win);
+        assert!((BBR3_LOSS_THRESH - mesh_bbr_loss_thresh).abs() < f64::EPSILON);
+        assert_eq!(BBR3_GATE_LOWER_BOUNDS, mesh_bbr_gate);
+
+        let builder_block = extract_between(&mesh_src, "Ok(QuicTransportConfig::builder()", ".build())");
+        let mesh_stream_win = eval_mul_expr(extract_between(
+            builder_block,
+            ".stream_receive_window(iroh::endpoint::VarInt::from_u32(",
+            "))",
+        ));
+        let mesh_dgram_send = eval_mul_expr(extract_between(
+            builder_block,
+            ".datagram_send_buffer_size(",
+            ")",
+        ));
+        let mesh_dgram_recv = eval_mul_expr(extract_between(
+            builder_block,
+            ".datagram_receive_buffer_size(Some(",
+            "))",
+        ));
+        assert_eq!(STREAM_RECEIVE_WINDOW_BYTES as u64, mesh_stream_win);
+        assert_eq!(DATAGRAM_BUFFER_BYTES as u64, mesh_dgram_send);
+        assert_eq!(DATAGRAM_BUFFER_BYTES as u64, mesh_dgram_recv);
+        assert!(builder_block.contains(".default_path_keep_alive_interval(PATH_KEEP_ALIVE)"));
+        assert!(builder_block.contains(".default_path_max_idle_timeout(PATH_IDLE)"));
+        assert!(builder_block.contains(".max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(CONNECTION_IDLE_MS).into()))"));
 
         // Smoke-build the QuicTransportConfig to confirm all builder settings are valid.
         let _cfg = rescue_transport_config();

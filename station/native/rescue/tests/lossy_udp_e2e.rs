@@ -330,6 +330,7 @@ async fn call_rescue_with_budgets(
 }
 
 #[tokio::test]
+#[ignore = "side: real stillfail-rescue process, lossy loopback UDP proxy"]
 async fn lossy_udp_20pct_120ms_rtt_ping_diag_and_long_exec_zero_timeouts() {
     let data = temp_data("20pct-120ms");
     let peer_key = SecretKey::from_bytes(&[0x44u8; 32]);
@@ -387,22 +388,35 @@ async fn lossy_udp_20pct_120ms_rtt_ping_diag_and_long_exec_zero_timeouts() {
     .expect("diag must succeed without stream read timed out under 20% loss + 120ms RTT");
     assert_eq!(diag_h["ok"], true);
 
-    // 3. 64 KiB file.read under 20% loss + 120 ms RTT (stresses BBRv3 loss recovery & retransmits).
-    let bulk_path = data.join("lossy-bulk.bin");
-    let bulk_expected: Vec<u8> = (0u32..(64 * 1024)).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+    // 3. 2 MiB file.read under 20% loss + 120 ms RTT (stresses BBRv3 loss_thresh=0.30 vs Cubic cwnd collapse).
+    let bulk_path = data.join("lossy-bulk-2mib.bin");
+    let bulk_expected: Vec<u8> = (0u32..(2 * 1024 * 1024)).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
     fs::write(&bulk_path, &bulk_expected).unwrap();
+    let bulk_t0 = Instant::now();
     let (read_h, read_body) = call_rescue_with_budgets(
         &client,
         proxied_addr.clone(),
         "file.read",
         json!({ "path": bulk_path.to_string_lossy(), "offset": 0, "maxBytes": bulk_expected.len() }),
         Duration::from_secs(10),
-        Duration::from_secs(10),
+        Duration::from_secs(20),
     )
     .await
-    .expect("64 KiB file.read must succeed under 20% loss + 120ms RTT");
+    .expect("2 MiB file.read must succeed under 20% loss + 120ms RTT");
+    let bulk_elapsed = bulk_t0.elapsed();
     assert_eq!(read_h["ok"], true);
+    assert_eq!(read_body.len(), bulk_expected.len());
     assert_eq!(read_body, bulk_expected);
+    eprintln!(
+        "lossy_udp_e2e: 2 MiB file.read completed in {:.2}s (fwd={}, drp={})",
+        bulk_elapsed.as_secs_f64(),
+        proxy.forwarded(),
+        proxy.dropped()
+    );
+    assert!(
+        bulk_elapsed <= Duration::from_secs(15),
+        "2 MiB file.read under 20% loss + 120ms RTT took {bulk_elapsed:?}, expected <= 15s with BBRv3"
+    );
 
     // 4. Long-running exec spanning >6 s (crossing PATH_KEEP_ALIVE=1s and PATH_IDLE=3s multiple times).
     let exec_cmd = if cfg!(windows) {
