@@ -121,11 +121,32 @@ export const ERRORS: [Json, string][] = [
   [null, "HTTP 429_x"],
   [null, "HTTP 529"],
   [null, "İ 401"],
+  [null, "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."],
+  [{ badRequest: null }, "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."],
+  [{ other: { httpStatusCode: 400 } }, "The model `gpt-6.2-astra` does not exist or you do not have access to it."],
+  [{ other: { httpStatusCode: 404 } }, "error code: model_not_found"],
+  [{ other: { httpStatusCode: 400 } }, "Unsupported model: gpt-6.2-astra"],
+  [{ other: { httpStatusCode: 403 } }, "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."],
+  [null, "The requested model is not available on your plan"],
+  [null, "The model 'gpt-6.2-astra' was not found"],
+  [null, "The model tried to call tool x: not found"],
+  [null, "Parameter 'temperature' is not supported by this model"],
+  [null, '{"detail":"Unsupported parameter"}'],
+  [null, "This model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again."],
+  [{ rateLimitExceeded: { httpStatusCode: 429 } }, "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."],
+  [{ responseStreamDisconnected: { httpStatusCode: null } }, "stream disconnected before completion: model not supported"],
 ];
 
 if (import.meta.main) {
   const json = (v: unknown) => JSON.stringify(v).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   const live = new LiveFromCodex();
+  const noticesOut: [string, string, string, string][] = [];
+  for (const [method, params] of NOTICES) {
+    const events = codexEvents(live, method, params);
+    noticesOut.push([method, json(params), json(events), json(live.state())]);
+  }
+  const errorsOut: [string, string, string][] = ERRORS.map(([info, message]) => [json(info), json(message), classifyCodexError(info, message)]);
+
   const lines: string[] = [];
   lines.push("// What the TypeScript station made of a Codex thread's notifications and errors (station/test/codex-reference.ts,");
   lines.push("// written by station/test/codex-cases.ts with node " + process.version + "): each notification's events with the thread's");
@@ -134,10 +155,9 @@ if (import.meta.main) {
   lines.push("///|");
   lines.push("/// (method, params, events, live steps after), as node said.");
   lines.push("let notices_said : Array[(String, String, String, String)] = [");
-  for (const [method, params] of NOTICES) {
-    const events = codexEvents(live, method, params);
+  for (const tuple of noticesOut) {
     lines.push(`  (`);
-    for (const s of [method, json(params), json(events), json(live.state())]) {
+    for (const s of tuple) {
       lines.push(`    (`);
       lines.push(`      #|${s}`);
       lines.push(`    ),`);
@@ -149,9 +169,9 @@ if (import.meta.main) {
   lines.push("///|");
   lines.push("/// (codexErrorInfo, message, reason), as node said.");
   lines.push("let errors_said : Array[(String, String, String)] = [");
-  for (const [info, message] of ERRORS) {
+  for (const tuple of errorsOut) {
     lines.push(`  (`);
-    for (const s of [json(info), json(message), classifyCodexError(info, message)]) {
+    for (const s of tuple) {
       lines.push(`    (`);
       lines.push(`      #|${s}`);
       lines.push(`    ),`);
@@ -160,4 +180,33 @@ if (import.meta.main) {
   }
   lines.push("]");
   writeFileSync(new URL("../mb/src/codex/as_typescript_said_test.mbt", import.meta.url), lines.join("\n") + "\n");
+
+  const pstr = (s: string) => JSON.stringify(s);
+  const pionLines: string[] = ["// Auto-converted 1:1 from `station/mb/src/codex/as_typescript_said_test.mbt` (do not edit manually).", ""];
+  const CHUNK = 40;
+  const nChunks = Math.ceil(noticesOut.length / CHUNK);
+  for (let c = 0; c < nChunks; c++) {
+    pionLines.push(`fn notices_said_chunk_${c}(out : Array[(String, String, String, String)]) -> Unit {`);
+    for (const [m, p, e, st] of noticesOut.slice(c * CHUNK, (c + 1) * CHUNK)) {
+      pionLines.push(`  out.push((${pstr(m)}, ${pstr(p)}, ${pstr(e)}, ${pstr(st)}))`);
+    }
+    pionLines.push("}", "");
+  }
+  pionLines.push("fn notices_said() -> Array[(String, String, String, String)] {");
+  pionLines.push("  let out : Array[(String, String, String, String)] = []");
+  for (let c = 0; c < nChunks; c++) pionLines.push(`  notices_said_chunk_${c}(out)`);
+  pionLines.push("  out", "}", "");
+  const eChunks = Math.ceil(errorsOut.length / CHUNK);
+  for (let c = 0; c < eChunks; c++) {
+    pionLines.push(`fn errors_said_chunk_${c}(out : Array[(String, String, String)]) -> Unit {`);
+    for (const [info, msg, reason] of errorsOut.slice(c * CHUNK, (c + 1) * CHUNK)) {
+      pionLines.push(`  out.push((${pstr(info)}, ${pstr(msg)}, ${pstr(reason)}))`);
+    }
+    pionLines.push("}", "");
+  }
+  pionLines.push("fn errors_said() -> Array[(String, String, String)] {");
+  pionLines.push("  let out : Array[(String, String, String)] = []");
+  for (let c = 0; c < eChunks; c++) pionLines.push(`  errors_said_chunk_${c}(out)`);
+  pionLines.push("  out", "}");
+  writeFileSync(new URL("../../pion/station/packages/parse_codex/src/as_typescript_said_test.pion", import.meta.url), pionLines.join("\n") + "\n");
 }

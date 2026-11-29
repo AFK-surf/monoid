@@ -2260,6 +2260,9 @@ pub fn ActorsGen::start_turn_k(
             if kind != "auth_retry" {
               a.auth_tried = []
             }
+            if kind != "model_retry" {
+              a.model_unsupported_tried = []
+            }
             self.start_turn_body_k(
               a,
               kind,
@@ -4791,6 +4794,10 @@ fn ActorsGen::on_turn_ended_body_k(
   if !refused {
     a.auth_tried = []
   }
+  let model_unsupported_init = init_kind == "failed" && reason == "model_unsupported" && !stop_requested && turn_undeclared
+  if !model_unsupported_init {
+    a.model_unsupported_tried = []
+  }
   let had_steered = a.steered.length() > 0
   let after_trailing_auth = fn(kind : String) -> Unit {
     let after_status_infer = fn(kept_wait : Option[Double]) -> Unit {
@@ -5998,211 +6005,42 @@ fn ActorsGen::on_turn_ended_notices_k(
       }
     }
   }
-  let spent = kind == "failed" && reason == "rate_limit"
-  if !spent {
-    a.refill = None
-  }
-  if spent {
-    a.nudges = 0
-    self.rpc_k(
-      a.key,
-      "node.words",
-      [sessions_core::jstr("modelLimitOf"), sessions_core::jstr(message)],
-      fn(ex_ml : effect::Exit[base_codec::Json]) -> Unit {
-        match ex_ml {
-          effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-          effect::Exit::Succeeded(model) => {
-            sessions_core::try_k(
-              fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                self.deps_k(a, "spend", [sessions_core::jstr(a.key), a.profile, model, sessions_core::jstr(message)], tk)
-              },
-              fn(ex_sp : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
-                match ex_sp {
-                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                  effect::Exit::Succeeded(res) => {
-                    let moved = match res {
-                      Ok(v) => v
-                      Err(e) => {
-                        self.log(a, "warn", "could not move off a spent profile", [
-                          ("error", sessions_core::jstr(sessions_core::error_message(e))),
-                        ])
-                        base_codec::json_null()
-                      }
-                    }
-                    match moved {
-                      base_codec::Json::Arr(m) => {
-                        let agent = a.agent
-                        self.set_agent(a, None)
-                        self.end_process_k(a, agent, fn(ex_ep : effect::Exit[Unit]) -> Unit {
-                          match ex_ep {
-                            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                            effect::Exit::Succeeded(_) => {
-                              self.requeue_unread_steered_k(a, fn(ex_rq : effect::Exit[(Int, Int)]) -> Unit {
-                                match ex_rq {
-                                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                  effect::Exit::Succeeded(_) => {
-                                    let from_v = if m.length() > 0 { m[0] } else { base_codec::json_null() }
-                                    let to_v = if m.length() > 1 { m[1] } else { base_codec::json_null() }
-                                    self.log(a, "info", "allowance ran out; going on on another profile", [
-                                      ("from", from_v),
-                                      ("to", to_v),
-                                    ])
-                                    a.refill = None
-                                    if self.gen.counters.max_concurrent_turns > 0 &&
-                                    self.active_turn_slots() > self.gen.counters.max_concurrent_turns {
-                                      self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
-                                        match ex_hp {
-                                          effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                          effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                          effect::Exit::Succeeded(has_p) => {
-                                            if !has_p {
-                                              self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(
-                                                ex_w : effect::Exit[String],
-                                              ) -> Unit {
-                                                match ex_w {
-                                                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                                  effect::Exit::Succeeded(words) => {
-                                                    a.queued_retry = Some(QueuedRetry::{
-                                                      kind: "resume",
-                                                      text: words,
-                                                      by: turn_for_nobody(),
-                                                      codex_retried: false,
-                                                      passive: false,
-                                                      fresh: false,
-                                                    })
-                                                    self.enqueue_turn_wait(a)
-                                                    finish(effect::Exit::Succeeded(()))
-                                                  }
-                                                }
-                                              })
-                                            } else {
-                                              self.enqueue_turn_wait(a)
-                                              finish(effect::Exit::Succeeded(()))
-                                            }
-                                          }
-                                        }
-                                      })
-                                      return
-                                    }
-                                    self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
-                                      match ex_hp {
-                                        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                        effect::Exit::Succeeded(true) => self.pump_k(a, -1, finish)
-                                        effect::Exit::Succeeded(false) => {
-                                          if a.notices.length() > 0 {
-                                            self.give_notices_k(a, finish)
-                                            return
-                                          }
-                                          self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(
-                                            ex_w : effect::Exit[String],
-                                          ) -> Unit {
-                                            match ex_w {
-                                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                              effect::Exit::Succeeded(words) => {
-                                                self.start_turn_k(
-                                                  a,
-                                                  "resume",
-                                                  words,
-                                                  turn_for_nobody(),
-                                                  None,
-                                                  false,
-                                                  0,
-                                                  false,
-                                                  finish,
-                                                )
-                                              }
-                                            }
-                                          })
-                                        }
-                                      }
-                                    })
-                                  }
-                                }
-                              })
-                            }
-                          }
-                        })
-                        return
-                      }
-                      base_codec::Json::Obj(_) => {
-                        match sessions_core::num_of(sessions_core::jget(moved, "retry")) {
-                          Some(secs) if secs > 0.0 => {
-                            let after_wait_for = fn(ex_wf : effect::Exit[Unit]) -> Unit {
-                              match ex_wf {
-                                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                effect::Exit::Succeeded(_) => {
-                                  self.log(a, "info", "credit error on API key; retrying before failover", [
-                                    ("seconds", sessions_core::jnum(secs)),
-                                  ])
-                                  self.await_refill(a, self.gen.counters.now + secs * 1000.0)
-                                  self.notify_store_k(a, fn(ex_ns : effect::Exit[Unit]) -> Unit {
-                                    match ex_ns {
-                                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                      effect::Exit::Succeeded(_) => {
-                                        self.cool_k(a, warm, fn(ex_cl : effect::Exit[Unit]) -> Unit {
-                                          match ex_cl {
-                                            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                            effect::Exit::Succeeded(_) => {
-                                              self.deps_k(a, "idle", [sessions_core::jstr(a.key)], fn(
-                                                ex_id : effect::Exit[base_codec::Json],
-                                              ) -> Unit {
-                                                match ex_id {
-                                                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                                  effect::Exit::Succeeded(_) => finish(effect::Exit::Succeeded(()))
-                                                }
-                                              })
-                                            }
-                                          }
-                                        })
-                                      }
-                                    }
-                                  })
-                                }
-                              }
-                            }
-                            match turn {
-                              Some(t) => {
-                                self.t_k(a, "station.wait.credits", base_codec::json_null(), fn(
-                                  ex_t : effect::Exit[String],
-                                ) -> Unit {
-                                  match ex_t {
-                                    effect::Exit::Interrupted => after_wait_for(effect::Exit::Interrupted)
-                                    effect::Exit::Failed(e) => after_wait_for(effect::Exit::Failed(e))
-                                    effect::Exit::Succeeded(wmsg) => {
-                                      self.store_k(
-                                        a,
-                                        "setWaitFor",
-                                        [sessions_core::jstr(t.id), sessions_core::jstr(wmsg), sessions_core::jbool(false)],
-                                        fn(ex_sw : effect::Exit[base_codec::Json]) -> Unit {
-                                          match ex_sw {
-                                            effect::Exit::Interrupted => after_wait_for(effect::Exit::Interrupted)
-                                            effect::Exit::Failed(e) => after_wait_for(effect::Exit::Failed(e))
-                                            effect::Exit::Succeeded(_) => after_wait_for(effect::Exit::Succeeded(()))
-                                          }
-                                        },
-                                      )
-                                    }
-                                  }
-                                })
-                              }
-                              None => after_wait_for(effect::Exit::Succeeded(()))
-                            }
-                            return
-                          }
-                          _ => ()
+  let continue_after_model_unsupported = fn() -> Unit {
+    let spent = kind == "failed" && reason == "rate_limit"
+    if !spent {
+      a.refill = None
+    }
+    if spent {
+      a.nudges = 0
+      self.rpc_k(
+        a.key,
+        "node.words",
+        [sessions_core::jstr("modelLimitOf"), sessions_core::jstr(message)],
+        fn(ex_ml : effect::Exit[base_codec::Json]) -> Unit {
+          match ex_ml {
+            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(model) => {
+              sessions_core::try_k(
+                fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+                  self.deps_k(a, "spend", [sessions_core::jstr(a.key), a.profile, model, sessions_core::jstr(message)], tk)
+                },
+                fn(ex_sp : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
+                  match ex_sp {
+                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                    effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                    effect::Exit::Succeeded(res) => {
+                      let moved = match res {
+                        Ok(v) => v
+                        Err(e) => {
+                          self.log(a, "warn", "could not move off a spent profile", [
+                            ("error", sessions_core::jstr(sessions_core::error_message(e))),
+                          ])
+                          base_codec::json_null()
                         }
-                        if opt_str_is(sessions_core::str_of(sessions_core::jget(moved, "paused")), "session_cap") {
+                      }
+                      match moved {
+                        base_codec::Json::Arr(m) => {
                           let agent = a.agent
                           self.set_agent(a, None)
                           self.end_process_k(a, agent, fn(ex_ep : effect::Exit[Unit]) -> Unit {
@@ -6215,40 +6053,81 @@ fn ActorsGen::on_turn_ended_notices_k(
                                     effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                     effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                     effect::Exit::Succeeded(_) => {
+                                      let from_v = if m.length() > 0 { m[0] } else { base_codec::json_null() }
+                                      let to_v = if m.length() > 1 { m[1] } else { base_codec::json_null() }
+                                      self.log(a, "info", "allowance ran out; going on on another profile", [
+                                        ("from", from_v),
+                                        ("to", to_v),
+                                      ])
                                       a.refill = None
-                                      self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(ex_w : effect::Exit[String]) -> Unit {
-                                        match ex_w {
+                                      if self.gen.counters.max_concurrent_turns > 0 &&
+                                      self.active_turn_slots() > self.gen.counters.max_concurrent_turns {
+                                        self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                                          match ex_hp {
+                                            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                            effect::Exit::Succeeded(has_p) => {
+                                              if !has_p {
+                                                self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(
+                                                  ex_w : effect::Exit[String],
+                                                ) -> Unit {
+                                                  match ex_w {
+                                                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                                    effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                                    effect::Exit::Succeeded(words) => {
+                                                      a.queued_retry = Some(QueuedRetry::{
+                                                        kind: "resume",
+                                                        text: words,
+                                                        by: turn_for_nobody(),
+                                                        codex_retried: false,
+                                                        passive: false,
+                                                        fresh: false,
+                                                      })
+                                                      self.enqueue_turn_wait(a)
+                                                      finish(effect::Exit::Succeeded(()))
+                                                    }
+                                                  }
+                                                })
+                                              } else {
+                                                self.enqueue_turn_wait(a)
+                                                finish(effect::Exit::Succeeded(()))
+                                              }
+                                            }
+                                          }
+                                        })
+                                        return
+                                      }
+                                      self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                                        match ex_hp {
                                           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                           effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                          effect::Exit::Succeeded(words) => {
-                                            a.queued_retry = Some(QueuedRetry::{
-                                              kind: "resume",
-                                              text: words,
-                                              by: turn_for_nobody(),
-                                              codex_retried: false,
-                                              passive: false,
-                                              fresh: false,
+                                          effect::Exit::Succeeded(true) => self.pump_k(a, -1, finish)
+                                          effect::Exit::Succeeded(false) => {
+                                            if a.notices.length() > 0 {
+                                              self.give_notices_k(a, finish)
+                                              return
+                                            }
+                                            self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(
+                                              ex_w : effect::Exit[String],
+                                            ) -> Unit {
+                                              match ex_w {
+                                                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                                effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                                effect::Exit::Succeeded(words) => {
+                                                  self.start_turn_k(
+                                                    a,
+                                                    "resume",
+                                                    words,
+                                                    turn_for_nobody(),
+                                                    None,
+                                                    false,
+                                                    0,
+                                                    false,
+                                                    finish,
+                                                  )
+                                                }
+                                              }
                                             })
-                                            self.pause_for_session_cap_k(
-                                              a,
-                                              str_or(
-                                                sessions_core::str_of(sessions_core::jget(moved, "profile")),
-                                                "",
-                                              ),
-                                              num_or(
-                                                sessions_core::num_of(sessions_core::jget(moved, "active")),
-                                                0.0,
-                                              ).to_int(),
-                                              num_or(
-                                                sessions_core::num_of(sessions_core::jget(moved, "cap")),
-                                                0.0,
-                                              ).to_int(),
-                                              is_opt_json_true(sessions_core::jget(moved, "protection")),
-                                              "resume",
-                                              turn_for_nobody(),
-                                              None,
-                                              finish,
-                                            )
                                           }
                                         }
                                       })
@@ -6260,329 +6139,373 @@ fn ActorsGen::on_turn_ended_notices_k(
                           })
                           return
                         }
-                      }
-                      _ => ()
-                    }
-                    self.failure_notice_k(a, outcome, fn(ex_fn : effect::Exit[String]) -> Unit {
-                      match ex_fn {
-                        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                        effect::Exit::Succeeded(notice) => {
-                          self.rpc_k(a.key, "node.words", [sessions_core::jstr("spentBefore")], fn(
-                            ex_sb : effect::Exit[base_codec::Json],
-                          ) -> Unit {
-                            match ex_sb {
-                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                              effect::Exit::Succeeded(sb_v) => {
-                                let parts = notice.split("\n\n")
-                                let head = if parts.length() > 0 { parts[0] } else { notice }
-                                let starts : Array[String] = [head]
-                                match sb_v {
-                                  base_codec::Json::Arr(xs) => {
-                                    for i in 0..<xs.length() {
-                                      match sessions_core::str_of(Some(xs[i])) {
-                                        Some(s) => starts.push(s)
-                                        None => ()
+                        base_codec::Json::Obj(_) => {
+                          match sessions_core::num_of(sessions_core::jget(moved, "retry")) {
+                            Some(secs) if secs > 0.0 => {
+                              let after_wait_for = fn(ex_wf : effect::Exit[Unit]) -> Unit {
+                                match ex_wf {
+                                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                  effect::Exit::Succeeded(_) => {
+                                    self.log(a, "info", "credit error on API key; retrying before failover", [
+                                      ("seconds", sessions_core::jnum(secs)),
+                                    ])
+                                    self.await_refill(a, self.gen.counters.now + secs * 1000.0)
+                                    self.notify_store_k(a, fn(ex_ns : effect::Exit[Unit]) -> Unit {
+                                      match ex_ns {
+                                        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                        effect::Exit::Succeeded(_) => {
+                                          self.cool_k(a, warm, fn(ex_cl : effect::Exit[Unit]) -> Unit {
+                                            match ex_cl {
+                                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                              effect::Exit::Succeeded(_) => {
+                                                self.deps_k(a, "idle", [sessions_core::jstr(a.key)], fn(
+                                                  ex_id : effect::Exit[base_codec::Json],
+                                                ) -> Unit {
+                                                  match ex_id {
+                                                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                                    effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                                    effect::Exit::Succeeded(_) => finish(effect::Exit::Succeeded(()))
+                                                  }
+                                                })
+                                              }
+                                            }
+                                          })
+                                        }
+                                      }
+                                    })
+                                  }
+                                }
+                              }
+                              match turn {
+                                Some(t) => {
+                                  self.t_k(a, "station.wait.credits", base_codec::json_null(), fn(
+                                    ex_t : effect::Exit[String],
+                                  ) -> Unit {
+                                    match ex_t {
+                                      effect::Exit::Interrupted => after_wait_for(effect::Exit::Interrupted)
+                                      effect::Exit::Failed(e) => after_wait_for(effect::Exit::Failed(e))
+                                      effect::Exit::Succeeded(wmsg) => {
+                                        self.store_k(
+                                          a,
+                                          "setWaitFor",
+                                          [sessions_core::jstr(t.id), sessions_core::jstr(wmsg), sessions_core::jbool(false)],
+                                          fn(ex_sw : effect::Exit[base_codec::Json]) -> Unit {
+                                            match ex_sw {
+                                              effect::Exit::Interrupted => after_wait_for(effect::Exit::Interrupted)
+                                              effect::Exit::Failed(e) => after_wait_for(effect::Exit::Failed(e))
+                                              effect::Exit::Succeeded(_) => after_wait_for(effect::Exit::Succeeded(()))
+                                            }
+                                          },
+                                        )
                                       }
                                     }
-                                  }
-                                  _ => ()
+                                  })
                                 }
-                                self.said_last_k(a, fn(ex_sl : effect::Exit[Option[String]]) -> Unit {
-                                  match ex_sl {
-                                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                    effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                    effect::Exit::Succeeded(said_opt) => {
-                                      let mut dup_spent = false
-                                      match said_opt {
-                                        Some(s) => {
-                                          for i in 0..<starts.length() {
-                                            if s.starts_with(starts[i]) {
-                                              dup_spent = true
-                                              break
+                                None => after_wait_for(effect::Exit::Succeeded(()))
+                              }
+                              return
+                            }
+                            _ => ()
+                          }
+                          if opt_str_is(sessions_core::str_of(sessions_core::jget(moved, "paused")), "session_cap") {
+                            let agent = a.agent
+                            self.set_agent(a, None)
+                            self.end_process_k(a, agent, fn(ex_ep : effect::Exit[Unit]) -> Unit {
+                              match ex_ep {
+                                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                effect::Exit::Succeeded(_) => {
+                                  self.requeue_unread_steered_k(a, fn(ex_rq : effect::Exit[(Int, Int)]) -> Unit {
+                                    match ex_rq {
+                                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                      effect::Exit::Succeeded(_) => {
+                                        a.refill = None
+                                        self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(ex_w : effect::Exit[String]) -> Unit {
+                                          match ex_w {
+                                            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                            effect::Exit::Succeeded(words) => {
+                                              a.queued_retry = Some(QueuedRetry::{
+                                                kind: "resume",
+                                                text: words,
+                                                by: turn_for_nobody(),
+                                                codex_retried: false,
+                                                passive: false,
+                                                fresh: false,
+                                              })
+                                              self.pause_for_session_cap_k(
+                                                a,
+                                                str_or(
+                                                  sessions_core::str_of(sessions_core::jget(moved, "profile")),
+                                                  "",
+                                                ),
+                                                num_or(
+                                                  sessions_core::num_of(sessions_core::jget(moved, "active")),
+                                                  0.0,
+                                                ).to_int(),
+                                                num_or(
+                                                  sessions_core::num_of(sessions_core::jget(moved, "cap")),
+                                                  0.0,
+                                                ).to_int(),
+                                                is_opt_json_true(sessions_core::jget(moved, "protection")),
+                                                "resume",
+                                                turn_for_nobody(),
+                                                None,
+                                                finish,
+                                              )
+                                            }
+                                          }
+                                        })
+                                      }
+                                    }
+                                  })
+                                }
+                              }
+                            })
+                            return
+                          }
+                        }
+                        _ => ()
+                      }
+                      self.failure_notice_k(a, outcome, fn(ex_fn : effect::Exit[String]) -> Unit {
+                        match ex_fn {
+                          effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                          effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                          effect::Exit::Succeeded(notice) => {
+                            self.rpc_k(a.key, "node.words", [sessions_core::jstr("spentBefore")], fn(
+                              ex_sb : effect::Exit[base_codec::Json],
+                            ) -> Unit {
+                              match ex_sb {
+                                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                effect::Exit::Succeeded(sb_v) => {
+                                  let parts = notice.split("\n\n")
+                                  let head = if parts.length() > 0 { parts[0] } else { notice }
+                                  let starts : Array[String] = [head]
+                                  match sb_v {
+                                    base_codec::Json::Arr(xs) => {
+                                      for i in 0..<xs.length() {
+                                        match sessions_core::str_of(Some(xs[i])) {
+                                          Some(s) => starts.push(s)
+                                          None => ()
+                                        }
+                                      }
+                                    }
+                                    _ => ()
+                                  }
+                                  self.said_last_k(a, fn(ex_sl : effect::Exit[Option[String]]) -> Unit {
+                                    match ex_sl {
+                                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                      effect::Exit::Succeeded(said_opt) => {
+                                        let mut dup_spent = false
+                                        match said_opt {
+                                          Some(s) => {
+                                            for i in 0..<starts.length() {
+                                              if s.starts_with(starts[i]) {
+                                                dup_spent = true
+                                                break
+                                              }
+                                            }
+                                          }
+                                          None => ()
+                                        }
+                                        let after_spent_notice = fn(ex_sn : effect::Exit[Unit]) -> Unit {
+                                          match ex_sn {
+                                            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                            effect::Exit::Succeeded(_) => {
+                                              self.refills_at_k(a, fn(ex_ra : effect::Exit[Double]) -> Unit {
+                                                match ex_ra {
+                                                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                                  effect::Exit::Succeeded(at) => {
+                                                    self.await_refill(a, at)
+                                                    after_outcome_notice(effect::Exit::Succeeded(()))
+                                                  }
+                                                }
+                                              })
                                             }
                                           }
                                         }
-                                        None => ()
-                                      }
-                                      let after_spent_notice = fn(ex_sn : effect::Exit[Unit]) -> Unit {
-                                        match ex_sn {
-                                          effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                          effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                          effect::Exit::Succeeded(_) => {
-                                            self.refills_at_k(a, fn(ex_ra : effect::Exit[Double]) -> Unit {
-                                              match ex_ra {
-                                                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                                effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                                effect::Exit::Succeeded(at) => {
-                                                  self.await_refill(a, at)
-                                                  after_outcome_notice(effect::Exit::Succeeded(()))
-                                                }
-                                              }
-                                            })
-                                          }
-                                        }
-                                      }
-                                      if !dup_spent {
-                                        self.notice_k(
-                                          a,
-                                          notice,
-                                          a.profile,
-                                          base_codec::json_null(),
-                                          base_codec::json_null(),
-                                          recorded,
-                                          false,
-                                          after_spent_notice,
-                                        )
-                                      } else {
-                                        match turn {
-                                          Some(t) => {
-                                            self.store_k(a, "latestThread", [sessions_core::jstr(a.key)], fn(
-                                              ex_lt : effect::Exit[base_codec::Json],
-                                            ) -> Unit {
-                                              match ex_lt {
-                                                effect::Exit::Interrupted => after_spent_notice(effect::Exit::Interrupted)
-                                                effect::Exit::Failed(e) => after_spent_notice(effect::Exit::Failed(e))
-                                                effect::Exit::Succeeded(latest) => {
-                                                  match sessions_core::jget(latest, "thread") {
-                                                    Some(thread) => {
-                                                      let tid = sessions_core::field_of(thread, "id")
-                                                      self.store_k(
-                                                        a,
-                                                        "entriesBefore",
-                                                        [tid, base_codec::json_null(), sessions_core::jint(1)],
-                                                        fn(ex_eb : effect::Exit[base_codec::Json]) -> Unit {
-                                                          match ex_eb {
-                                                            effect::Exit::Interrupted => after_spent_notice(effect::Exit::Interrupted)
-                                                            effect::Exit::Failed(e) => after_spent_notice(effect::Exit::Failed(e))
-                                                            effect::Exit::Succeeded(base_codec::Json::Arr(rows)) => {
-                                                              if rows.length() > 0 {
-                                                                let last = rows[rows.length() - 1]
-                                                                self.store_k(
-                                                                  a,
-                                                                  "setAbout",
-                                                                  [
-                                                                    sessions_core::jstr(t.id),
-                                                                    base_codec::json_arr([
-                                                                      tid,
-                                                                      sessions_core::field_of(last, "n"),
-                                                                      sessions_core::field_of(last, "ts"),
-                                                                    ]),
-                                                                  ],
-                                                                  fn(ex_sa : effect::Exit[base_codec::Json]) -> Unit {
-                                                                    match ex_sa {
-                                                                      effect::Exit::Interrupted => after_spent_notice(effect::Exit::Interrupted)
-                                                                      effect::Exit::Failed(e) => after_spent_notice(effect::Exit::Failed(e))
-                                                                      effect::Exit::Succeeded(_) => self.notify_store_k(a, after_spent_notice)
-                                                                    }
-                                                                  },
-                                                                )
-                                                              } else {
-                                                                after_spent_notice(effect::Exit::Succeeded(()))
+                                        if !dup_spent {
+                                          self.notice_k(
+                                            a,
+                                            notice,
+                                            a.profile,
+                                            base_codec::json_null(),
+                                            base_codec::json_null(),
+                                            recorded,
+                                            false,
+                                            after_spent_notice,
+                                          )
+                                        } else {
+                                          match turn {
+                                            Some(t) => {
+                                              self.store_k(a, "latestThread", [sessions_core::jstr(a.key)], fn(
+                                                ex_lt : effect::Exit[base_codec::Json],
+                                              ) -> Unit {
+                                                match ex_lt {
+                                                  effect::Exit::Interrupted => after_spent_notice(effect::Exit::Interrupted)
+                                                  effect::Exit::Failed(e) => after_spent_notice(effect::Exit::Failed(e))
+                                                  effect::Exit::Succeeded(latest) => {
+                                                    match sessions_core::jget(latest, "thread") {
+                                                      Some(thread) => {
+                                                        let tid = sessions_core::field_of(thread, "id")
+                                                        self.store_k(
+                                                          a,
+                                                          "entriesBefore",
+                                                          [tid, base_codec::json_null(), sessions_core::jint(1)],
+                                                          fn(ex_eb : effect::Exit[base_codec::Json]) -> Unit {
+                                                            match ex_eb {
+                                                              effect::Exit::Interrupted => after_spent_notice(effect::Exit::Interrupted)
+                                                              effect::Exit::Failed(e) => after_spent_notice(effect::Exit::Failed(e))
+                                                              effect::Exit::Succeeded(base_codec::Json::Arr(rows)) => {
+                                                                if rows.length() > 0 {
+                                                                  let last = rows[rows.length() - 1]
+                                                                  self.store_k(
+                                                                    a,
+                                                                    "setAbout",
+                                                                    [
+                                                                      sessions_core::jstr(t.id),
+                                                                      base_codec::json_arr([
+                                                                        tid,
+                                                                        sessions_core::field_of(last, "n"),
+                                                                        sessions_core::field_of(last, "ts"),
+                                                                      ]),
+                                                                    ],
+                                                                    fn(ex_sa : effect::Exit[base_codec::Json]) -> Unit {
+                                                                      match ex_sa {
+                                                                        effect::Exit::Interrupted => after_spent_notice(effect::Exit::Interrupted)
+                                                                        effect::Exit::Failed(e) => after_spent_notice(effect::Exit::Failed(e))
+                                                                        effect::Exit::Succeeded(_) => self.notify_store_k(a, after_spent_notice)
+                                                                      }
+                                                                    },
+                                                                  )
+                                                                } else {
+                                                                  after_spent_notice(effect::Exit::Succeeded(()))
+                                                                }
                                                               }
+                                                              effect::Exit::Succeeded(_) => after_spent_notice(effect::Exit::Succeeded(()))
                                                             }
-                                                            effect::Exit::Succeeded(_) => after_spent_notice(effect::Exit::Succeeded(()))
-                                                          }
-                                                        },
-                                                      )
+                                                          },
+                                                        )
+                                                      }
+                                                      None => after_spent_notice(effect::Exit::Succeeded(()))
                                                     }
-                                                    None => after_spent_notice(effect::Exit::Succeeded(()))
                                                   }
                                                 }
-                                              }
-                                            })
+                                              })
+                                            }
+                                            None => after_spent_notice(effect::Exit::Succeeded(()))
                                           }
-                                          None => after_spent_notice(effect::Exit::Succeeded(()))
                                         }
                                       }
                                     }
-                                  }
-                                })
+                                  })
+                                }
                               }
-                            }
-                          })
-                        }
-                      }
-                    })
-                  }
-                }
-              },
-            )
-          }
-        }
-      },
-    )
-    return
-  }
-  if overloaded {
-    a.nudges = 0
-    self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
-      match ex_lt {
-        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-        effect::Exit::Succeeded(last_t) => {
-          let about = sessions_core::jget(last_t, "about")
-          self.store_k(a, "latestThread", [sessions_core::jstr(a.key)], fn(
-            ex_lth : effect::Exit[base_codec::Json],
-          ) -> Unit {
-            match ex_lth {
-              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-              effect::Exit::Succeeded(latest) => {
-                self.t_k(a, "station.notice.overloaded", base_codec::json_null(), fn(
-                  ex_t : effect::Exit[String],
-                ) -> Unit {
-                  match ex_t {
-                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                    effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                    effect::Exit::Succeeded(ov_msg) => {
-                      let notice = "⚠️ " + ov_msg
-                      let finish_ov = fn(same : Bool) -> Unit {
-                        if !same {
-                          self.notice_k(
-                            a,
-                            notice,
-                            base_codec::json_null(),
-                            base_codec::json_null(),
-                            base_codec::json_null(),
-                            recorded,
-                            true,
-                            fn(ex_n : effect::Exit[Unit]) -> Unit {
-                              match ex_n {
-                                effect::Exit::Interrupted => after_outcome_notice(effect::Exit::Interrupted)
-                                effect::Exit::Failed(e) => after_outcome_notice(effect::Exit::Failed(e))
-                                effect::Exit::Succeeded(_) => self.notify_store_k(a, after_outcome_notice)
-                              }
-                            },
-                          )
-                        } else {
-                          self.notify_store_k(a, after_outcome_notice)
-                        }
-                      }
-                      match (about, sessions_core::jget(latest, "thread")) {
-                        (Some(ab), Some(thread)) => {
-                          match ab {
-                            base_codec::Json::Obj(_) => {
-                              let tid = sessions_core::field_of(thread, "id")
-                              self.store_k(
-                                a,
-                                "entriesBefore",
-                                [tid, base_codec::json_null(), sessions_core::jint(1)],
-                                fn(ex_eb : effect::Exit[base_codec::Json]) -> Unit {
-                                  match ex_eb {
-                                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                    effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                                    effect::Exit::Succeeded(base_codec::Json::Arr(rows)) => {
-                                      if rows.length() > 0 {
-                                        let last = rows[rows.length() - 1]
-                                        let is_same = json_eq(sessions_core::field_of(ab, "thread"), tid) &&
-                                        json_eq(sessions_core::field_of(ab, "seq"), sessions_core::field_of(last, "n")) &&
-                                        json_eq(sessions_core::field_of(ab, "ts"), sessions_core::field_of(last, "ts")) &&
-                                        opt_str_is(sessions_core::str_of(sessions_core::jget(last, "text")), notice)
-                                        finish_ov(is_same)
-                                      } else {
-                                        finish_ov(false)
-                                      }
-                                    }
-                                    effect::Exit::Succeeded(_) => finish_ov(false)
-                                  }
-                                },
-                              )
-                            }
-                            _ => finish_ov(false)
+                            })
                           }
                         }
-                        _ => finish_ov(false)
-                      }
+                      })
                     }
                   }
-                })
-              }
+                },
+              )
             }
-          })
-        }
-      }
-    })
-    return
-  }
-  if kind == "failed" {
-    a.nudges = 0
-    let post_failed = fn(ex_s : effect::Exit[String]) -> Unit {
-      match ex_s {
-        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-        effect::Exit::Succeeded(said) => {
-          let prof = if reason == "auth" || reason == "refused" { a.profile } else { base_codec::json_null() }
-          self.notice_k(a, said, prof, base_codec::json_null(), base_codec::json_null(), recorded, false, after_outcome_notice)
-        }
-      }
+          }
+        },
+      )
+      return
     }
-    match limit {
-      Some(l) => {
-        self.rpc_k(
-          a.key,
-          "node.words",
-          [sessions_core::jstr("limitShownNotice"), l, sessions_core::jstr(message)],
-          fn(ex_w : effect::Exit[base_codec::Json]) -> Unit {
-            match ex_w {
-              effect::Exit::Succeeded(v) => post_failed(effect::Exit::Succeeded(str_or(sessions_core::str_of(Some(v)), "")))
-              effect::Exit::Failed(e) => post_failed(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => post_failed(effect::Exit::Interrupted)
-            }
-          },
-        )
-      }
-      None => {
-        let is_codex_retried = match turn {
-          Some(t) => t.codex_retried
-          None => false
-        }
-        if a.runtime == "codex" && is_codex_retried && too_old {
-          self.rpc_k(
-            a.key,
-            "node.words",
-            [sessions_core::jstr("codexStillOld"), sessions_core::jstr(message)],
-            fn(ex_w : effect::Exit[base_codec::Json]) -> Unit {
-              match ex_w {
-                effect::Exit::Succeeded(v) => post_failed(effect::Exit::Succeeded(str_or(sessions_core::str_of(Some(v)), "")))
-                effect::Exit::Failed(e) => post_failed(effect::Exit::Failed(e))
-                effect::Exit::Interrupted => post_failed(effect::Exit::Interrupted)
-              }
-            },
-          )
-        } else {
-          self.failure_notice_k(a, outcome, post_failed)
-        }
-      }
-    }
-    return
-  }
-  if kind == "aborted" {
-    a.nudges = 0
-    if stop_requested {
-      self.stop_background_k(a, fn(ex_sb : effect::Exit[Unit]) -> Unit {
-        match ex_sb {
+    if overloaded {
+      a.nudges = 0
+      self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
+        match ex_lt {
           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
           effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-          effect::Exit::Succeeded(_) => {
-            self.t_k(a, "station.notice.stopped", base_codec::json_null(), fn(
-              ex_t : effect::Exit[String],
+          effect::Exit::Succeeded(last_t) => {
+            let about = sessions_core::jget(last_t, "about")
+            self.store_k(a, "latestThread", [sessions_core::jstr(a.key)], fn(
+              ex_lth : effect::Exit[base_codec::Json],
             ) -> Unit {
-              match ex_t {
+              match ex_lth {
                 effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                effect::Exit::Succeeded(msg) => {
-                  self.notice_k(
-                    a,
-                    msg,
-                    base_codec::json_null(),
-                    base_codec::json_null(),
-                    base_codec::json_null(),
-                    None,
-                    false,
-                    after_outcome_notice,
-                  )
+                effect::Exit::Succeeded(latest) => {
+                  self.t_k(a, "station.notice.overloaded", base_codec::json_null(), fn(
+                    ex_t : effect::Exit[String],
+                  ) -> Unit {
+                    match ex_t {
+                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                      effect::Exit::Succeeded(ov_msg) => {
+                        let notice = "⚠️ " + ov_msg
+                        let finish_ov = fn(same : Bool) -> Unit {
+                          if !same {
+                            self.notice_k(
+                              a,
+                              notice,
+                              base_codec::json_null(),
+                              base_codec::json_null(),
+                              base_codec::json_null(),
+                              recorded,
+                              true,
+                              fn(ex_n : effect::Exit[Unit]) -> Unit {
+                                match ex_n {
+                                  effect::Exit::Interrupted => after_outcome_notice(effect::Exit::Interrupted)
+                                  effect::Exit::Failed(e) => after_outcome_notice(effect::Exit::Failed(e))
+                                  effect::Exit::Succeeded(_) => self.notify_store_k(a, after_outcome_notice)
+                                }
+                              },
+                            )
+                          } else {
+                            self.notify_store_k(a, after_outcome_notice)
+                          }
+                        }
+                        match (about, sessions_core::jget(latest, "thread")) {
+                          (Some(ab), Some(thread)) => {
+                            match ab {
+                              base_codec::Json::Obj(_) => {
+                                let tid = sessions_core::field_of(thread, "id")
+                                self.store_k(
+                                  a,
+                                  "entriesBefore",
+                                  [tid, base_codec::json_null(), sessions_core::jint(1)],
+                                  fn(ex_eb : effect::Exit[base_codec::Json]) -> Unit {
+                                    match ex_eb {
+                                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                      effect::Exit::Succeeded(base_codec::Json::Arr(rows)) => {
+                                        if rows.length() > 0 {
+                                          let last = rows[rows.length() - 1]
+                                          let is_same = json_eq(sessions_core::field_of(ab, "thread"), tid) &&
+                                          json_eq(sessions_core::field_of(ab, "seq"), sessions_core::field_of(last, "n")) &&
+                                          json_eq(sessions_core::field_of(ab, "ts"), sessions_core::field_of(last, "ts")) &&
+                                          opt_str_is(sessions_core::str_of(sessions_core::jget(last, "text")), notice)
+                                          finish_ov(is_same)
+                                        } else {
+                                          finish_ov(false)
+                                        }
+                                      }
+                                      effect::Exit::Succeeded(_) => finish_ov(false)
+                                    }
+                                  },
+                                )
+                              }
+                              _ => finish_ov(false)
+                            }
+                          }
+                          _ => finish_ov(false)
+                        }
+                      }
+                    }
+                  })
                 }
               }
             })
@@ -6591,8 +6514,304 @@ fn ActorsGen::on_turn_ended_notices_k(
       })
       return
     }
+    if kind == "failed" {
+      a.nudges = 0
+      let post_failed = fn(ex_s : effect::Exit[String]) -> Unit {
+        match ex_s {
+          effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(said) => {
+            let prof = if reason == "auth" || reason == "refused" { a.profile } else { base_codec::json_null() }
+            self.notice_k(a, said, prof, base_codec::json_null(), base_codec::json_null(), recorded, false, after_outcome_notice)
+          }
+        }
+      }
+      match limit {
+        Some(l) => {
+          self.rpc_k(
+            a.key,
+            "node.words",
+            [sessions_core::jstr("limitShownNotice"), l, sessions_core::jstr(message)],
+            fn(ex_w : effect::Exit[base_codec::Json]) -> Unit {
+              match ex_w {
+                effect::Exit::Succeeded(v) => post_failed(effect::Exit::Succeeded(str_or(sessions_core::str_of(Some(v)), "")))
+                effect::Exit::Failed(e) => post_failed(effect::Exit::Failed(e))
+                effect::Exit::Interrupted => post_failed(effect::Exit::Interrupted)
+              }
+            },
+          )
+        }
+        None => {
+          let is_codex_retried = match turn {
+            Some(t) => t.codex_retried
+            None => false
+          }
+          if a.runtime == "codex" && is_codex_retried && too_old {
+            self.rpc_k(
+              a.key,
+              "node.words",
+              [sessions_core::jstr("codexStillOld"), sessions_core::jstr(message)],
+              fn(ex_w : effect::Exit[base_codec::Json]) -> Unit {
+                match ex_w {
+                  effect::Exit::Succeeded(v) => post_failed(effect::Exit::Succeeded(str_or(sessions_core::str_of(Some(v)), "")))
+                  effect::Exit::Failed(e) => post_failed(effect::Exit::Failed(e))
+                  effect::Exit::Interrupted => post_failed(effect::Exit::Interrupted)
+                }
+              },
+            )
+          } else {
+            self.failure_notice_k(a, outcome, post_failed)
+          }
+        }
+      }
+      return
+    }
+    if kind == "aborted" {
+      a.nudges = 0
+      if stop_requested {
+        self.stop_background_k(a, fn(ex_sb : effect::Exit[Unit]) -> Unit {
+          match ex_sb {
+            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(_) => {
+              self.t_k(a, "station.notice.stopped", base_codec::json_null(), fn(
+                ex_t : effect::Exit[String],
+              ) -> Unit {
+                match ex_t {
+                  effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                  effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                  effect::Exit::Succeeded(msg) => {
+                    self.notice_k(
+                      a,
+                      msg,
+                      base_codec::json_null(),
+                      base_codec::json_null(),
+                      base_codec::json_null(),
+                      None,
+                      false,
+                      after_outcome_notice,
+                    )
+                  }
+                }
+              })
+            }
+          }
+        })
+        return
+      }
+    }
+    after_outcome_notice(effect::Exit::Succeeded(()))
   }
-  after_outcome_notice(effect::Exit::Succeeded(()))
+  let turn_undeclared_mu = match turn {
+    Some(t) => !is_some(t.declared)
+    None => false
+  }
+  if kind == "failed" &&
+  reason == "model_unsupported" &&
+  !stop_requested &&
+  turn_undeclared_mu &&
+  a.model_unsupported_tried.length() < AUTH_TRIED_MOST {
+    match turn {
+      Some(t) => {
+        self.held_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
+          match ex_h {
+            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(true) => continue_after_model_unsupported()
+            effect::Exit::Succeeded(false) => {
+              a.nudges = 0
+              let tried_items : Array[base_codec::Json] = []
+              for i in 0..<a.model_unsupported_tried.length() {
+                tried_items.push(sessions_core::jstr(a.model_unsupported_tried[i]))
+              }
+              let tried_before = base_codec::json_arr(tried_items)
+              match a.profile {
+                base_codec::Json::Str(p) if p.length() > 0 => {
+                  if !array_contains_str(a.model_unsupported_tried, p) {
+                    a.model_unsupported_tried.push(p)
+                  }
+                }
+                _ => ()
+              }
+              sessions_core::try_k(
+                fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+                  self.deps_k(
+                    a,
+                    "spend",
+                    [
+                      sessions_core::jstr(a.key),
+                      a.profile,
+                      base_codec::json_null(),
+                      sessions_core::jstr(message),
+                      sessions_core::jstr("model_unsupported"),
+                      tried_before,
+                    ],
+                    tk,
+                  )
+                },
+                fn(ex_mu : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
+                  match ex_mu {
+                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                    effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                    effect::Exit::Succeeded(res) => {
+                      let moved = match res {
+                        Ok(v) => v
+                        Err(e) => {
+                          self.log(a, "warn", "could not move off a profile that rejected the model", [
+                            ("error", sessions_core::jstr(sessions_core::error_message(e))),
+                          ])
+                          base_codec::json_null()
+                        }
+                      }
+                      let with_retry_text = fn(cont : (String) -> Unit) -> Unit {
+                        if a.turn_text.length() > 0 {
+                          cont(a.turn_text)
+                        } else {
+                          self.words_k(a, "GO_ON_AFTER_FAILED", [], fn(ex_w : effect::Exit[String]) -> Unit {
+                            match ex_w {
+                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                              effect::Exit::Succeeded(words) => cont(words)
+                            }
+                          })
+                        }
+                      }
+                      match moved {
+                        base_codec::Json::Arr(m) => {
+                          let agent = a.agent
+                          self.set_agent(a, None)
+                          self.end_process_k(a, agent, fn(ex_ep : effect::Exit[Unit]) -> Unit {
+                            match ex_ep {
+                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                              effect::Exit::Succeeded(_) => {
+                                self.requeue_unread_steered_k(a, fn(ex_rq : effect::Exit[(Int, Int)]) -> Unit {
+                                  match ex_rq {
+                                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                    effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                    effect::Exit::Succeeded(_) => {
+                                      let from_v = if m.length() > 0 { m[0] } else { base_codec::json_null() }
+                                      let to_v = if m.length() > 1 { m[1] } else { base_codec::json_null() }
+                                      self.log(a, "info", "model unsupported on profile; going on on another profile", [
+                                        ("from", from_v),
+                                        ("to", to_v),
+                                      ])
+                                      a.refill = None
+                                      if self.gen.counters.max_concurrent_turns > 0 &&
+                                      self.active_turn_slots() > self.gen.counters.max_concurrent_turns {
+                                        with_retry_text(fn(retry_text : String) -> Unit {
+                                          a.queued_retry = Some(QueuedRetry::{
+                                            kind: "model_retry",
+                                            text: retry_text,
+                                            by: t.by,
+                                            codex_retried: t.codex_retried,
+                                            passive: false,
+                                            fresh: false,
+                                          })
+                                          self.enqueue_turn_wait(a)
+                                          finish(effect::Exit::Succeeded(()))
+                                        })
+                                        return
+                                      }
+                                      with_retry_text(fn(retry_text : String) -> Unit {
+                                        self.start_turn_k(
+                                          a,
+                                          "model_retry",
+                                          retry_text,
+                                          t.by,
+                                          None,
+                                          false,
+                                          0,
+                                          false,
+                                          fn(ex_st : effect::Exit[Unit]) -> Unit {
+                                            match ex_st {
+                                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                              effect::Exit::Succeeded(_) => {
+                                                match a.turn {
+                                                  Some(nt) => {
+                                                    if t.codex_retried {
+                                                      nt.codex_retried = true
+                                                    }
+                                                  }
+                                                  None => ()
+                                                }
+                                                self.drain_steered_after_retry_k(a, finish)
+                                              }
+                                            }
+                                          },
+                                        )
+                                      })
+                                    }
+                                  }
+                                })
+                              }
+                            }
+                          })
+                          return
+                        }
+                        base_codec::Json::Obj(_) => {
+                          if opt_str_is(sessions_core::str_of(sessions_core::jget(moved, "paused")), "session_cap") {
+                            let agent = a.agent
+                            self.set_agent(a, None)
+                            self.end_process_k(a, agent, fn(ex_ep : effect::Exit[Unit]) -> Unit {
+                              match ex_ep {
+                                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                effect::Exit::Succeeded(_) => {
+                                  self.requeue_unread_steered_k(a, fn(ex_rq : effect::Exit[(Int, Int)]) -> Unit {
+                                    match ex_rq {
+                                      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                                      effect::Exit::Succeeded(_) => {
+                                        a.refill = None
+                                        with_retry_text(fn(retry_text : String) -> Unit {
+                                          a.queued_retry = Some(QueuedRetry::{
+                                            kind: "model_retry",
+                                            text: retry_text,
+                                            by: t.by,
+                                            codex_retried: t.codex_retried,
+                                            passive: false,
+                                            fresh: false,
+                                          })
+                                          self.pause_for_session_cap_k(
+                                            a,
+                                            str_or(sessions_core::str_of(sessions_core::jget(moved, "profile")), ""),
+                                            num_or(sessions_core::num_of(sessions_core::jget(moved, "active")), 0.0).to_int(),
+                                            num_or(sessions_core::num_of(sessions_core::jget(moved, "cap")), 0.0).to_int(),
+                                            is_opt_json_true(sessions_core::jget(moved, "protection")),
+                                            "model_retry",
+                                            t.by,
+                                            None,
+                                            finish,
+                                          )
+                                        })
+                                      }
+                                    }
+                                  })
+                                }
+                              }
+                            })
+                            return
+                          }
+                        }
+                        _ => ()
+                      }
+                      a.model_unsupported_tried = []
+                      continue_after_model_unsupported()
+                    }
+                  }
+                },
+              )
+            }
+          }
+        })
+        return
+      }
+      None => ()
+    }
+  }
+  continue_after_model_unsupported()
 }
 
 fn ActorsGen::on_turn_ended_finalize_k(

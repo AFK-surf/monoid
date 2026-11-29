@@ -9,7 +9,7 @@
 name: cache-prune
 on:
   workflow_run:
-    workflows: [preview, preview-arch, next-mac-cache, mbui-ios, mbui-windows, mbui-check, pipeline]
+    workflows: [preview, preview-arch, next-mac-cache, mbui-ios, mbui-windows, mbui-check, pipeline, pion-station-main, pion-station, native-cargo-cache]
     types: [completed]
     branches: [main]
   schedule:

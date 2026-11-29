@@ -359,6 +359,7 @@ pub struct WholeAgents {
   pub adopted_runner_exits : Map[String, (Option[Int], Option[String])]
   pub active_adopted_instances : Map[String, Bool]
   pub codex_active_turns : Map[String, String]
+  pub model_unsupported_tried : Map[String, Array[String]]
   pub mut disabled_runtimes : Array[String]
   pub mut config_file : Option[station_ops::ConfigFile]
   pub mut remote_system_port : Option[McpRemoteSystemPort]
@@ -451,6 +452,7 @@ pub fn WholeAgents::new_with_deps(
     adopted_runner_exits: Map::new(),
     active_adopted_instances: Map::new(),
     codex_active_turns: Map::new(),
+    model_unsupported_tried: Map::new(),
     disabled_runtimes: [],
     config_file: None,
     remote_system_port: None,
@@ -1303,6 +1305,113 @@ pub fn pick_profile_id_from_config(
   match station_drivers::pick_profile_for_workspace_checked(profiles, rt_kind, eff_disabled, ws, home_ws, model, signals, strict) {
     Ok(picked) => Ok(picked.id)
     Err(e) => Err(e)
+  }
+}
+
+/// Clears the per-turn `model_unsupported` tried-profile list for `session_key` (on turn completion or new turn).
+pub fn WholeAgents::clear_model_unsupported_tried(self : WholeAgents, session_key : String) -> Unit {
+  let _ = self.model_unsupported_tried.remove(session_key)
+}
+
+/// Attempts a same-turn account failover when Codex rejects the requested model with `model_unsupported`.
+/// Uses the W1-A1 tier-filtered profile list (`config_profiles_from_raw` + `read_profile_status_allowed_from_db`)
+/// and strictly excludes `current_profile` + all profiles already tried in this turn (bounded by
+/// `station_sessions::MODEL_UNSUPPORTED_TRIED_MOST`), never failing over pinned sessions.
+/// Returns `Some(next_profile_id)` after updating `sessions.profile` in SQLite, or `None` to fail fast.
+pub fn WholeAgents::try_model_unsupported_failover(
+  self : WholeAgents,
+  st : station_store::Store,
+  cfg_raw : base_codec::Json,
+  session_key : String,
+  runtime : String,
+  model : Option[String],
+  ws : Option[String],
+  home_ws : Option[String],
+  current_profile : String,
+) -> Option[String] {
+  let pinned = match st.db.all(
+    "SELECT profile_pinned FROM sessions WHERE key = ?1 LIMIT 1",
+    [base_codec::Json::Str(session_key)],
+  ) {
+    Ok(rows) => if rows.length() > 0 {
+      match rows[0].get("profile_pinned") {
+        Some(base_codec::Json::Num(v, _)) => v != 0.0
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+    } else {
+      false
+    }
+    Err(_) => false
+  }
+  if pinned {
+    self.clear_model_unsupported_tried(session_key)
+    return None
+  }
+  let tried = match self.model_unsupported_tried.get(session_key) {
+    Some(xs) => xs
+    None => []
+  }
+  let discovered_models = read_profile_status_models_from_db(st.db)
+  let allowed_models = read_profile_status_allowed_from_db(st.db)
+  let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
+  let profiles = parse_profiles_from_config(
+    cfg_raw,
+    self.config.data_dir,
+    sep,
+    discovered_models=discovered_models,
+    allowed_models=allowed_models,
+  )
+  let eligible : Array[String] = []
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    if !p.enabled {
+      continue
+    }
+    let runs_rt = match p.runtime {
+      Some(rk) => station_drivers::runtime_kind_to_str(rk) == runtime
+      None => false
+    }
+    if !runs_rt {
+      continue
+    }
+    if !station_drivers::allowed_in(p, ws, home_ws) {
+      continue
+    }
+    match model {
+      Some(m) if m.length() > 0 => if !profile_runs_model(p, runtime, m) {
+        continue
+      }
+      _ => ()
+    }
+    eligible.push(p.id)
+  }
+  match station_sessions::pick_model_unsupported_fallback(eligible, current_profile, tried, pinned) {
+    Some(next_id) => {
+      let next_tried : Array[String] = []
+      let mut has_cur = false
+      for i in 0..<tried.length() {
+        next_tried.push(tried[i])
+        if tried[i] == current_profile {
+          has_cur = true
+        }
+      }
+      if current_profile.length() > 0 && !has_cur {
+        next_tried.push(current_profile)
+      }
+      self.model_unsupported_tried.set(session_key, next_tried)
+      let _ = st.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+        t.run(
+          "UPDATE sessions SET profile = ?1 WHERE key = ?2",
+          [base_codec::json_str(next_id), base_codec::json_str(session_key)],
+        )
+      })
+      Some(next_id)
+    }
+    None => {
+      self.clear_model_unsupported_tried(session_key)
+      None
+    }
   }
 }
 

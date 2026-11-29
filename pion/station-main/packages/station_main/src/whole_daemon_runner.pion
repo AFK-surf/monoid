@@ -2229,6 +2229,9 @@ pub struct LiveRunnerManager {
   reprompt_restarts : Map[String, Int]
   interrupted_by_restart : Map[String, Bool]
   resume_fallback_turn_ids : Map[String, String]
+  /// Raw prompt of the currently executing turn per session (retained across send so Codex `model_unsupported`
+  /// same-turn failover can atomically re-dispatch the original prompt on the new profile without losing it).
+  active_turn_prompt : Map[String, String]
   mut comma_memory_lookup : Option[(String) -> Option[String]]
   /// Where what a Claude process told of its profile's allowance goes (`live_claude_rate_limit`; none: nothing keeps it).
   mut rate_limit : Option[(String, base_codec::Json) -> Unit]
@@ -2261,6 +2264,7 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     reprompt_restarts: Map::new(),
     interrupted_by_restart: Map::new(),
     resume_fallback_turn_ids: Map::new(),
+    active_turn_prompt: Map::new(),
     comma_memory_lookup: None,
     rate_limit: None,
     next_conn_id: 1,
@@ -4452,6 +4456,7 @@ pub fn insert_unique_station_notice_in_tx(
 pub fn normalize_failed_detail(raw : String) -> String {
   if raw.starts_with("network:")
   || raw.starts_with("model:")
+  || raw.starts_with("model_unsupported:")
   || raw.starts_with("other:")
   || raw.starts_with("exited:")
   || raw.starts_with("auth:")
@@ -4507,8 +4512,12 @@ pub fn live_runner_retry_notice_text(
         station_ops::tr(lang, "station.notice.context")
       } else if d.starts_with("exited:") {
         station_ops::tr(lang, "station.notice.exited")
-      } else if d.starts_with("model:") {
-        let why = d.replace("model:", "").trim()
+      } else if d.starts_with("model:") || d.starts_with("model_unsupported:") {
+        let why = if d.starts_with("model_unsupported:") {
+          d.replace("model_unsupported:", "").trim()
+        } else {
+          d.replace("model:", "").trim()
+        }
         if why.length() > 0 {
           station_ops::tr(lang, "station.notice.modelWhy", args=[("why", why)])
         } else {
@@ -5538,6 +5547,11 @@ fn live_runner_flush_ready(
       ) {
         return false
       }
+      let sent_raw = match sess.pending_prompt_raw {
+        Some(raw) if raw.length() > 0 => raw
+        _ => text
+      }
+      mgr.active_turn_prompt.set(sess.session_key, sent_raw)
       sess.pending_prompt = None
       sess.pending_prompt_raw = None
       sess.pending_prompt_meta = None
@@ -6285,6 +6299,8 @@ fn live_runner_handle_agent_line(
           }
         }
       } else {
+        let _ = mgr.active_turn_prompt.remove(sess.session_key)
+        core.agents.clear_model_unsupported_tried(sess.session_key)
         live_runner_settle_inflight_turn_prompt(mgr, ctx, core, sess, wall_ms)
         live_runner_finish_turn(mgr, ctx, core, sess, "completed", None, now_ms, wall_ms)
       }
@@ -6299,6 +6315,69 @@ fn live_runner_handle_agent_line(
         LiveRunnerPhase::BridgeOpening(_, _, _) => true
         _ => false
       }
+      let is_codex_mu = !in_compaction &&
+      !open_failed &&
+      sess.runtime_str == "codex" &&
+      station_sessions::is_model_unsupported_detail(msg)
+      if is_codex_mu {
+        match core.store.store {
+          Some(st) => {
+            let cur_profile = match st.db.all(
+              "SELECT profile, model FROM sessions WHERE key = ?1 LIMIT 1",
+              [base_codec::Json::Str(sess.session_key)],
+            ) {
+              Ok(rows) if rows.length() > 0 => {
+                let p = match rows[0].get("profile") {
+                  Some(base_codec::Json::Str(s)) => s
+                  _ => ""
+                }
+                let m = match rows[0].get("model") {
+                  Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+                  _ => None
+                }
+                (p, m)
+              }
+              _ => ("", None)
+            }
+            let (prof_id, sess_model) = cur_profile
+            let ws_opt = if sess.ws.length() > 0 { Some(sess.ws) } else { None }
+            let home_opt = if core.config.home_workspace.length() > 0 { Some(core.config.home_workspace) } else { None }
+            let handled = handle_codex_model_unsupported_failover_with(
+              mgr,
+              sess,
+              actor,
+              fn() -> Option[String] {
+                match core.agents.try_model_unsupported_failover(
+                  st,
+                  ctx.cfg_raw,
+                  sess.session_key,
+                  sess.runtime_str,
+                  sess_model,
+                  ws_opt,
+                  home_opt,
+                  prof_id,
+                ) {
+                  Some(next_prof) => {
+                    ctx.log(
+                      "[live-runner] codex model_unsupported on " + prof_id + "; failing over to " + next_prof + " for " + sess.session_key,
+                    )
+                    Some(next_prof)
+                  }
+                  None => None
+                }
+              },
+              fn() -> Unit { clear_persisted_runtime_session_id(core, sess.session_key) },
+              fn() -> Unit { mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms) },
+            )
+            if handled {
+              return
+            }
+          }
+          None => ()
+        }
+      }
+      let _ = mgr.active_turn_prompt.remove(sess.session_key)
+      core.agents.clear_model_unsupported_tried(sess.session_key)
       if in_compaction {
         let _ = live_runner_finish_compaction(
           mgr,
@@ -6354,6 +6433,8 @@ fn live_runner_handle_agent_line(
           wall_ms,
         )
       } else {
+        let _ = mgr.active_turn_prompt.remove(sess.session_key)
+        core.agents.clear_model_unsupported_tried(sess.session_key)
         live_runner_settle_inflight_turn_prompt(mgr, ctx, core, sess, wall_ms)
         live_runner_finish_turn(mgr, ctx, core, sess, "aborted", None, now_ms, wall_ms)
       }

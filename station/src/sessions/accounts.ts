@@ -18,6 +18,11 @@ import { accessKind, billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
 
 /// How long a profile a turn ran into the allowance of is passed over when its allowance is not read again.
 const SPENT_FOR_MS = 60 * 60 * 1000;
+/// How long a `(profile, model)` pair that reported `model_unsupported` is passed over while background model-list
+/// refresh converges (cleared immediately once a newer check completes or a turn on it succeeds).
+export const MODEL_UNSUPPORTED_FOR_MS = 10 * 60 * 1000;
+/// Hard upper bound on distinct profiles tried for `model_unsupported` within a single turn.
+export const MODEL_UNSUPPORTED_TRIED_MOST = 16;
 /// Grace retry delays (seconds) before failing over an API key on HTTP 402 / insufficient credits, so transient
 /// provider glitches or in-progress credit top-ups (e.g. OpenRouter auto-recharge) recover without switching keys.
 export const CREDIT_RETRY_DELAYS_S = [15, 30] as const;
@@ -129,6 +134,7 @@ export class Accounts {
   private deps: AccountsDeps;
   private health: (id: string) => ProfileHealth = () => ({});
   private checkAgain: (id: string, force?: boolean, reason?: string) => Promise<unknown> = async () => {};
+  private refreshModelsFn: (id: string) => unknown = () => {};
   private quotaAgain: (id: string) => Promise<unknown> = async () => {};
   private rechecking = new Map<string, Promise<void>>();
   private picked = new Map<string, number>();
@@ -143,6 +149,10 @@ export class Accounts {
   /// the model as the runtime named it, as the session ran it (null: its profile's default) and when. That model alone
   /// is passed over there, for SPENT_FOR_MS (the runtime says no refill time); the account's others run on (#4643).
   private modelSpent = new Map<string, { named: string; ran: string | null; at: number }[]>();
+  /// Models rejected with `model_unsupported` on an account, by `accountKey`, while its background model-list refresh
+  /// converges: passed over for that model alone until a newer check stops listing the model (W1-A1 `serves` takes
+  /// over), a turn on it succeeds, or MODEL_UNSUPPORTED_FOR_MS passes (fail-open).
+  private unsupportedModels = new Map<string, { model: string | null; at: number }[]>();
   /// Model groups of an account whose windows are split by them (Antigravity's Gemini vs Claude / GPT) that a turn ran
   /// into the allowance of, by `${account}\0${group}`, and when: its runtime's words name no model ("Individual quota
   /// reached"), so the group the turn's model is of is passed over, as `spent` the whole account would be; the other
@@ -168,6 +178,11 @@ export class Accounts {
   /// Lets the pool have a profile checked again after a runtime on it was refused (accounts/index.ts `recheckProfile`).
   setRecheck(recheck: (id: string, force?: boolean, reason?: string) => Promise<unknown>) {
     this.checkAgain = recheck;
+  }
+
+  /// Lets the pool trigger a non-revoking background model-list refresh after `model_unsupported` (accounts/index.ts `refreshModels`).
+  setRefreshModels(refresh: (id: string) => unknown) {
+    this.refreshModelsFn = refresh;
   }
 
   /// Lets the pool have a profile's allowance asked again (accounts/index.ts `readQuota`).
@@ -255,6 +270,7 @@ export class Accounts {
     this.creditStrikes.delete(key);
     this.creditSpent.delete(key);
     this.modelSpent.delete(key);
+    this.unsupportedModels.delete(key);
     for (const scope of ["gemini", "3p"]) this.scopeSpent.delete(`${key}\0${scope}`);
   }
 
@@ -265,12 +281,47 @@ export class Accounts {
     this.creditSpent.delete(key);
   }
 
-  /// A turn completed on session `sessionKey`: clear any transient credit-failure strikes on its profile.
+  /// A turn completed on session `sessionKey`: clear any transient credit-failure strikes and model-unsupported marks on its profile.
   noteTurnSucceeded(sessionKey: string): void {
-    if (this.creditStrikes.size === 0 && this.creditSpent.size === 0) return;
+    if (this.creditStrikes.size === 0 && this.creditSpent.size === 0 && this.unsupportedModels.size === 0) return;
     const row = this.deps.store.getSession(sessionKey);
     if (!row || !row.profile) return;
     this.clearCreditCooldown(row.profile);
+    this.clearUnsupportedModel(row.profile, row.model);
+  }
+
+  private clearUnsupportedModel(id: string, model: string | null | undefined): void {
+    const key = this.accountKey(id);
+    const list = this.unsupportedModels.get(key);
+    if (!list) return;
+    const ran = model ?? this.deps.config().profiles.find((p) => p.id === id)?.model ?? null;
+    const kept = list.filter((e) => !(ran === null ? e.model === null : e.model !== null && sameModel(ran, e.model)));
+    if (kept.length > 0) this.unsupportedModels.set(key, kept);
+    else this.unsupportedModels.delete(key);
+  }
+
+  /// Whether `model` (null: profile `id`'s default) was recently rejected with `model_unsupported` on `id`'s account.
+  /// Entries expire after `MODEL_UNSUPPORTED_FOR_MS`, or earlier once a newer profile check stops listing that model
+  /// (so W1-A1's `serves` excludes it directly). A newer check that *still* lists the rejected model does NOT clear
+  /// the negative cache, preventing new sessions from re-hitting a stale upstream model list 2 seconds later.
+  isModelUnsupported(id: string, model: string | null | undefined, health = this.healthOf(id)): boolean {
+    const key = this.accountKey(id, health);
+    const list = this.unsupportedModels.get(key);
+    if (!list || list.length === 0) return false;
+    const now = this.deps.clock.currentTimeMillisUnsafe();
+    const checkedAt = health.check?.checkedAt;
+    const listedModels = Array.isArray(health.check?.models) && health.check.models.length > 0 ? (health.check.models as string[]) : null;
+    const converged = (e: { model: string | null; at: number }) =>
+      typeof checkedAt === "number" &&
+      checkedAt > e.at &&
+      e.model !== null &&
+      listedModels !== null &&
+      !listedModels.some((m) => sameModel(m, e.model!));
+    const kept = list.filter((e) => now - e.at <= MODEL_UNSUPPORTED_FOR_MS && !converged(e));
+    if (kept.length > 0) this.unsupportedModels.set(key, kept);
+    else this.unsupportedModels.delete(key);
+    const ran = model ?? this.deps.config().profiles.find((p) => p.id === id)?.model ?? null;
+    return kept.some((e) => (ran === null ? e.model === null : e.model !== null && sameModel(ran, e.model)));
   }
 
   /// Whether profile `id`'s windows are split by model group (Antigravity's), so a limit its runtime names no model of
@@ -317,7 +368,7 @@ export class Accounts {
     const health = this.healthOf(id);
     const quota = this.modelQuota(id, health.quota, model);
     const scoped = quota !== health.quota ? { ...health, quota } : health;
-    return this.scopeSpentAt(id, model, health) !== undefined || this.modelSpentAt(id, model, health) !== undefined ? { ...scoped, spent: true } : scoped;
+    return this.scopeSpentAt(id, model, health) !== undefined || this.modelSpentAt(id, model, health) !== undefined || this.isModelUnsupported(id, model, health) ? { ...scoped, spent: true } : scoped;
   }
 
   private quotaForModel(id: string, quota: any, model: string | null | undefined): any {
@@ -532,7 +583,7 @@ export class Accounts {
     // Left to the station, none of its runtime's able to run its model now: one of another runtime's that can.
     const elsewhere = (kept: string[] | null, onlyPaid = false, avoidCrowdedCapped = false, maxApiPriority?: number): RunOn | null => {
       if (!across || row.profilePinned || kept !== null || row.model === null) return null;
-      const next = this.takeAcross(key, row, null, "session taken on by another runtime's profile", quiet, onlyPaid, forceCap, avoidCrowdedCapped, excludeCapped, maxApiPriority);
+      const next = this.takeAcross(key, row, null, "session taken on by another runtime's profile", quiet, onlyPaid, forceCap, avoidCrowdedCapped, excludeCapped, undefined, maxApiPriority);
       return next ? withSpelling(next) : null;
     };
     if (workspaceCandidates.length === 0) {
@@ -812,6 +863,85 @@ export class Accounts {
     return [name(left), next.name];
   }
 
+  /// A turn of session `key` failed because `ranOn` (null: its own profile) does not support the session's model
+  /// (e.g. a downgraded Codex subscription whose cached `models`/`modelsPlan` was stale). Marks `(left, model)`
+  /// temporarily unsupported, triggers a non-revoking background model-list refresh for `left`, and moves an unpinned
+  /// session to another eligible profile that supports the model while strictly excluding `tried` and `left` so the
+  /// same profile is never retried in a loop. Returns `[fromName, toName]` on switch, `SpendPaused` when only capped
+  /// paid accounts remain, or `null` to fail fast immediately.
+  modelUnsupported(key: string, ranOn: string | null, tried: readonly string[] = []): [string, string] | SpendPaused | null {
+    const { store } = this.deps;
+    const row = store.getSession(key);
+    if (!row) throw new Error(`unknown session ${key}`);
+    const left = ranOn ?? row.profile;
+    const config = this.deps.config();
+    const now = this.deps.clock.currentTimeMillisUnsafe();
+    const leftProfile = config.profiles.find((p) => p.id === left);
+    const ran = row.model ?? leftProfile?.model ?? null;
+    if (left !== "") {
+      const acctKey = this.accountKey(left);
+      const existing = (this.unsupportedModels.get(acctKey) ?? []).filter(
+        (e) => now - e.at <= MODEL_UNSUPPORTED_FOR_MS && !(ran === null ? e.model === null : e.model !== null && sameModel(ran, e.model)),
+      );
+      existing.push({ model: ran, at: now });
+      this.unsupportedModels.set(acctKey, existing);
+      try {
+        void Promise.resolve(this.refreshModelsFn(left)).catch(() => {});
+      } catch {}
+    }
+    const excluded = new Set<string>(tried);
+    if (left !== "") excluded.add(left);
+    if (excluded.size > MODEL_UNSUPPORTED_TRIED_MOST) return null;
+    const name = (id: string) => config.profiles.find((p) => p.id === id)?.name ?? id;
+    if (row.profile !== left && !excluded.has(row.profile) && !this.isModelUnsupported(row.profile, row.model)) {
+      return [name(left), name(row.profile)];
+    }
+    if (row.profilePinned) return null;
+    const runtime = runtimeNamed(row.runtime);
+    if (!runtime) return null;
+    const workspaceAll = config.profiles.filter((p) => p.runtimes.includes(runtime) && this.allows(key, p));
+    const [all, keptProfiles] = this.poolFor(row, workspaceAll);
+    const strict = all.some((p) => serves(p, row.model));
+    const supportsModel = (p: Profile) => !strict || serves(p, row.model);
+    const candidates = all.filter(
+      (p) =>
+        !excluded.has(p.id) &&
+        supportsModel(p) &&
+        !this.isModelUnsupported(p.id, row.model) &&
+        this.can(p.id, row.model) &&
+        !this.toolsOutOf(p.id, runtime),
+    );
+    const active = this.activeMap(key);
+    const activeOf = (p: Profile) => active.get(this.accountKey(p.id)) ?? 0;
+    const capOf = (p: Profile) => (billedPerUse(p) ? undefined : this.accountMaxSessions(p.id));
+    const capped = (p: Profile) => isSessionCapped(p, capOf(p), activeOf(p));
+    const paidCandidates = candidates.filter((p) => !billedPerUse(p));
+    const uncappedPaid = paidCandidates.filter((p) => !capped(p));
+    if (paidCandidates.length > 0 && uncappedPaid.length === 0) {
+      if (keptProfiles === null) {
+        const across = this.takeAcross(key, row, left, "model unsupported on profile; session taken on by another runtime's profile", false, true, false, false, undefined, excluded);
+        if (across) return [name(left), across.name];
+      }
+      const chosen = this.pick(paidCandidates, row.model, false, key);
+      return { paused: "session_cap", profile: chosen.name, profileId: chosen.id, active: activeOf(chosen), cap: capOf(chosen)!, protection: this.accountInProtection(chosen.id) };
+    }
+    if (candidates.length === 0) {
+      if (keptProfiles !== null) return null;
+      const next = this.takeAcross(key, row, left, "model unsupported on profile; session taken on by another runtime's profile", false, false, false, false, undefined, excluded);
+      return next ? [name(left), next.name] : null;
+    }
+    const pickPool = uncappedPaid.length > 0 ? candidates.filter((p) => !capped(p)) : candidates;
+    const next = this.pick(pickPool, row.model, false, key);
+    store.setSessionProfile(key, next.id, false, keptProfiles);
+    log.info("hub", "model unsupported on profile; session taken on by another profile", { session: key, from: left, to: next.id, model: row.model });
+    this.deps.moved?.(key, row);
+    const prev = config.profiles.find((p) => p.id === left);
+    if (billedPerUse(next) && (!prev || !billedPerUse(prev)) && all.some((p) => !billedPerUse(p))) {
+      this.deps.billedFallback?.({ session: key, workspace: row.ws ?? null, runtime, profile: next });
+    }
+    return [name(left), next.name];
+  }
+
   /// Whether profile `id` is passed over for `runtime`, its processes there having kept missing the station's tools in the
   /// last TOOLS_OUT_FOR_MS, or TOOLS_OUT_RUNTIME of that runtime's having (`toolsUnreachable`).
   private toolsOutOf(id: string, runtime: string): boolean {
@@ -897,7 +1027,7 @@ export class Accounts {
   /// profile taken; null when none can.
   /// `avoidCrowdedCapped`: none with a concurrency cap whose windows for the model are crowded, as `runOn` leaves for
   /// one paid for only then.
-  private takeAcross(key: string, row: SessionRow, left: string | null, said: string, quiet: boolean, onlyPaid = false, forceCap = false, avoidCrowdedCapped = false, excludeCapped?: ReadonlySet<string>, maxApiPriority?: number): Profile | null {
+  private takeAcross(key: string, row: SessionRow, left: string | null, said: string, quiet: boolean, onlyPaid = false, forceCap = false, avoidCrowdedCapped = false, excludeCapped?: ReadonlySet<string>, excludeProfiles?: ReadonlySet<string>, maxApiPriority?: number): Profile | null {
     const runtime = runtimeNamed(row.runtime);
     const model = row.model;
     if (!runtime || model === null || row.speed === "ultrafast") return null;
@@ -909,7 +1039,7 @@ export class Accounts {
     const targetOf = (p: Profile) => p.runtimes.find((r) => r !== runtime && !this.toolsOutOf(p.id, r));
     const tierOk = (p: Profile) => !onlyPaid || !billedPerUse(p) || (maxApiPriority !== undefined && apiKeyPriority(p) < maxApiPriority);
     const matching = config.profiles.filter(
-      (p) => !p.runtimes.includes(runtime) && tierOk(p) && runs(p, model) && targetOf(p) !== undefined && this.allows(key, p) && this.can(p.id, model),
+      (p) => !p.runtimes.includes(runtime) && !excludeProfiles?.has(p.id) && tierOk(p) && runs(p, model) && targetOf(p) !== undefined && this.allows(key, p) && this.can(p.id, model),
     );
     if (matching.length === 0) return null;
     const active = forceCap ? null : this.activeMap(key);

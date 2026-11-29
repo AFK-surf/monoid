@@ -1175,3 +1175,34 @@ test "tier models: an old Devin Fusion name with its lead's level is the pair" {
   expect(t.named.length() == 1, "a named old Fusion spelling the check offers stays")
   expect(devin_fusion_base("fusion-gpt-6-sol-high-sidekick-swe-2-medium") == "fusion-gpt-6-sol-sidekick-swe-2-medium", "base")
 }
+
+test "model_unsupported: detail check, retryable classification, and bounded non-looping fallback pick" {
+  let detail = "model_unsupported: The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
+  expect(is_model_unsupported_detail(detail), "detects model_unsupported prefix")
+  expect(!is_model_unsupported_detail("auth: 401"), "does not match auth")
+  expect(is_failed_again(Some("failed"), None, Some(detail)), "model_unsupported is retryable like model")
+  expect(
+    pick_model_unsupported_fallback(["p1", "p2", "p3"], "p1", [], false) == Some("p2"),
+    "picks first eligible profile excluding current",
+  )
+  expect(
+    pick_model_unsupported_fallback(["p1", "p2", "p3"], "p2", ["p1"], false) == Some("p3"),
+    "excludes both current and previously tried profiles",
+  )
+  expect(
+    pick_model_unsupported_fallback(["p1", "p2"], "p2", ["p1"], false) == None,
+    "returns None when all eligible profiles have been tried (no loop)",
+  )
+  expect(
+    pick_model_unsupported_fallback(["p1", "p2"], "p1", [], true) == None,
+    "never fails over a pinned profile",
+  )
+  let many : Array[String] = []
+  for i in 0..<MODEL_UNSUPPORTED_TRIED_MOST {
+    many.push("old-" + i.to_string())
+  }
+  expect(
+    pick_model_unsupported_fallback(["p1", "p2"], "p1", many, false) == None,
+    "enforces hard MODEL_UNSUPPORTED_TRIED_MOST cap",
+  )
+}

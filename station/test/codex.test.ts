@@ -465,7 +465,7 @@ describe("the Codex driver", { concurrency: true }, () => {
     }
     assert.deepEqual(outcome(events, 0), { kind: "failed", reason: "auth", message: "unauthorized: token expired" });
     assert.deepEqual(outcome(events, 1), { kind: "failed", reason: "rate_limit", message: "usage limit reached" });
-    assert.deepEqual(outcome(events, 2), { kind: "failed", reason: "model", message: "model not supported" });
+    assert.deepEqual(outcome(events, 2), { kind: "failed", reason: "model_unsupported", message: "model not supported" });
     // (each `codexErrorInfo`'s reason as the TypeScript station told it: mb/src/codex, its tests, from codex-cases.ts)
   });
 

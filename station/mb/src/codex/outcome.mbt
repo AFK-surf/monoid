@@ -51,6 +51,36 @@ fn says_unauthorized(s : String) -> Bool {
 }
 
 ///|
+/// ASCII-folded check for Codex / OpenAI errors saying the requested model is not supported on the current account/tier.
+fn says_model_unsupported(s : String) -> Bool {
+  let b = StringBuilder(capacity=s.length())
+  for i in 0..<s.length() {
+    let c = s.unsafe_get(i).to_int()
+    b.write_char((if c >= 0x41 && c <= 0x5a { c + 32 } else { c }).unsafe_to_char())
+  }
+  let folded = b.to_string()
+  if folded.contains("model_not_found") ||
+    folded.contains("model_not_supported") ||
+    folded.contains("unsupported_model") ||
+    folded.contains("unsupported model") ||
+    folded.contains("model is not supported") ||
+    folded.contains("model not supported") ||
+    folded.contains("not supported when using codex with a chatgpt account") {
+    return true
+  }
+  if folded.contains("the model ") || folded.contains("requested model") {
+    return folded.contains("does not exist") ||
+      folded.contains("do not have access") ||
+      folded.contains("is not available") ||
+      folded.contains("is not supported") ||
+      folded.contains("was not found") ||
+      folded.contains("not available on") ||
+      folded.contains("not available for")
+  }
+  false
+}
+
+///|
 /// Why a Codex turn failed (codex.ts `classifyCodexError`), from its error's `codexErrorInfo` (a code, or a code with
 /// the HTTP status it came with) and message: the code first, then the status, then what the message says.
 pub fn classify_error(info : J?, message : String) -> String {
@@ -80,7 +110,11 @@ pub fn classify_error(info : J?, message : String) -> String {
     _ => None
   }
   if status is Some(n) && [401.0, 403.0, 429.0, 529.0].contains(n) {
-    return @claude.failure_of("\{n.to_int()} " + message)
+    let by_status = @claude.failure_of("\{n.to_int()} " + message)
+    if by_status == "denied" && says_model_unsupported(message) {
+      return "model_unsupported"
+    }
+    return by_status
   }
   // Some versions report the HTTP refusal in the message without an unauthorized codexErrorInfo.
   if says_unauthorized(message) {
@@ -94,7 +128,11 @@ pub fn classify_error(info : J?, message : String) -> String {
     }) {
     return "network"
   }
-  @claude.failure_of(message)
+  let reason = @claude.failure_of(message)
+  if reason == "model" && says_model_unsupported(message) {
+    return "model_unsupported"
+  }
+  reason
 }
 
 ///|

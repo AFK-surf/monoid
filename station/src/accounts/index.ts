@@ -146,6 +146,7 @@ export type AccountsDeps = {
       setHealth(health: (id: string) => ProfileHealth): void;
       healthOf(id: string): ProfileHealth;
       setRecheck?(recheck: (id: string, force?: boolean, reason?: string) => Promise<unknown>): void;
+      setRefreshModels?(refresh: (id: string) => unknown): void;
       setQuotaAgain?(read: (id: string) => Promise<unknown>): void;
       clearCreditCooldown?(id: string): void;
       /// Whether a turn runs on the profile now.
@@ -415,6 +416,7 @@ export class Accounts {
     // (which Codex account each is on, for the pool's first picks)
     void this.codexAccountsRead().catch(() => {});
     this.deps.hub?.accounts.setRecheck?.((id, force, reason) => this.recheckProfile(id, force === true, reason));
+    this.deps.hub?.accounts.setRefreshModels?.((id) => this.refreshModels(id));
     // Asked after a turn failed for no reason its words gave: the one on its way waited for, else a new one.
     this.deps.hub?.accounts.setQuotaAgain?.(async (id) => {
       const busy = this.quotaBusy.get(id);
@@ -2312,6 +2314,18 @@ export class Accounts {
     if (borrowed(profile) && this.deps.shared) {
       this.background.spawn(() => this.checkBorrowed(profile, stationLang()).catch(() => undefined));
     } else this.background.spawn(() => this.check(profile.id).catch(() => undefined));
+  }
+
+  /// Re-queries a profile's model list in the background after a runtime reports `model_unsupported`, so stale
+  /// `models` / `modelsPlan` caches converge quickly without revoking a valid login. Single-flighted via `askedCheck`.
+  refreshModels(id: string): void {
+    const profile = this.profile(id);
+    if (!profile || profile.enabled === false) return;
+    if (borrowed(profile) && this.deps.shared) {
+      this.background.spawn(() => this.checkBorrowed(profile, stationLang()).catch(() => undefined));
+    } else {
+      this.background.spawn(() => this.askedCheck(profile.id, stationLang()).catch(() => undefined));
+    }
   }
 
   /// Asks again every profile's allowance older than a round (all of them, `all`).
