@@ -738,4 +738,64 @@ test "b2b r3 P1-A/P1-B/P1-C: Cursor Ready steer ack-gate, deferred commit, raw r
     station_sessions::ActorWork::Steer(st) => b2b_m_eq_str(st, "queued during open", "preserved steer uses raw text")
     _ => b2b_m_fail("expected preserved ActorWork::Steer")
   }
+
+  // (3) R4 P1: `ev:"end"` (TurnCompleted) arriving BEFORE `{id:"steer:N", delivered}` must NOT drop inflight_steers,
+  //     and process exit / reclaim must re-queue any remaining unanswered inflight_steers in FIFO numeric order!
+  let r4_sess = make_sess(station_drivers::RuntimeKind::Cursor, LiveRunnerPhase::Ready(info, 99L))
+  r4_sess.bridge_prompt_acked = true
+  let r4_actor = station_sessions::SessionActor::new("chat:r4-sm", "cursor")
+  let r4_sent : Array[(Int64, String, Option[WriteCommitMeta])] = []
+  enqueue_pending_steer(r4_sess, "<msg>late false steer</msg>", "late false steer", WriteCommitMeta::{ handed: [(910L, 1L, false)], carried_ids: ["cid-r4-1", "cid-r4-2"] })
+  enqueue_pending_steer(r4_sess, "<msg>late true steer</msg>", "late true steer", WriteCommitMeta::{ handed: [(910L, 2L, false)], carried_ids: ["cid-r4-3"] })
+  let _ = flush_ready_steers_with(r4_sess, "cur-sid-1", 99L, fn(sid, payload, copt) { r4_sent.push((sid, payload, copt)); true })
+  b2b_m_true(r4_sess.inflight_steers.get("steer:2") is Some(_) && r4_sess.inflight_steers.get("steer:3") is Some(_), "both steers in-flight")
+
+  // `ev:"end"` arrives FIRST -> parses as TurnCompleted, and inflight_steers stays intact (NOT cleared!)
+  let ev_end = parse_agent_stdout_line(r4_sess.runtime_kind, "{\"ev\":\"e" + "nd\",\"status\":\"finished\"}")
+  b2b_m_true(ev_end is ParsedAgentEvent::TurnCompleted(_, _), "ev:end parsed as TurnCompleted")
+  b2b_m_true(r4_sess.inflight_steers.get("steer:2") is Some(_) && r4_sess.inflight_steers.get("steer:3") is Some(_), "TurnCompleted does not clear inflight_steers")
+
+  // Late `{id:"steer:2", delivered:false}` arrives AFTER `ev:"end"` -> re-queues raw text + all carried_ids, zero commit
+  let r4_committed : Array[WriteCommitMeta] = []
+  match parse_agent_stdout_line(r4_sess.runtime_kind, "{\"id\":\"steer:2\",\"ok\":true,\"delivered\":false}") {
+    ParsedAgentEvent::BridgeSteerResult(rid, del) => {
+      b2b_m_eq_bool(handle_bridge_steer_result_with(r4_sess, r4_actor, rid, del, fn(cm) { r4_committed.push(cm) }), true, "late delivered:false handled")
+    }
+    _ => b2b_m_fail("expected late BridgeSteerResult(steer:2, false)")
+  }
+  b2b_m_true(r4_committed.length() == 0, "late delivered:false does not commit")
+  b2b_m_true(r4_actor.queue.length() == 1, "late delivered:false re-queued Prompt")
+  match r4_actor.queue[0].work {
+    station_sessions::ActorWork::Prompt(txt) => b2b_m_eq_str(txt, "late false steer", "late delivered:false preserves raw text")
+    _ => b2b_m_fail("expected Prompt on late delivered:false")
+  }
+  let r4_cm = WriteCommitMeta::from_delivery_meta(r4_actor.queue[0].meta)
+  b2b_m_true(r4_cm.carried_ids.length() == 2 && r4_cm.carried_ids[0] == "cid-r4-1" && r4_cm.carried_ids[1] == "cid-r4-2", "late delivered:false preserves all carried_ids")
+
+  // Late `{id:"steer:3", delivered:true}` arrives AFTER `ev:"end"` -> commits deferred delivery once, no re-queue
+  match parse_agent_stdout_line(r4_sess.runtime_kind, "{\"id\":\"steer:3\",\"ok\":true,\"delivered\":true}") {
+    ParsedAgentEvent::BridgeSteerResult(rid, del) => {
+      b2b_m_eq_bool(handle_bridge_steer_result_with(r4_sess, r4_actor, rid, del, fn(cm) { r4_committed.push(cm) }), true, "late delivered:true handled")
+    }
+    _ => b2b_m_fail("expected late BridgeSteerResult(steer:3, true)")
+  }
+  b2b_m_true(r4_committed.length() == 1 && r4_committed[0].carried_ids.length() == 1 && r4_committed[0].carried_ids[0] == "cid-r4-3", "late delivered:true commits deferred delivery")
+  b2b_m_true(r4_actor.queue.length() == 1, "late delivered:true does not re-queue")
+
+  // Process exit / reclaim with unanswered inflight_steers (steer:10 and steer:2) -> re-queued in numeric FIFO order!
+  r4_sess.inflight_steers.set("steer:10", ("tenth steer", Some(WriteCommitMeta::{ handed: [(910L, 10L, false)], carried_ids: ["cid-10"] })))
+  r4_sess.inflight_steers.set("steer:2", ("second steer", Some(WriteCommitMeta::{ handed: [(910L, 2L, false)], carried_ids: ["cid-2a", "cid-2b"] })))
+  let requeued = requeue_inflight_steers(r4_sess, r4_actor)
+  b2b_m_true(requeued == 2 && r4_sess.inflight_steers.length() == 0, "requeue_inflight_steers drains all unanswered steers")
+  b2b_m_true(r4_actor.queue.length() == 3, "both unanswered steers appended to actor queue")
+  match r4_actor.queue[1].work {
+    station_sessions::ActorWork::Prompt(txt) => b2b_m_eq_str(txt, "second steer", "numeric FIFO: steer:2 before steer:10")
+    _ => b2b_m_fail("expected steer:2 first")
+  }
+  let q1_cm = WriteCommitMeta::from_delivery_meta(r4_actor.queue[1].meta)
+  b2b_m_true(q1_cm.carried_ids.length() == 2 && q1_cm.carried_ids[0] == "cid-2a" && q1_cm.carried_ids[1] == "cid-2b", "exit requeue preserves all carried_ids")
+  match r4_actor.queue[2].work {
+    station_sessions::ActorWork::Prompt(txt) => b2b_m_eq_str(txt, "tenth steer", "numeric FIFO: steer:10 second")
+    _ => b2b_m_fail("expected steer:10 second")
+  }
 }

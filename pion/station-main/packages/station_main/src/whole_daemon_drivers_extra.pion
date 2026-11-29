@@ -802,6 +802,71 @@ pub fn handle_bridge_steer_result_with(
   }
 }
 
+fn steer_req_seq(req_id : String) -> Int {
+  if req_id.starts_with("steer:") && req_id.length() > 6 {
+    let mut acc = 0
+    let mut valid = true
+    for i in 6..<req_id.length() {
+      let c = req_id[i]
+      if c >= 48 && c <= 57 {
+        acc = acc * 10 + (c - 48)
+      } else {
+        valid = false
+        break
+      }
+    }
+    if valid { return acc }
+  }
+  2147483647
+}
+
+/// Re-queues all unanswered `sess.inflight_steers` onto `actor` as `ActorWork::Prompt` in FIFO
+/// numeric `steer:<seq>` order (preserving original raw text and all `carried_ids`), then clears
+/// `sess.inflight_steers`. Called on runner exit and `reclaim_session` — NEVER on `TurnCompleted` /
+/// `TurnFailed` / `TurnAborted`, because `ev:"end"` and `{id:"steer:N", delivered}` are asynchronous.
+pub fn requeue_inflight_steers(
+  sess : LiveRunnerSession,
+  actor : station_sessions::SessionActor,
+) -> Int {
+  let keys = sess.inflight_steers.keys()
+  if keys.length() == 0 {
+    return 0
+  }
+  // Insertion sort by numeric steer sequence (then lexicographical tiebreak) for deterministic FIFO order.
+  for i in 1..<keys.length() {
+    let k = keys[i]
+    let k_seq = steer_req_seq(k)
+    let mut j = i - 1
+    while j >= 0 {
+      let p = keys[j]
+      let p_seq = steer_req_seq(p)
+      if p_seq > k_seq || (p_seq == k_seq && p > k) {
+        keys[j + 1] = p
+        j = j - 1
+      } else {
+        break
+      }
+    }
+    keys[j + 1] = k
+  }
+  let mut count = 0
+  for i in 0..<keys.length() {
+    match sess.inflight_steers.get(keys[i]) {
+      Some((raw_steer_text, commit_opt)) => {
+        let wmeta = match commit_opt {
+          Some(cm) => cm.to_delivery_meta()
+          None => station_sessions::WorkDeliveryMeta::empty()
+        }
+        actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(raw_steer_text), wmeta)
+        count = count + 1
+      }
+      None => ()
+    }
+  }
+  sess.inflight_steers.clear()
+  count
+}
+
 /// Silent in-turn resume fallback when `BridgeOpening` fails with a session/model/effort mismatch
 /// (`P0-2` / `P1-B`): clears persisted `runtime_session_id`, detaches `current_turn_id` into
 /// `mgr.resume_fallback_turn_ids` so the draining runner never fails the turn, re-queues any

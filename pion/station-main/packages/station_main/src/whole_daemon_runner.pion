@@ -4922,6 +4922,9 @@ fn live_runner_commit_end_turn(
               }
               actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(s0), m0)
             }
+            if sess.runner_exited || sess.stopping {
+              let _ = requeue_inflight_steers(sess, actor)
+            }
             actor.pump_next_prompt()
           }
           // 4. Emit `running=false` SSE ONLY after SQLite committed.
@@ -5910,7 +5913,6 @@ fn live_runner_handle_agent_line(
     }
     ParsedAgentEvent::TurnCompleted(sid_opt, usage_opt) => {
       sess.bridge_prompt_acked = true
-      sess.inflight_steers.clear()
       match sid_opt {
         Some(sid) => {
           sess.runtime_session_id = Some(sid)
@@ -5963,7 +5965,6 @@ fn live_runner_handle_agent_line(
     }
     ParsedAgentEvent::TurnFailed(msg, usage_opt) => {
       sess.bridge_prompt_acked = true
-      sess.inflight_steers.clear()
       match usage_opt {
         Some(u) => live_runner_record_usage(core, sess, u, wall_ms)
         None => ()
@@ -6012,7 +6013,6 @@ fn live_runner_handle_agent_line(
     }
     ParsedAgentEvent::TurnAborted => {
       sess.bridge_prompt_acked = true
-      sess.inflight_steers.clear()
       if in_compaction {
         let _ = live_runner_finish_compaction(
           mgr,
@@ -8877,6 +8877,10 @@ pub fn LiveRunnerManager::handle_role_done(
                 // (SQLite committed); otherwise keep socket open WITHOUT `done` so `tick()` retries
                 // commit (and sends `done` on success) and any `SIGUSR2` handover can still replay!
                 sess.runner_exited = true
+                match core.agents.hub.actors.get(skey) {
+                  Some(actor) => { let _ = requeue_inflight_steers(sess, actor) }
+                  None => ()
+                }
                 let exited_in_bridge_open = match sess.phase {
                   LiveRunnerPhase::BridgeOpening(_, _, _) => true
                   _ => false
@@ -10226,6 +10230,10 @@ fn LiveRunnerManager::reclaim_session(
   now_ms : Int64,
 ) -> Unit {
   sess.stopping = true
+  match core.agents.hub.actors.get(skey) {
+    Some(actor) => { let _ = requeue_inflight_steers(sess, actor) }
+    None => ()
+  }
   match sess.phase {
     LiveRunnerPhase::Spawning(_, _, _, _, _) | LiveRunnerPhase::Connecting(_) => {
       self.move_to_draining(skey, sess)
