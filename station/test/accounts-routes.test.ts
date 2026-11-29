@@ -1907,8 +1907,20 @@ test("a plan read before a restart is the one held to after it: Pro then, Free n
     await until(() => checks === before + 1, "Free after the restart checks it again");
     await settle();
     assert.deepEqual(again.profile("cx")?.named, ["gpt-6-luna"]);
+    assert.equal(again.accounts.health("cx").check?.modelsPlan, "free");
   } finally {
     await again.close();
+  }
+  // Read under Free and kept so: a third start reading Free again checks nothing.
+  const third = await rig({ data, store: Store.open(db, null), check, readQuota });
+  try {
+    assert.equal(third.accounts.health("cx").check?.modelsPlan, "free");
+    const before = checks;
+    await third.accounts.refreshQuota("cx");
+    await settle();
+    assert.equal(checks, before);
+  } finally {
+    await third.close();
   }
 });
 
@@ -1952,12 +1964,14 @@ test("a check that kept the models listed before (model/list failed) does not en
     await t.accounts.refreshQuota("cx");
     await until(() => checks === before + 1, "the plan's change checks it again");
     await settle();
-    // Its models kept from Pro: asked again on the next allowance read.
+    // Its models kept from Pro, said read under Pro: asked again on the next allowance read.
     assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna", "gpt-6.2-astra"]);
+    assert.equal(t.accounts.health("cx").check?.modelsPlan, "pro");
     await t.accounts.refreshQuota("cx");
     await until(() => checks === before + 2, "a check on models kept from before is asked again");
     await settle();
     assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna"]);
+    assert.equal(t.accounts.health("cx").check?.modelsPlan, "free");
     await t.accounts.refreshQuota("cx");
     await settle();
     assert.equal(checks, before + 2, "answered: the same plan asks nothing more");
@@ -1966,7 +1980,7 @@ test("a check that kept the models listed before (model/list failed) does not en
   }
 });
 
-test("a borrowed Codex subscription whose lent login reads another plan has its host's check asked again", async () => {
+test("a borrowed Codex subscription whose lent login reads another plan asks its host anew until its models are the new plan's", async () => {
   const data = temp("plan-borrowed");
   const home = join(data, "homes", "bx");
   mkdirSync(home, { recursive: true });
@@ -1975,11 +1989,14 @@ test("a borrowed Codex subscription whose lent login reads another plan has its 
   writeFileSync(join(home, "auth.json"), JSON.stringify({ tokens: { access_token: jwt, account_id: "acct" } }));
   let plan = "pro";
   const chatgpt = await provider(() => ({ status: 200, body: { plan_type: plan, rate_limit: { primary_window: { used_percent: 20 } } } }));
-  let statuses = 0;
+  // The host's check: Pro until it has been asked anew twice (the first answer its cache from before).
+  let hostPlan = "pro";
+  const asked: boolean[] = [];
   const shared = {
-    status: async () => {
-      statuses++;
-      return { check: { state: "ok" as const, detail: "host", models: plan === "pro" ? ["gpt-6-luna", "gpt-6.2-astra"] : ["gpt-6-luna"], checkedAt: statuses }, quota: null };
+    status: async (_profile: unknown, recheck?: boolean) => {
+      asked.push(recheck === true);
+      if (recheck === true && asked.filter((r) => r).length >= 2) hostPlan = "free";
+      return { check: { state: "ok" as const, detail: "host", modelsPlan: hostPlan, models: hostPlan === "pro" ? ["gpt-6-luna", "gpt-6.2-astra"] : ["gpt-6-luna"], checkedAt: asked.length }, quota: null };
     },
     view: () => null,
   };
@@ -1990,12 +2007,21 @@ test("a borrowed Codex subscription whose lent login reads another plan has its 
     await t.accounts.refreshQuota("bx");
     await settle();
     assert.equal(t.accounts.health("bx").quota?.plan, "pro");
-    const before = statuses;
+    assert.deepEqual(asked, [false]);
     plan = "free";
     await t.accounts.refreshQuota("bx");
-    await until(() => statuses > before, "its host's check is asked again");
+    await until(() => asked.length === 2, "its host is asked anew");
+    await settle();
+    assert.equal(asked[1], true);
+    // The host's cache from before (Pro): still asked anew on the next read.
+    assert.deepEqual(t.profile("bx")?.named, ["gpt-6-luna", "gpt-6.2-astra"]);
+    await t.accounts.refreshQuota("bx");
+    await until(() => asked.length === 3, "its host is asked anew again");
     await settle();
     assert.deepEqual(t.profile("bx")?.named, ["gpt-6-luna"]);
+    await t.accounts.refreshQuota("bx");
+    await settle();
+    assert.equal(asked.length, 3, "its models the new plan's: nothing more asked");
   } finally {
     await chatgpt.close();
     await t.close();

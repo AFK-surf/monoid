@@ -278,16 +278,6 @@ export class Accounts {
   /// The profiles whose allowance was last asked without an answer while the one read before stood: what was said of
   /// it (told to a person who asks it again: askedQuota) and when (it is not asked again before the next round).
   private quotaUnanswered = new Map<string, { detail: string; at: number }>();
-  /// Each subscription's last plan an allowance named (an empty one passed over), so a plan read after an empty one
-  /// is still held to the one before.
-  private tierSeen = new Map<string, string>();
-  /// Subscriptions whose plan changed and whose models were not checked again since: each allowance read checks them
-  /// until a check started after the change answers `ok` (its number, so an older check does not count).
-  private tierUnchecked = new Map<string, number>();
-  private tierChanges = 0;
-  /// Codex subscriptions whose last check could not list models and kept the ones listed before: such a check does
-  /// not end the asking for a changed plan (`checkTier`).
-  private modelsKept = new Set<string>();
   /// A host on an older version may know the reset count but not the cards' expiries. Try the borrowed login at most
   /// once a round for the same count, including when the provider cannot supply all of the details.
   private resetDetailsAsked = new Map<string, { at: number; count: number }>();
@@ -378,12 +368,7 @@ export class Accounts {
         this.checks.set(id, status.check as ProfileCheck);
         this.checksChanged++;
       }
-      if (isObject(status.quota)) {
-        this.quotas.set(id, status.quota as ProfileQuota);
-        // (a plan read before a restart is the one a plan read after it is held to)
-        const plan = tierOf((status.quota as ProfileQuota).plan);
-        if (plan !== "") this.tierSeen.set(id, plan);
-      }
+      if (isObject(status.quota)) this.quotas.set(id, status.quota as ProfileQuota);
     }
   }
 
@@ -1673,12 +1658,13 @@ export class Accounts {
     );
     // Codex capabilities kept for each account, including providers whose model ids came from their API.
     const codexSubscription = kind === "subscription" && profile.runtime === "codex";
+    // Whether its models are those listed before, not read this time (`modelsPlan` stays theirs).
+    let kept = false;
     const codex = this.deps.codex?.();
     if ((check.state === "ok" || check.state === "unknown") && profile.runtimes.includes("codex") && codex) {
       try {
         const catalog = await codex.models(profile);
         if (codexSubscription && check.models === null) check.models = catalog.models;
-        this.modelsKept.delete(id);
         check.modelEfforts = { codex: Object.fromEntries(catalog.efforts) };
         if (catalog.defaults !== undefined) check.modelEffortDefaults = { codex: Object.fromEntries(catalog.defaults) };
         if (catalog.ultrafastModels !== undefined) check.codexUltrafastModels = catalog.ultrafastModels;
@@ -1691,7 +1677,7 @@ export class Accounts {
           if (previous.codexUltrafastModels !== undefined) check.codexUltrafastModels = previous.codexUltrafastModels;
           if (codexSubscription && check.models === null) {
             check.models = previous.models;
-            this.modelsKept.add(id);
+            kept = true;
           }
         }
         check.detail = tr(lang, "station.profile.modelsStale", { detail: check.detail });
@@ -1766,6 +1752,7 @@ export class Accounts {
     // A list not read this time (the provider not answering a moment, a check that failed) does not take away the models
     // the profile was found to run: the pickers' liked and frequent models are only those it runs.
     if (check.models === null && previous !== undefined && previous.models !== null) {
+      kept = true;
       check.models = previous.models;
       if (check.modelEfforts === undefined && previous.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
       if (check.modelEffortDefaults === undefined && previous.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
@@ -1777,6 +1764,13 @@ export class Accounts {
       check.detail = previous.detail;
       check.codexRevoked = true;
     }
+    // A subscription's models read this time are its plan's now (its allowance's plan, else its login's); ones kept
+    // from before stay the plan they were read under (`tierStale`).
+    if (kind === "subscription") {
+      const plan = tierOf(this.quotas.get(id)?.plan) || tierOf(check.plan);
+      if (check.state === "ok" && !kept && plan !== "") check.modelsPlan = plan;
+      else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
+    }
     this.keepCheck(id, check);
     // One never asked yet (just made, however): its allowance now, not at the next round.
     if (check.state === "ok" && !this.quotas.has(id)) this.background.spawn(() => this.refreshQuota(id));
@@ -1785,10 +1779,10 @@ export class Accounts {
 
   /// A copy of another station's subscription: how it is doing is what its host says (unusable while it does not answer,
   /// after a transient grace period for background checks).
-  private async checkBorrowed(profile: Profile, lang: Lang, stands = false): Promise<ProfileCheck> {
+  private async checkBorrowed(profile: Profile, lang: Lang, stands = false, recheck = false): Promise<ProfileCheck> {
     let check: ProfileCheck;
     try {
-      const got = await this.deps.shared!.status(profile);
+      const got = await this.deps.shared!.status(profile, recheck);
       this.borrowedUnreachableSince.delete(profile.id);
       check = isObject(got.check) ? (got.check as ProfileCheck) : { state: "unknown", detail: "", models: null, checkedAt: 0 };
       // Unless what the borrowed login read here is newer.
@@ -1833,6 +1827,7 @@ export class Accounts {
         if (previous.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
         if (previous.codexUltrafastModels !== undefined) check.codexUltrafastModels = previous.codexUltrafastModels;
         if (previous.fusion !== undefined) check.fusion = previous.fusion;
+        if (previous.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
       }
     }
     // The host's login can work while this station still has an independently refused borrowed token. Keep that
@@ -1953,7 +1948,7 @@ export class Accounts {
         if (profile.runtime === "codex") this.codexLogin(id, false);
         this.changed();
         // A plan its lent login reads otherwise: its host's check is asked again for the tier's models.
-        if (this.tierRead(id, read.plan)) this.checkTier(id);
+        if (this.tierStale(id, read.plan)) this.checkTier(profile);
         return read;
       }
       if (own?.signedOut) {
@@ -2006,16 +2001,16 @@ export class Accounts {
     // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
     // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`). Asked
     // again on each allowance read until such a check answers.
-    const planChanged = accessKind(profile) === "subscription" && read.state === "ok" && this.tierRead(id, read.plan);
+    const planChanged = accessKind(profile) === "subscription" && read.state === "ok" && this.tierStale(id, read.plan);
     // Its login found over: its check says so, and the pool passes it over (as a Console or Kimi sign-in refused).
     if (profile.runtime === "codex" && accessKind(profile) === "subscription") {
       if (refused) this.codexLogin(id, true);
       else if (read.state === "ok") {
         this.codexLogin(id, false);
-        if (planChanged) this.checkTier(id);
+        if (planChanged) this.checkTier(profile);
       }
     } else if (planChanged && !signedOut) {
-      this.checkTier(id);
+      this.checkTier(profile);
     } else if (signedOut && this.checks.get(id)?.state !== "login") {
       // Checked before this answers (asked again with its login renewed), so a host lending it says it signed out with
       // the allowance that found it so, never `ok` from before (share/index.ts `share.status`).
@@ -2033,25 +2028,24 @@ export class Accounts {
     return read;
   }
 
-  /// Whether subscription `id`'s models are to be checked for its tier, from the plan an allowance read now names:
-  /// another than the last one named (else than its check's), or one changed before and not checked since.
-  private tierRead(id: string, plan: string | undefined): boolean {
+  /// Whether subscription `id`'s models were read under another plan than the one an allowance names now: its check's
+  /// `modelsPlan` (kept with it, so a restart or a check that kept the models of before still says so), else its
+  /// login's plan. A check of models from before the field has the first plan an allowance names as its own.
+  private tierStale(id: string, plan: string | undefined): boolean {
     const now = tierOf(plan);
-    if (now !== "") {
-      const was = this.tierSeen.get(id) ?? tierOf(this.checks.get(id)?.plan);
-      this.tierSeen.set(id, now);
-      if (was !== "" && was !== now) this.tierUnchecked.set(id, ++this.tierChanges);
-    }
-    return this.tierUnchecked.has(id);
+    if (now === "") return false;
+    const check = this.checks.get(id);
+    const was = tierOf(check?.modelsPlan ?? check?.plan);
+    if (was === "" && check?.state === "ok") this.keepCheck(id, { ...check, modelsPlan: now });
+    return was !== "" && was !== now;
   }
 
-  /// Checks subscription `id` again for its tier's models; one answering `ok` ends the asking (`tierRead`).
-  private checkTier(id: string) {
-    const change = this.tierUnchecked.get(id);
-    this.background.spawn(async () => {
-      const check = await this.check(id).catch(() => null);
-      if (check?.state === "ok" && !this.modelsKept.has(id) && this.tierUnchecked.get(id) === change) this.tierUnchecked.delete(id);
-    });
+  /// Checks a subscription again for its tier's models; a copy of another station's asks its host to check anew. Until
+  /// one reads them under the plan named now, every allowance read asks again (`tierStale`).
+  private checkTier(profile: Profile) {
+    if (borrowed(profile) && this.deps.shared) {
+      this.background.spawn(() => this.checkBorrowed(profile, stationLang(), false, true).catch(() => undefined));
+    } else this.background.spawn(() => this.check(profile.id).catch(() => undefined));
   }
 
   /// Asks again every profile's allowance older than a round (all of them, `all`).
