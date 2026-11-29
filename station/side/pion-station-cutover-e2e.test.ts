@@ -1850,7 +1850,7 @@ test("W17B-5.7: Pure Pion native external connects (Slack + Comma + cross-statio
         if (req.url?.includes("chat.postMessage")) {
           slackPosted.push(bodyStr);
           res.writeHead(200, { "content-type": "application/json" }).end(
-            JSON.stringify({ ok: true, ts: "1700.999" }),
+            JSON.stringify({ ok: true, ts: `1700.${998 + slackPosted.length}` }),
           );
           return;
         }
@@ -2689,7 +2689,7 @@ setInterval(() => {}, 60000);
           res.end(JSON.stringify({ ok: true, user_id: "UBOTC1", bot_id: "BBOTC1", user: "c1bot", team_id: "TC1", team: "C1Team" }));
         } else if (url.includes("chat.postMessage")) {
           slackPosts.push(bodyStr);
-          res.end(JSON.stringify({ ok: true, ts: "1700000100.000200" }));
+          res.end(JSON.stringify({ ok: true, ts: `1700000100.${String(199 + slackPosts.length).padStart(6, "0")}` }));
         } else {
           res.end(JSON.stringify({ ok: true }));
         }
