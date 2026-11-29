@@ -12,8 +12,11 @@ import { UNPROTECTED } from "../cloud/state.ts";
 import type { Addr, Endpoint, Stream } from "../mesh/endpoint.ts";
 import { sameUrl } from "../mesh/ways.ts";
 import { wall } from "../ops/fibers.ts";
+import { rescuePlatformKey } from "../platform/text.ts";
 import { sha256, verifyRescueFeed } from "../../../shared/release-signed.ts";
 import { type RescuePeerCache, isValidRescueNodeId, verifyRescueBinding } from "./trust.ts";
+
+export { rescuePlatformKey };
 
 export const RESCUE_ALPN = Buffer.from("stillfail/rescue/1");
 export const MAX_REQ_HEADER_BYTES = 1024 * 1024;
@@ -39,18 +42,6 @@ export function isRescueMutatingAction(action: string): boolean {
     action === "config_patch" ||
     action === "kill_front"
   );
-}
-
-/// Maps a target rescue daemon's `ping` `{ os, arch }` (Rust `std::env::consts` or Node names)
-/// to its release platform key in `rescue.json`.
-export function rescuePlatformKey(os: unknown, arch: unknown): string | null {
-  const o = typeof os === "string" ? os.trim().toLowerCase() : "";
-  const a = typeof arch === "string" ? arch.trim().toLowerCase() : "";
-  if ((o === "macos" || o === "darwin") && (a === "aarch64" || a === "arm64")) return "darwin-arm64";
-  if (o === "linux" && (a === "x86_64" || a === "x64")) return "linux-x64";
-  if (o === "linux" && (a === "aarch64" || a === "arm64")) return "linux-arm64";
-  if ((o === "windows" || o === "win32") && (a === "x86_64" || a === "x64")) return "win32-x64";
-  return null;
 }
 
 export type RescueWireRequest = {
