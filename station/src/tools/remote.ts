@@ -62,7 +62,7 @@ export const STATION_TOOLS: { name: string; description: string; inputSchema: un
         station: { type: "string" },
         action: {
           type: "string",
-          enum: ["ping", "diag", "exec", "file_stat", "file_read", "file_write", "rollback_app", "service", "config_patch", "kill_front"],
+          enum: ["ping", "diag", "exec", "file_stat", "file_read", "file_write", "rollback_app", "service", "config_patch", "kill_front", "upgrade_rescue"],
         },
         command: { type: "string" },
         cwd: { type: "string" },
@@ -74,6 +74,7 @@ export const STATION_TOOLS: { name: string; description: string; inputSchema: un
         mode: { type: "integer" },
         service_action: { type: "string", enum: ["restart", "status"] },
         patch: { type: "object" },
+        allow_downgrade: { type: "boolean" },
         timeout_ms: { type: "integer" },
         force: { type: "boolean" },
         reason: { type: "string" },

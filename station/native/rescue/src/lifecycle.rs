@@ -386,6 +386,22 @@ pub fn record_boot_and_maybe_rollback(
     BootDecision::Continue
 }
 
+/// Removes stale `.old-*` / `.failed` binaries left behind after a Windows rename-aside or failed rollback.
+pub fn cleanup_stale_old_binaries(data: &Path) {
+    for dir in [rescue_dir(data).join("bin").join("current"), rescue_dir(data).join("bin")] {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("stillfail-rescue") && (s.contains(".old-") || s.ends_with(".failed")) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 /// Marks the running binary as stable after surviving the 60-second stability window.
 pub fn mark_stable(data: &Path, current_version: &str, now_ms: u64) {
     let mut state = load_state(data);

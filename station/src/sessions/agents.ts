@@ -443,6 +443,7 @@ export const AgentsLive = (control: Control) =>
             const addr = stationAddr(cloud, id, w || null);
             return { relays: addr.relays ?? [], disabledRelays: addr.disabledRelays };
           }),
+        rescueOrigin: () => cloud.state?.origin ?? null,
       });
       // Its sandboxes (config.json's `sandboxes` + default Colab sandboxes when Colab profiles exist): wired once `accounts` is created below.
       // Measure only working chats, and only station-owned workspaces. A chat's remote workspaces are measured on the

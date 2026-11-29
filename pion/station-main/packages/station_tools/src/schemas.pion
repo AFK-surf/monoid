@@ -523,7 +523,7 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
       s_obj(
         [
           ("station", s_str("")),
-          ("action", s_str_enum(["ping", "diag", "exec", "file_stat", "file_read", "file_write", "rollback_app", "service", "config_patch", "kill_front"], "")),
+          ("action", s_str_enum(["ping", "diag", "exec", "file_stat", "file_read", "file_write", "rollback_app", "service", "config_patch", "kill_front", "upgrade_rescue"], "")),
           ("command", s_str("")),
           ("cwd", s_str("")),
           ("path", s_str("")),
@@ -534,6 +534,7 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
           ("mode", s_int("")),
           ("service_action", s_str_enum(["restart", "status"], "")),
           ("patch", s_obj([], [])),
+          ("allow_downgrade", s_bool("")),
           ("timeout_ms", s_int("")),
           ("force", s_bool("")),
           ("reason", s_str("")),

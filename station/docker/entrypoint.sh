@@ -90,12 +90,24 @@ rescue_loop() {
     r_elapsed=$(($(date +%s) - r_started))
     if [ "$r_elapsed" -lt 60 ]; then
       r_short=$((r_short + 1))
-      if [ "$r_short" -ge 2 ] && [ -x "$r_prev" ] && "$r_prev" --self-check >/dev/null 2>&1; then
-        say "stillfail-rescue exited twice within 60s; rolling back prev -> current"
+      r_cur_ver=$(tr -d ' \r\n' < "$r_dir/VERSION" 2>/dev/null || true)
+      r_pending=$(sed -n 's/.*"pendingVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$r_dir/state.json" 2>/dev/null | head -1 || true)
+      if [ "$r_short" -ge 2 ] && [ -n "$r_cur_ver" ] && [ "$r_pending" = "$r_cur_ver" ] && [ -x "$r_prev" ] && "$r_prev" --self-check >/dev/null 2>&1; then
+        say "stillfail-rescue pending upgrade $r_cur_ver exited twice within 60s; rolling back prev -> current"
         mv "$r_cur" "$r_cur.failed" 2>/dev/null || true
         if mv "$r_prev" "$r_cur"; then
           rm -f "$r_cur.failed"
           [ ! -f "$r_dir/bin/prev/VERSION" ] || cp "$r_dir/bin/prev/VERSION" "$r_dir/VERSION" 2>/dev/null || true
+          r_stable=$(sed -n 's/.*"stableVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$r_dir/state.json" 2>/dev/null | head -1 || true)
+          r_now_ms=$(($(date +%s) * 1000))
+          if [ -n "$r_stable" ]; then
+            printf '{"stableVersion":"%s","consecutiveShortBoots":0,"lastBootMs":%s,"blockedVersion":"%s","lastRollbackMs":%s}\n' \
+              "$r_stable" "$r_now_ms" "$r_cur_ver" "$r_now_ms" > "$r_dir/state.json.tmp" && mv "$r_dir/state.json.tmp" "$r_dir/state.json" || true
+          else
+            printf '{"consecutiveShortBoots":0,"lastBootMs":%s,"blockedVersion":"%s","lastRollbackMs":%s}\n' \
+              "$r_now_ms" "$r_cur_ver" "$r_now_ms" > "$r_dir/state.json.tmp" && mv "$r_dir/state.json.tmp" "$r_dir/state.json" || true
+          fi
+          chmod 600 "$r_dir/state.json" 2>/dev/null || true
           r_short=0
         else
           [ -f "$r_cur.failed" ] && mv "$r_cur.failed" "$r_cur" 2>/dev/null || true

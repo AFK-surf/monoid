@@ -152,6 +152,21 @@ pub fn acquire_lock(data: &Path) -> io::Result<Option<File>> {
     }
 }
 
+/// Acquires `<data>/rescue/rescue.lock`, retrying up to `max_wait` on contention
+/// (used during self-relaunch handover on Windows where the old process spawns the new one before exiting).
+pub fn acquire_lock_with_wait(data: &Path, max_wait: std::time::Duration) -> io::Result<Option<File>> {
+    let deadline = std::time::Instant::now() + max_wait;
+    loop {
+        match acquire_lock(data)? {
+            Some(f) => return Ok(Some(f)),
+            None if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            None => return Ok(None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

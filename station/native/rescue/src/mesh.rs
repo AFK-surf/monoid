@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::presets::Minimal;
-use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey};
+use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::audit::{AuditEntry, AuditLog, now_ms};
@@ -95,12 +95,42 @@ pub fn linux_disable_thp() {
     }
 }
 
+/// Lifecycle shutdown signal for `mesh::serve`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownMode {
+    Running,
+    Exit,
+    ExecUpgrade,
+}
+
 /// Tracks custom relays currently registered on the live iroh endpoint so `trust.json`
 /// relay updates hot-reload via `insert_relay` / `remove_relay` without rebinding.
 #[derive(Default)]
 pub struct RelayState {
     pub disabled: bool,
     pub active: HashSet<RelayUrl>,
+}
+
+/// True when the endpoint either has at least one connected home relay OR relays are
+/// intentionally disabled (`disable_relays` in tests, or `oursOff=true` with no custom relays).
+pub fn endpoint_relay_healthy(
+    endpoint: &Endpoint,
+    relay_state: &RelayState,
+    trust: &TrustStore,
+) -> bool {
+    if relay_state.disabled {
+        return true;
+    }
+    if let Some(snap) = trust.snapshot() {
+        if snap.ours_off && snap.effective_relays().is_empty() {
+            return true;
+        }
+    }
+    endpoint
+        .home_relay_status()
+        .get()
+        .iter()
+        .any(|s| s.is_connected())
 }
 
 fn desired_relays(trust: &TrustStore) -> (HashSet<RelayUrl>, bool) {
@@ -203,8 +233,8 @@ pub async fn serve(
     trust: Arc<TrustStore>,
     audit: Arc<AuditLog>,
     ops: Arc<OpsContext>,
-    mut shutdown: watch::Receiver<bool>,
-) {
+    mut shutdown: watch::Receiver<ShutdownMode>,
+) -> ShutdownMode {
     let mut trim_tick = tokio::time::interval(TRIM_INTERVAL);
     trim_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     trim_tick.tick().await;
@@ -215,6 +245,8 @@ pub async fn serve(
 
     let stability_sleep = tokio::time::sleep(Duration::from_secs(STABILITY_WINDOW_SECS));
     tokio::pin!(stability_sleep);
+    let mut elapsed_60s = false;
+    let mut saw_connected_relay = endpoint_relay_healthy(&endpoint, &relay_state, &trust);
     let mut marked_stable = false;
 
     let handshake_slots = Arc::new(Semaphore::new(MAX_INCOMING_HANDSHAKES));
@@ -224,13 +256,19 @@ pub async fn serve(
     loop {
         tokio::select! {
             _ = shutdown.changed() => {
-                if *shutdown.borrow() {
+                if *shutdown.borrow() != ShutdownMode::Running {
                     break;
                 }
             }
-            _ = &mut stability_sleep, if !marked_stable => {
-                marked_stable = true;
-                mark_stable(&ops.data_dir, &ops.installed_version(), now_ms());
+            _ = &mut stability_sleep, if !elapsed_60s => {
+                elapsed_60s = true;
+                if endpoint_relay_healthy(&endpoint, &relay_state, &trust) {
+                    saw_connected_relay = true;
+                }
+                if saw_connected_relay && !marked_stable {
+                    marked_stable = true;
+                    mark_stable(&ops.data_dir, &ops.installed_version(), now_ms());
+                }
             }
             _ = trim_tick.tick() => {
                 linux_malloc_trim();
@@ -239,6 +277,13 @@ pub async fn serve(
                 let (ins, rem) = sync_endpoint_relays(&endpoint, &trust, &mut relay_state).await;
                 if ins > 0 || rem > 0 {
                     eprintln!("stillfail-rescue: hot-reloaded relays (+{ins}/-{rem}, active={})", relay_state.active.len());
+                }
+                if !saw_connected_relay && endpoint_relay_healthy(&endpoint, &relay_state, &trust) {
+                    saw_connected_relay = true;
+                }
+                if elapsed_60s && saw_connected_relay && !marked_stable {
+                    marked_stable = true;
+                    mark_stable(&ops.data_dir, &ops.installed_version(), now_ms());
                 }
             }
             incoming = endpoint.accept() => {
@@ -261,7 +306,9 @@ pub async fn serve(
             }
         }
     }
+    let mode = *shutdown.borrow();
     endpoint.close().await;
+    mode
 }
 
 fn record_rejected_audit(
@@ -505,7 +552,7 @@ mod tests {
         .await
         .unwrap();
         let srv_addr = srv_ep.addr();
-        let (tx, rx) = watch::channel(false);
+        let (tx, rx) = watch::channel(ShutdownMode::Running);
         let srv_task = tokio::spawn(serve(srv_ep, srv_relays, trust.clone(), audit.clone(), ops.clone(), rx));
 
         // 1. Authorized peer dials and executes ping + diag + exec.
@@ -581,7 +628,7 @@ mod tests {
 
         cli_ok.close().await;
         cli_bad.close().await;
-        let _ = tx.send(true);
+        let _ = tx.send(ShutdownMode::Exit);
         let _ = srv_task.await;
 
         let audit_text = fs::read_to_string(data.join("rescue/audit.log")).unwrap();
@@ -655,6 +702,9 @@ mod tests {
         // Second sync with unchanged trust.json is a no-op.
         let (ins2, rem2) = sync_endpoint_relays(&ep, &trust, &mut relay_state).await;
         assert_eq!((ins2, rem2), (0, 0));
+
+        // Unreachable custom relays must not report relay-healthy (prevents premature stability mark).
+        assert!(!endpoint_relay_healthy(&ep, &relay_state, &trust));
 
         ep.close().await;
         let _ = fs::remove_dir_all(&data);

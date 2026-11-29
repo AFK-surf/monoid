@@ -21,6 +21,7 @@ use tokio::sync::{Semaphore, watch};
 use crate::audit::now_ms;
 use crate::identity::write_atomic_private;
 use crate::lifecycle;
+use crate::mesh::ShutdownMode;
 use crate::proto::{MAX_REQ_BODY_BYTES, MAX_RESP_BODY_BYTES, RequestHead, ResponseHead};
 
 pub const MAX_CONCURRENT_EXEC: usize = 4;
@@ -36,7 +37,7 @@ pub struct OpsContext {
     pub version: &'static str,
     pub started_at: Instant,
     exec_slots: Arc<Semaphore>,
-    shutdown_tx: Option<watch::Sender<bool>>,
+    shutdown_tx: Option<watch::Sender<ShutdownMode>>,
 }
 
 impl OpsContext {
@@ -48,7 +49,7 @@ impl OpsContext {
         data_dir: PathBuf,
         rescue_id: String,
         version: &'static str,
-        shutdown_tx: Option<watch::Sender<bool>>,
+        shutdown_tx: Option<watch::Sender<ShutdownMode>>,
     ) -> Self {
         Self {
             data_dir,
@@ -1140,7 +1141,7 @@ fn handle_upgrade_rescue(ctx: &OpsContext, args: &Value, body: &[u8]) -> OpOutco
             if let Some(tx) = ctx.shutdown_tx.clone() {
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(250)).await;
-                    let _ = tx.send(true);
+                    let _ = tx.send(ShutdownMode::ExecUpgrade);
                 });
             }
             let summary = Some(format!(

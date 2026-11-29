@@ -360,7 +360,7 @@ for platform in $platforms; do
         rlocal="$out/rescue/stillfail-rescue-0.1.$build-$rp$rext"
         cp "$rsrc" "$rlocal"
         if [ "$rp" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
-          sh "$root/.github/sign-station.sh" "$rlocal" fail.still.rescue >&2 || cp "$rsrc" "$rlocal"
+          sh "$root/.github/sign-station.sh" "$rlocal" fail.still.rescue >&2 || { echo "release.sh: failed to sign $rlocal" >&2; exit 1; }
         fi
         rkey="rescue/stillfail-rescue-0.1.$build-$rp$rext"
         rtype=application/octet-stream; [ "$rp" = win32-x64 ] && rtype=application/vnd.microsoft.portable-executable

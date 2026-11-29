@@ -8,6 +8,7 @@
 
 import "base64"
 import "base_codec"
+import "crypto"
 import "host_shim"
 import "station_cloud"
 import "station_devices"
@@ -797,6 +798,9 @@ fn cleanup_aborted_mcp_req(
   if req.rescue_dial_id > 0L {
     let _ = ctx.cancel_rescue_dial(req.rescue_dial_id)
   }
+  if req.rescue_fetch_id > 0L {
+    let _ = ctx.cancel_fetch_once(req.rescue_fetch_id)
+  }
   let handed_to_worker = worker_owns_part || req.fsync_ev_id > 0L
   if req.fsync_ev_id > 0L {
     // Atomically cancel any in-flight async fsync+publish worker BEFORE it links the destination!
@@ -1162,6 +1166,268 @@ pub fn sweep_expired_mcp_pending(
   }
 }
 
+fn start_rescue_upgrade_flow(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  intent : station_whole::DeferredMcpIntent,
+  req_gen : Int64,
+  parsed : station_cloud::ParsedRescueToolCall,
+  target : ResolvedRescueTarget,
+) -> Unit {
+  let raw_origin = match ctx.cloud.state {
+    Some(cs) => cs.origin.trim()
+    None => ""
+  }
+  let mut oend = raw_origin.length()
+  while oend > 0 && raw_origin.code_unit_at(oend - 1) == 47 {
+    oend = oend - 1
+  }
+  let origin = if oend == raw_origin.length() { raw_origin } else { raw_origin.slice(0, oend) }
+  if origin.length() == 0 {
+    complete_deferred_mcp(
+      mcp_srv,
+      mcp_cb,
+      mcp_pending,
+      fs,
+      intent.conn_id,
+      req_gen,
+      station_tools::error_reply("station cloud origin is unavailable for upgrade_rescue"),
+    )
+    return
+  }
+  let ping_wire = match station_cloud::encode_rescue_request("ping", base_codec::json_obj([]), Bytes::new(0)) {
+    Ok(b) => b
+    Err(e) => {
+      complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+      return
+    }
+  }
+  let ping_did = ctx.dial_rescue_once(
+    target.rescue_id,
+    target.relays,
+    target.disabled_relays,
+    ping_wire,
+    5000L,
+    fn(ping_res : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit {
+      if !mcp_pending.is_active(intent.conn_id, req_gen) {
+        return
+      }
+      mcp_pending.set_rescue_dial_id(intent.conn_id, req_gen, 0L)
+      let platform = match ping_res {
+        Err(e) => {
+          complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+          return
+        }
+        Ok((head, _)) => {
+          if !head.ok {
+            let emsg = match head.error {
+              Some(s) => if s.length() > 0 { s } else { "rescue ping failed before upgrade_rescue" }
+              None => "rescue ping failed before upgrade_rescue"
+            }
+            complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(emsg))
+            return
+          }
+          let res_j = match head.result {
+            Some(r) => r
+            None => base_codec::json_null()
+          }
+          let os_s = dm_json_str(res_j, "os")
+          let arch_s = dm_json_str(res_j, "arch")
+          match station_cloud::rescue_platform_key(os_s, arch_s) {
+            Some(p) => p
+            None => {
+              complete_deferred_mcp(
+                mcp_srv,
+                mcp_cb,
+                mcp_pending,
+                fs,
+                intent.conn_id,
+                req_gen,
+                station_tools::error_reply("unsupported rescue target platform: " + os_s + "/" + arch_s),
+              )
+              return
+            }
+          }
+        }
+      }
+      let feed_url = origin + "/releases/rescue.json"
+      let fid1 = ctx.fetch_url_once(
+        feed_url,
+        15000L,
+        fn(feed_res : Result[(Int, Bytes), String]) -> Unit {
+          if !mcp_pending.is_active(intent.conn_id, req_gen) {
+            return
+          }
+          mcp_pending.set_rescue_fetch_id(intent.conn_id, req_gen, 0L)
+          let (status, body) = match feed_res {
+            Err(e) => {
+              complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+              return
+            }
+            Ok(pair) => pair
+          }
+          if status != 200 {
+            complete_deferred_mcp(
+              mcp_srv,
+              mcp_cb,
+              mcp_pending,
+              fs,
+              intent.conn_id,
+              req_gen,
+              station_tools::error_reply("failed to fetch " + feed_url + ": HTTP " + status.to_string()),
+            )
+            return
+          }
+          let manifest = match base_codec::json_parse(body.to_string()) {
+            base_codec::JsonParseResult::Ok(v) => v
+            base_codec::JsonParseResult::Err(e) => {
+              complete_deferred_mcp(
+                mcp_srv,
+                mcp_cb,
+                mcp_pending,
+                fs,
+                intent.conn_id,
+                req_gen,
+                station_tools::error_reply("invalid JSON in " + feed_url + ": " + e),
+              )
+              return
+            }
+          }
+          let (_, rel_file, expected_size, expected_sha) = match station_cloud::extract_rescue_upgrade_build(manifest, platform) {
+            Ok(info) => info
+            Err(e) => {
+              complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+              return
+            }
+          }
+          let bin_url = origin + "/releases/" + rel_file
+          let bin_timeout = if parsed.timeout_ms < 60000L { parsed.timeout_ms } else { 60000L }
+          let fid2 = ctx.fetch_url_once(
+            bin_url,
+            bin_timeout,
+            fn(bin_res : Result[(Int, Bytes), String]) -> Unit {
+              if !mcp_pending.is_active(intent.conn_id, req_gen) {
+                return
+              }
+              mcp_pending.set_rescue_fetch_id(intent.conn_id, req_gen, 0L)
+              let (bstatus, bbody) = match bin_res {
+                Err(e) => {
+                  complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+                  return
+                }
+                Ok(pair) => pair
+              }
+              if bstatus != 200 {
+                complete_deferred_mcp(
+                  mcp_srv,
+                  mcp_cb,
+                  mcp_pending,
+                  fs,
+                  intent.conn_id,
+                  req_gen,
+                  station_tools::error_reply("failed to fetch " + bin_url + ": HTTP " + bstatus.to_string()),
+                )
+                return
+              }
+              if bbody.length().to_int64() != expected_size {
+                complete_deferred_mcp(
+                  mcp_srv,
+                  mcp_cb,
+                  mcp_pending,
+                  fs,
+                  intent.conn_id,
+                  req_gen,
+                  station_tools::error_reply(
+                    "rescue binary size mismatch for " + platform + ": expected " + expected_size.to_string() + ", got " + bbody.length().to_string(),
+                  ),
+                )
+                return
+              }
+              if crypto::sha256_hex(bbody) != expected_sha {
+                complete_deferred_mcp(
+                  mcp_srv,
+                  mcp_cb,
+                  mcp_pending,
+                  fs,
+                  intent.conn_id,
+                  req_gen,
+                  station_tools::error_reply("rescue binary sha256 mismatch for " + platform),
+                )
+                return
+              }
+              let upg_fields : Array[(String, base_codec::Json)] = [("manifest", manifest)]
+              if parsed.allow_downgrade {
+                upg_fields.push(("allowDowngrade", base_codec::json_bool(true)))
+              }
+              if parsed.reason.length() > 0 {
+                upg_fields.push(("reason", base_codec::json_str(parsed.reason)))
+              }
+              let upg_wire = match station_cloud::encode_rescue_request(
+                "control.upgrade_rescue",
+                base_codec::json_obj(upg_fields),
+                bbody,
+              ) {
+                Ok(b) => b
+                Err(e) => {
+                  complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+                  return
+                }
+              }
+              let upg_did = ctx.dial_rescue_once(
+                target.rescue_id,
+                target.relays,
+                target.disabled_relays,
+                upg_wire,
+                parsed.timeout_ms,
+                fn(upg_res : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit {
+                  if !mcp_pending.is_active(intent.conn_id, req_gen) {
+                    return
+                  }
+                  mcp_pending.set_rescue_dial_id(intent.conn_id, req_gen, 0L)
+                  let reply = match upg_res {
+                    Err(e) => station_tools::error_reply(e)
+                    Ok((head, rbody)) => {
+                      match station_cloud::format_rescue_tool_reply(
+                        intent.peer_name,
+                        intent.peer_id,
+                        target.rescue_id,
+                        parsed.action,
+                        head,
+                        rbody,
+                        force=parsed.force,
+                        reason=parsed.reason,
+                      ) {
+                        Ok(v) => station_tools::text_reply(base_codec::json_stringify(v))
+                        Err(e) => station_tools::error_reply(e)
+                      }
+                    }
+                  }
+                  complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+                },
+              )
+              if upg_did > 0L {
+                mcp_pending.set_rescue_dial_id(intent.conn_id, req_gen, upg_did)
+              }
+            },
+          )
+          if fid2 > 0L {
+            mcp_pending.set_rescue_fetch_id(intent.conn_id, req_gen, fid2)
+          }
+        },
+      )
+      if fid1 > 0L {
+        mcp_pending.set_rescue_fetch_id(intent.conn_id, req_gen, fid1)
+      }
+    },
+  )
+  if ping_did > 0L {
+    mcp_pending.set_rescue_dial_id(intent.conn_id, req_gen, ping_did)
+  }
+}
+
 /// Launch all queued deferred `/mcp` intents strictly AFTER `HttpServer` has transitioned each
 /// connection to `ConnMode::Deferred` (guarantees synchronous queue-full callbacks never race).
 pub fn flush_deferred_mcp_starts(
@@ -1420,6 +1686,10 @@ pub fn flush_deferred_mcp_starts(
           complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
           continue
         }
+      }
+      if parsed.action == "upgrade_rescue" {
+        start_rescue_upgrade_flow(ctx, fs, mcp_srv, mcp_cb, mcp_pending, intent, req_gen, parsed, target)
+        continue
       }
       let wire_req = match station_cloud::encode_rescue_request(parsed.op, parsed.args, parsed.body) {
         Ok(b) => b

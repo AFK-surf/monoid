@@ -13,10 +13,12 @@ import {
   decodeRescueResponse,
   dialRescueOnce,
   encodeRescueRequest,
+  executeRescueUpgrade,
   formatRescueToolResult,
   isRescueMutatingAction,
   mergeRescueRelays,
   parseRescueToolArgs,
+  rescuePlatformKey,
   resolveRescueTarget,
 } from "../src/rescue/client.ts";
 import { RescuePeerCache, signRescueBinding } from "../src/rescue/trust.ts";
@@ -60,16 +62,27 @@ test("parseRescueToolArgs validates all 10 actions and rejects bad inputs", () =
   assert.equal(parseRescueToolArgs({ action: "file_read", path: "stillfail.log", offset: 10, max_bytes: 64 }).op, "file.read");
   assert.equal(parseRescueToolArgs({ action: "file_write", path: "config.json", content: "{}" }).body.toString(), "{}");
   assert.equal(parseRescueToolArgs({ action: "config_patch", patch: { engine: "node" } }).op, "control.config_patch");
+  const upg = parseRescueToolArgs({ action: "upgrade_rescue", allow_downgrade: true, reason: "slow channel rollout" });
+  assert.equal(upg.op, "control.upgrade_rescue");
+  assert.equal(upg.allowDowngrade, true);
+  assert.equal(upg.args.allowDowngrade, true);
+  assert.equal(upg.args.reason, "slow channel rollout");
+  assert.equal(upg.timeoutMs, 60_000);
   assert.equal(parseRescueToolArgs({ action: "exec", command: "uptime" }).force, false);
   assert.throws(() => parseRescueToolArgs({ action: "exec", command: "uptime", force: true }), /reason is required/);
   assert.equal(parseRescueToolArgs({ action: "exec", command: "uptime", force: true, reason: "primary wedged" }).force, true);
 
-  for (const ro of ["ping", "diag", "file_stat", "file_read"]) {
-    assert.equal(isRescueMutatingAction(ro), false, `${ro} should be read-only`);
+  for (const ro of ["ping", "diag", "file_stat", "file_read", "upgrade_rescue"]) {
+    assert.equal(isRescueMutatingAction(ro), false, `${ro} should not require primary down`);
   }
   for (const mut of ["exec", "file_write", "rollback_app", "service", "config_patch", "kill_front"]) {
     assert.equal(isRescueMutatingAction(mut), true, `${mut} should be mutating`);
   }
+  assert.equal(rescuePlatformKey("macos", "aarch64"), "darwin-arm64");
+  assert.equal(rescuePlatformKey("linux", "x86_64"), "linux-x64");
+  assert.equal(rescuePlatformKey("linux", "aarch64"), "linux-arm64");
+  assert.equal(rescuePlatformKey("windows", "x86_64"), "win32-x64");
+  assert.equal(rescuePlatformKey("freebsd", "x86_64"), null);
 
   assert.throws(() => parseRescueToolArgs({ action: "exec" }), /command is required/);
   assert.throws(() => parseRescueToolArgs({ action: "service", service_action: "bogus" }), /service_action/);
@@ -253,4 +266,86 @@ test("verifyRescueFeed verifies Ed25519-signed rescue.json slow-channel manifest
 
   assert.throws(() => verifyRescueFeed({ ...feed, version: "0.1.99999" }, trusted), /version/);
   assert.throws(() => verifyRescueFeed(feed, new Map()), /key/);
+});
+
+test("executeRescueUpgrade pings platform, verifies signed rescue.json + sha256, and pushes control.upgrade_rescue", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const rawPub = Buffer.from(publicKey.export({ format: "jwk" }).x as string, "base64url").toString("base64");
+  const prevKeys = process.env.STILLFAIL_RELEASE_KEYS;
+  process.env.STILLFAIL_RELEASE_KEYS = rawPub;
+  try {
+    const binBytes = Buffer.from("#!/bin/sh\necho rescue-bin\n");
+    const words = {
+      kind: "stillfail-rescue-release",
+      version: "0.1.12400",
+      build: 12400,
+      commit: "1234567890abcdef",
+      builds: {
+        "linux-x64": {
+          file: "rescue/stillfail-rescue-0.1.12400-linux-x64",
+          sha256: sha256(binBytes),
+          size: binBytes.length,
+        },
+      },
+    };
+    const payload = Buffer.from(JSON.stringify(words));
+    const feed = {
+      version: words.version,
+      build: words.build,
+      commit: words.commit,
+      release: payload.toString("base64"),
+      signature: sign(null, payload, privateKey).toString("base64"),
+      key: keyId(rawPub),
+    };
+    const target = {
+      stationId: "aa".repeat(32),
+      name: "peer-linux",
+      rescueId: "bb".repeat(32),
+      addr: { id: "bb".repeat(32) },
+    };
+    const seenOps: string[] = [];
+    let pushedBody: Buffer | undefined;
+    const fakeDial = async (_addr: Addr, req: { op: string; args: Record<string, unknown>; body?: Buffer }) => {
+      seenOps.push(req.op);
+      if (req.op === "ping") {
+        return { head: { ok: true, result: { os: "linux", arch: "x86_64", version: "0.1.12100" } }, body: Buffer.alloc(0) };
+      }
+      if (req.op === "control.upgrade_rescue") {
+        pushedBody = req.body;
+        assert.equal((req.args.manifest as { version?: string })?.version, "0.1.12400");
+        assert.equal(req.args.reason, "rollout");
+        return { head: { ok: true, result: { upgraded: true, toVersion: "0.1.12400" } }, body: Buffer.alloc(0) };
+      }
+      throw new Error(`unexpected op ${req.op}`);
+    };
+    const fakeFetch = async (url: string) => {
+      if (url === "https://app.still.fail/releases/rescue.json") {
+        return { status: 200, body: Buffer.from(JSON.stringify(feed)) };
+      }
+      if (url === "https://app.still.fail/releases/rescue/stillfail-rescue-0.1.12400-linux-x64") {
+        return { status: 200, body: binBytes };
+      }
+      return { status: 404, body: Buffer.alloc(0) };
+    };
+
+    const parsed = parseRescueToolArgs({ action: "upgrade_rescue", reason: "rollout" });
+    const out = await executeRescueUpgrade(target, parsed, "https://app.still.fail/", fakeDial, fakeFetch);
+    assert.deepEqual(seenOps, ["ping", "control.upgrade_rescue"]);
+    assert.deepEqual(pushedBody, binBytes);
+    assert.equal(out.action, "upgrade_rescue");
+    assert.equal((out.result as { upgraded?: boolean }).upgraded, true);
+
+    // Tampered binary hash is rejected before dialing control.upgrade_rescue.
+    const badFetch = async (url: string) =>
+      url.endsWith("rescue.json")
+        ? { status: 200, body: Buffer.from(JSON.stringify(feed)) }
+        : { status: 200, body: Buffer.alloc(binBytes.length, 0x41) };
+    await assert.rejects(
+      () => executeRescueUpgrade(target, parsed, "https://app.still.fail", fakeDial, badFetch),
+      /sha256 mismatch/,
+    );
+  } finally {
+    if (prevKeys === undefined) delete process.env.STILLFAIL_RELEASE_KEYS;
+    else process.env.STILLFAIL_RELEASE_KEYS = prevKeys;
+  }
 });

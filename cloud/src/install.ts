@@ -545,8 +545,7 @@ ensure_rescue() {
   [ -x "$rescue_bin" ] || return 0
   if [ "$os" = Darwin ]; then
     mkdir -p "$(dirname "$rescue_plist")"
-    if [ ! -f "$rescue_plist" ]; then
-      cat > "$rescue_plist" <<RPLIST
+    cat > "$tmp/rescue.plist" <<RPLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -562,23 +561,27 @@ ensure_rescue() {
 </dict>
 </plist>
 RPLIST
-    fi
-    if ! launchctl print "gui/$(id -u)/$rescue_label" >/dev/null 2>&1; then
+    if [ ! -f "$rescue_plist" ] || ! cmp -s "$tmp/rescue.plist" "$rescue_plist"; then
+      cp "$tmp/rescue.plist" "$rescue_plist"
+      launchctl bootout "gui/$(id -u)/$rescue_label" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$(id -u)/$rescue_label" >/dev/null 2>&1 || break; sleep 1; done
+      launchctl enable "gui/$(id -u)/$rescue_label" 2>/dev/null || true
+      launchctl bootstrap "gui/$(id -u)" "$rescue_plist" 2>/dev/null || true
+    elif ! launchctl print "gui/$(id -u)/$rescue_label" >/dev/null 2>&1; then
       launchctl enable "gui/$(id -u)/$rescue_label" 2>/dev/null || true
       launchctl bootstrap "gui/$(id -u)" "$rescue_plist" 2>/dev/null || true
     fi
   elif user_systemd; then
     mkdir -p "$unit_dir"
-    if [ ! -f "$unit_dir/$rescue_unit" ]; then
-      cat > "$unit_dir/$rescue_unit" <<RUNIT
+    cat > "$tmp/rescue.service" <<RUNIT
 [Unit]
 Description=still.fail rescue daemon
 After=network-online.target
 
 [Service]
-ExecStart=$rescue_bin run --data $data
-Environment=STILLFAIL_DATA=$data
-Environment=MALLOC_ARENA_MAX=2
+ExecStart="$rescue_bin" run --data "$data"
+Environment="STILLFAIL_DATA=$data"
+Environment="MALLOC_ARENA_MAX=2"
 Restart=always
 RestartSec=3
 KillMode=process
@@ -589,16 +592,27 @@ StandardError=append:$rescue_dir/rescue.log
 [Install]
 WantedBy=default.target
 RUNIT
+    if [ ! -f "$unit_dir/$rescue_unit" ] || ! cmp -s "$tmp/rescue.service" "$unit_dir/$rescue_unit"; then
+      cp "$tmp/rescue.service" "$unit_dir/$rescue_unit"
       systemctl --user daemon-reload 2>/dev/null || true
       systemctl --user enable "$rescue_unit" >/dev/null 2>&1 || true
+      systemctl --user restart "$rescue_unit" 2>/dev/null || true
+    else
+      systemctl --user is-active --quiet "$rescue_unit" 2>/dev/null || systemctl --user start "$rescue_unit" 2>/dev/null || true
     fi
-    systemctl --user is-active --quiet "$rescue_unit" 2>/dev/null || systemctl --user start "$rescue_unit" 2>/dev/null || true
   elif [ -n "\${STILLFAIL_CONTAINER:-}" ]; then
     :
   else
-    r_pid=""
-    [ -f "$rescue_dir/rescue.pid" ] && r_pid=$(cat "$rescue_dir/rescue.pid" 2>/dev/null || true)
-    if [ -z "$r_pid" ] || ! kill -0 "$r_pid" 2>/dev/null; then
+    r_alive=""
+    if command -v flock >/dev/null 2>&1 && [ -f "$rescue_dir/rescue.lock" ]; then
+      flock -n "$rescue_dir/rescue.lock" true 2>/dev/null || r_alive=yes
+    elif [ -f "$rescue_dir/rescue.pid" ]; then
+      r_pid=$(cat "$rescue_dir/rescue.pid" 2>/dev/null || true)
+      case "$(ps -p "\${r_pid:-0}" -o command= 2>/dev/null)" in
+        *stillfail-rescue*) r_alive=yes ;;
+      esac
+    fi
+    if [ -z "$r_alive" ]; then
       nohup env MALLOC_ARENA_MAX=2 STILLFAIL_DATA="$data" "$rescue_bin" run --data "$data" >> "$rescue_dir/rescue.log" 2>&1 &
       echo $! > "$rescue_dir/rescue.pid"
     fi

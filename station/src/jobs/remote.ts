@@ -43,7 +43,9 @@ import {
   RESCUE_PING_TIMEOUT_MS,
   RESCUE_PRIMARY_CHECK_MS,
   type RescueDialFn,
+  type RescueFetchFn,
   type ResolvedRescueTarget,
+  executeRescueUpgrade,
   formatRescueToolResult,
   isRescueMutatingAction,
   parseRescueToolArgs,
@@ -114,6 +116,10 @@ export type RemoteOptions = {
   rescueDial?: () => RescueDialFn | null;
   /// Fail-closed target resolver (`workspace`, `station` -> verified `ResolvedRescueTarget`).
   rescueTargetFor?: (workspace: string, station: string) => Promise<ResolvedRescueTarget>;
+  /// Cloud origin URL for fetching signed slow-channel `releases/rescue.json` during `upgrade_rescue`.
+  rescueOrigin?: () => string | null;
+  /// Optional HTTP fetcher override for `upgrade_rescue` tests.
+  rescueFetch?: RescueFetchFn;
 };
 
 /// A start that syncs a directory answers within this, synced or not (the sync goes on): an agent's tool call is given
@@ -392,6 +398,8 @@ export class Remote {
   private rescueAddrFor: ((stationId: string, workspace: string) => { relays: string[]; disabledRelays: string[] }) | null;
   private rescueDial: (() => RescueDialFn | null) | null;
   private rescueTargetFor: ((workspace: string, station: string) => Promise<ResolvedRescueTarget>) | null;
+  private rescueOrigin: (() => string | null) | null;
+  private rescueFetch: RescueFetchFn | undefined;
 
   constructor(options: RemoteOptions) {
     this.data = options.data;
@@ -403,6 +411,8 @@ export class Remote {
     this.rescueAddrFor = options.rescueAddrFor ?? null;
     this.rescueDial = options.rescueDial ?? null;
     this.rescueTargetFor = options.rescueTargetFor ?? null;
+    this.rescueOrigin = options.rescueOrigin ?? null;
+    this.rescueFetch = options.rescueFetch;
     this.store = options.store;
     this.workspaceReader = new WorkspaceReader(
       () => this.store.now(),
@@ -1607,6 +1617,10 @@ export class Remote {
     const stationArg = typeof args.station === "string" ? args.station : "";
     const parsed = parseRescueToolArgs(args);
     const target = await this.rescueTargetFor(ws, stationArg);
+    if (parsed.action === "upgrade_rescue") {
+      const origin = this.rescueOrigin?.() ?? "";
+      return await executeRescueUpgrade(target, parsed, origin, dial, this.rescueFetch);
+    }
     if (isRescueMutatingAction(parsed.action) && !parsed.force) {
       const probe = await this.bounded(this.ask(target.stationId, { method: "describe", workspace: ws }), RESCUE_PRIMARY_CHECK_MS);
       if (probe !== null && !("error" in probe)) {

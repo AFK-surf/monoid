@@ -111,7 +111,12 @@ fn main() {
             }
         }
         "run" => {
-            let lock_file = match identity::acquire_lock(&data) {
+            let lock_res = if std::env::var_os("STILLFAIL_RESCUE_HANDOVER").is_some() {
+                identity::acquire_lock_with_wait(&data, std::time::Duration::from_secs(5))
+            } else {
+                identity::acquire_lock(&data)
+            };
+            let lock_file = match lock_res {
                 Ok(Some(f)) => f,
                 Ok(None) => {
                     eprintln!("stillfail-rescue: another instance holds {}", identity::lock_path(&data).display());
@@ -122,6 +127,7 @@ fn main() {
                     std::process::exit(1);
                 }
             };
+            lifecycle::cleanup_stale_old_binaries(&data);
             let installed_version = lifecycle::read_installed_version(&data, VERSION);
             if let lifecycle::BootDecision::RolledBack {
                 restored_bin,
@@ -147,9 +153,8 @@ fn main() {
                 eprintln!("stillfail-rescue: {summary}; exec {}", restored_bin.display());
                 // Release single-instance lock before replacing/restarting into restored binary.
                 drop(lock_file);
-                exec_restored(&restored_bin, &args);
+                relaunch_binary(&restored_bin, &args);
             }
-            let _lock = lock_file;
             let (secret_key, rescue_id) = match identity::load_or_create_identity(&data) {
                 Ok(pair) => pair,
                 Err(e) => {
@@ -168,10 +173,11 @@ fn main() {
                     std::process::exit(1);
                 }
             };
-            rt.block_on(async move {
+            let data_for_relaunch = data.clone();
+            let final_mode = rt.block_on(async move {
                 let trust = Arc::new(trust::TrustStore::new(&data));
                 let audit = Arc::new(audit::AuditLog::new(&data));
-                let (tx, rx) = watch::channel(false);
+                let (tx, rx) = watch::channel(mesh::ShutdownMode::Running);
                 let ops = Arc::new(ops::OpsContext::with_shutdown(
                     data.clone(),
                     rescue_id.clone(),
@@ -197,10 +203,18 @@ fn main() {
                 eprintln!("stillfail-rescue {installed_version} listening on mesh id={rescue_id}");
                 tokio::spawn(async move {
                     let _ = wait_shutdown().await;
-                    let _ = tx.send(true);
+                    let _ = tx.send(mesh::ShutdownMode::Exit);
                 });
-                mesh::serve(endpoint, relay_state, trust, audit, ops, rx).await;
+                mesh::serve(endpoint, relay_state, trust, audit, ops, rx).await
             });
+            drop(rt);
+            if final_mode == mesh::ShutdownMode::ExecUpgrade {
+                let target_bin = lifecycle::current_bin_path(&data_for_relaunch);
+                eprintln!("stillfail-rescue: self-exec upgraded binary {}", target_bin.display());
+                drop(lock_file);
+                relaunch_binary(&target_bin, &args);
+            }
+            drop(lock_file);
         }
         _ => {
             print_usage();
@@ -209,18 +223,38 @@ fn main() {
     }
 }
 
-fn exec_restored(bin: &std::path::Path, args: &[String]) -> ! {
+fn relaunch_binary(bin: &std::path::Path, args: &[String]) -> ! {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let err = std::process::Command::new(bin).args(args).exec();
+        let err = std::process::Command::new(bin)
+            .args(args)
+            .env_remove("STILLFAIL_RESCUE_HANDOVER")
+            .exec();
         eprintln!("stillfail-rescue: exec {} failed: {err}", bin.display());
         std::process::exit(1);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        match std::process::Command::new(bin).args(args).status() {
-            Ok(st) => std::process::exit(st.code().unwrap_or(0)),
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        match std::process::Command::new(bin)
+            .args(args)
+            .env("STILLFAIL_RESCUE_HANDOVER", "1")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+        {
+            Ok(_) => std::process::exit(0),
+            Err(err) => {
+                eprintln!("stillfail-rescue: spawn {} failed: {err}", bin.display());
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        match std::process::Command::new(bin).args(args).spawn() {
+            Ok(_) => std::process::exit(0),
             Err(err) => {
                 eprintln!("stillfail-rescue: spawn {} failed: {err}", bin.display());
                 std::process::exit(1);

@@ -12,6 +12,7 @@ import { UNPROTECTED } from "../cloud/state.ts";
 import type { Addr, Endpoint, Stream } from "../mesh/endpoint.ts";
 import { sameUrl } from "../mesh/ways.ts";
 import { wall } from "../ops/fibers.ts";
+import { sha256, verifyRescueFeed } from "../../../shared/release-signed.ts";
 import { type RescuePeerCache, isValidRescueNodeId, verifyRescueBinding } from "./trust.ts";
 
 export const RESCUE_ALPN = Buffer.from("stillfail/rescue/1");
@@ -26,7 +27,9 @@ export const RESCUE_PRIMARY_CHECK_MS = 2_000;
 export const RESCUE_MAX_TIMEOUT_MS = 120_000;
 
 /// True for rescue actions that mutate host state or run arbitrary commands.
-/// Read-only diagnostics (`ping`, `diag`, `file_stat`, `file_read`) return false.
+/// Read-only diagnostics (`ping`, `diag`, `file_stat`, `file_read`) and signed slow-channel rescue
+/// upgrades (`upgrade_rescue`, which target the rescue daemon itself and verify Ed25519 + SHA-256
+/// + `--self-check` on the target) return false so they are not blocked by the primary-liveness guard.
 export function isRescueMutatingAction(action: string): boolean {
   return (
     action === "exec" ||
@@ -36,6 +39,18 @@ export function isRescueMutatingAction(action: string): boolean {
     action === "config_patch" ||
     action === "kill_front"
   );
+}
+
+/// Maps a target rescue daemon's `ping` `{ os, arch }` (Rust `std::env::consts` or Node names)
+/// to its release platform key in `rescue.json`.
+export function rescuePlatformKey(os: unknown, arch: unknown): string | null {
+  const o = typeof os === "string" ? os.trim().toLowerCase() : "";
+  const a = typeof arch === "string" ? arch.trim().toLowerCase() : "";
+  if ((o === "macos" || o === "darwin") && (a === "aarch64" || a === "arm64")) return "darwin-arm64";
+  if (o === "linux" && (a === "x86_64" || a === "x64")) return "linux-x64";
+  if (o === "linux" && (a === "aarch64" || a === "arm64")) return "linux-arm64";
+  if ((o === "windows" || o === "win32") && (a === "x86_64" || a === "x64")) return "win32-x64";
+  return null;
 }
 
 export type RescueWireRequest = {
@@ -77,6 +92,7 @@ export type ParsedRescueCall = {
   timeoutMs: number;
   force: boolean;
   reason?: string;
+  allowDowngrade?: boolean;
 };
 
 /// Encodes a `stillfail/rescue/1` request frame: `[u32 BE headLen][JSON head][body]`.
@@ -428,9 +444,107 @@ export function parseRescueToolArgs(args: Record<string, unknown>): ParsedRescue
     }
     case "kill_front":
       return { action, op: "control.kill_front", args: withReason({}), body: Buffer.alloc(0), timeoutMs, force, reason };
+    case "upgrade_rescue": {
+      const allowDowngrade = args.allow_downgrade === true;
+      const upgradeTimeout =
+        typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms)
+          ? timeoutMs
+          : 60_000;
+      const rpcArgs: Record<string, unknown> = allowDowngrade ? { allowDowngrade: true } : {};
+      return {
+        action,
+        op: "control.upgrade_rescue",
+        args: withReason(rpcArgs),
+        body: Buffer.alloc(0),
+        timeoutMs: upgradeTimeout,
+        force,
+        reason,
+        allowDowngrade,
+      };
+    }
     default:
-      throw new Error("action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front");
+      throw new Error("action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front, upgrade_rescue");
   }
+}
+
+export type RescueFetchFn = (url: string, timeoutMs: number) => Promise<{ status: number; body: Buffer }>;
+
+async function defaultRescueFetch(url: string, timeoutMs: number): Promise<{ status: number; body: Buffer }> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > MAX_REQ_BODY_BYTES) {
+    throw new Error(`rescue download exceeded ${MAX_REQ_BODY_BYTES} bytes (${url})`);
+  }
+  return { status: res.status, body: buf };
+}
+
+/// Orchestrates `station_rescue { action: "upgrade_rescue" }`:
+/// 1. Dials `ping` on the target rescue daemon to discover its authoritative `{ os, arch }`.
+/// 2. Fetches `<origin>/releases/rescue.json` and verifies its Ed25519 signature via `verifyRescueFeed`.
+/// 3. Fetches `<origin>/releases/<build.file>` and verifies exact byte size and SHA-256.
+/// 4. Pushes `{ manifest, allowDowngrade?, reason? }` + raw binary bytes via `control.upgrade_rescue`,
+///    where the target daemon independently re-verifies Ed25519 + SHA-256 + `--self-check` and relaunches.
+export async function executeRescueUpgrade(
+  target: ResolvedRescueTarget,
+  parsed: ParsedRescueCall,
+  origin: string,
+  dial: RescueDialFn,
+  fetchFn: RescueFetchFn = defaultRescueFetch,
+): Promise<Record<string, unknown>> {
+  const base = origin.trim().replace(/\/+$/, "");
+  if (base.length === 0) {
+    throw new Error("station cloud origin is unavailable for upgrade_rescue");
+  }
+  const pingRes = await dial(target.addr, { op: "ping", args: {} }, 5_000);
+  if (!pingRes.head.ok) {
+    throw new Error(pingRes.head.error || "rescue ping failed before upgrade_rescue");
+  }
+  const pingResult = pingRes.head.result as Record<string, unknown> | undefined;
+  const platform = rescuePlatformKey(pingResult?.os, pingResult?.arch);
+  if (platform === null) {
+    throw new Error(`unsupported rescue target platform: ${String(pingResult?.os ?? "")}/${String(pingResult?.arch ?? "")}`);
+  }
+
+  const feedUrl = `${base}/releases/rescue.json`;
+  const feedRes = await fetchFn(feedUrl, 15_000);
+  if (feedRes.status !== 200) {
+    throw new Error(`failed to fetch ${feedUrl}: HTTP ${feedRes.status}`);
+  }
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(feedRes.body.toString("utf8"));
+  } catch (e) {
+    throw new Error(`invalid JSON in ${feedUrl}: ${(e as Error).message}`);
+  }
+  const verified = verifyRescueFeed(manifest);
+  const build = verified.builds[platform];
+  if (!build) {
+    throw new Error(`rescue release ${verified.version} has no build for ${platform}`);
+  }
+  if (build.size > MAX_REQ_BODY_BYTES) {
+    throw new Error(`rescue release ${verified.version} (${platform}) exceeds ${MAX_REQ_BODY_BYTES} bytes`);
+  }
+
+  const binUrl = `${base}/releases/${build.file}`;
+  const binRes = await fetchFn(binUrl, Math.min(60_000, parsed.timeoutMs));
+  if (binRes.status !== 200) {
+    throw new Error(`failed to fetch ${binUrl}: HTTP ${binRes.status}`);
+  }
+  if (binRes.body.length !== build.size) {
+    throw new Error(`rescue binary size mismatch for ${platform}: expected ${build.size}, got ${binRes.body.length}`);
+  }
+  const actualSha = sha256(binRes.body);
+  if (actualSha !== build.sha256) {
+    throw new Error(`rescue binary sha256 mismatch for ${platform}`);
+  }
+
+  const upgradeArgs: Record<string, unknown> = { ...parsed.args, manifest };
+  const res = await dial(
+    target.addr,
+    { op: "control.upgrade_rescue", args: upgradeArgs, body: binRes.body },
+    parsed.timeoutMs,
+  );
+  return formatRescueToolResult(parsed.action, target, res, { force: parsed.force, reason: parsed.reason });
 }
 
 export function formatRescueToolResult(

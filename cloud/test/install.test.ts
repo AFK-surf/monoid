@@ -1479,9 +1479,13 @@ exec "${realMv}" "$@"
 test("install.sh seeds stillfail-rescue outside app on first install and never overwrites it on subsequent station updates", () => {
   const script = installScript("https://ember.test");
   assert.match(script, /rescue_bin="\$rescue_dir\/bin\/current\/stillfail-rescue"/);
+  assert.match(script, /ExecStart="\$rescue_bin" run --data "\$data"/);
+  assert.match(script, /Environment="STILLFAIL_DATA=\$data"/);
   assert.match(script, /OOMScoreAdjust=-500/);
-  assert.match(script, /Environment=MALLOC_ARENA_MAX=2/);
+  assert.match(script, /Environment="MALLOC_ARENA_MAX=2"/);
   assert.match(script, /<key>ThrottleInterval<\/key><integer>5<\/integer>/);
+  assert.match(script, /cmp -s "\$tmp\/rescue\.service" "\$unit_dir\/\$rescue_unit"/);
+  assert.match(script, /flock -n "\$rescue_dir\/rescue\.lock"/);
 
   const root = mkdtempSync(join(tmpdir(), "install-rescue-"));
   try {
