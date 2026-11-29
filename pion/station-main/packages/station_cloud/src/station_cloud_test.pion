@@ -696,6 +696,62 @@ test "notify batcher and cooldown gates" {
   assert_true(posts[1].body.contains("\"workspace\":\"ws_j\""))
 }
 
+test "P1-2 & P1-4: PresenceClient::mark_removed clears reached/Removed and CloudStore split reload deduplicates writes" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let mut verify_calls = 0
+  let lp = lock_path("/d", sep="/")
+  let _ = write_state("/d", sample_cloud_state("ws1"), fs)
+  mem.files.set(lp, "{\"entries\":[]}")
+  let store = CloudStore::open(
+    "/d",
+    fs,
+    sep="/",
+    verify_fn=Some(fn(_alg : String, _pk : Bytes, _msg : Bytes, _sig : Bytes) -> Bool {
+      verify_calls = verify_calls + 1
+      true
+    }),
+  )
+  // Unchanged files return false (no redundant reload).
+  assert_true(!store.reload_state_if_changed())
+  assert_true(!store.reload_lock_if_changed(1700000000.0))
+
+  // Own `save_state()` updates `last_cloud_raw`, so subsequent watch event returns false.
+  match store.state {
+    Some(st) => st.name = "S1-renamed"
+    None => assert_true(false)
+  }
+  match store.save_state() {
+    Ok(_) => ()
+    Err(_) => assert_true(false)
+  }
+  assert_true(!store.reload_state_if_changed())
+
+  // External edit to `cloud.json` ONLY reloads state without touching `lock.json`.
+  let prev_verify = verify_calls
+  let ext_state = sample_cloud_state("ws2")
+  ext_state.removed_at = Some(1700000100L)
+  let _ = write_state("/d", ext_state, fs)
+  assert_true(store.reload_state_if_changed())
+  assert_true(verify_calls == prev_verify)
+  assert_true(store.removed())
+  assert_true(!store.reload_state_if_changed())
+
+  // `PresenceClient::mark_removed` clears `reached` and transitions phase to `Removed`.
+  let key = StationKey::{ id: "st1", seed: Bytes::new(32) }
+  let pc = PresenceClient::new(store, key)
+  store.reached = true
+  store.peers_current = true
+  pc.mark_removed(1700000100L)
+  assert_true(!store.reached)
+  assert_true(!store.peers_current)
+  match pc.phase {
+    PresencePhase::Removed => ()
+    _ => assert_true(false)
+  }
+  assert_true(pc.last_presence_json.contains("\"online\":false"))
+}
+
 // ── R2 Regression Tests (P0 / P1 / P2) ──
 
 test "R2 #1: fail-closed read_lock and load_key on I/O error" {

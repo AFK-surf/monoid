@@ -93,6 +93,12 @@ pub fn resolve_stub_dir(tmpdir : String, sep : String, os : String, uid : Int) -
   nodepath::join(sep, [tmpdir, leaf])
 }
 
+/// Private per-station `no-keychain` directory under `<data>/run/no-keychain` (mode 0700),
+/// avoiding shared `/tmp` symlink/hijack surfaces on macOS.
+pub fn resolve_private_stub_dir(data_dir : String, sep : String) -> String {
+  nodepath::join(sep, [data_dir, "run", "no-keychain"])
+}
+
 /// Pure dependency-injected `OpenOptions` builder for deterministic unit tests and production wiring.
 pub fn open_options_with_deps(
   key : String,
@@ -119,6 +125,7 @@ pub fn open_options_with_deps(
   sdk_dir : Option[String] = None,
   external_token : Option[String] = None,
   copilot_token : Option[String] = None,
+  stub_dir_override : Option[String] = None,
 ) -> station_drivers::OpenOptions {
   let sep = if os == "win32" { "\\" } else { "/" }
   let base = station_drivers::OpenOptions::new(
@@ -133,7 +140,10 @@ pub fn open_options_with_deps(
   )
   let is_root = os != "win32" && euid == 0
   let node_exec = resolve_node_exec(node_exec_env)
-  let stub_dir = resolve_stub_dir(tmpdir, sep, os, uid)
+  let stub_dir = match stub_dir_override {
+    Some(d) => if d.length() > 0 { d } else { resolve_stub_dir(tmpdir, sep, os, uid) }
+    None => resolve_stub_dir(tmpdir, sep, os, uid)
+  }
   station_drivers::OpenOptions::{
     key: base.key,
     profile: base.profile,
@@ -200,6 +210,13 @@ pub fn os_open_options(
     Some(p) => Some(p)
     None => station_sys::env_get("STILLFAIL_NODE")
   }
+  let os = station_sys::os_name()
+  let sep = if os == "win32" { "\\" } else { "/" }
+  let priv_stub = if os == "darwin" && data_dir.length() > 0 {
+    Some(resolve_private_stub_dir(data_dir, sep))
+  } else {
+    None
+  }
   open_options_with_deps(
     key,
     profile,
@@ -209,7 +226,7 @@ pub fn os_open_options(
     data_dir,
     assets_dir,
     runner_bin,
-    station_sys::os_name(),
+    os,
     station_sys::homedir(),
     station_sys::tmpdir(),
     station_sys::getuid(),
@@ -225,6 +242,7 @@ pub fn os_open_options(
     sdk_dir=sdk_dir,
     external_token=external_token,
     copilot_token=copilot_token,
+    stub_dir_override=priv_stub,
   )
 }
 

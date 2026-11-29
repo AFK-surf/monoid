@@ -9360,10 +9360,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         ),
       )
       core.api.health_status_fn = Some(fn() -> station_api::HealthStatus {
-        let h = ctx.current_health()
+        let (front, online) = ctx.current_front_and_online()
         station_api::HealthStatus::{
-          front: station_ops::front_link_str(h.front),
-          presence_online: h.presence_online,
+          front: station_ops::front_link_str(front),
+          presence_online: online,
         }
       })
       wire_whole_remote_callbacks(ctx, core)
@@ -10323,14 +10323,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       let no_browser_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-browser"])
       let accounts_logins = station_whole::AccountsLoginManager::production(no_browser_dir=Some(no_browser_dir))
       if station_sys::os_name() == "darwin" {
-        let (acct_nk_opt, _session_nk_ok) = ensure_darwin_no_keychain_stubs(
+        accounts_logins.file_creds_stub_dir = ensure_darwin_no_keychain_stub(
           ctx.data,
-          station_sys::tmpdir(),
           ctx.sep,
-          station_sys::os_name(),
-          station_sys::getuid(),
+          ctx.self_pid,
+          ctx.ops_fs,
         )
-        accounts_logins.file_creds_stub_dir = acct_nk_opt
       }
       let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp), live_runners=Some(live_runners))
       let move_sched = build_daemon_move_scheduler(core)
@@ -13819,54 +13817,91 @@ test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handov
   test_wd_assert(reconciled && dk_cow.of(ws, "alice", now).length() == 0, "reconcile_device_keys_with_person_chains must COW-clear stale records once disk is writable")
 }
 
-/// Pure dependency-injected helper for writing executable macOS `no-keychain` `security` stubs
-/// (`mode=493`) to BOTH:
-/// 1. `<data>/run/no-keychain/security` (used by `AccountsLoginManager::file_creds_stub_dir`), and
-/// 2. `station_whole::resolve_stub_dir(tmpdir, sep, os, uid)/security` (used by all session `PATH`s).
-/// Returns `(accounts_stub_dir_opt, session_stub_ok)`.
-pub fn ensure_darwin_no_keychain_stubs_with(
+/// Pure dependency-injected helper for atomically ensuring the private macOS `no-keychain`
+/// `security` stub under `<data>/run/no-keychain/security` (0700 dir, 0755 executable script,
+/// aligned 1:1 with `station/src/agents/no-keychain.ts:30-43` without touching shared `/tmp`):
+/// - Skips rewriting when the file already exists with identical `NO_KEYCHAIN_STUB` content AND
+///   mode `0o755` (`493`).
+/// - Otherwise writes `<dir>/security.<pid>.tmp`, enforces `chmod 0755`, and atomically renames
+///   into `<dir>/security` (preventing concurrent readers from observing an `O_TRUNC` half-file
+///   and repairing drifted `0644` permissions).
+pub fn ensure_darwin_no_keychain_stub_with(
   data_dir : String,
-  tmpdir : String,
   sep : String,
-  os : String,
-  uid : Int,
-  mkdir_p : (String) -> Bool,
-  write_file_mode : (String, Bytes, Int) -> Bool,
-) -> (Option[String], Bool) {
+  pid : Int,
+  mkdir_private : (String) -> Bool,
+  read_existing : (String) -> Option[(Bytes, Int)],
+  write_tmp : (String, Bytes, Int) -> Bool,
+  chmod_file : (String, Int) -> Bool,
+  rename_file : (String, String) -> Bool,
+  remove_file : (String) -> Unit,
+) -> Option[String] {
+  let nk_dir = station_whole::resolve_private_stub_dir(data_dir, sep)
+  let sec_path = nodepath::join(sep, [nk_dir, "security"])
   let stub_bytes = station_drivers::NO_KEYCHAIN_STUB.to_bytes()
-  let mut acct_dir_opt : Option[String] = None
-  let nk_dir = nodepath::join(sep, [data_dir, "run", "no-keychain"])
-  if mkdir_p(nk_dir) {
-    let sec_path = nodepath::join(sep, [nk_dir, "security"])
-    if write_file_mode(sec_path, stub_bytes, 493) {
-      acct_dir_opt = Some(nk_dir)
+  match read_existing(sec_path) {
+    Some((existing, mode)) => {
+      if existing.length() == stub_bytes.length()
+      && existing.to_string() == station_drivers::NO_KEYCHAIN_STUB
+      && (mode & 511) == 493
+      {
+        return Some(nk_dir)
+      }
     }
+    None => ()
   }
-  let mut session_ok = false
-  let session_stub_dir = station_whole::resolve_stub_dir(tmpdir, sep, os, uid)
-  if mkdir_p(session_stub_dir) {
-    let session_sec_path = nodepath::join(sep, [session_stub_dir, "security"])
-    if write_file_mode(session_sec_path, stub_bytes, 493) {
-      session_ok = true
-    }
+  if !mkdir_private(nk_dir) {
+    return None
   }
-  (acct_dir_opt, session_ok)
+  let tmp_path = nodepath::join(sep, [nk_dir, "security." + pid.to_string() + ".tmp"])
+  if !write_tmp(tmp_path, stub_bytes, 493) {
+    remove_file(tmp_path)
+    return None
+  }
+  if !chmod_file(tmp_path, 493) {
+    remove_file(tmp_path)
+    return None
+  }
+  if !rename_file(tmp_path, sec_path) {
+    remove_file(tmp_path)
+    return None
+  }
+  Some(nk_dir)
 }
 
-pub fn ensure_darwin_no_keychain_stubs(
+pub fn ensure_darwin_no_keychain_stub(
   data_dir : String,
-  tmpdir : String,
   sep : String,
-  os : String,
-  uid : Int,
-) -> (Option[String], Bool) {
-  ensure_darwin_no_keychain_stubs_with(
+  pid : Int,
+  ops_fs : station_ops::OpsFs,
+) -> Option[String] {
+  ensure_darwin_no_keychain_stub_with(
     data_dir,
-    tmpdir,
     sep,
-    os,
-    uid,
-    station_sys::mkdir_p,
+    pid,
+    fn(d : String) -> Bool {
+      if !station_sys::mkdir_p(d) {
+        return false
+      }
+      let _ = station_sys::chmod(d, 448)
+      true
+    },
+    fn(p : String) -> Option[(Bytes, Int)] {
+      match (ops_fs.lstat)(p) {
+        Ok(meta) => {
+          match station_sys::read_file_strict(p) {
+            Ok(b) => Some((b, meta.mode))
+            Err(_) => None
+          }
+        }
+        Err(_) => None
+      }
+    },
     fn(p : String, b : Bytes, m : Int) -> Bool { station_sys::write_file_mode(p, b, mode=m) },
+    station_sys::chmod,
+    station_sys::rename,
+    fn(p : String) -> Unit {
+      let _ = station_sys::unlink(p)
+    },
   )
 }
