@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2f51c3015](https://github.com/AFK-surf/monoid/commit/2f51c30153e61ab7ba0afd91f860e3396fb08acb) fix(ui/web): route rc only to main window 0 in H.g | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [247b86aab](https://github.com/AFK-surf/monoid/commit/247b86aabc3be15015a73da9030f223ef1a021ec) feat(website): render still.fail's phone from Appl | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [3bef8f002](https://github.com/AFK-surf/monoid/commit/3bef8f002fc41db825444045d563391d21870885) perf(ui/web): optimize H.shape O(L) shaping, per-f | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [c658f5a99](https://github.com/AFK-surf/monoid/commit/c658f5a99e53b6abf256acf870d54904942ca935) docs(station): freeze --sessions host contract and | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ba76f68f6](https://github.com/AFK-surf/monoid/commit/ba76f68f63db24177e129dcc4fce658adf65b027) Use copy-on-write cloning in mbc, worktree checkou | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 | [e164ba9d8](https://github.com/AFK-surf/monoid/commit/e164ba9d8ac05ad73a760efd57b80b55ce80783b) fix(station): retry synchronous private writes pas | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 | [d9775ec75](https://github.com/AFK-surf/monoid/commit/d9775ec75e4aedb2d3c1964c5572563a6df7453d) feat(pion-station): wire health.json, presence/clo | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
-| [c343932c9](https://github.com/AFK-surf/monoid/commit/c343932c9a95314b31aa3a6197e304ebbf4e1502) fix(ui): restore iOS 27 45pt lifted lens overhang  | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2f51c3015](https://github.com/AFK-surf/monoid/commit/2f51c30153e61ab7ba0afd91f860e3396fb08acb) fix(ui/web): route rc only to main window 0 in H.g | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.02 |
 | [247b86aab](https://github.com/AFK-surf/monoid/commit/247b86aabc3be15015a73da9030f223ef1a021ec) feat(website): render still.fail's phone from Appl | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.07 |
 | [3bef8f002](https://github.com/AFK-surf/monoid/commit/3bef8f002fc41db825444045d563391d21870885) perf(ui/web): optimize H.shape O(L) shaping, per-f | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.13 |
 | [c658f5a99](https://github.com/AFK-surf/monoid/commit/c658f5a99e53b6abf256acf870d54904942ca935) docs(station): freeze --sessions host contract and | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ba76f68f6](https://github.com/AFK-surf/monoid/commit/ba76f68f63db24177e129dcc4fce658adf65b027) Use copy-on-write cloning in mbc, worktree checkou | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 59.02 |
 | [e164ba9d8](https://github.com/AFK-surf/monoid/commit/e164ba9d8ac05ad73a760efd57b80b55ce80783b) fix(station): retry synchronous private writes pas | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 59.08 |
 | [d9775ec75](https://github.com/AFK-surf/monoid/commit/d9775ec75e4aedb2d3c1964c5572563a6df7453d) feat(pion-station): wire health.json, presence/clo | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.67 |
-| [c343932c9](https://github.com/AFK-surf/monoid/commit/c343932c9a95314b31aa3a6197e304ebbf4e1502) fix(ui): restore iOS 27 45pt lifted lens overhang  | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.87 |
