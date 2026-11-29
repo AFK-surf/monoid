@@ -1278,20 +1278,21 @@ jobs:
           trap '[ -s "$E/app" ] || echo failed > "$E/app"' EXIT
           # the installer's own program made while the app compiles (win.sh setup takes it), not beside the e2e flow
           bash apps/mbui/scripts/win.sh setup-bare
-          # (a push's till what follows a build done still fits before the job's end (JOB_END): a branch's put, setup,
-          # checks, store, and Post Run take ~35-43 s, plus ~7-11 s for beta object reuse when win_build=yes (46225904965
-          # took 58 s after wait and was cancelled at 304 s); main's put, build cache, checks, stores and installer's
-          # publish take ~65 s (43990130513). Cut, the stop, the key and the save take ~10 s of that. Waited 420 s, a
-          # push's build that had much to compile was cut at the job's 5 minutes and kept none of it, the next push as
-          # far behind; a fixed 115 s, it was cut with 39-64 s of the job unused, main 6c66e773, 21ec95ea and eb3f3a3a
-          # in a row, 2026-11-17: 43989080704, 43989906170, 43992166607)
+          # (a push's till what follows a build done still fits before the job's end (JOB_END): across 90 preview runs,
+          # a branch's put, setup, checks, store, and Post Run took 28-52 s without win_build and 39-60 s with
+          # win_build=yes (the extra ~7-11 s beta object-reuse check; 46225904965 took 60 s after wait and was cancelled
+          # at 304 s); main's put, build cache, checks, stores and installer's publish take ~65 s (43990130513). Cut, the
+          # stop, the key and the save take ~10 s of that. Waited 420 s, a push's build that had much to compile was cut
+          # at the job's 5 minutes and kept none of it, the next push as far behind; a fixed 115 s, it was cut with
+          # 39-64 s of the job unused, main 6c66e773, 21ec95ea and eb3f3a3a in a row, 2026-11-17: 43989080704,
+          # 43989906170, 43992166607)
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             # (main's 55 since the build cache's save runs beside the installer's put, not before it;
-            # a branch with win_build=yes reserves 65 for the extra beta object-reuse step at the end)
+            # a branch with win_build=yes keeps 60 (with JOB_END -8 s) for the extra beta object-reuse step at the end)
             if [ "$GITHUB_REF" = refs/heads/main ]; then
               reserve=55
             elif [ "${WIN_BUILD:-}" = yes ]; then
-              reserve=65
+              reserve=60
             else
               reserve=55
             fi
