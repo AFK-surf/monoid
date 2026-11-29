@@ -24,6 +24,7 @@
 
 @interface FakeImeView : NSObject <MBImeView>
 @property(nonatomic) BOOL imeActive;
+@property(nonatomic) BOOL kbShown;
 @property(nonatomic) CGRect caretRect;
 @property(nonatomic) NSRange marked;
 @property(nonatomic, copy) NSString *doc;
@@ -149,6 +150,84 @@ int main(void) {
     // 8. Out-of-bounds selection indices clamp cleanly.
     mb_ime_set(v, NO, CGRectZero, @"xy", -3, 999);
     CHECK(NSEqualRanges(v.sel, NSMakeRange(0, 2)));
+
+    // 9. iPhone Mirroring / Continuity / hardware-keyboard focus: UIKit posts UIKeyboardWillHideNotification right on
+    // becomeFirstResponder and reloadInputViews with CGRectZero or off-screen frames while no soft keyboard ever rose.
+    // Focus MUST stay active (never send text_keyboard_gone).
+    CGRect phoneRoot = CGRectMake(0, 0, 402, 874);
+    CGFloat phoneSafeB = 34.0;
+    CGRect softUp = CGRectMake(0, 546, 402, 328);
+    CGRect softDown = CGRectMake(0, 874, 402, 270);
+    mb_ime_set(v, YES, CGRectMake(16, 800, 2, 18), @"", 0, 0);
+    CHECK(v.imeActive && v.isFirstResponder && !v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, CGRectZero, softDown, phoneRoot, phoneSafeB));
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softDown, CGRectMake(0, 874, 402, 0), phoneRoot, phoneSafeB));
+    // Even if kbShown were somehow stale YES before suspension, an empty/off-screen begin frame clears kbShown and never blurs.
+    v.kbShown = YES;
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, CGRectZero, softDown, phoneRoot, phoneSafeB));
+    CHECK(!v.kbShown);
+
+    // 10. Continuity / hardware keyboard cancelling a rising soft keyboard mid-animation before DidShow settled kbShown,
+    // or compact 55-69pt hardware-keyboard shortcut bar showing/hiding, must NOT blur.
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, CGRectMake(0, 620, 402, 328), softDown, phoneRoot, phoneSafeB));
+    CGRect barFrame = CGRectMake(0, 805, 402, 69);  // 69 - 34 = 35pt above safe area (< 120pt)
+    CHECK(!mb_ime_frame_covers_foot(barFrame, phoneRoot, phoneSafeB));
+    mb_ime_keyboard_settled(v, YES, barFrame, phoneRoot, phoneSafeB);
+    CHECK(!v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, barFrame, softDown, phoneRoot, phoneSafeB));
+
+    // 11. Non-local keyboard transitions (another app in Split View) or keyboards horizontally beside rootBounds are ignored.
+    mb_ime_keyboard_settled(v, NO, softUp, phoneRoot, phoneSafeB);
+    CHECK(!v.kbShown);
+    mb_ime_keyboard_settled(v, YES, CGRectMake(-500, 546, 480, 328), phoneRoot, phoneSafeB);
+    CHECK(!v.kbShown);
+
+    // 12. Genuine user dismissal of a settled on-screen soft keyboard blurs once and clears kbShown; in-field updates
+    // while active preserve kbShown.
+    mb_ime_keyboard_settled(v, YES, softUp, phoneRoot, phoneSafeB);
+    CHECK(v.kbShown);
+    mb_ime_set(v, YES, CGRectMake(24, 500, 2, 18), @"a", 1, 1);
+    CHECK(v.kbShown);
+    // Non-local WillHide in Split View neither clears local kbShown nor blurs.
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, NO, NO, YES, NO, NO, softUp, softDown, phoneRoot, phoneSafeB));
+    CHECK(v.kbShown);
+    // Real local user dismissal off the bottom edge returns YES and clears kbShown (both height>0 and height==0 end rects).
+    CHECK(mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softUp, softDown, phoneRoot, phoneSafeB));
+    CHECK(!v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softUp, softDown, phoneRoot, phoneSafeB));
+    mb_ime_keyboard_settled(v, YES, softUp, phoneRoot, phoneSafeB);
+    CHECK(mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softUp, CGRectMake(0, 874, 402, 0), phoneRoot, phoneSafeB));
+
+    // 13. Hardware keyboard attached (hasHardwareKeyboard) or physical key press (mb_ime_hardware_key_active) before
+    // UIKit hides the on-screen soft keyboard keeps focus.
+    mb_ime_keyboard_settled(v, YES, softUp, phoneRoot, phoneSafeB);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, YES, softUp, softDown, phoneRoot, phoneSafeB));
+    CHECK(!v.kbShown);
+    mb_ime_keyboard_settled(v, YES, softUp, phoneRoot, phoneSafeB);
+    mb_ime_hardware_key_active(v);
+    CHECK(!v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softUp, softDown, phoneRoot, phoneSafeB));
+
+    // 14. iPad docked keyboard pinched into floating mode, modal sheet presentation, backgrounding, or key catcher keep focus.
+    CGRect padRoot = CGRectMake(0, 0, 1024, 1366);
+    CGRect padSoftUp = CGRectMake(0, 1022, 1024, 344);
+    CGRect padFloating = CGRectMake(220, 520, 320, 254);
+    CGRect padSoftDown = CGRectMake(0, 1366, 1024, 344);
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, padSoftUp, padFloating, padRoot, 20.0));
+    CHECK(!v.kbShown);
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, YES, NO, padSoftUp, padSoftDown, padRoot, 20.0));
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, NO, NO, NO, padSoftUp, padSoftDown, padRoot, 20.0));
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, YES, YES, NO, NO, padSoftUp, padSoftDown, padRoot, 20.0));
+    // Leaving IME clears kbShown.
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(v.kbShown);
+    mb_ime_set(v, NO, CGRectZero, @"", 0, 0);
+    CHECK(!v.kbShown);
   }
   if (!failed) printf("ios_ime: ok\n");
   return failed;
