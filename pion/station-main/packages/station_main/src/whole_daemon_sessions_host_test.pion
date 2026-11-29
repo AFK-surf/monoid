@@ -507,3 +507,41 @@ test "sessions_host R5: resume launch spec, jobsEnds object map, job_notices sch
   }
   sh_t_assert(saw_resume, "second node.open must pass --resume <runtime_sessions.id> into launch spec")
 }
+
+test "sessions_host R6: abort failure preserves is_busy, old runner proc_n exit does not clear successor, bringBack declared size check" {
+  // 1. `apply_abort_result` preserves `is_busy` on failure and clears only on cancel/signal success.
+  sh_t_assert(apply_abort_result(true, false, false, false) is Err(_), "all-failed abort must return Err")
+  sh_t_assert(apply_abort_result(true, true, false, false) is Err(_), "abort with neither write nor signal must return Err")
+  match apply_abort_result(true, true, true, false) {
+    Ok(next_busy) => sh_t_assert(!next_busy, "successful cancel write clears is_busy")
+    Err(e) => panic("expected Ok on write_ok=true: " + e)
+  }
+  match apply_abort_result(true, false, false, true) {
+    Ok(next_busy) => sh_t_assert(!next_busy, "successful signal clears is_busy")
+    Err(e) => panic("expected Ok on sig_ok=true: " + e)
+  }
+
+  // 2. Old runner exit (`proc_n = 1`) MUST NOT delete successor runner (`proc_n = 2`) from `registered_runners`.
+  let reg : Map[String, RegisteredRunnerMeta] = Map::new()
+  reg.set(
+    "s1",
+    RegisteredRunnerMeta::{
+      proc_n: 2,
+      profile_id: "p1",
+      runtime: "claude",
+      cwd: "/tmp/ws",
+      pid: 2222,
+      socket: "/tmp/r2.sock",
+    },
+  )
+  sh_t_assert(!remove_runner_if_proc_n_matches(reg, "s1", 1), "stale proc_n=1 exit must NOT remove proc_n=2")
+  sh_t_assert(reg.contains("s1"), "successor registration must remain intact")
+  sh_t_assert(remove_runner_if_proc_n_matches(reg, "s1", 2), "matching proc_n=2 exit removes registration")
+  sh_t_assert(!reg.contains("s1"), "matching proc_n=2 registration removed")
+
+  // 3. `bringBack` declared size verification rejects truncated or oversized downloads.
+  sh_t_assert(check_bring_back_declared_size(100L, 100L), "exact size match allowed")
+  sh_t_assert(!check_bring_back_declared_size(99L, 100L), "truncated file rejected")
+  sh_t_assert(!check_bring_back_declared_size(101L, 100L), "oversized file rejected")
+  sh_t_assert(check_bring_back_declared_size(42L, -1L), "unspecified declared size (-1) allowed")
+}

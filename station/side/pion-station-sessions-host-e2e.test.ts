@@ -521,7 +521,7 @@ rl.on("line", async (line) => {
     const text = String(msg?.message?.content?.[0]?.text || msg?.message?.content || "");
     if (waitingSteerTo) {
       log("received_steer=" + text);
-      await postMcp("chat_post", { to: waitingSteerTo, text: "steered-ok: " + text.slice(0, 60) });
+      await postMcp("chat_post", { to: waitingSteerTo, text: "steered-ok: " + text });
       await postMcp("chat_state", { kind: "all_done", done: "handled steer" });
       waitingSteerTo = "";
       process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "steered" }] } }) + "\\n");
@@ -644,15 +644,16 @@ rl.on("line", async (line) => {
         dbTurn.close();
       }
     }, 6_000);
-    await until("real runner turn ended with ended_at IS NOT NULL and outcome", () => {
+    const turn1Row = await until("real runner turn ended with ended_at IS NOT NULL and outcome=completed", () => {
       const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       try {
-        const trow = dbTurn.prepare("SELECT id, ended_at, outcome FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(sessionKey1) as { id: string; ended_at: number | null; outcome: string | null } | undefined;
-        return !!trow && !!trow.id && trow.ended_at !== null && typeof trow.outcome === "string" && trow.outcome.length > 0;
+        const trow = dbTurn.prepare("SELECT id, ended_at, outcome, declared FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(sessionKey1) as { id: string; ended_at: number | null; outcome: string | null; declared: string | null } | undefined;
+        return trow && trow.id && trow.ended_at !== null && trow.outcome === "completed" ? trow : null;
       } finally {
         dbTurn.close();
       }
     }, 4_000);
+    assert.equal(turn1Row.declared, "all_done", `turn1 ${turn1Row.id} expected declared=all_done`);
 
     // Adversarial E2E 1 (Opus R4 P0 regression guard): mock agent calls `chat_post` WITHOUT `kind`/`chat_state`
     // and exits -> verifies `node.cardAsks` completes turn cleanly and records `turns.ended_at IS NOT NULL`!
@@ -663,16 +664,15 @@ rl.on("line", async (line) => {
       const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       try {
         const msg = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%no-state-reply%' LIMIT 1").get(threadId1);
-        const cnt = dbTurn.prepare("SELECT COUNT(*) AS c FROM turns WHERE session_key = ? AND ended_at IS NOT NULL").get(sessionKey1) as { c: number } | undefined;
-        const active = dbTurn.prepare("SELECT COUNT(*) AS c FROM turns WHERE session_key = ? AND ended_at IS NULL").get(sessionKey1) as { c: number } | undefined;
-        return !!msg && (cnt?.c ?? 0) >= 3 && (active?.c ?? 0) === 0;
+        const rows = dbTurn.prepare("SELECT id, kind, ended_at, outcome FROM turns WHERE session_key = ? AND id != ? ORDER BY started_at ASC").all(sessionKey1, turn1Row.id) as Array<{ id: string; kind: string; ended_at: number | null; outcome: string | null }>;
+        return !!msg && rows.length >= 2 && rows.every((r) => r.ended_at !== null && r.outcome === "completed");
       } finally {
         dbTurn.close();
       }
     }, 6_000);
 
     // Adversarial E2E 2 (Opus R4 P0 regression guard): send a second message (`steer`) while a turn is in progress
-    // -> verifies `node.timed` succeeds and steer is delivered to the running mock agent!
+    // -> verifies `node.timed` succeeds and steer delivers the EXACT payload text to the running mock agent!
     step = "inFlightSteerNodeTimed";
     const steerStartResp = await adminCall(adminConn1, "POST", `/threads/${threadId1}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "STEER_WAIT_TURN" })));
     assert.ok(steerStartResp.status === 200 || steerStartResp.status === 201, steerStartResp.body);
@@ -682,10 +682,10 @@ rl.on("line", async (line) => {
     }, 5_000);
     const steerMsgResp = await adminCall(adminConn1, "POST", `/threads/${threadId1}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "steer-followup-payload" })));
     assert.ok(steerMsgResp.status === 200 || steerMsgResp.status === 201, steerMsgResp.body);
-    await until("in-flight steer delivered via node.timed and replied", () => {
+    await until("in-flight steer delivered exact payload via node.timed and replied", () => {
       const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       try {
-        const msg = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%steered-ok%' LIMIT 1").get(threadId1);
+        const msg = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%steered-ok:%steer-followup-payload%' LIMIT 1").get(threadId1);
         return !!msg;
       } finally {
         dbTurn.close();

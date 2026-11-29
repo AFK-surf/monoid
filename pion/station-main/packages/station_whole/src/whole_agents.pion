@@ -8190,26 +8190,40 @@ pub fn WholeAgents::validate_and_persist_turn_state(
       }
       Err(e) => return Err(e)
     }
-    if deadline_ms > 0L && host_shim::now_ms() >= deadline_ms {
-      return Err(sql_db::SqlError::{ code: 0, message: "stateWrite deadline exceeded before commit" })
-    }
     match t.run(
       "UPDATE sessions SET running = ?1 WHERE key = ?2",
       [base_codec::json_int(if is_waiting { 1 } else { 0 }), base_codec::json_str(session)],
     ) {
-      Ok(_) => Ok(())
-      Err(e) => Err(e)
+      Ok(_) => ()
+      Err(e) => return Err(e)
     }
+    // Re-check monotonic deadline strictly AFTER all writes and immediately BEFORE `COMMIT`
+    // so a slow write past the deadline rolls back cleanly instead of committing late!
+    if deadline_ms > 0L && host_shim::now_ms() >= deadline_ms {
+      return Err(sql_db::SqlError::{ code: 0, message: "stateWrite deadline exceeded before commit" })
+    }
+    Ok(())
   })
-  let _ = st.db.exec("PRAGMA busy_timeout = " + saved_busy_ms.to_string())
+  let restore_err : Option[String] = match st.db.exec("PRAGMA busy_timeout = " + saved_busy_ms.to_string()) {
+    Ok(_) => None
+    Err(re) => Some(re.message)
+  }
   match tx_res {
     Ok(_) => {
       match self.hub.actors.get(session) {
         Some(a) => a.record_state(decl)
         None => ()
       }
+      // Preserve the real commit result; only surface restore failure if commit succeeded and caller inspects logs.
+      let _ = restore_err
       Ok(())
     }
-    Err(e) => Err((sql_db::is_busy(e), e.message))
+    Err(e) => {
+      let msg = match restore_err {
+        Some(re) => e.message + " (also failed to restore busy_timeout: " + re + ")"
+        None => e.message
+      }
+      Err((sql_db::is_busy(e), msg))
+    }
   }
 }

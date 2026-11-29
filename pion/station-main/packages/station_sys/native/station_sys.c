@@ -3747,6 +3747,31 @@ int32_t sts_unlink_under_nofollow(const char *root, const char *rel) {
     return rc;
 }
 
+int32_t sts_ensure_dir_mode_under_nofollow(const char *root, const char *rel, int32_t mode) {
+    (void)mode;
+    if (root == NULL || rel == NULL || root[0] == '\0' || rel[0] == '\0') return -6;
+    HANDLE parents[128];
+    size_t n_parents = 0;
+    char *full = sts_win_walk_lock_parents(root, rel, 1, parents, 128, &n_parents);
+    if (full == NULL) return -5;
+    wchar_t *w = utf8_to_wide(full);
+    free(full);
+    int32_t rc = -1;
+    if (w != NULL) {
+        if (CreateDirectoryW(w, NULL) || GetLastError() == ERROR_ALREADY_EXISTS) {
+            DWORD attrs = GetFileAttributesW(w);
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                rc = 0;
+            } else {
+                rc = -5;
+            }
+        }
+        free(w);
+    }
+    sts_win_close_handles(parents, n_parents);
+    return rc;
+}
+
 int32_t sts_write_file_mode(
     const char *path,
     const uint8_t *data,
@@ -8805,6 +8830,32 @@ int32_t sts_unlink_under_nofollow(const char *root, const char *rel) {
         if (saved_err == ENOENT) return -2;
         return -1;
     }
+    return 0;
+}
+
+int32_t sts_ensure_dir_mode_under_nofollow(const char *root, const char *rel, int32_t mode) {
+    if (root == NULL || rel == NULL || root[0] == '\0' || rel[0] == '\0') return -6;
+    char leaf[512];
+    int dirfd = sts_open_dir_nofollow_walk(root, rel, 1, leaf, sizeof(leaf));
+    if (dirfd < 0) return -5;
+    if (mkdirat(dirfd, leaf, (mode_t)(mode & 0777)) != 0 && errno != EEXIST) {
+        int saved_err = errno;
+        close(dirfd);
+        if (saved_err == ELOOP || saved_err == ENOTDIR) return -5;
+        return -1;
+    }
+    int child_fd = openat(dirfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int saved_err = errno;
+    close(dirfd);
+    if (child_fd < 0) {
+        if (saved_err == ELOOP || saved_err == ENOTDIR) return -5;
+        return -1;
+    }
+    if (fchmod(child_fd, (mode_t)(mode & 0777)) != 0) {
+        close(child_fd);
+        return -1;
+    }
+    close(child_fd);
     return 0;
 }
 

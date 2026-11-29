@@ -38,9 +38,10 @@ pub fn HandoverFs::live(sep : String = "/") -> HandoverFs {
     },
     unlink: station_sys::unlink,
     exists: fn(path : String) -> Bool {
-      match station_sys::lstat_raw(path) {
-        Some(_) => true
-        None => false
+      // Distinguish `ENOENT` (`-2`) from real stat/permission errors: never treat I/O errors as missing!
+      match station_sys::lstat_raw_err(path) {
+        Err(-2) => false
+        _ => true
       }
     },
     mkdir_p: station_sys::mkdir_p,
