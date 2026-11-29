@@ -345,17 +345,31 @@ pub async fn serve(
     mode
 }
 
+fn chosen_way(ways: &[(bool, bool, u64)]) -> Option<usize> {
+    if let Some(i) = ways.iter().position(|w| w.0) {
+        return Some(i);
+    }
+    let busiest = ways
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.2 > 0)
+        .max_by_key(|(i, w)| (!w.1, w.2, std::cmp::Reverse(*i)));
+    if let Some((i, _)) = busiest {
+        return Some(i);
+    }
+    (ways.len() == 1 || (!ways.is_empty() && ways.iter().all(|w| !w.1))).then_some(0)
+}
+
 /// Classifies the active transport path of an iroh connection (`"direct"`, `"relay"`, or `"unknown"`),
-/// matching `station/native/mesh/src/lib.rs`'s `via()` selection priority.
+/// matching `station/native/mesh/src/lib.rs`'s `chosen_way` semantics 1:1.
 pub fn connection_path_kind(conn: &iroh::endpoint::Connection) -> &'static str {
     let paths = conn.paths();
     let ways: Vec<_> = paths.iter().collect();
-    let chosen = ways
+    let summary: Vec<(bool, bool, u64)> = ways
         .iter()
-        .position(|p| p.is_selected())
-        .or_else(|| ways.iter().position(|p| p.stats().udp_tx.datagrams > 0))
-        .or_else(|| if ways.is_empty() { None } else { Some(0) });
-    match chosen {
+        .map(|p| (p.is_selected(), p.is_relay(), p.stats().udp_tx.datagrams))
+        .collect();
+    match chosen_way(&summary) {
         Some(i) if ways[i].is_relay() => "relay",
         Some(_) => "direct",
         None => "unknown",

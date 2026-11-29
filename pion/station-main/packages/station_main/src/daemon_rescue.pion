@@ -5,6 +5,7 @@
 // 1:1 parity with Node `station/src/rescue/trust.ts`.
 
 import "base_codec"
+import "host_shim"
 import "nodepath"
 import "station_cloud"
 import "station_mesh"
@@ -18,6 +19,10 @@ fn rescue_dir_path(data : String, sep : String) -> String {
 
 fn rescue_node_id_path(data : String, sep : String) -> String {
   nodepath::join(sep, [rescue_dir_path(data, sep), "node_id"])
+}
+
+fn rescue_direct_addrs_path(data : String, sep : String) -> String {
+  nodepath::join(sep, [rescue_dir_path(data, sep), "direct_addrs.json"])
 }
 
 fn rescue_trust_path(data : String, sep : String) -> String {
@@ -57,12 +62,64 @@ pub fn rescue_read_own_node_id(data : String, sep : String) -> Option[String] {
   }
 }
 
-/// Pure testable core of `rescue_attach_describe_binding`: signs `(key.id, rid)` when `read_id`
-/// yields a valid 64-hex rescue node ID, and attaches `"rescueId"` / `"rescueBindSig"` onto `desc`.
+/// Lazily reads `<data>/rescue/direct_addrs.json` written by `stillfail-rescue` (rejecting symlinks,
+/// oversized files, and mismatched `rescueId`) and returns validated direct `ip:port` candidates.
+pub fn rescue_read_own_direct_addrs(
+  data : String,
+  sep : String,
+  expected_rescue_id : String,
+) -> Array[String] {
+  if !station_cloud::is_valid_rescue_node_id(expected_rescue_id) {
+    return []
+  }
+  match station_sys::read_file_strict_capped(rescue_direct_addrs_path(data, sep), 16384L) {
+    Ok(bytes) => {
+      match base_codec::json_parse(bytes.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => {
+          let v_ok = match base_codec::json_get(j, "v") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int() == 1
+            _ => false
+          }
+          let id_ok = match base_codec::json_get(j, "rescueId") {
+            Some(base_codec::Json::Str(s)) => s == expected_rescue_id
+            _ => false
+          }
+          if !v_ok || !id_ok {
+            return []
+          }
+          let raw : Array[String] = []
+          match base_codec::json_get(j, "addrs") {
+            Some(base_codec::Json::Arr(arr)) => {
+              for i in 0..<arr.length() {
+                match arr[i] {
+                  base_codec::Json::Str(s) => raw.push(s)
+                  _ => ()
+                }
+              }
+            }
+            _ => return []
+          }
+          station_cloud::validate_direct_dial_candidates(
+            raw,
+            station_cloud::DirectDialPolicy::{ allow_loopback: false },
+          ).accepted
+        }
+        base_codec::JsonParseResult::Err(_) => []
+      }
+    }
+    Err(_) => []
+  }
+}
+
+/// Pure testable core of `rescue_attach_describe_binding`: signs `(key.id, rid)` (v1) and,
+/// when `read_addrs(rid)` yields validated direct addresses and `now_ms > 0`, also signs
+/// backward-compatible `binding v2` (`rescueDirectAddrs`, `rescueDirectExpiryMs`, `rescueBindV2Sig`).
 pub fn rescue_attach_describe_with(
   read_id : () -> Option[String],
   key : station_cloud::StationKey,
   desc : base_codec::Json,
+  read_addrs : (String) -> Array[String] = fn(_rid : String) -> Array[String] { [] },
+  now_ms : Int64 = 0L,
 ) -> base_codec::Json {
   let rid = match read_id() {
     Some(id) => id
@@ -72,32 +129,60 @@ pub fn rescue_attach_describe_with(
     Ok(pair) => pair
     Err(_) => return desc
   }
+  let direct_addrs = read_addrs(rescue_id)
+  let expiry_ms = if now_ms > 0L { now_ms + station_cloud::RESCUE_BIND_V2_TTL_MS } else { 0L }
+  let v2_opt = if direct_addrs.length() > 0 && expiry_ms > 0L {
+    match station_cloud::sign_rescue_binding_v2(key, rescue_id, direct_addrs, expiry_ms) {
+      Ok(pair) => Some(pair)
+      Err(_) => None
+    }
+  } else {
+    None
+  }
   match desc {
     base_codec::Json::Obj(fields) => {
       let next : Array[(String, base_codec::Json)] = []
       for i in 0..<fields.length() {
         let (k, v) = fields[i]
-        if k != "rescueId" && k != "rescueBindSig" {
+        if k != "rescueId" && k != "rescueBindSig" && k != "rescueDirectAddrs" && k != "rescueDirectExpiryMs" && k != "rescueBindV2Sig" {
           next.push((k, v))
         }
       }
       next.push(("rescueId", base_codec::json_str(rescue_id)))
       next.push(("rescueBindSig", base_codec::json_str(sig)))
+      match v2_opt {
+        Some((canon_addrs, sig_v2)) => {
+          let arr_j : Array[base_codec::Json] = []
+          for i in 0..<canon_addrs.length() {
+            arr_j.push(base_codec::json_str(canon_addrs[i]))
+          }
+          next.push(("rescueDirectAddrs", base_codec::json_arr(arr_j)))
+          next.push(("rescueDirectExpiryMs", base_codec::json_int64(expiry_ms)))
+          next.push(("rescueBindV2Sig", base_codec::json_str(sig_v2)))
+        }
+        None => ()
+      }
       base_codec::json_obj(next)
     }
     _ => desc
   }
 }
 
-/// Lazily reads `<data>/rescue/node_id`, signs the domain-separated binding with `key`, and attaches
-/// `"rescueId"` and `"rescueBindSig"` onto a `describe` JSON object.
+/// Lazily reads `<data>/rescue/node_id` and `<data>/rescue/direct_addrs.json`, signs v1 and
+/// (when direct addresses exist) backward-compatible v2, and attaches them onto a `describe` JSON object.
 pub fn rescue_attach_describe_binding(
   data : String,
   sep : String,
   key : station_cloud::StationKey,
   desc : base_codec::Json,
 ) -> base_codec::Json {
-  rescue_attach_describe_with(fn() -> Option[String] { rescue_read_own_node_id(data, sep) }, key, desc)
+  rescue_attach_describe_with(
+    fn() -> Option[String] { rescue_read_own_node_id(data, sep) },
+    key,
+    desc,
+    read_addrs=fn(rid : String) -> Array[String] { rescue_read_own_direct_addrs(data, sep, rid) },
+    now_ms=host_shim::wall_ms(),
+  )
 }
 
 /// Pure testable core of `rescue_write_trust_snapshot`: rotates the existing primary file to `.bak`

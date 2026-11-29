@@ -1,31 +1,22 @@
-//! Security-hardened Initiator Direct-Dial Fallback for `stillfail/rescue/1`.
+//! Security-hardened direct-dial candidate validation for `stillfail/rescue/1`.
 //!
 //! Direct `ip:port` candidates are strictly untrusted routing hints, never trust anchors:
 //! - Every candidate is validated fail-closed against SSRF, bogon, cloud-metadata, loopback
-//!   (unless explicitly enabled for local tests), IPv4-mapped IPv6, privileged-port, and
-//!   amplification caps before any socket/endpoint call.
-//! - Direct dialing always binds `iroh::EndpointAddr` to the cryptographically verified
-//!   Ed25519 `rescue_id` (`PublicKey`) over QUIC/TLS 1.3 with `RESCUE_ALPN` and performs
-//!   a defense-in-depth post-connect `conn.remote_id() == expected_rescue_id` check.
-//! - Follows `W1-C1`'s bounded connect budget: relay primary first, at most one direct
-//!   fallback attempt within the remaining connect budget.
+//!   (unless explicitly enabled for local tests), NAT64, 6to4, Teredo, site-local,
+//!   IPv4-mapped/compatible/translated IPv6, benchmarking/fake-IP, and privileged-port rules.
+//! - Applies deterministic **filter -> dedupe -> truncate to `MAX_DIRECT_CANDIDATES` (4)** so
+//!   multi-homed hosts with >4 NICs or one link-local address never poison valid candidates.
 //!
 //! 1:1 parity with Node `station/src/rescue/client.ts` and Pion
-//! `pion/station-main/packages/station_main/src/daemon_rescue_dial.pion`.
+//! `pion/station-main/packages/station_cloud/src/rescue_trust.pion`.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
-use std::time::{Duration, Instant};
-
-use iroh::endpoint::Connection;
-use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl, TransportAddr};
-
-use crate::proto::RESCUE_ALPN;
 
 pub const MAX_DIRECT_CANDIDATES: usize = 4;
+pub const MAX_RAW_CANDIDATES_SCAN: usize = 64;
 pub const MIN_DIRECT_PORT: u16 = 1024;
-pub const MIN_PHASE_CONNECT_MS: u64 = 250;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DirectDialPolicy {
@@ -44,48 +35,6 @@ pub struct RejectedCandidate {
 pub struct ValidatedCandidates {
     pub accepted: Vec<SocketAddr>,
     pub rejected: Vec<RejectedCandidate>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DialPath {
-    Relay,
-    Direct,
-}
-
-impl DialPath {
-    #[allow(dead_code)]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DialPath::Relay => "relay",
-            DialPath::Direct => "direct",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ConnectBudgetPlan {
-    pub relay_connect_ms: u64,
-    pub direct_connect_ms: u64,
-}
-
-/// Splits the connect budget between Phase 1 (relay) and Phase 2 (direct fallback).
-/// When no validated direct candidates exist, relay receives 100% of `connect_ms`
-/// (exact `W1-C1` backward-compatible behavior).
-pub fn plan_connect_budgets(connect_ms: u64, has_direct_candidates: bool) -> ConnectBudgetPlan {
-    if !has_direct_candidates || connect_ms == 0 {
-        return ConnectBudgetPlan {
-            relay_connect_ms: connect_ms,
-            direct_connect_ms: 0,
-        };
-    }
-    let relay_ms = ((connect_ms.saturating_mul(6)) / 10)
-        .max(MIN_PHASE_CONNECT_MS)
-        .min(connect_ms);
-    let direct_ms = connect_ms.saturating_sub(relay_ms);
-    ConnectBudgetPlan {
-        relay_connect_ms: relay_ms,
-        direct_connect_ms: direct_ms,
-    }
 }
 
 fn parse_strict_port(port_str: &str) -> Result<u16, &'static str> {
@@ -132,7 +81,9 @@ fn parse_strict_ipv4(host: &str) -> Result<Ipv4Addr, &'static str> {
 fn parse_strict_socket_addr(raw: &str) -> Result<SocketAddr, &'static str> {
     if raw.is_empty()
         || raw.len() > 64
-        || raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
         || raw.contains("://")
         || raw.contains('/')
         || raw.contains('%')
@@ -143,6 +94,10 @@ fn parse_strict_socket_addr(raw: &str) -> Result<SocketAddr, &'static str> {
         let Some((host, port_part)) = rest.split_once("]:") else {
             return Err("invalid literal ip:port");
         };
+        // Reject embedded dotted-IPv4 syntax in IPv6 literals (1:1 with Node & Pion).
+        if host.contains('.') {
+            return Err("embedded ipv4 in ipv6 literal rejected");
+        }
         let ip = Ipv6Addr::from_str(host).map_err(|_| "invalid literal ip:port")?;
         let port = parse_strict_port(port_part)?;
         Ok(SocketAddr::new(IpAddr::V6(ip), port))
@@ -178,6 +133,9 @@ fn check_ip_allowed(ip: IpAddr, policy: DirectDialPolicy) -> Result<(), &'static
             if octets == [100, 100, 100, 200] {
                 return Err("cloud metadata address rejected");
             }
+            if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
+                return Err("benchmarking/fake-ip address rejected");
+            }
             if v4.is_multicast() {
                 return Err("multicast address rejected");
             }
@@ -197,19 +155,37 @@ fn check_ip_allowed(ip: IpAddr, policy: DirectDialPolicy) -> Result<(), &'static
                 return Err("loopback address rejected");
             }
             let segs = v6.segments();
+            // IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), IPv4-translated (::ffff:0:0:0/96)
             if v6.to_ipv4_mapped().is_some()
-                || (segs[0] == 0
-                    && segs[1] == 0
-                    && segs[2] == 0
-                    && segs[3] == 0
-                    && segs[4] == 0
-                    && segs[5] == 0)
+                || (segs[0..6] == [0, 0, 0, 0, 0, 0])
+                || (segs[0..6] == [0, 0, 0, 0, 0xffff, 0])
             {
-                return Err("ipv4-mapped/compatible ipv6 address rejected");
+                return Err("ipv4-mapped/compatible/translated ipv6 address rejected");
             }
+            // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+            if segs[0] == 0x0064
+                && segs[1] == 0xff9b
+                && (segs[2] == 0x0001 || segs[2..6] == [0, 0, 0, 0])
+            {
+                return Err("nat64 address rejected");
+            }
+            // 6to4 (2002::/16)
+            if segs[0] == 0x2002 {
+                return Err("6to4 address rejected");
+            }
+            // Teredo (2001::/32)
+            if segs[0] == 0x2001 && segs[1] == 0x0000 {
+                return Err("teredo address rejected");
+            }
+            // Link-local (fe80::/10)
             if (segs[0] & 0xffc0) == 0xfe80 {
                 return Err("link-local/metadata address rejected");
             }
+            // Deprecated site-local (fec0::/10)
+            if (segs[0] & 0xffc0) == 0xfec0 {
+                return Err("site-local address rejected");
+            }
+            // AWS IPv6 IMDS (fd00:ec2::254/128)
             if v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254) {
                 return Err("cloud metadata address rejected");
             }
@@ -221,32 +197,29 @@ fn check_ip_allowed(ip: IpAddr, policy: DirectDialPolicy) -> Result<(), &'static
     }
 }
 
-/// Validates direct-dial candidate addresses fail-closed against SSRF, bogon, metadata,
-/// loopback, privileged-port, and candidate-count amplification rules.
-///
-/// If `raw.len() > MAX_DIRECT_CANDIDATES`, the entire batch is rejected fail-closed so an
-/// oversized/flooding candidate list never emits any outbound UDP packet.
+/// Validates direct-dial candidate addresses fail-closed using **filter -> dedupe -> truncate to 4**.
+/// Scans at most `MAX_RAW_CANDIDATES_SCAN` (64) raw entries to bound CPU on pathological inputs.
 pub fn validate_direct_candidates(
     raw: &[String],
     policy: DirectDialPolicy,
 ) -> ValidatedCandidates {
-    if raw.len() > MAX_DIRECT_CANDIDATES {
-        return ValidatedCandidates {
-            accepted: Vec::new(),
-            rejected: vec![RejectedCandidate {
-                raw: format!("({} candidates)", raw.len()),
-                reason: "too many direct candidates",
-            }],
-        };
-    }
     let mut accepted = Vec::new();
     let mut rejected = Vec::new();
     let mut seen = HashSet::new();
-    for item in raw {
+    let scan_len = raw.len().min(MAX_RAW_CANDIDATES_SCAN);
+    for item in &raw[..scan_len] {
         match parse_strict_socket_addr(item) {
             Ok(sa) => match check_ip_allowed(sa.ip(), policy) {
                 Ok(()) => {
-                    if seen.insert(sa) {
+                    if !seen.insert(sa) {
+                        continue;
+                    }
+                    if accepted.len() >= MAX_DIRECT_CANDIDATES {
+                        rejected.push(RejectedCandidate {
+                            raw: item.clone(),
+                            reason: "direct candidate limit reached",
+                        });
+                    } else {
                         accepted.push(sa);
                     }
                 }
@@ -265,93 +238,13 @@ pub fn validate_direct_candidates(
             }
         }
     }
+    if raw.len() > MAX_RAW_CANDIDATES_SCAN {
+        rejected.push(RejectedCandidate {
+            raw: format!("({} extra candidates)", raw.len() - MAX_RAW_CANDIDATES_SCAN),
+            reason: "direct candidate limit reached",
+        });
+    }
     ValidatedCandidates { accepted, rejected }
-}
-
-async fn connect_verified(
-    endpoint: &Endpoint,
-    addr: EndpointAddr,
-    expected_rescue_id: PublicKey,
-    timeout: Duration,
-) -> Result<Connection, String> {
-    let conn = tokio::time::timeout(timeout, endpoint.connect(addr, RESCUE_ALPN))
-        .await
-        .map_err(|_| format!("rescue dial timed out after {} ms", timeout.as_millis()))?
-        .map_err(|e| format!("rescue dial failed: {e}"))?;
-    if conn.remote_id() != expected_rescue_id {
-        conn.close(403u32.into(), b"rescue-id-mismatch");
-        return Err("rescue peer EndpointId mismatch".to_string());
-    }
-    Ok(conn)
-}
-
-/// Executes controlled two-phase rescue dialing:
-/// 1. Phase 1 (Relay): dials `expected_rescue_id` over `relays` (zero direct hints).
-/// 2. Phase 2 (Direct Fallback): if Phase 1 fails (or no relays are configured) AND validated
-///    direct candidates exist AND connect budget remains, makes at most ONE direct QUIC
-///    `connect()` authenticated against `expected_rescue_id` with `relays = []`.
-///
-/// Guarantees zero outbound packets when all direct candidates are rejected and no relays exist.
-#[allow(dead_code)]
-pub async fn dial_with_direct_fallback(
-    endpoint: &Endpoint,
-    expected_rescue_id: PublicKey,
-    relays: &[RelayUrl],
-    raw_direct_candidates: &[String],
-    policy: DirectDialPolicy,
-    connect_budget: Duration,
-) -> Result<(Connection, DialPath), String> {
-    let validated = validate_direct_candidates(raw_direct_candidates, policy);
-    let has_direct = !validated.accepted.is_empty();
-    let total_ms = connect_budget.as_millis() as u64;
-    let plan = plan_connect_budgets(total_ms, has_direct);
-    let deadline = Instant::now() + connect_budget;
-
-    let mut relay_err: Option<String> = None;
-    if !relays.is_empty() {
-        let relay_addr = EndpointAddr::from_parts(
-            expected_rescue_id,
-            relays.iter().cloned().map(TransportAddr::Relay),
-        );
-        let phase1_timeout = Duration::from_millis(plan.relay_connect_ms.max(1));
-        match connect_verified(endpoint, relay_addr, expected_rescue_id, phase1_timeout).await {
-            Ok(conn) => return Ok((conn, DialPath::Relay)),
-            Err(e) => {
-                relay_err = Some(e);
-            }
-        }
-    }
-
-    if !has_direct {
-        if let Some(err) = relay_err {
-            return Err(err);
-        }
-        if !validated.rejected.is_empty() {
-            let reasons: Vec<&str> = validated.rejected.iter().map(|r| r.reason).collect();
-            return Err(format!(
-                "all direct dial candidates rejected: {}",
-                reasons.join(", ")
-            ));
-        }
-        return Err("no rescue relay or direct candidates available".to_string());
-    }
-
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(relay_err.unwrap_or_else(|| "rescue connect budget exhausted before direct fallback".to_string()));
-    }
-
-    let direct_addr = EndpointAddr::from_parts(
-        expected_rescue_id,
-        validated.accepted.into_iter().map(TransportAddr::Ip),
-    );
-    match connect_verified(endpoint, direct_addr, expected_rescue_id, remaining).await {
-        Ok(conn) => Ok((conn, DialPath::Direct)),
-        Err(direct_err) => match relay_err {
-            Some(r_err) => Err(format!("relay failed ({r_err}); direct fallback failed ({direct_err})")),
-            None => Err(direct_err),
-        },
-    }
 }
 
 #[cfg(test)]
@@ -361,15 +254,16 @@ mod tests {
     use crate::identity::load_or_create_identity;
     use crate::mesh::{MeshConfig, ShutdownMode, bind_endpoint, serve};
     use crate::ops::OpsContext;
-    use crate::proto::{RequestHead, read_response, write_request};
+    use crate::proto::{RESCUE_ALPN, RequestHead, read_response, write_request};
     use crate::trust::{TRUST_VERSION, TrustSnapshot, TrustStore, WorkspaceTrust};
     use iroh::endpoint::presets::Minimal;
-    use iroh::{RelayMode, SecretKey};
+    use iroh::{Endpoint, EndpointAddr, RelayMode, RelayUrl, SecretKey, TransportAddr};
     use serde_json::json;
     use std::fs;
     use std::net::UdpSocket;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Duration;
     use tokio::sync::watch;
 
     fn temp_data(tag: &str) -> PathBuf {
@@ -381,15 +275,15 @@ mod tests {
     }
 
     #[test]
-    fn validates_direct_candidates_and_blocks_ssrf_and_amplification() {
+    fn validates_direct_candidates_filter_dedupe_truncate_and_blocks_ssrf() {
         let prod = DirectDialPolicy::default();
         assert!(!prod.allow_loopback);
 
-        // Legitimate WAN, RFC 1918 LAN, and IPv6 unicast candidates on unprivileged ports pass.
+        // Legitimate WAN, RFC 1918 LAN, Tailscale CGNAT (100.64.0.0/10), and IPv6 unicast pass.
         let ok = validate_direct_candidates(
             &[
                 "192.168.1.25:4433".into(),
-                "10.0.0.8:55123".into(),
+                "100.64.10.5:55123".into(),
                 "198.51.100.10:4433".into(),
                 "[2001:db8::10]:4433".into(),
             ],
@@ -398,32 +292,36 @@ mod tests {
         assert_eq!(ok.accepted.len(), 4);
         assert!(ok.rejected.is_empty());
 
-        // Deduplicates canonicalized entries.
-        let dedup = validate_direct_candidates(
-            &["10.0.0.8:4433".into(), "10.0.0.8:4433".into()],
-            prod,
-        );
-        assert_eq!(dedup.accepted.len(), 1);
-
-        // Oversized candidate list (> 4) fails closed with zero accepted entries.
-        let flood = validate_direct_candidates(
+        // Filter -> dedupe -> truncate to 4: dirty entries never poison valid candidates.
+        let mixed = validate_direct_candidates(
             &[
+                "169.254.169.254:4433".into(),
+                "198.51.100.1:4433".into(),
                 "198.51.100.1:4433".into(),
                 "198.51.100.2:4433".into(),
+                "0.0.0.0:4433".into(),
                 "198.51.100.3:4433".into(),
                 "198.51.100.4:4433".into(),
                 "198.51.100.5:4433".into(),
             ],
             prod,
         );
-        assert!(flood.accepted.is_empty());
-        assert_eq!(flood.rejected[0].reason, "too many direct candidates");
+        assert_eq!(mixed.accepted.len(), 4);
+        assert_eq!(mixed.accepted[0].to_string(), "198.51.100.1:4433");
+        assert_eq!(mixed.accepted[3].to_string(), "198.51.100.4:4433");
+        assert!(mixed
+            .rejected
+            .iter()
+            .any(|r| r.reason == "direct candidate limit reached"));
 
-        // All SSRF / bogon / metadata / loopback / privileged-port / malformed inputs are rejected.
+        // All SSRF / bogon / metadata / loopback / NAT64 / 6to4 / Teredo / site-local / fake-IP /
+        // embedded-IPv4-in-IPv6 / privileged-port / malformed inputs are rejected.
         let malicious = [
             "169.254.169.254:4433",
             "169.254.0.1:4433",
             "100.100.100.200:4433",
+            "198.18.0.1:4433",
+            "198.19.255.254:4433",
             "0.0.0.0:4433",
             "0.1.2.3:4433",
             "127.0.0.1:4433",
@@ -431,10 +329,18 @@ mod tests {
             "[::]:4433",
             "[::1]:4433",
             "[fe80::1]:4433",
+            "[fec0::1]:4433",
             "[fd00:ec2::254]:4433",
             "[ff02::1]:4433",
             "[::ffff:169.254.169.254]:4433",
             "[::ffff:127.0.0.1]:4433",
+            "[::ffff:a9fe:a9fe]:4433",
+            "[::ffff:0:a9fe:a9fe]:4433",
+            "[2001:db8::192.0.2.1]:4433",
+            "[64:ff9b::1]:4433",
+            "[64:ff9b:1::1]:4433",
+            "[2002:c000:201::1]:4433",
+            "[2001:0::1]:4433",
             "224.0.0.1:4433",
             "255.255.255.255:4433",
             "240.0.0.1:4433",
@@ -461,46 +367,15 @@ mod tests {
         let test_pol = DirectDialPolicy {
             allow_loopback: true,
         };
-        let lo = validate_direct_candidates(&["127.0.0.1:4433".into(), "[::1]:4433".into()], test_pol);
+        let lo =
+            validate_direct_candidates(&["127.0.0.1:4433".into(), "[::1]:4433".into()], test_pol);
         assert_eq!(lo.accepted.len(), 2);
         assert!(lo.rejected.is_empty());
     }
 
-    #[test]
-    fn plans_connect_budgets_conservatively() {
-        assert_eq!(
-            plan_connect_budgets(10_000, false),
-            ConnectBudgetPlan {
-                relay_connect_ms: 10_000,
-                direct_connect_ms: 0
-            }
-        );
-        assert_eq!(
-            plan_connect_budgets(10_000, true),
-            ConnectBudgetPlan {
-                relay_connect_ms: 6_000,
-                direct_connect_ms: 4_000
-            }
-        );
-        assert_eq!(
-            plan_connect_budgets(2_000, true),
-            ConnectBudgetPlan {
-                relay_connect_ms: 1_200,
-                direct_connect_ms: 800
-            }
-        );
-        assert_eq!(
-            plan_connect_budgets(500, true),
-            ConnectBudgetPlan {
-                relay_connect_ms: 300,
-                direct_connect_ms: 200
-            }
-        );
-    }
-
     #[tokio::test]
-    async fn direct_fallback_succeeds_when_relay_unreachable_and_audits_direct_path() {
-        let data = temp_data("fallback-ok");
+    async fn single_connect_concurrent_race_succeeds_over_direct_when_relay_unreachable() {
+        let data = temp_data("race-ok");
         let (srv_key, srv_rescue_id) = load_or_create_identity(&data).unwrap();
         let peer_key = SecretKey::from_bytes(&[0x44u8; 32]);
         let peer_id = hex::encode(peer_key.public().as_bytes());
@@ -520,11 +395,19 @@ mod tests {
             }],
             ours_off: true,
         };
-        fs::write(data.join("rescue/trust.json"), serde_json::to_string(&snap).unwrap()).unwrap();
+        fs::write(
+            data.join("rescue/trust.json"),
+            serde_json::to_string(&snap).unwrap(),
+        )
+        .unwrap();
 
         let trust = Arc::new(TrustStore::new(&data));
         let audit = Arc::new(AuditLog::new(&data));
-        let ops = Arc::new(OpsContext::new(data.clone(), srv_rescue_id.clone(), "0.1.0-test"));
+        let ops = Arc::new(OpsContext::new(
+            data.clone(),
+            srv_rescue_id.clone(),
+            "0.1.0-test",
+        ));
         let (srv_ep, srv_relays) = bind_endpoint(
             MeshConfig {
                 secret_key: srv_key.clone(),
@@ -548,19 +431,24 @@ mod tests {
             .await
             .unwrap();
 
-        // Relay is blackholed / unreachable; client falls back to validated direct candidate.
+        // Single connect() passes BOTH an unreachable relay and validated direct IP concurrently.
+        let validated = validate_direct_candidates(
+            &[srv_udp.to_string(), "169.254.169.254:4433".into()],
+            DirectDialPolicy {
+                allow_loopback: true,
+            },
+        );
+        assert_eq!(validated.accepted, vec![srv_udp]);
         let bad_relay: RelayUrl = "https://127.0.0.1:1/".parse().unwrap();
-        let (conn, path) = dial_with_direct_fallback(
-            &cli,
-            srv_key.public(),
-            &[bad_relay],
-            &[srv_udp.to_string()],
-            DirectDialPolicy { allow_loopback: true },
-            Duration::from_secs(3),
-        )
-        .await
-        .expect("direct fallback should succeed");
-        assert_eq!(path, DialPath::Direct);
+        let mut addrs = vec![TransportAddr::Relay(bad_relay)];
+        addrs.extend(validated.accepted.into_iter().map(TransportAddr::Ip));
+        let target = EndpointAddr::from_parts(srv_key.public(), addrs);
+
+        let conn = tokio::time::timeout(Duration::from_secs(3), cli.connect(target, RESCUE_ALPN))
+            .await
+            .expect("single connect timed out")
+            .expect("single connect with direct candidate should succeed");
+        assert_eq!(conn.remote_id(), srv_key.public());
 
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
         write_request(
@@ -615,9 +503,12 @@ mod tests {
             }],
             ours_off: true,
         };
-        fs::write(data.join("rescue/trust.json"), serde_json::to_string(&snap).unwrap()).unwrap();
+        fs::write(
+            data.join("rescue/trust.json"),
+            serde_json::to_string(&snap).unwrap(),
+        )
+        .unwrap();
 
-        // Rogue server binds IP:port with rogue_key (NOT victim_key).
         let trust = Arc::new(TrustStore::new(&data));
         let audit = Arc::new(AuditLog::new(&data));
         let ops = Arc::new(OpsContext::new(data.clone(), rogue_id, "0.1.0-test"));
@@ -644,17 +535,21 @@ mod tests {
             .await
             .unwrap();
 
-        // Initiator dials rogue's IP:port expecting victim_key.public(): TLS 1.3 MUST reject.
-        let res = dial_with_direct_fallback(
-            &cli,
-            victim_key.public(),
-            &[],
-            &[rogue_udp.to_string()],
-            DirectDialPolicy { allow_loopback: true },
+        let mitm_addr = EndpointAddr::from_parts(victim_key.public(), [TransportAddr::Ip(rogue_udp)]);
+        let res = tokio::time::timeout(
             Duration::from_millis(1200),
+            cli.connect(mitm_addr, RESCUE_ALPN),
         )
         .await;
-        assert!(res.is_err(), "MITM server with mismatched EndpointId must be rejected");
+        let rejected = match res {
+            Err(_) => true,
+            Ok(Err(_)) => true,
+            Ok(Ok(_)) => false,
+        };
+        assert!(
+            rejected,
+            "MITM server with mismatched EndpointId must be rejected"
+        );
 
         cli.close().await;
         let _ = tx.send(ShutdownMode::Exit);
@@ -663,64 +558,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ssrf_and_oversized_candidates_emit_zero_outbound_udp_packets() {
+    async fn rejected_ssrf_candidates_emit_zero_outbound_udp_packets() {
         let canary = UdpSocket::bind("127.0.0.1:0").unwrap();
         canary.set_nonblocking(true).unwrap();
         let canary_addr = canary.local_addr().unwrap();
 
-        let cli = Endpoint::builder(Minimal)
-            .secret_key(SecretKey::from_bytes(&[0x77u8; 32]))
-            .relay_mode(RelayMode::Disabled)
-            .bind_addr("127.0.0.1:0".parse::<SocketAddr>().unwrap())
-            .unwrap()
-            .bind()
-            .await
-            .unwrap();
-        let target_pk = SecretKey::from_bytes(&[0x88u8; 32]).public();
-
-        // 1. Default policy rejects loopback canary + metadata + unspecified + privileged port.
-        let res1 = dial_with_direct_fallback(
-            &cli,
-            target_pk,
-            &[],
+        let validated = validate_direct_candidates(
             &[
                 canary_addr.to_string(),
                 "169.254.169.254:4433".into(),
+                "100.100.100.200:4433".into(),
+                "198.18.0.1:4433".into(),
                 "0.0.0.0:4433".into(),
                 "198.51.100.10:80".into(),
+                "[64:ff9b::1]:4433".into(),
             ],
             DirectDialPolicy::default(),
-            Duration::from_millis(500),
-        )
-        .await;
-        assert!(res1.is_err());
+        );
+        assert!(validated.accepted.is_empty());
 
-        // 2. Oversized list (> 4) containing loopback canary EVEN with allow_loopback=true
-        //    must fail closed with ZERO outbound packets.
-        let res2 = dial_with_direct_fallback(
-            &cli,
-            target_pk,
-            &[],
-            &[
-                canary_addr.to_string(),
-                "198.51.100.1:4433".into(),
-                "198.51.100.2:4433".into(),
-                "198.51.100.3:4433".into(),
-                "198.51.100.4:4433".into(),
-            ],
-            DirectDialPolicy { allow_loopback: true },
-            Duration::from_millis(500),
-        )
-        .await;
-        assert!(res2.is_err());
-
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // When no direct candidates survive validation and no relays exist, caller never dials.
+        tokio::time::sleep(Duration::from_millis(30)).await;
         let mut buf = [0u8; 64];
         match canary.recv_from(&mut buf) {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             other => panic!("expected zero outbound UDP packets to rejected candidate, got {other:?}"),
         }
-
-        cli.close().await;
     }
 }

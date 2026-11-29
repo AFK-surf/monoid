@@ -162,6 +162,21 @@ async fn direct_dial_real_daemon_exec_mitm_and_cross_workspace_isolation() {
 
     let srv = spawn_rescue(&data).await;
 
+    // Verify stillfail-rescue persisted its own validated UDP bind address into `<data>/rescue/direct_addrs.json`.
+    let direct_addrs_raw = fs::read_to_string(data.join("rescue/direct_addrs.json"))
+        .expect("stillfail-rescue must write direct_addrs.json on startup");
+    let direct_addrs_json: Value = serde_json::from_str(&direct_addrs_raw).unwrap();
+    assert_eq!(direct_addrs_json["v"], 1);
+    assert_eq!(direct_addrs_json["rescueId"], srv.rescue_id);
+    assert!(
+        direct_addrs_json["addrs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a.as_str() == Some(&srv.udp_addr.to_string())),
+        "direct_addrs.json must include the daemon's own UDP bind address: {direct_addrs_raw}"
+    );
+
     let cli_ok = Endpoint::builder(Minimal)
         .secret_key(peer_key)
         .relay_mode(RelayMode::Disabled)

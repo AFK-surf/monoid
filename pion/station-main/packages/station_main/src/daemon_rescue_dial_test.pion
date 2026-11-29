@@ -278,47 +278,57 @@ test "split_rescue_budgets and RescueDialManager split connect vs post-connect e
   let _ = mgr.take_and_cleanup(d_max.id, 6001L)
 }
 
-test "rescue validate_direct_dial_candidates enforces SSRF, metadata, loopback, port, and anti-amplification caps" {
-  let prod = DirectDialPolicy::{ allow_loopback: false }
+test "rescue validate_direct_dial_candidates enforces filter->dedupe->truncate(4) and blocks SSRF, metadata, NAT64, 6to4, Teredo, fake-IP, loopback, and privileged ports" {
+  let prod = station_cloud::DirectDialPolicy::{ allow_loopback: false }
   let ok = validate_direct_dial_candidates(
-    ["192.168.1.25:4433", "10.0.0.8:55123", "198.51.100.10:4433", "[2001:db8::10]:4433"],
+    ["192.168.1.25:4433", "100.64.10.5:55123", "198.51.100.10:4433", "[2001:0db8:0000:0000::10]:4433"],
     prod,
   )
   rd_assert(ok.accepted.length() == RESCUE_MAX_DIRECT_CANDIDATES, "4 valid candidates must pass")
+  rd_assert(ok.accepted[3] == "[2001:db8::10]:4433", "IPv6 must be RFC 5952 canonicalized")
   rd_assert(ok.rejected.length() == 0, "no rejections expected for valid candidates")
 
-  let dedup = validate_direct_dial_candidates(["10.0.0.8:4433", "10.0.0.8:4433"], prod)
-  rd_assert(dedup.accepted.length() == 1, "duplicates must be collapsed")
-
-  // Oversized list (> 4) fails closed with zero accepted candidates.
-  let flood = validate_direct_dial_candidates(
+  // Filter -> dedupe -> truncate to 4: dirty entries never poison valid candidates.
+  let mixed = validate_direct_dial_candidates(
     [
+      "169.254.169.254:4433",
+      "198.51.100.1:4433",
       "198.51.100.1:4433",
       "198.51.100.2:4433",
+      "0.0.0.0:4433",
       "198.51.100.3:4433",
       "198.51.100.4:4433",
       "198.51.100.5:4433",
     ],
     prod,
   )
-  rd_assert(flood.accepted.length() == 0, "oversized candidate list must fail closed")
-  rd_assert(flood.rejected.length() == 1 && flood.rejected[0].reason == "too many direct candidates", "expected cap error")
+  rd_assert(mixed.accepted.length() == 4, "must keep first 4 unique valid candidates")
+  rd_assert(mixed.accepted[0] == "198.51.100.1:4433" && mixed.accepted[3] == "198.51.100.4:4433", "order preserved")
 
   let malicious = [
     "169.254.169.254:4433",
     "169.254.0.1:4433",
     "100.100.100.200:4433",
+    "198.18.0.1:4433",
+    "198.19.255.254:4433",
     "0.0.0.0:4433",
     "0.1.2.3:4433",
     "127.0.0.1:4433",
     "[::]:4433",
     "[::1]:4433",
     "[fe80::1]:4433",
+    "[fec0::1]:4433",
     "[fd00:ec2::254]:4433",
     "[ff02::1]:4433",
     "[::ffff:169.254.169.254]:4433",
     "[::ffff:127.0.0.1]:4433",
     "[::ffff:a9fe:a9fe]:4433",
+    "[::ffff:0:a9fe:a9fe]:4433",
+    "[2001:db8::192.0.2.1]:4433",
+    "[64:ff9b::1]:4433",
+    "[64:ff9b:1::1]:4433",
+    "[2002:c000:201::1]:4433",
+    "[2001:0::1]:4433",
     "224.0.0.1:4433",
     "255.255.255.255:4433",
     "240.0.0.1:4433",
@@ -339,70 +349,68 @@ test "rescue validate_direct_dial_candidates enforces SSRF, metadata, loopback, 
     rd_assert(res.accepted.length() == 0 && res.rejected.length() == 1, "expected rejected: " + bad)
   }
 
-  let lo_pol = DirectDialPolicy::{ allow_loopback: true }
+  let lo_pol = station_cloud::DirectDialPolicy::{ allow_loopback: true }
   let lo = validate_direct_dial_candidates(["127.0.0.1:4433", "[::1]:4433"], lo_pol)
   rd_assert(lo.accepted.length() == 2 && lo.rejected.length() == 0, "loopback allowed under test policy")
 }
 
-test "rescue direct fallback connect plan, single-attempt transition, front args, and EndpointId verification" {
-  let p_legacy = plan_rescue_connect_budgets(10000L, false)
-  rd_assert(p_legacy.relay_connect_ms == 10000L && p_legacy.direct_connect_ms == 0L, "legacy full relay budget")
-  let p_fb = plan_rescue_connect_budgets(10000L, true)
-  rd_assert(p_fb.relay_connect_ms == 6000L && p_fb.direct_connect_ms == 4000L, "60/40 connect split")
-
+test "rescue direct single-connect front ask, binding v2 resolution, and pre-openBi EndpointId verification" {
   let rid = rd_hex64("a")
   let wrong_rid = rd_hex64("b")
   rd_assert(verify_rescue_peer_id(rid, rid) is Ok(_), "matching EndpointId must pass")
   rd_assert(verify_rescue_peer_id(rid, wrong_rid) is Err(_), "MITM mismatched EndpointId must fail")
   rd_assert(verify_rescue_peer_id(rid, "not-hex") is Err(_), "invalid EndpointId must fail")
 
-  let prod = DirectDialPolicy::{ allow_loopback: false }
-  match build_front_rescue_direct_connect_args(rid, ["198.51.100.10:4433", "169.254.169.254:4433"], prod) {
-    Ok(fields) => {
-      let s = base_codec::json_stringify(base_codec::json_obj(fields))
-      rd_assert(s.contains(rid), "missing verified rescueId")
-      rd_assert(s.contains("\"relays\":[]"), "direct fallback must clear relays")
-      rd_assert(s.contains("198.51.100.10:4433"), "missing accepted direct ip")
-      rd_assert(!s.contains("169.254.169.254"), "metadata ip must be stripped")
-      rd_assert(s.contains(station_cloud::RESCUE_ALPN_HEX), "missing RESCUE_ALPN_HEX")
-    }
-    Err(e) => panic("expected valid direct front connect args, got: " + e)
-  }
-  rd_assert(
-    build_front_rescue_direct_connect_args(rid, ["169.254.169.254:4433", "0.0.0.0:4433"], prod) is Err(_),
-    "all-malicious direct candidates must fail closed",
-  )
+  // Front connect reply pre-openBi verification.
+  let ok_reply = base_codec::json_obj([("conn", base_codec::json_int(7)), ("remote", base_codec::json_str(rid))])
+  let mitm_reply = base_codec::json_obj([("conn", base_codec::json_int(7)), ("remote", base_codec::json_str(wrong_rid))])
+  let missing_reply = base_codec::json_obj([("conn", base_codec::json_int(7))])
+  rd_assert(verify_front_rescue_connect_reply(rid, ok_reply) is Ok(_), "matching front remote must pass")
+  rd_assert(verify_front_rescue_connect_reply(rid, mitm_reply) is Err(_), "mismatched front remote must fail")
+  rd_assert(verify_front_rescue_connect_reply(rid, missing_reply) is Err(_), "missing front remote must fail")
+  rd_assert(extract_direct_remote_id(base_codec::json_str(rid)) == rid, "extract_direct_remote_id string")
 
-  let mgr = RescueDialManager::new()
-  let noop = fn(_r : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit { () }
-  let d = match mgr.start_with_direct_fallback(
+  // build_front_rescue_connect_ask filters direct_addrs and preserves relays concurrently.
+  let ask = build_front_rescue_connect_ask(
     rid,
-    Bytes::new(0),
-    true,
-    1000L,
-    30000L,
-    ["198.51.100.10:4433", "169.254.169.254:4433"],
-    prod,
-    noop,
-  ) {
-    Ok(v) => v
+    ["https://r1.example.com"],
+    ["https://off.example.com"],
+    direct_addrs=["198.51.100.10:4433", "169.254.169.254:4433"],
+  )
+  let s = match ask {
+    front_wire::FrontAsk::Connect(addr, _, _) => base_codec::json_stringify(addr)
+    _ => panic("expected FrontAsk::Connect")
+  }
+  rd_assert(s.contains("198.51.100.10:4433"), "valid direct addr must be included")
+  rd_assert(!s.contains("169.254.169.254"), "metadata ip must be stripped")
+  rd_assert(s.contains("https://r1.example.com"), "relay must be preserved for concurrent race")
+
+  // resolve_verified_rescue_target surfaces verified binding v2 direct_addrs and drops expired ones.
+  let key = rd_make_key(55)
+  let (_, sig_v1) = match station_cloud::sign_rescue_binding(key, rid) {
+    Ok(p) => p
     Err(e) => panic(e)
   }
-  // Phase 1 relay deadline is 1000 + 6000 = 7000; total connect deadline is 1000 + 10000 = 11000.
-  rd_assert(d.deadline_mono_ms == 7000L, "relay phase deadline should be 7000")
-  rd_assert(d.connect_deadline_mono_ms == 11000L, "total connect deadline should be 11000")
-  rd_assert(d.direct_candidates.length() == 1, "only validated direct candidate kept")
-
-  // Transition once into Phase 2 direct fallback at t=7000 -> remaining 4000ms.
-  match d.try_enter_direct_fallback(7000L) {
-    Ok((cands, rem)) => {
-      rd_assert(cands.length() == 1 && cands[0] == "198.51.100.10:4433", "fallback candidate mismatch")
-      rd_assert(rem == 4000L, "remaining direct budget should be 4000ms")
-      rd_assert(d.deadline_mono_ms == 11000L, "direct deadline should match connect_deadline_mono_ms")
-    }
-    Err(e) => panic("expected fallback transition to succeed: " + e)
+  let (canon, sig_v2) = match station_cloud::sign_rescue_binding_v2(key, rid, ["198.51.100.10:4433"], 50000L) {
+    Ok(p) => p
+    Err(e) => panic(e)
   }
-  // Second fallback attempt must be refused (zero retry storm).
-  rd_assert(d.try_enter_direct_fallback(7500L) is Err(_), "second fallback attempt must be refused")
-  let _ = mgr.take_and_cleanup(d.id, 7600L)
+  let cache = station_cloud::RescuePeerCache::new()
+  let desc = base_codec::json_obj([
+    ("name", base_codec::json_str("peer-v2")),
+    ("rescueId", base_codec::json_str(rid)),
+    ("rescueBindSig", base_codec::json_str(sig_v1)),
+    ("rescueDirectAddrs", base_codec::json_arr([base_codec::json_str(canon[0])])),
+    ("rescueDirectExpiryMs", base_codec::json_int64(50000L)),
+    ("rescueBindV2Sig", base_codec::json_str(sig_v2)),
+  ])
+  rd_assert(cache.record_from_describe(key.id, "peer-v2", desc, ["https://r1.example.com"], [], 40000L), "record v2")
+  match resolve_verified_rescue_target(cache, key.id, [], [], now_ms=45000L) {
+    Ok(t) => rd_assert(t.direct_addrs.length() == 1 && t.direct_addrs[0] == "198.51.100.10:4433", "v2 direct addr surfaced")
+    Err(e) => panic(e)
+  }
+  match resolve_verified_rescue_target(cache, key.id, [], [], now_ms=50001L) {
+    Ok(t) => rd_assert(t.direct_addrs.length() == 0, "expired v2 direct addr must be dropped")
+    Err(e) => panic(e)
+  }
 }

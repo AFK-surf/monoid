@@ -1043,6 +1043,16 @@ export class Remote {
       if (bound !== null) {
         answer.rescueId = bound.rescueId;
         answer.rescueBindSig = bound.rescueBindSig;
+        if (
+          bound.rescueDirectAddrs !== undefined &&
+          bound.rescueDirectAddrs.length > 0 &&
+          bound.rescueDirectExpiryMs !== undefined &&
+          bound.rescueBindV2Sig !== undefined
+        ) {
+          answer.rescueDirectAddrs = bound.rescueDirectAddrs;
+          answer.rescueDirectExpiryMs = bound.rescueDirectExpiryMs;
+          answer.rescueBindV2Sig = bound.rescueBindV2Sig;
+        }
       }
     }
     return this.described === null ? answer : { ...answer, ...this.described(peer, workspace) };

@@ -221,6 +221,19 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
+                // Persist validated rescue-owned UDP bind addresses for the main station to sign in `binding v2`.
+                let raw_bind_addrs: Vec<String> = endpoint
+                    .addr()
+                    .ip_addrs()
+                    .map(ToString::to_string)
+                    .collect();
+                let direct_policy = direct::DirectDialPolicy {
+                    allow_loopback: test_no_relays,
+                };
+                let validated_bind = direct::validate_direct_candidates(&raw_bind_addrs, direct_policy);
+                if let Err(e) = identity::write_direct_addrs(&data, &rescue_id, &validated_bind.accepted) {
+                    eprintln!("stillfail-rescue: failed to write direct_addrs.json: {e}");
+                }
                 #[cfg(debug_assertions)]
                 if let Ok(addr_file) = std::env::var("STILLFAIL_RESCUE_TEST_ADDR_FILE") {
                     if !addr_file.is_empty() {

@@ -7,16 +7,21 @@ import { StationKey } from "../src/cloud/key.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import {
   RESCUE_BIND_PREFIX,
+  RESCUE_BIND_V2_PREFIX,
   RescuePeerCache,
   buildTrustSnapshot,
   isValidTrustSnapshot,
   readOwnRescueBinding,
+  readOwnRescueDirectAddrs,
   readOwnRescueId,
+  rescueDirectAddrsPath,
   rescueNodeIdPath,
   rescueTrustBakPath,
   rescueTrustPath,
   signRescueBinding,
+  signRescueBindingV2,
   verifyRescueBinding,
+  verifyRescueBindingV2,
   writeTrustSnapshot,
 } from "../src/rescue/trust.ts";
 
@@ -230,6 +235,62 @@ test("RescuePeerCache verifies signatures before caching and reloading from disk
     assert.equal(loaded.rescueId, rescueId);
     assert.deepEqual(loaded.relays, ["https://relay.example"]);
     assert.deepEqual(loaded.disabledRelays, ["https://off.example"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("binding v2 signs and verifies directAddrs with expiry, backward-compatible with v1", async () => {
+  const dir = makeTempDir("bind-v2");
+  try {
+    const key = new StationKey(Buffer.alloc(32, 0x66));
+    const rescueId = "dd".repeat(32);
+    assert.equal(RESCUE_BIND_V2_PREFIX, "stillfail-rescue-bind-v2\0");
+
+    mkdirSync(join(dir, "rescue"), { recursive: true });
+    writeFileSync(rescueNodeIdPath(dir), `${rescueId}\n`);
+    writeFileSync(
+      rescueDirectAddrsPath(dir),
+      JSON.stringify({
+        v: 1,
+        rescueId,
+        addrs: ["198.51.100.10:4433", "169.254.169.254:4433", "[2001:0db8::10]:4433"],
+      }),
+    );
+
+    const addrs = await readOwnRescueDirectAddrs(dir, rescueId);
+    assert.deepEqual(addrs, ["198.51.100.10:4433", "[2001:db8::10]:4433"]);
+
+    const bound = await readOwnRescueBinding(dir, key, 10_000);
+    assert.ok(bound !== null);
+    assert.equal(verifyRescueBinding(key.id, bound.rescueId, bound.rescueBindSig), true);
+    assert.deepEqual(bound.rescueDirectAddrs, ["198.51.100.10:4433", "[2001:db8::10]:4433"]);
+    assert.ok(bound.rescueBindV2Sig !== undefined && bound.rescueDirectExpiryMs !== undefined);
+    assert.deepEqual(
+      verifyRescueBindingV2(key.id, rescueId, bound.rescueDirectAddrs!, bound.rescueDirectExpiryMs!, bound.rescueBindV2Sig!, 10_000),
+      ["198.51.100.10:4433", "[2001:db8::10]:4433"],
+    );
+    // Tampered addr or expired timestamp fails v2 verification.
+    assert.equal(
+      verifyRescueBindingV2(key.id, rescueId, ["198.51.100.99:4433"], bound.rescueDirectExpiryMs!, bound.rescueBindV2Sig!, 10_000),
+      null,
+    );
+    assert.equal(
+      verifyRescueBindingV2(key.id, rescueId, bound.rescueDirectAddrs!, bound.rescueDirectExpiryMs!, bound.rescueBindV2Sig!, bound.rescueDirectExpiryMs! + 1),
+      null,
+    );
+
+    // Persists & reloads v2 directAddrs in RescuePeerCache.
+    const cache = new RescuePeerCache(dir);
+    assert.equal(await cache.recordFromDescribe(key.id, "peer-v2", bound, ["https://r.example"], [], 10_000), true);
+    const reloaded = new RescuePeerCache(dir);
+    await reloaded.load();
+    assert.deepEqual(reloaded.get(key.id)?.directAddrs, ["198.51.100.10:4433", "[2001:db8::10]:4433"]);
+
+    // Sign with no valid addrs stays pure v1.
+    const v1Only = signRescueBindingV2(key, rescueId, ["169.254.169.254:4433"], 99_999)!;
+    assert.equal(v1Only.rescueDirectAddrs, undefined);
+    assert.equal(v1Only.rescueBindV2Sig, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
